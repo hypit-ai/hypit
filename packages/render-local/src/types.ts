@@ -97,6 +97,8 @@ export type LocalHtmlRenderOptions = {
   readonly previewIdleTimeoutMs?: number;
   readonly videoEncoder?: HtmlVideoEncoder;
   readonly format?: HtmlVideoFormat;
+  /** Optional loop count for animated image formats ("gif" | "webp"). Defaults to 0 (infinite). */
+  readonly loop?: number;
   /** Optional rendered audio WAV path promise for single-pass MP4 muxing. */
   readonly audioPathPromise?: Promise<string | undefined>;
   /** Invoked when visual delivery already muxed `audioPathPromise` into `destination`. */

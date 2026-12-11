@@ -9,9 +9,158 @@ import type {
 import type { MediaResource } from "@hypit/media";
 import type { TemporalRange } from "@hypit/temporal/algebra";
 
-export type HtmlVideoFormat = "mp4" | "mov-prores4444" | "webm-vp9";
+export const HTML_VIDEO_FORMATS = [
+  "mp4",
+  "mp4-hevc",
+  "mov-prores422hq",
+  "mov-prores4444",
+  "webm-vp9",
+  "gif",
+  "webp",
+  "png",
+  "jpg",
+] as const;
 
-export type HtmlAudioFormat = "wav-16" | "wav-24" | "mp3" | "aac" | "flac";
+export type HtmlVideoFormat = (typeof HTML_VIDEO_FORMATS)[number];
+
+export const HTML_AUDIO_FORMATS = ["wav-16", "wav-24", "mp3", "aac", "flac"] as const;
+
+export type HtmlAudioFormat = (typeof HTML_AUDIO_FORMATS)[number];
+
+export type VideoDeliveryFormatKind = "video" | "animated-image" | "still-image";
+
+export type VideoDeliveryFormatSpec = {
+  readonly format: HtmlVideoFormat;
+  readonly kind: VideoDeliveryFormatKind;
+  readonly extension: ".mp4" | ".mov" | ".webm" | ".gif" | ".webp" | ".png" | ".jpg";
+  readonly mediaType:
+    | "video/mp4"
+    | "video/quicktime"
+    | "video/webm"
+    | "image/gif"
+    | "image/webp"
+    | "image/png"
+    | "image/jpeg";
+  readonly supportsAlpha: boolean;
+  readonly supportsAudio: boolean;
+  /** True when the format supports lossless multi-worker chunk splicing over the dual-sink scheduler. */
+  readonly supportsParallel: boolean;
+  readonly audioFormat?: "wav-16" | "wav-24";
+  readonly audioCodec?: "aac" | "pcm_s24le" | "libopus";
+  readonly faststart?: boolean;
+};
+
+/** Single finite discrete delivery format registry shared across NLE, render-local and CLI. */
+export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<HtmlVideoFormat, VideoDeliveryFormatSpec>> = {
+  mp4: {
+    format: "mp4",
+    kind: "video",
+    extension: ".mp4",
+    mediaType: "video/mp4",
+    supportsAlpha: false,
+    supportsAudio: true,
+    supportsParallel: true,
+    audioFormat: "wav-16",
+    audioCodec: "aac",
+    faststart: true,
+  },
+  "mp4-hevc": {
+    format: "mp4-hevc",
+    kind: "video",
+    extension: ".mp4",
+    mediaType: "video/mp4",
+    supportsAlpha: false,
+    supportsAudio: true,
+    supportsParallel: false,
+    audioFormat: "wav-16",
+    audioCodec: "aac",
+    faststart: true,
+  },
+  "mov-prores422hq": {
+    format: "mov-prores422hq",
+    kind: "video",
+    extension: ".mov",
+    mediaType: "video/quicktime",
+    supportsAlpha: false,
+    supportsAudio: true,
+    supportsParallel: true,
+    audioFormat: "wav-24",
+    audioCodec: "pcm_s24le",
+    faststart: true,
+  },
+  "mov-prores4444": {
+    format: "mov-prores4444",
+    kind: "video",
+    extension: ".mov",
+    mediaType: "video/quicktime",
+    supportsAlpha: true,
+    supportsAudio: true,
+    supportsParallel: true,
+    audioFormat: "wav-24",
+    audioCodec: "pcm_s24le",
+    faststart: true,
+  },
+  "webm-vp9": {
+    format: "webm-vp9",
+    kind: "video",
+    extension: ".webm",
+    mediaType: "video/webm",
+    supportsAlpha: true,
+    supportsAudio: true,
+    supportsParallel: true,
+    audioFormat: "wav-16",
+    audioCodec: "libopus",
+    faststart: false,
+  },
+  gif: {
+    format: "gif",
+    kind: "animated-image",
+    extension: ".gif",
+    mediaType: "image/gif",
+    supportsAlpha: true,
+    supportsAudio: false,
+    supportsParallel: false,
+    faststart: false,
+  },
+  webp: {
+    format: "webp",
+    kind: "animated-image",
+    extension: ".webp",
+    mediaType: "image/webp",
+    supportsAlpha: true,
+    supportsAudio: false,
+    supportsParallel: false,
+    faststart: false,
+  },
+  png: {
+    format: "png",
+    kind: "still-image",
+    extension: ".png",
+    mediaType: "image/png",
+    supportsAlpha: true,
+    supportsAudio: false,
+    supportsParallel: false,
+    faststart: false,
+  },
+  jpg: {
+    format: "jpg",
+    kind: "still-image",
+    extension: ".jpg",
+    mediaType: "image/jpeg",
+    supportsAlpha: false,
+    supportsAudio: false,
+    supportsParallel: false,
+    faststart: false,
+  },
+};
+
+export function videoDeliveryFormatSpec(format: HtmlVideoFormat = "mp4"): VideoDeliveryFormatSpec {
+  const spec = VIDEO_DELIVERY_FORMAT_SPECS[format];
+  if (spec === undefined) {
+    throw new Error(`Unsupported delivery format "${String(format)}".`);
+  }
+  return spec;
+}
 
 export type HtmlVideoDeliveryProfile = {
   readonly picture: {
@@ -20,10 +169,12 @@ export type HtmlVideoDeliveryProfile = {
     readonly frameRate: { readonly numerator: number; readonly denominator: number };
     readonly background: string;
     readonly quality: "draft" | "standard" | "high";
-    /** Pixel alpha channel output. Defaults to "opaque". "straight" requires "mov-prores4444" or "webm-vp9". */
+    /** Pixel alpha channel output. Defaults to "opaque". "straight" requires an alpha-capable format. */
     readonly alpha?: "opaque" | "straight";
-    /** Container and video codec. Defaults to "mp4" (H.264 + AAC). */
+    /** Container and video/image codec. Defaults to "mp4" (H.264 + AAC). */
     readonly format?: HtmlVideoFormat;
+    /** Loop count for animated image formats ("gif" | "webp"). 0 = infinite (default), 1 = play once, N = loop N times. */
+    readonly loop?: number;
     /** Allow lossless H.264 stream-copy pass-through on unmodified IDR-aligned spans (defaults to true for standard/high MP4). */
     readonly smartRender?: boolean;
   };
@@ -63,6 +214,8 @@ export type HtmlVideoDeliveryCacheHint = {
 export type HtmlVideoDeliveryPlan = {
   readonly visual: HtmlRasterRequest;
   readonly format?: HtmlVideoFormat;
+  /** Optional loop count for animated image formats ("gif" | "webp"). Defaults to 0 (infinite). */
+  readonly loop?: number;
   readonly audio?: AudioProgram;
   readonly range?: TemporalRange;
   /** Optional host RenderCache scope and content-addressed segment signatures for delivery reuse. */
@@ -134,8 +287,19 @@ export type HtmlVideoEncoder =
   | "h264_vaapi"
   | "h264_mf"
   | "libx264"
+  | "hevc_videotoolbox"
+  | "hevc_nvenc"
+  | "hevc_amf"
+  | "hevc_qsv"
+  | "hevc_vaapi"
+  | "hevc_mf"
+  | "libx265"
   | "prores_ks"
   | "libvpx-vp9"
+  | "gif"
+  | "libwebp_anim"
+  | "png"
+  | "mjpeg"
   | "audio-only";
 
 export type HtmlVideoHardwareProfile = {

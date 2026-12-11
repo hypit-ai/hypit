@@ -205,7 +205,12 @@ function decodeFilters(source: HtmlVideoSource, format: "png" | "rgba"): string 
     : source.interpretation.rotationDegrees === 90 ? "transpose=clock,"
       : source.interpretation.rotationDegrees === 180 ? "hflip,vflip,"
         : "transpose=cclock,";
-  return rotation + localPictureDecodeFilters(picture, undefined, format === "rgba" ? "rgba" : undefined).join(",");
+  return rotation + localPictureDecodeFilters(
+    picture,
+    undefined,
+    format === "rgba" ? "rgba" : undefined,
+    { alphaOutput: format === "png" ? "straight" : "preserve" },
+  ).join(",");
 }
 
 const execFileAsync = promisify(execFile);

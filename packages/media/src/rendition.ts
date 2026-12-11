@@ -1,4 +1,5 @@
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import { pictureRequiresHostDecode } from "./color-transform.js";
 import type { MediaRational, MediaResource, PictureInterpretation } from "./types.js";
 
 /** Explicit browser-side video transport contract. Zero implicit fallback chains. */
@@ -76,8 +77,16 @@ export function classifyVideoContainerTransport(input: {
   readonly mediaType: string;
   readonly address: string;
   readonly alphaMode: PictureInterpretation["alphaMode"];
+  readonly bitDepth?: PictureInterpretation["bitDepth"];
+  readonly colorTransfer?: PictureInterpretation["colorTransfer"];
 }): VideoRenditionTransport {
-  if (input.alphaMode !== "opaque") return "host-frame-stream";
+  if (pictureRequiresHostDecode({
+    alphaMode: input.alphaMode,
+    bitDepth: input.bitDepth ?? 8,
+    colorTransfer: input.colorTransfer ?? "bt709",
+  })) {
+    return "host-frame-stream";
+  }
   const mediaType = input.mediaType.toLowerCase();
   if (isoBmffMediaTypes.has(mediaType) || isoBmffExtensions.has(fileExtension(input.address))) {
     return "container-stream";

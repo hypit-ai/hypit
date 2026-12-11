@@ -28,7 +28,7 @@ import {
 import type { NodeProjectHost } from "@hypit/project/node";
 import { openNodeFeedback } from "@hypit/project/comments/node";
 import { serveApplicationEventStream } from "./event-stream.js";
-import { importProjectAssetFile, inspectProjectAsset, inspectProjectComponents } from "./project-inspect.js";
+import { importProjectAssetFile, inspectProjectAsset, inspectProjectComponents, reinterpretProjectAsset } from "./project-inspect.js";
 import { upgradeApplicationWebSocket } from "./ws.js";
 
 export const applicationProtocolVersion = 1;
@@ -1119,6 +1119,25 @@ export class NodeApplicationServer {
           root: lease.host.boundary.root,
           ...inspected,
         });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "assets" && rest === "/reinterpret" && request.method === "POST") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const body = record(await jsonBody(request), "Asset reinterpret request");
+      if (typeof body.path !== "string" || body.path.trim().length === 0) {
+        throw new Error("Asset reinterpret requires path.");
+      }
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const updated = await reinterpretProjectAsset(lease.host, body.path.trim(), body.patch);
+        sendJson(response, 200, { id: projectId, root: lease.host.boundary.root, ...updated });
       } finally {
         await lease.close().catch(() => undefined);
       }

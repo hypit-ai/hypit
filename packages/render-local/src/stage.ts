@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, mkdir, stat, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
+import { pictureRequiresHostDecode } from "@hypit/media";
 import { HtmlProgramMaterializer, htmlProgramDocument, selectHtmlArtifacts, type HtmlFrameSpan, type HtmlProgram } from "@hypit/picture-program";
 import { localVideoSourceVersion, maybeRemuxVideoSourceToMp4 } from "./source-frames.js";
 import type { StagedHtmlFiles } from "./types.js";
@@ -45,7 +46,7 @@ export async function stageHtmlProgram(
     if (
       selected.has(artifact.id)
       && videoSource !== undefined
-      && videoSource.interpretation.picture.alphaMode === "opaque"
+      && !pictureRequiresHostDecode(videoSource.interpretation.picture)
       && remux !== undefined
     ) {
       const remuxTarget = join(directory, "artifacts", `${artifact.id}${resourceVersion}.remux.mp4`);

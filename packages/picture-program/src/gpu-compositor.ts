@@ -284,7 +284,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
     }
   | { readonly kind: "crop"; readonly input: string; readonly rect: HtmlPictureRect }
   | { readonly kind: "remap"; readonly input: string; readonly matrix: readonly number[] }
-  | { readonly kind: "image"; readonly url: string }
+  | { readonly kind: "image"; readonly url: string; readonly picture?: import("@hypit/media").PictureInterpretation }
   | { readonly kind: "video"; readonly sourceId: string }
   | {
       readonly kind: "html-leaf";

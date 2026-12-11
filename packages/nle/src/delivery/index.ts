@@ -35,6 +35,7 @@ export type {
   NleRenderValue, NleTransitionRenderContext,
 } from "./render-contribution.js";
 import {
+  videoDeliveryFormatSpec,
   type HtmlAudioDeliveryPlan,
   type HtmlAudioDeliveryProfile,
   type HtmlAudioStemEntry,
@@ -498,15 +499,22 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
     compileVideo(profile, range, validateAudio) {
       if (input.pictureDemand !== undefined) throw new Error("Video delivery requires complete preparation.");
       const format = profile.picture.format ?? "mp4";
+      const spec = videoDeliveryFormatSpec(format);
       const alpha = profile.picture.alpha ?? "opaque";
-      if (alpha === "straight" && format === "mp4") {
-        throw new Error('MP4 (H.264) delivery does not support straight alpha; choose "mov-prores4444" or "webm-vp9".');
+      if (alpha === "straight" && !spec.supportsAlpha) {
+        throw new Error(`Delivery format "${format}" does not support straight alpha; choose "mov-prores4444", "webm-vp9", "gif", "webp", or "png".`);
       }
-      const audio = audioProgram(profile.audio);
+      if (profile.picture.loop !== undefined && (!Number.isSafeInteger(profile.picture.loop) || profile.picture.loop < 0)) {
+        throw new Error("Delivery picture loop count must be a non-negative integer.");
+      }
+      const audio = spec.supportsAudio ? audioProgram(profile.audio) : undefined;
       if (audio !== undefined) validateAudio?.(audio, range);
       const { width, height, background, frameRate, quality } = profile.picture;
       const visual = compilePicture(program, {
-        frameRate, canvas: { width, height, background, alpha }, ...(range === undefined ? {} : { range }),
+        frameRate,
+        canvas: { width, height, background, alpha },
+        ...(range === undefined ? {} : { range }),
+        ...(spec.kind === "still-image" ? { frames: [0] } : {}),
       });
       const scope = projectRenderCacheScope(input.host);
       let cacheSegments: readonly { readonly startFrame: number; readonly endFrameExclusive: number; readonly signature: string }[] = [];
@@ -537,6 +545,7 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
         cache: { scope, segments: cacheSegments },
         ...(profile.picture.smartRender === undefined ? {} : { smartRender: profile.picture.smartRender }),
         ...(format === "mp4" ? {} : { format }),
+        ...(profile.picture.loop === undefined ? {} : { loop: profile.picture.loop }),
         ...(audio === undefined ? {} : { audio }),
         ...(range === undefined ? {} : { range }),
       };

@@ -37,6 +37,7 @@ const usage = `Usage: hypit <command> [options]
   library install <package[@version]> [--version <ver>] [--asset|--card] [--global] [--project <directory>]
   asset list [--project <directory>] [--kind <kind>]
   asset inspect <asset-path> [--project <directory>]
+  asset reinterpret <asset-path> [--preset <name>] [--primaries <p>] [--transfer <t>] [--matrix <m>] [--range <r>] [--alpha <a>] [--rotation <deg>] [--sar <num:den>] [--audio-stream <idx>] [--project <directory>]
   asset import <source-file> [--to <assets-path>] [--name <label>] [--link] [--project <directory>]
   component list [--project <directory>] [--role <role>] [--scope all|local|official]
   component inspect <package#symbol> [--project <directory>]
@@ -58,7 +59,7 @@ const usage = `Usage: hypit <command> [options]
   nle apply --schema [filter]
   nle undo|redo [file.svml] [--steps <n>] [--no-save]
   nle frame [file.svml] --at <seconds|f:frame,...> --to <file.png|dir> [--width <px>] [--height <px>] [--background <#rrggbb>] [--alpha opaque|straight]
-  nle export [file.svml] --to <project-relative-path> [--composition <id>] [--in <sec|f:frame>] [--out <sec|f:frame>] [--format mp4|mov-prores4444|webm-vp9|wav-16|wav-24|mp3|aac|flac] [--alpha opaque|straight] [--quality draft|standard|high] [--stems] [--buses <id1,id2>] [--sample-rate <hz>] [--channels 1|2] [--bitrate <kbps>] [--profile <file>] [--renderer chromium]
+  nle export [file.svml] --to <project-relative-path> [--composition <id>] [--in <sec|f:frame>] [--out <sec|f:frame>] [--at <sec|f:frame>] [--format mp4|mp4-hevc|mov-prores422hq|mov-prores4444|webm-vp9|gif|webp|png|jpg|wav-16|wav-24|mp3|aac|flac] [--alpha opaque|straight] [--quality draft|standard|high] [--loop <n>] [--stems] [--buses <id1,id2>] [--sample-rate <hz>] [--channels 1|2] [--bitrate <kbps>] [--profile <file>] [--renderer chromium]
   canvas create <file.canvas.json> --name <name>
   canvas open|inspect|catalog [file.canvas.json] [--project <directory>]
   canvas node|history [file.canvas.json] <node>
@@ -112,6 +113,17 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "comments" && action === "add" ? { at: { type: "string" }, text: { type: "string" }, path: { type: "string" }, box: { type: "string" }, arrow: { type: "string" }, note: { type: "string" }, color: { type: "string" }, document: { type: "string" }, composition: { type: "string" } } as const : {}),
     ...(group === "comments" && (action === "resolve" || action === "reopen") ? { text: { type: "string" } } as const : {}),
     ...(group === "asset" && action === "list" ? { kind: { type: "string" } } as const : {}),
+    ...(group === "asset" && action === "reinterpret" ? {
+      preset: { type: "string" },
+      primaries: { type: "string" },
+      transfer: { type: "string" },
+      matrix: { type: "string" },
+      range: { type: "string" },
+      alpha: { type: "string" },
+      rotation: { type: "string" },
+      sar: { type: "string" },
+      "audio-stream": { type: "string" },
+    } as const : {}),
     ...(group === "asset" && action === "import" ? {
       to: { type: "string" }, name: { type: "string" }, folder: { type: "string" }, link: { type: "boolean" },
     } as const : {}),
@@ -148,8 +160,9 @@ function argumentsFor(raw: string[], group: string, action: string) {
     } as const : {}),
     ...(group === "nle" && action === "export" ? {
       to: { type: "string" }, profile: { type: "string" }, renderer: { type: "string" },
-      in: { type: "string" }, out: { type: "string" }, format: { type: "string" }, alpha: { type: "string" },
-      quality: { type: "string" }, stems: { type: "boolean" }, buses: { type: "string" },
+      in: { type: "string" }, out: { type: "string" }, at: { type: "string" },
+      format: { type: "string" }, alpha: { type: "string" },
+      quality: { type: "string" }, loop: { type: "string" }, stems: { type: "boolean" }, buses: { type: "string" },
       "sample-rate": { type: "string" }, channels: { type: "string" }, bitrate: { type: "string" },
       width: { type: "string" }, height: { type: "string" }, background: { type: "string" },
     } as const : {}),
@@ -185,7 +198,7 @@ async function command(args: string[]): Promise<void> {
     host: ["start", "status", "stop"],
     project: ["list", "create", "init", "inspect"],
     library: ["list", "install"],
-    asset: ["list", "inspect", "import"],
+    asset: ["list", "inspect", "reinterpret", "import"],
     component: ["list", "inspect", "check"],
     comments: ["list", "add", "resolve", "reopen", "remove"],
     auth: ["status", "login", "logout"],
@@ -524,6 +537,7 @@ async function command(args: string[]): Promise<void> {
       const format = text("format");
       const alpha = text("alpha");
       const quality = text("quality");
+      const loop = text("loop");
       const buses = text("buses");
       const sampleRate = text("sample-rate");
       const channels = text("channels");
@@ -552,6 +566,7 @@ async function command(args: string[]): Promise<void> {
         ...(format === undefined ? {} : { format }),
         ...(alpha === undefined ? {} : { alpha }),
         ...(quality === undefined ? {} : { quality }),
+        ...(loop === undefined ? {} : { loop }),
         ...(values.stems === true ? { stems: true } : {}),
         ...(buses === undefined ? {} : { buses }),
         ...(sampleRate === undefined ? {} : { sampleRate }),
@@ -567,12 +582,30 @@ async function command(args: string[]): Promise<void> {
       const to = text("to");
       const name = text("name");
       const folder = text("folder");
+      const preset = text("preset");
+      const primaries = text("primaries");
+      const transfer = text("transfer");
+      const matrix = text("matrix");
+      const range = text("range");
+      const alpha = text("alpha");
+      const rotation = text("rotation");
+      const sar = text("sar");
+      const audioStream = text("audio-stream");
       output(await assetCommand(host, action, subject, {
         ...project,
         ...(kind === undefined ? {} : { kind }),
         ...(to === undefined ? {} : { to }),
         ...(name === undefined ? {} : { name }),
         ...(folder === undefined ? {} : { folder }),
+        ...(preset === undefined ? {} : { preset }),
+        ...(primaries === undefined ? {} : { primaries }),
+        ...(transfer === undefined ? {} : { transfer }),
+        ...(matrix === undefined ? {} : { matrix }),
+        ...(range === undefined ? {} : { range }),
+        ...(alpha === undefined ? {} : { alpha }),
+        ...(rotation === undefined ? {} : { rotation }),
+        ...(sar === undefined ? {} : { sar }),
+        ...(audioStream === undefined ? {} : { audioStream }),
         link: values.link === true,
       }, signal));
     } else if (group === "component") {

@@ -682,7 +682,7 @@ function assertAudioItem(value: unknown, track: NleAudioTrack, ids: Set<string>)
   assert(value.kind === "present", `${label}.kind must be present.`);
   assert(value.source === "media" || value.source === "composition", `${label}.source must be media or composition.`);
   const common = ["id", "name", "kind", "source", "start", "duration", "enabled", "sourceTime", "gain", "pan", "animations", "processes"];
-  onlyKeys(value, value.source === "media" ? [...common, "asset"] : [...common, "composition", "sourceWindow"], label);
+  onlyKeys(value, value.source === "media" ? [...common, "asset", "audioStream"] : [...common, "composition", "sourceWindow"], label);
   identity(value.id, `${label}.id`);
   assert(!ids.has(value.id), `NLE Project repeats Item ${value.id}.`);
   ids.add(value.id);
@@ -697,6 +697,10 @@ function assertAudioItem(value: unknown, track: NleAudioTrack, ids: Set<string>)
   if (value.source === "media") {
     assertTimeMapping(value.sourceTime, value.duration as ExactTemporalValue, `${label}.sourceTime`);
     assertMediaReference(value.asset, `${label}.asset`);
+    if (value.audioStream !== undefined) {
+      assert(typeof value.audioStream === "number" && Number.isSafeInteger(value.audioStream) && value.audioStream >= 0,
+        `${label}.audioStream must be a non-negative integer.`);
+    }
   } else {
     identity(value.composition, `${label}.composition`);
     assertCompositionSourceWindow(value.sourceWindow, value.sourceTime, value.duration as ExactTemporalValue, label);

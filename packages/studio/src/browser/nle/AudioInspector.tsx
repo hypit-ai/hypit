@@ -1,12 +1,15 @@
-import { defaultNleAudioBusId, type NleAudioSend, type NleAudioSendAnimations } from "@hypit/nle";
+import { defaultNleAudioBusId, type NleAudioCrossfadeCurve, type NleAudioSend, type NleAudioSendAnimations } from "@hypit/nle";
 import type {
   NleAudioMixInspectorScene,
   NleInspectorAudioBus,
   NleInspectorEditValue,
   NleInspectorProcess,
+  NleTimelineSceneCrossfade,
   NleTrackInspectorScene,
 } from "@hypit/nle/surface";
 import type { NleStudioBusProcessEdit, NleStudioTrackProcessEdit } from "@hypit/nle/session/protocol";
+import { studioFramePosition, studioPositionTime } from "@hypit/nle/session/shared";
+import { compareExactTemporalValues, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { Fragment, useEffect, useRef } from "react";
 import { IconButton } from "./common.js";
@@ -14,6 +17,7 @@ import { Check, RangeField, Row, Section, SelectField, TextField } from "./contr
 import { InspectorDraftContext } from "./draft-context.js";
 import { useNleT } from "./i18n.js";
 import { InspectorParameterSection, InspectorSectionFields } from "./Inspector.js";
+import { InspectorButtonGroup } from "./InspectorButtonGroup.js";
 
 const minGainDb = -60;
 const maxGainDb = 12;
@@ -423,4 +427,71 @@ export function AudioMixInspector({
       onParameterPreview={(process, section, field, value) => onParameterPreview(bus.id, process, section, field, value)}
     />)}
   </>;
+}
+
+export function AudioCrossfadeInspector({
+  crossfade,
+  editRate,
+  durationRange,
+  disabled,
+  onUpdate,
+  onRemove,
+}: {
+  readonly crossfade: NleTimelineSceneCrossfade;
+  readonly editRate: TemporalRate;
+  readonly durationRange: { readonly minimum: ExactTemporalValue; readonly maximum: ExactTemporalValue } | undefined;
+  readonly disabled: boolean;
+  readonly onUpdate: (patch: {
+    readonly enabled?: boolean;
+    readonly curve?: NleAudioCrossfadeCurve;
+    readonly duration?: ExactTemporalValue;
+  }) => void;
+  readonly onRemove: () => void;
+}) {
+  const t = useNleT();
+  const fps = editRate.numerator / editRate.denominator;
+  const displaySeconds = Math.round((crossfade.durationFrames / fps) * 1000) / 1000;
+  const range = durationRange === undefined ? undefined : (() => {
+    const minSeconds = studioFramePosition(durationRange.minimum, editRate) / fps;
+    const maxSeconds = studioFramePosition(durationRange.maximum, editRate) / fps;
+    const minVal = Math.min(displaySeconds, maxSeconds < 0.01 ? minSeconds : Math.max(0.01, Math.ceil(minSeconds * 100) / 100));
+    const maxVal = Math.max(displaySeconds, Math.round(maxSeconds * 1000) / 1000);
+    return { minimum: Math.min(minVal, maxVal), maximum: Math.max(minVal, maxVal) };
+  })();
+  const commitDuration = (nextSeconds: number) => {
+    if (durationRange === undefined) return;
+    let exact = studioPositionTime(nextSeconds * fps, editRate);
+    if (compareExactTemporalValues(exact, durationRange.minimum) < 0) exact = durationRange.minimum;
+    if (compareExactTemporalValues(exact, durationRange.maximum) > 0) exact = durationRange.maximum;
+    onUpdate({ duration: exact });
+  };
+  return <Section title={t("timeline.crossfade.default")}
+    actions={<div className="nle-process-actions">
+      <Check disabled={disabled} label={t("audio.enabled")} checked={crossfade.enabled}
+        onChange={enabled => onUpdate({ enabled })}/>
+      <IconButton label={t("timeline.crossfade.remove")} disabled={disabled} onClick={onRemove}>
+        <Trash2 size={14}/>
+      </IconButton>
+    </div>}>
+    <Row label={t("timeline.crossfade.curve")}>
+      <InspectorButtonGroup label={t("timeline.crossfade.curve")} disabled={disabled}
+        buttons={[
+          {
+            id: "equal-power",
+            label: t("timeline.crossfade.curve.equalPower"),
+            pressed: crossfade.curve === "equal-power",
+            onPress: () => { if (crossfade.curve !== "equal-power") onUpdate({ curve: "equal-power" }); },
+          },
+          {
+            id: "linear",
+            label: t("timeline.crossfade.curve.linear"),
+            pressed: crossfade.curve === "linear",
+            onPress: () => { if (crossfade.curve !== "linear") onUpdate({ curve: "linear" }); },
+          },
+        ]}/>
+    </Row>
+    <RangeField label={t("timeline.crossfade.duration")} value={displaySeconds} unit="s" step={0.01}
+      range={range} disabled={disabled || range === undefined}
+      onCommit={commitDuration}/>
+  </Section>;
 }

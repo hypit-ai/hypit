@@ -132,6 +132,12 @@ function buildWebAudioPlan(
         return visit(node.inputs.signal!, clipStart, clipEnd, gain * factor, gainTracks, pan, panTrack);
       }
       case "media": {
+        // Browser `decodeAudioData` decodes only the container's default audio track; fall back to server WAV when a non-primary stream is selected.
+        const streams = node.media.interpretation.audioStreams;
+        if (streams !== undefined && streams.length > 1 && node.media.interpretation.audio !== undefined
+          && node.media.interpretation.audio.streamIndex !== streams[0]!.streamIndex) {
+          return false;
+        }
         if (node.mapping.stages.length !== 1) return false;
         const stage = node.mapping.stages[0]!;
         if (stage.pieces.length !== 1) return false;
@@ -232,7 +238,7 @@ function audioSignature(project: NleProject, compositionId: string, rate: Tempor
           kind: "present", id: item.id, source: item.source, start: item.start, duration: item.duration,
           sourceTime: item.sourceTime,
           gain: item.gain, pan: item.pan, animations: item.animations,
-          ...(item.source === "media" ? { asset: item.asset } : {}),
+          ...(item.source === "media" ? { asset: item.asset, ...(item.audioStream === undefined ? {} : { audioStream: item.audioStream }) } : {}),
           ...(item.source === "composition" ? { sourceWindow: item.sourceWindow, child: visit(item.composition) } : {}),
           processes,
         }];
@@ -477,6 +483,8 @@ export class NleStudioProgramme {
             mediaType: source.resource.mediaType,
             address: source.resource.address,
             alphaMode: source.interpretation.picture.alphaMode,
+            bitDepth: source.interpretation.picture.bitDepth,
+            colorTransfer: source.interpretation.picture.colorTransfer,
           }),
           interpretation: source.interpretation,
         };

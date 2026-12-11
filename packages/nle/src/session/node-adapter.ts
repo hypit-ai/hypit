@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { serveApplicationEventStream, type NodeApplicationProductAdapter } from "@hypit/application/node";
 import { isPicturePreviewRate, isWaveformPreviewResolution, type MediaResource } from "@hypit/media";
+import { HTML_AUDIO_FORMATS, HTML_VIDEO_FORMATS } from "@hypit/picture-program/video";
 import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import { assertNlePictureCrop, assertNlePictureLayout, nlePictureBlendModes } from "../index.js";
 import { NleDocumentConflict } from "../node/index.js";
@@ -895,19 +896,19 @@ function actionRequest(value: unknown): NleStudioActionRequest {
     exact(range.end);
   }
   const profile = record(request.profile, "NLE Studio delivery profile");
-  const validAudioFormats = ["wav-16", "wav-24", "mp3", "aac", "flac"];
-  const validVideoFormats = ["mp4", "mov-prores4444", "webm-vp9"];
   if ("picture" in profile) {
     const picture = record(profile.picture, "NLE Studio delivery Picture profile");
     const rate = record(picture.frameRate, "NLE Studio delivery frame rate");
     const audio = profile.audio === undefined ? undefined : record(profile.audio, "NLE Studio delivery Audio profile");
     if (!fields(profile, "picture", "audio")
-      || !fields(picture, "width", "height", "frameRate", "background", "quality", "alpha", "format")
+      || !fields(picture, "width", "height", "frameRate", "background", "quality", "alpha", "format", "loop", "smartRender")
       || !integer(picture.width, 2) || !integer(picture.height, 2)
       || typeof picture.background !== "string" || !/^#[a-f0-9]{6}$/iu.test(picture.background)
       || !["draft", "standard", "high"].includes(String(picture.quality))
       || (picture.alpha !== undefined && picture.alpha !== "opaque" && picture.alpha !== "straight")
-      || (picture.format !== undefined && !validVideoFormats.includes(String(picture.format)))
+      || (picture.format !== undefined && !(HTML_VIDEO_FORMATS as readonly string[]).includes(String(picture.format)))
+      || (picture.loop !== undefined && !integer(picture.loop, 0))
+      || (picture.smartRender !== undefined && typeof picture.smartRender !== "boolean")
       || !fields(rate, "numerator", "denominator") || !integer(rate.numerator, 1) || !integer(rate.denominator, 1)
       || (audio !== undefined && (!fields(audio, "sampleRate", "channels") || !integer(audio.sampleRate, 1)
         || (audio.channels !== 1 && audio.channels !== 2)))) {
@@ -921,7 +922,7 @@ function actionRequest(value: unknown): NleStudioActionRequest {
     || !fields(audio, "sampleRate", "channels", "format", "bitrateKbps")
     || !integer(audio.sampleRate, 1)
     || (audio.channels !== 1 && audio.channels !== 2)
-    || !validAudioFormats.includes(String(audio.format))
+    || !(HTML_AUDIO_FORMATS as readonly string[]).includes(String(audio.format))
     || (audio.bitrateKbps !== undefined && (!integer(audio.bitrateKbps, 32) || (audio.bitrateKbps as number) > 512))
     || (isStems && profile.buses !== undefined && (!Array.isArray(profile.buses) || !profile.buses.every(identity)))) {
     throw new Error("NLE Studio audio delivery Action fields are invalid.");

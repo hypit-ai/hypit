@@ -461,6 +461,17 @@ export const nleEn = {
   "timeline.transition.dragLeft": "Drag left edge to adjust transition duration",
   "timeline.transition.dragRight": "Drag right edge to adjust transition duration",
   "timeline.transition.resizeSymmetrically": "Resize transition symmetrically",
+  "timeline.crossfade.default": "Crossfade",
+  "timeline.crossfade.add": "Add audio crossfade",
+  "timeline.crossfade.dragLeft": "Drag left edge to adjust crossfade duration",
+  "timeline.crossfade.dragRight": "Drag right edge to adjust crossfade duration",
+  "timeline.crossfade.resizeSymmetrically": "Resize crossfade symmetrically",
+  "timeline.crossfade.curve": "Curve",
+  "timeline.crossfade.curve.equalPower": "Equal power",
+  "timeline.crossfade.curve.linear": "Linear",
+  "timeline.crossfade.duration": "Duration",
+  "timeline.crossfade.remove": "Remove crossfade",
+  "timeline.clip.addCrossfade": "Add crossfade",
 
   // Studio shell, monitor & review
   "studio.busyEditing": "Current edit is still committing; please wait.",

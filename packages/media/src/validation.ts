@@ -1,12 +1,26 @@
 import { assertLocalTemporalDomain, assertTemporalMap, compareExactTemporalValues } from "@hypit/temporal/algebra";
-import type {
-  MediaInspection,
-  MediaInterpretation,
-  MediaRational,
-  MediaStreamSelection,
-  MediaTimestamp,
-  PictureInterpretation,
+import {
+  PICTURE_ALPHA_MODES,
+  PICTURE_BIT_DEPTHS,
+  PICTURE_COLOR_MATRICES,
+  PICTURE_COLOR_PRIMARIES,
+  PICTURE_COLOR_RANGES,
+  PICTURE_COLOR_TRANSFERS,
+  type AudioMember,
+  type MediaInspection,
+  type MediaInterpretation,
+  type MediaRational,
+  type MediaStreamSelection,
+  type MediaTimestamp,
+  type PictureInterpretation,
 } from "./types.js";
+
+const validPrimaries = new Set<string>(PICTURE_COLOR_PRIMARIES);
+const validTransfers = new Set<string>(PICTURE_COLOR_TRANSFERS);
+const validMatrices = new Set<string>(PICTURE_COLOR_MATRICES);
+const validRanges = new Set<string>(PICTURE_COLOR_RANGES);
+const validBitDepths = new Set<number>(PICTURE_BIT_DEPTHS);
+const validAlphaModes = new Set<string>(PICTURE_ALPHA_MODES);
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -36,12 +50,21 @@ function verifyTimestamp(value: unknown, subject: string): asserts value is Medi
 
 export function verifyPictureInterpretation(value: unknown, subject = "PictureInterpretation"): asserts value is PictureInterpretation {
   const picture = object(value, subject) as unknown as PictureInterpretation;
-  const image = picture.colorPrimaries === "bt709" && picture.colorTransfer === "srgb"
-    && picture.colorMatrix === "rgb" && picture.colorRange === "full" && picture.bitDepth === 8;
-  const video = picture.colorPrimaries === "bt709" && (picture.colorTransfer === "bt709" || picture.colorTransfer === "srgb")
-    && (picture.colorMatrix === "bt709" || picture.colorMatrix === "bt601") && (picture.colorRange === "limited" || picture.colorRange === "full") && picture.bitDepth === 8;
-  assert(image || video, `${subject} is not an implemented SDR picture interpretation.`);
-  assert(picture.alphaMode === "opaque" || picture.alphaMode === "straight", `${subject}.alphaMode is unsupported.`);
+  assert(typeof picture.colorPrimaries === "string" && validPrimaries.has(picture.colorPrimaries),
+    `${subject}.colorPrimaries (${String(picture.colorPrimaries)}) is unsupported.`);
+  assert(typeof picture.colorTransfer === "string" && validTransfers.has(picture.colorTransfer),
+    `${subject}.colorTransfer (${String(picture.colorTransfer)}) is unsupported.`);
+  assert(typeof picture.colorMatrix === "string" && validMatrices.has(picture.colorMatrix),
+    `${subject}.colorMatrix (${String(picture.colorMatrix)}) is unsupported.`);
+  assert(typeof picture.colorRange === "string" && validRanges.has(picture.colorRange),
+    `${subject}.colorRange (${String(picture.colorRange)}) is unsupported.`);
+  assert(typeof picture.bitDepth === "number" && validBitDepths.has(picture.bitDepth),
+    `${subject}.bitDepth (${String(picture.bitDepth)}) is unsupported.`);
+  if (picture.colorMatrix === "rgb") {
+    assert(picture.colorRange === "full", `${subject} RGB matrix requires full colorRange.`);
+  }
+  assert(typeof picture.alphaMode === "string" && validAlphaModes.has(picture.alphaMode),
+    `${subject}.alphaMode (${String(picture.alphaMode)}) is unsupported.`);
 }
 
 export function verifyMediaInspection(value: unknown): asserts value is MediaInspection {
@@ -71,6 +94,9 @@ export function verifyMediaInspection(value: unknown): asserts value is MediaIns
       assert(stream.rotationDegrees === 0 || stream.rotationDegrees === 90
         || stream.rotationDegrees === 180 || stream.rotationDegrees === 270,
       `${subject}.rotationDegrees is invalid.`);
+      if (stream.averageFrameRate !== undefined) {
+        verifyRational(stream.averageFrameRate, `${subject}.averageFrameRate`);
+      }
       const picture = object(stream.picture, `${subject}.picture`);
       for (const key of ["colorPrimaries", "colorTransfer", "colorMatrix", "colorRange"]) {
         const tag = picture[key];
@@ -83,6 +109,8 @@ export function verifyMediaInspection(value: unknown): asserts value is MediaIns
       integer(stream.sampleRate, `${subject}.sampleRate`, true);
       integer(stream.channels, `${subject}.channels`, true);
       integer(stream.decodedSampleFrames, `${subject}.decodedSampleFrames`);
+      if (stream.language !== undefined) assert(typeof stream.language === "string", `${subject}.language is invalid.`);
+      if (stream.title !== undefined) assert(typeof stream.title === "string", `${subject}.title is invalid.`);
     } else {
       assert(stream.kind === "other" && typeof stream.codecType === "string", `${subject}.kind is invalid.`);
     }
@@ -99,6 +127,18 @@ export function verifyMediaStreamSelection(value: unknown): asserts value is Med
   if (item.pictureInterpretation !== undefined) verifyPictureInterpretation(item.pictureInterpretation);
 }
 
+function verifyAudioMember(member: unknown, domainId: string, subject: string): asserts member is AudioMember {
+  const item = object(member, subject) as unknown as AudioMember;
+  integer(item.streamIndex, `${subject}.streamIndex`);
+  assertLocalTemporalDomain(item.sourceDomain);
+  assertTemporalMap(item.map);
+  assert(item.map.stages[0]?.target.id === domainId, `${subject} map must begin at the media domain.`);
+  if (item.channels !== undefined) integer(item.channels, `${subject}.channels`, true);
+  if (item.sampleRate !== undefined) integer(item.sampleRate, `${subject}.sampleRate`, true);
+  if (item.language !== undefined) assert(typeof item.language === "string", `${subject}.language is invalid.`);
+  if (item.title !== undefined) assert(typeof item.title === "string", `${subject}.title is invalid.`);
+}
+
 export function verifyMediaInterpretation(value: unknown): asserts value is MediaInterpretation {
   const item = object(value, "MediaInterpretation") as MediaInterpretation;
   if (item.domain !== undefined) assertLocalTemporalDomain(item.domain);
@@ -110,20 +150,36 @@ export function verifyMediaInterpretation(value: unknown): asserts value is Medi
     integer(interpreted.codedWidth, "MediaInterpretation.picture.codedWidth", true);
     integer(interpreted.codedHeight, "MediaInterpretation.picture.codedHeight", true);
     verifyRational(interpreted.sampleAspectRatio, "MediaInterpretation.picture.sampleAspectRatio");
+    assert(interpreted.rotationDegrees === 0 || interpreted.rotationDegrees === 90
+      || interpreted.rotationDegrees === 180 || interpreted.rotationDegrees === 270,
+    "MediaInterpretation.picture.rotationDegrees is invalid.");
     verifyPictureInterpretation(interpreted.picture, "MediaInterpretation.picture.picture");
     if (picture.kind === "signal") {
       assert(item.domain !== undefined, "Signal picture requires a media domain.");
       assertLocalTemporalDomain(picture.sourceDomain);
       assertTemporalMap(picture.map);
       assert(picture.map.stages[0]?.target.id === item.domain.id, "Picture map must begin at the media domain.");
+      if (picture.averageFrameRate !== undefined) {
+        verifyRational(picture.averageFrameRate, "MediaInterpretation.picture.averageFrameRate");
+      }
     } else assert(picture.kind === "constant", "MediaInterpretation.picture.kind is invalid.");
   }
   if (item.audio !== undefined) {
     assert(item.domain !== undefined, "Audio requires a media domain.");
-    integer(item.audio.streamIndex, "MediaInterpretation.audio.streamIndex");
-    assertLocalTemporalDomain(item.audio.sourceDomain);
-    assertTemporalMap(item.audio.map);
-    assert(item.audio.map.stages[0]?.target.id === item.domain.id, "Audio map must begin at the media domain.");
+    verifyAudioMember(item.audio, item.domain.id, "MediaInterpretation.audio");
+  }
+  if (item.audioStreams !== undefined) {
+    assert(item.domain !== undefined, "MediaInterpretation.audioStreams requires a media domain.");
+    assert(Array.isArray(item.audioStreams) && item.audioStreams.length > 0, "MediaInterpretation.audioStreams must be a non-empty array.");
+    const seen = new Set<number>();
+    for (const [position, entry] of item.audioStreams.entries()) {
+      verifyAudioMember(entry, item.domain.id, `MediaInterpretation.audioStreams[${position}]`);
+      assert(!seen.has(entry.streamIndex), `MediaInterpretation.audioStreams repeats stream ${entry.streamIndex}.`);
+      seen.add(entry.streamIndex);
+    }
+    if (item.audio !== undefined) {
+      assert(seen.has(item.audio.streamIndex), "MediaInterpretation.audio must appear in MediaInterpretation.audioStreams.");
+    }
   }
   if (item.domain !== undefined) {
     assert(compareExactTemporalValues(item.domain.duration, { ticks: "0", timeBase: { numerator: 1, denominator: 1 } }) > 0,

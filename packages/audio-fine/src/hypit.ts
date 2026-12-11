@@ -74,22 +74,44 @@ const audioFilter = defineProcess({
         { value: "bandpass", label: msg("audio.filter.mode.bandpass", "Bandpass") },
       ],
     }),
-    frequency: p.number({ label: msg("audio.filter.frequency", "Frequency"), default: 120, min: 20, max: 18000, step: 10, unit: "Hz", slider: true }),
-    width: p.number({ label: msg("audio.filter.width", "Bandwidth"), default: 1200, min: 50, max: 10000, step: 50, unit: "Hz" }),
+    frequency: p.number({ label: msg("audio.filter.frequency", "Frequency"), default: 120, min: 20, max: 18000, step: 10, unit: "Hz", slider: true, animatable: true }),
+    width: p.number({ label: msg("audio.filter.width", "Bandwidth"), default: 1200, min: 50, max: 10000, step: 50, unit: "Hz", animatable: true }),
   },
   presets: [
     { id: "audio-highpass", title: msg("audio.filter.preset.highpass", "Low cut"), props: { mode: "highpass", frequency: 120, width: 1200 } },
     { id: "audio-lowpass", title: msg("audio.filter.preset.lowpass", "Muffled"), props: { mode: "lowpass", frequency: 1200, width: 1200 } },
     { id: "audio-telephone", title: msg("audio.filter.preset.telephone", "Telephone"), props: { mode: "bandpass", frequency: 1400, width: 1800 } },
   ],
-  render: ({ props }) => {
+  render: ({ props, animated }) => {
+    const fInit = clamp(props.frequency, 20, 18000);
+    const wInit = clamp(props.width, 50, 10000);
+    const animFreq = animated.has("frequency");
+    const animWidth = props.mode === "bandpass" && animated.has("width");
+    if (animFreq || animWidth) {
+      const cmds: string[] = [];
+      if (animFreq) {
+        const fExpr = animated.audioExpression("frequency", fInit, { target: "sendcmd" });
+        cmds.push(`0-1000000 [expr] ${props.mode}@{{instance}} f clip(${fExpr}\\\\,20\\\\,18000)`);
+      }
+      if (animWidth) {
+        const wExpr = animated.audioExpression("width", wInit, { target: "sendcmd" });
+        cmds.push(`0-1000000 [expr] bandpass@{{instance}} w clip(${wExpr}\\\\,50\\\\,10000)`);
+      }
+      const baseFilter = props.mode === "bandpass"
+        ? `bandpass@{{instance}}=f=${fInit}:width_type=h:w=${wInit}`
+        : `${props.mode}@{{instance}}=f=${fInit}`;
+      return {
+        controls: ["time"],
+        filter: `{{input:signal}}asendcmd=c='${cmds.join(";")}',${baseFilter}{{output}}`,
+      };
+    }
     if (props.mode === "lowpass") {
-      return { controls: [], filter: `{{input:signal}}lowpass=f=${props.frequency}{{output}}` };
+      return { controls: [], filter: `{{input:signal}}lowpass=f=${fInit}{{output}}` };
     }
     if (props.mode === "bandpass") {
-      return { controls: [], filter: `{{input:signal}}bandpass=f=${props.frequency}:width_type=h:w=${props.width}{{output}}` };
+      return { controls: [], filter: `{{input:signal}}bandpass=f=${fInit}:width_type=h:w=${wInit}{{output}}` };
     }
-    return { controls: [], filter: `{{input:signal}}highpass=f=${props.frequency}{{output}}` };
+    return { controls: [], filter: `{{input:signal}}highpass=f=${fInit}{{output}}` };
   },
 });
 
@@ -106,15 +128,16 @@ const audioReverb = defineProcess({
     size: p.number({ label: msg("audio.reverb.size", "Room size"), default: 45, min: 10, max: 100, step: 1, unit: "%", slider: true }),
     decay: p.number({ label: msg("audio.reverb.decay", "Decay"), default: 45, min: 10, max: 90, step: 1, unit: "%", slider: true }),
     damping: p.number({ label: msg("audio.reverb.damping", "Damping"), default: 6000, min: 1000, max: 16000, step: 250, unit: "Hz", slider: true }),
-    mix: p.number({ label: msg("audio.reverb.mix", "Mix"), default: 30, min: 0, max: 100, step: 1, unit: "%", slider: true }),
+    mix: p.number({ label: msg("audio.reverb.mix", "Mix"), default: 30, min: 0, max: 100, step: 1, unit: "%", slider: true, animatable: true }),
   },
   presets: [
     { id: "audio-reverb-room", title: msg("audio.reverb.preset.room", "Room Reverb"), props: { size: 35, decay: 38, damping: 7500, mix: 24 } },
     { id: "audio-reverb-hall", title: msg("audio.reverb.preset.hall", "Hall Reverb"), props: { size: 78, decay: 68, damping: 4800, mix: 36 } },
     { id: "audio-reverb-aux", title: msg("audio.reverb.preset.aux", "Aux Reverb (100% Wet)"), props: { size: 62, decay: 58, damping: 5500, mix: 100 } },
   ],
-  render: ({ props }) => {
-    if (props.mix <= 0) {
+  render: ({ props, animated }) => {
+    const animMix = animated.has("mix");
+    if (!animMix && props.mix <= 0) {
       return { controls: [], filter: "{{input:signal}}anull{{output}}" };
     }
     const scale = props.size / 50;
@@ -131,6 +154,15 @@ const audioReverb = defineProcess({
     const g4 = (0.48 * df).toFixed(3);
     const g5 = (0.31 * df).toFixed(3);
     const wetChain = `adelay=${preDelay}:all=1,aecho=0.75:0.78:${d1}|${d2}|${d3}:${g1}|${g2}|${g3},aecho=0.65:0.72:${d4}|${d5}:${g4}|${g5},lowpass=f=${props.damping}`;
+    if (animMix) {
+      const mixExpr = animated.audioExpression("mix", props.mix);
+      const wetExpr = `clip((${mixExpr})/100\\,0\\,1)`;
+      const dryExpr = `(1-clip((${mixExpr})/100\\,0\\,1))`;
+      return {
+        controls: ["time"],
+        filter: `{{input:signal}}asplit=2{{local:dry_in}}{{local:wet_in}};{{local:dry_in}}volume='${dryExpr}':eval=frame{{local:dry}};{{local:wet_in}}${wetChain},volume='${wetExpr}':eval=frame{{local:wet}};{{local:dry}}{{local:wet}}amix=inputs=2:duration=longest:dropout_transition=0:normalize=0{{output}}`,
+      };
+    }
     if (props.mix >= 100) {
       return { controls: [], filter: `{{input:signal}}${wetChain}{{output}}` };
     }
@@ -282,6 +314,222 @@ const audioLoudness = defineProcess({
   }),
 });
 
+const channelMapModeValue: Readonly<Record<string, string>> = {
+  stereo: "lr>lr",
+  "fill-left": "lr>ll",
+  "fill-right": "lr>rr",
+  mono: "lr>l+r",
+  swap: "lr>rl",
+};
+
+const audioChannelMap = defineProcess({
+  id: "channel-map",
+  title: msg("audio.channelMap.title", "Channel Map"),
+  medium: "audio",
+  scopes: ["item", "track", "bus"],
+  processTiming: false,
+  props: {
+    mode: p.select({
+      label: msg("audio.channelMap.mode", "Routing"),
+      default: "stereo",
+      options: [
+        { value: "stereo", label: msg("audio.channelMap.mode.stereo", "Normal (L/R)") },
+        { value: "fill-left", label: msg("audio.channelMap.mode.fillLeft", "Fill Left to Both") },
+        { value: "fill-right", label: msg("audio.channelMap.mode.fillRight", "Fill Right to Both") },
+        { value: "mono", label: msg("audio.channelMap.mode.mono", "Stereo to Mono") },
+        { value: "swap", label: msg("audio.channelMap.mode.swap", "Swap L/R") },
+      ],
+    }),
+    invertLeft: p.boolean({ label: msg("audio.channelMap.invertLeft", "Phase invert L"), default: false }),
+    invertRight: p.boolean({ label: msg("audio.channelMap.invertRight", "Phase invert R"), default: false }),
+    width: p.number({ label: msg("audio.channelMap.width", "Stereo width"), default: 100, min: 0, max: 200, step: 5, unit: "%", slider: true, animatable: true }),
+  },
+  presets: [
+    { id: "audio-channel-fill-left", title: msg("audio.channelMap.preset.fillLeft", "Fill Left to Both"), props: { mode: "fill-left", invertLeft: false, invertRight: false, width: 100 } },
+    { id: "audio-channel-fill-right", title: msg("audio.channelMap.preset.fillRight", "Fill Right to Both"), props: { mode: "fill-right", invertLeft: false, invertRight: false, width: 100 } },
+    { id: "audio-channel-mono", title: msg("audio.channelMap.preset.mono", "Mono Sum"), props: { mode: "mono", invertLeft: false, invertRight: false, width: 100 } },
+    { id: "audio-channel-swap", title: msg("audio.channelMap.preset.swap", "Swap L/R"), props: { mode: "swap", invertLeft: false, invertRight: false, width: 100 } },
+    { id: "audio-channel-wide", title: msg("audio.channelMap.preset.wide", "Wide Stereo"), props: { mode: "stereo", invertLeft: false, invertRight: false, width: 150 } },
+  ],
+  render: ({ props, animated }) => {
+    const animWidth = animated.has("width");
+    if (!animWidth && props.mode === "stereo" && !props.invertLeft && !props.invertRight && props.width === 100) {
+      return { controls: [], filter: "{{input:signal}}anull{{output}}" };
+    }
+    const mode = channelMapModeValue[props.mode] ?? "lr>lr";
+    const phasel = props.invertLeft ? 1 : 0;
+    const phaser = props.invertRight ? 1 : 0;
+    const baseInit = clamp(props.width / 100 - 1, -1, 1);
+    if (animWidth) {
+      const wExpr = animated.audioExpression("width", props.width, { target: "sendcmd" });
+      const cmd = `0-1000000 [expr] stereotools@{{instance}} base clip((${wExpr})/100-1\\\\,-1\\\\,1)`;
+      return {
+        controls: ["time"],
+        filter: `{{input:signal}}aformat=channel_layouts=stereo,asendcmd=c='${cmd}',stereotools@{{instance}}=mode=${mode}:phasel=${phasel}:phaser=${phaser}:base=${baseInit.toFixed(4)}{{output}}`,
+      };
+    }
+    return {
+      controls: [],
+      filter: `{{input:signal}}aformat=channel_layouts=stereo,stereotools=mode=${mode}:phasel=${phasel}:phaser=${phaser}:base=${baseInit.toFixed(4)}{{output}}`,
+    };
+  },
+});
+
+const audioDeesser = defineProcess({
+  id: "deesser",
+  title: msg("audio.deesser.title", "De-esser"),
+  medium: "audio",
+  scopes: ["item", "track", "bus"],
+  processTiming: false,
+  props: {
+    intensity: p.number({ label: msg("audio.deesser.intensity", "Intensity"), default: 50, min: 0, max: 100, step: 1, unit: "%", slider: true }),
+    maxReduction: p.number({ label: msg("audio.deesser.maxReduction", "Max reduction"), default: 50, min: 0, max: 100, step: 1, unit: "%", slider: true }),
+    frequency: p.number({ label: msg("audio.deesser.frequency", "Band focus"), default: 50, min: 0, max: 100, step: 1, unit: "%", slider: true }),
+    listenSibilance: p.boolean({ label: msg("audio.deesser.listen", "Listen sibilance"), default: false }),
+  },
+  presets: [
+    { id: "audio-deesser-gentle", title: msg("audio.deesser.preset.gentle", "Gentle Vocal De-ess"), props: { intensity: 40, maxReduction: 45, frequency: 50, listenSibilance: false } },
+    { id: "audio-deesser-strong", title: msg("audio.deesser.preset.strong", "Strong Sibilance Cut"), props: { intensity: 75, maxReduction: 75, frequency: 55, listenSibilance: false } },
+  ],
+  render: ({ props }) => {
+    if (props.intensity <= 0 && !props.listenSibilance) {
+      return { controls: [], filter: "{{input:signal}}anull{{output}}" };
+    }
+    const i = clamp(props.intensity / 100, 0, 1).toFixed(4);
+    const m = clamp(props.maxReduction / 100, 0, 1).toFixed(4);
+    const f = clamp(props.frequency / 100, 0, 1).toFixed(4);
+    const s = props.listenSibilance ? "e" : "o";
+    return {
+      controls: [],
+      filter: `{{input:signal}}deesser=i=${i}:m=${m}:f=${f}:s=${s}{{output}}`,
+    };
+  },
+});
+
+const audioDelay = defineProcess({
+  id: "delay",
+  title: msg("audio.delay.title", "Delay"),
+  medium: "audio",
+  scopes: ["item", "track", "bus"],
+  processTiming: false,
+  props: {
+    timeMs: p.number({ label: msg("audio.delay.time", "Delay time"), default: 250, min: 20, max: 2000, step: 10, unit: "ms", slider: true }),
+    feedback: p.number({ label: msg("audio.delay.feedback", "Feedback"), default: 35, min: 0, max: 85, step: 1, unit: "%", slider: true }),
+    dampingHz: p.number({ label: msg("audio.delay.damping", "Tone damping"), default: 5500, min: 800, max: 16000, step: 100, unit: "Hz", slider: true }),
+    pingPong: p.boolean({ label: msg("audio.delay.pingPong", "Ping-pong stereo"), default: false }),
+    mix: p.number({ label: msg("audio.delay.mix", "Mix"), default: 25, min: 0, max: 100, step: 1, unit: "%", slider: true, animatable: true }),
+  },
+  presets: [
+    { id: "audio-delay-slapback", title: msg("audio.delay.preset.slapback", "Slapback (110 ms)"), props: { timeMs: 110, feedback: 15, dampingHz: 6000, pingPong: false, mix: 24 } },
+    { id: "audio-delay-echo", title: msg("audio.delay.preset.echo", "Echo (250 ms)"), props: { timeMs: 250, feedback: 40, dampingHz: 5000, pingPong: false, mix: 28 } },
+    { id: "audio-delay-pingpong", title: msg("audio.delay.preset.pingPong", "Ping-Pong (320 ms)"), props: { timeMs: 320, feedback: 45, dampingHz: 4800, pingPong: true, mix: 30 } },
+  ],
+  render: ({ props, animated }) => {
+    const animMix = animated.has("mix");
+    if (!animMix && props.mix <= 0) {
+      return { controls: [], filter: "{{input:signal}}anull{{output}}" };
+    }
+    const timeMs = Math.round(clamp(props.timeMs, 20, 2000));
+    const fb = clamp(props.feedback / 100, 0, 0.85);
+    const damping = clamp(props.dampingHz, 800, 16000);
+    const wetStages: string[] = [];
+    if (props.pingPong) {
+      // Mono-sum then alternate L (1T, 3T, 5T...) and R (2T, 4T, 6T...) with exact geometric decay.
+      const rightHalf = (Math.max(0.05, fb) * 0.5).toFixed(4);
+      wetStages.push(`aformat=channel_layouts=stereo`, `pan=stereo|c0=0.5*c0+0.5*c1|c1=${rightHalf}*c0+${rightHalf}*c1`);
+      wetStages.push(`adelay=${timeMs}|${timeMs * 2}`);
+      const delays: number[] = [];
+      const decays: string[] = [];
+      let gain = fb * fb;
+      for (let step = 1; step <= 4 && gain >= 0.02; step += 1) {
+        delays.push(timeMs * 2 * step);
+        decays.push(gain.toFixed(4));
+        gain *= fb * fb;
+      }
+      if (delays.length > 0) {
+        wetStages.push(`aecho=1.0:1.0:${delays.join("|")}:${decays.join("|")}`);
+      }
+    } else {
+      wetStages.push(`adelay=${timeMs}:all=1`);
+      const delays: number[] = [];
+      const decays: string[] = [];
+      let gain = fb;
+      for (let step = 1; step <= 6 && gain >= 0.02; step += 1) {
+        delays.push(timeMs * step);
+        decays.push(gain.toFixed(4));
+        gain *= fb;
+      }
+      if (delays.length > 0) {
+        wetStages.push(`aecho=1.0:1.0:${delays.join("|")}:${decays.join("|")}`);
+      }
+    }
+    if (damping < 16000) wetStages.push(`lowpass=f=${damping}`);
+    const wetChain = wetStages.join(",");
+    if (animMix) {
+      const mixExpr = animated.audioExpression("mix", props.mix);
+      const wetExpr = `clip((${mixExpr})/100\\,0\\,1)`;
+      const dryExpr = `(1-clip((${mixExpr})/100\\,0\\,1))`;
+      return {
+        controls: ["time"],
+        filter: `{{input:signal}}asplit=2{{local:dry_in}}{{local:wet_in}};{{local:dry_in}}volume='${dryExpr}':eval=frame{{local:dry}};{{local:wet_in}}${wetChain},volume='${wetExpr}':eval=frame{{local:wet}};{{local:dry}}{{local:wet}}amix=inputs=2:duration=longest:dropout_transition=0:normalize=0{{output}}`,
+      };
+    }
+    if (props.mix >= 100) {
+      return { controls: [], filter: `{{input:signal}}${wetChain}{{output}}` };
+    }
+    const wet = (props.mix / 100).toFixed(4);
+    const dry = (1 - props.mix / 100).toFixed(4);
+    return {
+      controls: [],
+      filter: `{{input:signal}}asplit=2{{local:dry_in}}{{local:wet_in}};{{local:dry_in}}volume=${dry}{{local:dry}};{{local:wet_in}}${wetChain},volume=${wet}{{local:wet}};{{local:dry}}{{local:wet}}amix=inputs=2:duration=longest:dropout_transition=0:normalize=0{{output}}`,
+    };
+  },
+});
+
+function atempoChain(factor: number): string {
+  const filters: string[] = [];
+  let remaining = factor;
+  while (remaining > 2) {
+    filters.push("atempo=2");
+    remaining /= 2;
+  }
+  while (remaining < 0.5) {
+    filters.push("atempo=0.5");
+    remaining /= 0.5;
+  }
+  filters.push(`atempo=${remaining.toFixed(6)}`);
+  return filters.join(",");
+}
+
+const audioPitch = defineProcess({
+  id: "pitch",
+  title: msg("audio.pitch.title", "Pitch Shift"),
+  medium: "audio",
+  scopes: ["item", "track", "bus"],
+  processTiming: false,
+  props: {
+    semitones: p.number({ label: msg("audio.pitch.semitones", "Semitones"), default: 0, min: -12, max: 12, step: 0.5, unit: "st", slider: true }),
+    cents: p.number({ label: msg("audio.pitch.cents", "Fine tune"), default: 0, min: -50, max: 50, step: 1, unit: "ct", slider: true }),
+  },
+  presets: [
+    { id: "audio-pitch-deep", title: msg("audio.pitch.preset.deep", "Deep Voice (-4 st)"), props: { semitones: -4, cents: 0 } },
+    { id: "audio-pitch-bright", title: msg("audio.pitch.preset.bright", "Bright Voice (+3 st)"), props: { semitones: 3, cents: 0 } },
+    { id: "audio-pitch-octave-down", title: msg("audio.pitch.preset.octaveDown", "Octave Down (-12 st)"), props: { semitones: -12, cents: 0 } },
+    { id: "audio-pitch-octave-up", title: msg("audio.pitch.preset.octaveUp", "Octave Up (+12 st)"), props: { semitones: 12, cents: 0 } },
+  ],
+  render: ({ props }) => {
+    const totalSemitones = clamp(props.semitones + props.cents / 100, -12.5, 12.5);
+    if (Math.abs(totalSemitones) < 1e-4) {
+      return { controls: [], filter: "{{input:signal}}anull{{output}}" };
+    }
+    const ratio = 2 ** (totalSemitones / 12);
+    return {
+      controls: [],
+      filter: `{{input:signal}}asetrate={{sampleRate}}*${ratio.toFixed(6)},aresample={{sampleRate}},${atempoChain(1 / ratio)}{{output}}`,
+    };
+  },
+});
+
 export const hypitPackage = definePack({
   package: "@hypit/audio-fine",
   localization: audioFineLocalization,
@@ -295,5 +543,9 @@ export const hypitPackage = definePack({
     audioLimiter,
     audioDenoise,
     audioLoudness,
+    audioChannelMap,
+    audioDeesser,
+    audioDelay,
+    audioPitch,
   ],
 });

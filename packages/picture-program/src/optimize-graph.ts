@@ -352,7 +352,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         payload = ["remap", node.reference, spans[id], node.matrix, computeSubtreeSig(node.input)];
         break;
       case "image":
-        payload = ["image", node.reference, spans[id], artifactByUrl.get(node.url) ?? node.url];
+        payload = ["image", node.reference, spans[id], artifactByUrl.get(node.url) ?? node.url, node.picture ?? null];
         break;
       case "video": {
         const src = videoById.get(node.sourceId);

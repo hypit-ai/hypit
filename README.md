@@ -16,17 +16,17 @@ TSX author program / Canvas -> NLE Project (timeline.svml) -> PictureProgram + A
 ## Workspace architecture (17 packages + `@hypit/hypit` CLI)
 
 - `@hypit/temporal` — exact rational temporal domains, rates and algebra (`./algebra`).
-- `@hypit/media` — media interpretation, `.media.json` Media Assets (`./asset`), and generalized Project Asset Service (`./asset/service`, indexing `assets/` for AV media, `.cube` LUTs, fonts, Lottie, 3D models & data).
+- `@hypit/media` — media interpretation (`averageFrameRate`, 10-bit/HDR/P3/Log/premultiplied/multi-audio streams, analytical CST), `.media.json` Media Assets (`./asset`), and generalized Project Asset Service (`./asset/service`, indexing `assets/` for AV media, `.cube` LUTs, fonts, Lottie, 3D models & data, plus non-temporal `asset.reinterpret` and playable renditions).
 - `@hypit/execution` — data-driven Capability Catalog (JSON model descriptors), protocols (`./protocol`), durable Capability Invocations and Publications.
 - `@hypit/provider-hypihub` — HypiHub Provider Endpoint and credential integration.
 - `@hypit/project` — Project Boundary (`hypit.project.json`), zero-`node_modules/` `ProjectComponentService` (`components/`), package environment, unified Error envelope, and project comments (`./comments`).
 - `@hypit/picture-program` — picture, audio (`./audio`), and video (`./video`) terminal programme IR and GPU compositor runtime.
 - `@hypit/render-local` — local Chromium (`./chromium`) and Electron (`./electron`) capture, FFmpeg video delivery (`./video`), and local media probing/proxy encoding (`./media`).
-- `@hypit/application` — single-engine `ApplicationHost` (UDS/HTTP/WS, handover, settings, per-Surface sessions, Global Library Virtual Page Table, template materialization, embedded local Execution Environment).
+- `@hypit/application` — single-engine `ApplicationHost` (UDS/HTTP/WS, handover, settings, per-Surface sessions, Global Library distribution cache & project adopter, embedded local Execution Environment).
 - `@hypit/canvas` — Canvas recipe graph (`canvas.json`) and interactive Canvas Product Session (`./session`).
 - `@hypit/nle` — durable SVML composition, Editing Surface (`./surface`), unified authoring SDK (`./sdk`), TSX authoring (`./authoring`), delivery compiler (`./delivery`), and interactive NLE Product Session + preview cache (`./session`).
 - `@hypit/studio` — unified browser SPA (`/new-tab`, `/projects/:projectId/{canvas,timeline,comments}`, `/settings`) with a single Vite build and shared design tokens.
-- `@hypit/text-fine`, `@hypit/picture-elements`, `@hypit/color-fine`, `@hypit/motion-fine`, `@hypit/audio-fine` — 5 bundled official baseline packages covering typography & full timed captions, Hypit logo stickers & parametric shapes, unified color grading (`grade` + LUT), spatial styles / clip animations / pure-adjust effects / transitions, and audio fades / gain / tone filters / sidechain ducking / crossfade transitions.
+- `@hypit/text-fine`, `@hypit/picture-elements`, `@hypit/color-fine`, `@hypit/motion-fine`, `@hypit/audio-fine` — 5 bundled official baseline packages covering typography & full timed captions, Hypit logo stickers & parametric shapes (`path` morphing / `Trim Paths` / `Repeater`), unified color grading (`grade` + LUT), spatial styles / layer masks / clip animations / pure-adjust effects / Picture transitions, and audio mixing DSP (`gain`, `filter`, `eq`, `channel-map`, `compressor`, `limiter`, `deesser`, `reverb`, `delay`, `pitch`, `denoise`, `loudness`, sidechain `duck`; clip/track/bus volume automation and cut crossfades are first-class NLE `<audio>` primitives).
 - `@hypit/ranking-board` — standalone official Global Library component package (`tier-board`) demonstrating variable-length `p.list` entries, per-row media binding, conditional `p.variant` timings, and configurable showcase fly-in geometry (preserving `src/` for COW Eject).
 - `@hypit/hypit` — root CLI (`hypit`) and default local Engine distribution.
 

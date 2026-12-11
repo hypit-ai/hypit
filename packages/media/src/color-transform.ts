@@ -1,0 +1,394 @@
+import type {
+  PictureColorPrimaries,
+  PictureColorTransfer,
+  PictureInterpretation,
+} from "./types.js";
+
+type Mat3Rows = readonly [
+  readonly [number, number, number],
+  readonly [number, number, number],
+  readonly [number, number, number],
+];
+
+/** Numeric transfer IDs shared between TypeScript CST and WebGL2 `videoNormProg`. */
+export const PICTURE_CST_TRANSFER_ID: Readonly<Record<PictureColorTransfer, number>> = {
+  srgb: 0,
+  bt709: 1,
+  "arib-std-b67": 2,
+  smpte2084: 3,
+  "apple-log": 4,
+  "s-log3": 5,
+  "d-log-m": 6,
+  "c-log3": 7,
+};
+
+/** Exact CIE 1931 D65 3x3 linear RGB gamut matrices mapping source primaries into Rec.709 / sRGB. */
+const PRIMARIES_TO_BT709_ROWS: Readonly<Record<PictureColorPrimaries, Mat3Rows>> = {
+  bt709: [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ],
+  smpte432: [
+    [1.2249402, -0.2249402, 0.0],
+    [-0.042057, 1.042057, 0.0],
+    [-0.0196376, -0.078636, 1.0982736],
+  ],
+  bt2020: [
+    [1.660491, -0.5876411, -0.0728499],
+    [-0.1245505, 1.1328999, -0.0083494],
+    [-0.0181508, -0.1005789, 1.1187297],
+  ],
+  "s-gamut3-cine": [
+    [1.6269474, -0.5401385, -0.0868089],
+    [-0.1785155, 1.4179409, -0.2394254],
+    [-0.0444361, -0.19592, 1.2403561],
+  ],
+  "d-gamut": [
+    [1.6747231, -0.579789, -0.0949341],
+    [-0.0980877, 1.3339837, -0.235896],
+    [-0.0409671, -0.2429838, 1.2839509],
+  ],
+  "cinema-gamut": [
+    [1.9238613, -0.7987607, -0.1251006],
+    [-0.2043108, 1.4958985, -0.2915877],
+    [-0.023685, -0.420127, 1.443812],
+  ],
+};
+
+/** True when a picture requires a color space or transfer transform to reach working SDR BT.709/sRGB. */
+export function pictureNeedsColorSpaceTransform(
+  picture: Pick<PictureInterpretation, "colorPrimaries" | "colorTransfer">,
+): boolean {
+  return picture.colorPrimaries !== "bt709"
+    || (picture.colorTransfer !== "bt709" && picture.colorTransfer !== "srgb");
+}
+
+/** True when a picture transfer encodes HDR or scene-linear camera Log requiring highlight roll-off to SDR. */
+export function pictureTransferNeedsToneMap(transfer: PictureColorTransfer): boolean {
+  return transfer !== "bt709" && transfer !== "srgb";
+}
+
+/** True when a video stream must decode via host FFmpeg rather than raw 8-bit browser WebCodecs. */
+export function pictureRequiresHostDecode(
+  picture: Pick<PictureInterpretation, "alphaMode" | "bitDepth" | "colorTransfer">,
+): boolean {
+  return picture.alphaMode !== "opaque"
+    || picture.bitDepth > 8
+    || picture.colorTransfer === "arib-std-b67"
+    || picture.colorTransfer === "smpte2084";
+}
+
+/** Stable identifier for caching generated `.cube` CST tables on disk. */
+export function pictureColorTransformKey(
+  primaries: PictureColorPrimaries,
+  transfer: PictureColorTransfer,
+): string {
+  return `cst-v1_${primaries}_${transfer}`;
+}
+
+/** Column-major 9-element matrix for WebGL2 `uniformMatrix3fv(..., false, ...)`. */
+export function picturePrimariesToBt709ColumnMajor(primaries: PictureColorPrimaries): readonly number[] {
+  const m = PRIMARIES_TO_BT709_ROWS[primaries];
+  return [
+    m[0][0], m[1][0], m[2][0],
+    m[0][1], m[1][1], m[2][1],
+    m[0][2], m[1][2], m[2][2],
+  ];
+}
+
+function clamp01(value: number): number {
+  return value <= 0 ? 0 : value >= 1 ? 1 : value;
+}
+
+function decodeSrgbChannel(v: number): number {
+  const x = clamp01(v);
+  return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+}
+
+function encodeSrgbChannel(v: number): number {
+  const x = clamp01(v);
+  return x <= 0.0031308 ? x * 12.92 : 1.055 * (x ** (1 / 2.4)) - 0.055;
+}
+
+function decodeBt709Channel(v: number): number {
+  const x = clamp01(v);
+  return x < 0.081 ? x / 4.5 : ((x + 0.099) / 1.099) ** (1 / 0.45);
+}
+
+function decodeHlgInvOetf(v: number): number {
+  const x = clamp01(v);
+  const a = 0.17883277;
+  const b = 0.28466892;
+  const c = 0.55991073;
+  return x <= 0.5 ? (x * x) / 3.0 : (Math.exp((x - c) / a) + b) / 12.0;
+}
+
+function decodePqChannel(v: number): number {
+  const x = clamp01(v);
+  const m1 = 0.1593017578125;
+  const m2 = 78.84375;
+  const c1 = 0.8359375;
+  const c2 = 18.8515625;
+  const c3 = 18.6875;
+  const vp = x ** (1 / m2);
+  const num = Math.max(vp - c1, 0);
+  const den = Math.max(c2 - c3 * vp, 1e-6);
+  // Normalize ITU-R BT.2408 diffuse white (203 nits) to SDR linear 1.0.
+  return (10000.0 * ((num / den) ** (1 / m1))) / 203.0;
+}
+
+function decodeAppleLogChannel(v: number): number {
+  const x = clamp01(v);
+  const r0 = -0.05641088;
+  const c = 47.28711236;
+  const beta = 0.00964052;
+  const gamma = 0.08550479;
+  const delta = 0.69336945;
+  const pt = 0.20820686; // c * (0.01 - r0)^2
+  const lin = x >= pt ? (2 ** ((x - delta) / gamma)) - beta : x > 0 ? Math.sqrt(x / c) + r0 : r0;
+  return Math.max(0, lin);
+}
+
+function decodeSLog3Channel(v: number): number {
+  const x = clamp01(v) * 1023.0;
+  const cut = 171.2102946929;
+  const lin = x >= cut
+    ? (10 ** ((x - 420.0) / 261.5)) * 0.19 - 0.01
+    : ((x - 95.0) * 0.01125) / (cut - 95.0);
+  return Math.max(0, lin);
+}
+
+function decodeDLogMChannel(v: number): number {
+  const x = clamp01(v);
+  const cut = 0.14;
+  // Smooth DJI D-Log M scene-linear inverse placing 18% mid-grey around ~0.398.
+  const lin = x >= cut
+    ? (10 ** ((x - 0.398) / 0.256)) * 0.18 - 0.009
+    : Math.max(0, (x - 0.073) * 0.125);
+  return Math.max(0, lin);
+}
+
+function decodeCLog3Channel(v: number): number {
+  const x = clamp01(v);
+  const lin = x >= 0.15277891
+    ? ((10 ** ((x - 0.12783901) / 0.36726845)) - 1.0) / 14.98325
+    : x <= 0.097465473
+      ? -(((10 ** ((0.12783901 - x) / 0.36726845)) - 1.0) / 14.98325)
+      : (x - 0.12512219) / 1.9754798;
+  return Math.max(0, lin);
+}
+
+function decodeTransferRgb(
+  r: number,
+  g: number,
+  b: number,
+  transfer: PictureColorTransfer,
+): [number, number, number] {
+  switch (transfer) {
+    case "srgb":
+      return [decodeSrgbChannel(r), decodeSrgbChannel(g), decodeSrgbChannel(b)];
+    case "bt709":
+      return [decodeBt709Channel(r), decodeBt709Channel(g), decodeBt709Channel(b)];
+    case "arib-std-b67": {
+      const er = decodeHlgInvOetf(r);
+      const eg = decodeHlgInvOetf(g);
+      const eb = decodeHlgInvOetf(b);
+      // BT.2100 HLG OOTF (gamma = 1.2) scaled so BT.2408 75% HLG reference white lands near SDR linear ~0.81.
+      const ys = 0.2627 * er + 0.6780 * eg + 0.0593 * eb;
+      const gain = 4.0 * (Math.max(ys, 1e-6) ** 0.2);
+      return [er * gain, eg * gain, eb * gain];
+    }
+    case "smpte2084":
+      return [decodePqChannel(r), decodePqChannel(g), decodePqChannel(b)];
+    case "apple-log":
+      return [decodeAppleLogChannel(r), decodeAppleLogChannel(g), decodeAppleLogChannel(b)];
+    case "s-log3":
+      return [decodeSLog3Channel(r), decodeSLog3Channel(g), decodeSLog3Channel(b)];
+    case "d-log-m":
+      return [decodeDLogMChannel(r), decodeDLogMChannel(g), decodeDLogMChannel(b)];
+    case "c-log3":
+      return [decodeCLog3Channel(r), decodeCLog3Channel(g), decodeCLog3Channel(b)];
+  }
+}
+
+/**
+ * Single authoritative analytical CST: converts normalized source RGB in `(primaries, transfer)`
+ * into display-ready SDR BT.709 / sRGB in `[0, 1]`.
+ */
+export function transformPictureColorToSdrBt709(
+  r: number,
+  g: number,
+  b: number,
+  primaries: PictureColorPrimaries,
+  transfer: PictureColorTransfer,
+): readonly [number, number, number] {
+  if (!pictureNeedsColorSpaceTransform({ colorPrimaries: primaries, colorTransfer: transfer })) {
+    return [clamp01(r), clamp01(g), clamp01(b)];
+  }
+  const [lr, lg, lb] = decodeTransferRgb(r, g, b, transfer);
+  const m = PRIMARIES_TO_BT709_ROWS[primaries];
+  let br = m[0][0] * lr + m[0][1] * lg + m[0][2] * lb;
+  let bg = m[1][0] * lr + m[1][1] * lg + m[1][2] * lb;
+  let bb = m[2][0] * lr + m[2][1] * lg + m[2][2] * lb;
+
+  const y = Math.max(0, 0.2126 * br + 0.7152 * bg + 0.0722 * bb);
+  if (pictureTransferNeedsToneMap(transfer)) {
+    const knee = 0.75;
+    if (y > knee) {
+      const t = (y - knee) / (1.0 - knee);
+      const yOut = knee + (1.0 - knee) * (t / (1.0 + t));
+      const scale = yOut / y;
+      br *= scale;
+      bg *= scale;
+      bb *= scale;
+    }
+  }
+
+  // Soft gamut compression toward luminance so wide-gamut primaries never hue-shift under hard clipping.
+  const yAfter = clamp01(0.2126 * br + 0.7152 * bg + 0.0722 * bb);
+  const minC = Math.min(br, bg, bb);
+  if (minC < 0 && yAfter > 1e-6) {
+    const s = yAfter / (yAfter - minC);
+    br = yAfter + (br - yAfter) * s;
+    bg = yAfter + (bg - yAfter) * s;
+    bb = yAfter + (bb - yAfter) * s;
+  }
+  const maxC = Math.max(br, bg, bb);
+  if (maxC > 1.0 && maxC > yAfter + 1e-6) {
+    const s = (1.0 - yAfter) / (maxC - yAfter);
+    br = yAfter + (br - yAfter) * s;
+    bg = yAfter + (bg - yAfter) * s;
+    bb = yAfter + (bb - yAfter) * s;
+  }
+
+  return [encodeSrgbChannel(br), encodeSrgbChannel(bg), encodeSrgbChannel(bb)];
+}
+
+/** Generate a deterministic `.cube` 3D LUT file matching `transformPictureColorToSdrBt709` identically. */
+export function generateColorSpaceTransformCube(
+  primaries: PictureColorPrimaries,
+  transfer: PictureColorTransfer,
+  size = 33,
+): string {
+  const lines: string[] = [
+    `TITLE "${pictureColorTransformKey(primaries, transfer)}"`,
+    `LUT_3D_SIZE ${size}`,
+    "DOMAIN_MIN 0.0 0.0 0.0",
+    "DOMAIN_MAX 1.0 1.0 1.0",
+  ];
+  const denom = Math.max(1, size - 1);
+  for (let bi = 0; bi < size; bi += 1) {
+    const b = bi / denom;
+    for (let gi = 0; gi < size; gi += 1) {
+      const g = gi / denom;
+      for (let ri = 0; ri < size; ri += 1) {
+        const r = ri / denom;
+        const [or, og, ob] = transformPictureColorToSdrBt709(r, g, b, primaries, transfer);
+        lines.push(`${or.toFixed(6)} ${og.toFixed(6)} ${ob.toFixed(6)}`);
+      }
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * GLSL ES 3.00 helper matching `transformPictureColorToSdrBt709` bit-for-bit in `videoNormProg`.
+ * Consumes `u_cstTransfer` (`PICTURE_CST_TRANSFER_ID`) and `u_cstGamutMatrix` (`picturePrimariesToBt709ColumnMajor`).
+ */
+export const VIDEO_CST_GLSL_HELPERS = `
+float cstDecodeSrgb(float v) {
+  float x = clamp(v, 0.0, 1.0);
+  return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4);
+}
+float cstEncodeSrgb(float v) {
+  float x = clamp(v, 0.0, 1.0);
+  return x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+float cstDecodeBt709(float v) {
+  float x = clamp(v, 0.0, 1.0);
+  return x < 0.081 ? x / 4.5 : pow((x + 0.099) / 1.099, 1.0 / 0.45);
+}
+float cstDecodeHlg(float v) {
+  float x = clamp(v, 0.0, 1.0);
+  return x <= 0.5 ? (x * x) / 3.0 : (exp((x - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
+}
+float cstDecodePq(float v) {
+  float x = clamp(v, 0.0, 1.0);
+  float vp = pow(x, 1.0 / 78.84375);
+  float num = max(vp - 0.8359375, 0.0);
+  float den = max(18.8515625 - 18.6875 * vp, 1e-6);
+  return (10000.0 * pow(num / den, 1.0 / 0.1593017578125)) / 203.0;
+}
+float cstDecodeAppleLog(float v) {
+  float x = clamp(v, 0.0, 1.0);
+  float lin = x >= 0.20820686
+    ? pow(2.0, (x - 0.69336945) / 0.08550479) - 0.00964052
+    : (x > 0.0 ? sqrt(x / 47.28711236) - 0.05641088 : -0.05641088);
+  return max(0.0, lin);
+}
+float cstDecodeSLog3(float v) {
+  float x = clamp(v, 0.0, 1.0) * 1023.0;
+  float lin = x >= 171.2102946929
+    ? pow(10.0, (x - 420.0) / 261.5) * 0.19 - 0.01
+    : ((x - 95.0) * 0.01125) / (171.2102946929 - 95.0);
+  return max(0.0, lin);
+}
+float cstDecodeDLogM(float v) {
+  float x = clamp(v, 0.0, 1.0);
+  float lin = x >= 0.14
+    ? pow(10.0, (x - 0.398) / 0.256) * 0.18 - 0.009
+    : max(0.0, (x - 0.073) * 0.125);
+  return max(0.0, lin);
+}
+float cstDecodeCLog3(float v) {
+  float x = clamp(v, 0.0, 1.0);
+  float lin = x >= 0.15277891
+    ? (pow(10.0, (x - 0.12783901) / 0.36726845) - 1.0) / 14.98325
+    : (x <= 0.097465473
+      ? -((pow(10.0, (0.12783901 - x) / 0.36726845) - 1.0) / 14.98325)
+      : (x - 0.12512219) / 1.9754798);
+  return max(0.0, lin);
+}
+vec3 cstApply(vec3 rgb, int transferId, mat3 gamutMat) {
+  vec3 lin;
+  if (transferId == 0) {
+    lin = vec3(cstDecodeSrgb(rgb.r), cstDecodeSrgb(rgb.g), cstDecodeSrgb(rgb.b));
+  } else if (transferId == 1) {
+    lin = vec3(cstDecodeBt709(rgb.r), cstDecodeBt709(rgb.g), cstDecodeBt709(rgb.b));
+  } else if (transferId == 2) {
+    vec3 e = vec3(cstDecodeHlg(rgb.r), cstDecodeHlg(rgb.g), cstDecodeHlg(rgb.b));
+    float ys = dot(e, vec3(0.2627, 0.6780, 0.0593));
+    lin = e * (4.0 * pow(max(ys, 1e-6), 0.2));
+  } else if (transferId == 3) {
+    lin = vec3(cstDecodePq(rgb.r), cstDecodePq(rgb.g), cstDecodePq(rgb.b));
+  } else if (transferId == 4) {
+    lin = vec3(cstDecodeAppleLog(rgb.r), cstDecodeAppleLog(rgb.g), cstDecodeAppleLog(rgb.b));
+  } else if (transferId == 5) {
+    lin = vec3(cstDecodeSLog3(rgb.r), cstDecodeSLog3(rgb.g), cstDecodeSLog3(rgb.b));
+  } else if (transferId == 6) {
+    lin = vec3(cstDecodeDLogM(rgb.r), cstDecodeDLogM(rgb.g), cstDecodeDLogM(rgb.b));
+  } else {
+    lin = vec3(cstDecodeCLog3(rgb.r), cstDecodeCLog3(rgb.g), cstDecodeCLog3(rgb.b));
+  }
+  vec3 b = gamutMat * lin;
+  float y = max(0.0, dot(b, vec3(0.2126, 0.7152, 0.0722)));
+  if (transferId >= 2 && y > 0.75) {
+    float t = (y - 0.75) / 0.25;
+    float yOut = 0.75 + 0.25 * (t / (1.0 + t));
+    b *= yOut / y;
+  }
+  float yAfter = clamp(dot(b, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+  float minC = min(b.r, min(b.g, b.b));
+  if (minC < 0.0 && yAfter > 1e-6) {
+    float s = yAfter / (yAfter - minC);
+    b = vec3(yAfter) + (b - vec3(yAfter)) * s;
+  }
+  float maxC = max(b.r, max(b.g, b.b));
+  if (maxC > 1.0 && maxC > yAfter + 1e-6) {
+    float s = (1.0 - yAfter) / (maxC - yAfter);
+    b = vec3(yAfter) + (b - vec3(yAfter)) * s;
+  }
+  return vec3(cstEncodeSrgb(b.r), cstEncodeSrgb(b.g), cstEncodeSrgb(b.b));
+}
+`;

@@ -13,7 +13,7 @@ import type {
   NleTransitionInspectorScene,
 } from "../surface/index.js";
 import type { HtmlDeliveryProfile, HtmlVideoCapabilities, HtmlVideoExecutionProgress, HtmlVideoExecutionReport, HtmlVideoRenderer } from "@hypit/picture-program/video";
-import type { PicturePreviewRate, VideoPictureInterpretation, VideoRenditionTransport } from "@hypit/media";
+import type { MediaRational, PicturePreviewRate, VideoPictureInterpretation, VideoRenditionTransport } from "@hypit/media";
 import type {
   NleAdjustTrackRole,
   NleAudioCrossfadeCurve,
@@ -44,6 +44,7 @@ export type NleStudioMediaEntry = {
   readonly adoptedAt?: string;
   readonly pictureKind?: "constant" | "signal";
   readonly displayAspectRatio?: number;
+  readonly averageFrameRate?: MediaRational;
   readonly pictureVersion?: string;
   readonly audioVersion?: string;
   readonly duration?: ExactTemporalValue;

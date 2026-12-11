@@ -1,5 +1,6 @@
 export * from "./types.js";
 export * from "./picture.js";
+export * from "./color-transform.js";
 export * from "./validation.js";
 export * from "./selection.js";
 export * from "./interpretation.js";

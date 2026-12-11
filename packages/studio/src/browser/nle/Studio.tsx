@@ -4,7 +4,7 @@ import { exactTemporalZero, subtractExactTemporalValues, type ExactTemporalValue
 import { Dialog } from "@base-ui/react/dialog";
 import { Plus } from "lucide-react";
 import type { ProjectMediaAssetChange, ProjectMediaLibraryChange } from "@hypit/media/asset/service";
-import { acceptsNleMediaTrackRole, defaultNleAudioBusId, transformNlePictureFrame, type NleAudioSend, type NleCommand } from "@hypit/nle";
+import { acceptsNleMediaTrackRole, defaultNleAudioBusId, transformNlePictureFrame, type NleAudioCrossfadeCurve, type NleAudioSend, type NleCommand } from "@hypit/nle";
 import type { NleCanvasSceneLayer, NleInspectorEditValue } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
@@ -59,7 +59,7 @@ import { previewTierFor, type NleStudioPreviewPreference, type NleStudioPreviewT
 import { CanvasControls, type CanvasDraft } from "./CanvasControls.js";
 import { canvasFrameBounds, type CanvasFrame } from "./canvas-geometry.js";
 import { IconButton } from "./common.js";
-import { AudioMixInspector, AudioTrackInspector, AudioTrackProcessInspector } from "./AudioInspector.js";
+import { AudioCrossfadeInspector, AudioMixInspector, AudioTrackInspector, AudioTrackProcessInspector } from "./AudioInspector.js";
 import { InspectorParameterSection, isPictureInspectorSection, ItemInspector, PictureInspector, ProcessInspector, ProjectAssetsContext, type InspectorGestures } from "./Inspector.js";
 import { InspectorTabs, type InspectorPage } from "./InspectorTabs.js";
 import { TimelineSettings } from "./TimelineSettings.js";
@@ -151,7 +151,12 @@ const inspectorRoleKeys = {
   text: "role.text", subtitle: "role.subtitle", sticker: "role.sticker", shape: "role.shape",
   filter: "role.filter", effect: "role.effect",
 } as const satisfies Record<NleStudioOpenProjection["timeline"]["scene"]["tracks"][number]["role"], NleMessageKey>;
-type EditPosition = { readonly at: ExactTemporalValue; readonly selection: readonly string[]; readonly transition: string | undefined };
+type EditPosition = {
+  readonly at: ExactTemporalValue;
+  readonly selection: readonly string[];
+  readonly transition: string | undefined;
+  readonly crossfade: string | undefined;
+};
 type EditHistoryEntry = {
   readonly steps: number;
   readonly before: EditPosition;
@@ -223,6 +228,12 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     if (transitionRef.current !== id) setTransitionInspector(undefined);
     transitionRef.current = id;
     setTransition(id);
+  }, []);
+  const [crossfade, setCrossfade] = useState<string>();
+  const crossfadeRef = useRef<string | undefined>(undefined);
+  const setCrossfadeSelection = useCallback((id: string | undefined) => {
+    crossfadeRef.current = id;
+    setCrossfade(id);
   }, []);
   const [selectedAudioTrack, setSelectedAudioTrack] = useState<string>();
   const audioTrackRef = useRef<string | undefined>(undefined);
@@ -437,6 +448,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const timelineBlockedRef = useRef(false);
   const selectedTransition = session?.timeline.scene.transitions.find(value => value.id === transition);
   const activeTransition = selectedTransition?.id;
+  const selectedCrossfade = session?.timeline.scene.crossfades.find(value => value.id === crossfade);
+  const activeCrossfade = selectedCrossfade?.id;
   const picture = session?.preview.state === "available" ? session.preview.programme : undefined;
   const composition = session?.canvas.composition;
   const playbackEnd = session?.timeline.scene.programmeEndFrame ?? 0;
@@ -527,7 +540,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const drafts = draftClient.current;
   const sendCommand = (command: NleEditingSurfaceCommand) => drafts.commit(command);
   useEffect(() => () => drafts.cancel(), [drafts]);
-  const draftScope = JSON.stringify([composition, selection, transition, selectedAudioTrack, editVersion]);
+  const draftScope = JSON.stringify([composition, selection, transition, crossfade, selectedAudioTrack, editVersion]);
   useEffect(() => { drafts.cancel(); }, [drafts, draftScope]);
   const drawCanvasDraft = (draft: CanvasDraft | undefined) => {
     if (draft === undefined) drafts.cancel();
@@ -602,12 +615,13 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
 
   const selectItems = useCallback((ids: readonly string[]) => {
     setTransitionSelection(undefined);
+    setCrossfadeSelection(undefined);
     setAudioTrackSelection(undefined);
     if (ids.length === selectionRef.current.length && ids.every((id, index) => id === selectionRef.current[index])) return;
     selectionRef.current = ids;
     setSelection(ids);
     setInspector(undefined);
-  }, [setAudioTrackSelection, setTransitionSelection]);
+  }, [setAudioTrackSelection, setCrossfadeSelection, setTransitionSelection]);
 
   const refreshInspector = useCallback(async (current: NleStudioOpenProjection) => {
     const read = ++inspectorRead.current;
@@ -615,11 +629,16 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     const selected = selectionRef.current;
     const item = selected.length === 1 ? selected[0] : undefined;
     const transition = transitionRef.current;
+    let crossfade = crossfadeRef.current;
     let audioTrack = audioTrackRef.current;
     const { scene } = current.timeline;
     if (transition !== undefined && !scene.transitions.some(entry => entry.id === transition)) {
       setTransitionSelection(undefined);
       return;
+    }
+    if (crossfade !== undefined && !scene.crossfades.some(entry => entry.id === crossfade)) {
+      setCrossfadeSelection(undefined);
+      crossfade = undefined;
     }
     if (item !== undefined && !scene.tracks.some(track => track.items.some(entry => entry.id === item))) {
       selectItems([]);
@@ -629,10 +648,11 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       setAudioTrackSelection(undefined);
       audioTrack = undefined;
     }
-    if (selected.length > 1) return;
+    if (selected.length > 1 || crossfade !== undefined) return;
     const revision = current.status.projectRevision;
     const isCurrent = () => inspectorRead.current === read && getActiveLocale() === requestLocale
       && selectionRef.current === selected && transitionRef.current === transition
+      && crossfadeRef.current === crossfade
       && audioTrackRef.current === audioTrack
       && sessionRef.current?.status.projectRevision === revision
       && sessionRef.current.timeline.scene.composition === scene.composition;
@@ -653,7 +673,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     } catch (error) {
       if (isCurrent()) setFailure(error instanceof Error ? error.message : String(error));
     }
-  }, [selectItems, setAudioTrackSelection, setTransitionSelection]);
+  }, [selectItems, setAudioTrackSelection, setCrossfadeSelection, setTransitionSelection]);
 
   const resizePanel = (side: PanelSide, width: number) => {
     const next = { ...panelWidths, [side]: width };
@@ -682,7 +702,12 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     setFailure(undefined); stopPlayback();
     try {
       await enqueue(async () => {
-        const position = (): EditPosition => ({ at: playheadTime.current, selection: selectionRef.current, transition: transitionRef.current });
+        const position = (): EditPosition => ({
+          at: playheadTime.current,
+          selection: selectionRef.current,
+          transition: transitionRef.current,
+          crossfade: crossfadeRef.current,
+        });
         const before = position();
         editSteps.current = 0;
         try {
@@ -777,9 +802,10 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const select = useCallback((ids: readonly string[]) => {
     const previous = selectionRef.current;
     const hadTransition = transitionRef.current !== undefined;
+    const hadCrossfade = crossfadeRef.current !== undefined;
     const hadAudioTrack = audioTrackRef.current !== undefined;
     selectItems(ids);
-    if (previous === selectionRef.current && !hadTransition && !hadAudioTrack) return;
+    if (previous === selectionRef.current && !hadTransition && !hadCrossfade && !hadAudioTrack) return;
     if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
   }, [refreshInspector, selectItems]);
 
@@ -816,19 +842,27 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   }, [command, session]);
 
   const removeSelection = useCallback(() => {
-    if (session === undefined || (selection.length === 0 && activeTransition === undefined)) return;
+    if (session === undefined || (selection.length === 0 && activeTransition === undefined && activeCrossfade === undefined)) return;
+    if (activeCrossfade !== undefined) {
+      const cf = session.timeline.scene.crossfades.find(value => value.id === activeCrossfade);
+      if (cf !== undefined && session.timeline.scene.tracks.some(track => track.locked && track.items.some(item => item.id === cf.outgoing))) {
+        return;
+      }
+    }
     const context = {
       composition: session.timeline.scene.composition,
       expectedProjectRevision: session.status.projectRevision,
     };
     void perform(async () => {
-      const receipt = await operate(activeTransition === undefined
-        ? { ...context, kind: "timeline.remove", items: selection }
-        : { ...context, kind: "transition.remove", transition: activeTransition });
+      const receipt = await operate(activeTransition !== undefined
+        ? { ...context, kind: "transition.remove", transition: activeTransition }
+        : activeCrossfade !== undefined
+          ? { ...context, kind: "crossfade.remove", crossfade: activeCrossfade }
+          : { ...context, kind: "timeline.remove", items: selection });
       selectItems([]);
       await acceptReceipt(receipt);
     });
-  }, [acceptReceipt, activeTransition, perform, selection, selectItems, session]);
+  }, [acceptReceipt, activeCrossfade, activeTransition, perform, selection, selectItems, session]);
 
   const editClipboard = useCallback((kind: "clipboard.copy" | "clipboard.cut" | "clipboard.paste", token?: string) => {
     if (session === undefined) return;
@@ -944,6 +978,27 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const resizeTransition = (transition: string, durationFrames: number) => commitTimelineGesture({
     ...operationContext, kind: "transition.resize", transition, duration: studioPositionTime(durationFrames, scene.editRate),
   });
+  const selectCrossfade = (id: string) => {
+    showProgramme();
+    if (crossfadeRef.current === id) return;
+    selectItems([]);
+    setCrossfadeSelection(id);
+  };
+  const addCrossfade = (outgoing: string, incoming: string) => void perform(async () => {
+    const receipt = await operate({ ...operationContext, kind: "crossfade.add", items: [outgoing, incoming] });
+    await acceptReceipt(receipt);
+    if (typeof receipt.result?.crossfade === "string") selectCrossfade(receipt.result.crossfade);
+  });
+  const resizeCrossfade = (id: string, durationFrames: number) => commitTimelineGesture({
+    ...operationContext, kind: "crossfade.update", crossfade: id, duration: studioPositionTime(durationFrames, scene.editRate),
+  });
+  const updateCrossfade = (id: string, patch: {
+    readonly enabled?: boolean;
+    readonly curve?: NleAudioCrossfadeCurve;
+    readonly duration?: ExactTemporalValue;
+  }) => void perform(async () => {
+    await acceptReceipt(await operate({ ...operationContext, kind: "crossfade.update", crossfade: id, ...patch }));
+  });
   const place = (operation: NleStudioOperation, afterGestures = false, run = perform) => run(async () => {
     const expectedProjectRevision = afterGestures
       ? currentGestureTimeline().status.projectRevision
@@ -964,7 +1019,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   });
   const selectAudioTrack = (trackId: string) => {
     showProgramme();
-    if (audioTrackRef.current === trackId && selectionRef.current.length === 0 && transitionRef.current === undefined) {
+    if (audioTrackRef.current === trackId && selectionRef.current.length === 0 && transitionRef.current === undefined && crossfadeRef.current === undefined) {
       setAudioTrackSelection(undefined);
       if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
       return;
@@ -1345,11 +1400,13 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   };
   const materializeSelectedTransition = (entry: Extract<StudioCatalogActivation, { kind: "transition" }>, drop: MediaDrop | undefined, run: typeof perform) => {
     const cuts = transitionCuts(scene);
+    const pictureSelection = selection.filter(id => scene.tracks.some(track =>
+      track.kind === "picture" && track.items.some(item => item.id === id)));
     const atPlayhead = cuts.filter(cut => cut.transition === undefined && cut.frame === frame
-      && (selection.length === 0 || selection.includes(cut.outgoing) || selection.includes(cut.incoming)));
-    const cut = drop !== undefined ? drop.transitionCut : selection.length === 2
-      ? cuts.find(value => selection.includes(value.outgoing) && selection.includes(value.incoming))
-      : selection.length <= 1 && atPlayhead.length === 1 ? atPlayhead[0] : undefined;
+      && (pictureSelection.length === 0 || pictureSelection.includes(cut.outgoing) || pictureSelection.includes(cut.incoming)));
+    const cut = drop !== undefined ? drop.transitionCut : pictureSelection.length === 2
+      ? cuts.find(value => pictureSelection.includes(value.outgoing) && pictureSelection.includes(value.incoming))
+      : pictureSelection.length <= 1 && atPlayhead.length === 1 ? atPlayhead[0] : undefined;
     const activeValid = activeTransition !== undefined
       && scene.transitions.some(value => value.id === activeTransition);
     const transitionId = drop === undefined ? (activeValid ? activeTransition : undefined) ?? cut?.transition : cut?.transition;
@@ -1363,7 +1420,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
     };
     if (transitionId !== undefined) return place({ ...offering, kind: "transition.replace", transition: transitionId }, drop !== undefined, run);
-    if (cut !== undefined) return place({ ...offering, kind: "transition.materialize", items: [cut.outgoing, cut.incoming] }, drop !== undefined, run);
+    if (cut !== undefined) return place({ ...offering, kind: "transition.materialize", items: [cut.outgoing, cut.incoming], audioCrossfade: true }, drop !== undefined, run);
     setFailure(nleT("studio.transitionNeedsAdjacent"));
   };
   const activateCatalogEntryDirect = (entry: StudioCatalogActivation, drop?: MediaDrop, run = perform) => {
@@ -1384,7 +1441,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
           } else if (selectedAudioTrack !== undefined && !scene.tracks.find(item => item.id === selectedAudioTrack)?.locked
             && entry.medium === "audio" && entry.scopes.includes("track")) {
             return materializeTrackProcess(entry, selectedAudioTrack, false, run);
-          } else if (selection.length === 0 && activeTransition === undefined && selectedAudioTrack === undefined
+          } else if (selection.length === 0 && activeTransition === undefined && activeCrossfade === undefined && selectedAudioTrack === undefined
             && activeInspectorTab === "mix" && entry.medium === "audio" && entry.scopes.includes("bus")) {
             const targetBus = focusedBus !== undefined && audioMixInspector?.scene.buses.some(bus => bus.id === focusedBus.id)
               ? focusedBus.id : defaultNleAudioBusId;
@@ -1875,6 +1932,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         setFrame(target, target === editMaximum ? studioFrameTime(target, current.editRate) : position.at);
         select(editableSelection(current, position.selection));
         if (position.transition && current.transitions.some(value => value.id === position.transition)) selectTransition(position.transition);
+        else if (position.crossfade && current.crossfades.some(value => value.id === position.crossfade)) selectCrossfade(position.crossfade);
       }
     } catch (error) {
       history.current = { undo: [], redo: [] };
@@ -1919,9 +1977,9 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       }
       if (source !== undefined) { event.preventDefault(); showProgramme(); return; }
       if (previewExpanded) { event.preventDefault(); setPreviewExpanded(false); return; }
-      if (selection.length > 0 || activeTransition !== undefined || selectedAudioTrack !== undefined) {
+      if (selection.length > 0 || activeTransition !== undefined || activeCrossfade !== undefined || selectedAudioTrack !== undefined) {
         const focused = document.activeElement;
-        if (focused?.matches("[data-clip-id],[data-transition-id]")) {
+        if (focused?.matches("[data-clip-id],[data-transition-id],[data-crossfade-id]")) {
           focused.closest<HTMLElement>(".nle-timeline-scroll")?.focus({ preventScroll: true });
         }
         select([]);
@@ -2006,7 +2064,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       handleDeleteReviewMark(reviewState.selectedMark);
       return;
     }
-    if (!reviewing && !editingDisabled && (event.key === "Delete" || event.key === "Backspace") && (selection.length > 0 || activeTransition)) {
+    if (!reviewing && !editingDisabled && (event.key === "Delete" || event.key === "Backspace") && (selection.length > 0 || activeTransition || activeCrossfade)) {
       event.preventDefault(); removeSelection();
     }
   };
@@ -2037,6 +2095,18 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
               void command({ kind: "transition-inspector.edit", transition: id,
               expectedProjectRevision: attributes.revision, section, field, value });
           }}/> }];
+  } else if (selectedCrossfade !== undefined) {
+    const { id } = selectedCrossfade;
+    const crossfadeTrack = scene.tracks.find(track => track.items.some(item => item.id === selectedCrossfade.outgoing));
+    inspectorTarget = id;
+    inspectorPages = [{ id: "crossfade", label: t("timeline.crossfade.default"), content:
+      <AudioCrossfadeInspector
+        crossfade={selectedCrossfade}
+        editRate={scene.editRate}
+        durationRange={session.timeline.crossfadeDurationRanges[id]}
+        disabled={editingDisabled || timelineBlocked || crossfadeTrack?.locked === true}
+        onUpdate={patch => updateCrossfade(id, patch)}
+        onRemove={removeSelection}/> }];
   } else if (selection.length > 1) {
     inspectorPages = [{ id: "selection", label: t("studio.selection"), content:
       <p className="nle-empty">{t("studio.selectedCount", { count: selection.length })}</p> }];
@@ -2189,7 +2259,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     }
     else if (selection[0] !== undefined) drafts.preview({ kind: "inspector.edit", item: selection[0], section, field, value });
   };
-  const mixTabActive = selection.length === 0 && activeTransition === undefined && activeAudioTrack === undefined && activeInspectorTab === "mix";
+  const mixTabActive = selection.length === 0 && activeTransition === undefined && activeCrossfade === undefined && activeAudioTrack === undefined && activeInspectorTab === "mix";
   const activeBusOption = focusedBus !== undefined
     ? compositionBusOptions.find(bus => bus.id === focusedBus.id) ?? compositionBusOptions[0]
     : compositionBusOptions[0];
@@ -2409,6 +2479,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><AnimatePresence mode="popLayout" initial={false}><Timeline playheadClock={playheadClock} playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} key={scene.composition} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} selection={selection} busy={editingDisabled} gestureBlocked={timelineBlocked} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={value => seekProgramme(value, false)} onSelect={selectTimeline}
         selectedTrack={activeAudioTrack?.id} onSelectTrack={selectAudioTrack}
         selectedTransition={activeTransition} onSelectTransition={selectTransition} onTransitionResize={resizeTransition}
+        selectedCrossfade={activeCrossfade} onSelectCrossfade={selectCrossfade} onAddCrossfade={addCrossfade} onCrossfadeResize={resizeCrossfade}
         drop={catalogDrag?.drop} placement={placementDraft}
         fileDrop={filePlacement?.composition === scene.composition ? { frame: studioFramePosition(filePlacement.at, scene.editRate), pending: true }
           : fileDragOverTimeline && !editingDisabled ? { frame, pending: false } : undefined}

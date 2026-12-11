@@ -11,6 +11,15 @@ type AssetOptions = {
   readonly name?: string;
   readonly folder?: string;
   readonly link?: boolean;
+  readonly preset?: string;
+  readonly primaries?: string;
+  readonly transfer?: string;
+  readonly matrix?: string;
+  readonly range?: string;
+  readonly alpha?: string;
+  readonly rotation?: string;
+  readonly sar?: string;
+  readonly audioStream?: string;
 };
 
 type ExactTemporal = {
@@ -30,8 +39,25 @@ type AssetCatalogEntry = {
     readonly codedWidth: number;
     readonly codedHeight: number;
     readonly rotationDegrees: number;
+    readonly averageFrameRate?: { readonly numerator: number; readonly denominator: number };
+    readonly picture?: {
+      readonly colorPrimaries: string;
+      readonly colorTransfer: string;
+      readonly colorMatrix: string;
+      readonly colorRange: string;
+      readonly bitDepth: number;
+      readonly alphaMode: string;
+    };
   };
   readonly audio?: boolean;
+  readonly audioStreams?: readonly {
+    readonly streamIndex: number;
+    readonly channels?: number;
+    readonly sampleRate?: number;
+    readonly language?: string;
+    readonly title?: string;
+    readonly selected?: boolean;
+  }[];
   readonly size?: number;
   readonly diagnostic?: string;
 };
@@ -43,17 +69,100 @@ function formatDuration(value: ExactTemporal | undefined): string {
   return `${seconds.toFixed(2)}s`;
 }
 
+function formatFrameRate(rate: { readonly numerator: number; readonly denominator: number } | undefined): string {
+  if (!rate || rate.numerator <= 0 || rate.denominator <= 0) return "";
+  const fps = rate.numerator / rate.denominator;
+  if (!Number.isFinite(fps) || fps <= 0) return "";
+  const formatted = rate.numerator % rate.denominator === 0
+    ? String(rate.numerator / rate.denominator)
+    : String(Number(fps.toFixed(3)));
+  return `${formatted}fps`;
+}
+
 function formatAssetRow(entry: AssetCatalogEntry): string {
   if (entry.state === "invalid") {
     return `INVALID ${entry.reference.path}  ${entry.diagnostic ?? ""}`.trimEnd();
   }
   const kind = (entry.kind ?? "asset").padEnd(8);
   const dims = entry.picture ? `${entry.picture.codedWidth}x${entry.picture.codedHeight}` : "";
+  const fps = formatFrameRate(entry.picture?.averageFrameRate);
   const dur = formatDuration(entry.duration);
-  const audio = entry.audio ? "audio" : "";
-  const meta = [dims, dur, audio].filter(Boolean).join(" · ");
+  const audioCount = entry.audioStreams?.length ?? 0;
+  const audio = entry.audio ? (audioCount > 1 ? `audio(${audioCount})` : "audio") : "";
+  const meta = [dims, fps, dur, audio].filter(Boolean).join(" · ");
   const missingTag = entry.state === "missing" ? "[MISSING] " : "";
   return `${missingTag}${kind} ${entry.reference.path}${meta ? `  (${meta})` : ""}`;
+}
+
+function formatInspectLines(response: {
+  readonly entry: AssetCatalogEntry;
+  readonly file?: { readonly path: string; readonly size: number };
+}): string {
+  const lines = [
+    formatAssetRow(response.entry),
+    ...(response.entry.displayName ? [`Name: ${response.entry.displayName}`] : []),
+    ...(response.entry.mediaType ? [`Media type: ${response.entry.mediaType}`] : []),
+    ...(response.file ? [`File: ${response.file.path} (${response.file.size} bytes)`] : []),
+  ];
+  const pic = response.entry.picture;
+  if (pic?.picture !== undefined) {
+    const p = pic.picture;
+    const rate = pic.averageFrameRate;
+    const fpsPart = rate === undefined ? "" : `, fps=${formatFrameRate(rate)} (${rate.numerator}/${rate.denominator})`;
+    lines.push(
+      `Picture: ${p.bitDepth}-bit ${p.colorPrimaries}/${p.colorTransfer} (${p.colorMatrix}, ${p.colorRange}), alpha=${p.alphaMode}, rot=${pic.rotationDegrees}°${fpsPart}`,
+    );
+  }
+  if (response.entry.audioStreams && response.entry.audioStreams.length > 0) {
+    const formatted = response.entry.audioStreams.map(stream => {
+      const parts = [
+        `#${stream.streamIndex}${stream.selected ? "*" : ""}`,
+        ...(stream.channels === undefined ? [] : [`${stream.channels}ch`]),
+        ...(stream.sampleRate === undefined ? [] : [`${stream.sampleRate}Hz`]),
+        ...(stream.language === undefined ? [] : [stream.language]),
+        ...(stream.title === undefined ? [] : [`"${stream.title}"`]),
+      ];
+      return parts.join(" ");
+    });
+    lines.push(`Audio streams: ${formatted.join(", ")}`);
+  }
+  return lines.join("\n");
+}
+
+function parseReinterpretPatch(options: AssetOptions): Record<string, unknown> {
+  const patch: Record<string, unknown> = {};
+  if (options.preset !== undefined) patch.colorPreset = options.preset;
+  if (options.primaries !== undefined) patch.colorPrimaries = options.primaries;
+  if (options.transfer !== undefined) patch.colorTransfer = options.transfer;
+  if (options.matrix !== undefined) patch.colorMatrix = options.matrix;
+  if (options.range !== undefined) patch.colorRange = options.range;
+  if (options.alpha !== undefined) patch.alphaMode = options.alpha;
+  if (options.rotation !== undefined) {
+    const rot = Number(options.rotation);
+    if (rot !== 0 && rot !== 90 && rot !== 180 && rot !== 270) {
+      throw new CliUsageError("--rotation must be 0, 90, 180, or 270.");
+    }
+    patch.rotationDegrees = rot;
+  }
+  if (options.sar !== undefined) {
+    const match = /^([1-9]\d*)[:/]([1-9]\d*)$/u.exec(options.sar.trim());
+    if (match === null) {
+      throw new CliUsageError("--sar must have the form <num>:<den> or <num>/<den> (e.g. 4:3).");
+    }
+    patch.sampleAspectRatio = { numerator: Number(match[1]), denominator: Number(match[2]) };
+  }
+  if (options.audioStream !== undefined) {
+    if (!/^(?:0|[1-9]\d*)$/u.test(options.audioStream.trim())) {
+      throw new CliUsageError("--audio-stream must be a non-negative integer stream index.");
+    }
+    patch.audioStreamIndex = Number(options.audioStream.trim());
+  }
+  if (Object.keys(patch).length === 0) {
+    throw new CliUsageError(
+      "asset reinterpret requires at least one flag (--preset, --primaries, --transfer, --matrix, --range, --alpha, --rotation, --sar, or --audio-stream).",
+    );
+  }
+  return patch;
 }
 
 async function resolveProjectId(host: LocalHostClient, projectOption: string | undefined, signal: AbortSignal): Promise<string> {
@@ -71,7 +180,7 @@ export async function assetCommand(
   options: AssetOptions,
   signal: AbortSignal,
 ): Promise<CliResult> {
-  if ((action === "inspect" || action === "import") && !subject) {
+  if ((action === "inspect" || action === "import" || action === "reinterpret") && !subject) {
     throw new CliUsageError(`asset ${action} requires a path argument.`);
   }
 
@@ -102,13 +211,23 @@ export async function assetCommand(
       readonly document?: Readonly<Record<string, unknown>>;
       readonly file?: { readonly path: string; readonly address: string; readonly size: number; readonly mediaType: string };
     }>(`/api/projects/${encodedId}/assets/inspect?${params.toString()}`, { signal });
-    const lines = [
-      formatAssetRow(response.entry),
-      ...(response.entry.displayName ? [`Name: ${response.entry.displayName}`] : []),
-      ...(response.entry.mediaType ? [`Media type: ${response.entry.mediaType}`] : []),
-      ...(response.file ? [`File: ${response.file.path} (${response.file.size} bytes)`] : []),
-    ];
-    return { value: response, text: lines.join("\n") };
+    return { value: response, text: formatInspectLines(response) };
+  }
+
+  if (action === "reinterpret") {
+    const patch = parseReinterpretPatch(options);
+    const response = await host.request<{
+      readonly id: string;
+      readonly root: string;
+      readonly entry: AssetCatalogEntry;
+      readonly document?: Readonly<Record<string, unknown>>;
+      readonly file?: { readonly path: string; readonly address: string; readonly size: number; readonly mediaType: string };
+    }>(`/api/projects/${encodedId}/assets/reinterpret`, {
+      method: "POST",
+      body: { path: subject!, patch },
+      signal,
+    });
+    return { value: response, text: formatInspectLines(response) };
   }
 
   // import

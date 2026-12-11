@@ -10,32 +10,77 @@ export type MediaTimestamp = {
   readonly timeBase: MediaRational;
 };
 
+export type PictureColorPrimaries =
+  | "bt709"
+  | "bt2020"
+  | "smpte432"
+  | "s-gamut3-cine"
+  | "d-gamut"
+  | "cinema-gamut";
+
+export type PictureColorTransfer =
+  | "bt709"
+  | "srgb"
+  | "arib-std-b67"
+  | "smpte2084"
+  | "apple-log"
+  | "s-log3"
+  | "d-log-m"
+  | "c-log3";
+
+export type PictureColorMatrix = "rgb" | "bt709" | "bt601" | "bt2020nc";
+export type PictureColorRange = "limited" | "full";
+export type PictureBitDepth = 8 | 10 | 12 | 16;
+export type PictureAlphaMode = "opaque" | "straight" | "premultiplied";
+
+export const PICTURE_COLOR_PRIMARIES: readonly PictureColorPrimaries[] = [
+  "bt709",
+  "bt2020",
+  "smpte432",
+  "s-gamut3-cine",
+  "d-gamut",
+  "cinema-gamut",
+];
+
+export const PICTURE_COLOR_TRANSFERS: readonly PictureColorTransfer[] = [
+  "bt709",
+  "srgb",
+  "arib-std-b67",
+  "smpte2084",
+  "apple-log",
+  "s-log3",
+  "d-log-m",
+  "c-log3",
+];
+
+export const PICTURE_COLOR_MATRICES: readonly PictureColorMatrix[] = [
+  "rgb",
+  "bt709",
+  "bt601",
+  "bt2020nc",
+];
+
+export const PICTURE_COLOR_RANGES: readonly PictureColorRange[] = ["limited", "full"];
+export const PICTURE_BIT_DEPTHS: readonly PictureBitDepth[] = [8, 10, 12, 16];
+export const PICTURE_ALPHA_MODES: readonly PictureAlphaMode[] = ["opaque", "straight", "premultiplied"];
+
 export type PictureObservation = Partial<{
   readonly colorPrimaries: string;
   readonly colorTransfer: string;
   readonly colorMatrix: string;
   readonly colorRange: string;
   readonly bitDepth: number;
-  readonly alphaMode: "opaque" | "straight" | "premultiplied";
+  readonly alphaMode: PictureAlphaMode;
 }>;
 
-export type PictureInterpretation =
-  | {
-      readonly colorPrimaries: "bt709";
-      readonly colorTransfer: "srgb";
-      readonly colorMatrix: "rgb";
-      readonly colorRange: "full";
-      readonly bitDepth: 8;
-      readonly alphaMode: "opaque" | "straight";
-    }
-  | {
-      readonly colorPrimaries: "bt709";
-      readonly colorTransfer: "bt709" | "srgb";
-      readonly colorMatrix: "bt709" | "bt601";
-      readonly colorRange: "limited" | "full";
-      readonly bitDepth: 8;
-      readonly alphaMode: "opaque" | "straight";
-    };
+export type PictureInterpretation = {
+  readonly colorPrimaries: PictureColorPrimaries;
+  readonly colorTransfer: PictureColorTransfer;
+  readonly colorMatrix: PictureColorMatrix;
+  readonly colorRange: PictureColorRange;
+  readonly bitDepth: PictureBitDepth;
+  readonly alphaMode: PictureAlphaMode;
+};
 
 export type MediaDisposition = {
   readonly default: boolean;
@@ -66,6 +111,8 @@ export type MediaAudioStream = MediaStreamBase & {
   readonly sampleRate: number;
   readonly channels: number;
   readonly decodedSampleFrames: number;
+  readonly language?: string;
+  readonly title?: string;
 };
 
 export type MediaOtherStream = MediaStreamBase & {
@@ -128,6 +175,7 @@ export type SignalPictureMember = {
   readonly presentationStart: ExactTemporalValue;
   readonly sourceDomain: LocalTemporalDomain;
   readonly map: TemporalMap;
+  readonly averageFrameRate?: MediaRational;
   readonly interpretation: InterpretedPicture;
 };
 
@@ -136,12 +184,19 @@ export type AudioMember = {
   readonly presentationStart: ExactTemporalValue;
   readonly sourceDomain: LocalTemporalDomain;
   readonly map: TemporalMap;
+  readonly channels?: number;
+  readonly sampleRate?: number;
+  readonly language?: string;
+  readonly title?: string;
 };
 
 export type MediaInterpretation = {
   readonly domain?: LocalTemporalDomain;
   readonly picture?: ConstantPictureMember | SignalPictureMember;
+  /** Default selected audio stream when the media carries audio. */
   readonly audio?: AudioMember;
+  /** All usable audio streams imported from the container (includes `audio` when present). */
+  readonly audioStreams?: readonly AudioMember[];
 };
 
 /** Invocation-local address supplied by the resolving Host. */

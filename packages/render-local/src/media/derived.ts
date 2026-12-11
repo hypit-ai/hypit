@@ -156,7 +156,12 @@ export async function renderLocalMediaView(input: {
       const cropHeight = Math.min(1, 1 / relativeAspect);
       filters.push(`crop=w='max(1,iw*${cropWidth})':h='max(1,ih*${cropHeight})':exact=1`);
     }
-    filters.push(...localPictureDecodeFilters(picture.interpretation.picture, { width, height: fittedHeight }), "setsar=1");
+    filters.push(...localPictureDecodeFilters(
+      picture.interpretation.picture,
+      { width, height: fittedHeight },
+      undefined,
+      { alphaOutput: "straight" },
+    ), "setsar=1");
     let ordinals = [0];
     let decoderArgs: readonly string[] = [];
     let seek: ReturnType<typeof planLocalVideoFrameSeek>;

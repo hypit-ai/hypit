@@ -25,8 +25,18 @@ type SourceIdentity = {
 type ProxyRecord = {
   readonly profile: MediaProxyProfile;
   readonly source: SourceIdentity;
+  /** Fingerprint of the accepted source picture interpretation so `asset.reinterpret` invalidates stale proxies. */
+  readonly sourceInterpretation?: string;
   readonly interpretation: MediaInterpretation;
 };
+
+function sourcePictureInterpretationKey(source: ResolvedMedia): string {
+  const picture = source.interpretation.picture;
+  return JSON.stringify(picture === undefined ? null : {
+    streamIndex: picture.streamIndex,
+    interpretation: picture.interpretation,
+  });
+}
 
 type ProxyAction = {
   readonly key: string;
@@ -140,6 +150,7 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
       if (record.profile === undefined || !sameProfile(record.profile, profile)) return undefined;
       const expected = currentIdentityKey ?? JSON.stringify(await sourceIdentity(source.resource.address));
       if (JSON.stringify(record.source) !== expected) return undefined;
+      if (record.sourceInterpretation !== sourcePictureInterpretationKey(source)) return undefined;
       const interpretation = record.interpretation;
       verifyMediaInterpretation(interpretation);
       if (!sameDomain(source.interpretation, interpretation)) return undefined;
@@ -195,7 +206,8 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
       const source = await this.service.resolveMedia(reference);
       const beforeIdentity = await sourceIdentity(source.resource.address);
       const beforeIdentityKey = JSON.stringify(beforeIdentity);
-      action.sourceIdentityKey = beforeIdentityKey;
+      const beforeInterpKey = sourcePictureInterpretationKey(source);
+      action.sourceIdentityKey = `${beforeIdentityKey}|${beforeInterpKey}`;
       action.state = { state: "running", progress: 0 };
       await mkdir(directory, { recursive: true });
       const interpretation = await this.#executor.generate({
@@ -215,7 +227,12 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
       }
       await rename(temporary, address);
       this.#lastWrittenDirectory = directory;
-      const record: ProxyRecord = { profile: { ...profile }, source: beforeIdentity, interpretation };
+      const record: ProxyRecord = {
+        profile: { ...profile },
+        source: beforeIdentity,
+        sourceInterpretation: beforeInterpKey,
+        interpretation,
+      };
       const recordAddress = join(directory, "proxy.json");
       const recordTemporary = `${recordAddress}.${randomUUID()}.tmp`;
       await writeFile(recordTemporary, JSON.stringify(record));
@@ -280,6 +297,7 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
     verifyMediaProxyProfile(profile);
     const source = await this.service.resolveMedia(reference, files);
     const currentIdentityKey = await sourceIdentity(source.resource.address).then(value => JSON.stringify(value)).catch(() => undefined);
+    const currentFullKey = currentIdentityKey === undefined ? undefined : `${currentIdentityKey}|${sourcePictureInterpretationKey(source)}`;
     const record = await this.#readRecord(reference, profile, source, currentIdentityKey);
     const key = this.#key(reference, profile);
     const directory = this.#assetDirectory(reference, profile);
@@ -316,9 +334,9 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
         return { state: "source", media: source, reason: "generating" };
       }
       if (action.state.state === "failed") {
-        // Retry automatically when the accepted source file changed since the failure.
-        if (currentIdentityKey !== undefined && action.sourceIdentityKey !== undefined
-          && currentIdentityKey !== action.sourceIdentityKey) {
+        // Retry automatically when the accepted source file or interpretation changed since the failure.
+        if (currentFullKey !== undefined && action.sourceIdentityKey !== undefined
+          && currentFullKey !== action.sourceIdentityKey) {
           this.#actions.delete(action.key);
         } else {
           return { state: "source", media: source, reason: "failed", diagnostic: action.state.diagnostic };
@@ -328,7 +346,7 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
         this.#actions.delete(action.key);
       }
     }
-    this.#start(reference, profile, currentIdentityKey);
+    this.#start(reference, profile, currentFullKey);
     return { state: "source", media: source, reason: "generating" };
   }
 

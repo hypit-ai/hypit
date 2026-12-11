@@ -1128,9 +1128,25 @@ function readAudioPresent(value: XmlElement): NleAudioItem {
   };
   if (source === "media") {
     const media = onlyChild(value, "media");
-    attributes(media, ["path"]);
+    attributes(media, ["path"], ["stream"]);
     assertChildren(media, []);
-    return { ...base, source: "media", asset: { path: attr(media, "path") } };
+    const rawStream = optionalAttr(media, "stream");
+    let audioStream: number | undefined;
+    if (rawStream !== undefined) {
+      if (!/^(?:0|[1-9][0-9]*)$/u.test(rawStream)) {
+        fail(`<media> stream ${rawStream} must be a non-negative integer.`);
+      }
+      audioStream = Number(rawStream);
+      if (!Number.isSafeInteger(audioStream)) {
+        fail(`<media> stream ${rawStream} is out of range.`);
+      }
+    }
+    return {
+      ...base,
+      source: "media",
+      asset: { path: attr(media, "path") },
+      ...(audioStream === undefined ? {} : { audioStream }),
+    };
   }
   const composition = onlyChild(value, "composition");
   attributes(composition, ["ref"]);
@@ -1581,8 +1597,9 @@ function printAudioPresent(value: NleAudioItem, depth: number): string {
   let result = `${indent}<present${a("id", value.id)}${a("name", value.name)}${a("source", value.source)}`
     + `${a("start", exact(value.start))}${a("duration", exact(value.duration))}${a("enabled", value.enabled)}`
     + `${a("gain", gain)}${a("pan", pan)}>\n`;
-  if (value.source === "media") result += `${indent}  <media${a("path", value.asset.path)} />\n`;
-  else result += `${indent}  <composition${a("ref", value.composition)} />\n`;
+  if (value.source === "media") {
+    result += `${indent}  <media${a("path", value.asset.path)}${a("stream", value.audioStream)} />\n`;
+  } else result += `${indent}  <composition${a("ref", value.composition)} />\n`;
   result += timeMapping(value.sourceTime, depth + 1, "source-time", undefined,
     value.source === "composition" ? value.sourceWindow : undefined);
   result += printBuiltInAnimations(value.animations, nleAudioAnimatedProperties, depth + 1);

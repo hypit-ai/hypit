@@ -243,7 +243,9 @@ for `gain` and `pan`, and ordered Audio `<process>` children:
 
 | Element | Required attributes | Optional attributes | Children |
 | --- | --- | --- | --- |
-| `audio > track > present` | `id`, `source` (`media` \| `composition`), `start`, `duration`, `enabled` | `name`, `gain`, `pan` | `<media path="..." />` or `<composition ref="..." />`, `source-time`, `animate`, `process` |
+| `audio > track > present` | `id`, `source` (`media` \| `composition`), `start`, `duration`, `enabled` | `name`, `gain`, `pan` | `<media path="..." stream?="..." />` or `<composition ref="..." />`, `source-time`, `animate`, `process` |
+
+An Audio `<media>` element may specify an optional non-negative integer `stream` attribute naming a container audio stream index recorded in the Media Asset's `audioStreams`; omitting `stream` reads the asset's default selected `audio` stream.
 
 ## Exact time mappings
 

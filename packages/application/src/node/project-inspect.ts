@@ -1,4 +1,5 @@
 import { extname, resolve } from "node:path";
+import { readProjectMediaAssetReinterpretPatch } from "@hypit/media/asset/service";
 import { isLocalComponentPackage, type ProjectHost } from "@hypit/project";
 import type { NodeProjectHost } from "@hypit/project/node";
 
@@ -82,6 +83,33 @@ export async function inspectProjectAsset(
       },
     }),
   };
+}
+
+export async function reinterpretProjectAsset(
+  host: ProjectHost,
+  requestedPath: string,
+  rawPatch: unknown,
+): Promise<{
+  readonly entry: ProjectAssetCatalogEntry;
+  readonly document?: Readonly<Record<string, unknown>>;
+  readonly file?: { readonly path: string; readonly address: string; readonly size: number; readonly mediaType: string };
+}> {
+  const inspected = await inspectProjectAsset(host, requestedPath);
+  if (inspected.entry.state === "invalid" || !inspected.entry.reference.path.endsWith(".media.json")) {
+    throw new Error(`Project asset ${requestedPath} is not a Media Asset (.media.json) that can be reinterpreted.`);
+  }
+  const patch = readProjectMediaAssetReinterpretPatch(rawPatch);
+  const catalog = await host.assets.observe();
+  await host.assets.editAsset(
+    {
+      kind: "asset.reinterpret",
+      expectedGeneration: catalog.generation,
+      asset: { path: inspected.entry.reference.path },
+      patch,
+    },
+    async () => undefined,
+  );
+  return await inspectProjectAsset(host, inspected.entry.reference.path);
 }
 
 export async function importProjectAssetFile(

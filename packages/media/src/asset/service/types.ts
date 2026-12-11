@@ -1,6 +1,7 @@
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import type { ResolvedMedia } from "../../index.js";
+import type { MediaRational, PictureInterpretation, ResolvedMedia } from "../../index.js";
 import type { MediaAssetDocument, MediaAssetReference, ProjectAssetReference } from "../index.js";
+import type { ProjectMediaAssetReinterpretPatch } from "./asset-edit.js";
 
 export interface ProjectMediaFiles {
   resolve(path: string): { readonly path: string; readonly address: string; readonly size: number; readonly version: string };
@@ -52,6 +53,17 @@ export type ProjectMediaCatalogPicture = {
   readonly codedWidth: number;
   readonly codedHeight: number;
   readonly rotationDegrees: 0 | 90 | 180 | 270;
+  readonly averageFrameRate?: MediaRational;
+  readonly picture?: PictureInterpretation;
+};
+
+export type ProjectMediaCatalogAudioStream = {
+  readonly streamIndex: number;
+  readonly channels?: number;
+  readonly sampleRate?: number;
+  readonly language?: string;
+  readonly title?: string;
+  readonly selected?: boolean;
 };
 
 export type ProjectMediaCatalogEntry =
@@ -68,6 +80,7 @@ export type ProjectMediaCatalogEntry =
       readonly picture?: ProjectMediaCatalogPicture;
       readonly audio: boolean;
       readonly audioVersion?: string;
+      readonly audioStreams?: readonly ProjectMediaCatalogAudioStream[];
       readonly diagnostic?: string;
     }
   | {
@@ -120,6 +133,7 @@ export type ProjectAssetCollectionAdapter = {
   writeLibrary(source: string, expectedRevision: string): Promise<string>;
   open(reference: MediaAssetReference): Promise<MediaAssetDocument>;
   renameAsset(reference: ProjectAssetReference, displayName: string): Promise<boolean>;
+  reinterpretAsset?(reference: MediaAssetReference, patch: ProjectMediaAssetReinterpretPatch): Promise<boolean>;
   stageAssetRemoval(reference: ProjectAssetReference): Promise<{
     restore(): Promise<void>;
     discard(): Promise<void>;

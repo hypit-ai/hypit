@@ -78,25 +78,31 @@ export function resolveAudioCrossfadeCut(
   return [cut.outgoing, cut.incoming] as const;
 }
 
-/** Locate an open Audio cut whose outgoing and incoming items are group-linked to a Picture Transition cut. */
-export function findLinkedAudioCrossfadeCut(
+/** Locate all open, aligned Audio cuts on active unlocked tracks whose endpoints are group-linked to a Picture Transition cut. */
+export function findLinkedAudioCrossfadeCuts(
   composition: NleComposition,
   outgoingPictureId: string,
   incomingPictureId: string,
   lockedTracks: ReadonlySet<string>,
-): { readonly outgoing: string; readonly incoming: string } | undefined {
+): readonly { readonly track: string; readonly outgoing: string; readonly incoming: string }[] {
+  const incomingPicture = composition.picture.tracks.flatMap(track => track.items).find(item => item.id === incomingPictureId);
+  if (incomingPicture === undefined) return [];
+  const pictureCut = incomingPicture.start;
   const outgoingMates = new Set(composition.groups.filter(g => g.items.includes(outgoingPictureId)).flatMap(g => g.items));
   const incomingMates = new Set(composition.groups.filter(g => g.items.includes(incomingPictureId)).flatMap(g => g.items));
-  if (outgoingMates.size === 0 || incomingMates.size === 0) return undefined;
+  if (outgoingMates.size === 0 || incomingMates.size === 0) return [];
+  const matches: { readonly track: string; readonly outgoing: string; readonly incoming: string }[] = [];
   for (const track of composition.audio.tracks) {
-    if (lockedTracks.has(track.id)) continue;
+    if (!track.enabled || lockedTracks.has(track.id)) continue;
     for (const cut of nleDirectAudioCrossfadeCuts(composition, track)) {
-      if (outgoingMates.has(cut.outgoing) && incomingMates.has(cut.incoming)) {
-        return { outgoing: cut.outgoing, incoming: cut.incoming };
+      if (outgoingMates.has(cut.outgoing)
+        && incomingMates.has(cut.incoming)
+        && compareExactTemporalValues(cut.at, pictureCut) === 0) {
+        matches.push({ track: track.id, outgoing: cut.outgoing, incoming: cut.incoming });
       }
     }
   }
-  return undefined;
+  return matches;
 }
 
 export function planTimelineTransitionMaterialization(

@@ -1,5 +1,5 @@
 import { assertHtmlPictureGeometry, type HtmlPictureGeometry, type HtmlPictureRect } from "./picture-space.js";
-import type { MediaResource, PictureInterpretation } from "@hypit/media";
+import { pictureNeedsColorSpaceTransform, type MediaResource, type PictureInterpretation } from "@hypit/media";
 import { assertExactTemporalValue, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   assertHtmlPictureAnimatedParams,
@@ -1185,7 +1185,14 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
     const cors = ' crossorigin="anonymous"';
     if (element.kind === "image") {
       const url = artifactUrl(element.resource);
-      compositorNodes[domId] = { kind: "image", url, reference, contract: { temporal: "static" } };
+      const needsImageNorm = pictureNeedsColorSpaceTransform(element.picture) || element.picture.alphaMode === "premultiplied";
+      compositorNodes[domId] = {
+        kind: "image",
+        url,
+        reference,
+        contract: { temporal: "static" },
+        ...(needsImageNorm ? { picture: structuredClone(element.picture) } : {}),
+      };
       return `<img ${common}${cors} data-hypit-artifact-src="${url}"/>`;
     }
     const sourceId = `source-${domId}`;

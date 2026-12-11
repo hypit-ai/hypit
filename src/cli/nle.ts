@@ -3,7 +3,14 @@ import { resolveNodeProjectBoundary } from "@hypit/project/node";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
-import type { HtmlAudioFormat, HtmlDeliveryProfile, HtmlVideoFormat } from "@hypit/picture-program/video";
+import {
+  HTML_AUDIO_FORMATS,
+  HTML_VIDEO_FORMATS,
+  videoDeliveryFormatSpec,
+  type HtmlAudioFormat,
+  type HtmlDeliveryProfile,
+  type HtmlVideoFormat,
+} from "@hypit/picture-program/video";
 import type {
   NleStudioActionRequest,
   NleStudioApplyResponse,
@@ -76,14 +83,18 @@ function parseTimePoint(
   return { ticks: String(micros), timeBase: { numerator: 1, denominator: 1_000_000 } };
 }
 
-const videoFormats: readonly HtmlVideoFormat[] = ["mp4", "mov-prores4444", "webm-vp9"];
-const audioFormats: readonly HtmlAudioFormat[] = ["wav-16", "wav-24", "mp3", "aac", "flac"];
+const videoFormats: readonly HtmlVideoFormat[] = HTML_VIDEO_FORMATS;
+const audioFormats: readonly HtmlAudioFormat[] = HTML_AUDIO_FORMATS;
 
 function inferExportFormat(destination: string, stems: boolean): HtmlVideoFormat | HtmlAudioFormat {
   if (stems) return "wav-24";
   const lower = destination.toLowerCase();
   if (lower.endsWith(".mov")) return "mov-prores4444";
   if (lower.endsWith(".webm")) return "webm-vp9";
+  if (lower.endsWith(".gif")) return "gif";
+  if (lower.endsWith(".webp")) return "webp";
+  if (lower.endsWith(".png")) return "png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "jpg";
   if (lower.endsWith(".wav")) return "wav-16";
   if (lower.endsWith(".flac")) return "flac";
   if (lower.endsWith(".mp3")) return "mp3";
@@ -318,6 +329,7 @@ export async function nleCommand(host: LocalHostClient, action: string, document
   readonly format?: string;
   readonly alpha?: string;
   readonly quality?: string;
+  readonly loop?: string;
   readonly stems?: boolean;
   readonly buses?: string;
   readonly sampleRate?: string;
@@ -591,10 +603,15 @@ export async function nleCommand(host: LocalHostClient, action: string, document
       throw new CliUsageError(`Unknown Composition "${options.composition}".`);
     }
     let range: TemporalRange | undefined;
-    if (options.inTime !== undefined || options.outTime !== undefined) {
-      const start = options.inTime === undefined
-        ? { ticks: "0", timeBase: { numerator: 1, denominator: 1 } }
-        : parseTimePoint(options.inTime, editRate, "--in");
+    if (options.at !== undefined && (options.inTime !== undefined || options.outTime !== undefined)) {
+      throw new CliUsageError("nle export cannot combine --at with --in or --out.");
+    }
+    if (options.at !== undefined || options.inTime !== undefined || options.outTime !== undefined) {
+      const start = options.at !== undefined
+        ? parseTimePoint(options.at, editRate, "--at")
+        : options.inTime === undefined
+          ? { ticks: "0", timeBase: { numerator: 1, denominator: 1 } }
+          : parseTimePoint(options.inTime, editRate, "--in");
       let endFrames = value.timeline.scene.programmeEndFrame;
       if (options.outTime === undefined && options.composition !== undefined && options.composition !== value.timeline.scene.composition) {
         const validated = await host.request<{ readonly totalFrames: number }>(routes + "validate", {
@@ -649,13 +666,18 @@ export async function nleCommand(host: LocalHostClient, action: string, document
           throw new CliUsageError(`Unknown nle export --format "${requestedFormat}". Use ${[...videoFormats, ...audioFormats].join("|")}.`);
         }
         const videoFormat = requestedFormat as HtmlVideoFormat;
-        const alpha = options.alpha ?? (videoFormat === "mp4" ? "opaque" : undefined);
+        const spec = videoDeliveryFormatSpec(videoFormat);
+        const alpha = options.alpha ?? (spec.supportsAlpha ? undefined : "opaque");
         if (alpha !== undefined && alpha !== "opaque" && alpha !== "straight") {
           throw new CliUsageError("nle export --alpha must be opaque or straight.");
         }
         const quality = (options.quality ?? "standard") as "draft" | "standard" | "high";
         if (!["draft", "standard", "high"].includes(quality)) {
           throw new CliUsageError("nle export --quality must be draft, standard, or high.");
+        }
+        const loop = options.loop === undefined ? undefined : Number(options.loop);
+        if (loop !== undefined && (!Number.isSafeInteger(loop) || loop < 0)) {
+          throw new CliUsageError("nle export --loop must be a non-negative integer (0 = infinite).");
         }
         const baseCanvas = selectedComposition?.canvas ?? value.canvas.canvas;
         const width = options.width === undefined ? baseCanvas.width : Number(options.width);
@@ -672,8 +694,9 @@ export async function nleCommand(host: LocalHostClient, action: string, document
             quality,
             ...(alpha === undefined ? {} : { alpha }),
             ...(videoFormat === "mp4" ? {} : { format: videoFormat }),
+            ...(loop === undefined ? {} : { loop }),
           },
-          audio: { channels, sampleRate },
+          ...(spec.supportsAudio ? { audio: { channels, sampleRate } } : {}),
         };
       }
     }

@@ -305,6 +305,7 @@ function normalizeSegmentFromGraph(
         address: media.resource.address,
         mediaType: media.resource.mediaType,
         fingerprint: fp,
+        interpretation: media.interpretation.picture?.interpretation,
         picture: occ.picture === undefined ? undefined : (
           occ.picture.kind === "constant"
             ? { kind: "constant", spatialDomain: occ.picture.spatialDomain }

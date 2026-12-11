@@ -324,6 +324,8 @@ export class HtmlProgramMaterializer {
           mediaType: source.resource.mediaType,
           address: source.resource.address,
           alphaMode: interpretation.picture.alphaMode,
+          bitDepth: interpretation.picture.bitDepth,
+          colorTransfer: interpretation.picture.colorTransfer,
         });
         return {
           id: source.id,

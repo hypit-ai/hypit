@@ -1,5 +1,15 @@
+import {
+  PICTURE_COLOR_PRIMARIES,
+  PICTURE_CST_TRANSFER_ID,
+  VIDEO_CST_GLSL_HELPERS,
+  picturePrimariesToBt709ColumnMajor,
+} from "@hypit/media";
 import { PICTURE_GAUSSIAN_BLUR } from "./gpu-compositor.js";
 import { rgbCorrectionRuntime, rgbCorrectionShader } from "./rgb-correction-runtime.js";
+
+const CST_GAMUT_MATRICES: Readonly<Record<string, readonly number[]>> = Object.fromEntries(
+  PICTURE_COLOR_PRIMARIES.map(primaries => [primaries, picturePrimariesToBt709ColumnMajor(primaries)]),
+);
 
 const PATH_MASK_AA_MARGIN_PX = 2;
 const PATH_MASK_EXPANSION_EPSILON_PX = 0.05;
@@ -77,9 +87,13 @@ uniform int u_rot;
 uniform int u_useColorRemap;
 uniform mat3 u_colorMatrix;
 uniform vec3 u_colorOffset;
+uniform int u_useCst;
+uniform int u_cstTransfer;
+uniform mat3 u_cstGamutMatrix;
 uniform int u_forceOpaque;
 in vec2 v_uv;
 out vec4 fragColor;
+${VIDEO_CST_GLSL_HELPERS}
 void main() {
   vec2 uv = v_uv;
   if (u_rot == 90) uv = vec2(v_uv.y, 1.0 - v_uv.x);
@@ -91,12 +105,18 @@ void main() {
     if (u_useColorRemap != 0) {
       rgb = clamp(u_colorMatrix * rgb + u_colorOffset, 0.0, 1.0);
     }
+    if (u_useCst != 0) {
+      rgb = cstApply(rgb, u_cstTransfer, u_cstGamutMatrix);
+    }
     fragColor = vec4(rgb, 1.0);
   } else {
     float a = px.a;
     vec3 straight = a > 1e-6 ? clamp(px.rgb / a, 0.0, 1.0) : vec3(0.0);
     if (u_useColorRemap != 0) {
       straight = clamp(u_colorMatrix * straight + u_colorOffset, 0.0, 1.0);
+    }
+    if (u_useCst != 0) {
+      straight = cstApply(straight, u_cstTransfer, u_cstGamutMatrix);
     }
     fragColor = vec4(straight * a, a);
   }
@@ -1167,7 +1187,7 @@ function createPictureCompositor(canvas, epoch = 0) {
 
   const loc = (p, names) => Object.fromEntries(names.map(n => [n, gl.getUniformLocation(p, n)]));
   const blitLoc = loc(blitProg, ['u_mvp', 'u_quadRect', 'u_uvRect', 'u_tex', 'u_opacity', 'u_useClip', 'u_clipRect']);
-  const videoNormLoc = loc(videoNormProg, ['u_tex', 'u_rot', 'u_useColorRemap', 'u_colorMatrix', 'u_colorOffset', 'u_forceOpaque']);
+  const videoNormLoc = loc(videoNormProg, ['u_tex', 'u_rot', 'u_useColorRemap', 'u_colorMatrix', 'u_colorOffset', 'u_useCst', 'u_cstTransfer', 'u_cstGamutMatrix', 'u_forceOpaque']);
   const blendLoc = loc(blendProg, ['u_dst', 'u_src', 'u_mode', 'u_opacity']);
   const matteLoc = loc(matteProg, ['u_content', 'u_matte', 'u_mode', 'u_invert']);
   const alphaMixLoc = loc(alphaMixProg, ['u_content', 'u_effect', 'u_matte', 'u_mode', 'u_invert']);
@@ -1518,11 +1538,12 @@ function createPictureCompositor(canvas, epoch = 0) {
 
   function uploadDomTexture(tex, source, opts) {
     const opaque = opts?.opaque === true;
+    const premultiplied = opts?.premultiplied === true;
     const subImage = opts?.subImage === true;
     gl.bindTexture(gl.TEXTURE_2D, tex);
     setTexParams(gl.TEXTURE_2D, gl.LINEAR);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !opaque);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !opaque && !premultiplied);
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
     if (source && source.kind === 'rgba' && source.pixels instanceof Uint8Array) {
       if (subImage) {
@@ -1538,24 +1559,80 @@ function createPictureCompositor(canvas, epoch = 0) {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
   }
 
+  const CST_TRANSFER_IDS = ${JSON.stringify(PICTURE_CST_TRANSFER_ID)};
+  const CST_GAMUT_MATRICES = ${JSON.stringify(CST_GAMUT_MATRICES)};
+  const cstGamutFloatCache = new Map();
+  function pictureCstPlan(picture) {
+    if (!picture) return null;
+    const primaries = picture.colorPrimaries ?? 'bt709';
+    const transfer = picture.colorTransfer ?? 'bt709';
+    if (primaries === 'bt709' && (transfer === 'bt709' || transfer === 'srgb')) return null;
+    const transferId = CST_TRANSFER_IDS[transfer];
+    if (transferId === undefined) return null;
+    let gamutMatrix = cstGamutFloatCache.get(primaries);
+    if (!gamutMatrix) {
+      const cols = CST_GAMUT_MATRICES[primaries] ?? CST_GAMUT_MATRICES.bt709;
+      gamutMatrix = new Float32Array(cols);
+      cstGamutFloatCache.set(primaries, gamutMatrix);
+    }
+    return { transferId, gamutMatrix };
+  }
+
   function getImageSurface(nodeId, node) {
     const img = document.getElementById(nodeId);
     if (!img || !img.complete || img.naturalWidth === 0) return null;
-    const key = img.currentSrc || img.src;
+    const pic = node.picture ?? null;
+    const cst = pictureCstPlan(pic);
+    const premultiplied = pic?.alphaMode === 'premultiplied';
+    const opaque = pic?.alphaMode === 'opaque';
+    const key = (img.currentSrc || img.src) + '|' + (pic ? (pic.colorPrimaries + ':' + pic.colorTransfer + ':' + pic.alphaMode) : '');
     let entry = imageTextures.get(nodeId);
     if (!entry || entry.key !== key || entry.width !== img.naturalWidth || entry.height !== img.naturalHeight) {
-      const tex = entry ? entry.tex : gl.createTexture();
-      uploadDomTexture(tex, img);
-      entry = { tex, key, width: img.naturalWidth, height: img.naturalHeight };
-      imageTextures.set(nodeId, entry);
+      if (cst !== null) {
+        const rawTex = gl.createTexture();
+        uploadDomTexture(rawTex, img, { opaque, premultiplied });
+        const normSurf = acquireSurface(img.naturalWidth, img.naturalHeight, node.reference);
+        try {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, normSurf.fbo);
+          gl.viewport(0, 0, normSurf.width, normSurf.height);
+          gl.disable(gl.BLEND);
+          gl.disable(gl.SCISSOR_TEST);
+          gl.useProgram(videoNormProg);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, rawTex);
+          gl.uniform1i(videoNormLoc.u_tex, 0);
+          gl.uniform1i(videoNormLoc.u_rot, 0);
+          gl.uniform1i(videoNormLoc.u_useColorRemap, 0);
+          gl.uniform1i(videoNormLoc.u_useCst, 1);
+          gl.uniform1i(videoNormLoc.u_cstTransfer, cst.transferId);
+          gl.uniformMatrix3fv(videoNormLoc.u_cstGamutMatrix, false, cst.gamutMatrix);
+          gl.uniform1i(videoNormLoc.u_forceOpaque, opaque ? 1 : 0);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          const tex = entry ? entry.tex : gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          setTexParams(gl.TEXTURE_2D, gl.LINEAR);
+          gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 0, 0, normSurf.width, normSurf.height, 0);
+          entry = { tex, key, width: img.naturalWidth, height: img.naturalHeight };
+          imageTextures.set(nodeId, entry);
+        } finally {
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.deleteTexture(rawTex);
+          releaseSurface(normSurf);
+        }
+      } else {
+        const tex = entry ? entry.tex : gl.createTexture();
+        uploadDomTexture(tex, img, { opaque, premultiplied });
+        entry = { tex, key, width: img.naturalWidth, height: img.naturalHeight };
+        imageTextures.set(nodeId, entry);
+      }
     }
     return { fbo: null, tex: entry.tex, width: entry.width, height: entry.height, region: node.reference, pooled: false };
   }
 
   const videoColorRemapCache = new Map();
   function yuvColorParams(matrix, fullRange) {
-    const kr = matrix === 'bt601' ? 0.299 : 0.2126;
-    const kb = matrix === 'bt601' ? 0.114 : 0.0722;
+    const kr = matrix === 'bt601' ? 0.299 : matrix === 'bt2020nc' ? 0.2627 : 0.2126;
+    const kb = matrix === 'bt601' ? 0.114 : matrix === 'bt2020nc' ? 0.0593 : 0.0722;
     const kg = 1 - kr - kb;
     const sY = fullRange ? 1 : 219 / 255;
     const oY = fullRange ? 0 : 16 / 255;
@@ -1565,9 +1642,12 @@ function createPictureCompositor(canvas, epoch = 0) {
   }
   function computeVideoColorRemap(srcColorSpace, expectedPicture) {
     if (!expectedPicture || expectedPicture.colorMatrix === 'rgb') return null;
-    const expectedMatrix = expectedPicture.colorMatrix === 'bt601' ? 'bt601' : 'bt709';
+    const expectedMatrix = expectedPicture.colorMatrix === 'bt601' ? 'bt601'
+      : expectedPicture.colorMatrix === 'bt2020nc' ? 'bt2020nc' : 'bt709';
     const rawMat = srcColorSpace?.matrix;
-    const actualMatrix = (rawMat === 'smpte170m' || rawMat === 'bt470bg') ? 'bt601' : (rawMat === 'rgb' ? 'rgb' : 'bt709');
+    const actualMatrix = (rawMat === 'smpte170m' || rawMat === 'bt470bg') ? 'bt601'
+      : (rawMat === 'bt2020-ncl' || rawMat === 'bt2020nc') ? 'bt2020nc'
+      : (rawMat === 'rgb' ? 'rgb' : 'bt709');
     if (actualMatrix === 'rgb' || actualMatrix === expectedMatrix) return null;
     const full = expectedPicture.colorRange === 'full';
     const key = actualMatrix + '->' + expectedMatrix + ':' + (full ? '1' : '0');
@@ -1620,9 +1700,10 @@ function createPictureCompositor(canvas, epoch = 0) {
     const sar = interp.sampleAspectRatio;
     const nonSquareSar = Boolean(sar && sar.numerator > 0 && sar.denominator > 0 && sar.numerator !== sar.denominator);
     const colorRemap = computeVideoColorRemap(src.colorSpace, interp.picture);
+    const cst = pictureCstPlan(interp.picture);
     const forceOpaque = interp.picture?.alphaMode === 'opaque';
-    if (rot === 0 && !nonSquareSar && colorRemap === null) return null;
-    return { rot, sar, nonSquareSar, colorRemap, forceOpaque };
+    if (rot === 0 && !nonSquareSar && colorRemap === null && cst === null) return null;
+    return { rot, sar, nonSquareSar, colorRemap, cst, forceOpaque };
   }
 
   function getVideoSurface(nodeId, node) {
@@ -1639,15 +1720,18 @@ function createPictureCompositor(canvas, epoch = 0) {
       : (src.displayHeight || src.codedHeight || src.naturalHeight || src.height || 0);
     if (w <= 0 || h <= 0) return null;
     let entry = videoTextures.get(node.sourceId);
-    const opaque = isOpaqueVideoSource(src);
+    const activeInterp = videoEntry.activeInterpretation ?? videoEntry.interpretation;
+    const opaque = activeInterp?.picture?.alphaMode === 'opaque' || isOpaqueVideoSource(src);
+    const premultiplied = activeInterp?.picture?.alphaMode === 'premultiplied'
+      && (isCoded || (src && src.kind === 'rgba'));
     if (!entry) {
       const tex = gl.createTexture();
-      uploadDomTexture(tex, src, { opaque, subImage: false });
+      uploadDomTexture(tex, src, { opaque, premultiplied, subImage: false });
       entry = { tex, width: w, height: h };
       videoTextures.set(node.sourceId, entry);
     } else {
       const sameSize = entry.width === w && entry.height === h;
-      uploadDomTexture(entry.tex, src, { opaque, subImage: sameSize });
+      uploadDomTexture(entry.tex, src, { opaque, premultiplied, subImage: sameSize });
       entry.width = w;
       entry.height = h;
     }
@@ -1677,6 +1761,13 @@ function createPictureCompositor(canvas, epoch = 0) {
       gl.uniform3fv(videoNormLoc.u_colorOffset, norm.colorRemap.offset);
     } else {
       gl.uniform1i(videoNormLoc.u_useColorRemap, 0);
+    }
+    if (norm.cst !== null) {
+      gl.uniform1i(videoNormLoc.u_useCst, 1);
+      gl.uniform1i(videoNormLoc.u_cstTransfer, norm.cst.transferId);
+      gl.uniformMatrix3fv(videoNormLoc.u_cstGamutMatrix, false, norm.cst.gamutMatrix);
+    } else {
+      gl.uniform1i(videoNormLoc.u_useCst, 0);
     }
     gl.uniform1i(videoNormLoc.u_forceOpaque, norm.forceOpaque ? 1 : 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -3000,7 +3091,7 @@ function createPictureCompositor(canvas, epoch = 0) {
           curNode = comp.nodes[curId];
         }
         if (!curNode || !isNodeActive(curId, nearestDiscrete(sampleFrame))) return null;
-        if (curNode.kind === 'image') {
+        if (curNode.kind === 'image' && !curNode.picture) {
           const img = document.getElementById(curId);
           return img && img.complete && img.naturalWidth > 0 ? img : null;
         }
@@ -3008,7 +3099,8 @@ function createPictureCompositor(canvas, epoch = 0) {
           const videoEntry = videosById.get(curNode.sourceId);
           const src = videoEntry?.currentFrameSource ?? null;
           if (!src) return null;
-          if (videoNormalizationPlan(videoEntry, src) === null) {
+          const activeInterp = videoEntry.activeInterpretation ?? videoEntry.interpretation;
+          if (videoNormalizationPlan(videoEntry, src) === null && activeInterp?.picture?.alphaMode !== 'premultiplied') {
             if (src.kind === 'rgba' && src.pixels instanceof Uint8Array) return rgbaToCanvas(inputKey, src);
             return src;
           }

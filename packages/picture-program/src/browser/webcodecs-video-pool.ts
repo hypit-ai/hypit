@@ -586,12 +586,30 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       const primCode = view.getUint16(ca + 4);
       const trcCode = view.getUint16(ca + 6);
       const matCode = view.getUint16(ca + 8);
-      const primaries: VideoColorPrimaries | undefined =
-        primCode === 1 ? "bt709" : primCode === 5 ? "bt470bg" : primCode === 6 ? "smpte170m" : undefined;
-      const transfer: VideoTransferCharacteristics | undefined =
-        trcCode === 1 ? "bt709" : trcCode === 6 ? "smpte170m" : trcCode === 13 ? "iec61966-2-1" : undefined;
-      const matrix: VideoMatrixCoefficients | undefined =
-        matCode === 0 ? "rgb" : matCode === 1 ? "bt709" : matCode === 5 ? "bt470bg" : matCode === 6 ? "smpte170m" : undefined;
+      const primaries = (
+        primCode === 1 ? "bt709"
+          : primCode === 5 ? "bt470bg"
+          : primCode === 6 ? "smpte170m"
+          : primCode === 9 ? "bt2020"
+          : primCode === 12 ? "smpte432"
+          : undefined
+      ) as VideoColorPrimaries | undefined;
+      const transfer = (
+        trcCode === 1 ? "bt709"
+          : trcCode === 6 ? "smpte170m"
+          : trcCode === 13 ? "iec61966-2-1"
+          : trcCode === 16 ? "pq"
+          : trcCode === 18 ? "hlg"
+          : undefined
+      ) as VideoTransferCharacteristics | undefined;
+      const matrix = (
+        matCode === 0 ? "rgb"
+          : matCode === 1 ? "bt709"
+          : matCode === 5 ? "bt470bg"
+          : matCode === 6 ? "smpte170m"
+          : matCode === 9 ? "bt2020-ncl"
+          : undefined
+      ) as VideoMatrixCoefficients | undefined;
       const fullRange = colorType === "nclx" && ca + 11 <= cb ? (view.getUint8(ca + 10) & 0x80) !== 0 : undefined;
       if (primaries === undefined && transfer === undefined && matrix === undefined && fullRange === undefined) return null;
       return {

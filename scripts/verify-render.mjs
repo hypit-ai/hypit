@@ -68,7 +68,9 @@ async function detectFfmpegEncoders() {
   });
   return {
     hasLibx265: /\blibx265\b/u.test(stdout),
+    hasHevcVideotoolbox: /\bhevc_videotoolbox\b/u.test(stdout),
     hasLibvpxVp9: /\blibvpx-vp9\b/u.test(stdout),
+    hasLibwebpAnim: /\blibwebp_anim\b/u.test(stdout),
   };
 }
 
@@ -5538,6 +5540,1044 @@ export const hypitPackage = {
         htmlRast: res34a.execution.timings?.htmlLeafRasterizations ?? 0,
         staticReuse: res34a.execution.timings?.staticReuseFrames ?? 0,
         minYavg: stats34d.minYavg, maxYdif: stats34d.maxYdif,
+      });
+    }
+
+    // Case 35: Phase 2A — 10-bit HLG HDR + 8-bit Camera Log GPU CST & `asset.reinterpret` invalidation
+    //          + Premultiplied Alpha (auto-detect + ProRes 4444) + Multi-Audio-Stream SVML `stream="..."`
+    {
+      const c35T0 = performance.now();
+      const waitForProxyReady = async (assetPath, profile) => {
+        assert(host.assets.proxies !== undefined, "35: host.assets.proxies must be available");
+        const first = await host.assets.proxies.resolve({ path: assetPath }, profile);
+        if (first.state === "proxy") return { initial: first, final: first };
+        assert(first.state === "source" && first.reason === "generating",
+          `35: expected proxy generation to start for ${assetPath}, got ${JSON.stringify(first)}`);
+        await new Promise((resolveDone, rejectDone) => {
+          const timer = setTimeout(() => {
+            unsub();
+            rejectDone(new Error(`35: timed out waiting for proxy ${assetPath} (${profile.id})`));
+          }, 30_000).unref();
+          const check = () => {
+            const obs = host.assets.proxies.observe({ path: assetPath }, profile);
+            if (obs.state === "ready") {
+              clearTimeout(timer);
+              unsub();
+              resolveDone();
+            } else if (obs.state === "failed") {
+              clearTimeout(timer);
+              unsub();
+              rejectDone(new Error(`35: proxy generation failed for ${assetPath}: ${obs.diagnostic}`));
+            }
+          };
+          const unsub = host.assets.proxies.subscribe((change) => {
+            if (change.reference.path === assetPath && change.profile.id === profile.id) check();
+          });
+          check();
+        });
+        const final = await host.assets.proxies.resolve({ path: assetPath }, profile);
+        assert(final.state === "proxy", `35: expected ready proxy after completion, got ${JSON.stringify(final)}`);
+        return { initial: first, final };
+      };
+      const sampleRgb = (buf, w, x, y) => {
+        const off = (y * w + x) * 3;
+        return [buf[off], buf[off + 1], buf[off + 2]];
+      };
+      const probeZeroCrossingHz = async (file, startSec, endSec) => {
+        const { stdout } = await execFileAsync("ffmpeg", [
+          "-hide_banner", "-loglevel", "error",
+          "-i", file,
+          "-af", `atrim=start=${startSec}:end=${endSec}`,
+          "-f", "f32le", "-ar", "48000", "-ac", "1", "pipe:1",
+        ], { timeout: 30_000, maxBuffer: 16 * 1024 * 1024, encoding: "buffer" });
+        const view = new DataView(stdout.buffer, stdout.byteOffset, stdout.byteLength);
+        const samples = Math.floor(stdout.byteLength / 4);
+        assert(samples > 1000, `35d: too few audio samples (${samples}) in [${startSec}, ${endSec}]`);
+        let crossings = 0;
+        let prev = view.getFloat32(0, true);
+        for (let i = 1; i < samples; i += 1) {
+          const cur = view.getFloat32(i * 4, true);
+          if (prev <= 0 && cur > 0) crossings += 1;
+          prev = cur;
+        }
+        return crossings / (samples / 48000);
+      };
+
+      // Synthesize 4 temporary Phase 2A media inputs in parallel
+      const hlg10Path = join(mediaDir, encoders.hasLibx265 ? "media-2a-hlg10.mp4" : "media-2a-hlg10.mov");
+      const hlg10MediaType = encoders.hasLibx265 ? "video/mp4" : "video/quicktime";
+      const slog3RawPath = join(mediaDir, "media-2a-slog3.rgb");
+      const slog3Path = join(mediaDir, "media-2a-slog3-untagged.mp4");
+      const premulAutoPath = join(mediaDir, "media-2a-premul-auto.mkv");
+      const premulProresPath = join(mediaDir, "media-2a-premul-prores.mov");
+      const multiAudioPath = join(mediaDir, "media-2a-multiaudio.mkv");
+
+      await Promise.all([
+        // 35a input: 10-bit HLG BT.2020 HDR (iPhone-style HEVC 10-bit, or ProRes 422 HQ 10-bit fallback)
+        ffmpeg(encoders.hasLibx265
+          ? [
+              "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1",
+              "-c:v", "libx265", "-tag:v", "hvc1", "-pix_fmt", "yuv420p10le",
+              "-x265-params", "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc",
+              "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", "-color_range", "tv",
+              hlg10Path,
+            ]
+          : [
+              "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1",
+              "-c:v", "prores_ks", "-profile:v", "3", "-pix_fmt", "yuv422p10le",
+              "-color_primaries", "bt2020", "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", "-color_range", "tv",
+              hlg10Path,
+            ]),
+        // 35b input: 8-bit untagged Camera Log MP4 (S-Log3 18% grey TL=[105,105,105], warm TR=[132,108,88])
+        (async () => {
+          const w = 320, h = 180;
+          const buf = Buffer.alloc(w * h * 3);
+          for (let y = 0; y < h; y += 1) {
+            for (let x = 0; x < w; x += 1) {
+              let rgb;
+              if (x < 160 && y < 90) rgb = [105, 105, 105];
+              else if (x >= 160 && y < 90) rgb = [132, 108, 88];
+              else if (x < 160 && y >= 90) rgb = [72, 92, 118];
+              else rgb = [105, 105, 105];
+              const off = (y * w + x) * 3;
+              buf[off] = rgb[0]; buf[off + 1] = rgb[1]; buf[off + 2] = rgb[2];
+            }
+          }
+          await writeFile(slog3RawPath, buf);
+          await ffmpeg([
+            "-stream_loop", "29", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "320x180", "-r", "30", "-i", slog3RawPath,
+            "-t", "1", "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709",
+            "-c:v", "libx264", "-crf", "10", "-pix_fmt", "yuv420p", "-g", "30", "-bf", "0",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+            "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
+            "-movflags", "+faststart", slog3Path,
+          ]);
+        })(),
+        // 35c-1 input: Premultiplied alpha MKV with explicit ALPHA_MODE=premultiplied tag
+        ffmpeg([
+          "-f", "lavfi", "-i", "nullsrc=s=160x90:r=30:d=0.5,format=rgba,geq=r=100:g=50:b=20:a=128",
+          "-c:v", "ffv1", "-pix_fmt", "bgra",
+          "-metadata:s:v:0", "alpha_mode=premultiplied",
+          premulAutoPath,
+        ]),
+        // 35c-2 input: Untagged QuickTime ProRes 4444 MOV carrying premultiplied pixels (100,50,20,128)
+        ffmpeg([
+          "-f", "lavfi", "-i", "nullsrc=s=160x90:r=30:d=0.5,format=rgba,geq=r=100:g=50:b=20:a=128",
+          "-vf", "scale=in_range=pc:out_range=tv:out_color_matrix=bt709",
+          "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-alpha_bits", "16",
+          "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
+          premulProresPath,
+        ]),
+        // 35d input: OBS-style dual-default multi-audio-stream MKV (stream 1 = 440Hz Mic, stream 2 = 1760Hz Game)
+        ffmpeg([
+          "-f", "lavfi", "-i", "color=c=0x204060:s=160x90:r=30:d=1",
+          "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+          "-f", "lavfi", "-i", "sine=frequency=1760:sample_rate=48000:duration=1",
+          "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+          "-c:v", "libx264", "-pix_fmt", "yuv420p",
+          "-c:a", "aac", "-ac", "2", "-ar", "48000", "-b:a", "128k",
+          "-disposition:a:0", "default", "-disposition:a:1", "default",
+          "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=Mic",
+          "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "title=Game",
+          multiAudioPath,
+        ]),
+      ]);
+
+      // --- 35a: 10-bit HLG BT.2020 HDR adoption, host-frame-stream routing, SDR proxy parity ---
+      const hlgAsset = await adopt(hlg10Path, hlg10MediaType);
+      const hlgDoc = await host.assets.open({ path: hlgAsset });
+      const hlgPic = hlgDoc.media.interpretation.picture?.interpretation.picture;
+      assert(hlgPic?.bitDepth === 10 && hlgPic.colorPrimaries === "bt2020"
+        && hlgPic.colorTransfer === "arib-std-b67" && hlgPic.colorMatrix === "bt2020nc",
+        `35a-hlg10: unexpected adopted picture interpretation ${JSON.stringify(hlgPic)}`);
+      const hlgDeliveryRendition = await host.assets.renditions.resolveVideo({
+        reference: { path: hlgAsset },
+        intent: "delivery",
+      });
+      assert(hlgDeliveryRendition.transport === "host-frame-stream",
+        `35a-hlg10: expected host-frame-stream for 10-bit HLG delivery, got ${hlgDeliveryRendition.transport}`);
+
+      const hlgProxyProfile = { id: "verify-2a-hlg", maxWidth: 640, maxHeight: 360 };
+      const hlgProxy = (await waitForProxyReady(hlgAsset, hlgProxyProfile)).final;
+      const hlgProxyPic = hlgProxy.media.interpretation.picture?.interpretation.picture;
+      assert(hlgProxyPic?.bitDepth === 8 && hlgProxyPic.colorPrimaries === "bt709" && hlgProxyPic.colorTransfer === "bt709",
+        `35a-hlg10: expected 8-bit SDR BT.709 proxy, got ${JSON.stringify(hlgProxyPic)}`);
+
+      const base35a = createNleProject({ id: "case-35a-hlg10", name: "Case 35a HLG 10-bit", canvas: { width: 320, height: 180 } });
+      const proj35a = {
+        ...base35a,
+        compositions: [{
+          ...base35a.compositions[0],
+          picture: {
+            ...base35a.compositions[0].picture,
+            tracks: [{
+              id: "v1", role: "picture", enabled: true,
+              items: [mediaItem("clip-hlg", hlgAsset, 0, 1, { layout: { x: 0, y: 0, width: 320, height: 180, fit: "fill" } })],
+            }],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj35a), "utf8");
+      const h35a = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/35a-hlg10-sdr.mp4",
+        profile: {
+          picture: { width: 320, height: 180, frameRate: { numerator: 30, denominator: 1 }, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, quality: "standard" },
+        },
+      });
+      const res35a = await awaitDelivery(h35a, "35a-hlg10-sdr");
+      assert((res35a.execution.timings?.tierCFrames ?? 0) === 30,
+        `35a-hlg10: expected 10-bit HLG delivery to use 16-bit host-frame-stream (tierCFrames=30), got ${res35a.execution.timings?.tierCFrames}`);
+      const probe35a = await probeMedia(res35a.resource.address);
+      assert(Number(probe35a.video?.nb_read_frames) === 30 && probe35a.video?.color_primaries === "bt709",
+        `35a-hlg10: unexpected delivery output ${JSON.stringify(probe35a.video)}`);
+      const stats35a = await probeSignalStats(res35a.resource.address);
+      assert(stats35a.frameCount === 30 && stats35a.minYavg >= 15 && stats35a.maxYdif > 0.2,
+        `35a-hlg10: unexpected signalstats ${JSON.stringify(stats35a)}`);
+      const [hlgDeliveredF15, hlgProxyF15] = await Promise.all([
+        extractFrameRgb24(res35a.resource.address, 15),
+        extractFrameRgb24(hlgProxy.media.resource.address, 15),
+      ]);
+      assert(hlgDeliveredF15.length === hlgProxyF15.length && hlgDeliveredF15.length === 320 * 180 * 3,
+        `35a-hlg10: frame buffer length mismatch ${hlgDeliveredF15.length} vs ${hlgProxyF15.length}`);
+      let hlgAbsSum = 0;
+      for (let i = 0; i < hlgDeliveredF15.length; i += 1) hlgAbsSum += Math.abs(hlgDeliveredF15[i] - hlgProxyF15[i]);
+      const hlgMeanAbsDiff = Number((hlgAbsSum / hlgDeliveredF15.length).toFixed(2));
+      assert(hlgMeanAbsDiff <= 6, `35a-hlg10: HLG delivery vs SDR proxy meanAbsDiff=${hlgMeanAbsDiff} > 6`);
+
+      // --- 35b: 8-bit Camera Log GPU CST + `asset.reinterpret` + proxy/segment cache invalidation + GPU vs FFmpeg parity ---
+      const logAsset = await adopt(slog3Path, "video/mp4");
+      const logProxyProfile = { id: "verify-2a-log", maxWidth: 160, maxHeight: 160 };
+      const logProxyBefore = (await waitForProxyReady(logAsset, logProxyProfile)).final;
+      const logProxyBeforeInterp = logProxyBefore.media.interpretation.picture?.interpretation;
+      assert(logProxyBeforeInterp?.codedWidth === 160 && logProxyBeforeInterp?.codedHeight === 90,
+        `35b-log: expected unrotated 160x90 proxy before reinterpret, got ${JSON.stringify(logProxyBeforeInterp)}`);
+
+      const base35b = createNleProject({ id: "case-35b-slog3", name: "Case 35b S-Log3", canvas: { width: 320, height: 180 } });
+      const proj35b = {
+        ...base35b,
+        compositions: [{
+          ...base35b.compositions[0],
+          picture: {
+            ...base35b.compositions[0].picture,
+            tracks: [{
+              id: "v1", role: "picture", enabled: true,
+              items: [mediaItem("clip-log", logAsset, 0, 1, { layout: { x: 0, y: 0, width: 320, height: 180, fit: "fill" } })],
+            }],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj35b), "utf8");
+      const comp35bBefore = await prepareNleCompilation({
+        host, document: "timeline.svml", snapshot: proj35b, composition: proj35b.compositions[0].id,
+        measurePictures: renderRuntime.video.measurePictures,
+      });
+      const segPlan35bBefore = comp35bBefore.planSegments({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: 320, height: 180, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+        quality: "standard",
+      });
+
+      const h35bBefore = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/35b-log-before.mp4",
+        range: { start: sec(0), end: sec(10, 30) },
+        profile: {
+          picture: { width: 320, height: 180, frameRate: { numerator: 30, denominator: 1 }, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, quality: "standard" },
+        },
+      });
+      const res35bBefore = await awaitDelivery(h35bBefore, "35b-log-before");
+      const rawBeforeF5 = await extractFrameRgb24(res35bBefore.resource.address, 5);
+      const beforeGrey = sampleRgb(rawBeforeF5, 320, 60, 45);
+      const beforeWarm = sampleRgb(rawBeforeF5, 320, 240, 45);
+      assert(Math.abs(beforeGrey[0] - 105) <= 6 && Math.abs(beforeWarm[0] - 132) <= 6,
+        `35b-log-before: unexpected baseline untagged RGB grey=${beforeGrey} warm=${beforeWarm}`);
+
+      // Execute `asset.reinterpret` while asset IS referenced by timeline.svml; assertUnused must NOT be called.
+      const catBeforeLog = await host.assets.observe();
+      const logDocBefore = await host.assets.open({ path: logAsset });
+      let assertUnusedCalled = false;
+      await host.assets.editAsset({
+        kind: "asset.reinterpret",
+        expectedGeneration: catBeforeLog.generation,
+        asset: { path: logAsset },
+        patch: { colorPreset: "s-log3", rotationDegrees: 90 },
+      }, async () => {
+        assertUnusedCalled = true;
+        throw new Error("assertUnused must not be called for non-temporal asset.reinterpret");
+      });
+      assert(!assertUnusedCalled, "35b-log: asset.reinterpret must not invoke assertUnused");
+      const logDocAfter = await host.assets.open({ path: logAsset });
+      assert(logDocAfter.media.interpretation.picture?.interpretation.picture.colorPrimaries === "s-gamut3-cine"
+        && logDocAfter.media.interpretation.picture?.interpretation.picture.colorTransfer === "s-log3"
+        && logDocAfter.media.interpretation.picture?.interpretation.rotationDegrees === 90
+        && JSON.stringify(logDocAfter.media.interpretation.domain) === JSON.stringify(logDocBefore.media.interpretation.domain),
+        `35b-log: unexpected reinterpreted media doc ${JSON.stringify(logDocAfter.media.interpretation.picture)}`);
+
+      // Segment plan signature must change after asset.reinterpret
+      const comp35bAfter = await prepareNleCompilation({
+        host, document: "timeline.svml", snapshot: proj35b, composition: proj35b.compositions[0].id,
+        measurePictures: renderRuntime.video.measurePictures,
+      });
+      const segPlan35bAfter = comp35bAfter.planSegments({
+        frameRate: { numerator: 30, denominator: 1 },
+        canvas: { width: 320, height: 180, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+        quality: "standard",
+      });
+      assert(segPlan35bAfter.segments[0]?.signature !== segPlan35bBefore.segments[0]?.signature,
+        "35b-log: segment signature did not change after asset.reinterpret");
+
+      // Proxy cache must invalidate and regenerate with 90deg rotation + 16-bit S-Log3 CST
+      const { initial: logProxyInvalidated, final: logProxyAfter } = await waitForProxyReady(logAsset, logProxyProfile);
+      assert(logProxyInvalidated.state === "source" && logProxyInvalidated.reason === "generating",
+        `35b-log: stale proxy was not invalidated after asset.reinterpret: ${JSON.stringify(logProxyInvalidated)}`);
+      const logProxyAfterInterp = logProxyAfter.media.interpretation.picture?.interpretation;
+      assert(logProxyAfterInterp?.codedWidth === 90 && logProxyAfterInterp?.codedHeight === 160,
+        `35b-log: expected rotated 90x160 proxy after reinterpret, got ${JSON.stringify(logProxyAfterInterp)}`);
+
+      // Update composition canvas to portrait 180x320 matching 90deg rotated video for 1:1 GPU CST parity check
+      const base35bPort = createNleProject({ id: "case-35b-slog3-rot", name: "Case 35b S-Log3 Rotated", canvas: { width: 180, height: 320 } });
+      const proj35bPort = {
+        ...base35bPort,
+        compositions: [{
+          ...base35bPort.compositions[0],
+          picture: {
+            ...base35bPort.compositions[0].picture,
+            tracks: [{
+              id: "v1", role: "picture", enabled: true,
+              items: [mediaItem("clip-log", logAsset, 0, 1, { layout: { x: 0, y: 0, width: 180, height: 320, fit: "fill" } })],
+            }],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj35bPort), "utf8");
+
+      // Deliver 8-bit S-Log3 via WebGL2 GPU CST with smartRender: "auto" (must NOT passthrough-copy!)
+      const h35bAfter = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/35b-log-after.mp4",
+        range: { start: sec(0), end: sec(10, 30) },
+        smartRender: { mode: "auto" },
+        profile: {
+          picture: { width: 180, height: 320, frameRate: { numerator: 30, denominator: 1 }, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND, quality: "standard" },
+        },
+      });
+      const res35bAfter = await awaitDelivery(h35bAfter, "35b-log-after");
+      assert((res35bAfter.execution.timings?.smartCopyFrames ?? 0) === 0,
+        `35b-log: Smart Render must not passthrough-copy S-Log3/rotated media (smartCopyFrames=${res35bAfter.execution.timings?.smartCopyFrames})`);
+      const [rawAfterF5, proxyAfterF5] = await Promise.all([
+        extractFrameRgb24(res35bAfter.resource.address, 5),
+        extractFrameRgb24(logProxyAfter.media.resource.address, 5),
+      ]);
+      // After 90deg clockwise rotation of 320x180 -> 180x320:
+      // coded TL (60,45) -> displayed TR (135, 60); coded TR (240,45) -> displayed BR (135, 240).
+      const afterGreyGpu = sampleRgb(rawAfterF5, 180, 135, 60);
+      const afterWarmGpu = sampleRgb(rawAfterF5, 180, 135, 240);
+      const afterGreyProxy = sampleRgb(proxyAfterF5, 90, 68, 30);
+      const afterWarmProxy = sampleRgb(proxyAfterF5, 90, 68, 120);
+      assert(afterGreyGpu[0] >= 113 && afterGreyGpu[0] <= 125 && Math.abs(afterGreyGpu[0] - afterGreyGpu[1]) <= 4,
+        `35b-log-after: expected S-Log3 18% grey ~118 on GPU, got ${afterGreyGpu}`);
+      assert(afterWarmGpu[0] >= 200 && afterWarmGpu[0] <= 235 && afterWarmGpu[0] - afterWarmGpu[2] >= 120,
+        `35b-log-after: expected lifted vivid warm patch on GPU, got ${afterWarmGpu}`);
+      const maxGpuProxyDiff = Math.max(
+        Math.abs(afterGreyGpu[0] - afterGreyProxy[0]),
+        Math.abs(afterGreyGpu[1] - afterGreyProxy[1]),
+        Math.abs(afterGreyGpu[2] - afterGreyProxy[2]),
+        Math.abs(afterWarmGpu[0] - afterWarmProxy[0]),
+        Math.abs(afterWarmGpu[1] - afterWarmProxy[1]),
+        Math.abs(afterWarmGpu[2] - afterWarmProxy[2]),
+      );
+      assert(maxGpuProxyDiff <= 6,
+        `35b-log: GPU CST vs FFmpeg 16-bit .cube CST mismatch maxDiff=${maxGpuProxyDiff} (gpu=${afterGreyGpu}/${afterWarmGpu} vs proxy=${afterGreyProxy}/${afterWarmProxy})`);
+
+      // --- 35c: Premultiplied alpha (auto-detected MKV + reinterpreted ProRes 4444 MOV) ---
+      const premulAutoAsset = await adopt(premulAutoPath, "video/x-matroska");
+      const premulAutoDoc = await host.assets.open({ path: premulAutoAsset });
+      assert(premulAutoDoc.media.interpretation.picture?.interpretation.picture.alphaMode === "premultiplied",
+        `35c-premul: expected auto-detected alphaMode=premultiplied, got ${premulAutoDoc.media.interpretation.picture?.interpretation.picture.alphaMode}`);
+
+      const premulProresAsset = await adopt(premulProresPath, "video/quicktime");
+      const catBeforePremul = await host.assets.observe();
+      await host.assets.editAsset({
+        kind: "asset.reinterpret",
+        expectedGeneration: catBeforePremul.generation,
+        asset: { path: premulProresAsset },
+        patch: { alphaMode: "premultiplied" },
+      }, async () => { throw new Error("unexpected assertUnused"); });
+      const premulProresDoc = await host.assets.open({ path: premulProresAsset });
+      assert(premulProresDoc.media.interpretation.picture?.interpretation.picture.alphaMode === "premultiplied",
+        `35c-premul: expected ProRes alphaMode=premultiplied after reinterpret`);
+
+      const base35c = createNleProject({ id: "case-35c-premul", name: "Case 35c Premul", canvas: { width: 160, height: 90 } });
+      const proj35c = {
+        ...base35c,
+        compositions: [{
+          ...base35c.compositions[0],
+          picture: {
+            ...base35c.compositions[0].picture,
+            tracks: [{
+              id: "v1", role: "picture", enabled: true,
+              items: [
+                {
+                  id: "clip-premul-auto", kind: "present", source: "media",
+                  asset: { path: premulAutoAsset },
+                  start: sec(0), duration: sec(1, 2), enabled: true,
+                  sourceTime: linearMap(1, 2, 0, 1, 1, 1),
+                  picture: { layout: { x: 0, y: 0, width: 160, height: 90, fit: "fill" } },
+                },
+                {
+                  id: "clip-premul-prores", kind: "present", source: "media",
+                  asset: { path: premulProresAsset },
+                  start: sec(1, 2), duration: sec(1, 2), enabled: true,
+                  sourceTime: linearMap(1, 2, 0, 1, 1, 1),
+                  picture: { layout: { x: 0, y: 0, width: 160, height: 90, fit: "fill" } },
+                },
+              ],
+            }],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj35c), "utf8");
+      const h35c = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/35c-premul-over-black.mp4",
+        profile: {
+          picture: { width: 160, height: 90, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "standard" },
+        },
+      });
+      const res35c = await awaitDelivery(h35c, "35c-premul-over-black");
+      const [premulAutoF5, premulProresF20] = await Promise.all([
+        extractFrameRgb24(res35c.resource.address, 5),
+        extractFrameRgb24(res35c.resource.address, 20),
+      ]);
+      const pxAuto = sampleRgb(premulAutoF5, 160, 80, 45);
+      const pxProres = sampleRgb(premulProresF20, 160, 80, 45);
+      // Must remain ~(100, 50, 20) over black, NOT double-premultiplied ~(50, 25, 10)
+      for (const [label, px] of [["auto-mkv", pxAuto], ["prores-4444", pxProres]]) {
+        assert(Math.abs(px[0] - 100) <= 6 && Math.abs(px[1] - 50) <= 6 && Math.abs(px[2] - 20) <= 6,
+          `35c-premul (${label}): expected ~(100,50,20) over black, got (${px.join(",")})`);
+      }
+
+      // --- 35d: Multi-audio-stream OBS MKV + SVML `stream="..."` round-trip + `asset.reinterpret` default switch ---
+      const multiAudioAsset = await adopt(multiAudioPath, "video/x-matroska");
+      const multiDoc = await host.assets.open({ path: multiAudioAsset });
+      assert(multiDoc.media.interpretation.audio?.streamIndex === 1,
+        `35d-multiaudio: expected deterministic lowest-index default streamIndex=1, got ${multiDoc.media.interpretation.audio?.streamIndex}`);
+      assert(multiDoc.media.interpretation.audioStreams?.length === 2,
+        `35d-multiaudio: expected 2 audioStreams imported, got ${multiDoc.media.interpretation.audioStreams?.length}`);
+      assert(multiDoc.media.interpretation.audioStreams[0]?.language === "eng" && multiDoc.media.interpretation.audioStreams[0]?.title === "Mic"
+        && multiDoc.media.interpretation.audioStreams[1]?.language === "jpn" && multiDoc.media.interpretation.audioStreams[1]?.title === "Game",
+        `35d-multiaudio: unexpected stream metadata ${JSON.stringify(multiDoc.media.interpretation.audioStreams)}`);
+
+      const base35d = createNleProject({ id: "case-35d-multiaudio", name: "Case 35d Multi-Audio", canvas: { width: 160, height: 90 } });
+      const proj35d = {
+        ...base35d,
+        compositions: [{
+          ...base35d.compositions[0],
+          audio: {
+            ...base35d.compositions[0].audio,
+            tracks: [{
+              id: "a1", enabled: true,
+              items: [
+                {
+                  id: "a-default", kind: "present", source: "media",
+                  asset: { path: multiAudioAsset },
+                  start: sec(0), duration: sec(1, 2), enabled: true,
+                  sourceTime: linearMap(1, 2, 0, 1, 1, 1),
+                },
+                {
+                  id: "a-pinned-stream2", kind: "present", source: "media",
+                  asset: { path: multiAudioAsset },
+                  audioStream: 2,
+                  start: sec(1, 2), duration: sec(1, 2), enabled: true,
+                  sourceTime: linearMap(1, 2, 0, 1, 1, 1),
+                },
+              ],
+            }],
+          },
+        }],
+      };
+      const svml35d = serializeNleProject(proj35d);
+      assert(svml35d.includes('stream="2"'), `35d-multiaudio: serialized SVML missing stream="2":\n${svml35d}`);
+      const reparsed35d = readNleProject(svml35d);
+      const reparsedItems = reparsed35d.compositions[0].audio.tracks[0].items;
+      assert(reparsedItems[0].audioStream === undefined && reparsedItems[1].audioStream === 2,
+        `35d-multiaudio: SVML round-trip lost audioStream: ${JSON.stringify(reparsedItems)}`);
+      await writeFile(join(projRoot, "timeline.svml"), svml35d, "utf8");
+
+      const h35dBefore = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/35d-dual-stream.wav",
+        profile: { audio: { sampleRate: 48000, channels: 2, format: "wav-24" } },
+      });
+      const res35dBefore = await awaitDelivery(h35dBefore, "35d-dual-stream");
+      const hzDefaultBefore = await probeZeroCrossingHz(res35dBefore.resource.address, 0.05, 0.45);
+      const hzPinnedBefore = await probeZeroCrossingHz(res35dBefore.resource.address, 0.55, 0.95);
+      assert(Math.abs(hzDefaultBefore - 440) <= 30 && Math.abs(hzPinnedBefore - 1760) <= 60,
+        `35d-multiaudio: expected 440Hz/1760Hz dual stream export, got ${hzDefaultBefore.toFixed(1)}Hz / ${hzPinnedBefore.toFixed(1)}Hz`);
+
+      // Switch asset default audio stream from 1 -> 2 via asset.reinterpret without editing SVML!
+      const catBeforeAudioSwitch = await host.assets.observe();
+      await host.assets.editAsset({
+        kind: "asset.reinterpret",
+        expectedGeneration: catBeforeAudioSwitch.generation,
+        asset: { path: multiAudioAsset },
+        patch: { audioStreamIndex: 2 },
+      }, async () => { throw new Error("unexpected assertUnused"); });
+      const multiDocAfter = await host.assets.open({ path: multiAudioAsset });
+      assert(multiDocAfter.media.interpretation.audio?.streamIndex === 2 && multiDocAfter.media.interpretation.audioStreams?.length === 2,
+        `35d-multiaudio: unexpected post-reinterpret audio streams ${JSON.stringify(multiDocAfter.media.interpretation)}`);
+
+      const h35dAfter = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/35d-after-reinterpret.wav",
+        profile: { audio: { sampleRate: 48000, channels: 2, format: "wav-24" } },
+      });
+      const res35dAfter = await awaitDelivery(h35dAfter, "35d-after-reinterpret");
+      const hzDefaultAfter = await probeZeroCrossingHz(res35dAfter.resource.address, 0.05, 0.45);
+      const hzPinnedAfter = await probeZeroCrossingHz(res35dAfter.resource.address, 0.55, 0.95);
+      assert(Math.abs(hzDefaultAfter - 1760) <= 60 && Math.abs(hzPinnedAfter - 1760) <= 60,
+        `35d-multiaudio: expected default stream switch to 1760Hz, got ${hzDefaultAfter.toFixed(1)}Hz / ${hzPinnedAfter.toFixed(1)}Hz`);
+
+      const c35WallMs = Math.round(performance.now() - c35T0);
+      console.log(`  PASS 35-media-2a-hdr-log-premul-multiaudio | hlg10(diff=${hlgMeanAbsDiff}) | slog3(gpu=${afterWarmGpu.join(",")},maxDiff=${maxGpuProxyDiff}) | premul(auto=${pxAuto.join(",")},prores=${pxProres.join(",")}) | audio(${Math.round(hzDefaultBefore)}->${Math.round(hzDefaultAfter)}Hz,stream2=${Math.round(hzPinnedBefore)}Hz) | ${(c35WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "35-media-2a-hdr-log-premul-multiaudio",
+        frames: 80, wallMs: c35WallMs, fps: res35a.execution.throughputFps ?? 0,
+        capture: res35a.execution.capture, encoder: "cst+premul+audio",
+        decMode: res35a.execution.timings?.decoderMode ?? "-",
+        decodeMs: res35a.execution.timings?.decodeMs ?? 0,
+        renderMs: res35a.execution.timings?.renderMs ?? 0,
+        encodeMs: res35a.execution.timings?.encodeMs ?? 0,
+        tierC: String(res35a.execution.timings?.tierCFrames ?? 0),
+        resets: res35a.execution.timings?.decoderResets ?? 0,
+        surf: res35a.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res35a.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res35a.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: stats35a.minYavg, maxYdif: stats35a.maxYdif,
+      });
+    }
+
+    // Case 36: Phase 2D — New @hypit/audio-fine operators (channel-map, deesser, delay, pitch) & animated filter/reverb
+    //          + Linear multi-format delivery over dual sinks (mov-prores422hq, mp4-hevc, gif opaque/alpha, png opaque/alpha, jpg, optional webp)
+    {
+      const c36T0 = performance.now();
+      const warmBefore36 = renderRuntime.warmWorkerStats();
+      const probeMonoZeroCrossingHz = async (file, startSec, endSec) => {
+        const { stdout } = await execFileAsync("ffmpeg", [
+          "-hide_banner", "-loglevel", "error",
+          "-i", file,
+          "-af", `atrim=start=${startSec}:end=${endSec}`,
+          "-f", "f32le", "-ar", "48000", "-ac", "1", "pipe:1",
+        ], { timeout: 30_000, maxBuffer: 16 * 1024 * 1024, encoding: "buffer" });
+        const view = new DataView(stdout.buffer, stdout.byteOffset, stdout.byteLength);
+        const samples = Math.floor(stdout.byteLength / 4);
+        assert(samples > 1000, `36a: too few samples (${samples}) in [${startSec}, ${endSec}]`);
+        let crossings = 0;
+        let prev = view.getFloat32(0, true);
+        for (let i = 1; i < samples; i += 1) {
+          const cur = view.getFloat32(i * 4, true);
+          if (prev <= 0 && cur > 0) crossings += 1;
+          prev = cur;
+        }
+        return crossings / (samples / 48000);
+      };
+
+      // --- 36a: Synthesize deterministic audio probes in parallel ---
+      const leftOnlyPath = join(mediaDir, "audio-2d-left-only.wav");
+      const sibilantPath = join(mediaDir, "audio-2d-sibilant.wav");
+      const impulsePath = join(mediaDir, "audio-2d-impulse.wav");
+      const doubleBurstPath = join(mediaDir, "audio-2d-double-burst.wav");
+      const sweep2kPath = join(mediaDir, "audio-2d-2k.wav");
+
+      await Promise.all([
+        // Left = 440Hz tone (-6 dBFS, rms~0.354), Right = silence (0.5s)
+        ffmpeg([
+          "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.5",
+          "-af", "volume=4,pan=stereo|c0=c0|c1=0*c0",
+          "-c:a", "pcm_s16le", leftOnlyPath,
+        ]),
+        // 7000Hz stereo sibilance tone (-6 dBFS, 0.5s)
+        ffmpeg([
+          "-f", "lavfi", "-i", "sine=frequency=7000:sample_rate=48000:duration=0.5",
+          "-af", "volume=4",
+          "-ac", "2", "-c:a", "pcm_s16le", sibilantPath,
+        ]),
+        // Short 0.12s 880Hz burst (-6 dBFS) at t=0..0.12s followed by silence (1.0s) for ping-pong delay verification
+        ffmpeg([
+          "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=0.12",
+          "-af", "volume=4,apad=whole_dur=1.0",
+          "-ac", "2", "-c:a", "pcm_s16le", impulsePath,
+        ]),
+        // Two bursts (-6 dBFS, 0.04..0.10s and 0.54..0.60s) for animated reverb mix (0% -> 100%)
+        ffmpeg([
+          "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=1.0",
+          "-af", "volume='if(between(t,0.04,0.10)+between(t,0.54,0.60),4,0)':eval=frame",
+          "-ac", "2", "-c:a", "pcm_s16le", doubleBurstPath,
+        ]),
+        // Steady 2000Hz sine (-6 dBFS, 1.0s) for animated lowpass frequency sweep (300Hz -> 6000Hz)
+        ffmpeg([
+          "-f", "lavfi", "-i", "sine=frequency=2000:sample_rate=48000:duration=1.0",
+          "-af", "volume=4",
+          "-ac", "2", "-c:a", "pcm_s16le", sweep2kPath,
+        ]),
+      ]);
+
+      const [leftOnlyAsset, sibilantAsset, impulseAsset, doubleBurstAsset, sweep2kAsset] = await Promise.all([
+        adopt(leftOnlyPath, "audio/wav"),
+        adopt(sibilantPath, "audio/wav"),
+        adopt(impulsePath, "audio/wav"),
+        adopt(doubleBurstPath, "audio/wav"),
+        adopt(sweep2kPath, "audio/wav"),
+      ]);
+
+      const runAudioOpTest = async (label, assetPath, durTicks, durDen, processes, destName) => {
+        const base = createNleProject({ id: `case-36a-${label}`, name: `36a-${label}`, canvas: { width: 160, height: 90 } });
+        const proj = {
+          ...base,
+          compositions: [{
+            ...base.compositions[0],
+            audio: {
+              ...base.compositions[0].audio,
+              tracks: [{
+                id: "a1", enabled: true,
+                items: [{
+                  id: `item-${label}`, kind: "present", source: "media",
+                  asset: { path: assetPath },
+                  start: sec(0), duration: sec(durTicks, durDen), enabled: true,
+                  sourceTime: linearMap(durTicks, durDen, 0, 1, 1, 1),
+                  processes,
+                }],
+              }],
+            },
+          }],
+        };
+        const svml = serializeNleProject(proj);
+        // Verify strict canonical SVML round-trip for every new audio operator & animation
+        readNleProject(svml);
+        await writeFile(join(projRoot, "timeline.svml"), svml, "utf8");
+        const handle = await delivery.start({
+          document: "timeline.svml",
+          destination: `exports/36a-${destName}.wav`,
+          profile: { audio: { sampleRate: 48000, channels: 2, format: "wav-24" } },
+        });
+        return await awaitDelivery(handle, `36a-${label}`);
+      };
+
+      // 36a-1: channel-map (fill-left copies left 440Hz tone to right channel)
+      const rawLeftRms = await probeStereoWindowRms(leftOnlyPath, 0.05, 0.45);
+      assert(rawLeftRms.rmsL > 0.2 && rawLeftRms.rmsR < 0.001, `36a-channel-map: bad probe input ${JSON.stringify(rawLeftRms)}`);
+      const resFillLeft = await runAudioOpTest("channel-map", leftOnlyAsset, 1, 2, [{
+        id: "op-chmap", operator: { package: "@hypit/audio-fine", symbol: "channel-map" }, enabled: true,
+        parameters: { mode: "fill-left", invertLeft: false, invertRight: false, width: 100 },
+      }], "channel-map");
+      const fillLeftRms = await probeStereoWindowRms(resFillLeft.resource.address, 0.05, 0.45);
+      assert(fillLeftRms.rmsL > 0.2 && fillLeftRms.rmsR > 0.2 && Math.abs(fillLeftRms.rmsL - fillLeftRms.rmsR) < 0.02,
+        `36a-channel-map: expected symmetric L/R after fill-left, got L=${fillLeftRms.rmsL.toFixed(3)} R=${fillLeftRms.rmsR.toFixed(3)}`);
+
+      // 36a-2: deesser (attenuates 7kHz sibilance band)
+      const rawSibRms = await probeStereoWindowRms(sibilantPath, 0.05, 0.45);
+      const resDeess = await runAudioOpTest("deesser", sibilantAsset, 1, 2, [{
+        id: "op-deess", operator: { package: "@hypit/audio-fine", symbol: "deesser" }, enabled: true,
+        parameters: { intensity: 90, maxReduction: 90, frequency: 50, listenSibilance: false },
+      }], "deesser");
+      const deessRms = await probeStereoWindowRms(resDeess.resource.address, 0.05, 0.45);
+      assert(deessRms.rms < rawSibRms.rms * 0.7,
+        `36a-deesser: expected 7kHz attenuation (<${(rawSibRms.rms * 0.7).toFixed(3)}), got ${deessRms.rms.toFixed(3)} (raw=${rawSibRms.rms.toFixed(3)})`);
+
+      // 36a-3: delay (ping-pong stereo: 1st echo L @ 250ms, 2nd echo R @ 500ms)
+      const resDelay = await runAudioOpTest("delay", impulseAsset, 1, 1, [{
+        id: "op-delay", operator: { package: "@hypit/audio-fine", symbol: "delay" }, enabled: true,
+        parameters: { timeMs: 250, feedback: 50, dampingHz: 12000, pingPong: true, mix: 50 },
+      }], "delay-pingpong");
+      const delayTap1 = await probeStereoWindowRms(resDelay.resource.address, 0.27, 0.35);
+      const delayTap2 = await probeStereoWindowRms(resDelay.resource.address, 0.52, 0.60);
+      assert(delayTap1.rmsL > 0.05 && delayTap1.rmsL > delayTap1.rmsR * 2,
+        `36a-delay: expected Left ping-pong echo @ 250ms, got L=${delayTap1.rmsL.toFixed(3)} R=${delayTap1.rmsR.toFixed(3)}`);
+      assert(delayTap2.rmsR > 0.02 && delayTap2.rmsR > delayTap2.rmsL * 1.5,
+        `36a-delay: expected Right ping-pong echo @ 500ms, got L=${delayTap2.rmsL.toFixed(3)} R=${delayTap2.rmsR.toFixed(3)}`);
+
+      // 36a-4: pitch (+12 semitones doubles 440Hz -> 880Hz while preserving 0.5s duration)
+      const resPitch = await runAudioOpTest("pitch", leftOnlyAsset, 1, 2, [{
+        id: "op-pitch", operator: { package: "@hypit/audio-fine", symbol: "pitch" }, enabled: true,
+        parameters: { semitones: 12, cents: 0 },
+      }], "pitch-up12");
+      const pitchHz = await probeMonoZeroCrossingHz(resPitch.resource.address, 0.08, 0.42);
+      const pitchProbe = await probeMedia(resPitch.resource.address);
+      assert(Math.abs(pitchHz - 880) <= 50 && Math.abs(Number(pitchProbe.audio?.duration) - 0.5) <= 0.05,
+        `36a-pitch: expected ~880Hz @ 0.5s, got ${pitchHz.toFixed(1)}Hz @ ${pitchProbe.audio?.duration}s`);
+
+      // 36a-5: animated filter.frequency (lowpass sweeps 300Hz -> 6000Hz on 2000Hz sine)
+      const resFilterAnim = await runAudioOpTest("filter-anim", sweep2kAsset, 1, 1, [{
+        id: "op-filt", operator: { package: "@hypit/audio-fine", symbol: "filter" }, enabled: true,
+        parameters: { mode: "lowpass", frequency: 300, width: 1200 },
+        animations: {
+          frequency: {
+            type: "number",
+            keyframes: [
+              { at: sec(0), value: 300, easing: "linear" },
+              { at: sec(9, 10), value: 6000 },
+            ],
+          },
+        },
+      }], "filter-sweep");
+      const sweepEarly = await probeStereoWindowRms(resFilterAnim.resource.address, 0.04, 0.16);
+      const sweepLate = await probeStereoWindowRms(resFilterAnim.resource.address, 0.78, 0.94);
+      assert(sweepEarly.rms < 0.06 && sweepLate.rms > 0.20 && sweepLate.rms > sweepEarly.rms * 5,
+        `36a-filter-anim: expected lowpass sweep early<0.06 late>0.20 (5x ratio), got early=${sweepEarly.rms.toFixed(3)} late=${sweepLate.rms.toFixed(3)}`);
+
+      // 36a-6: animated reverb.mix (0% on first burst -> 100% on second burst)
+      const resReverbAnim = await runAudioOpTest("reverb-anim", doubleBurstAsset, 1, 1, [{
+        id: "op-rev", operator: { package: "@hypit/audio-fine", symbol: "reverb" }, enabled: true,
+        parameters: { size: 70, decay: 65, damping: 8000, mix: 0 },
+        animations: {
+          mix: {
+            type: "number",
+            keyframes: [
+              { at: sec(0), value: 0, easing: "hold" },
+              { at: sec(4, 10), value: 100 },
+            ],
+          },
+        },
+      }], "reverb-anim");
+      const revDryTail = await probeStereoWindowRms(resReverbAnim.resource.address, 0.16, 0.24);
+      const revWetTail = await probeStereoWindowRms(resReverbAnim.resource.address, 0.66, 0.76);
+      assert(revDryTail.rms < 0.005 && revWetTail.rms > 0.015,
+        `36a-reverb-anim: expected dry tail <0.005 and wet tail >0.015, got dry=${revDryTail.rms.toFixed(4)} wet=${revWetTail.rms.toFixed(4)}`);
+
+      // --- 36b: Multi-format linear delivery over dual sinks (mov-prores422hq, mp4-hevc, gif, png, jpg, optional webp) ---
+      const base36b = createNleProject({ id: "case-36b-multiformat", name: "36b-multiformat", canvas: { width: 160, height: 90 } });
+      const proj36b = {
+        ...base36b,
+        compositions: [{
+          ...base36b.compositions[0],
+          picture: {
+            ...base36b.compositions[0].picture,
+            tracks: [{
+              id: "v1", role: "shape", enabled: true,
+              items: [{
+                id: "c36-box", kind: "present", source: "component",
+                component: { package: "@hypit/picture-elements", symbol: "shape" },
+                start: sec(0), duration: sec(1, 2), enabled: true,
+                sourceTime: linearMap(1, 2, 0, 1, 1, 1),
+                parameters: { kind: "rectangle", fill: { color: "#22ee44", opacity: 1 }, stroke: { color: "#000000", width: 0 } },
+                picture: {
+                  layout: { x: 10, y: 25, width: 40, height: 40, fit: "fill" },
+                  animations: {
+                    x: {
+                      type: "number",
+                      keyframes: [
+                        { at: sec(0), value: 10, easing: "linear" },
+                        { at: sec(1, 2), value: 110 },
+                      ],
+                    },
+                  },
+                },
+              }],
+            }],
+          },
+          audio: {
+            ...base36b.compositions[0].audio,
+            tracks: [{
+              id: "a1", enabled: true,
+              items: [{
+                id: "c36-a", kind: "present", source: "media",
+                asset: { path: leftOnlyAsset },
+                start: sec(0), duration: sec(1, 2), enabled: true,
+                sourceTime: linearMap(1, 2, 0, 1, 1, 1),
+              }],
+            }],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj36b), "utf8");
+
+      const basePic36b = { width: 160, height: 90, frameRate: { numerator: 30, denominator: 1 }, background: "#102030", quality: "standard" };
+      const baseAud36b = { sampleRate: 48000, channels: 2 };
+
+      // 36b-1: mov-prores422hq (opaque intermediate MOV + PCM 24-bit)
+      const h36Pr422 = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/36b-prores422hq.mov",
+        profile: { picture: { ...basePic36b, format: "mov-prores422hq" }, audio: baseAud36b },
+      });
+      const res36Pr422 = await awaitDelivery(h36Pr422, "36b-prores422hq");
+      assert(res36Pr422.resource.mediaType === "video/quicktime", `36b-prores422hq: bad mediaType ${res36Pr422.resource.mediaType}`);
+      const probePr422 = await probeMedia(res36Pr422.resource.address);
+      assert(probePr422.video?.codec_name === "prores" && probePr422.video?.pix_fmt === "yuv422p10le"
+        && Number(probePr422.video?.nb_read_frames) === 15 && probePr422.audio?.codec_name === "pcm_s24le",
+        `36b-prores422hq: unexpected stream ${JSON.stringify(probePr422)}`);
+      const statsPr422 = await probeSignalStats(res36Pr422.resource.address);
+      assert(statsPr422.frameCount === 15 && statsPr422.maxYdif > 0.2,
+        `36b-prores422hq: expected moving pixels ${JSON.stringify(statsPr422)}`);
+
+      // 36b-2: mp4-hevc (H.265 hvc1 + AAC)
+      let hevcEncoderLabel = "skip";
+      if (encoders.hasHevcVideotoolbox || encoders.hasLibx265) {
+        const h36Hevc = await delivery.start({
+          document: "timeline.svml",
+          destination: "exports/36b-hevc.mp4",
+          profile: { picture: { ...basePic36b, format: "mp4-hevc" }, audio: baseAud36b },
+        });
+        const res36Hevc = await awaitDelivery(h36Hevc, "36b-hevc");
+        hevcEncoderLabel = `${res36Hevc.execution.encoder}(${res36Hevc.execution.hardwareEncoder ? "hw" : "sw"})`;
+        assert(res36Hevc.resource.mediaType === "video/mp4", `36b-hevc: bad mediaType ${res36Hevc.resource.mediaType}`);
+        const probeHevc = await probeMedia(res36Hevc.resource.address);
+        assert(probeHevc.video?.codec_name === "hevc" && Number(probeHevc.video?.nb_read_frames) === 15
+          && probeHevc.video?.color_primaries === "bt709" && probeHevc.audio?.codec_name === "aac",
+          `36b-hevc: unexpected stream ${JSON.stringify(probeHevc)}`);
+        const statsHevc = await probeSignalStats(res36Hevc.resource.address);
+        assert(statsHevc.frameCount === 15 && statsHevc.maxYdif > 0.2,
+          `36b-hevc: expected moving pixels ${JSON.stringify(statsHevc)}`);
+      }
+
+      // 36b-3: gif (opaque + transparent straight-alpha, 2-pass palette, no audio)
+      const h36GifOpaque = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/36b-opaque.gif",
+        profile: { picture: { ...basePic36b, format: "gif", loop: 0 } },
+      });
+      const res36GifOpaque = await awaitDelivery(h36GifOpaque, "36b-gif-opaque");
+      assert(res36GifOpaque.resource.mediaType === "image/gif", `36b-gif-opaque: bad mediaType ${res36GifOpaque.resource.mediaType}`);
+      const probeGifOpaque = await probeMedia(res36GifOpaque.resource.address);
+      assert(probeGifOpaque.video?.codec_name === "gif" && Number(probeGifOpaque.video?.nb_read_frames) === 15 && probeGifOpaque.audio === undefined,
+        `36b-gif-opaque: unexpected stream ${JSON.stringify(probeGifOpaque)}`);
+
+      const h36GifAlpha = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/36b-alpha.gif",
+        profile: { picture: { ...basePic36b, format: "gif", alpha: "straight", loop: 1 } },
+      });
+      const res36GifAlpha = await awaitDelivery(h36GifAlpha, "36b-gif-alpha");
+      const probeGifAlpha = await probeMedia(res36GifAlpha.resource.address);
+      assert(probeGifAlpha.video?.codec_name === "gif" && Number(probeGifAlpha.video?.nb_read_frames) === 15,
+        `36b-gif-alpha: unexpected stream ${JSON.stringify(probeGifAlpha)}`);
+      const gifAlphaStats = await probeAlphaStats(res36GifAlpha.resource.address);
+      assert(gifAlphaStats.minAlpha === 0 && gifAlphaStats.maxAlpha === 255 && gifAlphaStats.transparentPixels > 5000 && gifAlphaStats.opaquePixels > 1000,
+        `36b-gif-alpha: expected transparent+opaque pixels, got ${JSON.stringify(gifAlphaStats)}`);
+
+      // 36b-4: png still image (single frame @ f:5, straight alpha)
+      const h36Png = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/36b-still-f5.png",
+        range: { start: sec(5, 30), end: sec(1, 2) },
+        profile: { picture: { ...basePic36b, format: "png", alpha: "straight" } },
+      });
+      const res36Png = await awaitDelivery(h36Png, "36b-png-still");
+      assert(res36Png.resource.mediaType === "image/png", `36b-png: bad mediaType ${res36Png.resource.mediaType}`);
+      const probePng = await probeMedia(res36Png.resource.address);
+      assert(probePng.video?.codec_name === "png" && probePng.video?.width === 160 && probePng.video?.height === 90
+        && Number(probePng.video?.nb_read_frames) === 1 && probePng.audio === undefined,
+        `36b-png: unexpected stream ${JSON.stringify(probePng)}`);
+      const pngAlpha = await probeAlphaStats(res36Png.resource.address);
+      assert(pngAlpha.minAlpha === 0 && pngAlpha.maxAlpha === 255, `36b-png: unexpected alpha ${JSON.stringify(pngAlpha)}`);
+      const pngBox = await probeFrameGreenBBox(res36Png.resource.address, 0, 160, 90);
+      // At frame 5 of 15 (t = 1/3), box x = 10 + 100*(5/15) = 43.3 -> center cx ~ 63.3
+      assert(pngBox.count > 1200 && Math.abs(pngBox.cx - 63.3) <= 4,
+        `36b-png: expected box center cx~63.3 at f:5, got ${JSON.stringify(pngBox)}`);
+
+      // 36b-5: jpg still image (single frame @ f:10, opaque)
+      const h36Jpg = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/36b-still-f10.jpg",
+        range: { start: sec(10, 30), end: sec(1, 2) },
+        profile: { picture: { ...basePic36b, format: "jpg", quality: "high" } },
+      });
+      const res36Jpg = await awaitDelivery(h36Jpg, "36b-jpg-still");
+      assert(res36Jpg.resource.mediaType === "image/jpeg", `36b-jpg: bad mediaType ${res36Jpg.resource.mediaType}`);
+      const probeJpg = await probeMedia(res36Jpg.resource.address);
+      assert(probeJpg.video?.codec_name === "mjpeg" && probeJpg.video?.width === 160 && probeJpg.video?.height === 90
+        && Number(probeJpg.video?.nb_read_frames) === 1 && probeJpg.audio === undefined,
+        `36b-jpg: unexpected stream ${JSON.stringify(probeJpg)}`);
+      const jpgBox = await probeFrameGreenBBox(res36Jpg.resource.address, 0, 160, 90);
+      // At frame 10 of 15 (t = 2/3), box x = 10 + 100*(10/15) = 76.7 -> center cx ~ 96.7
+      assert(jpgBox.count > 1200 && Math.abs(jpgBox.cx - 96.7) <= 4,
+        `36b-jpg: expected box center cx~96.7 at f:10, got ${JSON.stringify(jpgBox)}`);
+
+      // 36b-6: optional animated WebP (only when host FFmpeg ships libwebp_anim)
+      if (encoders.hasLibwebpAnim) {
+        const h36Webp = await delivery.start({
+          document: "timeline.svml",
+          destination: "exports/36b-alpha.webp",
+          profile: { picture: { ...basePic36b, format: "webp", alpha: "straight", loop: 0 } },
+        });
+        const res36Webp = await awaitDelivery(h36Webp, "36b-webp");
+        assert(res36Webp.resource.mediaType === "image/webp" && (res36Webp.resource.size ?? 0) > 100,
+          `36b-webp: invalid webp output ${JSON.stringify(res36Webp.resource)}`);
+      }
+
+      // 36b-7: Verify opaque-only formats reject alpha="straight" cleanly
+      for (const opaqueFmt of ["mp4-hevc", "mov-prores422hq", "jpg"]) {
+        const badHandle = await delivery.start({
+          document: "timeline.svml",
+          destination: `exports/36b-bad-${opaqueFmt}.out`,
+          profile: { picture: { ...basePic36b, format: opaqueFmt, alpha: "straight" } },
+        });
+        let badFailed = false;
+        try {
+          await awaitDelivery(badHandle, `36b-bad-${opaqueFmt}`);
+        } catch {
+          badFailed = true;
+        }
+        assert(badFailed, `36b-guard: expected straight alpha on ${opaqueFmt} to fail`);
+      }
+
+      // Warm Chromium worker must NOT have relaunched across all 6 new formats
+      const warmAfter36 = renderRuntime.warmWorkerStats();
+      assert(warmAfter36.launches === warmBefore36.launches,
+        `36b-warm-reuse: warm Chromium relaunched unexpectedly (${warmBefore36.launches} -> ${warmAfter36.launches})`);
+
+      const c36WallMs = Math.round(performance.now() - c36T0);
+      console.log(`  PASS 36-audio-2d-operators-and-multiformat-delivery | audio(fillL=${fillLeftRms.rmsR.toFixed(2)},deess=${deessRms.rms.toFixed(2)},pp=${delayTap1.rmsL.toFixed(2)}/${delayTap2.rmsR.toFixed(2)},pitch=${Math.round(pitchHz)}Hz,sweep=${sweepEarly.rms.toFixed(2)}->${sweepLate.rms.toFixed(2)},rev=${revDryTail.rms.toFixed(3)}->${revWetTail.rms.toFixed(3)}) | formats(pr422+hevc[${hevcEncoderLabel}]+gif[o+a]+png[cx=${pngBox.cx.toFixed(1)}]+jpg[cx=${jpgBox.cx.toFixed(1)}]) | ${(c36WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "36-audio-2d-operators-and-multiformat-delivery",
+        frames: 62, wallMs: c36WallMs, fps: res36Pr422.execution.throughputFps ?? 0,
+        capture: res36Pr422.execution.capture, encoder: `pr422+${hevcEncoderLabel}+gif+img`,
+        decMode: res36Pr422.execution.timings?.decoderMode ?? "-",
+        decodeMs: res36Pr422.execution.timings?.decodeMs ?? 0,
+        renderMs: res36Pr422.execution.timings?.renderMs ?? 0,
+        encodeMs: res36Pr422.execution.timings?.encodeMs ?? 0,
+        tierC: String(res36Pr422.execution.timings?.tierCFrames ?? 0),
+        resets: res36Pr422.execution.timings?.decoderResets ?? 0,
+        surf: res36Pr422.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res36Pr422.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res36Pr422.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: statsPr422.minYavg, maxYdif: statsPr422.maxYdif,
+      });
+    }
+
+    // Case 37: Source video `averageFrameRate` persistence (.media.json + catalog + reinterpret)
+    //          & exact rational 120fps -> 24fps 1:1 slow-motion retime
+    {
+      const c37T0 = performance.now();
+      const w37 = 160, h37 = 90, frames37 = 30;
+      const raw120Path = join(mediaDir, "media-120fps.rgb");
+      const mp4120Path = join(mediaDir, "media-120fps.mp4");
+      const rawBuf = Buffer.alloc(frames37 * w37 * h37 * 3, 16);
+      for (let f = 0; f < frames37; f += 1) {
+        const x0 = 10 + f * 4;
+        const x1 = x0 + 24;
+        for (let y = 30; y < 60; y += 1) {
+          for (let x = x0; x < x1; x += 1) {
+            const off = ((f * h37 + y) * w37 + x) * 3;
+            rawBuf[off] = 0;
+            rawBuf[off + 1] = 255;
+            rawBuf[off + 2] = 0;
+          }
+        }
+      }
+      await writeFile(raw120Path, rawBuf);
+      await ffmpeg([
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${w37}x${h37}`, "-r", "120", "-i", raw120Path,
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16", "-g", "15", "-bf", "0",
+        "-pix_fmt", "yuv420p",
+        "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
+        "-movflags", "+faststart",
+        mp4120Path,
+      ]);
+
+      const asset120 = await adopt(mp4120Path, "video/mp4");
+      const doc120 = await host.assets.open({ path: asset120 });
+      assert(doc120.media.interpretation.picture?.kind === "signal",
+        `37: expected signal picture member, got ${JSON.stringify(doc120.media.interpretation.picture)}`);
+      const avgFps = doc120.media.interpretation.picture.averageFrameRate;
+      assert(avgFps !== undefined && avgFps.numerator === 120 && avgFps.denominator === 1,
+        `37: expected .media.json averageFrameRate=120/1, got ${JSON.stringify(avgFps)}`);
+
+      const cat120 = await host.assets.observe();
+      const catEntry120 = cat120.entries.find(e => e.reference.path === asset120);
+      assert(catEntry120 !== undefined && catEntry120.state === "available"
+        && catEntry120.picture?.averageFrameRate?.numerator === 120
+        && catEntry120.picture?.averageFrameRate?.denominator === 1,
+        `37: expected catalog picture.averageFrameRate=120/1, got ${JSON.stringify(catEntry120)}`);
+
+      // Verify asset.reinterpret preserves averageFrameRate
+      await host.assets.editAsset({
+        kind: "asset.reinterpret",
+        expectedGeneration: cat120.generation,
+        asset: { path: asset120 },
+        patch: { colorTransfer: "srgb" },
+      }, async () => { throw new Error("unexpected assertUnused"); });
+      const doc120After = await host.assets.open({ path: asset120 });
+      assert(doc120After.media.interpretation.picture?.kind === "signal"
+        && doc120After.media.interpretation.picture.averageFrameRate?.numerator === 120
+        && doc120After.media.interpretation.picture.averageFrameRate?.denominator === 1,
+        `37: asset.reinterpret dropped averageFrameRate: ${JSON.stringify(doc120After.media.interpretation.picture)}`);
+
+      // Conform 120fps -> 24fps using exact rational rate = editRate / sourceAvgFps = 24 / 120 = 1 / 5
+      const base37 = createNleProject({
+        id: "case-37-120fps-slowmo",
+        name: "Case 37 120fps to 24fps",
+        canvas: { width: w37, height: h37 },
+        editRate: { numerator: 24, denominator: 1 },
+      });
+      const proj37 = {
+        ...base37,
+        compositions: [{
+          ...base37.compositions[0],
+          picture: {
+            ...base37.compositions[0].picture,
+            tracks: [{
+              id: "v1", role: "picture", enabled: true,
+              items: [{
+                id: "clip-120", kind: "present", source: "media",
+                asset: { path: asset120 },
+                start: sec(0), duration: sec(5, 4), enabled: true,
+                sourceTime: linearMap(5, 4, 0, 1, 1, 5),
+                picture: { layout: { x: 0, y: 0, width: w37, height: h37, fit: "fill" } },
+              }],
+            }],
+          },
+        }],
+      };
+      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(proj37), "utf8");
+      const handle37 = await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/37-120fps-24fps-slowmo.mp4",
+        profile: {
+          picture: {
+            width: w37, height: h37,
+            frameRate: { numerator: 24, denominator: 1 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "high",
+          },
+        },
+      });
+      const res37 = await awaitDelivery(handle37, "37-120fps-slowmo");
+      const probe37 = await probeMedia(res37.resource.address);
+      assert(probe37.video?.width === w37 && probe37.video?.height === h37
+        && Number(probe37.video?.nb_read_frames) === frames37,
+        `37: expected 30 frames @ 160x90, got ${JSON.stringify(probe37.video)}`);
+      const stats37 = await probeSignalStats(res37.resource.address);
+      const sampleFrames37 = [0, 5, 10, 15, 20, 25, 29];
+      const boxes37 = [];
+      for (const fIdx of sampleFrames37) {
+        const box = await probeFrameGreenBBox(res37.resource.address, fIdx, w37, h37);
+        const expectedCx = 22 + fIdx * 4;
+        assert(box.count > 400 && Math.abs(box.cx - expectedCx) <= 2.5,
+          `37: frame ${fIdx} expected cx~${expectedCx}, got ${JSON.stringify(box)}`);
+        if (boxes37.length > 0) {
+          assert(box.cx > boxes37[boxes37.length - 1].cx + 10,
+            `37: non-monotonic slow-motion frame ${fIdx}: prev=${boxes37[boxes37.length - 1].cx}, cur=${box.cx}`);
+        }
+        boxes37.push(box);
+      }
+      const c37WallMs = Math.round(performance.now() - c37T0);
+      console.log(`  PASS 37-media-avg-fps-and-120fps-slowmo | avgFps=${avgFps.numerator}/${avgFps.denominator} | cx=${boxes37[0].cx.toFixed(1)}->${boxes37[boxes37.length - 1].cx.toFixed(1)} (${frames37}f@24fps) | ${(c37WallMs / 1000).toFixed(2)}s`);
+      results.push({
+        name: "37-media-avg-fps-and-120fps-slowmo",
+        frames: frames37, wallMs: c37WallMs, fps: res37.execution.throughputFps ?? 0,
+        capture: res37.execution.capture, encoder: res37.execution.encoder ?? "h264",
+        decMode: res37.execution.timings?.decoderMode ?? "-",
+        decodeMs: res37.execution.timings?.decodeMs ?? 0,
+        renderMs: res37.execution.timings?.renderMs ?? 0,
+        encodeMs: res37.execution.timings?.encodeMs ?? 0,
+        tierC: String(res37.execution.timings?.tierCFrames ?? 0),
+        resets: res37.execution.timings?.decoderResets ?? 0,
+        surf: res37.execution.timings?.peakSurfaces ?? 0,
+        htmlRast: res37.execution.timings?.htmlLeafRasterizations ?? 0,
+        staticReuse: res37.execution.timings?.staticReuseFrames ?? 0,
+        minYavg: stats37.minYavg, maxYdif: stats37.maxYdif,
       });
     }
 

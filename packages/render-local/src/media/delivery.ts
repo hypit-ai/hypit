@@ -12,7 +12,7 @@ import {
   type RenderedAudio,
 } from "@hypit/picture-program/audio";
 import type { RenderedVisual } from "@hypit/picture-program";
-import type { HtmlAudioFormat, HtmlVideoFormat } from "@hypit/picture-program/video";
+import { videoDeliveryFormatSpec, type HtmlAudioFormat, type HtmlVideoFormat } from "@hypit/picture-program/video";
 import { isWaveformPreviewResolution, type MediaAudioPeaks } from "@hypit/media";
 import {
   addExactTemporalValues, compareExactTemporalValues, composeTemporalMaps, exactTemporalZero,
@@ -27,21 +27,23 @@ import { peakWaveformFilter, readWaveformPeaks } from "./waveform.js";
 
 const seconds = (value: ExactTemporalValue): number => Number(BigInt(value.ticks))
   * value.timeBase.numerator / value.timeBase.denominator;
-function controlExpression(map: TemporalMap, subject: string): string {
+function controlExpression(map: TemporalMap, subject: string, mode: "volume" | "sendcmd" = "volume"): string {
   const domain = map.stages[0]?.target;
   if (domain === undefined) throw new Error(`${subject} has no target clock.`);
   const pieces = audioTimeSegments(map, { start: exactTemporalZero(), end: domain.duration }, subject);
   const last = pieces.at(-1);
   if (last === undefined) throw new Error(`${subject} has no mapped control time.`);
+  const timeVar = mode === "sendcmd" ? "T" : "t";
+  const comma = mode === "sendcmd" ? "\\\\," : "\\,";
   const branch = (time: ExactTemporalValue, before: string, after: string) =>
-    `if(lt(t\\,${seconds(time)})\\,${before}\\,${after})`;
+    `if(lt(${timeVar}${comma}${seconds(time)})${comma}${before}${comma}${after})`;
   let expression = String(seconds(extrapolateTemporalAffineMapPiece(last, last.target.end)));
   for (let index = pieces.length - 1; index >= 0; index -= 1) {
     const piece = pieces[index]!;
     const start = seconds(piece.target.start);
     const source = seconds(piece.sourceAtStart);
     const rate = piece.rate.numerator / piece.rate.denominator;
-    expression = branch(piece.target.end, `((${rate})*(t-(${start}))+(${source}))`, expression);
+    expression = branch(piece.target.end, `((${rate})*(${timeVar}-(${start}))+(${source}))`, expression);
     const previous = pieces[index - 1];
     if (previous === undefined || compareExactTemporalValues(previous.target.end, piece.target.start) < 0) {
       const held = previous === undefined ? source : seconds(extrapolateTemporalAffineMapPiece(previous, previous.target.end));
@@ -442,9 +444,13 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
       }
     } else {
       const processed = label("process_raw");
+      const instance = label("inst");
       output = label("process");
       const locals = new Map<string, string>();
-      let filter = node.program.filter.replaceAll("{{output}}", `[${processed}]`)
+      let filter = node.program.filter
+        .replaceAll("{{output}}", `[${processed}]`)
+        .replaceAll("{{sampleRate}}", String(rate))
+        .replaceAll("{{instance}}", instance)
         .replace(/\{\{local:([A-Za-z0-9_]+)\}\}/gu, (_match, name: string) => {
           let scoped = locals.get(name);
           if (scoped === undefined) { scoped = label(`local_${name}`); locals.set(name, scoped); }
@@ -452,9 +458,13 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
         });
       for (const [name, input] of Object.entries(node.inputs)) filter = filter.replaceAll(`{{input:${name}}}`, `[${compile(input)}]`);
       for (const [name, map] of Object.entries(node.program.controls)) {
-        filter = filter.replaceAll(`{{control:${name}}}`, controlExpression(map, `Audio process ${id} control ${name}`));
+        filter = filter
+          .replaceAll(`{{control:${name}}}`, controlExpression(map, `Audio process ${id} control ${name}`, "volume"))
+          .replaceAll(`{{sendcmd:${name}}}`, controlExpression(map, `Audio process ${id} control ${name}`, "sendcmd"));
       }
-      if (/\{\{(?:input|control|output|local):?/u.test(filter)) throw new Error(`Audio process ${id} left unresolved placeholders.`);
+      if (/\{\{(?:input|control|sendcmd|output|local|sampleRate|instance):?/u.test(filter)) {
+        throw new Error(`Audio process ${id} left unresolved placeholders.`);
+      }
       filters.push(filter);
       // Restore canonical sample rate/format after arbitrary DSP filters (e.g. loudnorm internally upsamples to 192 kHz).
       filters.push(`[${processed}]aresample=${rate},${format}[${output}]`);
@@ -787,22 +797,19 @@ export async function muxLocalVideo(input: {
   readonly ffmpegPath?: string;
   readonly signal?: AbortSignal;
 }): Promise<import("@hypit/media").MediaResource> {
-  const format = input.format ?? "mp4";
-  const audioArgs = input.audio === undefined
+  const spec = videoDeliveryFormatSpec(input.format ?? "mp4");
+  const audioArgs = input.audio === undefined || !spec.supportsAudio
     ? ["-an"]
-    : format === "mov-prores4444"
+    : spec.audioCodec === "pcm_s24le"
       ? ["-map", "1:a:0", "-c:a", "pcm_s24le"]
-      : format === "webm-vp9"
+      : spec.audioCodec === "libopus"
         ? ["-map", "1:a:0", "-c:a", "libopus", "-b:a", "192k"]
         : ["-map", "1:a:0", "-c:a", "aac"];
-  const containerArgs = format === "webm-vp9" ? [] : ["-movflags", "+faststart"];
-  const mediaType = format === "mov-prores4444" ? "video/quicktime"
-    : format === "webm-vp9" ? "video/webm"
-    : "video/mp4";
+  const containerArgs = spec.faststart ? ["-movflags", "+faststart"] : [];
   await run(input.ffmpegPath ?? "ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", input.visual.resource.address,
-    ...(input.audio === undefined ? [] : ["-i", input.audio.resource.address]), "-map", "0:v:0",
+    ...(input.audio === undefined || !spec.supportsAudio ? [] : ["-i", input.audio.resource.address]), "-map", "0:v:0",
     ...audioArgs,
     "-c:v", "copy", ...containerArgs, input.destination], input.signal);
   const information = await stat(input.destination);
-  return { address: input.destination, mediaType, size: information.size };
+  return { address: input.destination, mediaType: spec.mediaType, size: information.size };
 }

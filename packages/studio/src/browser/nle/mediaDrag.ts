@@ -86,3 +86,22 @@ export function transitionCutAt(cuts: readonly TransitionCut[], at: number, trac
     ?? onTrack.filter(cut => cut.transition === undefined && Math.abs(cut.frame - at) <= radius)
     .sort((left, right) => Math.abs(left.frame - at) - Math.abs(right.frame - at))[0];
 }
+
+/** Locate open, aligned audio crossfade cuts on active unlocked tracks group-linked to a new Picture transition cut. */
+export function linkedAudioCrossfadeCuts(
+  scene: NleTimelineScene,
+  pictureCut: TransitionCut,
+): readonly { readonly track: string; readonly frame: number; readonly outgoing: string; readonly incoming: string }[] {
+  if (pictureCut.transition !== undefined) return [];
+  const outgoingMates = new Set(scene.groups.filter(g => g.items.includes(pictureCut.outgoing)).flatMap(g => g.items));
+  const incomingMates = new Set(scene.groups.filter(g => g.items.includes(pictureCut.incoming)).flatMap(g => g.items));
+  if (outgoingMates.size === 0 || incomingMates.size === 0) return [];
+  const activeAudioTracks = new Set(
+    scene.tracks.filter(track => track.kind === "audio" && track.enabled && !track.locked).map(track => track.id),
+  );
+  return scene.crossfadeCuts.filter(cut =>
+    activeAudioTracks.has(cut.track)
+    && outgoingMates.has(cut.outgoing)
+    && incomingMates.has(cut.incoming)
+    && Math.abs(cut.frame - pictureCut.frame) < 1e-6);
+}

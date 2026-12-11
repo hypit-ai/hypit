@@ -348,6 +348,8 @@ export type NleAudioItemAppearance = {
 export type NleMediaAudioItem = NlePresentBase & NleAudioItemAppearance & {
   readonly source: "media";
   readonly asset: NleMediaReference;
+  /** Optional explicit container audio stream index from the Media Asset's `audioStreams`. Defaults to the asset's selected `audio` stream. */
+  readonly audioStream?: number;
 };
 
 export type NleCompositionAudioItem = NlePresentBase & NleAudioItemAppearance & {

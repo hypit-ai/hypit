@@ -1,6 +1,13 @@
 import { link, lstat, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, posix, relative, resolve, sep } from "node:path";
-import { mediaPictureExtent, type ResolvedMedia } from "../../../index.js";
+import {
+  mediaPictureExtent,
+  picturePresetColorSpace,
+  resolveMediaAudioStream,
+  verifyMediaInterpretation,
+  type MediaInterpretation,
+  type ResolvedMedia,
+} from "../../../index.js";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   type MediaAssetDocument,
@@ -141,10 +148,24 @@ async function mediaCatalogEntry(
           codedWidth: picture.interpretation.codedWidth,
           codedHeight: picture.interpretation.codedHeight,
           rotationDegrees: picture.interpretation.rotationDegrees,
+          ...(picture.kind === "signal" && picture.averageFrameRate !== undefined
+            ? { averageFrameRate: structuredClone(picture.averageFrameRate) }
+            : {}),
+          picture: structuredClone(picture.interpretation.picture),
         },
       }),
       audio: audio !== undefined,
       ...(version === undefined || audio === undefined ? {} : { audioVersion: version }),
+      ...(document.media.interpretation.audioStreams === undefined ? {} : {
+        audioStreams: document.media.interpretation.audioStreams.map(stream => ({
+          streamIndex: stream.streamIndex,
+          ...(stream.channels === undefined ? {} : { channels: stream.channels }),
+          ...(stream.sampleRate === undefined ? {} : { sampleRate: stream.sampleRate }),
+          ...(stream.language === undefined ? {} : { language: stream.language }),
+          ...(stream.title === undefined ? {} : { title: stream.title }),
+          ...(audio !== undefined && stream.streamIndex === audio.streamIndex ? { selected: true } : {}),
+        })),
+      }),
       ...(available ? {} : { diagnostic: `Primary media file ${document.media.file.path} is missing.` }),
     };
   } catch (error) {
@@ -273,6 +294,79 @@ export function createNodeProjectAssetCollection(
         await writeFile(staged, serializeMediaAssetDocument({ ...document, media: { ...document.media, displayName } }), { flag: "wx" });
         if (await editableFile(reference) !== target || await readFile(target, "utf8") !== contents) {
           throw new Error(`Media Asset ${reference.path} changed during rename.`);
+        }
+        await rename(staged, target);
+      } finally { await rm(staging, { recursive: true, force: true }); }
+      return true;
+    },
+    async reinterpretAsset(reference, patch) {
+      const target = await editableFile(reference);
+      if (target === undefined) throw new Error(`Media Asset ${reference.path} does not exist.`);
+      const contents = await readFile(target, "utf8");
+      const document = parseMediaAssetDocument(contents);
+      const current = document.media.interpretation;
+      const hasPicturePatch = patch.colorPreset !== undefined
+        || patch.colorPrimaries !== undefined
+        || patch.colorTransfer !== undefined
+        || patch.colorMatrix !== undefined
+        || patch.colorRange !== undefined
+        || patch.alphaMode !== undefined
+        || patch.rotationDegrees !== undefined
+        || patch.sampleAspectRatio !== undefined;
+      let nextPicture = current.picture;
+      if (hasPicturePatch) {
+        if (current.picture === undefined) {
+          throw new Error(`Media Asset ${reference.path} has no Picture stream to reinterpret.`);
+        }
+        const presetColor = patch.colorPreset === undefined ? undefined : picturePresetColorSpace(patch.colorPreset);
+        const curPic = current.picture.interpretation.picture;
+        const nextMatrix = patch.colorMatrix ?? curPic.colorMatrix;
+        const nextRange = patch.colorRange ?? (nextMatrix === "rgb" ? "full" : curPic.colorRange);
+        nextPicture = {
+          ...current.picture,
+          interpretation: {
+            ...current.picture.interpretation,
+            ...(patch.rotationDegrees === undefined ? {} : { rotationDegrees: patch.rotationDegrees }),
+            ...(patch.sampleAspectRatio === undefined ? {} : { sampleAspectRatio: structuredClone(patch.sampleAspectRatio) }),
+            picture: {
+              ...curPic,
+              colorPrimaries: patch.colorPrimaries ?? presetColor?.colorPrimaries ?? curPic.colorPrimaries,
+              colorTransfer: patch.colorTransfer ?? presetColor?.colorTransfer ?? curPic.colorTransfer,
+              colorMatrix: nextMatrix,
+              colorRange: nextRange,
+              alphaMode: patch.alphaMode ?? curPic.alphaMode,
+            },
+          },
+        };
+      }
+      let nextAudio = current.audio;
+      if (patch.audioStreamIndex !== undefined) {
+        const selected = resolveMediaAudioStream(current, patch.audioStreamIndex);
+        if (selected === undefined) {
+          const available = (current.audioStreams ?? (current.audio ? [current.audio] : []))
+            .map(s => s.streamIndex).join(", ");
+          throw new Error(`Media Asset ${reference.path} has no audio stream ${patch.audioStreamIndex}${available ? ` (available: ${available})` : ""}.`);
+        }
+        nextAudio = structuredClone(selected);
+      }
+      const nextInterpretation: MediaInterpretation = {
+        ...(current.domain === undefined ? {} : { domain: current.domain }),
+        ...(nextPicture === undefined ? {} : { picture: nextPicture }),
+        ...(nextAudio === undefined ? {} : { audio: nextAudio }),
+        ...(current.audioStreams === undefined ? {} : { audioStreams: current.audioStreams }),
+      };
+      verifyMediaInterpretation(nextInterpretation);
+      const nextSerialized = serializeMediaAssetDocument({
+        ...document,
+        media: { ...document.media, interpretation: nextInterpretation },
+      });
+      if (nextSerialized === contents) return false;
+      const staging = await mkdtemp(join(dirname(target), ".hypit-media-reinterpret-"));
+      const staged = join(staging, "manifest");
+      try {
+        await writeFile(staged, nextSerialized, { flag: "wx" });
+        if (await editableFile(reference) !== target || await readFile(target, "utf8") !== contents) {
+          throw new Error(`Media Asset ${reference.path} changed during reinterpret.`);
         }
         await rename(staged, target);
       } finally { await rm(staging, { recursive: true, force: true }); }

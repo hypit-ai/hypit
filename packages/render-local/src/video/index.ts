@@ -10,25 +10,26 @@ import { probeLocalVideoEncoder, type GpuRendererInfo } from "../hardware.js";
 import type { LocalWarmRenderWorker } from "../warm-worker.js";
 import { captureHtmlFramesLocally, createHtmlSourceFrameIndexReader, createPreparedSourceFrames, openHtmlPictureMeasurementsLocally, openHtmlFrameCaptureLocally,
   renderHtmlVisualLocally, type HtmlCaptureBackend, type HtmlVisualExecutionTelemetry } from "../index.js";
-import type {
-  HtmlAudioDeliveryPlan,
-  HtmlAudioStemResult,
-  HtmlAudioStemsDeliveryPlan,
-  HtmlRenderSegmentStore,
-  HtmlVideoCapabilities,
-  HtmlVideoExecution,
-  HtmlVideoExecutionOptions,
-  HtmlVideoExecutionReport,
-  HtmlVideoExecutionResult,
-  HtmlVideoExecutor,
-  HtmlVideoDeliveryPlan,
-  HtmlVideoRenderer,
-  HtmlVideoRendererAvailability,
-  HtmlFrameExecutor,
-  HtmlFrameCapture,
-  HtmlSourceFrames,
-  MeasureHtmlPictures,
-  HtmlPictureMeasurements,
+import {
+  videoDeliveryFormatSpec,
+  type HtmlAudioDeliveryPlan,
+  type HtmlAudioStemResult,
+  type HtmlAudioStemsDeliveryPlan,
+  type HtmlRenderSegmentStore,
+  type HtmlVideoCapabilities,
+  type HtmlVideoExecution,
+  type HtmlVideoExecutionOptions,
+  type HtmlVideoExecutionReport,
+  type HtmlVideoExecutionResult,
+  type HtmlVideoExecutor,
+  type HtmlVideoDeliveryPlan,
+  type HtmlVideoRenderer,
+  type HtmlVideoRendererAvailability,
+  type HtmlFrameExecutor,
+  type HtmlFrameCapture,
+  type HtmlSourceFrames,
+  type MeasureHtmlPictures,
+  type HtmlPictureMeasurements,
 } from "@hypit/picture-program/video";
 import {
   assertLocalAudioProgramExecutable,
@@ -454,7 +455,8 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
     }
     await mkdir(dirname(options.destination), { recursive: true });
     const format = plan.format ?? "mp4";
-    const videoExt = format === "mov-prores4444" ? ".mov" : format === "webm-vp9" ? ".webm" : ".mp4";
+    const formatSpec = videoDeliveryFormatSpec(format);
+    const videoExt = formatSpec.extension;
     const directory = await mkdtemp(join(dirname(options.destination), ".hypit-html-video-"));
     const visualPath = join(directory, `visual${videoExt}`);
     const audioPath = join(directory, "audio.wav");
@@ -462,11 +464,12 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
     this.#tools.onExportStart?.();
     const exportStartedAt = performance.now();
     let audioAlreadyMuxed = false;
-    let audioPending = plan.audio !== undefined;
-    const audioTask = plan.audio === undefined ? Promise.resolve(undefined) : renderAudioProgramLocally({
-      program: plan.audio,
+    const effectiveAudio = formatSpec.supportsAudio ? plan.audio : undefined;
+    let audioPending = effectiveAudio !== undefined;
+    const audioTask = effectiveAudio === undefined ? Promise.resolve(undefined) : renderAudioProgramLocally({
+      program: effectiveAudio,
       destination: audioPath,
-      format: format === "mov-prores4444" ? "wav-24" : "wav-16",
+      format: formatSpec.audioFormat ?? "wav-16",
       ffmpegPath: this.#media.ffmpegPath,
       ...(plan.range === undefined ? {} : { range: plan.range }),
       ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -474,7 +477,7 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
       audioPending = false;
       return value;
     });
-    const audioPathPromise = plan.audio !== undefined
+    const audioPathPromise = effectiveAudio !== undefined
       ? audioTask.then(value => value?.resource.address)
       : undefined;
     void audioPathPromise?.catch(() => undefined);
@@ -486,6 +489,7 @@ class LocalHtmlVideoExecutor implements HtmlVideoExecutor, HtmlFrameExecutor {
         ffmpegPath: this.#media.ffmpegPath,
         ffprobePath: this.#media.ffprobePath,
         format,
+        ...(plan.loop === undefined ? {} : { loop: plan.loop }),
         ...(audioPathPromise === undefined ? {} : { audioPathPromise, onAudioMuxed: () => { audioAlreadyMuxed = true; } }),
         ...(this.#tools.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: this.#tools.remuxCacheRoot }),
         ...(this.#tools.warmWorker === undefined ? {} : { warmWorker: this.#tools.warmWorker }),

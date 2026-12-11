@@ -1,6 +1,7 @@
 import {
   classifyVideoContainerTransport,
   isRemuxableVideoContainer,
+  pictureRequiresHostDecode,
   type ResolvedVideoRendition,
 } from "../../../index.js";
 import type { ProjectMediaProxies } from "../proxies.js";
@@ -66,10 +67,11 @@ export class NodeProjectMediaRenditions implements ProjectMediaRenditions {
     request.signal?.throwIfAborted();
     const { resource, streamIndex, presentationStart, interpretation } = request;
     const alphaMode = interpretation.picture.alphaMode;
+    const hostDecode = pictureRequiresHostDecode(interpretation.picture);
 
     if (
       this.remux !== undefined
-      && alphaMode === "opaque"
+      && !hostDecode
       && isRemuxableVideoContainer(resource.address, resource.mediaType)
     ) {
       const remuxed = await this.remux.remux({
@@ -94,6 +96,8 @@ export class NodeProjectMediaRenditions implements ProjectMediaRenditions {
       mediaType: resource.mediaType,
       address: resource.address,
       alphaMode,
+      bitDepth: interpretation.picture.bitDepth,
+      colorTransfer: interpretation.picture.colorTransfer,
     });
     if (transport === "container-stream") {
       return {

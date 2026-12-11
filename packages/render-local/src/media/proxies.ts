@@ -6,6 +6,7 @@ import {
 } from "@hypit/media";
 import { buildLocalH264EncoderArgs, probeLocalVideoEncoder } from "../hardware.js";
 import { inspectMediaFileFromContainerIndex } from "./inspection.js";
+import { localPictureProxyFilters } from "./picture-decode.js";
 import { runBoundedMediaProcess } from "./process.js";
 import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./toolchain.js";
 
@@ -30,15 +31,7 @@ export async function generateLocalMediaProxy(
   }
   const extent = mediaProxyExtent(picture, generation.profile);
   const sourcePicture = picture.interpretation.picture;
-  const scaleArgs = [
-    `${extent.width}:${extent.height}`,
-    "flags=lanczos",
-    ...(sourcePicture.colorMatrix === "rgb" ? [] : [`in_color_matrix=${sourcePicture.colorMatrix}`]),
-    `in_range=${sourcePicture.colorRange === "full" ? "pc" : "tv"}`,
-    "out_color_matrix=bt709",
-    "out_range=tv",
-  ].join(":");
-  const vfPrefix = `scale=${scaleArgs},setsar=1`;
+  const vfPrefix = localPictureProxyFilters(sourcePicture, extent, picture.interpretation.rotationDegrees).join(",");
   const probed = await probeLocalVideoEncoder(tools.ffmpegPath);
   await mkdir(dirname(generation.address), { recursive: true });
   const tempAddress = `${generation.address}.tmp-${process.pid}-${Date.now()}.mp4`;
@@ -58,6 +51,7 @@ export async function generateLocalMediaProxy(
       argv: [
         ...ffmpegPrefix,
         ...built.inputArgs,
+        "-noautorotate",
         "-i", generation.media.resource.address,
         "-map", `0:${picture.streamIndex}`,
         "-fps_mode", "passthrough",

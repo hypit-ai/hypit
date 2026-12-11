@@ -14,11 +14,12 @@ import {
   type PictureCompositorNode,
   type PictureOutputColorimetry,
 } from "@hypit/picture-program";
-import type {
-  HtmlRenderSegmentArtifact,
-  HtmlRenderSegmentStore,
-  HtmlVideoDeliveryCacheHint,
-  HtmlVideoFormat,
+import {
+  videoDeliveryFormatSpec,
+  type HtmlRenderSegmentArtifact,
+  type HtmlRenderSegmentStore,
+  type HtmlVideoDeliveryCacheHint,
+  type HtmlVideoFormat,
 } from "@hypit/picture-program/video";
 import { localVideoFrameOrdinal } from "./media/index.js";
 import type { HtmlSourceFrameIndexReader } from "./types.js";
@@ -167,7 +168,9 @@ function findSoleUnmodifiedVideoSource(
       || interp.rotationDegrees !== 0
       || interp.sampleAspectRatio.numerator !== interp.sampleAspectRatio.denominator
       || interp.picture.alphaMode !== "opaque"
+      || interp.picture.bitDepth !== 8
       || interp.picture.colorPrimaries !== "bt709"
+      || (interp.picture.colorTransfer !== "bt709" && interp.picture.colorTransfer !== "srgb")
       || interp.picture.colorMatrix !== "bt709"
       || interp.picture.colorRange !== "limited"
     ) {
@@ -617,14 +620,15 @@ export async function concatMediaSegmentsLosslessly(input: {
     throw new Error("Cannot concat an empty list of media segments.");
   }
   input.signal?.throwIfAborted();
-  const audioArgs = input.audioPath === undefined
+  const spec = videoDeliveryFormatSpec(input.format);
+  const audioArgs = input.audioPath === undefined || !spec.supportsAudio
     ? ["-an", "-c:v", "copy"]
-    : input.format === "mov-prores4444"
+    : spec.audioCodec === "pcm_s24le"
       ? ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "pcm_s24le"]
-      : input.format === "webm-vp9"
+      : spec.audioCodec === "libopus"
         ? ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "libopus", "-b:a", "192k"]
         : ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac"];
-  const containerArgs = input.format === "webm-vp9" ? [] : ["-movflags", "+faststart"];
+  const containerArgs = spec.faststart ? ["-movflags", "+faststart"] : [];
   if (input.segmentPaths.length === 1) {
     if (input.audioPath === undefined) {
       await copyFile(input.segmentPaths[0]!, input.destination);

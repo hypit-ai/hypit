@@ -15,7 +15,10 @@ references and package symbols.
 
 Components, Processes, Adjusts and Transitions use closed parameters. Component Items can store a declared parameter
 group inline or reference a named Project record. The Editing Surface resolves the group and plans an edit to its authored source.
-Picture layout is a static occurrence-local frame. Package Processes provide timed content transforms through explicit Control time.
+Picture `<layout>` defines the static occurrence-local source-fitting frame, while unified `<animate>` tracks animate
+first-class Picture/Audio properties (including 2D/3D spatial Bezier motion paths, `roving` waypoints, and
+`auto-orient`) as well as open package parameters on Components, Processes, Adjusts, Masks, Transitions, Audio Tracks,
+Buses, and Sends. Package Processes also support explicit Control time and optional `active-range` clock windows.
 
 Component Items may bind package-defined input names to portable Media Asset references. The Host resolves those
 references before rendering the Component Picture. A timed Media Picture can select a package sampling
@@ -52,7 +55,8 @@ implementations; package UI metadata and executor plans are not persisted.
 Items have disjoint temporal windows within each Track. Transitions are explicit multi-Item Project relations owning a
 duration centered on an adjacent cut, and lower to effects with named `outgoing` and `incoming` inputs.
 
-The persistent root is `<svml>`. npm and the project lockfile select package implementation versions.
+The persistent root is `<svml>`. Project-local `components/` (including adopted `components/library/` packages) are the
+primary runtime source, with optional `package.json` + lockfile when external npm dependencies are installed.
 The complete current element, attribute, closed-JSON and validation contract is documented in [SVML](SVML.md).
 
 ## Composition Source subpath

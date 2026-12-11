@@ -7,11 +7,11 @@ const trackRoleKeys = {
   text: "track.text", subtitle: "track.subtitle", sticker: "track.sticker", shape: "track.shape",
   filter: "track.filter", effect: "track.effect",
 } as const satisfies Record<NleTimelineSceneTrack["role"], NleMessageKey>;
-import { acceptsNleAdjustTrackRole } from "@hypit/nle";
+import { acceptsNleAdjustTrackRole, type NleAudioCrossfadeCurve } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import {
-  ArrowLeft, CircleMinus, CirclePlus, Copy, Eye, EyeOff, Group, Layers, Lock, LogIn, Magnet,
+  ArrowLeft, Blend, CircleMinus, CirclePlus, Copy, Eye, EyeOff, Group, Layers, Lock, LogIn, Magnet,
   PanelLeftClose, PanelRightClose, Redo2, Scan, Scissors, Snowflake, Trash2, Undo2, Unlock,
   Ungroup, Volume2,
 } from "lucide-react";
@@ -34,7 +34,7 @@ import { resolveStudioUrl } from "./api.js";
 
 import { readCompositionActions, readDropDestination, readTimelineCuts } from "./api.js";
 import { useTimelineViewport } from "./useTimelineViewport.js";
-import type { MediaDrop, TimelinePlacementDraft } from "./mediaDrag.js";
+import { linkedAudioCrossfadeCuts, type MediaDrop, type TimelinePlacementDraft } from "./mediaDrag.js";
 import type { NleStudioDropDestination } from "@hypit/nle/session/protocol";
 import { CompositionTabs } from "./CompositionTabs.js";
 import { TrackMenu } from "./TrackMenu.js";
@@ -69,15 +69,37 @@ function ClipLabel({ title, duration, badges }: {
   </span>;
 }
 
+function CrossfadeCurveVisual({ curve, width }: {
+  readonly curve: NleAudioCrossfadeCurve;
+  readonly width: number;
+}) {
+  if (width < 12) return null;
+  return <svg className="nle-crossfade-curve" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+    {curve === "linear"
+      ? <><path d="M 0 2 L 100 98"/><path d="M 0 98 L 100 2"/></>
+      : <><path d="M 0 2 Q 50 2 100 98"/><path d="M 0 98 Q 50 2 100 2"/></>}
+  </svg>;
+}
+
 type PendingTrim = TimelinePreviewTrim & { readonly item: string };
 type BoundaryChange =
   | { readonly kind: "item-edges"; readonly edits: readonly PendingTrim[] }
-  | { readonly kind: "transition-duration"; readonly transition: string; readonly duration: number };
+  | { readonly kind: "cut-duration"; readonly cutKind: "transition" | "crossfade"; readonly id: string; readonly duration: number };
 type BoundaryDraft = { readonly change: BoundaryChange; readonly snapFrame: number | undefined };
-type TransitionWindow = { readonly id: string; readonly start: number; readonly end: number; readonly middle: number; readonly cut: number;
-  readonly outgoing: string; readonly incoming: string };
-type ClipTransitions = { readonly incoming?: TransitionWindow; readonly outgoing?: TransitionWindow };
-type TransitionRoom = Pick<TransitionWindow, "incoming" | "outgoing"> & {
+type CutRelationWindow = {
+  readonly id: string;
+  readonly kind: "transition" | "crossfade";
+  readonly enabled: boolean;
+  readonly curve?: NleAudioCrossfadeCurve;
+  readonly start: number;
+  readonly end: number;
+  readonly middle: number;
+  readonly cut: number;
+  readonly outgoing: string;
+  readonly incoming: string;
+};
+type ClipTransitions = { readonly incoming?: CutRelationWindow; readonly outgoing?: CutRelationWindow };
+type TransitionRoom = Pick<CutRelationWindow, "incoming" | "outgoing"> & {
   readonly room: NleStudioTransitionPictureRoom[string];
   readonly cut: number;
   readonly outgoingStart: number;
@@ -178,7 +200,8 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   onCompound, onCompoundUnique, onCompoundExplode, onEditGroup,
   canUndo, canRedo, onUndo, onRedo, drop, placement, fileDrop, isSampledMedia, onFreeze,
   selectedTrack, onSelectTrack,
-  selectedTransition, onSelectTransition, onTransitionResize, exportControl, ref }: {
+  selectedTransition, onSelectTransition, onTransitionResize,
+  selectedCrossfade, onSelectCrossfade, onAddCrossfade, onCrossfadeResize, exportControl, ref }: {
   readonly ref?: Ref<HTMLElement>;
   readonly exportControl?: React.ReactNode;
   readonly selectedTrack?: string | undefined;
@@ -186,6 +209,10 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   readonly selectedTransition: string | undefined;
   readonly onSelectTransition: (id: string) => void;
   readonly onTransitionResize: (id: string, durationFrames: number) => Promise<void>;
+  readonly selectedCrossfade: string | undefined;
+  readonly onSelectCrossfade: (id: string) => void;
+  readonly onAddCrossfade: (outgoing: string, incoming: string) => void;
+  readonly onCrossfadeResize: (id: string, durationFrames: number) => Promise<void>;
   readonly session: NleStudioOpenProjection;
   readonly editVersion: number;
   readonly drop: MediaDrop | undefined;
@@ -341,7 +368,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     }
     const durationEdits = new Map<string, number>();
     for (const change of [...pending, ...(draft === undefined ? [] : [draft.change])]) {
-      if (change.kind === "transition-duration") durationEdits.set(change.transition, change.duration);
+      if (change.kind === "cut-duration") durationEdits.set(`${change.cutKind}:${change.id}`, change.duration);
     }
     return { previewTrims: edits, durationEdits };
   }, [pending, pendingTrims, draft]);
@@ -374,29 +401,63 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     }).catch(() => { /* Keep the last resolved stripes while Programme metadata is unavailable. */ });
     return () => controller.abort();
   }, [pictureProgramme]);
-  const { trackTransitions, clipTransitions } = useMemo(() => {
-    const trackTransitions = new Map<string, TransitionWindow[]>();
+  const { trackTransitions, clipTransitions, trackCrossfadeCuts } = useMemo(() => {
+    const trackTransitions = new Map<string, CutRelationWindow[]>();
     const clipTransitions = new Map<string, ClipTransitions>();
-    const wider = (current: TransitionWindow | undefined, candidate: TransitionWindow) =>
+    const wider = (current: CutRelationWindow | undefined, candidate: CutRelationWindow) =>
       current === undefined || (candidate.end - candidate.start) > (current.end - current.start) ? candidate : current;
-    for (const { id, outgoing, incoming, durationFrames, cutFrame } of scene.transitions) {
+    const registerCut = (
+      kind: "transition" | "crossfade",
+      id: string,
+      enabled: boolean,
+      outgoing: string,
+      incoming: string,
+      durationFrames: number,
+      cutFrame: number,
+      curve?: NleAudioCrossfadeCurve,
+    ) => {
       const left = sceneItems.get(outgoing);
-      if (left === undefined) continue;
+      if (left === undefined) return;
       const leftEdge = previewTrims.get(outgoing)?.findLast(edit => edit.edge === "end");
       const rightEdge = previewTrims.get(incoming)?.findLast(edit => edit.edge === "start");
       const mediaOffset = shiftedByMedia.has(incoming) ? shift : 0;
       const cut = leftEdge?.position === rightEdge?.position ? leftEdge?.position ?? cutFrame : cutFrame;
       const middle = cut + mediaOffset;
-      const half = (durationEdits.get(id) ?? durationFrames) / 2;
-      const transition = { id, outgoing, incoming, cut, start: middle - half, end: middle + half, middle };
+      const half = (durationEdits.get(`${kind}:${id}`) ?? durationFrames) / 2;
+      const relation: CutRelationWindow = {
+        id, kind, enabled, ...(curve === undefined ? {} : { curve }),
+        outgoing, incoming, cut, start: middle - half, end: middle + half, middle,
+      };
       const windows = trackTransitions.get(left.track) ?? [];
-      windows.push(transition);
+      windows.push(relation);
       trackTransitions.set(left.track, windows);
-      clipTransitions.set(outgoing, { ...clipTransitions.get(outgoing), outgoing: wider(clipTransitions.get(outgoing)?.outgoing, transition) });
-      clipTransitions.set(incoming, { ...clipTransitions.get(incoming), incoming: wider(clipTransitions.get(incoming)?.incoming, transition) });
+      clipTransitions.set(outgoing, { ...clipTransitions.get(outgoing), outgoing: wider(clipTransitions.get(outgoing)?.outgoing, relation) });
+      clipTransitions.set(incoming, { ...clipTransitions.get(incoming), incoming: wider(clipTransitions.get(incoming)?.incoming, relation) });
+    };
+    for (const { id, enabled, outgoing, incoming, durationFrames, cutFrame } of scene.transitions) {
+      registerCut("transition", id, enabled, outgoing, incoming, durationFrames, cutFrame);
     }
-    return { trackTransitions, clipTransitions };
-  }, [sceneItems, scene.transitions, shift, shiftedByMedia, previewTrims, durationEdits]);
+    for (const { id, enabled, outgoing, incoming, durationFrames, cutFrame, curve } of scene.crossfades) {
+      registerCut("crossfade", id, enabled, outgoing, incoming, durationFrames, cutFrame, curve);
+    }
+    const trackCrossfadeCuts = new Map<string, NleTimelineScene["crossfadeCuts"][number][]>();
+    for (const cut of scene.crossfadeCuts) {
+      const list = trackCrossfadeCuts.get(cut.track) ?? [];
+      list.push(cut);
+      trackCrossfadeCuts.set(cut.track, list);
+    }
+    return { trackTransitions, clipTransitions, trackCrossfadeCuts };
+  }, [sceneItems, scene.transitions, scene.crossfades, scene.crossfadeCuts, shift, shiftedByMedia, previewTrims, durationEdits]);
+  const linkedPairPreviewByTrack = useMemo(() => {
+    const byTrack = new Map<string, { readonly track: string; readonly frame: number; readonly outgoing: string; readonly incoming: string }[]>();
+    if (newCut === undefined) return byTrack;
+    for (const cut of linkedAudioCrossfadeCuts(scene, newCut)) {
+      const list = byTrack.get(cut.track) ?? [];
+      list.push(cut);
+      byTrack.set(cut.track, list);
+    }
+    return byTrack;
+  }, [scene, newCut]);
   const selectionSet = useMemo(() => new Set(selection), [selection]);
   const selected = useMemo(() => {
     for (const track of scene.tracks) for (const item of track.items) {
@@ -516,6 +577,27 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
           run: () => onFreeze(single.id, frame) });
       }
     }
+    if (track.kind === "audio" && !track.locked) {
+      const onTrack = ids.filter(id => sceneItems.get(id)?.track === track.id);
+      if (onTrack.length === 2) {
+        const groupedMates = new Set([
+          ...onTrack,
+          ...scene.groups.filter(group => group.items.some(id => onTrack.includes(id))).flatMap(group => group.items),
+        ]);
+        if (ids.every(id => groupedMates.has(id))) {
+          const cut = scene.crossfadeCuts.find(candidate =>
+            (candidate.outgoing === onTrack[0] && candidate.incoming === onTrack[1])
+            || (candidate.outgoing === onTrack[1] && candidate.incoming === onTrack[0]));
+          if (cut !== undefined) {
+            actions.push({
+              label: t("timeline.clip.addCrossfade"),
+              Icon: Blend,
+              run: () => onAddCrossfade(cut.outgoing, cut.incoming),
+            });
+          }
+        }
+      }
+    }
     const group = resolveGroupSelection(scene, ids);
     if (group !== undefined) actions.push({ ...group, Icon: Group, run: () => onEditGroup(ids) });
     const placement = ids.length === selection.length && ids.every(id => selection.includes(id)) ? compositionActions : undefined;
@@ -630,16 +712,28 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       position => onTrimGesture(item.id, mode, position));
   };
 
-  const resizeTransition = (event: React.PointerEvent<HTMLButtonElement>, edge: TrimEdge, window: TransitionWindow,
+  const resizeCutRelation = (event: React.PointerEvent<HTMLButtonElement>, edge: TrimEdge, window: CutRelationWindow,
     range: TimelinePositionRange) => {
     const direction = edge === "start" ? -1 : 1;
     const boundary = (frames: number) => window.middle + direction * frames / 2;
     const duration = (at: number) => direction * (at - window.middle) * 2;
     const limits = [boundary(range.minimum), boundary(range.maximum)];
     dragBoundary(event, window[edge], Math.min(...limits), Math.max(...limits), [window.incoming, window.outgoing],
-      at => ({ kind: "transition-duration", transition: window.id, duration: duration(at) }),
-      at => onTransitionResize(window.id, duration(at)), at => boundary(quantize(duration(at))));
+      at => ({ kind: "cut-duration", cutKind: window.kind, id: window.id, duration: duration(at) }),
+      at => window.kind === "transition"
+        ? onTransitionResize(window.id, duration(at))
+        : onCrossfadeResize(window.id, duration(at)),
+      at => boundary(quantize(duration(at))));
   };
+  const selectedCutTrackLocked = (() => {
+    const outgoing = selectedTransition !== undefined
+      ? scene.transitions.find(value => value.id === selectedTransition)?.outgoing
+      : selectedCrossfade !== undefined
+        ? scene.crossfades.find(value => value.id === selectedCrossfade)?.outgoing
+        : undefined;
+    const left = outgoing === undefined ? undefined : sceneItems.get(outgoing);
+    return left === undefined ? false : scene.tracks.find(track => track.id === left.track)?.locked === true;
+  })();
 
   return <motion.section ref={ref} className="nle-timeline" {...fadeMotion(reduced)} inert={!present}>
     <CompositionTabs tabs={session.timeline.compositions} active={scene.composition} root={session.project.rootComposition} editVersion={editVersion}
@@ -660,7 +754,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
           <IconButton label={t("timeline.trimStart")} disabled={busy || !cuts?.trimStart} onClick={() => trimAtPlayhead("start")}><PanelLeftClose size={18} strokeWidth={1.6}/></IconButton>
           <IconButton label={t("timeline.trimEnd")} disabled={busy || !cuts?.trimEnd} onClick={() => trimAtPlayhead("end")}><PanelRightClose size={18} strokeWidth={1.6}/></IconButton>
         </>}
-      <IconButton label={t("common.delete")} disabled={busy || (selected === undefined && selectedTransition === undefined)} onClick={onRemove}><Trash2 size={18} strokeWidth={1.6}/></IconButton>
+      <IconButton label={t("common.delete")} disabled={busy || selectedCutTrackLocked || (selected === undefined && selectedTransition === undefined && selectedCrossfade === undefined)} onClick={onRemove}><Trash2 size={18} strokeWidth={1.6}/></IconButton>
       <AnimatePresence initial={false}>{session.timeline.canReturn && <motion.span {...fadeMotion(reduced)} key="parent"><IconButton label={t("timeline.backToParent")} disabled={busy}
         onClick={onReturnComposition}><ArrowLeft size={18} strokeWidth={1.6}/></IconButton></motion.span>}</AnimatePresence>
       <span className="nle-toolbar-space"/>
@@ -838,44 +932,62 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
                 </div>}
               </Fragment>; })}</AnimatePresence>
             <AnimatePresence initial={false}>{(trackTransitions.get(track.id) ?? []).map(window => {
-              const { id, start, end, middle, cut, outgoing, incoming } = window;
+              const { id, kind, enabled, curve, start, end, middle, cut, outgoing, incoming } = window;
+              const isCrossfade = kind === "crossfade";
               const transitionWidth = (end - start) * pixels;
-              const title = session.timeline.transitionTitles[id] ?? t("timeline.transition.default");
+              const title = isCrossfade
+                ? t("timeline.crossfade.default")
+                : (session.timeline.transitionTitles[id] ?? t("timeline.transition.default"));
               const duration = timecode(end - start, fps);
               const label = `${title} / ${duration}`;
-              const selected = selectedTransition === id;
+              const selected = isCrossfade ? selectedCrossfade === id : selectedTransition === id;
               const exactRollRange = session.timeline.rollRanges[id];
               const rollRange = exactRollRange === undefined ? undefined : timeRange(exactRollRange);
-              const exactDurationRange = session.timeline.transitionDurationRanges[id];
+              const exactDurationRange = isCrossfade
+                ? session.timeline.crossfadeDurationRanges[id]
+                : session.timeline.transitionDurationRanges[id];
               const durationRange = exactDurationRange === undefined ? undefined : timeRange(exactDurationRange);
               const rollEdge = selection.includes(outgoing) ? "end" : selection.includes(incoming) ? "start" : undefined;
               const handlesVisible = tool === "select" && placement === undefined && itemDrag === undefined;
               const endpointsBusy = gestureBlocked || pendingTrims.some(edit => edit.item === outgoing || edit.item === incoming);
-              const rollBlocked = endpointsBusy || pending.some(edit => edit.kind === "transition-duration" && edit.transition === id);
+              const rollBlocked = endpointsBusy || pending.some(edit => edit.kind === "cut-duration" && edit.cutKind === kind && edit.id === id);
               const rollAt = (position: number): BoundaryChange => ({ kind: "item-edges", edits: [
                 { item: outgoing, edge: "end", position, at: editTime(position) }, { item: incoming, edge: "start", position, at: editTime(position) },
               ] });
               const roll = (position: number) => onRoll(outgoing, incoming, position);
-              const cached = pictureRoom?.get(id);
-              const resolved = cached?.incoming === incoming && cached.outgoing === outgoing ? cached : undefined;
-              const left = sceneItems.get(outgoing), right = sceneItems.get(incoming);
-              // Roll preserves the outer edges while translating the cut. A move of the clips preserves their source reads.
-              const delta = resolved !== undefined && left !== undefined && right !== undefined
-                && Math.abs(resolved.outgoingStart - left.startFrame) < 1e-8
-                && Math.abs(resolved.incomingEnd - right.startFrame - right.durationFrames) < 1e-8
-                ? cut - resolved.cut : 0;
-              const half = (end - start) / 2;
-              const leftHold = heldPictureFrames(half, resolved?.room.incoming, delta, 1);
-              const rightHold = heldPictureFrames(half, resolved?.room.outgoing, delta, -1);
+              let leftHold = 0;
+              let rightHold = 0;
+              if (!isCrossfade) {
+                const cached = pictureRoom?.get(id);
+                const resolved = cached?.incoming === incoming && cached.outgoing === outgoing ? cached : undefined;
+                const left = sceneItems.get(outgoing), right = sceneItems.get(incoming);
+                // Roll preserves the outer edges while translating the cut. A move of the clips preserves their source reads.
+                const delta = resolved !== undefined && left !== undefined && right !== undefined
+                  && Math.abs(resolved.outgoingStart - left.startFrame) < 1e-8
+                  && Math.abs(resolved.incomingEnd - right.startFrame - right.durationFrames) < 1e-8
+                  ? cut - resolved.cut : 0;
+                const half = (end - start) / 2;
+                leftHold = heldPictureFrames(half, resolved?.room.incoming, delta, 1);
+                rightHold = heldPictureFrames(half, resolved?.room.outgoing, delta, -1);
+              }
               const handleSpan = Math.max(12, transitionWidth);
-              return <Fragment key={id}><motion.button {...fadeMotion(reduced)} data-timeline-object={id} type="button" data-transition-id={id}
-                data-drop-target={transitionDrop?.transition === id ? "" : undefined}
-                aria-label={label} aria-pressed={selected} className={`nle-transition-block${selected ? " selected" : ""}`}
+              return <Fragment key={`${kind}:${id}`}><motion.button {...fadeMotion(reduced)} data-timeline-object={id} type="button"
+                data-transition-id={isCrossfade ? undefined : id}
+                data-crossfade-id={isCrossfade ? id : undefined}
+                data-curve={isCrossfade ? (curve ?? "equal-power") : undefined}
+                data-enabled={enabled ? undefined : "false"}
+                data-drop-target={!isCrossfade && transitionDrop?.transition === id ? "" : undefined}
+                aria-label={label} aria-pressed={selected}
+                className={`nle-transition-block${isCrossfade ? " nle-crossfade-block" : ""}${selected ? " selected" : ""}`}
                 style={{ left: start * pixels, width: transitionWidth }} title={label}
                 onPointerDown={event => event.stopPropagation()}
-                onClick={() => onSelectTransition(id)}>
-                {leftHold > 0 && <span className="nle-transition-hold start" style={{ width: leftHold * pixels }} aria-hidden="true"/>}
-                {rightHold > 0 && <span className="nle-transition-hold end" style={{ width: rightHold * pixels }} aria-hidden="true"/>}
+                onClick={() => isCrossfade ? onSelectCrossfade(id) : onSelectTransition(id)}>
+                {isCrossfade
+                  ? <CrossfadeCurveVisual curve={curve ?? "equal-power"} width={transitionWidth}/>
+                  : <>
+                    {leftHold > 0 && <span className="nle-transition-hold start" style={{ width: leftHold * pixels }} aria-hidden="true"/>}
+                    {rightHold > 0 && <span className="nle-transition-hold end" style={{ width: rightHold * pixels }} aria-hidden="true"/>}
+                  </>}
                 <span className="nle-transition-divider" aria-hidden="true"/>
                 <ClipLabel title={title} duration={duration}/>
               </motion.button>
@@ -902,12 +1014,15 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
                   (durationRange.maximum > durationRange.minimum || Math.abs(end - start - durationRange.minimum) > 1e-8) &&
                   <div className="nle-transition-trims" style={{ left: middle * pixels - handleSpan / 2, width: handleSpan }}>
                     {(["start", "end"] as const).map(edge => <button key={edge} type="button" className={`nle-trim ${edge}`}
-                      aria-label={edge === "start" ? t("timeline.transition.dragLeft") : t("timeline.transition.dragRight")}
-                      title={t("timeline.transition.resizeSymmetrically")} aria-disabled={endpointsBusy}
+                      aria-label={isCrossfade
+                        ? (edge === "start" ? t("timeline.crossfade.dragLeft") : t("timeline.crossfade.dragRight"))
+                        : (edge === "start" ? t("timeline.transition.dragLeft") : t("timeline.transition.dragRight"))}
+                      title={isCrossfade ? t("timeline.crossfade.resizeSymmetrically") : t("timeline.transition.resizeSymmetrically")}
+                      aria-disabled={endpointsBusy}
                       onPointerDown={event => {
                         if (event.button !== 0) return;
                         event.stopPropagation();
-                        if (!endpointsBusy) resizeTransition(event, edge, window, durationRange);
+                        if (!endpointsBusy) resizeCutRelation(event, edge, window, durationRange);
                       }}
                       onClick={event => event.stopPropagation()}
                       onKeyDown={event => {
@@ -919,12 +1034,35 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
                         const current = end - start;
                         const next = direction < 0 ? Math.ceil(current - 1e-8) - 1 : Math.floor(current + 1e-8) + 1;
                         if (!endpointsBusy && next >= durationRange.minimum && next <= durationRange.maximum) {
-                          submitBoundary({ kind: "transition-duration", transition: id, duration: next }, () => onTransitionResize(id, next));
+                          submitBoundary({ kind: "cut-duration", cutKind: kind, id, duration: next },
+                            () => isCrossfade ? onCrossfadeResize(id, next) : onTransitionResize(id, next));
                         }
                       }}/>)}
                   </div>}
               </Fragment>;
             })}</AnimatePresence>
+            {!picture && !track.locked && tool === "select" && placement === undefined && itemDrag === undefined
+              && (trackCrossfadeCuts.get(track.id) ?? []).map(cut => {
+                if (selectionSet.has(cut.outgoing) || selectionSet.has(cut.incoming)) return null;
+                return <button key={`cf-cut:${cut.outgoing}:${cut.incoming}`} type="button"
+                  className="nle-crossfade-cut-hit"
+                  style={{ left: cut.frame * pixels }}
+                  disabled={busy || gestureBlocked}
+                  aria-label={t("timeline.crossfade.add")}
+                  title={t("timeline.crossfade.add")}
+                  onPointerDown={event => event.stopPropagation()}
+                  onClick={event => { event.stopPropagation(); onAddCrossfade(cut.outgoing, cut.incoming); }}>
+                  <span className="nle-crossfade-cut-pill" aria-hidden="true">
+                    <svg width={12} height={12} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth={1.4} strokeLinecap="round">
+                      <path d="M 1.5 2.5 Q 6 2.5 10.5 9.5"/>
+                      <path d="M 1.5 9.5 Q 6 2.5 10.5 2.5"/>
+                    </svg>
+                  </span>
+                </button>;
+              })}
+            {!picture && (linkedPairPreviewByTrack.get(track.id) ?? []).map(cut =>
+              <span key={`cf-pair:${cut.outgoing}:${cut.incoming}`} className="nle-crossfade-pair-preview"
+                style={{ left: cut.frame * pixels }} aria-hidden="true"/>)}
           </div>
         </TrackMenu></motion.div>; })}</AnimatePresence>
         <div className="nle-track-space-row"><div className="nle-track-label empty"/><div className="nle-track-space" style={{ width }}/></div>

@@ -27,7 +27,13 @@ type FfprobeStream = {
   readonly channels?: unknown;
   readonly channel_layout?: unknown;
   readonly disposition?: { readonly default?: unknown; readonly attached_pic?: unknown };
-  readonly tags?: { readonly rotate?: unknown; readonly alpha_mode?: unknown; readonly ALPHA_MODE?: unknown };
+  readonly tags?: {
+    readonly rotate?: unknown;
+    readonly alpha_mode?: unknown;
+    readonly ALPHA_MODE?: unknown;
+    readonly language?: unknown;
+    readonly title?: unknown;
+  };
   readonly side_data_list?: readonly unknown[];
 };
 
@@ -136,10 +142,15 @@ function pictureObservation(stream: FfprobeStream, formats: readonly FfprobePixe
   const transfer = observed(stream.color_transfer);
   const matrix = observed(stream.color_space);
   const range = observed(stream.color_range);
-  if (primaries !== undefined) result.colorPrimaries = primaries;
+  if (primaries !== undefined) {
+    result.colorPrimaries = primaries === "display-p3" ? "smpte432" : primaries;
+  }
   if (transfer !== undefined) result.colorTransfer = transfer === "iec61966-2-1" ? "srgb" : transfer;
   if (matrix !== undefined) {
-    result.colorMatrix = matrix === "gbr" ? "rgb" : matrix === "bt470bg" || matrix === "smpte170m" ? "bt601" : matrix;
+    result.colorMatrix = matrix === "gbr" ? "rgb"
+      : matrix === "bt470bg" || matrix === "smpte170m" ? "bt601"
+      : matrix === "bt2020ncl" ? "bt2020nc"
+      : matrix;
   }
   if (range !== undefined) result.colorRange = range === "pc" ? "full" : range === "tv" ? "limited" : range;
   const format = typeof stream.pix_fmt === "string"
@@ -317,6 +328,10 @@ export function createMediaInspectionCollector(
       const sampleRate = positiveInteger(stream.sample_rate);
       const channels = positiveInteger(stream.channels);
       if (sampleRate === undefined || channels === undefined) throw new Error(`audio stream ${index} shape is invalid`);
+      const rawLanguage = typeof stream.tags?.language === "string" && stream.tags.language.trim().length > 0
+        && stream.tags.language.trim().toLowerCase() !== "und" ? stream.tags.language.trim() : undefined;
+      const rawTitle = typeof stream.tags?.title === "string" && stream.tags.title.trim().length > 0
+        ? stream.tags.title.trim() : undefined;
       const result: MediaAudioStream = {
         kind: "audio",
         index,
@@ -326,6 +341,8 @@ export function createMediaInspectionCollector(
         sampleRate,
         channels,
         decodedSampleFrames: measured.decodedSampleFrames,
+        ...(rawLanguage === undefined ? {} : { language: rawLanguage }),
+        ...(rawTitle === undefined ? {} : { title: rawTitle }),
       };
       return result;
     }

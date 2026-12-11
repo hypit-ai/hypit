@@ -7,6 +7,7 @@ import { posix, relative, sep } from "node:path";
 import type { ApplicationProductProvider } from "@hypit/application";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlVideoExecutor } from "@hypit/picture-program/video";
+import { resolveMediaAudioStream } from "@hypit/media";
 import { classifyProductionAssetFile, type NodeProjectAssetService } from "@hypit/media/asset/service/node";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
@@ -109,7 +110,7 @@ import {
   type NleStudioPackageBridge,
 } from "./packages.js";
 import {
-  allocateTimelinePlacement, defaultMediaPlacementDuration, findLinkedAudioCrossfadeCut, nleRetimeWindow, planMediaOnNewTracks, planTimelineCrossfadeMaterialization, planTimelineDrop, planTimelineEdit,
+  allocateTimelinePlacement, defaultMediaPlacementDuration, findLinkedAudioCrossfadeCuts, nleRetimeWindow, planMediaOnNewTracks, planTimelineCrossfadeMaterialization, planTimelineDrop, planTimelineEdit,
   planFreezeInsertion, planMediaDropPlacement, planTimelineInsertion, planTimelineTrackReorder, planTimelineTransitionMaterialization,
   resolveAudioCrossfadeCut, resolvePictureTransitionCut, timelineCutItems,
 } from "./timeline-planning.js";
@@ -725,7 +726,11 @@ export class NleStudioProductSession {
         const media = {
           id: entry.reference.path, name, kind, mediaType: entry.mediaType, adoptedAt: entry.adoptedAt,
           ...(entry.fileExtension === undefined ? {} : { fileExtension: entry.fileExtension }),
-          ...(entry.picture === undefined ? {} : { pictureKind: entry.picture.kind, displayAspectRatio: entry.picture.displayAspectRatio }),
+          ...(entry.picture === undefined ? {} : {
+            pictureKind: entry.picture.kind,
+            displayAspectRatio: entry.picture.displayAspectRatio,
+            ...(entry.picture.averageFrameRate === undefined ? {} : { averageFrameRate: structuredClone(entry.picture.averageFrameRate) }),
+          }),
           ...(entry.picture?.version === undefined ? {} : { pictureVersion: entry.picture.version }),
           ...(entry.audioVersion === undefined ? {} : { audioVersion: entry.audioVersion }),
           ...(entry.duration === undefined ? {} : { duration: entry.duration }),
@@ -988,10 +993,13 @@ export class NleStudioProductSession {
       }
       const target = sealLocalTemporalDomain({ id: `${item.id}:time`, duration: item.duration });
       assertTemporalMapPieces(item.sourceTime.pieces, target, interpretation.domain);
-      if (this.#localAudio && located.medium === "audio" && located.track.enabled && item.enabled && interpretation.audio !== undefined) {
+      const audioMember = located.medium === "audio" && located.item.source === "media"
+        ? resolveMediaAudioStream(interpretation, located.item.audioStream)
+        : interpretation.audio;
+      if (this.#localAudio && located.medium === "audio" && located.track.enabled && item.enabled && audioMember !== undefined) {
         assertLocalAudioMediaReadExecutable({
           mapping: { stages: [{ target, source: interpretation.domain, pieces: item.sourceTime.pieces }] },
-          memberMap: interpretation.audio.map,
+          memberMap: audioMember.map,
           targetStart: item.start,
           targetRange: { start: exactTemporalZero(), end: item.duration },
           sampleRate: programmeAudioSampleRate,
@@ -1479,7 +1487,14 @@ export class NleStudioProductSession {
       if (this.#assertMediaUnused === undefined) throw new Error(nleSessionMessage(this.#lastLocale, "mediaDeleteNeedsCheck"));
       await this.#assertMediaUnused(this.#project, asset);
     });
-    return this.#observationReceipt(request.kind, request.kind === "asset.remove" ? ["media", "media-library"] : ["media", "timeline", "canvas", "inspector"]);
+    return this.#observationReceipt(
+      request.kind,
+      request.kind === "asset.remove"
+        ? ["media", "media-library"]
+        : request.kind === "asset.reinterpret"
+          ? ["media", "timeline", "canvas", "inspector", "preview"]
+          : ["media", "timeline", "canvas", "inspector"],
+    );
   }
 
   draft(request: NleDraftRequest): NleStudioDraftResponse {
@@ -2249,11 +2264,12 @@ export class NleStudioProductSession {
             const loc = indexNleProject(planned).item(targetId);
             if (loc?.medium === "audio" && loc.item.source === "media" && loc.track.enabled && loc.item.enabled) {
               const { interpretation } = await this.#resolveMediaBinding(loc.item.asset.path);
-              if (interpretation.domain !== undefined && interpretation.audio !== undefined) {
+              const audioMember = resolveMediaAudioStream(interpretation, loc.item.audioStream);
+              if (interpretation.domain !== undefined && audioMember !== undefined) {
                 const target = sealLocalTemporalDomain({ id: `${loc.item.id}:time`, duration: loc.item.duration });
                 assertLocalAudioMediaReadExecutable({
                   mapping: { stages: [{ target, source: interpretation.domain, pieces: loc.item.sourceTime.pieces }] },
-                  memberMap: interpretation.audio.map,
+                  memberMap: audioMember.map,
                   targetStart: loc.item.start,
                   targetRange: { start: exactTemporalZero(), end: loc.item.duration },
                   sampleRate: programmeAudioSampleRate,
@@ -3064,21 +3080,25 @@ export class NleStudioProductSession {
         }, duration === undefined)];
         let crossfade: string | undefined;
         if (operation.audioCrossfade !== undefined && operation.audioCrossfade !== false) {
-          const linkedCut = findLinkedAudioCrossfadeCut(composition, outgoing, incoming, lockedTracks);
-          if (linkedCut !== undefined) {
+          const linkedCuts = findLinkedAudioCrossfadeCuts(composition, outgoing, incoming, lockedTracks);
+          if (linkedCuts.length > 0) {
             const cfg = operation.audioCrossfade === true ? {} : operation.audioCrossfade;
             const cfDuration = cfg.duration
               ?? (cfg.durationFrames === undefined ? undefined : frameTime(cfg.durationFrames))
               ?? duration
               ?? offering.value.duration;
-            crossfade = identity("crossfade");
-            commands.push(...planTimelineCrossfadeMaterialization(context, {
-              id: crossfade,
-              outgoing: linkedCut.outgoing,
-              incoming: linkedCut.incoming,
-              duration: cfDuration,
-              ...(cfg.curve === undefined ? {} : { curve: cfg.curve }),
-            }, cfg.duration === undefined && cfg.durationFrames === undefined));
+            const preferred = cfg.duration === undefined && cfg.durationFrames === undefined;
+            for (const linkedCut of linkedCuts) {
+              const id = identity("crossfade");
+              crossfade ??= id;
+              commands.push(...planTimelineCrossfadeMaterialization(context, {
+                id,
+                outgoing: linkedCut.outgoing,
+                incoming: linkedCut.incoming,
+                duration: cfDuration,
+                ...(cfg.curve === undefined ? {} : { curve: cfg.curve }),
+              }, preferred));
+            }
           }
         }
         return commit(commands, { transition, ...(crossfade === undefined ? {} : { crossfade }) });
@@ -3143,6 +3163,10 @@ export class NleStudioProductSession {
       case "crossfade.remove": {
         const existing = composition.audio.crossfades.find(value => value.id === operation.crossfade);
         if (existing === undefined) throw new Error(`Unknown NLE Audio Crossfade ${operation.crossfade} in ${composition.id}.`);
+        const crossfadeTrack = composition.audio.tracks.find(track => track.items.some(item => item.id === existing.outgoing));
+        if (crossfadeTrack !== undefined && lockedTracks.has(crossfadeTrack.id)) {
+          throw new Error(`NLE Studio Track ${crossfadeTrack.name ?? crossfadeTrack.id} is locked.`);
+        }
         const result = { crossfade: existing.id };
         if (operation.kind === "crossfade.remove") return commit([{ kind: "audio-crossfade.remove", id: existing.id }], result);
         const nextEnabled = operation.enabled ?? (existing.enabled !== false);

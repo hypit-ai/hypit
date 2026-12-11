@@ -118,8 +118,15 @@ export type SdkAnimatedContext = {
   ];
   /** Convert one numeric property track into an `AudioAutomationTrack`. */
   readonly compileAudioTrack: (path: string) => AudioAutomationTrack | undefined;
-  /** Build an FFmpeg filter expression (referencing `{{control:time}}`) for a numeric animated property. */
-  readonly audioExpression: (path: string, base: number, options?: { readonly control?: string }) => string;
+  /**
+   * Build an FFmpeg filter expression (referencing `{{control:time}}` for `volume` or `{{sendcmd:time}}`
+   * for `asendcmd [expr]`) for a numeric animated property.
+   */
+  readonly audioExpression: (
+    path: string,
+    base: number,
+    options?: { readonly control?: string; readonly target?: "volume" | "sendcmd" },
+  ) => string;
 };
 
 function formatFfmpegNum(value: number): string {
@@ -131,12 +138,15 @@ function formatFfmpegNum(value: number): string {
 function compileNumberTrackToAudioExpression(
   compiled: CompiledNleAnimatedTrack<number>,
   controlName: string,
+  target: "volume" | "sendcmd" = "volume",
 ): string {
   const kfs = compiled.keyframes;
   if (kfs.length === 1) return formatFfmpegNum(kfs[0]!.v);
   const first = kfs[0]!;
   const last = kfs[kfs.length - 1]!;
   const tVar = compiled.loop === undefined || compiled.loop === "continue" ? "ld(7)" : "ld(8)";
+  const comma = target === "sendcmd" ? "\\\\," : "\\,";
+  const controlRef = target === "sendcmd" ? `{{sendcmd:${controlName}}}` : `{{control:${controlName}}}`;
 
   const buildPiecewise = (): string => {
     let expr = formatFfmpegNum(last.v);
@@ -169,36 +179,36 @@ function compileNumberTrackToAudioExpression(
           const piece = dv === 0 || dt <= 0
             ? formatFfmpegNum(v0)
             : `(${formatFfmpegNum(v0)}+(${formatFfmpegNum(dv)})*((${tVar}-${formatFfmpegNum(t0)})/${formatFfmpegNum(dt)}))`;
-          sub = s === steps - 1 ? piece : `if(lt(${tVar}\\,${formatFfmpegNum(t1)})\\,${piece}\\,${sub})`;
+          sub = s === steps - 1 ? piece : `if(lt(${tVar}${comma}${formatFfmpegNum(t1)})${comma}${piece}${comma}${sub})`;
         }
         segExpr = sub;
       }
-      expr = `if(lt(${tVar}\\,${formatFfmpegNum(right.t)})\\,${segExpr}\\,${expr})`;
+      expr = `if(lt(${tVar}${comma}${formatFfmpegNum(right.t)})${comma}${segExpr}${comma}${expr})`;
     }
-    return `if(lte(${tVar}\\,${formatFfmpegNum(first.t)})\\,${formatFfmpegNum(first.v)}\\,${expr})`;
+    return `if(lte(${tVar}${comma}${formatFfmpegNum(first.t)})${comma}${formatFfmpegNum(first.v)}${comma}${expr})`;
   };
 
   const span = last.t - first.t;
   const piecewise = buildPiecewise();
-  const storeRaw = `st(7\\,{{control:${controlName}}})`;
+  const storeRaw = `st(7${comma}${controlRef})`;
   if (compiled.loop === undefined || span <= 0) {
     return `(${storeRaw}*0+(${piecewise}))`;
   }
   if (compiled.loop === "cycle") {
-    const wrapped = `st(8\\,if(lte(ld(7)\\,${formatFfmpegNum(last.t)})\\,ld(7)\\,${formatFfmpegNum(first.t)}+mod(ld(7)-${formatFfmpegNum(first.t)}\\,${formatFfmpegNum(span)})))`;
+    const wrapped = `st(8${comma}if(lte(ld(7)${comma}${formatFfmpegNum(last.t)})${comma}ld(7)${comma}${formatFfmpegNum(first.t)}+mod(ld(7)-${formatFfmpegNum(first.t)}${comma}${formatFfmpegNum(span)})))`;
     return `(${storeRaw}*0+${wrapped}*0+(${piecewise}))`;
   }
   if (compiled.loop === "pingpong") {
-    const phase = `st(9\\,mod(ld(7)-${formatFfmpegNum(first.t)}\\,${formatFfmpegNum(2 * span)}))`;
-    const wrapped = `st(8\\,if(lte(ld(7)\\,${formatFfmpegNum(last.t)})\\,ld(7)\\,if(lte(ld(9)\\,${formatFfmpegNum(span)})\\,${formatFfmpegNum(first.t)}+ld(9)\\,${formatFfmpegNum(last.t)}-(ld(9)-${formatFfmpegNum(span)}))))`;
+    const phase = `st(9${comma}mod(ld(7)-${formatFfmpegNum(first.t)}${comma}${formatFfmpegNum(2 * span)}))`;
+    const wrapped = `st(8${comma}if(lte(ld(7)${comma}${formatFfmpegNum(last.t)})${comma}ld(7)${comma}if(lte(ld(9)${comma}${formatFfmpegNum(span)})${comma}${formatFfmpegNum(first.t)}+ld(9)${comma}${formatFfmpegNum(last.t)}-(ld(9)-${formatFfmpegNum(span)}))))`;
     return `(${storeRaw}*0+${phase}*0+${wrapped}*0+(${piecewise}))`;
   }
   if (compiled.loop === "offset") {
-    const wrapped = `st(8\\,if(lte(ld(7)\\,${formatFfmpegNum(last.t)})\\,ld(7)\\,${formatFfmpegNum(first.t)}+mod(ld(7)-${formatFfmpegNum(first.t)}\\,${formatFfmpegNum(span)})))`;
+    const wrapped = `st(8${comma}if(lte(ld(7)${comma}${formatFfmpegNum(last.t)})${comma}ld(7)${comma}${formatFfmpegNum(first.t)}+mod(ld(7)-${formatFfmpegNum(first.t)}${comma}${formatFfmpegNum(span)})))`;
     const delta = last.v - first.v;
     const offsetTerm = delta === 0
       ? "0"
-      : `if(gt(ld(7)\\,${formatFfmpegNum(last.t)})\\,floor((ld(7)-${formatFfmpegNum(first.t)})/${formatFfmpegNum(span)})*(${formatFfmpegNum(delta)})\\,0)`;
+      : `if(gt(ld(7)${comma}${formatFfmpegNum(last.t)})${comma}floor((ld(7)-${formatFfmpegNum(first.t)})/${formatFfmpegNum(span)})*(${formatFfmpegNum(delta)})${comma}0)`;
     return `(${storeRaw}*0+${wrapped}*0+(${piecewise})+(${offsetTerm}))`;
   }
   // continue
@@ -206,7 +216,7 @@ function compileNumberTrackToAudioExpression(
   const contExpr = slope === 0
     ? formatFfmpegNum(last.v)
     : `(${formatFfmpegNum(last.v)}+(${formatFfmpegNum(slope)})*(ld(7)-${formatFfmpegNum(last.t)}))`;
-  return `(${storeRaw}*0+if(gt(ld(7)\\,${formatFfmpegNum(last.t)})\\,${contExpr}\\,${piecewise}))`;
+  return `(${storeRaw}*0+if(gt(ld(7)${comma}${formatFfmpegNum(last.t)})${comma}${contExpr}${comma}${piecewise}))`;
 }
 
 function createSdkAnimatedContextFromCompiled(
@@ -260,13 +270,21 @@ function createSdkAnimatedContextFromCompiled(
       })),
     };
   };
-  const audioExpression = (path: string, base: number, options?: { readonly control?: string }): string => {
+  const audioExpression = (
+    path: string,
+    base: number,
+    options?: { readonly control?: string; readonly target?: "volume" | "sendcmd" },
+  ): string => {
     const compiled = tracks[path];
     if (compiled === undefined) return formatFfmpegNum(base);
     if (compiled.type !== "number") {
       throw new Error(`Audio animation "${path}" requires a numeric track.`);
     }
-    return compileNumberTrackToAudioExpression(compiled as CompiledNleAnimatedTrack<number>, options?.control ?? "time");
+    return compileNumberTrackToAudioExpression(
+      compiled as CompiledNleAnimatedTrack<number>,
+      options?.control ?? "time",
+      options?.target ?? "volume",
+    );
   };
   return { tracks, any, has, compilePictureParams, numberBounds, vec2Bounds, compileAudioTrack, audioExpression };
 }

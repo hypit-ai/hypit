@@ -1,3 +1,4 @@
+import { resolveMediaAudioStream } from "@hypit/media";
 import type { NlePictureSelection } from "./picture-demand.js";
 import { pictureItemClock, selectItemPictureSource } from "./transition-picture-time.js";
 import { resolvedMediaSource } from "./media.js";
@@ -2042,7 +2043,17 @@ function lowerAudioPresent(
     return finalizeAudio(input, range);
   }
 
-  const media = host.resolveMedia(item.asset);
+  const rawMedia = host.resolveMedia(item.asset);
+  let media = rawMedia;
+  if (item.audioStream !== undefined) {
+    const selectedStream = resolveMediaAudioStream(rawMedia.interpretation, item.audioStream);
+    assert(selectedStream !== undefined,
+      `NLE Audio Item ${id} references absent audio stream ${item.audioStream} in Media Asset ${item.asset.path}.`);
+    media = {
+      resource: rawMedia.resource,
+      interpretation: { ...rawMedia.interpretation, audio: selectedStream },
+    };
+  }
   const resolved = resolvedMediaSource(`${id}:source`, media, item.asset.path);
   const audio = resolved.audio;
   assert(audio !== undefined && resolved.content.kind === "media", `NLE Audio Item ${id} requires an Audio source.`);
