@@ -2495,7 +2495,7 @@ export function lowerNleProject(
   return sealCompilationGraph(lowerComposition(project, entry, host, outputs, new Map(), record, selection));
 }
 
-/** Read one Component Picture on the owning Composition's clock, inside its own Picture extent. */
+/** Read one Component Picture on its item-local [0, duration) clock, inside its own Picture extent. */
 export function lowerNleComponentPicture(
   project: NleProject,
   composition: NleComposition,
@@ -2505,7 +2505,8 @@ export function lowerNleComponentPicture(
 ): CompilationGraph {
   const { picture: compPicture, duration: compDuration } = resolveComponentPicture(project, track, item, host);
   assert(compPicture.region !== "intrinsic", `NLE Component ${item.id} requires a measured Picture extent.`);
-  const domain = sealLocalTemporalDomain({ id: `${composition.id}:time`, duration: nleItemEnd(item) });
+  const zero = exactTemporalZero();
+  const domain = sealLocalTemporalDomain({ id: `${composition.id}:${item.id}:preview`, duration: item.duration });
   const localTime = sealLocalTemporalDomain({ id: `${item.id}:time`, duration: item.duration });
   const occurrences: Record<string, PictureOccurrence> = {};
   const pictureNodes: Record<string, PictureNode> = {};
@@ -2518,7 +2519,7 @@ export function lowerNleComponentPicture(
       occurrences,
       nodes: pictureNodes,
       parent: domain,
-      start: item.start,
+      start: zero,
       duration: item.duration,
       item,
       localTime,
@@ -2539,7 +2540,7 @@ export function lowerNleComponentPicture(
     id: item.id,
     domain: localTime,
     content: source.content,
-    placement: { parent: domain, start: item.start, active: { start: exactTemporalZero(), end: item.duration } },
+    placement: { parent: domain, start: zero, active: { start: zero, end: item.duration } },
     picture: pictureRead(item, localTime, source.picture, undefined),
   };
   occurrences[item.id] = occurrence;
@@ -2552,12 +2553,12 @@ export function lowerNleComponentPicture(
       occurrences,
       nodes: pictureNodes,
       parent: domain,
-      start: item.start,
+      start: zero,
       duration: item.duration,
       targetDomain: source.picture.spatialDomain,
     });
     if (isHtmlCanvasVisual(compPicture.visual)) {
-      const compControls = bindScopeAnimatedControls("component-picture", compAnim, item.start, item.duration, domain);
+      const compControls = bindScopeAnimatedControls("component-picture", compAnim, zero, item.duration, domain);
       pictureNodes["component-picture"] = {
         kind: "canvas",
         visual: compPicture.visual,
@@ -2571,7 +2572,7 @@ export function lowerNleComponentPicture(
       const mergedAnim = compAnim === undefined && compPicture.visual.shader.animatedParams === undefined
         ? undefined
         : { ...(compAnim ?? {}), ...(compPicture.visual.shader.animatedParams ?? {}) };
-      const compControls = bindScopeAnimatedControls("component-picture", mergedAnim, item.start, item.duration, domain);
+      const compControls = bindScopeAnimatedControls("component-picture", mergedAnim, zero, item.duration, domain);
       const shader = mergedAnim === undefined
         ? compPicture.visual.shader
         : { ...compPicture.visual.shader, animatedParams: mergedAnim };
@@ -2590,7 +2591,7 @@ export function lowerNleComponentPicture(
     const mergedAnim = compAnim === undefined && shaderAnim === undefined
       ? undefined
       : { ...(compAnim ?? {}), ...(shaderAnim ?? {}) };
-    const compControls = bindScopeAnimatedControls("component-picture", mergedAnim, item.start, item.duration, domain);
+    const compControls = bindScopeAnimatedControls("component-picture", mergedAnim, zero, item.duration, domain);
     pictureNodes["component-picture"] = {
       kind: "use",
       occurrence: item.id,

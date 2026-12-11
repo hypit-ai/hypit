@@ -64,7 +64,7 @@ export function useTimelineBackgroundPrefetch(
             const seenHalfSec = new Set<number>();
             const stepSec = Math.max(0.5, clipSeconds / maxBackgroundFilmstripSamplesPerClip);
             if (range !== undefined) {
-              const startSec = mediaSeconds(preview.start);
+              const startSec = mediaSeconds(range.start);
               const endSec = mediaSeconds(range.end);
               for (let t = 0; t < clipSeconds; t += stepSec) {
                 const sec = startSec + t;
