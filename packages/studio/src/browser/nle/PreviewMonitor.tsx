@@ -15,6 +15,7 @@ import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import { libraryMediaType } from "./library-media.js";
 import { resolveStudioUrl } from "./api.js";
+import { blurActiveButtonOutsideOverlay, isNleShortcutBlocked } from "./shortcuts.js";
 import { usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import { ReviewColorButton } from "./ReviewColorButton.js";
 import { ReviewScrubber } from "./ReviewScrubber.js";
@@ -118,12 +119,10 @@ function useSourcePlayback(source: NleStudioMediaEntry | undefined, mediaDuratio
     if (!timed) return;
     const pause = () => { if (document.hidden) media.current?.pause(); };
     const keydown = (event: KeyboardEvent) => {
-      const target = event.target instanceof Element ? event.target : undefined;
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || state.failed
-        || target?.closest("input,textarea,select,[role=combobox],[contenteditable=true]")
-        || document.querySelector("[role=dialog],[role=menu],[role=listbox]")) return;
-      if (event.code === "Space" && (!target?.closest("button") || target.closest(".library-card-main"))) {
+      if (isNleShortcutBlocked(event) || event.metaKey || event.ctrlKey || event.altKey || state.failed) return;
+      if (event.code === "Space") {
         event.preventDefault();
+        blurActiveButtonOutsideOverlay();
         if (!event.repeat) toggle();
       } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
         event.preventDefault(); step(event.key === "ArrowRight" ? 5 : -5);
@@ -552,7 +551,6 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
               aria-label={playing ? t("monitor.pause") : t("monitor.play")}
               title={playing ? t("monitor.pause") : t("monitor.play")}
               disabled={!canPlay && !playing}
-              onMouseDown={event => event.preventDefault()}
               onClick={programme.toggle}
             >
               {playing ? <Pause size={16}/> : <Play size={16}/>}
@@ -668,7 +666,6 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
               <span className="current">{staticSource ? "--:--:--:--" : currentLabel}</span>
               <span className="separator">/</span><span className="total">{staticSource ? "--:--:--:--" : endLabel}</span></span></>}
         <button type="button" className="nle-play" aria-label={playing ? t("monitor.pause") : t("monitor.play")} disabled={!canPlay && !playing}
-          onMouseDown={event => event.preventDefault()}
           onClick={source === undefined ? programme.toggle : playback.toggle}>{playing ? <Pause size={18}/> : <Play size={18}/>}</button>
         <span className="nle-transport-actions">
           <IconButton label={source === undefined ? t("monitor.prevFrame") : t("monitor.backFiveSeconds")}

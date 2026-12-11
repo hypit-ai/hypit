@@ -40,6 +40,7 @@ import {
   previewSourceForPicture,
 } from "./timeline-preview-sampling.js";
 import { TimelineCanvas } from "./TimelineCanvas.js";
+import { isNleShortcutBlocked } from "./shortcuts.js";
 import { hitTooltipLabel } from "./timeline-canvas-renderer.js";
 import { resolveStudioUrl } from "./api.js";
 
@@ -623,8 +624,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (!present || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey
-        || (event.target as Element | null)?.closest("input,textarea,select,[contenteditable=true],[role=menu],[role=dialog]")) return;
+      if (!present || event.metaKey || event.ctrlKey || event.altKey || isNleShortcutBlocked(event)) return;
       const next = resolveTimelineToolKey({
         key: event.key, code: event.code, metaKey: event.metaKey, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey,
       });
