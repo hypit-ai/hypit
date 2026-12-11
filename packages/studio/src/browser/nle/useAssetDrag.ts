@@ -6,7 +6,7 @@ import type { NleTimelineScene, NleTimelineSceneTrack } from "@hypit/nle/surface
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import { catalogDragId, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
-import { acceptsTimelinePlacement, trackHasRoom, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
+import { findNearestAvailableTrack, matchesTimelineTrackRole, scrollTrackIntoView, trackHasRoom, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
 import { labelWidth, readTimelineLayout, rowSize, rulerHeight, snapTimelineEdges, timelineFrameAt, timelineOrigin, timelineSnapBoundaries,
   type TimelineSnap } from "./timelineGeometry.js";
 import { locateDropInLayout } from "./timeline-layout.js";
@@ -100,39 +100,85 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
       const process = offering?.kind === "process" ? offering.medium
         : offering?.kind === "adjust" && location.gap === undefined ? offering.onItem
         : asset?.kind === "lut" && location.gap === undefined ? "picture" : undefined;
-      if (process !== undefined) {
-        const allowItem = offering?.kind !== "process" || offering.scopes.includes("item");
-        if (allowItem && (pureHit.kind === "clip" || pureHit.kind === "clip-trim" || pureHit.kind === "pending-clip")) {
-          const item = pureHit.itemId;
-          const track = scene.tracks.find(candidate => candidate.id === pureHit.trackId);
-          if (track !== undefined && !track.locked
-            && track.items.some(candidate => candidate.id === item && candidate.kind === "present" && candidate.signals[process])) {
-            heldSnap = undefined;
-            snapDestination = undefined;
-            drop = { id, frame: Math.max(0, studioGridPosition(frameAtPointer, scene.editRate, scroller.dataset.frameGrid !== "false")), item };
-          }
+      const allowItem = offering?.kind !== "process" || offering.scopes.includes("item");
+      const hitClip = pureHit.kind === "clip" || pureHit.kind === "clip-trim" || pureHit.kind === "pending-clip";
+      if (process !== undefined && allowItem && hitClip) {
+        const item = pureHit.itemId;
+        const track = scene.tracks.find(candidate => candidate.id === pureHit.trackId);
+        if (track !== undefined && !track.locked
+          && track.items.some(candidate => candidate.id === item && candidate.kind === "present" && candidate.signals[process])) {
+          heldSnap = undefined;
+          snapDestination = undefined;
+          drop = { id, frame: Math.max(0, studioGridPosition(frameAtPointer, scene.editRate, scroller.dataset.frameGrid !== "false")), item };
         }
       }
       if (offering?.kind === "process" || drop !== undefined) return;
+      const incompatibleItemEffect = process !== undefined && allowItem && hitClip;
+      const isRoleCompatible = (candidate: NleTimelineSceneTrack) =>
+        matchesTimelineTrackRole(candidate, medium, destinationRole, placement === undefined && medium === "picture")
+        || (asset?.kind === "audiovisual" && matchesTimelineTrackRole(candidate, "audio", "audio", false));
       const track = scene.tracks.find(candidate => candidate.id === location.track);
       const before = location.gap?.before;
-      const target = location.gap !== undefined
+      const directTarget = location.gap !== undefined
         ? { gap: true as const, ...(before === undefined ? {} : { before }) }
-        : track !== undefined && (acceptsTimelinePlacement(track, medium, destinationRole, placement === undefined && medium === "picture")
-            || (asset?.kind === "audiovisual" && acceptsTimelinePlacement(track, "audio", "audio", false)))
+        : track !== undefined && !track.locked && isRoleCompatible(track)
           ? { track: track.id } : undefined;
-      const key = target === undefined ? undefined : "track" in target ? `track:${target.track}` : `gap:${target.before ?? ""}`;
-      if (key !== snapDestination) heldSnap = undefined;
-      snapDestination = key;
+      const canFallbackToNearest = directTarget === undefined
+        && location.gap === undefined
+        && !incompatibleItemEffect
+        && asset?.kind !== "lut"
+        && (track === undefined || !isRoleCompatible(track));
       const raw = Math.max(0, frameAtPointer);
-      heldSnap = target !== undefined && scroller.dataset.snap === "true" && !pointer.alt
-        ? snapTimelineEdges([raw, raw + duration], frame, boundaries, pixels, { held: heldSnap,
-          allows: candidate => {
-            const start = raw + candidate.correction;
-            return start >= 0;
-          } }) : undefined;
-      const at = heldSnap === undefined ? studioGridPosition(raw, scene.editRate, scroller.dataset.frameGrid !== "false")
-        : heldSnap.frame - (heldSnap.movingEdge === 1 ? duration : 0);
+      const snapEnabled = scroller.dataset.snap === "true" && !pointer.alt;
+      const frameGridEnabled = scroller.dataset.frameGrid !== "false";
+      const computeSnap = (held: TimelineSnap | undefined) => snapEnabled
+        ? snapTimelineEdges([raw, raw + duration], frame, boundaries, pixels, {
+          held,
+          allows: candidate => raw + candidate.correction >= 0,
+        }) : undefined;
+      const frameFromSnap = (snapped: TimelineSnap | undefined) => snapped === undefined
+        ? studioGridPosition(raw, scene.editRate, frameGridEnabled)
+        : snapped.frame - (snapped.movingEdge === 1 ? duration : 0);
+
+      let target = directTarget;
+      let resolvedTrack = track;
+      let nextSnap: TimelineSnap | undefined;
+
+      if (directTarget !== undefined) {
+        const key = "track" in directTarget ? `track:${directTarget.track}` : `gap:${directTarget.before ?? ""}`;
+        if (key !== snapDestination) heldSnap = undefined;
+        snapDestination = key;
+        nextSnap = computeSnap(heldSnap);
+      } else if (canFallbackToNearest) {
+        const pointerContentY = Math.max(rulerHeight, pointer.y - bounds.top) + liveViewport.top;
+        const tentativeAt = frameFromSnap(computeSnap(heldSnap));
+        const fallback = findNearestAvailableTrack(
+          layout.tracks,
+          pointerContentY,
+          isRoleCompatible,
+          candidate => trackHasRoom(candidate, tentativeAt, duration),
+        );
+        if (fallback !== undefined) {
+          const key = `track:${fallback.id}`;
+          if (key !== snapDestination) heldSnap = undefined;
+          snapDestination = key;
+          nextSnap = computeSnap(heldSnap);
+          const finalAt = frameFromSnap(nextSnap);
+          if (trackHasRoom(fallback, finalAt, duration)) {
+            target = { track: fallback.id };
+            resolvedTrack = fallback;
+          } else {
+            nextSnap = undefined;
+            snapDestination = undefined;
+          }
+        } else {
+          snapDestination = undefined;
+        }
+      } else {
+        snapDestination = undefined;
+      }
+      heldSnap = nextSnap;
+      const at = frameFromSnap(heldSnap);
       const time = heldSnap === undefined ? studioPositionTime(at, scene.editRate)
         : heldSnap.movingEdge === 0 ? editTime(heldSnap.frame)
         : subtractExactTemporalValues(editTime(heldSnap.frame), asset?.duration ?? studioPositionTime(duration, scene.editRate));
@@ -141,7 +187,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
         top: pointer.y - (rowSize({ role: destinationRole }) - 6) / 2,
         pixels, frame: at, durationFrames: duration,
       };
-      if (target !== undefined && (asset !== undefined || "gap" in target || (track !== undefined && trackHasRoom(track, at, duration)))) {
+      if (target !== undefined && (asset !== undefined || "gap" in target || (resolvedTrack !== undefined && trackHasRoom(resolvedTrack, at, duration)))) {
         drop = { id, frame: at, at: time, target, position,
           ...(heldSnap === undefined ? {} : { snapFrame: heldSnap.frame }) };
       }
@@ -192,7 +238,12 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
     const up = (next: PointerEvent) => {
       move(next); const accepted = drop; clean();
       if (!moved) onClick();
-      else if (accepted) place(accepted);
+      else if (accepted) {
+        if (timeline !== undefined && accepted.target !== undefined && "track" in accepted.target) {
+          scrollTrackIntoView(timeline, accepted.target.track, readTimelineLayout(timeline));
+        }
+        place(accepted);
+      }
       else if (folder !== undefined) moveToFolder(id, folder);
     };
     cancel.current = trackPointerGesture(handle, event.pointerId, { move, release: up, cancel: clean });
