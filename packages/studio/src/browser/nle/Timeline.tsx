@@ -15,7 +15,7 @@ import {
   PanelLeftClose, PanelRightClose, Redo2, Scan, Scissors, Snowflake, Trash2, Undo2, Unlock,
   Ungroup, Volume2,
 } from "lucide-react";
-import { Fragment, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { Fragment, memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import type { NleStudioCompositionActionsProjection, NleStudioOpenProjection,
   NleStudioTimelineCutsProjection, NleStudioTransitionPictureEdgeRoom, NleStudioTransitionPictureRoom } from "@hypit/nle/session/protocol";
@@ -59,7 +59,7 @@ type TrimEdge = "start" | "end";
 
 type TimelineBadge = keyof typeof timelineBadgeIcons;
 
-function ClipLabel({ title, duration, badges }: {
+const ClipLabel = memo(function ClipLabel({ title, duration, badges }: {
   readonly title: string;
   readonly duration: string;
   readonly badges?: readonly TimelineBadge[];
@@ -76,7 +76,7 @@ function ClipLabel({ title, duration, badges }: {
       <span className="nle-clip-chip">{duration}</span>
     </span>
   </span>;
-}
+});
 
 type PendingTrim = TimelinePreviewTrim & { readonly item: string };
 type BoundaryChange =
@@ -342,7 +342,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     : resolvedGap.before === undefined ? (after === undefined ? rulerHeight + trackPadding : after.offsetTop + after.offsetHeight)
       : rows.find(row => row.dataset.trackId === resolvedGap.before)?.offsetTop);
   const guide = itemDrag?.snapFrame ?? draft?.snapFrame ?? placement?.snapFrame ?? newCut?.frame;
-  const previewViewport = useTimelineMedia(session.timeline, visibleTracks, pixels, timeViewport, trackPadding);
+  const previewViewport = useTimelineMedia(session.timeline, visibleTracks, pixels, timeViewport, trackPadding, interacting);
   const { previewTrims, durationEdits } = useMemo(() => {
     const edits = new Map<string, PendingTrim[]>();
     for (const trim of [...pendingTrims, ...(draft?.change.kind === "item-edges" ? draft.change.edits : [])]) {
@@ -436,7 +436,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   }, [visibleTracks, scene.audioBuses]);
   const indexedTracks = useMemo(() => buildTrackItemIndices(visibleTracks), [visibleTracks]);
   const trackBands = useMemo(() => computeTimelineTrackBands(visibleTracks, trackPadding), [visibleTracks, trackPadding]);
-  const virtualWindow = useMemo(() => computeTimelineVirtualWindow(timeViewport), [timeViewport]);
+  const virtualWindow = useMemo(() => computeTimelineVirtualWindow(timeViewport, interacting), [timeViewport, interacting]);
   marqueeResolverRef.current = (rect: TimelineRect) => findClipsInTimelineRect(
     visibleTracks,
     indexedTracks,
@@ -767,8 +767,9 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
         <TimelineRuler width={width} viewportLeft={timeViewport.left} viewportWidth={timeViewport.width} endFrame={endFrame}
           pixels={pixels} fps={fps} playheadClock={playheadClock} onSeek={seek.start}/>
         <div className="nle-track-top"><div className="nle-track-label empty"/><div className="nle-track-space" style={{ width }}/></div>
-        <AnimatePresence initial={false} mode="popLayout">{visibleTracks.map(track => {
+        <AnimatePresence initial={false} mode="popLayout">{visibleTracks.map((track, trackIndex) => {
           const TrackIcon = studioIcons[track.role];
+          const clipStripHeight = Math.max(1, rowSize(track) - (trackIndex === 0 ? 10 : 9));
           const picture = track.kind === "picture";
           const hasLayout = picture && track.layoutCount > 0;
           const LayoutIcon = hasLayout ? trackLayoutLinkIcons.available : trackLayoutLinkIcons.unavailable;
@@ -912,6 +913,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
                 <div className="nle-clip-content">
                   {previewSource !== undefined && (previewActive || previewViewport.retained.has(item.id)) && <TimelineSourcePreview source={previewSource}
                     stamp={timelineTrackPresentation(track.role) === "stamp-bar"}
+                    stripHeight={clipStripHeight}
                     generation={session.media.generation} authored={item} window={current} trims={edits}
                     frameWidth={pixels} editRate={scene.editRate} viewport={previewViewport} active={previewActive}
                     visible={edits !== undefined || previewViewport.visible.has(item.id)} interacting={interacting}/>}

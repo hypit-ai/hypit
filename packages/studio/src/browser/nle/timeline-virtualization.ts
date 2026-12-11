@@ -5,6 +5,8 @@ const MIN_CLIP_VISUAL_PX = 8;
 const CLIP_VERTICAL_INSET_PX = 3;
 const MIN_HORIZONTAL_OVERSCAN_PX = 480;
 const MIN_VERTICAL_OVERSCAN_PX = 180;
+const INTERACTIVE_HORIZONTAL_OVERSCAN_PX = 160;
+const INTERACTIVE_VERTICAL_OVERSCAN_PX = 64;
 const DEFAULT_FALLBACK_VIEWPORT_WIDTH = 900;
 const DEFAULT_FALLBACK_VIEWPORT_HEIGHT = 600;
 
@@ -43,11 +45,15 @@ export function computeTimelineVirtualWindow(viewport: {
   readonly top: number;
   readonly width: number;
   readonly height: number;
-}): TimelineVirtualWindow {
+}, interacting = false): TimelineVirtualWindow {
   const effectiveWidth = viewport.width > 0 ? viewport.width : DEFAULT_FALLBACK_VIEWPORT_WIDTH;
   const effectiveHeight = viewport.height > 0 ? viewport.height : DEFAULT_FALLBACK_VIEWPORT_HEIGHT;
-  const horizOverscan = Math.max(MIN_HORIZONTAL_OVERSCAN_PX, Math.round(effectiveWidth * 0.75));
-  const vertOverscan = Math.max(MIN_VERTICAL_OVERSCAN_PX, Math.round(effectiveHeight * 0.5));
+  const horizOverscan = interacting
+    ? INTERACTIVE_HORIZONTAL_OVERSCAN_PX
+    : Math.max(MIN_HORIZONTAL_OVERSCAN_PX, Math.round(effectiveWidth * 0.75));
+  const vertOverscan = interacting
+    ? INTERACTIVE_VERTICAL_OVERSCAN_PX
+    : Math.max(MIN_VERTICAL_OVERSCAN_PX, Math.round(effectiveHeight * 0.5));
   return {
     left: Math.max(0, viewport.left - horizOverscan),
     right: viewport.left + effectiveWidth + horizOverscan,
