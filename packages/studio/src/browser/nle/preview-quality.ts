@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef } from "react";
-import { previewTierAbove, previewTierBelow, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
+import { nleStudioPreviewTierScale, previewTierAbove, previewTierBelow, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
 
 /** Automatic monitor quality: measure confirmed presentations, step down first, rebound slowly. */
 export type PreviewQualityOptions = {
   readonly auto: boolean;
   readonly playing: boolean;
   readonly tier: NleStudioPreviewTier;
+  readonly maxTier?: NleStudioPreviewTier;
   readonly fps: number;
   readonly onTier: (tier: NleStudioPreviewTier) => void;
 };
@@ -140,8 +141,10 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
         misses.current = 0;
         steady.current = 0;
       }
-      const next = misses.current >= downgradeWindows ? previewTierBelow(active.tier)
+      const candidate = misses.current >= downgradeWindows ? previewTierBelow(active.tier)
         : steady.current >= upgradeWindows ? previewTierAbove(active.tier) : undefined;
+      const maxScale = active.maxTier === undefined ? Infinity : nleStudioPreviewTierScale[active.maxTier];
+      const next = candidate !== undefined && nleStudioPreviewTierScale[candidate] <= maxScale ? candidate : undefined;
       if (next === undefined || recent.length >= changeLimit) return;
       changedAt.current = now;
       changes.current.push(now);

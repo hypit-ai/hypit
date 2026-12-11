@@ -4,9 +4,14 @@ import {
   assertHtmlCanvasVisual,
   assertHtmlContentVisual,
   assertHtmlPictureAnimatedParams,
+  assertHtmlPictureBlurProgram,
+  assertHtmlPictureBorderProgram,
+  assertHtmlPictureDissolveProgram,
+  assertHtmlPictureMediaMatteProgram,
   assertHtmlPicturePathMaskProgram,
   assertHtmlPictureReconstruction,
   assertHtmlPictureShaderProgram,
+  assertHtmlPictureShadowProgram,
   assertHtmlPictureSpatialProgram,
   assertHtmlPictureTemporalProgram,
   assertHtmlRgbTransfer,
@@ -161,6 +166,27 @@ export function createNleRenderResolver(
     }
     if ("temporal" in effect) {
       assertHtmlPictureTemporalProgram(effect.temporal);
+      return effect;
+    }
+    if ("pathMask" in effect) {
+      assertHtmlPicturePathMaskProgram(effect.pathMask, `${label} pathMask`);
+      return effect;
+    }
+    if ("mediaMatte" in effect) {
+      assertHtmlPictureMediaMatteProgram(effect.mediaMatte, `${label} mediaMatte`);
+      assertMediaInputs(effect.mediaInputs, label);
+      return effect;
+    }
+    if ("blur" in effect) {
+      assertHtmlPictureBlurProgram(effect.blur, `${label} blur`);
+      return effect;
+    }
+    if ("border" in effect) {
+      assertHtmlPictureBorderProgram(effect.border, `${label} border`);
+      return effect;
+    }
+    if ("shadow" in effect) {
+      assertHtmlPictureShadowProgram(effect.shadow, `${label} shadow`);
       return effect;
     }
     throw new Error(`${label} returned an unsupported GPU picture effect.`);
@@ -335,8 +361,25 @@ export function createNleRenderResolver(
             assertHtmlPicturePathMaskProgram(rendered.pathMask, `Process ${process.id} pathMask`);
             return rendered;
           }
+          if ("mediaMatte" in rendered) {
+            assertHtmlPictureMediaMatteProgram(rendered.mediaMatte, `Process ${process.id} mediaMatte`);
+            assertMediaInputs(rendered.mediaInputs, `Process ${process.id}`);
+            return rendered;
+          }
+          if ("blur" in rendered) {
+            assertHtmlPictureBlurProgram(rendered.blur, `Process ${process.id} blur`);
+            return rendered;
+          }
+          if ("border" in rendered) {
+            assertHtmlPictureBorderProgram(rendered.border, `Process ${process.id} border`);
+            return rendered;
+          }
+          if ("shadow" in rendered) {
+            assertHtmlPictureShadowProgram(rendered.shadow, `Process ${process.id} shadow`);
+            return rendered;
+          }
           if ("rgbTransfer" in rendered) return rendered;
-          throw new Error(`Process ${process.id} must return a GPU picture effect (rgbTransfer, spatial, shader, canvas, temporal, or pathMask).`);
+          throw new Error(`Process ${process.id} must return a GPU picture effect (rgbTransfer, spatial, blur, border, shadow, mediaMatte, pathMask, shader, canvas, or temporal).`);
         });
         return "rgbTransfer" in effect ? resolveRgbTransfer(effect, process.operator.package) : effect;
       } catch (cause) {
@@ -407,7 +450,12 @@ export function createNleRenderResolver(
           }
           return effect;
         }
-        throw new Error(`Transition ${value.id} must return a GPU shader or canvas effect.`);
+        if ("dissolve" in effect) {
+          assertHtmlPictureDissolveProgram(effect.dissolve, `Transition ${value.id} dissolve`);
+          assertMediaInputs(effect.mediaInputs, `Transition ${value.id}`);
+          return effect;
+        }
+        throw new Error(`Transition ${value.id} must return a GPU dissolve, shader, or canvas effect.`);
       });
     },
     resolvePictureReconstruction(value: NlePictureReconstruction,

@@ -454,7 +454,7 @@ async function runEncodedH264ExportChunk(input: {
 }
 
 /**
- * Stage 4 Sink B (`raw-rgba`): GPU straight-alpha pack pass -> double-buffered WebGL2 PBO readback ->
+ * Stage 4 Sink B (`raw-rgba`): GPU straight-alpha pack pass -> double-buffered WebGPU staging readback ->
  * streaming raw RGBA frames (with zero-body static repeats) piped directly into FFmpeg `rawvideo`.
  * Shared identically by ProRes 4444, VP9 Alpha, heavy subtree caching, and FFmpeg H.264 fallback.
  */
@@ -1059,7 +1059,7 @@ async function executeDeliveryPlan(input: {
           await runAcrossWorkers(worker, stage);
         } catch (error) {
           if (sink.kind === "encoded-h264" && !signal.aborted && isWebCodecsOnlyError(error)) {
-            // Preserve the healthy warm Chromium/WebGL2 tab for immediate raw-rgba fallback.
+            // Preserve the healthy warm Chromium/WebGPU tab for immediate raw-rgba fallback.
             webcodecsUnavailableReason = error instanceof Error ? error.message : String(error);
             return;
           }

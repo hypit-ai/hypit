@@ -102,7 +102,7 @@ export type LocalRenderSegmentStoreOptions = LocalHtmlRenderOptions & {
 /**
  * Host-owned content-addressed closed-GOP MP4 segment store & preemptible ResourceGovernor.
  * Priority hierarchy: EXPORTING (renderImmediate / active export) > FOREGROUND_BUSY > IDLE_CACHING.
- * Shares a single warm persistent WebGL2 capture worker with full exports via LocalWarmRenderWorker.
+ * Shares a single warm persistent WebGPU capture worker with full exports via LocalWarmRenderWorker.
  */
 export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   readonly #root: string;
@@ -123,6 +123,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   readonly #unsubscribePreempt: () => void;
   readonly #unsubscribeIdle: () => void;
   #evicting: Promise<void> | undefined;
+  #softwareGpu = false;
 
   constructor(options: LocalRenderSegmentStoreOptions) {
     this.#root = options.directory;
@@ -187,6 +188,14 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
 
   releaseForegroundLease(leaseId: string): void {
     this.#gate.releaseForegroundLease(leaseId);
+  }
+
+  setSoftwareGpu(software: boolean): void {
+    this.#softwareGpu = software;
+  }
+
+  isSoftwareGpu(): boolean {
+    return this.#softwareGpu;
   }
 
   #canRunBackground(): boolean {

@@ -36,6 +36,7 @@ export function useProgrammePreview(
     readonly mode: ProgrammePlaybackMode;
     readonly onFrame: (frame: number) => void;
     readonly onPresented?: (frame: number, at: number) => void;
+    readonly onHardwareGpu?: (hardwareGpu: boolean) => void;
     readonly onProgress?: (progress: { readonly sent: number; readonly shown: number }) => void;
     readonly onEnd: () => void;
     readonly onError: (message: string) => void;
@@ -136,6 +137,7 @@ export function useProgrammePreview(
       }
       if (data.kind === "programme-device-state" && shared !== undefined && typeof data.generation === "string") {
         if (data.state === "ready") {
+          if (typeof data.hardwareGpu === "boolean") callbacks.current.onHardwareGpu?.(data.hardwareGpu);
           setGpuBusyGeneration(current => (current === data.generation ? undefined : current));
           setDeviceStatus(current => (current?.generation === data.generation ? undefined : current));
           setError(current => (current?.generation === data.generation ? undefined : current));

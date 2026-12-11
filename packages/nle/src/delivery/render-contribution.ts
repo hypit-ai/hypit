@@ -4,9 +4,14 @@ import type {
   HtmlContentVisual,
   HtmlPictureAnimatedTrack,
   HtmlPictureBlendMode,
+  HtmlPictureBlurProgram,
+  HtmlPictureBorderProgram,
+  HtmlPictureDissolveProgram,
+  HtmlPictureMediaMatteProgram,
   HtmlPicturePathMaskProgram,
   HtmlPictureReconstruction,
   HtmlPictureShaderProgram,
+  HtmlPictureShadowProgram,
   HtmlPictureSpatialProgram,
   HtmlPictureTemporalProgram,
   HtmlShaderVisual,
@@ -128,12 +133,43 @@ export type NlePicturePathMaskEffect = {
   readonly controls?: readonly string[];
 };
 
+export type NlePictureMediaMatteEffect = {
+  readonly mediaMatte: HtmlPictureMediaMatteProgram;
+  readonly mediaInputs: Readonly<Record<string, NlePictureMediaInput>> & { readonly matte: NlePictureMediaInput };
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureBlurEffect = {
+  readonly blur: HtmlPictureBlurProgram;
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureBorderEffect = {
+  readonly border: HtmlPictureBorderProgram;
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureShadowEffect = {
+  readonly shadow: HtmlPictureShadowProgram;
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureDissolveEffect = {
+  readonly dissolve: HtmlPictureDissolveProgram;
+  readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
+  readonly controls?: readonly string[];
+};
+
 export type NlePictureProcessEffect =
   | NlePictureSpatialEffect
   | NlePictureShaderEffect
   | NlePictureCanvasEffect
   | NlePictureTemporalEffect
   | NlePicturePathMaskEffect
+  | NlePictureMediaMatteEffect
+  | NlePictureBlurEffect
+  | NlePictureBorderEffect
+  | NlePictureShadowEffect
   | {
       readonly rgbTransfer: Omit<import("@hypit/picture-program").HtmlRgbTransfer, "lut"> & {
         readonly lut?: {
@@ -149,7 +185,7 @@ export type NlePictureProcessEffect =
       readonly data?: unknown;
     };
 
-export type NlePictureTransitionEffect = NlePictureShaderEffect | NlePictureCanvasEffect;
+export type NlePictureTransitionEffect = NlePictureShaderEffect | NlePictureCanvasEffect | NlePictureDissolveEffect;
 
 /** One declarative GPU-composited layer inside a multi-layer `scene` component output. */
 export type NleComponentSceneLayer = {

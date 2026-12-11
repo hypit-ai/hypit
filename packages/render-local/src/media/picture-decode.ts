@@ -57,7 +57,7 @@ export function ensureLocalCstCubeFile(
 }
 
 export type LocalPictureDecodeOptions = {
-  /** `"preserve"` keeps premultiplied alpha bytes intact for direct WebGL2 upload; `"straight"` unpremultiplies (e.g. for PNG output). */
+  /** `"preserve"` keeps premultiplied alpha bytes intact for direct WebGPU upload; `"straight"` unpremultiplies (e.g. for PNG output). */
   readonly alphaOutput?: "preserve" | "straight";
 };
 

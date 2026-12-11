@@ -115,7 +115,9 @@ function children(element: HtmlPictureElement): readonly HtmlPictureElement[] {
   if (element.kind === "box") return element.children;
   if (element.kind === "alpha-mask") return [element.content, element.matte];
   if (element.kind === "alpha-mix") return [element.content, element.effect, element.matte];
-  if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") return [element.content];
+  if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal"
+    || element.kind === "blur" || element.kind === "border" || element.kind === "shadow") return [element.content];
+  if (element.kind === "dissolve") return [element.outgoing, element.incoming];
   if (element.kind === "shader") return element.inputs.map(entry => entry.element);
   if (element.kind === "canvas") return (element.inputs ?? []).map(entry => entry.element);
   return [];
@@ -167,6 +169,18 @@ function shape(value: unknown): string | undefined {
     if (key === "spatial" && value !== null && typeof value === "object" && ("evaluate" in value || "state" in value)) {
       const s = value as { evaluate?: string; animatedParams?: unknown };
       return { evaluate: s.evaluate, animatedParams: s.animatedParams };
+    }
+    if (key === "blur" && value !== null && typeof value === "object" && "radius" in value) {
+      return { animatedParams: (value as { animatedParams?: unknown }).animatedParams };
+    }
+    if (key === "border" && value !== null && typeof value === "object" && "width" in value) {
+      return { animatedParams: (value as { animatedParams?: unknown }).animatedParams };
+    }
+    if (key === "shadow" && value !== null && typeof value === "object" && "blur" in value) {
+      return { animatedParams: (value as { animatedParams?: unknown }).animatedParams };
+    }
+    if (key === "dissolve" && value !== null && typeof value === "object" && "easing" in value) {
+      return { kind: "dissolve" };
     }
     if (key === "shader" && value !== null && typeof value === "object" && "passes" in value) {
       const s = value as {
@@ -244,6 +258,10 @@ function refreshPicture(template: PictureTemplate, graph: CompilationGraph): Pic
     } else if (node.kind === "rgb-transfer") replacements.set(id, { ...element, transfer: node.transfer } as HtmlPictureElement);
     else if (node.kind === "spatial") replacements.set(id, { ...element, spatial: node.spatial } as HtmlPictureElement);
     else if (node.kind === "temporal") replacements.set(id, { ...element, temporal: node.temporal } as HtmlPictureElement);
+    else if (node.kind === "blur") replacements.set(id, { ...element, blur: node.blur } as HtmlPictureElement);
+    else if (node.kind === "border") replacements.set(id, { ...element, border: node.border } as HtmlPictureElement);
+    else if (node.kind === "shadow") replacements.set(id, { ...element, shadow: node.shadow } as HtmlPictureElement);
+    else if (node.kind === "dissolve") replacements.set(id, { ...element, dissolve: node.dissolve } as HtmlPictureElement);
     else if (node.kind === "shader") replacements.set(id, { ...element, shader: node.shader } as HtmlPictureElement);
     else if (node.kind === "canvas") replacements.set(id, { ...element, program: node.visual } as HtmlPictureElement);
     else if (node.kind === "remap") {
@@ -260,7 +278,9 @@ function refreshPicture(template: PictureTemplate, graph: CompilationGraph): Pic
     if (value.kind === "box") value = { ...value, children: value.children.map(visit) };
     else if (value.kind === "alpha-mask") value = { ...value, content: visit(value.content), matte: visit(value.matte) };
     else if (value.kind === "alpha-mix") value = { ...value, content: visit(value.content), effect: visit(value.effect), matte: visit(value.matte) };
-    else if (value.kind === "rgb-transfer" || value.kind === "spatial" || value.kind === "temporal") value = { ...value, content: visit(value.content) };
+    else if (value.kind === "rgb-transfer" || value.kind === "spatial" || value.kind === "temporal"
+      || value.kind === "blur" || value.kind === "border" || value.kind === "shadow") value = { ...value, content: visit(value.content) };
+    else if (value.kind === "dissolve") value = { ...value, outgoing: visit(value.outgoing), incoming: visit(value.incoming) };
     else if (value.kind === "shader") value = { ...value, inputs: value.inputs.map(entry => ({ ...entry, element: visit(entry.element) })) };
     else if (value.kind === "canvas" && value.inputs !== undefined) value = { ...value, inputs: value.inputs.map(entry => ({ ...entry, element: visit(entry.element) })) };
     elements.set(value.id, { ...elements.get(value.id)!, element: value });
@@ -438,13 +458,19 @@ export function compilePicture(
         if (element.kind === "rgb-transfer") geometry = { kind: "union", reference, inputs: [element.content.id] };
         else if (element.kind === "spatial") geometry = { kind: "union", reference, inputs: [element.content.id] };
         else if (element.kind === "temporal") geometry = { kind: "union", reference, inputs: [element.content.id] };
+        else if (element.kind === "blur") geometry = { kind: "union", reference, inputs: [element.content.id] };
+        else if (element.kind === "border") geometry = { kind: "effect", reference, inputs: [element.content.id], spatial: { includeReference: true } };
+        else if (element.kind === "shadow") geometry = element.shadow.outset === undefined
+          ? { kind: "union", reference, inputs: [element.content.id] }
+          : { kind: "effect", reference, inputs: [element.content.id], spatial: { outset: element.shadow.outset } };
+        else if (element.kind === "dissolve") geometry = { kind: "union", reference, inputs: [element.outgoing.id, element.incoming.id] };
         else if (element.kind === "shader") geometry = element.inputs.length === 0
           ? { kind: "leaf", reference }
           : { kind: "union", reference, inputs: element.inputs.map(entry => entry.element.id) };
         else if (element.kind === "canvas") geometry = (element.inputs?.length ?? 0) === 0
           ? { kind: "leaf", reference }
           : { kind: "union", reference, inputs: element.inputs!.map(entry => entry.element.id) };
-        else if (element.kind === "alpha-mask") geometry = element.invert
+        else if (element.kind === "alpha-mask") geometry = (element.invert || (element.feather ?? 0) > 0 || element.featherParam !== undefined)
           ? { kind: "union", reference, inputs: [element.content.id] }
           : { kind: "intersection", reference, inputs: [element.content.id, element.matte.id] };
         else if (element.kind === "alpha-mix") geometry = { kind: "union", reference, inputs: [element.content.id, element.effect.id] };
@@ -641,11 +667,21 @@ export function compilePicture(
           }],
         };
       }
-      if (node.kind === "alpha-mask") return {
-        ...raster(), kind: "alpha-mask", content: child(node.content), matte: build(node.matte, density, sharedNodes, visible, roleId("matte")),
-        ...(node.mode === undefined ? {} : { mode: node.mode }),
-        ...(node.invert ? { invert: true } : {}),
-      };
+      if (node.kind === "alpha-mask") {
+        const controlPositions = sampleControls(node.controlMappings);
+        return {
+          ...raster(), kind: "alpha-mask", content: child(node.content), matte: build(node.matte, density, sharedNodes, visible, roleId("matte")),
+          ...(node.mode === undefined ? {} : { mode: node.mode }),
+          ...(node.invert ? { invert: true } : {}),
+          ...(node.feather === undefined ? {} : { feather: node.feather }),
+          ...(node.featherParam === undefined ? {} : { featherParam: node.featherParam }),
+          ...(node.opacity === undefined ? {} : { opacity: node.opacity }),
+          ...(node.opacityParam === undefined ? {} : { opacityParam: node.opacityParam }),
+          ...(node.opacityScale === undefined ? {} : { opacityScale: node.opacityScale }),
+          ...(controlPositions === undefined ? {} : { controlPositions }),
+          ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
+        };
+      }
       if (node.kind === "rgb-transfer") {
         bindings.set(elementId, { path, node: nodeId });
         const controlPositions = sampleControls(node.controlMappings);
@@ -662,6 +698,7 @@ export function compilePicture(
         const content = child(node.input);
         if (spans.length === 0) return content;
         const effectInputs = new Map(sharedNodes).set(node.input, content.id);
+        const controlPositions = sampleControls(node.controlMappings);
         const windowed = (role: string, element: HtmlPictureElement): HtmlPictureElement => ({
           kind: "box", id: roleId(role), spans, style: domainStyle(domain), children: [element],
           geometry: { kind: "union", reference: { ...domain.region, x: 0, y: 0 }, inputs: [element.id] },
@@ -672,6 +709,49 @@ export function compilePicture(
           matte: windowed("matte-window", build(node.matte, density, sharedNodes, spans, roleId("matte"))),
           ...(node.mode === undefined ? {} : { mode: node.mode }),
           ...(node.invert ? { invert: true } : {}),
+          ...(node.feather === undefined ? {} : { feather: node.feather }),
+          ...(node.featherParam === undefined ? {} : { featherParam: node.featherParam }),
+          ...(node.opacity === undefined ? {} : { opacity: node.opacity }),
+          ...(node.opacityParam === undefined ? {} : { opacityParam: node.opacityParam }),
+          ...(node.opacityScale === undefined ? {} : { opacityScale: node.opacityScale }),
+          ...(controlPositions === undefined ? {} : { controlPositions }),
+          ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
+        };
+      }
+      if (node.kind === "blur") {
+        bindings.set(elementId, { path, node: nodeId });
+        const controlPositions = sampleControls(node.controlMappings);
+        return {
+          kind: "blur", id: elementId, spans: visible, style: domainStyle(domain),
+          content: child(node.input), blur: node.blur,
+          ...(controlPositions === undefined ? {} : { controlPositions }),
+        };
+      }
+      if (node.kind === "border") {
+        bindings.set(elementId, { path, node: nodeId });
+        const controlPositions = sampleControls(node.controlMappings);
+        return {
+          kind: "border", id: elementId, spans: visible, style: domainStyle(domain),
+          content: child(node.input), border: node.border,
+          ...(controlPositions === undefined ? {} : { controlPositions }),
+        };
+      }
+      if (node.kind === "shadow") {
+        bindings.set(elementId, { path, node: nodeId });
+        const controlPositions = sampleControls(node.controlMappings);
+        return {
+          kind: "shadow", id: elementId, spans: visible, style: domainStyle(domain),
+          content: child(node.input), shadow: node.shadow,
+          ...(controlPositions === undefined ? {} : { controlPositions }),
+        };
+      }
+      if (node.kind === "dissolve") {
+        bindings.set(elementId, { path, node: nodeId });
+        const controlPositions = sampleControls(node.controlMappings);
+        return {
+          kind: "dissolve", id: elementId, spans: visible, style: domainStyle(domain),
+          outgoing: child(node.outgoing), incoming: child(node.incoming), dissolve: node.dissolve,
+          ...(controlPositions === undefined ? {} : { controlPositions }),
         };
       }
       if (node.kind === "spatial") {

@@ -615,11 +615,10 @@ function disposeCanvasLeaves(){
 let videoPool;
 const gpuDevice=(${createDisplaySurface.toString()})({
   getCanvasSize:()=>state.canvas,
-  createCompositor:(canvas,epoch)=>createPictureCompositor(canvas,epoch),
-  createContextLostError:(stage)=>createContextLostError(stage),
+  createCompositor:(canvas,epoch,onDeviceLost)=>createPictureCompositor(canvas,epoch,onDeviceLost),
+  createDeviceLostError:(stage)=>createDeviceLostError(stage),
   onInvalidate:()=>{
     disposeCanvasLeaves();
-    try{videoPool?.clear();}catch{}
   },
 });
 const getCompositor=()=>gpuDevice.ensureCompositor();
@@ -631,7 +630,7 @@ videoPool=(${createWebCodecsVideoPool.toString()})({
 async function presentFrame(frame,options,signal,playing){
   assertFrame(frame);
   const density=gpuDevice.getEffectiveDensity(options?.density??1);
-  const comp=getCompositor();
+  const comp=await gpuDevice.ensureReady(signal);
   try{
     const prepared=[];
     try{
@@ -688,7 +687,7 @@ async function presentFrame(frame,options,signal,playing){
       }
     }
   }catch(error){
-    if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'present');
+    if(error?.code==='GPU_DEVICE_LOST')gpuDevice.markLost(error.message||'present');
     throw error;
   }
 }
@@ -979,7 +978,7 @@ async function renderCompositorFrameForCapture(frame,signal,density,presentToScr
       await comp.renderFrame(frame,signal,density,null,presentToScreen,null,null,packOutput);
       return;
     }catch(error){
-      if(error?.code==='WEBGL_CONTEXT_LOST'&&attempt===0&&allowRecover){
+      if(error?.code==='GPU_DEVICE_LOST'&&attempt===0&&allowRecover){
         gpuDevice.markLost(error.message||'capture-render');
         continue;
       }
@@ -997,7 +996,7 @@ const visualExporter=(${createBrowserVisualExporter.toString()})({
       const renderStart=performance.now();
       await renderCompositorFrameForCapture(frame,signal,1,true,null,true);
       const renderMs=performance.now()-renderStart;
-      return {canvas:document.getElementById('hypit-presentation'),decodeMs,renderMs,tierCUsed:prepared.tierCUsed};
+      return {canvas:gpuDevice.getCurrentCompositor()?.getOutputCanvas?.()??document.getElementById('hypit-presentation'),decodeMs,renderMs,tierCUsed:prepared.tierCUsed};
     }finally{
       prepared.release();
     }
@@ -1009,7 +1008,7 @@ const visualExporter=(${createBrowserVisualExporter.toString()})({
     if(nextPrefetchFrame!==undefined)startCapturePrefetch(nextPrefetchFrame,signal);
     try{
       const renderStart=performance.now();
-      await renderCompositorFrameForCapture(frame,signal,1,false,{alpha,background,pboSlot:slot},allowRecover);
+      await renderCompositorFrameForCapture(frame,signal,1,false,{alpha,background,readbackSlot:slot},allowRecover);
       const renderMs=performance.now()-renderStart;
       return {decodeMs,renderMs,tierCUsed:prepared.tierCUsed};
     }finally{
@@ -1034,7 +1033,7 @@ const visualExporter=(${createBrowserVisualExporter.toString()})({
 window.__hypitFrameProgram={
   get frameCount(){return state.frameCount},prepare,
   get revision(){return installedRevision},update:applyProgramUpdate,
-  getGpuInfo(){return getCompositor().getGpuInfo();},
+  getGpuInfo(){return gpuDevice.getCurrentCompositor()?.getGpuInfo()??null;},
   async ensureGpuReady(){
     gpuDevice.setMode('headless');
     const comp=await gpuDevice.ensureReady();
@@ -1064,8 +1063,9 @@ window.__hypitFrameProgram={
     try{
       release=(await prepareFrameForCapture(frame,signal)).release;
       await renderCompositorFrameForCapture(frame,signal,options?.density??1,undefined);
+      await gpuDevice.getCurrentCompositor()?.waitSubmittedWorkDone?.();
     }catch(error){
-      if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'applyFrame');
+      if(error?.code==='GPU_DEVICE_LOST')gpuDevice.markLost(error.message||'applyFrame');
       throw error;
     }finally{
       release?.();
@@ -1080,7 +1080,7 @@ window.__hypitFrameProgram={
     try{
       return await visualExporter.exportRange(request,signal);
     }catch(error){
-      if(error?.code==='WEBGL_CONTEXT_LOST')gpuDevice.markLost(error.message||'exportVisualRange');
+      if(error?.code==='GPU_DEVICE_LOST')gpuDevice.markLost(error.message||'exportVisualRange');
       throw error;
     }finally{
       clearCapturePrefetch();

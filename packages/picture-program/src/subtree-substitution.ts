@@ -23,7 +23,11 @@ function compositorChildIds(node: PictureCompositorNode): readonly string[] {
     case "remap":
     case "rgb-transfer":
     case "spatial":
-    case "temporal": return [node.input];
+    case "temporal":
+    case "blur":
+    case "border":
+    case "shadow": return [node.input];
+    case "dissolve": return [node.outgoing, node.incoming];
     case "alpha-mask": return [node.content, node.matte];
     case "alpha-mix": return [node.content, node.effect, node.matte];
     case "shader": return Object.values(node.inputs);

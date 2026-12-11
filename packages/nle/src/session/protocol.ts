@@ -233,6 +233,7 @@ export type ProgrammeToParentMessage =
       readonly recovered?: boolean;
       readonly silent?: boolean;
       readonly gpuBusy?: boolean;
+      readonly hardwareGpu?: boolean;
       readonly message?: string;
     }
   | {

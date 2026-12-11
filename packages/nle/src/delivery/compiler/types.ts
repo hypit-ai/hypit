@@ -4,9 +4,13 @@ import type {
   HtmlContentVisual,
   HtmlPictureAnimatedTrack,
   HtmlPictureBlendMode,
+  HtmlPictureBlurProgram,
+  HtmlPictureBorderProgram,
+  HtmlPictureDissolveProgram,
   HtmlPicturePathMaskProgram,
   HtmlPictureReconstruction,
   HtmlPictureShaderProgram,
+  HtmlPictureShadowProgram,
   HtmlPictureSpatialProgram,
   HtmlPictureTemporalProgram,
   HtmlRgbTransfer,
@@ -85,11 +89,61 @@ export type PictureNode =
   | { readonly kind: "remap"; readonly input: PictureNodeId; readonly mapping: SpatialMap }
   | { readonly kind: "over"; readonly inputs: readonly PictureNodeId[]; readonly isolate?: boolean }
   | { readonly kind: "composite"; readonly input: PictureNodeId; readonly opacity?: number; readonly blendMode?: HtmlPictureBlendMode }
-  | { readonly kind: "alpha-mask"; readonly content: PictureNodeId; readonly matte: PictureNodeId;
-      readonly mode?: "alpha" | "luma"; readonly invert?: boolean }
-  | { readonly kind: "alpha-mix"; readonly input: PictureNodeId; readonly effect: PictureNodeId;
-      readonly matte: PictureNodeId; readonly ranges: readonly TemporalRange[];
-      readonly mode?: "alpha" | "luma"; readonly invert?: boolean }
+  | {
+      readonly kind: "alpha-mask";
+      readonly content: PictureNodeId;
+      readonly matte: PictureNodeId;
+      readonly mode?: "alpha" | "luma";
+      readonly invert?: boolean;
+      readonly feather?: number;
+      readonly featherParam?: string;
+      readonly opacity?: number;
+      readonly opacityParam?: string;
+      readonly opacityScale?: number;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+    }
+  | {
+      readonly kind: "alpha-mix";
+      readonly input: PictureNodeId;
+      readonly effect: PictureNodeId;
+      readonly matte: PictureNodeId;
+      readonly ranges: readonly TemporalRange[];
+      readonly mode?: "alpha" | "luma";
+      readonly invert?: boolean;
+      readonly feather?: number;
+      readonly featherParam?: string;
+      readonly opacity?: number;
+      readonly opacityParam?: string;
+      readonly opacityScale?: number;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+    }
+  | {
+      readonly kind: "blur";
+      readonly input: PictureNodeId;
+      readonly blur: HtmlPictureBlurProgram;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+    }
+  | {
+      readonly kind: "border";
+      readonly input: PictureNodeId;
+      readonly border: HtmlPictureBorderProgram;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+    }
+  | {
+      readonly kind: "shadow";
+      readonly input: PictureNodeId;
+      readonly shadow: HtmlPictureShadowProgram;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+    }
+  | {
+      readonly kind: "dissolve";
+      readonly outgoing: PictureNodeId;
+      readonly incoming: PictureNodeId;
+      readonly dissolve: HtmlPictureDissolveProgram;
+      readonly controlMappings: Readonly<Record<string, TemporalMap>>;
+    }
   | {
       readonly kind: "path-mask";
       readonly pathMask: HtmlPicturePathMaskProgram;

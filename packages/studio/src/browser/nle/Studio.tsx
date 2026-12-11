@@ -37,6 +37,7 @@ import {
   editMediaAsset,
   NleStudioSaveConflict,
   operate,
+  readApplicationHardware,
   readAudioMixInspector,
   readGlobalLibrary,
   readInspector,
@@ -365,6 +366,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   const [muted, setMuted] = useState(false);
   const [previewPreference, setPreviewPreferenceState] = useState<NleStudioPreviewPreference>(readPreviewPreference);
   const [previewTier, setPreviewTierState] = useState<NleStudioPreviewTier>(() => previewTierFor(readPreviewPreference()));
+  const [softwareGpu, setSoftwareGpu] = useState(false);
   const [previewTransport, setPreviewTransportState] = useState<ProgrammePlaybackMode>(readPreviewTransport);
   const [playbackProgress, setPlaybackProgress] = useState<{ readonly sent: number; readonly shown: number }>();
   const [binTab, setBinTab] = useState<BinTab>("assets");
@@ -464,9 +466,20 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
     auto: previewPreference === "auto" && previewTransport === "realtime",
     playing,
     tier: previewTier,
+    maxTier: softwareGpu ? "half" : "full",
     fps: editRate === undefined ? 0 : editRate.numerator / editRate.denominator,
     onTier: adoptPreviewTier,
   });
+  useEffect(() => {
+    const controller = new AbortController();
+    void readApplicationHardware(controller.signal).then(profile => {
+      if (!controller.signal.aborted && profile?.hardwareGpu === false) setSoftwareGpu(true);
+    });
+    return () => controller.abort();
+  }, []);
+  const handleHardwareGpu = useCallback((hw: boolean) => {
+    if (!hw) setSoftwareGpu(true);
+  }, []);
   const stopPlayback = useCallback(() => {
     setPlaying(false);
     setPlaybackProgress(undefined);
@@ -479,11 +492,20 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       from: requested?.frame, fps: editRate === undefined ? 0 : editRate.numerator / editRate.denominator,
       muted, mode: previewTransport, onFrame: advancePlaybackFrame,
       onPresented: previewQuality,
+      onHardwareGpu: handleHardwareGpu,
       onProgress: setPlaybackProgress,
       onEnd: () => { setFrame(playbackEnd); setPlaying(false); setPlaybackProgress(undefined); },
       onError: message => { setFrame(frameRef.current); setFailure(message); setPlaying(false); setPlaybackProgress(undefined); },
     },
   );
+  const canvasPixels = session === undefined ? 0 : session.canvas.canvas.width * session.canvas.canvas.height;
+  useEffect(() => {
+    if (!softwareGpu || previewPreference !== "auto") return;
+    const targetTier: NleStudioPreviewTier = canvasPixels >= 3840 * 2160 ? "quarter" : "half";
+    if (previewTierRef.current === "full" || (targetTier === "quarter" && previewTierRef.current === "half")) {
+      adoptPreviewTier(targetTier);
+    }
+  }, [adoptPreviewTier, canvasPixels, previewPreference, softwareGpu]);
   useEffect(() => {
     if (composition === undefined || picture === undefined) {
       setRenderSegments(undefined);

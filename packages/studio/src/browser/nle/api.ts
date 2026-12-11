@@ -607,3 +607,22 @@ export async function importFont(file: File): Promise<import("@hypit/project").P
   if (!response.ok) throw new Error(value.error ?? nleT("error.fontImportFailed", { status: response.status }));
   return value;
 }
+
+export type StudioApplicationHardwareProfile = {
+  readonly platform?: string;
+  readonly hardwareGpu?: boolean;
+  readonly hardwareEncoder?: boolean;
+  readonly gpuRenderer?: string;
+};
+
+export async function readApplicationHardware(signal?: AbortSignal): Promise<StudioApplicationHardwareProfile | undefined> {
+  try {
+    const response = await fetch("/api/application/hardware", {
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if (!response.ok) return undefined;
+    return await response.json() as StudioApplicationHardwareProfile;
+  } catch {
+    return undefined;
+  }
+}

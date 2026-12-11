@@ -22,6 +22,8 @@ export type PictureCompositorHandle = {
   pruneLive(liveNodeIds: Set<string>, liveSourceIds: Set<string>): void;
   staticSignatureAt(frame: number): string | null;
   presentExternalSource(source: CanvasImageSource, outputDensity?: number): boolean;
+  waitSubmittedWorkDone?(): Promise<void>;
+  getOutputCanvas?(): HTMLCanvasElement;
   renderFrame(
     frame: number,
     signal: AbortSignal,
@@ -30,16 +32,22 @@ export type PictureCompositorHandle = {
     presentToScreen?: boolean,
     overrideTargetSurf?: unknown,
     overrideBgRgba?: readonly [number, number, number, number] | null,
-    packOutput?: { readonly alpha: "opaque" | "straight"; readonly background?: string; readonly pboSlot: 0 | 1 } | null,
+    packOutput?: { readonly alpha: "opaque" | "straight"; readonly background?: string; readonly readbackSlot: 0 | 1 } | null,
   ): Promise<unknown>;
   readPackedSlot?(slotIndex: 0 | 1, dst: Uint8Array, signal: AbortSignal): Promise<number>;
   discardPackedSlot?(slotIndex: 0 | 1): void;
+  resetRenderStats?(): void;
+  getRenderStats?(): { readonly htmlLeafRasterizations: number };
 };
 
 export type DisplaySurfaceDeps = {
   readonly getCanvasSize: () => { readonly width: number; readonly height: number };
-  readonly createCompositor: (canvas: HTMLCanvasElement, epoch: number) => PictureCompositorHandle;
-  readonly createContextLostError: (stage: string) => Error & { code: string };
+  readonly createCompositor: (
+    canvas: HTMLCanvasElement,
+    epoch: number,
+    onDeviceLost: (reason: string) => void,
+  ) => Promise<PictureCompositorHandle>;
+  readonly createDeviceLostError: (stage: string) => Error & { code: string };
   readonly onInvalidate: () => void;
 };
 
@@ -55,12 +63,12 @@ export type DisplaySurface = {
   readonly hideFallback2d: () => void;
   readonly presentExternalFrame: (source: CanvasImageSource, requestedDensity: number) => boolean;
   readonly markLost: (reason: string) => void;
-  readonly recover: () => boolean;
+  readonly recover: () => Promise<boolean>;
   readonly subscribe: (fn: (event: DisplaySurfaceEvent) => void) => () => void;
 };
 
 /**
- * Self-contained browser DisplaySurface factory.
+ * Self-contained browser DisplaySurface factory managing async WebGPU device creation and recovery.
  * Must remain free of outer module-level runtime captures so it can be embedded directly in programme documents.
  */
 export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
@@ -68,6 +76,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   let fallback2d: HTMLCanvasElement | null = null;
   let fallback2dCtx: CanvasRenderingContext2D | null = null;
   let compositor: PictureCompositorHandle | undefined;
+  let pendingBuild: Promise<PictureCompositorHandle | null> | null = null;
   let epoch = 0;
   let mode: DisplaySurfaceMode = "interactive";
   let deviceState: DisplaySurfaceState = "idle";
@@ -78,11 +87,10 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   let degradedScale = 1;
   let triedDegradedRescue = false;
   const listeners = new Set<(event: DisplaySurfaceEvent) => void>();
-  const restoredWaiters = new Set<() => void>();
 
   const maxAutoRecoveries = 2;
   const recoveryWindowMs = 30_000;
-  const restoreTimeoutMs = 1_800;
+  const restoreTimeoutMs = 1_200;
   const silentNoticeDelayMs = 1_200;
 
   function notify(detail: DisplaySurfaceEvent): void {
@@ -142,32 +150,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     }
   }
 
-  function onContextLost(event: Event): void {
-    event.preventDefault();
-    markLost("webglcontextlost");
-  }
-
-  function onContextRestored(): void {
-    for (const wake of [...restoredWaiters]) {
-      try { wake(); } catch { /* ignore */ }
-    }
-    if (deviceState === "recovering" || deviceState === "failed") {
-      tryRebuild(false, true);
-    }
-  }
-
-  function attachCanvas(canvas: HTMLCanvasElement | null): void {
-    if (!canvas) return;
-    canvas.addEventListener("webglcontextlost", onContextLost, false);
-    canvas.addEventListener("webglcontextrestored", onContextRestored, false);
-  }
-
-  function detachCanvas(canvas: HTMLCanvasElement | null): void {
-    if (!canvas) return;
-    canvas.removeEventListener("webglcontextlost", onContextLost, false);
-    canvas.removeEventListener("webglcontextrestored", onContextRestored, false);
-  }
-
   function replacePresentationCanvas(): void {
     const old = presentation;
     const size = deps.getCanvasSize();
@@ -175,18 +157,17 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     next.id = old?.id || "hypit-presentation";
     next.width = old?.width || size.width;
     next.height = old?.height || size.height;
-    detachCanvas(old);
     if (old) {
       if (old.hasAttribute("content")) next.setAttribute("content", old.getAttribute("content")!);
       while (old.firstChild) next.appendChild(old.firstChild);
     }
     if (old && old.parentNode) old.replaceWith(next);
     presentation = next;
-    attachCanvas(next);
   }
 
   function invalidateEpoch(): void {
     epoch += 1;
+    pendingBuild = null;
     if (compositor) {
       try { compositor.dispose(); } catch { /* ignore dispose errors */ }
       compositor = undefined;
@@ -194,44 +175,69 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     deps.onInvalidate();
   }
 
-  function tryRebuild(replaceCanvas: boolean, recovered: boolean): PictureCompositorHandle | null {
-    clearTimers();
-    if (replaceCanvas) replacePresentationCanvas();
-    if (!presentation) return null;
-    const targetEpoch = epoch;
-    try {
-      const nextComp = deps.createCompositor(presentation, targetEpoch);
-      if (targetEpoch !== epoch || !nextComp.isAlive()) {
-        try { nextComp.dispose(); } catch { /* ignore */ }
-        throw deps.createContextLostError("rebuild-raced");
-      }
-      compositor = nextComp;
-      deviceState = "ready";
-      lastError = null;
-      notify({ state: "ready", recovered: Boolean(recovered), gpuBusy: false, epoch });
-      return compositor;
-    } catch {
-      if (!replaceCanvas) {
-        return tryRebuild(true, recovered);
-      }
-      if (mode === "headless") {
-        // Headless export/capture must preserve full resolution and never lock into a UI reload state;
-        // keep state recovering so `ensureReady()` can cleanly rebuild once the GPU process settles.
-        deviceState = "recovering";
-        lastError = null;
-        return null;
-      }
-      if (!triedDegradedRescue) {
-        triedDegradedRescue = true;
-        degradedScale = 0.5;
-        return tryRebuild(true, recovered);
-      }
-      const message = "预览画面暂时中断，请点击重新加载预览。";
-      deviceState = "failed";
-      lastError = message;
-      notify({ state: "failed", silent: false, gpuBusy: true, epoch, message });
-      return null;
+  function formatUnavailableMessage(error: unknown): string {
+    const text = error instanceof Error ? error.message : String(error ?? "");
+    if (/secure context|navigator\.gpu/i.test(text)) {
+      return "当前浏览器上下文不支持 WebGPU（请使用 localhost / HTTPS 及支持 WebGPU 的现代浏览器）。";
     }
+    if (/adapter/i.test(text)) {
+      return "无法初始化 WebGPU 图形适配器，请检查浏览器硬件加速设置。";
+    }
+    return "预览画面暂时中断，请点击重新加载预览。";
+  }
+
+  function tryRebuild(replaceCanvas: boolean, recovered: boolean): Promise<PictureCompositorHandle | null> {
+    if (pendingBuild !== null) return pendingBuild;
+    const run = (async (): Promise<PictureCompositorHandle | null> => {
+      clearTimers();
+      let shouldReplace = replaceCanvas;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (shouldReplace) replacePresentationCanvas();
+        if (!presentation) return null;
+        const targetEpoch = epoch;
+        try {
+          const nextComp = await deps.createCompositor(presentation, targetEpoch, (reason) => {
+            if (targetEpoch === epoch) markLost(reason);
+          });
+          if (targetEpoch !== epoch || !nextComp.isAlive()) {
+            try { nextComp.dispose(); } catch { /* ignore */ }
+            throw deps.createDeviceLostError("rebuild-raced");
+          }
+          compositor = nextComp;
+          deviceState = "ready";
+          lastError = null;
+          notify({ state: "ready", recovered: Boolean(recovered), gpuBusy: false, epoch });
+          return compositor;
+        } catch (error) {
+          if (targetEpoch !== epoch) return null;
+          if (!shouldReplace) {
+            shouldReplace = true;
+            continue;
+          }
+          if (mode === "headless") {
+            deviceState = "recovering";
+            lastError = error instanceof Error ? error.message : String(error ?? "");
+            return null;
+          }
+          if (!triedDegradedRescue && (error as { code?: string } | null)?.code === "GPU_DEVICE_LOST") {
+            triedDegradedRescue = true;
+            degradedScale = 0.5;
+            shouldReplace = true;
+            continue;
+          }
+          const message = formatUnavailableMessage(error);
+          deviceState = "failed";
+          lastError = message;
+          notify({ state: "failed", silent: false, gpuBusy: true, epoch, message });
+          return null;
+        }
+      }
+      return null;
+    })();
+    pendingBuild = run.finally(() => {
+      if (pendingBuild === run) pendingBuild = null;
+    });
+    return pendingBuild;
   }
 
   function markLost(reason: string): void {
@@ -262,7 +268,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
 
     deviceState = "recovering";
     lastError = null;
-    // Notify parent silently right away so HardwareGate preempts background rendering without flashing a UI overlay.
     notify({ state: "recovering", silent: true, gpuBusy: true, epoch, reason });
 
     const targetEpoch = epoch;
@@ -276,40 +281,22 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     recoveryTimer = window.setTimeout(() => {
       recoveryTimer = 0;
       if (deviceState === "recovering" && epoch === targetEpoch) {
-        tryRebuild(true, true);
+        void tryRebuild(true, true);
       }
     }, restoreTimeoutMs);
   }
 
   function ensureCompositor(): PictureCompositorHandle {
-    if (deviceState === "recovering") throw deps.createContextLostError("recovering");
+    if (deviceState === "recovering") throw deps.createDeviceLostError("recovering");
     if (deviceState === "failed") throw new Error(lastError || "预览画面暂时中断。");
     if (compositor) {
       if (!compositor.isAlive()) {
         markLost("detected-stale");
-        throw deps.createContextLostError("detected-stale");
+        throw deps.createDeviceLostError("detected-stale");
       }
       return compositor;
     }
-    if (!presentation) throw new Error("Missing preview presentation surface.");
-    const targetEpoch = epoch;
-    try {
-      const nextComp = deps.createCompositor(presentation, targetEpoch);
-      compositor = nextComp;
-      deviceState = "ready";
-      lastError = null;
-      return compositor;
-    } catch (error) {
-      const err = error as { code?: string; message?: string } | null;
-      if (mode === "headless" || err?.code === "WEBGL_CONTEXT_LOST") {
-        markLost("init-lost");
-        throw error;
-      }
-      deviceState = "failed";
-      lastError = "预览画面暂时不可用，请点击重新加载预览。";
-      notify({ state: "failed", silent: false, gpuBusy: true, epoch, message: lastError });
-      throw error;
-    }
+    throw deps.createDeviceLostError("not-initialized");
   }
 
   function setMode(nextMode: DisplaySurfaceMode): void {
@@ -328,16 +315,24 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   async function ensureReady(signal?: AbortSignal, timeoutMs = 4_000): Promise<PictureCompositorHandle> {
     signal?.throwIfAborted();
     if (compositor && compositor.isAlive()) return compositor;
+    if (deviceState === "failed" && mode !== "headless") {
+      throw new Error(lastError || "预览画面暂时不可用，请点击重新加载预览。");
+    }
     const deadline = Date.now() + Math.max(200, timeoutMs);
     let replaceCanvas = false;
     while (true) {
       signal?.throwIfAborted();
-      const rebuilt = tryRebuild(replaceCanvas, replaceCanvas);
+      const rebuilt = await tryRebuild(replaceCanvas, replaceCanvas);
+      signal?.throwIfAborted();
       if (rebuilt && rebuilt.isAlive()) return rebuilt;
+      if (deviceState === "failed" && mode !== "headless") {
+        throw new Error(lastError || "预览画面暂时不可用，请点击重新加载预览。");
+      }
       replaceCanvas = true;
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        throw new Error(`WebGL2 GPU context could not be initialized within ${timeoutMs}ms.`);
+        const suffix = lastError ? ` (${lastError})` : "";
+        throw new Error(`WebGPU device could not be initialized within ${timeoutMs}ms.${suffix}`);
       }
       await new Promise<void>((resolve, reject) => {
         let settled = false;
@@ -345,20 +340,16 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          restoredWaiters.delete(onRestored);
           signal?.removeEventListener("abort", onAbort);
           if (err !== undefined) reject(err);
           else resolve();
         };
-        const onRestored = () => finish();
         const onAbort = () => finish(signal?.reason);
-        restoredWaiters.add(onRestored);
         signal?.addEventListener("abort", onAbort, { once: true });
         if (signal?.aborted) {
           onAbort();
           return;
         }
-        // Wake on either native `webglcontextrestored` or a bounded tick when Chromium replaces the GPU process.
         const timer = window.setTimeout(() => finish(), Math.min(remaining, 80));
       });
     }
@@ -368,23 +359,26 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     if (deviceState === "recovering" || deviceState === "failed") {
       return drawFallback2d(source, requestedDensity);
     }
+    if (!compositor || !compositor.isAlive()) {
+      // Warm up WebGPU asynchronously while presenting immediately via 2D canvas.
+      void tryRebuild(false, false);
+      return drawFallback2d(source, requestedDensity);
+    }
     try {
-      const comp = ensureCompositor();
-      const ok = comp.presentExternalSource(source, Math.max(0.25, requestedDensity * degradedScale));
+      const ok = compositor.presentExternalSource(source, Math.max(0.25, requestedDensity * degradedScale));
       if (ok) hideFallback2d();
       return ok;
     } catch (error) {
       const err = error as { code?: string; message?: string } | null;
-      if (err?.code === "WEBGL_CONTEXT_LOST") {
+      if (err?.code === "GPU_DEVICE_LOST") {
         markLost(err.message || "presentExternalFrame");
-        // Seamlessly keep showing the pre-rendered WebCodecs frame via 2D canvas while WebGL2 recovers silently.
         if (drawFallback2d(source, requestedDensity)) return true;
       }
       throw error;
     }
   }
 
-  function recover(): boolean {
+  async function recover(): Promise<boolean> {
     recoveryTimestamps = [];
     triedDegradedRescue = false;
     degradedScale = 1;
@@ -392,16 +386,15 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     deviceState = "recovering";
     lastError = null;
     notify({ state: "recovering", silent: false, gpuBusy: true, epoch, reason: "manual-recover", message: "正在重新加载预览画面…" });
-    return tryRebuild(true, true) !== null;
+    return (await tryRebuild(true, true)) !== null;
   }
 
-  attachCanvas(presentation);
   return {
     getEpoch: () => epoch,
     getState: () => deviceState,
     getError: () => lastError,
     setMode,
-    getEffectiveDensity: (requestedDensity: number) => Math.max(0.25, requestedDensity * degradedScale),
+    getEffectiveDensity: (requestedDensity: number) => Math.max(0.25, Math.min(4, requestedDensity * degradedScale)),
     getCurrentCompositor: () => compositor,
     ensureCompositor,
     ensureReady,
@@ -409,7 +402,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     presentExternalFrame,
     markLost,
     recover,
-    subscribe(fn) {
+    subscribe(fn: (event: DisplaySurfaceEvent) => void): () => void {
       listeners.add(fn);
       return () => { listeners.delete(fn); };
     },

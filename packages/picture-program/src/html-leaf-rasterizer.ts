@@ -508,13 +508,13 @@ function createHtmlLeafRasterizer(deps) {
       if (!hasEmbeddedMedia) {
         const hit = touchLeafCache(staticCacheKey, pw, ph);
         if (hit) {
-          return { hit: { fbo: null, tex: hit.tex, width: hit.width, height: hit.height, region, pooled: false } };
+          return { hit: { tex: hit.tex, width: hit.width, height: hit.height, region, pooled: false } };
         }
       }
     } else {
       const dyn = dynamicLeafTextures.get(nodeId);
       if (!hasEmbeddedMedia && !leafObs.dirty && dyn && dyn.metaKey === metaKey && dyn.width >= pw && dyn.height >= ph) {
-        return { hit: { fbo: null, tex: dyn.tex, width: dyn.width, height: dyn.height, region, pooled: false } };
+        return { hit: { tex: dyn.tex, width: dyn.width, height: dyn.height, region, pooled: false } };
       }
     }
 
@@ -655,7 +655,7 @@ function createHtmlLeafRasterizer(deps) {
             } else {
               resetLeafObserverDirty(leafObs);
             }
-            return { fbo: null, tex, width: uploadW, height: uploadH, region, pooled: false };
+            return { tex, width: uploadW, height: uploadH, region, pooled: false };
           }
         }
       } catch (err) {
@@ -758,7 +758,7 @@ function createHtmlLeafRasterizer(deps) {
       if (dyn && !dyn.hic && dyn.key === dynamicContentKey && dyn.width >= pw && dyn.height >= ph) {
         dyn.metaKey = metaKey;
         resetLeafObserverDirty(leafObs);
-        return { fbo: null, tex: dyn.tex, width: dyn.width, height: dyn.height, region, pooled: false };
+        return { tex: dyn.tex, width: dyn.width, height: dyn.height, region, pooled: false };
       }
     }
 
@@ -797,13 +797,13 @@ function createHtmlLeafRasterizer(deps) {
         dyn.hic = false;
       }
       resetLeafObserverDirty(leafObs);
-      return { fbo: null, tex: dyn.tex, width: pw, height: ph, region, pooled: false };
+      return { tex: dyn.tex, width: pw, height: ph, region, pooled: false };
     }
     const tex = deps.createTexture();
     if (!tex) throw deps.createContextLostError('rasterize-tex');
     deps.uploadDomImage(tex, img, false);
     putLeafCache(staticCacheKey, nodeId, tex, pw, ph);
-    return { fbo: null, tex, width: pw, height: ph, region, pooled: false };
+    return { tex, width: pw, height: ph, region, pooled: false };
   }
 
   async function rasterize(nodeId, node, density, signal, frameToken) {

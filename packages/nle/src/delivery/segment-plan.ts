@@ -16,7 +16,7 @@ import {
 import { occurrenceParentRange } from "./compiler/occurrence.js";
 import type { CompilationGraph, PictureNode, PictureNodeId, PictureOccurrence } from "./compiler/types.js";
 
-const SEGMENT_SIGNATURE_VERSION = 4;
+const SEGMENT_SIGNATURE_VERSION = 5;
 
 export type NleRenderSegmentKind = "still" | "light" | "heavy";
 
@@ -133,10 +133,17 @@ function collectBoundaryFrames(
         case "crop":
         case "remap":
         case "composite":
+        case "blur":
+        case "border":
+        case "shadow":
         case "rgb-transfer":
         case "spatial":
         case "temporal":
           visit(node.input);
+          break;
+        case "dissolve":
+          visit(node.outgoing);
+          visit(node.incoming);
           break;
         case "alpha-mask":
           visit(node.content);
@@ -166,6 +173,11 @@ function collectBoundaryFrames(
         case "transparent":
         case "path-mask":
           break;
+        default: {
+          const _exhaustive: never = node;
+          void _exhaustive;
+          break;
+        }
       }
     };
     visit(picture.root);
@@ -459,7 +471,23 @@ function normalizeSegmentFromGraph(
         const content = normalizeNode(currentGraph, node.content, origin, activeStart, activeEnd);
         if (content === null) return null;
         const matte = normalizeNode(currentGraph, node.matte, origin, activeStart, activeEnd);
-        return { kind: "alpha-mask", mode: node.mode, invert: node.invert, content, matte };
+        if (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0) {
+          hasAnimatedNode = true;
+        }
+        return {
+          kind: "alpha-mask",
+          mode: node.mode,
+          invert: node.invert,
+          ...(node.feather === undefined ? {} : { feather: node.feather }),
+          ...(node.featherParam === undefined ? {} : { featherParam: node.featherParam }),
+          ...(node.opacity === undefined ? {} : { opacity: node.opacity }),
+          ...(node.opacityParam === undefined ? {} : { opacityParam: node.opacityParam }),
+          ...(node.opacityScale === undefined ? {} : { opacityScale: node.opacityScale }),
+          ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
+          ...(node.controlMappings === undefined ? {} : { controls: normalizeControlMappings(node.controlMappings) }),
+          content,
+          matte,
+        };
       }
       case "alpha-mix": {
         if (activeStart !== undefined && activeEnd !== undefined) {
@@ -470,14 +498,78 @@ function normalizeSegmentFromGraph(
             return normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
           }
         }
+        if (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0) {
+          hasAnimatedNode = true;
+        }
         return {
           kind: "alpha-mix",
           mode: node.mode,
           invert: node.invert,
+          ...(node.feather === undefined ? {} : { feather: node.feather }),
+          ...(node.featherParam === undefined ? {} : { featherParam: node.featherParam }),
+          ...(node.opacity === undefined ? {} : { opacity: node.opacity }),
+          ...(node.opacityParam === undefined ? {} : { opacityParam: node.opacityParam }),
+          ...(node.opacityScale === undefined ? {} : { opacityScale: node.opacityScale }),
+          ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
+          ...(node.controlMappings === undefined ? {} : { controls: normalizeControlMappings(node.controlMappings) }),
           ranges: origin === undefined ? node.ranges : node.ranges.map(r => normalizeRangeRelative(r, origin)),
           input: normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd),
           effect: normalizeNode(currentGraph, node.effect, origin, activeStart, activeEnd),
           matte: normalizeNode(currentGraph, node.matte, origin, activeStart, activeEnd),
+        };
+      }
+      case "blur": {
+        const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
+        if (child === null) return null;
+        hasHeavyDynamic = true;
+        if (node.blur.animatedParams !== undefined && Object.keys(node.blur.animatedParams).length > 0) {
+          hasAnimatedNode = true;
+        }
+        return {
+          kind: "blur",
+          blur: node.blur,
+          ...(node.controlMappings === undefined ? {} : { controls: normalizeControlMappings(node.controlMappings) }),
+          input: child,
+        };
+      }
+      case "border": {
+        const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
+        if (child === null) return null;
+        if (node.border.animatedParams !== undefined && Object.keys(node.border.animatedParams).length > 0) {
+          hasAnimatedNode = true;
+        }
+        return {
+          kind: "border",
+          border: node.border,
+          ...(node.controlMappings === undefined ? {} : { controls: normalizeControlMappings(node.controlMappings) }),
+          input: child,
+        };
+      }
+      case "shadow": {
+        const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
+        if (child === null) return null;
+        hasHeavyDynamic = true;
+        if (node.shadow.animatedParams !== undefined && Object.keys(node.shadow.animatedParams).length > 0) {
+          hasAnimatedNode = true;
+        }
+        return {
+          kind: "shadow",
+          shadow: node.shadow,
+          ...(node.controlMappings === undefined ? {} : { controls: normalizeControlMappings(node.controlMappings) }),
+          input: child,
+        };
+      }
+      case "dissolve": {
+        const outgoing = normalizeNode(currentGraph, node.outgoing, origin, activeStart, activeEnd);
+        const incoming = normalizeNode(currentGraph, node.incoming, origin, activeStart, activeEnd);
+        if (outgoing === null && incoming === null) return null;
+        hasAnimatedNode = true;
+        return {
+          kind: "dissolve",
+          dissolve: node.dissolve,
+          controls: normalizeControlMappings(node.controlMappings),
+          outgoing,
+          incoming,
         };
       }
       case "rgb-transfer": {
@@ -623,6 +715,10 @@ function normalizeSegmentFromGraph(
           child: childTree,
         };
       }
+      default: {
+        const _exhaustive: never = node;
+        return _exhaustive;
+      }
     }
   };
 
@@ -654,7 +750,7 @@ function normalizeSegmentFromGraph(
 
 /**
  * Pure-function cut-aligned segment planner over Lowered IR (`CompilationGraph`).
- * Captures media, HTML/CSS/SVG, JS Canvas2D, Lottie, Three.js (`scene.ts`), GLSL shaders,
+ * Captures media, HTML/CSS/SVG, JS Canvas2D, Lottie, Three.js (`scene.ts`), WGSL shaders,
  * LUTs, fonts, and component private assets with zero manual path-diff invalidation tables.
  */
 export function planNleRenderSegments(

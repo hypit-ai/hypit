@@ -69,6 +69,10 @@ export class LocalRenderRuntime {
       remux: (request) => this.remuxVideo(request),
       close: async () => {},
     };
+    const recordObservedGpu = (info: GpuRendererInfo) => {
+      this.#observedGpu = info;
+      this.#segmentStoreImpl?.setSoftwareGpu(!info.hardwareAccelerated);
+    };
     const sharedVideoIndexReader = createHtmlSourceFrameIndexReader();
     this.#warmWorker = new LocalWarmRenderWorker({
       ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
@@ -76,7 +80,7 @@ export class LocalRenderRuntime {
       ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
       ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
       indexVideoFrames: sharedVideoIndexReader,
-      onGpuObserved: info => { this.#observedGpu = info; },
+      onGpuObserved: recordObservedGpu,
     });
     if (segmentCacheRoot !== undefined) {
       this.#segmentStoreImpl = new LocalRenderSegmentStore({
@@ -89,7 +93,7 @@ export class LocalRenderRuntime {
         ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
         ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
         ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
-        onGpuObserved: info => { this.#observedGpu = info; },
+        onGpuObserved: recordObservedGpu,
       });
       this.segmentStore = this.#segmentStoreImpl;
     }
@@ -104,7 +108,7 @@ export class LocalRenderRuntime {
       onExportEnd: () => {
         this.#exportReleases.pop()?.();
       },
-      onGpuObserved: (info) => { this.#observedGpu = info; },
+      onGpuObserved: recordObservedGpu,
     });
   }
 

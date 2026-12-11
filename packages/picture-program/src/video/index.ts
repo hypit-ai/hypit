@@ -487,5 +487,7 @@ export interface HtmlRenderSegmentStore {
   /** Update a session's foreground busy lease so background caching yields to live playback/scrubbing/edits. */
   setForegroundBusy(leaseId: string, busy: boolean, cooldownMs?: number): void;
   releaseForegroundLease(leaseId: string): void;
+  /** True when the host render worker has observed a software fallback GPU adapter (WARP / SwiftShader). */
+  isSoftwareGpu?(): boolean;
   subscribe(listener: (event: HtmlRenderSegmentEvent) => void): () => void;
 }

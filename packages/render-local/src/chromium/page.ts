@@ -12,6 +12,7 @@ let nextCdpMessageId = 1;
 type ProtocolMessage = {
   readonly id?: number;
   readonly method?: string;
+  readonly params?: { readonly type?: string; readonly args?: readonly { readonly value?: unknown; readonly description?: string }[] };
   readonly result?: unknown;
   readonly error?: { readonly message?: string };
   readonly sessionId?: string;
@@ -73,6 +74,10 @@ export class ChromiumHtmlPage {
         if (message.error !== undefined) pending.reject(new Error(message.error.message ?? "Chromium protocol call failed."));
         else pending.resolve(message.result);
       } else if (message.method !== undefined) {
+        if (message.method === "Runtime.consoleAPICalled" && message.params?.type === "error") {
+          const text = (message.params.args ?? []).map(a => String(a.value ?? a.description ?? "")).join(" ");
+          if (text.includes("[hypit:webgpu]")) console.error(text);
+        }
         const key = `${message.sessionId ?? "browser"}:${message.method}`;
         for (const call of this.#events.get(key) ?? []) call.resolve(undefined);
         this.#events.delete(key);
@@ -115,7 +120,7 @@ export class ChromiumHtmlPage {
     let rejectReadiness!: (error: unknown) => void;
     const cancelled = new Promise<never>((_resolve, reject) => { rejectReadiness = reject; });
     const abort = () => rejectReadiness(input.signal?.reason);
-    const timeout = setTimeout(() => rejectReadiness(new Error(`Chromium timed out while ${stage}.`)), 30_000).unref();
+    const timeout = setTimeout(() => rejectReadiness(new Error(`Chromium timed out while ${stage}.`)), 60_000).unref();
     input.signal?.addEventListener("abort", abort, { once: true });
     if (input.signal?.aborted) abort();
     const prepare = async () => {

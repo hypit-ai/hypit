@@ -292,6 +292,9 @@ export class ProjectSegmentCoordinator {
 
   #enqueueEligible(state: ActiveCompositionState, includeStill: boolean): void {
     if (this.#store === undefined) return;
+    // On software-GPU hosts (WARP / SwiftShader), skip automatic idle background pre-rendering
+    // so live interactive editing is not starved; explicit user prerender requests still run.
+    if (!includeStill && this.#store.isSoftwareGpu?.() === true) return;
     const segments = state.plan.segments;
     if (segments.length === 0) return;
     let playheadIdx = segments.findIndex(s => this.#playheadFrame >= s.startFrame && this.#playheadFrame < s.endFrameExclusive);

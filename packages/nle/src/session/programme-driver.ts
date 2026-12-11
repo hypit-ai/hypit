@@ -39,9 +39,10 @@ type HypitFrameProgramApi = {
   readonly revision: number;
   readonly supportsSegmentDecode?: boolean;
   update(update: unknown): unknown;
+  getGpuInfo?(): { readonly hardwareAccelerated?: boolean } | null;
   getDeviceState?(): "idle" | "ready" | "recovering" | "failed";
   onDeviceState?(listener: (detail: DeviceStateDetail) => void): () => void;
-  recoverDevice?(): boolean;
+  recoverDevice?(): boolean | Promise<boolean>;
   warmFrame?(frame: number, options: FrameProgramOptions): void;
   seekFrame(frame: number, options: FrameProgramOptions, signal: AbortSignal): Promise<unknown>;
   playFrame(frame: number, options: FrameProgramOptions, signal: AbortSignal): Promise<unknown>;
@@ -181,12 +182,14 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
       return;
     }
     if (detail.state === "ready") {
+      const gpuInfo = player.getGpuInfo?.();
       report({
         kind: "programme-device-state",
         generation,
         state: "ready",
         recovered: Boolean(detail.recovered),
         gpuBusy: false,
+        ...(typeof gpuInfo?.hardwareAccelerated === "boolean" ? { hardwareGpu: gpuInfo.hardwareAccelerated } : {}),
       });
       if (detail.recovered) {
         if (deferredRequest) {
@@ -364,7 +367,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
           if (presentedBySegment && lastWasPlaying) prefetchUpcomingSegment(frame, seg);
         } catch (error) {
           const err = error as { code?: string } | null;
-          if (err?.code === "WEBGL_CONTEXT_LOST") throw error;
+          if (err?.code === "GPU_DEVICE_LOST") throw error;
           presentedBySegment = false;
         }
       }
@@ -435,7 +438,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
       }
     } catch (error) {
       const err = error as { code?: string; message?: string } | null;
-      if (err?.code === "WEBGL_CONTEXT_LOST" && player.getDeviceState?.() === "recovering") {
+      if (err?.code === "GPU_DEVICE_LOST" && player.getDeviceState?.() === "recovering") {
         if (request.kind === "programme-seek" && !request.internal) deferredRequest = request;
       } else if (!controller.signal.aborted && !request.internal) {
         report({
@@ -480,7 +483,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
       return;
     }
     if (request.kind === "programme-recover" && request.generation === generation) {
-      player.recoverDevice?.();
+      void player.recoverDevice?.();
       return;
     }
     if (request.generation !== generation) return;

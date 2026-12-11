@@ -10,7 +10,7 @@ type Mat3Rows = readonly [
   readonly [number, number, number],
 ];
 
-/** Numeric transfer IDs shared between TypeScript CST and WebGL2 `videoNormProg`. */
+/** Numeric transfer IDs shared between TypeScript CST and WebGPU `videoNorm` shader. */
 export const PICTURE_CST_TRANSFER_ID: Readonly<Record<PictureColorTransfer, number>> = {
   srgb: 0,
   bt709: 1,
@@ -87,7 +87,7 @@ export function pictureColorTransformKey(
   return `cst-v1_${primaries}_${transfer}`;
 }
 
-/** Column-major 9-element matrix for WebGL2 `uniformMatrix3fv(..., false, ...)`. */
+/** Column-major 9-element matrix mapping source linear primaries into Rec.709 / sRGB. */
 export function picturePrimariesToBt709ColumnMajor(primaries: PictureColorPrimaries): readonly number[] {
   const m = PRIMARIES_TO_BT709_ROWS[primaries];
   return [
@@ -293,102 +293,117 @@ export function generateColorSpaceTransformCube(
 }
 
 /**
- * GLSL ES 3.00 helper matching `transformPictureColorToSdrBt709` bit-for-bit in `videoNormProg`.
- * Consumes `u_cstTransfer` (`PICTURE_CST_TRANSFER_ID`) and `u_cstGamutMatrix` (`picturePrimariesToBt709ColumnMajor`).
+ * WGSL helper matching `transformPictureColorToSdrBt709` bit-for-bit in the WebGPU `videoNorm` shader.
+ * Consumes `transferId` (`PICTURE_CST_TRANSFER_ID`) and `gamutMat` (`picturePrimariesToBt709ColumnMajor`).
  */
-export const VIDEO_CST_GLSL_HELPERS = `
-float cstDecodeSrgb(float v) {
-  float x = clamp(v, 0.0, 1.0);
-  return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4);
+export const VIDEO_CST_WGSL_HELPERS = `
+fn cstDecodeSrgb(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  return select(pow((x + 0.055) / 1.055, 2.4), x / 12.92, x <= 0.04045);
 }
-float cstEncodeSrgb(float v) {
-  float x = clamp(v, 0.0, 1.0);
-  return x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+fn cstEncodeSrgb(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  return select(1.055 * pow(x, 1.0 / 2.4) - 0.055, x * 12.92, x <= 0.0031308);
 }
-float cstDecodeBt709(float v) {
-  float x = clamp(v, 0.0, 1.0);
-  return x < 0.081 ? x / 4.5 : pow((x + 0.099) / 1.099, 1.0 / 0.45);
+fn cstDecodeBt709(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  return select(pow((x + 0.099) / 1.099, 1.0 / 0.45), x / 4.5, x < 0.081);
 }
-float cstDecodeHlg(float v) {
-  float x = clamp(v, 0.0, 1.0);
-  return x <= 0.5 ? (x * x) / 3.0 : (exp((x - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
+fn cstDecodeHlg(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  if (x <= 0.5) { return (x * x) / 3.0; }
+  return (exp((x - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
 }
-float cstDecodePq(float v) {
-  float x = clamp(v, 0.0, 1.0);
-  float vp = pow(x, 1.0 / 78.84375);
-  float num = max(vp - 0.8359375, 0.0);
-  float den = max(18.8515625 - 18.6875 * vp, 1e-6);
+fn cstDecodePq(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  let vp = pow(x, 1.0 / 78.84375);
+  let num = max(vp - 0.8359375, 0.0);
+  let den = max(18.8515625 - 18.6875 * vp, 1e-6);
   return (10000.0 * pow(num / den, 1.0 / 0.1593017578125)) / 203.0;
 }
-float cstDecodeAppleLog(float v) {
-  float x = clamp(v, 0.0, 1.0);
-  float lin = x >= 0.20820686
-    ? pow(2.0, (x - 0.69336945) / 0.08550479) - 0.00964052
-    : (x > 0.0 ? sqrt(x / 47.28711236) - 0.05641088 : -0.05641088);
+fn cstDecodeAppleLog(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  var lin: f32;
+  if (x >= 0.20820686) {
+    lin = pow(2.0, (x - 0.69336945) / 0.08550479) - 0.00964052;
+  } else if (x > 0.0) {
+    lin = sqrt(x / 47.28711236) - 0.05641088;
+  } else {
+    lin = -0.05641088;
+  }
   return max(0.0, lin);
 }
-float cstDecodeSLog3(float v) {
-  float x = clamp(v, 0.0, 1.0) * 1023.0;
-  float lin = x >= 171.2102946929
-    ? pow(10.0, (x - 420.0) / 261.5) * 0.19 - 0.01
-    : ((x - 95.0) * 0.01125) / (171.2102946929 - 95.0);
+fn cstDecodeSLog3(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0) * 1023.0;
+  var lin: f32;
+  if (x >= 171.2102946929) {
+    lin = pow(10.0, (x - 420.0) / 261.5) * 0.19 - 0.01;
+  } else {
+    lin = ((x - 95.0) * 0.01125) / (171.2102946929 - 95.0);
+  }
   return max(0.0, lin);
 }
-float cstDecodeDLogM(float v) {
-  float x = clamp(v, 0.0, 1.0);
-  float lin = x >= 0.14
-    ? pow(10.0, (x - 0.398) / 0.256) * 0.18 - 0.009
-    : max(0.0, (x - 0.073) * 0.125);
+fn cstDecodeDLogM(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  var lin: f32;
+  if (x >= 0.14) {
+    lin = pow(10.0, (x - 0.398) / 0.256) * 0.18 - 0.009;
+  } else {
+    lin = max(0.0, (x - 0.073) * 0.125);
+  }
   return max(0.0, lin);
 }
-float cstDecodeCLog3(float v) {
-  float x = clamp(v, 0.0, 1.0);
-  float lin = x >= 0.15277891
-    ? (pow(10.0, (x - 0.12783901) / 0.36726845) - 1.0) / 14.98325
-    : (x <= 0.097465473
-      ? -((pow(10.0, (0.12783901 - x) / 0.36726845) - 1.0) / 14.98325)
-      : (x - 0.12512219) / 1.9754798);
+fn cstDecodeCLog3(v: f32) -> f32 {
+  let x = clamp(v, 0.0, 1.0);
+  var lin: f32;
+  if (x >= 0.15277891) {
+    lin = (pow(10.0, (x - 0.12783901) / 0.36726845) - 1.0) / 14.98325;
+  } else if (x <= 0.097465473) {
+    lin = -((pow(10.0, (0.12783901 - x) / 0.36726845) - 1.0) / 14.98325);
+  } else {
+    lin = (x - 0.12512219) / 1.9754798;
+  }
   return max(0.0, lin);
 }
-vec3 cstApply(vec3 rgb, int transferId, mat3 gamutMat) {
-  vec3 lin;
+fn cstApply(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> vec3<f32> {
+  var lin: vec3<f32>;
   if (transferId == 0) {
-    lin = vec3(cstDecodeSrgb(rgb.r), cstDecodeSrgb(rgb.g), cstDecodeSrgb(rgb.b));
+    lin = vec3<f32>(cstDecodeSrgb(rgb.r), cstDecodeSrgb(rgb.g), cstDecodeSrgb(rgb.b));
   } else if (transferId == 1) {
-    lin = vec3(cstDecodeBt709(rgb.r), cstDecodeBt709(rgb.g), cstDecodeBt709(rgb.b));
+    lin = vec3<f32>(cstDecodeBt709(rgb.r), cstDecodeBt709(rgb.g), cstDecodeBt709(rgb.b));
   } else if (transferId == 2) {
-    vec3 e = vec3(cstDecodeHlg(rgb.r), cstDecodeHlg(rgb.g), cstDecodeHlg(rgb.b));
-    float ys = dot(e, vec3(0.2627, 0.6780, 0.0593));
+    let e = vec3<f32>(cstDecodeHlg(rgb.r), cstDecodeHlg(rgb.g), cstDecodeHlg(rgb.b));
+    let ys = dot(e, vec3<f32>(0.2627, 0.6780, 0.0593));
     lin = e * (4.0 * pow(max(ys, 1e-6), 0.2));
   } else if (transferId == 3) {
-    lin = vec3(cstDecodePq(rgb.r), cstDecodePq(rgb.g), cstDecodePq(rgb.b));
+    lin = vec3<f32>(cstDecodePq(rgb.r), cstDecodePq(rgb.g), cstDecodePq(rgb.b));
   } else if (transferId == 4) {
-    lin = vec3(cstDecodeAppleLog(rgb.r), cstDecodeAppleLog(rgb.g), cstDecodeAppleLog(rgb.b));
+    lin = vec3<f32>(cstDecodeAppleLog(rgb.r), cstDecodeAppleLog(rgb.g), cstDecodeAppleLog(rgb.b));
   } else if (transferId == 5) {
-    lin = vec3(cstDecodeSLog3(rgb.r), cstDecodeSLog3(rgb.g), cstDecodeSLog3(rgb.b));
+    lin = vec3<f32>(cstDecodeSLog3(rgb.r), cstDecodeSLog3(rgb.g), cstDecodeSLog3(rgb.b));
   } else if (transferId == 6) {
-    lin = vec3(cstDecodeDLogM(rgb.r), cstDecodeDLogM(rgb.g), cstDecodeDLogM(rgb.b));
+    lin = vec3<f32>(cstDecodeDLogM(rgb.r), cstDecodeDLogM(rgb.g), cstDecodeDLogM(rgb.b));
   } else {
-    lin = vec3(cstDecodeCLog3(rgb.r), cstDecodeCLog3(rgb.g), cstDecodeCLog3(rgb.b));
+    lin = vec3<f32>(cstDecodeCLog3(rgb.r), cstDecodeCLog3(rgb.g), cstDecodeCLog3(rgb.b));
   }
-  vec3 b = gamutMat * lin;
-  float y = max(0.0, dot(b, vec3(0.2126, 0.7152, 0.0722)));
+  var b = gamutMat * lin;
+  let y = max(0.0, dot(b, vec3<f32>(0.2126, 0.7152, 0.0722)));
   if (transferId >= 2 && y > 0.75) {
-    float t = (y - 0.75) / 0.25;
-    float yOut = 0.75 + 0.25 * (t / (1.0 + t));
-    b *= yOut / y;
+    let t = (y - 0.75) / 0.25;
+    let yOut = 0.75 + 0.25 * (t / (1.0 + t));
+    b = b * (yOut / y);
   }
-  float yAfter = clamp(dot(b, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-  float minC = min(b.r, min(b.g, b.b));
+  let yAfter = clamp(dot(b, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+  let minC = min(b.r, min(b.g, b.b));
   if (minC < 0.0 && yAfter > 1e-6) {
-    float s = yAfter / (yAfter - minC);
-    b = vec3(yAfter) + (b - vec3(yAfter)) * s;
+    let s = yAfter / (yAfter - minC);
+    b = vec3<f32>(yAfter) + (b - vec3<f32>(yAfter)) * s;
   }
-  float maxC = max(b.r, max(b.g, b.b));
+  let maxC = max(b.r, max(b.g, b.b));
   if (maxC > 1.0 && maxC > yAfter + 1e-6) {
-    float s = (1.0 - yAfter) / (maxC - yAfter);
-    b = vec3(yAfter) + (b - vec3(yAfter)) * s;
+    let s = (1.0 - yAfter) / (maxC - yAfter);
+    b = vec3<f32>(yAfter) + (b - vec3<f32>(yAfter)) * s;
   }
-  return vec3(cstEncodeSrgb(b.r), cstEncodeSrgb(b.g), cstEncodeSrgb(b.b));
+  return vec3<f32>(cstEncodeSrgb(b.r), cstEncodeSrgb(b.g), cstEncodeSrgb(b.b));
 }
 `;

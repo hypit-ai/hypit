@@ -76,7 +76,11 @@ function compositorChildIds(node: PictureCompositorNode): readonly string[] {
     case "remap":
     case "rgb-transfer":
     case "spatial":
-    case "temporal": return [node.input];
+    case "temporal":
+    case "blur":
+    case "border":
+    case "shadow": return [node.input];
+    case "dissolve": return [node.outgoing, node.incoming];
     case "alpha-mask": return [node.content, node.matte];
     case "alpha-mix": return [node.content, node.effect, node.matte];
     case "shader": return Object.values(node.inputs);
@@ -225,10 +229,22 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
       }
       case "rgb-transfer":
       case "spatial":
-      case "temporal": {
+      case "temporal":
+      case "blur":
+      case "border":
+      case "shadow": {
         const nextInput = simplify(raw.input);
         if (nextInput !== raw.input) {
           next = { ...raw, input: nextInput };
+          working[id] = next;
+        }
+        break;
+      }
+      case "dissolve": {
+        const nextOutgoing = simplify(raw.outgoing);
+        const nextIncoming = simplify(raw.incoming);
+        if (nextOutgoing !== raw.outgoing || nextIncoming !== raw.incoming) {
+          next = { ...raw, outgoing: nextOutgoing, incoming: nextIncoming };
           working[id] = next;
         }
         break;
@@ -297,6 +313,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
   const prunedNodes: Record<string, PictureCompositorNode> = {};
   let usesBackdropBlend = false;
   let hasHtmlLeaf = false;
+  let hasCanvasLeaf = false;
   const collect = (id: string): void => {
     if (prunedNodes[id] !== undefined) return;
     const node = working[id];
@@ -307,6 +324,9 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     }
     if (node.kind === "html-leaf") {
       hasHtmlLeaf = true;
+    }
+    if (node.kind === "canvas-leaf") {
+      hasCanvasLeaf = true;
     }
     for (const cid of compositorChildIds(node)) collect(cid);
   };
@@ -418,10 +438,45 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         ];
         break;
       case "alpha-mask":
-        payload = ["alpha-mask", node.reference, spans[id], node.mode, node.invert, computeSubtreeSig(node.content), computeSubtreeSig(node.matte)];
+        payload = [
+          "alpha-mask", node.reference, spans[id], node.mode, node.invert,
+          node.feather, node.featherParam, node.opacity, node.opacityParam, node.opacityScale, node.animatedParams,
+          computeSubtreeSig(node.content), computeSubtreeSig(node.matte),
+        ];
         break;
       case "alpha-mix":
-        payload = ["alpha-mix", node.reference, spans[id], node.mode, node.invert, computeSubtreeSig(node.content), computeSubtreeSig(node.effect), computeSubtreeSig(node.matte)];
+        payload = [
+          "alpha-mix", node.reference, spans[id], node.mode, node.invert,
+          node.feather, node.featherParam, node.opacity, node.opacityParam, node.opacityScale, node.animatedParams,
+          computeSubtreeSig(node.content), computeSubtreeSig(node.effect), computeSubtreeSig(node.matte),
+        ];
+        break;
+      case "blur":
+        payload = [
+          "blur", node.reference, spans[id], node.radius, node.radiusParam, node.animatedParams,
+          computeSubtreeSig(node.input),
+        ];
+        break;
+      case "border":
+        payload = [
+          "border", node.reference, spans[id], node.color, node.colorParam, node.width, node.widthParam, node.animatedParams,
+          computeSubtreeSig(node.input),
+        ];
+        break;
+      case "shadow":
+        payload = [
+          "shadow", node.reference, spans[id],
+          node.color, node.colorParam, node.opacity, node.opacityParam, node.opacityScale,
+          node.offset, node.offsetParam, node.offsetXParam, node.offsetYParam,
+          node.blur, node.blurParam, node.outset, node.animatedParams,
+          computeSubtreeSig(node.input),
+        ];
+        break;
+      case "dissolve":
+        payload = [
+          "dissolve", node.reference, spans[id], node.easing, node.durationSeconds, node.progressControl,
+          computeSubtreeSig(node.outgoing), computeSubtreeSig(node.incoming),
+        ];
         break;
       case "path-mask":
         payload = [
@@ -453,7 +508,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     root: nextRoot,
     nodes: prunedNodes,
     usesBackdropBlend,
-    canRenderDirectToScreen: !usesBackdropBlend && !hasHtmlLeaf,
+    canRenderDirectToScreen: !usesBackdropBlend && !hasHtmlLeaf && !hasCanvasLeaf,
     subtreeSignatures,
   };
 }

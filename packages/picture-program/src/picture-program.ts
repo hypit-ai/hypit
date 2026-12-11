@@ -3,16 +3,24 @@ import { pictureNeedsColorSpaceTransform, type MediaResource, type PictureInterp
 import { assertExactTemporalValue, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   assertHtmlPictureAnimatedParams,
+  assertHtmlPictureBlurProgram,
+  assertHtmlPictureBorderProgram,
+  assertHtmlPictureDissolveProgram,
   assertHtmlPicturePathMaskProgram,
   assertHtmlPictureShaderProgram,
+  assertHtmlPictureShadowProgram,
   assertHtmlPictureSpatialProgram,
   assertHtmlPictureTemporalProgram,
   joinPictureTemporalMode,
   shaderUsesTimeUniforms,
   type HtmlPictureAnimatedTrack,
   type HtmlPictureBlendMode,
+  type HtmlPictureBlurProgram,
+  type HtmlPictureBorderProgram,
+  type HtmlPictureDissolveProgram,
   type HtmlPicturePathMaskProgram,
   type HtmlPictureShaderProgram,
+  type HtmlPictureShadowProgram,
   type HtmlPictureSpatialProgram,
   type HtmlPictureTemporalProgram,
   type PictureCompositorDocument,
@@ -21,6 +29,7 @@ import {
   type PictureNodeTemporalMode,
 } from "./gpu-compositor.js";
 import { assertHtmlLut3d, packHtmlLut3d, type HtmlLut3d } from "./lut3d.js";
+import { parseWgslParamsLayout } from "./wgsl-params.js";
 import { optimizePictureGraph } from "./optimize-graph.js";
 import { assertHtmlProgram, htmlArtifactUrl, recordHtmlProgramSuccessor } from "./program.js";
 import type { HtmlPictureReconstruction } from "./reconstruction.js";
@@ -69,6 +78,13 @@ export type HtmlPictureElement =
       readonly matte: HtmlPictureElement;
       readonly mode?: "alpha" | "luma";
       readonly invert?: boolean;
+      readonly feather?: number;
+      readonly featherParam?: string;
+      readonly opacity?: number;
+      readonly opacityParam?: string;
+      readonly opacityScale?: number;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     })
   | (HtmlRasterPicture & {
       readonly kind: "alpha-mix";
@@ -76,6 +92,38 @@ export type HtmlPictureElement =
       readonly matte: HtmlPictureElement;
       readonly mode?: "alpha" | "luma";
       readonly invert?: boolean;
+      readonly feather?: number;
+      readonly featherParam?: string;
+      readonly opacity?: number;
+      readonly opacityParam?: string;
+      readonly opacityScale?: number;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+    })
+  | (HtmlPictureElementBase & {
+      readonly kind: "blur";
+      readonly content: HtmlPictureElement;
+      readonly blur: HtmlPictureBlurProgram;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+    })
+  | (HtmlPictureElementBase & {
+      readonly kind: "border";
+      readonly content: HtmlPictureElement;
+      readonly border: HtmlPictureBorderProgram;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+    })
+  | (HtmlPictureElementBase & {
+      readonly kind: "shadow";
+      readonly content: HtmlPictureElement;
+      readonly shadow: HtmlPictureShadowProgram;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
+    })
+  | (HtmlPictureElementBase & {
+      readonly kind: "dissolve";
+      readonly outgoing: HtmlPictureElement;
+      readonly incoming: HtmlPictureElement;
+      readonly dissolve: HtmlPictureDissolveProgram;
+      readonly controlPositions?: Readonly<Record<string, readonly (ExactTemporalValue | null)[]>>;
     })
   | (HtmlPictureElementBase & {
       readonly kind: "path-mask";
@@ -487,17 +535,77 @@ export function computeHtmlPictureSegments(input: {
       }
       if (node.kind === "alpha-mask") {
         temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
-        activeParts.push(["alpha-mask", nodeId, node.reference, node.mode, node.invert]);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push([
+          "alpha-mask", nodeId, node.reference, node.mode, node.invert,
+          node.feather, node.featherParam, node.opacity, node.opacityParam, node.opacityScale, node.animatedParams, controlKeys,
+        ]);
         visit(node.content);
         visit(node.matte);
         return;
       }
       if (node.kind === "alpha-mix") {
         temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
-        activeParts.push(["alpha-mix", nodeId, node.reference, node.mode, node.invert]);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push([
+          "alpha-mix", nodeId, node.reference, node.mode, node.invert,
+          node.feather, node.featherParam, node.opacity, node.opacityParam, node.opacityScale, node.animatedParams, controlKeys,
+        ]);
         visit(node.content);
         visit(node.effect);
         visit(node.matte);
+        return;
+      }
+      if (node.kind === "blur") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push(["blur", nodeId, node.reference, node.radius, node.radiusParam, node.animatedParams, controlKeys]);
+        visit(node.input);
+        return;
+      }
+      if (node.kind === "border") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push(["border", nodeId, node.reference, node.color, node.colorParam, node.width, node.widthParam, node.animatedParams, controlKeys]);
+        visit(node.input);
+        return;
+      }
+      if (node.kind === "shadow") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push([
+          "shadow", nodeId, node.reference,
+          node.color, node.colorParam, node.opacity, node.opacityParam, node.opacityScale,
+          node.offset, node.offsetParam, node.offsetXParam, node.offsetYParam,
+          node.blur, node.blurParam, node.outset, node.animatedParams, controlKeys,
+        ]);
+        visit(node.input);
+        return;
+      }
+      if (node.kind === "dissolve") {
+        temporal = joinPictureTemporalMode(temporal, node.contract.temporal);
+        const controlKeys = node.controls === undefined ? undefined
+          : Object.fromEntries(Object.entries(node.controls).map(([k, idx]) => [
+            k, motionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => doc.controlPlans[idx]?.[f]).key,
+          ]));
+        activeParts.push(["dissolve", nodeId, node.reference, node.easing, node.durationSeconds, node.progressControl, controlKeys]);
+        visit(node.outgoing);
+        visit(node.incoming);
         return;
       }
       if (node.kind === "path-mask") {
@@ -636,7 +744,9 @@ function collectArtifacts(root: HtmlPictureElement): {
     if (element.kind === "box") element.children.forEach(visit);
     else if (element.kind === "alpha-mask") { visit(element.content); visit(element.matte); }
     else if (element.kind === "alpha-mix") { visit(element.content); visit(element.effect); visit(element.matte); }
-    else if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") visit(element.content);
+    else if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal"
+      || element.kind === "blur" || element.kind === "border" || element.kind === "shadow") visit(element.content);
+    else if (element.kind === "dissolve") { visit(element.outgoing); visit(element.incoming); }
     else if (element.kind === "shader") {
       for (const dependency of element.dependencies ?? []) {
         add(dependency.resource, element.spans, dependency.kind === "picture" ? dependency.picture : undefined);
@@ -730,7 +840,11 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
         && [raster.width, raster.height].every(value => Number.isSafeInteger(value) && value > 0),
       `HTML Picture ${element.id} raster extent is invalid.`);
       validate(element.content);
-      if (element.kind === "alpha-mask" || element.kind === "alpha-mix") validate(element.matte);
+      if (element.kind === "alpha-mask" || element.kind === "alpha-mix") {
+        validate(element.matte);
+        assertHtmlPictureAnimatedParams(element.animatedParams, `HTML Picture ${element.id} animatedParams`);
+        validateControls(element.id, element.controlPositions);
+      }
       if (element.kind === "alpha-mix") validate(element.effect);
       if (element.kind === "rgb-transfer") {
         const { transfer, evaluate, controlPositions, animatedParams } = element;
@@ -757,6 +871,23 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
     } else if (element.kind === "temporal") {
       assertHtmlPictureTemporalProgram(element.temporal);
       validate(element.content);
+    } else if (element.kind === "blur") {
+      assertHtmlPictureBlurProgram(element.blur, `HTML Picture ${element.id} blur`);
+      validate(element.content);
+      validateControls(element.id, element.controlPositions);
+    } else if (element.kind === "border") {
+      assertHtmlPictureBorderProgram(element.border, `HTML Picture ${element.id} border`);
+      validate(element.content);
+      validateControls(element.id, element.controlPositions);
+    } else if (element.kind === "shadow") {
+      assertHtmlPictureShadowProgram(element.shadow, `HTML Picture ${element.id} shadow`);
+      validate(element.content);
+      validateControls(element.id, element.controlPositions);
+    } else if (element.kind === "dissolve") {
+      assertHtmlPictureDissolveProgram(element.dissolve, `HTML Picture ${element.id} dissolve`);
+      validate(element.outgoing);
+      validate(element.incoming);
+      validateControls(element.id, element.controlPositions);
     } else if (element.kind === "shader") {
       assertHtmlPictureShaderProgram(element.shader);
       element.inputs.forEach(entry => validate(entry.element));
@@ -947,14 +1078,23 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
     if (element.kind === "alpha-mask") {
       const content = render(element.content);
       const matte = render(element.matte);
+      const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode = hasEntries(element.animatedParams) ? "pure" : "static";
       compositorNodes[domId] = {
         kind: "alpha-mask",
         content: resolveElementDomId(element.content.id),
         matte: resolveElementDomId(element.matte.id),
         ...(element.mode !== undefined ? { mode: element.mode } : {}),
         ...(element.invert ? { invert: true } : {}),
+        ...(element.feather !== undefined ? { feather: element.feather } : {}),
+        ...(element.featherParam !== undefined ? { featherParam: element.featherParam } : {}),
+        ...(element.opacity !== undefined ? { opacity: element.opacity } : {}),
+        ...(element.opacityParam !== undefined ? { opacityParam: element.opacityParam } : {}),
+        ...(element.opacityScale !== undefined ? { opacityScale: element.opacityScale } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        ...(element.animatedParams !== undefined ? { animatedParams: element.animatedParams } : {}),
         reference,
-        contract: { temporal: "static" },
+        contract: { temporal },
       };
       return `<div ${common}>${content}${matte}</div>`;
     }
@@ -962,6 +1102,8 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       const content = render(element.content);
       const effect = render(element.effect);
       const matte = render(element.matte);
+      const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode = hasEntries(element.animatedParams) ? "pure" : "static";
       compositorNodes[domId] = {
         kind: "alpha-mix",
         content: resolveElementDomId(element.content.id),
@@ -969,10 +1111,94 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
         matte: resolveElementDomId(element.matte.id),
         ...(element.mode !== undefined ? { mode: element.mode } : {}),
         ...(element.invert ? { invert: true } : {}),
+        ...(element.feather !== undefined ? { feather: element.feather } : {}),
+        ...(element.featherParam !== undefined ? { featherParam: element.featherParam } : {}),
+        ...(element.opacity !== undefined ? { opacity: element.opacity } : {}),
+        ...(element.opacityParam !== undefined ? { opacityParam: element.opacityParam } : {}),
+        ...(element.opacityScale !== undefined ? { opacityScale: element.opacityScale } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        ...(element.animatedParams !== undefined ? { animatedParams: element.animatedParams } : {}),
         reference,
-        contract: { temporal: "static" },
+        contract: { temporal },
       };
       return `<div ${common}>${content}${effect}${matte}</div>`;
+    }
+    if (element.kind === "blur") {
+      const content = render(element.content);
+      const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode = hasEntries(element.blur.animatedParams) ? "pure" : "static";
+      compositorNodes[domId] = {
+        kind: "blur",
+        input: resolveElementDomId(element.content.id),
+        radius: element.blur.radius,
+        ...(element.blur.radiusParam !== undefined ? { radiusParam: element.blur.radiusParam } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        ...(element.blur.animatedParams !== undefined ? { animatedParams: element.blur.animatedParams } : {}),
+        reference,
+        contract: { temporal },
+      };
+      return `<div ${common}>${content}</div>`;
+    }
+    if (element.kind === "border") {
+      const content = render(element.content);
+      const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode = hasEntries(element.border.animatedParams) ? "pure" : "static";
+      compositorNodes[domId] = {
+        kind: "border",
+        input: resolveElementDomId(element.content.id),
+        color: element.border.color,
+        ...(element.border.colorParam !== undefined ? { colorParam: element.border.colorParam } : {}),
+        width: element.border.width,
+        ...(element.border.widthParam !== undefined ? { widthParam: element.border.widthParam } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        ...(element.border.animatedParams !== undefined ? { animatedParams: element.border.animatedParams } : {}),
+        reference,
+        contract: { temporal },
+      };
+      return `<div ${common}>${content}</div>`;
+    }
+    if (element.kind === "shadow") {
+      const content = render(element.content);
+      const controls = internControls(element.controlPositions);
+      const temporal: PictureNodeTemporalMode = hasEntries(element.shadow.animatedParams) ? "pure" : "static";
+      compositorNodes[domId] = {
+        kind: "shadow",
+        input: resolveElementDomId(element.content.id),
+        color: element.shadow.color,
+        ...(element.shadow.colorParam !== undefined ? { colorParam: element.shadow.colorParam } : {}),
+        opacity: element.shadow.opacity,
+        ...(element.shadow.opacityParam !== undefined ? { opacityParam: element.shadow.opacityParam } : {}),
+        ...(element.shadow.opacityScale !== undefined ? { opacityScale: element.shadow.opacityScale } : {}),
+        offset: element.shadow.offset,
+        ...(element.shadow.offsetParam !== undefined ? { offsetParam: element.shadow.offsetParam } : {}),
+        ...(element.shadow.offsetXParam !== undefined ? { offsetXParam: element.shadow.offsetXParam } : {}),
+        ...(element.shadow.offsetYParam !== undefined ? { offsetYParam: element.shadow.offsetYParam } : {}),
+        blur: element.shadow.blur,
+        ...(element.shadow.blurParam !== undefined ? { blurParam: element.shadow.blurParam } : {}),
+        ...(element.shadow.outset !== undefined ? { outset: element.shadow.outset } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        ...(element.shadow.animatedParams !== undefined ? { animatedParams: element.shadow.animatedParams } : {}),
+        reference,
+        contract: { temporal },
+      };
+      return `<div ${common}>${content}</div>`;
+    }
+    if (element.kind === "dissolve") {
+      const outgoing = render(element.outgoing);
+      const incoming = render(element.incoming);
+      const controls = internControls(element.controlPositions);
+      compositorNodes[domId] = {
+        kind: "dissolve",
+        outgoing: resolveElementDomId(element.outgoing.id),
+        incoming: resolveElementDomId(element.incoming.id),
+        ...(element.dissolve.easing !== undefined ? { easing: element.dissolve.easing } : {}),
+        durationSeconds: element.dissolve.durationSeconds,
+        ...(element.dissolve.progressControl !== undefined ? { progressControl: element.dissolve.progressControl } : {}),
+        ...(controls !== undefined ? { controls } : {}),
+        reference,
+        contract: { temporal: "pure" },
+      };
+      return `<div ${common}>${outgoing}${incoming}</div>`;
     }
     if (element.kind === "path-mask") {
       const pm = element.pathMask;
@@ -1229,10 +1455,12 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
     (acc, node) => joinPictureTemporalMode(acc, node.contract.temporal),
     "static",
   );
+  const shaderSources = [...shaders.keys()];
   const rawCompositor: PictureCompositorDocument = {
     root: rootId,
     nodes: compositorNodes,
-    shaders: [...shaders.keys()],
+    shaders: shaderSources,
+    shaderLayouts: shaderSources.map((src, idx) => parseWgslParamsLayout(src, `shader-${idx}`)),
     evaluators: [...evaluators.keys()],
     temporal: initialTemporal,
   };
@@ -1287,7 +1515,9 @@ function elementChildren(element: HtmlPictureElement): readonly HtmlPictureEleme
   if (element.kind === "box") return element.children;
   if (element.kind === "alpha-mask") return [element.content, element.matte];
   if (element.kind === "alpha-mix") return [element.content, element.effect, element.matte];
-  if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") return [element.content];
+  if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal"
+    || element.kind === "blur" || element.kind === "border" || element.kind === "shadow") return [element.content];
+  if (element.kind === "dissolve") return [element.outgoing, element.incoming];
   if (element.kind === "shader") return element.inputs.map(entry => entry.element);
   if (element.kind === "canvas") return (element.inputs ?? []).map(entry => entry.element);
   return [];
@@ -1303,7 +1533,9 @@ function ownElement(element: HtmlPictureElement): HtmlPictureElement {
     children: [],
   });
   if (element.kind === "box") return { ...element, children: element.children.map(placeholder) };
-  if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal") return { ...element, content: placeholder(element.content) };
+  if (element.kind === "rgb-transfer" || element.kind === "spatial" || element.kind === "temporal"
+    || element.kind === "blur" || element.kind === "border" || element.kind === "shadow") return { ...element, content: placeholder(element.content) };
+  if (element.kind === "dissolve") return { ...element, outgoing: placeholder(element.outgoing), incoming: placeholder(element.incoming) };
   if (element.kind === "shader") return { ...element, inputs: element.inputs.map(entry => ({ ...entry, element: placeholder(entry.element) })) };
   if (element.kind === "canvas" && element.inputs !== undefined) {
     return { ...element, inputs: element.inputs.map(entry => ({ ...entry, element: placeholder(entry.element) })) };
@@ -1411,7 +1643,7 @@ export class HtmlPictureCompilation {
     const compiled: { element: HtmlPictureElement; previous: HtmlPictureElement; fragment: HtmlProgram }[] = [];
     for (const [id, element] of replacements) {
       const record = this.#elements.get(id);
-      if (record === undefined || !["box", "program", "canvas", "rgb-transfer", "spatial", "temporal", "shader"].includes(element.kind)
+      if (record === undefined || !["box", "program", "canvas", "rgb-transfer", "spatial", "temporal", "blur", "border", "shadow", "dissolve", "shader"].includes(element.kind)
         || record.element.kind !== element.kind
         || JSON.stringify(elementChildren(record.element).map(child => child.id)) !== JSON.stringify(elementChildren(element).map(child => child.id))) return this.#reset(input);
       if (element.kind === "program" && record.element.kind === "program"
@@ -1436,6 +1668,17 @@ export class HtmlPictureCompilation {
       if (element.kind === "path-mask" && record.element.kind === "path-mask"
         && (element.controlPositions !== record.element.controlPositions
           || JSON.stringify(element.pathMask) !== JSON.stringify(record.element.pathMask))) return this.#reset(input);
+      if (element.kind === "blur" && record.element.kind === "blur"
+        && (element.controlPositions !== record.element.controlPositions
+          || JSON.stringify(element.blur.animatedParams) !== JSON.stringify(record.element.blur.animatedParams))) return this.#reset(input);
+      if (element.kind === "border" && record.element.kind === "border"
+        && (element.controlPositions !== record.element.controlPositions
+          || JSON.stringify(element.border.animatedParams) !== JSON.stringify(record.element.border.animatedParams))) return this.#reset(input);
+      if (element.kind === "shadow" && record.element.kind === "shadow"
+        && (element.controlPositions !== record.element.controlPositions
+          || JSON.stringify(element.shadow.animatedParams) !== JSON.stringify(record.element.shadow.animatedParams))) return this.#reset(input);
+      if (element.kind === "dissolve" && record.element.kind === "dissolve"
+        && element.controlPositions !== record.element.controlPositions) return this.#reset(input);
       if (element.kind === "shader" && record.element.kind === "shader"
         && (element.shader.evaluate !== record.element.shader.evaluate
           || element.controlPositions !== record.element.controlPositions
@@ -1486,6 +1729,26 @@ export class HtmlPictureCompilation {
             ...(priorComp.evaluate === undefined ? {} : { evaluate: priorComp.evaluate }),
             ...(priorComp.controls === undefined ? {} : { controls: priorComp.controls }),
           };
+        }
+      } else if (element.kind === "blur" && compNode.kind === "blur") {
+        const priorComp = this.#rawCompositor.nodes[id];
+        if (priorComp?.kind === "blur" && priorComp.controls !== undefined) {
+          compNode = { ...compNode, controls: priorComp.controls };
+        }
+      } else if (element.kind === "border" && compNode.kind === "border") {
+        const priorComp = this.#rawCompositor.nodes[id];
+        if (priorComp?.kind === "border" && priorComp.controls !== undefined) {
+          compNode = { ...compNode, controls: priorComp.controls };
+        }
+      } else if (element.kind === "shadow" && compNode.kind === "shadow") {
+        const priorComp = this.#rawCompositor.nodes[id];
+        if (priorComp?.kind === "shadow" && priorComp.controls !== undefined) {
+          compNode = { ...compNode, controls: priorComp.controls };
+        }
+      } else if (element.kind === "dissolve" && compNode.kind === "dissolve") {
+        const priorComp = this.#rawCompositor.nodes[id];
+        if (priorComp?.kind === "dissolve" && priorComp.controls !== undefined) {
+          compNode = { ...compNode, controls: priorComp.controls };
         }
       } else if (element.kind === "shader" && compNode.kind === "shader") {
         const priorComp = this.#rawCompositor.nodes[id];

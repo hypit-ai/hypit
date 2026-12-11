@@ -6,6 +6,7 @@ import {
   type HtmlPictureSpatialState,
 } from "./picture-space.js";
 import type { PictureTemporalSemantics } from "./types.js";
+import { parseWgslParamsLayout, wgslShaderUsesTimeUniforms, type WgslParamsLayout } from "./wgsl-params.js";
 
 /** Authoritative execution-time classification for any Picture compositor node or segment. */
 export type PictureNodeTemporalMode = "static" | "pure" | "sequential";
@@ -37,16 +38,9 @@ export function joinPictureTemporalMode(
   return TEMPORAL_RANK[left] >= TEMPORAL_RANK[right] ? left : right;
 }
 
-const GLSL_COMMENT_RE = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/gu;
-const GLSL_TIME_UNIFORM_RE = /\b(?:u_time|u_frame|u_source_time)\b/u;
-
-/** True when any GLSL pass references a time-varying built-in uniform (`u_time`, `u_frame`, or `u_source_time`). */
+/** True when any WGSL pass references a time-varying built-in uniform (`b.u_time`, `b.u_frame`, or `b.u_source_time`). */
 export function shaderUsesTimeUniforms(passes: readonly { readonly fragment: string }[]): boolean {
-  for (const pass of passes) {
-    const stripped = pass.fragment.replace(GLSL_COMMENT_RE, " ");
-    if (GLSL_TIME_UNIFORM_RE.test(stripped)) return true;
-  }
-  return false;
+  return wgslShaderUsesTimeUniforms(passes);
 }
 
 export type HtmlPictureBlendMode =
@@ -226,9 +220,9 @@ export type HtmlPictureSpatialProgram = {
 
 export type HtmlPictureShaderPass = {
   readonly id: string;
-  /** GLSL ES 3.00 fragment shader source (without `#version 300 es` header). */
+  /** WGSL fragment shader source defining `@fragment fn main(in: FullOut) -> @location(0) vec4<f32>` (and optional `struct Params`). */
   readonly fragment: string;
-  /** Maps GLSL sampler2D uniform names to upstream input names ("signal", "outgoing", "incoming", or prior pass id). */
+  /** Maps WGSL `texture_2d<f32>` binding names to upstream input names ("signal", "outgoing", "incoming", or prior pass id). */
   readonly inputs: Readonly<Record<string, string>>;
   /** Optional resolution scale factor relative to upstream density (e.g. 0.5 for downsampled blur). */
   readonly scale?: number;
@@ -247,6 +241,55 @@ export type HtmlPictureShaderProgram = {
   readonly evaluate?: string;
   readonly data?: unknown;
   readonly spatial?: HtmlPictureSpatialEffect;
+};
+
+export type HtmlPictureBlurProgram = {
+  readonly radius: number;
+  readonly radiusParam?: string;
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+};
+
+export type HtmlPictureBorderProgram = {
+  readonly color: readonly [number, number, number];
+  readonly colorParam?: string;
+  readonly width: number;
+  readonly widthParam?: string;
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+};
+
+export type HtmlPictureShadowProgram = {
+  readonly color: readonly [number, number, number];
+  readonly colorParam?: string;
+  readonly opacity: number;
+  readonly opacityParam?: string;
+  readonly opacityScale?: number;
+  readonly offset: readonly [number, number];
+  readonly offsetParam?: string;
+  readonly offsetXParam?: string;
+  readonly offsetYParam?: string;
+  readonly blur: number;
+  readonly blurParam?: string;
+  readonly outset?: HtmlPictureOutset;
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+};
+
+export type HtmlPictureMediaMatteProgram = {
+  readonly mode?: "alpha" | "luma";
+  readonly invert?: boolean;
+  readonly feather?: number;
+  readonly featherParam?: string;
+  readonly opacity?: number;
+  readonly opacityParam?: string;
+  readonly opacityScale?: number;
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+};
+
+export type HtmlPictureDissolveEasing = "linear" | "ease-in" | "ease-out" | "ease-in-out";
+
+export type HtmlPictureDissolveProgram = {
+  readonly easing?: HtmlPictureDissolveEasing;
+  readonly durationSeconds: number;
+  readonly progressControl?: string;
 };
 
 export type HtmlPictureTemporalProgram = {
@@ -315,6 +358,13 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly matte: string;
       readonly mode?: "alpha" | "luma";
       readonly invert?: boolean;
+      readonly feather?: number;
+      readonly featherParam?: string;
+      readonly opacity?: number;
+      readonly opacityParam?: string;
+      readonly opacityScale?: number;
+      readonly controls?: Readonly<Record<string, number>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     }
   | {
       readonly kind: "alpha-mix";
@@ -323,6 +373,58 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly matte: string;
       readonly mode?: "alpha" | "luma";
       readonly invert?: boolean;
+      readonly feather?: number;
+      readonly featherParam?: string;
+      readonly opacity?: number;
+      readonly opacityParam?: string;
+      readonly opacityScale?: number;
+      readonly controls?: Readonly<Record<string, number>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+    }
+  | {
+      readonly kind: "blur";
+      readonly input: string;
+      readonly radius: number;
+      readonly radiusParam?: string;
+      readonly controls?: Readonly<Record<string, number>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+    }
+  | {
+      readonly kind: "border";
+      readonly input: string;
+      readonly color: readonly [number, number, number];
+      readonly colorParam?: string;
+      readonly width: number;
+      readonly widthParam?: string;
+      readonly controls?: Readonly<Record<string, number>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+    }
+  | {
+      readonly kind: "shadow";
+      readonly input: string;
+      readonly color: readonly [number, number, number];
+      readonly colorParam?: string;
+      readonly opacity: number;
+      readonly opacityParam?: string;
+      readonly opacityScale?: number;
+      readonly offset: readonly [number, number];
+      readonly offsetParam?: string;
+      readonly offsetXParam?: string;
+      readonly offsetYParam?: string;
+      readonly blur: number;
+      readonly blurParam?: string;
+      readonly outset?: HtmlPictureOutset;
+      readonly controls?: Readonly<Record<string, number>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+    }
+  | {
+      readonly kind: "dissolve";
+      readonly outgoing: string;
+      readonly incoming: string;
+      readonly easing?: HtmlPictureDissolveEasing;
+      readonly durationSeconds: number;
+      readonly progressControl?: string;
+      readonly controls?: Readonly<Record<string, number>>;
     }
   | {
       readonly kind: "path-mask";
@@ -383,12 +485,14 @@ export type PictureCompositorDocument = {
   readonly root: string;
   readonly nodes: Readonly<Record<string, PictureCompositorNode>>;
   readonly shaders: readonly string[];
+  /** Pre-computed WGSL uniform layouts aligned 1:1 with `shaders` (null when a pass declares no `struct Params`). */
+  readonly shaderLayouts?: readonly (WgslParamsLayout | null)[];
   readonly evaluators: readonly string[];
   /** Highest temporal execution dependency across the compiled compositor DAG. */
   readonly temporal: PictureNodeTemporalMode;
   /** True when any reachable node requires reading the destination backdrop (non-normal blendMode). */
   readonly usesBackdropBlend?: boolean;
-  /** True when the compositor DAG can render directly to the presentation framebuffer without a root FBO blit. */
+  /** True when the compositor DAG can render directly to the swapchain canvas without an offscreen root surface blit. */
   readonly canRenderDirectToScreen?: boolean;
   /** Deterministic content-addressed structural signatures per reachable node (for subtree caching & checkpoints). */
   readonly subtreeSignatures?: Readonly<Record<string, string>>;
@@ -657,8 +761,9 @@ export function assertHtmlPictureShaderProgram(value: HtmlPictureShaderProgram):
     }
     seen.add(pass.id);
     if (typeof pass.fragment !== "string" || pass.fragment.trim().length === 0) {
-      throw new Error(`Picture shader pass ${pass.id} requires GLSL fragment source.`);
+      throw new Error(`Picture shader pass ${pass.id} requires WGSL fragment source.`);
     }
+    parseWgslParamsLayout(pass.fragment, `Picture shader pass ${pass.id}`);
     if (pass.inputs === null || typeof pass.inputs !== "object" || Array.isArray(pass.inputs)
       || Object.values(pass.inputs).some(v => typeof v !== "string" || v.length === 0)) {
       throw new Error(`Picture shader pass ${pass.id} inputs are invalid.`);
@@ -707,5 +812,117 @@ export function assertHtmlPictureTemporalProgram(value: HtmlPictureTemporalProgr
       || !value.weights.some(w => w > 0)) {
       throw new Error("Picture temporal weights must match samples length with nonnegative finite values.");
     }
+  }
+}
+
+function assertRgbTuple(value: unknown, label: string): void {
+  if (!Array.isArray(value) || value.length !== 3 || !value.every(n => typeof n === "number" && Number.isFinite(n))) {
+    throw new Error(`${label} must be a finite [r, g, b] color.`);
+  }
+}
+
+export function assertHtmlPictureBlurProgram(value: HtmlPictureBlurProgram, label = "Picture blur"): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  if (typeof value.radius !== "number" || !Number.isFinite(value.radius) || value.radius < 0) {
+    throw new Error(`${label}.radius must be finite and non-negative.`);
+  }
+  assertHtmlPictureAnimatedParams(value.animatedParams, `${label} animatedParams`);
+  if (value.radiusParam !== undefined && value.animatedParams?.[value.radiusParam] === undefined) {
+    throw new Error(`${label}.radiusParam references undeclared param ${value.radiusParam}.`);
+  }
+}
+
+export function assertHtmlPictureBorderProgram(value: HtmlPictureBorderProgram, label = "Picture border"): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  assertRgbTuple(value.color, `${label}.color`);
+  if (typeof value.width !== "number" || !Number.isFinite(value.width) || value.width < 0) {
+    throw new Error(`${label}.width must be finite and non-negative.`);
+  }
+  assertHtmlPictureAnimatedParams(value.animatedParams, `${label} animatedParams`);
+  if (value.colorParam !== undefined && value.animatedParams?.[value.colorParam] === undefined) {
+    throw new Error(`${label}.colorParam references undeclared param ${value.colorParam}.`);
+  }
+  if (value.widthParam !== undefined && value.animatedParams?.[value.widthParam] === undefined) {
+    throw new Error(`${label}.widthParam references undeclared param ${value.widthParam}.`);
+  }
+}
+
+export function assertHtmlPictureShadowProgram(value: HtmlPictureShadowProgram, label = "Picture shadow"): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  assertRgbTuple(value.color, `${label}.color`);
+  if (typeof value.opacity !== "number" || !Number.isFinite(value.opacity) || value.opacity < 0 || value.opacity > 1) {
+    throw new Error(`${label}.opacity must lie in [0, 1].`);
+  }
+  if (!Array.isArray(value.offset) || value.offset.length !== 2 || !value.offset.every(n => typeof n === "number" && Number.isFinite(n))) {
+    throw new Error(`${label}.offset must be a finite [x, y] pair.`);
+  }
+  if (typeof value.blur !== "number" || !Number.isFinite(value.blur) || value.blur < 0) {
+    throw new Error(`${label}.blur must be finite and non-negative.`);
+  }
+  if (value.outset !== undefined) assertHtmlPictureOutset(value.outset, `${label} outset`);
+  assertHtmlPictureAnimatedParams(value.animatedParams, `${label} animatedParams`);
+  if (value.colorParam !== undefined && value.animatedParams?.[value.colorParam] === undefined) {
+    throw new Error(`${label}.colorParam references undeclared param ${value.colorParam}.`);
+  }
+  if (value.opacityParam !== undefined && value.animatedParams?.[value.opacityParam] === undefined) {
+    throw new Error(`${label}.opacityParam references undeclared param ${value.opacityParam}.`);
+  }
+  if (value.opacityScale !== undefined && (typeof value.opacityScale !== "number" || !Number.isFinite(value.opacityScale))) {
+    throw new Error(`${label}.opacityScale must be finite.`);
+  }
+  for (const key of ["offsetParam", "offsetXParam", "offsetYParam", "blurParam"] as const) {
+    const param = value[key];
+    if (param !== undefined && value.animatedParams?.[param] === undefined) {
+      throw new Error(`${label}.${key} references undeclared param ${param}.`);
+    }
+  }
+}
+
+export function assertHtmlPictureMediaMatteProgram(value: HtmlPictureMediaMatteProgram, label = "Picture media-matte"): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  if (value.mode !== undefined && value.mode !== "alpha" && value.mode !== "luma") {
+    throw new Error(`${label}.mode must be alpha or luma.`);
+  }
+  if (value.invert !== undefined && typeof value.invert !== "boolean") {
+    throw new Error(`${label}.invert must be boolean.`);
+  }
+  if (value.feather !== undefined && (typeof value.feather !== "number" || !Number.isFinite(value.feather) || value.feather < 0)) {
+    throw new Error(`${label}.feather must be finite and non-negative.`);
+  }
+  if (value.opacity !== undefined && (typeof value.opacity !== "number" || !Number.isFinite(value.opacity) || value.opacity < 0 || value.opacity > 1)) {
+    throw new Error(`${label}.opacity must lie in [0, 1].`);
+  }
+  if (value.opacityScale !== undefined && (typeof value.opacityScale !== "number" || !Number.isFinite(value.opacityScale))) {
+    throw new Error(`${label}.opacityScale must be finite.`);
+  }
+  assertHtmlPictureAnimatedParams(value.animatedParams, `${label} animatedParams`);
+  if (value.featherParam !== undefined && value.animatedParams?.[value.featherParam] === undefined) {
+    throw new Error(`${label}.featherParam references undeclared param ${value.featherParam}.`);
+  }
+  if (value.opacityParam !== undefined && value.animatedParams?.[value.opacityParam] === undefined) {
+    throw new Error(`${label}.opacityParam references undeclared param ${value.opacityParam}.`);
+  }
+}
+
+export function assertHtmlPictureDissolveProgram(value: HtmlPictureDissolveProgram, label = "Picture dissolve"): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  if (value.easing !== undefined && !["linear", "ease-in", "ease-out", "ease-in-out"].includes(value.easing)) {
+    throw new Error(`${label}.easing is invalid.`);
+  }
+  if (typeof value.durationSeconds !== "number" || !Number.isFinite(value.durationSeconds) || value.durationSeconds <= 0) {
+    throw new Error(`${label}.durationSeconds must be finite and positive.`);
+  }
+  if (value.progressControl !== undefined && (typeof value.progressControl !== "string" || value.progressControl.length === 0)) {
+    throw new Error(`${label}.progressControl must be a non-empty string.`);
   }
 }
