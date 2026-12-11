@@ -7,8 +7,9 @@ import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } fr
 import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import type { NleStudioTimelineDrop } from "@hypit/nle/session/protocol";
-import { labelWidth, locateTimelineDrop, rulerHeight, timelineOrigin, snapTimelineEdges, timelineFrameAt, timelineItemLabel, timelineSnapBoundaries, timelineSnapPixels,
+import { labelWidth, rulerHeight, timelineOrigin, snapTimelineEdges, timelineFrameAt, timelineItemLabel, timelineSnapBoundaries, timelineSnapPixels,
   timelineSnapReleasePixels, type TimelineSnap } from "./timelineGeometry.js";
+import { locateDropInLayout, type TimelineLayout } from "./timeline-layout.js";
 
 export type ItemDropIntent = Pick<NleStudioTimelineDrop, "anchor" | "items" | "delta" | "alignment" | "target">;
 export type ItemDropContinuation = { readonly start: ExactTemporalValue; readonly followAnchorTrack: boolean };
@@ -41,17 +42,39 @@ export type ItemGestureState = {
   readonly intent?: ItemDropIntent;
 };
 
-function copyFilmstrip(element: HTMLElement, clip: DOMRect): HTMLCanvasElement | undefined {
-  const source = element.querySelector<HTMLCanvasElement>(element.hasAttribute("data-pending-clip-id") ? "canvas" : "canvas.nle-clip-filmstrip");
-  if (source === null || source.width === 0 || source.height === 0) return;
-  const bounds = source.getBoundingClientRect();
-  if (bounds.width === 0 || bounds.height === 0) return;
+function cloneCanvasPicture(source: HTMLCanvasElement): HTMLCanvasElement | undefined {
+  if (source.width === 0 || source.height === 0) return;
   const canvas = document.createElement("canvas");
   canvas.width = source.width;
   canvas.height = source.height;
   canvas.getContext("2d")?.drawImage(source, 0, 0);
-  Object.assign(canvas.style, { position: "absolute", left: `${bounds.left - clip.left - element.clientLeft}px`,
-    top: `${bounds.top - clip.top - element.clientTop}px`, width: `${bounds.width}px`, height: `${bounds.height}px` });
+  canvas.style.cssText = source.style.cssText;
+  return canvas;
+}
+
+function copyFilmstripFromTimelineCanvas(viewport: HTMLElement, clip: DOMRect): HTMLCanvasElement | undefined {
+  const source = viewport.querySelector<HTMLCanvasElement>("canvas.nle-timeline-canvas");
+  if (source === null || source.width === 0 || source.height === 0) return;
+  const sourceRect = source.getBoundingClientRect();
+  if (sourceRect.width === 0 || sourceRect.height === 0) return;
+  const dprX = source.width / sourceRect.width;
+  const dprY = source.height / sourceRect.height;
+  const sx = Math.max(0, Math.round((clip.left + 1 - sourceRect.left) * dprX));
+  const sy = Math.max(0, Math.round((clip.top + 1 - sourceRect.top) * dprY));
+  const sw = Math.min(source.width - sx, Math.round(Math.max(0, clip.width - 2) * dprX));
+  const sh = Math.min(source.height - sy, Math.round(Math.max(0, clip.height - 2) * dprY));
+  if (sw <= 0 || sh <= 0) return;
+  const canvas = document.createElement("canvas");
+  canvas.width = sw;
+  canvas.height = sh;
+  canvas.getContext("2d")?.drawImage(source, sx, sy, sw, sh, 0, 0, sw, sh);
+  Object.assign(canvas.style, {
+    position: "absolute",
+    left: "0px",
+    top: "0px",
+    width: `${sw / dprX}px`,
+    height: `${sh / dprY}px`,
+  });
   return canvas;
 }
 
@@ -78,9 +101,10 @@ const emptyMoving = new Set<string>();
 const emptyFloating: readonly FloatingItem[] = [];
 
 /** Session-local pointer feedback. The operation resolves destinations after release. */
-export function useItemGesture({ scene, scroller, pixels, frame, playheadTime, snap, frameGrid, busy, editVersion, selection, onSelect, onMove }: {
+export function useItemGesture({ scene, scroller, getLayout, pixels, frame, playheadTime, snap, frameGrid, busy, editVersion, selection, onSelect, onMove }: {
   readonly scene: NleTimelineScene;
   readonly scroller: RefObject<HTMLDivElement | null>;
+  readonly getLayout: () => TimelineLayout;
   readonly pixels: number;
   readonly frame: number;
   readonly playheadTime: ExactTemporalValue;
@@ -115,7 +139,7 @@ export function useItemGesture({ scene, scroller, pixels, frame, playheadTime, s
       return map;
     })();
 
-  const start = (event: PointerEvent<HTMLElement>, item: NleTimelineSceneItem, track: NleTimelineSceneTrack) => {
+  const start = (event: PointerEvent<HTMLElement>, item: NleTimelineSceneItem, track: NleTimelineSceneTrack, fromPending = false) => {
     const viewport = scroller.current;
     if (!viewport || busy || event.button !== 0 || !event.isPrimary || track.locked) return;
     event.preventDefault();
@@ -137,17 +161,32 @@ export function useItemGesture({ scene, scroller, pixels, frame, playheadTime, s
     }
 
     cancel.current(); onSelect(seeds);
-    const handle = event.currentTarget;
-    const fromPending = handle.hasAttribute("data-pending-clip-id");
-    const capture = fromPending ? viewport : handle;
+    const capture = viewport;
     const startX = event.clientX, startY = event.clientY;
-    const pointerStart = timelineFrameAt(viewport, viewport.getBoundingClientRect(), startX, pixels);
-    const origins = new Map(Array.from(viewport.querySelectorAll<HTMLElement>("[data-clip-id]"))
-      .filter(element => ids.has(element.dataset.clipId!))
-      .map(element => [element.dataset.clipId!, { element, bounds: element.getBoundingClientRect() }] as const));
-    for (const element of Array.from(viewport.parentElement?.querySelectorAll<HTMLElement>("[data-pending-clip-id]") ?? [])) {
-      const id = element.dataset.pendingClipId!;
-      if (ids.has(id)) origins.set(id, { element, bounds: element.getBoundingClientRect() });
+    const initialBounds = viewport.getBoundingClientRect();
+    const pointerStart = timelineFrameAt(viewport, initialBounds, startX, pixels);
+    const initialLayout = getLayout();
+    const origins = new Map<string, { readonly picture?: HTMLCanvasElement | undefined; readonly bounds: DOMRect }>();
+    for (const id of ids) {
+      const pendingItem = pendingItems.get(id);
+      if (pendingItem !== undefined) {
+        origins.set(id, {
+          picture: pendingItem.picture,
+          bounds: DOMRect.fromRect({ x: pendingItem.left, y: pendingItem.top, width: pendingItem.width, height: pendingItem.height }),
+        });
+        continue;
+      }
+      const layoutClip = initialLayout.clipById.get(id);
+      if (layoutClip !== undefined) {
+        origins.set(id, {
+          bounds: DOMRect.fromRect({
+            x: initialBounds.left + layoutClip.rect.left - viewport.scrollLeft,
+            y: initialBounds.top + layoutClip.rect.top - viewport.scrollTop,
+            width: layoutClip.rect.width,
+            height: layoutClip.rect.height,
+          }),
+        });
+      }
     }
     const authoredTime = createTimelineTimeIndex(scene, [playheadTime]);
     const pendingTimes = new Map<number, ExactTemporalValue>();
@@ -180,7 +219,23 @@ export function useItemGesture({ scene, scroller, pixels, frame, playheadTime, s
       if (!active) return;
       const movedVertically = Math.abs(pointer.y - startY) > 8;
       followAnchorTrack = fromPending && !movedVertically;
-      const location = locateTimelineDrop(viewport, pointer, { edge });
+      const bounds = viewport.getBoundingClientRect();
+      const layoutNow = getLayout();
+      const dropLoc = locateDropInLayout(
+        {
+          viewport: {
+            left: viewport.scrollLeft,
+            top: viewport.scrollTop,
+            width: Math.max(0, viewport.clientWidth - labelWidth),
+            height: viewport.clientHeight,
+          },
+          tracks: layoutNow.tracks,
+        },
+        pointer.x - bounds.left,
+        pointer.y - bounds.top,
+        { edge },
+      );
+      const location = { ...dropLoc, bounds };
       edge = location.edge;
       const lane = movedVertically ? scene.tracks.find(candidate => candidate.id === location.track) : track;
       const before = location.gap?.before;
@@ -227,7 +282,11 @@ export function useItemGesture({ scene, scroller, pixels, frame, playheadTime, s
         const { id } = member.item;
         const origin = origins.get(id);
         if (origin === undefined) return [];
-        if (!pictures.has(id)) pictures.set(id, copyFilmstrip(origin.element, origin.bounds));
+        if (!pictures.has(id)) {
+          pictures.set(id, origin.picture !== undefined
+            ? cloneCanvasPicture(origin.picture)
+            : copyFilmstripFromTimelineCanvas(viewport, origin.bounds));
+        }
         const picture = pictures.get(id);
         return [{ id, title: timelineItemLabel(member.item, member.track.role), role: member.track.role,
           left: location.bounds.left + timelineOrigin
