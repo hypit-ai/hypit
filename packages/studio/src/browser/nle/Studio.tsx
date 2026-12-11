@@ -109,6 +109,7 @@ import { mediaDragSource, transitionCuts, type MediaDrop, type TimelinePlacement
 import { useEditorPosition } from "./useEditorPosition.js";
 import { ExportVideo } from "./ExportVideo.js";
 import { studioIcons } from "./studio-icons.js";
+import { blurActiveButtonOutsideOverlay, isLibraryGridTarget, isNleShortcutBlocked, releasePointerControlFocus } from "./shortcuts.js";
 import { getActiveLocale, subscribeActiveLocale } from "../shared/i18n.js";
 import { nleT, useNleT, type NleMessageKey } from "./i18n.js";
 
@@ -1103,8 +1104,24 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       if (!activeRef.current || busyRef.current) return;
       keyboard.current(event);
     };
+    const releaseOnClick = (event: MouseEvent) => {
+      if (!activeRef.current || event.detail === 0) return;
+      releasePointerControlFocus(event.target);
+    };
+    const releaseOnPointerUp = (event: PointerEvent) => {
+      if (!activeRef.current) return;
+      if (event.target instanceof HTMLInputElement && event.target.type === "range") {
+        releasePointerControlFocus(event.target);
+      }
+    };
     window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    document.addEventListener("click", releaseOnClick);
+    document.addEventListener("pointerup", releaseOnPointerUp);
+    return () => {
+      window.removeEventListener("keydown", key);
+      document.removeEventListener("click", releaseOnClick);
+      document.removeEventListener("pointerup", releaseOnPointerUp);
+    };
   }, []);
 
   const activeItems = useMemo(() => {
@@ -2126,9 +2143,7 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
   };
   const split = (items: readonly string[], position: number) => place({ ...operationContext, kind: "timeline.split", items, at: editTime(position) });
   keyboard.current = event => {
-    if (event.defaultPrevented
-      || (event.target as Element | null)?.closest("input:not([type=range]),textarea,select,[contenteditable=true],[role=combobox]")
-      || document.querySelector("[role=menu],[role=dialog],[role=listbox]")) return;
+    if (isNleShortcutBlocked(event)) return;
     if (event.key === "Escape") {
       if (event.repeat) return;
       if (reviewing) {
@@ -2163,7 +2178,8 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       }
       return;
     }
-    if (source !== undefined || (event.target as Element | null)?.closest("input,.library-grid")) return;
+    if (source !== undefined) return;
+    const inLibraryGrid = isLibraryGridTarget(event.target);
     if (event.metaKey || event.ctrlKey) {
       if (reviewing) {
         if (!event.altKey && !event.repeat && event.code === "KeyZ" && reviewState.kind !== "review" && reviewState.marks.length > 0) {
@@ -2182,24 +2198,31 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
       }
       if (event.altKey || event.repeat) return;
       if (event.code === "KeyS") event.preventDefault();
-      if (event.code === "KeyA") {
-        event.preventDefault(); select(editableSelection(scene, scene.tracks.flatMap(track => track.items.map(item => item.id))));
-      } else if (event.code === "KeyZ") {
+      if (event.code === "KeyZ") {
         event.preventDefault();
         const direction = event.shiftKey ? "redo" : "undo";
         if (canReplay(direction)) replay(direction);
-      } else if (event.code === "KeyB") {
+      } else if (!inLibraryGrid && event.code === "KeyA") {
+        event.preventDefault(); select(editableSelection(scene, scene.tracks.flatMap(track => track.items.map(item => item.id))));
+      } else if (!inLibraryGrid && event.code === "KeyB") {
         event.preventDefault();
         const items = selectionAtFrame(scene, selection, frame);
         if (items.length > 0 && items.every(item => item.affordances.split)) split(items.map(item => item.id), frame);
-      } else if (event.code === "KeyG") {
+      } else if (!inLibraryGrid && event.code === "KeyG") {
         event.preventDefault();
         editGroup(selection, event.shiftKey ? "unlink" : "link");
       }
       return;
     }
     if (event.altKey) return;
-    if (reviewing && !event.repeat && !(event.target as Element | null)?.closest("button")) {
+    if (event.code === "Space") {
+      event.preventDefault();
+      blurActiveButtonOutsideOverlay();
+      if (!event.repeat) togglePlayback();
+      return;
+    }
+    if (inLibraryGrid) return;
+    if (reviewing && !event.repeat) {
       if (event.code === "KeyV") { event.preventDefault(); handleSelectReviewTool("select"); return; }
       if (event.code === "KeyB" && playbackEnd > 0 && !review.busy) { event.preventDefault(); handleSelectReviewTool(activeReviewTool === "path" ? "select" : "path"); return; }
       if (event.code === "KeyR" && playbackEnd > 0 && !review.busy) { event.preventDefault(); handleSelectReviewTool(activeReviewTool === "box" ? "select" : "box"); return; }
@@ -2210,9 +2233,6 @@ export function Studio({ mode = "timeline", onModeChange, active = true }: Studi
         reviewComposerRef.current?.focus({ preventScroll: true });
         return;
       }
-    }
-    if (event.code === "Space" && !(event.target as Element | null)?.closest("button")) {
-      event.preventDefault(); if (!event.repeat) togglePlayback();
     }
     if (["ArrowLeft", "ArrowRight", "Home", "End", "ArrowUp", "ArrowDown"].includes(event.key)) {
       event.preventDefault();

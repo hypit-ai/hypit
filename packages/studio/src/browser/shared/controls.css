@@ -16,9 +16,13 @@
 }
 :where(button:disabled) { cursor: default; opacity: .45; }
 
-:where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
+:where(a:not(.button), input, select, textarea, summary, [tabindex]:not(button, a.button)):focus-visible {
   outline: 1px solid var(--control-focus);
   outline-offset: 2px;
+}
+
+:where(button, a.button):is(:focus, :focus-visible) {
+  outline: none;
 }
 
 :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"], [type="color"]), select, textarea) {
