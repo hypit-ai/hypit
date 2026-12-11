@@ -20,7 +20,7 @@ import {
   type RenderedVisual,
 } from "@hypit/picture-program";
 import type { HtmlVideoEncoder, HtmlVideoExecutionTimings, HtmlVideoFormat } from "@hypit/picture-program/video";
-import { CaptureConcurrency, captureBatches, htmlWorkerPlan } from "./concurrency.js";
+import { CaptureConcurrency, captureBatches, htmlWorkerPlan, parallelWebCodecsBudget } from "./concurrency.js";
 import {
   concatBinaryFiles,
   concatMp4SegmentsLosslessly,
@@ -33,7 +33,6 @@ import {
   buildLocalH264EncoderArgs,
   buildLocalVideoFormatEncoderArgs,
   computeH264TargetBitrate,
-  parallelWebCodecsBudget,
   probeLocalVideoEncoder,
   type GpuRendererInfo,
 } from "./hardware.js";
@@ -1027,11 +1026,33 @@ async function executeParallelWebCodecsExport(input: {
     readonly res: WebCodecsChunkResult;
   };
   const results = new Array<ChunkEntry | undefined>(chunks.length);
-  // Contiguous-range FSS work-stealing deques: each lane pops sequentially from its own head
-  // (largest FSS chunk first, preserving VideoDecoder locality with zero seek resets on balanced
-  // timelines) and steals the smallest tail chunk from the peer with the most remaining frames.
+  // Contiguous-range FSS work-stealing deques with graceful sibling lane retirement:
+  // each lane pops sequentially from its own head (preserving VideoDecoder locality) and steals
+  // the smallest tail chunk from the peer with the most remaining frames. If a sibling lane (> 0)
+  // hits a real driver/encoder session limit or runtime error, it returns its unfinished chunk
+  // and exits cleanly so surviving lanes finish the export without restarting.
   const laneHead = lanes.map(lane => lane.head);
   const laneTail = lanes.map(lane => lane.tail);
+  const returnedChunks: number[] = [];
+  let inFlightChunks = 0;
+  let survivingLanes = activeWorkerCount;
+  let retiredAny = false;
+  let softwareFallback = false;
+  let observedHardwareEncoder: boolean | undefined;
+  const waiters = new Set<() => void>();
+  const wakeAll = (): void => {
+    for (const wake of waiters) wake();
+    waiters.clear();
+  };
+  const waitForUpdate = (): Promise<void> => new Promise<void>((resolve) => {
+    const onWake = (): void => {
+      signal.removeEventListener("abort", onWake);
+      waiters.delete(onWake);
+      resolve();
+    };
+    waiters.add(onWake);
+    signal.addEventListener("abort", onWake, { once: true });
+  });
   const remainingFramesInLane = (lane: number): number => {
     let frames = 0;
     for (let i = laneHead[lane]!; i < laneTail[lane]!; i += 1) {
@@ -1041,6 +1062,7 @@ async function executeParallelWebCodecsExport(input: {
     return frames;
   };
   const hasRemainingChunks = (): boolean => {
+    if (returnedChunks.length > 0) return true;
     for (let w = 0; w < activeWorkerCount; w += 1) {
       if (laneHead[w]! < laneTail[w]!) return true;
     }
@@ -1051,6 +1073,9 @@ async function executeParallelWebCodecsExport(input: {
       const idx = laneHead[lane]!;
       laneHead[lane] = idx + 1;
       return idx;
+    }
+    if (returnedChunks.length > 0) {
+      return returnedChunks.pop()!;
     }
     let victim = -1;
     let bestRemainingFrames = 0;
@@ -1066,6 +1091,17 @@ async function executeParallelWebCodecsExport(input: {
     laneTail[victim] = idx;
     return idx;
   };
+  const retireSibling = async (failedIndex?: number): Promise<void> => {
+    if (failedIndex !== undefined) {
+      perChunkCompleted[failedIndex] = 0;
+      reportProgress();
+      await rm(join(tmpDir, `chunk-${failedIndex}.h264`), { force: true }).catch(() => undefined);
+      returnedChunks.push(failedIndex);
+    }
+    retiredAny = true;
+    survivingLanes = Math.max(1, survivingLanes - 1);
+    wakeAll();
+  };
 
   const runWorkStealingLane = async (
     lane: number,
@@ -1075,7 +1111,13 @@ async function executeParallelWebCodecsExport(input: {
     while (true) {
       signal.throwIfAborted();
       const index = claimNextChunk(lane);
-      if (index === undefined) break;
+      if (index === undefined) {
+        if (lane === 0 && inFlightChunks > 0) {
+          await waitForUpdate();
+          continue;
+        }
+        break;
+      }
       const chunk = chunks[index]!;
       const h264Path = join(tmpDir, `chunk-${index}.h264`);
       const chunkRequest: HtmlRasterRequest = { ...request, range: chunk };
@@ -1086,18 +1128,35 @@ async function executeParallelWebCodecsExport(input: {
           reportProgress();
         },
       };
-      const res = await runWebCodecsExportChunk({
-        worker: laneWorker,
-        request: chunkRequest,
-        staged: laneStage,
-        destination: h264Path,
-        rawH264Destination: h264Path,
-        options: chunkOptions,
-        signal,
-      });
-      perChunkCompleted[index] = chunk.endFrameExclusive - chunk.startFrame;
-      reportProgress();
-      results[index] = { chunk, h264Path, res };
+      inFlightChunks += 1;
+      try {
+        const res = await runWebCodecsExportChunk({
+          worker: laneWorker,
+          request: chunkRequest,
+          staged: laneStage,
+          destination: h264Path,
+          rawH264Destination: h264Path,
+          options: chunkOptions,
+          signal,
+        });
+        if (lane > 0 && observedHardwareEncoder === true && !res.detail.hardwareEncoder) {
+          await retireSibling(index);
+          return;
+        }
+        if (lane === 0 && observedHardwareEncoder === undefined) {
+          observedHardwareEncoder = res.detail.hardwareEncoder;
+        }
+        perChunkCompleted[index] = chunk.endFrameExclusive - chunk.startFrame;
+        reportProgress();
+        results[index] = { chunk, h264Path, res };
+      } catch (error) {
+        if (lane === 0 || signal.aborted) throw error;
+        await retireSibling(index);
+        return;
+      } finally {
+        inFlightChunks -= 1;
+        wakeAll();
+      }
     }
   };
 
@@ -1105,6 +1164,11 @@ async function executeParallelWebCodecsExport(input: {
     if (canUseWarmForZero) {
       await options.warmWorker!.run(request.program, signal, async ({ worker, stage }) => {
         if (worker.gpuInfo !== undefined) options.onGpuObserved?.(worker.gpuInfo);
+        if (worker.gpuInfo?.hardwareAccelerated === false && typeof options.parallelWebCodecs !== "number") {
+          options.warmWorker?.recordParallelCeiling(1);
+          softwareFallback = true;
+          return;
+        }
         if (activeWorkerCount > 1 && worker.openSibling !== undefined) {
           await stage.syncDocument?.();
         }
@@ -1114,28 +1178,33 @@ async function executeParallelWebCodecsExport(input: {
             return;
           }
           if (!hasRemainingChunks()) return;
-          if (worker.openSibling !== undefined) {
-            const sibling = await worker.openSibling({
-              url: stage.url,
-              width: request.program.canvas.width,
-              height: request.program.canvas.height,
-              selection: [range],
-              signal,
-            });
-            try {
-              await runWorkStealingLane(lane, sibling, stage);
-            } finally {
-              await sibling.close().catch(() => undefined);
-            }
-          } else {
-            await staged(request.program, [range], options, async (files) => {
-              const extraWorker = await backend.createWorker({ ...request, range }, files, { ...options, signal });
+          try {
+            if (worker.openSibling !== undefined) {
+              const sibling = await worker.openSibling({
+                url: stage.url,
+                width: request.program.canvas.width,
+                height: request.program.canvas.height,
+                selection: [range],
+                signal,
+              });
               try {
-                await runWorkStealingLane(lane, extraWorker, files);
+                await runWorkStealingLane(lane, sibling, stage);
               } finally {
-                await extraWorker.close().catch(() => undefined);
+                await sibling.close().catch(() => undefined);
               }
-            });
+            } else {
+              await staged(request.program, [range], options, async (files) => {
+                const extraWorker = await backend.createWorker({ ...request, range }, files, { ...options, signal });
+                try {
+                  await runWorkStealingLane(lane, extraWorker, files);
+                } finally {
+                  await extraWorker.close().catch(() => undefined);
+                }
+              });
+            }
+          } catch (error) {
+            if (signal.aborted) throw error;
+            await retireSibling();
           }
         }));
       });
@@ -1144,38 +1213,52 @@ async function executeParallelWebCodecsExport(input: {
         const primaryWorker = await backend.createWorker({ ...request, range }, files, { ...options, signal });
         if (primaryWorker.gpuInfo !== undefined) options.onGpuObserved?.(primaryWorker.gpuInfo);
         try {
+          if (primaryWorker.gpuInfo?.hardwareAccelerated === false && typeof options.parallelWebCodecs !== "number") {
+            softwareFallback = true;
+            return;
+          }
           await Promise.all(Array.from({ length: activeWorkerCount }, async (_, lane) => {
             if (lane === 0) {
               await runWorkStealingLane(lane, primaryWorker, files);
               return;
             }
             if (!hasRemainingChunks()) return;
-            if (primaryWorker.openSibling !== undefined) {
-              const sibling = await primaryWorker.openSibling({
-                url: files.url,
-                width: request.program.canvas.width,
-                height: request.program.canvas.height,
-                selection: [range],
-                signal,
-              });
-              try {
-                await runWorkStealingLane(lane, sibling, files);
-              } finally {
-                await sibling.close().catch(() => undefined);
+            try {
+              if (primaryWorker.openSibling !== undefined) {
+                const sibling = await primaryWorker.openSibling({
+                  url: files.url,
+                  width: request.program.canvas.width,
+                  height: request.program.canvas.height,
+                  selection: [range],
+                  signal,
+                });
+                try {
+                  await runWorkStealingLane(lane, sibling, files);
+                } finally {
+                  await sibling.close().catch(() => undefined);
+                }
+              } else {
+                const extraWorker = await backend.createWorker({ ...request, range }, files, { ...options, signal });
+                try {
+                  await runWorkStealingLane(lane, extraWorker, files);
+                } finally {
+                  await extraWorker.close().catch(() => undefined);
+                }
               }
-            } else {
-              const extraWorker = await backend.createWorker({ ...request, range }, files, { ...options, signal });
-              try {
-                await runWorkStealingLane(lane, extraWorker, files);
-              } finally {
-                await extraWorker.close().catch(() => undefined);
-              }
+            } catch (error) {
+              if (signal.aborted) throw error;
+              await retireSibling();
             }
           }));
         } finally {
           await primaryWorker.close().catch(() => undefined);
         }
       });
+    }
+
+    if (softwareFallback) return undefined;
+    if (retiredAny && !signal.aborted) {
+      options.warmWorker?.recordParallelCeiling(survivingLanes);
     }
 
     // Verify all parallel chunks emitted homogeneous H.264 codec & colorimetry before Annex-B splice.
@@ -1226,7 +1309,7 @@ async function executeParallelWebCodecsExport(input: {
           frames: entry.chunk.endFrameExclusive - entry.chunk.startFrame,
           ...(entry.res.detail.timings === undefined ? {} : { timings: entry.res.detail.timings }),
         })),
-        { subtreeCacheHits, parallelWorkers: activeWorkerCount },
+        { subtreeCacheHits, parallelWorkers: survivingLanes },
       ),
     });
     const info = await stat(destination);
@@ -1346,15 +1429,17 @@ export async function renderHtmlVisualLocally(input: {
   const rangeFrames = range.endFrameExclusive - range.startFrame;
   const programFps = effectiveRequest.program.frameRate.numerator / effectiveRequest.program.frameRate.denominator;
   const gopFrames = Math.max(1, Math.round(programFps * 2));
-  const observedGpuRenderer = baseOptions.warmWorker?.gpuInfo?.renderer;
+  const observedGpu = baseOptions.warmWorker?.gpuInfo;
   const parallelBudget = parallelWebCodecsBudget({
     ...(baseOptions.parallelWebCodecs === undefined ? {} : { requested: baseOptions.parallelWebCodecs }),
-    ...(observedGpuRenderer === undefined ? {} : { gpuRenderer: observedGpuRenderer }),
-    canvasPixels: effectiveRequest.program.canvas.width * effectiveRequest.program.canvas.height,
+    ...(observedGpu === undefined ? {} : { hardwareAccelerated: observedGpu.hardwareAccelerated }),
+    ...(baseOptions.warmWorker?.learnedParallelCeiling === undefined
+      ? {}
+      : { learnedCeiling: baseOptions.warmWorker.learnedParallelCeiling }),
   });
-  // Parallelize whenever the span covers at least 3 closed GOPs so sibling BrowserContext
-  // cold-start is amortized and FSS work-stealing has tail slack (or >= 4 frames on explicit override).
-  const minParallelFrames = typeof baseOptions.parallelWebCodecs === "number" ? 4 : Math.max(3 * gopFrames, 144);
+  // Parallelize whenever the span covers at least 3 closed GOPs (or >= 4 frames on explicit override);
+  // planWorkStealingGopLanes bounds active lanes to min(budget, totalGops).
+  const minParallelFrames = typeof baseOptions.parallelWebCodecs === "number" ? 4 : gopFrames * 3;
   if (
     format === "mp4"
     && alpha !== "straight"
