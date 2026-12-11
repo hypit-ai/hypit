@@ -101,7 +101,12 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
     return ["--use-gl=angle", "--use-angle=metal", ...base];
   }
   if (process.platform === "win32") {
-    return ["--use-gl=angle", "--use-angle=d3d11", ...base];
+    return [
+      "--use-gl=angle",
+      "--use-angle=d3d11",
+      "--enable-features=D3D12VideoEncodeAccelerator",
+      ...base,
+    ];
   }
   return [
     "--enable-features=VaapiVideoDecoder,VaapiVideoEncoder,Vulkan",
