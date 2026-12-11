@@ -1,0 +1,651 @@
+/* Styles used only by the local Studio showcase. */
+.hypit-showcase {
+  --home-title: 22px;
+  --home-display: 30px;
+  --home-heading: 15px;
+  --home-nav: 12.5px;
+  --home-body: var(--font-size-body);
+  --home-caption: var(--font-size-caption);
+
+  /* ── Format rows: one row of 16:9 posters, never wraps ──────────────────── */
+  .home-video-scroller {
+    position: relative;
+    min-width: 0;
+  }
+  /* One scrolling track. The format row runs larger than the project row above it:
+     three posters even at full width, two once the shell narrows; anything past the
+     last visible card stays off-screen behind the fade and arrow. */
+  .home-video-scroller { container: video-row / inline-size; }
+  .home-video-row {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 12px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .home-video-row::-webkit-scrollbar { display: none; }
+
+  .home-video-card {
+    /* Just under three across, so the row always peeks its next cut and keeps the paging affordance. */
+    flex: 0 0 calc((100% - 24px) / 2.8);
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    scroll-snap-align: start;
+    position: relative;
+  }
+  @container video-row (max-width: 760px) {
+    .home-video-card { flex: 0 0 calc((100% - 12px) / 2); }
+  }
+
+  /* The caption row carries the title and, on hover, the Recreate pill at the card's right edge.
+     The pill keeps its slot while hidden so nothing shifts when it appears. */
+  .home-video-caption {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .home-video-caption .home-video-title {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .home-video-recreate {
+    flex: 0 0 auto;
+    /* Same pill as the portrait tiles, only narrowed to share the line with the title. */
+    min-width: 104px;
+    padding: 10px 24px;
+    border: 0;
+    border-radius: 6px;
+    background: #fff;
+    color: #0a0a0b;
+    font-size: 14px;
+    font-weight: 500;
+    letter-spacing: -.01em;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 1px 6px rgba(0, 0, 0, .3);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateX(4px);
+    transition: opacity .16s ease, transform .16s ease, background-color .16s ease;
+  }
+  .home-video-card:hover .home-video-recreate,
+  .home-video-card:focus-within .home-video-recreate,
+  .home-template-grid .home-curation-card:is(:hover, :focus-within) .home-video-recreate {
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+  }
+  .home-video-recreate:hover { background: #ecebe9; }
+  /* Touch devices never hover, so the button simply stays there. */
+  @media (hover: none) {
+    .home-video-recreate { opacity: 1; pointer-events: auto; transform: none; }
+  }
+
+  .home-video-poster {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    padding: 0;
+    border: 1px solid var(--studio-border);
+    border-radius: 6px;
+    overflow: hidden;
+    background: #0d0d0d;
+    transition: border-color .15s ease;
+  }
+  .home-video-poster:hover { border-color: var(--studio-border-strong); }
+  .home-video-poster .curation-svg { display: block; width: 100%; height: 100%; }
+  .home-video-still {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .home-video-frame {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+  }
+  .home-video-dither {
+    position: absolute;
+    pointer-events: none;
+  }
+  .home-video-player {
+    display: block;
+    width: 100%;
+    height: 100%;
+    aspect-ratio: 16 / 9;
+    border: 1px solid var(--studio-border);
+    border-radius: 6px;
+    background: #0d0d0d;
+    object-fit: contain;
+  }
+  .home-video-placeholder {
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(120% 90% at 30% 20%, rgba(222, 59, 103, .16), transparent 60%),
+      #0d0d0d;
+  }
+  .home-video-title {
+    overflow: hidden;
+    font-size: calc(var(--font-size-body) * 1.296);
+    font-weight: 300;
+    letter-spacing: -.005em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--studio-text);
+  }
+
+  /* Right-edge scroll affordance: the row fades out under an arrow button. */
+  .home-video-fade {
+    position: absolute;
+    inset: 0 -1px 0 auto;
+    width: 96px;
+    pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--studio-bg) 78%);
+  }
+  .home-row-arrow {
+    position: absolute;
+    top: 50%;
+    right: 8px;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    transform: translateY(-50%);
+    border: 1px solid var(--studio-border);
+    border-radius: 999px;
+    background: var(--studio-surface);
+    color: var(--studio-text-2);
+    box-shadow: var(--studio-shadow);
+    transition: color .14s ease, border-color .14s ease;
+  }
+  .home-row-arrow:hover { color: var(--studio-text); border-color: var(--studio-border-strong); }
+
+  /* ── Trending verticals: portrait cuts with channel and counts under each ── */
+  .home-verticals {
+    margin-top: 2px;
+    /* Extra air under the stats line so the curated shelf below does not crowd it. */
+    margin-bottom: 22px;
+  }
+  .home-vertical-scroller {
+    position: relative;
+    container: vertical-row / inline-size;
+    min-width: 0;
+  }
+  .home-vertical-row {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 12px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    scroll-snap-type: x proximity;
+  }
+  .home-vertical-row::-webkit-scrollbar { display: none; }
+  .home-vertical-card {
+    /* One portrait column; every card in a shelf shares this width. */
+    --slot: calc((100% - 48px) / 5);
+    flex: 0 0 var(--slot);
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    scroll-snap-align: start;
+  }
+  @container vertical-row (min-width: 1320px) {
+    .home-vertical-card { --slot: calc((100% - 72px) / 7); }
+  }
+  /* While portraits still run past the right edge, soften the cut so the shelf reads as scrollable. */
+  .home-vertical-scroller.is-right .home-vertical-row {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent 100%);
+  }
+  @container vertical-row (max-width: 1024px) {
+    .home-vertical-card { --slot: calc((100% - 36px) / 4); }
+  }
+  @container vertical-row (max-width: 760px) {
+    .home-vertical-card { --slot: calc((100% - 24px) / 3); }
+  }
+  @container vertical-row (max-width: 480px) {
+    .home-vertical-card { --slot: calc((100% - 12px) / 2); }
+  }
+  .home-vertical-thumb {
+    display: block;
+    position: relative;
+    width: 100%;
+    aspect-ratio: 9 / 16;
+    padding: 0;
+    border: 1px solid var(--studio-border);
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--studio-surface);
+    cursor: pointer;
+    transition: border-color .15s ease;
+  }
+  .home-vertical-stage {
+    position: relative;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  /* The scrim and the Recreate pill arrive together on hover, so the pill never sits on raw footage. */
+  /* Covers the whole tile, densest at the bottom where the pill sits. */
+  .home-vertical-scrim {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .16s ease;
+    background: linear-gradient(to top, rgba(0, 0, 0, .74) 0%, rgba(0, 0, 0, .26) 44%, rgba(0, 0, 0, 0) 78%);
+  }
+  .home-vertical-recreate {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    z-index: 2;
+    /* Sized against the tile: most of its width, a quarter as tall. */
+    width: 82%;
+    padding: 10px 0;
+    border: 0;
+    border-radius: 6px;
+    background: #fff;
+    color: #0a0a0b;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1;
+    text-align: center;
+    cursor: pointer;
+    box-shadow: 0 1px 6px rgba(0, 0, 0, .35);
+    opacity: 0;
+    pointer-events: none;
+    transform: translate(-50%, 4px);
+    transition: opacity .16s ease, transform .16s ease, background-color .16s ease;
+  }
+  .home-vertical-card:hover .home-vertical-scrim,
+  .home-vertical-card:focus-within .home-vertical-scrim {
+    opacity: 1;
+  }
+  .home-vertical-card:hover .home-vertical-recreate,
+  .home-vertical-card:focus-within .home-vertical-recreate {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate(-50%, 0);
+  }
+  .home-vertical-recreate:hover { background: #ecebe9; }
+  /* Touch devices never hover, so the pill and its scrim simply stay there. */
+  @media (hover: none) {
+    .home-vertical-scrim { opacity: 1; }
+    .home-vertical-recreate { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+  }
+  .home-vertical-video {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center;
+    pointer-events: none;
+  }
+  .home-vertical-thumb:hover { border-color: var(--studio-border-strong); }
+  .home-vertical-title {
+    margin-top: 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-body);
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--studio-text);
+  }
+  .home-vertical-channel {
+    margin-top: 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-body);
+    line-height: 1.4;
+    color: var(--studio-text-2);
+  }
+
+  .home-community {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-top: 34px;
+  }
+  .home-community-head,
+  .home-video-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .home-community-head h3,
+  .home-video-head h3 {
+    margin: 0;
+    font-size: var(--home-title);
+    font-weight: 500;
+    letter-spacing: -.01em;
+    line-height: 1.1;
+    color: var(--studio-text);
+  }
+  /* The way out of a shelf: same mono caption voice as the rest of the chrome. */
+  .home-section-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--studio-text-2);
+    font-family: var(--font-mono);
+    font-size: var(--home-caption);
+    letter-spacing: .06em;
+    cursor: pointer;
+    transition: color .14s ease;
+  }
+  .home-section-more:hover { color: var(--studio-text); }
+  .home-section-more-arrow { display: block; transition: transform .14s ease; }
+  .home-section-more:hover .home-section-more-arrow { transform: translateX(2px); }
+  .home-community-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1.9fr) minmax(260px, 1fr);
+    gap: 26px;
+    align-items: stretch;
+  }
+  @container home-grid (max-width: 760px) {
+    .home-community-body { grid-template-columns: minmax(0, 1fr); }
+  }
+
+  /* Promo card in the dead space right of the list. It only exists when the
+     shell is wide enough to have that space, so it is hidden by default. */
+  .home-community-promo {
+    display: none;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 18px;
+    border-radius: 12px;
+    background: #08080a;
+    text-align: center;
+  }
+  .home-community-promo::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='30'%3E%3Ctext x='0' y='8.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E:.:.:.:.:.:.:.:%3C/text%3E%3Ctext x='0' y='18.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E.-.:.:.:.:.:.:.:%3C/text%3E%3Ctext x='0' y='28.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E%2A:.:.:.:.:.:.:.:%3C/text%3E%3C/svg%3E");
+    background-size: 56px 30px;
+    opacity: .35;
+    pointer-events: none;
+    -webkit-mask-image: radial-gradient(120% 130% at 50% 115%, #000 0%, transparent 72%);
+    mask-image: radial-gradient(120% 130% at 50% 115%, #000 0%, transparent 72%);
+  }
+  .home-community-promo::after {
+    content: "";
+    position: absolute;
+    inset: 34% -10% -46% -10%;
+    z-index: 0;
+    pointer-events: none;
+    background: radial-gradient(50% 60% at 50% 100%, color-mix(in srgb, #FEA6C1 55%, transparent), transparent 70%);
+    filter: blur(26px);
+  }
+  .home-community-promo > * { position: relative; z-index: 1; }
+  .home-community-promo-title {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: var(--home-display);
+    font-weight: 700;
+    line-height: 1.06;
+    letter-spacing: -.02em;
+    color: #fff;
+  }
+  .home-community-promo-sub {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -.01em;
+    color: #fff;
+  }
+  .home-community-promo-sub mark {
+    padding: 1px 7px;
+    border-radius: 6px;
+    background: #FEA6C1;
+    color: #08080a;
+  }
+  .home-community-promo-cta {
+    margin-top: 4px;
+    height: 34px;
+    padding: 0 18px;
+    border: 0;
+    border-radius: 9px;
+    background: #fff;
+    color: #141416;
+    font-family: inherit;
+    font-size: var(--home-body);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  @container home-grid (min-width: 1320px) {
+    .home-community-body {
+      grid-template-columns: minmax(0, 1.9fr) minmax(250px, .9fr) minmax(0, 1.1fr);
+    }
+    .home-community-promo { display: flex; }
+  }
+
+  .home-community-feature {
+    position: relative;
+    min-height: 320px;
+    overflow: hidden;
+    border-radius: 12px;
+    background: #0f0f11;
+  }
+  /* The shared dither frame is 16:9 by default; here it fills the feature card. */
+  .home-community-feature .home-video-frame {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    aspect-ratio: auto;
+  }
+  .home-community-feature .home-video-player {
+    height: 100%;
+    aspect-ratio: auto;
+    border: 0;
+    border-radius: 0;
+    object-fit: cover;
+  }
+  .home-community-side {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .home-community-list {
+    flex: 1;
+    display: grid;
+    grid-auto-rows: 1fr;
+    min-height: 0;
+  }
+  /* Rows select which clip takes the big screen. */
+  .home-community-row {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    min-height: 0;
+    padding: 10px;
+    border: 0;
+    border-top: 1px solid var(--studio-border);
+    /* Square rows, so the divider between two clips is a straight line. */
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color .2s ease;
+  }
+  .home-community-row:first-child { border-top: 0; }
+  .home-community-row:hover { background: transparent; }
+  /* Same character bands as the template cards: one at the top-left corner,
+     one at the bottom-right, squared off and fading into the middle. */
+  .home-community-row::before,
+  .home-community-row::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    opacity: 0;
+    pointer-events: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='30'%3E%3Ctext x='0' y='8.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E:.:.:.:.:.:.:.:%3C/text%3E%3Ctext x='0' y='18.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E.-.:.:.:.:.:.:.:%3C/text%3E%3Ctext x='0' y='28.2' font-family='ui-monospace,SFMono-Regular,Menlo,monospace' font-size='8.5' fill='%23FEA6C1' fill-opacity='.9' textLength='55' lengthAdjust='spacing'%3E%2A:.:.:.:.:.:.:.:%3C/text%3E%3C/svg%3E");
+    background-repeat: repeat;
+    background-size: 56px 30px;
+    transition: opacity .24s ease;
+  }
+  .home-community-row::before {
+    -webkit-mask-image: linear-gradient(to right, #000 0 74px, transparent 152px),
+                        linear-gradient(to bottom, #000 0 16px, transparent 46px);
+    mask-image: linear-gradient(to right, #000 0 74px, transparent 152px),
+                linear-gradient(to bottom, #000 0 16px, transparent 46px);
+    -webkit-mask-composite: source-in;
+    mask-composite: intersect;
+  }
+  .home-community-row::after {
+    -webkit-mask-image: linear-gradient(to left, #000 0 74px, transparent 152px),
+                        linear-gradient(to top, #000 0 16px, transparent 46px);
+    mask-image: linear-gradient(to left, #000 0 74px, transparent 152px),
+                linear-gradient(to top, #000 0 16px, transparent 46px);
+    -webkit-mask-composite: source-in;
+    mask-composite: intersect;
+  }
+  .home-community-row:hover::before { opacity: 1; }
+  .home-community-row:hover::after { opacity: .6; }
+  .home-community-row > * { position: relative; z-index: 1; }
+  .home-community-shot { transition: transform .28s cubic-bezier(.2,.7,.3,1); }
+  .home-community-row:hover .home-community-shot { transform: scale(.93); }
+  /* Selection keeps the same character bands, just pinned on. */
+  .home-community-row.is-active { background: transparent; }
+  .home-community-row.is-active::before { opacity: 1; }
+  .home-community-row.is-active::after { opacity: .6; }
+  .home-community-row.is-active .home-community-shot { transform: scale(.93); }
+  .home-community-shot {
+    flex: none;
+    width: 108px;
+    aspect-ratio: 16 / 9;
+    border: 1px solid var(--studio-border);
+    border-radius: 6px;
+    object-fit: cover;
+    background: #0f0f11;
+  }
+  .home-community-text {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .home-community-text strong {
+    overflow: hidden;
+    font-size: var(--home-heading);
+    font-weight: 650;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--studio-text);
+  }
+  .home-community-text span {
+    font-size: var(--home-nav);
+    line-height: 1.35;
+    color: var(--studio-text-2);
+  }
+
+  .home-main {
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    padding: 24px 16px 56px;
+    display: flex;
+    flex-direction: column;
+    gap: 36px;
+    /* The home page's text uses the same mono face as its nav. */
+    font-family: var(--font-mono);
+  }
+  /* Controls do not inherit the page font on their own. */
+  .home-main button,
+  .home-main input { font-family: inherit; }
+  /* No fixed content column: every block fills the shell, and the number of
+     columns carries the scale instead. That way the right edge never sits empty
+     at an in-between window size. */
+  .home-main > .home-section { width: 100%; }
+
+  .home-section {
+    container: home-grid / inline-size;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .home-curation-grid.home-template-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px 12px;
+  }
+  .home-template-grid .home-video-recreate {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    cursor: default;
+  }
+  @container home-grid (min-width: 420px) {
+    .home-curation-grid.home-template-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @container home-grid (min-width: 760px) {
+    .home-curation-grid.home-template-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  .home-empty-projects {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 28px;
+    border: 1px dashed var(--studio-border-strong);
+    border-radius: 10px;
+    color: var(--studio-text-2);
+  }
+  .home-empty-projects p { margin: 0; }
+
+  .home-curation-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .home-curation-poster {
+    position: relative;
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    padding: 0;
+    border: 1px solid var(--studio-border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: #121318;
+  }
+  .curation-svg { display: block; width: 100%; height: 100%; transition: transform 0.25s ease; }
+  .home-curation-poster:hover .curation-svg { transform: scale(1.03); }
+}

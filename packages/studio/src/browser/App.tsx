@@ -10,6 +10,7 @@ import {
   type WorkspaceMode,
 } from "./api.js";
 import { DiscoverPage } from "./DiscoverPage.js";
+import { HYPIT_FORMATS, HypitHome, type HypitFormat } from "./HypitHome.js";
 import { ProjectsPage } from "./ProjectsPage.js";
 import { ProjectWorkspace } from "./ProjectWorkspace.js";
 import { SettingsPage } from "./SettingsPage.js";
@@ -18,11 +19,17 @@ import { applyStudioTheme, type ResolvedStudioTheme } from "./shared/theme.js";
 
 type ParsedRoute =
   | { readonly kind: "home" }
+  | { readonly kind: "showcase"; readonly format?: HypitFormat }
   | { readonly kind: "projects" }
   | { readonly kind: "settings" }
   | { readonly kind: "workspace"; readonly projectId: string; readonly mode: WorkspaceMode };
 
-function parseRoute(pathname: string): ParsedRoute {
+function parseRoute(pathname: string, search: string): ParsedRoute {
+  const query = new URLSearchParams(search);
+  if ((pathname === "/new-tab" || pathname === "/new-tab/") && query.get("page") === "hypit") {
+    const format = HYPIT_FORMATS.find((candidate) => candidate === query.get("format"));
+    return { kind: "showcase", ...(format === undefined ? {} : { format }) };
+  }
   if (pathname === "/settings" || pathname === "/settings/") return { kind: "settings" };
   if (pathname === "/projects" || pathname === "/projects/") return { kind: "projects" };
   const match = /^\/projects\/([^/]+)(?:\/(canvas|timeline|comments))?\/?$/u.exec(pathname);
@@ -61,7 +68,7 @@ function AppContent({
   const { t } = useI18n();
 
   useEffect(() => {
-    if (route.kind === "home") document.title = "Hypit";
+    if (route.kind === "home" || route.kind === "showcase") document.title = "Hypit";
     else if (route.kind === "projects") document.title = t("app.title.projects");
     else if (route.kind === "settings") document.title = t("app.title.settings");
   }, [route.kind, t]);
@@ -116,6 +123,18 @@ function AppContent({
     );
   }
 
+  if (route.kind === "showcase") {
+    return (
+      <HypitHome
+        app={app}
+        {...(route.format === undefined ? {} : { format: route.format })}
+        onNavigate={onNavigate}
+        onRefresh={onRefresh}
+        onSetTheme={onSetTheme}
+      />
+    );
+  }
+
   return (
     <DiscoverPage
       app={app}
@@ -128,12 +147,15 @@ function AppContent({
 }
 
 export function App() {
-  const [pathname, setPathname] = useState(() => location.pathname);
+  const [routeUrl, setRouteUrl] = useState(() => location.pathname + location.search);
   const [app, setApp] = useState<ApplicationProjection>();
   const [loadError, setLoadError] = useState<string>();
   const [prefersDark, setPrefersDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
 
-  const route = useMemo(() => parseRoute(pathname), [pathname]);
+  const route = useMemo(() => {
+    const url = new URL(routeUrl, location.origin);
+    return parseRoute(url.pathname, url.search);
+  }, [routeUrl]);
 
   const reloadSeqRef = useRef(0);
   const appliedSeqRef = useRef(0);
@@ -163,7 +185,7 @@ export function App() {
   }, [app !== undefined, reload]);
 
   useEffect(() => {
-    const onPopState = () => setPathname(location.pathname);
+    const onPopState = () => setRouteUrl(location.pathname + location.search);
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
@@ -188,9 +210,9 @@ export function App() {
   }, [app !== undefined, resolvedTheme]);
 
   const navigate = useCallback((nextRoute: string) => {
-    if (nextRoute === location.pathname) return;
+    if (nextRoute === location.pathname + location.search) return;
     history.pushState(null, "", nextRoute);
-    setPathname(nextRoute);
+    setRouteUrl(location.pathname + location.search);
   }, []);
 
   const setTheme = useCallback((nextTheme: ApplicationTheme) => {

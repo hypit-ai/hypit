@@ -6,7 +6,7 @@ import type { NodeApplicationHomeAdapter } from "@hypit/application/node";
 export const defaultStudioDiscoverUrl = "https://hypit.ai/app/discover";
 export const defaultStudioLibraryOrigin = "https://library.hypit.ai";
 
-const assetPattern = /^\/assets\/[\w.-]+\.(?:js|css|svg|woff2|woff|png|jpg|jpeg|webp)$/u;
+const assetPattern = /^\/assets\/[\w.-]+\.(?:js|css|svg|woff2|woff|png|jpg|jpeg|webp|mp4)$/u;
 
 export type StudioAppNodeAdapterOptions = {
   /** Override the Discover page URL embedded in `/new-tab` (defaults to `HYPIT_DISCOVER_URL` or `https://hypit.ai/app/discover`). */
@@ -102,6 +102,7 @@ function mediaTypeFor(file: string): string {
   if (file.endsWith(".png")) return "image/png";
   if (file.endsWith(".jpg") || file.endsWith(".jpeg")) return "image/jpeg";
   if (file.endsWith(".webp")) return "image/webp";
+  if (file.endsWith(".mp4")) return "video/mp4";
   return "text/javascript; charset=utf-8";
 }
 
