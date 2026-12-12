@@ -1090,8 +1090,17 @@ export class NleStudioProductSession {
     const at = drop.at;
     const { numerator, denominator } = project.editRate;
     const duration = defaultMediaPlacementDuration(project, interpretation);
-    const targetTrackId = "track" in drop.target ? drop.target.track : undefined;
-    const isAudioTarget = targetTrackId !== undefined && composition.audio.tracks.some(entry => entry.id === targetTrackId);
+    const target = drop.target;
+    let isAudioTarget: boolean;
+    if ("track" in target) {
+      const targetTrackId = target.track;
+      isAudioTarget = composition.audio.tracks.some(entry => entry.id === targetTrackId);
+    } else if (target.before === undefined) {
+      isAudioTarget = composition.audio.tracks.length > 0;
+    } else {
+      const gapBefore = target.before;
+      isAudioTarget = composition.audio.tracks.findIndex(entry => entry.id === gapBefore) > (composition.picture.tracks.length > 0 ? 0 : -1);
+    }
     const role: "picture" | "audio" = isAudioTarget && interpretation.audio !== undefined
       ? "audio"
       : interpretation.picture === undefined ? "audio" : "picture";
@@ -1117,6 +1126,22 @@ export class NleStudioProductSession {
         ...audioPlacement.commands,
         ...audioMaterialization.commands,
         { kind: "group.add", composition: composition.id, group: { id: `group-${randomUUID()}`, items: [item, audioItem] } },
+      );
+    } else if (role === "audio" && interpretation.picture !== undefined) {
+      const afterAudio = applyNleTransaction(project, { commands });
+      const nextComposition = afterAudio.compositions.find(entry => entry.id === composition.id)!;
+      const picturePlacement = allocateTimelinePlacement(
+        { project: afterAudio, composition: nextComposition, lockedTracks: this.#editing.lockedTracks },
+        { medium: "picture", role: "picture", media: true, target: undefined, start: at, duration },
+      );
+      const pictureItem = `media-${randomUUID()}`;
+      const pictureMaterialization = createMediaAssetMaterialization(picturePlacement.project, {
+        itemId: pictureItem, asset, interpretation, track: picturePlacement.track, at, duration,
+      });
+      commands.push(
+        ...picturePlacement.commands,
+        ...pictureMaterialization.commands,
+        { kind: "group.add", composition: composition.id, group: { id: `group-${randomUUID()}`, items: [pictureItem, item] } },
       );
     }
     const placedComp = placement.project.compositions.find(entry => entry.id === composition.id)!;

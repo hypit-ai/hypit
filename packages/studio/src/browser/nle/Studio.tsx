@@ -372,7 +372,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   const FloatingIcon = floatingDrag?.kind === "catalog" ? studioIcons[defaultCatalogTab(floatingDrag.entry)] : undefined;
   const placementDraft: TimelinePlacementDraft | undefined = mediaDrag?.position !== undefined
     ? { position: mediaDrag.position, label: mediaFileLabel(mediaDrag.entry),
-      role: mediaDrag.role, blocked: mediaDropBlocked,
+      role: exactPlacement?.preview?.role ?? mediaDrag.role, blocked: mediaDropBlocked,
       ...(mediaPreview === undefined ? {} : { preview: mediaPreview }),
       ...(mediaDropBlocked || candidate?.target === undefined ? {} : { target: candidate.target }),
       ...(lastPlacement === undefined ? {} : { shifted: lastPlacement.shifted }),
@@ -1582,7 +1582,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
         const cached = request.expectedProjectRevision === acceptedRequest.expectedProjectRevision
           && session.media.generation === current.media.generation ? confirmed?.preview : undefined;
         const preview = cached ?? await readMediaDrop(acceptedRequest);
-        const pending = { composition: request.composition, draft: { ...draft, shifted: preview.shifted,
+        const pending = { composition: request.composition, draft: { ...draft, role: preview.role, shifted: preview.shifted,
           position: { ...position, durationFrames: preview.durationFrames } } };
         setPendingMediaDrop(pending);
         const receipt = await operate(acceptedRequest);
