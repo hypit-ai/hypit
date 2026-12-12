@@ -3554,18 +3554,18 @@ export class NleStudioProductSession {
     readonly cooldownMs?: number;
     readonly slowFrame?: number;
     readonly durationMs?: number;
-    readonly action?: "prerender" | "clear";
+    readonly prerender?: boolean;
+    readonly action?: "clear";
   }): Promise<void> {
     this.#assertOpen();
     const coordinator = this.programme?.segments;
     if (coordinator === undefined) return;
     const composition = this.#editing.activeComposition;
+    if (typeof input.prerender === "boolean") {
+      coordinator.setPrerenderEnabled(input.prerender);
+    }
     if (input.action === "clear") {
       await coordinator.clearCache(this.#foregroundLeaseId);
-      return;
-    }
-    if (input.action === "prerender") {
-      coordinator.prerenderHeavySegments(this.#projectDocument, composition, this.#foregroundLeaseId);
       return;
     }
     if (input.busy !== undefined || input.playheadFrame !== undefined || input.cooldownMs !== undefined) {

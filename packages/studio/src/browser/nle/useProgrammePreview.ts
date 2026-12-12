@@ -535,14 +535,13 @@ export function useProgrammePreview(
     setInstallation(value => value + 1);
   }, []);
 
-  const prerenderHeavySegments = useCallback(() => updatePreviewLease({ action: "prerender" }), []);
   const clearSegmentCache = useCallback(() => updatePreviewLease({ action: "clear" }), []);
 
   const failure = error?.generation === generation && error?.frame === target ? error.message : undefined;
   return {
     visible, loaded, unlockAudio, failure, deviceStatus: activeDeviceStatus, recoverPreview, sourceExtent,
     setLiveTransform,
-    prerenderHeavySegments, clearSegmentCache,
+    clearSegmentCache,
     mountRevision,
     documents: surface === undefined ? [] : [surface],
   };

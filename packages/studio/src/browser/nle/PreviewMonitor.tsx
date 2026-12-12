@@ -235,7 +235,7 @@ const reviewDrawTools = [
   { id: "text", labelKey: "review.tool.text", shortcut: "T", Icon: Type },
 ] as const;
 
-export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, canvasDisabled, onCanvas, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, onPrerenderSegments, onClearSegmentCache, progress, review, children }: {
+export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, canvasDisabled, onCanvas, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, prerenderEnabled, onPrerenderEnabled, onClearSegmentCache, progress, review, children }: {
   readonly projectName: string;
   readonly source: NleStudioMediaEntry | undefined;
   readonly mediaGeneration: number | undefined;
@@ -262,7 +262,8 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
   readonly onPreference: (preference: NleStudioPreviewPreference) => void;
   readonly transport: ProgrammePlaybackMode;
   readonly onTransport: (mode: ProgrammePlaybackMode) => void;
-  readonly onPrerenderSegments?: () => void;
+  readonly prerenderEnabled?: boolean;
+  readonly onPrerenderEnabled?: (enabled: boolean) => void;
   readonly onClearSegmentCache?: () => void;
   readonly progress?: { readonly sent: number; readonly shown: number } | undefined;
   readonly review?: PreviewMonitorReviewProps;
@@ -287,7 +288,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
   };
   const transportLabel = t("monitor.transport");
   const settingsLabel = t("monitor.settings");
-  const settingsPinned = preference !== "auto" || transport !== "realtime";
+  const settingsPinned = preference !== "auto" || transport !== "realtime" || prerenderEnabled === false;
   const settingsSummary = `${tierSummary}, ${transportLabels[transport]}`;
   const dropped = progress === undefined ? 0 : Math.max(0, progress.sent - progress.shown);
   const playing = source === undefined ? programme.playing : playback.playing;
@@ -491,13 +492,20 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
                     </Menu.RadioItem>)}
                 </Menu.RadioGroup>
               </Menu.Group>
-              {(onPrerenderSegments !== undefined || onClearSegmentCache !== undefined) && <>
+              {(onPrerenderEnabled !== undefined || onClearSegmentCache !== undefined) && <>
                 <Menu.Separator className="dropdown-separator"/>
                 <Menu.Group>
                   <Menu.GroupLabel className="dropdown-group-label">{t("monitor.cache")}</Menu.GroupLabel>
-                  {onPrerenderSegments !== undefined && <Menu.Item className="dropdown-item" onClick={onPrerenderSegments} closeOnClick>
+                  {onPrerenderEnabled !== undefined && <Menu.CheckboxItem
+                    className="dropdown-item"
+                    checked={prerenderEnabled !== false}
+                    onCheckedChange={checked => onPrerenderEnabled(checked === true)}
+                    closeOnClick>
                     <span className="dropdown-item-label">{t("monitor.prerender")}</span>
-                  </Menu.Item>}
+                    <span className="dropdown-item-check-slot" aria-hidden="true">
+                      <Menu.CheckboxItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.CheckboxItemIndicator>
+                    </span>
+                  </Menu.CheckboxItem>}
                   {onClearSegmentCache !== undefined && <Menu.Item className="dropdown-item" onClick={onClearSegmentCache} closeOnClick>
                     <span className="dropdown-item-label">{t("monitor.clearCache")}</span>
                   </Menu.Item>}
