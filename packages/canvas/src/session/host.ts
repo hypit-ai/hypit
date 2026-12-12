@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { ApplicationProductProvider } from "@hypit/application";
-import { CanvasError, identity, readMediaReference, readSelection, record, text } from "../index.js";
+import { CanvasError, identity, record, text } from "../index.js";
 import { ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "../node.js";
+import type { ExecutionResourceSource } from "@hypit/execution";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import {
   readProjectMediaAssetEdit,
@@ -12,7 +13,7 @@ import { importProjectMedia, openProjectMedia } from "./media.js";
 import {
   canvasStudioProduct,
   type CanvasMediaLibraryProjection,
-  type CanvasPreviewRequest,
+  type CanvasMediaQuery,
   type CanvasStudioEvent,
   type CanvasStudioObservation,
 } from "./protocol.js";
@@ -23,10 +24,124 @@ export type CanvasStudioOptions = {
 
 export { canvasStudioProduct } from "./protocol.js";
 
+export type CanvasMediaResponse =
+  | {
+      readonly kind: "buffered";
+      readonly bytes: Uint8Array;
+      readonly mediaType: string;
+      readonly etag: string;
+      readonly immutable: boolean;
+      readonly width?: number;
+      readonly height?: number;
+      readonly durationSeconds?: number;
+    }
+  | {
+      readonly kind: "stream";
+      readonly source: ExecutionResourceSource;
+      readonly etag: string;
+      readonly immutable: boolean;
+    };
+
+function sha256Hex(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+/**
+ * Single-owner Canvas media & AI output preview reader shared by both project-scoped
+ * (`/api/projects/:id/canvas-media`) and session-scoped (`/api/canvas-media`) HTTP routes.
+ * Reuses `ProjectHost.assets` for content version hashing and `ProjectHost.assets.views`
+ * (`LocalMediaSourcePreviews`) for content-addressed poster caching.
+ */
+export async function readProjectCanvasMedia(
+  project: ProjectHost,
+  canvas: NodeCanvas | undefined,
+  query: CanvasMediaQuery,
+  signal: AbortSignal,
+): Promise<CanvasMediaResponse> {
+  signal.throwIfAborted();
+  if (query.kind === "media") {
+    const catalog = await project.assets.observe();
+    signal.throwIfAborted();
+    const entry = catalog.entries.find(candidate => candidate.reference.path === query.path);
+    if (entry === undefined || entry.state !== "available") {
+      throw new CanvasError("missing-media", `Project Media ${query.path} is unavailable.`, undefined, "not-found");
+    }
+    const isMediaEntry = entry.family !== undefined;
+    const currentVersion = isMediaEntry
+      ? (entry.picture?.version ?? entry.audioVersion)
+      : entry.version;
+    if (query.version !== undefined && query.version !== currentVersion) {
+      throw new CanvasError("version-mismatch", "Project Media version does not match current asset state.", undefined, "conflict");
+    }
+    const immutable = query.version !== undefined && currentVersion !== undefined && query.version === currentVersion;
+    if (query.variant === "poster" && isMediaEntry && entry.picture !== undefined && project.assets.views?.readPoster !== undefined) {
+      const poster = await project.assets.views.readPoster(query.path, signal);
+      return {
+        kind: "buffered",
+        bytes: poster.bytes,
+        mediaType: poster.mediaType,
+        etag: poster.etag,
+        immutable,
+        ...(poster.width === undefined ? {} : { width: poster.width }),
+        ...(poster.height === undefined ? {} : { height: poster.height }),
+        ...(poster.durationSeconds === undefined ? {} : { durationSeconds: poster.durationSeconds }),
+      };
+    }
+    const source = await openProjectMedia(project, { path: query.path });
+    const etag = sha256Hex(JSON.stringify(["media-original-1", currentVersion ?? query.path, source.mediaType, source.size ?? null]));
+    return { kind: "stream", source, etag, immutable };
+  }
+
+  let ownedCanvas: NodeCanvas | undefined;
+  const activeCanvas = canvas ?? (ownedCanvas = await openNodeCanvas(project, await ensureNodeCanvas(project, projectCanvasFile, project.boundary.manifest.name)));
+  try {
+    const { publication, resource, execution } = await activeCanvas.inspectOutput(query.node, query.selection);
+    signal.throwIfAborted();
+    const cacheIdentity = JSON.stringify([
+      query.selection.address.environment,
+      query.selection.address.invocation,
+      query.selection.output,
+      query.selection.resource,
+      publication.publishedAt,
+      resource.path,
+      resource.mediaType,
+      resource.size,
+    ]);
+    const versionHash = sha256Hex(cacheIdentity);
+    if (query.version !== undefined && query.version !== versionHash) {
+      throw new CanvasError("version-mismatch", "Publication resource version does not match current output.", { node: query.node }, "conflict");
+    }
+    if (
+      query.variant === "poster"
+      && (resource.mediaType.startsWith("image/") || resource.mediaType.startsWith("video/"))
+      && project.assets.views?.readResourcePoster !== undefined
+    ) {
+      const poster = await project.assets.views.readResourcePoster({
+        cacheIdentity,
+        mediaType: resource.mediaType,
+        open: () => execution.openResource(query.selection.address, query.selection.output, query.selection.resource),
+      }, signal);
+      return {
+        kind: "buffered",
+        bytes: poster.bytes,
+        mediaType: poster.mediaType,
+        etag: poster.etag,
+        immutable: true,
+        ...(poster.width === undefined ? {} : { width: poster.width }),
+        ...(poster.height === undefined ? {} : { height: poster.height }),
+        ...(poster.durationSeconds === undefined ? {} : { durationSeconds: poster.durationSeconds }),
+      };
+    }
+    const source = await execution.openResource(query.selection.address, query.selection.output, query.selection.resource);
+    const etag = sha256Hex(JSON.stringify(["output-original-1", versionHash]));
+    return { kind: "stream", source, etag, immutable: true };
+  } finally {
+    ownedCanvas?.close();
+  }
+}
+
 export class CanvasStudioProductSession {
   readonly #lifetime = new AbortController();
-  readonly #previews = new Map<string, CanvasPreviewRequest>();
-  readonly #tokens = new Map<string, string>();
   readonly #project: ProjectHost;
   #tracking = 0;
   readonly canvas: NodeCanvas;
@@ -36,12 +151,12 @@ export class CanvasStudioProductSession {
     this.canvas = canvas;
   }
 
+  get project(): ProjectHost { return this.#project; }
+
   get closed(): AbortSignal { return this.#lifetime.signal; }
 
   async close(): Promise<void> {
     this.#lifetime.abort();
-    this.#previews.clear();
-    this.#tokens.clear();
     this.canvas.close();
   }
 
@@ -106,32 +221,8 @@ export class CanvasStudioProductSession {
     return () => { stopCanvas(); stopProject(); };
   }
 
-  async createPreview(value: unknown) {
-    const fields = record(value, "Canvas preview");
-    const request: CanvasPreviewRequest = Object.hasOwn(fields, "media")
-      ? { media: readMediaReference(record(value, "Canvas Media preview", ["media"]).media) }
-      : { node: identity(record(value, "Canvas preview", ["node", "selection"]).node, "Node ID"),
-        ...(fields.selection === undefined ? {} : { selection: readSelection(fields.selection) }) };
-    const { mediaType } = await this.resolvePreview(request);
-    this.closed.throwIfAborted();
-    const key = JSON.stringify(request);
-    let token = this.#tokens.get(key);
-    if (token === undefined) {
-      token = randomUUID();
-      this.#tokens.set(key, token);
-      this.#previews.set(token, request);
-    }
-    return { token, mediaType };
-  }
-
-  openPreview(token: string) {
-    const request = this.#previews.get(token);
-    if (request === undefined) throw new CanvasError("missing-resource", "Unknown Canvas preview.");
-    return this.resolvePreview(request);
-  }
-
-  private resolvePreview(request: CanvasPreviewRequest) {
-    return "media" in request ? openProjectMedia(this.#project, request.media) : this.canvas.openPreview(request);
+  readMedia(query: CanvasMediaQuery, signal: AbortSignal): Promise<CanvasMediaResponse> {
+    return readProjectCanvasMedia(this.#project, this.canvas, query, AbortSignal.any([signal, this.closed]));
   }
 
   async importMedia(request: { readonly sourcePath: string; readonly sourceName: string; readonly folder?: string }, signal: AbortSignal) {

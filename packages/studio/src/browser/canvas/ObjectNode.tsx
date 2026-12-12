@@ -9,7 +9,7 @@ import { followConnector, releaseConnector, type ConnectorSide } from "./connect
 import { useCanvasT } from "./i18n.js";
 import { CardAudio, CardVideo } from "./MediaPlayer.js";
 import { softEase, toolbarMotion } from "./motion.js";
-import { cardIcon, fieldLabel, MediaPreview, usePreview } from "./presentation.js";
+import { cardIcon, fieldLabel, MediaPreview, resolveNodePreview } from "./presentation.js";
 import { activePhases, type MediaCandidate, type RunEntries } from "./RunHistory.js";
 import { commit, selectionIs } from "./session.js";
 import { IconButton } from "./ui.js";
@@ -175,15 +175,25 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
 
   useEffect(() => {
     if (!media.current) return;
-    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { setVisible(true); observer.disconnect(); } });
+    const observer = new IntersectionObserver(
+      entries => { if (entries.some(entry => entry.isIntersecting)) { setVisible(true); observer.disconnect(); } },
+      { rootMargin: "200px" },
+    );
     observer.observe(media.current);
     return () => observer.disconnect();
   }, []);
 
   const primary = data.selection;
   const activeIndex = primary ? files.findIndex(entry => selectionIs(primary, entry.selection)) : -1;
+  const activeFile = activeIndex >= 0 ? files[activeIndex] : undefined;
   const expectsPreview = !isRecipe || primary !== undefined;
-  const { resource, error, loading } = usePreview(id, primary, visible && expectsPreview && !data.mediaMissing, !isRecipe ? node.media.path : "");
+  const resolved = visible && expectsPreview && !data.mediaMissing
+    ? resolveNodePreview(node, catalog, primary, activeFile?.mediaType)
+    : undefined;
+  const [loadFailedKey, setLoadFailedKey] = useState<string>();
+  const previewKey = resolved?.posterUrl ?? "";
+  const error = loadFailedKey !== undefined && loadFailedKey === previewKey ? t("node.previewUnavailable") : "";
+  const resource = resolved !== undefined && !error ? resolved : undefined;
   const updatePorts = useUpdateNodeInternals();
   useEffect(() => { updatePorts(id); }, [id, data.accepts, data.supplies, updatePorts]);
 
@@ -218,8 +228,8 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
     : resource?.mediaType.startsWith("audio/") === true
       || (mediaAsset?.state === "available" && mediaAsset.mediaType.startsWith("audio/"));
 
-  const isMissing = !active && !problem && (data.mediaMissing !== undefined || (expectsPreview && !loading && Boolean(error)));
-  const isLoading = !active && !problem && !isMissing && expectsPreview && !resource && (loading || !visible);
+  const isMissing = !active && !problem && (data.mediaMissing !== undefined || (expectsPreview && Boolean(error)));
+  const isLoading = !active && !problem && !isMissing && expectsPreview && !resource && !visible;
   const isEmpty = !active && !problem && !isMissing && !isLoading && !resource;
   const isImage = resource !== undefined && !resource.mediaType.startsWith("video/") && !resource.mediaType.startsWith("audio/");
 
@@ -268,11 +278,13 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
     <div className="canvas-object-content" ref={media}>
       {resource ? <div className={`graph-object-media${isImage ? " is-image" : ""}`}>
         {resource.mediaType.startsWith("video/")
-          ? <CardVideo src={resource.url} title={title} hovered={hovered && !active} selected={selected && data.singleSelected && !active}
-            onAspect={data.onAspect}/>
+          ? <CardVideo src={resource.originalUrl} posterSrc={resource.posterUrl} initialDuration={resource.durationSeconds}
+            title={title} hovered={hovered && !active} selected={selected && data.singleSelected && !active}
+            onAspect={data.onAspect} onError={() => setLoadFailedKey(previewKey)}/>
           : resource.mediaType.startsWith("audio/")
-            ? <CardAudio src={resource.url} title={title} caption={data.audioCaption}/>
-            : <MediaPreview resource={resource} title={title} className="fit-cover" onAspect={data.onAspect}/>}
+            ? <CardAudio src={resource.originalUrl} title={title} caption={data.audioCaption}/>
+            : <MediaPreview resource={{ url: resource.posterUrl, mediaType: resource.mediaType }} title={title} className="fit-cover"
+              onAspect={data.onAspect} onError={() => setLoadFailedKey(previewKey)}/>}
       </div> : isLoading ? <div className={`canvas-card-loading${isAudio ? " is-audio" : ""}`} aria-busy="true">
         {isAudio && <>
           <span className="canvas-loading-circle" aria-hidden="true"/>

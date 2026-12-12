@@ -527,7 +527,7 @@ export class CanvasOperations {
     const resource = designated === undefined || designated === selection.output
       ? get(get(publication.outputs, selection.output)?.resources, selection.resource) : undefined;
     if (resource === undefined) throw new CanvasError("missing-resource", "Publication has no resource " + selection.resource + ".");
-    return { resource, execution };
+    return { publication, resource, execution };
   }
 
   #bindingIssue(document: CanvasDocument, field: ModelField, binding: CanvasBinding): string | undefined {
@@ -1241,10 +1241,14 @@ export class CanvasOperations {
     return await (await client(this.#context, address.environment)).cancel(address);
   }
 
-  async openOutput(document: CanvasDocument, node: string, selection: CanvasSelection) {
+  async inspectOutput(document: CanvasDocument, node: string, selection: CanvasSelection) {
     await this.#ready();
     if (!attached(get(document.results, node), selection.address)) throw new CanvasError("missing-attachment", "Invocation is not attached to this recipe.");
-    const { execution } = await this.#output(selection);
+    return await this.#output(selection);
+  }
+
+  async openOutput(document: CanvasDocument, node: string, selection: CanvasSelection) {
+    const { execution } = await this.inspectOutput(document, node, selection);
     return await execution.openResource(selection.address, selection.output, selection.resource);
   }
 

@@ -143,17 +143,101 @@ function useScrub(
   };
 }
 
-export function CardVideo({ src, title, hovered, selected, onAspect }: {
-  src: string; title: string; hovered: boolean; selected: boolean;
+type CachedPosterEntry = {
+  readonly objectUrl: string;
+  readonly duration?: number;
+  readonly aspect?: number;
+};
+const videoPosterCache = new Map<string, CachedPosterEntry>();
+const videoPosterPending = new Map<string, Promise<CachedPosterEntry>>();
+const videoDurationCache = new Map<string, number>();
+
+function fetchVideoPoster(posterUrl: string): Promise<CachedPosterEntry> {
+  const hit = videoPosterCache.get(posterUrl);
+  if (hit !== undefined) return Promise.resolve(hit);
+  let pending = videoPosterPending.get(posterUrl);
+  if (pending === undefined) {
+    pending = (async () => {
+      const response = await fetch(posterUrl);
+      if (!response.ok) throw new Error(`Poster request failed (${response.status}).`);
+      const durationHeader = Number(response.headers.get("x-hypit-media-duration"));
+      const widthHeader = Number(response.headers.get("x-hypit-media-width"));
+      const heightHeader = Number(response.headers.get("x-hypit-media-height"));
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const entry: CachedPosterEntry = {
+        objectUrl,
+        ...(Number.isFinite(durationHeader) && durationHeader > 0 ? { duration: durationHeader } : {}),
+        ...(Number.isFinite(widthHeader) && widthHeader > 0 && Number.isFinite(heightHeader) && heightHeader > 0
+          ? { aspect: widthHeader / heightHeader } : {}),
+      };
+      videoPosterCache.set(posterUrl, entry);
+      if (entry.duration !== undefined) videoDurationCache.set(posterUrl, entry.duration);
+      return entry;
+    })().finally(() => {
+      videoPosterPending.delete(posterUrl);
+    });
+    videoPosterPending.set(posterUrl, pending);
+  }
+  return pending;
+}
+
+function useVideoPoster(
+  posterSrc: string | undefined,
+  initialDuration: number | undefined,
+  onAspect?: (aspect: number) => void,
+  onDuration?: (seconds: number) => void,
+  onError?: () => void,
+) {
+  const cached = posterSrc === undefined ? undefined : videoPosterCache.get(posterSrc);
+  const [entry, setEntry] = useState<CachedPosterEntry | undefined>(cached);
+  const needMetadataFetch = posterSrc !== undefined && initialDuration === undefined && cached === undefined;
+
+  useEffect(() => {
+    if (posterSrc === undefined) { setEntry(undefined); return; }
+    const existing = videoPosterCache.get(posterSrc);
+    if (existing !== undefined) {
+      setEntry(existing);
+      if (existing.aspect !== undefined) onAspect?.(existing.aspect);
+      if (existing.duration !== undefined) onDuration?.(existing.duration);
+      return;
+    }
+    if (!needMetadataFetch) { setEntry(undefined); return; }
+    let live = true;
+    void fetchVideoPoster(posterSrc).then(resolved => {
+      if (!live) return;
+      setEntry(resolved);
+      if (resolved.aspect !== undefined) onAspect?.(resolved.aspect);
+      if (resolved.duration !== undefined) onDuration?.(resolved.duration);
+    }).catch(() => {
+      if (live) onError?.();
+    });
+    return () => { live = false; };
+  }, [posterSrc, needMetadataFetch]);
+
+  return {
+    displayPoster: entry?.objectUrl ?? (needMetadataFetch ? undefined : posterSrc),
+    posterDuration: entry?.duration ?? (posterSrc === undefined ? undefined : videoDurationCache.get(posterSrc)),
+  };
+}
+
+export function CardVideo({ src, posterSrc, initialDuration, title, hovered, selected, onAspect, onError }: {
+  src: string; posterSrc?: string | undefined; initialDuration?: number | undefined;
+  title: string; hovered: boolean; selected: boolean;
   onAspect?: (aspect: number) => void;
+  onError?: () => void;
 }) {
   const t = useCanvasT();
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [duration, setDuration] = useState<number>();
+  const { displayPoster, posterDuration } = useVideoPoster(posterSrc, initialDuration, onAspect, undefined, onError);
+  const [duration, setDuration] = useState<number | undefined>(() => initialDuration ?? posterDuration ?? videoDurationCache.get(src));
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(true);
   const [userPlaying, setUserPlaying] = useState(false);
+
+  const effectiveDuration = duration ?? initialDuration ?? posterDuration;
+  const mountVideo = hovered || selected || userPlaying || posterSrc === undefined;
 
   const stopPlayback = useCallback(() => {
     const video = videoRef.current;
@@ -163,7 +247,7 @@ export function CardVideo({ src, title, hovered, selected, onAspect }: {
   }, []);
 
   useEffect(() => {
-    setDuration(undefined);
+    setDuration(initialDuration ?? posterDuration ?? videoDurationCache.get(src));
     setTime(0);
     setPlaying(false);
     setUserPlaying(false);
@@ -175,6 +259,15 @@ export function CardVideo({ src, title, hovered, selected, onAspect }: {
   }, [src, stopPlayback]);
 
   useEffect(() => {
+    if (initialDuration !== undefined && Number.isFinite(initialDuration) && initialDuration > 0) {
+      setDuration(prev => prev ?? initialDuration);
+    } else if (posterDuration !== undefined && Number.isFinite(posterDuration) && posterDuration > 0) {
+      setDuration(prev => prev ?? posterDuration);
+    }
+  }, [initialDuration, posterDuration]);
+
+  useEffect(() => {
+    if (!mountVideo) return;
     const video = videoRef.current;
     if (!video || userPlaying) return;
     if (hovered) {
@@ -187,7 +280,7 @@ export function CardVideo({ src, title, hovered, selected, onAspect }: {
       setTime(0);
       setPlaying(false);
     }
-  }, [hovered, userPlaying, src]);
+  }, [hovered, userPlaying, src, mountVideo]);
 
   useEffect(() => {
     if (!selected && userPlaying) {
@@ -234,36 +327,48 @@ export function CardVideo({ src, title, hovered, selected, onAspect }: {
     if (!next && playing) claimAudioFocus(stopPlayback);
   };
 
-  const scrub = useScrub(duration, seconds => {
+  const scrub = useScrub(effectiveDuration, seconds => {
     const video = videoRef.current;
     if (!video) return;
     video.currentTime = seconds;
     setTime(seconds);
   });
 
-  const progress = duration && duration > 0 ? Math.min(100, (time / duration) * 100) : 0;
+  const progress = effectiveDuration && effectiveDuration > 0 ? Math.min(100, (time / effectiveDuration) * 100) : 0;
 
   return <div className="canvas-video-surface">
-    <video ref={videoRef} className="fit-cover" src={src} title={title}
-      muted={muted} loop={!userPlaying} preload="metadata" playsInline
-      onLoadedMetadata={event => {
-        const video = event.currentTarget;
-        if (Number.isFinite(video.duration) && video.duration > 0) setDuration(video.duration);
-        if (video.videoWidth > 0 && video.videoHeight > 0) onAspect?.(video.videoWidth / video.videoHeight);
-      }}
-      onTimeUpdate={event => setTime(event.currentTarget.currentTime)}
-      onEnded={() => {
-        if (userPlaying) {
-          releaseAudioFocus(stopPlayback);
-          setPlaying(false);
-          setUserPlaying(false);
-        }
-      }}/>
+    {mountVideo ? (
+      <video ref={videoRef} className="fit-cover" src={src} poster={displayPoster} title={title}
+        muted={muted} loop={!userPlaying} preload={hovered ? "auto" : "metadata"} playsInline
+        onLoadedMetadata={event => {
+          const video = event.currentTarget;
+          if (Number.isFinite(video.duration) && video.duration > 0) {
+            videoDurationCache.set(src, video.duration);
+            setDuration(video.duration);
+          }
+          if (video.videoWidth > 0 && video.videoHeight > 0) onAspect?.(video.videoWidth / video.videoHeight);
+        }}
+        onTimeUpdate={event => setTime(event.currentTarget.currentTime)}
+        onEnded={() => {
+          if (userPlaying) {
+            releaseAudioFocus(stopPlayback);
+            setPlaying(false);
+            setUserPlaying(false);
+          }
+        }}/>
+    ) : displayPoster !== undefined ? (
+      <img className="fit-cover" src={displayPoster} alt={title} draggable={false} decoding="async"
+        onLoad={event => {
+          const img = event.currentTarget;
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) onAspect?.(img.naturalWidth / img.naturalHeight);
+        }}
+        onError={onError}/>
+    ) : null}
     {!selected && <span className="canvas-media-duration" aria-hidden="true">
       <Play size={9} fill="currentColor" strokeWidth={0}/>
-      {duration !== undefined && <span>{formatDuration(duration)}</span>}
+      {effectiveDuration !== undefined && <span>{formatDuration(effectiveDuration)}</span>}
     </span>}
-    {hovered && !selected && duration !== undefined && <div className="canvas-video-hover-progress" aria-hidden="true">
+    {hovered && !selected && effectiveDuration !== undefined && <div className="canvas-video-hover-progress" aria-hidden="true">
       <span style={{ width: `${progress}%` }}/>
     </div>}
     {selected && <div className={`canvas-video-controls nodrag nopan nowheel${scrub.isScrubbing ? " is-scrubbing" : ""}`}
@@ -273,20 +378,20 @@ export function CardVideo({ src, title, hovered, selected, onAspect }: {
         {playing && userPlaying ? <Pause size={12}/> : <Play size={12}/>}
       </button>
       <div className="canvas-media-scrubber" role="slider" aria-label={t("player.playbackPosition")}
-        aria-valuemin={0} aria-valuemax={Math.round(duration ?? 0)} aria-valuenow={Math.round(time)}
+        aria-valuemin={0} aria-valuemax={Math.round(effectiveDuration ?? 0)} aria-valuenow={Math.round(time)}
         {...scrub.handlers}>
         <div className="canvas-media-scrubber-track">
           <div className="canvas-media-scrubber-fill" style={{ width: `${progress}%` }}/>
         </div>
-        {scrub.hoverRatio !== undefined && duration !== undefined && (
+        {scrub.hoverRatio !== undefined && effectiveDuration !== undefined && (
           <span className="canvas-scrubber-tip" style={{ left: `${(scrub.hoverRatio * 100).toFixed(2)}%` }}>
-            {formatTimecode(scrub.hoverRatio * duration)}
+            {formatTimecode(scrub.hoverRatio * effectiveDuration)}
           </span>
         )}
       </div>
       <span className="canvas-media-time">
         <span>{formatTimecode(time)}</span>
-        {duration !== undefined && <span className="canvas-media-time-total"> / {formatDuration(duration)}</span>}
+        {effectiveDuration !== undefined && <span className="canvas-media-time-total"> / {formatDuration(effectiveDuration)}</span>}
       </span>
       <button type="button" className="canvas-media-pill-btn" aria-label={muted ? t("player.unmute") : t("player.mute")}
         onClick={toggleMute}>
@@ -471,17 +576,21 @@ export function HistoryAudioPlay({ src, title, active = false, onDuration }: {
   </>;
 }
 
-/** Hover-to-preview muted video thumbnail for History Strip cards. */
-export function HistoryVideoThumb({ src, title, hovered, onAspect, onDuration }: {
-  src: string; title: string; hovered: boolean;
+/** Hover-to-preview muted video thumbnail for History Strip cards (poster-first until hovered). */
+export function HistoryVideoThumb({ src, posterSrc, title, hovered, onAspect, onDuration }: {
+  src: string; posterSrc?: string | undefined; title: string; hovered: boolean;
   onAspect?: (aspect: number) => void;
   onDuration?: (seconds: number) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const [duration, setDuration] = useState<number>();
+  const { displayPoster, posterDuration } = useVideoPoster(posterSrc, undefined, onAspect, onDuration);
+  const [duration, setDuration] = useState<number | undefined>(() => posterDuration ?? videoDurationCache.get(src));
   const [time, setTime] = useState(0);
+  const effectiveDuration = duration ?? posterDuration;
+  const mountVideo = hovered || posterSrc === undefined;
 
   useEffect(() => {
+    if (!mountVideo) return;
     const video = videoRef.current;
     if (!video) return;
     if (hovered) {
@@ -492,25 +601,34 @@ export function HistoryVideoThumb({ src, title, hovered, onAspect, onDuration }:
       if (video.readyState >= 1) video.currentTime = 0;
       setTime(0);
     }
-  }, [hovered, src]);
+  }, [hovered, src, mountVideo]);
 
   useEffect(() => () => { videoRef.current?.pause(); }, [src]);
 
-  const progress = duration && duration > 0 ? Math.min(100, (time / duration) * 100) : 0;
+  const progress = effectiveDuration && effectiveDuration > 0 ? Math.min(100, (time / effectiveDuration) * 100) : 0;
 
   return <>
-    <video ref={videoRef} className="graph-candidate-preview" src={src} title={title}
-      muted loop preload="metadata" playsInline
-      onLoadedMetadata={event => {
-        const video = event.currentTarget;
-        if (Number.isFinite(video.duration) && video.duration > 0) {
-          setDuration(video.duration);
-          onDuration?.(video.duration);
-        }
-        if (video.videoWidth > 0 && video.videoHeight > 0) onAspect?.(video.videoWidth / video.videoHeight);
-      }}
-      onTimeUpdate={event => setTime(event.currentTarget.currentTime)}/>
-    {hovered && duration !== undefined && <span className="canvas-video-hover-progress" aria-hidden="true">
+    {mountVideo ? (
+      <video ref={videoRef} className="graph-candidate-preview" src={src} poster={displayPoster} title={title}
+        muted loop preload="auto" playsInline
+        onLoadedMetadata={event => {
+          const video = event.currentTarget;
+          if (Number.isFinite(video.duration) && video.duration > 0) {
+            videoDurationCache.set(src, video.duration);
+            setDuration(video.duration);
+            onDuration?.(video.duration);
+          }
+          if (video.videoWidth > 0 && video.videoHeight > 0) onAspect?.(video.videoWidth / video.videoHeight);
+        }}
+        onTimeUpdate={event => setTime(event.currentTarget.currentTime)}/>
+    ) : displayPoster !== undefined ? (
+      <img className="graph-candidate-preview" src={displayPoster} alt={title} draggable={false} decoding="async"
+        onLoad={event => {
+          const img = event.currentTarget;
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) onAspect?.(img.naturalWidth / img.naturalHeight);
+        }}/>
+    ) : null}
+    {hovered && effectiveDuration !== undefined && <span className="canvas-video-hover-progress" aria-hidden="true">
       <span style={{ width: `${progress}%` }}/>
     </span>}
   </>;

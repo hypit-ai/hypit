@@ -21,7 +21,7 @@ import { localPictureDecodeFilters, localPictureDecoderInputArgs } from "./pictu
 
 export type LocalMediaViewResult = {
   readonly bytes: Uint8Array;
-  readonly mediaType: "image/png" | "audio/wav";
+  readonly mediaType: "image/png" | "image/jpeg" | "audio/wav";
   readonly atlas?: MediaStoryboardAtlas;
 };
 
@@ -120,6 +120,7 @@ export async function renderLocalMediaView(input: {
   readonly signal?: AbortSignal;
   readonly indexVideoFrames?: typeof indexLocalVideoFrames;
   readonly storyboardPositions?: readonly ExactTemporalValue[];
+  readonly imageFormat?: "png" | "jpeg";
 }): Promise<LocalMediaViewResult> {
   const { media, request, signal } = input;
   verifyMediaInterpretation(media.interpretation);
@@ -196,10 +197,14 @@ export async function renderLocalMediaView(input: {
     const columns = Math.min(6, ordinals.length);
     const rows = Math.ceil(ordinals.length / columns);
     if (request.kind === "media.storyboard") filters.push(`tile=${columns}x${rows}:nb_frames=${ordinals.length}`);
+    const encodeJpeg = input.imageFormat === "jpeg" && request.kind === "media.thumbnail";
+    const codecArgs = encodeJpeg
+      ? ["-vcodec", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p"]
+      : ["-vcodec", "png"];
     const args = (prefix: readonly string[], selection: readonly string[]) => [
       ...prefix, ...decoderArgs, "-noautorotate", "-i", source, "-map", `0:${picture.streamIndex}`,
       "-vf", [...selection, ...filters].join(","),
-      "-fps_mode", "passthrough", "-frames:v", "1", "-an", "-f", "image2pipe", "-vcodec", "png", "pipe:1",
+      "-fps_mode", "passthrough", "-frames:v", "1", "-an", "-f", "image2pipe", ...codecArgs, "pipe:1",
     ];
     const maxStdoutBytes = 24 * 1024 * 1024;
     let bytes: Uint8Array | undefined;
@@ -217,7 +222,7 @@ export async function renderLocalMediaView(input: {
     ] : [];
     bytes ??= await ffmpeg(args([], exactSelection), maxStdoutBytes);
     if (bytes.byteLength === 0) throw new Error("Media picture view produced no image.");
-    return { bytes, mediaType: "image/png", ...(request.kind === "media.storyboard" ? { atlas: {
+    return { bytes, mediaType: encodeJpeg ? "image/jpeg" : "image/png", ...(request.kind === "media.storyboard" ? { atlas: {
       count: ordinals.length, columns, rows, tileWidth: width, tileHeight: fittedHeight, samples,
     } } : {}) };
   }
