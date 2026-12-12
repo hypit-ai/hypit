@@ -1,5 +1,5 @@
 import { mediaPreviewSampleRate, waveformPeaksPerBlock } from "@hypit/media";
-import type { NleStudioTimelinePreview } from "@hypit/nle/session/protocol";
+import type { NleStudioRenderSegmentsProjection, NleStudioRenderSegmentStatus, NleStudioTimelinePreview } from "@hypit/nle/session/protocol";
 import type { NleTimelineSceneTrack } from "@hypit/nle/surface";
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import {
@@ -90,6 +90,7 @@ export type TimelineCanvasRenderInput = {
   readonly guideFrame: number | undefined;
   readonly emptyHint: string;
   readonly fileDropHint: { readonly frame: number; readonly text: string } | undefined;
+  readonly renderSegments?: NleStudioRenderSegmentsProjection | undefined;
   readonly reducedMotion?: boolean | undefined;
   readonly nowMs?: number | undefined;
   readonly trackMotions?: ReadonlyMap<string, LiveTrackMotion> | undefined;
@@ -137,6 +138,17 @@ function easeOutCubic(t: number): number {
 }
 
 const checkerSize = 6;
+const segmentBarHeight = 3;
+const segmentBarRadius = 1;
+const segmentPulsePeriodMs = 1_100;
+const segmentStatusColor: Readonly<Record<Exclude<NleStudioRenderSegmentStatus, "light">, string>> = {
+  clean: "rgba(52, 211, 153, 0.78)",
+  rendering: "rgba(56, 189, 248, 0.92)",
+  queued: "rgba(251, 191, 36, 0.55)",
+  dirty: "rgba(251, 191, 36, 0.55)",
+  failed: "rgba(248, 113, 113, 0.72)",
+};
+
 const chipHeight = 14;
 const chipPadX = 4;
 const chipRadius = 3;
@@ -430,7 +442,7 @@ export class TimelineCanvasRenderer {
     this.hasActiveTweens = false;
     const {
       layout, previewSources, previewTrims, generation, editRate, hoveredHit,
-      marqueeBox, insertionTop, guideFrame, emptyHint, fileDropHint,
+      marqueeBox, insertionTop, guideFrame, emptyHint, fileDropHint, renderSegments,
       reducedMotion = false, nowMs = performance.now(), trackMotions, exitingTracks,
     } = input;
     const scrollLeft = layout.viewport.left;
@@ -602,7 +614,7 @@ export class TimelineCanvasRenderer {
     ctx.restore(); // end track area clip
 
     // 3. Sticky Ruler (y = 0..rulerHeight, drawn ON TOP of scrolled tracks)
-    this.drawRuler(ctx, theme, layout, canvasWidthCss, toCanvasX, nowMs, reducedMotion);
+    this.drawRuler(ctx, theme, layout, canvasWidthCss, toCanvasX, nowMs, reducedMotion, renderSegments);
 
     // 4. Snap guide line (2px pink, full height)
     if (guideFrame !== undefined && guideFrame !== layout.playhead.frame) {
@@ -650,8 +662,9 @@ export class TimelineCanvasRenderer {
     toCanvasX: (contentX: number) => number,
     nowMs: number,
     reducedMotion: boolean,
+    renderSegments?: NleStudioRenderSegmentsProjection,
   ): void {
-    const { ruler } = layout;
+    const { ruler, pixels } = layout;
     // Background & bottom border
     ctx.fillStyle = theme.surface;
     ctx.fillRect(0, 0, canvasWidthCss, ruler.height - 1);
@@ -664,6 +677,33 @@ export class TimelineCanvasRenderer {
     ctx.beginPath();
     ctx.rect(scaleStartX, 0, Math.max(0, canvasWidthCss - scaleStartX), ruler.height - 1);
     ctx.clip();
+
+    // Render cache segment status bar along the top edge (y = 0..3px)
+    if (renderSegments !== undefined && renderSegments.segments.length > 0) {
+      let renderingPulseAlpha: number | undefined;
+      for (const seg of renderSegments.segments) {
+        if (seg.status === "light") continue;
+        const left = toCanvasX(timelineOrigin + seg.startFrame * pixels);
+        const barWidth = Math.max(2, (seg.endFrameExclusive - seg.startFrame) * pixels);
+        if (left + barWidth < scaleStartX || left > canvasWidthCss) continue;
+        ctx.fillStyle = segmentStatusColor[seg.status];
+        if (seg.status === "rendering" && !reducedMotion) {
+          if (renderingPulseAlpha === undefined) {
+            const phase = ((nowMs % segmentPulsePeriodMs) / segmentPulsePeriodMs) * Math.PI * 2;
+            renderingPulseAlpha = 0.45 + 0.55 * (0.5 - 0.5 * Math.cos(phase));
+            this.hasActiveTweens = true;
+          }
+          ctx.save();
+          ctx.globalAlpha *= renderingPulseAlpha;
+          traceRoundedRect(ctx, left, 0, barWidth, segmentBarHeight, segmentBarRadius);
+          ctx.fill();
+          ctx.restore();
+        } else {
+          traceRoundedRect(ctx, left, 0, barWidth, segmentBarHeight, segmentBarRadius);
+          ctx.fill();
+        }
+      }
+    }
 
     // Current frame wash highlight when zoomed in (pixels >= 8, 120ms opacity fade)
     const fhAlpha = this.tween("ruler:fh", ruler.frameHighlight.visible ? 1 : 0, 120, nowMs, reducedMotion);

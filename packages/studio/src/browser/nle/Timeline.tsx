@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
-import type { NleStudioCompositionActionsProjection, NleStudioOpenProjection,
+import type { NleStudioCompositionActionsProjection, NleStudioOpenProjection, NleStudioRenderSegmentsProjection,
   NleStudioTimelineCutsProjection, NleStudioTimelinePreview, NleStudioTransitionPictureRoom } from "@hypit/nle/session/protocol";
 import { IconButton } from "./common.js";
 import { timecode } from "./timecode.js";
@@ -145,7 +145,7 @@ function PlaybackCutButtons({ playheadClock, scene, selection, clipTransitions, 
   </>;
 }
 
-export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridChange, session, editVersion, frame, playing, reveal, selection, canvasDragging, onSeek, onSelect, onMove, onTrim, onTrimGesture, onRoll, onSplit, onRemove,
+export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridChange, session, editVersion, frame, playing, reveal, renderSegments, selection, canvasDragging, onSeek, onSelect, onMove, onTrim, onTrimGesture, onRoll, onSplit, onRemove,
   onItemEnabled, onTrackEnabled, onTrackLocked, onTrackLayoutLinked, onTrackMove, onCloseGap, onRippleRemove, onComposition, onCompositionMove,
   onCompositionCreate, onCompositionInsert, onCompositionCopy, onCompositionRoot, onCompositionRemove, onEnterComposition, onReturnComposition,
   onCompound, onCompoundUnique, onCompoundExplode, onEditGroup,
@@ -183,6 +183,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   readonly frame: number;
   readonly playing: boolean;
   readonly reveal: { readonly frame: number } | undefined;
+  readonly renderSegments?: NleStudioRenderSegmentsProjection | undefined;
   readonly selection: readonly string[];
   readonly canvasDragging: boolean;
   readonly onSeek: (frame: number, phase: SeekPhase) => void;
@@ -1053,6 +1054,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
             frame: fileDrop.frame,
             text: fileDrop.pending ? t("timeline.dropImporting") : t("timeline.dropImport"),
           }}
+          renderSegments={renderSegments}
           composition={scene.composition}
           reducedMotion={Boolean(reduced)}
         />
