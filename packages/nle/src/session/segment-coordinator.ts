@@ -56,6 +56,7 @@ export class ProjectSegmentCoordinator {
   readonly #artifacts = new Map<string, HtmlRenderSegmentArtifact>();
   readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
   readonly #runtimeHeavy = new Set<string>();
+  readonly #manualFullTimeline = new Set<string>();
   readonly #planAbortByKey = new Map<string, AbortController>();
   readonly #planTimerByKey = new Map<string, ReturnType<typeof setTimeout>>();
   #playheadFrame = 0;
@@ -330,8 +331,10 @@ export class ProjectSegmentCoordinator {
   }
 
   prerenderHeavySegments(documentPath: string, composition: string): void {
-    const state = this.#states.get(`${documentPath}\u0000${composition}`);
+    const key = `${documentPath}\u0000${composition}`;
+    const state = this.#states.get(key);
     if (state === undefined) return;
+    this.#manualFullTimeline.add(key);
     this.#enqueueEligible(state, true);
     this.#scheduleNotify(composition);
   }
@@ -340,6 +343,7 @@ export class ProjectSegmentCoordinator {
     this.#artifacts.clear();
     this.#statusBySignature.clear();
     this.#runtimeHeavy.clear();
+    this.#manualFullTimeline.clear();
     await this.#store?.clearScope(this.#scope);
     for (const state of this.#states.values()) {
       this.#scheduleNotify(state.composition);
@@ -372,8 +376,11 @@ export class ProjectSegmentCoordinator {
       return { priority: "backward", order: playheadIdx - seg.index, rank: 2 };
     };
 
+    const stateKey = `${state.documentPath}\u0000${state.composition}`;
+    const fullTimeline = includeStill || this.#manualFullTimeline.has(stateKey);
+
     const inWindow = (seg: NleRenderSegmentDescriptor): boolean => {
-      if (includeStill) return true;
+      if (fullTimeline) return true;
       const distFrames = this.#playheadFrame < seg.startFrame
         ? seg.startFrame - this.#playheadFrame
         : this.#playheadFrame >= seg.endFrameExclusive
@@ -407,13 +414,18 @@ export class ProjectSegmentCoordinator {
               if (cand.rank < best.rank || (cand.rank === best.rank && cand.order < best.order)) best = cand;
             }
             this.#enqueueSequentialSpan(state, group, best.priority, best.order);
+          } else if (hasUncached) {
+            this.#store.cancel(this.#scope, group[0]!.signature);
           }
           continue;
         }
       }
       if (this.#artifacts.has(seg.signature)) continue;
       if (!this.#needsBackgroundCache(seg) && !(includeStill && seg.kind === "still")) continue;
-      if (!inWindow(seg)) continue;
+      if (!inWindow(seg)) {
+        this.#store.cancel(this.#scope, seg.signature);
+        continue;
+      }
       const { priority, order } = priorityOf(seg);
       this.#enqueueOne(state, seg, priority, order);
     }

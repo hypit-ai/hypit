@@ -436,14 +436,14 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     const key = this.#entryKey(job.scope, job.signature);
     const weight = PRIORITY_WEIGHT[job.priority];
     if (this.#activeBackground?.key === key && !this.#activeBackground.settled) {
-      this.#activeBackground.priorityWeight = Math.min(this.#activeBackground.priorityWeight, weight);
-      this.#activeBackground.order = Math.min(this.#activeBackground.order, job.order);
+      this.#activeBackground.priorityWeight = weight;
+      this.#activeBackground.order = job.order;
       return this.#activeBackground.promise;
     }
     const existing = this.#queued.get(key);
     if (existing !== undefined && !existing.settled) {
-      existing.priorityWeight = Math.min(existing.priorityWeight, weight);
-      existing.order = Math.min(existing.order, job.order);
+      existing.priorityWeight = weight;
+      existing.order = job.order;
       existing.job = job;
       return existing.promise;
     }
