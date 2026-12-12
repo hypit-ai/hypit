@@ -423,6 +423,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
           presentedBySegment = false;
         }
       }
+      let didPresent = presentedBySegment;
       if (presentedBySegment) {
         livePreparedFrame = undefined;
       } else {
@@ -436,21 +437,22 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
           ? { ...options, policyMode: request.policyMode }
           : options;
         const renderStart = performance.now();
-        await present(localFrame, callOptions, controller.signal);
-        livePreparedFrame = localFrame;
+        const presentResult = await present(localFrame, callOptions, controller.signal) as { readonly presented?: boolean } | undefined;
+        didPresent = presentResult?.presented !== false;
+        if (didPresent) livePreparedFrame = localFrame;
         const renderMs = performance.now() - renderStart;
         if (
           lastWasPlaying
           && seg
           && seg.status === "light"
           && !reportedSlowSegments.has(seg.signature)
-          && renderMs > (1000 / Math.max(1, fps)) * 0.7
+          && (!didPresent || renderMs > (1000 / Math.max(1, fps)) * 0.7)
         ) {
           reportedSlowSegments.add(seg.signature);
           report({ kind: "programme-slow-frame", generation, frame, durationMs: Math.round(renderMs) });
         }
       }
-      lastPresentedFrame = frame;
+      if (didPresent) lastPresentedFrame = frame;
       if (request.kind === "programme-seek" && !controller.signal.aborted && !request.internal) {
         report({
           kind: "programme-presented",
@@ -473,7 +475,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
           }
         }
       }
-      if (request.kind === "programme-play" && !controller.signal.aborted) {
+      if (request.kind === "programme-play" && didPresent && !controller.signal.aborted) {
         report({
           kind: "programme-presented",
           generation,

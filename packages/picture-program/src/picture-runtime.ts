@@ -722,6 +722,13 @@ videoPool=(${createWebCodecsVideoPool.toString()})({
 
 async function presentFrame(frame,options,signal,playing){
   assertFrame(frame);
+  const activeEntries=activeRenders(frame);
+  const pendingCanvas=activeEntries.filter(entry=>entry.kind==='canvas'&&!entry.ready);
+  if(playing&&pendingCanvas.length>0){
+    checkVisual();
+    warmDecoder(frame,options);
+    return {hit:'hold',provisional:true,cached:false,presented:false};
+  }
   const density=gpuDevice.getEffectiveDensity(options?.density??1);
   const comp=await gpuDevice.ensureReady(signal);
   try{
@@ -750,10 +757,8 @@ async function presentFrame(frame,options,signal,playing){
         value.entry.activeInterpretation=value.interpretation;
         if(value.preparedUrl!==undefined)value.entry.preparedUrl=value.preparedUrl;
       }
-      const activeEntries=activeRenders(frame);
-      if(!playing){
-        const pendingCanvas=activeEntries.filter(entry=>entry.kind==='canvas'&&!entry.ready);
-        if(pendingCanvas.length>0)await waitForFrame(Promise.all(pendingCanvas.map(entry=>entry.readyPromise)),signal);
+      if(!playing&&pendingCanvas.length>0){
+        await waitForFrame(Promise.all(pendingCanvas.map(entry=>entry.readyPromise)),signal);
         signal.throwIfAborted();
       }
       for(const entry of activeEntries)renderEntry(entry,frame);
@@ -768,8 +773,8 @@ async function presentFrame(frame,options,signal,playing){
       if(fontsDirty)await ensureFontsReady(signal);
       signal.throwIfAborted();
       checkVisual();
-      const rendered=await comp.renderFrame(frame,signal,density,null,true);
-      gpuDevice.hideFallback2d();
+      const rendered=await comp.renderFrame(frame,signal,density,{atomicPresent:true,holdOnProvisional:playing},true);
+      if(rendered?.presented!==false)gpuDevice.hideFallback2d();
       return rendered;
     }finally{
       for(const value of prepared){
@@ -1131,8 +1136,8 @@ window.__hypitFrameProgram={
     const comp=await gpuDevice.ensureReady(signal);
     comp.setLiveTransforms?.(activeLiveTransforms);
     try{
-      const rendered=await comp.renderFrame(frame,signal,density,null,true);
-      gpuDevice.hideFallback2d();
+      const rendered=await comp.renderFrame(frame,signal,density,{atomicPresent:true},true);
+      if(rendered?.presented!==false)gpuDevice.hideFallback2d();
       return rendered;
     }catch(error){
       if(error?.code==='GPU_DEVICE_LOST')gpuDevice.markLost(error.message||'live-present');

@@ -1955,6 +1955,9 @@ function createPictureCompositor(canvas, epoch = 0) {
   function presentExternalSource(source, outputDensity = 1) {
     assertAlive('presentExternalSource-enter');
     if (!source) return false;
+    const srcW = source.displayWidth || source.codedWidth || source.videoWidth || source.naturalWidth || source.width || 0;
+    const srcH = source.displayHeight || source.codedHeight || source.videoHeight || source.naturalHeight || source.height || 0;
+    if (srcW <= 0 || srcH <= 0) return false;
     const { width: canvasW, height: canvasH } = state.canvas;
     const requestedDensity = (typeof outputDensity === 'number' && Number.isFinite(outputDensity) && outputDensity > 0)
       ? Math.max(0.05, Math.min(4, outputDensity)) : 1;
@@ -1971,9 +1974,6 @@ function createPictureCompositor(canvas, epoch = 0) {
     const screenView = ctx.getCurrentTexture().createView();
     const canvasRegion = { x: 0, y: 0, width: canvasW, height: canvasH };
     clearTarget(screenView, pixelW, pixelH, [0, 0, 0, 0]);
-    const srcW = source.displayWidth || source.codedWidth || source.videoWidth || source.naturalWidth || source.width || 0;
-    const srcH = source.displayHeight || source.codedHeight || source.videoHeight || source.naturalHeight || source.height || 0;
-    if (srcW <= 0 || srcH <= 0) return false;
     if (!externalUploadTex || externalUploadTex.width !== srcW || externalUploadTex.height !== srcH) {
       if (externalUploadTex) deferDestroy(externalUploadTex.tex);
       externalUploadTex = createUploadTexture(srcW, srcH);
@@ -1987,7 +1987,10 @@ function createPictureCompositor(canvas, epoch = 0) {
 
   function getImageSurface(nodeId, node) {
     const img = document.getElementById(nodeId);
-    if (!img || !img.complete || img.naturalWidth === 0) return null;
+    if (!img || !img.complete || img.naturalWidth === 0) {
+      currentFrameProvisional = true;
+      return null;
+    }
     const key = img.currentSrc || img.src;
     let entry = imageTextures.get(nodeId);
     if (!entry || entry.key !== key || entry.width !== img.naturalWidth || entry.height !== img.naturalHeight) {
@@ -2078,11 +2081,15 @@ function createPictureCompositor(canvas, epoch = 0) {
   function getVideoSurface(nodeId, node, f) {
     const videoEntry = videosById.get(node.sourceId);
     if (!videoEntry) return null;
+    const expectedVideoFrame = videoEntry.frames?.[f] != null;
     const src = videoEntry.currentFrameSource;
     let w, h, norm, entry;
     if (!src) {
       entry = videoTextures.get(node.sourceId);
-      if (!entry || entry.frame !== f) return null;
+      if (!entry || entry.frame !== f) {
+        if (expectedVideoFrame) currentFrameProvisional = true;
+        return null;
+      }
       w = entry.width;
       h = entry.height;
       norm = entry.norm ?? null;
@@ -2094,7 +2101,10 @@ function createPictureCompositor(canvas, epoch = 0) {
       h = isCoded
         ? (src.visibleRect?.height || src.codedHeight || src.displayHeight || src.height || 0)
         : (src.displayHeight || src.codedHeight || src.naturalHeight || src.height || 0);
-      if (w <= 0 || h <= 0) return null;
+      if (w <= 0 || h <= 0) {
+        if (expectedVideoFrame) currentFrameProvisional = true;
+        return null;
+      }
       const opaque = isOpaqueVideoSource(src);
       norm = videoNormalizationPlan(videoEntry, src);
 
@@ -4616,7 +4626,8 @@ struct HypitBuiltins {
         assertAlive('renderFrame-override-commit');
         return { hit: 'miss', provisional: currentFrameProvisional, cached: false };
       }
-      if (presentToScreen && !brokenCanvasSwapchain && comp.canRenderDirectToScreen === true) {
+      const atomicPresent = Boolean(policy?.atomicPresent || policy?.holdOnProvisional);
+      if (presentToScreen && !brokenCanvasSwapchain && !atomicPresent && comp.canRenderDirectToScreen === true) {
         if (canvas.width !== pixelW) canvas.width = pixelW;
         if (canvas.height !== pixelH) canvas.height = pixelH;
         const screenView = ctx.getCurrentTexture().createView();
@@ -4634,6 +4645,9 @@ struct HypitBuiltins {
           signal?.throwIfAborted();
           assertAlive('renderFrame-post-render');
           if (presentToScreen) {
+            if (currentFrameProvisional && policy?.holdOnProvisional) {
+              return { hit: 'hold', provisional: true, cached: false, presented: false };
+            }
             if (brokenCanvasSwapchain) {
               const presentSurf = acquireSurface(pixelW, pixelH, canvasRegion);
               try {
@@ -4663,7 +4677,7 @@ struct HypitBuiltins {
       releaseDagCache();
     }
     assertAlive('renderFrame-commit');
-    return { hit: 'miss', provisional: currentFrameProvisional, cached: false };
+    return { hit: 'miss', provisional: currentFrameProvisional, cached: false, presented: Boolean(presentToScreen) };
   }
 
   function invalidateLeaf(nodeId) {
