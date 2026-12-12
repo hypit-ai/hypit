@@ -30,9 +30,12 @@ type ActiveCompositionState = {
   readonly composition: string;
   readonly snapshot: NleProject;
   readonly rate: TemporalRate;
+  readonly canvasKey: string;
   readonly compilation: PreparedNleCompilation;
   readonly plan: NleRenderSegmentPlan;
 };
+
+const segmentPlanDeferMs = 150;
 
 /**
  * ProjectHost-scoped singleton coordinating cut-aligned Lowered-IR segment plans,
@@ -48,11 +51,13 @@ export class ProjectSegmentCoordinator {
   readonly #listeners = new Set<SegmentCoordinatorListener>();
 
   readonly #states = new Map<string, ActiveCompositionState>();
+  readonly #cachedStates = new WeakMap<NleProject, Map<string, ActiveCompositionState>>();
   readonly #previousSignatures = new Map<string, readonly string[]>();
   readonly #artifacts = new Map<string, HtmlRenderSegmentArtifact>();
   readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
   readonly #runtimeHeavy = new Set<string>();
   readonly #planAbortByKey = new Map<string, AbortController>();
+  readonly #planTimerByKey = new Map<string, ReturnType<typeof setTimeout>>();
   #playheadFrame = 0;
   #activeKey: string | undefined;
   #revision = 0;
@@ -113,96 +118,147 @@ export class ProjectSegmentCoordinator {
     readonly measurePictures?: MeasureHtmlPictures;
   }): void {
     const key = `${input.documentPath}\u0000${input.composition}`;
+    const canvasKey = `${input.rate.numerator}/${input.rate.denominator}\u0000${input.canvas.width}x${input.canvas.height}`;
     this.#activeKey = key;
+    const pendingTimer = this.#planTimerByKey.get(key);
+    if (pendingTimer !== undefined) {
+      clearTimeout(pendingTimer);
+      this.#planTimerByKey.delete(key);
+    }
     this.#planAbortByKey.get(key)?.abort();
-    const controller = new AbortController();
-    this.#planAbortByKey.set(key, controller);
     const previous = this.#states.get(key);
-    if (previous !== undefined && previous.snapshot !== input.snapshot) {
-      // Never serve an obsolete segment plan from an earlier snapshot while replanning.
-      this.#states.delete(key);
-      this.#scheduleNotify(input.composition);
+    if (previous !== undefined && previous.snapshot === input.snapshot && previous.canvasKey === canvasKey) {
+      return;
     }
 
-    void (async () => {
-      try {
-        const compilation = await prepareNleCompilation({
-          host: this.#host,
-          document: input.documentPath,
-          snapshot: input.snapshot,
-          composition: input.composition,
-          signal: controller.signal,
-          fileReads: new ProjectFileReads(this.#host.files),
-          pictureOnly: true,
-          cache: this.#compilationCache,
-          measurePictures: input.measurePictures,
-        });
-        if (controller.signal.aborted) return;
+    const applyState = (nextState: ActiveCompositionState, signal?: AbortSignal): void => {
+      this.#states.set(key, nextState);
+      const priorSigs = this.#previousSignatures.get(key);
+      this.#previousSignatures.set(key, nextState.plan.segments.map(seg => seg.signature));
 
-        const plan = compilation.planSegments({
-          composition: input.composition,
-          frameRate: input.rate,
-          canvas: { width: input.canvas.width, height: input.canvas.height, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
-          quality: "standard",
-        });
-
-        const nextState: ActiveCompositionState = {
-          documentPath: input.documentPath,
-          composition: input.composition,
-          snapshot: input.snapshot,
-          rate: input.rate,
-          compilation,
-          plan,
-        };
-        this.#states.set(key, nextState);
-        const priorSigs = this.#previousSignatures.get(key);
-        this.#previousSignatures.set(key, plan.segments.map(seg => seg.signature));
-
-        // Cancel obsolete queued/active jobs via pure Set difference.
-        if (this.#store !== undefined && priorSigs !== undefined) {
-          const activeSigs = new Set<string>();
-          for (const st of this.#states.values()) {
-            for (const seg of st.plan.segments) activeSigs.add(seg.signature);
-          }
-          for (const oldSig of priorSigs) {
-            if (!activeSigs.has(oldSig)) {
-              this.#store.cancel(this.#scope, oldSig);
-            }
+      // Cancel obsolete queued/active jobs via pure Set difference.
+      if (this.#store !== undefined && priorSigs !== undefined) {
+        const activeSigs = new Set<string>();
+        for (const st of this.#states.values()) {
+          for (const seg of st.plan.segments) activeSigs.add(seg.signature);
+        }
+        for (const oldSig of priorSigs) {
+          if (!activeSigs.has(oldSig)) {
+            this.#store.cancel(this.#scope, oldSig);
           }
         }
+      }
 
-        // Probe disk store with bounded concurrency (16) and skip unpromoted `light` segments,
-        // so multi-hour plain videos incur 0 disk probes and multi-hour heavy timelines never hit EMFILE.
-        if (this.#store !== undefined) {
-          const candidates = plan.segments.filter(
-            seg => !this.#artifacts.has(seg.signature) && (seg.kind !== "light" || this.#runtimeHeavy.has(seg.signature)),
-          );
+      if (this.#store === undefined) {
+        this.#enqueueEligible(nextState, false);
+        this.#scheduleNotify(input.composition);
+        return;
+      }
+
+      const candidates = nextState.plan.segments.filter(
+        seg => !this.#artifacts.has(seg.signature) && (seg.kind !== "light" || this.#runtimeHeavy.has(seg.signature)),
+      );
+      if (candidates.length === 0) {
+        this.#enqueueEligible(nextState, false);
+        this.#scheduleNotify(input.composition);
+        return;
+      }
+
+      void (async () => {
+        try {
           const concurrency = Math.min(16, candidates.length);
           let cursor = 0;
           await Promise.all(Array.from({ length: concurrency }, async () => {
-            while (!controller.signal.aborted) {
+            while (!signal?.aborted) {
               const seg = candidates[cursor++];
               if (seg === undefined) break;
               const hit = await this.#store!.lookup(this.#scope, seg.signature);
-              if (hit !== undefined && !controller.signal.aborted) {
+              if (hit !== undefined && !signal?.aborted) {
                 this.#artifacts.set(seg.signature, hit);
                 this.#statusBySignature.set(seg.signature, "clean");
               }
             }
           }));
+          if (signal?.aborted || this.#states.get(key) !== nextState) return;
+          this.#enqueueEligible(nextState, false);
+          this.#scheduleNotify(input.composition);
+        } catch {
+          // Ignore aborted disk probes.
         }
-        if (controller.signal.aborted) return;
+      })();
+    };
 
-        this.#enqueueEligible(nextState, false);
-        this.#scheduleNotify(input.composition);
-      } catch {
-        // Ignore aborted or invalid intermediate snapshots during rapid edits.
-      } finally {
-        if (this.#planAbortByKey.get(key) === controller) {
-          this.#planAbortByKey.delete(key);
+    const cachedState = this.#cachedStates.get(input.snapshot)?.get(`${key}\u0000${canvasKey}`);
+    if (cachedState !== undefined) {
+      applyState(cachedState);
+      return;
+    }
+
+    if (previous !== undefined) {
+      // Never serve an obsolete segment plan from an earlier snapshot while replanning.
+      this.#states.delete(key);
+      this.#scheduleNotify(input.composition);
+    }
+
+    const controller = new AbortController();
+    this.#planAbortByKey.set(key, controller);
+
+    const runPlan = () => {
+      this.#planTimerByKey.delete(key);
+      if (controller.signal.aborted) return;
+      void (async () => {
+        try {
+          const compilation = await prepareNleCompilation({
+            host: this.#host,
+            document: input.documentPath,
+            snapshot: input.snapshot,
+            composition: input.composition,
+            signal: controller.signal,
+            fileReads: new ProjectFileReads(this.#host.files),
+            pictureOnly: true,
+            cache: this.#compilationCache,
+            measurePictures: input.measurePictures,
+          });
+          if (controller.signal.aborted) return;
+
+          const plan = compilation.planSegments({
+            composition: input.composition,
+            frameRate: input.rate,
+            canvas: { width: input.canvas.width, height: input.canvas.height, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+            quality: "standard",
+          });
+
+          const nextState: ActiveCompositionState = {
+            documentPath: input.documentPath,
+            composition: input.composition,
+            snapshot: input.snapshot,
+            rate: input.rate,
+            canvasKey,
+            compilation,
+            plan,
+          };
+          let bySnapshot = this.#cachedStates.get(input.snapshot);
+          if (bySnapshot === undefined) {
+            bySnapshot = new Map();
+            this.#cachedStates.set(input.snapshot, bySnapshot);
+          }
+          bySnapshot.set(`${key}\u0000${canvasKey}`, nextState);
+          applyState(nextState, controller.signal);
+        } catch {
+          // Ignore aborted or invalid intermediate snapshots during rapid edits.
+        } finally {
+          if (this.#planAbortByKey.get(key) === controller) {
+            this.#planAbortByKey.delete(key);
+          }
         }
-      }
-    })();
+      })();
+    };
+
+    // Defer background segment planning briefly so foreground preview update.json renders first without
+    // main-thread contention and rapid edits/undos coalesce intermediate plans automatically.
+    const timer = setTimeout(runPlan, segmentPlanDeferMs);
+    timer.unref();
+    this.#planTimerByKey.set(key, timer);
   }
 
   projection(documentPath: string, composition: string): NleStudioRenderSegmentsProjection {
@@ -475,6 +531,8 @@ export class ProjectSegmentCoordinator {
       clearTimeout(this.#notifyTimer);
       this.#notifyTimer = undefined;
     }
+    for (const timer of this.#planTimerByKey.values()) clearTimeout(timer);
+    this.#planTimerByKey.clear();
     for (const controller of this.#planAbortByKey.values()) controller.abort();
     this.#planAbortByKey.clear();
     this.#listeners.clear();

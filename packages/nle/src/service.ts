@@ -28,6 +28,8 @@ export type NleServiceSnapshot = {
   readonly project: NleProject;
   /** Process-local generation of this open Service. It resets when the Project is reopened. */
   readonly revision: number;
+  /** Immutable snapshot identity restored across undo/redo transitions within this open Service. */
+  readonly stateId: number;
   readonly dirty: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
@@ -71,6 +73,7 @@ export class NleProjectService {
     return {
       project: snapshotNleProject(this.#current.project),
       revision: this.#revision,
+      stateId: this.#current.stateId,
       dirty: this.#current.stateId !== this.#savedStateId,
       canUndo: this.#undo.length > 0,
       canRedo: this.#redo.length > 0,
