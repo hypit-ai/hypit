@@ -756,9 +756,10 @@ export class NleStudioProgramme {
   #window(value: Programme, frame: number): PictureWindow {
     const composition = value.snapshot.compositions.find(c => c.id === value.projection.composition)!;
     const frameCount = exactTemporalFrameCount(nleCompositionDuration(value.snapshot, composition), value.rate);
-    if (!Number.isSafeInteger(frame) || frame < 0 || frame > frameCount) throw new Error("Invalid Programme frame demand.");
+    if (!Number.isSafeInteger(frame) || frame < 0) throw new Error("Invalid Programme frame demand.");
+    const clampedFrame = Math.min(frame, Math.max(0, frameCount - 1));
     const size = programmePictureFrames(value.rate.numerator / value.rate.denominator);
-    const start = Math.floor(Math.min(frame, frameCount - 1) / size) * size;
+    const start = Math.floor(clampedFrame / size) * size;
     const end = Math.min(frameCount, start + size), key = `${start}-${end}`;
     let window = value.windows.get(key);
     if (window === undefined) {

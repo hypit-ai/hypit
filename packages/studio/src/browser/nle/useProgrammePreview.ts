@@ -187,7 +187,14 @@ export function useProgrammePreview(
           setInstallation(value => value + 1);
           return;
         }
-        mounted.current.clear(); setSurface(latest === undefined ? undefined : { ...latest, document: `${resolveStudioUrl(latest.document)}?frame=${current.current.target}` }); setMountRevision(value => value + 1); setInstallation(value => value + 1);
+        const safeFrame = clampPreviewTarget(current.current.target, current.current.playbackEnd);
+        mounted.current.clear();
+        setActive(undefined);
+        presentedRef.current = undefined;
+        setPresented(undefined);
+        setSurface(latest === undefined ? undefined : { ...latest, document: `${resolveStudioUrl(latest.document)}?frame=${safeFrame}` });
+        setMountRevision(value => value + 1);
+        setInstallation(value => value + 1);
         return;
       }
       if (data.kind === "programme-device-state" && shared !== undefined && typeof data.generation === "string") {
@@ -517,9 +524,13 @@ export function useProgrammePreview(
     setGpuBusyGeneration(undefined);
     setError(undefined);
     if (latest === undefined) return;
+    const safeFrame = clampPreviewTarget(current.current.target, current.current.playbackEnd);
     mounted.current.clear();
     updating.current = undefined;
-    setSurface({ ...latest, document: `${resolveStudioUrl(latest.document)}?frame=${current.current.target}` });
+    setActive(undefined);
+    presentedRef.current = undefined;
+    setPresented(undefined);
+    setSurface({ ...latest, document: `${resolveStudioUrl(latest.document)}?frame=${safeFrame}` });
     setMountRevision(value => value + 1);
     setInstallation(value => value + 1);
   }, []);
