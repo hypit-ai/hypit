@@ -13,6 +13,8 @@ export type StudioAppNodeAdapterOptions = {
   readonly discoverUrl?: string;
   /** Optional resolver returning additional Global Library HTTP(S) origins allowed in `img-src` / `media-src` CSP. */
   readonly libraryOrigins?: () => readonly (string | undefined)[];
+  /** Optional resolver returning the persisted application theme so `index.html` paints the right theme on byte 0. */
+  readonly theme?: () => "light" | "dark" | "system" | undefined;
 };
 
 function parseHttpUrl(raw: string | undefined): URL | undefined {
@@ -122,10 +124,14 @@ export function createStudioAppNodeAdapter(options: StudioAppNodeAdapterOptions 
         const discoverUrl = resolveDiscoverUrl(url, options.discoverUrl);
         const libraryOrigins = resolveLibraryOrigins(options.libraryOrigins);
         const rawHtml = await readFile(assetUrl, "utf8");
+        const configuredTheme = options.theme?.();
+        const themedHtml = (configuredTheme === "dark" || configuredTheme === "light")
+          ? rawHtml.replace("<html>", `<html data-theme="${configuredTheme}">`)
+          : rawHtml;
         const metaTag = `    <meta name="hypit-discover-url" content="${escapeHtmlAttr(discoverUrl.toString())}" />\n`;
-        const html = rawHtml.includes("</head>")
-          ? rawHtml.replace("</head>", `${metaTag}  </head>`)
-          : `${metaTag}${rawHtml}`;
+        const html = themedHtml.includes("</head>")
+          ? themedHtml.replace("</head>", `${metaTag}  </head>`)
+          : `${metaTag}${themedHtml}`;
         const body = Buffer.from(html, "utf8");
         response.writeHead(200, {
           "content-type": mediaTypeFor(file),

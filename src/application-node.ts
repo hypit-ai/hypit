@@ -241,6 +241,7 @@ export function openNodeHypitApplicationServer(
   const application = options.application ?? openNodeHypitApplication({ ...options, dataRoot, state });
   const home = createStudioAppNodeAdapter({
     libraryOrigins: () => [state.settings().registryUrl, process.env.HYPIT_LIBRARY_CATALOG_URL],
+    theme: () => state.settings().theme,
   });
   return openNodeApplicationServer({
     application,

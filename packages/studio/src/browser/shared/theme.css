@@ -307,6 +307,13 @@
   color-scheme: dark;
 }
 
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --studio-theme-weight: 100%;
+    color-scheme: dark;
+  }
+}
+
 :root[data-theme-switching],
 :root[data-theme-switching] *,
 :root[data-theme-switching] *::before,
