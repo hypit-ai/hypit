@@ -330,21 +330,27 @@ export class ProjectSegmentCoordinator {
     }
   }
 
-  prerenderHeavySegments(documentPath: string, composition: string): void {
+  prerenderHeavySegments(documentPath: string, composition: string, leaseId?: string): void {
     const key = `${documentPath}\u0000${composition}`;
     const state = this.#states.get(key);
     if (state === undefined) return;
     this.#manualFullTimeline.add(key);
+    if (leaseId !== undefined) this.#store?.setForegroundBusy(leaseId, false, 0);
     this.#enqueueEligible(state, true);
     this.#scheduleNotify(composition);
   }
 
-  async clearCache(): Promise<void> {
+  async clearCache(leaseId?: string, cooldownMs = 1_200): Promise<void> {
+    if (leaseId !== undefined) this.#store?.setForegroundBusy(leaseId, false, cooldownMs);
     this.#artifacts.clear();
     this.#statusBySignature.clear();
     this.#runtimeHeavy.clear();
     this.#manualFullTimeline.clear();
     await this.#store?.clearScope(this.#scope);
+    const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
+    if (active !== undefined) {
+      this.#enqueueEligible(active, false);
+    }
     for (const state of this.#states.values()) {
       this.#scheduleNotify(state.composition);
     }
