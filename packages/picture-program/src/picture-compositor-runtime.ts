@@ -2060,29 +2060,39 @@ function createPictureCompositor(canvas, epoch = 0) {
     return { rot, sar, nonSquareSar, colorRemap, forceOpaque };
   }
 
-  function getVideoSurface(nodeId, node) {
+  function getVideoSurface(nodeId, node, f) {
     const videoEntry = videosById.get(node.sourceId);
     if (!videoEntry) return null;
     const src = videoEntry.currentFrameSource;
-    if (!src) return null;
-    const isCoded = videoEntry.currentFrameOrigin === 'coded';
-    const w = isCoded
-      ? (src.visibleRect?.width || src.codedWidth || src.displayWidth || src.width || 0)
-      : (src.displayWidth || src.codedWidth || src.naturalWidth || src.width || 0);
-    const h = isCoded
-      ? (src.visibleRect?.height || src.codedHeight || src.displayHeight || src.height || 0)
-      : (src.displayHeight || src.codedHeight || src.naturalHeight || src.height || 0);
-    if (w <= 0 || h <= 0) return null;
-    const opaque = isOpaqueVideoSource(src);
-    const norm = videoNormalizationPlan(videoEntry, src);
+    let w, h, norm, entry;
+    if (!src) {
+      entry = videoTextures.get(node.sourceId);
+      if (!entry || entry.frame !== f) return null;
+      w = entry.width;
+      h = entry.height;
+      norm = entry.norm ?? null;
+    } else {
+      const isCoded = videoEntry.currentFrameOrigin === 'coded';
+      w = isCoded
+        ? (src.visibleRect?.width || src.codedWidth || src.displayWidth || src.width || 0)
+        : (src.displayWidth || src.codedWidth || src.naturalWidth || src.width || 0);
+      h = isCoded
+        ? (src.visibleRect?.height || src.codedHeight || src.displayHeight || src.height || 0)
+        : (src.displayHeight || src.codedHeight || src.naturalHeight || src.height || 0);
+      if (w <= 0 || h <= 0) return null;
+      const opaque = isOpaqueVideoSource(src);
+      norm = videoNormalizationPlan(videoEntry, src);
 
-    let entry = videoTextures.get(node.sourceId);
-    if (!entry || entry.width !== w || entry.height !== h) {
-      if (entry) deferDestroy(entry.tex);
-      entry = createUploadTexture(w, h);
-      videoTextures.set(node.sourceId, entry);
+      entry = videoTextures.get(node.sourceId);
+      if (!entry || entry.width !== w || entry.height !== h) {
+        if (entry) deferDestroy(entry.tex);
+        entry = createUploadTexture(w, h);
+        videoTextures.set(node.sourceId, entry);
+      }
+      uploadDomTexture(entry, src, opaque);
+      entry.frame = f;
+      entry.norm = norm;
     }
-    uploadDomTexture(entry, src, opaque);
 
     if (norm === null) {
       return { tex: entry.tex, view: entry.view, width: w, height: h, region: node.reference, pooled: false };
@@ -3358,11 +3368,23 @@ struct HypitBuiltins {
     }
   }
 
+  const liveTransforms = new Map();
+  function setLiveTransforms(entries) {
+    liveTransforms.clear();
+    if (!Array.isArray(entries)) return;
+    for (const entry of entries) {
+      if (Array.isArray(entry) && typeof entry[0] === 'string' && Array.isArray(entry[1]) && entry[1].length === 16) {
+        liveTransforms.set(entry[0], entry[1]);
+      }
+    }
+  }
+
   async function renderFrame(frame, signal, outputDensity = 1, policy = null, presentToScreen = true, overrideTargetSurf = null, overrideBgRgba = null) {
     assertAlive('renderFrame-enter');
     const comp = state.document.compositor;
     if (!comp) throw new Error('Missing Picture compositor document.');
     currentFrameProvisional = false;
+    const liveUnwrapped = new Set();
     const { width: canvasW, height: canvasH, background, alpha } = state.canvas;
     const requestedDensity = (typeof outputDensity === 'number' && Number.isFinite(outputDensity) && outputDensity > 0)
       ? Math.max(0.05, Math.min(4, outputDensity)) : 1;
@@ -3468,7 +3490,8 @@ struct HypitBuiltins {
     }
 
     function nodeSupport(nodeId, f = frame) {
-      const cacheKey = f === frame ? nodeId : nodeId + '@' + f;
+      const unwrapped = liveUnwrapped.has(nodeId);
+      const cacheKey = (unwrapped ? '~' : '') + (f === frame ? nodeId : nodeId + '@' + f);
       if (supportCache.has(cacheKey)) return supportCache.get(cacheKey);
       const node = comp.nodes[nodeId];
       const df = nearestDiscrete(f);
@@ -3581,6 +3604,10 @@ struct HypitBuiltins {
       } else {
         rect = rectEmpty();
       }
+      if (!unwrapped) {
+        const liveM = liveTransforms.get(nodeId);
+        if (liveM) rect = projectPicture(rect, liveM);
+      }
       supportCache.set(cacheKey, rect);
       return rect;
     }
@@ -3655,8 +3682,22 @@ struct HypitBuiltins {
         }
       }
 
+      if (!liveUnwrapped.has(nodeId) && liveTransforms.has(nodeId)) {
+        const q = quantizeRegion(target, density);
+        const out = acquireSurface(q.width, q.height, q.region);
+        try {
+          clearTarget(out.view, q.width, q.height, [0, 0, 0, 0]);
+          await renderIntoTarget(nodeId, out.tex, out.view, offscreenFmt, q.region, q.width, q.height, mat4Identity(), 1, null, density, f, true);
+          endActivePass();
+          return out;
+        } catch (err) {
+          releaseSurface(out);
+          throw err;
+        }
+      }
+
       if (node.kind === 'image') return getImageSurface(nodeId, node);
-      if (node.kind === 'video') return getVideoSurface(nodeId, node);
+      if (node.kind === 'video') return getVideoSurface(nodeId, node, df);
       if (node.kind === 'canvas-leaf') {
         let resolvedInputs = null;
         if (node.inputs && Object.keys(node.inputs).length > 0) {
@@ -4086,6 +4127,35 @@ struct HypitBuiltins {
         return;
       }
 
+      const liveM = !liveUnwrapped.has(nodeId) ? liveTransforms.get(nodeId) : undefined;
+      if (liveM) {
+        const nextWorld = mat4Multiply(worldMatrix, liveM);
+        liveUnwrapped.add(nodeId);
+        try {
+          if (clipRect) {
+            if (canPropagateClip(clipRect, liveM)) {
+              await renderIntoTarget(nodeId, targetTex, targetView, targetFmt, targetRegion, targetW, targetH, nextWorld, opacity, unmapAxisAlignedRect(clipRect, liveM), density, f, bypassShared);
+            } else {
+              const q = quantizeRegion(sup, density);
+              const surf = acquireSurface(q.width, q.height, q.region);
+              try {
+                clearTarget(surf.view, q.width, q.height, [0, 0, 0, 0]);
+                await renderIntoTarget(nodeId, surf.tex, surf.view, offscreenFmt, q.region, q.width, q.height, liveM, 1, null, density, f, bypassShared);
+                endActivePass();
+                drawQuad(targetView, targetFmt, targetRegion, targetW, targetH, surf.view, surf.region, worldMatrix, opacity, clipRect, 'over');
+              } finally {
+                releaseSurface(surf);
+              }
+            }
+          } else {
+            await renderIntoTarget(nodeId, targetTex, targetView, targetFmt, targetRegion, targetW, targetH, nextWorld, opacity, null, density, f, bypassShared);
+          }
+        } finally {
+          liveUnwrapped.delete(nodeId);
+        }
+        return;
+      }
+
       if (!bypassShared && node.kind !== 'shader' && (dagUseCountsFor(df).get(nodeId) || 0) > 1) {
         const entry = await acquireSharedSurface(nodeId, density, f);
         if (!entry) return;
@@ -4357,6 +4427,18 @@ struct HypitBuiltins {
         const worldSup = projectPicture(sup, worldMatrix);
         const visibleWorld = rectIntersect(worldSup, curRegion);
         if (visibleWorld.width <= 0 || visibleWorld.height <= 0) return;
+        const liveM = !liveUnwrapped.has(nodeId) ? liveTransforms.get(nodeId) : undefined;
+        if (liveM) {
+          const nextWorld = mat4Multiply(worldMatrix, liveM);
+          const nextClip = clipRect && isAxisAligned2d(liveM) ? unmapAxisAlignedRect(clipRect, liveM) : null;
+          liveUnwrapped.add(nodeId);
+          try {
+            collect(nodeId, curRegion, nextWorld, opacity, nextClip, curDensity, f);
+          } finally {
+            liveUnwrapped.delete(nodeId);
+          }
+          return;
+        }
         if (node.kind === 'html-leaf') {
           if (clipRect) {
             const clipped = rectIntersect(sup, clipRect);
@@ -4736,6 +4818,7 @@ struct HypitBuiltins {
     evaluatorCache.clear();
     canvasInputCanvases.clear();
     rgbaScratchCanvases.clear();
+    liveTransforms.clear();
   }
 
   function resetRenderStats() {
@@ -4758,6 +4841,7 @@ struct HypitBuiltins {
     renderFrame, getGpuInfo, staticSignatureAt,
     presentExternalSource, precompileShaders, waitSubmittedWorkDone, getOutputCanvas,
     invalidateLeaf, invalidateAllLeaves, clearTables, pruneLive, clearFboPool,
+    setLiveTransforms,
     resetRenderStats, getRenderStats,
   };
 }

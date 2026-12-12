@@ -64,7 +64,7 @@ import {
 } from "./api.js";
 import { previewTierFor, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
 import { CanvasControls, type CanvasDraft } from "./CanvasControls.js";
-import { canvasFrameBounds, type CanvasFrame } from "./canvas-geometry.js";
+import { canvasFrameBounds, canvasFrameDeltaMatrix, type CanvasFrame } from "./canvas-geometry.js";
 import { IconButton } from "./common.js";
 import { AudioMixInspector, AudioTrackInspector, AudioTrackProcessInspector } from "./AudioInspector.js";
 import { InspectorParameterSection, isPictureInspectorSection, ItemInspector, PictureInspector, ProcessInspector, ProjectAssetsContext, type InspectorGestures } from "./Inspector.js";
@@ -519,13 +519,12 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
       setRenderSegments(undefined);
       return;
     }
-    if (picture.draft !== undefined) return;
     const controller = new AbortController();
     void readPreviewSegments(controller.signal)
       .then(data => { if (!controller.signal.aborted && data !== undefined) setRenderSegments(data); })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [composition, picture?.generation, picture?.draft]);
+  }, [composition, picture?.generation]);
   const sessionTier = session?.preview.state === "available" ? session.preview.programme?.tier : undefined;
   useEffect(() => {
     if (sessionTier === undefined) return;
@@ -574,9 +573,22 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   const draftScope = JSON.stringify([composition, selection, transition, selectedAudioTrack, editVersion]);
   useEffect(() => { drafts.cancel(); }, [drafts, draftScope]);
   const drawCanvasDraft = (draft: CanvasDraft | undefined) => {
-    if (draft === undefined) drafts.cancel();
-    else drafts.preview({ kind: "spatial.edit", item: draft.id,
-      edit: { kind: "frame.transform", from: draft.from, to: draft.frame, anchor: draft.anchor } });
+    if (draft === undefined) {
+      programme.setLiveTransform([]);
+      drafts.cancel();
+      return;
+    }
+    const layers = sessionRef.current?.canvas.layers ?? [];
+    const placements = canvasPlacements(layers, draft, linkedLayoutTracks, pendingCanvas.byItem);
+    const transforms: (readonly [string, readonly number[]])[] = [];
+    for (const placement of placements) {
+      const id = placement.items[0];
+      const base = layers.find(layer => layer.id === id)?.layout;
+      if (id !== undefined && base !== undefined) {
+        transforms.push([id, canvasFrameDeltaMatrix(base, placement.layout)]);
+      }
+    }
+    programme.setLiveTransform(transforms);
   };
   useEffect(() => {
     setCanvasSubmissions(current => {
@@ -2221,9 +2233,10 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   const speedCurve = selection.length === 1 && selectedProjectItem !== undefined ? session.timeline.speedCurves[selectedProjectItem.id] : undefined;
   const commitCanvasDraft = (draft: CanvasDraft) => {
     const placements = canvasPlacements(session.canvas.layers, draft, linkedLayoutTracks, pendingCanvas.byItem);
-    if (placements.length === 0) { drafts.cancel(); return; }
+    if (placements.length === 0) { programme.setLiveTransform([]); drafts.cancel(); return; }
     if (busyRef.current) {
       setFailure(nleT("studio.busyEditing"));
+      programme.setLiveTransform([]);
       drafts.cancel();
       return;
     }
@@ -2244,8 +2257,10 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
         const { receipt, preview } = await sendCommand({ kind: "spatial.edit", expectedProjectRevision: current.status.projectRevision, item: draft.id,
           edit: { kind: "frame.transform", from: draft.from, to: draft.frame, anchor: draft.anchor } });
         await acceptReceipt(receipt, undefined, preview === undefined ? {} : { preview });
+        if (!receipt.projectChanged) programme.setLiveTransform([]);
         finish(receipt.projectChanged ? receipt.status.projectRevision : undefined);
       } catch (error) {
+        programme.setLiveTransform([]);
         finish();
         throw error;
       }

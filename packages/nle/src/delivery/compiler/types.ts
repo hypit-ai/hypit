@@ -173,7 +173,7 @@ export type PictureNode =
 export type NlePicturePlacementPart = {
   readonly item: string;
 } & (
-  | { readonly kind: "position" | "bounds" }
+  | { readonly kind: "position" | "bounds" | "root" }
   | { readonly kind: "fit"; readonly sample: NlePictureRect }
 );
 

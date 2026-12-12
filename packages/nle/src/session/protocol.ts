@@ -169,6 +169,7 @@ export type NleStudioProgrammePresentation = {
   readonly sourceRenditions: Readonly<Record<string, NleStudioProgrammeSourceRendition>>;
   readonly lookAhead: number;
   readonly samples: readonly NleStudioProgrammeSample[];
+  readonly itemNodes?: Readonly<Record<string, string>>;
   readonly window: string;
   readonly start: number;
   readonly end: number;
@@ -184,7 +185,6 @@ export type ParentToProgrammeMessage =
       readonly generation: string;
       readonly frame: number;
       readonly base: string;
-      readonly sequence?: number;
     }
   | {
       readonly kind: "programme-density";
@@ -203,6 +203,11 @@ export type ParentToProgrammeMessage =
   | {
       readonly kind: "programme-recover";
       readonly generation: string;
+    }
+  | {
+      readonly kind: "programme-live-transform";
+      readonly generation: string;
+      readonly transforms: readonly (readonly [string, readonly number[]])[];
     }
   | {
       readonly kind: "programme-seek" | "programme-play";

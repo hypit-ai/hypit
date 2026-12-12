@@ -1738,6 +1738,7 @@ export function lowerPicturePresent(
       }
     }
     pictureNodes[restricted] = { kind: "restrict", input: composed, range: pictureRange };
+    placements.set(restricted, { kind: "root", item: id });
     itemPictureRoots.set(id, restricted);
   };
 
