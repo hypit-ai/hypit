@@ -43,6 +43,18 @@ export type NodeApplicationProductRequest = {
   readonly signal: AbortSignal;
 };
 
+export type NodeApplicationProjectHttpRequest = {
+  readonly request: IncomingMessage;
+  readonly response: ServerResponse;
+  readonly projectId: string;
+  readonly namespace: string;
+  readonly rest: string;
+  readonly url: URL;
+  readonly signal: AbortSignal;
+  readonly session: ApplicationProductSession | undefined;
+  readonly openProject: () => Promise<ApplicationProjectLease>;
+};
+
 export type NodeApplicationProductAdapter = {
   readonly product: string;
   /**
@@ -52,6 +64,8 @@ export type NodeApplicationProductAdapter = {
    */
   capabilityRoute?(pathname: string): boolean;
   handle(request: NodeApplicationProductRequest): Promise<boolean>;
+  /** Optional project-scoped HTTP route handler under `/api/projects/:projectId/:namespace/*`. */
+  handleProject?(request: NodeApplicationProjectHttpRequest): Promise<boolean>;
 };
 
 export type NodeApplicationHomeRequest = {
@@ -1214,6 +1228,37 @@ export class NodeApplicationServer {
         await lease.close().catch(() => undefined);
       }
       return true;
+    }
+
+    const projectHandlers = [...this.#products.values()].filter(adapter => adapter.handleProject !== undefined);
+    if (projectHandlers.length > 0) {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const disconnected = new AbortController();
+      response.once("close", () => disconnected.abort());
+      const signal = AbortSignal.any([this.#shutdown.signal, disconnected.signal]);
+      for (const adapter of projectHandlers) {
+        const active = this.application.activeProductSession(projectId, adapter.product);
+        const release = active === undefined ? undefined : this.application.connectProduct(active.handle);
+        try {
+          const handled = await adapter.handleProject!({
+            request,
+            response,
+            projectId,
+            namespace,
+            rest,
+            url,
+            signal,
+            session: active?.session,
+            openProject: () => this.application.openProject({ id: projectId }),
+          });
+          if (handled) return true;
+        } finally {
+          release?.();
+        }
+      }
     }
 
     return false;

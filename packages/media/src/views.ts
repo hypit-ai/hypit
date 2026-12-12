@@ -27,6 +27,7 @@ export type MediaAudioPeaks = {
 
 export const mediaPreviewSampleRate = 48_000;
 export const waveformPeaksPerBlock = 512;
+export const filmstripSamplesPerBlock = 8;
 export const picturePreviewRates = [2, 4, 8, 16, 32, 64] as const;
 export type PicturePreviewRate = typeof picturePreviewRates[number];
 

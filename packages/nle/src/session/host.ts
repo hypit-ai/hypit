@@ -7,10 +7,11 @@ import { posix, relative, sep } from "node:path";
 import type { ApplicationProductProvider } from "@hypit/application";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlVideoExecutor } from "@hypit/picture-program/video";
+import { filmstripSamplesPerBlock, isPicturePreviewRate, isWaveformPreviewResolution } from "@hypit/media";
 import { classifyProductionAssetFile, type NodeProjectAssetService } from "@hypit/media/asset/service/node";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
-import type { ProjectMediaCatalog, ProjectMediaCatalogEntry, ProjectMediaViewLease, ProjectMediaViewObservation } from "@hypit/media/asset/service";
+import type { ProjectMediaCatalog, ProjectMediaCatalogEntry } from "@hypit/media/asset/service";
 import {
   assertLocalAudioMediaReadExecutable,
   mediaTypeFromFile,
@@ -119,6 +120,7 @@ import { projectSpeedCurve } from "./speed-curve.js";
 import { renderedPreviewVersion, timelinePreviewSources } from "./timeline-media.js";
 import { RenderedPicturePreviews } from "./rendered-picture-previews.js";
 import { RenderedAudioPreviews } from "./rendered-audio-previews.js";
+import type { PreviewWireBlock } from "./preview-wire.js";
 import { planTrimEdge, prepareOrdinaryTrims, prepareRoll, projectRollRange, projectTrimRange, trimTrackNeighborLimits } from "./trim-planning.js";
 import { NleStudioProgramme } from "./programme.js";
 import type {
@@ -151,6 +153,7 @@ import type {
   NleStudioOperationReceipt,
   NleStudioPreviewProjection,
   NleStudioRenderSegmentsProjection,
+  NleStudioSourcePreviewRequest,
   NleStudioSpeedEdit,
   NleStudioStatus,
   NleStudioTimelineCutsProjection,
@@ -233,14 +236,84 @@ const projectFileOperations = new WeakMap<NleProjectService, Promise<void>>();
 
 type NestedVisit = { readonly parent: string; readonly child: string; readonly at: ExactTemporalValue };
 
-function mediaActionObservation(action: ProjectMediaViewObservation): NleStudioActionObservation {
-  if (action.state !== "complete") return action;
-  const url = (token: string) => `api/resources/${encodeURIComponent(token)}`;
-  if (action.result.blocks === undefined) {
-    return { ...action, result: { ...action.result, resource: url(action.result.resource) } };
+export class NleStudioPreviewVersionMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "NleStudioPreviewVersionMismatchError";
   }
-  return { ...action, result: { blocks: action.result.blocks.map(block => block.resource === undefined
-    ? block : { ...block, resource: url(block.resource) }) } };
+}
+
+export type NleStudioSourcePreviewResult = {
+  readonly blocks: readonly PreviewWireBlock[];
+  readonly immutable: boolean;
+};
+
+/** Single-owner media preview reader shared by session and project-scoped preview HTTP routes. */
+export async function readProjectMediaSourcePreview(
+  project: ProjectHost,
+  request: Extract<NleStudioSourcePreviewRequest, { kind: "media.filmstrip" | "media.waveform" }>,
+  signal: AbortSignal,
+): Promise<NleStudioSourcePreviewResult> {
+  const views = project.assets.views;
+  if (views?.readSourcePreview === undefined) {
+    throw new Error("Project Media source previews are unavailable on this Host.");
+  }
+  const catalog = await project.assets.observe();
+  signal.throwIfAborted();
+  const entry = catalog.entries.find(candidate => candidate.reference.path === request.media);
+  if (entry === undefined || entry.state !== "available" || entry.family === undefined) {
+    throw new Error(`Project Media ${request.media} is unavailable.`);
+  }
+  if (request.kind === "media.filmstrip") {
+    if (entry.picture === undefined) throw new Error(`Project Media ${request.media} has no Picture stream.`);
+    if (!isPicturePreviewRate(request.samplesPerSecond) || !Number.isSafeInteger(request.block) || request.block < 0) {
+      throw new Error("Media filmstrip preview requires a valid sampling rate and non-negative block index.");
+    }
+    const currentVersion = entry.picture.version;
+    if (request.version !== undefined && request.version !== currentVersion) {
+      throw new NleStudioPreviewVersionMismatchError("Media picture version does not match current asset state.");
+    }
+    const position = {
+      ticks: String(BigInt(request.block) * BigInt(filmstripSamplesPerBlock)),
+      timeBase: { numerator: 1, denominator: request.samplesPerSecond },
+    };
+    const raw = await views.readSourcePreview({
+      kind: "media.source-preview",
+      media: request.media,
+      preset: "filmstrip",
+      positions: [position],
+      samplesPerSecond: request.samplesPerSecond,
+    }, signal);
+    const blocks: PreviewWireBlock[] = raw.map(block => block.bytes === undefined
+      ? block
+      : { ...block, mediaType: "image/png" });
+    return {
+      blocks,
+      immutable: request.version !== undefined && request.version === currentVersion && blocks.length > 0,
+    };
+  }
+  if (!entry.audio) throw new Error(`Project Media ${request.media} has no Audio stream.`);
+  if (!isWaveformPreviewResolution(request.samplesPerPeak) || !Number.isSafeInteger(request.block) || request.block < 0) {
+    throw new Error("Media waveform preview requires a valid PCM resolution and non-negative block index.");
+  }
+  const currentVersion = entry.audioVersion;
+  if (request.version !== undefined && request.version !== currentVersion) {
+    throw new NleStudioPreviewVersionMismatchError("Media audio version does not match current asset state.");
+  }
+  const raw = await views.readSourcePreview({
+    kind: "media.source-preview",
+    media: request.media,
+    preset: "waveform",
+    samplesPerPeak: request.samplesPerPeak,
+    blocks: [request.block],
+  }, signal);
+  const blocks: PreviewWireBlock[] = raw.map(block => block.bytes === undefined
+    ? block
+    : { ...block, mediaType: "application/json" });
+  return {
+    blocks,
+    immutable: request.version !== undefined && request.version === currentVersion && blocks.length > 0,
+  };
 }
 
 function mediaName(path: string): string {
@@ -268,7 +341,6 @@ export class NleStudioProductSession {
   readonly #renderedAudio: RenderedAudioPreviews | undefined;
   readonly programme: NleStudioProgramme | undefined;
   readonly #localAudio: boolean;
-  readonly #mediaViews: ProjectMediaViewLease | undefined;
   readonly #mediaImport: NleStudioMediaImportPort | undefined;
   readonly #assertMediaUnused: AssertMediaUnused | undefined;
   readonly #delivery: NleDeliveryService | undefined;
@@ -341,16 +413,14 @@ export class NleStudioProductSession {
     });
     if (value.frameExecutor?.openCapture !== undefined) {
       this.#renderedPreviews = new RenderedPicturePreviews(value.project, value.projectDocument,
-        value.frameExecutor.openCapture.bind(value.frameExecutor), action => this.#publishAction(action),
+        value.frameExecutor.openCapture.bind(value.frameExecutor),
         this.programme?.measurePictures ?? value.frameExecutor.measurePictures?.bind(value.frameExecutor),
         this.programme?.compilationCache,
         value.picturePreviewCacheDir);
     }
     if (value.mediaTools !== undefined) {
-      this.#renderedAudio = new RenderedAudioPreviews(value.project, value.projectDocument,
-        value.mediaTools, action => this.#publishAction(action));
+      this.#renderedAudio = new RenderedAudioPreviews(value.project, value.projectDocument, value.mediaTools);
     }
-    this.#mediaViews = this.#project.assets.views?.lease(action => this.#publishAction(action));
     this.#mediaImport = value.mediaImport;
     this.#assertMediaUnused = value.assertMediaUnused;
     this.#delivery = value.delivery;
@@ -695,7 +765,7 @@ export class NleStudioProductSession {
     }
     return {
       generation: catalog.generation,
-      derivedViews: this.#mediaViews !== undefined,
+      derivedViews: this.#project.assets.views?.readSourcePreview !== undefined,
       removeAssets: this.#assertMediaUnused !== undefined,
       entries: await Promise.all(catalog.entries.map(async (entry) => {
         const name = entry.state === "invalid" ? mediaName(entry.reference.path) : entry.displayName;
@@ -757,12 +827,6 @@ export class NleStudioProductSession {
   resource(token: string): ProjectHostResourceResolution {
     this.#assertOpen();
     if (this.#mediaTokens.has(token) || this.#catalogTokens.has(token)) return this.#project.resources.resolve(token);
-    const renderedPreview = this.#renderedPreviews?.resource(token);
-    if (renderedPreview !== undefined) return renderedPreview;
-    const renderedAudio = this.#renderedAudio?.resource(token);
-    if (renderedAudio !== undefined) return renderedAudio;
-    const mediaView = this.#mediaViews?.resource(token);
-    if (mediaView !== undefined) return mediaView;
     if (this.#deliveryHandles.has(token)) {
       const delivery = this.#delivery!.observe(token);
       if (delivery.state === "complete") return delivery.result.resource;
@@ -932,7 +996,7 @@ export class NleStudioProductSession {
     return {
       scene: observation.value,
       previewSources: timelinePreviewSources(project, composition, catalog,
-        { media: this.#mediaViews !== undefined, renderedPicture: this.#renderedPreviews !== undefined,
+        { media: this.#project.assets.views?.readSourcePreview !== undefined, renderedPicture: this.#renderedPreviews !== undefined,
           renderedAudio: this.#renderedAudio !== undefined, fileGeneration: this.#fileGeneration }),
       transitionTitles: Object.fromEntries(composition.picture.transitions.map(transition =>
         [transition.id, this.#surface.transitionTitle(transition, locale)])),
@@ -1076,7 +1140,7 @@ export class NleStudioProductSession {
         };
     const preview = timelinePreviewSources(placement.project, previewComp,
       catalog,
-      { media: this.#mediaViews !== undefined, renderedPicture: false, renderedAudio: false, fileGeneration: this.#fileGeneration })[item];
+      { media: this.#project.assets.views?.readSourcePreview !== undefined, renderedPicture: false, renderedAudio: false, fileGeneration: this.#fileGeneration })[item];
     const { numerator: ticks, denominator: unit } = exactTemporalRational(duration);
     const projection: NleStudioMediaDropPreview = {
       target: drop.target, role, startFrame: studioFramePosition(drop.at, project.editRate), durationFrames: Number(ticks * BigInt(numerator)) / Number(unit * BigInt(denominator)),
@@ -3306,13 +3370,16 @@ export class NleStudioProductSession {
     } };
   }
 
-  async startAction(request: NleStudioActionRequest): Promise<NleStudioActionObservation> {
+  async readSourcePreview(
+    request: NleStudioSourcePreviewRequest,
+    signal: AbortSignal,
+  ): Promise<NleStudioSourcePreviewResult> {
     this.#assertOpen();
-    if ("expectedMediaGeneration" in request) {
-      if (this.#mediaViews === undefined) throw new Error("NLE Studio Media views are unavailable.");
-      return mediaActionObservation(await this.#mediaViews.start(request));
+    const combinedSignal = AbortSignal.any([this.#lifetime.signal, signal]);
+    if (request.kind === "media.filmstrip" || request.kind === "media.waveform") {
+      return await readProjectMediaSourcePreview(this.#project, request, combinedSignal);
     }
-    if (request.kind === "audio.source-preview") {
+    if (request.kind === "audio.block") {
       const previews = this.#renderedAudio;
       if (previews === undefined) throw new Error("NLE Studio rendered Audio previews are unavailable.");
       const readSource = async () => {
@@ -3323,36 +3390,40 @@ export class NleStudioProductSession {
           throw new Error(`NLE Studio has no Composition ${request.target.composition}.`);
         }
         if (renderedPreviewVersion(project, catalog, this.#fileGeneration, request.target, "audio") !== request.version) {
-          throw new Error("The Audio source changed before preview sampling.");
+          throw new NleStudioPreviewVersionMismatchError("The Audio source changed before preview sampling.");
         }
         return project;
       };
       const project = await readSource();
-      return previews.start(request, project, async () => { await readSource(); });
+      const blocks = await previews.read(request, project, async () => { await readSource(); }, combinedSignal);
+      return { blocks, immutable: blocks.length > 0 };
     }
-    if (request.kind === "picture.source-preview") {
-      const previews = this.#renderedPreviews;
-      if (previews === undefined) throw new Error("NLE Studio rendered Picture previews are unavailable.");
-      const { target } = request;
-      const readSource = async () => {
-        const catalog = await this.#project.assets.observe();
-        this.#assertOpen();
-        const { project } = this.#projectLease.service.snapshot();
-        const composition = project.compositions.find(value => value.id === target.composition);
-        if (composition === undefined) throw new Error(`NLE Studio has no Composition ${target.composition}.`);
-        if (renderedPreviewVersion(project, catalog, this.#fileGeneration, target, "picture") !== request.version) {
-          throw new Error("The Picture source changed before preview sampling.");
-        }
-        if (target.kind === "composition") return { project, subject: { composition } };
-        const item = composition.picture.tracks.flatMap(track => track.items).find(value => value.id === target.item);
-        if (item?.kind !== "present" || item.source !== "component") {
-          throw new Error(`NLE Composition ${composition.id} has no Picture Component ${target.item}.`);
-        }
-        return { project, subject: { composition, item } };
-      };
-      const { project, subject } = await readSource();
-      return previews.start(request, project, subject, async () => { await readSource(); });
-    }
+    const previews = this.#renderedPreviews;
+    if (previews === undefined) throw new Error("NLE Studio rendered Picture previews are unavailable.");
+    const { target } = request;
+    const readSource = async () => {
+      const catalog = await this.#project.assets.observe();
+      this.#assertOpen();
+      const { project } = this.#projectLease.service.snapshot();
+      const composition = project.compositions.find(value => value.id === target.composition);
+      if (composition === undefined) throw new Error(`NLE Studio has no Composition ${target.composition}.`);
+      if (renderedPreviewVersion(project, catalog, this.#fileGeneration, target, "picture") !== request.version) {
+        throw new NleStudioPreviewVersionMismatchError("The Picture source changed before preview sampling.");
+      }
+      if (target.kind === "composition") return { project, subject: { composition } };
+      const item = composition.picture.tracks.flatMap(track => track.items).find(value => value.id === target.item);
+      if (item?.kind !== "present" || item.source !== "component") {
+        throw new Error(`NLE Composition ${composition.id} has no Picture Component ${target.item}.`);
+      }
+      return { project, subject: { composition, item } };
+    };
+    const { project, subject } = await readSource();
+    const blocks = await previews.read(request, project, subject, async () => { await readSource(); }, combinedSignal);
+    return { blocks, immutable: blocks.length > 0 };
+  }
+
+  async startAction(request: NleStudioActionRequest): Promise<NleStudioActionObservation> {
+    this.#assertOpen();
     const snapshot = this.#projectLease.service.snapshot();
     if (snapshot.revision !== request.expectedProjectRevision) {
       throw new NleEditingSurfaceRevisionConflict(request.expectedProjectRevision, snapshot.revision);
@@ -3385,24 +3456,12 @@ export class NleStudioProductSession {
   observeAction(handle: string): NleStudioActionObservation {
     this.#assertOpen();
     if (this.#deliveryHandles.has(handle)) return this.#deliveryObservation(this.#delivery!.observe(handle));
-    const renderedPreview = this.#renderedPreviews?.observe(handle);
-    if (renderedPreview !== undefined) return renderedPreview;
-    const renderedAudio = this.#renderedAudio?.observe(handle);
-    if (renderedAudio !== undefined) return renderedAudio;
-    const media = this.#mediaViews?.observe(handle);
-    if (media !== undefined) return mediaActionObservation(media);
     throw new Error(`NLE Studio Action ${handle} is unavailable in this Session.`);
   }
 
   cancelAction(handle: string): NleStudioActionObservation {
     this.#assertOpen();
     if (this.#deliveryHandles.has(handle)) return this.#deliveryObservation(this.#delivery!.cancel(handle));
-    const renderedPreview = this.#renderedPreviews?.cancel(handle);
-    if (renderedPreview !== undefined) return renderedPreview;
-    const renderedAudio = this.#renderedAudio?.cancel(handle);
-    if (renderedAudio !== undefined) return renderedAudio;
-    const media = this.#mediaViews?.cancel(handle);
-    if (media !== undefined) return mediaActionObservation(media);
     throw new Error(`NLE Studio Action ${handle} is unavailable in this Session.`);
   }
 
@@ -3512,7 +3571,7 @@ export class NleStudioProductSession {
     if (this.#ownsDelivery) this.#delivery?.close();
     try {
       await Promise.all([this.#renderedPreviews?.close(), this.#renderedAudio?.close(),
-        this.programme?.close(), this.#mediaViews?.close()]);
+        this.programme?.close()]);
     }
     finally {
       this.#clearMediaResources();

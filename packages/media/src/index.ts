@@ -20,6 +20,6 @@ export function sealMediaInterpretation(value: MediaInterpretation): MediaInterp
   return structuredClone(value);
 }
 export {
-  isPicturePreviewRate, isWaveformPreviewResolution, mediaPreviewSampleRate, picturePreviewRates, waveformPeaksPerBlock, waveformPreviewResolution,
+  filmstripSamplesPerBlock, isPicturePreviewRate, isWaveformPreviewResolution, mediaPreviewSampleRate, picturePreviewRates, waveformPeaksPerBlock, waveformPreviewResolution,
   type MediaAudioPeaks, type MediaSourcePreviewBlock, type MediaSourcePreviewRequest, type MediaStoryboardAtlas, type MediaViewRequest, type PicturePreviewRate,
 } from "./views.js";

@@ -1095,6 +1095,20 @@ export class ApplicationHost {
     };
   }
 
+  /** Find an already-open Product Session for a registered Project (preferring the focused surface). */
+  activeProductSession<Session extends ApplicationProductSession = ApplicationProductSession>(
+    projectId: ApplicationProjectId,
+    product: string,
+  ): { readonly handle: ApplicationProductSessionHandle; readonly session: Session } | undefined {
+    let fallback: SessionEntry | undefined;
+    for (const entry of this.#sessions.values()) {
+      if (entry.project.id !== projectId || entry.product !== product) continue;
+      if (entry.focused) return { handle: entry.handle, session: entry.session as Session };
+      fallback ??= entry;
+    }
+    return fallback === undefined ? undefined : { handle: fallback.handle, session: fallback.session as Session };
+  }
+
   closeProduct(handle: ApplicationProductSessionHandle): Promise<void> {
     const entry = this.#sessions.get(handle);
     if (entry === undefined) return this.#closingSessions.get(handle) ?? Promise.resolve();

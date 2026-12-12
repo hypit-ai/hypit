@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MediaResource } from "../../../index.js";
+import type { MediaResource, MediaSourcePreviewBlock, MediaSourcePreviewRequest } from "../../../index.js";
 import { ProjectMediaAssetRevisionConflict, type ProjectAssetService } from "../index.js";
 import type { ProjectMediaPreviewResource, ProjectMediaViewExecutor, ProjectMediaViewLease, ProjectMediaViewObservation,
   ProjectMediaViewRequest, ProjectMediaViews } from "../views.js";
@@ -30,6 +30,17 @@ export class NodeProjectMediaViews implements ProjectMediaViews {
     private readonly media: ProjectAssetService,
     private readonly executor: ProjectMediaViewExecutor,
   ) {}
+
+  async readSourcePreview(
+    request: MediaSourcePreviewRequest & { readonly media: string },
+    signal: AbortSignal,
+  ): Promise<readonly (MediaSourcePreviewBlock & { readonly bytes?: Uint8Array })[]> {
+    if (this.#closed) throw new Error("Project Media views are closed.");
+    signal.throwIfAborted();
+    const resolved = await this.media.resolveMedia({ path: request.media });
+    signal.throwIfAborted();
+    return await this.executor.sourcePreview(resolved, request, signal);
+  }
 
   lease(publish: (state: ProjectMediaViewObservation) => void = () => {}): ProjectMediaViewLease {
     if (this.#closed) throw new Error("Project Media views are closed.");
