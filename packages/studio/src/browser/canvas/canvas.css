@@ -979,6 +979,7 @@
   height: 100%;
   border-radius: var(--radius-md);
   overflow: hidden;
+  contain: layout style;
 }
 .graph-object-media {
   position: relative;
@@ -1139,6 +1140,12 @@
   width: 100%;
   height: 100%;
   container-type: inline-size;
+}
+.canvas-video-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 .canvas-media-duration {
   position: absolute;

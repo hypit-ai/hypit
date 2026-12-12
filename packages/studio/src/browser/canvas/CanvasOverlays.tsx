@@ -1,68 +1,102 @@
-import { Fragment, useId, useLayoutEffect, useRef, type RefObject } from 'react';
+import { Fragment, memo, useId, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react';
 import { Menu } from '@base-ui/react/menu';
-import { useStore } from '@xyflow/react';
+import { useStore, useStoreApi } from '@xyflow/react';
 import type { LucideIcon } from 'lucide-react';
-import type { SnapGuide } from './snapping.js';
+import { createSnapGuidesStore, dotGridStep, type SnapGuidesStore } from './perf.js';
 
-const zoomOf = (state: { transform: [number, number, number] }) => state.transform[2];
+export { createSnapGuidesStore, dotGridStep, type SnapGuidesStore };
+
 const transformOf = (state: { transform: [number, number, number] }) => state.transform;
 
 /** Chrome that keeps its screen size reads `--canvas-counter-scale` (1/zoom) and `--canvas-stroke-world` (1px on screen). */
-export function CanvasZoom({ target }: { target: RefObject<HTMLElement | null> }) {
-  const zoom = useStore(zoomOf);
+export const CanvasZoom = memo(function CanvasZoom({ target }: { target: RefObject<HTMLElement | null> }) {
+  const store = useStoreApi();
   useLayoutEffect(() => {
-    target.current?.style.setProperty('--canvas-counter-scale', String(1 / zoom));
-    target.current?.style.setProperty('--canvas-stroke-world', `${1 / zoom}px`);
-  }, [target, zoom]);
+    let lastZoom = -1;
+    const apply = (zoom: number) => {
+      if (zoom === lastZoom) return;
+      lastZoom = zoom;
+      const el = target.current;
+      if (!el) return;
+      el.style.setProperty('--canvas-counter-scale', String(1 / zoom));
+      el.style.setProperty('--canvas-stroke-world', `${1 / zoom}px`);
+    };
+    apply(store.getState().transform[2]);
+    return store.subscribe(state => apply(state.transform[2]));
+  }, [store, target]);
   return null;
-}
-
-const BASE_DOT_GAP = 22;
-const MIN_SCREEN_DOT_GAP = 12;
-const DOT_RADIUS_DEFAULT = 0.65;
-const DOT_RADIUS_FAR = 0.55;
+});
 
 /**
- * Perceptually calibrated dyadic 2-octave LOD step for the infinite dot grid.
- * Converges visible screen spacing into [12px, 24px) across all zoom levels (8%–800%),
- * holds uniform 100% opacity around default zoom (22px), uses a gamma-compensated smoothstep
- * to fade minor dots before each power-of-two handoff, and gently softens radius & opacity
- * in far bird's-eye views (< 35%).
+ * Single-pattern 4-dot dyadic LOD background updated imperatively from ReactFlow's store
+ * so pan/zoom never triggers React re-renders while staying 100% pixel-identical.
  */
-export function dotGridStep(zoom: number): {
-  readonly minorScreen: number;
-  readonly majorScreen: number;
-  readonly minorOpacity: number;
-  readonly overallOpacity: number;
-  readonly radius: number;
-} {
-  const safeZoom = Math.max(1e-4, zoom);
-  const logOctave = Math.log2(MIN_SCREEN_DOT_GAP / (BASE_DOT_GAP * safeZoom));
-  const octave = Math.ceil(logOctave);
-  const minorWorld = BASE_DOT_GAP * (2 ** octave);
-  const minorScreen = minorWorld * safeZoom;
-  const majorScreen = minorScreen * 2;
-  // u in [0, 1): 0 at MIN_SCREEN_DOT_GAP (12px), 1 just before doubling (24px).
-  // Reaches full opacity at u >= 0.75 (~20.2px) so 100% zoom (22px) renders a uniform grid.
-  const u = octave - logOctave;
-  const ramp = Math.max(0, Math.min(1, u / 0.75));
-  const smooth = ramp * ramp * (3 - 2 * ramp);
-  const minorOpacity = smooth ** 1.3;
-  const far = Math.max(0, Math.min(1, (safeZoom - 0.08) / (0.35 - 0.08)));
-  const overallOpacity = safeZoom < 0.35 ? 0.55 + 0.45 * far : 1;
-  const radius = safeZoom < 0.35 ? DOT_RADIUS_FAR + (DOT_RADIUS_DEFAULT - DOT_RADIUS_FAR) * far : DOT_RADIUS_DEFAULT;
-  return { minorScreen, majorScreen, minorOpacity, overallOpacity, radius };
-}
-
-/** Single-pattern 4-dot dyadic LOD background: zero dot overlap, C1-smooth octave handoffs. */
-export function CanvasDots() {
-  const [panX, panY, zoom] = useStore(transformOf);
+export const CanvasDots = memo(function CanvasDots() {
+  const store = useStoreApi();
   const patternId = `canvas-dots-${useId().replace(/[^a-zA-Z0-9_-]/gu, '')}`;
-  const { minorScreen, majorScreen, minorOpacity, overallOpacity, radius } = dotGridStep(zoom);
-  const q = majorScreen / 4;
-  const mod = (value: number, period: number) => ((value % period) + period) % period;
-  const patternX = mod(panX - q, majorScreen);
-  const patternY = mod(panY - q, majorScreen);
+  const patternRef = useRef<SVGPatternElement>(null);
+  const majorDotRef = useRef<SVGCircleElement>(null);
+  const minorXRef = useRef<SVGCircleElement>(null);
+  const minorYRef = useRef<SVGCircleElement>(null);
+  const minorXYRef = useRef<SVGCircleElement>(null);
+
+  useLayoutEffect(() => {
+    let lastPanX = NaN, lastPanY = NaN, lastZoom = NaN;
+    const mod = (value: number, period: number) => ((value % period) + period) % period;
+    const apply = (transform: readonly [number, number, number]) => {
+      const [panX, panY, zoom] = transform;
+      if (panX === lastPanX && panY === lastPanY && zoom === lastZoom) return;
+      const zoomChanged = zoom !== lastZoom;
+      lastPanX = panX;
+      lastPanY = panY;
+      lastZoom = zoom;
+      const pattern = patternRef.current;
+      if (!pattern) return;
+      const { minorScreen, majorScreen, minorOpacity, overallOpacity, radius } = dotGridStep(zoom);
+      const q = majorScreen / 4;
+      pattern.setAttribute('x', String(mod(panX - q, majorScreen)));
+      pattern.setAttribute('y', String(mod(panY - q, majorScreen)));
+      if (!zoomChanged) return;
+      const majorStr = String(majorScreen);
+      pattern.setAttribute('width', majorStr);
+      pattern.setAttribute('height', majorStr);
+      const qStr = String(q);
+      const qMinorStr = String(q + minorScreen);
+      const rStr = String(radius);
+      const majorOpStr = String(overallOpacity);
+      const minorOpStr = minorOpacity > 0.005 ? String(minorOpacity * overallOpacity) : '0';
+      const c0 = majorDotRef.current;
+      if (c0) {
+        c0.setAttribute('cx', qStr);
+        c0.setAttribute('cy', qStr);
+        c0.setAttribute('r', rStr);
+        c0.setAttribute('fill-opacity', majorOpStr);
+      }
+      const c1 = minorXRef.current;
+      if (c1) {
+        c1.setAttribute('cx', qMinorStr);
+        c1.setAttribute('cy', qStr);
+        c1.setAttribute('r', rStr);
+        c1.setAttribute('fill-opacity', minorOpStr);
+      }
+      const c2 = minorYRef.current;
+      if (c2) {
+        c2.setAttribute('cx', qStr);
+        c2.setAttribute('cy', qMinorStr);
+        c2.setAttribute('r', rStr);
+        c2.setAttribute('fill-opacity', minorOpStr);
+      }
+      const c3 = minorXYRef.current;
+      if (c3) {
+        c3.setAttribute('cx', qMinorStr);
+        c3.setAttribute('cy', qMinorStr);
+        c3.setAttribute('r', rStr);
+        c3.setAttribute('fill-opacity', minorOpStr);
+      }
+    };
+    apply(store.getState().transform);
+    return store.subscribe(state => apply(state.transform));
+  }, [store]);
 
   return (
     <svg
@@ -71,29 +105,21 @@ export function CanvasDots() {
       style={{ position: 'absolute', width: '100%', height: '100%', top: 0, left: 0, pointerEvents: 'none' }}
     >
       <defs>
-        <pattern
-          id={patternId}
-          x={patternX}
-          y={patternY}
-          width={majorScreen}
-          height={majorScreen}
-          patternUnits="userSpaceOnUse"
-        >
-          <circle cx={q} cy={q} r={radius} fill="var(--canvas-dot)" fillOpacity={overallOpacity}/>
-          {minorOpacity > 0.005 && <>
-            <circle cx={q + minorScreen} cy={q} r={radius} fill="var(--canvas-dot)" fillOpacity={minorOpacity * overallOpacity}/>
-            <circle cx={q} cy={q + minorScreen} r={radius} fill="var(--canvas-dot)" fillOpacity={minorOpacity * overallOpacity}/>
-            <circle cx={q + minorScreen} cy={q + minorScreen} r={radius} fill="var(--canvas-dot)" fillOpacity={minorOpacity * overallOpacity}/>
-          </>}
+        <pattern ref={patternRef} id={patternId} patternUnits="userSpaceOnUse">
+          <circle ref={majorDotRef} fill="var(--canvas-dot)"/>
+          <circle ref={minorXRef} fill="var(--canvas-dot)"/>
+          <circle ref={minorYRef} fill="var(--canvas-dot)"/>
+          <circle ref={minorXYRef} fill="var(--canvas-dot)"/>
         </pattern>
       </defs>
       <rect x="0" y="0" width="100%" height="100%" fill={`url(#${patternId})`}/>
     </svg>
   );
-}
+});
 
 /** Draw above the cards in screen coordinates; pan/zoom must not resample a hairline texture. */
-export function SnapGuides({ guides }: { guides: SnapGuide[] }) {
+export const SnapGuides = memo(function SnapGuides({ store }: { store: SnapGuidesStore }) {
+  const guides = useSyncExternalStore(store.subscribe, store.get);
   const [panX, panY, zoom] = useStore(transformOf);
   if (!guides.length) return null;
   const ratio = window.devicePixelRatio || 1;
@@ -111,7 +137,7 @@ export function SnapGuides({ guides }: { guides: SnapGuide[] }) {
   return <svg className="graph-snap-guides" aria-hidden="true">
     <path d={path} fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinecap="butt" shapeRendering="crispEdges"/>
   </svg>;
-}
+});
 
 export type AddNodeItem = {
   key: string;

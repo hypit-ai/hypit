@@ -10,14 +10,14 @@ import {
 import type { CanvasCommand, CanvasDocument, CanvasNode, CanvasPlacement, CanvasValue } from "@hypit/canvas";
 import type { CanvasStudioObservation } from "@hypit/canvas/session/protocol";
 import { ArrivalLayer, announceArrival } from "./ArrivalLayer.js";
-import { ConnectionPreview, ConnectionPreviewContext, PendingConnection, ReferenceEdge, type ReferenceCanvasEdge } from "./CanvasEdges.js";
-import { AddNodeMenu, CanvasDots, CanvasZoom, SnapGuides, type AddNodeItem } from "./CanvasOverlays.js";
+import { ConnectionPreview, ConnectionPreviewContext, EdgeActionsContext, PendingConnection, ReferenceEdge, type ReferenceCanvasEdge } from "./CanvasEdges.js";
+import { AddNodeMenu, CanvasDots, CanvasZoom, createSnapGuidesStore, SnapGuides, type AddNodeItem } from "./CanvasOverlays.js";
 import { Composer, referenceCommands, type PickTarget } from "./Composer.js";
 import { useCanvasT } from "./i18n.js";
 import { mediaUsedOnCanvas } from "./libraryMedia.js";
 import { MediaPicker, type MediaChoice } from "./MediaPicker.js";
 import { NodeSidePanel } from "./NodePanel.js";
-import { ConnectorMenuContext, ObjectNode, type ObjectCanvasNode } from "./ObjectNode.js";
+import { CardActionsContext, ConnectorMenuContext, ObjectNode, sameCardData, type CardActions, type CardData, type ObjectCanvasNode } from "./ObjectNode.js";
 import { activePhases, emptyHistory, MediaLightbox, NodeHistoryStrip, useRunEntries } from "./RunHistory.js";
 import { RemoveObjectsDialog } from "./RemoveObjectsDialog.js";
 import { ZoomControl, type ZoomCommand } from "./ZoomControl.js";
@@ -27,7 +27,7 @@ import { enterMotion, popupMotion } from "./motion.js";
 import { cardSize, pasteOffset, placeAround, placeFrom, placeLeftOf, placeRightOf, placeRightward, type Box as Area } from "./placement.js";
 import { cardIcon, categories, fieldLabel, mediaName, modelCategory, type Category } from "./presentation.js";
 import { cancel, commit, currentSelection, editHistory, importMedia, invoke, notify, observe, quote, refresh, report, requestedTarget, selectionIs, type Recipe } from "./session.js";
-import { resolveSnap, type SnapGuide, type SnapState } from "./snapping.js";
+import { resolveSnap, type SnapState } from "./snapping.js";
 import { IconButton } from "./ui.js";
 import { maxZoom, minZoom, viewportCommands, zoomAround, zoomStep, type Rect } from "./viewport.js";
 import {
@@ -48,6 +48,10 @@ type BoardProps = {
 
 const nodeTypes = { object: ObjectNode };
 const edgeTypes = { reference: ReferenceEdge };
+const flowProOptions = { hideAttribution: true } as const;
+const defaultFlowViewport: Viewport = { x: 0, y: 0, zoom: 1 };
+const panOnDragSelect = [1];
+const panOnDragHand = [0, 1];
 const multiSelection = ["Meta", "Control", "Shift"];
 const modelDragType = "application/x-hypit-canvas-model";
 const mediaDragType = "application/x-hypit-canvas-media";
@@ -149,8 +153,10 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const [layoutPhase, setLayoutPhase] = useState<"adjusting">();
   const [freshIds, setFreshIds] = useState<ReadonlySet<string>>(() => new Set());
   const [connecting, setConnecting] = useState(false);
-  const [guides, setGuides] = useState<SnapGuide[]>([]);
+  const [snapGuidesStore] = useState(() => createSnapGuidesStore());
   const [nodes, setNodes] = useState<FlowNode[]>([]);
+  const nodesRef = useRef<FlowNode[]>(nodes);
+  nodesRef.current = nodes;
   const [flowReady, setFlowReady] = useState(false);
   const [isFramed, setIsFramed] = useState(() => Boolean(initial.viewport) || board.nodes.length === 0);
   const [locating, setLocating] = useState<{ ids: string[]; fresh?: boolean; origin?: Rect | undefined; first?: boolean }>();
@@ -160,6 +166,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const viewport = useRef(initial.viewport);
   const saveViewport = useRef(0);
   const layoutGesture = useRef<LayoutGesture | undefined>(undefined);
+  const snapTargetsRef = useRef<(Area & { id: string })[] | undefined>(undefined);
   const pendingLayouts = useRef<Map<string, { token: number; patch: Partial<CanvasPlacement> }>>(new Map());
   const pendingLayoutSeq = useRef(0);
   const [pendingLayoutTick, setPendingLayoutTick] = useState(0);
@@ -407,101 +414,132 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         && item.address.invocation === current.address.invocation) : undefined;
       const selection = currentSelection(current);
       const backgroundRunning = current?.kind !== "invocation" && history.runs.some(item => activePhases.has(item.phase));
+      const nextData: CardData = {
+        node, catalog, run, runsCount: history.runs.length, backgroundRunning, files: history.files, selection,
+        specHint: nodeSpecHint(node, catalog),
+        mediaSpec: nodeMediaSpec(node, catalog),
+        audioCaption: nodeAudioCaption(node, catalog),
+        mediaMissing: nodeMediaMissing(node, catalog),
+        awaiting: current?.kind === "invocation" && (!run || run.phase === "complete"),
+        singleSelected: picked.length === 1 && picked[0] === node.id && !pick,
+        historyOpen: historyNode === node.id,
+        fresh: freshIds.has(node.id),
+        renaming: renamingNode === node.id,
+        revision, busy,
+        accepts: inputsFor(node, catalog).length > 0,
+        supplies: outputsFor(node).length > 0,
+        canReplaceMedia: !("recipe" in node),
+        canRetry: "recipe" in node,
+        canCancelRun: run !== undefined && activePhases.has(run.phase),
+        idealAspect,
+      };
       return {
         id: node.id, type: "object", position: { x: position.x, y: position.y }, selected: picked.includes(node.id),
         width, height, zIndex: zIndexMap.get(node.id) ?? 1,
         ariaLabel: nodeTitle(node, catalog.models),
         className: [trace === node.id ? "graph-trace-terminal" : tracing?.nodes.has(node.id) ? "graph-trace-member" : tracing ? "graph-trace-ghost" : "",
           pick ? mayPick(node) ? "graph-pick-eligible" : "graph-pick-ineligible" : ""].join(" "),
-        data: {
-          node, catalog, run, runsCount: history.runs.length, backgroundRunning, files: history.files, selection,
-          specHint: nodeSpecHint(node, catalog),
-          mediaSpec: nodeMediaSpec(node, catalog),
-          audioCaption: nodeAudioCaption(node, catalog),
-          mediaMissing: nodeMediaMissing(node, catalog),
-          awaiting: current?.kind === "invocation" && (!run || run.phase === "complete"),
-          singleSelected: picked.length === 1 && picked[0] === node.id && !pick,
-          historyOpen: historyNode === node.id,
-          fresh: freshIds.has(node.id),
-          renaming: renamingNode === node.id,
-          revision, busy,
-          accepts: inputsFor(node, catalog).length > 0,
-          supplies: outputsFor(node).length > 0,
-          onAspect: ratio => {
-            if (!aspectKey || !Number.isFinite(ratio) || ratio <= 0) return;
-            setAspects(previous => Math.abs((previous[aspectKey] ?? 0) - ratio) < 0.01 ? previous : { ...previous, [aspectKey]: ratio });
-          },
-          onPress: () => {
-            if (hand || pick) return;
-            if (picked.length > 1 && picked.includes(node.id)) bringToFront(picked);
-            else bringToFront([node.id]);
-          },
-          onStartRename: () => { setPicked([node.id]); bringToFront([node.id]); setWire(undefined); setRenamingNode(node.id); },
-          onStopRename: () => setRenamingNode(currentId => currentId === node.id ? undefined : currentId),
-          onToggleHistory: () => {
-            setWire(undefined);
-            setPicked([node.id]);
-            bringToFront([node.id]);
-            setHistoryNode(currentId => currentId === node.id ? undefined : node.id);
-          },
-          onOpenLightbox: () => setLightbox({ nodeId: node.id }),
-          onOpenContextMenu: (x, y) => openNodeMenu(node, x, y),
-          ...(!("recipe" in node) ? { onReplaceMedia: () => setReplacingMedia(node.id) } : {}),
-          ...("recipe" in node ? { onRetry: () => void retryNode(node) } : {}),
-          ...(run !== undefined && activePhases.has(run.phase) ? { onCancelRun: () => void cancel(node.id, run.address).then(refreshRuns).catch(report) } : {}),
-          resizeStart: beginLayout,
-          resizeFinish: ({ width: nextWidth }) => finishLayout(nextWidth === undefined
-            ? [] : [{
-              kind: "node.resize",
-              node: node.id,
-              width: Math.max(160, Math.round(nextWidth)),
-              height: Math.max(96, Math.round(Math.max(160, nextWidth) / idealAspect)),
-            }]),
-        },
+        data: nextData,
       };
     });
     setNodes(current => {
       const previous = new Map(current.map(card => [card.id, card]));
-      return cards.map(card => {
+      let anyChanged = current.length !== cards.length;
+      const nextCards = cards.map((card, index) => {
         const rendered = previous.get(card.id);
-        if (rendered?.measured && rendered.width === card.width && rendered.height === card.height) {
-          return { ...card, measured: rendered.measured };
+        if (rendered === undefined) {
+          anyChanged = true;
+          return card;
         }
-        return card;
+        const preservedData = sameCardData(rendered.data, card.data) ? rendered.data : card.data;
+        const measured = rendered.measured && rendered.width === card.width && rendered.height === card.height
+          ? rendered.measured : undefined;
+        if (
+          current[index] === rendered
+          && preservedData === rendered.data
+          && rendered.position.x === card.position.x
+          && rendered.position.y === card.position.y
+          && rendered.width === card.width
+          && rendered.height === card.height
+          && rendered.selected === card.selected
+          && rendered.zIndex === card.zIndex
+          && rendered.className === card.className
+          && rendered.ariaLabel === card.ariaLabel
+        ) {
+          return rendered;
+        }
+        anyChanged = true;
+        return measured === undefined
+          ? { ...card, data: preservedData }
+          : { ...card, data: preservedData, measured };
       });
+      return anyChanged ? nextCards : current;
     });
   }, [board, catalog, revision, busy, trace, pick, entries, picked, layoutPhase, historyNode, renamingNode, aspects, zIndexMap, freshIds, pendingLayoutTick, t]);
 
-  const hasFocus = picked.length > 0 || wire !== undefined;
-  // Several wires can join the same pair of cards; each takes its own lane so they stay apart and clickable.
-  const lanes = new Map<string, number>();
-  for (const link of links) {
-    const pair = `${link.source.node}→${link.target}`;
-    lanes.set(pair, (lanes.get(pair) ?? 0) + 1);
-  }
-  const laneOf = new Map<string, number>();
-  const edges: ReferenceCanvasEdge[] = links.map(link => {
-    const id = wireId(link);
-    const pair = `${link.source.node}→${link.target}`;
-    const lane = laneOf.get(pair) ?? 0;
-    laneOf.set(pair, lane + 1);
-    const lanesIn = lanes.get(pair) ?? 1;
-    const endpointActive = picked.includes(link.source.node) || picked.includes(link.target) || Boolean(tracing?.edges.has(id));
-    const isSelected = wire === id;
-    return {
-      id, source: link.source.node, target: link.target, type: "reference", selected: isSelected,
-      sourceHandle: "out", targetHandle: "in",
-      ariaLabel: fieldLabel(link.source.output) + " → " + fieldLabel(link.input),
-      data: {
-        endpointActive,
-        dimmed: hasFocus && !endpointActive && !isSelected,
-        ...(lanesIn > 1 ? { lane, lanes: lanesIn } : {}),
-        disconnect: () => disconnectWire(link),
-      },
-      className: tracing ? tracing.edges.has(id) ? "graph-trace-edge" : "graph-trace-ghost" : "",
-    };
-  });
+  const prevEdgesRef = useRef<Map<string, ReferenceCanvasEdge>>(new Map());
+  const edges: ReferenceCanvasEdge[] = useMemo(() => {
+    const hasFocus = picked.length > 0 || wire !== undefined;
+    const pickedSet = picked.length > 0 ? new Set(picked) : undefined;
+    // Several wires can join the same pair of cards; each takes its own lane so they stay apart and clickable.
+    const lanes = new Map<string, number>();
+    for (const link of links) {
+      const pair = `${link.source.node}→${link.target}`;
+      lanes.set(pair, (lanes.get(pair) ?? 0) + 1);
+    }
+    const laneOf = new Map<string, number>();
+    const prevById = prevEdgesRef.current;
+    const nextById = new Map<string, ReferenceCanvasEdge>();
+    const result = links.map(link => {
+      const id = wireId(link);
+      const pair = `${link.source.node}→${link.target}`;
+      const lane = laneOf.get(pair) ?? 0;
+      laneOf.set(pair, lane + 1);
+      const lanesIn = lanes.get(pair) ?? 1;
+      const endpointActive = Boolean(pickedSet?.has(link.source.node) || pickedSet?.has(link.target) || tracing?.edges.has(id));
+      const isSelected = wire === id;
+      const dimmed = hasFocus && !endpointActive && !isSelected;
+      const className = tracing ? tracing.edges.has(id) ? "graph-trace-edge" : "graph-trace-ghost" : "";
+      const ariaLabel = fieldLabel(link.source.output) + " → " + fieldLabel(link.input);
+      const laneVal = lanesIn > 1 ? lane : undefined;
+      const lanesVal = lanesIn > 1 ? lanesIn : undefined;
+      const prev = prevById.get(id);
+      if (
+        prev !== undefined
+        && prev.source === link.source.node
+        && prev.target === link.target
+        && prev.selected === isSelected
+        && prev.className === className
+        && prev.ariaLabel === ariaLabel
+        && prev.data?.endpointActive === endpointActive
+        && prev.data?.dimmed === dimmed
+        && prev.data?.lane === laneVal
+        && prev.data?.lanes === lanesVal
+        && prev.data?.canDisconnect === true
+      ) {
+        nextById.set(id, prev);
+        return prev;
+      }
+      const nextEdge: ReferenceCanvasEdge = {
+        id, source: link.source.node, target: link.target, type: "reference", selected: isSelected,
+        sourceHandle: "out", targetHandle: "in",
+        ariaLabel,
+        data: {
+          endpointActive,
+          dimmed,
+          ...(lanesIn > 1 ? { lane, lanes: lanesIn } : {}),
+          canDisconnect: true,
+        },
+        className,
+      };
+      nextById.set(id, nextEdge);
+      return nextEdge;
+    });
+    prevEdgesRef.current = nextById;
+    return result;
+  }, [links, picked, wire, tracing, t]);
 
+  const hasNodes = nodes.length > 0;
   useEffect(() => {
     if (!flowReady || !initialized) return;
     if (locating) {
@@ -514,12 +552,12 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         setLocating(undefined);
         if (locating.fresh) announceArrival(locating.ids[0]!);
       }
-    } else if (!framed.current && nodes.length) {
+    } else if (!framed.current && hasNodes) {
       framed.current = true;
-      view.fit(nodes.map(node => node.id), true);
+      view.fit(nodesRef.current.map(node => node.id), true);
       setIsFramed(true);
     }
-  }, [flowReady, initialized, locating, nodes, view, byId]);
+  }, [flowReady, initialized, locating, hasNodes, view, byId]);
 
   useEffect(() => {
     const area = stage.current;
@@ -591,15 +629,17 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     const moves = changes.flatMap(change => change.type === "position" && change.dragging && change.position ? [change] : []);
     let next = changes;
     if (moves.length) {
+      const currentNodes = nodesRef.current;
       const moving = new Set(moves.map(item => item.id));
       const subjects = moves.flatMap(change => {
-        const node = nodes.find(item => item.id === change.id);
+        const node = currentNodes.find(item => item.id === change.id);
         return node ? [{ ...boxOf(node), ...change.position! }] : [];
       });
+      const staticTargets = snapTargetsRef.current ?? currentNodes.filter(node => !moving.has(node.id)).map(boxOf);
       const result = snap && !bypassSnap.current ? resolveSnap(subjects,
-        nodes.filter(node => !moving.has(node.id)).map(boxOf),
+        staticTargets,
         flow.current?.getViewport().zoom ?? 1, snapState.current) : undefined;
-      snapState.current = result?.state ?? {}; setGuides(result?.guides ?? []);
+      snapState.current = result?.state ?? {}; snapGuidesStore.set(result?.guides ?? []);
       next = changes.map(change => {
         if (change.type !== "position" || !change.position || !moving.has(change.id)) return change;
         const position = { x: change.position.x + (result?.offset.x ?? 0), y: change.position.y + (result?.offset.y ?? 0) };
@@ -620,6 +660,8 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   }
   function beginDrag(draggedIds?: readonly string[]) {
     if (draggedIds && draggedIds.length > 0) {
+      const moving = new Set(draggedIds);
+      snapTargetsRef.current = nodesRef.current.filter(node => !moving.has(node.id)).map(boxOf);
       bringToFront(draggedIds);
       if (inspecting && !draggedIds.includes(inspecting)) setInspecting(undefined);
       if (historyNode && !draggedIds.includes(historyNode)) setHistoryNode(undefined);
@@ -629,7 +671,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   function finishLayout(commands: Extract<CanvasCommand, { kind: "node.move" | "node.resize" }>[]) {
     const gesture = layoutGesture.current;
     if (!gesture) return;
-    snapState.current = {}; setGuides([]);
+    snapState.current = {}; snapTargetsRef.current = undefined; snapGuidesStore.set([]);
     layoutGesture.current = undefined;
     setLayoutPhase(undefined);
     if (!commands.length) return;
@@ -1068,7 +1110,168 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     return size.width > 0 && size.height > 0 ? size.width / size.height : undefined;
   };
 
-  return <ConnectorMenuContext.Provider value={openConnector}><ConnectionPreviewContext.Provider value={previewEnd}>
+  const liveRef = useRef({
+    board, byId, entries, links, picked, pick, hand, historyNode,
+    openConnector, previewEnd, positions, beginDrag, finishMove, beginLayout, finishLayout,
+    chooseOnCanvas, bringToFront, openNodeMenu, openEdgeMenu, openPane, clear, storeView,
+    startConnector, endConnector, retryNode, refreshRuns, disconnectWire,
+  });
+  liveRef.current = {
+    board, byId, entries, links, picked, pick, hand, historyNode,
+    openConnector, previewEnd, positions, beginDrag, finishMove, beginLayout, finishLayout,
+    chooseOnCanvas, bringToFront, openNodeMenu, openEdgeMenu, openPane, clear, storeView,
+    startConnector, endConnector, retryNode, refreshRuns, disconnectWire,
+  };
+
+  const stableOpenConnector = useMemo(
+    () => (id: string, side: ConnectorSide, x: number, y: number) => liveRef.current.openConnector(id, side, x, y),
+    [],
+  );
+  const stablePreviewEnd = useMemo(
+    () => (x: number, y: number) => liveRef.current.previewEnd(x, y),
+    [],
+  );
+  const stableEdgeDisconnect = useMemo(
+    () => (edgeId: string) => {
+      const link = liveRef.current.links.find(item => wireId(item) === edgeId);
+      if (link) liveRef.current.disconnectWire(link);
+    },
+    [],
+  );
+  const cardActions = useMemo<CardActions>(() => ({
+    onAspect(id, ratio) {
+      const target = liveRef.current.byId.get(id);
+      if (!target || !Number.isFinite(ratio) || ratio <= 0) return;
+      const aspectKey = aspectIdentity(target, liveRef.current.board);
+      if (!aspectKey) return;
+      setAspects(previous => Math.abs((previous[aspectKey] ?? 0) - ratio) < 0.01 ? previous : { ...previous, [aspectKey]: ratio });
+    },
+    onPress(id) {
+      const { hand: h, pick: p, picked: sel, bringToFront: toFront } = liveRef.current;
+      if (h || p) return;
+      if (sel.length > 1 && sel.includes(id)) toFront(sel);
+      else toFront([id]);
+    },
+    onStartRename(id) {
+      setPicked([id]); liveRef.current.bringToFront([id]); setWire(undefined); setRenamingNode(id);
+    },
+    onStopRename(id) {
+      setRenamingNode(currentId => currentId === id ? undefined : currentId);
+    },
+    onToggleHistory(id) {
+      setWire(undefined); setPicked([id]); liveRef.current.bringToFront([id]);
+      setHistoryNode(currentId => currentId === id ? undefined : id);
+    },
+    onOpenLightbox(id) {
+      setLightbox({ nodeId: id });
+    },
+    onOpenContextMenu(id, x, y) {
+      const target = liveRef.current.byId.get(id);
+      if (target) liveRef.current.openNodeMenu(target, x, y);
+    },
+    onReplaceMedia(id) {
+      setReplacingMedia(id);
+    },
+    onRetry(id) {
+      const target = liveRef.current.byId.get(id);
+      if (target && "recipe" in target) void liveRef.current.retryNode(target);
+    },
+    onCancelRun(id) {
+      const current = liveRef.current.board.results[id]?.current;
+      const history = liveRef.current.entries[id] ?? emptyHistory;
+      const run = current?.kind === "invocation" ? history.runs.find(item => item.address.environment === current.address.environment
+        && item.address.invocation === current.address.invocation) : undefined;
+      if (run !== undefined && activePhases.has(run.phase)) {
+        void cancel(id, run.address).then(liveRef.current.refreshRuns).catch(report);
+      }
+    },
+    resizeStart() {
+      liveRef.current.beginLayout();
+    },
+    resizeFinish(id, { width: nextWidth }, idealAspect) {
+      liveRef.current.finishLayout(nextWidth === undefined
+        ? [] : [{
+          kind: "node.resize",
+          node: id,
+          width: Math.max(160, Math.round(nextWidth)),
+          height: Math.max(96, Math.round(Math.max(160, nextWidth) / idealAspect)),
+        }]);
+    },
+  }), []);
+
+  const flowHandlers = useMemo(() => ({
+    onInit(value: ReactFlowInstance<FlowNode, ReferenceCanvasEdge>) {
+      flow.current = value;
+      setFlowReady(true);
+    },
+    onNodesChange(changes: NodeChange<FlowNode>[]) {
+      liveRef.current.positions(changes);
+    },
+    onNodeDragStart(_event: ReactMouseEvent | MouseEvent | TouchEvent, _node: FlowNode, dragged: FlowNode[]) {
+      liveRef.current.beginDrag(dragged.map(item => item.id));
+    },
+    onNodeDragStop(_event: ReactMouseEvent | MouseEvent | TouchEvent, _node: FlowNode, changed: FlowNode[]) {
+      liveRef.current.finishMove(changed);
+    },
+    onNodeClick(event: ReactMouseEvent, node: FlowNode) {
+      const { hand: h, pick: p, historyNode: hist, chooseOnCanvas: choose, bringToFront: toFront } = liveRef.current;
+      if (h) return;
+      if (p) { choose(node.data.node); return; }
+      setWire(undefined);
+      setTrace(undefined);
+      if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {
+        setPicked([node.id]);
+        toFront([node.id]);
+        setInspecting("recipe" in node.data.node ? node.id : undefined);
+        if (hist && hist !== node.id) setHistoryNode(undefined);
+      }
+    },
+    onNodeDoubleClick(_event: ReactMouseEvent, node: FlowNode) {
+      const { pick: p, hand: h, entries: runMap, board: doc } = liveRef.current;
+      if (p || h) return;
+      const target = node.data.node;
+      const hasMedia = !("recipe" in target) || (runMap[target.id]?.files.length ?? 0) > 0
+        || currentSelection(doc.results[target.id]?.current) !== undefined;
+      if (hasMedia) setLightbox({ nodeId: target.id });
+    },
+    onNodeContextMenu(event: ReactMouseEvent, node: FlowNode) {
+      event.preventDefault();
+      if (!liveRef.current.pick && !liveRef.current.hand) liveRef.current.openNodeMenu(node.data.node, event.clientX, event.clientY);
+    },
+    onDoubleClick(event: ReactMouseEvent) {
+      liveRef.current.openPane(event);
+    },
+    onPaneContextMenu(event: MouseEvent | ReactMouseEvent) {
+      liveRef.current.openPane(event as ReactMouseEvent);
+    },
+    onPaneClick() {
+      if (!liveRef.current.pick && !liveRef.current.hand) { setTrace(undefined); liveRef.current.clear(); }
+    },
+    onMoveEnd(_event: MouseEvent | TouchEvent | null, next: Viewport) {
+      viewport.current = next;
+      window.clearTimeout(saveViewport.current);
+      saveViewport.current = window.setTimeout(() => liveRef.current.storeView(), 150);
+    },
+    onConnectStart(event: MouseEvent | TouchEvent, params: { nodeId: string | null; handleType: ConnectorSide | null }) {
+      if (params.nodeId && params.handleType) liveRef.current.startConnector(event, { id: params.nodeId, side: params.handleType });
+    },
+    onConnectEnd(event: MouseEvent | TouchEvent) {
+      liveRef.current.endConnector(event);
+    },
+    onEdgeClick(event: ReactMouseEvent, edge: ReferenceCanvasEdge) {
+      event.stopPropagation();
+      if (liveRef.current.pick || liveRef.current.hand) return;
+      setPicked([]); setInspecting(undefined); setHistoryNode(undefined); setWire(edge.id);
+    },
+    onEdgeContextMenu(event: ReactMouseEvent, edge: ReferenceCanvasEdge) {
+      event.preventDefault();
+      if (liveRef.current.pick || liveRef.current.hand) return;
+      const link = liveRef.current.links.find(item => wireId(item) === edge.id);
+      if (link) { setWire(edge.id); liveRef.current.openEdgeMenu(link, event.clientX, event.clientY); }
+    },
+  }), []);
+
+  return <CardActionsContext.Provider value={cardActions}><EdgeActionsContext.Provider value={stableEdgeDisconnect}><ConnectorMenuContext.Provider value={stableOpenConnector}><ConnectionPreviewContext.Provider value={stablePreviewEnd}>
     <section ref={section} className={`generation-canvas${isFramed ? " is-framed" : ""}${pick ? " picking-reference" : ""}${connecting ? " is-connecting" : ""}${layoutPhase === "adjusting" ? " is-adjusting-layout" : ""}`}
       aria-label={t("board.canvasAria")}>
       <CanvasZoom target={section}/>
@@ -1134,61 +1337,29 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           </motion.div>}</AnimatePresence>
           <ReactFlow<FlowNode, ReferenceCanvasEdge>
             className={hand ? "graph-hand-tool" : undefined}
-            proOptions={{ hideAttribution: true }}
+            proOptions={flowProOptions}
+            onlyRenderVisibleElements={isFramed && initialized && nodes.length > 24}
             nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} connectionLineComponent={ConnectionPreview}
-            onInit={value => { flow.current = value; setFlowReady(true); }} defaultViewport={initial.viewport ?? { x: 0, y: 0, zoom: 1 }}
+            onInit={flowHandlers.onInit} defaultViewport={initial.viewport ?? defaultFlowViewport}
             minZoom={minZoom} maxZoom={maxZoom} zoomOnScroll={false} zoomOnPinch
             zoomOnDoubleClick={false} zoomActivationKeyCode={null} panActivationKeyCode={null} autoPanOnNodeDrag={false}
             autoPanOnConnect={false} autoPanOnNodeFocus={false} elevateNodesOnSelect={false} selectionMode={SelectionMode.Partial}
-            selectionKeyCode={hand || pick ? null : "Shift"} panOnDrag={hand ? [0, 1] : [1]} selectionOnDrag={!hand && !pick}
+            selectionKeyCode={hand || pick ? null : "Shift"} panOnDrag={hand ? panOnDragHand : panOnDragSelect} selectionOnDrag={!hand && !pick}
             elementsSelectable={!hand && !pick} multiSelectionKeyCode={multiSelection} deleteKeyCode={null}
             nodesDraggable={!pick && !hand} nodeDragThreshold={4} nodeClickDistance={4} paneClickDistance={4}
-            nodesConnectable={!hand && !pick} connectOnClick={false} connectionRadius={0} onNodesChange={positions}
-            onNodeDragStart={(_event, _node, dragged) => beginDrag(dragged.map(item => item.id))}
-            onNodeDragStop={(_event, _node, changed) => finishMove(changed)}
-            onNodeClick={(event, node) => {
-              if (hand) return;
-              if (pick) { chooseOnCanvas(node.data.node); return; }
-              setWire(undefined);
-              setTrace(undefined);
-              if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {
-                setPicked([node.id]);
-                bringToFront([node.id]);
-                setInspecting("recipe" in node.data.node ? node.id : undefined);
-                if (historyNode && historyNode !== node.id) setHistoryNode(undefined);
-              }
-            }}
-            onNodeDoubleClick={(_event, node) => {
-              if (pick || hand) return;
-              const target = node.data.node;
-              const hasMedia = !("recipe" in target) || (entries[target.id]?.files.length ?? 0) > 0
-                || currentSelection(board.results[target.id]?.current) !== undefined;
-              if (hasMedia) setLightbox({ nodeId: target.id });
-            }}
-            onNodeContextMenu={(event, node) => {
-              event.preventDefault();
-              if (!pick && !hand) openNodeMenu(node.data.node, event.clientX, event.clientY);
-            }}
-            onDoubleClick={openPane} onPaneContextMenu={openPane} onPaneClick={() => { if (!pick && !hand) { setTrace(undefined); clear(); } }}
-            onMoveEnd={(_event, next) => {
-              viewport.current = next;
-              window.clearTimeout(saveViewport.current);
-              saveViewport.current = window.setTimeout(() => storeView(), 150);
-            }}
-            onConnectStart={(event, { nodeId, handleType }) => { if (nodeId && handleType) startConnector(event, { id: nodeId, side: handleType }); }}
-            onConnectEnd={endConnector}
-            onEdgeClick={(event, edge) => {
-              event.stopPropagation();
-              if (pick || hand) return;
-              setPicked([]); setInspecting(undefined); setHistoryNode(undefined); setWire(edge.id);
-            }}
-            onEdgeContextMenu={(event, edge) => {
-              event.preventDefault();
-              if (pick || hand) return;
-              const link = links.find(item => wireId(item) === edge.id);
-              if (link) { setWire(edge.id); openEdgeMenu(link, event.clientX, event.clientY); }
-            }}>
-            <CanvasDots/><ArrivalLayer/><SnapGuides guides={guides}/>
+            nodesConnectable={!hand && !pick} connectOnClick={false} connectionRadius={0} onNodesChange={flowHandlers.onNodesChange}
+            onNodeDragStart={flowHandlers.onNodeDragStart}
+            onNodeDragStop={flowHandlers.onNodeDragStop}
+            onNodeClick={flowHandlers.onNodeClick}
+            onNodeDoubleClick={flowHandlers.onNodeDoubleClick}
+            onNodeContextMenu={flowHandlers.onNodeContextMenu}
+            onDoubleClick={flowHandlers.onDoubleClick} onPaneContextMenu={flowHandlers.onPaneContextMenu} onPaneClick={flowHandlers.onPaneClick}
+            onMoveEnd={flowHandlers.onMoveEnd}
+            onConnectStart={flowHandlers.onConnectStart}
+            onConnectEnd={flowHandlers.onConnectEnd}
+            onEdgeClick={flowHandlers.onEdgeClick}
+            onEdgeContextMenu={flowHandlers.onEdgeContextMenu}>
+            <CanvasDots/><ArrivalLayer/><SnapGuides store={snapGuidesStore}/>
             {menu?.start && menu.connector && <ViewportPortal><PendingConnection from={menu.start} to={menu.at} side={menu.connector.side}/></ViewportPortal>}
           </ReactFlow>
           <div className="graph-navigation-controls">
@@ -1247,5 +1418,5 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       {removing && <RemoveObjectsDialog ids={removing} board={board} catalog={catalog} revision={revision} busy={busy}
         close={() => setRemoving(undefined)} onRemoved={() => { clear(); setRemoving(undefined); }}/>}
     </section>
-  </ConnectionPreviewContext.Provider></ConnectorMenuContext.Provider>;
+  </ConnectionPreviewContext.Provider></ConnectorMenuContext.Provider></EdgeActionsContext.Provider></CardActionsContext.Provider>;
 }

@@ -1,56 +1,55 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Handle, NodeResizeControl, Position, useStore, useUpdateNodeInternals, type Node, type NodeProps } from "@xyflow/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   ArrowLeftRight, ChevronLeft, ChevronRight, CircleAlert, Clock3, Expand, FileWarning, History, LoaderCircle, MoreHorizontal, Plus, RotateCw, Square,
 } from "lucide-react";
-import type { CanvasNode, CanvasPlacement, CanvasSelection } from "@hypit/canvas";
+import type { CanvasPlacement } from "@hypit/canvas";
 import { followConnector, releaseConnector, type ConnectorSide } from "./connectorGlyph.js";
 import { useCanvasT } from "./i18n.js";
 import { CardAudio, CardVideo } from "./MediaPlayer.js";
 import { softEase, toolbarMotion } from "./motion.js";
+import { sameCardData, type CardData } from "./perf.js";
 import { cardIcon, fieldLabel, MediaPreview, resolveNodePreview } from "./presentation.js";
-import { activePhases, type MediaCandidate, type RunEntries } from "./RunHistory.js";
+import { activePhases } from "./RunHistory.js";
 import { commit, selectionIs } from "./session.js";
 import { IconButton } from "./ui.js";
-import { nodeTitle, type Catalog } from "./wiring.js";
+import { nodeTitle } from "./wiring.js";
 
-type CardData = {
-  node: CanvasNode;
-  catalog: Catalog;
-  accepts: boolean;
-  supplies: boolean;
-  run?: RunEntries[number] | undefined;
-  runsCount: number;
-  backgroundRunning: boolean;
-  files: readonly MediaCandidate[];
-  selection?: CanvasSelection | undefined;
-  specHint?: string | undefined;
-  mediaSpec?: string | undefined;
-  audioCaption?: string | undefined;
-  mediaMissing?: { readonly name: string; readonly reason?: string } | undefined;
-  awaiting: boolean;
-  singleSelected: boolean;
-  historyOpen: boolean;
-  fresh?: boolean;
-  renaming: boolean;
-  revision: string;
-  busy: boolean;
-  onAspect: (aspect: number) => void;
-  onPress: () => void;
-  onStartRename: () => void;
-  onStopRename: () => void;
-  onToggleHistory: () => void;
-  onOpenLightbox: () => void;
-  onOpenContextMenu: (x: number, y: number) => void;
-  onReplaceMedia?: () => void;
-  onRetry?: () => void;
-  onCancelRun?: () => void;
-  resizeStart: () => void;
-  resizeFinish: (placement: CanvasPlacement) => void;
-};
+export { sameCardData, type CardData };
 export type ObjectCanvasNode = Node<CardData, "object">;
 
+export type CardActions = {
+  readonly onAspect: (id: string, aspect: number) => void;
+  readonly onPress: (id: string) => void;
+  readonly onStartRename: (id: string) => void;
+  readonly onStopRename: (id: string) => void;
+  readonly onToggleHistory: (id: string) => void;
+  readonly onOpenLightbox: (id: string) => void;
+  readonly onOpenContextMenu: (id: string, x: number, y: number) => void;
+  readonly onReplaceMedia: (id: string) => void;
+  readonly onRetry: (id: string) => void;
+  readonly onCancelRun: (id: string) => void;
+  readonly resizeStart: () => void;
+  readonly resizeFinish: (id: string, placement: CanvasPlacement, idealAspect: number) => void;
+};
+
+const noopCardActions: CardActions = {
+  onAspect() {},
+  onPress() {},
+  onStartRename() {},
+  onStopRename() {},
+  onToggleHistory() {},
+  onOpenLightbox() {},
+  onOpenContextMenu() {},
+  onReplaceMedia() {},
+  onRetry() {},
+  onCancelRun() {},
+  resizeStart() {},
+  resizeFinish() {},
+};
+
+export const CardActionsContext = createContext<CardActions>(noopCardActions);
 export const ConnectorMenuContext = createContext<(id: string, side: ConnectorSide, x: number, y: number) => void>(() => {});
 
 function Connector({ id, side }: { id: string; side: ConnectorSide }) {
@@ -152,8 +151,9 @@ const generatingAudioBars = [
   0.35, 0.62, 0.45, 0.82, 0.55, 0.90, 0.48, 0.72, 0.40, 0.85, 0.58, 0.42,
 ] as const;
 
-export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) {
+function ObjectNodeImpl({ id, data, selected }: NodeProps<ObjectCanvasNode>) {
   const t = useCanvasT();
+  const actions = useContext(CardActionsContext);
   const { node, catalog, files } = data;
   const Icon = cardIcon(node, catalog);
   const title = nodeTitle(node, catalog.models);
@@ -195,7 +195,14 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
   const error = loadFailedKey !== undefined && loadFailedKey === previewKey ? t("node.previewUnavailable") : "";
   const resource = resolved !== undefined && !error ? resolved : undefined;
   const updatePorts = useUpdateNodeInternals();
-  useEffect(() => { updatePorts(id); }, [id, data.accepts, data.supplies, updatePorts]);
+  const mountedPortsRef = useRef<{ accepts: boolean; supplies: boolean } | undefined>(undefined);
+  useEffect(() => {
+    const prev = mountedPortsRef.current;
+    mountedPortsRef.current = { accepts: data.accepts, supplies: data.supplies };
+    if (prev !== undefined && (prev.accepts !== data.accepts || prev.supplies !== data.supplies)) {
+      updatePorts(id);
+    }
+  }, [id, data.accepts, data.supplies, updatePorts]);
 
   const stepHistory = (delta: number) => {
     if (!files.length || data.busy) return;
@@ -221,7 +228,7 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
     const observer = new ResizeObserver(sync);
     observer.observe(toolbar);
     return () => observer.disconnect();
-  }, [showToolbar, hasHistory, files.length, isRecipe, Boolean(data.onReplaceMedia), Boolean(resource)]);
+  }, [showToolbar, hasHistory, files.length, isRecipe, data.canReplaceMedia, Boolean(resource)]);
   const mediaAsset = !isRecipe ? catalog.media.entries.find(entry => entry.reference.path === node.media.path) : undefined;
   const isAudio = isRecipe
     ? node.media === "audio"
@@ -235,12 +242,12 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
 
   return <article data-graph-node={id}
     className={`graph-object${selected ? " selected" : ""}${showToolbar ? " has-toolbar" : ""}${resource ? " graph-object-has-media" : ""}${isEmpty ? " is-empty" : ""}${active ? " is-generating" : ""}${isAudio ? " is-audio" : ""}${data.fresh ? " is-fresh" : ""}`}
-    onPointerDownCapture={data.onPress}
+    onPointerDownCapture={() => actions.onPress(id)}
     onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
     <header ref={headerRef} className="graph-object-header">
       <Icon size={15} aria-hidden="true"/>
       <InlineTitle id={id} title={title} revision={data.revision} busy={data.busy} renaming={data.renaming}
-        onStartRename={data.onStartRename} onStopRename={data.onStopRename}/>
+        onStartRename={() => actions.onStartRename(id)} onStopRename={() => actions.onStopRename(id)}/>
       {!showToolbar && hasHistory && (files.length > 1 || data.backgroundRunning) && <span className="graph-object-header-badge">
         {data.backgroundRunning && <span className="history-live-dot" aria-hidden="true"/>}
         {files.length > 0 ? (activeIndex >= 0 ? `${activeIndex + 1}/${files.length}` : `${files.length}`) : t("phase.running")}
@@ -257,21 +264,21 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
           disabled={data.busy} onClick={() => stepHistory(-1)}><ChevronLeft size={13}/></button>}
         <button type="button" className={`graph-node-tb-counter${data.historyOpen ? " active" : ""}`}
           aria-pressed={data.historyOpen} aria-label={t("history.generationHistory")}
-          onClick={data.onToggleHistory}>
+          onClick={() => actions.onToggleHistory(id)}>
           {data.backgroundRunning ? <span className="history-live-dot" aria-hidden="true"/> : <History size={12}/>}
           <span>{files.length > 0 ? (activeIndex >= 0 ? `${activeIndex + 1} / ${files.length}` : `${files.length}`) : t("history.short")}</span>
         </button>
         {files.length > 1 && <button type="button" className="graph-node-tb-btn" aria-label={t("history.nextResult")}
           disabled={data.busy} onClick={() => stepHistory(1)}><ChevronRight size={13}/></button>}
       </div>}
-      {!isRecipe && data.onReplaceMedia && <button type="button" className="graph-node-tb-btn" title={t("node.replaceMedia")} aria-label={t("node.replaceMedia")}
-        disabled={data.busy} onClick={data.onReplaceMedia}><ArrowLeftRight size={13}/></button>}
+      {!isRecipe && data.canReplaceMedia && <button type="button" className="graph-node-tb-btn" title={t("node.replaceMedia")} aria-label={t("node.replaceMedia")}
+        disabled={data.busy} onClick={() => actions.onReplaceMedia(id)}><ArrowLeftRight size={13}/></button>}
       {resource && <button type="button" className="graph-node-tb-btn" title={t("node.preview")} aria-label={t("node.preview")}
-        onClick={data.onOpenLightbox}><Expand size={13}/></button>}
+        onClick={() => actions.onOpenLightbox(id)}><Expand size={13}/></button>}
       <button type="button" className="graph-node-tb-btn" title={t("node.moreActions")} aria-label={t("node.moreActions")}
         onClick={event => {
           const rect = event.currentTarget.getBoundingClientRect();
-          data.onOpenContextMenu(rect.left, rect.bottom + 6);
+          actions.onOpenContextMenu(id, rect.left, rect.bottom + 6);
         }}><MoreHorizontal size={14}/></button>
     </motion.div>}</AnimatePresence>
 
@@ -280,11 +287,11 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
         {resource.mediaType.startsWith("video/")
           ? <CardVideo src={resource.originalUrl} posterSrc={resource.posterUrl} initialDuration={resource.durationSeconds}
             title={title} hovered={hovered && !active} selected={selected && data.singleSelected && !active}
-            onAspect={data.onAspect} onError={() => setLoadFailedKey(previewKey)}/>
+            onAspect={ratio => actions.onAspect(id, ratio)} onError={() => setLoadFailedKey(previewKey)}/>
           : resource.mediaType.startsWith("audio/")
             ? <CardAudio src={resource.originalUrl} title={title} caption={data.audioCaption}/>
             : <MediaPreview resource={{ url: resource.posterUrl, mediaType: resource.mediaType }} title={title} className="fit-cover"
-              onAspect={data.onAspect} onError={() => setLoadFailedKey(previewKey)}/>}
+              onAspect={ratio => actions.onAspect(id, ratio)} onError={() => setLoadFailedKey(previewKey)}/>}
       </div> : isLoading ? <div className={`canvas-card-loading${isAudio ? " is-audio" : ""}`} aria-busy="true">
         {isAudio && <>
           <span className="canvas-loading-circle" aria-hidden="true"/>
@@ -325,10 +332,10 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
           {PhaseIcon && <PhaseIcon size={13} className={!isQueued ? "spinning" : undefined} aria-hidden="true"/>}
           <span>{data.awaiting ? t("node.savingResult") : run ? fieldLabel(run.phase) : t("node.generating")}</span>
           {progress && <span className="canvas-card-progress">{progress}</span>}
-          {run !== undefined && !data.awaiting && data.onCancelRun && <button type="button" className="canvas-card-inline-action nodrag nopan"
+          {run !== undefined && !data.awaiting && data.canCancelRun && <button type="button" className="canvas-card-inline-action nodrag nopan"
             aria-label={isQueued ? t("run.cancelQueued") : t("run.stopGenerating")}
             title={isQueued ? t("run.cancelQueued") : t("run.stopGenerating")}
-            onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); data.onCancelRun?.(); }}>
+            onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); actions.onCancelRun(id); }}>
             <Square size={10}/>
           </button>}
         </div>
@@ -347,12 +354,12 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
           {issue && <p className="canvas-card-problem-reason" title={issue}>{issue}</p>}
         </div>
         <div className="canvas-card-problem-actions">
-          {data.onRetry && <IconButton label={isNeutralProblem ? t("node.generateAgain") : t("common.retry")} disabled={data.busy}
-            onClick={event => { event.stopPropagation(); data.onRetry?.(); }}>
+          {data.canRetry && <IconButton label={isNeutralProblem ? t("node.generateAgain") : t("common.retry")} disabled={data.busy}
+            onClick={event => { event.stopPropagation(); actions.onRetry(id); }}>
             <RotateCw size={14}/>
           </IconButton>}
           {hasHistory && <IconButton label={t("node.viewHistory")} aria-pressed={data.historyOpen}
-            onClick={event => { event.stopPropagation(); data.onToggleHistory(); }}>
+            onClick={event => { event.stopPropagation(); actions.onToggleHistory(id); }}>
             <History size={14}/>
           </IconButton>}
         </div>
@@ -363,8 +370,10 @@ export function ObjectNode({ id, data, selected }: NodeProps<ObjectCanvasNode>) 
     {data.supplies && <Connector id={id} side="source"/>}
 
     {selected && !isAudio && <NodeResizeControl className="canvas-object-resize" position="bottom-right" autoScale={false} keepAspectRatio minWidth={160} minHeight={96}
-      shouldResize={() => !data.busy} onResizeStart={data.resizeStart} onResizeEnd={(_, placement) => data.resizeFinish(placement)}>
+      shouldResize={() => !data.busy} onResizeStart={actions.resizeStart} onResizeEnd={(_, placement) => actions.resizeFinish(id, placement, data.idealAspect)}>
       <CornerResizeGrip/>
     </NodeResizeControl>}
   </article>;
 }
+
+export const ObjectNode = memo(ObjectNodeImpl);

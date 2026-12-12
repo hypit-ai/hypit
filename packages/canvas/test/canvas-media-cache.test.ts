@@ -285,6 +285,17 @@ test("Project Media posters: scaling, no-upscale, alpha preservation, video dura
         assert.equal(rRot.status, 200);
         const pxRot = probePixels(new Uint8Array(await rRot.arrayBuffer()), rRot.headers.get("content-type")!);
         assert.ok(pxRot.height > pxRot.width, `rotated 90 deg poster must be portrait, got ${pxRot.width}x${pxRot.height}`);
+
+        // LONG VERSION STRING (>512 chars from long filenames/paths): MUST stay immutable, NOT downgrade to no-store!
+        const longName = `${"nested-segment-name-".repeat(7)}hero.png`;
+        const aLong = await host.assets.adopt({ sourcePath: tinyPng, sourceName: longName, mediaType: "image/png" });
+        const refreshedLong = await host.assets.refresh();
+        const longEntry = refreshedLong.entries.find(e => e.reference.path === aLong.reference.path)!;
+        const vLong = longEntry.state === "available" && longEntry.family !== undefined ? longEntry.picture?.version : undefined;
+        assert.ok(vLong && vLong.length > 512, `expected long version string >512 chars, got ${vLong?.length}`);
+        const rLong = await fetch(`${server.baseUrl}/api/projects/p1/canvas-media?kind=media&path=${encodeURIComponent(aLong.reference.path)}&v=${encodeURIComponent(vLong)}&variant=poster`);
+        assert.equal(rLong.status, 200);
+        assert.equal(rLong.headers.get("cache-control"), "public, max-age=31536000, immutable");
       } finally {
         await server.close();
         await session.close();
