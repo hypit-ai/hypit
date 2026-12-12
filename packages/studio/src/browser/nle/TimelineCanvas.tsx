@@ -1,4 +1,4 @@
-import type { NleStudioTimelinePreview } from "@hypit/nle/session/protocol";
+import type { NleStudioRenderSegmentsProjection, NleStudioTimelinePreview } from "@hypit/nle/session/protocol";
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import { memo, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import type { PlayheadClock } from "./playhead-clock.js";
@@ -38,6 +38,7 @@ export type TimelineCanvasProps = {
   readonly seekSnapped: boolean;
   readonly emptyHint: string;
   readonly fileDropHint: { readonly frame: number; readonly text: string } | undefined;
+  readonly renderSegments?: NleStudioRenderSegmentsProjection | undefined;
   readonly composition: string;
   readonly reducedMotion: boolean;
 };
@@ -182,6 +183,7 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
       guideFrame: current.guideFrame,
       emptyHint: current.emptyHint,
       fileDropHint: current.fileDropHint,
+      renderSegments: current.renderSegments,
       reducedMotion: current.reducedMotion,
       nowMs,
       trackMotions,

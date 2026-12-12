@@ -2845,7 +2845,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
         </aside>
       </div>
       {!expanded && <TimelineResizeHandle controls={timelineRegionId} onResize={resizeTimeline}/>}
-      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><Timeline playheadClock={playheadClock} playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} selection={selection} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={(value, phase) => seekProgramme(value, false, phase)} onSelect={selectTimeline}
+      <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}><Timeline playheadClock={playheadClock} playheadTime={playheadTime.current} frameGrid={frameGrid} onFrameGridChange={changeFrameGrid} session={session} editVersion={editVersion} frame={frame} playing={playing} reveal={timelineReveal} renderSegments={renderSegments?.composition === composition ? renderSegments : undefined} selection={selection} canUndo={canReplay("undo")} canRedo={canReplay("redo")} onSeek={(value, phase) => seekProgramme(value, false, phase)} onSelect={selectTimeline}
         selectedTrack={activeAudioTrack?.id} onSelectTrack={selectAudioTrack}
         selectedTransition={activeTransition} onSelectTransition={selectTransition} onTransitionResize={resizeTransition}
         drop={catalogDrag?.drop} placement={placementDraft} pendingPlacements={activePendingPlacements}
