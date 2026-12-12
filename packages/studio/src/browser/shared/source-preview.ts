@@ -80,7 +80,10 @@ const running = new Map<string, Job & { readonly controller: AbortController }>(
 const visibleFilmstrips = new Map<string, Set<{ readonly positions: readonly ExactTemporalValue[] }>>();
 let backgroundPrefetchQueue: BackgroundPrefetchEntry[] = [];
 const backgroundAttemptedById = new Map<string, Set<number>>();
-const retainedBlocks = 512;
+const retainedPictureBlocks = 512;
+const retainedWaveformBlocks = 4096;
+const blockTouchedAt = new WeakMap<SourcePreviewBlock, number>();
+let blockTouchSeq = 0;
 let pumpScheduled = false;
 const blockBytes = ({ image, envelope }: SourcePreviewBlock) => {
   const imageBytes = image === undefined ? 0 : previewImageSize(image).width * previewImageSize(image).height * 4;
@@ -145,6 +148,10 @@ function deleteCachedBlocks(key: string): void {
     cachedKeyBytes.delete(key);
   }
   cache.delete(key);
+  const bgPrefix = `bg:[${JSON.stringify(key)},`;
+  for (const id of [...backgroundAttemptedById.keys()]) {
+    if (id.startsWith(bgPrefix)) backgroundAttemptedById.delete(id);
+  }
 }
 
 function trim(): void {
@@ -418,22 +425,126 @@ async function load({ key, media, generation, target, version, selection }: Requ
   publish();
 }
 
+function waveformBlockIndex(block: SourcePreviewBlock): number | undefined {
+  if (block.samplesPerPeak === undefined) return undefined;
+  const blockSeconds = block.samplesPerPeak * waveformPeaksPerBlock / mediaPreviewSampleRate;
+  return Math.round(block.start / blockSeconds);
+}
+
+function clearEvictedAttempted(key: string, evicted: readonly SourcePreviewBlock[]): void {
+  if (evicted.length === 0) return;
+  const evictedWaveformBySpp = new Map<number, Set<number>>();
+  const evictedPictureRanges: { readonly start: number; readonly end: number }[] = [];
+  for (const block of evicted) {
+    const idx = waveformBlockIndex(block);
+    if (idx !== undefined && block.samplesPerPeak !== undefined) {
+      let set = evictedWaveformBySpp.get(block.samplesPerPeak);
+      if (set === undefined) {
+        set = new Set<number>();
+        evictedWaveformBySpp.set(block.samplesPerPeak, set);
+      }
+      set.add(idx);
+    } else {
+      evictedPictureRanges.push({ start: block.start, end: block.end });
+    }
+  }
+  const clearSet = (attempted: Set<number>, spp: number | null) => {
+    if (spp !== null) {
+      const indices = evictedWaveformBySpp.get(spp);
+      if (indices !== undefined) {
+        for (const index of indices) attempted.delete(index);
+      }
+      return;
+    }
+    if (evictedPictureRanges.length === 0) return;
+    for (const pos of [...attempted]) {
+      for (const range of evictedPictureRanges) {
+        if (pos >= range.start && pos < range.end) {
+          attempted.delete(pos);
+          break;
+        }
+      }
+    }
+  };
+  for (const demands of demandsByJob.values()) {
+    for (const demand of demands.values()) {
+      if (demand.key !== key) continue;
+      clearSet(demand.attempted, demand.selection.preset === "waveform" ? demand.selection.samplesPerPeak : null);
+    }
+  }
+  for (const [spp, indices] of evictedWaveformBySpp) {
+    const bgId = `bg:${JSON.stringify([key, spp])}`;
+    const attempted = backgroundAttemptedById.get(bgId);
+    if (attempted !== undefined) {
+      for (const index of indices) attempted.delete(index);
+    }
+  }
+  if (evictedPictureRanges.length > 0) {
+    const bgId = `bg:${JSON.stringify([key, null])}`;
+    const attempted = backgroundAttemptedById.get(bgId);
+    if (attempted !== undefined) clearSet(attempted, null);
+  }
+}
+
 function publishPreviewBlocks(key: string, blocks: readonly SourcePreviewBlock[]): void {
   if (blocks.length === 0) return;
+  for (const block of blocks) blockTouchedAt.set(block, ++blockTouchSeq);
   const previous = cache.get(key) ?? empty;
   cache.delete(key);
   const updated = [...previous.filter(old => !blocks.some(block => block.start === old.start
     && block.samplesPerPeak === old.samplesPerPeak)), ...blocks].sort((a, b) => a.start - b.start);
-  const oldest = Math.max(0, updated.length - retainedBlocks);
-  // The history limit can evict old blocks while a large visible window is still filling.
-  const demanded = new Set<SourcePreviewBlock>();
-  if (oldest > 0) {
-    for (const demand of visibleFilmstrips.get(key) ?? []) for (const position of demand.positions) {
-      const block = sourceBlock(updated, mediaSeconds(position));
-      if (block !== undefined) demanded.add(block);
+  const isWaveform = blocks.some(b => b.samplesPerPeak !== undefined) || previous.some(b => b.samplesPerPeak !== undefined);
+  const limit = isWaveform ? retainedWaveformBlocks : retainedPictureBlocks;
+  let kept: readonly SourcePreviewBlock[] = updated;
+  if (updated.length > limit) {
+    const demanded = new Set<SourcePreviewBlock>();
+    for (const demand of visibleFilmstrips.get(key) ?? []) {
+      for (const position of demand.positions) {
+        const block = sourceBlock(updated, mediaSeconds(position));
+        if (block !== undefined) demanded.add(block);
+      }
+    }
+    const demandedWaveformBySpp = new Map<number, Set<number>>();
+    for (const demands of demandsByJob.values()) {
+      for (const demand of demands.values()) {
+        if (demand.key !== key) continue;
+        if (demand.selection.preset === "filmstrip") {
+          for (const position of demand.selection.positions) {
+            const block = sourceBlock(updated, mediaSeconds(position));
+            if (block !== undefined) demanded.add(block);
+          }
+        } else {
+          let set = demandedWaveformBySpp.get(demand.selection.samplesPerPeak);
+          if (set === undefined) {
+            set = new Set<number>();
+            demandedWaveformBySpp.set(demand.selection.samplesPerPeak, set);
+          }
+          for (const index of demand.selection.blocks) set.add(index);
+        }
+      }
+    }
+    if (demandedWaveformBySpp.size > 0) {
+      for (const block of updated) {
+        const idx = waveformBlockIndex(block);
+        if (idx !== undefined && block.samplesPerPeak !== undefined
+          && demandedWaveformBySpp.get(block.samplesPerPeak)?.has(idx)) {
+          demanded.add(block);
+        }
+      }
+    }
+    for (const block of demanded) blockTouchedAt.set(block, ++blockTouchSeq);
+    const candidates = updated
+      .filter(block => !demanded.has(block))
+      .sort((a, b) => (blockTouchedAt.get(a) ?? 0) - (blockTouchedAt.get(b) ?? 0));
+    const evictCount = Math.max(0, Math.min(candidates.length, updated.length - limit));
+    if (evictCount > 0) {
+      const evictedList = candidates.slice(0, evictCount);
+      const evicted = new Set(evictedList);
+      kept = updated.filter(block => !evicted.has(block));
+      clearEvictedAttempted(key, evictedList);
     }
   }
-  setCachedBlocks(key, oldest === 0 ? updated : updated.filter((block, index) => index >= oldest || demanded.has(block)));
+  setCachedBlocks(key, kept);
   listeners.get(key)?.forEach(listener => listener());
   trim();
 }
