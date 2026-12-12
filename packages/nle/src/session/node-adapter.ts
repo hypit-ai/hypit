@@ -1494,7 +1494,8 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
           ...(typeof body.cooldownMs === "number" ? { cooldownMs: body.cooldownMs } : {}),
           ...(typeof body.slowFrame === "number" ? { slowFrame: body.slowFrame } : {}),
           ...(typeof body.durationMs === "number" ? { durationMs: body.durationMs } : {}),
-          ...(body.action === "prerender" || body.action === "clear" ? { action: body.action } : {}),
+          ...(typeof body.prerender === "boolean" ? { prerender: body.prerender } : {}),
+          ...(body.action === "clear" ? { action: body.action } : {}),
         });
         response.writeHead(204, { "cache-control": "no-store" }).end();
         return true;

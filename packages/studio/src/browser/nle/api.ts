@@ -443,7 +443,8 @@ export function updatePreviewLease(payload: {
   readonly cooldownMs?: number;
   readonly slowFrame?: number;
   readonly durationMs?: number;
-  readonly action?: "prerender" | "clear";
+  readonly prerender?: boolean;
+  readonly action?: "clear";
 }): void {
   void fetch(resolveStudioUrl("api/preview/lease"), {
     method: "POST",

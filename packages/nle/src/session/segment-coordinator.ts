@@ -56,9 +56,9 @@ export class ProjectSegmentCoordinator {
   readonly #artifacts = new Map<string, HtmlRenderSegmentArtifact>();
   readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
   readonly #runtimeHeavy = new Set<string>();
-  readonly #manualFullTimeline = new Set<string>();
   readonly #planAbortByKey = new Map<string, AbortController>();
   readonly #planTimerByKey = new Map<string, ReturnType<typeof setTimeout>>();
+  #prerenderEnabled = true;
   #playheadFrame = 0;
   #activeKey: string | undefined;
   #revision = 0;
@@ -84,6 +84,32 @@ export class ProjectSegmentCoordinator {
 
   get store(): HtmlRenderSegmentStore | undefined {
     return this.#store;
+  }
+
+  get prerenderEnabled(): boolean {
+    return this.#prerenderEnabled;
+  }
+
+  setPrerenderEnabled(enabled: boolean): void {
+    if (this.#prerenderEnabled === enabled) return;
+    this.#prerenderEnabled = enabled;
+    if (!enabled) {
+      this.#store?.cancelScope(this.#scope);
+      for (const [signature, status] of [...this.#statusBySignature]) {
+        if (status === "queued" || status === "rendering") {
+          this.#statusBySignature.delete(signature);
+        }
+      }
+      for (const state of this.#states.values()) {
+        this.#scheduleNotify(state.composition);
+      }
+      return;
+    }
+    const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
+    if (active !== undefined) {
+      this.#enqueueEligible(active);
+      this.#scheduleNotify(active.composition);
+    }
   }
 
   subscribe(listener: SegmentCoordinatorListener): () => void {
@@ -151,7 +177,7 @@ export class ProjectSegmentCoordinator {
       }
 
       if (this.#store === undefined) {
-        this.#enqueueEligible(nextState, false);
+        this.#enqueueEligible(nextState);
         this.#scheduleNotify(input.composition);
         return;
       }
@@ -160,7 +186,7 @@ export class ProjectSegmentCoordinator {
         seg => !this.#artifacts.has(seg.signature) && (seg.kind !== "light" || this.#runtimeHeavy.has(seg.signature)),
       );
       if (candidates.length === 0) {
-        this.#enqueueEligible(nextState, false);
+        this.#enqueueEligible(nextState);
         this.#scheduleNotify(input.composition);
         return;
       }
@@ -181,7 +207,7 @@ export class ProjectSegmentCoordinator {
             }
           }));
           if (signal?.aborted || this.#states.get(key) !== nextState) return;
-          this.#enqueueEligible(nextState, false);
+          this.#enqueueEligible(nextState);
           this.#scheduleNotify(input.composition);
         } catch {
           // Ignore aborted disk probes.
@@ -325,19 +351,11 @@ export class ProjectSegmentCoordinator {
     if (seg.kind === "light" && seg.frameCount > maxPromotableFrames) return;
     if (!this.#runtimeHeavy.has(seg.signature)) {
       this.#runtimeHeavy.add(seg.signature);
-      this.#enqueueOne(state, seg, "playhead", 0);
+      if (this.#prerenderEnabled) {
+        this.#enqueueOne(state, seg, "playhead", 0);
+      }
       this.#scheduleNotify(composition);
     }
-  }
-
-  prerenderHeavySegments(documentPath: string, composition: string, leaseId?: string): void {
-    const key = `${documentPath}\u0000${composition}`;
-    const state = this.#states.get(key);
-    if (state === undefined) return;
-    this.#manualFullTimeline.add(key);
-    if (leaseId !== undefined) this.#store?.setForegroundBusy(leaseId, false, 0);
-    this.#enqueueEligible(state, true);
-    this.#scheduleNotify(composition);
   }
 
   async clearCache(leaseId?: string, cooldownMs = 1_200): Promise<void> {
@@ -345,11 +363,10 @@ export class ProjectSegmentCoordinator {
     this.#artifacts.clear();
     this.#statusBySignature.clear();
     this.#runtimeHeavy.clear();
-    this.#manualFullTimeline.clear();
     await this.#store?.clearScope(this.#scope);
     const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
     if (active !== undefined) {
-      this.#enqueueEligible(active, false);
+      this.#enqueueEligible(active);
     }
     for (const state of this.#states.values()) {
       this.#scheduleNotify(state.composition);
@@ -361,18 +378,17 @@ export class ProjectSegmentCoordinator {
   }
 
   #reprioritizeQueue(state: ActiveCompositionState): void {
-    this.#enqueueEligible(state, false);
+    this.#enqueueEligible(state);
   }
 
-  #enqueueEligible(state: ActiveCompositionState, includeStill: boolean): void {
-    if (this.#store === undefined) return;
+  #enqueueEligible(state: ActiveCompositionState): void {
+    if (this.#store === undefined || !this.#prerenderEnabled) return;
     const segments = state.plan.segments;
     if (segments.length === 0) return;
     let playheadIdx = segments.findIndex(s => this.#playheadFrame >= s.startFrame && this.#playheadFrame < s.endFrameExclusive);
     if (playheadIdx < 0) playheadIdx = 0;
 
-    // For automatic idle pre-rendering on very long timelines, bound caching to a ±120s window around the playhead
-    // (manual prerenderHeavySegments queues across the full timeline).
+    // Bound automatic idle pre-rendering on very long timelines to a ±120s window around the playhead.
     const fps = Math.max(1, state.rate.numerator / state.rate.denominator);
     const windowRadiusFrames = Math.round(120 * fps);
 
@@ -382,11 +398,7 @@ export class ProjectSegmentCoordinator {
       return { priority: "backward", order: playheadIdx - seg.index, rank: 2 };
     };
 
-    const stateKey = `${state.documentPath}\u0000${state.composition}`;
-    const fullTimeline = includeStill || this.#manualFullTimeline.has(stateKey);
-
     const inWindow = (seg: NleRenderSegmentDescriptor): boolean => {
-      if (fullTimeline) return true;
       const distFrames = this.#playheadFrame < seg.startFrame
         ? seg.startFrame - this.#playheadFrame
         : this.#playheadFrame >= seg.endFrameExclusive
@@ -427,7 +439,7 @@ export class ProjectSegmentCoordinator {
         }
       }
       if (this.#artifacts.has(seg.signature)) continue;
-      if (!this.#needsBackgroundCache(seg) && !(includeStill && seg.kind === "still")) continue;
+      if (!this.#needsBackgroundCache(seg)) continue;
       if (!inWindow(seg)) {
         this.#store.cancel(this.#scope, seg.signature);
         continue;

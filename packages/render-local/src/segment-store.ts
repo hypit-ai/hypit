@@ -509,7 +509,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     if (queued !== undefined) {
       this.#queued.delete(key);
       this.#settleError(queued, new DOMException("Render segment job cancelled.", "AbortError"));
-      this.#emit({ scope, signature, status: "dirty" });
+      this.#emitJobStatus(queued.job, "dirty");
     }
     const active = this.#findActiveByKey(key);
     if (active !== undefined) {
@@ -524,6 +524,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       if (!key.startsWith(prefix)) continue;
       this.#queued.delete(key);
       this.#settleError(entry, new DOMException("Render segment scope cancelled.", "AbortError"));
+      this.#emitJobStatus(entry.job, "dirty");
     }
     for (const active of this.#activeBySlot.values()) {
       if (!active.key.startsWith(prefix)) continue;
