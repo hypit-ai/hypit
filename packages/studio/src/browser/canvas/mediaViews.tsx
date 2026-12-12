@@ -1,16 +1,15 @@
 import {
   mediaPreviewSampleRate, picturePreviewRates, waveformPeaksPerBlock, waveformPreviewResolution,
-  type MediaAudioPeaks, type PicturePreviewRate,
+  type PicturePreviewRate,
 } from "@hypit/media";
 import { AudioLines, Film, Images } from "lucide-react";
 import {
   useEffect, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from "react";
-import {
-  previewImageSize, sourceBlock, useSourcePreview,
-  type PreviewSource, type SourcePreviewBlock,
-} from "../shared/source-preview.js";
+import { createTransparencyPattern, usePreviewThemeRevision } from "../shared/preview-theme.js";
+import { previewImageSize, sourceBlock, useSourcePreview, type PreviewSource } from "../shared/source-preview.js";
+import { rasterizeWaveform, selectWaveformTier } from "../shared/waveform.js";
 import { mediaSeconds, sampleTime, type ExactTime, type PresentMediaEntry } from "./libraryMedia.js";
 import { preview } from "./session.js";
 
@@ -28,82 +27,6 @@ export function MediaCardName({ name, extensionLength }: { readonly name: string
   </span>;
 }
 
-// ============================================================================
-// Waveform Rasterizer (exact NLE tier selection + cube-root loudness curve)
-// ============================================================================
-type WaveformTier = { readonly resolution: number; readonly tiles: ReadonlyMap<number, MediaAudioPeaks> };
-
-function selectWaveformTier(blocks: readonly SourcePreviewBlock[], from: number, to: number): WaveformTier | undefined {
-  const tiers = new Map<number, { tiles: Map<number, MediaAudioPeaks>; coverage: number }>();
-  const first = Math.min(from, to) * mediaPreviewSampleRate;
-  const last = Math.max(from, to) * mediaPreviewSampleRate;
-  for (const block of blocks) {
-    const envelope = block.envelope;
-    if (!envelope) continue;
-    const resolution = envelope.samplesPerPeak;
-    const tile = Math.round(block.start * mediaPreviewSampleRate / (resolution * waveformPeaksPerBlock));
-    const start = tile * resolution * waveformPeaksPerBlock;
-    const end = start + envelope.sampleCount;
-    const tier = tiers.get(resolution) ?? { tiles: new Map(), coverage: 0 };
-    tier.tiles.set(tile, envelope);
-    tier.coverage += Math.max(0, Math.min(last, end) - Math.max(first, start));
-    tiers.set(resolution, tier);
-  }
-  const best = [...tiers].filter(([, tier]) => tier.coverage > 0).sort(([a, left], [b, right]) => {
-    const complete = (coverage: number) => coverage >= last - first - 0.5;
-    if (complete(left.coverage) && complete(right.coverage)) return a - b;
-    return right.coverage - left.coverage || a - b;
-  })[0];
-  return best === undefined ? undefined : { resolution: best[0], tiles: best[1].tiles };
-}
-
-function rasterizeWaveform(tier: WaveformTier, from: number, to: number, columns: number): Float32Array {
-  const { resolution, tiles } = tier;
-  const scale = mediaPreviewSampleRate / resolution;
-  const samples = [...tiles].sort(([a], [b]) => a - b);
-  const center = (index: number, tile: number, envelope: MediaAudioPeaks) => {
-    const head = index - tile * waveformPeaksPerBlock;
-    return index + Math.min(1, envelope.sampleCount / resolution - head) / 2;
-  };
-  const boundary = (at: number) => {
-    const index = Math.floor(at);
-    const tile = Math.floor(index / waveformPeaksPerBlock);
-    const current = tiles.get(tile);
-    if (!current || index - tile * waveformPeaksPerBlock >= current.peaks.length) return 0;
-    const here = center(index, tile, current);
-    const amplitude = current.peaks[index - tile * waveformPeaksPerBlock]!;
-    const adjacent = at < here ? index - 1 : index + 1;
-    const nextTile = Math.floor(adjacent / waveformPeaksPerBlock);
-    const next = tiles.get(nextTile);
-    const other = next?.peaks[adjacent - nextTile * waveformPeaksPerBlock];
-    if (!next || other === undefined) return amplitude;
-    const fraction = (at - here) / (center(adjacent, nextTile, next) - here);
-    return amplitude + (other - amplitude) * fraction;
-  };
-  const result = new Float32Array(columns);
-  let cursor = 0;
-  let left = from * scale;
-  for (let x = 0; x < columns; x += 1) {
-    const right = (from + (to - from) * ((x + 1) / columns)) * scale;
-    let peak = Math.max(boundary(left), boundary(right));
-    while (cursor < samples.length && (samples[cursor]![0] + 1) * waveformPeaksPerBlock <= left) cursor += 1;
-    for (let i = cursor; i < samples.length; i += 1) {
-      const [tile, envelope] = samples[i]!;
-      const offset = tile * waveformPeaksPerBlock;
-      if (offset > right) break;
-      const first = Math.max(0, Math.floor(left - offset));
-      const last = Math.min(envelope.peaks.length - 1, Math.floor(right - offset));
-      for (let j = first; j <= last; j += 1) {
-        const at = center(offset + j, tile, envelope);
-        if (at >= left && at <= right) peak = Math.max(peak, envelope.peaks[j]!);
-      }
-    }
-    result[x] = Math.cbrt(peak);
-    left = right;
-  }
-  return result;
-}
-
 export function DerivedWaveform({ source, duration, active, placeholder }: {
   readonly source: PreviewSource;
   readonly duration: number;
@@ -112,14 +35,8 @@ export function DerivedWaveform({ source, duration, active, placeholder }: {
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ columns: 0, rows: 0 });
-  const [themeRev, setThemeRev] = useState(0);
+  const themeRev = usePreviewThemeRevision();
   const [painted, setPainted] = useState(false);
-
-  useLayoutEffect(() => {
-    const observer = new MutationObserver(() => setThemeRev(n => n + 1));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => observer.disconnect();
-  }, []);
 
   useLayoutEffect(() => {
     const element = canvas.current;
@@ -176,31 +93,14 @@ export function DerivedWaveform({ source, duration, active, placeholder }: {
 }
 
 // ============================================================================
-// Derived Filmstrip (List-view horizontal storyboard strip with alpha checker)
+// Derived Filmstrip (List-view & Grid-view thumbnail strip with alpha checker)
 // ============================================================================
-const checkerSize = 6;
-let checkerTile: { readonly base: string; readonly contrast: string; readonly canvas: HTMLCanvasElement } | undefined;
-
-function transparencyPattern(ctx: CanvasRenderingContext2D, element: HTMLCanvasElement, scaleX: number, scaleY: number) {
-  const style = getComputedStyle(element);
-  const base = style.getPropertyValue("--canvas-media-bg").trim() || "#111111";
-  const contrast = style.getPropertyValue("--canvas-alpha-checker").trim() || "#202020";
-  if (checkerTile?.base !== base || checkerTile.contrast !== contrast) {
-    const tileCanvas = document.createElement("canvas");
-    tileCanvas.width = tileCanvas.height = checkerSize * 2;
-    const tileCtx = tileCanvas.getContext("2d");
-    if (!tileCtx) return null;
-    tileCtx.fillStyle = base;
-    tileCtx.fillRect(0, 0, tileCanvas.width, tileCanvas.height);
-    tileCtx.fillStyle = contrast;
-    tileCtx.fillRect(0, 0, checkerSize, checkerSize);
-    tileCtx.fillRect(checkerSize, checkerSize, checkerSize, checkerSize);
-    checkerTile = { base, contrast, canvas: tileCanvas };
-  }
-  const pattern = ctx.createPattern(checkerTile.canvas, "repeat");
-  pattern?.setTransform(new DOMMatrix([scaleX, 0, 0, scaleY, 0, 0]));
-  return pattern;
-}
+const canvasCheckerTokens = {
+  baseVar: "--canvas-media-bg",
+  contrastVar: "--canvas-alpha-checker",
+  fallbackBase: "#111111",
+  fallbackContrast: "#202020",
+} as const;
 
 function DerivedFilmstrip({ source, duration, timed, fit = "cover", active, placeholder }: {
   readonly source: PreviewSource;
@@ -212,15 +112,9 @@ function DerivedFilmstrip({ source, duration, timed, fit = "cover", active, plac
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [measured, setMeasured] = useState({ width: 0, height: 0 });
-  const [themeRev, setThemeRev] = useState(0);
+  const themeRev = usePreviewThemeRevision();
   const [painted, setPainted] = useState(false);
   const tileRatio = 3 / 4;
-
-  useLayoutEffect(() => {
-    const observer = new MutationObserver(() => setThemeRev(n => n + 1));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => observer.disconnect();
-  }, []);
 
   useLayoutEffect(() => {
     const element = canvas.current;
@@ -272,7 +166,7 @@ function DerivedFilmstrip({ source, duration, timed, fit = "cover", active, plac
     ctx.clearRect(0, 0, pixelWidth, pixelHeight);
     ctx.imageSmoothingQuality = "high";
     const pixelScale = pixelWidth / spanWidth;
-    const backdrop = transparencyPattern(ctx, element, pixelScale, pixelHeight / spanHeight);
+    const backdrop = createTransparencyPattern(ctx, element, pixelScale, pixelHeight / spanHeight, canvasCheckerTokens);
     const aspect = tileWidth / spanHeight;
     let didPaint = false;
 

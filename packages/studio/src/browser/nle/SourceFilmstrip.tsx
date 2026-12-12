@@ -1,7 +1,7 @@
 import { picturePreviewRates, type PicturePreviewRate } from "@hypit/media";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { readCheckerThemeColors, usePreviewThemeRevision } from "./preview-theme.js";
+import { createTransparencyPattern, usePreviewThemeRevision } from "./preview-theme.js";
 import { mediaSeconds, previewImageSize, sampleTime, useSourcePreview, type PreviewSource, type SourcePreviewBlock } from "./source-preview.js";
 import {
   availableFilmstripPictures,
@@ -14,29 +14,7 @@ import {
 
 type FilmstripSize = { readonly width: number; readonly height: number };
 
-const checkerSize = 6;
 const maxCanvasWidth = 8192;
-let checkerTile: { readonly base: string; readonly contrast: string; readonly canvas: HTMLCanvasElement } | undefined;
-
-function transparencyPattern(context: CanvasRenderingContext2D, element: HTMLCanvasElement, scaleX: number, scaleY: number) {
-  const { base, contrast } = readCheckerThemeColors(element);
-  if (checkerTile?.base !== base || checkerTile.contrast !== contrast) {
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = checkerSize * 2;
-    const tile = canvas.getContext("2d");
-    if (tile === null) return null;
-    tile.fillStyle = base;
-    tile.fillRect(0, 0, canvas.width, canvas.height);
-    tile.fillStyle = contrast;
-    tile.fillRect(0, 0, checkerSize, checkerSize);
-    tile.fillRect(checkerSize, checkerSize, checkerSize, checkerSize);
-    checkerTile = { base, contrast, canvas };
-  }
-  const pattern = context.createPattern(checkerTile.canvas, "repeat");
-  if (pattern === null) return null;
-  pattern.setTransform(new DOMMatrix([scaleX, 0, 0, scaleY, 0, 0]));
-  return pattern;
-}
 
 /** Lean filmstrip renderer for Media Bin thumbnails and drag placement floaters. */
 export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt, sourceSecondsAt, tileRatio, layout,
@@ -176,7 +154,7 @@ export const SourceFilmstrip = memo(function SourceFilmstrip({ source, sourceAt,
     if (context === null) return;
     context.clearRect(0, 0, pixelWidth, pixelHeight);
     context.imageSmoothingQuality = "high";
-    const backdrop = backdropMode === "checker" ? transparencyPattern(context, element, pixelScale, pixelHeight / spanHeight) : null;
+    const backdrop = backdropMode === "checker" ? createTransparencyPattern(context, element, pixelScale, pixelHeight / spanHeight) : null;
     if (backdrop !== null) context.fillStyle = backdrop;
     const aspect = width / spanHeight;
     let painted = false;
