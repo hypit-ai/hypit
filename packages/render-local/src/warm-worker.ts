@@ -1,11 +1,13 @@
 import { diffHtmlProgramState, type HtmlProgram, type HtmlProgramState } from "@hypit/picture-program";
 import { chromiumHtmlBackend } from "./chromium/index.js";
+import { parallelWebCodecsBudget } from "./concurrency.js";
 import type { GpuRendererInfo } from "./hardware.js";
 import { openLiveStage } from "./live-stage.js";
 import { PreviewSourceCache } from "./preview-sources.js";
 import type { HtmlCaptureBackend, HtmlFrameCaptureWorker, LocalHtmlRenderOptions } from "./types.js";
 
 const DEFAULT_WORKER_IDLE_MS = 150_000;
+const AUX_WORKER_IDLE_MS = 45_000;
 
 export type WarmLiveStage = Awaited<ReturnType<typeof openLiveStage>>;
 
@@ -25,18 +27,14 @@ function isAbortError(error: unknown): boolean {
   return error instanceof Error && error.name === "AbortError";
 }
 
-/**
- * Single host-owned persistent warm Chromium + WebGPU + hardware VideoEncoder worker.
- * Shared serially between background/immediate segment caching and full video delivery exports
- * so repeated renders and exports amortize Chromium launch, GPU init, and OS hardware encoder
- * session cold-start down to near zero while keeping at most one headless browser alive.
- */
-export class LocalWarmRenderWorker {
+class WarmWorkerSlot {
   readonly #idleTimeoutMs: number;
   readonly #options: LocalHtmlRenderOptions;
   readonly #backend: HtmlCaptureBackend;
-  readonly #onGpuObserved: ((info: GpuRendererInfo) => void) | undefined;
-  readonly #sourceCache = new PreviewSourceCache(64 * 1024 * 1024);
+  readonly #sourceCache: PreviewSourceCache;
+  readonly #onGpuObserved: (info: GpuRendererInfo) => void;
+  readonly #onLaunch: () => void;
+  readonly #onReuse: () => void;
 
   #lock: Promise<void> = Promise.resolve();
   #pending = 0;
@@ -49,44 +47,29 @@ export class LocalWarmRenderWorker {
   #installedRevision = 0;
   #workerDirty = false;
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
-  #launches = 0;
-  #reuses = 0;
-  #learnedParallelCeiling: number | undefined;
 
-  constructor(options: LocalWarmRenderWorkerOptions = {}) {
-    this.#idleTimeoutMs = Math.max(10_000, options.workerIdleTimeoutMs ?? DEFAULT_WORKER_IDLE_MS);
-    this.#options = { ...options };
-    this.#backend = options.backend ?? chromiumHtmlBackend(options.chromePath);
-    this.#onGpuObserved = options.onGpuObserved;
-  }
-
-  get backend(): HtmlCaptureBackend {
-    return this.#backend;
+  constructor(input: {
+    readonly idleTimeoutMs: number;
+    readonly options: LocalHtmlRenderOptions;
+    readonly backend: HtmlCaptureBackend;
+    readonly sourceCache: PreviewSourceCache;
+    readonly onGpuObserved: (info: GpuRendererInfo) => void;
+    readonly onLaunch: () => void;
+    readonly onReuse: () => void;
+  }) {
+    this.#idleTimeoutMs = input.idleTimeoutMs;
+    this.#options = input.options;
+    this.#backend = input.backend;
+    this.#sourceCache = input.sourceCache;
+    this.#onGpuObserved = input.onGpuObserved;
+    this.#onLaunch = input.onLaunch;
+    this.#onReuse = input.onReuse;
   }
 
   get gpuInfo(): GpuRendererInfo | undefined {
     return this.#worker?.gpuInfo;
   }
 
-  get learnedParallelCeiling(): number | undefined {
-    return this.#learnedParallelCeiling;
-  }
-
-  recordParallelCeiling(ceiling: number): void {
-    const clamped = Math.max(1, Math.floor(ceiling));
-    this.#learnedParallelCeiling = this.#learnedParallelCeiling === undefined
-      ? clamped
-      : Math.min(this.#learnedParallelCeiling, clamped);
-  }
-
-  stats(): { readonly launches: number; readonly reuses: number } {
-    return { launches: this.#launches, reuses: this.#reuses };
-  }
-
-  /**
-   * Run an exclusive render operation on the warm worker, transparently opening or updating
-   * the hosted HTML program before invoking `operation`.
-   */
   run<T>(
     program: HtmlProgram,
     signal: AbortSignal,
@@ -123,8 +106,10 @@ export class LocalWarmRenderWorker {
     return next;
   }
 
-  /** Acquire the exclusive worker lock without preparing a program (e.g. cache lookup before render). */
   serialize<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.#closed) {
+      return Promise.reject(new DOMException("Warm render worker is closed.", "AbortError"));
+    }
     this.#clearIdleTimer();
     this.#pending += 1;
     const execute = async (): Promise<T> => {
@@ -140,7 +125,6 @@ export class LocalWarmRenderWorker {
     return next;
   }
 
-  /** Prepare or update the warm worker inside an existing `serialize(...)` critical section. */
   async prepareInsideLock(program: HtmlProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
     if (this.#closed) {
       throw new DOMException("Warm render worker is closed.", "AbortError");
@@ -148,7 +132,6 @@ export class LocalWarmRenderWorker {
     return await this.#ensureWarmWorker(program, signal);
   }
 
-  /** Reset the underlying worker after a non-abort failure inside an existing `serialize(...)` section. */
   async resetInsideLock(): Promise<void> {
     await this.#resetWorker();
   }
@@ -159,7 +142,6 @@ export class LocalWarmRenderWorker {
     this.#clearIdleTimer();
     await this.#lock.catch(() => undefined);
     await this.#resetWorker().catch(() => undefined);
-    this.#sourceCache.close();
   }
 
   #clearIdleTimer(): void {
@@ -216,11 +198,11 @@ export class LocalWarmRenderWorker {
         ...this.#options,
         signal: this.#workerController.signal,
       });
-      if (this.#worker.gpuInfo !== undefined) this.#onGpuObserved?.(this.#worker.gpuInfo);
+      if (this.#worker.gpuInfo !== undefined) this.#onGpuObserved(this.#worker.gpuInfo);
       this.#installedState = this.#stage.state;
       this.#installedRevision = 0;
       this.#workerDirty = false;
-      this.#launches += 1;
+      this.#onLaunch();
       return { worker: this.#worker, stage: this.#stage };
     }
     this.#workerDirty = true;
@@ -236,7 +218,158 @@ export class LocalWarmRenderWorker {
     this.#installedState = next.state;
     this.#installedRevision = update.revision;
     this.#workerDirty = false;
-    this.#reuses += 1;
+    this.#onReuse();
     return { worker: this.#worker, stage: this.#stage };
+  }
+}
+
+/**
+ * Single host-owned persistent multi-slot warm Chromium + WebGPU + hardware VideoEncoder pool.
+ * Shared across idle background pre-rendering, manual pre-rendering, and full video delivery
+ * exports (governed by HardwareGate and parallelWebCodecsBudget) so all render paths share one
+ * concurrency owner, one learned hardware ceiling, and one pool of warm isolated pages inside
+ * a single headless Chromium browser.
+ */
+export class LocalWarmRenderWorker {
+  readonly #idleTimeoutMs: number;
+  readonly #options: LocalHtmlRenderOptions;
+  readonly #backend: HtmlCaptureBackend;
+  readonly #onGpuObserved: ((info: GpuRendererInfo) => void) | undefined;
+  readonly #sourceCache = new PreviewSourceCache(64 * 1024 * 1024);
+  readonly #slots = new Map<number, WarmWorkerSlot>();
+
+  #closed = false;
+  #launches = 0;
+  #reuses = 0;
+  #observedGpu: GpuRendererInfo | undefined;
+  #learnedParallelCeiling: number | undefined;
+
+  constructor(options: LocalWarmRenderWorkerOptions = {}) {
+    this.#idleTimeoutMs = Math.max(10_000, options.workerIdleTimeoutMs ?? DEFAULT_WORKER_IDLE_MS);
+    this.#options = { ...options };
+    this.#backend = options.backend ?? chromiumHtmlBackend(options.chromePath);
+    this.#onGpuObserved = options.onGpuObserved;
+  }
+
+  get backend(): HtmlCaptureBackend {
+    return this.#backend;
+  }
+
+  get gpuInfo(): GpuRendererInfo | undefined {
+    return this.#slots.get(0)?.gpuInfo ?? this.#observedGpu;
+  }
+
+  get learnedParallelCeiling(): number | undefined {
+    return this.#learnedParallelCeiling;
+  }
+
+  recordParallelCeiling(ceiling: number): void {
+    const clamped = Math.max(1, Math.floor(ceiling));
+    this.#learnedParallelCeiling = this.#learnedParallelCeiling === undefined
+      ? clamped
+      : Math.min(this.#learnedParallelCeiling, clamped);
+  }
+
+  /** Single concurrency owner for idle pre-rendering, manual pre-rendering, and parallel export. */
+  parallelBudget(requested?: number | "auto"): number {
+    const observed = this.gpuInfo;
+    return parallelWebCodecsBudget({
+      ...(requested === undefined ? {} : { requested }),
+      ...(observed === undefined ? {} : { hardwareAccelerated: observed.hardwareAccelerated }),
+      ...(this.#learnedParallelCeiling === undefined ? {} : { learnedCeiling: this.#learnedParallelCeiling }),
+    });
+  }
+
+  stats(): { readonly launches: number; readonly reuses: number } {
+    return { launches: this.#launches, reuses: this.#reuses };
+  }
+
+  #slot(slotIndex: number): WarmWorkerSlot {
+    const normalized = Math.max(0, Math.floor(slotIndex));
+    let slot = this.#slots.get(normalized);
+    if (slot === undefined) {
+      slot = new WarmWorkerSlot({
+        idleTimeoutMs: normalized === 0
+          ? this.#idleTimeoutMs
+          : Math.min(this.#idleTimeoutMs, AUX_WORKER_IDLE_MS),
+        options: this.#options,
+        backend: this.#backend,
+        sourceCache: this.#sourceCache,
+        onGpuObserved: (info) => {
+          this.#observedGpu = info;
+          this.#onGpuObserved?.(info);
+        },
+        onLaunch: () => { this.#launches += 1; },
+        onReuse: () => { this.#reuses += 1; },
+      });
+      this.#slots.set(normalized, slot);
+    }
+    return slot;
+  }
+
+  /** Run an exclusive render operation on the primary warm worker slot (slot 0). */
+  run<T>(
+    program: HtmlProgram,
+    signal: AbortSignal,
+    operation: (lease: WarmRenderWorkerLease) => Promise<T>,
+  ): Promise<T> {
+    return this.runOnSlot(0, program, signal, operation);
+  }
+
+  /** Run a render operation on a specific warm pool slot (slot 0..N-1). */
+  runOnSlot<T>(
+    slotIndex: number,
+    program: HtmlProgram,
+    signal: AbortSignal,
+    operation: (lease: WarmRenderWorkerLease) => Promise<T>,
+  ): Promise<T> {
+    if (this.#closed) {
+      return Promise.reject(new DOMException("Warm render worker is closed.", "AbortError"));
+    }
+    return this.#slot(slotIndex).run(program, signal, operation);
+  }
+
+  /** Acquire the primary slot lock without preparing a program. */
+  serialize<T>(operation: () => Promise<T>): Promise<T> {
+    return this.serializeSlot(0, operation);
+  }
+
+  /** Acquire a specific slot lock without preparing a program. */
+  serializeSlot<T>(slotIndex: number, operation: () => Promise<T>): Promise<T> {
+    if (this.#closed) {
+      return Promise.reject(new DOMException("Warm render worker is closed.", "AbortError"));
+    }
+    return this.#slot(slotIndex).serialize(operation);
+  }
+
+  /** Prepare or update slot 0 inside an existing `serialize(...)` critical section. */
+  prepareInsideLock(program: HtmlProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
+    return this.prepareInsideSlot(0, program, signal);
+  }
+
+  /** Prepare or update a specific slot inside an existing `serializeSlot(slotIndex, ...)` section. */
+  prepareInsideSlot(slotIndex: number, program: HtmlProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
+    if (this.#closed) {
+      return Promise.reject(new DOMException("Warm render worker is closed.", "AbortError"));
+    }
+    return this.#slot(slotIndex).prepareInsideLock(program, signal);
+  }
+
+  /** Reset slot 0 after a non-abort failure inside an existing `serialize(...)` section. */
+  resetInsideLock(): Promise<void> {
+    return this.resetInsideSlot(0);
+  }
+
+  /** Reset a specific slot after a non-abort failure inside an existing `serializeSlot(slotIndex, ...)` section. */
+  resetInsideSlot(slotIndex: number): Promise<void> {
+    return this.#slot(slotIndex).resetInsideLock();
+  }
+
+  async close(): Promise<void> {
+    if (this.#closed) return;
+    this.#closed = true;
+    await Promise.allSettled([...this.#slots.values()].map(slot => slot.close()));
+    this.#slots.clear();
+    this.#sourceCache.close();
   }
 }

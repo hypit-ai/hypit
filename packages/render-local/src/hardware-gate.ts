@@ -10,7 +10,7 @@ const DEFAULT_FOREGROUND_COOLDOWN_MS = 1_200;
 
 /**
  * ApplicationHost-scoped single gate for scarce, non-OS-preemptible local GPU & video encoder resources.
- * Priority: EXPORTING > FOREGROUND_BUSY > IDLE_BACKGROUND (serial concurrency = 1).
+ * Priority: EXPORTING > FOREGROUND_BUSY > IDLE_BACKGROUND (multi-slot warm pool governed by parallelWebCodecsBudget).
  *
  * Ordinary short CPU/IO operations (ffprobe, waveforms, thumbnails, file reads) bypass this gate
  * and remain governed directly by the OS scheduler and AbortSignal.
