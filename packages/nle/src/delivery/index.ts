@@ -162,6 +162,7 @@ type NleCompilationInput = {
   readonly cache?: NleCompilationCache;
   readonly signal?: AbortSignal;
   readonly measurePictures?: MeasureHtmlPictures | undefined;
+  readonly segmentScope?: string;
 };
 
 function readCompilationProject(input: NleCompilationInput, files: ProjectFileReads): NleProject {
@@ -508,7 +509,7 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
       const visual = compilePicture(program, {
         frameRate, canvas: { width, height, background, alpha }, ...(range === undefined ? {} : { range }),
       });
-      const scope = projectRenderCacheScope(input.host);
+      const scope = input.segmentScope ?? projectRenderCacheScope(input.host);
       let cacheSegments: readonly { readonly startFrame: number; readonly endFrameExclusive: number; readonly signature: string }[] = [];
       if (format === "mp4" && alpha === "opaque") {
         const startOffset = exactStartFrameOffset(range, frameRate);
@@ -554,6 +555,7 @@ export async function prepareNleDelivery(input: {
   readonly signal?: AbortSignal;
   readonly validateAudio?: NonNullable<HtmlVideoExecutor["validateAudio"]>;
   readonly measurePictures?: MeasureHtmlPictures | undefined;
+  readonly segmentScope?: string;
 }): Promise<HtmlVideoDeliveryPlan> {
   const compilation = await prepareNleCompilation(input);
   return compilation.compileVideo(input.profile, input.range, input.validateAudio);
@@ -598,12 +600,14 @@ type Action = {
 class ProjectNleDeliveryService implements NleDeliveryService {
   readonly #host: ProjectHost;
   readonly #executor: HtmlVideoExecutor;
+  readonly #segmentScope: string | undefined;
   readonly #actions = new Map<string, Action>();
   #closed = false;
 
-  constructor(host: ProjectHost, executor: HtmlVideoExecutor) {
+  constructor(host: ProjectHost, executor: HtmlVideoExecutor, segmentScope?: string) {
     this.#host = host;
     this.#executor = executor;
+    this.#segmentScope = segmentScope;
   }
 
   observeCapabilities(): Promise<HtmlVideoCapabilities> {
@@ -720,6 +724,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
       const compilation = await prepareNleCompilation({
         host: this.#host, document: request.document, signal: action.abort.signal,
         measurePictures: execution.measurePictures?.bind(execution),
+        ...(this.#segmentScope === undefined ? {} : { segmentScope: this.#segmentScope }),
         ...(request.composition === undefined ? {} : { composition: request.composition }),
         ...(request.snapshot === undefined ? {} : { snapshot: request.snapshot }),
       });
@@ -747,6 +752,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
 export function openNleDeliveryService(input: {
   readonly host: ProjectHost;
   readonly executor: HtmlVideoExecutor;
+  readonly segmentScope?: string;
 }): NleDeliveryService {
-  return new ProjectNleDeliveryService(input.host, input.executor);
+  return new ProjectNleDeliveryService(input.host, input.executor, input.segmentScope);
 }
