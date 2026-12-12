@@ -188,6 +188,14 @@ export class LocalRenderRuntime {
         request: Parameters<LocalMediaSourcePreviews["read"]>[1],
         signal: AbortSignal,
       ) => source.read(media, request, signal),
+      poster: (
+        media: Parameters<LocalMediaSourcePreviews["readPoster"]>[0],
+        signal: AbortSignal,
+      ) => source.readPoster(media, signal),
+      resourcePoster: (
+        request: Parameters<LocalMediaSourcePreviews["readResourcePoster"]>[0],
+        signal: AbortSignal,
+      ) => source.readResourcePoster(request, signal),
       close: () => source.close(),
     };
   }

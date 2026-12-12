@@ -3,8 +3,8 @@ import type { CanvasChange, CanvasCommand, CanvasCurrent, CanvasNode, CanvasSele
 import type { InvocationAddress } from "@hypit/execution";
 import type {
   CanvasAdoptionReceipt, CanvasAdoptionRequest, CanvasCancelReceipt, CanvasCommandReceipt, CanvasHistoryReceipt, CanvasInvokeReceipt, CanvasInvokeRequest,
-  CanvasMediaLibraryProjection,
-  CanvasObservationRequest, CanvasPreviewReceipt, CanvasPreviewRequest, CanvasQuoteReceipt, CanvasQuoteRequest,
+  CanvasMediaLibraryProjection, CanvasMediaVariant,
+  CanvasObservationRequest, CanvasQuoteReceipt, CanvasQuoteRequest,
   CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, ProjectMediaAssetEdit, ProjectMediaLibraryEdit,
 } from "@hypit/canvas/session/protocol";
 import { getActiveLocale } from "../shared/i18n.js";
@@ -273,9 +273,42 @@ export async function editMediaAsset(edit: ProjectMediaAssetEdit): Promise<void>
   await refreshCatalog();
 }
 
-export async function preview(input: CanvasPreviewRequest) {
-  const { token, mediaType } = await request<CanvasPreviewReceipt>("resources", input);
-  return { url: apiUrl("resources/" + encodeURIComponent(token)), mediaType };
+function resolveCanvasMediaBase(): string {
+  if (typeof window !== "undefined") {
+    const fromRoute = /^\/projects\/([^/]+)/u.exec(window.location.pathname);
+    if (fromRoute?.[1] !== undefined) {
+      return `/api/projects/${encodeURIComponent(decodeURIComponent(fromRoute[1]))}/canvas-media`;
+    }
+  }
+  return apiUrl("canvas-media");
+}
+
+/**
+ * Deterministic, session-independent URL for Canvas media & AI outputs.
+ * Uses the project-scoped immutable cache route (`/api/projects/:id/canvas-media`) when running
+ * inside Unified Studio so browser HTTP Disk Cache hits across reloads and restarts.
+ */
+export function canvasMediaUrl(
+  input:
+    | { readonly kind: "media"; readonly path: string; readonly version?: string | undefined; readonly variant?: CanvasMediaVariant }
+    | { readonly kind: "output"; readonly node: string; readonly selection: CanvasSelection; readonly version?: string | undefined; readonly variant?: CanvasMediaVariant },
+): string {
+  const params = new URLSearchParams();
+  params.set("kind", input.kind);
+  params.set("variant", input.variant ?? "original");
+  if (input.kind === "media") {
+    params.set("path", input.path);
+  } else {
+    params.set("node", input.node);
+    params.set("env", input.selection.address.environment);
+    params.set("inv", input.selection.address.invocation);
+    params.set("out", input.selection.output);
+    params.set("res", input.selection.resource);
+  }
+  if (input.version !== undefined && input.version.length > 0) {
+    params.set("v", input.version);
+  }
+  return `${resolveCanvasMediaBase()}?${params.toString()}`;
 }
 
 export async function quote(input: CanvasQuoteRequest, signal?: AbortSignal) {

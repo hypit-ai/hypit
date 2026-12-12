@@ -123,7 +123,7 @@ export async function openNodeCanvas(project: ProjectHost, path: string = projec
     undo: () => service.step(session, "undo"),
     redo: () => service.step(session, "redo"),
     async observe(value: unknown, locale?: string) {
-      const input = record(value, "Canvas observation", ["kind", "node", "model", "side", "environment", "endpoint", "refresh"]);
+      const input = record(value, "Canvas observation", ["kind", "node", "nodes", "model", "side", "environment", "endpoint", "refresh"]);
       switch (input.kind) {
         case "catalog": return { kind: "catalog" as const, ...await operations.catalog(locale),
           media: input.refresh === true ? await project.assets.refresh() : await project.assets.observe() };
@@ -150,6 +150,16 @@ export async function openNodeCanvas(project: ProjectHost, path: string = projec
           const snapshot = await service.refresh();
           return { kind: "history" as const, revision: snapshot.revision, ...await operations.history(snapshot.document, identity(input.node, "Node ID")) };
         }
+        case "histories": {
+          if (!Array.isArray(input.nodes)) throw new CanvasError("invalid-value", "Canvas histories observation requires a nodes array.");
+          const nodeIds = [...new Set(input.nodes.map(id => identity(id, "Node ID")))];
+          const snapshot = await service.refresh();
+          const entries = Object.fromEntries(await Promise.all(nodeIds.map(async id => {
+            const history = await operations.history(snapshot.document, id);
+            return [id, history] as const;
+          })));
+          return { kind: "histories" as const, revision: snapshot.revision, entries };
+        }
         default: throw new CanvasError("invalid-observation", "Unknown Canvas observation.");
       }
     },
@@ -161,14 +171,14 @@ export async function openNodeCanvas(project: ProjectHost, path: string = projec
       const input = record(value, "Canvas cancellation", ["node", "address"]);
       return await operations.cancel((await service.refresh()).document, identity(input.node, "Node ID"), readAddress(input.address));
     },
-    async openPreview(value: unknown) {
-      const input = record(value, "Canvas preview", ["node", "selection"]);
-      const id = identity(input.node, "Node ID");
-      const snapshot = await service.refresh();
-      if (input.selection !== undefined) return await operations.openOutput(snapshot.document, id, readSelection(input.selection));
-      const node = snapshot.document.nodes.find(item => item.id === id);
-      if (node === undefined || ("recipe" in node)) throw new CanvasError("missing-media", "Preview requires a Media node or an attached Publication resource.", { node: id });
-      return await operations.openMedia(node.media);
+    async inspectOutput(node: string, selection: ReturnType<typeof readSelection>) {
+      const id = identity(node, "Node ID");
+      const current = service.snapshot().document;
+      const attachedInCurrent = current.results[id]?.invocations.some(
+        inv => inv.environment === selection.address.environment && inv.invocation === selection.address.invocation,
+      ) === true;
+      const document = attachedInCurrent ? current : (await service.refresh()).document;
+      return await operations.inspectOutput(document, id, selection);
     },
   };
 }

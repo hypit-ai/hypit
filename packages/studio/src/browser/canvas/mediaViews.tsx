@@ -11,7 +11,7 @@ import { createTransparencyPattern, usePreviewThemeRevision } from "../shared/pr
 import { previewImageSize, sourceBlock, useSourcePreview, type PreviewSource } from "../shared/source-preview.js";
 import { rasterizeWaveform, selectWaveformTier } from "../shared/waveform.js";
 import { mediaSeconds, sampleTime, type ExactTime, type PresentMediaEntry } from "./libraryMedia.js";
-import { preview } from "./session.js";
+import { canvasMediaUrl } from "./session.js";
 
 // ============================================================================
 // Middle-truncating Media Name (keeps last 6 stem graphemes + file extension)
@@ -238,52 +238,27 @@ function DerivedFilmstrip({ source, duration, timed, fit = "cover", active, plac
 // ============================================================================
 // Direct Fitted Picture Thumbnail (exact aspect box + alpha checkerboard)
 // ============================================================================
-const directPreviewCache = new Map<string, { url: string; mediaType: string }>();
-
-function useDirectMediaPreview(path: string, enabled: boolean) {
-  const [resource, setResource] = useState<{ url: string; mediaType: string } | undefined>(() => directPreviewCache.get(path));
-  useEffect(() => {
-    const cached = directPreviewCache.get(path);
-    if (cached) { setResource(cached); return; }
-    if (!enabled) return;
-    let live = true;
-    void preview({ media: { path } }).then(value => {
-      directPreviewCache.set(path, value);
-      if (live) setResource(value);
-    }).catch(() => {});
-    return () => { live = false; };
-  }, [path, enabled]);
-  return resource;
-}
-
-function FittedPicture({ path, video, initialAspect, active }: {
+function FittedPicture({ path, version, initialAspect, active }: {
   readonly path: string;
-  readonly video: boolean;
+  readonly version?: string | undefined;
   readonly initialAspect?: number | undefined;
   readonly active: boolean;
 }) {
-  const resource = useDirectMediaPreview(path, active);
   const [aspect, setAspect] = useState<number | undefined>(initialAspect);
   useEffect(() => { setAspect(initialAspect); }, [initialAspect, path]);
 
-  if (!resource) return null;
+  if (!active) return null;
+  const url = canvasMediaUrl({ kind: "media", path, version, variant: "poster" });
   const frameStyle = aspect !== undefined && aspect > 0
     ? { className: "canvas-thumb-picture", style: { "--thumb-aspect": aspect } as CSSProperties }
     : { className: "canvas-thumb-picture-pending" };
 
-  return video
-    ? <video {...frameStyle} src={resource.url} muted playsInline preload="metadata"
-        onLoadedData={({ currentTarget }) => {
-          if (currentTarget.videoWidth > 0 && currentTarget.videoHeight > 0) {
-            setAspect(currentTarget.videoWidth / currentTarget.videoHeight);
-          }
-        }}/>
-    : <img {...frameStyle} src={resource.url} alt="" draggable={false}
-        onLoad={({ currentTarget }) => {
-          if (currentTarget.naturalWidth > 0 && currentTarget.naturalHeight > 0) {
-            setAspect(currentTarget.naturalWidth / currentTarget.naturalHeight);
-          }
-        }}/>;
+  return <img {...frameStyle} src={url} alt="" draggable={false} decoding="async"
+    onLoad={({ currentTarget }) => {
+      if (currentTarget.naturalWidth > 0 && currentTarget.naturalHeight > 0) {
+        setAspect(currentTarget.naturalWidth / currentTarget.naturalHeight);
+      }
+    }}/>;
 }
 
 // ============================================================================
@@ -341,7 +316,7 @@ export function LibraryMediaThumbnail({ entry, mediaGeneration, derivedViews, st
         : available && (isImage || isVideo)
           ? <FittedPicture
               path={entry.reference.path}
-              video={isVideo}
+              version={entry.picture?.version}
               initialAspect={entry.picture?.displayAspectRatio}
               active={visible}/>
           : fallback}

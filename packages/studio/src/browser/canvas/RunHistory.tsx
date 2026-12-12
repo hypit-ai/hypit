@@ -12,8 +12,8 @@ import {
 } from "./MediaPlayer.js";
 import { expandMotion, sidePanelMotion, softEase } from "./motion.js";
 import { useSidePanelSide } from "./NodePanel.js";
-import { fieldLabel, MediaPreview, usePreview } from "./presentation.js";
-import { adopt, cancel, commit, currentSelection, observe, preview, report, runsEpoch, selectionIs, useCanvasSession, type History, type Recipe } from "./session.js";
+import { fieldLabel, MediaPreview, resolveMediaAssetPreview, resolveOutputPreview } from "./presentation.js";
+import { adopt, cancel, canvasMediaUrl, commit, currentSelection, observe, report, runsEpoch, selectionIs, useCanvasSession, type History, type Recipe } from "./session.js";
 import { Dialog, IconButton } from "./ui.js";
 import { nodeTitle, type Catalog } from "./wiring.js";
 
@@ -69,21 +69,24 @@ export function useRunEntries(board: CanvasDocument, selected?: string) {
     };
     const load = async (targets: readonly string[]) => {
       for (const id of targets) loading.add(id);
-      const values = await Promise.all(targets.map(async id => {
-        try {
-          const value = await observe({ kind: "history", node: id });
-          return [id, value.kind === "history" ? value : emptyHistory] as const;
-        } catch { return [id, undefined] as const; }
-      }));
+      let resolved: readonly (readonly [string, Pick<History, "runs" | "files"> | undefined])[];
+      try {
+        const batch = await observe({ kind: "histories", nodes: targets });
+        resolved = batch.kind === "histories"
+          ? targets.map(id => [id, batch.entries[id] ?? emptyHistory] as const)
+          : targets.map(id => [id, emptyHistory] as const);
+      } catch {
+        resolved = targets.map(id => [id, undefined] as const);
+      }
       if (!active) return;
       loading.clear();
       setEntries(previous => {
         const next: Record<string, Pick<History, "runs" | "files">> = {};
         for (const id of ids) next[id] = previous[id] ?? emptyHistory;
-        for (const [id, history] of values) if (history !== undefined) next[id] = history;
+        for (const [id, history] of resolved) if (history !== undefined) next[id] = history;
         return next;
       });
-      polling.current = new Set(values.filter(([id, history]) => needsPoll(id, history)).map(([id]) => id));
+      polling.current = new Set(resolved.filter(([id, history]) => needsPoll(id, history)).map(([id]) => id));
       if (polling.current.size > 0) {
         timer = window.setTimeout(() => void load([...polling.current]), document.visibilityState === "visible" ? 3000 : 12000);
       }
@@ -99,9 +102,10 @@ export function useRunEntries(board: CanvasDocument, selected?: string) {
   return { entries, refresh };
 }
 
-export async function downloadCandidate(nodeId: string, entry: MediaCandidate) {
+export function downloadCandidate(nodeId: string, entry: MediaCandidate) {
   try {
-    const { url, mediaType } = await preview({ node: nodeId, selection: entry.selection });
+    const mediaType = entry.mediaType ?? "application/octet-stream";
+    const url = canvasMediaUrl({ kind: "output", node: nodeId, selection: entry.selection, variant: "original" });
     const extension = ({ "image/jpeg": "jpg", "image/svg+xml": "svg", "audio/mp4": "m4a", "audio/mpeg": "mp3", "video/quicktime": "mov" } as Record<string, string>)[mediaType]
       ?? mediaType.split("/").at(-1)?.split("+")[0] ?? "bin";
     const anchor = document.createElement("a");
@@ -115,16 +119,17 @@ function LightboxCandidateView({ node, entry, fallbackAspect, onMeta }: {
   node: string; entry: MediaCandidate; fallbackAspect?: number | undefined;
   onMeta?: (meta: MediaMeta) => void;
 }) {
-  const { resource, error } = usePreview(node, entry.selection, Boolean(entry.selection.resource));
-  const Fallback = entry.mediaType?.startsWith("audio/") ? AudioLines : entry.mediaType?.startsWith("video/") ? Film : Image;
-  if (!resource) return <span className="candidate-media-fallback" title={error || undefined}><Fallback size={20}/></span>;
-  if (resource.mediaType.startsWith("audio/")) {
-    return <div className="lightbox-audio-wrap"><CardAudio src={resource.url} title={entry.name} keyboardSpace onMeta={onMeta}/></div>;
+  const mediaType = entry.mediaType ?? "image/*";
+  const resolved = entry.selection.resource ? resolveOutputPreview(node, entry.selection, mediaType) : undefined;
+  const Fallback = mediaType.startsWith("audio/") ? AudioLines : mediaType.startsWith("video/") ? Film : Image;
+  if (!resolved) return <span className="candidate-media-fallback"><Fallback size={20}/></span>;
+  if (resolved.mediaType.startsWith("audio/")) {
+    return <div className="lightbox-audio-wrap"><CardAudio src={resolved.originalUrl} title={entry.name} keyboardSpace onMeta={onMeta}/></div>;
   }
-  if (resource.mediaType.startsWith("video/")) {
-    return <LightboxVideo src={resource.url} title={entry.name} fallbackAspect={fallbackAspect ?? 16 / 9} onMeta={onMeta}/>;
+  if (resolved.mediaType.startsWith("video/")) {
+    return <LightboxVideo src={resolved.originalUrl} title={entry.name} fallbackAspect={fallbackAspect ?? 16 / 9} onMeta={onMeta}/>;
   }
-  return <LightboxImage src={resource.url} title={entry.name} onMeta={onMeta}/>;
+  return <LightboxImage src={resolved.originalUrl} title={entry.name} onMeta={onMeta}/>;
 }
 
 function FilmstripButton({ node, entry, active, picked, versionIndex, fallbackAspect, onSelect }: {
@@ -133,7 +138,9 @@ function FilmstripButton({ node, entry, active, picked, versionIndex, fallbackAs
 }) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const isAudio = entry.mediaType?.startsWith("audio/") === true;
-  const { resource } = usePreview(node, entry.selection, !isAudio && Boolean(entry.selection.resource));
+  const resolved = !isAudio && entry.selection.resource
+    ? resolveOutputPreview(node, entry.selection, entry.mediaType ?? "image/*")
+    : undefined;
   const [aspect, setAspect] = useState<number>();
 
   useEffect(() => {
@@ -147,7 +154,7 @@ function FilmstripButton({ node, entry, active, picked, versionIndex, fallbackAs
     style={{ width: thumbWidth, flexBasis: thumbWidth }}
     aria-label={entry.name} aria-pressed={active} onClick={onSelect}>
     {isAudio ? <span className="candidate-filmstrip-audio"><AudioLines size={13}/><span>#{versionIndex}</span></span>
-      : resource ? <MediaPreview resource={resource} title={entry.name} className="graph-candidate-preview" onAspect={setAspect}/>
+      : resolved ? <MediaPreview resource={{ url: resolved.posterUrl, mediaType: resolved.mediaType }} title={entry.name} className="graph-candidate-preview" onAspect={setAspect}/>
       : <span className="candidate-media-fallback">{entry.mediaType?.startsWith("video/") ? <Film size={15}/> : <Image size={15}/>}</span>}
     {picked && <span className="candidate-filmstrip-active" aria-hidden="true"><Check size={10}/></span>}
   </button>;
@@ -172,7 +179,7 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
   const [meta, setMeta] = useState<MediaMeta>();
   const reduced = useReducedMotion();
   const entry = isRecipe ? files[Math.min(index, Math.max(0, files.length - 1))] : undefined;
-  const { resource: directMedia, error: mediaError } = usePreview(node.id, undefined, !isRecipe, !isRecipe ? node.media.path : "");
+  const directMedia = !isRecipe ? resolveMediaAssetPreview(node.media.path, catalog) : undefined;
   const title = entry?.name ?? nodeTitle(node, catalog.models);
 
   const isAudio = isRecipe
@@ -225,12 +232,12 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
             : !isRecipe && directMedia
               ? <div className="candidate-stage-frame">
                 {directMedia.mediaType.startsWith("audio/")
-                  ? <div className="lightbox-audio-wrap"><CardAudio src={directMedia.url} title={title} keyboardSpace onMeta={setMeta}/></div>
+                  ? <div className="lightbox-audio-wrap"><CardAudio src={directMedia.originalUrl} title={title} keyboardSpace onMeta={setMeta}/></div>
                   : directMedia.mediaType.startsWith("video/")
-                    ? <LightboxVideo src={directMedia.url} title={title} fallbackAspect={defaultAspect ?? 16 / 9} onMeta={setMeta}/>
-                    : <LightboxImage src={directMedia.url} title={title} onMeta={setMeta}/>}
+                    ? <LightboxVideo src={directMedia.originalUrl} title={title} fallbackAspect={defaultAspect ?? 16 / 9} onMeta={setMeta}/>
+                    : <LightboxImage src={directMedia.originalUrl} title={title} onMeta={setMeta}/>}
               </div>
-              : <span className="candidate-media-fallback">{mediaError || t("history.noPreview")}</span>}
+              : <span className="candidate-media-fallback">{t("history.noPreview")}</span>}
         </div>
         {isRecipe && files.length > 1
           ? <IconButton label={t("history.nextResult")} disabled={index >= files.length - 1} onClick={() => setIndex(value => value + 1)}><ArrowRight size={18}/></IconButton>
@@ -287,11 +294,13 @@ function HistoryAudioRow({ nodeId, entry, picked, playable, versionIndex, busy, 
   onSelect: () => void; onOpenLightbox: () => void; onAdopt: () => void;
 }) {
   const t = useCanvasT();
-  const { resource } = usePreview(nodeId, entry.selection, Boolean(entry.selection.resource));
+  const audioUrl = entry.selection.resource
+    ? canvasMediaUrl({ kind: "output", node: nodeId, selection: entry.selection, variant: "original" })
+    : undefined;
   const [duration, setDuration] = useState<number>();
 
   return <div className={`history-audio-row${picked ? " is-picked" : ""}`}>
-    <HistoryAudioPlay src={resource?.url} title={entry.name} active={picked} onDuration={setDuration}/>
+    <HistoryAudioPlay src={audioUrl} title={entry.name} active={picked} onDuration={setDuration}/>
     <button type="button" className="history-audio-main" aria-label={entry.name} aria-pressed={picked}
       onClick={onSelect} onDoubleClick={onOpenLightbox}>
       <span className="history-audio-meta">
@@ -318,11 +327,13 @@ function HistoryVisualTile({ nodeId, entry, picked, playable, versionIndex, fall
   onSelect: () => void; onOpenLightbox: () => void; onAdopt: () => void;
 }) {
   const t = useCanvasT();
-  const { resource, error } = usePreview(nodeId, entry.selection, Boolean(entry.selection.resource));
+  const isVideo = entry.mediaType?.startsWith("video/") === true;
+  const resolved = entry.selection.resource
+    ? resolveOutputPreview(nodeId, entry.selection, entry.mediaType ?? (isVideo ? "video/*" : "image/*"))
+    : undefined;
   const [hovered, setHovered] = useState(false);
   const [loadedAspect, setLoadedAspect] = useState<number>();
   const [duration, setDuration] = useState<number>();
-  const isVideo = resource?.mediaType.startsWith("video/") ?? entry.mediaType?.startsWith("video/") === true;
 
   const handleAspect = (ratio: number) => {
     if (!Number.isFinite(ratio) || ratio <= 0) return;
@@ -337,10 +348,10 @@ function HistoryVisualTile({ nodeId, entry, picked, playable, versionIndex, fall
     <button type="button" className="history-file-tile" aria-label={entry.name} aria-pressed={picked}
       onClick={onSelect} onDoubleClick={onOpenLightbox}>
       <span className="history-file-media" style={{ aspectRatio: String(aspect) }}>
-        {!resource ? <span className="candidate-media-fallback" title={error || undefined}>{isVideo ? <Film size={18}/> : <Image size={18}/>}</span>
-          : resource.mediaType.startsWith("video/")
-            ? <HistoryVideoThumb src={resource.url} title={entry.name} hovered={hovered} onAspect={handleAspect} onDuration={setDuration}/>
-            : <MediaPreview resource={resource} title={entry.name} className="graph-candidate-preview" onAspect={handleAspect}/>}
+        {!resolved ? <span className="candidate-media-fallback">{isVideo ? <Film size={18}/> : <Image size={18}/>}</span>
+          : isVideo
+            ? <HistoryVideoThumb src={resolved.originalUrl} posterSrc={resolved.posterUrl} title={entry.name} hovered={hovered} onAspect={handleAspect} onDuration={setDuration}/>
+            : <MediaPreview resource={{ url: resolved.posterUrl, mediaType: resolved.mediaType }} title={entry.name} className="graph-candidate-preview" onAspect={handleAspect}/>}
       </span>
       {picked && <span className="history-file-check" aria-label={t("history.activeOutput")}><Check size={11}/></span>}
       <span className="history-file-badge">

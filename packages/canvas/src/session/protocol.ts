@@ -21,12 +21,16 @@ export type CanvasObservationRequest =
   | { readonly kind: "board" }
   | { readonly kind: "catalog"; readonly refresh?: boolean }
   | { readonly kind: "node" | "history"; readonly node: string }
+  | { readonly kind: "histories"; readonly nodes: readonly string[] }
   | { readonly kind: "connection-models"; readonly node: string; readonly side: "source" | "target" }
   | { readonly kind: "model-change"; readonly node: string; readonly model: string };
 export type CanvasCancelRequest = { readonly node: string; readonly address: InvocationAddress };
-export type CanvasPreviewRequest =
-  | { readonly node: string; readonly selection?: CanvasSelection }
-  | { readonly media: MediaReference };
+
+export type CanvasMediaVariant = "poster" | "original";
+
+export type CanvasMediaQuery =
+  | { readonly kind: "media"; readonly path: string; readonly version?: string; readonly variant: CanvasMediaVariant }
+  | { readonly kind: "output"; readonly node: string; readonly selection: CanvasSelection; readonly version?: string; readonly variant: CanvasMediaVariant };
 
 export type CanvasMediaLibraryProjection =
   | ({ readonly state: "available" } & ProjectMediaLibrarySnapshot)
@@ -49,7 +53,6 @@ export type CanvasQuoteReceipt = Awaited<ReturnType<NodeCanvas["quote"]>>;
 export type CanvasInvokeReceipt = Awaited<ReturnType<NodeCanvas["invoke"]>>;
 export type CanvasAdoptionReceipt = Awaited<ReturnType<NodeCanvas["adopt"]>>;
 export type CanvasCancelReceipt = Awaited<ReturnType<NodeCanvas["cancel"]>>;
-export type CanvasPreviewReceipt = { readonly token: string; readonly mediaType: string };
 export type CanvasStudioEvent =
   | ({ readonly kind: "canvas" } & CanvasChange)
   | { readonly kind: "media" }

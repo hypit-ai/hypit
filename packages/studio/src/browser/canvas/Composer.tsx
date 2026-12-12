@@ -14,7 +14,7 @@ import { GenerationSettings, SwitchControl } from "./GenerationSettings.js";
 import { canvasPlural, useCanvasT } from "./i18n.js";
 import { resolveModelLayout, type ResolvedSettingField } from "./modelLayout.js";
 import { expandMotion, heightExpandMotion, popupMotion } from "./motion.js";
-import { fieldLabel, mediaName, MediaPreview, MediaThumbnail, modelCategory, usePreview } from "./presentation.js";
+import { fieldLabel, mediaName, MediaPreview, MediaThumbnail, modelCategory, resolveNodePreview } from "./presentation.js";
 import { commit, currentSelection, importMedia, observe, refreshCatalog, report, useCanvasSession, type Recipe } from "./session.js";
 import { Dialog, DraftField, IconButton } from "./ui.js";
 import { activeFields, inputCommand, modelThrough, nodeTitle, values, type Catalog, type Field } from "./wiring.js";
@@ -34,12 +34,13 @@ export function referenceCommands(node: Recipe, field: Field, value: CanvasValue
 }
 
 function BindingTile({ source, label, board }: { source: CanvasValue; label: string; board: CanvasDocument }) {
+  const { catalog } = useCanvasSession();
   const origin = "from" in source ? board.nodes.find(candidate => candidate.id === source.from.node) : undefined;
   const selection = "from" in source ? currentSelection(board.results[source.from.node]?.current) : undefined;
-  const { resource } = usePreview(origin?.id ?? "", selection, !!origin && (!("recipe" in origin) || selection !== undefined));
+  const resolved = origin ? resolveNodePreview(origin, catalog, selection) : undefined;
   if ("media" in source) return <MediaThumbnail path={source.media.path} title={label}/>;
-  return <span className="reference-thumbnail" aria-label={label}>{resource && !resource.mediaType.startsWith("audio/")
-    ? <MediaPreview resource={resource} title={label}/> : <GitBranch size={16}/>}</span>;
+  return <span className="reference-thumbnail" aria-label={label}>{resolved && !resolved.mediaType.startsWith("audio/")
+    ? <MediaPreview resource={{ url: resolved.posterUrl, mediaType: resolved.mediaType }} title={label}/> : <GitBranch size={16}/>}</span>;
 }
 
 function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, busy, replace = false, trigger, onError, onUploading }: {
