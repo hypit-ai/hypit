@@ -1,15 +1,18 @@
 import {
   mediaPreviewSampleRate, picturePreviewRates, waveformPeaksPerBlock, waveformPreviewResolution,
-  type MediaAudioPeaks, type MediaSourcePreviewRequest, type PicturePreviewRate,
+  type MediaAudioPeaks, type PicturePreviewRate,
 } from "@hypit/media";
-import type { ProjectMediaPreviewResource } from "@hypit/media/asset/service";
 import { AudioLines, Film, Images } from "lucide-react";
 import {
-  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  useEffect, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from "react";
+import {
+  previewImageSize, sourceBlock, useSourcePreview,
+  type PreviewSource, type SourcePreviewBlock,
+} from "../shared/source-preview.js";
 import { mediaSeconds, sampleTime, type ExactTime, type PresentMediaEntry } from "./libraryMedia.js";
-import { fetchSourcePreview, preview, resolveSessionUrl } from "./session.js";
+import { preview } from "./session.js";
 
 // ============================================================================
 // Middle-truncating Media Name (keeps last 6 stem graphemes + file extension)
@@ -23,155 +26,6 @@ export function MediaCardName({ name, extensionLength }: { readonly name: string
     <span className="canvas-media-name-prefix">{name.slice(0, split)}</span>
     <span className="canvas-media-name-suffix">{name.slice(split)}</span>
   </span>;
-}
-
-// ============================================================================
-// Derived Source Preview Cache & Scheduler (Waveforms + Filmstrips)
-// ============================================================================
-type SourcePreviewBlock = Omit<ProjectMediaPreviewResource, "resource"> & {
-  readonly image?: HTMLImageElement;
-  readonly envelope?: MediaAudioPeaks;
-  readonly start: number;
-  readonly end: number;
-};
-
-type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-type PreviewSelection = DistributiveOmit<MediaSourcePreviewRequest, "kind">;
-type PreviewSource = {
-  readonly media: string | undefined;
-  readonly generation: number | undefined;
-  readonly version?: string | undefined;
-};
-
-const emptyBlocks: readonly SourcePreviewBlock[] = [];
-const blockCache = new Map<string, readonly SourcePreviewBlock[]>();
-const subscribers = new Map<string, Set<() => void>>();
-const inflight = new Map<string, AbortController>();
-const pendingQueue: Array<{
-  key: string;
-  media: string;
-  generation: number;
-  selection: PreviewSelection;
-}> = [];
-const maxConcurrent = 3;
-
-function sourceBlock(blocks: readonly SourcePreviewBlock[], seconds: number): SourcePreviewBlock | undefined {
-  return blocks.find(block => seconds >= block.start && seconds < block.end);
-}
-
-function missingSelection(selection: PreviewSelection, current: readonly SourcePreviewBlock[]): PreviewSelection | undefined {
-  if (selection.preset === "filmstrip") {
-    const positions = selection.positions.filter(pos => sourceBlock(current, mediaSeconds(pos)) === undefined);
-    return positions.length === 0 ? undefined : { ...selection, positions };
-  }
-  const blockSeconds = selection.samplesPerPeak * waveformPeaksPerBlock / mediaPreviewSampleRate;
-  const present = new Set(current.filter(b => b.samplesPerPeak === selection.samplesPerPeak).map(b => Math.round(b.start / blockSeconds)));
-  const blocks = selection.blocks.filter(index => !present.has(index));
-  return blocks.length === 0 ? undefined : { ...selection, blocks };
-}
-
-async function decodeBlockResource(url: string, waveform: boolean, signal: AbortSignal): Promise<Pick<SourcePreviewBlock, "image" | "envelope">> {
-  const response = await fetch(url, { signal });
-  if (!response.ok) throw new Error("Derived preview resource unavailable");
-  if (waveform) return { envelope: await response.json() as MediaAudioPeaks };
-  const objectUrl = URL.createObjectURL(await response.blob());
-  try {
-    const image = new Image();
-    image.src = objectUrl;
-    await image.decode();
-    return { image };
-  } finally {
-    URL.revokeObjectURL(objectUrl);
-  }
-}
-
-function publishBlocks(key: string, incoming: readonly SourcePreviewBlock[]): void {
-  if (!incoming.length) return;
-  const previous = blockCache.get(key) ?? emptyBlocks;
-  const merged = [
-    ...previous.filter(old => !incoming.some(b => b.start === old.start && b.samplesPerPeak === old.samplesPerPeak)),
-    ...incoming,
-  ];
-  blockCache.set(key, merged.slice(-96));
-  subscribers.get(key)?.forEach(fn => fn());
-  if (blockCache.size > 64) {
-    for (const oldestKey of blockCache.keys()) {
-      if (blockCache.size <= 48) break;
-      if (!subscribers.has(oldestKey)) blockCache.delete(oldestKey);
-    }
-  }
-}
-
-function pumpQueue(): void {
-  while (inflight.size < maxConcurrent && pendingQueue.length > 0) {
-    const next = pendingQueue.shift()!;
-    if (!subscribers.has(next.key) || inflight.has(next.key)) continue;
-    const needed = missingSelection(next.selection, blockCache.get(next.key) ?? emptyBlocks);
-    if (!needed) continue;
-    const controller = new AbortController();
-    inflight.set(next.key, controller);
-    void (async () => {
-      try {
-        const result = await fetchSourcePreview({
-          kind: "media.source-preview",
-          media: next.media,
-          expectedMediaGeneration: next.generation,
-          ...needed,
-        }, controller.signal);
-        if (controller.signal.aborted || !result.blocks.length) return;
-        const waveform = needed.preset === "waveform";
-        const decoded: SourcePreviewBlock[] = [];
-        await Promise.all(result.blocks.map(async ({ resource, ...block }) => {
-          try {
-            decoded.push({
-              ...block,
-              start: block.range === undefined ? -Infinity : mediaSeconds(block.range.start),
-              end: block.range === undefined ? Infinity : mediaSeconds(block.range.end),
-              ...(resource === undefined ? {} : await decodeBlockResource(resolveSessionUrl(resource), waveform, controller.signal)),
-            });
-          } catch { /* Individual tile failure is tolerated. */ }
-        }));
-        if (!controller.signal.aborted) publishBlocks(next.key, decoded);
-      } catch { /* Preview failure falls back to icon or direct preview. */ }
-      finally {
-        inflight.delete(next.key);
-        pumpQueue();
-      }
-    })();
-  }
-}
-
-function useSourcePreviewBlocks(source: PreviewSource, selection: PreviewSelection | undefined, active: boolean): readonly SourcePreviewBlock[] {
-  const key = source.media === undefined || source.generation === undefined || selection === undefined
-    ? undefined
-    : `${selection.preset}:${source.media}:${source.version ?? source.generation}`;
-  const selectionKey = selection ? JSON.stringify(selection) : "";
-
-  const subscribeStore = useCallback((listener: () => void) => {
-    if (!key) return () => {};
-    let set = subscribers.get(key);
-    if (!set) subscribers.set(key, set = new Set());
-    set.add(listener);
-    return () => {
-      set?.delete(listener);
-      if (set?.size === 0) {
-        subscribers.delete(key);
-        inflight.get(key)?.abort();
-        inflight.delete(key);
-      }
-    };
-  }, [key]);
-
-  const snapshot = useSyncExternalStore(subscribeStore, () => (key ? blockCache.get(key) : undefined) ?? emptyBlocks);
-
-  useEffect(() => {
-    if (!active || !key || !selection || source.media === undefined || source.generation === undefined) return;
-    if (!missingSelection(selection, blockCache.get(key) ?? emptyBlocks)) return;
-    pendingQueue.push({ key, media: source.media, generation: source.generation, selection });
-    pumpQueue();
-  }, [active, key, selectionKey, source.media, source.generation]);
-
-  return snapshot;
 }
 
 // ============================================================================
@@ -292,7 +146,7 @@ export function DerivedWaveform({ source, duration, active, placeholder }: {
     ? { preset: "waveform" as const, samplesPerPeak, blocks: Array.from({ length: blockCount }, (_, i) => i) }
     : undefined, [active, columns, duration, samplesPerPeak, blockCount]);
 
-  const blocks = useSourcePreviewBlocks(source, selection, active);
+  const blocks = useSourcePreview(source, selection, active, "waveform");
   const tier = useMemo(() => selectWaveformTier(blocks, 0, duration), [blocks, duration]);
 
   useLayoutEffect(() => {
@@ -348,10 +202,11 @@ function transparencyPattern(ctx: CanvasRenderingContext2D, element: HTMLCanvasE
   return pattern;
 }
 
-function DerivedFilmstrip({ source, duration, timed, active, placeholder }: {
+function DerivedFilmstrip({ source, duration, timed, fit = "cover", active, placeholder }: {
   readonly source: PreviewSource;
   readonly duration: number;
   readonly timed: boolean;
+  readonly fit?: "cover" | "contain";
   readonly active: boolean;
   readonly placeholder: ReactNode;
 }) {
@@ -381,31 +236,32 @@ function DerivedFilmstrip({ source, duration, timed, active, placeholder }: {
   }, []);
 
   const { width: spanWidth, height: spanHeight } = measured;
-  const tileWidth = spanHeight * tileRatio;
+  const tileWidth = fit === "contain" ? spanWidth : spanHeight * tileRatio;
   const cells = useMemo(() => {
     if (tileWidth <= 0 || spanWidth <= 0) return [] as ExactTime[];
+    if (fit === "contain") return [sampleTime(0)];
     const count = Math.min(64, Math.ceil(spanWidth / tileWidth));
     return Array.from({ length: count }, (_, index) => {
       const mid = (index * tileWidth + Math.min(spanWidth, (index + 1) * tileWidth)) / 2;
       return sampleTime(timed && duration > 0 ? duration * mid / spanWidth : 0);
     });
-  }, [spanWidth, tileWidth, timed, duration]);
+  }, [fit, spanWidth, tileWidth, timed, duration]);
 
   const density: PicturePreviewRate = useMemo(() => {
-    if (!timed || spanWidth <= 0 || tileWidth <= 0 || duration <= 0) return 2;
+    if (fit === "contain" || !timed || spanWidth <= 0 || tileWidth <= 0 || duration <= 0) return 2;
     const step = duration * tileWidth / spanWidth;
     return picturePreviewRates.find(rate => step * rate >= 1) ?? picturePreviewRates.at(-1)!;
-  }, [timed, spanWidth, tileWidth, duration]);
+  }, [fit, timed, spanWidth, tileWidth, duration]);
 
   const selection = useMemo(() => cells.length > 0
     ? { preset: "filmstrip" as const, positions: cells, ...(density === 2 ? {} : { samplesPerSecond: density }) }
     : undefined, [cells, density]);
 
-  const blocks = useSourcePreviewBlocks(source, selection, active);
+  const blocks = useSourcePreview(source, selection, active, active ? "picture" : "nearby-picture");
 
   useLayoutEffect(() => {
     const element = canvas.current;
-    if (!active || !element || spanWidth <= 0 || spanHeight <= 0 || tileWidth <= 0 || !blocks.length) return;
+    if ((!active && blocks.length === 0) || !element || spanWidth <= 0 || spanHeight <= 0 || tileWidth <= 0 || !blocks.length) return;
     const ratio = window.devicePixelRatio || 1;
     const pixelWidth = Math.min(4096, Math.ceil(spanWidth * ratio));
     const pixelHeight = Math.ceil(spanHeight * ratio);
@@ -437,25 +293,47 @@ function DerivedFilmstrip({ source, duration, timed, active, placeholder }: {
       const right = Math.round((index + 1) * tileWidth * pixelScale);
       if (right <= left) continue;
       const columns = atlas?.columns ?? 1;
-      const srcW = atlas?.tileWidth ?? image.naturalWidth;
-      const srcH = atlas?.tileHeight ?? image.naturalHeight;
-      const cropW = Math.min(srcW, srcH * aspect);
-      const cropH = Math.min(srcH, srcW / aspect);
-      if (backdrop) {
-        ctx.fillStyle = backdrop;
-        ctx.fillRect(left, 0, right - left, pixelHeight);
+      const natural = atlas === undefined ? previewImageSize(image) : undefined;
+      const srcW = atlas?.tileWidth ?? natural!.width;
+      const srcH = atlas?.tileHeight ?? natural!.height;
+      if (fit === "contain") {
+        const boxW = Math.max(1, right - left);
+        const boxH = Math.max(1, pixelHeight);
+        const scale = Math.min(boxW / srcW, boxH / srcH);
+        const drawW = srcW * scale;
+        const drawH = srcH * scale;
+        const drawX = left + (boxW - drawW) / 2;
+        const drawY = (boxH - drawH) / 2;
+        if (backdrop) {
+          ctx.fillStyle = backdrop;
+          ctx.fillRect(drawX, drawY, drawW, drawH);
+        }
+        ctx.drawImage(
+          image,
+          (tile % columns) * srcW,
+          Math.floor(tile / columns) * srcH,
+          srcW, srcH,
+          drawX, drawY, drawW, drawH,
+        );
+      } else {
+        const cropW = Math.min(srcW, srcH * aspect);
+        const cropH = Math.min(srcH, srcW / aspect);
+        if (backdrop) {
+          ctx.fillStyle = backdrop;
+          ctx.fillRect(left, 0, right - left, pixelHeight);
+        }
+        ctx.drawImage(
+          image,
+          (tile % columns) * srcW + (srcW - cropW) / 2,
+          Math.floor(tile / columns) * srcH + (srcH - cropH) / 2,
+          cropW, cropH,
+          left, 0, right - left, pixelHeight,
+        );
       }
-      ctx.drawImage(
-        image,
-        (tile % columns) * srcW + (srcW - cropW) / 2,
-        Math.floor(tile / columns) * srcH + (srcH - cropH) / 2,
-        cropW, cropH,
-        left, 0, right - left, pixelHeight,
-      );
       didPaint = true;
     }
     if (didPaint) setPainted(true);
-  }, [active, blocks, cells, density, spanWidth, spanHeight, tileWidth, themeRev]);
+  }, [active, blocks, cells, density, fit, spanWidth, spanHeight, tileWidth, themeRev]);
 
   return <>
     <canvas ref={canvas} className="canvas-media-filmstrip" aria-hidden="true"/>
@@ -545,15 +423,27 @@ export function LibraryMediaThumbnail({ entry, mediaGeneration, derivedViews, st
   const available = entry.state === "available";
   const fallback = isAudio ? <AudioLines size={22}/> : isImage ? <Images size={22}/> : <Film size={22}/>;
 
+  const pictureSource = useMemo(() => ({
+    media: available ? entry.reference.path : undefined,
+    generation: mediaGeneration,
+    version: entry.picture?.version,
+  }), [available, entry.picture?.version, entry.reference.path, mediaGeneration]);
+  const audioSource = useMemo(() => ({
+    media: available && entry.duration !== undefined ? entry.reference.path : undefined,
+    generation: mediaGeneration,
+    version: entry.audioVersion,
+  }), [available, entry.audioVersion, entry.duration, entry.reference.path, mediaGeneration]);
+
   return <span ref={host} className="canvas-media-thumb">
     {isAudio && available && derivedViews && entry.duration !== undefined
       ? <DerivedWaveform
-          source={{ media: entry.reference.path, generation: mediaGeneration, version: entry.audioVersion }}
+          source={audioSource}
           duration={seconds} active={visible} placeholder={fallback}/>
-      : strip && available && derivedViews && (isImage || isVideo)
+      : available && derivedViews && entry.picture !== undefined
         ? <DerivedFilmstrip
-            source={{ media: entry.reference.path, generation: mediaGeneration, version: entry.picture?.version }}
-            duration={seconds} timed={isVideo} active={visible} placeholder={fallback}/>
+            source={pictureSource}
+            duration={seconds} timed={strip && isVideo} fit={strip ? "cover" : "contain"}
+            active={visible} placeholder={fallback}/>
         : available && (isImage || isVideo)
           ? <FittedPicture
               path={entry.reference.path}

@@ -1,6 +1,7 @@
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import { getActiveLocale } from "../shared/i18n.js";
+import { configurePreviewFallbackResolver } from "../shared/source-preview.js";
 import { nleT } from "./i18n.js";
 import type {
   NleStudioActionObservation,
@@ -37,6 +38,8 @@ export function resolveStudioUrl(path: string): string {
   return `${studioApiBase}${path.replace(/^\/+/u, "")}`;
 }
 
+configurePreviewFallbackResolver(() => resolveStudioUrl("api/previews"));
+
 export function studioProjectId(): string | undefined {
   const fromApi = /^\/api\/projects\/([^/]+)\//u.exec(studioApiBase);
   if (fromApi?.[1] !== undefined) return decodeURIComponent(fromApi[1]);
@@ -45,15 +48,6 @@ export function studioProjectId(): string | undefined {
     if (fromRoute?.[1] !== undefined) return decodeURIComponent(fromRoute[1]);
   }
   return undefined;
-}
-
-/** Stable project-scoped URL for content-addressed immutable preview GETs (falls back to session-relative). */
-export function resolveProjectPreviewUrl(params: URLSearchParams): string {
-  const projectId = studioProjectId();
-  const base = projectId === undefined
-    ? resolveStudioUrl("api/previews")
-    : `/api/projects/${encodeURIComponent(projectId)}/previews`;
-  return `${base}?${params.toString()}`;
 }
 
 export type StudioGlobalLibraryLocalizedText = string | Readonly<Record<string, string>>;

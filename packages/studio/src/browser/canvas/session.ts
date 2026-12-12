@@ -3,7 +3,7 @@ import type { CanvasChange, CanvasCommand, CanvasCurrent, CanvasNode, CanvasSele
 import type { InvocationAddress } from "@hypit/execution";
 import type {
   CanvasAdoptionReceipt, CanvasAdoptionRequest, CanvasCancelReceipt, CanvasCommandReceipt, CanvasHistoryReceipt, CanvasInvokeReceipt, CanvasInvokeRequest,
-  CanvasMediaLibraryProjection, CanvasMediaSourcePreviewRequest, CanvasMediaSourcePreviewResponse,
+  CanvasMediaLibraryProjection,
   CanvasObservationRequest, CanvasPreviewReceipt, CanvasPreviewRequest, CanvasQuoteReceipt, CanvasQuoteRequest,
   CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, ProjectMediaAssetEdit, ProjectMediaLibraryEdit,
 } from "@hypit/canvas/session/protocol";
@@ -271,10 +271,6 @@ export async function editMediaLibrary(edit: ProjectMediaLibraryEdit): Promise<C
 export async function editMediaAsset(edit: ProjectMediaAssetEdit): Promise<void> {
   await request<unknown>("media/asset", edit);
   await refreshCatalog();
-}
-
-export function fetchSourcePreview(input: CanvasMediaSourcePreviewRequest, signal?: AbortSignal) {
-  return request<CanvasMediaSourcePreviewResponse>("media/source-preview", input, signal);
 }
 
 export async function preview(input: CanvasPreviewRequest) {
