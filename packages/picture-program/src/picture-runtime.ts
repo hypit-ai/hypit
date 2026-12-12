@@ -233,7 +233,7 @@ const pruneOpaquePictureBlobUrls=()=>{
 const prepareRender=entry=>{
   const root=document.getElementById(entry.id);
   const lifetime=new AbortController(),releases=[];
-  const dispose=()=>{lifetime.abort();for(const release of releases.splice(0)){try{release();}catch(error){failures.push(error);}}};
+  const dispose=()=>{lifetime.abort();for(const release of releases.splice(0).reverse()){try{release();}catch(error){failures.push(error);}}};
   try{
     const runtime={...entry};
     const resolvedResources=new Map();
@@ -258,11 +258,28 @@ const prepareRender=entry=>{
     };
     if(entry.kind==='canvas'){
       const canvas=root.querySelector('canvas')??root.appendChild(document.createElement('canvas'));
+      const initialWidthAttr=canvas.getAttribute('width');
+      const initialHeightAttr=canvas.getAttribute('height');
+      const nativeGetContext=canvas.getContext.bind(canvas);
+      let acquiredGl=null;
+      canvas.getContext=(type,...args)=>{
+        const ctx=nativeGetContext(type,...args);
+        if(ctx&&(type==='webgl2'||type==='webgl'||type==='experimental-webgl'))acquiredGl=ctx;
+        return ctx;
+      };
       const releaseCanvasContext=()=>{
+        const gl=acquiredGl;
+        acquiredGl=null;
         try{
-          const maybeGl=canvas.getContext('webgl2')||canvas.getContext('webgl');
-          maybeGl?.getExtension('WEBGL_lose_context')?.loseContext();
+          if(gl&&!gl.isContextLost())gl.getExtension('WEBGL_lose_context')?.loseContext();
         }catch{}
+        if(canvas.parentNode){
+          const fresh=canvas.cloneNode(false);
+          if(initialWidthAttr===null)fresh.removeAttribute('width');else fresh.setAttribute('width',initialWidthAttr);
+          if(initialHeightAttr===null)fresh.removeAttribute('height');else fresh.setAttribute('height',initialHeightAttr);
+          canvas.replaceWith(fresh);
+        }
+        delete canvas.getContext;
         canvas.width=0;canvas.height=0;
       };
       releases.push(releaseCanvasContext);
