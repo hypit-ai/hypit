@@ -499,7 +499,7 @@ export function compilePicture(
         return { kind: "ref", id: elementId, target: sharedTarget, spans: visible, style: domainStyle(domain) };
       }
       const part = graph.placements?.[nodeId];
-      if (part?.kind === "bounds") notify?.(part, elementId);
+      if (part?.kind === "bounds" || part?.kind === "root") notify?.(part, elementId);
       if (node.kind === "transparent") return { kind: "box", id: elementId, spans: [], style: domainStyle(domain), children: [] };
       if (node.kind === "composition") {
         const evaluate = createRationalTemporalMapEvaluator(node.mapping);

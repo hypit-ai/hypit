@@ -13,6 +13,31 @@ export function canvasFramePlacement(frame: CanvasFrame) {
   return nlePicturePlacement({ ...frame, mirrored: false });
 }
 
+/** Column-major 4x4 canvas-space affine delta mapping points in `from` to `to`. */
+export function canvasFrameDeltaMatrix(from: CanvasFrame, to: CanvasFrame): readonly number[] {
+  if (!(from.width > 0) || !(from.height > 0)) {
+    return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  }
+  const [fa, fb, fc, fd, fe, ff] = nlePicturePlacement(from);
+  const [ta, tb, tc, td, te, tf] = nlePicturePlacement(to);
+  const det = fa * fd - fb * fc;
+  if (Math.abs(det) < 1e-12) {
+    return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  }
+  const sx = to.width / from.width;
+  const sy = to.height / from.height;
+  const ba = ta * sx, bb = tb * sx, bc = tc * sy, bd = td * sy;
+  const ia = fd / det, ib = -fb / det, ic = -fc / det, id = fa / det;
+  const ie = -(ia * fe + ic * ff), if_ = -(ib * fe + id * ff);
+  const m0 = ba * ia + bc * ib;
+  const m1 = bb * ia + bd * ib;
+  const m4 = ba * ic + bc * id;
+  const m5 = bb * ic + bd * id;
+  const m12 = ba * ie + bc * if_ + te;
+  const m13 = bb * ie + bd * if_ + tf;
+  return [m0, m1, 0, 0, m4, m5, 0, 0, 0, 0, 1, 0, m12, m13, 0, 1];
+}
+
 const dimensions = { x: "width", y: "height" } as const;
 const fractions = [0, .5, 1] as const;
 

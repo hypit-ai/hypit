@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import type { AudioAutomationTrack, AudioProgram } from "@hypit/picture-program/audio";
-import { DEFAULT_PICTURE_OUTPUT_BACKGROUND, HtmlProgramMaterializer, htmlProgramDocument, diffHtmlProgramState, type HtmlProgramState, type HtmlProgram } from "@hypit/picture-program";
+import { DEFAULT_PICTURE_OUTPUT_BACKGROUND, HtmlProgramMaterializer, htmlPictureElementId, htmlProgramDocument, diffHtmlProgramState, type HtmlProgramState, type HtmlProgram } from "@hypit/picture-program";
 import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlSourceFrames, HtmlPictureMeasurements } from "@hypit/picture-program/video";
 import { classifyVideoContainerTransport, type MediaProxyProfile, type MediaResource } from "@hypit/media";
 import { assertLocalAudioProgramExecutable, openLocalAudioProgramBuffer, type LocalAudioProgramBuffer,
@@ -293,6 +293,20 @@ type ResolvedRenditions = {
   readonly sourceRenditions: Readonly<Record<string, NleStudioProgrammeSourceRendition>>;
 };
 
+function resolveCompositorNode(program: HtmlProgram, elementId: string): string | undefined {
+  const compNodes = program.document.compositor.nodes;
+  const htmlNodes = program.document.nodes;
+  let cur: string | undefined = htmlPictureElementId(elementId);
+  const seen = new Set<string>();
+  while (cur !== undefined && !seen.has(cur)) {
+    if (Object.hasOwn(compNodes, cur)) return cur;
+    seen.add(cur);
+    const htmlNode: { readonly children: readonly string[] } | undefined = htmlNodes[cur];
+    cur = htmlNode !== undefined && htmlNode.children.length === 1 ? htmlNode.children[0] : undefined;
+  }
+  return undefined;
+}
+
 function programmePresentation(
   program: HtmlProgram,
   window: PictureWindow,
@@ -304,9 +318,15 @@ function programmePresentation(
   const { width, height } = program.canvas;
   const lookAhead = Math.max(1, Math.ceil(2 * program.frameRate.numerator / program.frameRate.denominator));
   const samples: ProgrammePictureSample[] = [];
+  const itemNodes: Record<string, string> = {};
   for (const [item, parts] of placements) {
     const fit = parts.find(part => part.kind === "fit");
     if (fit?.kind === "fit") samples.push([item, { width: fit.sample.width, height: fit.sample.height }]);
+    const root = parts.find(part => part.kind === "root");
+    if (root !== undefined) {
+      const nodeId = resolveCompositorNode(program, root.element);
+      if (nodeId !== undefined) itemNodes[item] = nodeId;
+    }
   }
   return {
     width, height,
@@ -315,7 +335,7 @@ function programmePresentation(
     density: nleStudioPreviewTierScale[tier],
     draft,
     sourceRenditions: renditions.sourceRenditions,
-    lookAhead, samples, window: window.key, start: window.start, end: window.end, frameCount: window.frameCount,
+    lookAhead, samples, itemNodes, window: window.key, start: window.start, end: window.end, frameCount: window.frameCount,
   };
 }
 
@@ -740,9 +760,8 @@ export class NleStudioProgramme {
     const composition = value.snapshot.compositions.find(c => c.id === value.projection.composition)!;
     const frameCount = exactTemporalFrameCount(nleCompositionDuration(value.snapshot, composition), value.rate);
     if (!Number.isSafeInteger(frame) || frame < 0 || frame > frameCount) throw new Error("Invalid Programme frame demand.");
-    const clampedFrame = Math.min(frame, Math.max(0, frameCount - 1));
-    const size = value.projection.draft !== undefined ? 1 : programmePictureFrames(value.rate.numerator / value.rate.denominator);
-    const start = Math.floor(clampedFrame / size) * size;
+    const size = programmePictureFrames(value.rate.numerator / value.rate.denominator);
+    const start = Math.floor(Math.min(frame, frameCount - 1) / size) * size;
     const end = Math.min(frameCount, start + size), key = `${start}-${end}`;
     let window = value.windows.get(key);
     if (window === undefined) {

@@ -45,6 +45,8 @@ type HypitFrameProgramApi = {
   warmFrame?(frame: number, options: FrameProgramOptions): void;
   seekFrame(frame: number, options: FrameProgramOptions, signal: AbortSignal): Promise<unknown>;
   playFrame(frame: number, options: FrameProgramOptions, signal: AbortSignal): Promise<unknown>;
+  setLiveTransforms?(entries: readonly (readonly [string, readonly number[]])[] | null): void;
+  renderLiveFrame?(frame: number, options: FrameProgramOptions, signal: AbortSignal): Promise<unknown>;
   prefetchSegment?(signature: string, url: string): void;
   presentSegmentFrame?(
     signature: string,
@@ -79,6 +81,11 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
   let height = init.presentation.height;
   let fps = init.presentation.fps;
   let samples: readonly NleStudioProgrammeSample[] = init.presentation.samples;
+  let itemNodes: Readonly<Record<string, string>> = init.presentation.itemNodes ?? {};
+  let livePreparedFrame: number | undefined;
+  let liveTransformRaf: number | undefined;
+  let liveTransformDirty = false;
+  let liveTransformRunning = false;
 
   const root = document.getElementById("hypit-program") as HTMLElement | null;
   const player = (window as unknown as { __hypitFrameProgram: HypitFrameProgramApi }).__hypitFrameProgram;
@@ -280,6 +287,9 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
       reportedSlowSegments.clear();
     }
     samples = presentation.samples;
+    itemNodes = presentation.itemNodes ?? {};
+    livePreparedFrame = undefined;
+    liveTransformDirty = false;
     coverage = {
       key: presentation.window,
       start: presentation.start,
@@ -317,6 +327,42 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
     } catch { /* ignore transient rendition refresh failures */ }
   }
 
+  function scheduleLiveTransform(): void {
+    if (liveTransformRaf !== undefined || liveTransformRunning) return;
+    liveTransformRaf = requestAnimationFrame(() => {
+      liveTransformRaf = undefined;
+      void flushLiveTransform();
+    });
+  }
+
+  async function flushLiveTransform(): Promise<void> {
+    if (liveTransformRunning || !liveTransformDirty) return;
+    if (active || pending || pendingUpdate || lastPresentedFrame === undefined) return;
+    liveTransformRunning = true;
+    const controller = new AbortController();
+    try {
+      while (liveTransformDirty && !active && !pending && !pendingUpdate && lastPresentedFrame !== undefined) {
+        liveTransformDirty = false;
+        const frame = Math.max(0, Math.min(lastPresentedFrame, coverage.frameCount - 1));
+        if (frame < coverage.start || frame >= coverage.end) {
+          await install(generation, base, frame, controller.signal);
+        }
+        const localFrame = frame - coverage.start;
+        if (livePreparedFrame === localFrame && player.renderLiveFrame) {
+          await player.renderLiveFrame(localFrame, options, controller.signal);
+        } else {
+          await player.seekFrame(localFrame, { ...options, draft: true }, controller.signal);
+          livePreparedFrame = localFrame;
+        }
+      }
+    } catch {
+      // Transient recovery/abort will be reconciled by the next seek or update.
+    } finally {
+      liveTransformRunning = false;
+      if (liveTransformDirty) scheduleLiveTransform();
+    }
+  }
+
   async function presentLatest(): Promise<void> {
     if (active) return;
     if (pendingUpdate) {
@@ -328,10 +374,6 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
         await confirmInstallation(controller.signal);
         await install(next.generation, next.base, next.frame, controller.signal);
         report({ kind: "programme-installed", generation, revision: player.revision });
-        if (typeof next.sequence === "number" && Number.isSafeInteger(next.sequence) && next.sequence > sequence) {
-          sequence = next.sequence;
-          pending = { kind: "programme-seek", generation, frame: next.frame, sequence: next.sequence };
-        }
       } catch (error) {
         if (!controller.signal.aborted) {
           const message = error instanceof Error ? error.message : String(error);
@@ -381,7 +423,9 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
           presentedBySegment = false;
         }
       }
-      if (!presentedBySegment) {
+      if (presentedBySegment) {
+        livePreparedFrame = undefined;
+      } else {
         if (lastWasPlaying && seg) prefetchUpcomingSegment(frame, seg);
         if (frame < coverage.start || frame >= coverage.end) {
           await install(generation, base, frame, controller.signal);
@@ -393,6 +437,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
           : options;
         const renderStart = performance.now();
         await present(localFrame, callOptions, controller.signal);
+        livePreparedFrame = localFrame;
         const renderMs = performance.now() - renderStart;
         if (
           lastWasPlaying
@@ -472,6 +517,7 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
     } finally {
       active = undefined;
       if (pending || pendingUpdate) void presentLatest();
+      else if (liveTransformDirty) scheduleLiveTransform();
     }
   }
 
@@ -504,6 +550,17 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
     }
     if (request.kind === "programme-recover" && request.generation === generation) {
       player.recoverDevice?.();
+      return;
+    }
+    if (request.kind === "programme-live-transform" && request.generation === generation) {
+      const resolved: [string, readonly number[]][] = [];
+      for (const [itemId, matrix] of request.transforms) {
+        const nodeId = itemNodes[itemId];
+        if (nodeId !== undefined) resolved.push([nodeId, matrix]);
+      }
+      player.setLiveTransforms?.(resolved.length > 0 ? resolved : null);
+      liveTransformDirty = true;
+      scheduleLiveTransform();
       return;
     }
     if (request.generation !== generation) return;

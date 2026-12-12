@@ -58,7 +58,7 @@ export class NleDraftClient {
           const sequence = ++draft.sequence;
           try {
             const result = await send({ kind: "replace", id: draft.id, sequence, edits: [edit] });
-            if (this.#draft === draft && !draft.sealed) this.present(result.preview);
+            if (this.#draft === draft && !draft.sealed && draft.pending === undefined) this.present(result.preview);
           } catch (error) {
             if (this.#draft === draft && !draft.sealed && draft.pending === undefined) this.error(error);
           }

@@ -614,11 +614,16 @@ function disposeCanvasLeaves(){
 }
 let videoPool;
 void ensureWebGpuDevice().catch(()=>{});
+let activeLiveTransforms=null;
+function setLiveTransforms(entries){
+  activeLiveTransforms=Array.isArray(entries)&&entries.length>0?entries:null;
+  gpuDevice.getCurrentCompositor()?.setLiveTransforms?.(activeLiveTransforms);
+}
 const gpuDevice=(${createDisplaySurface.toString()})({
   getCanvasSize:()=>state.canvas,
   ensureDeviceReady:(signal)=>ensureWebGpuDevice(signal).then(()=>{}),
   isDeviceReady:()=>isWebGpuDeviceReady(),
-  createCompositor:(canvas,epoch)=>createPictureCompositor(canvas,epoch),
+  createCompositor:(canvas,epoch)=>{const comp=createPictureCompositor(canvas,epoch);if(activeLiveTransforms)comp.setLiveTransforms?.(activeLiveTransforms);return comp;},
   createContextLostError:(stage)=>createContextLostError(stage),
   onInvalidate:()=>{
     disposeCanvasLeaves();
@@ -725,6 +730,7 @@ function applyProgramUpdate(update){
   if(update.baseRevision!==installedRevision||!Number.isSafeInteger(update.revision)||update.revision<=installedRevision)
     throw new Error('HTML Program update base does not match installed revision '+installedRevision+'.');
   if(captureController)throw new Error('Cannot update an executing HTML frame.');
+  setLiveTransforms(null);
   clearCapturePrefetch();
   unwrapDrawableTargets();
   hicFrameToken+=1;
@@ -1031,6 +1037,21 @@ window.__hypitFrameProgram={
   },
   seekFrame(frame,options,signal){return presentFrame(frame,options,signal,false);},
   playFrame(frame,options,signal){return presentFrame(frame,options,signal,true);},
+  setLiveTransforms,
+  async renderLiveFrame(frame,options,signal){
+    assertFrame(frame);
+    const density=gpuDevice.getEffectiveDensity(options?.density??1);
+    const comp=await gpuDevice.ensureReady(signal);
+    comp.setLiveTransforms?.(activeLiveTransforms);
+    try{
+      const rendered=await comp.renderFrame(frame,signal,density,null,true);
+      gpuDevice.hideFallback2d();
+      return rendered;
+    }catch(error){
+      if(error?.code==='GPU_DEVICE_LOST')gpuDevice.markLost(error.message||'live-present');
+      throw error;
+    }
+  },
   get supportsSegmentDecode(){return videoPool.supported;},
   prefetchSegment(_signature,url){videoPool.prefetch(url);},
   presentSegmentFrame(_signature,url,localFrame,density,signal){return videoPool.presentAtIndex(url,localFrame,density,signal);},
