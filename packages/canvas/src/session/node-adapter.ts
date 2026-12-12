@@ -85,22 +85,6 @@ async function sendPreview(request: IncomingMessage, response: ServerResponse, s
   else await pipeline(selected === undefined ? source.bytes : slice(source.bytes, selected), response);
 }
 
-async function sendMediaView(request: IncomingMessage, response: ServerResponse, studio: CanvasStudioProductSession, token: string) {
-  const source = studio.openMediaView(token);
-  if (!/^(?:image\/[a-z0-9.+-]+|application\/json)$/iu.test(source.mediaType)) {
-    throw new CanvasError("invalid-preview", "Media view resource has unsupported type.");
-  }
-  response.writeHead(200, {
-    "content-type": source.mediaType,
-    "cache-control": "private, max-age=300",
-    "content-security-policy": "default-src 'none'; sandbox",
-    "x-content-type-options": "nosniff",
-    ...(source.size === undefined ? {} : { "content-length": source.size }),
-  });
-  if (request.method === "HEAD") response.end();
-  else await pipeline(source.bytes, response);
-}
-
 async function receiveMedia(session: CanvasStudioProductSession, request: IncomingMessage, name: string, folder: string | undefined, signal: AbortSignal) {
   if (!name.trim()) throw new CanvasError("missing-filename", "Media import requires a filename.");
   const directory = await mkdtemp(join(tmpdir(), "hypit-canvas-media-"));
@@ -127,10 +111,6 @@ export const canvasStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         await sendPreview(request, response, session, pathname.slice("/api/resources/".length));
         return true;
       }
-      if ((request.method === "GET" || request.method === "HEAD") && pathname.startsWith("/api/media-views/")) {
-        await sendMediaView(request, response, session, decodeURIComponent(pathname.slice("/api/media-views/".length)));
-        return true;
-      }
       if (request.method !== "POST") return false;
       const canvas = session.canvas;
       switch (pathname) {
@@ -150,7 +130,6 @@ export const canvasStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         case "/api/media/import": send(response, 201, await receiveMedia(session, request, url.searchParams.get("name") ?? "", url.searchParams.get("folder") || undefined, signal)); break;
         case "/api/media/library": send(response, 200, await session.editMediaLibrary(await json(request))); break;
         case "/api/media/asset": send(response, 200, await session.editMediaAsset(await json(request))); break;
-        case "/api/media/source-preview": send(response, 200, await session.sourcePreview(await json(request), signal)); break;
         case "/api/resources": send(response, 200, await session.createPreview(await json(request))); break;
         default: return false;
       }

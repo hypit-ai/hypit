@@ -7,13 +7,11 @@ import type {
   ProjectMediaAssetEdit,
   ProjectMediaLibraryEdit,
   ProjectMediaLibrarySnapshot,
-  ProjectMediaPreviewResource,
-  ProjectMediaViewRequest,
 } from "@hypit/media/asset/service";
 
 export type {
   CanvasAdoptionRequest, CanvasInvokeRequest, CanvasModel, CanvasObservation, CanvasQuoteRequest, CanvasTransaction,
-  ProjectMediaAssetEdit, ProjectMediaLibraryEdit, ProjectMediaLibrarySnapshot, ProjectMediaPreviewResource,
+  ProjectMediaAssetEdit, ProjectMediaLibraryEdit, ProjectMediaLibrarySnapshot,
 };
 
 export const canvasStudioProduct = "hypit.canvas-studio";
@@ -43,11 +41,6 @@ export type CanvasStudioCatalog = Extract<CanvasObservation, { readonly kind: "c
 export type CanvasStudioObservation =
   | Exclude<CanvasObservation, { readonly kind: "catalog" }>
   | CanvasStudioCatalog;
-
-export type CanvasMediaSourcePreviewRequest = Extract<ProjectMediaViewRequest, { readonly kind: "media.source-preview" }>;
-export type CanvasMediaSourcePreviewResponse = {
-  readonly blocks: readonly ProjectMediaPreviewResource[];
-};
 
 export type CanvasCommandReceipt = Awaited<ReturnType<NodeCanvas["transact"]>>;
 export type CanvasHistoryReceipt = Awaited<ReturnType<NodeCanvas["undo"]>>;
