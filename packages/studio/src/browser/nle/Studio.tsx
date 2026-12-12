@@ -519,12 +519,13 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
       setRenderSegments(undefined);
       return;
     }
+    if (picture.draft !== undefined) return;
     const controller = new AbortController();
     void readPreviewSegments(controller.signal)
       .then(data => { if (!controller.signal.aborted && data !== undefined) setRenderSegments(data); })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [composition, picture?.generation]);
+  }, [composition, picture?.generation, picture?.draft]);
   const sessionTier = session?.preview.state === "available" ? session.preview.programme?.tier : undefined;
   useEffect(() => {
     if (sessionTier === undefined) return;

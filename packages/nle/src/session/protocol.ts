@@ -184,6 +184,7 @@ export type ParentToProgrammeMessage =
       readonly generation: string;
       readonly frame: number;
       readonly base: string;
+      readonly sequence?: number;
     }
   | {
       readonly kind: "programme-density";
