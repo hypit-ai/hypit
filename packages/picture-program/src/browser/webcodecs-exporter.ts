@@ -105,28 +105,61 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     ];
     const supported: EncoderCandidate[] = [];
     for (const tier of accelOrder) {
+      let tierQualityCount = 0;
+      let tierRealtimeFallback: EncoderCandidate | undefined;
       for (const codec of codecCandidates) {
-        const candidate: VideoEncoderConfig = {
+        // Prefer offline VBR quality mode over WebRTC-style realtime rate control, which uses a tight
+        // sliding VBV window that starves subsequent frames (QP=51) after high-entropy/grain bursts.
+        const qualityConfig: VideoEncoderConfig = {
           codec,
           width: input.width,
           height: input.height,
           bitrate: input.bitrate,
+          bitrateMode: "variable",
           framerate: input.fps,
-          latencyMode: "realtime",
+          latencyMode: "quality",
           hardwareAcceleration: tier.accel,
           avc: { format: "annexb" },
         };
+        let qualityAccepted = false;
         try {
-          const check = await VideoEncoder.isConfigSupported(candidate);
+          const check = await VideoEncoder.isConfigSupported(qualityConfig);
           if (check.supported) {
-            supported.push({ config: candidate, hardware: tier.hardware, label: `${tier.tag}:${codec}` });
-            // Keep at most 2 hardware codecs + 1 software + 1 auto to bound retry time.
-            if (!tier.hardware) break;
-            if (supported.filter(item => item.hardware).length >= 2) break;
+            supported.push({ config: qualityConfig, hardware: tier.hardware, label: `${tier.tag}:${codec}:quality` });
+            tierQualityCount += 1;
+            qualityAccepted = true;
           }
         } catch {
-          // Try next codec candidate.
+          // Try realtime fallback / next codec candidate.
         }
+        // Keep one realtime fallback per tier so drivers that reject quality mode or emit reordered
+        // B-frames under quality mode can fall back cleanly within the same hardware tier.
+        if (tierRealtimeFallback === undefined) {
+          const realtimeConfig: VideoEncoderConfig = {
+            codec,
+            width: input.width,
+            height: input.height,
+            bitrate: input.bitrate,
+            framerate: input.fps,
+            latencyMode: "realtime",
+            hardwareAcceleration: tier.accel,
+            avc: { format: "annexb" },
+          };
+          try {
+            const check = await VideoEncoder.isConfigSupported(realtimeConfig);
+            if (check.supported) {
+              tierRealtimeFallback = { config: realtimeConfig, hardware: tier.hardware, label: `${tier.tag}:${codec}:realtime` };
+            }
+          } catch {
+            // Try next codec candidate.
+          }
+        }
+        // Keep at most 2 hardware quality codecs (+1 realtime fallback), and 1 quality (+1 realtime) for sw/auto.
+        if (!tier.hardware && (tierQualityCount >= 1 || (!qualityAccepted && tierRealtimeFallback !== undefined))) break;
+        if (tier.hardware && tierQualityCount >= 2) break;
+      }
+      if (tierRealtimeFallback !== undefined) {
+        supported.push(tierRealtimeFallback);
       }
     }
     return supported;
