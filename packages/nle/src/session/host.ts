@@ -3561,11 +3561,11 @@ export class NleStudioProductSession {
     if (coordinator === undefined) return;
     const composition = this.#editing.activeComposition;
     if (input.action === "clear") {
-      await coordinator.clearCache();
+      await coordinator.clearCache(this.#foregroundLeaseId);
       return;
     }
     if (input.action === "prerender") {
-      coordinator.prerenderHeavySegments(this.#projectDocument, composition);
+      coordinator.prerenderHeavySegments(this.#projectDocument, composition, this.#foregroundLeaseId);
       return;
     }
     if (input.busy !== undefined || input.playheadFrame !== undefined || input.cooldownMs !== undefined) {
