@@ -191,15 +191,70 @@ function indexFrameWork(values){
 }
 let contributionAt=indexFrameWork(contributions),visibleContributions=new Set();
 for(const {element} of contributions)element.style.display='none';
+const isOpaqueOrigin=self.origin==='null';
+const opaquePictureBlobUrls=new Map();
+const normalizeResourceUrl=url=>{try{return new URL(url,document.baseURI).href;}catch{return url;}};
+const resolveOpaquePictureUrl=url=>{
+  if(typeof url!=='string'||url.length===0||!isOpaqueOrigin||url.startsWith('blob:')||url.startsWith('data:'))return Promise.resolve(url);
+  const key=normalizeResourceUrl(url);
+  let record=opaquePictureBlobUrls.get(key);
+  if(record===undefined){
+    record={blobUrl:undefined,revoked:false,promise:null};
+    record.promise=fetch(key,{mode:'cors'}).then(response=>{
+      if(!response.ok)throw new Error('HTTP '+response.status);
+      return response.blob();
+    }).then(blob=>{
+      const blobUrl=URL.createObjectURL(blob);
+      if(record.revoked){URL.revokeObjectURL(blobUrl);return url;}
+      record.blobUrl=blobUrl;
+      return blobUrl;
+    }).catch(()=>{
+      if(opaquePictureBlobUrls.get(key)===record)opaquePictureBlobUrls.delete(key);
+      return url;
+    });
+    opaquePictureBlobUrls.set(key,record);
+  }
+  return record.promise;
+};
+const pruneOpaquePictureBlobUrls=()=>{
+  if(opaquePictureBlobUrls.size===0)return;
+  const live=new Set();
+  for(const entry of entries){
+    if(entry.resources){for(const u of Object.values(entry.resources))if(typeof u==='string')live.add(normalizeResourceUrl(u));}
+  }
+  for(const [key,record] of opaquePictureBlobUrls){
+    if(!live.has(key)){
+      record.revoked=true;
+      if(record.blobUrl!==undefined)URL.revokeObjectURL(record.blobUrl);
+      opaquePictureBlobUrls.delete(key);
+    }
+  }
+};
 const prepareRender=entry=>{
   const root=document.getElementById(entry.id);
   const lifetime=new AbortController(),releases=[];
   const dispose=()=>{lifetime.abort();for(const release of releases.splice(0)){try{release();}catch(error){failures.push(error);}}};
   try{
     const runtime={...entry};
+    const resolvedResources=new Map();
+    const loadImage=async id=>{
+      const rawUrl=entry.resources[id];
+      if(typeof rawUrl!=='string'||rawUrl.length===0)throw new Error('Undeclared image resource '+String(id));
+      lifetime.signal.throwIfAborted();
+      const url=resolvedResources.get(id)??(isOpaqueOrigin?await resolveOpaquePictureUrl(rawUrl):rawUrl);
+      lifetime.signal.throwIfAborted();
+      const img=new Image();
+      img.crossOrigin='anonymous';
+      img.decoding='async';
+      img.src=url;
+      await img.decode();
+      lifetime.signal.throwIfAborted();
+      return img;
+    };
     const context={
       signal:lifetime.signal,onDispose(release){if(typeof release!=="function")throw new Error("Invalid visual release.");releases.push(release);},
-      resource:id=>entry.resources[id]
+      resource:id=>resolvedResources.get(id)??entry.resources[id],
+      loadImage,
     };
     if(entry.kind==='canvas'){
       const canvas=root.querySelector('canvas')??root.appendChild(document.createElement('canvas'));
@@ -250,13 +305,26 @@ const prepareRender=entry=>{
         runtime.state='ready';
       };
       Object.assign(runtime,{root,canvas,dispose,ready:false,state:'preparing',lastTimeSec:undefined,lastKey:undefined});
-      if(entry.prepare===undefined){
+      const pictureIds=isOpaqueOrigin&&Array.isArray(entry.pictureResources)?entry.pictureResources:[];
+      if(entry.prepare===undefined&&pictureIds.length===0){
         installCanvas(undefined);
         runtime.readyPromise=Promise.resolve();
       }else{
-        let prep=prepareFactories.get(setups[entry.prepare]);
-        if(prep===undefined){prep=new AsyncFunction('data','context',setups[entry.prepare]);prepareFactories.set(setups[entry.prepare],prep);}
-        runtime.readyPromise=Promise.resolve().then(()=>prep(structuredClone(entry.data),Object.freeze({...canvasBaseContext}))).then(prepared=>{
+        const resolvePictures=pictureIds.length===0
+          ?Promise.resolve()
+          :Promise.all(pictureIds.map(async id=>{
+            const rawUrl=entry.resources[id];
+            if(typeof rawUrl==='string'&&rawUrl.length>0)resolvedResources.set(id,await resolveOpaquePictureUrl(rawUrl));
+          }));
+        let prep;
+        if(entry.prepare!==undefined){
+          prep=prepareFactories.get(setups[entry.prepare]);
+          if(prep===undefined){prep=new AsyncFunction('data','context',setups[entry.prepare]);prepareFactories.set(setups[entry.prepare],prep);}
+        }
+        runtime.readyPromise=resolvePictures.then(()=>{
+          if(lifetime.signal.aborted)return;
+          return prep===undefined?undefined:prep(structuredClone(entry.data),Object.freeze({...canvasBaseContext}));
+        }).then(prepared=>{
           if(lifetime.signal.aborted)return;
           installCanvas(prepared);
         },error=>{
@@ -783,6 +851,7 @@ function applyProgramUpdate(update){
   for(const entry of next.document.entries){
     const old=oldEntries.get(entry.id);
     if(changedSetupStyle(entry)||!old||old.kind!==entry.kind||!same(old.data,entry.data)||!same(old.resources,entry.resources)
+      ||!same(old.pictureResources,entry.pictureResources)
       ||!same(old.reference,entry.reference)||setups[old?.setup]!==next.document.setups[entry.setup]
       ||(old?.prepare===undefined?undefined:setups[old.prepare])!==(entry.prepare===undefined?undefined:next.document.setups[entry.prepare])
       ||!same(old.temporal,entry.temporal)
@@ -821,6 +890,7 @@ function applyProgramUpdate(update){
   const liveSetups=new Set(setups);
   for(const script of setupFactories.keys())if(!liveSetups.has(script))setupFactories.delete(script);
   for(const script of prepareFactories.keys())if(!liveSetups.has(script))prepareFactories.delete(script);
+  pruneOpaquePictureBlobUrls();
   outputFrames=state.document.outputFrames;sampleIndices=outputFrames===null?null:new Map(outputFrames.map((frame,index)=>[frame,index]));
   sourcePlans=state.sources;
   rgbTransfers=state.document.transfers;

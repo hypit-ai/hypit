@@ -130,7 +130,7 @@ export type HtmlVisual = {
   /** Optional function body receiving `(root, data, context)` and returning a synchronous render function.
    *  Source elements return `render(sourceTime: ExactTemporalValue)` for discrete cue updates;
    *  new animated components should prefer `scene` layers or `canvas` leaves instead of per-frame DOM mutation.
-   *  `context` exposes `resource(id)`, `signal`, `onDispose(callback)`, `reference`, and `frameRate`. */
+   *  `context` exposes `resource(id)`, `loadImage(id)`, `signal`, `onDispose(callback)`, `reference`, and `frameRate`. */
   readonly setup?: string;
   readonly data?: unknown;
   /** Package-owned static bytes, fonts, and stills. Timed media arrives through declared `inputs`. */
@@ -146,10 +146,11 @@ export type HtmlCanvasVisual = {
   /** Optional HTML fragment containing a `<canvas>` element. If omitted, the runtime creates a `<canvas>` root. */
   readonly html?: string;
   /** Optional async function body `(data, context) => Promise<unknown>` executed once per leaf before first render.
-   *  Receives closed `context.resource(id)`, `context.signal`, and `context.onDispose(callback)`. */
+   *  Receives closed `context.resource(id)`, `context.loadImage(id)` (CORS-safe decoded `HTMLImageElement`),
+   *  `context.signal`, and `context.onDispose(callback)`. */
   readonly prepare?: string;
   /** Synchronous function body `(canvas, data, context) => renderFn | { render(sourceTime, density?, ctx?), seek?(sourceTime), dispose?() }`.
-   *  `context` exposes `resource(id)`, `input(name)` (live `CanvasImageSource | null` for declared image/video/signal inputs),
+   *  `context` exposes `resource(id)`, `loadImage(id)`, `input(name)` (live `CanvasImageSource | null` for declared image/video/signal inputs),
    *  `controlPosition(name, frame)`, `signal`, `onDispose(callback)`, `reference`, `frameRate`, and `prepared` (from `prepare`). */
   readonly setup: string;
   readonly data?: unknown;

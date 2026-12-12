@@ -234,6 +234,7 @@ export type HtmlPictureDocument = {
     readonly setup: number;
     readonly temporal?: PictureTemporalSemantics;
     readonly resources: Readonly<Record<string, string>>;
+    readonly pictureResources?: readonly string[];
   }[];
   readonly setups: readonly string[];
   readonly controlPlans: readonly (readonly (ExactTemporalValue | null)[])[];
@@ -989,6 +990,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
     readonly setup: number;
     readonly temporal?: PictureTemporalSemantics;
     readonly resources: Readonly<Record<string, string>>;
+    readonly pictureResources?: readonly string[];
   }[] = [];
   const styles: Record<string, string> = Object.create(null);
   const transforms: Record<string, string> = Object.create(null);
@@ -1323,6 +1325,9 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       const controls = internControls(element.controlPositions);
       const resources = Object.fromEntries((element.program.dependencies ?? []).map((dependency) =>
         [dependency.id, artifactUrl(dependency.resource)]));
+      const pictureResources = (element.program.dependencies ?? [])
+        .filter(dependency => dependency.kind === "picture" || dependency.resource.mediaType.startsWith("image/"))
+        .map(dependency => dependency.id);
       for (const dependency of element.program.dependencies ?? []) if (dependency.kind === "font") {
         fontRules.add(fontRule(dependency, artifactUrl(dependency.resource)));
       }
@@ -1338,6 +1343,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
         setup: intern(setups, element.program.setup),
         ...(element.program.temporal === undefined ? {} : { temporal: element.program.temporal }),
         resources,
+        ...(pictureResources.length === 0 ? {} : { pictureResources }),
       });
       const canvasContract: PictureNodeContract = {
         temporal: element.program.temporal?.mode === "sequential" ? "sequential" : "pure",
@@ -1369,6 +1375,9 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       if (element.program.css !== undefined) styles[domId] = `@scope (#${domId}) {${element.program.css}}`;
       const resources = Object.fromEntries((element.program.dependencies ?? []).map((dependency) =>
         [dependency.id, artifactUrl(dependency.resource)]));
+      const pictureResources = (element.program.dependencies ?? [])
+        .filter(dependency => dependency.kind === "picture" || dependency.resource.mediaType.startsWith("image/"))
+        .map(dependency => dependency.id);
       {
         const urls = [...new Set((element.program.dependencies ?? []).filter(dependency =>
           dependency.resource.mediaType.startsWith("image/")).map(dependency => resources[dependency.id]!))];
@@ -1388,6 +1397,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
           ...(element.program.data === undefined ? {} : { data: element.program.data }),
           setup: intern(setups, element.program.setup),
           resources,
+          ...(pictureResources.length === 0 ? {} : { pictureResources }),
         });
       }
       const htmlTemporal: PictureNodeTemporalMode =
