@@ -1,9 +1,9 @@
-import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import { chromiumGpuLaunchArgs, type GpuRendererInfo } from "../hardware.js";
 import { terminateLocalProcessTree } from "../index.js";
 
@@ -16,6 +16,116 @@ type ProtocolMessage = {
   readonly error?: { readonly message?: string };
   readonly sessionId?: string;
 };
+
+type CdpTransport = {
+  readonly isOpen: boolean;
+  send(data: string): void;
+  onMessage(listener: (data: string) => void): () => void;
+  onClose(listener: () => void): () => void;
+  close(): void;
+};
+
+const GRACEFUL_PIPE_EXIT_MS = 1_500;
+const STDERR_DIAGNOSTIC_LIMIT = 4_096;
+
+/**
+ * NUL-delimited CDP transport over Chromium's native `--remote-debugging-pipe` (fd 3 write / fd 4 read).
+ *
+ * When the parent Node process exits for any reason — including `SIGKILL` on POSIX or
+ * `TerminateProcess` / crash on Windows — the OS kernel closes fd 3 immediately and Chromium's
+ * `DevToolsPipeHandler` receives EOF / `ERROR_BROKEN_PIPE`, tearing down the browser and all
+ * GPU/Renderer/Utility/Crashpad child processes automatically without an extra watchdog process.
+ */
+function createPipeCdpTransport(pipeWrite: Writable, pipeRead: Readable): CdpTransport {
+  const messageListeners = new Set<(data: string) => void>();
+  const closeListeners = new Set<() => void>();
+  let pendingBuffers: Buffer[] = [];
+  let closed = false;
+
+  const markClosed = () => {
+    if (closed) return;
+    closed = true;
+    pendingBuffers = [];
+    pipeRead.off("data", onData);
+    pipeRead.off("close", markClosed);
+    pipeRead.off("end", markClosed);
+    pipeRead.off("error", markClosed);
+    pipeWrite.off("close", markClosed);
+    pipeWrite.off("error", markClosed);
+    for (const listener of [...closeListeners]) {
+      listener();
+    }
+    closeListeners.clear();
+    messageListeners.clear();
+  };
+
+  // Split raw Buffers on 0x00 before UTF-8 decoding so multi-byte characters split across OS pipe chunks stay intact.
+  const onData = (chunk: Buffer | string) => {
+    const buffer = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+    let start = 0;
+    let end = buffer.indexOf(0, start);
+    while (end !== -1) {
+      const message = pendingBuffers.length === 0
+        ? buffer.toString("utf8", start, end)
+        : Buffer.concat([...pendingBuffers, buffer.subarray(start, end)]).toString("utf8");
+      pendingBuffers = [];
+      for (const listener of [...messageListeners]) {
+        listener(message);
+      }
+      start = end + 1;
+      end = buffer.indexOf(0, start);
+    }
+    if (start < buffer.length) {
+      pendingBuffers.push(start === 0 ? buffer : buffer.subarray(start));
+    }
+  };
+
+  pipeRead.on("data", onData);
+  pipeRead.once("close", markClosed);
+  pipeRead.once("end", markClosed);
+  pipeRead.on("error", markClosed);
+  pipeWrite.once("close", markClosed);
+  pipeWrite.on("error", markClosed);
+
+  return {
+    get isOpen(): boolean {
+      return !closed && !pipeWrite.destroyed && !pipeWrite.writableEnded;
+    },
+    send(data: string): void {
+      if (closed || pipeWrite.destroyed || pipeWrite.writableEnded) {
+        throw new Error("Chromium DevTools connection closed.");
+      }
+      pipeWrite.write(`${data}\0`, "utf8");
+    },
+    onMessage(listener: (data: string) => void): () => void {
+      if (closed) return () => undefined;
+      messageListeners.add(listener);
+      return () => { messageListeners.delete(listener); };
+    },
+    onClose(listener: () => void): () => void {
+      if (closed) {
+        listener();
+        return () => undefined;
+      }
+      closeListeners.add(listener);
+      return () => { closeListeners.delete(listener); };
+    },
+    close(): void {
+      if (closed) return;
+      markClosed();
+      try { pipeWrite.end(); } catch { /* ignore */ }
+      try { pipeRead.destroy(); } catch { /* ignore */ }
+    },
+  };
+}
+
+function destroyChildStdio(child: ChildProcess): void {
+  for (const stream of child.stdio) {
+    if (stream !== null && stream !== undefined && "destroy" in stream && typeof stream.destroy === "function") {
+      try { stream.destroy(); } catch { /* ignore */ }
+    }
+  }
+}
 
 const SILENT_HEADLESS_ARGS = [
   "--headless=new",
@@ -49,23 +159,42 @@ function sanitizedChromiumEnv(): NodeJS.ProcessEnv {
 }
 
 async function closeChromiumProcess(
-  child: ChildProcessByStdio<null, Readable, Readable>,
+  child: ChildProcess,
   directory: string,
+  transport?: CdpTransport,
 ): Promise<void> {
   if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
-    const exited = once(child, "exit");
-    await terminateLocalProcessTree(child.pid);
-    await exited;
+    const exited = once(child, "exit").then(() => true, () => true);
+    if (transport !== undefined && transport.isOpen) {
+      // Best-effort Browser.close before ending fd 3 so Chromium tears down cleanly across all OSes.
+      try {
+        transport.send(JSON.stringify({ id: nextCdpMessageId++, method: "Browser.close", params: {} }));
+      } catch { /* ignore */ }
+    }
+    transport?.close();
+    const exitedCleanly = await Promise.race([
+      exited,
+      new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), GRACEFUL_PIPE_EXIT_MS);
+        timer.unref();
+      }),
+    ]);
+    if (!exitedCleanly && child.exitCode === null && child.signalCode === null) {
+      await terminateLocalProcessTree(child.pid);
+      await exited;
+    }
+  } else {
+    transport?.close();
   }
-  child.stdout.destroy();
-  child.stderr.destroy();
-  await rm(directory, { recursive: true, force: true });
+  destroyChildStdio(child);
+  // Retries avoid transient EBUSY/EPERM on Windows right after Chromium releases profile files.
+  await rm(directory, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
 }
 
 type LaunchedChromiumBrowser = {
   readonly executable: string;
-  readonly process: ChildProcessByStdio<null, Readable, Readable>;
-  readonly socket: WebSocket;
+  readonly process: ChildProcess;
+  readonly transport: CdpTransport;
   readonly directory: string;
 };
 
@@ -82,18 +211,36 @@ async function launchHeadlessChromiumBrowser(input: {
   const child = spawn(input.executable, [
     ...SILENT_HEADLESS_ARGS,
     ...chromiumGpuLaunchArgs(),
-    "--remote-debugging-port=0",
+    "--remote-debugging-pipe",
     `--user-data-dir=${join(directory, "profile")}`,
     `--window-size=${windowWidth},${windowHeight}`,
     "about:blank",
   ], {
     detached: globalThis.process.platform !== "win32",
-    stdio: ["ignore", "pipe", "pipe"],
+    // All 5 slots MUST be "pipe" (never "ignore" on fd 0) so Windows libuv populates
+    // STARTUPINFO.lpReserved2 with exact fd 3 / fd 4 alignment for Chromium's _get_osfhandle().
+    stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
     windowsHide: true,
     env: sanitizedChromiumEnv(),
   });
-  let socket: WebSocket | undefined;
-  let stage = "opening DevTools";
+  for (const stream of child.stdio) {
+    stream?.on("error", () => undefined);
+  }
+  // Drain stdout/stderr continuously so Windows's 4 KiB anonymous pipe buffer never fills and deadlocks Chromium.
+  child.stdout?.resume();
+  let stderrTail = "";
+  const collectStderr = (chunk: Buffer | string) => {
+    stderrTail += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    if (stderrTail.length > STDERR_DIAGNOSTIC_LIMIT) {
+      stderrTail = stderrTail.slice(-STDERR_DIAGNOSTIC_LIMIT);
+    }
+  };
+  child.stderr?.on("data", collectStderr);
+
+  const pipeWrite = child.stdio[3] as Writable | null | undefined;
+  const pipeRead = child.stdio[4] as Readable | null | undefined;
+  let transport: CdpTransport | undefined;
+  let stage = "launching Chromium";
   let rejectReadiness!: (error: unknown) => void;
   const cancelled = new Promise<never>((_resolve, reject) => { rejectReadiness = reject; });
   const abort = () => rejectReadiness(input.signal?.reason);
@@ -101,31 +248,86 @@ async function launchHeadlessChromiumBrowser(input: {
   input.signal?.addEventListener("abort", abort, { once: true });
   if (input.signal?.aborted) abort();
   const prepare = async (): Promise<LaunchedChromiumBrowser> => {
-    const websocket = await new Promise<string>((resolve, reject) => {
-      let value = "";
-      const inspect = (chunk: Buffer) => {
-        value += chunk.toString("utf8");
-        const found = /DevTools listening on (ws:\/\/[^\s]+)/u.exec(value);
-        if (found !== null) resolve(found[1]!);
-      };
-      child.stdout.on("data", inspect);
-      child.stderr.on("data", inspect);
-      child.once("error", reject);
-      child.once("exit", code => reject(new Error(`Chromium exited before opening DevTools (${code ?? "signal"}).`)));
-    });
-    stage = "connecting to DevTools";
-    socket = new WebSocket(websocket);
+    if (!pipeWrite || !pipeRead) {
+      throw new Error("Chromium remote debugging pipes (fd 3/4) are unavailable.");
+    }
     await new Promise<void>((resolve, reject) => {
-      socket!.addEventListener("open", () => resolve(), { once: true });
-      socket!.addEventListener("error", () => reject(new Error("Cannot connect to Chromium DevTools.")), { once: true });
+      const cleanup = () => {
+        child.off("spawn", onSpawn);
+        child.off("error", onError);
+        child.off("exit", onExit);
+      };
+      const onSpawn = () => { cleanup(); resolve(); };
+      const onError = (error: Error) => { cleanup(); reject(error); };
+      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        cleanup();
+        const detail = stderrTail.trim();
+        reject(new Error(
+          `Chromium exited before spawning (${code ?? signal ?? "unknown"})${detail ? `: ${detail}` : "."}`,
+        ));
+      };
+      child.once("spawn", onSpawn);
+      child.once("error", onError);
+      child.once("exit", onExit);
     });
-    return { executable: input.executable, process: child, socket, directory };
+    stage = "connecting to DevTools pipe";
+    transport = createPipeCdpTransport(pipeWrite, pipeRead);
+    const activeTransport = transport;
+    await new Promise<void>((resolve, reject) => {
+      const handshakeId = nextCdpMessageId++;
+      const cleanup = () => {
+        unsubscribeMessage();
+        unsubscribeClose();
+        child.off("error", onError);
+        child.off("exit", onExit);
+      };
+      const onError = (error: Error) => { cleanup(); reject(error); };
+      const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+        cleanup();
+        const detail = stderrTail.trim();
+        reject(new Error(
+          `Chromium exited before DevTools pipe became ready (${code ?? signal ?? "unknown"})${detail ? `: ${detail}` : "."}`,
+        ));
+      };
+      const unsubscribeClose = activeTransport.onClose(() => {
+        cleanup();
+        const detail = stderrTail.trim();
+        reject(new Error(`Chromium DevTools pipe closed during startup${detail ? `: ${detail}` : "."}`));
+      });
+      const unsubscribeMessage = activeTransport.onMessage((raw) => {
+        let message: ProtocolMessage;
+        try {
+          message = JSON.parse(raw) as ProtocolMessage;
+        } catch {
+          return;
+        }
+        if (message.id !== handshakeId) return;
+        cleanup();
+        if (message.error !== undefined) {
+          reject(new Error(message.error.message ?? "Chromium DevTools handshake failed."));
+        } else {
+          resolve();
+        }
+      });
+      child.once("error", onError);
+      child.once("exit", onExit);
+      try {
+        activeTransport.send(JSON.stringify({ id: handshakeId, method: "Browser.getVersion", params: {} }));
+      } catch (error) {
+        cleanup();
+        reject(error);
+      }
+    });
+    // Switch stderr from tail collection to zero-allocation drain after startup succeeds.
+    child.stderr?.off("data", collectStderr);
+    child.stderr?.resume();
+    return { executable: input.executable, process: child, transport: activeTransport, directory };
   };
   try {
     return await Promise.race([prepare(), cancelled]);
   } catch (error) {
-    socket?.close();
-    try { await closeChromiumProcess(child, directory); }
+    child.stderr?.off("data", collectStderr);
+    try { await closeChromiumProcess(child, directory, transport); }
     catch (cleanupError) {
       throw new AggregateError([error, cleanupError], "Chromium failed to open and its process tree did not close cleanly.");
     }
@@ -137,8 +339,8 @@ async function launchHeadlessChromiumBrowser(input: {
 }
 
 export class ChromiumHtmlPage {
-  readonly #process: ChildProcessByStdio<null, Readable, Readable>;
-  readonly #socket: WebSocket;
+  readonly #process: ChildProcess;
+  readonly #transport: CdpTransport;
   readonly #directory: string;
   readonly #sessionId: string;
   readonly #targetId: string;
@@ -147,15 +349,15 @@ export class ChromiumHtmlPage {
   readonly #onClosed: (() => void) | undefined;
   readonly #pending = new Map<number, PendingCall>();
   readonly #events = new Map<string, PendingCall[]>();
-  readonly #onMessage: (event: MessageEvent) => void;
-  readonly #onClose: () => void;
+  readonly #unsubscribeMessage: () => void;
+  readonly #unsubscribeClose: () => void;
   readonly gpuInfo: GpuRendererInfo | undefined;
   #lastTransparent: boolean | undefined;
   #closedNotified = false;
 
   private constructor(
-    process: ChildProcessByStdio<null, Readable, Readable>,
-    socket: WebSocket,
+    process: ChildProcess,
+    transport: CdpTransport,
     directory: string,
     sessionId: string,
     targetId: string,
@@ -165,7 +367,7 @@ export class ChromiumHtmlPage {
     onClosed?: () => void,
   ) {
     this.#process = process;
-    this.#socket = socket;
+    this.#transport = transport;
     this.#directory = directory;
     this.#sessionId = sessionId;
     this.#targetId = targetId;
@@ -173,8 +375,8 @@ export class ChromiumHtmlPage {
     this.#browserContextId = browserContextId;
     this.#onClosed = onClosed;
     this.gpuInfo = gpuInfo;
-    this.#onMessage = (event) => {
-      const message = JSON.parse(String(event.data)) as ProtocolMessage;
+    this.#unsubscribeMessage = transport.onMessage((raw) => {
+      const message = JSON.parse(raw) as ProtocolMessage;
       if (message.id !== undefined) {
         const pending = this.#pending.get(message.id);
         if (pending === undefined) return;
@@ -186,21 +388,19 @@ export class ChromiumHtmlPage {
         for (const call of this.#events.get(key) ?? []) call.resolve(undefined);
         this.#events.delete(key);
       }
-    };
-    this.#onClose = () => {
+    });
+    this.#unsubscribeClose = transport.onClose(() => {
       const error = new Error("Chromium DevTools connection closed.");
       for (const call of this.#pending.values()) call.reject(error);
       this.#pending.clear();
       for (const calls of this.#events.values()) for (const call of calls) call.reject(error);
       this.#events.clear();
-    };
-    socket.addEventListener("message", this.#onMessage);
-    socket.addEventListener("close", this.#onClose, { once: true });
+    });
   }
 
   #detach(): void {
-    this.#socket.removeEventListener("message", this.#onMessage);
-    this.#socket.removeEventListener("close", this.#onClose);
+    this.#unsubscribeMessage();
+    this.#unsubscribeClose();
     this.#pending.clear();
     this.#events.clear();
   }
@@ -223,10 +423,10 @@ export class ChromiumHtmlPage {
     input.signal?.addEventListener("abort", abort, { once: true });
     if (input.signal?.aborted) abort();
     const prepare = async () => {
-      const provisional = new ChromiumHtmlPage(launched.process, launched.socket, launched.directory, "", "", false);
+      const provisional = new ChromiumHtmlPage(launched.process, launched.transport, launched.directory, "", "", false);
       const target = await provisional.#call("Target.createTarget", { url: "about:blank" }) as { targetId: string };
       const attached = await provisional.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
-      const page = new ChromiumHtmlPage(launched.process, launched.socket, launched.directory, attached.sessionId, target.targetId, true);
+      const page = new ChromiumHtmlPage(launched.process, launched.transport, launched.directory, attached.sessionId, target.targetId, true);
       provisional.#detach();
       await page.#initializeLoadedProgram(input.url, input.width, input.height, input.selection, nextStage => { stage = nextStage; });
       return page;
@@ -234,8 +434,7 @@ export class ChromiumHtmlPage {
     try {
       return await Promise.race([prepare(), cancelled]);
     } catch (error) {
-      launched.socket.close();
-      try { await closeChromiumProcess(launched.process, launched.directory); }
+      try { await closeChromiumProcess(launched.process, launched.directory, launched.transport); }
       catch (cleanupError) {
         throw new AggregateError([error, cleanupError], "Chromium failed to open and its process tree did not close cleanly.");
       }
@@ -260,7 +459,7 @@ export class ChromiumHtmlPage {
     input.signal?.throwIfAborted();
     const control = new ChromiumHtmlPage(
       input.browser.process,
-      input.browser.socket,
+      input.browser.transport,
       input.browser.directory,
       "",
       "",
@@ -278,7 +477,10 @@ export class ChromiumHtmlPage {
     if (input.signal?.aborted) abort();
     const prepare = async () => {
       try {
-        const ctx = await control.#call("Target.createBrowserContext", { disposeOnDetach: true }) as { browserContextId?: string };
+        // Keep disposeOnDetach: false so an abrupt --remote-debugging-pipe EOF (e.g. parent SIGKILL)
+        // does not trigger Chromium's async OTR-profile disposal race that can block browser exit;
+        // normal close/error paths explicitly call Target.disposeBrowserContext.
+        const ctx = await control.#call("Target.createBrowserContext", { disposeOnDetach: false }) as { browserContextId?: string };
         browserContextId = ctx.browserContextId;
       } catch {
         browserContextId = undefined;
@@ -291,7 +493,7 @@ export class ChromiumHtmlPage {
       const attached = await control.#call("Target.attachToTarget", { targetId, flatten: true }) as { sessionId: string };
       page = new ChromiumHtmlPage(
         input.browser.process,
-        input.browser.socket,
+        input.browser.transport,
         input.browser.directory,
         attached.sessionId,
         targetId,
@@ -313,14 +515,14 @@ export class ChromiumHtmlPage {
       } else {
         const cleanup = new ChromiumHtmlPage(
           input.browser.process,
-          input.browser.socket,
+          input.browser.transport,
           input.browser.directory,
           "",
           "",
           false,
         );
         try {
-          if (input.browser.socket.readyState === WebSocket.OPEN) {
+          if (input.browser.transport.isOpen) {
             if (targetId !== undefined) {
               await cleanup.#call("Target.closeTarget", { targetId }).catch(() => undefined);
             }
@@ -450,7 +652,8 @@ export class ChromiumHtmlPage {
     input.signal?.throwIfAborted();
     let browserContextId: string | undefined;
     try {
-      const ctx = await this.#call("Target.createBrowserContext", { disposeOnDetach: true }) as { browserContextId?: string };
+      // Keep disposeOnDetach: false (see openOnBrowser) so pipe EOF on parent crash cleanly exits Chrome.
+      const ctx = await this.#call("Target.createBrowserContext", { disposeOnDetach: false }) as { browserContextId?: string };
       browserContextId = ctx.browserContextId;
     } catch {
       browserContextId = undefined;
@@ -470,7 +673,7 @@ export class ChromiumHtmlPage {
     const attached = await this.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
     const sibling = new ChromiumHtmlPage(
       this.#process,
-      this.#socket,
+      this.#transport,
       this.#directory,
       attached.sessionId,
       target.targetId,
@@ -491,7 +694,7 @@ export class ChromiumHtmlPage {
   async close(): Promise<void> {
     if (!this.#ownsBrowser) {
       try {
-        if (this.#socket.readyState === WebSocket.OPEN) {
+        if (this.#transport.isOpen) {
           if (this.#targetId.length > 0) {
             await this.#call("Target.closeTarget", { targetId: this.#targetId }).catch(() => undefined);
           }
@@ -508,8 +711,8 @@ export class ChromiumHtmlPage {
       }
       return;
     }
-    this.#socket.close();
-    await closeChromiumProcess(this.#process, this.#directory);
+    this.#detach();
+    await closeChromiumProcess(this.#process, this.#directory, this.#transport);
     if (!this.#closedNotified) {
       this.#closedNotified = true;
       this.#onClosed?.();
@@ -536,7 +739,17 @@ export class ChromiumHtmlPage {
     const id = nextCdpMessageId++;
     const message = { id, method, params, ...(session && this.#sessionId.length > 0 ? { sessionId: this.#sessionId } : {}) };
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject }); this.#socket.send(JSON.stringify(message));
+      if (!this.#transport.isOpen) {
+        reject(new Error("Chromium DevTools connection closed."));
+        return;
+      }
+      this.#pending.set(id, { resolve, reject });
+      try {
+        this.#transport.send(JSON.stringify(message));
+      } catch (error) {
+        this.#pending.delete(id);
+        reject(error);
+      }
     });
   }
 }
@@ -590,8 +803,7 @@ export class SharedChromiumBrowser {
     const current = this.#browser;
     this.#browser = undefined;
     if (current === undefined) return;
-    try { current.socket.close(); } catch { /* ignore */ }
-    await closeChromiumProcess(current.process, current.directory).catch(() => undefined);
+    await closeChromiumProcess(current.process, current.directory, current.transport).catch(() => undefined);
   }
 
   async #ensureBrowser(executable: string, signal?: AbortSignal): Promise<LaunchedChromiumBrowser> {
@@ -600,7 +812,7 @@ export class SharedChromiumBrowser {
     if (
       this.#browser !== undefined
       && this.#browser.executable === executable
-      && this.#browser.socket.readyState === WebSocket.OPEN
+      && this.#browser.transport.isOpen
       && this.#browser.process.exitCode === null
       && this.#browser.process.signalCode === null
     ) {
@@ -619,8 +831,7 @@ export class SharedChromiumBrowser {
       height: 720,
     }).then((launched) => {
       if (this.#closed) {
-        try { launched.socket.close(); } catch { /* ignore */ }
-        void closeChromiumProcess(launched.process, launched.directory).catch(() => undefined);
+        void closeChromiumProcess(launched.process, launched.directory, launched.transport).catch(() => undefined);
         throw new DOMException("Shared Chromium browser is closed.", "AbortError");
       }
       this.#browser = launched;
@@ -630,7 +841,7 @@ export class SharedChromiumBrowser {
           this.#clearIdleTimer();
         }
       };
-      launched.socket.addEventListener("close", onGone, { once: true });
+      launched.transport.onClose(onGone);
       launched.process.once("exit", onGone);
       return launched;
     }).finally(() => {
