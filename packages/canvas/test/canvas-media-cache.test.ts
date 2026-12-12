@@ -13,15 +13,15 @@ import {
   LocalMediaSourcePreviews,
   inspectMediaFileForAdoption,
 } from "@hypit/render-local/media";
-import { createNodeCanvas, openNodeCanvas } from "../dist/node.js";
+import { createNodeCanvas, openNodeCanvas } from "../src/node.js";
 import {
   CanvasStudioProductSession,
   readProjectCanvasMedia,
-} from "../dist/session/host.js";
+} from "../src/session/host.js";
 import {
   canvasStudioNodeProductAdapter,
   parseCanvasMediaQuery,
-} from "../dist/session/node-adapter.js";
+} from "../src/session/node-adapter.js";
 
 function runFfmpeg(args: readonly string[]): void {
   execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", ...args]);
