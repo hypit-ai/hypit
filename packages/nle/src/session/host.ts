@@ -191,10 +191,15 @@ function mergeOfferingParameters(
 function projectDeliveryService(
   project: ProjectHost,
   executor: HtmlVideoExecutor,
+  segmentScope?: string,
 ): NleDeliveryService {
   const existing = sharedDeliveryServices.get(project);
   if (existing !== undefined) return existing;
-  const service = openNleDeliveryService({ host: project, executor });
+  const service = openNleDeliveryService({
+    host: project,
+    executor,
+    ...(segmentScope === undefined ? {} : { segmentScope }),
+  });
   sharedDeliveryServices.set(project, service);
   return service;
 }
@@ -3674,7 +3679,7 @@ export function createNleStudioProductProvider(
       const segmentScope = options.segmentScope?.(project);
       const picturePreviewCacheDir = options.picturePreviewCacheDir?.(project);
       const delivery = options.deliveryExecutor === undefined ? undefined
-        : projectDeliveryService(project, options.deliveryExecutor);
+        : projectDeliveryService(project, options.deliveryExecutor, segmentScope);
       return await openNleStudioProductSession({
         project,
         document: selected.document,

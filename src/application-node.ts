@@ -191,6 +191,9 @@ export function openNodeHypitApplication(
       close: () => renderRuntime.mediaProxyExecutor.close(),
     },
   };
+  const projectCacheScope = (project: { readonly boundary: { readonly root: string } }): string =>
+    state.projectByRoot(project.boundary.root)?.id
+      ?? createHash("sha256").update(project.boundary.root).digest("hex").slice(0, 16);
   return openApplicationHost({
     state,
     byok,
@@ -211,14 +214,10 @@ export function openNodeHypitApplication(
       frameExecutor: renderRuntime.video,
       ...(renderRuntime.segmentStore === undefined ? {} : {
         segmentStore: renderRuntime.segmentStore,
-        segmentScope: project => state.projectByRoot(project.boundary.root)?.id
-          ?? createHash("sha256").update(project.boundary.root).digest("hex").slice(0, 16),
+        segmentScope: projectCacheScope,
       }),
       ...(renderRuntime.picturePreviewCacheRoot === undefined ? {} : {
-        picturePreviewCacheDir: project => renderRuntime.picturePreviewDirectory(
-          state.projectByRoot(project.boundary.root)?.id
-            ?? createHash("sha256").update(project.boundary.root).digest("hex").slice(0, 16),
-        ),
+        picturePreviewCacheDir: project => renderRuntime.picturePreviewDirectory(projectCacheScope(project)),
       }),
       assertMediaUnused: assertProjectMediaUnused,
       ...(options.localHtmlVideo === undefined ? {} : { mediaTools: options.localHtmlVideo }),
