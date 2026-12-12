@@ -6,16 +6,23 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { serveApplicationEventStream, type NodeApplicationProductAdapter } from "@hypit/application/node";
-import { isPicturePreviewRate, isWaveformPreviewResolution, type MediaResource } from "@hypit/media";
+import { serveApplicationEventStream, type NodeApplicationProductAdapter, type NodeApplicationProjectHttpRequest } from "@hypit/application/node";
+import { isPicturePreviewRate, isWaveformPreviewResolution, type MediaResource, type PicturePreviewRate } from "@hypit/media";
 import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import { assertNlePictureCrop, assertNlePictureLayout, nlePictureBlendModes } from "../index.js";
 import { NleDocumentConflict } from "../node/index.js";
 import type { NleEditingSurfaceCommand } from "../surface/index.js";
 import { maximumProjectFontBytes } from "@hypit/project/node";
 import { assertExactTemporalValue } from "@hypit/temporal/algebra";
-import { NleStudioProductSession, nleStudioProduct } from "./host.js";
+import {
+  NleStudioPreviewVersionMismatchError,
+  NleStudioProductSession,
+  nleStudioProduct,
+  readProjectMediaSourcePreview,
+  type NleStudioSourcePreviewResult,
+} from "./host.js";
 import { nleSessionMessage } from "./messages.js";
+import { encodePreviewBlocks } from "./preview-wire.js";
 import { isNleStudioPreviewTier } from "./programme-transport.js";
 import type {
   NleStudioActionRequest,
@@ -26,6 +33,7 @@ import type {
   NleStudioObservationRequest,
   NleStudioOperation,
   NleStudioOperationReceipt,
+  NleStudioSourcePreviewRequest,
   NleStudioUndoRequest,
 } from "./protocol.js";
 
@@ -827,76 +835,6 @@ function actionRequest(value: unknown): NleStudioActionRequest {
       ticks: temporal.ticks, timeBase: { numerator: base.numerator, denominator: base.denominator },
     }, "NLE Studio Media time");
   };
-  if (typeof request.kind === "string" && request.kind.startsWith("media.")) {
-    const common = ["kind", "media", "expectedMediaGeneration"];
-    if (!identity(request.media) || !integer(request.expectedMediaGeneration)) {
-      throw new Error("NLE Studio Media view requires a Media identity and Catalog generation.");
-    }
-    if (request.kind === "media.thumbnail") {
-      if (!fields(request, ...common, "at", "height", "coverWidth") || (request.height !== undefined && !integer(request.height, 1))
-        || (request.coverWidth !== undefined && !integer(request.coverWidth, 1))) {
-        throw new Error("NLE Studio thumbnail Action fields are invalid.");
-      }
-      if (request.at !== undefined) exact(request.at);
-    } else if (request.kind === "media.source-preview") {
-      if (request.preset === "filmstrip" && fields(request, ...common, "positions", "preset", "samplesPerSecond")
-        && (request.samplesPerSecond === undefined || isPicturePreviewRate(request.samplesPerSecond))
-        && Array.isArray(request.positions) && request.positions.length >= 1 && request.positions.length <= 64) {
-        request.positions.forEach(exact);
-      } else if (request.preset !== "waveform" || !fields(request, ...common, "preset", "blocks", "samplesPerPeak")
-        || !isWaveformPreviewResolution(request.samplesPerPeak) || !Array.isArray(request.blocks)
-        || request.blocks.length < 1 || request.blocks.length > 64 || !request.blocks.every(block => integer(block))) {
-        throw new Error("Project Media source preview fields do not match a filmstrip or waveform request.");
-      }
-    } else {
-      if (request.kind !== "media.storyboard" || request.range !== undefined) {
-        const range = record(request.range, "NLE Studio Media view range");
-        if (!fields(range, "start", "end")) throw new Error("NLE Studio Media view range fields are invalid.");
-        exact(range.start);
-        exact(range.end);
-      }
-      if (request.kind === "media.storyboard") {
-        if (!fields(request, ...common, "range", "frames", "height", "coverWidth") || !integer(request.frames, 1)
-          || (request.height !== undefined && !integer(request.height, 1))
-          || (request.coverWidth !== undefined && !integer(request.coverWidth, 1))) {
-          throw new Error("NLE Studio storyboard Action fields are invalid.");
-        }
-      } else if (request.kind === "media.waveform") {
-        if (!fields(request, ...common, "range", "width", "height")
-          || (request.width !== undefined && !integer(request.width, 1))
-          || (request.height !== undefined && !integer(request.height, 1))) {
-          throw new Error("NLE Studio waveform Action fields are invalid.");
-        }
-      } else if (request.kind !== "media.audio-preview" || !fields(request, ...common, "range")) {
-        throw new Error("NLE Studio Media Action fields are invalid.");
-      }
-    }
-    return request as NleStudioActionRequest;
-  }
-  if (request.kind === "audio.source-preview") {
-    const target = record(request.target, "NLE Studio Audio preview target");
-    if (!fields(request, "kind", "target", "version", "blocks", "samplesPerPeak")
-      || !fields(target, "kind", "composition") || target.kind !== "composition" || !identity(target.composition)
-      || typeof request.version !== "string" || request.version.length === 0 || request.version.length > 512
-      || !isWaveformPreviewResolution(request.samplesPerPeak) || !Array.isArray(request.blocks)
-      || request.blocks.length < 1 || request.blocks.length > 64 || !request.blocks.every(block => integer(block))) {
-      throw new Error("Audio source preview requires a Composition, version, PCM resolution and one to 64 block indices.");
-    }
-    return request as NleStudioActionRequest;
-  }
-  if (request.kind === "picture.source-preview") {
-    const target = record(request.target, "NLE Studio Picture preview target");
-    if (!fields(request, "kind", "target", "version", "positions", "samplesPerSecond")
-      || (request.samplesPerSecond !== undefined && !isPicturePreviewRate(request.samplesPerSecond)) || !identity(target.composition)
-      || (target.kind === "composition" ? !fields(target, "kind", "composition")
-        : target.kind !== "component" || !fields(target, "kind", "composition", "item") || !identity(target.item))
-      || typeof request.version !== "string" || request.version.length === 0 || request.version.length > 512
-      || !Array.isArray(request.positions) || request.positions.length < 1 || request.positions.length > 24) {
-      throw new Error("Picture source preview requires a target, version and one to 24 positions.");
-    }
-    request.positions.forEach(exact);
-    return request as NleStudioActionRequest;
-  }
   if (!integer(request.expectedProjectRevision)) throw new Error("NLE Studio Action requires a Project revision.");
   if (request.kind !== "delivery") throw new Error("NLE Studio Action kind is invalid.");
   if (!fields(request, "kind", "expectedProjectRevision", "destination", "profile", "composition", "range", "renderer")
@@ -1221,6 +1159,121 @@ async function receiveMediaFile(
   }
 }
 
+function parseNonNegativeInt(raw: string | null, label: string): number {
+  if (raw === null || !/^\d+$/u.test(raw)) throw new Error(`${label} must be a non-negative integer.`);
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${label} must be a safe non-negative integer.`);
+  return value;
+}
+
+function parsePreviewQuery(url: URL): NleStudioSourcePreviewRequest {
+  const params = url.searchParams;
+  const kind = params.get("kind");
+  const versionParam = params.get("v");
+  const version = versionParam !== null && versionParam.length > 0 && versionParam.length <= 512 ? versionParam : undefined;
+  if (kind === "media") {
+    const preset = params.get("preset");
+    const media = params.get("media");
+    if (!identity(media)) throw new Error("Media preview requires a valid media path.");
+    if (preset === "filmstrip") {
+      const sps = parseNonNegativeInt(params.get("sps") ?? "2", "Filmstrip sampling rate");
+      if (!isPicturePreviewRate(sps)) throw new Error("Media filmstrip preview requires a supported sampling rate.");
+      const block = parseNonNegativeInt(params.get("block"), "Filmstrip block index");
+      return {
+        kind: "media.filmstrip",
+        media,
+        ...(version === undefined ? {} : { version }),
+        samplesPerSecond: sps as PicturePreviewRate,
+        block,
+      };
+    }
+    if (preset === "waveform") {
+      const spp = parseNonNegativeInt(params.get("spp"), "Waveform resolution");
+      if (!isWaveformPreviewResolution(spp)) throw new Error("Media waveform preview requires a valid PCM resolution.");
+      const block = parseNonNegativeInt(params.get("block"), "Waveform block index");
+      return {
+        kind: "media.waveform",
+        media,
+        ...(version === undefined ? {} : { version }),
+        samplesPerPeak: spp,
+        block,
+      };
+    }
+    throw new Error("Media preview requires preset=filmstrip or preset=waveform.");
+  }
+  if (kind === "picture") {
+    if (version === undefined) throw new Error("Rendered Picture preview requires a content version.");
+    const targetKind = params.get("target");
+    const comp = params.get("comp");
+    if (!identity(comp)) throw new Error("Rendered Picture preview requires a valid composition id.");
+    const sps = parseNonNegativeInt(params.get("sps") ?? "2", "Picture sampling rate");
+    if (!isPicturePreviewRate(sps)) throw new Error("Rendered Picture preview requires a supported sampling rate.");
+    const slot = parseNonNegativeInt(params.get("slot"), "Picture preview slot");
+    if (targetKind === "composition") {
+      return {
+        kind: "picture.slot",
+        target: { kind: "composition", composition: comp },
+        version,
+        samplesPerSecond: sps as PicturePreviewRate,
+        slot,
+      };
+    }
+    if (targetKind === "component") {
+      const item = params.get("item");
+      if (!identity(item)) throw new Error("Rendered Component preview requires a valid item id.");
+      return {
+        kind: "picture.slot",
+        target: { kind: "component", composition: comp, item },
+        version,
+        samplesPerSecond: sps as PicturePreviewRate,
+        slot,
+      };
+    }
+    throw new Error("Rendered Picture preview requires target=composition or target=component.");
+  }
+  if (kind === "audio") {
+    if (version === undefined) throw new Error("Rendered Audio preview requires a content version.");
+    const comp = params.get("comp");
+    if (!identity(comp)) throw new Error("Rendered Audio preview requires a valid composition id.");
+    const spp = parseNonNegativeInt(params.get("spp"), "Waveform resolution");
+    if (!isWaveformPreviewResolution(spp)) throw new Error("Rendered Audio preview requires a valid PCM resolution.");
+    const block = parseNonNegativeInt(params.get("block"), "Waveform block index");
+    return {
+      kind: "audio.block",
+      target: { kind: "composition", composition: comp },
+      version,
+      samplesPerPeak: spp,
+      block,
+    };
+  }
+  throw new Error("Preview request requires kind=media, kind=picture, or kind=audio.");
+}
+
+async function sendPreviewBinary(
+  response: ServerResponse,
+  signal: AbortSignal,
+  read: () => Promise<NleStudioSourcePreviewResult>,
+): Promise<void> {
+  try {
+    const result = await read();
+    if (signal.aborted || response.destroyed) return;
+    const payload = encodePreviewBlocks(result.blocks);
+    response.writeHead(200, {
+      "content-type": "application/octet-stream",
+      "content-length": payload.byteLength,
+      "cache-control": result.immutable ? "public, max-age=31536000, immutable" : "no-store",
+      "x-content-type-options": "nosniff",
+    });
+    response.end(payload);
+  } catch (error) {
+    if (signal.aborted || response.destroyed) return;
+    const status = error instanceof NleStudioPreviewVersionMismatchError ? 409 : 400;
+    sendJson(response, status, {
+      error: error instanceof Error ? error.message : String(error),
+    } satisfies NleStudioErrorResponse);
+  }
+}
+
 // The sandboxed programme document has an opaque origin and no Application credentials; its generation and
 // content-key addresses authorize only the programme bytes they name.
 const programmeCapabilityRoute = /^\/api\/(?:programme\/[0-9a-f-]{36}\/.+|programme-assets\/[a-f0-9]{64}|programme-segments\/[a-f0-9]{32}\.mp4)$/u;
@@ -1228,6 +1281,33 @@ const programmeCapabilityRoute = /^\/api\/(?:programme\/[0-9a-f-]{36}\/.+|progra
 export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
   product: nleStudioProduct,
   capabilityRoute: pathname => programmeCapabilityRoute.test(pathname),
+  async handleProject({ request, response, namespace, rest, url, signal, session, openProject }: NodeApplicationProjectHttpRequest) {
+    if (namespace !== "previews" || rest !== "" || request.method !== "GET") return false;
+    let parsed: NleStudioSourcePreviewRequest;
+    try {
+      parsed = parsePreviewQuery(url);
+    } catch (error) {
+      sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) } satisfies NleStudioErrorResponse);
+      return true;
+    }
+    if (session instanceof NleStudioProductSession) {
+      await sendPreviewBinary(response, signal, () => session.readSourcePreview(parsed, signal));
+      return true;
+    }
+    if (parsed.kind === "media.filmstrip" || parsed.kind === "media.waveform") {
+      await sendPreviewBinary(response, signal, async () => {
+        const lease = await openProject();
+        try {
+          return await readProjectMediaSourcePreview(lease.host, parsed, signal);
+        } finally {
+          await lease.close().catch(() => undefined);
+        }
+      });
+      return true;
+    }
+    sendJson(response, 503, { error: "NLE Studio Session is not open for rendered previews." } satisfies NleStudioErrorResponse);
+    return true;
+  },
   async handle({ request, response, session, pathname, url, signal }) {
     if (!(session instanceof NleStudioProductSession)) {
       throw new Error("NLE Studio adapter received another Product Session kind.");
@@ -1307,6 +1387,20 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
       }
       if (request.method === "POST" && pathname === "/api/media/asset") {
         sendJson(response, 200, await studio.editMediaAsset(readProjectMediaAssetEdit(await jsonBody(request))));
+        return true;
+      }
+      if (request.method === "GET" && pathname === "/api/previews") {
+        let parsed: NleStudioSourcePreviewRequest;
+        try {
+          parsed = parsePreviewQuery(url);
+        } catch (error) {
+          sendJson(response, 400, { error: error instanceof Error ? error.message : String(error) } satisfies NleStudioErrorResponse);
+          return true;
+        }
+        const disconnected = new AbortController();
+        response.once("close", () => disconnected.abort());
+        const previewSignal = AbortSignal.any([signal, disconnected.signal]);
+        await sendPreviewBinary(response, previewSignal, () => studio.readSourcePreview(parsed, previewSignal));
         return true;
       }
       if (request.method === "POST" && pathname === "/api/actions") {

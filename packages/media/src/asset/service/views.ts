@@ -42,5 +42,9 @@ export type ProjectMediaViewLease = {
 
 export type ProjectMediaViews = {
   lease(publish?: (state: ProjectMediaViewObservation) => void): ProjectMediaViewLease;
+  readSourcePreview?(
+    request: MediaSourcePreviewRequest & { readonly media: string },
+    signal: AbortSignal,
+  ): Promise<readonly (MediaSourcePreviewBlock & { readonly bytes?: Uint8Array })[]>;
   close(): Promise<void>;
 };

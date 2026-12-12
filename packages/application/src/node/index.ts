@@ -33,6 +33,7 @@ export {
   type NodeApplicationHomeRequest,
   type NodeApplicationProductAdapter,
   type NodeApplicationProjectAdapter,
+  type NodeApplicationProjectHttpRequest,
   type NodeApplicationProjectRequest,
   type NodeApplicationProductRequest,
   type NodeApplicationServerAddress,

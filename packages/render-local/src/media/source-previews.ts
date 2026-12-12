@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { isPicturePreviewRate, isWaveformPreviewResolution, mediaPictureExtent, mediaPreviewSampleRate, waveformPeaksPerBlock,
+import { filmstripSamplesPerBlock, isPicturePreviewRate, isWaveformPreviewResolution, mediaPictureExtent, mediaPreviewSampleRate, waveformPeaksPerBlock,
   type MediaSourcePreviewBlock, type MediaSourcePreviewRequest, type PicturePreviewRate, type ResolvedMedia } from "@hypit/media";
 import { addExactTemporalValues, compareExactTemporalValues, evaluateTemporalMap, exactTemporalRational, scaleExactTemporalValue,
   subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
@@ -10,7 +10,7 @@ import { pcmSampleIndex } from "./pcm-clock.js";
 import type { LocalMediaToolchainOptions } from "./toolchain.js";
 import { indexLocalVideoFrames, type LocalVideoFrameIndex } from "./video-frames.js";
 
-const sampleCount = 8;
+const sampleCount = filmstripSamplesPerBlock;
 const cacheBytes = 256 * 1024 * 1024;
 const sourceKeyPattern = /^[0-9a-f]{64}$/u;
 

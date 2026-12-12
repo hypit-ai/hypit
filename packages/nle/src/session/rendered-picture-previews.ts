@@ -1,10 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { HtmlFrameCapture, HtmlFrameExecutor, MeasureHtmlPictures } from "@hypit/picture-program/video";
-import { isPicturePreviewRate, type MediaResource } from "@hypit/media";
-import type { ProjectMediaPreviewResource } from "@hypit/media/asset/service";
+import { isPicturePreviewRate, type MediaSourcePreviewBlock, type PicturePreviewRate } from "@hypit/media";
 import { nleCompositionDuration, type NleComponentItem, type NleComposition, type NleProject } from "../index.js";
 import { NleCompilationCache, prepareNleCompilation, prepareNleComponentPicture, type PreparedNleCompilation } from "../delivery/index.js";
 import type { ProjectHost } from "@hypit/project";
@@ -12,13 +10,12 @@ import { addExactTemporalValues, compareExactTemporalValues, exactTemporalRation
   scaleExactTemporalValue, subtractExactTemporalValues,
   type ExactTemporalValue, type TemporalRange } from "@hypit/temporal/algebra";
 import { previewCanvasExtent } from "./programme.js";
-import type { NleStudioActionObservation, NleStudioRenderedPicturePreviewRequest } from "./protocol.js";
+import type { PreviewWireBlock } from "./preview-wire.js";
+import type { NleStudioRenderedPictureTarget } from "./protocol.js";
 import { studioFrameTime } from "./timeline-time.js";
 
 type OpenCapture = NonNullable<HtmlFrameExecutor["openCapture"]>;
-type Sample = { readonly slot: number; readonly frame: number; readonly block: ProjectMediaPreviewResource };
-type CachedFrame = { readonly token: string; readonly resource: MediaResource & { size: number } };
-type Action = { readonly abort: AbortController; observation: NleStudioActionObservation };
+type Sample = { readonly slot: number; readonly frame: number; readonly block: MediaSourcePreviewBlock };
 type Subject = { readonly composition: NleComposition; readonly item?: NleComponentItem };
 type PreparedPicture = {
   readonly region: { readonly width: number; readonly height: number };
@@ -34,12 +31,16 @@ type PicturePage = {
   closing?: Promise<void> | undefined;
 };
 
+export type RenderedPictureReadRequest = {
+  readonly target: NleStudioRenderedPictureTarget;
+  readonly version: string;
+  readonly samplesPerSecond: PicturePreviewRate;
+  readonly slot: number;
+};
+
 const cacheBudget = 128 * 1024 * 1024;
 const diskCacheBudget = 256 * 1024 * 1024;
 const diskSweepIntervalWrites = 48;
-const actionLimit = 24;
-const pendingLimit = 12;
-const maxPositions = 24;
 const pageSamples = 120;
 const pageLimit = 16;
 const openPageLimit = 3;
@@ -77,38 +78,27 @@ function sampleGrid(range: TemporalRange, rate: NleProject["editRate"], samplesP
   };
 }
 
-function sampleSlots(positions: readonly ExactTemporalValue[], range: TemporalRange, grid: SampleGrid): readonly Sample[] {
-  const result = new Map<number, Sample>();
-  for (const position of positions) {
-    if (compareExactTemporalValues(position, exactTemporalZero()) < 0) throw new Error("Picture preview positions must be non-negative.");
-    if (grid.count === 0 || compareExactTemporalValues(position, range.start) < 0
-      || compareExactTemporalValues(position, range.end) >= 0) continue;
-    const value = exactTemporalRational(subtractExactTemporalValues(position, range.start));
-    const slot = Number(value.numerator * grid.samplesPerSecond / value.denominator);
-    if (!result.has(slot)) result.set(slot, grid.sample(slot));
-  }
-  return [...result.values()];
-}
-
-/** The Product Session's bounded cache of rendered Picture samples. */
+/**
+ * Single-owner bounded cache (RAM + persistent disk) of rendered Component & Nested Composition Picture samples.
+ * Memory & disk hits return immediately in parallel; only cold headless-Chromium captures serialize on `#captureQueue`.
+ */
 export class RenderedPicturePreviews {
   readonly #compiled = new Map<string, PreparedPicture>();
+  readonly #preparing = new Map<string, Promise<PreparedPicture>>();
   readonly #pages = new Map<string, PicturePage>();
   readonly #compiledPages = new Map<string, { readonly program: PicturePage["program"]; readonly ordinals: PicturePage["ordinals"] }>();
-  readonly #cache = new Map<string, CachedFrame>();
-  readonly #resources = new Map<string, MediaResource>();
-  readonly #actions = new Map<string, Action>();
+  readonly #cache = new Map<string, Uint8Array>();
+  readonly #inFlightFrames = new Map<string, Promise<Uint8Array>>();
+  readonly #lifetime = new AbortController();
   #bytes = 0;
   #diskWritesSinceSweep = 0;
   #diskSweeping = false;
-  #directory: Promise<string> | undefined;
-  #queue = Promise.resolve();
+  #captureQueue: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly host: ProjectHost,
     private readonly document: string,
     private readonly openCapture: OpenCapture,
-    private readonly publish: (state: NleStudioActionObservation) => void,
     private readonly measurePictures?: MeasureHtmlPictures,
     private readonly compilationCache?: NleCompilationCache,
     private readonly persistentCacheDir?: string,
@@ -117,6 +107,22 @@ export class RenderedPicturePreviews {
   #persistentFramePath(key: string, ordinal: number): string | undefined {
     if (this.persistentCacheDir === undefined) return undefined;
     return join(this.persistentCacheDir, key.slice(0, 2), `${key}-${ordinal}.png`);
+  }
+
+  #rememberFrame(frameKey: string, bytes: Uint8Array): void {
+    const existing = this.#cache.get(frameKey);
+    if (existing !== undefined) {
+      this.#bytes -= existing.byteLength;
+      this.#cache.delete(frameKey);
+    }
+    this.#cache.set(frameKey, bytes);
+    this.#bytes += bytes.byteLength;
+    for (const [id, entry] of this.#cache) {
+      if (this.#bytes <= cacheBudget) break;
+      if (id === frameKey) continue;
+      this.#cache.delete(id);
+      this.#bytes -= entry.byteLength;
+    }
   }
 
   #scheduleDiskSweep(): void {
@@ -157,32 +163,66 @@ export class RenderedPicturePreviews {
     })();
   }
 
-  start(request: NleStudioRenderedPicturePreviewRequest, project: NleProject, subject: Subject,
-    validate: () => Promise<void>): NleStudioActionObservation {
-    if (request.positions.length === 0 || request.positions.length > maxPositions) {
-      throw new Error("Picture source preview requires one to 24 positions.");
+  async read(
+    request: RenderedPictureReadRequest,
+    project: NleProject,
+    subject: Subject,
+    validate: () => Promise<void>,
+    callerSignal: AbortSignal,
+  ): Promise<readonly PreviewWireBlock[]> {
+    if (!Number.isSafeInteger(request.slot) || request.slot < 0) {
+      throw new Error("Picture preview slot must be a non-negative integer.");
     }
-    const samplesPerSecond = request.samplesPerSecond ?? 2;
-    if (!isPicturePreviewRate(samplesPerSecond)) throw new Error("Picture preview requires a supported sampling rate.");
+    if (!isPicturePreviewRate(request.samplesPerSecond)) {
+      throw new Error("Picture preview requires a supported sampling rate.");
+    }
+    const signal = AbortSignal.any([this.#lifetime.signal, callerSignal, AbortSignal.timeout(60_000)]);
+    signal.throwIfAborted();
+    await validate();
     const { composition, item } = subject;
     const range = item === undefined
       ? { start: exactTemporalZero(), end: nleCompositionDuration(project, composition) }
       : { start: exactTemporalZero(), end: item.duration };
-    const grid = sampleGrid(range, project.editRate, BigInt(samplesPerSecond));
-    const samples = sampleSlots(request.positions, range, grid);
-    const uncovered = grid.count === 0 && request.positions.some(position =>
-      compareExactTemporalValues(position, range.start) >= 0 && compareExactTemporalValues(position, range.end) < 0);
-    const completed = [...this.#actions].filter(([, { observation }]) =>
-      observation.state !== "queued" && observation.state !== "running");
-    if (this.#actions.size - completed.length >= pendingLimit) throw new Error("Picture preview queue is full.");
-    for (const [handle] of completed.slice(0, Math.max(0, this.#actions.size - actionLimit + 1))) this.#actions.delete(handle);
-    const handle = randomUUID();
-    const observation = { handle, kind: request.kind, state: "queued", progress: 0 } as const;
-    const action = { observation, abort: new AbortController() };
-    this.#actions.set(handle, action);
-    this.publish(observation);
-    this.#queue = this.#queue.then(() => this.#run(action, project, subject, request.version, range, grid, samples, uncovered, validate));
-    return observation;
+    const grid = sampleGrid(range, project.editRate, BigInt(request.samplesPerSecond));
+    if (grid.count === 0) {
+      return compareExactTemporalValues(range.end, range.start) > 0 && request.slot === 0 ? [{ range }] : [];
+    }
+    if (request.slot >= grid.count) return [];
+    const sample = grid.sample(request.slot);
+    const compilation = await this.#getPrepared(request.version, project, subject, signal);
+    const bytes = await this.#readSample(compilation, project.editRate, request.version, grid, sample, signal);
+    await validate();
+    signal.throwIfAborted();
+    return [{
+      ...(compilation.constant ? { range } : sample.block),
+      displayAspectRatio: compilation.region.width / compilation.region.height,
+      mediaType: "image/png",
+      bytes,
+    }];
+  }
+
+  async #getPrepared(version: string, project: NleProject, subject: Subject, signal: AbortSignal): Promise<PreparedPicture> {
+    const cached = this.#compiled.get(version);
+    if (cached !== undefined) {
+      this.#compiled.delete(version);
+      this.#compiled.set(version, cached);
+      return cached;
+    }
+    let pending = this.#preparing.get(version);
+    if (pending === undefined) {
+      pending = this.#prepare(project, subject, this.#lifetime.signal).then(prepared => {
+        this.#compiled.delete(version);
+        this.#compiled.set(version, prepared);
+        if (this.#compiled.size > 16) this.#compiled.delete(this.#compiled.keys().next().value!);
+        return prepared;
+      }).finally(() => {
+        if (this.#preparing.get(version) === pending) this.#preparing.delete(version);
+      });
+      this.#preparing.set(version, pending);
+    }
+    const result = await pending;
+    signal.throwIfAborted();
+    return result;
   }
 
   async #prepare(project: NleProject, { composition, item }: Subject, signal: AbortSignal): Promise<PreparedPicture> {
@@ -217,121 +257,95 @@ export class RenderedPicturePreviews {
     return createHash("sha256").update(JSON.stringify([program, versions])).digest("hex");
   }
 
-  async #captureSamples(compilation: PreparedPicture, rate: NleProject["editRate"], version: string,
-    grid: SampleGrid, samples: readonly Sample[], signal: AbortSignal): Promise<ReadonlyMap<number, CachedFrame>> {
-    const groups = new Map<number, Sample[]>();
-    for (const sample of samples) {
-      const first = compilation.constant ? 0 : Math.floor(sample.slot / pageSamples) * pageSamples;
-      const group = groups.get(first) ?? [];
-      group.push(sample);
-      groups.set(first, group);
+  async #readSample(
+    compilation: PreparedPicture,
+    rate: NleProject["editRate"],
+    version: string,
+    grid: SampleGrid,
+    sample: Sample,
+    signal: AbortSignal,
+  ): Promise<Uint8Array> {
+    signal.throwIfAborted();
+    const first = compilation.constant ? 0 : Math.floor(sample.slot / pageSamples) * pageSamples;
+    const requestKey = `${version}:${compilation.constant ? "constant" : grid.samplesPerSecond}:${first}`;
+    let compiled = this.#compiledPages.get(requestKey);
+    if (compiled === undefined) {
+      const count = compilation.constant ? 1 : Math.min(pageSamples, grid.count - first);
+      const firstFrame = compilation.constant ? grid.firstFrame : undefined;
+      const frames = firstFrame === undefined
+        ? [...new Set(Array.from({ length: count }, (_, index) => grid.sample(first + index).frame))]
+        : [firstFrame];
+      const canvas = { ...previewCanvasExtent(compilation.region, 320), background: "transparent" };
+      compiled = {
+        program: compilation.compilePicture({ frameRate: rate, canvas, frames }),
+        ordinals: new Map(frames.map((frame, index) => [frame, index])),
+      };
     }
-    const results = new Map<number, CachedFrame>();
-    for (const [first, wanted] of groups) {
-      signal.throwIfAborted();
-      const requestKey = `${version}:${compilation.constant ? "constant" : grid.samplesPerSecond}:${first}`;
-      let compiled = this.#compiledPages.get(requestKey);
-      if (compiled === undefined) {
-        const count = compilation.constant ? 1 : Math.min(pageSamples, grid.count - first);
-        // A still can use any valid frame inside the placement. Reuse the same sample at every sampling rate.
-        const firstFrame = compilation.constant ? grid.firstFrame : undefined;
-        const frames = firstFrame === undefined
-          ? [...new Set(Array.from({ length: count }, (_, index) => grid.sample(first + index).frame))]
-          : [firstFrame];
-        const canvas = { ...previewCanvasExtent(compilation.region, 320), background: "transparent" };
-        compiled = { program: compilation.compilePicture({ frameRate: rate, canvas, frames }),
-          ordinals: new Map(frames.map((frame, index) => [frame, index])) };
-      }
-      this.#compiledPages.delete(requestKey);
-      this.#compiledPages.set(requestKey, compiled);
-      if (this.#compiledPages.size > 24) this.#compiledPages.delete(this.#compiledPages.keys().next().value!);
+    this.#compiledPages.delete(requestKey);
+    this.#compiledPages.set(requestKey, compiled);
+    if (this.#compiledPages.size > 32) this.#compiledPages.delete(this.#compiledPages.keys().next().value!);
 
-      const key = await this.#pageFingerprint(compiled.program);
-      const ordinals = wanted.map(sample => compilation.constant ? 0 : compiled.ordinals.get(sample.frame)!);
-      const available = new Map<number, CachedFrame>();
-      const missing: number[] = [];
-      for (const ordinal of new Set(ordinals)) {
-        const frameKey = `${key}:${ordinal}`;
-        const cached = this.#cache.get(frameKey);
-        if (cached !== undefined) {
-          this.#cache.delete(frameKey);
-          this.#cache.set(frameKey, cached);
-          available.set(ordinal, cached);
-          continue;
-        }
-        // Check content-addressed persistent disk cache before spawning or invoking headless Chromium.
-        const diskPath = this.#persistentFramePath(key, ordinal);
-        if (diskPath !== undefined) {
-          const info = await stat(diskPath).catch(() => undefined);
-          if (info !== undefined && info.isFile() && info.size > 0) {
-            const token = randomUUID();
-            const resource = { address: diskPath, size: info.size, mediaType: "image/png" };
-            const hit = { token, resource };
-            this.#cache.set(frameKey, hit);
-            this.#resources.set(token, resource);
-            this.#bytes += info.size;
-            available.set(ordinal, hit);
-            continue;
-          }
-        }
-        missing.push(ordinal);
+    const key = await this.#pageFingerprint(compiled.program);
+    const ordinal = compilation.constant ? 0 : compiled.ordinals.get(sample.frame)!;
+    const frameKey = `${key}:${ordinal}`;
+
+    // 1. RAM cache fast path (zero queuing, zero disk I/O).
+    const cached = this.#cache.get(frameKey);
+    if (cached !== undefined) {
+      this.#cache.delete(frameKey);
+      this.#cache.set(frameKey, cached);
+      return cached;
+    }
+
+    // 2. Persistent disk cache fast path (zero queuing, zero headless Chromium).
+    const diskPath = this.#persistentFramePath(key, ordinal);
+    if (diskPath !== undefined) {
+      const bytes = await readFile(diskPath).catch(() => undefined);
+      if (bytes !== undefined && bytes.byteLength > 0) {
+        const now = new Date();
+        void utimes(diskPath, now, now).catch(() => undefined);
+        this.#rememberFrame(frameKey, bytes);
+        return bytes;
       }
-      if (missing.length > 0) {
-        const images = await this.#capturePage(key, compiled, missing, signal);
-        if (await this.#pageFingerprint(compiled.program) !== key) {
+    }
+
+    // 3. Cold miss: deduplicate concurrent requests and serialize Chromium capture.
+    let pending = this.#inFlightFrames.get(frameKey);
+    if (pending === undefined) {
+      const runCapture = async (): Promise<Uint8Array> => {
+        const hitAgain = this.#cache.get(frameKey);
+        if (hitAgain !== undefined) return hitAgain;
+        const images = await this.#capturePage(key, compiled!, [ordinal], this.#lifetime.signal);
+        if (await this.#pageFingerprint(compiled!.program) !== key) {
           throw new Error("A Picture resource changed during sampling.");
         }
-        let ephemeralDir: string | undefined;
-        if (this.persistentCacheDir === undefined) {
-          let dirPromise = this.#directory;
-          if (dirPromise === undefined) {
-            dirPromise = mkdtemp(join(tmpdir(), "hypit-picture-preview-")).catch(error => {
-              if (this.#directory === dirPromise) this.#directory = undefined;
-              throw error;
-            });
-            this.#directory = dirPromise;
+        const bytes = images[0]!;
+        if (diskPath !== undefined) {
+          await mkdir(dirname(diskPath), { recursive: true });
+          const tempPath = `${diskPath}.tmp-${randomUUID()}`;
+          try {
+            await writeFile(tempPath, bytes, { signal: this.#lifetime.signal });
+            await rename(tempPath, diskPath);
+          } catch (error) {
+            await rm(tempPath, { force: true }).catch(() => undefined);
+            throw error;
           }
-          ephemeralDir = await dirPromise;
+          this.#diskWritesSinceSweep += 1;
+          this.#scheduleDiskSweep();
         }
-        for (const [index, ordinal] of missing.entries()) {
-          signal.throwIfAborted();
-          const bytes = images[index]!;
-          const token = randomUUID();
-          const persistentPath = this.#persistentFramePath(key, ordinal);
-          let address: string;
-          if (persistentPath !== undefined) {
-            await mkdir(dirname(persistentPath), { recursive: true });
-            const tempPath = `${persistentPath}.tmp-${token}`;
-            try {
-              await writeFile(tempPath, bytes, { signal });
-              await rename(tempPath, persistentPath);
-            } catch (error) {
-              await rm(tempPath, { force: true }).catch(() => undefined);
-              throw error;
-            }
-            address = persistentPath;
-            this.#diskWritesSinceSweep += 1;
-          } else {
-            address = join(ephemeralDir!, token + ".png");
-            try {
-              await writeFile(address, bytes, { signal });
-            } catch (error) {
-              await rm(address, { force: true }).catch(() => undefined);
-              throw error;
-            }
-          }
-          const resource = { address, size: bytes.byteLength, mediaType: "image/png" };
-          const cached = { token, resource };
-          this.#cache.set(`${key}:${ordinal}`, cached);
-          this.#resources.set(token, resource);
-          this.#bytes += bytes.byteLength;
-          available.set(ordinal, cached);
-        }
-        this.#scheduleDiskSweep();
-      }
-      for (const [index, sample] of wanted.entries()) results.set(sample.slot, available.get(ordinals[index]!)!);
+        this.#rememberFrame(frameKey, bytes);
+        return bytes;
+      };
+      const queued = this.#captureQueue.then(runCapture, runCapture);
+      this.#captureQueue = queued.then(() => undefined, () => undefined);
+      pending = queued.finally(() => {
+        if (this.#inFlightFrames.get(frameKey) === pending) this.#inFlightFrames.delete(frameKey);
+      });
+      this.#inFlightFrames.set(frameKey, pending);
     }
-    return results;
+    const result = await pending;
+    signal.throwIfAborted();
+    return result;
   }
 
   async #capturePage(key: string, compiled: Pick<PicturePage, "program" | "ordinals">,
@@ -352,7 +366,6 @@ export class RenderedPicturePreviews {
         await page.closing?.catch(() => undefined);
         page.closing = undefined;
         signal.throwIfAborted();
-        // Cancel opening with this Action. The resulting page can serve other Actions.
         const opening = new AbortController();
         const abort = () => opening.abort(signal.reason);
         signal.addEventListener("abort", abort, { once: true });
@@ -369,73 +382,16 @@ export class RenderedPicturePreviews {
     }
   }
 
-  async #run(action: Action, project: NleProject, subject: Subject, version: string, range: TemporalRange,
-    grid: SampleGrid, samples: readonly Sample[], uncovered: boolean, validate: () => Promise<void>): Promise<void> {
-    const { handle } = action.observation;
-    const kind = "picture.source-preview";
-    const update = (observation: NleStudioActionObservation) => {
-      action.observation = observation;
-      this.publish(observation);
-    };
-    const signal = AbortSignal.any([action.abort.signal, AbortSignal.timeout(60_000)]);
-    try {
-      signal.throwIfAborted();
-      update({ handle, kind, state: "running", progress: 0 });
-      await validate();
-      const blocks: ProjectMediaPreviewResource[] = uncovered ? [{ range }] : [];
-      if (samples.length > 0) {
-        const compilation = this.#compiled.get(version) ?? await this.#prepare(project, subject, signal);
-        this.#compiled.delete(version);
-        this.#compiled.set(version, compilation);
-        if (this.#compiled.size > 4) this.#compiled.delete(this.#compiled.keys().next().value!);
-        const batch = compilation.constant ? samples.slice(0, 1) : samples;
-        const images = await this.#captureSamples(compilation, project.editRate, version, grid, batch, signal);
-        await validate();
-        for (const sample of batch) {
-          const { token } = images.get(sample.slot)!;
-          blocks.push({ ...(compilation.constant ? { range } : sample.block), resource: `api/resources/${token}`,
-            displayAspectRatio: compilation.region.width / compilation.region.height });
-        }
-      }
-      signal.throwIfAborted();
-      update({ handle, kind, state: "complete", progress: 1, result: { blocks } });
-    } catch (error) {
-      update(action.abort.signal.aborted ? { handle, kind, state: "cancelled", progress: 0 }
-        : { handle, kind, state: "failed", progress: 0, diagnostic: error instanceof Error ? error.message : String(error) });
-    } finally {
-      // Keep the freshly returned blocks readable. A batch at this output size fits within the byte budget.
-      for (const [id, entry] of this.#cache) {
-        if (this.#bytes <= cacheBudget) break;
-        this.#cache.delete(id);
-        this.#resources.delete(entry.token);
-        this.#bytes -= entry.resource.size;
-        // Preserve persistent disk-backed cache entries across evictions; only delete ephemeral temp files.
-        if (this.persistentCacheDir === undefined) {
-          await rm(entry.resource.address, { force: true }).catch(() => undefined);
-        }
-      }
-    }
-  }
-
-  observe(handle: string): NleStudioActionObservation | undefined { return this.#actions.get(handle)?.observation; }
-  resource(token: string): MediaResource | undefined { return this.#resources.get(token); }
-  cancel(handle: string): NleStudioActionObservation | undefined {
-    const action = this.#actions.get(handle);
-    action?.abort.abort();
-    return action?.observation;
-  }
-
   async close(): Promise<void> {
-    for (const action of this.#actions.values()) action.abort.abort();
-    await this.#queue;
+    this.#lifetime.abort();
+    await this.#captureQueue.catch(() => undefined);
     await Promise.allSettled([...this.#pages.values()].map(page => this.#closePage(page)));
-    const directory = await this.#directory?.catch(() => undefined);
-    if (directory !== undefined) await rm(directory, { recursive: true, force: true });
-    this.#resources.clear();
     this.#cache.clear();
+    this.#inFlightFrames.clear();
+    this.#preparing.clear();
     this.#compiled.clear();
     this.#compiledPages.clear();
     this.#pages.clear();
-    this.#actions.clear();
+    this.#bytes = 0;
   }
 }

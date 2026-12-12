@@ -1,9 +1,10 @@
-import { mediaPreviewSampleRate, waveformPeaksPerBlock, type MediaAudioPeaks, type MediaSourcePreviewRequest } from "@hypit/media";
+import { filmstripSamplesPerBlock, mediaPreviewSampleRate, waveformPeaksPerBlock, type MediaAudioPeaks, type MediaSourcePreviewRequest } from "@hypit/media";
 import type { ProjectMediaPreviewResource } from "@hypit/media/asset/service";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
-import type { NleStudioActionRequest, NleStudioRenderedPictureTarget } from "@hypit/nle/session/protocol";
-import { resolveStudioUrl, runAction } from "./api.js";
+import type { NleStudioRenderedPictureTarget } from "@hypit/nle/session/protocol";
+import { decodePreviewBlocks, type PreviewWireBlock } from "@hypit/nle/session/shared";
+import { resolveProjectPreviewUrl } from "./api.js";
 
 export const mediaSeconds = (time: ExactTemporalValue): number => Number(time.ticks) * time.timeBase.numerator / time.timeBase.denominator;
 export const sampleTime = (seconds: number): ExactTemporalValue => ({ ticks: String(Math.round(seconds * 1_000_000)),
@@ -47,8 +48,8 @@ type Request = PreviewSource & { readonly key: string; readonly selection: Selec
 type Demand = Request & { readonly attempted: Set<number> };
 type Lane = "media" | "rendered-picture" | "rendered-audio";
 type Job = { readonly lane: Lane; readonly priority: number; readonly request: Request };
-const laneLimits = { media: 4, "rendered-picture": 2, "rendered-audio": 2 };
-const maxConcurrentJobs = 6;
+const laneLimits = { media: 16, "rendered-picture": 6, "rendered-audio": 8 };
+const maxConcurrentJobs = 20;
 const maxCacheBytes = 256 * 1024 * 1024;
 const maxCacheKeys = 2048;
 const empty: readonly SourcePreviewBlock[] = [];
@@ -137,11 +138,49 @@ function trim(): void {
   }
 }
 
-async function loadResource(resource: string, waveform: boolean, signal: AbortSignal): Promise<Pick<SourcePreviewBlock, "image" | "envelope">> {
-  const response = await fetch(resolveStudioUrl(resource), { signal });
-  if (!response.ok) throw new Error("Source preview resource is unavailable.");
-  if (waveform) return { envelope: await response.json() as MediaAudioPeaks };
-  const blob = await response.blob();
+const utf8Decoder = new TextDecoder();
+
+type InFlightUrlFetch = {
+  readonly controller: AbortController;
+  readonly promise: Promise<readonly SourcePreviewBlock[]>;
+  subscribers: number;
+};
+
+const inFlightUrls = new Map<string, InFlightUrlFetch>();
+
+function filmstripBlockIndex(position: ExactTemporalValue, samplesPerSecond: number): number {
+  const ticks = BigInt(position.ticks);
+  if (ticks <= 0n) return 0;
+  return Number((ticks * BigInt(position.timeBase.numerator) * BigInt(samplesPerSecond))
+    / (BigInt(position.timeBase.denominator) * BigInt(filmstripSamplesPerBlock)));
+}
+
+function pictureSlotIndex(position: ExactTemporalValue, samplesPerSecond: number): number {
+  const ticks = BigInt(position.ticks);
+  if (ticks <= 0n) return 0;
+  return Number((ticks * BigInt(position.timeBase.numerator) * BigInt(samplesPerSecond))
+    / BigInt(position.timeBase.denominator));
+}
+
+async function decodeWireBlock(
+  block: PreviewWireBlock,
+  waveform: boolean,
+  signal: AbortSignal,
+): Promise<SourcePreviewBlock> {
+  const { bytes, mediaType, ...meta } = block;
+  const tileBySeconds = meta.atlas === undefined ? undefined
+    : new Map(meta.atlas.samples.map(sample => [mediaSeconds(sample.at), sample.tile] as const));
+  const base: SourcePreviewBlock = {
+    ...meta,
+    ...(tileBySeconds === undefined ? {} : { tileBySeconds }),
+    start: meta.range === undefined ? -Infinity : mediaSeconds(meta.range.start),
+    end: meta.range === undefined ? Infinity : mediaSeconds(meta.range.end),
+  };
+  if (bytes === undefined) return base;
+  if (waveform) {
+    return { ...base, envelope: JSON.parse(utf8Decoder.decode(bytes)) as MediaAudioPeaks };
+  }
+  const blob = new Blob([bytes as BlobPart], { type: mediaType ?? "image/png" });
   signal.throwIfAborted();
   if (typeof createImageBitmap === "function") {
     try {
@@ -150,7 +189,7 @@ async function loadResource(resource: string, waveform: boolean, signal: AbortSi
         image.close();
         signal.throwIfAborted();
       }
-      return { image };
+      return { ...base, image };
     } catch (error) {
       if (signal.aborted) throw error;
       // Fall through to HTMLImageElement for formats unsupported by createImageBitmap (e.g. SVG).
@@ -161,8 +200,126 @@ async function loadResource(resource: string, waveform: boolean, signal: AbortSi
     const image = new Image();
     image.src = url;
     await image.decode();
-    return { image };
+    return { ...base, image };
   } finally { URL.revokeObjectURL(url); }
+}
+
+/**
+ * Single-hop immutable GET fetch with refcounted in-flight URL deduplication.
+ * Media Bin and Timeline requesting the same canonical block share one request and one HTTP Disk Cache entry.
+ */
+async function fetchPreviewUrl(url: string, waveform: boolean, signal: AbortSignal): Promise<readonly SourcePreviewBlock[]> {
+  signal.throwIfAborted();
+  let entry = inFlightUrls.get(url);
+  if (entry === undefined) {
+    const controller = new AbortController();
+    const promise = (async () => {
+      const response = await fetch(url, { signal: controller.signal });
+      if (response.status === 409) return [];
+      if (!response.ok) throw new Error(`Source preview request failed (${response.status}).`);
+      const wireBlocks = decodePreviewBlocks(new Uint8Array(await response.arrayBuffer()));
+      controller.signal.throwIfAborted();
+      return await Promise.all(wireBlocks.map(block => decodeWireBlock(block, waveform, controller.signal)));
+    })().finally(() => {
+      if (inFlightUrls.get(url) === entry) inFlightUrls.delete(url);
+    });
+    entry = { controller, promise, subscribers: 0 };
+    inFlightUrls.set(url, entry);
+  }
+  entry.subscribers += 1;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    entry!.subscribers -= 1;
+    if (entry!.subscribers <= 0) entry!.controller.abort();
+  };
+  const onAbort = () => release();
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    const blocks = await new Promise<readonly SourcePreviewBlock[]>((resolve, reject) => {
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const abortReject = () => reject(signal.reason);
+      signal.addEventListener("abort", abortReject, { once: true });
+      entry!.promise.then(
+        value => { signal.removeEventListener("abort", abortReject); resolve(value); },
+        error => { signal.removeEventListener("abort", abortReject); reject(error); },
+      );
+    });
+    signal.throwIfAborted();
+    return blocks;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    release();
+  }
+}
+
+function previewUrlsForSelection(
+  source: PreviewSource,
+  selection: Selection,
+): readonly string[] {
+  const urls: string[] = [];
+  if (source.target !== undefined) {
+    if (selection.preset === "filmstrip") {
+      const sps = selection.samplesPerSecond ?? 2;
+      const slots = new Set<number>();
+      for (const position of selection.positions) slots.add(pictureSlotIndex(position, sps));
+      for (const slot of slots) {
+        const params = new URLSearchParams();
+        params.set("kind", "picture");
+        params.set("target", source.target.kind);
+        params.set("comp", source.target.composition);
+        if (source.target.kind === "component") params.set("item", source.target.item);
+        params.set("v", source.version);
+        params.set("sps", String(sps));
+        params.set("slot", String(slot));
+        urls.push(resolveProjectPreviewUrl(params));
+      }
+      return urls;
+    }
+    if (source.target.kind !== "composition") return urls;
+    for (const block of new Set(selection.blocks)) {
+      const params = new URLSearchParams();
+      params.set("kind", "audio");
+      params.set("comp", source.target.composition);
+      params.set("v", source.version);
+      params.set("spp", String(selection.samplesPerPeak));
+      params.set("block", String(block));
+      urls.push(resolveProjectPreviewUrl(params));
+    }
+    return urls;
+  }
+  if (source.media === undefined) return urls;
+  if (selection.preset === "filmstrip") {
+    const sps = selection.samplesPerSecond ?? 2;
+    const blocks = new Set<number>();
+    for (const position of selection.positions) blocks.add(filmstripBlockIndex(position, sps));
+    for (const block of blocks) {
+      const params = new URLSearchParams();
+      params.set("kind", "media");
+      params.set("preset", "filmstrip");
+      params.set("media", source.media);
+      if (source.version !== undefined) params.set("v", source.version);
+      params.set("sps", String(sps));
+      params.set("block", String(block));
+      urls.push(resolveProjectPreviewUrl(params));
+    }
+    return urls;
+  }
+  for (const block of new Set(selection.blocks)) {
+    const params = new URLSearchParams();
+    params.set("kind", "media");
+    params.set("preset", "waveform");
+    params.set("media", source.media);
+    if (source.version !== undefined) params.set("v", source.version);
+    params.set("spp", String(selection.samplesPerPeak));
+    params.set("block", String(block));
+    urls.push(resolveProjectPreviewUrl(params));
+  }
+  return urls;
 }
 
 function merge(previous: Selection | undefined, next: Selection): Selection {
@@ -191,39 +348,54 @@ function missing(selection: Selection, current: readonly SourcePreviewBlock[]): 
 async function load({ key, media, generation, target, version, selection }: Request, signal: AbortSignal): Promise<void> {
   const needed = missing(selection, cache.get(key) ?? empty);
   if (needed === undefined) return;
-  let request: NleStudioActionRequest;
-  if (target !== undefined) {
-    if (needed.preset === "filmstrip") {
-      request = { kind: "picture.source-preview", target, version, positions: needed.positions,
-        ...(needed.samplesPerSecond === undefined ? {} : { samplesPerSecond: needed.samplesPerSecond }) };
-    } else {
-      if (target.kind !== "composition") return;
-      request = { kind: "audio.source-preview", target, version,
-        samplesPerPeak: needed.samplesPerPeak, blocks: needed.blocks };
-    }
-  } else {
-    if (media === undefined || generation === undefined) return;
-    request = { kind: "media.source-preview", media, expectedMediaGeneration: generation, ...needed };
-  }
-  const action = await runAction(request, signal);
-  signal.throwIfAborted();
-  if (action.state === "failed") throw new Error(action.diagnostic);
-  if (action.state !== "complete" || !("blocks" in action.result) || !action.result.blocks?.length) return;
+  if (target === undefined && (media === undefined || generation === undefined)) return;
+  const source: PreviewSource = target !== undefined ? { target, version } : { media, generation, version };
   const waveform = needed.preset === "waveform";
+  // For an uncached rendered picture with multiple requested slots, probe the first slot first:
+  // constant components return a single full-range block that covers every remaining slot.
+  if (target !== undefined && !waveform && needed.positions.length > 1 && (cache.get(key)?.length ?? 0) === 0) {
+    const firstUrl = previewUrlsForSelection(source, { ...needed, positions: [needed.positions[0]!] })[0];
+    if (firstUrl !== undefined) {
+      try {
+        const firstBlocks = await fetchPreviewUrl(firstUrl, false, signal);
+        if (firstBlocks.length > 0 && !signal.aborted) publishPreviewBlocks(key, firstBlocks);
+      } catch (error) {
+        if (!signal.aborted) console.warn("Source preview resource could not be read.", error);
+      }
+      if (signal.aborted) return;
+      const remaining = missing(needed, cache.get(key) ?? empty);
+      if (remaining === undefined) return;
+      const restUrls = previewUrlsForSelection(source, remaining);
+      if (restUrls.length === 0) return;
+      const decoded: SourcePreviewBlock[] = [];
+      const publish = () => { if (!signal.aborted) publishPreviewBlocks(key, decoded.splice(0)); };
+      await Promise.all(restUrls.map(async url => {
+        try {
+          const blocks = await fetchPreviewUrl(url, false, signal);
+          if (blocks.length === 0) return;
+          decoded.push(...blocks);
+          if (decoded.length === blocks.length) queueMicrotask(publish);
+        } catch (error) {
+          if (!signal.aborted) console.warn("Source preview resource could not be read.", error);
+        }
+      }));
+      publish();
+      return;
+    }
+  }
+  const urls = previewUrlsForSelection(source, needed);
+  if (urls.length === 0) return;
   const decoded: SourcePreviewBlock[] = [];
   const publish = () => { if (!signal.aborted) publishPreviewBlocks(key, decoded.splice(0)); };
-  await Promise.all(action.result.blocks.map(async ({ resource, ...block }) => {
+  await Promise.all(urls.map(async url => {
     try {
-      const tileBySeconds = block.atlas === undefined ? undefined
-        : new Map(block.atlas.samples.map(sample => [mediaSeconds(sample.at), sample.tile] as const));
-      decoded.push({ ...block,
-        ...(tileBySeconds === undefined ? {} : { tileBySeconds }),
-        start: block.range === undefined ? -Infinity : mediaSeconds(block.range.start),
-        end: block.range === undefined ? Infinity : mediaSeconds(block.range.end),
-        ...(resource === undefined ? {} : await loadResource(resource, waveform, signal)),
-      });
-      if (decoded.length === 1) queueMicrotask(publish);
-    } catch (error) { if (!signal.aborted) console.warn("Source preview resource could not be read.", error); }
+      const blocks = await fetchPreviewUrl(url, waveform, signal);
+      if (blocks.length === 0) return;
+      decoded.push(...blocks);
+      if (decoded.length === blocks.length) queueMicrotask(publish);
+    } catch (error) {
+      if (!signal.aborted) console.warn("Source preview resource could not be read.", error);
+    }
   }));
   publish();
 }
@@ -398,8 +570,8 @@ function pump(): void {
     const needed = missing(pending, blocks);
     if (needed === undefined) continue;
     const limited = needed.preset === "filmstrip"
-      ? { ...needed, positions: needed.positions.slice(0, entry.lane === "rendered-picture" ? 24 : 48) }
-      : { ...needed, blocks: needed.blocks.slice(0, 64) };
+      ? { ...needed, positions: needed.positions.slice(0, entry.lane === "rendered-picture" ? 8 : 16) }
+      : { ...needed, blocks: needed.blocks.slice(0, 16) };
     const positions = requested(limited);
     for (const position of positions) entry.attempted.add(position);
     const controller = new AbortController();
@@ -466,7 +638,7 @@ export function useSourcePreview(source: PreviewSource, selection: Selection | u
     const demands = demandsByJob.get(job) ?? new Map<symbol, Demand>();
     const owner = Symbol();
     const attempted = new Set<number>();
-    demands.set(owner, target === undefined ? { key, media, generation, selection, priority, attempted }
+    demands.set(owner, target === undefined ? { key, media, generation, version, selection, priority, attempted }
       : { key, target, version, selection, priority, attempted });
     demandsByJob.set(job, demands);
     schedulePump();

@@ -29,7 +29,7 @@ import type {
   NleProcessScope,
   PackageSymbol,
 } from "../index.js";
-import type { ProjectMediaLibrarySnapshot, ProjectMediaViewRequest, ProjectMediaViewResult } from "@hypit/media/asset/service";
+import type { ProjectMediaLibrarySnapshot } from "@hypit/media/asset/service";
 import type { ExactTemporalValue, TemporalMap, TemporalRange, TemporalRate } from "@hypit/temporal/algebra";
 import type { NleStudioPreviewTier } from "./programme-transport.js";
 
@@ -981,35 +981,45 @@ export type NleStudioInspectRequest =
   | { readonly mode: "at"; readonly composition?: string; readonly at: ExactTemporalValue }
   | { readonly mode: "catalog"; readonly composition?: string };
 
-export type NleStudioMediaActionRequest = ProjectMediaViewRequest;
-
-export type NleStudioRenderedPicturePreviewRequest = {
-  readonly kind: "picture.source-preview";
-  readonly target: NleStudioRenderedPictureTarget;
-  readonly version: string;
-  readonly positions: readonly ExactTemporalValue[];
-  readonly samplesPerSecond?: PicturePreviewRate;
-};
-
-export type NleStudioRenderedAudioPreviewRequest = NleStudioRenderedAudioSource & {
-  readonly kind: "audio.source-preview";
-  readonly samplesPerPeak: number;
-  readonly blocks: readonly number[];
-};
-
-export type NleStudioActionRequest =
-  | NleStudioMediaActionRequest
-  | NleStudioRenderedPicturePreviewRequest
-  | NleStudioRenderedAudioPreviewRequest
+export type NleStudioSourcePreviewRequest =
   | {
-      readonly kind: "delivery";
-      readonly expectedProjectRevision: number;
-      readonly destination: string;
-      readonly profile: HtmlDeliveryProfile;
-      readonly composition?: string;
-      readonly range?: TemporalRange;
-      readonly renderer?: HtmlVideoRenderer;
+      readonly kind: "media.filmstrip";
+      readonly media: string;
+      readonly version?: string;
+      readonly samplesPerSecond: PicturePreviewRate;
+      readonly block: number;
+    }
+  | {
+      readonly kind: "media.waveform";
+      readonly media: string;
+      readonly version?: string;
+      readonly samplesPerPeak: number;
+      readonly block: number;
+    }
+  | {
+      readonly kind: "picture.slot";
+      readonly target: NleStudioRenderedPictureTarget;
+      readonly version: string;
+      readonly samplesPerSecond: PicturePreviewRate;
+      readonly slot: number;
+    }
+  | {
+      readonly kind: "audio.block";
+      readonly target: { readonly kind: "composition"; readonly composition: string };
+      readonly version: string;
+      readonly samplesPerPeak: number;
+      readonly block: number;
     };
+
+export type NleStudioActionRequest = {
+  readonly kind: "delivery";
+  readonly expectedProjectRevision: number;
+  readonly destination: string;
+  readonly profile: HtmlDeliveryProfile;
+  readonly composition?: string;
+  readonly range?: TemporalRange;
+  readonly renderer?: HtmlVideoRenderer;
+};
 
 export type NleStudioActionKind = NleStudioActionRequest["kind"];
 type NleStudioDeliveryProgress = { readonly phase: "prepare" } | HtmlVideoExecutionProgress;
@@ -1031,22 +1041,12 @@ export type NleStudioDeliveryActionObservation = { readonly handle: string; read
   | { readonly state: "failed"; readonly diagnostic: string }
   | { readonly state: "cancelled" }
 );
-type NleStudioDerivedActionObservation = {
-  readonly handle: string;
-  readonly kind: Exclude<NleStudioActionKind, "delivery">;
-  readonly progress: number;
-} & (
-  | { readonly state: "queued" | "running" }
-  | { readonly state: "complete"; readonly result: ProjectMediaViewResult & { readonly frameCount?: number } }
-  | { readonly state: "failed"; readonly diagnostic: string }
-  | { readonly state: "cancelled" }
-);
-export type NleStudioActionObservation = NleStudioDeliveryActionObservation | NleStudioDerivedActionObservation;
+export type NleStudioActionObservation = NleStudioDeliveryActionObservation;
 
 export type NleStudioActionEvent = {
   readonly scope: "action";
   readonly kind: NleStudioActionKind;
-  readonly action: Pick<NleStudioActionObservation, "handle" | "state"> & { readonly progress?: number | NleStudioDeliveryProgress };
+  readonly action: Pick<NleStudioActionObservation, "handle" | "state"> & { readonly progress?: NleStudioDeliveryProgress };
 };
 
 export type NleStudioSegmentCacheEvent = {

@@ -19,9 +19,6 @@ import type {
 } from "@hypit/nle/session/protocol";
 import type { NleStudioPreviewTier } from "@hypit/nle/session/shared";
 
-const recentActionCompletions = new Set<string>();
-const actionWaiters = new Map<string, () => void>();
-let actionEventConnection = 0;
 let studioApiBase = "";
 let studioSurfaceId: string | undefined;
 
@@ -48,6 +45,15 @@ export function studioProjectId(): string | undefined {
     if (fromRoute?.[1] !== undefined) return decodeURIComponent(fromRoute[1]);
   }
   return undefined;
+}
+
+/** Stable project-scoped URL for content-addressed immutable preview GETs (falls back to session-relative). */
+export function resolveProjectPreviewUrl(params: URLSearchParams): string {
+  const projectId = studioProjectId();
+  const base = projectId === undefined
+    ? resolveStudioUrl("api/previews")
+    : `/api/projects/${encodeURIComponent(projectId)}/previews`;
+  return `${base}?${params.toString()}`;
 }
 
 export type StudioGlobalLibraryLocalizedText = string | Readonly<Record<string, string>>;
@@ -328,13 +334,10 @@ export function connectStudioEvents(input: {
 
   source.addEventListener("ready", () => {
     clearDisconnectTimer();
-    actionEventConnection += 1;
-    for (const check of actionWaiters.values()) check();
     input.ready();
   });
   source.addEventListener("error", () => {
     if (closed) return;
-    actionEventConnection += 1;
     if (source.readyState === EventSource.CLOSED) {
       notifySessionExpired();
     } else {
@@ -344,12 +347,6 @@ export function connectStudioEvents(input: {
   source.addEventListener("change", (message) => {
     try {
       const event = JSON.parse(message.data) as NleStudioEvent;
-      if (event.scope === "action" && event.action.state !== "queued" && event.action.state !== "running") {
-        const { handle } = event.action;
-        recentActionCompletions.add(handle);
-        if (recentActionCompletions.size > 64) recentActionCompletions.delete(recentActionCompletions.values().next().value!);
-        actionWaiters.get(handle)?.();
-      }
       input.change(event);
     } catch (error) {
       input.invalid(error instanceof Error ? error : new Error(String(error)));
@@ -615,56 +612,6 @@ export function startAction(value: NleStudioActionRequest): Promise<NleStudioAct
 
 export async function readAction(handle: string): Promise<NleStudioActionObservation> {
   return request(`api/actions/${encodeURIComponent(handle)}`);
-}
-
-export async function runAction(request: NleStudioActionRequest, signal?: AbortSignal): Promise<NleStudioActionObservation> {
-  signal?.throwIfAborted();
-  const connection = actionEventConnection;
-  // Receive the handle even if the caller leaves while POST is in flight, so the Action can be cancelled.
-  const initial = await startAction(request);
-  if (signal?.aborted) {
-    if (initial.state === "queued" || initial.state === "running") await cancelAction(initial.handle).catch(() => undefined);
-    signal.throwIfAborted();
-  }
-  if (initial.state !== "queued" && initial.state !== "running") return initial;
-  const { handle } = initial;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const clean = () => {
-      settled = true;
-      clearTimeout(deadline);
-      actionWaiters.delete(handle);
-      signal?.removeEventListener("abort", abort);
-    };
-    const abort = () => {
-      if (settled) return;
-      clean();
-      void cancelAction(handle).catch(() => undefined).finally(() => reject(signal?.reason));
-    };
-    const check = (expired = false) => {
-      void readAction(handle).then(action => {
-        if (settled) return;
-        if (action.state !== "queued" && action.state !== "running") {
-          clean();
-          resolve(action);
-        } else if (expired) {
-          clean();
-          void cancelAction(handle).catch(() => undefined);
-          reject(new Error("Studio Action did not complete in time."));
-        }
-      }, error => {
-        if (settled || (!expired && error instanceof TypeError)) return;
-        clean();
-        reject(error);
-      });
-    };
-    const deadline = setTimeout(() => check(true), 75_000);
-    actionWaiters.set(handle, check);
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) { abort(); return; }
-    // A warm Action can finish before its POST response reaches the browser.
-    if (recentActionCompletions.has(handle) || connection !== actionEventConnection) check();
-  });
 }
 
 export async function cancelAction(handle: string): Promise<NleStudioActionObservation> {
