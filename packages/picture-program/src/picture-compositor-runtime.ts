@@ -1719,7 +1719,15 @@ function createPictureCompositor(canvas, epoch = 0) {
       videoUploadCtx.drawImage(srcCanvas, 0, 0, w, h);
       ctx2d = videoUploadCtx;
     }
-    const imgData = ctx2d.getImageData(0, 0, w, h);
+    let imgData;
+    try {
+      imgData = ctx2d.getImageData(0, 0, w, h);
+    } catch (error) {
+      if (error && error.name === 'SecurityError') {
+        throw new Error('Canvas visual was tainted by a cross-origin image; use context.loadImage(id) or set image.crossOrigin = "anonymous".', { cause: error });
+      }
+      throw error;
+    }
     uploadRgbaToTexture(entry, { width: w, height: h, pixels: new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength) });
   }
   function uploadDomTexture(entry, source, opaque = false) {
@@ -1753,11 +1761,18 @@ function createPictureCompositor(canvas, epoch = 0) {
       uploadCanvasViaWriteTexture(entry, source);
       return;
     }
-    device.queue.copyExternalImageToTexture(
-      { source, flipY: false },
-      { texture: entry.tex, premultipliedAlpha: !opaque },
-      [entry.width, entry.height],
-    );
+    try {
+      device.queue.copyExternalImageToTexture(
+        { source, flipY: false },
+        { texture: entry.tex, premultipliedAlpha: !opaque },
+        [entry.width, entry.height],
+      );
+    } catch (error) {
+      if (error && error.name === 'SecurityError') {
+        throw new Error('Canvas visual was tainted by a cross-origin image; use context.loadImage(id) or set image.crossOrigin = "anonymous".', { cause: error });
+      }
+      throw error;
+    }
   }
 
   function drawSvgImgToCanvas(img, w, h) {
