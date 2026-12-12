@@ -3,7 +3,7 @@ import { ContextMenu } from "@base-ui/react/context-menu";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import type { ProjectMediaAssetChange, ProjectMediaLibraryChange, ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
 import { ArrowDownToLine, ChevronRight, LoaderCircle, Pause, Play, Plus, Search } from "lucide-react";
-import { Fragment, useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent, type RefObject } from "react";
 import { exactTemporalRational, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
 import type {
   NleStudioCatalogEntry,
@@ -79,16 +79,48 @@ function BinCategories({ choices, current, onSelect, dividerAfter }: {
   readonly dividerAfter?: string | undefined;
 }) {
   const t = useNleT();
+  const [marquee, setMarquee] = useState<{ readonly id: string; readonly distance: number; readonly duration: number }>();
+
+  const handleEnter = (id: string, element: HTMLElement) => {
+    const clip = element.querySelector<HTMLElement>(".nle-bin-category-clip");
+    if (clip === null) return;
+    const overflow = Math.ceil(clip.scrollWidth - clip.clientWidth);
+    if (overflow <= 1) {
+      setMarquee(prev => (prev?.id === id ? undefined : prev));
+      return;
+    }
+    const travelSeconds = Math.max(0.5, overflow / 40);
+    const duration = Number((travelSeconds / 0.35).toFixed(2));
+    setMarquee({ id, distance: overflow, duration });
+  };
+
+  const handleLeave = (id: string) => {
+    setMarquee(prev => (prev?.id === id ? undefined : prev));
+  };
+
   return <nav className="nle-bin-categories" aria-label={t("bin.categoriesAria")}>
-    {choices.map(({ id, label }) => (
-      <Fragment key={id}>
+    {choices.map(({ id, label }) => {
+      const active = marquee?.id === id ? marquee : undefined;
+      const marqueeStyle = active === undefined
+        ? undefined
+        : { "--nle-marquee-distance": `${-active.distance}px`, "--nle-marquee-duration": `${active.duration}s` } as CSSProperties;
+      const content = <span className="nle-bin-category-clip">
+        <span className="nle-bin-category-text">{label}</span>
+      </span>;
+      return <Fragment key={id}>
         {onSelect === undefined
-          ? <span aria-current={id === current ? "page" : undefined} title={label}>{label}</span>
+          ? <span aria-current={id === current ? "page" : undefined} title={label}
+              data-marquee={active === undefined ? undefined : ""} style={marqueeStyle}
+              onPointerEnter={event => handleEnter(id, event.currentTarget)}
+              onPointerLeave={() => handleLeave(id)}>{content}</span>
           : <button type="button" aria-current={id === current ? "page" : undefined} title={label}
-            onClick={() => onSelect(id)}>{label}</button>}
+              data-marquee={active === undefined ? undefined : ""} style={marqueeStyle}
+              onPointerEnter={event => handleEnter(id, event.currentTarget)}
+              onPointerLeave={() => handleLeave(id)}
+              onClick={() => onSelect(id)}>{content}</button>}
         {dividerAfter === id && <div className="nle-bin-categories-divider" aria-hidden="true"/>}
-      </Fragment>
-    ))}
+      </Fragment>;
+    })}
   </nav>;
 }
 
