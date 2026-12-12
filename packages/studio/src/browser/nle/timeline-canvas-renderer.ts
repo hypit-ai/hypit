@@ -139,7 +139,6 @@ function easeOutCubic(t: number): number {
 
 const checkerSize = 6;
 const segmentBarHeight = 3;
-const segmentBarRadius = 1;
 const segmentPulsePeriodMs = 1_100;
 const segmentStatusColor: Readonly<Record<Exclude<NleStudioRenderSegmentStatus, "light">, string>> = {
   clean: "rgba(52, 211, 153, 0.78)",
@@ -683,9 +682,10 @@ export class TimelineCanvasRenderer {
       let renderingPulseAlpha: number | undefined;
       for (const seg of renderSegments.segments) {
         if (seg.status === "light") continue;
-        const left = toCanvasX(timelineOrigin + seg.startFrame * pixels);
-        const barWidth = Math.max(2, (seg.endFrameExclusive - seg.startFrame) * pixels);
-        if (left + barWidth < scaleStartX || left > canvasWidthCss) continue;
+        const left = Math.round(toCanvasX(timelineOrigin + seg.startFrame * pixels));
+        const right = Math.max(left + 2, Math.round(toCanvasX(timelineOrigin + seg.endFrameExclusive * pixels)));
+        const barWidth = right - left;
+        if (right < scaleStartX || left > canvasWidthCss) continue;
         ctx.fillStyle = segmentStatusColor[seg.status];
         if (seg.status === "rendering" && !reducedMotion) {
           if (renderingPulseAlpha === undefined) {
@@ -695,12 +695,10 @@ export class TimelineCanvasRenderer {
           }
           ctx.save();
           ctx.globalAlpha *= renderingPulseAlpha;
-          traceRoundedRect(ctx, left, 0, barWidth, segmentBarHeight, segmentBarRadius);
-          ctx.fill();
+          ctx.fillRect(left, 0, barWidth, segmentBarHeight);
           ctx.restore();
         } else {
-          traceRoundedRect(ctx, left, 0, barWidth, segmentBarHeight, segmentBarRadius);
-          ctx.fill();
+          ctx.fillRect(left, 0, barWidth, segmentBarHeight);
         }
       }
     }
