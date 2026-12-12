@@ -1162,15 +1162,12 @@ async function executeParallelWebCodecsExport(input: {
 
   try {
     if (canUseWarmForZero) {
-      await options.warmWorker!.run(request.program, signal, async ({ worker, stage }) => {
+      await options.warmWorker!.runOnSlot(0, request.program, signal, async ({ worker, stage }) => {
         if (worker.gpuInfo !== undefined) options.onGpuObserved?.(worker.gpuInfo);
         if (worker.gpuInfo?.hardwareAccelerated === false && typeof options.parallelWebCodecs !== "number") {
           options.warmWorker?.recordParallelCeiling(1);
           softwareFallback = true;
           return;
-        }
-        if (activeWorkerCount > 1 && worker.openSibling !== undefined) {
-          await stage.syncDocument?.();
         }
         await Promise.all(Array.from({ length: activeWorkerCount }, async (_, lane) => {
           if (lane === 0) {
@@ -1179,29 +1176,9 @@ async function executeParallelWebCodecsExport(input: {
           }
           if (!hasRemainingChunks()) return;
           try {
-            if (worker.openSibling !== undefined) {
-              const sibling = await worker.openSibling({
-                url: stage.url,
-                width: request.program.canvas.width,
-                height: request.program.canvas.height,
-                selection: [range],
-                signal,
-              });
-              try {
-                await runWorkStealingLane(lane, sibling, stage);
-              } finally {
-                await sibling.close().catch(() => undefined);
-              }
-            } else {
-              await staged(request.program, [range], options, async (files) => {
-                const extraWorker = await backend.createWorker({ ...request, range }, files, { ...options, signal });
-                try {
-                  await runWorkStealingLane(lane, extraWorker, files);
-                } finally {
-                  await extraWorker.close().catch(() => undefined);
-                }
-              });
-            }
+            await options.warmWorker!.runOnSlot(lane, request.program, signal, async ({ worker: laneWorker, stage: laneStage }) => {
+              await runWorkStealingLane(lane, laneWorker, laneStage);
+            });
           } catch (error) {
             if (signal.aborted) throw error;
             await retireSibling();
@@ -1429,14 +1406,11 @@ export async function renderHtmlVisualLocally(input: {
   const rangeFrames = range.endFrameExclusive - range.startFrame;
   const programFps = effectiveRequest.program.frameRate.numerator / effectiveRequest.program.frameRate.denominator;
   const gopFrames = Math.max(1, Math.round(programFps * 2));
-  const observedGpu = baseOptions.warmWorker?.gpuInfo;
-  const parallelBudget = parallelWebCodecsBudget({
-    ...(baseOptions.parallelWebCodecs === undefined ? {} : { requested: baseOptions.parallelWebCodecs }),
-    ...(observedGpu === undefined ? {} : { hardwareAccelerated: observedGpu.hardwareAccelerated }),
-    ...(baseOptions.warmWorker?.learnedParallelCeiling === undefined
-      ? {}
-      : { learnedCeiling: baseOptions.warmWorker.learnedParallelCeiling }),
-  });
+  const parallelBudget = baseOptions.warmWorker !== undefined
+    ? baseOptions.warmWorker.parallelBudget(baseOptions.parallelWebCodecs)
+    : parallelWebCodecsBudget({
+        ...(baseOptions.parallelWebCodecs === undefined ? {} : { requested: baseOptions.parallelWebCodecs }),
+      });
   // Parallelize whenever the span covers at least 3 closed GOPs (or >= 4 frames on explicit override);
   // planWorkStealingGopLanes bounds active lanes to min(budget, totalGops).
   const minParallelFrames = typeof baseOptions.parallelWebCodecs === "number" ? 4 : gopFrames * 3;

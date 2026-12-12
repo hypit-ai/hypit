@@ -104,7 +104,7 @@ export type LocalRenderSegmentStoreOptions = LocalHtmlRenderOptions & {
 /**
  * Host-owned content-addressed closed-GOP MP4 segment store & preemptible ResourceGovernor.
  * Priority hierarchy: EXPORTING (renderImmediate / active export) > FOREGROUND_BUSY > IDLE_CACHING.
- * Shares a single warm persistent WebGPU capture worker with full exports via LocalWarmRenderWorker.
+ * Shares the host-owned multi-slot persistent WebGPU capture pool with full exports via LocalWarmRenderWorker.
  */
 export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   readonly #root: string;
@@ -114,8 +114,8 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   readonly #ownsWarmWorker: boolean;
 
   readonly #queued = new Map<string, QueuedEntry>();
-  #activeBackground: QueuedEntry | undefined;
-  #pumping: Promise<void> | undefined;
+  readonly #activeBySlot = new Map<number, QueuedEntry>();
+  readonly #pumpBySlot = new Map<number, Promise<void>>();
   #closed = false;
   readonly #listeners = new Set<(event: HtmlRenderSegmentEvent) => void>();
 
@@ -195,11 +195,44 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     return !this.#closed && this.#gate.canRunBackground();
   }
 
+  #findActiveByKey(key: string): QueuedEntry | undefined {
+    for (const active of this.#activeBySlot.values()) {
+      if (active.key === key) return active;
+    }
+    return undefined;
+  }
+
+  #emitJobStatus(
+    job: Pick<HtmlRenderSegmentJob, "scope" | "signature" | "slices">,
+    status: Exclude<HtmlRenderSegmentEvent["status"], "clean">,
+    diagnostic?: string,
+  ): void {
+    const slices = job.slices;
+    if (slices !== undefined && slices.length > 0) {
+      for (const slice of slices) {
+        this.#emit({
+          scope: job.scope,
+          signature: slice.signature,
+          status,
+          ...(diagnostic === undefined ? {} : { diagnostic }),
+        });
+      }
+      return;
+    }
+    this.#emit({
+      scope: job.scope,
+      signature: job.signature,
+      status,
+      ...(diagnostic === undefined ? {} : { diagnostic }),
+    });
+  }
+
   #preemptBackground(reason: string): void {
-    const active = this.#activeBackground;
-    if (active !== undefined && !active.settled) {
-      active.preempted = true;
-      active.controller.abort(new DOMException(reason, "AbortError"));
+    for (const active of this.#activeBySlot.values()) {
+      if (!active.settled) {
+        active.preempted = true;
+        active.controller.abort(new DOMException(reason, "AbortError"));
+      }
     }
   }
 
@@ -435,10 +468,11 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     }
     const key = this.#entryKey(job.scope, job.signature);
     const weight = PRIORITY_WEIGHT[job.priority];
-    if (this.#activeBackground?.key === key && !this.#activeBackground.settled) {
-      this.#activeBackground.priorityWeight = weight;
-      this.#activeBackground.order = job.order;
-      return this.#activeBackground.promise;
+    const active = this.#findActiveByKey(key);
+    if (active !== undefined && !active.settled) {
+      active.priorityWeight = weight;
+      active.order = job.order;
+      return active.promise;
     }
     const existing = this.#queued.get(key);
     if (existing !== undefined && !existing.settled) {
@@ -477,9 +511,10 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       this.#settleError(queued, new DOMException("Render segment job cancelled.", "AbortError"));
       this.#emit({ scope, signature, status: "dirty" });
     }
-    if (this.#activeBackground?.key === key) {
-      this.#activeBackground.preempted = false;
-      this.#activeBackground.controller.abort(new DOMException("Render segment job superseded.", "AbortError"));
+    const active = this.#findActiveByKey(key);
+    if (active !== undefined) {
+      active.preempted = false;
+      active.controller.abort(new DOMException("Render segment job superseded.", "AbortError"));
     }
   }
 
@@ -490,9 +525,10 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       this.#queued.delete(key);
       this.#settleError(entry, new DOMException("Render segment scope cancelled.", "AbortError"));
     }
-    if (this.#activeBackground?.key.startsWith(prefix)) {
-      this.#activeBackground.preempted = false;
-      this.#activeBackground.controller.abort(new DOMException("Render segment scope cancelled.", "AbortError"));
+    for (const active of this.#activeBySlot.values()) {
+      if (!active.key.startsWith(prefix)) continue;
+      active.preempted = false;
+      active.controller.abort(new DOMException("Render segment scope cancelled.", "AbortError"));
     }
   }
 
@@ -511,11 +547,11 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       this.#settleError(entry, new DOMException("Render segment store closed.", "AbortError"));
     }
     this.#queued.clear();
-    if (this.#activeBackground !== undefined) {
-      this.#activeBackground.preempted = false;
-      this.#activeBackground.controller.abort(new DOMException("Render segment store closed.", "AbortError"));
+    for (const active of this.#activeBySlot.values()) {
+      active.preempted = false;
+      active.controller.abort(new DOMException("Render segment store closed.", "AbortError"));
     }
-    await this.#pumping?.catch(() => undefined);
+    await Promise.allSettled([...this.#pumpBySlot.values()]);
     if (this.#ownsWarmWorker) {
       await this.#warmWorker.close().catch(() => undefined);
     }
@@ -550,16 +586,31 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   }
 
   #pump(): void {
-    if (this.#pumping !== undefined || !this.#canRunBackground()) return;
-    this.#pumping = (async () => {
+    if (!this.#canRunBackground() || this.#queued.size === 0) return;
+    // Before GPU hardware capability is observed, start slot 0 alone so software-GPU hosts
+    // never speculatively open auxiliary tabs; once slot 0 observes gpuInfo, fan out immediately.
+    const maxSlots = this.#warmWorker.gpuInfo === undefined
+      ? 1
+      : this.#warmWorker.parallelBudget();
+    const desired = Math.min(maxSlots, this.#queued.size + this.#activeBySlot.size);
+    for (let slot = 0; slot < desired; slot += 1) {
+      if (!this.#pumpBySlot.has(slot)) {
+        this.#startSlotPump(slot);
+      }
+    }
+  }
+
+  #startSlotPump(slotIndex: number): void {
+    const loop = (async () => {
       while (this.#canRunBackground()) {
+        if (slotIndex > 0 && slotIndex >= this.#warmWorker.parallelBudget()) break;
         const entry = this.#pickNext();
         if (entry === undefined) break;
         entry.preempted = false;
         entry.controller = new AbortController();
-        this.#activeBackground = entry;
+        this.#activeBySlot.set(slotIndex, entry);
         try {
-          const result = await this.#warmWorker.serialize(async () => {
+          const result = await this.#warmWorker.serializeSlot(slotIndex, async () => {
             entry.controller.signal.throwIfAborted();
             if (!this.#canRunBackground()) {
               entry.preempted = true;
@@ -567,15 +618,8 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
             }
             const existing = await this.#lookupAllSlices(entry.job);
             if (existing !== undefined) return { primary: existing, artifacts: [existing] };
-            const slices = entry.job.slices;
-            if (slices !== undefined && slices.length > 0) {
-              for (const slice of slices) {
-                this.#emit({ scope: entry.job.scope, signature: slice.signature, status: "rendering" });
-              }
-            } else {
-              this.#emit({ scope: entry.job.scope, signature: entry.job.signature, status: "rendering" });
-            }
-            return await this.#executeSegment(entry.job, entry.controller.signal);
+            this.#emitJobStatus(entry.job, "rendering");
+            return await this.#executeSegment(entry.job, entry.controller.signal, { slotIndex });
           });
           this.#settleSuccess(entry, result.primary);
           this.#publishRenderedArtifacts(entry.job.scope, result.artifacts);
@@ -585,37 +629,57 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
             entry.preempted = false;
             entry.controller = new AbortController();
             this.#queued.set(entry.key, entry);
-            this.#emit({ scope: entry.job.scope, signature: entry.job.signature, status: "queued" });
+            this.#emitJobStatus(entry.job, "queued");
+          } else if (
+            slotIndex > 0
+            && !isAbortError(error)
+            && !entry.controller.signal.aborted
+            && !this.#closed
+            && !entry.settled
+          ) {
+            // Auxiliary slot hit a hardware encoder or runtime ceiling: retire this lane and re-queue.
+            this.#warmWorker.recordParallelCeiling(slotIndex);
+            entry.controller = new AbortController();
+            this.#queued.set(entry.key, entry);
+            this.#emitJobStatus(entry.job, "queued");
+            if (this.#activeBySlot.get(slotIndex) === entry) this.#activeBySlot.delete(slotIndex);
+            this.#pump();
+            break;
           } else {
             this.#settleError(entry, error);
             if (isAbortError(error) || entry.controller.signal.aborted) {
-              this.#emit({ scope: entry.job.scope, signature: entry.job.signature, status: "dirty" });
+              this.#emitJobStatus(entry.job, "dirty");
             } else {
-              this.#emit({
-                scope: entry.job.scope,
-                signature: entry.job.signature,
-                status: "failed",
-                diagnostic: error instanceof Error ? error.message : String(error),
-              });
+              this.#emitJobStatus(
+                entry.job,
+                "failed",
+                error instanceof Error ? error.message : String(error),
+              );
             }
           }
         } finally {
-          if (this.#activeBackground === entry) this.#activeBackground = undefined;
+          if (this.#activeBySlot.get(slotIndex) === entry) this.#activeBySlot.delete(slotIndex);
         }
       }
     })().finally(() => {
-      this.#pumping = undefined;
+      if (this.#pumpBySlot.get(slotIndex) === loop) this.#pumpBySlot.delete(slotIndex);
       if (this.#canRunBackground() && this.#queued.size > 0) this.#pump();
     });
+    this.#pumpBySlot.set(slotIndex, loop);
   }
 
   async #executeSegment(
     job: HtmlRenderSegmentJob,
     signal: AbortSignal,
-    options?: { readonly ephemeralDestination?: string; readonly onProgress?: (completedFrames: number) => void },
+    options?: {
+      readonly slotIndex?: number;
+      readonly ephemeralDestination?: string;
+      readonly onProgress?: (completedFrames: number) => void;
+    },
   ): Promise<{ readonly primary: HtmlRenderSegmentArtifact; readonly artifacts: readonly HtmlRenderSegmentArtifact[] }> {
     signal.throwIfAborted();
 
+    const slotIndex = options?.slotIndex ?? 0;
     const isEphemeral = options?.ephemeralDestination !== undefined;
     const timeoutController = isEphemeral ? undefined : new AbortController();
     const sliceCount = Math.max(1, job.slices?.length ?? 1);
@@ -629,15 +693,19 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     try {
       const program = await job.compileProgram(runSignal);
       runSignal.throwIfAborted();
-      const { worker, stage } = await this.#warmWorker.prepareInsideLock(program, runSignal);
+      const { worker, stage } = await this.#warmWorker.prepareInsideSlot(slotIndex, program, runSignal);
       runSignal.throwIfAborted();
+      // Once slot 0 observes host GPU info, immediately fan out auxiliary slots if more segments are queued.
+      if (slotIndex === 0 && !isEphemeral && this.#queued.size > 0 && this.#canRunBackground()) {
+        this.#pump();
+      }
 
       const targetDir = isEphemeral ? dirname(options!.ephemeralDestination!) : this.#scopeDir(job.scope);
       await mkdir(targetDir, { recursive: true });
       return await this.#renderClosedGopMp4(job, targetDir, program, worker, stage, runSignal, options);
     } catch (error) {
       if (!isAbortError(error)) {
-        await this.#warmWorker.resetInsideLock().catch(() => undefined);
+        await this.#warmWorker.resetInsideSlot(slotIndex).catch(() => undefined);
       }
       throw error;
     } finally {
@@ -652,7 +720,11 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     worker: HtmlFrameCaptureWorker,
     stage: WarmLiveStage,
     signal: AbortSignal,
-    options?: { readonly ephemeralDestination?: string; readonly onProgress?: (completedFrames: number) => void },
+    options?: {
+      readonly slotIndex?: number;
+      readonly ephemeralDestination?: string;
+      readonly onProgress?: (completedFrames: number) => void;
+    },
   ): Promise<{ readonly primary: HtmlRenderSegmentArtifact; readonly artifacts: readonly HtmlRenderSegmentArtifact[] }> {
     const ffmpegPath = this.#options.ffmpegPath ?? "ffmpeg";
     const isEphemeral = options?.ephemeralDestination !== undefined;
@@ -756,6 +828,9 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
           }, signal);
           await exportStream.close();
           signal.throwIfAborted();
+          if ((options?.slotIndex ?? 0) > 0 && this.#warmWorker.gpuInfo?.hardwareAccelerated === true && !summary.hardwareEncoder) {
+            throw new Error("Auxiliary WebCodecs encoder fell back to software.");
+          }
           await remuxAnnexBToMp4({
             h264Path: tmpH264,
             destination: tmpMedia,
@@ -772,7 +847,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
           exportStream.abort();
           await unlink(tmpH264).catch(() => undefined);
           await unlink(tmpMedia).catch(() => undefined);
-          if (signal.aborted || isAbortError(error)) throw error;
+          if (signal.aborted || isAbortError(error) || (options?.slotIndex ?? 0) > 0) throw error;
           const probed = await probeLocalVideoEncoder(ffmpegPath);
           usedEncoder = probed.encoder;
           usedHardwareEncoder = probed.hardware;
