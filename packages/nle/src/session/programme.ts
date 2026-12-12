@@ -740,8 +740,9 @@ export class NleStudioProgramme {
     const composition = value.snapshot.compositions.find(c => c.id === value.projection.composition)!;
     const frameCount = exactTemporalFrameCount(nleCompositionDuration(value.snapshot, composition), value.rate);
     if (!Number.isSafeInteger(frame) || frame < 0 || frame > frameCount) throw new Error("Invalid Programme frame demand.");
-    const size = programmePictureFrames(value.rate.numerator / value.rate.denominator);
-    const start = Math.floor(Math.min(frame, frameCount - 1) / size) * size;
+    const clampedFrame = Math.min(frame, Math.max(0, frameCount - 1));
+    const size = value.projection.draft !== undefined ? 1 : programmePictureFrames(value.rate.numerator / value.rate.denominator);
+    const start = Math.floor(clampedFrame / size) * size;
     const end = Math.min(frameCount, start + size), key = `${start}-${end}`;
     let window = value.windows.get(key);
     if (window === undefined) {

@@ -164,24 +164,21 @@ export function useProgrammePreview(
         return;
       }
       if (data.kind === "programme-installed" && shared !== undefined && data.generation === updating.current) {
-        shared.generation = data.generation; shared.revision = data.revision; delete shared.sent;
+        shared.generation = data.generation; shared.revision = data.revision;
         mounted.current.set(data.generation, shared);
-        const latest = current.current.programme;
-        if (latest !== undefined && latest.generation !== data.generation) {
-          updating.current = undefined;
-          setInstallation(value => value + 1);
-          return;
-        }
         pushSegmentsToPage(shared, data.generation);
-        const request = { frame: current.current.target, sequence: ++sequence.current };
-        shared.sent = request;
-        postToPage(shared, { kind: "programme-seek", generation: data.generation, ...request });
+        if (shared.sent === undefined) {
+          const request = { frame: current.current.target, sequence: ++sequence.current };
+          shared.sent = request;
+          postToPage(shared, { kind: "programme-seek", generation: data.generation, ...request });
+        }
         return;
       }
       if (data.kind === "programme-install-error" && shared !== undefined) {
         const failed = typeof data.target === "string" ? data.target : data.generation;
         if (updating.current !== undefined && failed !== undefined && failed !== updating.current) return;
         updating.current = undefined;
+        delete shared.sent;
         const latest = current.current.programme;
         if (latest !== undefined && failed !== undefined && latest.generation !== failed) {
           setInstallation(value => value + 1);
@@ -278,14 +275,17 @@ export function useProgrammePreview(
     }
   }, [programme, surface]);
   useEffect(() => {
-    if (programme === undefined || surface === undefined || updating.current === programme.generation) return;
+    if (programme === undefined || surface === undefined || updating.current !== undefined) return;
     const page = [...mounted.current.values()].find(value => value.element.isConnected);
     if (page === undefined || page.generation === programme.generation) return;
+    const request = { frame: current.current.target, sequence: ++sequence.current };
     updating.current = programme.generation;
+    page.sent = request;
     postToPage(page, {
       kind: "programme-update",
       generation: programme.generation,
-      frame: current.current.target,
+      frame: request.frame,
+      sequence: request.sequence,
       base: new URL("./", new URL(resolveStudioUrl(programme.document), location.href)).href,
     });
   }, [programme, surface, installation, postToPage]);
@@ -348,8 +348,9 @@ export function useProgrammePreview(
 
   // Same-origin Foreground Busy Lease: preempts background segment caching & proxy transcoding while playing, scrubbing, or recovering GPU.
   // State changes (play/pause/scrub/recovery) notify immediately; scrub playhead heartbeats are throttled (>= 500ms) to avoid 60Hz HTTP chatter.
+  const isDraft = programme?.draft !== undefined;
   useEffect(() => {
-    if (programme === undefined) return;
+    if (programme === undefined || isDraft) return;
     if (playheadLeaseTimer.current !== undefined) {
       clearTimeout(playheadLeaseTimer.current);
       playheadLeaseTimer.current = undefined;
@@ -364,12 +365,12 @@ export function useProgrammePreview(
     }
     lastPlayheadLeaseAt.current = performance.now();
     updatePreviewLease({ busy: false, playheadFrame: current.current.target, cooldownMs: 1_200 });
-  }, [programme?.generation, isPlaying, scrubbing, deviceUnavailable]);
+  }, [programme?.generation, isDraft, isPlaying, scrubbing, deviceUnavailable]);
 
   useEffect(() => {
-    if (programme === undefined || isPlaying || scrubbing || deviceUnavailable) return;
+    if (programme === undefined || isDraft || isPlaying || scrubbing || deviceUnavailable) return;
     schedulePlayheadLease(target);
-  }, [programme?.generation, isPlaying, scrubbing, deviceUnavailable, target, schedulePlayheadLease]);
+  }, [programme?.generation, isDraft, isPlaying, scrubbing, deviceUnavailable, target, schedulePlayheadLease]);
 
   useEffect(() => () => {
     updatePreviewLease({ busy: false, cooldownMs: 0 });
@@ -381,7 +382,7 @@ export function useProgrammePreview(
   }, []);
 
   useEffect(() => {
-    if (visibleGeneration === undefined || visible === undefined) return;
+    if (visibleGeneration === undefined || visible === undefined || visible.draft !== undefined) return;
     void fetch(new URL("activate", new URL(resolveStudioUrl(visible.document), location.href)), { method: "POST" }).catch(() => undefined);
   }, [visibleGeneration, visible]);
 
@@ -417,7 +418,7 @@ export function useProgrammePreview(
   const prewarmFrame = start ?? target;
   const prewarmEnd = end ?? Number.MAX_SAFE_INTEGER;
   useEffect(() => {
-    if (isPlaying || scrubbing || document === undefined || !(fps > 0)) return;
+    if (isDraft || isPlaying || scrubbing || document === undefined || !(fps > 0)) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void prewarmProgrammeAudio({
@@ -433,7 +434,7 @@ export function useProgrammePreview(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [document, isPlaying, scrubbing, prewarmFrame, prewarmEnd, fps, mode, ensureAudioContext]);
+  }, [document, isDraft, isPlaying, scrubbing, prewarmFrame, prewarmEnd, fps, mode, ensureAudioContext]);
   useEffect(() => {
     if (from === undefined || start === undefined || end === undefined || generation === undefined || document === undefined) return;
     const page = mounted.current.get(generation);

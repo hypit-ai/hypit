@@ -328,6 +328,10 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
         await confirmInstallation(controller.signal);
         await install(next.generation, next.base, next.frame, controller.signal);
         report({ kind: "programme-installed", generation, revision: player.revision });
+        if (typeof next.sequence === "number" && Number.isSafeInteger(next.sequence) && next.sequence > sequence) {
+          sequence = next.sequence;
+          pending = { kind: "programme-seek", generation, frame: next.frame, sequence: next.sequence };
+        }
       } catch (error) {
         if (!controller.signal.aborted) {
           const message = error instanceof Error ? error.message : String(error);
