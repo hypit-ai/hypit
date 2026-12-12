@@ -235,6 +235,7 @@ export function CardVideo({ src, posterSrc, initialDuration, title, hovered, sel
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(true);
   const [userPlaying, setUserPlaying] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
 
   const effectiveDuration = duration ?? initialDuration ?? posterDuration;
   const mountVideo = hovered || selected || userPlaying || posterSrc === undefined;
@@ -251,6 +252,7 @@ export function CardVideo({ src, posterSrc, initialDuration, title, hovered, sel
     setTime(0);
     setPlaying(false);
     setUserPlaying(false);
+    setVideoReady(false);
     releaseAudioFocus(stopPlayback);
     return () => {
       releaseAudioFocus(stopPlayback);
@@ -267,7 +269,10 @@ export function CardVideo({ src, posterSrc, initialDuration, title, hovered, sel
   }, [initialDuration, posterDuration]);
 
   useEffect(() => {
-    if (!mountVideo) return;
+    if (!mountVideo) {
+      setVideoReady(false);
+      return;
+    }
     const video = videoRef.current;
     if (!video || userPlaying) return;
     if (hovered) {
@@ -337,9 +342,19 @@ export function CardVideo({ src, posterSrc, initialDuration, title, hovered, sel
   const progress = effectiveDuration && effectiveDuration > 0 ? Math.min(100, (time / effectiveDuration) * 100) : 0;
 
   return <div className="canvas-video-surface">
-    {mountVideo ? (
-      <video ref={videoRef} className="fit-cover" src={src} poster={displayPoster} title={title}
+    {displayPoster !== undefined && (
+      <img className="fit-cover" src={displayPoster} alt={title} draggable={false} decoding="async"
+        style={mountVideo && videoReady ? { visibility: "hidden" } : undefined}
+        onLoad={event => {
+          const img = event.currentTarget;
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) onAspect?.(img.naturalWidth / img.naturalHeight);
+        }}
+        onError={onError}/>
+    )}
+    {mountVideo && (
+      <video ref={videoRef} className="fit-cover canvas-video-layer" src={src} poster={displayPoster} title={title}
         muted={muted} loop={!userPlaying} preload={hovered ? "auto" : "metadata"} playsInline
+        onLoadedData={() => setVideoReady(true)}
         onLoadedMetadata={event => {
           const video = event.currentTarget;
           if (Number.isFinite(video.duration) && video.duration > 0) {
@@ -356,14 +371,7 @@ export function CardVideo({ src, posterSrc, initialDuration, title, hovered, sel
             setUserPlaying(false);
           }
         }}/>
-    ) : displayPoster !== undefined ? (
-      <img className="fit-cover" src={displayPoster} alt={title} draggable={false} decoding="async"
-        onLoad={event => {
-          const img = event.currentTarget;
-          if (img.naturalWidth > 0 && img.naturalHeight > 0) onAspect?.(img.naturalWidth / img.naturalHeight);
-        }}
-        onError={onError}/>
-    ) : null}
+    )}
     {!selected && <span className="canvas-media-duration" aria-hidden="true">
       <Play size={9} fill="currentColor" strokeWidth={0}/>
       {effectiveDuration !== undefined && <span>{formatDuration(effectiveDuration)}</span>}

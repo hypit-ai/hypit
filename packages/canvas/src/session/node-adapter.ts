@@ -74,7 +74,7 @@ export function parseCanvasMediaQuery(url: URL): CanvasMediaQuery {
   }
   const variant: CanvasMediaVariant = variantParam;
   const vParam = params.get("v");
-  const version = vParam !== null && vParam.length > 0 && vParam.length <= 512 ? vParam : undefined;
+  const version = vParam !== null && vParam.length > 0 && vParam.length <= 2048 ? vParam : undefined;
   if (kind === "media") {
     const ref = readMediaReference({ path: params.get("path") });
     return { kind: "media", path: ref.path, ...(version === undefined ? {} : { version }), variant };
