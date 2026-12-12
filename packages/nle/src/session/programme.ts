@@ -507,6 +507,10 @@ export class NleStudioProgramme {
 
   #remember(value: Programme | undefined): void {
     if (value === undefined) return;
+    if (value.projection.draft !== undefined) {
+      this.#retire(value);
+      return;
+    }
     const id = value.projection.generation;
     this.#recent.delete(id);
     this.#recent.set(id, value);
@@ -569,10 +573,12 @@ export class NleStudioProgramme {
     };
     const refreshMetadata = (entry: Programme, bumpRevision: boolean): NleStudioProgrammeProjection => {
       if (bumpRevision) entry.revision = ++this.#revision;
-      if (bumpRevision || entry.tier !== tier || entry.projection.proxyGeneration !== this.#proxyGeneration) {
+      if (bumpRevision || entry.tier !== tier || entry.projection.proxyGeneration !== this.#proxyGeneration
+        || entry.projection.projectRevision !== projectRevision) {
         entry.tier = tier;
         entry.projection = {
           ...entry.projection,
+          projectRevision,
           tier,
           proxyGeneration: this.#proxyGeneration,
           contentRevision: bumpRevision ? entry.revision : ++this.#revision,
@@ -673,16 +679,7 @@ export class NleStudioProgramme {
     const previousActive = this.#active;
     this.#active = next;
     if (previousActive !== undefined && previousActive !== next) {
-      if (previousActive.projection.composition === next.projection.composition) {
-        this.#retire(previousActive);
-      } else {
-        this.#remember(previousActive);
-      }
-    }
-    for (const candidate of [...this.#recent.values()]) {
-      if (candidate.projection.composition === next.projection.composition && candidate.revision < next.revision) {
-        this.#retire(candidate);
-      }
+      this.#remember(previousActive);
     }
   }
 
@@ -885,7 +882,7 @@ export class NleStudioProgramme {
     if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("Invalid installed preview revision.");
     const abandoned = this.#installing;
     this.#installing = value;
-    if (abandoned !== value && abandoned !== this.#active && abandoned !== this.#current) this.#retire(abandoned);
+    if (abandoned !== value && abandoned !== this.#active && abandoned !== this.#current) this.#remember(abandoned);
     const beforeWindow = previous.windows.get(baseWindow);
     if (beforeWindow === undefined) throw new Error("Installed preview window is no longer available.");
     this.#installedWindow = beforeWindow;
@@ -913,11 +910,7 @@ export class NleStudioProgramme {
       this.#installing = undefined; this.#installingWindow = undefined;
     }
     if (previous !== undefined && previous !== next && previous !== this.#active && previous !== this.#current) {
-      if (previous.projection.composition === next.projection.composition) {
-        this.#retire(previous);
-      } else {
-        this.#remember(previous);
-      }
+      this.#remember(previous);
     }
   }
 
