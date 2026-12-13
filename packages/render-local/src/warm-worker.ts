@@ -136,6 +136,16 @@ class WarmWorkerSlot {
     await this.#resetWorker();
   }
 
+  releaseWhenIdle(): void {
+    this.#clearIdleTimer();
+    if (this.#closed || (this.#pending === 0 && this.#worker === undefined && this.#stage === undefined)) return;
+    const cleanup = this.#lock.then(async () => {
+      if (this.#closed || this.#pending > 0 || (this.#worker === undefined && this.#stage === undefined)) return;
+      await this.#resetWorker();
+    }, () => undefined);
+    this.#lock = cleanup.then(() => undefined, () => undefined);
+  }
+
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
@@ -166,6 +176,7 @@ class WarmWorkerSlot {
   }
 
   async #resetWorker(): Promise<void> {
+    this.#clearIdleTimer();
     const oldWorker = this.#worker;
     const oldStage = this.#stage;
     this.#workerController?.abort();
@@ -363,6 +374,17 @@ export class LocalWarmRenderWorker {
   /** Reset a specific slot after a non-abort failure inside an existing `serializeSlot(slotIndex, ...)` section. */
   resetInsideSlot(slotIndex: number): Promise<void> {
     return this.#slot(slotIndex).resetInsideLock();
+  }
+
+  /**
+   * Release auxiliary worker slots (slots >= 1) as soon as any in-flight unwind completes,
+   * keeping slot 0 warm for fast resume while freeing GPU/RAM during foreground playback.
+   */
+  releaseAuxiliarySlots(): void {
+    if (this.#closed) return;
+    for (const [slotIndex, slot] of this.#slots) {
+      if (slotIndex > 0) slot.releaseWhenIdle();
+    }
   }
 
   async close(): Promise<void> {
