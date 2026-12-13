@@ -1395,6 +1395,46 @@ function pictureAdjust(
 }
 
 /**
+ * Flatten a non-overlapping run of Adjust items from the same track into a single 1-level
+ * time-partitioned `over` node over their shared `input`, avoiding O(N)-deep diamond DAGs
+ * when an adjustment track is split into many sequential clips.
+ */
+function pictureAdjustRun(
+  nodes: Record<string, PictureNode>,
+  input: string,
+  entries: readonly { readonly item: NleAdjustItem; readonly applied: string; readonly start: ExactTemporalValue; readonly end: ExactTemporalValue }[],
+  duration: ExactTemporalValue,
+): string {
+  const segments: string[] = [];
+  const gapPrefix = entries[0]!.item.id;
+  let cursor = exactTemporalZero();
+  let gapIndex = 0;
+  for (const entry of entries) {
+    if (compareExactTemporalValues(entry.start, cursor) > 0) {
+      const gapId = `${gapPrefix}:picture-gap:${gapIndex++}`;
+      nodes[gapId] = { kind: "restrict", input, range: { start: structuredClone(cursor), end: structuredClone(entry.start) } };
+      segments.push(gapId);
+    }
+    const activeId = `${entry.item.id}:picture-active`;
+    nodes[activeId] = {
+      kind: "restrict",
+      input: entry.applied,
+      range: { start: structuredClone(entry.start), end: structuredClone(entry.end) },
+    };
+    segments.push(activeId);
+    cursor = entry.end;
+  }
+  if (compareExactTemporalValues(cursor, duration) < 0) {
+    const gapId = `${gapPrefix}:picture-gap:${gapIndex++}`;
+    nodes[gapId] = { kind: "restrict", input, range: { start: structuredClone(cursor), end: structuredClone(duration) } };
+    segments.push(gapId);
+  }
+  const root = `${entries[entries.length - 1]!.item.id}:adjusted-picture`;
+  nodes[root] = { kind: "over", inputs: segments };
+  return root;
+}
+
+/**
  * Lower one Composition's closed Audio Bus stage. Every non-master Bus routes to its `output` (defaulting to "master")
  * and may send in parallel into other declared Buses; the Composition outputs one mixed signal from "master".
  */
@@ -2222,7 +2262,8 @@ function lowerPictureComposition(
   }
 
   let pictureRoot: string | undefined;
-  for (const id of pictureOrder) {
+  for (let orderIndex = 0; orderIndex < pictureOrder.length; orderIndex += 1) {
+    const id = pictureOrder[orderIndex]!;
     const { item, track } = pictureItems.get(id)!;
     if (item.kind === "present") {
       const chain = chainByMember.get(id);
@@ -2236,21 +2277,75 @@ function lowerPictureComposition(
       }
       continue;
     }
-    const input = pictureRoot ?? `${composition.id}:transparent`;
-    if (pictureRoot === undefined) pictureNodes[input] = { kind: "transparent", spatialDomain: pictureDomain };
-    const context: NlePictureItemLoweringContext = {
-      duration,
-      domain,
-      pictureDomain,
-      pictureWindow: undefined,
-      processInput: input,
-    };
-    const unit = lowerPictureItem(project, composition, track, item, host, children, context);
-    record?.(composition, track, item, context, unit);
-    Object.assign(occurrences, unit.occurrences);
-    Object.assign(pictureNodes, unit.pictureNodes);
-    const applied = unit.itemPictureRoots.get(item.id)!;
-    pictureRoot = pictureAdjust(pictureNodes, input, applied, item, duration);
+
+    // Collect maximal contiguous run of adjust items on this track.
+    const run: NleAdjustItem[] = [item];
+    while (orderIndex + 1 < pictureOrder.length) {
+      const nextEntry = pictureItems.get(pictureOrder[orderIndex + 1]!)!;
+      if (nextEntry.item.kind !== "adjust" || nextEntry.track.id !== track.id) break;
+      run.push(nextEntry.item);
+      orderIndex += 1;
+    }
+
+    const baseInput = pictureRoot ?? `${composition.id}:transparent`;
+    if (pictureRoot === undefined) pictureNodes[baseInput] = { kind: "transparent", spatialDomain: pictureDomain };
+
+    // Sort by clamped start and check whether all items in the track run are non-overlapping.
+    const ranged = run
+      .map(adjustItem => {
+        const { start, end } = limitProgrammeRange({ start: adjustItem.start, end: nleItemEnd(adjustItem) }, duration);
+        return { item: adjustItem, start, end };
+      })
+      .filter(entry => compareExactTemporalValues(entry.start, entry.end) < 0)
+      .sort((a, b) => compareExactTemporalValues(a.start, b.start));
+
+    let nonOverlapping = ranged.length >= 2;
+    for (let i = 1; nonOverlapping && i < ranged.length; i += 1) {
+      if (compareExactTemporalValues(ranged[i - 1]!.end, ranged[i]!.start) > 0) nonOverlapping = false;
+    }
+
+    if (nonOverlapping) {
+      const lowered: { readonly item: NleAdjustItem; readonly applied: string; readonly start: ExactTemporalValue; readonly end: ExactTemporalValue }[] = [];
+      for (const entry of ranged) {
+        const context: NlePictureItemLoweringContext = {
+          duration,
+          domain,
+          pictureDomain,
+          pictureWindow: undefined,
+          processInput: baseInput,
+        };
+        const unit = lowerPictureItem(project, composition, track, entry.item, host, children, context);
+        record?.(composition, track, entry.item, context, unit);
+        Object.assign(occurrences, unit.occurrences);
+        Object.assign(pictureNodes, unit.pictureNodes);
+        lowered.push({
+          item: entry.item,
+          applied: unit.itemPictureRoots.get(entry.item.id)!,
+          start: entry.start,
+          end: entry.end,
+        });
+      }
+      pictureRoot = pictureAdjustRun(pictureNodes, baseInput, lowered, duration);
+      continue;
+    }
+
+    let currentInput = baseInput;
+    for (const adjustItem of run) {
+      const context: NlePictureItemLoweringContext = {
+        duration,
+        domain,
+        pictureDomain,
+        pictureWindow: undefined,
+        processInput: currentInput,
+      };
+      const unit = lowerPictureItem(project, composition, track, adjustItem, host, children, context);
+      record?.(composition, track, adjustItem, context, unit);
+      Object.assign(occurrences, unit.occurrences);
+      Object.assign(pictureNodes, unit.pictureNodes);
+      const applied = unit.itemPictureRoots.get(adjustItem.id)!;
+      currentInput = pictureAdjust(pictureNodes, currentInput, applied, adjustItem, duration);
+    }
+    pictureRoot = currentInput;
   }
 
   if (pictureRoot === undefined) {
