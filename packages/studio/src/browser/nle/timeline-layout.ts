@@ -367,7 +367,7 @@ export function computeRulerTicks(
 
 export function computeTrackPadding(visibleTracks: readonly Pick<NleTimelineSceneTrack, "role">[], viewportHeight: number): number {
   const tracksHeight = visibleTracks.reduce((height, track) => height + rowSize(track), 0);
-  return Math.max(rowHeight, (viewportHeight - rulerHeight - tracksHeight) / 2);
+  return Math.max(rowHeight, Math.floor((viewportHeight - rulerHeight - tracksHeight) / 2));
 }
 
 /**
