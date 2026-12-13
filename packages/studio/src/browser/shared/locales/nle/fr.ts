@@ -502,7 +502,8 @@ const fr: NleMessages = {
 
   "review.title": "Commentaires",
   "review.openBadge": "{count} ouverts",
-  "review.copyList": "Copier les commentaires",
+  "review.copyPrompt": "Copier le prompt",
+  "review.agentPrompt": "Lis le fichier de commentaires {path} et traite tous les commentaires non résolus (resolved: false) ainsi que les annotations de la composition « {composition} ». Une fois chaque point terminé, marque-le comme résolu en définissant \"resolved\": true dans {path}.",
   "review.copied": "Copié",
   "review.filter.all": "Tous",
   "review.filter.open": "Ouverts",

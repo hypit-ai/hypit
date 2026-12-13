@@ -23,7 +23,6 @@ import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import {
   commentPreviewText,
-  formatCommentsForCopy,
   resolveMarkColor,
   reviewTimecode,
   summarizeMarks,
@@ -222,6 +221,8 @@ export function useReviewComments(composition: string | undefined) {
 
 export function ReviewPanel({
   review,
+  commentsFile,
+  composition,
   indexedComments,
   visibleComments,
   currentFrame,
@@ -252,6 +253,8 @@ export function ReviewPanel({
   onCancelEdit,
 }: {
   readonly review: ReturnType<typeof useReviewComments>;
+  readonly commentsFile: string;
+  readonly composition: string;
   readonly indexedComments: readonly IndexedReviewComment[];
   readonly visibleComments: readonly IndexedReviewComment[];
   readonly currentFrame: number;
@@ -334,9 +337,9 @@ export function ReviewPanel({
     textarea.style.height = `${Math.min(128, Math.max(44, textarea.scrollHeight))}px`;
   }, [composeText, composerRef]);
 
-  const handleCopyVisible = () => {
-    if (visibleComments.length === 0) return;
-    const text = formatCommentsForCopy(visibleComments, fps, endFrame);
+  const handleCopyPrompt = () => {
+    if (openCount === 0) return;
+    const text = t("review.agentPrompt", { path: commentsFile, composition });
     void navigator.clipboard?.writeText(text).then(() => {
       setCopied(true);
       if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current);
@@ -360,13 +363,16 @@ export function ReviewPanel({
           <small>{indexedComments.length}</small>
         )}
         <div className="nle-review-header-actions">
-          <IconButton
-            label={copied ? t("review.copied") : t("review.copyList")}
-            disabled={visibleComments.length === 0}
-            onClick={handleCopyVisible}
+          <button
+            type="button"
+            className="nle-review-copy-prompt"
+            disabled={openCount === 0}
+            onClick={handleCopyPrompt}
+            title={copied ? t("review.copied") : t("review.copyPrompt")}
           >
-            {copied ? <Check size={14} className="nle-review-copied-icon"/> : <Copy size={14}/>}
-          </IconButton>
+            {copied ? <Check size={13} className="nle-review-copied-icon" aria-hidden="true"/> : <Copy size={13} aria-hidden="true"/>}
+            <span>{copied ? t("review.copied") : t("review.copyPrompt")}</span>
+          </button>
           <IconButton label={t("review.refresh")} disabled={busy} onClick={() => void refresh()}>
             <RefreshCw size={14} className={busy ? "nle-spin" : undefined}/>
           </IconButton>

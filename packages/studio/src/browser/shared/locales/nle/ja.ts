@@ -502,7 +502,8 @@ const ja: NleMessages = {
 
   "review.title": "コメント",
   "review.openBadge": "未解決 {count}",
-  "review.copyList": "コメント一覧をコピー",
+  "review.copyPrompt": "プロンプトをコピー",
+  "review.agentPrompt": "コメント一覧ファイル {path} を読み込み、コンポジション「{composition}」の未解決（resolved: false）コメントと画面注釈をすべて対応してください。各項目を完了したら、{path} 内の該当コメントを \"resolved\": true に更新してチェック済みにしてください。",
   "review.copied": "コピーしました",
   "review.filter.all": "すべて",
   "review.filter.open": "未解決",

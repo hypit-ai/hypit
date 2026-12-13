@@ -370,6 +370,7 @@ export type NleStudioOpenProjection = {
   readonly project: {
     readonly name: string;
     readonly document: string;
+    readonly commentsFile: string;
     readonly rootComposition: string;
     /** Project Media identities referenced anywhere in this NLE document. */
     readonly usedMedia: readonly string[];

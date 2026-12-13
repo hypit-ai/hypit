@@ -329,30 +329,3 @@ export function clusterReviewMarkers(
     };
   });
 }
-
-function formatMarkCoordinate(mark: FeedbackMark): string {
-  const f = (value: number) => value.toFixed(2);
-  const color = mark.color === undefined ? "" : `@${mark.color}`;
-  if (mark.kind === "path") {
-    const start = mark.points[0]!;
-    const end = mark.points.at(-1)!;
-    return `path(${mark.points.length}pts ${f(start[0])},${f(start[1])}..${f(end[0])},${f(end[1])})${color}`;
-  }
-  if (mark.kind === "box") return `box(${f(mark.x)},${f(mark.y)} ${f(mark.width)}x${f(mark.height)})${color}`;
-  if (mark.kind === "arrow") return `arrow(${f(mark.x1)},${f(mark.y1)}->${f(mark.x2)},${f(mark.y2)})${color}`;
-  return `text(${f(mark.x)},${f(mark.y)} ${JSON.stringify(mark.text)})${color}`;
-}
-
-/** Format comments into concise plain text suitable for pasting to collaborators or an AI agent. */
-export function formatCommentsForCopy(
-  comments: readonly IndexedReviewComment[],
-  fps: number,
-  totalFrames: number,
-): string {
-  return comments.map(({ comment, number, frame }) => {
-    const tc = reviewTimecode(frame, fps, totalFrames);
-    const marks = comment.marks?.length ? ` [${comment.marks.map(formatMarkCoordinate).join(" ")}]` : "";
-    const body = comment.text.length > 0 ? ` ${comment.text}` : "";
-    return `#${number} [${tc}]${marks}${body}`;
-  }).join("\n");
-}

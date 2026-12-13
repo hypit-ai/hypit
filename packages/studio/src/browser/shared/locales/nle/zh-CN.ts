@@ -502,7 +502,8 @@ const zhCN: NleMessages = {
 
   "review.title": "评论",
   "review.openBadge": "{count} 待处理",
-  "review.copyList": "复制评论列表",
+  "review.copyPrompt": "复制提示词",
+  "review.agentPrompt": "请读取评论清单文件 {path}，处理合成「{composition}」中所有未解决（resolved: false）的评论及对应画面标注；每完成一项修改后，请在该文件中将对应评论的 resolved 字段改为 true（打勾标记为已解决）。",
   "review.copied": "已复制",
   "review.filter.all": "全部",
   "review.filter.open": "待处理",

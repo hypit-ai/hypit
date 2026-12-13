@@ -523,7 +523,8 @@ export const nleEn = {
 
   "review.title": "Comments",
   "review.openBadge": "{count} open",
-  "review.copyList": "Copy comments",
+  "review.copyPrompt": "Copy prompt",
+  "review.agentPrompt": "Please read the review comments file at {path} and address all unresolved (resolved: false) comments and canvas annotations for composition \"{composition}\". After completing each item, mark it as resolved by setting \"resolved\": true in {path}.",
   "review.copied": "Copied",
   "review.filter.all": "All",
   "review.filter.open": "Open",
