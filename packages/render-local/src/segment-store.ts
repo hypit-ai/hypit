@@ -185,6 +185,9 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   setForegroundBusy(leaseId: string, busy: boolean, cooldownMs?: number): void {
     if (this.#closed) return;
     this.#gate.setForegroundBusy(leaseId, busy, cooldownMs);
+    if (busy && !this.#gate.isExporting()) {
+      this.#warmWorker.releaseAuxiliarySlots();
+    }
   }
 
   releaseForegroundLease(leaseId: string): void {
