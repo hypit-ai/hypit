@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSnapGuidesStore, dotGridStep, sameCardData, type CardData } from "../src/browser/canvas/perf.js";
+import {
+  CANVAS_VIRTUALIZATION_THRESHOLD,
+  createRevealedPreviewSet,
+  createSnapGuidesStore,
+  dotGridStep,
+  sameCardData,
+  type CardData,
+} from "../src/browser/canvas/perf.js";
 import { canvasMediaUrl, configureCanvasSession } from "../src/browser/canvas/session.js";
 
 function baseCardData(): CardData {
@@ -36,6 +43,7 @@ function baseCardData(): CardData {
     canReplaceMedia: true,
     canRetry: false,
     canCancelRun: false,
+    lazyPreview: false,
     idealAspect: 16 / 9,
   };
 }
@@ -71,6 +79,7 @@ test("sameCardData returns true for structurally equal CardData and false when A
     ["canReplaceMedia", { canReplaceMedia: false }],
     ["canRetry", { canRetry: true }],
     ["canCancelRun", { canCancelRun: true }],
+    ["lazyPreview", { lazyPreview: true }],
     ["idealAspect", { idealAspect: 1 }],
   ];
 
@@ -148,4 +157,31 @@ test("canvasMediaUrl builds deterministic cacheable URLs for media and AI output
     variant: "original",
   });
   assert.equal(outputOriginal, "/sessions/test-s1/api/canvas-media?kind=output&variant=original&node=card-1&env=env-a&inv=inv-1&out=video&res=video-1");
+});
+
+test("createRevealedPreviewSet tracks revealed URLs with bounded LRU-FIFO eviction and threshold >= 200", () => {
+  assert.ok(CANVAS_VIRTUALIZATION_THRESHOLD >= 200, "typical boards must stay mounted without zoom-out unmount flash");
+  const set = createRevealedPreviewSet(3);
+  assert.equal(set.has(""), false);
+  set.mark("");
+  assert.equal(set.size, 0);
+
+  set.mark("a");
+  set.mark("b");
+  set.mark("c");
+  assert.equal(set.size, 3);
+  assert.equal(set.has("a"), true);
+
+  // Duplicate mark does not evict
+  set.mark("b");
+  assert.equal(set.has("a"), true);
+
+  // 4th distinct key evicts oldest ("a")
+  set.mark("d");
+  assert.equal(set.size, 3);
+  assert.equal(set.has("a"), false);
+  assert.equal(set.has("d"), true);
+
+  set.clear();
+  assert.equal(set.size, 0);
 });

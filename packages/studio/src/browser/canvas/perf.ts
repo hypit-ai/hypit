@@ -27,8 +27,45 @@ export type CardData = {
   canReplaceMedia: boolean;
   canRetry: boolean;
   canCancelRun: boolean;
+  lazyPreview: boolean;
   idealAspect: number;
 };
+
+/**
+ * Viewport virtualization threshold.
+ * ReactFlow's `onlyRenderVisibleElements` unmounts off-screen nodes with 0px overscan,
+ * so enabling it on typical boards (<=250 nodes) causes batch remount + image decode flashes
+ * during zoom-out. Only engage virtualization on very large boards where DOM count dominates.
+ */
+export const CANVAS_VIRTUALIZATION_THRESHOLD = 250;
+
+export function createRevealedPreviewSet(maxEntries = 2000): {
+  has(key: string): boolean;
+  mark(key: string): void;
+  clear(): void;
+  readonly size: number;
+} {
+  const seen = new Set<string>();
+  return {
+    has(key) {
+      return key.length > 0 && seen.has(key);
+    },
+    mark(key) {
+      if (!key.length || seen.has(key)) return;
+      if (seen.size >= maxEntries) {
+        const oldest = seen.values().next().value;
+        if (oldest !== undefined) seen.delete(oldest);
+      }
+      seen.add(key);
+    },
+    clear() {
+      seen.clear();
+    },
+    get size() {
+      return seen.size;
+    },
+  };
+}
 
 export function sameCardData(a: CardData | undefined, b: CardData): boolean {
   if (a === undefined) return false;
@@ -56,6 +93,7 @@ export function sameCardData(a: CardData | undefined, b: CardData): boolean {
     && a.canReplaceMedia === b.canReplaceMedia
     && a.canRetry === b.canRetry
     && a.canCancelRun === b.canCancelRun
+    && a.lazyPreview === b.lazyPreview
     && a.idealAspect === b.idealAspect;
 }
 

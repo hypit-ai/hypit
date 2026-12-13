@@ -9,7 +9,7 @@ import { followConnector, releaseConnector, type ConnectorSide } from "./connect
 import { useCanvasT } from "./i18n.js";
 import { CardAudio, CardVideo } from "./MediaPlayer.js";
 import { softEase, toolbarMotion } from "./motion.js";
-import { sameCardData, type CardData } from "./perf.js";
+import { createRevealedPreviewSet, sameCardData, type CardData } from "./perf.js";
 import { cardIcon, fieldLabel, MediaPreview, resolveNodePreview } from "./presentation.js";
 import { activePhases } from "./RunHistory.js";
 import { commit, selectionIs } from "./session.js";
@@ -151,6 +151,8 @@ const generatingAudioBars = [
   0.35, 0.62, 0.45, 0.82, 0.55, 0.90, 0.48, 0.72, 0.40, 0.85, 0.58, 0.42,
 ] as const;
 
+const revealedPreviews = createRevealedPreviewSet();
+
 function ObjectNodeImpl({ id, data, selected }: NodeProps<ObjectCanvasNode>) {
   const t = useCanvasT();
   const actions = useContext(CardActionsContext);
@@ -169,29 +171,47 @@ function ObjectNodeImpl({ id, data, selected }: NodeProps<ObjectCanvasNode>) {
   const media = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
   const [hovered, setHovered] = useState(false);
   const reduced = useReducedMotion();
-
-  useEffect(() => {
-    if (!media.current) return;
-    const observer = new IntersectionObserver(
-      entries => { if (entries.some(entry => entry.isIntersecting)) { setVisible(true); observer.disconnect(); } },
-      { rootMargin: "200px" },
-    );
-    observer.observe(media.current);
-    return () => observer.disconnect();
-  }, []);
 
   const primary = data.selection;
   const activeIndex = primary ? files.findIndex(entry => selectionIs(primary, entry.selection)) : -1;
   const activeFile = activeIndex >= 0 ? files[activeIndex] : undefined;
   const expectsPreview = !isRecipe || primary !== undefined;
-  const resolved = visible && expectsPreview && !data.mediaMissing
+  const candidate = expectsPreview && !data.mediaMissing
     ? resolveNodePreview(node, catalog, primary, activeFile?.mediaType)
     : undefined;
+  const previewKey = candidate?.posterUrl ?? "";
+  const needsLazyReveal = candidate !== undefined && (data.lazyPreview || candidate.mediaType.startsWith("audio/"));
+  const [revealed, setRevealed] = useState(() => !needsLazyReveal || revealedPreviews.has(previewKey));
+
+  useEffect(() => {
+    if (!needsLazyReveal) {
+      if (previewKey) revealedPreviews.mark(previewKey);
+      return;
+    }
+    if (revealedPreviews.has(previewKey)) {
+      setRevealed(true);
+      return;
+    }
+    if (!media.current) return;
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(entry => entry.isIntersecting)) {
+          if (previewKey) revealedPreviews.mark(previewKey);
+          setRevealed(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: candidate.mediaType.startsWith("audio/") ? "400px" : "800px" },
+    );
+    observer.observe(media.current);
+    return () => observer.disconnect();
+  }, [needsLazyReveal, previewKey, candidate?.mediaType]);
+
+  const visible = !needsLazyReveal || revealed;
+  const resolved = visible ? candidate : undefined;
   const [loadFailedKey, setLoadFailedKey] = useState<string>();
-  const previewKey = resolved?.posterUrl ?? "";
   const error = loadFailedKey !== undefined && loadFailedKey === previewKey ? t("node.previewUnavailable") : "";
   const resource = resolved !== undefined && !error ? resolved : undefined;
   const updatePorts = useUpdateNodeInternals();

@@ -827,21 +827,22 @@
   box-shadow: none;
 }
 
-.graph-object::after {
+:where(.generation-canvas:not(.is-adjusting-layout)) .react-flow__node:hover > .graph-object::after,
+.graph-object.selected::after {
   content: "";
   position: absolute;
   inset: calc(-3px * var(--canvas-counter-scale, 1));
   z-index: 2;
-  opacity: 0;
+  opacity: 1;
   border-radius: calc(8px + 3px * var(--canvas-counter-scale, 1));
   color: var(--node-frame-hover);
   box-shadow: inset 0 0 0 calc(1px * var(--canvas-counter-scale, 1)) currentColor;
   pointer-events: none;
   transition: opacity .12s var(--ease-soft), color .12s var(--ease-soft);
+  @starting-style { opacity: 0; }
 }
-:where(.generation-canvas:not(.is-adjusting-layout)) .react-flow__node:hover > .graph-object::after { opacity: 1; }
-.graph-object.selected::after { opacity: 1; color: var(--node-frame-selected); }
-.react-flow__node.dragging > .graph-object::after { opacity: 0; }
+.graph-object.selected::after { color: var(--node-frame-selected); }
+.react-flow__node.dragging > .graph-object::after { content: none; }
 
 /* Inline editable card header */
 .graph-object-header {
@@ -979,7 +980,7 @@
   height: 100%;
   border-radius: var(--radius-md);
   overflow: hidden;
-  contain: layout style;
+  contain: layout style paint;
 }
 .graph-object-media {
   position: relative;
@@ -1626,7 +1627,8 @@
 }
 .generation-canvas .react-flow__edge-path.graph-edge-path {
   stroke: currentColor;
-  stroke-width: calc(1.6 * var(--canvas-stroke-world, 1px));
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1.6px;
   stroke-opacity: .28;
   transition: stroke .18s var(--ease-soft), stroke-opacity .18s var(--ease-soft), stroke-width .18s var(--ease-soft);
 }
@@ -1636,28 +1638,29 @@
 .graph-edge.selected { color: var(--accent); }
 .generation-canvas .graph-edge.hovered .graph-edge-path {
   stroke-opacity: .80;
-  stroke-width: calc(2 * var(--canvas-stroke-world, 1px));
+  stroke-width: 2px;
 }
 .generation-canvas .graph-edge.active .graph-edge-path,
 .generation-canvas .graph-edge.selected .graph-edge-path {
   stroke-opacity: .68;
-  stroke-width: calc(1.85 * var(--canvas-stroke-world, 1px));
+  stroke-width: 1.85px;
 }
 
 .graph-edge-pulse {
   fill: none;
   stroke: var(--accent-high);
+  vector-effect: non-scaling-stroke;
   stroke-linecap: round;
   opacity: 0;
   pointer-events: none;
 }
-.graph-edge-pulse-haze { --pulse-from: 56; --pulse-to: -98; stroke-width: calc(2.4 * var(--canvas-stroke-world, 1px)); stroke-dasharray: 56 144; stroke-dashoffset: var(--pulse-from); filter: drop-shadow(0 0 calc(2.2px * var(--canvas-counter-scale, 1)) var(--accent-glow)); }
-.graph-edge-pulse-tail { --pulse-from: 48; --pulse-to: -106; stroke-width: calc(2.2 * var(--canvas-stroke-world, 1px)); stroke-dasharray: 48 152; stroke-dashoffset: var(--pulse-from); }
-.graph-edge-pulse-tail-strong { --pulse-from: 38; --pulse-to: -116; stroke-width: calc(2.05 * var(--canvas-stroke-world, 1px)); stroke-dasharray: 38 162; stroke-dashoffset: var(--pulse-from); }
-.graph-edge-pulse-body { --pulse-from: 28; --pulse-to: -126; stroke-width: calc(1.95 * var(--canvas-stroke-world, 1px)); stroke-dasharray: 28 172; stroke-dashoffset: var(--pulse-from); }
-.graph-edge-pulse-body-strong { --pulse-from: 18; --pulse-to: -136; stroke-width: calc(1.9 * var(--canvas-stroke-world, 1px)); stroke-dasharray: 18 182; stroke-dashoffset: var(--pulse-from); }
-.graph-edge-pulse-core { --pulse-from: 10; --pulse-to: -144; stroke-width: calc(1.85 * var(--canvas-stroke-world, 1px)); stroke-dasharray: 10 190; stroke-dashoffset: var(--pulse-from); }
-.graph-edge-pulse-head { --pulse-from: 4; --pulse-to: -150; stroke-width: calc(1.8 * var(--canvas-stroke-world, 1px)); stroke-dasharray: 4 196; stroke-dashoffset: var(--pulse-from); }
+.graph-edge-pulse-haze { --pulse-from: 56; --pulse-to: -98; stroke-width: 2.4px; stroke-dasharray: 56 144; stroke-dashoffset: var(--pulse-from); filter: drop-shadow(0 0 calc(2.2px * var(--canvas-counter-scale, 1)) var(--accent-glow)); }
+.graph-edge-pulse-tail { --pulse-from: 48; --pulse-to: -106; stroke-width: 2.2px; stroke-dasharray: 48 152; stroke-dashoffset: var(--pulse-from); }
+.graph-edge-pulse-tail-strong { --pulse-from: 38; --pulse-to: -116; stroke-width: 2.05px; stroke-dasharray: 38 162; stroke-dashoffset: var(--pulse-from); }
+.graph-edge-pulse-body { --pulse-from: 28; --pulse-to: -126; stroke-width: 1.95px; stroke-dasharray: 28 172; stroke-dashoffset: var(--pulse-from); }
+.graph-edge-pulse-body-strong { --pulse-from: 18; --pulse-to: -136; stroke-width: 1.9px; stroke-dasharray: 18 182; stroke-dashoffset: var(--pulse-from); }
+.graph-edge-pulse-core { --pulse-from: 10; --pulse-to: -144; stroke-width: 1.85px; stroke-dasharray: 10 190; stroke-dashoffset: var(--pulse-from); }
+.graph-edge-pulse-head { --pulse-from: 4; --pulse-to: -150; stroke-width: 1.8px; stroke-dasharray: 4 196; stroke-dashoffset: var(--pulse-from); }
 
 .graph-edge.active .graph-edge-pulse-haze, .graph-edge.selected .graph-edge-pulse-haze { opacity: .10; }
 .graph-edge.active .graph-edge-pulse-tail, .graph-edge.selected .graph-edge-pulse-tail { opacity: .14; }
@@ -1700,7 +1703,8 @@
 .graph-connection-path {
   fill: none;
   stroke: var(--accent);
-  stroke-width: calc(1.85 * var(--canvas-stroke-world, 1px));
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1.85px;
   stroke-linecap: round;
   pointer-events: none;
 }
