@@ -107,16 +107,25 @@
 /* Review panel (stage-centric NLE comments) */
 .nle-review { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; font-size: var(--font-size-caption); }
 .nle-review-header { gap: 8px; padding-inline: 14px 10px; }
-.nle-review-header-title { font-weight: 600; color: var(--text); }
+.nle-review-header-title { font-weight: 600; color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nle-review-header small { color: var(--muted); font-variant-numeric: tabular-nums; }
 .nle-review-header-badge {
   display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 999px;
   background: var(--pink-soft); color: var(--pink);
-  font-size: 11px; font-weight: 560; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap;
+  font-size: 11px; font-weight: 560; line-height: 1; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0;
 }
-.nle-review-header-actions { display: inline-flex; align-items: center; gap: 2px; margin-inline-start: auto; }
+.nle-review-header-actions { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: auto; flex-shrink: 0; }
 .nle-review-header-actions .icon-button { width: 26px; min-width: 26px; height: 26px; color: var(--muted); }
 .nle-review-header-actions .icon-button:hover:not(:disabled) { color: var(--text); }
+.nle-review-copy-prompt {
+  display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--nle-field); color: var(--text);
+  font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer;
+  transition: background-color .14s, border-color .14s, color .14s, opacity .14s;
+}
+.nle-review-copy-prompt:hover:not(:disabled) { background: var(--hover); border-color: var(--border-strong); }
+.nle-review-copy-prompt:disabled { opacity: .45; cursor: default; }
 .nle-review-copied-icon { color: var(--success); }
 
 .nle-review-filters { flex: none; padding: 8px 12px; border-bottom: 1px solid var(--border-faint); }
