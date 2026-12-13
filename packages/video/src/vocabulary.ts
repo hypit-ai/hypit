@@ -17,7 +17,7 @@ import { exactModelFacetAbi } from "@hypit/generation/model";
 import { loadNodePackageSelection, locateNodePackage, distributionPackageRoots } from "@hypit/hypit/loader/node";
 import type { NodePackageLoadOptions } from "@hypit/hypit/loader/node";
 import type { ValueSchema } from "@hypit/hypit/protocol";
-import { findProjectRoot } from "@hypit/hypit/project";
+import { findProjectRoot, resolveProjectRoot } from "@hypit/hypit/project";
 import { VISUAL_STYLE_ENUM_VALUES_V1, VISUAL_STYLE_NAMES_V1 } from "@hypit/composition";
 
 /**
@@ -287,13 +287,25 @@ export function writeVocabularyHelp(io: CliIo): void {
     "hypit vocabulary",
     "What a Source may write. Prints installed package manifests; no Runtime Profile, no request, no state.",
     "",
-    "  hypit vocabulary                         every installed package with its tags and models",
-    "  hypit vocabulary <package…> [--tag <tag>] the Surfaces a package declares: module, import, attributes, children, ports, example",
+    "  hypit vocabulary [--project <directory>] every installed package with its tags and models",
+    "  hypit vocabulary <package…> [--tag <tag>] [--project <directory>] the Surfaces a package declares: module, import, attributes, children, ports, example",
     "  hypit vocabulary --visual [<shape>]      the value shapes and rules a drawing Producer must emit",
     "",
     "Read the package README the listing names before writing its elements. Add --json for a machine view.",
     "",
   ].join("\n"));
+}
+
+function projectArgument(argv: readonly string[], cwd: string): string | undefined {
+  for (let index = 0; index < argv.length; index += 1) {
+    const word = argv[index]!;
+    const [flag, inline] = word.startsWith("--project=") ? ["--project", word.slice("--project=".length)] : [word, undefined];
+    if (flag !== "--project") continue;
+    const value = inline ?? argv[index + 1];
+    assert(value !== undefined && value !== "" && !value.startsWith("--"), "--project requires a directory");
+    return resolve(cwd, value);
+  }
+  return undefined;
 }
 
 export async function runVocabularyCli(
@@ -305,8 +317,20 @@ export async function runVocabularyCli(
   const rest = argv.slice(1);
   if (rest.includes("--help")) { writeVocabularyHelp(io); return; }
   const json = rest.includes("--json");
-  const words = rest.filter((item) => item !== "--json" && item !== "--debug" && item !== "--verbose" && item !== "--no-color");
-  const projectRoot = await findProjectRoot({ cwd }) ?? distributionRoot ?? resolve(cwd);
+  const requestedProject = projectArgument(rest, cwd);
+  // `--project <directory>` selects the project the same way every other command does; neither
+  // the flag nor its directory is a positional word.
+  const words: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const word = rest[index]!;
+    if (word === "--json" || word === "--debug" || word === "--verbose" || word === "--no-color") continue;
+    if (word.startsWith("--project=")) continue;
+    if (word === "--project") { index += 1; continue; }
+    words.push(word);
+  }
+  const projectRoot = requestedProject === undefined
+    ? await findProjectRoot({ cwd }) ?? distributionRoot ?? resolve(cwd)
+    : await resolveProjectRoot({ projectRoot: requestedProject, cwd });
 
   if (words[0] === "--visual") {
     const shape = words[1];
