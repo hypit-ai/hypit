@@ -24,10 +24,13 @@
 }
 
 /* Hand tool & selection marquee */
-.graph-hand-tool :is(.react-flow__pane, .react-flow__node, .react-flow__edge) { cursor: grab; }
+.graph-hand-tool .react-flow__pane { cursor: grab; }
 .graph-hand-tool .react-flow__pane.dragging,
-.graph-hand-tool .react-flow__node:active { cursor: grabbing; }
-.graph-hand-tool :is(.graph-connector-hitbox, .canvas-object-resize) { pointer-events: none; }
+.graph-hand-tool .react-flow__pane:active { cursor: grabbing; }
+.graph-hand-tool .react-flow__viewport,
+.graph-hand-tool .react-flow__viewport *,
+.graph-hand-tool .react-flow__viewport *::before,
+.graph-hand-tool .react-flow__viewport *::after { pointer-events: none; }
 
 .generation-canvas .react-flow__selection {
   border: 1px solid color-mix(in srgb, var(--accent-high) 78%, transparent);
