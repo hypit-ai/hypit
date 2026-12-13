@@ -476,7 +476,7 @@ const es: NleMessages = {
   "monitor.quality.full": "Original",
   "monitor.transport": "Reproducción",
   "monitor.transport.realtime": "Tiempo real",
-  "monitor.transport.renderLocked": "Cuadro a cuadro",
+  "monitor.transport.renderLocked": "Cuadro a cuadro (sin audio)",
   "monitor.settings": "Ajustes de reproducción",
   "monitor.waveformPosition": "Posición de forma de onda",
   "monitor.timelinePlayhead": "Cabezal de línea de tiempo",

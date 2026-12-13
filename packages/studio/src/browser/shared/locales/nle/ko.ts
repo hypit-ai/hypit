@@ -476,7 +476,7 @@ const ko: NleMessages = {
   "monitor.quality.full": "원본",
   "monitor.transport": "재생 방식",
   "monitor.transport.realtime": "실시간 우선",
-  "monitor.transport.renderLocked": "프레임 고정",
+  "monitor.transport.renderLocked": "프레임 고정(음소거)",
   "monitor.settings": "재생 설정",
   "monitor.waveformPosition": "파형 재생 위치",
   "monitor.timelinePlayhead": "타임라인 재생 위치",

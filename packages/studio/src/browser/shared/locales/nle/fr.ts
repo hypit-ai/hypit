@@ -476,7 +476,7 @@ const fr: NleMessages = {
   "monitor.quality.full": "Originale",
   "monitor.transport": "Lecture",
   "monitor.transport.realtime": "Temps réel",
-  "monitor.transport.renderLocked": "Image par image",
+  "monitor.transport.renderLocked": "Image par image (muet)",
   "monitor.settings": "Paramètres de lecture",
   "monitor.waveformPosition": "Position de la forme d’onde",
   "monitor.timelinePlayhead": "Tête de lecture de chronologie",

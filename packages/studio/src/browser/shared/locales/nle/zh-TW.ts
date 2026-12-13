@@ -476,7 +476,7 @@ const zhTW: NleMessages = {
   "monitor.quality.full": "原畫",
   "monitor.transport": "播放方式",
   "monitor.transport.realtime": "即時優先",
-  "monitor.transport.renderLocked": "逐影格算繪",
+  "monitor.transport.renderLocked": "逐影格算繪（靜音）",
   "monitor.settings": "播放設定",
   "monitor.waveformPosition": "波形播放位置",
   "monitor.timelinePlayhead": "時間軸播放位置",

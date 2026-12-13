@@ -476,7 +476,7 @@ const zhCN: NleMessages = {
   "monitor.quality.full": "原画",
   "monitor.transport": "播放方式",
   "monitor.transport.realtime": "实时优先",
-  "monitor.transport.renderLocked": "逐帧渲染",
+  "monitor.transport.renderLocked": "逐帧渲染（静音）",
   "monitor.settings": "播放设置",
   "monitor.waveformPosition": "波形播放位置",
   "monitor.timelinePlayhead": "时间线播放位置",

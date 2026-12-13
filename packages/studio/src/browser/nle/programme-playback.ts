@@ -3,7 +3,7 @@ import { programmeAudioFrames } from "@hypit/nle/session/shared";
 import { resolveStudioUrl } from "./api.js";
 import { nleT } from "./i18n.js";
 
-/** Realtime keeps the media clock; render-locked advances it one presented frame at a time. */
+/** Realtime keeps the media clock with audio; render-locked presents every frame in order (muted). */
 export type ProgrammePlaybackMode = "realtime" | "render-locked";
 
 type ProgrammePlaybackInput = {
@@ -176,194 +176,37 @@ function waitUntilClock(
 }
 
 /**
- * Render-locked presentation:
+ * Render-locked presentation (muted):
  * - Presents every frame in order without dropping frames.
  * - Caps presentation rate to never exceed the project FPS (`1 / fps` per frame).
- * - Plays synchronized programme audio (WebAudio mix or server WAV fallback) and smoothly
- *   re-anchors if a heavy frame temporarily stalls slower than real time.
+ * - Does not play audio because audio cannot stay continuous when rendering slower than real time.
  */
 function playLocked(input: ProgrammePlaybackInput): () => void {
-  const { audio, start, end, fps } = input;
-  const documentUrl = new URL(resolveStudioUrl(input.document), location.href);
-  const interval = programmeAudioFrames(fps);
-  const frameDurationSec = 1 / Math.max(1e-6, fps);
-  const stallToleranceSec = Math.max(0.06, frameDurationSec * 1.5);
+  const { start, end, fps } = input;
+  const frameDurationSec = fps > 0 ? 1 / fps : 0;
   const controller = new AbortController();
-  const sources = new Set<AudioBufferSourceNode>();
-  const nodes = new Set<AudioNode>();
-
-  const stop = () => {
-    controller.abort();
-    clearAudioNodes(sources, nodes);
-  };
+  const clockNow = () => performance.now() / 1000;
 
   void (async () => {
-    let audioKind: "silent" | "webaudio" | "server-wav" = "silent";
-    let webAudioCues: readonly WebAudioCue[] = [];
-    const webAudioBuffers = new Map<string, AudioBuffer>();
-    let wavLoading = false;
-    let wavAvailable = start;
-    let wavQueuedThrough = 0;
-    let wavEpoch = 0;
-
-    if (audio !== undefined && fps > 0 && start < end) {
-      let plan: AudioPlanResponse;
-      try {
-        plan = await fetchAudioPlan(documentUrl, controller.signal);
-      } catch {
-        if (controller.signal.aborted) return;
-        plan = { kind: "server-wav" };
-      }
-      if (controller.signal.aborted) return;
-
-      if (plan.kind === "webaudio") {
-        const startSec = start / fps;
-        const endSec = end / fps;
-        const relevant = plan.cues.filter(cue => cue.endSec > startSec && cue.startSec < endSec);
-        if (relevant.length > 0) {
-          const uniqueUrls = [...new Set(relevant.map(cue => new URL(cue.url, documentUrl).href))];
-          try {
-            await Promise.all(uniqueUrls.map(async (url) => {
-              const buffer = await decodeMediaAudio(audio.context, url, controller.signal);
-              webAudioBuffers.set(url, buffer);
-            }));
-            if (controller.signal.aborted) return;
-            audioKind = "webaudio";
-            webAudioCues = relevant;
-          } catch {
-            if (controller.signal.aborted) return;
-            audioKind = "server-wav";
-          }
-        }
-      } else if (plan.kind === "server-wav") {
-        audioKind = "server-wav";
-      }
-
-      if (audioKind !== "silent" && audio.context.state !== "running") {
-        await audio.context.resume().catch(() => undefined);
-        if (controller.signal.aborted) return;
-      }
-    }
-
-    const clockNow = (): number => (
-      audioKind !== "silent" && audio !== undefined
-        ? audio.context.currentTime
-        : performance.now() / 1000
-    );
-
-    const scheduleWavChunk = (frame: number, chunkStart: number, buffer: AudioBuffer): number => {
-      if (audio === undefined) return performance.now() / 1000;
-      const { context, output } = audio;
-      const now = context.currentTime;
-      const offsetSec = Math.max(0, (frame - chunkStart) / fps);
-      const remainingSec = Math.max(0, buffer.duration - offsetSec);
-      const startAt = wavQueuedThrough <= now ? now + 0.005 : wavQueuedThrough;
-      if (remainingSec > 1e-4) {
-        const source = context.createBufferSource();
-        source.buffer = buffer;
-        source.connect(output);
-        source.onended = () => { sources.delete(source); source.disconnect(); };
-        source.start(startAt, offsetSec);
-        sources.add(source);
-        wavQueuedThrough = startAt + remainingSec;
-      } else {
-        wavQueuedThrough = startAt;
-      }
-      wavAvailable = Math.min(end, chunkStart + interval);
-      return startAt;
-    };
-
-    const startAudioAt = async (fromFrame: number): Promise<number> => {
-      wavEpoch += 1;
-      wavLoading = false;
-      wavQueuedThrough = 0;
-      clearAudioNodes(sources, nodes);
-      if (audio === undefined || audioKind === "silent") return performance.now() / 1000;
-      if (audio.context.state !== "running") {
-        await audio.context.resume().catch(() => undefined);
-        if (controller.signal.aborted) return clockNow();
-      }
-      if (audioKind === "webaudio") {
-        const anchorTime = audio.context.currentTime + 0.005;
-        scheduleWebAudioMixNodes({
-          context: audio.context,
-          output: audio.output,
-          documentUrl,
-          cues: webAudioCues,
-          buffers: webAudioBuffers,
-          startSec: fromFrame / fps,
-          endSec: end / fps,
-          anchorTime,
-          sources,
-          nodes,
-        });
-        return anchorTime;
-      }
-      const chunkStart = Math.floor(fromFrame / interval) * interval;
-      const chunkUrl = new URL(`audio/${chunkStart}.wav`, documentUrl);
-      const result = await fetchAudioChunk(audio.context, chunkUrl, controller.signal);
-      if (controller.signal.aborted) return clockNow();
-      if (result === "silent") {
-        audioKind = "silent";
-        return performance.now() / 1000;
-      }
-      return scheduleWavChunk(fromFrame, chunkStart, result);
-    };
-
-    const ensureWavLookahead = () => {
-      if (audioKind !== "server-wav" || audio === undefined || wavLoading || wavAvailable >= end) return;
-      if (wavQueuedThrough - audio.context.currentTime > interval / fps) return;
-      const epoch = wavEpoch;
-      const nextFrame = wavAvailable;
-      wavLoading = true;
-      const chunkStart = Math.floor(nextFrame / interval) * interval;
-      const chunkUrl = new URL(`audio/${chunkStart}.wav`, documentUrl);
-      void fetchAudioChunk(audio.context, chunkUrl, controller.signal).then(result => {
-        if (controller.signal.aborted || epoch !== wavEpoch) return;
-        if (result === "silent") {
-          wavAvailable = end;
-          return;
-        }
-        scheduleWavChunk(nextFrame, chunkStart, result);
-      }).catch(error => {
-        if (!controller.signal.aborted && epoch === wavEpoch) {
-          stop();
-          input.fail(error);
-        }
-      }).finally(() => {
-        if (epoch === wavEpoch) wavLoading = false;
-      });
-    };
-
-    let anchorFrame = start;
-    let anchorTime = await startAudioAt(start);
-    if (controller.signal.aborted) return;
-
     for (let frame = start; frame < end; frame += 1) {
       if (controller.signal.aborted) return;
+      const frameStart = clockNow();
       await input.present(frame, true);
       if (controller.signal.aborted) return;
-      ensureWavLookahead();
-      const nextDeadline = anchorTime + (frame + 1 - anchorFrame) * frameDurationSec;
-      const now = clockNow();
-      if (now < nextDeadline) {
-        await waitUntilClock(nextDeadline, clockNow, controller.signal);
-        if (controller.signal.aborted) return;
-      } else if (now - nextDeadline > stallToleranceSec && frame + 1 < end) {
-        anchorFrame = frame + 1;
-        anchorTime = await startAudioAt(frame + 1);
-        if (controller.signal.aborted) return;
+      if (frameDurationSec > 0 && frame + 1 < end) {
+        const deadline = frameStart + frameDurationSec;
+        if (clockNow() < deadline) {
+          await waitUntilClock(deadline, clockNow, controller.signal);
+          if (controller.signal.aborted) return;
+        }
       }
     }
-    stop();
     input.finish();
   })().catch(error => {
-    if (!controller.signal.aborted) {
-      stop();
-      input.fail(error);
-    }
+    if (!controller.signal.aborted) input.fail(error);
   });
-  return stop;
+
+  return () => controller.abort();
 }
 
 /** Bounded LRU of audio plans keyed by plan URL (generation-scoped) so Play starts without re-fetching plan.json. */
