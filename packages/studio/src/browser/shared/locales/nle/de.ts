@@ -476,7 +476,7 @@ const de: NleMessages = {
   "monitor.quality.full": "Original",
   "monitor.transport": "Wiedergabe",
   "monitor.transport.realtime": "Echtzeit",
-  "monitor.transport.renderLocked": "Frame-synchron",
+  "monitor.transport.renderLocked": "Frame-synchron (stumm)",
   "monitor.settings": "Wiedergabeeinstellungen",
   "monitor.waveformPosition": "Wellenform-Position",
   "monitor.timelinePlayhead": "Zeitleisten-Abspielkopf",

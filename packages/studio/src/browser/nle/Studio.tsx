@@ -1132,13 +1132,13 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
     if (playing) { stopPlayback(); return; }
     if (editsInFlight.current > 0 || !canPreview || playbackEnd <= 0 || picture === undefined) return;
     const start = frameRef.current >= playbackEnd ? 0 : Math.floor(frameRef.current);
-    programme.unlockAudio();
+    if (previewTransport === "realtime") programme.unlockAudio();
     setPlaybackProgress(undefined);
     setFrame(start);
     setPlayFrom({ generation: picture.generation, frame: start,
       composition: picture.composition, projectRevision: picture.projectRevision });
     setPlaying(true);
-  }, [canPreview, picture, playbackEnd, playing, programme.unlockAudio, setFrame, stopPlayback]);
+  }, [canPreview, picture, playbackEnd, playing, previewTransport, programme.unlockAudio, setFrame, stopPlayback]);
 
   const keyboard = useRef<(event: KeyboardEvent) => void>(() => {});
   useEffect(() => {

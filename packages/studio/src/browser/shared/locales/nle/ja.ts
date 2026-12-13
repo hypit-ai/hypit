@@ -476,7 +476,7 @@ const ja: NleMessages = {
   "monitor.quality.full": "原画",
   "monitor.transport": "再生モード",
   "monitor.transport.realtime": "リアルタイム優先",
-  "monitor.transport.renderLocked": "フレーム固定",
+  "monitor.transport.renderLocked": "フレーム固定（ミュート）",
   "monitor.settings": "再生設定",
   "monitor.waveformPosition": "波形再生位置",
   "monitor.timelinePlayhead": "タイムライン再生位置",

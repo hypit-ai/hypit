@@ -497,7 +497,7 @@ export const nleEn = {
   "monitor.quality.full": "Full",
   "monitor.transport": "Playback",
   "monitor.transport.realtime": "Realtime",
-  "monitor.transport.renderLocked": "Frame-locked",
+  "monitor.transport.renderLocked": "Frame-locked (muted)",
   "monitor.settings": "Playback settings",
   "monitor.waveformPosition": "Waveform position",
   "monitor.timelinePlayhead": "Timeline playhead",
