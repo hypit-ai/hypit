@@ -37,6 +37,109 @@ type ActiveCompositionState = {
 
 const segmentPlanDeferMs = 150;
 
+export type PlannedSegmentEnqueue =
+  | {
+    readonly kind: "sequential";
+    readonly group: readonly NleRenderSegmentDescriptor[];
+    readonly priority: HtmlRenderSegmentPriority;
+    readonly order: number;
+    readonly rank: number;
+  }
+  | {
+    readonly kind: "single";
+    readonly segment: NleRenderSegmentDescriptor;
+    readonly priority: HtmlRenderSegmentPriority;
+    readonly order: number;
+    readonly rank: number;
+  };
+
+/**
+ * Single-owner pure planner for idle prerender enqueue order and out-of-window cancellations.
+ * Returns eligible jobs sorted strictly by `(rank, order)`: playhead first, then forward ascending,
+ * then backward ascending so eager-pumping worker pools always claim playhead/forward slots first.
+ */
+export function planEligibleSegmentEnqueues(input: {
+  readonly segments: readonly NleRenderSegmentDescriptor[];
+  readonly playheadFrame: number;
+  readonly fps: number;
+  readonly cachedSignatures: { readonly has: (signature: string) => boolean };
+  readonly runtimeHeavySignatures: { readonly has: (signature: string) => boolean };
+}): {
+  readonly enqueues: readonly PlannedSegmentEnqueue[];
+  readonly cancelSignatures: readonly string[];
+} {
+  const { segments, playheadFrame, fps, cachedSignatures, runtimeHeavySignatures } = input;
+  if (segments.length === 0) return { enqueues: [], cancelSignatures: [] };
+
+  let playheadIdx = segments.findIndex(s => playheadFrame >= s.startFrame && playheadFrame < s.endFrameExclusive);
+  if (playheadIdx < 0) playheadIdx = 0;
+
+  // Bound automatic idle pre-rendering on very long timelines to a ±120s window around the playhead.
+  const windowRadiusFrames = Math.round(120 * Math.max(1, fps));
+
+  const priorityOf = (seg: NleRenderSegmentDescriptor): { readonly priority: HtmlRenderSegmentPriority; readonly order: number; readonly rank: number } => {
+    if (seg.index === playheadIdx) return { priority: "playhead", order: 0, rank: 0 };
+    if (seg.index > playheadIdx) return { priority: "forward", order: seg.index - playheadIdx, rank: 1 };
+    return { priority: "backward", order: playheadIdx - seg.index, rank: 2 };
+  };
+
+  const inWindow = (seg: NleRenderSegmentDescriptor): boolean => {
+    const distFrames = playheadFrame < seg.startFrame
+      ? seg.startFrame - playheadFrame
+      : playheadFrame >= seg.endFrameExclusive
+        ? playheadFrame - seg.endFrameExclusive
+        : 0;
+    return distFrames <= windowRadiusFrames;
+  };
+
+  const enqueues: PlannedSegmentEnqueue[] = [];
+  const cancelSignatures: string[] = [];
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    // Group consecutive sequential sub-segments sharing the same natural span into one
+    // unbroken rollout job so stateful simulations never cold-start at slice boundaries.
+    if (seg.hasSequential) {
+      const group: NleRenderSegmentDescriptor[] = [seg];
+      while (
+        i + 1 < segments.length
+        && segments[i + 1]!.hasSequential
+        && segments[i + 1]!.spanKey === seg.spanKey
+        && segments[i + 1]!.startFrame === group.at(-1)!.endFrameExclusive
+      ) {
+        i += 1;
+        group.push(segments[i]!);
+      }
+      if (group.length > 1) {
+        const hasUncached = group.some(entry => !cachedSignatures.has(entry.signature));
+        const anyInWindow = group.some(inWindow);
+        if (hasUncached && anyInWindow) {
+          let best = priorityOf(group[0]!);
+          for (const entry of group) {
+            const cand = priorityOf(entry);
+            if (cand.rank < best.rank || (cand.rank === best.rank && cand.order < best.order)) best = cand;
+          }
+          enqueues.push({ kind: "sequential", group, priority: best.priority, order: best.order, rank: best.rank });
+        } else if (hasUncached) {
+          cancelSignatures.push(group[0]!.signature);
+        }
+        continue;
+      }
+    }
+    if (cachedSignatures.has(seg.signature)) continue;
+    if (seg.kind !== "heavy" && !runtimeHeavySignatures.has(seg.signature)) continue;
+    if (!inWindow(seg)) {
+      cancelSignatures.push(seg.signature);
+      continue;
+    }
+    const { priority, order, rank } = priorityOf(seg);
+    enqueues.push({ kind: "single", segment: seg, priority, order, rank });
+  }
+
+  enqueues.sort((a, b) => a.rank - b.rank || a.order - b.order);
+  return { enqueues, cancelSignatures };
+}
+
 /**
  * ProjectHost-scoped singleton coordinating cut-aligned Lowered-IR segment plans,
  * idle pre-rendering against ApplicationHost's LocalRenderRuntime, and out-of-band
@@ -383,69 +486,22 @@ export class ProjectSegmentCoordinator {
 
   #enqueueEligible(state: ActiveCompositionState): void {
     if (this.#store === undefined || !this.#prerenderEnabled) return;
-    const segments = state.plan.segments;
-    if (segments.length === 0) return;
-    let playheadIdx = segments.findIndex(s => this.#playheadFrame >= s.startFrame && this.#playheadFrame < s.endFrameExclusive);
-    if (playheadIdx < 0) playheadIdx = 0;
-
-    // Bound automatic idle pre-rendering on very long timelines to a ±120s window around the playhead.
-    const fps = Math.max(1, state.rate.numerator / state.rate.denominator);
-    const windowRadiusFrames = Math.round(120 * fps);
-
-    const priorityOf = (seg: NleRenderSegmentDescriptor): { readonly priority: HtmlRenderSegmentPriority; readonly order: number; readonly rank: number } => {
-      if (seg.index === playheadIdx) return { priority: "playhead", order: 0, rank: 0 };
-      if (seg.index > playheadIdx) return { priority: "forward", order: seg.index - playheadIdx, rank: 1 };
-      return { priority: "backward", order: playheadIdx - seg.index, rank: 2 };
-    };
-
-    const inWindow = (seg: NleRenderSegmentDescriptor): boolean => {
-      const distFrames = this.#playheadFrame < seg.startFrame
-        ? seg.startFrame - this.#playheadFrame
-        : this.#playheadFrame >= seg.endFrameExclusive
-          ? this.#playheadFrame - seg.endFrameExclusive
-          : 0;
-      return distFrames <= windowRadiusFrames;
-    };
-
-    for (let i = 0; i < segments.length; i += 1) {
-      const seg = segments[i]!;
-      // Group consecutive sequential sub-segments sharing the same natural span into one
-      // unbroken rollout job so stateful simulations never cold-start at slice boundaries.
-      if (seg.hasSequential) {
-        const group: NleRenderSegmentDescriptor[] = [seg];
-        while (
-          i + 1 < segments.length
-          && segments[i + 1]!.hasSequential
-          && segments[i + 1]!.spanKey === seg.spanKey
-          && segments[i + 1]!.startFrame === group.at(-1)!.endFrameExclusive
-        ) {
-          i += 1;
-          group.push(segments[i]!);
-        }
-        if (group.length > 1) {
-          const hasUncached = group.some(entry => !this.#artifacts.has(entry.signature));
-          const anyInWindow = group.some(inWindow);
-          if (hasUncached && anyInWindow) {
-            let best = priorityOf(group[0]!);
-            for (const entry of group) {
-              const cand = priorityOf(entry);
-              if (cand.rank < best.rank || (cand.rank === best.rank && cand.order < best.order)) best = cand;
-            }
-            this.#enqueueSequentialSpan(state, group, best.priority, best.order);
-          } else if (hasUncached) {
-            this.#store.cancel(this.#scope, group[0]!.signature);
-          }
-          continue;
-        }
+    const { enqueues, cancelSignatures } = planEligibleSegmentEnqueues({
+      segments: state.plan.segments,
+      playheadFrame: this.#playheadFrame,
+      fps: state.rate.numerator / state.rate.denominator,
+      cachedSignatures: this.#artifacts,
+      runtimeHeavySignatures: this.#runtimeHeavy,
+    });
+    for (const signature of cancelSignatures) {
+      this.#store.cancel(this.#scope, signature);
+    }
+    for (const item of enqueues) {
+      if (item.kind === "sequential") {
+        this.#enqueueSequentialSpan(state, item.group, item.priority, item.order);
+      } else {
+        this.#enqueueOne(state, item.segment, item.priority, item.order);
       }
-      if (this.#artifacts.has(seg.signature)) continue;
-      if (!this.#needsBackgroundCache(seg)) continue;
-      if (!inWindow(seg)) {
-        this.#store.cancel(this.#scope, seg.signature);
-        continue;
-      }
-      const { priority, order } = priorityOf(seg);
-      this.#enqueueOne(state, seg, priority, order);
     }
   }
 
