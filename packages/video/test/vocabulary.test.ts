@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -106,6 +106,30 @@ test("a named package answers with its own Surfaces only", async () => {
   assert.ok(still!.readme !== undefined);
   assert.equal(basename(still!.readme), "README.md");
   assert.equal(basename(dirname(still!.readme)), "media-operations");
+});
+
+test("vocabulary honours --project from a directory outside the project (issue #609)", async () => {
+  const root = await mkdtemp(join(tmpdir(), "hypit-vocabulary-project-"));
+  const project = join(root, "project");
+  const elsewhere = join(root, "elsewhere");
+  try {
+    await mkdir(project, { recursive: true });
+    await mkdir(elsewhere, { recursive: true });
+    await writeFile(join(project, "package.json"), JSON.stringify({ name: "p", private: true, hypit: { project: true } }));
+
+    const json = io();
+    await runVocabularyCli(["vocabulary", "--project", project, "--json"], json.io, elsewhere);
+    assert.equal(JSON.parse(json.text()).projectRoot, await realpath(project));
+
+    const inline = io();
+    await runVocabularyCli(["vocabulary", `--project=${project}`, "--json"], inline.io, elsewhere);
+    assert.equal(JSON.parse(inline.text()).projectRoot, await realpath(project));
+
+    await assert.rejects(runVocabularyCli(["vocabulary", "--project"], io().io, elsewhere), /--project requires a directory/u);
+    await assert.rejects(runVocabularyCli(["vocabulary", "--project", "--json"], io().io, elsewhere), /--project requires a directory/u);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("the visual schema prints every shape and refuses an unknown one", () => {
