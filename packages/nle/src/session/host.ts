@@ -122,7 +122,7 @@ import { renderedPreviewVersion, timelinePreviewSources } from "./timeline-media
 import { RenderedPicturePreviews } from "./rendered-picture-previews.js";
 import { RenderedAudioPreviews } from "./rendered-audio-previews.js";
 import type { PreviewWireBlock } from "./preview-wire.js";
-import { planTrimEdge, prepareOrdinaryTrims, prepareRoll, projectRollRange, projectTrimRange, trimTrackNeighborLimits } from "./trim-planning.js";
+import { indexCutRelations, planTrimEdge, prepareOrdinaryTrims, prepareRoll, projectRollRange, projectTrimRange, trimTrackNeighborLimits } from "./trim-planning.js";
 import { NleStudioProgramme } from "./programme.js";
 import type {
   NleStudioActionObservation,
@@ -953,9 +953,10 @@ export class NleStudioProductSession {
     const sourceForItem = (item: NleItem) => this.#trimSource(project, item, entries, compositionSourceEnd);
     const isNestedComposition = project.compositions.some(value => [...value.picture.tracks, ...value.audio.tracks].some(track =>
       track.items.some(candidate => candidate.kind === "present" && candidate.source === "composition" && candidate.composition === composition.id)));
+    const cutRelationIndex = indexCutRelations(composition);
     const compositionMeta = isNestedComposition
-      ? { isNested: true as const, duration: nleCompositionDuration(project, composition) }
-      : { isNested: false as const };
+      ? { isNested: true as const, duration: nleCompositionDuration(project, composition), relations: cutRelationIndex }
+      : { isNested: false as const, relations: cutRelationIndex };
     const visit = this.#navigation.at(-1);
     const ranges: [string, NleStudioTimelineProjection["trimRanges"][string]][] = [];
     for (const track of observation.value.tracks) {
@@ -986,7 +987,7 @@ export class NleStudioProductSession {
       const maximum = nleTransitionMaximumDuration(composition, left, right);
       if (compareExactTemporalValues(maximum, minimumCutDuration) >= 0) transitionDurationRanges.push([transition.id, { minimum: minimumCutDuration, maximum }]);
       const sources = new Map([[left.id, sourceForItem(left)], [right.id, sourceForItem(right)]]);
-      const roll = projectRollRange(project, left, right, item => sources.get(item.id));
+      const roll = projectRollRange(project, left, right, item => sources.get(item.id), { composition, relations: cutRelationIndex });
       if (roll !== undefined) rollRanges.push([transition.id, roll]);
     }
     for (const crossfade of composition.audio.crossfades) {
@@ -996,7 +997,7 @@ export class NleStudioProductSession {
       const maximum = nleTransitionMaximumDuration(composition, left, right);
       if (compareExactTemporalValues(maximum, minimumCutDuration) >= 0) crossfadeDurationRanges.push([crossfade.id, { minimum: minimumCutDuration, maximum }]);
       const sources = new Map([[left.id, sourceForItem(left)], [right.id, sourceForItem(right)]]);
-      const roll = projectRollRange(project, left, right, item => sources.get(item.id));
+      const roll = projectRollRange(project, left, right, item => sources.get(item.id), { composition, relations: cutRelationIndex });
       if (roll !== undefined) rollRanges.push([crossfade.id, roll]);
     }
     return {
