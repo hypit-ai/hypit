@@ -23,6 +23,7 @@ import { RemoveObjectsDialog } from "./RemoveObjectsDialog.js";
 import { ZoomControl, type ZoomCommand } from "./ZoomControl.js";
 import { ReceivingMotion, confirmConnection, rejectConnection, settleSurface } from "./connectionMotion.js";
 import type { ConnectorSide } from "./connectorGlyph.js";
+import { CANVAS_VIRTUALIZATION_THRESHOLD } from "./perf.js";
 import { enterMotion, popupMotion } from "./motion.js";
 import { cardSize, pasteOffset, placeAround, placeFrom, placeLeftOf, placeRightOf, placeRightward, type Box as Area } from "./placement.js";
 import { cardIcon, categories, fieldLabel, mediaName, modelCategory, type Category } from "./presentation.js";
@@ -431,6 +432,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         canReplaceMedia: !("recipe" in node),
         canRetry: "recipe" in node,
         canCancelRun: run !== undefined && activePhases.has(run.phase),
+        lazyPreview: board.nodes.length > CANVAS_VIRTUALIZATION_THRESHOLD,
         idealAspect,
       };
       return {
@@ -1338,7 +1340,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           <ReactFlow<FlowNode, ReferenceCanvasEdge>
             className={hand ? "graph-hand-tool" : undefined}
             proOptions={flowProOptions}
-            onlyRenderVisibleElements={isFramed && initialized && nodes.length > 24}
+            onlyRenderVisibleElements={isFramed && initialized && nodes.length > CANVAS_VIRTUALIZATION_THRESHOLD}
             nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} connectionLineComponent={ConnectionPreview}
             onInit={flowHandlers.onInit} defaultViewport={initial.viewport ?? defaultFlowViewport}
             minZoom={minZoom} maxZoom={maxZoom} zoomOnScroll={false} zoomOnPinch

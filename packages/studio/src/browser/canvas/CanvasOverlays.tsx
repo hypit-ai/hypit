@@ -8,7 +8,7 @@ export { createSnapGuidesStore, dotGridStep, type SnapGuidesStore };
 
 const transformOf = (state: { transform: [number, number, number] }) => state.transform;
 
-/** Chrome that keeps its screen size reads `--canvas-counter-scale` (1/zoom) and `--canvas-stroke-world` (1px on screen). */
+/** Chrome that keeps its screen size reads `--canvas-counter-scale` (1/zoom). SVG strokes use native `vector-effect: non-scaling-stroke`. */
 export const CanvasZoom = memo(function CanvasZoom({ target }: { target: RefObject<HTMLElement | null> }) {
   const store = useStoreApi();
   useLayoutEffect(() => {
@@ -19,7 +19,6 @@ export const CanvasZoom = memo(function CanvasZoom({ target }: { target: RefObje
       const el = target.current;
       if (!el) return;
       el.style.setProperty('--canvas-counter-scale', String(1 / zoom));
-      el.style.setProperty('--canvas-stroke-world', `${1 / zoom}px`);
     };
     apply(store.getState().transform[2]);
     return store.subscribe(state => apply(state.transform[2]));
@@ -117,11 +116,9 @@ export const CanvasDots = memo(function CanvasDots() {
   );
 });
 
-/** Draw above the cards in screen coordinates; pan/zoom must not resample a hairline texture. */
-export const SnapGuides = memo(function SnapGuides({ store }: { store: SnapGuidesStore }) {
-  const guides = useSyncExternalStore(store.subscribe, store.get);
+/** Draw above the cards in screen coordinates; subscribes to viewport transform ONLY while guides are active. */
+const SnapGuidesOverlay = memo(function SnapGuidesOverlay({ guides }: { guides: ReturnType<SnapGuidesStore["get"]> }) {
   const [panX, panY, zoom] = useStore(transformOf);
-  if (!guides.length) return null;
   const ratio = window.devicePixelRatio || 1;
   const stroke = Math.max(1, Math.round(ratio)) / ratio;
   // Both sides of the stroke land on physical pixel boundaries, for either orientation.
@@ -137,6 +134,12 @@ export const SnapGuides = memo(function SnapGuides({ store }: { store: SnapGuide
   return <svg className="graph-snap-guides" aria-hidden="true">
     <path d={path} fill="none" stroke="currentColor" strokeWidth={stroke} strokeLinecap="butt" shapeRendering="crispEdges"/>
   </svg>;
+});
+
+export const SnapGuides = memo(function SnapGuides({ store }: { store: SnapGuidesStore }) {
+  const guides = useSyncExternalStore(store.subscribe, store.get);
+  if (!guides.length) return null;
+  return <SnapGuidesOverlay guides={guides}/>;
 });
 
 export type AddNodeItem = {
