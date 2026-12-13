@@ -568,7 +568,7 @@ export class TimelineCanvasRenderer {
       drawTrackRow(track, motion?.topOffset ?? 0, motion?.opacity ?? 1, false);
     }
 
-    // Empty hint when no tracks (150ms opacity fade)
+    // Empty hint when no tracks (150ms opacity fade, centered in the track viewport below the ruler)
     const emptyVisible = layout.tracks.length === 0 && fileDropHint === undefined && emptyHint.length > 0;
     const emptyAlpha = this.tween("empty:hint", emptyVisible ? 1 : 0, 150, nowMs, reducedMotion);
     if (emptyAlpha > 0.005 && emptyHint.length > 0) {
@@ -578,7 +578,7 @@ export class TimelineCanvasRenderer {
       ctx.font = `400 12px ${theme.fontFamily}`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      const hintY = canvasHeightCss - layout.trackPadding / 2;
+      const hintY = layout.ruler.height + (canvasHeightCss - layout.ruler.height) / 2;
       ctx.fillText(emptyHint, canvasWidthCss / 2, hintY);
       ctx.restore();
     }

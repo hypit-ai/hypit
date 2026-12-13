@@ -22,7 +22,7 @@ import type { NleStudioCompositionActionsProjection, NleStudioOpenProjection, Nl
 import { IconButton } from "./common.js";
 import { timecode } from "./timecode.js";
 import { studioIcons, timelineBadgeIcons, timelineToolbarIcons, trackAudioSettingsIcon as AudioSettingsIcon, trackLayoutLinkIcons } from "./studio-icons.js";
-import { labelWidth, registerTimelineLayoutReader, rowHeight, rowSize, rulerHeight, timelineEndPadding,
+import { labelWidth, registerTimelineLayoutReader, rowSize, rulerHeight, timelineEndPadding,
   timelineOrigin, timelineSnapBoundaries, timelineStartPadding, timelineTrackPresentation, type TimelineSnap } from "./timelineGeometry.js";
 import { ToolSelector, type TimelineTool } from "./ToolSelector.js";
 import { useTimelineSeek, type SeekPhase } from "./useTimelineSeek.js";
@@ -63,6 +63,7 @@ import {
 import {
   canSplitAt,
   computeTimelineLayout,
+  computeTrackPadding,
   insertionLineTopInLayout,
   itemWindow,
   makeRect,
@@ -223,7 +224,10 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   const reduced = useReducedMotion();
   const present = true;
   const scroller = useRef<HTMLDivElement>(null);
-  const { viewport, zoom, minZoom, maxZoom, zoomPosition, fit, changeZoomPosition, stepZoom, contentWidth: width } = useTimelineViewport(
+  const {
+    viewport, zoom, minZoom, maxZoom, zoomPosition, fit, changeZoomPosition, stepZoom,
+    contentWidth: width, naturalContentWidth: naturalWidth,
+  } = useTimelineViewport(
     scroller, labelWidth, JSON.stringify([session.project.name, session.project.document, scene.composition]),
     scene.editEndFrame,
     fps, { playheadClock, playing, reveal });
@@ -313,7 +317,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   const highlightedTrack = (placementTarget !== undefined && "track" in placementTarget ? placementTarget.track : undefined)
     ?? newCut?.track ?? (itemTarget !== undefined && "track" in itemTarget ? itemTarget.track : undefined);
   const resolvedGap = placementGap ?? (itemTarget && "gap" in itemTarget ? itemTarget : undefined);
-  const trackPadding = Math.max(rowHeight, (viewport.height - rulerHeight - visibleTracks.reduce((height, track) => height + rowSize(track), 0)) / 2);
+  const trackPadding = computeTrackPadding(visibleTracks, viewport.height);
   const guide = itemDrag?.snapFrame ?? draft?.snapFrame ?? placement?.snapFrame ?? newCut?.frame;
   useTimelineBackgroundPrefetch(session.timeline, visibleTracks, pixels, timeViewport, trackPadding,
     session.media.generation, scene.editRate, !playing && present);
@@ -970,10 +974,11 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       onDoubleClick={handleContainerDoubleClick}
       onContextMenu={handleContainerContextMenu}
       onKeyDown={handleContainerKeyDown}>
-      <div className="nle-tracks" style={{ width: timelineOrigin + width, minHeight: "100%", "--nle-track-padding": `${trackPadding}px`,
-        "--nle-timeline-label-width": `${labelWidth}px`, "--nle-timeline-start-padding": `${timelineStartPadding}px` } as React.CSSProperties}>
-        <div className="nle-ruler"><div className="nle-ruler-label"/><div style={{ width }}/></div>
-        <div className="nle-track-top"><div className="nle-track-label empty"/><div className="nle-track-space" style={{ width }}/></div>
+      <div className="nle-tracks" data-empty={visibleTracks.length === 0 ? "" : undefined}
+        style={{ width: timelineOrigin + naturalWidth, minWidth: "100%", minHeight: "100%", "--nle-track-padding": `${trackPadding}px`,
+          "--nle-timeline-label-width": `${labelWidth}px`, "--nle-timeline-start-padding": `${timelineStartPadding}px` } as React.CSSProperties}>
+        <div className="nle-ruler"><div className="nle-ruler-label"/><div className="nle-track-space"/></div>
+        <div className="nle-track-top"><div className="nle-track-label empty"/><div className="nle-track-space"/></div>
         <AnimatePresence key={scene.composition} initial={false} mode="popLayout">{visibleTracks.map(track => {
           const TrackIcon = studioIcons[track.role];
           const picture = track.kind === "picture";
@@ -1031,9 +1036,9 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
               </IconButton>
             </span>
           </div>
-          <div className="nle-track-content" style={{ width }}/>
+          <div className="nle-track-content"/>
         </motion.div>; })}</AnimatePresence>
-        <div className="nle-track-space-row"><div className="nle-track-label empty"/><div className="nle-track-space" style={{ width }}/></div>
+        <div className="nle-track-space-row"><div className="nle-track-label empty"/><div className="nle-track-space"/></div>
         <TimelineCanvas
           scroller={scroller}
           playheadClock={playheadClock}

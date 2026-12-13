@@ -38,8 +38,12 @@ function zoomAtPosition(position: number, min: number, max: number): number {
   return min * (max / min) ** position;
 }
 
+function naturalContentWidth(frames: number, pixelsPerFrame: number): number {
+  return Math.ceil(frames * pixelsPerFrame + timelineEndPadding);
+}
+
 function contentWidth(width: number, frames: number, pixelsPerFrame: number): number {
-  return Math.max(width - timelineStartPadding, frames * pixelsPerFrame + timelineEndPadding);
+  return Math.max(width - timelineStartPadding, naturalContentWidth(frames, pixelsPerFrame));
 }
 
 export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, labelWidth: number, identity: string,
@@ -339,9 +343,11 @@ export function useTimelineViewport(scroller: RefObject<HTMLDivElement | null>, 
     drawnTop.current = viewport.top;
   }, [viewport.left, viewport.top]);
   const { min, max } = limits(viewport.width, lastClipEnd, fps);
+  const pixelsPerFrame = request.zoom / fps;
   return {
     viewport, zoom: request.zoom, minZoom: min, maxZoom: max, zoomPosition: positionOfZoom(request.zoom, min, max),
-    contentWidth: contentWidth(viewport.width, contentFrames, request.zoom / fps),
+    contentWidth: contentWidth(viewport.width, contentFrames, pixelsPerFrame),
+    naturalContentWidth: naturalContentWidth(contentFrames, pixelsPerFrame),
     fit: () => changeZoom((_, _min, _max, width) => (width - timelineStartPadding - 40) / (lastClipEnd > 0 ? lastClipEnd / fps : 1), "start"),
     changeZoomPosition: (position: number, frame: number) =>
       changeZoom((_, min, max) => zoomAtPosition(position, min, max), { frame }),

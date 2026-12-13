@@ -1514,8 +1514,8 @@
   pointer-events: none;
 }
 .nle-track.locked .nle-track-label .icon-button.nle-track-signal { color: var(--nle-icon-disabled); opacity: .45; }
-.nle-track-content { position: relative; margin-block: 3px; background: transparent; border-radius: 4px; }
-.nle-track-space { flex: 1; min-height: 0; }
+.nle-track-content { flex: 1; min-width: 0; position: relative; margin-block: 3px; background: transparent; border-radius: 4px; }
+.nle-track-space { flex: 1; min-width: 0; min-height: 0; }
 /* Floating clip drag ghosts & placement previews */
 .nle-clip {
   --clip: var(--nle-media-bg); --clip-label: #fff; --clip-chip-bg: rgb(255 255 255 / 20%);
@@ -1844,7 +1844,9 @@
 .nle-semantic-fields > label { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
 .nle-semantic-fields small, .nle-semantic-inspector > small { color: var(--muted); font-size:var(--font-size-caption); line-height: 1.5; }
 @media (prefers-reduced-motion: reduce) { .nle-semantic-inspector, .nle-clip-semantic-rows { animation: none; } }
-.nle-track-space-row { display: flex; flex: 1; min-height: var(--nle-track-padding, 62px); }
+.nle-track-space-row { display: flex; flex: 1; min-height: 62px; }
+.nle-tracks[data-empty] > .nle-track-top { flex-basis: 0; }
+.nle-tracks[data-empty] > .nle-track-space-row { min-height: 0; }
 .nle-audio-bus-section { border-bottom: 1px solid var(--border); transition: background-color .12s, box-shadow .12s; }
 .nle-audio-bus-section:last-child { border-bottom: 0; }
 .nle-audio-bus-section > .nle-section { border-bottom: 0; }
