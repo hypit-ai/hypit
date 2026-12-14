@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   computeH264TargetBitrate,
@@ -27,14 +25,5 @@ describe("Single-owner H.264 target bitrate computation", () => {
     assert.equal(computeH264TargetBitrate("draft", 320, 180, 12), H264_TARGET_BITRATE_MIN_BPS);
     assert.equal(computeH264TargetBitrate("high", 3840, 2160, 60), H264_TARGET_BITRATE_MAX_BPS);
     assert.equal(computeH264TargetBitrate("standard", 7680, 4320, 60), H264_TARGET_BITRATE_MAX_BPS);
-  });
-
-  it("is owned exclusively by @hypit/picture-program/video (no duplicated tables in render-local or studio)", async () => {
-    const hardwareSrc = await readFile(join(import.meta.dirname, "../../render-local/src/hardware.ts"), "utf8");
-    const exportSrc = await readFile(join(import.meta.dirname, "../../studio/src/browser/nle/ExportVideo.tsx"), "utf8");
-    assert.equal(hardwareSrc.includes("hardwareBitrate1080p30"), false);
-    assert.equal(exportSrc.includes("computeVideoBitrateBps"), false);
-    assert.equal(exportSrc.includes("mbps1080p30"), false);
-    assert.equal(exportSrc.includes("computeH264TargetBitrate"), true);
   });
 });

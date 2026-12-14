@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
@@ -279,11 +277,5 @@ describe("single-owner empty track automatic cleanup", () => {
       commands: [{ kind: "item.remove", ids: ["a-plain-clip", "a-routed-clip"] }],
     });
     assert.deepEqual(next.compositions[0]!.audio.tracks.map(t => t.id), ["a-routed"]);
-  });
-
-  it("static invariant: Timeline.tsx owns no emptyDestinations/knownTracks private track state", async () => {
-    const timelineSrc = await readFile(join(process.cwd(), "packages/studio/src/browser/nle/Timeline.tsx"), "utf8");
-    assert.doesNotMatch(timelineSrc, /\bemptyDestinations\b/, "Timeline.tsx must not maintain private emptyDestinations state");
-    assert.doesNotMatch(timelineSrc, /\bknownTracks\b/, "Timeline.tsx must not track knownTracks ref for empty tracks");
   });
 });

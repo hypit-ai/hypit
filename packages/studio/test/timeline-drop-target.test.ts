@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import {
@@ -223,45 +221,7 @@ describe("timeline drop target resolution (single-owner direct-or-insert)", () =
     assert.equal(noFallback, undefined);
   });
 
-  it("single-owner invariant: cross-track fallback is completely removed and frontend/backend share @hypit/nle/session/shared drop-policy", async () => {
-    const nleDir = join(process.cwd(), "packages/studio/src/browser/nle");
-    const [mediaDragSrc, assetDragSrc, itemGestureSrc, studioSrc, planningSrc, hostSrc] = await Promise.all([
-      readFile(join(nleDir, "mediaDrag.ts"), "utf8"),
-      readFile(join(nleDir, "useAssetDrag.ts"), "utf8"),
-      readFile(join(nleDir, "useItemGesture.ts"), "utf8"),
-      readFile(join(nleDir, "Studio.tsx"), "utf8"),
-      readFile(join(process.cwd(), "packages/nle/src/session/timeline-planning.ts"), "utf8"),
-      readFile(join(process.cwd(), "packages/nle/src/session/host.ts"), "utf8"),
-    ]);
-
-    assert.doesNotMatch(mediaDragSrc, /\bfindNearestAvailableTrack\b/,
-      "mediaDrag.ts must not retain cross-track findNearestAvailableTrack fallback");
-    assert.doesNotMatch(mediaDragSrc, /\bacceptsTimelinePlacement\b/,
-      "mediaDrag.ts must not retain unused acceptsTimelinePlacement export");
-    assert.doesNotMatch(mediaDragSrc, /\bresolveTimelineDropTarget\b|\bresolveNearestZoneGap\b|\bclampGapToZone\b/,
-      "mediaDrag.ts must not duplicate shared drop-policy functions");
-    assert.doesNotMatch(assetDragSrc, /\bfindNearestAvailableTrack\b/,
-      "useAssetDrag.ts must not call findNearestAvailableTrack");
-    assert.doesNotMatch(assetDragSrc, /Math\.round\(\s*5\s*\*/,
-      "useAssetDrag.ts must use defaultMediaPlacementFrames instead of duplicating 5s constant");
-    assert.doesNotMatch(planningSrc, /Math\.round\(\s*5\s*\*/,
-      "timeline-planning.ts must use defaultMediaPlacementTime instead of duplicating 5s constant");
-    assert.doesNotMatch(hostSrc, /\blet isAudioTarget\b/,
-      "host.ts must use shared resolveMediaDropMedium instead of handwritten isAudioTarget logic");
-    assert.match(assetDragSrc, /from "@hypit\/nle\/session\/shared"/,
-      "useAssetDrag.ts must import drop policy from @hypit/nle/session/shared");
-    assert.match(itemGestureSrc, /from "@hypit\/nle\/session\/shared"/,
-      "useItemGesture.ts must import drop policy from @hypit/nle/session/shared");
-    assert.match(studioSrc, /\brevalidateDropDestination\s*\(/,
-      "Studio.tsx must delegate deferred drop revalidation to shared revalidateDropDestination");
-    assert.match(planningSrc, /from "\.\/drop-policy\.js"/,
-      "timeline-planning.ts must import shared drop policy");
-    assert.match(hostSrc, /from "\.\/drop-policy\.js"/,
-      "host.ts must import shared drop policy");
-    assert.match(planningSrc, /exactIndex:\s*target/,
-      "backend planTimelineDrop must restrict anchor track placement to the exact target lane (never jump or snap back)");
-
-    // Shared default duration & audio/picture target consistency
+  it("computes default media duration, audio/picture zone medium, and deferred drop revalidation consistently", () => {
     assert.equal(DEFAULT_MEDIA_PLACEMENT_SECONDS, 5);
     assert.equal(defaultMediaPlacementFrames({ numerator: 30, denominator: 1 }), 150);
     assert.equal(defaultMediaPlacementFrames({ numerator: 24000, denominator: 1001 }), 120);

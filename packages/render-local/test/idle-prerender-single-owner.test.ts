@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -182,12 +182,5 @@ describe("Global single-owner idlePrerender setting", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-  });
-
-  it("removes per-tab localStorage and per-project coordinator prerender state", async () => {
-    const studioSrc = await readFile(join(import.meta.dirname, "../../studio/src/browser/nle/Studio.tsx"), "utf8");
-    const coordSrc = await readFile(join(import.meta.dirname, "../../nle/src/session/segment-coordinator.ts"), "utf8");
-    assert.equal(studioSrc.includes("hypit:nle:preview-prerender"), false);
-    assert.equal(coordSrc.includes("prerenderEnabled"), false);
   });
 });

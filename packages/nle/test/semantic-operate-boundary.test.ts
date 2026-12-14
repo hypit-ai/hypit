@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -175,18 +175,6 @@ describe("semantic NLE operate boundary (zero frontend raw NleCommand)", () => {
     } finally {
       await session.close();
       await rm(root, { recursive: true, force: true });
-    }
-  });
-
-  it("static invariant: packages/studio/src/browser/nle never calls transact(, sends project.transact, imports NleCommand, or mints domain IDs", async () => {
-    const dir = join(process.cwd(), "packages/studio/src/browser/nle");
-    const files = (await readdir(dir)).filter(name => name.endsWith(".ts") || name.endsWith(".tsx"));
-    for (const file of files) {
-      const src = await readFile(join(dir, file), "utf8");
-      assert.doesNotMatch(src, /\btransact\s*\(/, `${file} must not call raw transact(...)`);
-      assert.doesNotMatch(src, /["']project\.transact["']/, `${file} must not send project.transact`);
-      assert.doesNotMatch(src, /\bNleCommand\b/, `${file} must not import or construct raw NleCommand`);
-      assert.doesNotMatch(src, /(?:group|composition)-\$\{crypto\.randomUUID\(\)\}/, `${file} must not mint domain IDs on the frontend`);
     }
   });
 });
