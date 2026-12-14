@@ -89,9 +89,9 @@ export class NleDocumentConflict extends Error {
   }
 }
 
-function serializeFileOperation(service: NleProjectService, operate: () => Promise<void>): Promise<void> {
+function serializeFileOperation<Result>(service: NleProjectService, operate: () => Promise<Result>): Promise<Result> {
   const next = (fileOperations.get(service) ?? Promise.resolve()).then(operate);
-  fileOperations.set(service, next.catch(() => undefined));
+  fileOperations.set(service, next.then(() => undefined, () => undefined));
   return next;
 }
 
@@ -125,11 +125,13 @@ async function saveDocument(
 export type NleProjectOwnerProvider = ProjectOwnerProvider<NleProjectService, ProjectHostContext> & {
   save(context: ProjectHostContext, path: string, service: NleProjectService): Promise<void>;
   reload(context: ProjectHostContext, path: string, service: NleProjectService): Promise<void>;
+  reloadIfChangedOnDisk(context: ProjectHostContext, path: string, service: NleProjectService): Promise<boolean>;
 };
 
 export const nleProjectOwnerProvider: NleProjectOwnerProvider = {
   owner: "nle.project",
   async open(context, path) {
+    await context.components?.refresh();
     const file = await readDocumentFile(context, path);
     let packages = context.packages;
     let definitions = resolveNleComponentDefinitions(packages);
@@ -166,10 +168,22 @@ export const nleProjectOwnerProvider: NleProjectOwnerProvider = {
   },
   reload(context, path, service) {
     return serializeFileOperation(service, async () => {
+      await context.components?.refresh();
       const snapshot = service.snapshot();
       const file = await readDocumentFile(context, path);
       const project = readNleProject(file.contents);
       acceptReload(service, file, () => service.reload(project, snapshot.revision));
+    });
+  },
+  reloadIfChangedOnDisk(context, path, service) {
+    return serializeFileOperation(service, async () => {
+      const snapshot = service.snapshot();
+      if (snapshot.dirty) return false;
+      const file = await readDocumentFile(context, path);
+      if (file.contents === savedFile(service).contents) return false;
+      const project = readNleProject(file.contents);
+      acceptReload(service, file, () => service.reload(project, snapshot.revision));
+      return true;
     });
   },
 };
