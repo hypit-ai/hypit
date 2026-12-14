@@ -219,6 +219,10 @@ export function openNodeHypitApplication(
       ...(renderRuntime.picturePreviewCacheRoot === undefined ? {} : {
         picturePreviewCacheDir: project => renderRuntime.picturePreviewDirectory(projectCacheScope(project)),
       }),
+      initialPreviewTier: () => {
+        const quality = state.settings().previewQuality;
+        return quality === "auto" ? "full" : quality;
+      },
       assertMediaUnused: assertProjectMediaUnused,
       ...(options.localHtmlVideo === undefined ? {} : { mediaTools: options.localHtmlVideo }),
     }), createCanvasStudioProductProvider({

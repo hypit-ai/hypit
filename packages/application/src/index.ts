@@ -87,6 +87,7 @@ export type {
   ApplicationProjectLeaseHandle,
   ApplicationProjectProvider,
   ApplicationProjection,
+  ApplicationPreviewQuality,
   ApplicationSettings,
   ApplicationStateStore,
   ApplicationTheme,
