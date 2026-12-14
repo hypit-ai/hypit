@@ -1,12 +1,13 @@
 import {
   applyNleTransaction,
-  flattenNlePictureTracks,
+  flattenNleAllTracks,
   indexNleComposition,
   nleCompositionDuration,
   nleCompositionSourceMap,
   nleItemEnd,
   nleLinearTimeMapping,
   nleTransitionWindow,
+  projectCompositionParents,
   sliceNleCompositionTime,
   sliceNleProcessTime,
   sliceNleProcessWindow,
@@ -370,7 +371,7 @@ export function projectRollRange(
   let minimum = addExactTemporalValues(left.start, minimumDuration(left));
   let maximum = subtractExactTemporalValues(rightEnd, minimumDuration(right));
   const composition = context?.composition ?? project.compositions.find(comp =>
-    [...flattenNlePictureTracks(comp.picture.tracks), ...comp.audio.tracks].some(track => track.items.some(candidate => candidate.id === left.id)));
+    flattenNleAllTracks(comp).some(track => track.items.some(candidate => candidate.id === left.id)));
   const relations = context?.relations ?? (composition === undefined ? undefined : indexCutRelations(composition));
   const outgoingLeft = relations?.byOutgoing.get(left.id);
   const cutTransition = outgoingLeft !== undefined && outgoingLeft.incoming === right.id ? outgoingLeft : undefined;
@@ -495,8 +496,7 @@ export function projectTrimRange(
   }
   const isNested = compositionMeta !== undefined
     ? compositionMeta.isNested
-    : project.compositions.some(value => [...flattenNlePictureTracks(value.picture.tracks), ...value.audio.tracks].some(track => track.items.some(candidate =>
-      candidate.kind === "present" && candidate.source === "composition" && candidate.composition === composition.id)));
+    : projectCompositionParents(project).has(composition.id);
   const nestedTail = edge === "end" && isNested
     && compare(end, compositionMeta?.duration ?? nleCompositionDuration(project, composition)) === 0;
   const accepts = (at: ExactTemporalValue): boolean => {

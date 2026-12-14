@@ -393,7 +393,9 @@ function normalizeApplyStep(raw: unknown, editRate: EditRate, index: number): Nl
       const childPointer = pointer + "/" + key.replaceAll("~", "~0").replaceAll("/", "~1");
       let isPath = pathTrack;
       if (field["x-nle-keyframes"]) {
-        const maskProperty = property ?? ((record.target as { kind?: unknown } | null)?.kind === "mask" ? record.property : undefined);
+        const targetKind = (record.target as { kind?: unknown } | null)?.kind;
+        const maskProperty = property ?? ((targetKind === "mask" || targetKind === "stack-mask" || targetKind === "space-mask")
+          ? record.property : undefined);
         isPath = record.type === "path" || (record.type === undefined && typeof maskProperty === "string" && /^paths\.[^.]+\.path$/u.test(maskProperty));
       }
       result[key] = visit(field, entry, childPointer, isPath, key);
@@ -408,43 +410,73 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
   const rev = String(data.revision ?? "");
   const dirty = data.dirty === true ? " (unsaved)" : "";
   const comp = data.composition as {
-    readonly id: string; readonly name: string;
+    readonly id: string; readonly name: string; readonly colorSpace?: string;
     readonly canvas: { readonly width: number; readonly height: number };
     readonly editRate: EditRate; readonly durationSeconds: number; readonly totalFrames: number;
   };
   const fps = Number((comp.editRate.numerator / comp.editRate.denominator).toFixed(3));
-  const head = `${doc}  rev ${rev}${dirty}  [${comp.id}] ${comp.canvas.width}x${comp.canvas.height} @ ${fps}fps · ${comp.durationSeconds.toFixed(2)}s (${comp.totalFrames}f)`;
+  const cs = comp.colorSpace && comp.colorSpace !== "srgb" ? ` [${comp.colorSpace}]` : "";
+  const head = `${doc}  rev ${rev}${dirty}  [${comp.id}] ${comp.canvas.width}x${comp.canvas.height}${cs} @ ${fps}fps · ${comp.durationSeconds.toFixed(2)}s (${comp.totalFrames}f)`;
 
   if (data.mode === "overview") {
+    type OverviewItem = {
+      readonly id: string; readonly kind: string; readonly source?: string; readonly name?: string;
+      readonly startSeconds: number; readonly durationSeconds: number; readonly asset?: string;
+      readonly component?: { readonly package: string; readonly symbol: string };
+      readonly pictureProcesses?: readonly { readonly id: string; readonly operator: { readonly package: string; readonly symbol: string }; readonly enabled: boolean }[];
+      readonly composition?: string; readonly group?: string;
+    };
     const tracks = data.tracks as readonly {
       readonly id: string; readonly kind: string; readonly name?: string;
-      readonly enabled: boolean; readonly audioBus?: string; readonly gain?: number;
+      readonly enabled: boolean; readonly disabledByAncestor?: boolean; readonly inSpace?: boolean;
+      readonly space?: string; readonly parentStacks?: readonly string[];
+      readonly audioBus?: string; readonly gain?: number;
       readonly sends?: readonly { readonly to: string; readonly gain?: number }[];
-      readonly items: readonly {
-        readonly id: string; readonly kind: string; readonly source?: string; readonly name?: string;
-        readonly startSeconds: number; readonly durationSeconds: number; readonly asset?: string;
-        readonly component?: { readonly package: string; readonly symbol: string };
-        readonly operator?: { readonly package: string; readonly symbol: string };
-        readonly composition?: string; readonly group?: string;
-      }[];
+      readonly items: readonly OverviewItem[];
     }[];
+    const signals = (data.signals as readonly { readonly id: string; readonly name?: string; readonly enabled: boolean; readonly items: readonly OverviewItem[] }[] | undefined) ?? [];
+    const rigs = (data.rigs as readonly { readonly id: string; readonly name?: string; readonly enabled: boolean; readonly items: readonly OverviewItem[] }[] | undefined) ?? [];
+    const spaces = (data.spaces as readonly { readonly id: string; readonly name?: string; readonly enabled: boolean; readonly camera?: { readonly id: string; readonly name?: string; readonly enabled: boolean; readonly items: readonly OverviewItem[] } }[] | undefined) ?? [];
+    const values = (data.values as readonly { readonly id: string; readonly name?: string; readonly type: string; readonly loop?: string; readonly keyframeCount: number }[] | undefined) ?? [];
     const buses = data.audioBuses as readonly { readonly id: string; readonly name: string; readonly output?: string; readonly gain?: number }[];
     const transitions = data.transitions as readonly { readonly id: string; readonly outgoing: string; readonly incoming: string; readonly durationSeconds: number }[];
     const crossfades = (data.crossfades as readonly { readonly id: string; readonly outgoing: string; readonly incoming: string; readonly curve: string; readonly durationSeconds: number }[] | undefined) ?? [];
     const lines = [head];
+    const formatItemLine = (item: OverviewItem) => {
+      const adjustOps = item.kind === "adjust" && item.pictureProcesses?.length
+        ? item.pictureProcesses.map(p => `${p.operator.package}#${p.operator.symbol}`).join("+")
+        : undefined;
+      const src = item.asset ?? item.composition
+        ?? (item.component ? `${item.component.package}#${item.component.symbol}` : undefined)
+        ?? adjustOps
+        ?? item.source ?? item.kind;
+      const grp = item.group ? ` grp=${item.group}` : "";
+      return `    item [${item.id}] ${item.startSeconds.toFixed(2)}s+${item.durationSeconds.toFixed(2)}s  ${src}${item.name ? ` "${item.name}"` : ""}${grp}`;
+    };
     for (const track of tracks) {
       const audioMeta = track.kind === "audio"
         ? ` bus=${track.audioBus ?? "master"} gain=${track.gain ?? 1}${track.sends?.length ? ` sends=[${track.sends.map(s => `${s.to}:${s.gain ?? 1}`).join(",")}]` : ""}`
         : "";
-      lines.push(`  track [${track.id}] (${track.kind}${track.name ? ` "${track.name}"` : ""}${track.enabled ? "" : " MUTED"})${audioMeta}`);
-      for (const item of track.items) {
-        const src = item.asset ?? item.composition
-          ?? (item.component ? `${item.component.package}#${item.component.symbol}` : undefined)
-          ?? (item.operator ? `${item.operator.package}#${item.operator.symbol}` : undefined)
-          ?? item.source ?? item.kind;
-        const grp = item.group ? ` grp=${item.group}` : "";
-        lines.push(`    item [${item.id}] ${item.startSeconds.toFixed(2)}s+${item.durationSeconds.toFixed(2)}s  ${src}${item.name ? ` "${item.name}"` : ""}${grp}`);
+      const flags = `${track.enabled ? "" : " MUTED"}${track.disabledByAncestor ? " ANCESTOR-MUTED" : ""}${track.space ? ` space=${track.space}` : ""}`;
+      lines.push(`  track [${track.id}] (${track.kind}${track.name ? ` "${track.name}"` : ""}${flags})${audioMeta}`);
+      for (const item of track.items) lines.push(formatItemLine(item));
+    }
+    for (const space of spaces) {
+      if (space.camera) {
+        lines.push(`  camera [${space.camera.id}] (space=${space.id}${space.camera.name ? ` "${space.camera.name}"` : ""}${space.camera.enabled ? "" : " MUTED"})`);
+        for (const item of space.camera.items) lines.push(formatItemLine(item));
       }
+    }
+    for (const signal of signals) {
+      lines.push(`  signal [${signal.id}] (${signal.name ? `"${signal.name}"` : "offscreen"}${signal.enabled ? "" : " MUTED"})`);
+      for (const item of signal.items) lines.push(formatItemLine(item));
+    }
+    for (const rig of rigs) {
+      lines.push(`  rig [${rig.id}] (${rig.name ? `"${rig.name}"` : "rig"}${rig.enabled ? "" : " MUTED"})`);
+      for (const item of rig.items) lines.push(formatItemLine(item));
+    }
+    if (values.length > 0) {
+      lines.push(`  values (${values.length}): ` + values.map(v => `${v.id}(${v.type}${v.loop ? ` ${v.loop}` : ""} ${v.keyframeCount}kf)`).join(", "));
     }
     if (transitions.length > 0) {
       lines.push(`  transitions (${transitions.length}): ` + transitions.map(t => `${t.id}(${t.outgoing}->${t.incoming} ${t.durationSeconds.toFixed(2)}s)`).join(", "));
@@ -464,13 +496,19 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
 
   if (data.mode === "at") {
     const pic = data.picture as readonly { readonly trackId: string; readonly itemId: string; readonly source?: string; readonly name?: string; readonly localSeconds: number }[];
-    const adj = data.adjust as readonly { readonly trackId: string; readonly itemId: string; readonly operator: { readonly package: string; readonly symbol: string } }[];
+    const adj = data.adjust as readonly { readonly trackId: string; readonly itemId: string; readonly name?: string; readonly processes: readonly { readonly id: string; readonly operator: { readonly package: string; readonly symbol: string }; readonly enabled: boolean }[] }[];
     const aud = data.audio as readonly { readonly trackId: string; readonly audioBus: string; readonly itemId: string; readonly name?: string; readonly localSeconds: number }[];
+    const sigs = (data.signals as readonly { readonly signalId: string; readonly itemId: string; readonly source?: string; readonly name?: string; readonly localSeconds: number }[] | undefined) ?? [];
+    const cams = (data.cameras as readonly { readonly spaceId: string; readonly cameraId: string; readonly itemId: string; readonly name?: string; readonly localSeconds: number }[] | undefined) ?? [];
+    const rigs = (data.rigs as readonly { readonly rigId: string; readonly itemId: string; readonly name?: string; readonly localSeconds: number }[] | undefined) ?? [];
     const lines = [
       `${head}  @ ${Number(data.atSeconds).toFixed(3)}s (f:${data.atFrame})`,
       `  picture (${pic.length}):` + (pic.length === 0 ? " none" : ""),
       ...pic.map(p => `    [${p.trackId}] ${p.itemId} (${p.source ?? "present"}${p.name ? ` "${p.name}"` : ""}) local=${p.localSeconds.toFixed(2)}s`),
-      ...(adj.length > 0 ? [`  adjust (${adj.length}):`, ...adj.map(a => `    [${a.trackId}] ${a.itemId} ${a.operator.package}#${a.operator.symbol}`)] : []),
+      ...(adj.length > 0 ? [`  adjust (${adj.length}):`, ...adj.map(a => `    [${a.trackId}] ${a.itemId}${a.name ? ` "${a.name}"` : ""} ${a.processes.map(p => `${p.operator.package}#${p.operator.symbol}${p.enabled ? "" : "(off)"}`).join(" + ")}`)] : []),
+      ...(sigs.length > 0 ? [`  signals (${sigs.length}):`, ...sigs.map(s => `    [${s.signalId}] ${s.itemId} (${s.source ?? "present"}${s.name ? ` "${s.name}"` : ""}) local=${s.localSeconds.toFixed(2)}s`)] : []),
+      ...(cams.length > 0 ? [`  cameras (${cams.length}):`, ...cams.map(c => `    [${c.spaceId}/${c.cameraId}] ${c.itemId}${c.name ? ` "${c.name}"` : ""} local=${c.localSeconds.toFixed(2)}s`)] : []),
+      ...(rigs.length > 0 ? [`  rigs (${rigs.length}):`, ...rigs.map(r => `    [${r.rigId}] ${r.itemId}${r.name ? ` "${r.name}"` : ""} local=${r.localSeconds.toFixed(2)}s`)] : []),
       `  audio (${aud.length}):` + (aud.length === 0 ? " none" : ""),
       ...aud.map(a => `    [${a.trackId} -> ${a.audioBus}] ${a.itemId}${a.name ? ` "${a.name}"` : ""} local=${a.localSeconds.toFixed(2)}s`),
     ];

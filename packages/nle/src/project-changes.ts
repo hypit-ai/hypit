@@ -92,6 +92,7 @@ export function recordNleProjectTransaction(before: NleProject, after: NleProjec
   };
   for (const command of commands) switch (command.kind) {
     case "picture-item.replace":
+    case "camera-shot.replace":
     case "rig-item.replace":
     case "audio-item.replace":
       changedItem(command.item.id); break;

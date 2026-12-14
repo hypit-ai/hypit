@@ -1,7 +1,8 @@
 import { resolveNleItemTitle } from "./item-title.js";
 import { findNleComposition, isNlePicturePresent, nleItemEnd } from "../project.js";
 import { resolveNleCompositionSignals } from "../composition-signals.js";
-import { enumerateNleCompositionRigRefs, enumerateNleCompositionSignalRefs } from "../references.js";
+import { indexNleComposition } from "../indexing.js";
+import { enumerateNleCompositionSignalRefs } from "../references.js";
 import { nleDirectAudioCrossfadeCuts, nleDirectPictureTransitionCuts, nleTransitionWindow } from "../transition-cut.js";
 import type { NleComponentDefinitions } from "./component-definition.js";
 import type { NleEditingContext } from "./types.js";
@@ -440,13 +441,15 @@ export function projectNleTimeline(
     capabilitiesByItem.set(capability.item, capability);
   }
 
+  const compIndex = indexNleComposition(composition);
   const signalRefCounts = new Map<string, number>();
   for (const ref of enumerateNleCompositionSignalRefs(composition)) {
     signalRefCounts.set(ref.signal, (signalRefCounts.get(ref.signal) ?? 0) + 1);
   }
   const rigRefCounts = new Map<string, number>();
-  for (const ref of enumerateNleCompositionRigRefs(composition)) {
-    rigRefCounts.set(ref.rig, (rigRefCounts.get(ref.rig) ?? 0) + 1);
+  for (const rig of composition.picture.rigs ?? []) {
+    const count = compIndex.rigUsers(rig.id).length;
+    if (count > 0) rigRefCounts.set(rig.id, count);
   }
 
   const projectStandardItem = (
@@ -502,6 +505,7 @@ export function projectNleTimeline(
     const startFrame = frames(item.start, project.editRate);
     const durationFrames = frames(item.duration, project.editRate);
     const capability = capabilitiesByItem.get(item.id);
+    const group = groupByItem.get(item.id);
     const fallbackTitle = item.kind === "camera" ? "Shot" : "Transform";
     return {
       id: item.id,
@@ -515,6 +519,7 @@ export function projectNleTimeline(
       end: nleItemEnd(item),
       startFrame,
       durationFrames,
+      ...(group === undefined ? {} : { group }),
       display: { title: item.name?.trim() || fallbackTitle },
       affordances: {
         select: true,
@@ -703,7 +708,7 @@ export function projectNleTimeline(
       }];
     }),
     transitionCuts: orderedRows.flatMap(entry => {
-      if (entry.kind === "picture" && !effectiveLocked.has(entry.track.id)) {
+      if (entry.kind === "picture" && !entry.inSpace && !effectiveLocked.has(entry.track.id)) {
         return nleDirectPictureTransitionCuts(composition, entry.track).map(({ at, outgoing, incoming }) => ({
           frame: frames(at, project.editRate), track: entry.track.id, outgoing, incoming,
         }));

@@ -67,6 +67,7 @@ export type NleStudioComponentCatalogEntry = NleStudioCatalogCard & {
   readonly kind: "component";
   readonly timeline: NleComponentTimelineAppearance;
   readonly durationFrames: number;
+  readonly picturePorts?: readonly string[];
 };
 
 export type NleStudioProcessCatalogEntry = NleStudioCatalogCard & {
@@ -74,12 +75,21 @@ export type NleStudioProcessCatalogEntry = NleStudioCatalogCard & {
   readonly medium: "picture" | "audio";
   readonly scopes: readonly NleProcessScope[];
   readonly temporal: boolean;
+  readonly edgeTimed?: boolean;
+  readonly timing?: {
+    readonly edge: "start" | "end";
+    readonly duration: ExactTemporalValue;
+    readonly controlDuration: ExactTemporalValue;
+  };
+  readonly picturePorts?: readonly string[];
+  readonly busInputs?: readonly string[];
   /** Default Adjust Item duration in frames when `medium === "picture"` and `scopes` includes `"adjust"`. */
   readonly durationFrames?: number;
 };
 
 export type NleStudioTransitionCatalogEntry = NleStudioCatalogCard & {
   readonly kind: "transition";
+  readonly picturePorts?: readonly string[];
 };
 
 export type NleStudioCatalogEntry = NleStudioComponentCatalogEntry | NleStudioProcessCatalogEntry

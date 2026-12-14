@@ -184,7 +184,7 @@ export function createTimelineIndex(projection: NleStudioTimelineProjection) {
   function activeAt(frame: number): Set<string> {
     const active = new Set<string>();
     for (const track of scene.tracks) {
-      if (!track.enabled) continue;
+      if (!track.enabled || track.disabledByAncestor) continue;
       for (const item of rows.get(track.id)!.clips(frame, frame, true)) {
         if (item.enabled && frame < item.startFrame + item.durationFrames) active.add(item.id);
       }

@@ -394,6 +394,10 @@ export type ProjectedAnimatablePath = {
 export type OfferingDetails = (packages: NodeProjectHost["packages"]) =>
   (packageName: string, offering: string, detailed: boolean) => {
     readonly uses: readonly { readonly kind: string; readonly timeline?: string; readonly medium?: string; readonly scopes?: readonly string[] }[];
+    readonly edgeTimed?: boolean;
+    readonly timing?: unknown;
+    readonly picturePorts?: readonly string[];
+    readonly busInputs?: readonly string[];
     readonly parameterSchema?: unknown;
   };
 
@@ -409,6 +413,10 @@ export type ProjectedComponentOffering = {
   readonly medium?: "picture" | "audio";
   readonly scopes?: readonly ("item" | "adjust" | "track" | "bus")[];
   readonly temporal?: boolean;
+  readonly edgeTimed?: boolean;
+  readonly timing?: unknown;
+  readonly picturePorts?: readonly string[];
+  readonly busInputs?: readonly string[];
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly duration?: unknown;
   readonly assetSlots?: readonly ProjectedAssetSlot[];
@@ -560,6 +568,15 @@ function normalizeAnimatablePaths(raw: unknown): readonly ProjectedAnimatablePat
   return entries.length > 0 ? entries : undefined;
 }
 
+function normalizePortNames(raw: unknown): readonly string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const names = raw.flatMap(item =>
+    item !== null && typeof item === "object" && typeof (item as { name?: unknown }).name === "string"
+      ? [(item as { name: string }).name]
+      : []);
+  return names.length > 0 ? names : undefined;
+}
+
 function inspectOfferingMetadata(
   host: ProjectHost,
   offering: ProjectedComponentOffering,
@@ -569,6 +586,8 @@ function inspectOfferingMetadata(
   readonly inspectorError?: string;
   readonly animatablePaths?: readonly ProjectedAnimatablePath[];
   readonly assetSlots?: readonly ProjectedAssetSlot[];
+  readonly picturePorts?: readonly string[];
+  readonly busInputs?: readonly string[];
 } {
   const text = Object.assign(
     (key: string, fallback: string) => host.packages.message(offering.package, locale, key, fallback),
@@ -577,22 +596,28 @@ function inspectOfferingMetadata(
   let inspector: unknown;
   let inspectorError: string | undefined;
   let animatablePaths: readonly ProjectedAnimatablePath[] | undefined;
+  let picturePorts: readonly string[] | undefined;
+  let busInputs: readonly string[] | undefined;
   for (const contribution of host.packages.contributions("hypit.nle-inspector-presentation")) {
     if (contribution.package !== offering.package) continue;
     const value = contribution.value as {
       readonly components?: readonly {
         readonly component?: { readonly package?: string; readonly symbol?: string };
         readonly animatablePaths?: unknown;
+        readonly pictureInputs?: unknown;
         readonly project?: (ctx: unknown, text: unknown) => unknown;
       }[];
       readonly operators?: readonly {
         readonly operator?: { readonly package?: string; readonly symbol?: string };
         readonly animatablePaths?: unknown;
+        readonly pictureInputs?: unknown;
+        readonly busInputs?: unknown;
         readonly project?: (ctx: unknown, text: unknown) => unknown;
       }[];
       readonly transitions?: readonly {
         readonly operator?: { readonly package?: string; readonly symbol?: string };
         readonly animatablePaths?: unknown;
+        readonly pictureInputs?: unknown;
         readonly project?: (ctx: unknown, text: unknown) => unknown;
       }[];
     } | undefined;
@@ -600,6 +625,7 @@ function inspectOfferingMetadata(
       const entry = value?.components?.find(item => item.component?.package === offering.package && item.component?.symbol === offering.symbol);
       if (entry !== undefined) {
         animatablePaths = normalizeAnimatablePaths(entry.animatablePaths);
+        picturePorts = normalizePortNames(entry.pictureInputs);
         if (entry.project !== undefined) {
           try {
             inspector = entry.project({
@@ -624,6 +650,8 @@ function inspectOfferingMetadata(
       const entry = value?.operators?.find(item => item.operator?.package === offering.package && item.operator?.symbol === offering.symbol);
       if (entry !== undefined) {
         animatablePaths = normalizeAnimatablePaths(entry.animatablePaths);
+        picturePorts = normalizePortNames(entry.pictureInputs);
+        busInputs = normalizePortNames(entry.busInputs);
         if (entry.project !== undefined) {
           try {
             inspector = entry.project({
@@ -645,6 +673,7 @@ function inspectOfferingMetadata(
       const entry = value?.transitions?.find(item => item.operator?.package === offering.package && item.operator?.symbol === offering.symbol);
       if (entry !== undefined) {
         animatablePaths = normalizeAnimatablePaths(entry.animatablePaths);
+        picturePorts = normalizePortNames(entry.pictureInputs);
         if (entry.project !== undefined) {
           try {
             inspector = entry.project({
@@ -673,6 +702,8 @@ function inspectOfferingMetadata(
     ...(inspector === undefined ? {} : { inspector }),
     ...(animatablePaths === undefined ? {} : { animatablePaths }),
     ...(assetSlots === undefined ? {} : { assetSlots }),
+    ...(picturePorts === undefined ? {} : { picturePorts }),
+    ...(busInputs === undefined ? {} : { busInputs }),
   };
 }
 
@@ -708,6 +739,9 @@ export async function inspectProjectComponents(
       ? value.scopes as readonly ("item" | "adjust" | "track" | "bus")[]
       : undefined;
     const temporal = typeof value.temporal === "boolean" ? value.temporal : undefined;
+    const timing = kind === "process" && value.timing !== undefined && value.timing !== null && typeof value.timing === "object"
+      ? value.timing
+      : undefined;
     return {
       package: item.package,
       id: item.id,
@@ -720,6 +754,7 @@ export async function inspectProjectComponents(
       ...(medium === undefined ? {} : { medium }),
       ...(scopes === undefined ? {} : { scopes }),
       ...(temporal === undefined ? {} : { temporal }),
+      ...(timing === undefined ? {} : { edgeTimed: true, timing }),
       parameters: offeringParameters(value),
       ...(value.duration === undefined ? {} : { duration: value.duration }),
     };

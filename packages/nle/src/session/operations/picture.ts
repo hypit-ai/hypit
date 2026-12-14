@@ -1,6 +1,6 @@
 import { Type as T, type TProperties } from "typebox";
 import { nlePictureBlendModes, nlePictureMotionBlurAnchors, nleEffectMaskChannels, nlePathEffectMaskModes } from "../../types.js";
-import { clear, family, gain, id, integer, object, operation, opt, overrides, pan, positive, reconstruction, sourceWindow, timeMapping, unit } from "./fields.js";
+import { clear, family, gain, id, integer, object, operation, opt, overrides, pan, positive, positiveRate, reconstruction, sourceWindow, timeMapping, unit } from "./fields.js";
 import { maskAnimations, path } from "./animation.js";
 
 const fit = T.Enum(["fill", "contain", "cover"] as const);
@@ -58,9 +58,11 @@ export const pictureOperations = family("item-and-effects",
     item: id, name: clear(T.String()), enabled: opt(T.Boolean()),
     frame: opt(pictureFramePatch), transform: clear(pictureTransformPatch),
     motionBlur: clear(motionBlur), opacity: clear(unit), blendMode: clear(T.Enum(nlePictureBlendModes)),
+    posterize: clear(positiveRate), reconstruction: clear(reconstruction),
+    sourceSize: clear(object({ width: positive, height: positive })),
     gain: clear(gain), pan: clear(pan), audioStream: clear(integer(0)), ...overrides,
     pictureInputs: opt(pictureInputsPatch), mask: clear(mask),
   }, object({ item: id }),
-  "Merge Stage-1 frame, Stage-3 transform, picture inputs, and parameters. Omitted fields stay unchanged. Use null on nullable fields to reset them. Crop insets must leave positive source area.",
+  "Merge Stage-1 frame, Stage-3 transform, timing/reconstruction/sourceSize, picture inputs, and parameters. Omitted fields stay unchanged. Use null on nullable fields to reset them. Crop insets must leave positive source area.",
   { item: "shot", frame: { fit: "cover", cropLeft: 0.1 }, transform: { rotationZ: 15, scaleX: null }, opacity: 0.8 }),
 );

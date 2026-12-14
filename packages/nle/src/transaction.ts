@@ -628,36 +628,44 @@ function sliceProcessList<P extends NlePictureProcess | NleAudioItemProcess>(
   return retained;
 }
 
-function sliceItemTime(
-  located: MutableItemLocation,
+function sliceItemDependenciesMutable(
+  item: MutablePictureItem | MutableAudioItem | MutablePictureRigItem | MutablePictureCameraItem,
   oldDuration: ExactTemporalValue,
   range: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue },
   splitFragment?: "start" | "end",
 ): void {
-  if (located.medium === "picture" || located.medium === "signal") {
-    const item = located.item;
-    if (item.kind === "adjust") {
-      const adjust = item as unknown as {
-        processes: NlePictureProcess[];
-        animations?: Record<string, NleAnimatedTrack | undefined>;
-        mask?: NleEffectMask;
-      };
-      adjust.processes = sliceProcessList(adjust.processes, oldDuration, range, splitFragment) ?? [];
-      sliceAnimations(adjust.animations, oldDuration, range, splitFragment);
-      sliceEffectMask(adjust.mask, oldDuration, range, splitFragment, item.id);
-      return;
+  if (item.kind === "adjust") {
+    const adjust = item as unknown as {
+      processes: NlePictureProcess[];
+      animations?: Record<string, NleAnimatedTrack | undefined>;
+      mask?: NleEffectMask;
+    };
+    const nextProcesses = sliceProcessList(adjust.processes, oldDuration, range, splitFragment) ?? [];
+    if (adjust.processes.length > 0 && nextProcesses.length === 0) {
+      throw new Error(`NLE Adjust ${item.id} would have no active processes after slicing.`);
     }
-    if (item.source === "composition") {
-      Object.assign(item, sliceNleCompositionTime({ ...item, duration: oldDuration }, range));
-    } else {
-      setItemTime(item, sliceNleTimeMapping(itemTime(item), oldDuration, range));
-    }
+    adjust.processes = nextProcesses;
+    sliceAnimations(adjust.animations, oldDuration, range, splitFragment);
+    sliceEffectMask(adjust.mask, oldDuration, range, splitFragment, item.id);
+    return;
+  }
+  if (item.kind === "rig" || item.kind === "camera") {
+    const timedMutable = item as unknown as {
+      animations?: Record<string, NleAnimatedTrack | undefined>;
+    };
+    sliceAnimations(timedMutable.animations, oldDuration, range, splitFragment);
+    return;
+  }
+  if ("picture" in item) {
     const picture = item.picture as unknown as {
       processes?: NlePictureProcess[];
       animations?: Record<string, NleAnimatedTrack | undefined>;
     };
     const nextProcesses = sliceProcessList(picture.processes, oldDuration, range, splitFragment);
-    if (nextProcesses !== undefined) picture.processes = nextProcesses;
+    if (nextProcesses !== undefined) {
+      if (nextProcesses.length === 0) delete picture.processes;
+      else picture.processes = nextProcesses;
+    }
     sliceAnimations(picture.animations, oldDuration, range, splitFragment);
     if (item.source === "component") {
       const componentMutable = item as {
@@ -669,21 +677,6 @@ function sliceItemTime(
     }
     return;
   }
-
-  if (located.medium === "rig" || located.medium === "camera") {
-    const timedMutable = located.item as unknown as {
-      animations?: Record<string, NleAnimatedTrack | undefined>;
-    };
-    sliceAnimations(timedMutable.animations, oldDuration, range, splitFragment);
-    return;
-  }
-
-  const item = located.item;
-  if (item.source === "composition") {
-    Object.assign(item, sliceNleCompositionTime({ ...item, duration: oldDuration }, range));
-  } else {
-    setItemTime(item, sliceNleTimeMapping(itemTime(item), oldDuration, range));
-  }
   const audioMutable = item as unknown as {
     processes?: NleAudioItemProcess[];
     animations?: Record<string, NleAnimatedTrack | undefined>;
@@ -694,6 +687,51 @@ function sliceItemTime(
     else audioMutable.processes = nextProcesses;
   }
   sliceAnimations(audioMutable.animations, oldDuration, range, splitFragment);
+}
+
+/** Pure helper to slice all time-dependent item attachments (processes, activeRange, controlTime, pictureInputs, masks, animations). */
+export function sliceNleItemDependencies<T extends NleItem | NlePictureRigItem | NlePictureCameraItem>(
+  item: T,
+  oldDuration: ExactTemporalValue,
+  range: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue },
+  splitFragment?: "start" | "end",
+): T {
+  const copy = structuredClone(item) as MutablePictureItem | MutableAudioItem | MutablePictureRigItem | MutablePictureCameraItem;
+  sliceItemDependenciesMutable(copy, oldDuration, range, splitFragment);
+  return copy as unknown as T;
+}
+
+function sliceItemTime(
+  located: MutableItemLocation,
+  oldDuration: ExactTemporalValue,
+  range: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue },
+  splitFragment?: "start" | "end",
+): void {
+  if (located.medium === "picture" || located.medium === "signal") {
+    const item = located.item;
+    if (item.kind !== "adjust") {
+      if (item.source === "composition") {
+        Object.assign(item, sliceNleCompositionTime({ ...item, duration: oldDuration }, range));
+      } else {
+        setItemTime(item, sliceNleTimeMapping(itemTime(item), oldDuration, range));
+      }
+    }
+    sliceItemDependenciesMutable(item, oldDuration, range, splitFragment);
+    return;
+  }
+
+  if (located.medium === "rig" || located.medium === "camera") {
+    sliceItemDependenciesMutable(located.item, oldDuration, range, splitFragment);
+    return;
+  }
+
+  const item = located.item;
+  if (item.source === "composition") {
+    Object.assign(item, sliceNleCompositionTime({ ...item, duration: oldDuration }, range));
+  } else {
+    setItemTime(item, sliceNleTimeMapping(itemTime(item), oldDuration, range));
+  }
+  sliceItemDependenciesMutable(item, oldDuration, range, splitFragment);
 }
 
 function trimItem(located: MutableItemLocation, edge: "start" | "end", at: ExactTemporalValue): void {
@@ -1289,9 +1327,14 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
           throw new Error(`NLE ${located.medium === "rig" ? "Rig Item" : "Camera Shot"} ${located.item.id} has no source time.`);
         }
         const { item } = located;
+        const oldDuration = structuredClone(item.duration);
         if (command.duration !== undefined) {
           assertExactTemporalValue(command.duration, "NLE Item retime duration");
-          item.duration = structuredClone(command.duration);
+          const nextDuration = structuredClone(command.duration);
+          if (compareExactTemporalValues(nextDuration, oldDuration) !== 0) {
+            sliceItemDependenciesMutable(item, oldDuration, { start: exactTemporalZero(), end: nextDuration });
+          }
+          item.duration = nextDuration;
         }
         setItemTime(item, structuredClone(command.time));
         break;

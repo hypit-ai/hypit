@@ -21,6 +21,7 @@ import {
   type NlePictureItem,
   type NlePicturePresentItem,
   type NlePictureProcess,
+  type NlePictureSignalTrack,
   type NlePictureStack,
   type NlePictureTrack,
   type NlePictureTransition,
@@ -37,14 +38,14 @@ export const nleAuthoringContributionKind = "hypit.nle-authoring";
 export type NleComponentAuthoringContext = {
   readonly project: NleProject;
   readonly composition: NleComposition;
-  readonly track: NlePictureTrack;
+  readonly track: NlePictureTrack | NlePictureSignalTrack;
   readonly item: NleComponentItem;
 };
 
 export type NleProcessAuthoringContext = {
   readonly project: NleProject;
   readonly composition: NleComposition;
-  readonly track?: NleTrack;
+  readonly track?: NleTrack | NlePictureSignalTrack;
   readonly stack?: NlePictureStack;
   readonly item?: NlePresentItem | NleAdjustItem;
   readonly bus?: NleAudioBus;
@@ -61,12 +62,13 @@ export type NleProcessAuthoringContext = {
 export type NleTransitionAuthoringContext = {
   readonly project: NleProject;
   readonly composition: NleComposition;
-  readonly track: NlePictureTrack;
+  readonly track: NlePictureTrack | NlePictureSignalTrack;
   readonly transition: NlePictureTransition;
 };
 
 export type NleTransitionAuthoring = {
   readonly describeParameters?: DescribeNleParameters;
+  readonly animation?: NleAnimationAuthoring;
   readonly operator: PackageSymbol;
   readonly parameterGroups?: readonly NleParameterGroup[];
   readonly editParameters: (operation: unknown, context: NleTransitionAuthoringContext) => Readonly<Record<string, unknown>>;
@@ -129,7 +131,7 @@ export type NleAuthoringContribution = {
   readonly transitions?: readonly NleTransitionAuthoring[];
 };
 
-type AnimatedInstance = NleComponentItem | NleProcess;
+type AnimatedInstance = NleComponentItem | NleProcess | NlePictureTransition;
 export type NleAuthoringHost = {
   readonly describeParameters: (kind: "component" | "operator" | "transition", symbol: PackageSymbol,
     parameters: Readonly<Record<string, unknown>>) => NleParameterSchema;
@@ -159,7 +161,8 @@ export function createNleComponentAuthoringContext(
   itemId: string,
 ): NleComponentAuthoringContext {
   const located = indexNleProject(project).item(itemId);
-  if (located === undefined || located.medium !== "picture" || located.item.kind !== "present" || located.item.source !== "component") {
+  if (located === undefined || (located.medium !== "picture" && located.medium !== "signal")
+    || located.item.kind !== "present" || located.item.source !== "component") {
     throw new Error(`NLE Item ${itemId} is not a Component Present.`);
   }
   return { project, composition: located.composition, track: located.track, item: located.item };
@@ -188,7 +191,7 @@ function assertContribution(value: NleAuthoringContribution): void {
       throw new Error("NLE parameter description must be callable.");
     }
   }
-  for (const entry of [...value.components, ...value.operators]) {
+  for (const entry of [...value.components, ...value.operators, ...(value.transitions ?? [])]) {
     if (entry.animation !== undefined && (typeof entry.animation?.properties !== "function" || typeof entry.animation?.validate !== "function")) {
       throw new Error("NLE animation authoring requires properties and validate functions.");
     }
@@ -222,7 +225,7 @@ function assertContribution(value: NleAuthoringContribution): void {
   }
   for (const entry of value.transitions ?? []) {
     const key = `transition:${packageSymbolKey(entry.operator)}`;
-    if (Object.keys(entry).some(field => !["operator", "parameterGroups", "editParameters", "describeParameters"].includes(field))) {
+    if (Object.keys(entry).some(field => !["operator", "parameterGroups", "editParameters", "animation", "describeParameters"].includes(field))) {
       throw new Error(`NLE authoring contribution ${key} has invalid fields.`);
     }
     if (keys.has(key)) throw new Error(`NLE authoring contribution repeats ${key}.`);
@@ -289,8 +292,12 @@ export function createNleAuthoringHost(
       }
     },
     animationAuthoring(instance) {
-      return "component" in instance ? components.get(packageSymbolKey(instance.component))?.animation
-        : operators.get(packageSymbolKey(instance.operator))?.animation;
+      if ("component" in instance) return components.get(packageSymbolKey(instance.component))?.animation;
+      if ("outgoing" in instance) {
+        return transitions.get(packageSymbolKey(instance.operator))?.animation
+          ?? operators.get(packageSymbolKey(instance.operator))?.animation;
+      }
+      return operators.get(packageSymbolKey(instance.operator))?.animation;
     },
     parameterGroups(kind, symbol) {
       if (kind === "component") return componentDefinitions?.definition(symbol).parameterGroups ?? [];
@@ -380,6 +387,13 @@ export function createNleAuthoringHost(
             }
             for (const process of item.picture.processes ?? []) {
               checkHost(`NLE Process ${process.id}`, "operator", process);
+            }
+          }
+        }
+        for (const signal of composition.picture.signals ?? []) {
+          for (const item of signal.items) {
+            for (const process of item.picture.processes ?? []) {
+              checkHost(`NLE Signal ${signal.id} Process ${process.id}`, "operator", process);
             }
           }
         }

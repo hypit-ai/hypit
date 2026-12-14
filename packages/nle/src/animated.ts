@@ -2071,6 +2071,51 @@ function subdivideSpatialCubic(
   };
 }
 
+function dedupeAnchorKeyframes<K extends Record<string, unknown>>(keyframes: readonly K[]): K[] {
+  const out: K[] = [];
+  let lastStartIdx = -1;
+  let lastEndIdx = -1;
+  for (const kf of keyframes) {
+    if (kf.roving === true) {
+      out.push(kf);
+      continue;
+    }
+    const edge = kf.edge === "end" ? "end" : "start";
+    const at = kf.at as ExactTemporalValue;
+    const prevIdx = edge === "end" ? lastEndIdx : lastStartIdx;
+    if (prevIdx >= 0 && compareExactTemporalValues(at, out[prevIdx]!.at as ExactTemporalValue) <= 0) {
+      if (prevIdx === out.length - 1) {
+        out[prevIdx] = kf;
+      } else {
+        let onlyRovingAfter = true;
+        for (let i = prevIdx + 1; i < out.length; i += 1) {
+          if (out[i]!.roving !== true) { onlyRovingAfter = false; break; }
+        }
+        if (onlyRovingAfter) {
+          out.length = prevIdx;
+          out.push(kf);
+          if (edge === "end") lastEndIdx = out.length - 1;
+          else lastStartIdx = out.length - 1;
+        } else {
+          out.splice(prevIdx, 1);
+          if (lastStartIdx > prevIdx) lastStartIdx -= 1;
+          if (lastEndIdx > prevIdx) lastEndIdx -= 1;
+          out.push(kf);
+          if (edge === "end") lastEndIdx = out.length - 1;
+          else lastStartIdx = out.length - 1;
+        }
+      }
+      continue;
+    }
+    out.push(kf);
+    if (edge === "end") lastEndIdx = out.length - 1;
+    else lastStartIdx = out.length - 1;
+  }
+  while (out.length > 0 && out[0]!.roving === true) out.shift();
+  while (out.length > 0 && out[out.length - 1]!.roving === true) out.pop();
+  return out;
+}
+
 function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack>(
   track: T,
   oldDuration: ExactTemporalValue,
@@ -2114,15 +2159,15 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
 
   if (splitFragment === "start") {
     if (track.loop !== undefined && lastT < splitSec - 1e-9) {
-      const next = ordered.map(entry => {
-        if (entry.kf.roving === true) return structuredClone(entry.kf);
+      const next = dedupeAnchorKeyframes(ordered.map(entry => {
+        if (entry.kf.roving === true) return structuredClone(entry.kf) as Record<string, unknown>;
         return {
           at: structuredClone(entry.exactTime!),
           value: structuredClone(entry.kf.value),
           ...(entry.kf.easing === undefined ? {} : { easing: structuredClone(entry.kf.easing) }),
           ...tangentFields(entry.kf.inTangent, entry.kf.outTangent),
         };
-      });
+      }));
       return { ...baseMeta, loop: track.loop, keyframes: next } as unknown as T;
     }
     if (splitSec <= firstT + 1e-9) {
@@ -2130,15 +2175,15 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
       return { ...baseMeta, keyframes: [{ at: structuredClone(splitAt), value: structuredClone(firstVal) }] } as unknown as T;
     }
     if (splitSec >= lastT - 1e-9) {
-      const next = ordered.map(entry => {
-        if (entry.kf.roving === true) return structuredClone(entry.kf);
+      const next = dedupeAnchorKeyframes(ordered.map(entry => {
+        if (entry.kf.roving === true) return structuredClone(entry.kf) as Record<string, unknown>;
         return {
           at: structuredClone(entry.exactTime!),
           value: structuredClone(entry.kf.value),
           ...(entry.kf.easing === undefined ? {} : { easing: structuredClone(entry.kf.easing) }),
           ...tangentFields(entry.kf.inTangent, entry.kf.outTangent),
         };
-      });
+      }));
       return { ...baseMeta, keyframes: next } as unknown as T;
     }
     // Find enclosing anchor span strictly containing splitSec.
@@ -2164,7 +2209,7 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
             value: structuredClone(endEntry.kf.value),
             ...tangentFields(endEntry.kf.inTangent, undefined),
           });
-          return { ...baseMeta, keyframes: next } as unknown as T;
+          return { ...baseMeta, keyframes: dedupeAnchorKeyframes(next) } as unknown as T;
         }
         continue;
       }
@@ -2177,7 +2222,7 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
           easing: "hold",
         });
         next.push({ at: structuredClone(splitAt), value: structuredClone(startEntry.kf.value) });
-        return { ...baseMeta, keyframes: next } as unknown as T;
+        return { ...baseMeta, keyframes: dedupeAnchorKeyframes(next) } as unknown as T;
       }
       const p = evaluateNleEasing(span.easing, (splitSec - span.t0) / (span.t1 - span.t0));
       const sampled = evalSpatialSpanAtProgress(span, p);
@@ -2235,12 +2280,28 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
           ...tangentFields(subDiv?.splitIn, undefined),
         });
       }
-      return { ...baseMeta, keyframes: next } as unknown as T;
+      return { ...baseMeta, keyframes: dedupeAnchorKeyframes(next) } as unknown as T;
     }
-    return { ...baseMeta, keyframes: next } as unknown as T;
+    return { ...baseMeta, keyframes: dedupeAnchorKeyframes(next) } as unknown as T;
   }
 
   // splitFragment === "end"
+  if (track.loop !== undefined) {
+    const shifted = dedupeAnchorKeyframes(ordered.map(entry => {
+      if (entry.kf.roving === true) return structuredClone(entry.kf) as Record<string, unknown>;
+      return {
+        at: subtractExactTemporalValues(entry.exactTime!, splitAt),
+        value: structuredClone(entry.kf.value),
+        ...(entry.kf.easing === undefined ? {} : { easing: structuredClone(entry.kf.easing) }),
+        ...tangentFields(entry.kf.inTangent, entry.kf.outTangent),
+      };
+    }));
+    return {
+      ...baseMeta,
+      loop: track.loop,
+      keyframes: shifted,
+    } as unknown as T;
+  }
   const emitRightEntry = (entry: typeof ordered[number], overrideInTangent?: VecTuple): Record<string, unknown> => {
     const it = overrideInTangent !== undefined ? overrideInTangent : entry.kf.inTangent;
     if (entry.kf.roving === true) {
@@ -2269,10 +2330,9 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
     return { ...baseMeta, keyframes: [{ at: zero, value: structuredClone(endVal) }] } as unknown as T;
   }
   if (splitSec <= firstT + 1e-9) {
-    const next = ordered.map(entry => emitRightEntry(entry));
+    const next = dedupeAnchorKeyframes(ordered.map(entry => emitRightEntry(entry)));
     return {
       ...baseMeta,
-      ...(track.loop === undefined ? {} : { loop: track.loop }),
       keyframes: next,
     } as unknown as T;
   }
@@ -2346,8 +2406,7 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
 
   return {
     ...baseMeta,
-    ...(track.loop === undefined ? {} : { loop: track.loop }),
-    keyframes: next,
+    keyframes: dedupeAnchorKeyframes(next),
   } as unknown as T;
 }
 
@@ -2405,7 +2464,7 @@ export function sliceNleAnimatedTrack<T extends NleAnimatedTrack>(
     const before = resolved.filter(entry => compareExactTemporalValues(entry.time, splitAt) < 0);
     const exact = resolved.filter(entry => compareExactTemporalValues(entry.time, splitAt) === 0);
     const after = resolved.filter(entry => compareExactTemporalValues(entry.time, splitAt) > 0);
-    const next: NleKeyframe<NleAnimatedValue>[] = before.map(({ kf, time }) => ({
+    const next: Record<string, unknown>[] = before.map(({ kf, time }) => ({
       at: structuredClone(time),
       value: structuredClone(kf.value),
       ...(kf.easing === undefined ? {} : { easing: structuredClone(kf.easing) }),
@@ -2413,9 +2472,10 @@ export function sliceNleAnimatedTrack<T extends NleAnimatedTrack>(
     const lastResolvedTime = resolved[resolved.length - 1]!.time;
     const loopActiveBeforeSplit = track.loop !== undefined && compareExactTemporalValues(lastResolvedTime, splitAt) < 0;
     if (loopActiveBeforeSplit) {
+      const deduped = dedupeAnchorKeyframes(next);
       return {
         ...prefix,
-        keyframes: next.length > 0 ? next : [{ at: structuredClone(splitAt), value: structuredClone(evaluateNleAnimatedTrack(track, exactSeconds(splitAt), oldDurationSec)) }],
+        keyframes: deduped.length > 0 ? deduped : [{ at: structuredClone(splitAt), value: structuredClone(evaluateNleAnimatedTrack(track, exactSeconds(splitAt), oldDurationSec)) }],
       } as unknown as T;
     }
     if (exact.length > 0) {
@@ -2427,22 +2487,33 @@ export function sliceNleAnimatedTrack<T extends NleAnimatedTrack>(
     }
     return {
       ...(track.type === undefined ? {} : { type: track.type }),
-      keyframes: next,
+      keyframes: dedupeAnchorKeyframes(next),
     } as unknown as T;
   }
 
   // splitFragment === "end"
   const splitAt = range.start;
   const zero = exactTemporalZero();
+  if (track.loop !== undefined) {
+    const shifted = dedupeAnchorKeyframes(resolved.map(({ kf, time }) => ({
+      at: subtractExactTemporalValues(time, splitAt),
+      value: structuredClone(kf.value),
+      ...(kf.easing === undefined ? {} : { easing: structuredClone(kf.easing) }),
+    })));
+    return {
+      ...prefix,
+      keyframes: shifted,
+    } as unknown as T;
+  }
   const before = resolved.filter(entry => compareExactTemporalValues(entry.time, splitAt) < 0);
   const exact = resolved.filter(entry => compareExactTemporalValues(entry.time, splitAt) === 0);
   const after = resolved.filter(entry => compareExactTemporalValues(entry.time, splitAt) > 0);
-  const next: NleKeyframe<NleAnimatedValue>[] = [];
+  const next: Record<string, unknown>[] = [];
 
   if (exact.length > 0) {
     const firstExact = exact[exact.length - 1]!;
     if (firstExact.kf.edge === "end") {
-      next.push(structuredClone(firstExact.kf));
+      next.push(structuredClone(firstExact.kf) as Record<string, unknown>);
     } else {
       next.push({
         at: zero,
@@ -2463,7 +2534,7 @@ export function sliceNleAnimatedTrack<T extends NleAnimatedTrack>(
 
   for (const { kf } of after) {
     if (kf.edge === "end") {
-      next.push(structuredClone(kf));
+      next.push(structuredClone(kf) as Record<string, unknown>);
     } else {
       next.push({
         at: subtractExactTemporalValues(kf.at, splitAt),
@@ -2474,7 +2545,6 @@ export function sliceNleAnimatedTrack<T extends NleAnimatedTrack>(
   }
   return {
     ...(track.type === undefined ? {} : { type: track.type }),
-    ...(after.length > 0 && track.loop !== undefined ? { loop: track.loop } : {}),
-    keyframes: next,
+    keyframes: dedupeAnchorKeyframes(next),
   } as unknown as T;
 }

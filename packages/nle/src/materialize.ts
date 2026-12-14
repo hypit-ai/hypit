@@ -6,6 +6,7 @@ import {
   exactTemporalZero,
   subtractExactTemporalValues,
   type ExactTemporalValue,
+  type TemporalRate,
 } from "@hypit/temporal/algebra";
 import {
   assertNleProject,
@@ -30,6 +31,7 @@ import type {
   NleAudioCrossfadeCurve,
   NleAudioItemAppearance,
   NleAudioTrack,
+  NleCanvas,
   NleComposition,
   NleEffectMask,
   NleMediaInterpretation,
@@ -86,6 +88,7 @@ export function createMediaAssetMaterialization(project: NleProject, input: {
   readonly sourceStart?: ExactTemporalValue;
   readonly audioStream?: number;
   readonly audio?: NleAudioItemAppearance;
+  readonly posterize?: TemporalRate;
   readonly reconstruction?: NlePictureReconstruction;
   readonly picture?: Partial<NlePictureAppearance>;
 }): NleTransaction {
@@ -112,6 +115,9 @@ export function createMediaAssetMaterialization(project: NleProject, input: {
     assert(compareExactTemporalValues(addExactTemporalValues(sourceStart, duration), interpretation.domain.duration) <= 0,
       `NLE Media Asset ${input.asset.path} sourceStart + duration exceeds source duration.`);
   }
+  const rawSourceTime = interpretation.domain === undefined
+    ? nleLinearTimeMapping(duration, exactTemporalZero(), { numerator: 0, denominator: 1 })
+    : nleLinearTimeMapping(duration, sourceStart);
   const base = {
     id: input.itemId,
     kind: "present" as const,
@@ -119,9 +125,9 @@ export function createMediaAssetMaterialization(project: NleProject, input: {
     asset: structuredClone(input.asset),
     start: structuredClone(input.at),
     duration: structuredClone(duration),
-    sourceTime: interpretation.domain === undefined
-      ? nleLinearTimeMapping(duration, exactTemporalZero(), { numerator: 0, denominator: 1 })
-      : nleLinearTimeMapping(duration, sourceStart),
+    sourceTime: input.posterize === undefined
+      ? rawSourceTime
+      : { ...rawSourceTime, posterize: structuredClone(input.posterize) },
     enabled: true,
   };
   if (location.medium === "picture" || location.medium === "signal") {
@@ -159,7 +165,7 @@ export function createMediaAssetMaterialization(project: NleProject, input: {
   }
   assert(interpretation.audio !== undefined,
     `NLE Media Asset ${input.asset.path} has no Audio signal for Audio Track ${location.track.id}.`);
-  assert(input.picture === undefined && input.reconstruction === undefined,
+  assert(input.picture === undefined && input.reconstruction === undefined && input.posterize === undefined,
     `NLE Media Asset ${input.asset.path} on Audio Track ${location.track.id} cannot include Picture.`);
   if (input.audioStream !== undefined) {
     assert(Number.isSafeInteger(input.audioStream) && input.audioStream >= 0,
@@ -191,6 +197,7 @@ export function createComponentMaterialization(project: NleProject, input: {
   readonly at: ExactTemporalValue;
   readonly duration: ExactTemporalValue;
   readonly sourceTime?: NleTimeMapping;
+  readonly sourceSize?: NleCanvas;
   readonly frame?: NlePictureFrame;
   readonly transform?: NlePictureTransform;
 }): NleTransaction {
@@ -216,6 +223,7 @@ export function createComponentMaterialization(project: NleProject, input: {
         start: structuredClone(input.at),
         duration: structuredClone(input.duration),
         sourceTime: structuredClone(input.sourceTime ?? nleLinearTimeMapping(input.duration)),
+        ...(input.sourceSize === undefined ? {} : { sourceSize: structuredClone(input.sourceSize) }),
         enabled: true,
         picture: {
           frame: structuredClone(frame),

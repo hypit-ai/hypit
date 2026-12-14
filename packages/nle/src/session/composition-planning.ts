@@ -1,14 +1,19 @@
 import { randomUUID } from "node:crypto";
 import {
-  applyNleTransaction, createCompositionMaterialization, enumerateNleCompositionDependencies, findNlePictureTrack, flattenNlePictureTracks,
-  indexNleComposition, isNlePictureSpace, isNlePictureStack,
+  applyNleTransaction, createCompositionMaterialization, enumerateNleCompositionDependencies, findNlePictureTrack,
+  flattenNlePictureSpaces, flattenNlePictureTrackEntries, flattenNlePictureTracks,
+  indexNleComposition, isNleKeyframeAnimatedTrack, isNlePictureSpace, isNlePictureStack,
   nleCompositionDuration, nleCompositionSourceMap, defaultNleAudioBusId, nleItemEnd, nleVisibleCompositionTime,
-  projectCompositionParents, resolveNleCompositionSignals, rewriteNlePictureInputs, rewriteNlePictureItemReferences,
-  rewriteNlePictureLayerReferences, rewriteNleRigTrackReferences, sliceNleAnimatedTrack, sliceNlePictureInput, sliceNleTimeMapping, sliceNleCompositionTime,
+  projectCompositionParents, resolveNleCompositionSignals, rewriteNleAudioBusReferences, rewriteNleAudioTrackReferences,
+  rewriteNlePictureItemReferences, rewriteNlePictureLayerReferences, rewriteNleRigTrackReferences, rewriteNleTransitionReferences,
+  sliceNleAnimatedTrack, sliceNleCompositionTime, sliceNleItemDependencies, sliceNleTimeMapping,
   type NleAnimatedTrack, type NleAudioBus, type NleAudioTrack, type NleCommand, type NleComposition, type NleCompositionItem, type NleItem,
-  type NlePictureInput, type NlePictureInputs, type NlePictureItem, type NlePictureLayer, type NlePicturePresentItem, type NlePictureRigItem,
-  type NlePictureRigTrack, type NlePictureSignalTrack, type NlePictureTrack, type NlePictureTransition, type NleProject, type NleTrack,
+  type NleKeyframeAnimatedTrack, type NlePictureInput, type NlePictureInputs, type NlePictureItem, type NlePictureLayer,
+  type NlePicturePresentItem, type NlePictureRigItem, type NlePictureRigTrack, type NlePictureSignalTrack, type NlePictureSpace,
+  type NlePictureStack, type NlePictureTrack, type NlePictureTransition, type NleProject, type NleReferenceRewriteMaps,
+  type NleTrack, type NleValueChannel,
 } from "../index.js";
+import { resolveEffectiveLockedTracks } from "../surface/index.js";
 import {
   addExactTemporalValues, compareExactTemporalValues, createRationalTemporalMapEvaluator, exactTemporalRational,
   exactTemporalZero, subtractExactTemporalValues, type ExactTemporalValue,
@@ -36,20 +41,31 @@ export function projectCompositionTabs(project: NleProject, active: string) {
   }));
 }
 
-function copyDefinition(source: NleComposition, id: string, definitions?: ReadonlyMap<string, string>): NleComposition {
+function copyDefinition(
+  source: NleComposition,
+  id: string,
+  definitions?: ReadonlyMap<string, string>,
+  valIds?: ReadonlyMap<string, string>,
+): NleComposition {
   const flatPictureTracks = flattenNlePictureTracks(source.picture.tracks);
-  const ids = new Map([
+  const flatSpaces = flattenNlePictureSpaces(source.picture.tracks);
+  const ids = new Map<string, string>([
     ...flatPictureTracks.flatMap(track => track.items.map(item => [item.id, `item-${randomUUID()}`] as const)),
+    ...flatSpaces.flatMap(space => (space.camera?.items ?? []).map(shot => [shot.id, `shot-${randomUUID()}`] as const)),
     ...(source.picture.signals ?? []).flatMap(signal => signal.items.map(item => [item.id, `item-${randomUUID()}`] as const)),
-    ...(source.picture.rigs ?? []).flatMap(rig => rig.items.map(item => [item.id, `item-${randomUUID()}`] as const)),
+    ...(source.picture.rigs ?? []).flatMap(rig => rig.items.map(item => [item.id, `xform-${randomUUID()}`] as const)),
     ...source.audio.tracks.flatMap(track => track.items.map(item => [item.id, `item-${randomUUID()}`] as const)),
   ]);
+  const spaceIds = new Map(flatSpaces.map(space => [space.id, `space-${randomUUID()}`] as const));
   const signalIds = new Map((source.picture.signals ?? []).map(signal => [signal.id, `signal-${randomUUID()}`] as const));
   const rigIds = new Map((source.picture.rigs ?? []).map(rig => [rig.id, `rig-${randomUUID()}`] as const));
-  const remapRef = {
+  const remapRef: NleReferenceRewriteMaps = {
     ...(definitions === undefined ? {} : { compositions: definitions }),
     ...(signalIds.size === 0 ? {} : { signals: signalIds }),
     ...(rigIds.size === 0 ? {} : { rigs: rigIds }),
+    ...(spaceIds.size === 0 ? {} : { spaces: spaceIds }),
+    ...(ids.size === 0 ? {} : { items: ids }),
+    ...(valIds === undefined || valIds.size === 0 ? {} : { vals: valIds }),
   };
   const copyLayer = (layer: NlePictureLayer): NlePictureLayer => {
     const rewritten = rewriteNlePictureLayerReferences(structuredClone(layer), remapRef);
@@ -59,12 +75,12 @@ function copyDefinition(source: NleComposition, id: string, definitions?: Readon
     if (isNlePictureSpace(rewritten)) {
       return {
         ...rewritten,
-        id: `space-${randomUUID()}`,
+        id: spaceIds.get(rewritten.id)!,
         ...(rewritten.camera === undefined ? {} : {
           camera: {
             ...rewritten.camera,
             id: `camera-${randomUUID()}`,
-            items: rewritten.camera.items.map(shot => ({ ...shot, id: `shot-${randomUUID()}` })),
+            items: rewritten.camera.items.map(shot => ({ ...shot, id: ids.get(shot.id)! })),
           },
         }),
         tracks: rewritten.tracks.map(track => ({
@@ -89,42 +105,47 @@ function copyDefinition(source: NleComposition, id: string, definitions?: Readon
     })),
   }));
   const copyRigs = source.picture.rigs === undefined ? undefined : source.picture.rigs.map(rig => {
-    const rewritten = rewriteNleRigTrackReferences(structuredClone(rig), rigIds);
+    const rewritten = rewriteNleRigTrackReferences(structuredClone(rig), remapRef);
     return {
       ...rewritten,
       id: rigIds.get(rig.id)!,
       items: rewritten.items.map(item => ({ ...item, id: ids.get(item.id)! })),
     };
   });
+  const copyValues = source.values === undefined ? undefined : source.values.map(val => ({
+    ...structuredClone(val),
+    id: valIds?.get(val.id) ?? val.id,
+  }));
   return {
-    ...structuredClone(source), id,
+    ...structuredClone(source),
+    id,
+    ...(copyValues === undefined ? {} : { values: copyValues }),
     picture: {
       canvas: structuredClone(source.picture.canvas),
+      ...(source.picture.colorSpace === undefined ? {} : { colorSpace: source.picture.colorSpace }),
       tracks: source.picture.tracks.map(copyLayer),
       ...(copySignals === undefined ? {} : { signals: copySignals }),
       ...(copyRigs === undefined ? {} : { rigs: copyRigs }),
       transitions: source.picture.transitions.map(relation => {
-        const cloned = structuredClone(relation);
-        const remappedInputs = rewriteNlePictureInputs(cloned.pictureInputs, remapRef);
+        const rewritten = rewriteNleTransitionReferences(structuredClone(relation), remapRef);
         return {
-          ...cloned,
+          ...rewritten,
           id: `transition-${randomUUID()}`,
           outgoing: ids.get(relation.outgoing)!,
           incoming: ids.get(relation.incoming)!,
-          ...(remappedInputs === undefined ? {} : { pictureInputs: remappedInputs }),
         };
       }),
     },
     audio: {
-      tracks: source.audio.tracks.map(track => ({
-        ...structuredClone(track), id: `track-${randomUUID()}`, items: track.items.map(item => ({
-          ...structuredClone(item),
-          id: ids.get(item.id)!,
-          ...(definitions !== undefined && item.source === "composition"
-            ? { composition: definitions.get(item.composition)! } : {}),
-        })),
-      })),
-      buses: structuredClone(source.audio.buses),
+      tracks: source.audio.tracks.map(track => {
+        const rewritten = rewriteNleAudioTrackReferences(structuredClone(track), remapRef);
+        return {
+          ...rewritten,
+          id: `track-${randomUUID()}`,
+          items: rewritten.items.map(item => ({ ...item, id: ids.get(item.id)! })),
+        };
+      }),
+      buses: source.audio.buses.map(bus => rewriteNleAudioBusReferences(structuredClone(bus), remapRef)),
       crossfades: source.audio.crossfades.map(relation => ({
         ...structuredClone(relation), id: `crossfade-${randomUUID()}`,
         outgoing: ids.get(relation.outgoing)!, incoming: ids.get(relation.incoming)!,
@@ -229,10 +250,44 @@ function collectReferencedBuses(parent: NleComposition, tracks: readonly NleAudi
   return parent.audio.buses.filter(bus => needed.has(bus.id)).map(bus => structuredClone(bus));
 }
 
+function visitAnimationMap(
+  animations: Readonly<Record<string, NleAnimatedTrack | undefined>> | undefined,
+  visit: (track: NleAnimatedTrack) => void,
+): void {
+  if (animations === undefined) return;
+  for (const track of Object.values(animations)) {
+    if (track !== undefined) visit(track);
+  }
+}
+
+function visitItemAnimations(item: NleItem, visit: (track: NleAnimatedTrack) => void): void {
+  if (item.kind === "adjust") {
+    visitAnimationMap(item.animations, visit);
+    visitAnimationMap(item.mask?.animations, visit);
+    for (const proc of item.processes) {
+      visitAnimationMap(proc.animations, visit);
+      visitAnimationMap(proc.mask?.animations, visit);
+    }
+    return;
+  }
+  if ("picture" in item) {
+    visitAnimationMap(item.picture.animations, visit);
+    if (item.source === "component") visitAnimationMap(item.animations, visit);
+    for (const proc of item.picture.processes ?? []) {
+      visitAnimationMap(proc.animations, visit);
+      visitAnimationMap(proc.mask?.animations, visit);
+    }
+    return;
+  }
+  visitAnimationMap(item.animations, visit);
+  for (const proc of item.processes ?? []) visitAnimationMap(proc.animations, visit);
+}
+
 function collectReferencedRigs(
   parent: NleComposition,
   tracks: readonly NlePictureTrack[],
   signals: readonly NlePictureSignalTrack[],
+  transitions: readonly NlePictureTransition[],
   start: ExactTemporalValue,
 ): readonly NlePictureRigTrack[] {
   const declared = new Map((parent.picture.rigs ?? []).map(rig => [rig.id, rig] as const));
@@ -243,15 +298,25 @@ function collectReferencedRigs(
     const rig = declared.get(rigId);
     if (rig === undefined) return;
     needed.add(rigId);
-    for (const item of rig.items) add(item.transform.parent);
-  };
-  for (const track of tracks) {
-    for (const item of track.items) {
-      if (item.kind === "present") add(item.picture.transform?.parent);
+    for (const item of rig.items) {
+      add(item.transform.parent);
+      visitAnimationMap(item.animations, track => {
+        if ("projectSpace" in track && track.projectRig !== undefined) add(track.projectRig);
+      });
     }
-  }
-  for (const signal of signals) {
-    for (const item of signal.items) add(item.picture.transform?.parent);
+  };
+  const checkItem = (item: NlePictureItem) => {
+    if (item.kind === "present") add(item.picture.transform?.parent);
+    visitItemAnimations(item, track => {
+      if ("projectSpace" in track && track.projectRig !== undefined) add(track.projectRig);
+    });
+  };
+  for (const track of tracks) for (const item of track.items) checkItem(item);
+  for (const signal of signals) for (const item of signal.items) checkItem(item);
+  for (const transition of transitions) {
+    visitAnimationMap(transition.animations, track => {
+      if ("projectSpace" in track && track.projectRig !== undefined) add(track.projectRig);
+    });
   }
   if (needed.size === 0) return [];
   const copied: NlePictureRigTrack[] = [];
@@ -261,7 +326,7 @@ function collectReferencedRigs(
     for (const item of rig.items) {
       const itemEnd = nleItemEnd(item);
       if (compare(itemEnd, start) <= 0) continue;
-      const newId = `item-${randomUUID()}`;
+      const newId = `xform-${randomUUID()}`;
       if (compare(item.start, start) >= 0) {
         shiftedItems.push({
           ...structuredClone(item),
@@ -271,24 +336,97 @@ function collectReferencedRigs(
       } else {
         const cutOffset = subtractExactTemporalValues(start, item.start);
         const newDuration = subtractExactTemporalValues(item.duration, cutOffset);
-        const sliceRange = { start: cutOffset, end: item.duration };
-        const sliced = structuredClone(item);
-        const nextAnims = sliced.animations === undefined ? undefined : Object.fromEntries(
-          Object.entries(sliced.animations).flatMap(([prop, track]) =>
-            track === undefined ? [] : [[prop, sliceNleAnimatedTrack(track as NleAnimatedTrack, item.duration, sliceRange)]]),
-        );
+        const sliced = sliceNleItemDependencies(item, item.duration, { start: cutOffset, end: item.duration }, "end");
         shiftedItems.push({
           ...sliced,
           id: newId,
           start: exactTemporalZero(),
           duration: newDuration,
-          ...(nextAnims === undefined ? {} : { animations: nextAnims }),
         });
       }
     }
     copied.push({ ...structuredClone(rig), items: shiftedItems });
   }
   return copied;
+}
+
+function shiftCompClockTrackForward<T extends NleAnimatedTrack>(track: T, offset: ExactTemporalValue): T {
+  if (!isNleKeyframeAnimatedTrack(track) || compare(offset, exactTemporalZero()) === 0) {
+    return structuredClone(track);
+  }
+  return {
+    ...structuredClone(track),
+    keyframes: track.keyframes.map(kf => {
+      if ("roving" in kf && kf.roving === true) return structuredClone(kf);
+      const anchor = kf as { readonly at: ExactTemporalValue };
+      return { ...structuredClone(kf), at: addExactTemporalValues(anchor.at, offset) };
+    }),
+  } as unknown as T;
+}
+
+function shiftCompClockAnimationMap<M extends Readonly<Record<string, NleAnimatedTrack | undefined>>>(
+  animations: M | undefined,
+  offset: ExactTemporalValue,
+): M | undefined {
+  if (animations === undefined || compare(offset, exactTemporalZero()) === 0) return animations;
+  return Object.fromEntries(
+    Object.entries(animations).flatMap(([k, v]) => v === undefined ? [] : [[k, shiftCompClockTrackForward(v, offset)]]),
+  ) as M;
+}
+
+function collectReferencedVals(
+  parent: NleComposition,
+  pictureTracks: readonly NlePictureTrack[],
+  signals: readonly NlePictureSignalTrack[],
+  rigs: readonly NlePictureRigTrack[],
+  transitions: readonly NlePictureTransition[],
+  audioTracks: readonly NleAudioTrack[],
+  audioBuses: readonly NleAudioBus[],
+  start: ExactTemporalValue,
+): readonly NleValueChannel[] {
+  const declared = new Map((parent.values ?? []).map(val => [val.id, val] as const));
+  if (declared.size === 0) return [];
+  const needed = new Set<string>();
+  const onTrack = (track: NleAnimatedTrack) => {
+    if ("ref" in track && declared.has(track.ref)) needed.add(track.ref);
+  };
+  for (const track of pictureTracks) for (const item of track.items) visitItemAnimations(item, onTrack);
+  for (const signal of signals) for (const item of signal.items) visitItemAnimations(item, onTrack);
+  for (const rig of rigs) for (const item of rig.items) visitAnimationMap(item.animations, onTrack);
+  for (const tr of transitions) visitAnimationMap(tr.animations, onTrack);
+  for (const track of audioTracks) {
+    visitAnimationMap(track.animations, onTrack);
+    for (const send of track.sends ?? []) visitAnimationMap(send.animations, onTrack);
+    for (const proc of track.processes ?? []) visitAnimationMap(proc.animations, onTrack);
+    for (const item of track.items) visitItemAnimations(item, onTrack);
+  }
+  for (const bus of audioBuses) {
+    visitAnimationMap(bus.animations, onTrack);
+    for (const send of bus.sends ?? []) visitAnimationMap(send.animations, onTrack);
+    for (const proc of bus.processes ?? []) visitAnimationMap(proc.animations, onTrack);
+  }
+  if (needed.size === 0) return [];
+  const isZero = compare(start, exactTemporalZero()) === 0;
+  const result: NleValueChannel[] = [];
+  for (const val of parent.values ?? []) {
+    if (!needed.has(val.id)) continue;
+    if (isZero) {
+      result.push(structuredClone(val));
+      continue;
+    }
+    if (val.track.loop !== undefined) {
+      throw new Error(`Cannot compound Items referencing looping <val id="${val.id}"> starting after 0s.`);
+    }
+    const maxAt = val.track.keyframes.reduce((max, kf) => {
+      if ("roving" in kf && kf.roving === true) return max;
+      const at = (kf as { readonly at: ExactTemporalValue }).at;
+      return compare(at, max) > 0 ? at : max;
+    }, start);
+    const oldDuration = compare(maxAt, start) > 0 ? maxAt : addExactTemporalValues(start, { ticks: "1", timeBase: { numerator: 1, denominator: 1 } });
+    const slicedTrack = sliceNleAnimatedTrack(val.track, oldDuration, { start, end: oldDuration }, "end") as NleKeyframeAnimatedTrack;
+    result.push({ ...structuredClone(val), track: slicedTrack });
+  }
+  return result;
 }
 
 function collectReferencedSignals(
@@ -359,52 +497,24 @@ function collectReferencedSignals(
         const cutOffset = subtractExactTemporalValues(start, item.start);
         const newDuration = subtractExactTemporalValues(item.duration, cutOffset);
         const sliceRange = { start: cutOffset, end: item.duration };
-        const slicedBase = structuredClone(item);
-        const nextProcesses = slicedBase.picture.processes?.map(proc => {
-          const procInputs = proc.pictureInputs === undefined ? undefined : Object.fromEntries(
-            Object.entries(proc.pictureInputs).map(([port, val]) => [port, sliceNlePictureInput(val, item.duration, sliceRange)]),
-          );
-          const procMask = proc.mask?.kind === "picture"
-            ? { ...proc.mask, input: sliceNlePictureInput(proc.mask.input, item.duration, sliceRange) }
-            : proc.mask;
-          return {
-            ...proc,
-            ...(procInputs === undefined ? {} : { pictureInputs: procInputs }),
-            ...(procMask === undefined ? {} : { mask: procMask }),
-          };
-        });
-        if (slicedBase.source === "composition") {
-          const slicedComp = sliceNleCompositionTime(slicedBase, sliceRange);
+        const slicedDeps = sliceNleItemDependencies(item, item.duration, sliceRange, "end");
+        if (slicedDeps.source === "composition") {
+          const slicedComp = sliceNleCompositionTime(slicedDeps, sliceRange);
           shiftedItems.push({
-            ...slicedBase,
+            ...slicedDeps,
             id: newId,
             start: exactTemporalZero(),
             duration: newDuration,
             sourceTime: slicedComp.sourceTime,
             sourceWindow: slicedComp.sourceWindow,
-            picture: { ...slicedBase.picture, ...(nextProcesses === undefined ? {} : { processes: nextProcesses }) },
-          });
-        } else if (slicedBase.source === "component") {
-          const compInputs = slicedBase.pictureInputs === undefined ? undefined : Object.fromEntries(
-            Object.entries(slicedBase.pictureInputs).map(([port, val]) => [port, sliceNlePictureInput(val, item.duration, sliceRange)]),
-          );
-          shiftedItems.push({
-            ...slicedBase,
-            id: newId,
-            start: exactTemporalZero(),
-            duration: newDuration,
-            sourceTime: sliceNleTimeMapping(slicedBase.sourceTime, item.duration, sliceRange),
-            ...(compInputs === undefined ? {} : { pictureInputs: compInputs }),
-            picture: { ...slicedBase.picture, ...(nextProcesses === undefined ? {} : { processes: nextProcesses }) },
           });
         } else {
           shiftedItems.push({
-            ...slicedBase,
+            ...slicedDeps,
             id: newId,
             start: exactTemporalZero(),
             duration: newDuration,
-            sourceTime: sliceNleTimeMapping(slicedBase.sourceTime, item.duration, sliceRange),
-            picture: { ...slicedBase.picture, ...(nextProcesses === undefined ? {} : { processes: nextProcesses }) },
+            sourceTime: sliceNleTimeMapping(slicedDeps.sourceTime, item.duration, sliceRange),
           });
         }
       }
@@ -434,10 +544,12 @@ export function planCompound(
   locale?: string,
   options?: { readonly id?: string; readonly itemId?: string; readonly audioItemId?: string; readonly groupId?: string },
 ) {
+  const effectiveLocks = resolveEffectiveLockedTracks(parent, locks).effective;
   const selected = new Set(ids);
-  const pictureTracks: readonly NlePictureTrack[] = flattenNlePictureTracks(parent.picture.tracks)
-    .map(track => ({ ...track, items: track.items.filter(item => selected.has(item.id)) }))
-    .filter(track => track.items.length > 0);
+  const pictureEntries = flattenNlePictureTrackEntries(parent.picture.tracks)
+    .map(entry => ({ ...entry, track: { ...entry.track, items: entry.track.items.filter(item => selected.has(item.id)) } }))
+    .filter(entry => entry.track.items.length > 0);
+  const pictureTracks: readonly NlePictureTrack[] = pictureEntries.map(entry => entry.track);
   const audioTracks: readonly NleAudioTrack[] = parent.audio.tracks
     .map(track => ({ ...track, items: track.items.filter(item => selected.has(item.id)) }))
     .filter(track => track.items.length > 0);
@@ -446,9 +558,21 @@ export function planCompound(
     ...audioTracks.flatMap(track => track.items),
   ];
   if (items.length === 0 || items.length !== selected.size) throw new Error(nleSessionMessage(locale, "compoundSelectClips"));
-  for (const track of [...pictureTracks, ...audioTracks]) assertWritable(track, locks, locale);
+  for (const entry of pictureEntries) {
+    if (entry.inSpace || entry.parentStackIds.length > 0) {
+      throw new Error(`Cannot compound Items inside Picture Container ${entry.spaceId ?? entry.parentStackIds.at(-1)!}; move them to top-level Tracks first.`);
+    }
+  }
+  for (const track of [...pictureTracks, ...audioTracks]) assertWritable(track, effectiveLocks, locale);
   const adjust = pictureTracks.flatMap(track => track.items).find(item => item.kind === "adjust");
   if (adjust !== undefined) throw new Error(nleSessionMessage(locale, "compoundAdjustScope", { name: label(adjust) }));
+  for (const item of items) {
+    visitItemAnimations(item, track => {
+      if ("projectSpace" in track) {
+        throw new Error(`Cannot compound Item ${label(item)}: references 3D Space ${track.projectSpace} in parent Composition.`);
+      }
+    });
+  }
   const hasEnabled = pictureTracks.some(track => track.enabled && track.items.some(item => item.kind === "present" && item.enabled))
     || audioTracks.some(track => track.enabled && track.items.some(item => item.enabled));
   if (!hasEnabled) throw new Error(nleSessionMessage(locale, "compoundNeedEnabled"));
@@ -468,11 +592,17 @@ export function planCompound(
     compareExactTemporalValues(item.start, earliest) < 0 ? item.start : earliest, items[0]!.start);
   const audioBuses = collectReferencedBuses(parent, audioTracks);
   const referencedSignals = collectReferencedSignals(parent, pictureTracks, transitions, start);
-  const referencedRigs = collectReferencedRigs(parent, pictureTracks, referencedSignals.signals, start);
+  const referencedRigs = collectReferencedRigs(parent, pictureTracks, referencedSignals.signals, [...transitions, ...referencedSignals.transitions], start);
+  const referencedVals = collectReferencedVals(
+    parent, pictureTracks, referencedSignals.signals, referencedRigs,
+    [...transitions, ...referencedSignals.transitions], audioTracks, audioBuses, start,
+  );
   const child: NleComposition = {
     id: options?.id ?? `composition-${randomUUID()}`, name,
+    ...(referencedVals.length === 0 ? {} : { values: [...referencedVals] }),
     picture: {
       canvas: structuredClone(parent.picture.canvas),
+      ...(parent.picture.colorSpace === undefined ? {} : { colorSpace: parent.picture.colorSpace }),
       tracks: pictureTracks.map(track => ({
         ...structuredClone(track), id: `track-${randomUUID()}`, items: track.items.map(item => ({
           ...structuredClone(item), start: subtractExactTemporalValues(item.start, start),
@@ -582,6 +712,7 @@ function nestedItem(parent: NleComposition, id: string) {
   }
   return located as
     | { readonly medium: "picture"; readonly composition: NleComposition; readonly track: NlePictureTrack; readonly item: Extract<NleCompositionItem, { readonly picture: unknown }> }
+    | { readonly medium: "signal"; readonly composition: NleComposition; readonly track: NlePictureSignalTrack; readonly item: Extract<NleCompositionItem, { readonly picture: unknown }> }
     | { readonly medium: "audio"; readonly composition: NleComposition; readonly track: NleAudioTrack; readonly item: Exclude<NleCompositionItem, { readonly picture: unknown }> };
 }
 
@@ -610,10 +741,11 @@ export function planCopyComposition(project: NleProject, id: string, copyId?: st
 }
 
 export function planUniqueComposition(project: NleProject, parent: NleComposition, id: string, locks: ReadonlySet<string>, locale?: string) {
+  const effectiveLocks = resolveEffectiveLockedTracks(parent, locks).effective;
   const located = nestedItem(parent, id);
-  assertWritable(located.track, locks, locale);
+  assertWritable(located.track, effectiveLocks, locale);
   const { commands, composition } = planCopyComposition(project, located.item.composition);
-  const replace: NleCommand = located.medium === "picture"
+  const replace: NleCommand = located.medium === "picture" || located.medium === "signal"
     ? { kind: "picture-item.replace", item: { ...structuredClone(located.item), composition } }
     : { kind: "audio-item.replace", item: { ...structuredClone(located.item), composition } };
   return { commands: [...commands, replace], composition, item: located.item.id };
@@ -664,10 +796,124 @@ function identityPlacement(project: NleProject, item: NleCompositionItem, parent
     && frame.width === source.picture.canvas.width && frame.height === source.picture.canvas.height;
 }
 
+function shiftPictureLayersForExplode(
+  layers: readonly NlePictureLayer[],
+  offset: ExactTemporalValue,
+  hostEnabled: boolean,
+): readonly NlePictureLayer[] {
+  const walk = (entries: readonly NlePictureLayer[]): NlePictureLayer[] => {
+    const out: NlePictureLayer[] = [];
+    for (const layer of entries) {
+      if (isNlePictureStack(layer)) {
+        const tracks = walk(layer.tracks);
+        if (tracks.length === 0) continue;
+        const animations = shiftCompClockAnimationMap(layer.animations, offset);
+        if (layer.isolate) {
+          const processes = layer.processes?.map(proc => {
+            const procAnims = shiftCompClockAnimationMap(proc.animations, offset);
+            const procMaskAnims = proc.mask === undefined ? undefined : shiftCompClockAnimationMap(proc.mask.animations, offset);
+            const procMask = proc.mask === undefined
+              ? undefined
+              : procMaskAnims === undefined
+                ? proc.mask
+                : { ...proc.mask, animations: procMaskAnims };
+            return {
+              ...proc,
+              ...(proc.activeRange === undefined ? {} : {
+                activeRange: {
+                  start: addExactTemporalValues(proc.activeRange.start, offset),
+                  end: addExactTemporalValues(proc.activeRange.end, offset),
+                },
+              }),
+              ...(procAnims === undefined ? {} : { animations: procAnims }),
+              ...(procMask === undefined ? {} : { mask: procMask }),
+            };
+          });
+          const layerMaskAnims = layer.mask === undefined ? undefined : shiftCompClockAnimationMap(layer.mask.animations, offset);
+          const mask = layer.mask === undefined
+            ? undefined
+            : layerMaskAnims === undefined
+              ? layer.mask
+              : { ...layer.mask, animations: layerMaskAnims };
+          out.push({
+            ...layer,
+            enabled: hostEnabled && layer.enabled,
+            ...(animations === undefined ? {} : { animations }),
+            ...(processes === undefined ? {} : { processes }),
+            ...(mask === undefined ? {} : { mask }),
+            tracks,
+          });
+        } else {
+          out.push({
+            ...layer,
+            enabled: hostEnabled && layer.enabled,
+            ...(animations === undefined ? {} : { animations }),
+            tracks,
+          });
+        }
+        continue;
+      }
+      if (isNlePictureSpace(layer)) {
+        const tracks = layer.tracks
+          .filter(track => track.items.length > 0)
+          .map(track => ({
+            ...track,
+            enabled: hostEnabled && track.enabled,
+            items: track.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, offset) })),
+          }));
+        if (tracks.length === 0) continue;
+        const animations = shiftCompClockAnimationMap(layer.animations, offset);
+        const spaceMaskAnims = layer.mask === undefined ? undefined : shiftCompClockAnimationMap(layer.mask.animations, offset);
+        const mask = layer.mask === undefined
+          ? undefined
+          : spaceMaskAnims === undefined
+            ? layer.mask
+            : { ...layer.mask, animations: spaceMaskAnims };
+        const camera = layer.camera === undefined
+          ? undefined
+          : {
+              ...layer.camera,
+              items: layer.camera.items.map(shot => ({ ...shot, start: addExactTemporalValues(shot.start, offset) })),
+            };
+        out.push({
+          ...layer,
+          enabled: hostEnabled && layer.enabled,
+          ...(camera === undefined ? {} : { camera }),
+          ...(animations === undefined ? {} : { animations }),
+          ...(mask === undefined ? {} : { mask }),
+          tracks,
+        });
+        continue;
+      }
+      if (layer.items.length === 0) continue;
+      out.push({
+        ...layer,
+        enabled: hostEnabled && layer.enabled,
+        items: layer.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, offset) })),
+      });
+    }
+    return out;
+  };
+  return walk(layers);
+}
+
+function addPictureLayerBlock(parent: NleComposition, layers: readonly NlePictureLayer[], before: string | undefined): NleCommand[] {
+  return layers.map(layer => {
+    if (isNlePictureStack(layer)) {
+      return { kind: "picture-stack.add", composition: parent.id, stack: layer as NlePictureStack, ...(before === undefined ? {} : { before }) };
+    }
+    if (isNlePictureSpace(layer)) {
+      return { kind: "picture-space.add", composition: parent.id, space: layer as NlePictureSpace, ...(before === undefined ? {} : { before }) };
+    }
+    return { kind: "picture-track.add", composition: parent.id, track: layer, ...(before === undefined ? {} : { before }) };
+  });
+}
+
 export function planExplodeComposition(project: NleProject, parent: NleComposition, id: string, locks: ReadonlySet<string>, locale?: string) {
+  const effectiveLocks = resolveEffectiveLockedTracks(parent, locks).effective;
   const located = nestedItem(parent, id);
   const { item, track } = located;
-  assertWritable(track, locks, locale);
+  assertWritable(track, effectiveLocks, locale);
   const source = project.compositions.find(composition => composition.id === item.composition)!;
   if (!item.enabled) throw new Error(nleSessionMessage(locale, "explodeEnableFirst"));
   const index = indexNleComposition(parent);
@@ -685,12 +931,13 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
       })()
     : undefined;
   const targets = partner === undefined ? [located] : [located, partner];
-  const pictureTarget = targets.find((entry): entry is Extract<typeof entry, { readonly medium: "picture" }> => entry.medium === "picture");
+  const pictureTarget = targets.find((entry): entry is Extract<typeof entry, { readonly medium: "picture" | "signal" }> =>
+    entry.medium === "picture" || entry.medium === "signal");
   const audioTarget = targets.find((entry): entry is Extract<typeof entry, { readonly medium: "audio" }> => entry.medium === "audio");
   for (const entry of targets) {
-    assertWritable(entry.track, locks, locale);
+    assertWritable(entry.track, effectiveLocks, locale);
     if (!entry.item.enabled) throw new Error(nleSessionMessage(locale, "explodeEnableFirst"));
-    if (entry.medium === "picture" && entry.item.picture.processes?.some(process => process.enabled)) {
+    if ((entry.medium === "picture" || entry.medium === "signal") && entry.item.picture.processes?.some(process => process.enabled)) {
       throw new Error(nleSessionMessage(locale, "explodeDisableOuter"));
     }
     if (entry.medium === "audio" && entry.item.processes?.some(process => process.enabled)) {
@@ -701,6 +948,11 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
       throw new Error(nleSessionMessage(locale, "explodeRemoveTransition"));
     }
   }
+  if (pictureTarget !== undefined && (source.picture.colorSpace ?? "srgb") !== (parent.picture.colorSpace ?? "srgb")) {
+    throw new Error(
+      `Cannot explode Composition ${source.id}: working colorSpace "${source.picture.colorSpace ?? "srgb"}" differs from parent "${parent.picture.colorSpace ?? "srgb"}".`,
+    );
+  }
   const childPictureTracks = pictureTarget === undefined ? [] : flattenNlePictureTracks(source.picture.tracks).filter(t => t.items.length > 0);
   const childAudioTracks = audioTarget === undefined ? [] : source.audio.tracks.filter(t => t.items.length > 0);
   const childItems: readonly NleItem[] = [
@@ -710,29 +962,62 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
   if (childItems.length === 0) throw new Error(nleSessionMessage(locale, "explodeEmpty"));
   const adjust = childPictureTracks.flatMap(t => t.items).find(member => member.kind === "adjust");
   if (adjust !== undefined) throw new Error(nleSessionMessage(locale, "explodeAdjustScope", { name: label(adjust) }));
+  if (pictureTarget?.medium === "signal") {
+    const hasContainers = source.picture.tracks.some(layer => isNlePictureStack(layer) || isNlePictureSpace(layer));
+    if (hasContainers || childPictureTracks.length > 1) {
+      throw new Error(`Cannot explode multi-layer or container Composition ${source.id} into Signal Track ${pictureTarget.track.id}.`);
+    }
+  }
   if (audioTarget !== undefined) {
     const bus = source.audio.buses[0];
     if (bus !== undefined) throw new Error(nleSessionMessage(locale, "explodeBusScope", { name: bus.name }));
   }
   if (group !== undefined && partner === undefined) {
-    for (const member of group.items) assertWritable(index.item(member)!.track, locks, locale);
+    for (const member of group.items) {
+      const memberItem = index.item(member);
+      if (memberItem !== undefined) assertWritable(memberItem.track, effectiveLocks, locale);
+      else {
+        const rigItem = index.rigItem(member);
+        if (rigItem !== undefined) assertWritable(rigItem.rig as unknown as NlePictureSignalTrack, effectiveLocks, locale);
+        const camItem = index.cameraItem(member);
+        if (camItem !== undefined) assertWritable(camItem.camera as unknown as NlePictureSignalTrack, effectiveLocks, locale);
+      }
+    }
   }
-  const copy = copyDefinition(source, source.id);
-  const expandedPicture: readonly NlePictureTrack[] = pictureTarget === undefined ? [] : flattenNlePictureTracks(copy.picture.tracks)
-    .filter(childTrack => childTrack.items.length > 0)
-    .map(childTrack => ({
-      ...childTrack,
-      enabled: pictureTarget.track.enabled && childTrack.enabled,
-      items: childTrack.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, item.start) })),
-    }));
+  const existingValIds = new Set((parent.values ?? []).map(val => val.id));
+  const valIds = new Map<string, string>();
+  for (const val of source.values ?? []) {
+    if (existingValIds.has(val.id)) {
+      const remapped = `val-${randomUUID()}`;
+      valIds.set(val.id, remapped);
+      existingValIds.add(remapped);
+    } else {
+      valIds.set(val.id, val.id);
+      existingValIds.add(val.id);
+    }
+  }
+  const copy = copyDefinition(source, source.id, undefined, valIds);
+  const expandedLayers: readonly NlePictureLayer[] = pictureTarget === undefined
+    ? []
+    : shiftPictureLayersForExplode(copy.picture.tracks, item.start, pictureTarget.track.enabled);
+  const expandedPictureTracks = flattenNlePictureTracks(expandedLayers);
   const expandedAudio: readonly NleAudioTrack[] = audioTarget === undefined ? [] : copy.audio.tracks
     .filter(childTrack => childTrack.items.length > 0)
-    .map(childTrack => ({
-      ...childTrack,
-      enabled: audioTarget.track.enabled && childTrack.enabled,
-      ...(audioTarget.track.audioBus === undefined ? {} : { audioBus: audioTarget.track.audioBus }),
-      items: childTrack.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, item.start) })),
-    }));
+    .map(childTrack => {
+      const trackAnims = shiftCompClockAnimationMap(childTrack.animations, item.start);
+      const sends = childTrack.sends?.map(send => {
+        const sendAnims = shiftCompClockAnimationMap(send.animations, item.start);
+        return sendAnims === undefined ? send : { ...send, animations: sendAnims };
+      });
+      return {
+        ...childTrack,
+        enabled: audioTarget.track.enabled && childTrack.enabled,
+        ...(audioTarget.track.audioBus === undefined ? {} : { audioBus: audioTarget.track.audioBus }),
+        ...(trackAnims === undefined ? {} : { animations: trackAnims }),
+        ...(sends === undefined ? {} : { sends }),
+        items: childTrack.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, item.start) })),
+      };
+    });
   const expandedSignals: readonly NlePictureSignalTrack[] = pictureTarget === undefined ? [] : (copy.picture.signals ?? []).map(signal => ({
     ...signal,
     enabled: pictureTarget.track.enabled && signal.enabled,
@@ -743,26 +1028,43 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
     enabled: pictureTarget.track.enabled && rig.enabled,
     items: rig.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, item.start) })),
   }));
+  const expandedVals: readonly NleValueChannel[] = (copy.values ?? []).map(val => ({
+    ...val,
+    track: shiftCompClockTrackForward(val.track, item.start),
+  }));
   const keptIds = new Set([
-    ...expandedPicture.flatMap(childTrack => childTrack.items.map(member => member.id)),
+    ...expandedPictureTracks.flatMap(childTrack => childTrack.items.map(member => member.id)),
+    ...flattenNlePictureSpaces(expandedLayers).flatMap(space => (space.camera?.items ?? []).map(shot => shot.id)),
     ...expandedSignals.flatMap(signal => signal.items.map(member => member.id)),
+    ...expandedRigs.flatMap(rig => rig.items.map(member => member.id)),
     ...expandedAudio.flatMap(childTrack => childTrack.items.map(member => member.id)),
   ]);
   const commands: NleCommand[] = [];
+  for (const val of expandedVals) {
+    commands.push({ kind: "val.add", composition: parent.id, val });
+  }
   for (const rig of expandedRigs) {
     commands.push({ kind: "picture-rig.add", composition: parent.id, rig });
   }
   for (const signal of expandedSignals) {
     commands.push({ kind: "picture-signal.add", composition: parent.id, signal });
   }
-  if (pictureTarget !== undefined && expandedPicture.length > 0) {
-    const [first] = expandedPicture;
-    const reuse = expandedPicture.length === 1 && first !== undefined
-      && first.enabled === pictureTarget.track.enabled;
-    const slot = replacementSlot(parent, new Set([pictureTarget.item.id]), pictureTarget.track, reuse, locale);
-    commands.push(...(slot.kind === "item"
-      ? first!.items.map(member => ({ kind: "picture-item.add" as const, track: slot.track, item: member, ...(slot.before === undefined ? {} : { before: slot.before }) }))
-      : addPictureTrackBlock(parent, expandedPicture, slot.beforeTrack)));
+  if (pictureTarget !== undefined && expandedLayers.length > 0) {
+    if (pictureTarget.medium === "signal") {
+      const onlyTrack = expandedLayers[0] as NlePictureTrack;
+      const before = pictureTarget.track.items.find(member => member.id !== pictureTarget.item.id && compare(member.start, item.start) >= 0)?.id;
+      for (const member of onlyTrack.items) {
+        commands.push({ kind: "picture-item.add", track: pictureTarget.track.id, item: member, ...(before === undefined ? {} : { before }) });
+      }
+    } else {
+      const onlyLayer = expandedLayers.length === 1 ? expandedLayers[0] : undefined;
+      const reuse = onlyLayer !== undefined && !isNlePictureStack(onlyLayer) && !isNlePictureSpace(onlyLayer)
+        && onlyLayer.enabled === pictureTarget.track.enabled;
+      const slot = replacementSlot(parent, new Set([pictureTarget.item.id]), pictureTarget.track, reuse, locale);
+      commands.push(...(slot.kind === "item" && onlyLayer !== undefined && !isNlePictureStack(onlyLayer) && !isNlePictureSpace(onlyLayer)
+        ? onlyLayer.items.map(member => ({ kind: "picture-item.add" as const, track: slot.track, item: member, ...(slot.before === undefined ? {} : { before: slot.before }) }))
+        : addPictureLayerBlock(parent, expandedLayers, slot.kind === "tracks" ? slot.beforeTrack : undefined)));
+    }
   }
   if (audioTarget !== undefined && expandedAudio.length > 0) {
     const [first] = expandedAudio;
@@ -781,7 +1083,7 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
     }
   }
   const items: readonly NleItem[] = [
-    ...expandedPicture.flatMap(childTrack => childTrack.items),
+    ...expandedPictureTracks.flatMap(childTrack => childTrack.items),
     ...expandedAudio.flatMap(childTrack => childTrack.items),
   ];
   if (group !== undefined && partner === undefined) {

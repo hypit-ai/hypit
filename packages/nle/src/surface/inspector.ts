@@ -28,7 +28,7 @@ import { nleProcessControlDuration } from "../process-time.js";
 import { nleLinearTimeMapping } from "../source-time.js";
 import { planNleSpatialEdit } from "../spatial-authoring.js";
 import { indexNleComposition, indexNleProject } from "../indexing.js";
-import { enumerateNleCompositionRigRefs, enumerateNleCompositionSignalRefs, projectCompositionParents } from "../references.js";
+import { enumerateNleCompositionSignalRefs, projectCompositionParents } from "../references.js";
 import {
   DEFAULT_NLE_CAMERA_FAR,
   DEFAULT_NLE_CAMERA_NEAR,
@@ -1578,7 +1578,9 @@ function applyPictureInputEdit(
       return {
         source: "media",
         asset: { path: nextTarget },
-        sourceTime: buildLinearPictureInputTime(scopeDuration, edit.mediaDuration),
+        sourceTime: edit.mediaDuration === undefined
+          ? nleLinearTimeMapping(scopeDuration, exactTemporalZero(), { numerator: 0, denominator: 1 })
+          : buildLinearPictureInputTime(scopeDuration, edit.mediaDuration),
         ...fitPatch,
       };
     }
@@ -3290,18 +3292,20 @@ export function createNleInspectorPresentationHost(
       const rigTrack = composition.picture.rigs?.find(candidate => candidate.id === trackId);
       if (rigTrack !== undefined) {
         const writable = !isLockedTrack(composition, editing, rigTrack.id);
-        const referencedBy = enumerateNleCompositionRigRefs(composition)
-          .filter(entry => entry.rig === rigTrack.id)
+        const referencedBy = indexNleComposition(composition)
+          .rigUsers(rigTrack.id)
           .map(entry => {
             switch (entry.kind) {
-              case "present":
+              case "item":
                 return { label: `${resolveNleItemTitle(project, entry.item)}` };
-              case "stack":
+              case "picture-stack":
                 return { label: `${entry.stack.name ?? entry.stack.id}` };
-              case "camera":
+              case "camera-item":
                 return { label: `${entry.item.name ?? entry.item.id} (${entry.space.name ?? entry.space.id})` };
-              case "rig":
-                return { label: `${entry.item.name ?? entry.item.id} (${entry.rigTrack.name ?? entry.rigTrack.id})` };
+              case "rig-item":
+                return { label: `${entry.item.name ?? entry.item.id} (${entry.rig.name ?? entry.rig.id})` };
+              case "projection":
+                return { label: `${entry.owner.label} (3D projection)` };
             }
           });
         return {
@@ -4118,13 +4122,16 @@ export function createNleInspectorPresentationHost(
               `Invalid NLE Inspector posterize rate: ${value}.`);
             nextPosterize = { numerator, denominator };
           }
+          const nextSourceTime: NleTimeMapping = {
+            pieces: structuredClone(pictureItem.sourceTime.pieces),
+            ...(nextPosterize === undefined ? {} : { posterize: nextPosterize }),
+          };
           return {
             commands: [{
-              kind: "item.retime",
-              id,
-              time: {
-                pieces: structuredClone(pictureItem.sourceTime.pieces),
-                ...(nextPosterize === undefined ? {} : { posterize: nextPosterize }),
+              kind: "picture-item.replace",
+              item: {
+                ...structuredClone(pictureItem),
+                sourceTime: nextSourceTime,
               },
             }],
           };

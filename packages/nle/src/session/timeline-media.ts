@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ProjectMediaCatalog, ProjectMediaCatalogEntry } from "@hypit/media/asset/service";
 import {
+  flattenNlePictureBearingTracks,
   flattenNlePictureTracks,
   isNlePictureSpace,
   isNlePictureStack,
@@ -442,7 +443,7 @@ export function timelinePreviewSources(
     return audible;
   };
   const result: [string, NleStudioTimelinePreview][] = [];
-  for (const track of flattenNlePictureTracks(composition.picture.tracks)) {
+  for (const track of flattenNlePictureBearingTracks(composition)) {
     for (const item of track.items) {
       if (item.kind !== "present") continue;
       if (item.source === "composition") {

@@ -1248,7 +1248,7 @@ function assertCameraAnimations(value: unknown, label: string): void {
       assertNleAnimatedTrack(track, `${label}.${property}`, { expectedType: ["vec2", "vec3"], allowEndEdge: true });
       continue;
     }
-    const bounds = property === "fov" ? { min: 0.1, max: 179.9 } : undefined;
+    const bounds = property === "fov" ? { exclusiveMin: 0, exclusiveMax: 180 } : undefined;
     assertNleAnimatedTrack(track, `${label}.${property}`, { expectedType: "number", allowEndEdge: true, ...(bounds === undefined ? {} : { bounds }) });
   }
 }

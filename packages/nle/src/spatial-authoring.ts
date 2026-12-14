@@ -157,7 +157,7 @@ export function planNleSpatialEdit(
   assertNleProject(project);
   const located = indexNleProject(project).item(itemId);
   if (located === undefined) throw new Error(`Unknown NLE Item: ${itemId}.`);
-  if (located.medium !== "picture" || !isNlePicturePresent(located.item)) {
+  if ((located.medium !== "picture" && located.medium !== "signal") || !isNlePicturePresent(located.item)) {
     throw new Error(`NLE Item ${itemId} has no Picture placement.`);
   }
   const { item, track } = located;

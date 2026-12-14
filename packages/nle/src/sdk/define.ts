@@ -1002,6 +1002,7 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
       const transitionAuthoring: NleTransitionAuthoring = {
         operator,
         describeParameters: schemaParameterDescription(schema),
+        animation: schemaAnimationAuthoring(schema, `Transition ${packageName}#${spec.id}`),
         ...(sharedGroups.parameterGroups.length === 0 ? {} : { parameterGroups: sharedGroups.parameterGroups }),
         editParameters: (operation, { transition }) =>
           hasSchemaFields ? applySchemaOperation(schema, transition.parameters, operation) : transition.parameters,

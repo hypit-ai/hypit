@@ -19,6 +19,7 @@ export type NlePictureSignalEntry = {
   readonly track: NlePictureTrack;
   readonly item: NlePictureItem;
   readonly signal: "present" | "adjust" | undefined;
+  readonly ancestorEnabled: boolean;
 };
 
 export type NleOffscreenPictureSignalEntry = {
@@ -103,7 +104,7 @@ export function resolveNleCompositionSignals(project: NleProject, composition: N
           ? "adjust"
           : (placesPicture(item) ? "present" : undefined);
         const active = layerEnabled && item.enabled;
-        pictureItems.set(item.id, { track: layer, item, signal });
+        pictureItems.set(item.id, { track: layer, item, signal, ancestorEnabled });
         if (active && signal === "present") hasPicture = true;
 
         const end = addExactTemporalValues(item.start, item.duration);
@@ -153,8 +154,8 @@ export function selectNleCompositionOutputs(project: NleProject, composition: Nl
   const requiredAudio = new Set<string>();
 
   if (outputs.picture) {
-    for (const [id, { track, item, signal }] of pictureItems) {
-      if (!track.enabled || !item.enabled || compareExactTemporalValues(item.start, programmeEnd) >= 0) continue;
+    for (const [id, { track, item, signal, ancestorEnabled }] of pictureItems) {
+      if (!ancestorEnabled || !track.enabled || !item.enabled || compareExactTemporalValues(item.start, programmeEnd) >= 0) continue;
       if (signal === "present" || signal === "adjust") {
         pictureOrder.push(id);
         if (signal === "present") requiredPicture.add(id);

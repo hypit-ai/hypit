@@ -276,6 +276,27 @@ export function createNleStudioPackageBridge(packages: ProjectPackageEnvironment
 /** Describe the same recipes used for placement without opening an editing session. */
 export function nleOfferingDetails(packages: ProjectPackageEnvironment) {
   const bridge = createNleStudioPackageBridge(packages);
+  const symbolKey = (sym: PackageSymbol) => `${sym.package}#${sym.symbol}`;
+  const componentPorts = new Map<string, readonly string[]>();
+  const operatorPorts = new Map<string, readonly string[]>();
+  const operatorBusInputs = new Map<string, readonly string[]>();
+  const transitionPorts = new Map<string, readonly string[]>();
+  for (const presentation of bridge.inspectorPresentations) {
+    for (const entry of presentation.components ?? []) {
+      const names = (entry.pictureInputs ?? []).map(port => port.name);
+      if (names.length > 0) componentPorts.set(symbolKey(entry.component), names);
+    }
+    for (const entry of presentation.operators ?? []) {
+      const picNames = (entry.pictureInputs ?? []).map(port => port.name);
+      if (picNames.length > 0) operatorPorts.set(symbolKey(entry.operator), picNames);
+      const busNames = (entry.busInputs ?? []).map(port => port.name);
+      if (busNames.length > 0) operatorBusInputs.set(symbolKey(entry.operator), busNames);
+    }
+    for (const entry of presentation.transitions ?? []) {
+      const names = (entry.pictureInputs ?? []).map(port => port.name);
+      if (names.length > 0) transitionPorts.set(symbolKey(entry.operator), names);
+    }
+  }
   return (name: string, id: string, detailed: boolean) => {
     const uses: { kind: string; timeline?: string; medium?: string; scopes?: readonly string[] }[] = [];
     const component = bridge.component(name, id);
@@ -289,14 +310,27 @@ export function nleOfferingDetails(packages: ProjectPackageEnvironment) {
     }
     const transition = bridge.transition(name, id);
     if (transition) uses.push({ kind: "transition.materialize" });
-    if (!detailed) return { uses };
+    const picturePorts = component
+      ? componentPorts.get(symbolKey(component.value.component))
+      : process
+        ? operatorPorts.get(symbolKey(process.operator))
+        : transition
+          ? transitionPorts.get(symbolKey(transition.value.operator))
+          : undefined;
+    const busInputs = process ? operatorBusInputs.get(symbolKey(process.operator)) : undefined;
+    const extras = {
+      ...(process?.timing === undefined ? {} : { edgeTimed: true, timing: process.timing }),
+      ...(picturePorts === undefined ? {} : { picturePorts }),
+      ...(busInputs === undefined ? {} : { busInputs }),
+    };
+    if (!detailed) return { uses, ...extras };
     if (component) return {
-      uses, parameterSchema: bridge.authoring.describeParameters("component", component.value.component, component.value.parameters),
+      uses, ...extras, parameterSchema: bridge.authoring.describeParameters("component", component.value.component, component.value.parameters),
     };
     const recipe = process ?? transition?.value;
-    if (!recipe) return { uses };
+    if (!recipe) return { uses, ...extras };
     return {
-      uses, parameterSchema: bridge.authoring.describeParameters(transition ? "transition" : "operator", recipe.operator, recipe.parameters),
+      uses, ...extras, parameterSchema: bridge.authoring.describeParameters(transition ? "transition" : "operator", recipe.operator, recipe.parameters),
     };
   };
 }

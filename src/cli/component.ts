@@ -38,6 +38,10 @@ type ComponentOffering = {
   readonly medium?: "picture" | "audio";
   readonly scopes?: readonly ("item" | "adjust" | "track" | "bus")[];
   readonly temporal?: boolean;
+  readonly edgeTimed?: boolean;
+  readonly timing?: { readonly edge: "start" | "end"; readonly duration: unknown; readonly controlDuration: unknown };
+  readonly picturePorts?: readonly string[];
+  readonly busInputs?: readonly string[];
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly duration?: unknown;
   readonly assetSlots?: readonly ComponentAssetSlot[];
@@ -203,6 +207,9 @@ export async function componentCommand(
     ...(primary.inspectorError === undefined ? [] : ["Inspector unavailable. " + primary.inspectorError]),
     ...(primary.medium === undefined ? [] : [`Medium: ${primary.medium}`]),
     ...(primary.scopes === undefined ? [] : [`Scopes: ${primary.scopes.join(", ")}`]),
+    ...(primary.timing === undefined ? [] : [`Edge timing: ${primary.timing.edge}`]),
+    ...(primary.picturePorts === undefined || primary.picturePorts.length === 0 ? [] : [`Picture ports: ${primary.picturePorts.join(", ")}`]),
+    ...(primary.busInputs === undefined || primary.busInputs.length === 0 ? [] : [`Bus inputs: ${primary.busInputs.join(", ")}`]),
     `Catalog offerings (${catalogOfferings.length}): ${catalogOfferings.map(p => p.id).join(", ")}`,
     ...(assetSlots.length === 0 ? [] : [
       `Asset slots (${assetSlots.length}):`,

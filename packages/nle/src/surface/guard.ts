@@ -1,11 +1,13 @@
 import type { NleEditingContext } from "./types.js";
 import type { NleCommand, NleTransaction } from "../transaction.js";
 import { applyNleTransaction } from "../transaction.js";
+import { indexNleComposition } from "../indexing.js";
 import {
   findNlePictureSpace,
   findNlePictureStack,
   findNlePictureTrack,
   flattenNlePictureSpaces,
+  flattenNlePictureStacks,
   flattenNlePictureTracks,
   type NleComposition,
   type NleProject,
@@ -73,6 +75,11 @@ function parameterRecordTracks(project: NleProject, id: string): readonly Locate
         result.push({ composition, trackId: signal.id });
       }
     }
+    for (const stack of flattenNlePictureStacks(composition.picture.tracks)) {
+      if (stack.isolate && (stack.processes ?? []).some(process => process.parameterRefs?.includes(id) === true)) {
+        result.push({ composition, trackId: stack.id });
+      }
+    }
     for (const transition of composition.picture.transitions) {
       if (transition.parameterRefs?.includes(id) === true) {
         for (const itemId of [transition.outgoing, transition.incoming]) {
@@ -107,6 +114,43 @@ function crossfadeItems(project: NleProject, id: string): readonly string[] {
   return [];
 }
 
+function valUserTracks(project: NleProject, compositionId: string, valId: string): readonly LocatedTrack[] {
+  const composition = project.compositions.find(candidate => candidate.id === compositionId);
+  if (composition === undefined) return [];
+  const result: LocatedTrack[] = [];
+  for (const owner of indexNleComposition(composition).valUsers(valId)) {
+    switch (owner.kind) {
+      case "picture-item":
+        result.push({ composition, trackId: owner.container.kind === "track" ? owner.container.track.id : owner.container.signal.id });
+        break;
+      case "stack":
+        result.push({ composition, trackId: owner.stack.id });
+        break;
+      case "space":
+        result.push({ composition, trackId: owner.space.id });
+        break;
+      case "camera":
+        result.push({ composition, trackId: owner.cameraTrack.id });
+        break;
+      case "rig":
+        result.push({ composition, trackId: owner.rigTrack.id });
+        break;
+      case "transition": {
+        const located = findItem(project, owner.transition.outgoing);
+        if (located !== undefined) result.push(located);
+        break;
+      }
+      case "audio-item":
+      case "audio-track":
+        result.push({ composition, trackId: owner.audioTrack.id });
+        break;
+      case "audio-bus":
+        break;
+    }
+  }
+  return result;
+}
+
 function commandTracks(project: NleProject, command: NleCommand): readonly LocatedTrack[] {
   const items = (ids: readonly string[]) => ids.flatMap((id) => {
     const found = findItem(project, id);
@@ -128,8 +172,6 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
     case "composition.move":
     case "composition.update":
     case "val.add":
-    case "val.replace":
-    case "val.remove":
     case "picture-signal.add":
     case "picture-rig.add":
     case "audio-track.add":
@@ -137,6 +179,10 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
     case "audio-bus.replace":
     case "audio-bus.remove":
       return [];
+    case "val.replace":
+      return valUserTracks(project, command.composition, command.val.id);
+    case "val.remove":
+      return valUserTracks(project, command.composition, command.id);
     case "picture-track.add":
       return tracks([
         ...(command.parentStack === undefined ? [] : [command.parentStack]),
@@ -166,8 +212,16 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
       return tracks([command.stack]);
     case "picture-space.replace":
       return tracks([command.space.id]);
-    case "camera-shot.add":
-      return tracks([command.space, ...(command.cameraTrackId === undefined ? [] : [command.cameraTrackId])]);
+    case "camera-shot.add": {
+      const existingCameraId = project.compositions
+        .map(comp => findNlePictureSpace(comp.picture.tracks, command.space)?.camera?.id)
+        .find((id): id is string => id !== undefined);
+      return tracks([
+        command.space,
+        ...(command.cameraTrackId === undefined ? [] : [command.cameraTrackId]),
+        ...(existingCameraId === undefined ? [] : [existingCameraId]),
+      ]);
+    }
     case "camera-shot.replace":
     case "rig-item.replace":
       return items([command.item.id]);

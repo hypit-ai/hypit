@@ -4,6 +4,8 @@ import { nlePictureBlendModes } from "../../types.js";
 import { clear, count, definition, duration, family, gain, id, ids, input, integer, name, object, operation, opt, pan, positive, positiveRate, time, unit } from "./fields.js";
 import { mask, motionBlur } from "./picture.js";
 
+const fov = T.Number({ exclusiveMinimum: 0, exclusiveMaximum: 180 });
+const colorSpace = T.Enum(["srgb", "linear-srgb"] as const);
 const trackFields = { id: opt(id), before: opt(id), name: opt(name) };
 const size = { width: opt(integer(2)), height: opt(integer(2)) };
 const composition = object({ composition: id });
@@ -72,7 +74,7 @@ export const structureOperations = family("structure",
     id: opt(id), space: id, cameraTrackId: opt(id), name: opt(name), start: time, duration, enabled: opt(T.Boolean()),
     x: T.Number(), y: T.Number(), z: T.Number(),
     targetX: opt(T.Number()), targetY: opt(T.Number()), targetZ: opt(T.Number()),
-    fov: opt(positive), near: opt(positive), far: opt(positive), roll: opt(T.Number()),
+    fov: opt(fov), near: opt(positive), far: opt(positive), roll: opt(T.Number()),
     rotationX: opt(T.Number()), rotationY: opt(T.Number()), rotationZ: opt(T.Number()),
     parent: opt(id), before: opt(id),
   }, object({ item: id, space: id }),
@@ -82,7 +84,7 @@ export const structureOperations = family("structure",
     item: id, name: clear(T.String()), enabled: opt(T.Boolean()),
     x: opt(T.Number()), y: opt(T.Number()), z: opt(T.Number()),
     targetX: clear(T.Number()), targetY: clear(T.Number()), targetZ: clear(T.Number()),
-    fov: clear(positive), near: clear(positive), far: clear(positive), roll: clear(T.Number()),
+    fov: clear(fov), near: clear(positive), far: clear(positive), roll: clear(T.Number()),
     rotationX: clear(T.Number()), rotationY: clear(T.Number()), rotationZ: clear(T.Number()),
     parent: clear(id),
   }, object({ item: id }),
@@ -108,9 +110,9 @@ export const structureOperations = family("structure",
   { item: "xf-1", rotationZ: 15, parent: null }),
   operation("composition.select", { target: id }, composition,
     "Set the target for subsequent batch steps. The document and Studio navigation stay unchanged.", { target: "main" }),
-  operation("composition.create", { id: opt(id), name, ...size, before: opt(id) }, composition,
+  operation("composition.create", { id: opt(id), name, ...size, colorSpace: opt(colorSpace), before: opt(id) }, composition,
     "Create a composition, optionally before a sibling.", { id: "intro", name: "Intro", width: 1920, height: 1080 }),
-  operation("composition.update", { target: opt(id), name: opt(name), ...size, colorSpace: opt(T.Enum(["srgb", "linear-srgb"] as const)) }, composition,
+  operation("composition.update", { target: opt(id), name: opt(name), ...size, colorSpace: opt(colorSpace) }, composition,
     "Rename, resize, or change the working color space of the target composition. Omit target to edit the active composition.", { target: "main", width: 1080, height: 1920 },
     { anyOf: ["name", "width", "height", "colorSpace"].map(field => ({ required: [field] })) }),
   operation("composition.remove", { target: id }, composition,

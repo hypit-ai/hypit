@@ -699,6 +699,83 @@ export function isNlePictureSpace(layer: NlePictureLayer): layer is NlePictureSp
   return layer.kind === "space";
 }
 
+export function assertNever(value: never, label = "NLE value"): never {
+  throw new Error(`Unexpected ${label}: ${JSON.stringify(value)}.`);
+}
+
+export type NlePictureBearingTrack = NlePictureTrack | NlePictureSignalTrack;
+export type NleItemBearingTrack =
+  | NlePictureTrack
+  | NlePictureSignalTrack
+  | NlePictureCameraTrack
+  | NlePictureRigTrack
+  | NleAudioTrack;
+
+export type NlePictureTrackEntry = {
+  readonly track: NlePictureTrack;
+  readonly ancestorEnabled: boolean;
+  readonly inSpace: boolean;
+  readonly spaceId?: string;
+  readonly parentStackIds: readonly string[];
+};
+
+export function isNlePictureBearingMedium(medium: string): medium is "picture" | "signal" {
+  return medium === "picture" || medium === "signal";
+}
+
+export function flattenNlePictureTrackEntries(
+  layers: readonly NlePictureLayer[],
+  ancestorEnabled = true,
+  parentStackIds: readonly string[] = [],
+): readonly NlePictureTrackEntry[] {
+  const result: NlePictureTrackEntry[] = [];
+  const walk = (
+    entries: readonly NlePictureLayer[],
+    ancEnabled: boolean,
+    stacks: readonly string[],
+  ) => {
+    for (const entry of entries) {
+      if (isNlePictureStack(entry)) {
+        walk(entry.tracks, ancEnabled && entry.enabled, [...stacks, entry.id]);
+      } else if (isNlePictureSpace(entry)) {
+        const spaceAncEnabled = ancEnabled && entry.enabled;
+        for (const track of entry.tracks) {
+          result.push({
+            track,
+            ancestorEnabled: spaceAncEnabled,
+            inSpace: true,
+            spaceId: entry.id,
+            parentStackIds: stacks,
+          });
+        }
+      } else {
+        result.push({
+          track: entry,
+          ancestorEnabled: ancEnabled,
+          inSpace: false,
+          parentStackIds: stacks,
+        });
+      }
+    }
+  };
+  walk(layers, ancestorEnabled, parentStackIds);
+  return result;
+}
+
+export function flattenNlePictureStacks(layers: readonly NlePictureLayer[]): readonly NlePictureStack[] {
+  const result: NlePictureStack[] = [];
+  const walk = (entries: readonly NlePictureLayer[]) => {
+    for (const entry of entries) {
+      if (isNlePictureStack(entry)) {
+        result.push(entry);
+        walk(entry.tracks);
+      }
+    }
+  };
+  walk(layers);
+  return result;
+}
+
 export function flattenNlePictureTracks(layers: readonly NlePictureLayer[]): readonly NlePictureTrack[] {
   const result: NlePictureTrack[] = [];
   const walk = (entries: readonly NlePictureLayer[]) => {
@@ -710,6 +787,63 @@ export function flattenNlePictureTracks(layers: readonly NlePictureLayer[]): rea
   };
   walk(layers);
   return result;
+}
+
+export function flattenNlePictureBearingTracks(composition: NleComposition): readonly NlePictureBearingTrack[] {
+  return [
+    ...flattenNlePictureTracks(composition.picture.tracks),
+    ...(composition.picture.signals ?? []),
+  ];
+}
+
+export function flattenNleAllTracks(composition: NleComposition): readonly NleItemBearingTrack[] {
+  return [
+    ...flattenNlePictureTracks(composition.picture.tracks),
+    ...flattenNlePictureSpaces(composition.picture.tracks).flatMap(space =>
+      space.camera === undefined ? [] : [space.camera]),
+    ...(composition.picture.signals ?? []),
+    ...(composition.picture.rigs ?? []),
+    ...composition.audio.tracks,
+  ];
+}
+
+export function flattenNleAllItems(composition: NleComposition): readonly NleTimelineItemBase[] {
+  return flattenNleAllTracks(composition).flatMap<NleTimelineItemBase>(track => track.items);
+}
+
+export function findNlePictureBearingTrack(
+  composition: NleComposition,
+  id: string,
+): { readonly medium: "picture"; readonly track: NlePictureTrack }
+  | { readonly medium: "signal"; readonly track: NlePictureSignalTrack }
+  | undefined {
+  const picture = findNlePictureTrack(composition.picture.tracks, id);
+  if (picture !== undefined) return { medium: "picture", track: picture };
+  const signal = (composition.picture.signals ?? []).find(entry => entry.id === id);
+  if (signal !== undefined) return { medium: "signal", track: signal };
+  return undefined;
+}
+
+export type NleLocatedTrack =
+  | { readonly medium: "picture"; readonly track: NlePictureTrack }
+  | { readonly medium: "signal"; readonly track: NlePictureSignalTrack }
+  | { readonly medium: "camera"; readonly space: NlePictureSpace; readonly track: NlePictureCameraTrack }
+  | { readonly medium: "rig"; readonly track: NlePictureRigTrack }
+  | { readonly medium: "audio"; readonly track: NleAudioTrack };
+
+export function findNleItemBearingTrack(composition: NleComposition, id: string): NleLocatedTrack | undefined {
+  const picture = findNlePictureTrack(composition.picture.tracks, id);
+  if (picture !== undefined) return { medium: "picture", track: picture };
+  for (const space of flattenNlePictureSpaces(composition.picture.tracks)) {
+    if (space.camera?.id === id) return { medium: "camera", space, track: space.camera };
+  }
+  const signal = (composition.picture.signals ?? []).find(entry => entry.id === id);
+  if (signal !== undefined) return { medium: "signal", track: signal };
+  const rig = (composition.picture.rigs ?? []).find(entry => entry.id === id);
+  if (rig !== undefined) return { medium: "rig", track: rig };
+  const audio = composition.audio.tracks.find(entry => entry.id === id);
+  if (audio !== undefined) return { medium: "audio", track: audio };
+  return undefined;
 }
 
 export function findNlePictureTrack(layers: readonly NlePictureLayer[], id: string): NlePictureTrack | undefined {

@@ -455,16 +455,79 @@ export function rewriteNlePictureInputs(
   return changed ? Object.fromEntries(entries) : inputs;
 }
 
+export type NleReferenceRewriteMaps = {
+  readonly compositions?: ReadonlyMap<string, string>;
+  readonly signals?: ReadonlyMap<string, string>;
+  readonly rigs?: ReadonlyMap<string, string>;
+  readonly spaces?: ReadonlyMap<string, string>;
+  readonly items?: ReadonlyMap<string, string>;
+  readonly vals?: ReadonlyMap<string, string>;
+};
+
+export function rewriteNleAnimatedTrackReferences<T extends NleAnimatedTrack>(
+  track: T,
+  maps: NleReferenceRewriteMaps,
+): T {
+  if (isNleValueChannelRefTrack(track)) {
+    const nextRef = maps.vals?.get(track.ref);
+    return nextRef === undefined || nextRef === track.ref ? track : { ...track, ref: nextRef };
+  }
+  if (isNlePointProjection3dTrack(track)) {
+    const nextSpace = maps.spaces?.get(track.projectSpace) ?? track.projectSpace;
+    const nextTarget = track.projectTarget === undefined
+      ? undefined
+      : (maps.items?.get(track.projectTarget) ?? track.projectTarget);
+    const nextRig = track.projectRig === undefined
+      ? undefined
+      : (maps.rigs?.get(track.projectRig) ?? track.projectRig);
+    if (nextSpace === track.projectSpace && nextTarget === track.projectTarget && nextRig === track.projectRig) {
+      return track;
+    }
+    return {
+      ...track,
+      projectSpace: nextSpace,
+      ...(nextTarget === undefined ? {} : { projectTarget: nextTarget }),
+      ...(nextRig === undefined ? {} : { projectRig: nextRig }),
+    };
+  }
+  return track;
+}
+
+export function rewriteNleAnimationMapReferences<M extends Readonly<Record<string, NleAnimatedTrack | undefined>>>(
+  animations: M | undefined,
+  maps: NleReferenceRewriteMaps,
+): M | undefined {
+  if (animations === undefined) return undefined;
+  let changed = false;
+  const entries = Object.entries(animations).map(([prop, track]) => {
+    if (track === undefined) return [prop, undefined] as const;
+    const next = rewriteNleAnimatedTrackReferences(track, maps);
+    if (next !== track) changed = true;
+    return [prop, next] as const;
+  });
+  return changed ? Object.fromEntries(entries.filter(([, value]) => value !== undefined)) as M : animations;
+}
+
 export function rewriteNleEffectMask(
   mask: NleEffectMask | undefined,
-  maps: {
-    readonly compositions?: ReadonlyMap<string, string>;
-    readonly signals?: ReadonlyMap<string, string>;
-  },
+  maps: NleReferenceRewriteMaps,
 ): NleEffectMask | undefined {
-  if (mask === undefined || mask.kind !== "picture") return mask;
-  const next = rewriteNlePictureInput(mask.input, maps);
-  return next === mask.input ? mask : { ...mask, input: next };
+  if (mask === undefined) return mask;
+  const animations = rewriteNleAnimationMapReferences(mask.animations, maps);
+  if (mask.kind === "picture") {
+    const nextInput = rewriteNlePictureInput(mask.input, maps);
+    if (nextInput === mask.input && animations === mask.animations) return mask;
+    return {
+      ...mask,
+      input: nextInput,
+      ...(animations === undefined ? {} : { animations }),
+    };
+  }
+  if (animations === mask.animations) return mask;
+  return {
+    ...mask,
+    ...(animations === undefined ? {} : { animations }),
+  };
 }
 
 export type NlePictureRigRefOwner =
@@ -556,40 +619,47 @@ export function enumerateNleCompositionRigRefs(composition: NleComposition): rea
 
 export function rewriteNleRigTrackReferences(
   rig: NlePictureRigTrack,
-  rigs: ReadonlyMap<string, string>,
+  rigsOrMaps: ReadonlyMap<string, string> | NleReferenceRewriteMaps,
 ): NlePictureRigTrack {
+  const maps: NleReferenceRewriteMaps = rigsOrMaps instanceof Map
+    ? { rigs: rigsOrMaps as ReadonlyMap<string, string> }
+    : rigsOrMaps as NleReferenceRewriteMaps;
   let changed = false;
   const items = rig.items.map((item) => {
     const parent = item.transform.parent;
-    if (parent === undefined) return item;
-    const mapped = rigs.get(parent);
-    if (mapped === undefined || mapped === parent) return item;
+    const mapped = parent === undefined ? undefined : (maps.rigs?.get(parent) ?? parent);
+    const animations = rewriteNleAnimationMapReferences(item.animations, maps);
+    if (mapped === parent && animations === item.animations) return item;
     changed = true;
-    return { ...item, transform: { ...item.transform, parent: mapped } };
+    return {
+      ...item,
+      ...(mapped === parent ? {} : { transform: { ...item.transform, parent: mapped! } }),
+      ...(animations === undefined ? {} : { animations }),
+    };
   });
   return changed ? { ...rig, items } : rig;
 }
 
-/** Rewrite all composition, signal, and rig references inside one Picture Item (pure immutable transform). */
+/** Rewrite all composition, signal, rig, space, item, and val references inside one Picture Item (pure immutable transform). */
 export function rewriteNlePictureItemReferences<T extends NlePictureItem>(
   item: T,
-  maps: {
-    readonly compositions?: ReadonlyMap<string, string>;
-    readonly signals?: ReadonlyMap<string, string>;
-    readonly rigs?: ReadonlyMap<string, string>;
-  },
+  maps: NleReferenceRewriteMaps,
 ): T {
   const rewriteProcesses = (list: readonly NlePictureProcess[]): readonly NlePictureProcess[] => {
     let procChanged = false;
     const nextList = list.map(process => {
       const pictureInputs = rewriteNlePictureInputs(process.pictureInputs, maps);
       const mask = rewriteNleEffectMask(process.mask, maps);
-      if (pictureInputs === process.pictureInputs && mask === process.mask) return process;
+      const animations = rewriteNleAnimationMapReferences(process.animations, maps);
+      if (pictureInputs === process.pictureInputs && mask === process.mask && animations === process.animations) {
+        return process;
+      }
       procChanged = true;
       return {
         ...process,
         ...(pictureInputs === undefined ? {} : { pictureInputs }),
         ...(mask === undefined ? {} : { mask }),
+        ...(animations === undefined ? {} : { animations }),
       };
     });
     return procChanged ? nextList : list;
@@ -597,11 +667,13 @@ export function rewriteNlePictureItemReferences<T extends NlePictureItem>(
   if (item.kind === "adjust") {
     const processes = rewriteProcesses(item.processes);
     const mask = rewriteNleEffectMask(item.mask, maps);
-    if (processes === item.processes && mask === item.mask) return item;
+    const animations = rewriteNleAnimationMapReferences(item.animations, maps);
+    if (processes === item.processes && mask === item.mask && animations === item.animations) return item;
     return {
       ...item,
       processes,
       ...(mask === undefined ? {} : { mask }),
+      ...(animations === undefined ? {} : { animations }),
     };
   }
   const processes = item.picture.processes === undefined ? undefined : rewriteProcesses(item.picture.processes);
@@ -610,12 +682,16 @@ export function rewriteNlePictureItemReferences<T extends NlePictureItem>(
   const nextTransform = item.picture.transform === undefined || nextParent === undefined || nextParent === currentParent
     ? item.picture.transform
     : { ...item.picture.transform, parent: nextParent };
-  const nextPicture = processes === item.picture.processes && nextTransform === item.picture.transform
+  const pictureAnimations = rewriteNleAnimationMapReferences(item.picture.animations, maps);
+  const nextPicture = processes === item.picture.processes
+    && nextTransform === item.picture.transform
+    && pictureAnimations === item.picture.animations
     ? item.picture
     : {
         ...item.picture,
         ...(nextTransform === undefined ? {} : { transform: nextTransform }),
         ...(processes === undefined ? {} : { processes }),
+        ...(pictureAnimations === undefined ? {} : { animations: pictureAnimations }),
       };
   if (item.source === "composition") {
     const nextComp = maps.compositions?.get(item.composition) ?? item.composition;
@@ -624,27 +700,28 @@ export function rewriteNlePictureItemReferences<T extends NlePictureItem>(
   }
   if (item.source === "component") {
     const pictureInputs = rewriteNlePictureInputs(item.pictureInputs, maps);
-    if (pictureInputs === item.pictureInputs && nextPicture === item.picture) return item;
+    const componentAnimations = rewriteNleAnimationMapReferences(item.animations, maps);
+    if (pictureInputs === item.pictureInputs && componentAnimations === item.animations && nextPicture === item.picture) {
+      return item;
+    }
     return {
       ...item,
       ...(pictureInputs === undefined ? {} : { pictureInputs }),
+      ...(componentAnimations === undefined ? {} : { animations: componentAnimations }),
       picture: nextPicture,
     };
   }
   return nextPicture === item.picture ? item : { ...item, picture: nextPicture };
 }
 
-/** Rewrite all composition, signal, and rig references inside a Picture Layer tree (Track or Stack). */
+/** Rewrite all composition, signal, rig, space, item, and val references inside a Picture Layer tree (Track, Stack, or Space). */
 export function rewriteNlePictureLayerReferences(
   layer: NlePictureLayer,
-  maps: {
-    readonly compositions?: ReadonlyMap<string, string>;
-    readonly signals?: ReadonlyMap<string, string>;
-    readonly rigs?: ReadonlyMap<string, string>;
-  },
+  maps: NleReferenceRewriteMaps,
 ): NlePictureLayer {
   if (isNlePictureSpace(layer)) {
     const mask = rewriteNleEffectMask(layer.mask, maps);
+    const spaceAnimations = rewriteNleAnimationMapReferences(layer.animations, maps);
     const camera = layer.camera === undefined
       ? undefined
       : {
@@ -652,8 +729,13 @@ export function rewriteNlePictureLayerReferences(
           items: layer.camera.items.map(item => {
             const currentParent = item.camera.parent;
             const nextParent = currentParent === undefined ? undefined : (maps.rigs?.get(currentParent) ?? currentParent);
-            if (nextParent === undefined || nextParent === currentParent) return item;
-            return { ...item, camera: { ...item.camera, parent: nextParent } };
+            const animations = rewriteNleAnimationMapReferences(item.animations, maps);
+            if (nextParent === currentParent && animations === item.animations) return item;
+            return {
+              ...item,
+              ...(nextParent === currentParent ? {} : { camera: { ...item.camera, parent: nextParent! } }),
+              ...(animations === undefined ? {} : { animations }),
+            };
           }),
         };
     const tracks = layer.tracks.map(track => ({
@@ -664,6 +746,7 @@ export function rewriteNlePictureLayerReferences(
       ...layer,
       ...(camera === undefined ? {} : { camera }),
       ...(mask === undefined ? {} : { mask }),
+      ...(spaceAnimations === undefined ? {} : { animations: spaceAnimations }),
       tracks,
     };
   }
@@ -676,30 +759,112 @@ export function rewriteNlePictureLayerReferences(
   const nextTransform = layer.transform === undefined || nextParent === undefined || nextParent === currentParent
     ? layer.transform
     : { ...layer.transform, parent: nextParent };
+  const stackAnimations = rewriteNleAnimationMapReferences(layer.animations, maps);
   const tracks = layer.tracks.map(child => rewriteNlePictureLayerReferences(child, maps));
   if (!layer.isolate) {
     return {
       ...layer,
       ...(nextTransform === undefined ? {} : { transform: nextTransform }),
+      ...(stackAnimations === undefined ? {} : { animations: stackAnimations }),
       tracks,
     };
   }
   const processes = layer.processes?.map(process => {
     const pictureInputs = rewriteNlePictureInputs(process.pictureInputs, maps);
     const mask = rewriteNleEffectMask(process.mask, maps);
+    const animations = rewriteNleAnimationMapReferences(process.animations, maps);
     return {
       ...process,
       ...(pictureInputs === undefined ? {} : { pictureInputs }),
       ...(mask === undefined ? {} : { mask }),
+      ...(animations === undefined ? {} : { animations }),
     };
   });
   const mask = rewriteNleEffectMask(layer.mask, maps);
   return {
     ...layer,
     ...(nextTransform === undefined ? {} : { transform: nextTransform }),
+    ...(stackAnimations === undefined ? {} : { animations: stackAnimations }),
     ...(processes === undefined ? {} : { processes }),
     ...(mask === undefined ? {} : { mask }),
     tracks,
+  };
+}
+
+export function rewriteNleTransitionReferences(
+  transition: NlePictureTransition,
+  maps: NleReferenceRewriteMaps,
+): NlePictureTransition {
+  const pictureInputs = rewriteNlePictureInputs(transition.pictureInputs, maps);
+  const animations = rewriteNleAnimationMapReferences(transition.animations, maps);
+  if (pictureInputs === transition.pictureInputs && animations === transition.animations) return transition;
+  return {
+    ...transition,
+    ...(pictureInputs === undefined ? {} : { pictureInputs }),
+    ...(animations === undefined ? {} : { animations }),
+  };
+}
+
+export function rewriteNleAudioItemReferences(
+  item: NleAudioItem,
+  maps: NleReferenceRewriteMaps,
+): NleAudioItem {
+  const animations = rewriteNleAnimationMapReferences(item.animations, maps);
+  const processes = item.processes?.map(process => {
+    const procAnims = rewriteNleAnimationMapReferences(process.animations, maps);
+    return procAnims === process.animations ? process : { ...process, ...(procAnims === undefined ? {} : { animations: procAnims }) };
+  });
+  const nextComp = item.source === "composition"
+    ? (maps.compositions?.get(item.composition) ?? item.composition)
+    : undefined;
+  return {
+    ...item,
+    ...(nextComp !== undefined ? { composition: nextComp } : {}),
+    ...(animations === undefined ? {} : { animations }),
+    ...(processes === undefined ? {} : { processes }),
+  };
+}
+
+export function rewriteNleAudioTrackReferences(
+  track: NleAudioTrack,
+  maps: NleReferenceRewriteMaps,
+): NleAudioTrack {
+  const animations = rewriteNleAnimationMapReferences(track.animations, maps);
+  const sends = track.sends?.map(send => {
+    const sendAnims = rewriteNleAnimationMapReferences(send.animations, maps);
+    return sendAnims === send.animations ? send : { ...send, ...(sendAnims === undefined ? {} : { animations: sendAnims }) };
+  });
+  const processes = track.processes?.map(process => {
+    const procAnims = rewriteNleAnimationMapReferences(process.animations, maps);
+    return procAnims === process.animations ? process : { ...process, ...(procAnims === undefined ? {} : { animations: procAnims }) };
+  });
+  return {
+    ...track,
+    ...(animations === undefined ? {} : { animations }),
+    ...(sends === undefined ? {} : { sends }),
+    ...(processes === undefined ? {} : { processes }),
+    items: track.items.map(item => rewriteNleAudioItemReferences(item, maps)),
+  };
+}
+
+export function rewriteNleAudioBusReferences(
+  bus: NleAudioBus,
+  maps: NleReferenceRewriteMaps,
+): NleAudioBus {
+  const animations = rewriteNleAnimationMapReferences(bus.animations, maps);
+  const sends = bus.sends?.map(send => {
+    const sendAnims = rewriteNleAnimationMapReferences(send.animations, maps);
+    return sendAnims === send.animations ? send : { ...send, ...(sendAnims === undefined ? {} : { animations: sendAnims }) };
+  });
+  const processes = bus.processes?.map(process => {
+    const procAnims = rewriteNleAnimationMapReferences(process.animations, maps);
+    return procAnims === process.animations ? process : { ...process, ...(procAnims === undefined ? {} : { animations: procAnims }) };
+  });
+  return {
+    ...bus,
+    ...(animations === undefined ? {} : { animations }),
+    ...(sends === undefined ? {} : { sends }),
+    ...(processes === undefined ? {} : { processes }),
   };
 }
 
