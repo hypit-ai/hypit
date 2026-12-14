@@ -643,6 +643,11 @@ export type NleStudioOperation =
       readonly assets?: Readonly<Record<string, string | null>>;
       readonly mask?: NleEffectMask | null;
     })
+  | (NleStudioCompositionOperation & {
+      readonly kind: "item.setEnabled";
+      readonly item: string;
+      readonly enabled: boolean;
+    })
   /** CLI-only: Studio UI creates Tracks implicitly on drop-insert rather than via track.create. */
   | (NleStudioCompositionOperation & ({
       readonly kind: "track.create";
@@ -684,6 +689,27 @@ export type NleStudioOperation =
       readonly width?: number;
       readonly height?: number;
       readonly before?: string;
+    })
+  | (NleStudioCompositionOperation & {
+      readonly kind: "composition.update";
+      readonly target?: string;
+      readonly name?: string;
+      readonly canvas?: { readonly width: number; readonly height: number };
+    })
+  | (NleStudioCompositionOperation & {
+      readonly kind: "composition.move";
+      readonly target: string;
+      readonly before?: string;
+    })
+  | (NleStudioCompositionOperation & {
+      readonly kind: "composition.remove";
+      readonly target: string;
+    })
+  | (NleStudioCompositionOperation & {
+      readonly kind: "project.update";
+      readonly name?: string;
+      readonly rootComposition?: string;
+      readonly editRate?: import("@hypit/temporal/algebra").TemporalRate;
     })
   | (NleStudioCompositionOperation & {
       readonly kind: "group.link";
