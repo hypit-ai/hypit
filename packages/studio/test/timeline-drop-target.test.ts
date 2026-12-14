@@ -45,31 +45,23 @@ function makeRows(tracks: readonly NleTimelineSceneTrack[], rowHeight = 40, star
   }));
 }
 
-describe("timeline drop target resolution (single-owner)", () => {
+describe("timeline drop target resolution (single-owner direct-or-insert)", () => {
   it("resolveNearestZoneGap maps top/bottom halves of tracks and clamps to allowed zones", () => {
     const story = makeTrack("story", "picture", "component");
     const memories = makeTrack("memories", "picture", "effect");
     const music = makeTrack("music", "audio", "audio");
     const rows = makeRows([story, memories, music]); // [30..70], [70..110], [110..150]
 
-    // Top half of story (mid = 50) -> before story
     assert.deepEqual(resolveNearestZoneGap(rows, 40, ["picture"]), { kind: "gap", before: "story" });
-    // Bottom half of story -> before memories
     assert.deepEqual(resolveNearestZoneGap(rows, 60, ["picture"]), { kind: "gap", before: "memories" });
-    // Top half of memories (mid = 90) -> before memories
     assert.deepEqual(resolveNearestZoneGap(rows, 80, ["picture"]), { kind: "gap", before: "memories" });
-    // Bottom half of memories -> before music (bottom of picture zone)
     assert.deepEqual(resolveNearestZoneGap(rows, 100, ["picture"]), { kind: "gap", before: "music" });
-    // Pointer over bottom half of audio track (music, mid = 130) clamped to picture zone -> before music
     assert.deepEqual(resolveNearestZoneGap(rows, 145, ["picture"]), { kind: "gap", before: "music" });
 
-    // Audio over picture tracks clamped to top of audio zone -> before music
     assert.deepEqual(resolveNearestZoneGap(rows, 40, ["audio"]), { kind: "gap", before: "music" });
     assert.deepEqual(resolveNearestZoneGap(rows, 100, ["audio"]), { kind: "gap", before: "music" });
-    // Audio over bottom half of music -> end of audio zone (before: undefined)
     assert.deepEqual(resolveNearestZoneGap(rows, 140, ["audio"]), { kind: "gap" });
 
-    // Audiovisual spans both picture and audio zones
     assert.deepEqual(resolveNearestZoneGap(rows, 40, ["picture", "audio"]), { kind: "gap", before: "story" });
     assert.deepEqual(resolveNearestZoneGap(rows, 140, ["picture", "audio"]), { kind: "gap" });
   });
@@ -78,143 +70,125 @@ describe("timeline drop target resolution (single-owner)", () => {
     const story = makeTrack("story", "picture", "component");
     const music = makeTrack("music", "audio", "audio");
 
-    // Audio on picture-only timeline -> bottom of timeline (before: undefined)
     assert.deepEqual(resolveNearestZoneGap(makeRows([story]), 35, ["audio"]), { kind: "gap" });
-    // Picture on audio-only timeline -> top of timeline (before: music)
     assert.deepEqual(resolveNearestZoneGap(makeRows([music]), 65, ["picture"]), { kind: "gap", before: "music" });
-    // Empty timeline -> before: undefined
     assert.deepEqual(resolveNearestZoneGap([], 50, ["picture"]), { kind: "gap" });
     assert.deepEqual(resolveNearestZoneGap([], 50, ["audio"]), { kind: "gap" });
   });
 
-  it("inserts a new track at drop position when timeline has zero compatible tracks (Bin drag)", () => {
-    const story = makeTrack("story", "picture", "component");
+  it("always inserts a new track at drop position over incompatible tracks — never jumps to source or distant tracks", () => {
+    const picExisting = makeTrack("pic-existing", "picture", "picture");
+    const story = makeTrack("story", "picture", "component", {
+      items: [makeClip("c1", "story", 0, 100)],
+    });
     const memories = makeTrack("memories", "picture", "effect");
     const music = makeTrack("music", "audio", "audio");
-    const rows = makeRows([story, memories, music]); // [30..70], [70..110], [110..150]
+    const rows = makeRows([picExisting, story, memories, music]); // [30..70], [70..110], [110..150], [150..190]
+
+    // Even when `pic-existing` is empty and compatible, dragging a Bin image over `story` inserts right at `story`
     const isPictureMedia = (track: NleTimelineSceneTrack) =>
       matchesTimelineTrackRole(track, "picture", "picture", true);
-
-    // Dragging an image onto top half of `story` (component) -> gap before `story`
-    const overStoryTop = resolveTimelineDropTarget({
+    const binOverStoryBottom = resolveTimelineDropTarget({
       layoutTracks: rows,
-      pointerContentY: 42,
+      pointerContentY: 100,
       allowedKinds: ["picture"],
       directTrack: story,
       directGap: undefined,
       isCompatible: isPictureMedia,
-      hasRoom: candidate => trackHasRoom(candidate, 100, 120),
+      canPlaceOnTrack: candidate => trackHasRoom(candidate, 0, 120),
     });
-    assert.deepEqual(overStoryTop, {
-      target: { kind: "gap", before: "story" },
-      source: "fallback-gap",
-    });
-    assert.deepEqual(toStudioDropDestination(overStoryTop!.target), { gap: true, before: "story" });
-
-    // Dragging an image onto bottom half of `story` -> gap before `memories`
-    const overStoryBottom = resolveTimelineDropTarget({
-      layoutTracks: rows,
-      pointerContentY: 62,
-      allowedKinds: ["picture"],
-      directTrack: story,
-      directGap: undefined,
-      isCompatible: isPictureMedia,
-      hasRoom: candidate => trackHasRoom(candidate, 100, 120),
-    });
-    assert.deepEqual(overStoryBottom, {
+    assert.deepEqual(binOverStoryBottom, {
       target: { kind: "gap", before: "memories" },
-      source: "fallback-gap",
+      source: "insert-gap",
     });
+    assert.deepEqual(toStudioDropDestination(binOverStoryBottom!.target), { gap: true, before: "memories" });
 
-    // Dragging an image onto `music` (audio) -> clamped to bottom of picture zone (before `music`)
-    const overMusic = resolveTimelineDropTarget({
+    // Even when `story` (source track) has room for `c1`, dragging `c1` onto `memories` inserts right at `memories` (never snaps back to `story`)
+    const movingIds = new Set(["c1"]);
+    const isComponent = (track: NleTimelineSceneTrack) => track.kind === "picture" && track.role === "component";
+    const clipOverMemoriesBottom = resolveTimelineDropTarget({
       layoutTracks: rows,
       pointerContentY: 140,
+      allowedKinds: ["picture"],
+      directTrack: memories,
+      directGap: undefined,
+      isCompatible: isComponent,
+      canPlaceOnTrack: candidate => trackHasRoom(candidate, 0, 100, movingIds),
+    });
+    assert.deepEqual(clipOverMemoriesBottom, {
+      target: { kind: "gap", before: "music" },
+      source: "insert-gap",
+    });
+
+    // Dragging picture over `music` clamps to bottom of picture zone (before `music`)
+    const overMusic = resolveTimelineDropTarget({
+      layoutTracks: rows,
+      pointerContentY: 180,
       allowedKinds: ["picture"],
       directTrack: music,
       directGap: undefined,
       isCompatible: isPictureMedia,
-      hasRoom: candidate => trackHasRoom(candidate, 100, 120),
+      canPlaceOnTrack: () => true,
     });
     assert.deepEqual(overMusic, {
       target: { kind: "gap", before: "music" },
-      source: "fallback-gap",
+      source: "insert-gap",
     });
   });
 
-  it("prefers nearest unlocked compatible track when one has room, and falls back to gap when all are occupied", () => {
-    const comp = makeTrack("story", "picture", "component", {
-      items: [makeClip("c1", "story", 0, 100), makeClip("c2", "story", 100, 100)],
+  it("places directly on unlocked compatible track with room, and inserts a new track when occupied or locked", () => {
+    const picFree = makeTrack("pic-free", "picture", "picture", {
+      items: [makeClip("p1", "pic-free", 200, 100)],
     });
-    const fx = makeTrack("memories", "picture", "effect");
+    const picLocked = makeTrack("pic-locked", "picture", "picture", { locked: true });
     const music = makeTrack("music", "audio", "audio");
-    const rows = makeRows([comp, fx, music]); // [30..70], [70..110], [110..150]
-    const movingIds = new Set(["c1"]);
-    const isComponent = (track: NleTimelineSceneTrack) => track.kind === "picture" && track.role === "component";
-
-    // Existing clip `c1` dragged onto `memories` at frame 20 (story is free when ignoring c1) -> fallback-track `story`
-    const hasRoomAt20 = resolveTimelineDropTarget({
-      layoutTracks: rows,
-      pointerContentY: 95,
-      allowedKinds: ["picture"],
-      directTrack: fx,
-      directGap: undefined,
-      isCompatible: isComponent,
-      hasRoom: candidate => trackHasRoom(candidate, 20, 80, movingIds),
-    });
-    assert.equal(hasRoomAt20?.source, "fallback-track");
-    assert.deepEqual(hasRoomAt20?.target, { kind: "track", track: "story" });
-    assert.equal(hasRoomAt20?.track?.id, "story");
-
-    // Existing clip `c1` dragged onto bottom half of `memories` at frame 120 (story occupied by c2) -> fallback-gap before `music`
-    const occupiedAt120 = resolveTimelineDropTarget({
-      layoutTracks: rows,
-      pointerContentY: 100,
-      allowedKinds: ["picture"],
-      directTrack: fx,
-      directGap: undefined,
-      isCompatible: isComponent,
-      hasRoom: candidate => trackHasRoom(candidate, 120, 80, movingIds),
-    });
-    assert.deepEqual(occupiedAt120, {
-      target: { kind: "gap", before: "music" },
-      source: "fallback-gap",
-    });
-  });
-
-  it("respects direct track, direct locked track, direct gap clamping, and allowFallback=false", () => {
-    const picUnlocked = makeTrack("pic1", "picture", "picture");
-    const picLocked = makeTrack("pic2", "picture", "picture", { locked: true });
-    const music = makeTrack("music", "audio", "audio");
-    const rows = makeRows([picUnlocked, picLocked, music]);
+    const rows = makeRows([picFree, picLocked, music]); // [30..70], [70..110], [110..150]
     const isPicture = (track: NleTimelineSceneTrack) => track.kind === "picture" && track.role === "picture";
 
-    // Direct unlocked compatible track
-    const direct = resolveTimelineDropTarget({
+    // Free space on unlocked compatible track -> direct-track
+    const directFree = resolveTimelineDropTarget({
       layoutTracks: rows,
       pointerContentY: 45,
       allowedKinds: ["picture"],
-      directTrack: picUnlocked,
+      directTrack: picFree,
       directGap: undefined,
       isCompatible: isPicture,
-      hasRoom: () => true,
+      canPlaceOnTrack: candidate => trackHasRoom(candidate, 0, 100),
     });
-    assert.equal(direct?.source, "direct-track");
-    assert.deepEqual(direct?.target, { kind: "track", track: "pic1" });
+    assert.equal(directFree?.source, "direct-track");
+    assert.deepEqual(directFree?.target, { kind: "track", track: "pic-free" });
 
-    // Direct locked compatible track must stay blocked (no fallback)
-    const locked = resolveTimelineDropTarget({
+    // Occupied space on compatible track -> insert-gap right above/below that track (never blocked)
+    const directOccupied = resolveTimelineDropTarget({
       layoutTracks: rows,
-      pointerContentY: 85,
+      pointerContentY: 60,
+      allowedKinds: ["picture"],
+      directTrack: picFree,
+      directGap: undefined,
+      isCompatible: isPicture,
+      canPlaceOnTrack: candidate => trackHasRoom(candidate, 220, 100),
+    });
+    assert.deepEqual(directOccupied, {
+      target: { kind: "gap", before: "pic-locked" },
+      source: "insert-gap",
+    });
+
+    // Locked compatible track -> does not modify locked track; inserts new unlocked track adjacent to it
+    const directLocked = resolveTimelineDropTarget({
+      layoutTracks: rows,
+      pointerContentY: 80,
       allowedKinds: ["picture"],
       directTrack: picLocked,
       directGap: undefined,
       isCompatible: isPicture,
-      hasRoom: () => true,
+      canPlaceOnTrack: () => true,
     });
-    assert.equal(locked, undefined);
+    assert.deepEqual(directLocked, {
+      target: { kind: "gap", before: "pic-locked" },
+      source: "insert-gap",
+    });
 
-    // Direct gap below audio track clamps to picture zone boundary (before `music`)
+    // Direct gap below audio clamps to picture zone boundary (before `music`)
     const clampedDirectGap = resolveTimelineDropTarget({
       layoutTracks: rows,
       pointerContentY: 150,
@@ -222,14 +196,14 @@ describe("timeline drop target resolution (single-owner)", () => {
       directTrack: undefined,
       directGap: { before: undefined },
       isCompatible: isPicture,
-      hasRoom: () => true,
+      canPlaceOnTrack: () => true,
     });
     assert.deepEqual(clampedDirectGap, {
       target: { kind: "gap", before: "music" },
       source: "direct-gap",
     });
 
-    // allowFallback=false (e.g. LUT or incompatible item effect) stays blocked over incompatible track
+    // allowFallback=false (e.g. LUT or incompatible item effect) stays blocked
     const noFallback = resolveTimelineDropTarget({
       layoutTracks: rows,
       pointerContentY: 130,
@@ -237,26 +211,32 @@ describe("timeline drop target resolution (single-owner)", () => {
       directTrack: music,
       directGap: undefined,
       isCompatible: isPicture,
-      hasRoom: () => false,
+      canPlaceOnTrack: () => false,
       allowFallback: false,
     });
     assert.equal(noFallback, undefined);
   });
 
-  it("single-owner invariant: both useAssetDrag and useItemGesture delegate exclusively to resolveTimelineDropTarget", async () => {
+  it("single-owner invariant: cross-track fallback is completely removed and both drag hooks share resolveTimelineDropTarget", async () => {
     const nleDir = join(process.cwd(), "packages/studio/src/browser/nle");
-    const [assetDragSrc, itemGestureSrc] = await Promise.all([
+    const [mediaDragSrc, assetDragSrc, itemGestureSrc, planningSrc] = await Promise.all([
+      readFile(join(nleDir, "mediaDrag.ts"), "utf8"),
       readFile(join(nleDir, "useAssetDrag.ts"), "utf8"),
       readFile(join(nleDir, "useItemGesture.ts"), "utf8"),
+      readFile(join(process.cwd(), "packages/nle/src/session/timeline-planning.ts"), "utf8"),
     ]);
 
+    assert.doesNotMatch(mediaDragSrc, /\bfindNearestAvailableTrack\b/,
+      "mediaDrag.ts must not retain cross-track findNearestAvailableTrack fallback");
+    assert.doesNotMatch(assetDragSrc, /\bfindNearestAvailableTrack\b/,
+      "useAssetDrag.ts must not call findNearestAvailableTrack");
+    assert.doesNotMatch(itemGestureSrc, /\bfindNearestAvailableTrack\b/,
+      "useItemGesture.ts must not call findNearestAvailableTrack");
     assert.match(assetDragSrc, /\bresolveTimelineDropTarget\s*\(/,
       "useAssetDrag.ts must resolve drop targets through resolveTimelineDropTarget");
     assert.match(itemGestureSrc, /\bresolveTimelineDropTarget\s*\(/,
       "useItemGesture.ts must resolve drop targets through resolveTimelineDropTarget");
-    assert.doesNotMatch(assetDragSrc, /\bfindNearestAvailableTrack\b/,
-      "useAssetDrag.ts must not bypass resolveTimelineDropTarget by calling findNearestAvailableTrack directly");
-    assert.doesNotMatch(itemGestureSrc, /\bfindNearestAvailableTrack\b/,
-      "useItemGesture.ts must not bypass resolveTimelineDropTarget by calling findNearestAvailableTrack directly");
+    assert.match(planningSrc, /exactIndex:\s*target/,
+      "backend planTimelineDrop must restrict anchor track placement to the exact target lane (never jump or snap back)");
   });
 });

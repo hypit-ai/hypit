@@ -273,6 +273,8 @@ export function useItemGesture({ scene, scroller, getLayout, camera, frame, play
           allows: value => snapDelta(value) >= minimum,
         }) : undefined;
       const tentativeDisp = tentativeSnap === undefined ? raw : snapDelta(tentativeSnap);
+      const canPlaceOnTrack = (candidate: NleTimelineSceneTrack, disp: number) =>
+        anchorLaneItems.every(moving => trackHasRoom(candidate, startOf(moving) + disp, moving.durationFrames, ids));
       let resolved = location.inside
         ? resolveTimelineDropTarget({
           layoutTracks: layoutNow.tracks,
@@ -281,9 +283,8 @@ export function useItemGesture({ scene, scroller, getLayout, camera, frame, play
           directTrack: directLane,
           directGap,
           isCompatible,
-          hasRoom: candidate => anchorLaneItems.every(moving =>
-            trackHasRoom(candidate, startOf(moving) + tentativeDisp, moving.durationFrames, ids)),
-          allowFallback: movedVertically,
+          canPlaceOnTrack: candidate => canPlaceOnTrack(candidate, tentativeDisp),
+          allowFallback: true,
         })
         : undefined;
 
@@ -326,11 +327,11 @@ export function useItemGesture({ scene, scroller, getLayout, camera, frame, play
       };
 
       let snapped = computeDestinationSnap(resolved);
-      if (resolved?.source === "fallback-track" && resolved.track !== undefined
-        && !anchorLaneItems.every(moving => trackHasRoom(resolved!.track!, startOf(moving) + snapped.displacement, moving.durationFrames, ids))) {
+      if (resolved?.source === "direct-track" && resolved.track !== undefined
+        && !canPlaceOnTrack(resolved.track, snapped.displacement)) {
         resolved = {
           target: resolveNearestZoneGap(layoutNow.tracks, pointerContentY, allowedKinds),
-          source: "fallback-gap",
+          source: "insert-gap",
         };
         snapped = computeDestinationSnap(resolved);
       }
