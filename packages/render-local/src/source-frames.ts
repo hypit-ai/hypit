@@ -27,7 +27,10 @@ const maximumCachedTimestamps = 1_000_000;
 const maximumCachedStreamProbes = 256;
 const DEFAULT_REMUX_CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 
-const WEBCODECS_MP4_CODECS = new Set(["h264", "hevc", "vp9", "av1"]);
+// Chromium ships software decoders for H.264/VP9/AV1 on all platforms, whereas HEVC relies on
+// OS/GPU hardware decoders (always present via VideoToolbox on macOS, frequently absent on Linux
+// VMs and Windows machines without the Microsoft HEVC Video Extension).
+const WEBCODECS_UNIVERSAL_MP4_CODECS = new Set(["h264", "vp9", "av1"]);
 const WEBCODECS_8BIT_PIX_FMTS = new Set(["yuv420p", "yuvj420p", "nv12"]);
 
 const execFileAsync = promisify(execFile);
@@ -283,6 +286,7 @@ export async function ensureTierAVideoMp4(input: {
   readonly destinationPath: string;
   readonly cacheDir?: string;
   readonly onCacheWrite?: () => void;
+  readonly allowHevcDirect?: boolean;
   readonly ffmpegPath: string;
   readonly ffprobePath?: string;
   readonly signal?: AbortSignal;
@@ -302,7 +306,9 @@ export async function ensureTierAVideoMp4(input: {
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   });
 
-  const codecOk = probe.codec !== undefined && WEBCODECS_MP4_CODECS.has(probe.codec);
+  const allowHevcDirect = input.allowHevcDirect ?? (process.platform === "darwin");
+  const codecOk = probe.codec !== undefined
+    && (WEBCODECS_UNIVERSAL_MP4_CODECS.has(probe.codec) || (allowHevcDirect && probe.codec === "hevc"));
   const pixFmtOk = probe.pixFmt === undefined || WEBCODECS_8BIT_PIX_FMTS.has(probe.pixFmt);
   const canDirect = !hostDecode && !hasAlpha && codecOk && pixFmtOk;
 

@@ -6745,7 +6745,9 @@ export const hypitPackage = {
         Math.abs(afterWarmGpu[1] - afterWarmProxy[1]),
         Math.abs(afterWarmGpu[2] - afterWarmProxy[2]),
       );
-      assert(maxGpuProxyDiff <= 6,
+      // Allow <= 8 LSBs to absorb independent OpenH264 SW WebCodecs vs libx264 draft proxy quantization
+      // on the ~3x-gain S-Log3 curve (untagged warm baseline is R~132 vs lifted S-Log3 R~205..212).
+      assert(maxGpuProxyDiff <= 8,
         `35b-log: GPU CST vs FFmpeg 16-bit .cube CST mismatch maxDiff=${maxGpuProxyDiff} (gpu=${afterGreyGpu}/${afterWarmGpu} vs proxy=${afterGreyProxy}/${afterWarmProxy})`);
 
       // --- 35c: Premultiplied alpha (auto-detected MKV + reinterpreted ProRes 4444 MOV) ---
