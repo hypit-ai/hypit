@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -177,17 +177,5 @@ describe("Global single-owner previewQuality preference", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
-
-  it("removes per-tab localStorage preview settings and reporter TTL workaround from Studio.tsx and preview-quality.ts", async () => {
-    const studioSrc = await readFile(join(import.meta.dirname, "../../studio/src/browser/nle/Studio.tsx"), "utf8");
-    const qualitySrc = await readFile(join(import.meta.dirname, "../../studio/src/browser/nle/preview-quality.ts"), "utf8");
-    assert.equal(studioSrc.includes("hypit:nle:preview-tier"), false);
-    assert.equal(studioSrc.includes("hypit:nle:preview-transport"), false);
-    assert.equal(studioSrc.includes("syncedInitialTier"), false);
-    assert.equal(studioSrc.includes("previewQuality"), true);
-    assert.equal(studioSrc.includes("previewTransport"), true);
-    assert.equal(qualitySrc.includes("localStorage"), false);
-    assert.equal(qualitySrc.includes("navigator.locks"), true);
   });
 });

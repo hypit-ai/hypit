@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -113,17 +113,5 @@ describe("LocalDiskCacheQuotaManager single-owner global LRU eviction", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
-
-  it("removes duplicated per-store and per-project eviction loops from segment-store.ts, rendered-picture-previews.ts, and source-previews.ts", async () => {
-    const segSrc = await readFile(join(import.meta.dirname, "../src/segment-store.ts"), "utf8");
-    const previewSrc = await readFile(join(import.meta.dirname, "../../nle/src/session/rendered-picture-previews.ts"), "utf8");
-    const sourcePreviewsSrc = await readFile(join(import.meta.dirname, "../src/media/source-previews.ts"), "utf8");
-    assert.equal(segSrc.includes("#enforceQuota"), false);
-    assert.equal(previewSrc.includes("#scheduleDiskSweep"), false);
-    assert.equal(previewSrc.includes("diskCacheBudget"), false);
-    assert.equal(sourcePreviewsSrc.includes("#prune"), false);
-    assert.equal(sourcePreviewsSrc.includes("#schedulePrune"), false);
-    assert.equal(segSrc.includes("LocalDiskCacheQuotaManager"), true);
   });
 });

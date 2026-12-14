@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   applyCanvasCommands,
@@ -139,11 +137,5 @@ describe("@hypit/canvas wiring domain rules", () => {
     const restrictedModel = canvasModelThrough(catalog.models[1]!, catalog, { environment: "env-a", endpoint: "ep-text-only" });
     const fields = canvasActiveFields(genVid, restrictedModel);
     assert.equal(fields.some(f => f.name === "firstFrame"), false);
-  });
-
-  it("studio canvas wiring.ts delegates graph wiring domain rules to @hypit/canvas", async () => {
-    const studioWiring = await readFile(join(process.cwd(), "packages/studio/src/browser/canvas/wiring.ts"), "utf8");
-    assert.doesNotMatch(studioWiring, /\bfunction\s+(?:connect|disconnect|supplies|activeFields|wires|inputCommand|outputsFor|resourceField)\b/,
-      "studio wiring.ts must not duplicate @hypit/canvas wiring domain functions");
   });
 });

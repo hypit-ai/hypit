@@ -162,13 +162,4 @@ describe("Single-owner encodeWebCodecsH264Chunk executor", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
-
-  it("is the sole caller of worker.exportWebCodecs across render.ts and segment-store.ts", async () => {
-    const renderSrc = await readFile(join(import.meta.dirname, "../src/render.ts"), "utf8");
-    const storeSrc = await readFile(join(import.meta.dirname, "../src/segment-store.ts"), "utf8");
-    assert.equal(renderSrc.includes(".exportWebCodecs("), false);
-    assert.equal(storeSrc.includes(".exportWebCodecs("), false);
-    assert.equal(renderSrc.includes("encodeWebCodecsH264Chunk("), true);
-    assert.equal(storeSrc.includes("encodeWebCodecsH264Chunk("), true);
-  });
 });

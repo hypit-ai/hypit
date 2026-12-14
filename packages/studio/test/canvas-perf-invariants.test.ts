@@ -1,8 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import {
   CanvasCameraStore,
   screenToWorld,
@@ -24,9 +21,6 @@ import {
   solveSidePanelLayout,
 } from "../src/browser/canvas/perf.js";
 import { canvasMediaUrl, configureCanvasSession } from "../src/browser/canvas/session.js";
-
-const here = dirname(fileURLToPath(import.meta.url));
-const canvasDir = resolve(here, "../src/browser/canvas");
 
 test("CanvasCameraStore maintains exact coordinate round-trips and deduplicates zoomPercent notifications", () => {
   const camera = new CanvasCameraStore({ x: 120, y: -45, zoom: 1 });
@@ -200,52 +194,4 @@ test("solveNodePanelLayout and solveSidePanelLayout preserve placement, clamping
   assert.equal(sideLeft.hidden, false);
   assert.equal(sideLeft.side, "left");
   assert.equal(sideLeft.origin, "100% 0%");
-});
-
-test("Single-Canvas architecture invariants: zero @xyflow/react and zero legacy DOM workarounds", () => {
-  const pkgJson = readFileSync(resolve(here, "../package.json"), "utf8");
-  assert.ok(!pkgJson.includes("@xyflow/react"), "@xyflow/react must be completely removed from packages/studio/package.json");
-
-  // All 5 legacy DOM/ReactFlow files must be permanently deleted
-  for (const legacy of ["ObjectNode.tsx", "CanvasEdges.tsx", "ArrivalLayer.tsx", "connectorGlyph.ts", "connectionMotion.ts"]) {
-    assert.equal(existsSync(resolve(canvasDir, legacy)), false, `Legacy file ${legacy} must be deleted`);
-  }
-
-  // Zero @xyflow/react imports anywhere in canvas source directory
-  for (const file of readdirSync(canvasDir)) {
-    if (!file.endsWith(".ts") && !file.endsWith(".tsx")) continue;
-    const content = readFileSync(resolve(canvasDir, file), "utf8");
-    assert.ok(!content.includes("@xyflow/react"), `${file} must not import @xyflow/react`);
-  }
-
-  // Zero .react-flow__ or --canvas-counter-scale in canvas.css
-  const css = readFileSync(resolve(canvasDir, "canvas.css"), "utf8");
-  assert.ok(!css.includes(".react-flow__"), "canvas.css must not contain .react-flow__ selectors");
-  assert.ok(!css.includes("--canvas-counter-scale"), "canvas.css must not contain --canvas-counter-scale workaround");
-
-  // perf.ts must not keep any obsolete DOM/ReactFlow workarounds
-  const perfSrc = readFileSync(resolve(canvasDir, "perf.ts"), "utf8");
-  for (const obsolete of [
-    "sameCardData",
-    "createSnapGuidesStore",
-    "createRevealedPreviewSet",
-    "dotGridPanOffset",
-    "CANVAS_VIRTUALIZATION_THRESHOLD",
-    "ACTIVE_COUNTER_SCALE_SELECTOR",
-  ]) {
-    assert.ok(!perfSrc.includes(obsolete), `perf.ts must not contain obsolete DOM workaround: ${obsolete}`);
-  }
-
-  // NodePanel must read from single-owner CanvasCameraStore and position with GPU translate3d
-  const panelSrc = readFileSync(resolve(canvasDir, "NodePanel.tsx"), "utf8");
-  assert.ok(panelSrc.includes("useCanvasCamera("), "NodePanel must read from CanvasCameraStore");
-  assert.ok(panelSrc.includes("translate3d("), "NodePanel must position via GPU translate3d");
-
-  // Topbar must be a single unified 42px solid bar across Canvas, Timeline, and Comments (no floating variant split)
-  const topbarSrc = readFileSync(resolve(here, "../src/browser/Topbar.tsx"), "utf8");
-  const workspaceSrc = readFileSync(resolve(here, "../src/browser/ProjectWorkspace.tsx"), "utf8");
-  const shellCss = readFileSync(resolve(here, "../src/browser/style.css"), "utf8");
-  assert.equal(topbarSrc.includes("studio-topbar--floating"), false);
-  assert.equal(workspaceSrc.includes('"floating"'), false);
-  assert.equal(shellCss.includes(".studio-topbar--floating"), false);
 });

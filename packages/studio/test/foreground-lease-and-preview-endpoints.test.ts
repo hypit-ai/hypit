@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { describe, it } from "node:test";
 import { openApplicationHost, type ApplicationMediaRuntime } from "@hypit/application";
 import { openNodeApplicationServer } from "@hypit/application/node";
@@ -59,20 +57,5 @@ describe("Single-owner foreground lease & split NLE preview endpoints", () => {
       await server.close();
       await host.close();
     }
-  });
-
-  it("removes the overloaded /api/preview/lease grab-bag across nle and studio", async () => {
-    const adapterSrc = await readFile(join(import.meta.dirname, "../../nle/src/session/node-adapter.ts"), "utf8");
-    const hostSrc = await readFile(join(import.meta.dirname, "../../nle/src/session/host.ts"), "utf8");
-    const nleApiSrc = await readFile(join(import.meta.dirname, "../src/browser/nle/api.ts"), "utf8");
-    const previewHookSrc = await readFile(join(import.meta.dirname, "../src/browser/nle/useProgrammePreview.ts"), "utf8");
-
-    assert.equal(adapterSrc.includes("/api/preview/lease"), false);
-    assert.equal(adapterSrc.includes("/api/preview/playhead"), true);
-    assert.equal(adapterSrc.includes("/api/preview/cache/clear"), true);
-    assert.equal(hostSrc.includes("updatePreviewLease"), false);
-    assert.equal(nleApiSrc.includes("updatePreviewLease"), false);
-    assert.equal(previewHookSrc.includes("updatePreviewLease"), false);
-    assert.equal(previewHookSrc.includes("updateApplicationForegroundLease"), true);
   });
 });

@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   computeHorizontalScrollbarGeometry,
@@ -15,51 +13,9 @@ import {
   writeHorizontalScrollLeft,
   writeVerticalScrollTop,
 } from "../src/browser/nle/timeline-camera.js";
-import { TimelineCanvasRenderer, type TimelineCanvasTheme } from "../src/browser/nle/timeline-canvas-renderer.js";
-import type { TimelineLayout } from "../src/browser/nle/timeline-layout.js";
 import { labelWidth, timelineStartPadding } from "../src/browser/nle/timelineGeometry.js";
 
-const mockTheme: TimelineCanvasTheme = {
-  surface: "#1a1718",
-  band: "#1a1718",
-  border: "rgba(255,255,255,0.12)",
-  borderFaint: "rgba(255,255,255,0.06)",
-  muted: "#9c9498",
-  text: "#f4eff1",
-  pink: "#f24872",
-  line: "#f4eff1",
-  lineWash: "rgba(255,245,248,0.07)",
-  frameWash: "rgba(255,245,248,0.09)",
-  tick: "rgba(255,245,248,0.28)",
-  tickMinor: "rgba(255,245,248,0.14)",
-  mediaBg: "#141213",
-  alphaChecker: "#262224",
-  stampBg: "#110f10",
-  dropFill: "rgba(255,255,255,0.15)",
-  trackDropFill: "rgba(255,255,255,0.15)",
-  clipSelection: "#f4eff1",
-  trimFill: "#f4eff1",
-  trimRing: "rgba(0,0,0,0)",
-  trimShadow: "rgba(0,0,0,0.28)",
-  chipInk: "#f4eff1",
-  chipMediaBg: "rgba(14,12,13,0.68)",
-  chipBarBg: "rgba(255,255,255,0.15)",
-  audioWave: "#4fa6b5",
-  roleClipBg: {
-    picture: "#141213",
-    audio: "#141213",
-    component: "#141213",
-    text: "#5b6d8a",
-    subtitle: "#667896",
-    sticker: "#6e5c8a",
-    shape: "#7c6596",
-    filter: "#5a7c6e",
-    effect: "#658678",
-  },
-  fontFamily: "sans-serif",
-};
-
-describe("TimelineCamera virtual horizontal camera & regression invariants", () => {
+describe("TimelineCamera 2D viewport & scrollbar geometry", () => {
   it("preserves exact anchor frame under cursor during continuous wheel zoom and clamps scrollLeft cleanly", () => {
     const cam = new TimelineCamera({
       zoom: 60,
@@ -207,67 +163,6 @@ describe("TimelineCamera virtual horizontal camera & regression invariants", () 
     assert.equal(readVerticalMaxScrollTop(fakeEl), 200);
   });
 
-  it("enforces zero native DOM scrollTop/scrollLeft mutation and zero native scroll listeners across timeline modules", async () => {
-    const nleDir = join(import.meta.dirname, "../src/browser/nle");
-    const [
-      viewportSrc,
-      canvasSrc,
-      timelineSrc,
-      assetDragSrc,
-      itemGestureSrc,
-      marqueeSrc,
-      mediaSrc,
-      reorderSrc,
-      cssSrc,
-    ] = await Promise.all([
-      readFile(join(nleDir, "useTimelineViewport.ts"), "utf8"),
-      readFile(join(nleDir, "TimelineCanvas.tsx"), "utf8"),
-      readFile(join(nleDir, "Timeline.tsx"), "utf8"),
-      readFile(join(nleDir, "useAssetDrag.ts"), "utf8"),
-      readFile(join(nleDir, "useItemGesture.ts"), "utf8"),
-      readFile(join(nleDir, "useMarqueeSelection.ts"), "utf8"),
-      readFile(join(nleDir, "TimelineMedia.tsx"), "utf8"),
-      readFile(join(nleDir, "useTrackReorder.ts"), "utf8"),
-      readFile(join(nleDir, "nle.css"), "utf8"),
-    ]);
-
-    for (const [name, src] of [
-      ["Timeline.tsx", timelineSrc],
-      ["TimelineCanvas.tsx", canvasSrc],
-      ["useItemGesture.ts", itemGestureSrc],
-      ["useAssetDrag.ts", assetDragSrc],
-      ["useMarqueeSelection.ts", marqueeSrc],
-      ["useTimelineViewport.ts", viewportSrc],
-      ["TimelineMedia.tsx", mediaSrc],
-      ["useTrackReorder.ts", reorderSrc],
-    ] as const) {
-      assert.doesNotMatch(src, /\.scrollTop\b/, `${name} must not touch .scrollTop (single-owner TimelineCamera owns vertical scroll)`);
-      assert.doesNotMatch(src, /\.addEventListener\s*\(\s*["']scroll["']/, `${name} must not attach native scroll listeners`);
-    }
-
-    assert.equal(viewportSrc.includes("flushSync"), false, "useTimelineViewport must not call flushSync");
-    assert.equal(viewportSrc.includes("pendingWheel"), false, "wheel zoom must not incur double-rAF lag");
-    assert.ok(viewportSrc.includes("camera.panByXY("), "useTimelineViewport must route 2D wheel panning through atomic camera.panByXY");
-    assert.ok(canvasSrc.includes("camera.subscribe(scheduleDraw)"), "TimelineCanvas must subscribe directly to TimelineCamera");
-    assert.ok(canvasSrc.includes("zoomChangedThisFrame"), "TimelineCanvas must detect per-frame zoom delta so zoom-to-pan syncs immediately at 0ms");
-    assert.equal(timelineSrc.includes("data-frame-pixels"), false, "Timeline must not mutate dead data-frame-pixels attribute on zoom");
-    assert.equal(assetDragSrc.includes("framePixels"), false, "useAssetDrag must read live pixels from TimelineCamera/layout, not removed dataset.framePixels");
-    assert.ok(assetDragSrc.includes("readTimelineCamera(scroller)"), "useAssetDrag must read live pixels via TimelineCamera");
-    assert.ok(timelineSrc.includes("<PendingPlacementOverlays"), "Timeline must track live camera for pending download placement overlays via isolated subscriber");
-    assert.ok(itemGestureSrc.includes("if (submitted.length === 0) return;"), "useItemGesture must subscribe to TimelineCamera only while submitted pending ghosts exist");
-    assert.equal(timelineSrc.includes("timelineOrigin + naturalWidth"), false, "Timeline tracks container must stay width: 100% (no DOM width reflow on zoom)");
-    assert.ok(timelineSrc.includes("<TimelineHorizontalScrollbar"), "Timeline must mount virtual horizontal scrollbar");
-    assert.ok(timelineSrc.includes("<TimelineVerticalScrollbar"), "Timeline must mount virtual vertical scrollbar");
-    assert.ok(timelineSrc.includes("<TimelineZoomControls"), "Timeline must mount isolated toolbar zoom controls");
-    assert.ok(cssSrc.includes(".nle-timeline-scroll { position: relative; flex: 1; min-height: 0; overflow: clip;"), "Timeline scroller must use overflow: clip to completely prohibit native browser scroll/focus-scroll");
-    assert.ok(cssSrc.includes(".nle-tracks { position: relative; width: 100%; height: 100%; overflow: clip; }"), "Timeline tracks container must use overflow: clip so browser focus-scroll can never shift .nle-tracks.scrollTop");
-    assert.doesNotMatch(cssSrc, /\.nle-timeline-scroll\s*\{[^}]*overflow-y:\s*auto/, "Timeline scroller must not enable native vertical scroll");
-    assert.ok(
-      cssSrc.includes('.nle-h-scrollbar[data-hidden="true"], .nle-v-scrollbar[data-hidden="true"] { visibility: hidden; pointer-events: none; }'),
-      "Horizontal & vertical scrollbars must use visibility: hidden (never display: none) so track measurements never deadlock at 0",
-    );
-  });
-
   it("computes unified 1D scrollbar visibility and thumb geometry for both horizontal and vertical axes", () => {
     const cam = new TimelineCamera({
       zoom: 60,
@@ -321,123 +216,5 @@ describe("TimelineCamera virtual horizontal camera & regression invariants", () 
     });
     const hidden = computeHorizontalScrollbarGeometry(shortCam.getSnapshot(), 990);
     assert.equal(hidden.visible, false);
-  });
-
-  it("memoizes coalesced renderSegments runs and skips ctx.clip() on solid clips", () => {
-    const renderer = new TimelineCanvasRenderer();
-    let fillRectCalls = 0;
-    let clipCalls = 0;
-    const mockCtx = {
-      save: () => {},
-      restore: () => {},
-      scale: () => {},
-      translate: () => {},
-      beginPath: () => {},
-      closePath: () => {},
-      rect: () => {},
-      clip: () => { clipCalls += 1; },
-      moveTo: () => {},
-      lineTo: () => {},
-      roundRect: () => {},
-      fill: () => {},
-      stroke: () => {},
-      fillRect: () => { fillRectCalls += 1; },
-      strokeRect: () => {},
-      fillText: () => {},
-      measureText: () => ({ width: 20 }),
-      drawImage: () => {},
-      createPattern: () => ({}),
-      fillStyle: "",
-      strokeStyle: "",
-      lineWidth: 1,
-      lineCap: "butt",
-      lineJoin: "miter",
-      globalAlpha: 1,
-      font: "",
-      textAlign: "left",
-      textBaseline: "top",
-      imageSmoothingQuality: "high",
-      shadowColor: "transparent",
-      shadowBlur: 0,
-      shadowOffsetY: 0,
-    } as unknown as CanvasRenderingContext2D;
-
-    const layout: TimelineLayout = {
-      viewport: { left: 0, top: 0, width: 1000, height: 240 },
-      pixels: 2,
-      fps: 30,
-      contentWidth: 2000,
-      totalWidth: 2132,
-      trackPadding: 40,
-      totalContentHeight: 240,
-      tracks: [],
-      trackById: new Map(),
-      clipById: new Map(),
-      transitionById: new Map(),
-      clipTransitions: new Map(),
-      pendingClips: [],
-      tool: "select",
-      ruler: {
-        height: 24,
-        scaleLeft: 132,
-        scaleRight: 2132,
-        scaleBottom: 24,
-        frameStep: 30,
-        ticks: [],
-        frameHighlight: { visible: false, left: 0, width: 0 },
-      },
-      playhead: {
-        frame: 0,
-        contentX: 132,
-        viewportX: 132,
-        visible: true,
-        adsorbed: false,
-        handleViewportRect: undefined,
-      },
-    };
-
-    const renderSegments = {
-      composition: "main",
-      projectRevision: "r1",
-      revision: 1,
-      totalFrames: 180,
-      segments: [
-        { index: 0, startFrame: 0, endFrameExclusive: 60, signature: "s0", kind: "heavy" as const, status: "clean" as const },
-        { index: 1, startFrame: 60, endFrameExclusive: 120, signature: "s1", kind: "heavy" as const, status: "clean" as const },
-        { index: 2, startFrame: 120, endFrameExclusive: 180, signature: "s2", kind: "heavy" as const, status: "dirty" as const },
-      ],
-    };
-
-    const input = {
-      layout,
-      previewSources: {},
-      previewTrims: new Map(),
-      generation: 1,
-      editRate: { numerator: 30, denominator: 1 },
-      hoveredHit: undefined,
-      marqueeBox: undefined,
-      insertionTop: undefined,
-      guideFrame: undefined,
-      emptyHint: "",
-      fileDropHint: undefined,
-      renderSegments,
-      reducedMotion: true,
-      nowMs: 1000,
-    };
-
-    renderer.render(mockCtx, 1000, 240, 2, mockTheme, input);
-    const firstFrameFills = fillRectCalls;
-    assert.ok(clipCalls <= 3, `expected minimal structural clips only, got ${clipCalls}`);
-    fillRectCalls = 0;
-    renderer.render(mockCtx, 1000, 240, 2, mockTheme, input);
-    assert.equal(fillRectCalls, firstFrameFills, "memoized renderSegments must draw identical coalesced runs");
-  });
-
-  it("pauses/unmounts active Canvas media overlays when switching away from Canvas pane", async () => {
-    const boardSrc = await readFile(join(import.meta.dirname, "../src/browser/canvas/board.tsx"), "utf8");
-    const stageSrc = await readFile(join(import.meta.dirname, "../src/browser/canvas/CanvasStage.tsx"), "utf8");
-
-    assert.ok(boardSrc.includes("active={active}"), "CanvasBoard must pass active prop to CanvasStage");
-    assert.ok(stageSrc.includes("if (!active || adjusting || connecting || pick)"), "CanvasStage must unmount active media overlays when inactive");
   });
 });

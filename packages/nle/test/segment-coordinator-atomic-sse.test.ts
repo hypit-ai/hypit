@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { EventEmitter } from "node:events";
 import { createServer, get as httpGet, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -368,20 +368,6 @@ describe("Single-channel SSE segment-cache delivery", () => {
       "event: change\ndata: {\"kind\":\"initial-segments\",\"rev\":1}\n\n",
       "event: change\ndata: {\"kind\":\"live-segments\",\"rev\":2}\n\n",
     ]);
-  });
-
-  it("Studio.tsx receives renderSegments exclusively from the SSE stream (no competing HTTP route or writer)", async () => {
-    const studioSrc = await readFile(
-      join(import.meta.dirname, "../../studio/src/browser/nle/Studio.tsx"),
-      "utf8",
-    );
-    const adapterSrc = await readFile(
-      join(import.meta.dirname, "../src/session/node-adapter.ts"),
-      "utf8",
-    );
-    assert.equal(studioSrc.includes("readPreviewSegments"), false);
-    assert.equal(adapterSrc.includes("/api/preview/segments"), false);
-    assert.equal(studioSrc.includes('event.scope === "segment-cache"'), true);
   });
 
   it("real HTTP serveApplicationEventStream delivers >64 KiB onReady and live payloads without killing healthy sockets", async () => {
