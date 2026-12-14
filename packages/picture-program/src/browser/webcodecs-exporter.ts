@@ -83,7 +83,8 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     readonly label: string;
   };
 
-  async function collectEncoderCandidates(input: WebCodecsExportRequest): Promise<EncoderCandidate[]> {
+  async function collectEncoderCandidates(input: WebCodecsExportRequest, signal?: AbortSignal): Promise<EncoderCandidate[]> {
+    signal?.throwIfAborted();
     if (typeof VideoEncoder !== "function" || typeof VideoFrame !== "function") return [];
     // H.264 4:2:0 requires even dimensions.
     if (input.width < 2 || input.height < 2 || (input.width & 1) !== 0 || (input.height & 1) !== 0) {
@@ -108,6 +109,7 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
       let tierQualityCount = 0;
       let tierRealtimeFallback: EncoderCandidate | undefined;
       for (const codec of codecCandidates) {
+        signal?.throwIfAborted();
         // Prefer offline VBR quality mode over WebRTC-style realtime rate control, which uses a tight
         // sliding VBV window that starves subsequent frames (QP=51) after high-entropy/grain bursts.
         const qualityConfig: VideoEncoderConfig = {
@@ -297,6 +299,11 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
 
     const abortListener = () => {
       if (failure === null) failure = signal.reason ?? new DOMException("Export aborted.", "AbortError");
+      try {
+        if (encoder.state !== "closed") encoder.close();
+      } catch {
+        // Ignore close errors during abort.
+      }
       notify();
     };
     signal.addEventListener("abort", abortListener, { once: true });
@@ -588,7 +595,7 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
       const totalFrames = input.endFrameExclusive - input.startFrame;
       if (totalFrames <= 0) throw new Error("WebCodecs export frame range is empty.");
 
-      const candidates = await collectEncoderCandidates(input);
+      const candidates = await collectEncoderCandidates(input, signal);
       if (candidates.length === 0) {
         const err = new Error("WebCodecs H.264 encoder is unavailable for the requested configuration.");
         err.name = "WebCodecsUnavailableError";

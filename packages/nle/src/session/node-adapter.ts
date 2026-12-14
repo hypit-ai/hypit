@@ -4,7 +4,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { serveApplicationEventStream, type NodeApplicationProductAdapter, type NodeApplicationProjectHttpRequest } from "@hypit/application/node";
 import { isPicturePreviewRate, isWaveformPreviewResolution, type MediaResource, type PicturePreviewRate } from "@hypit/media";
@@ -919,6 +919,41 @@ function byteRange(value: string | undefined, size: number): ByteRange | undefin
   return { start, end: Math.min(end, size - 1) };
 }
 
+export function revealFileInFolderSpawnSpec(
+  filePath: string,
+  fileExists: boolean,
+  platform: NodeJS.Platform = process.platform,
+): {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly windowsVerbatimArguments?: boolean;
+} {
+  if (platform === "darwin") {
+    return {
+      command: "open",
+      args: fileExists ? ["-R", filePath] : [dirname(filePath)],
+    };
+  }
+  if (platform === "win32") {
+    if (fileExists) {
+      const normalized = win32.resolve(filePath);
+      return {
+        command: "explorer.exe",
+        args: [`/select,"${normalized}"`],
+        windowsVerbatimArguments: true,
+      };
+    }
+    return {
+      command: "explorer.exe",
+      args: [win32.resolve(dirname(filePath))],
+    };
+  }
+  return {
+    command: "xdg-open",
+    args: [dirname(filePath)],
+  };
+}
+
 async function revealFileInFolder(filePath: string): Promise<void> {
   const folderPath = dirname(filePath);
   const fileExists = await stat(filePath).then(info => info.isFile(), () => false);
@@ -926,21 +961,13 @@ async function revealFileInFolder(filePath: string): Promise<void> {
     const folderExists = await stat(folderPath).then(info => info.isDirectory(), () => false);
     if (!folderExists) throw new Error("Exported output folder does not exist.");
   }
-  const command = process.platform === "darwin"
-    ? "open"
-    : process.platform === "win32"
-      ? "explorer.exe"
-      : "xdg-open";
-  const args = process.platform === "darwin"
-    ? (fileExists ? ["-R", filePath] : [folderPath])
-    : process.platform === "win32"
-      ? (fileExists ? [`/select,${filePath}`] : [folderPath])
-      : [folderPath];
+  const spec = revealFileInFolderSpawnSpec(filePath, fileExists);
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(command, args, {
+    const child = spawn(spec.command, spec.args, {
       detached: true,
       stdio: "ignore",
-      windowsHide: process.platform === "win32",
+      windowsHide: false,
+      ...(spec.windowsVerbatimArguments === true ? { windowsVerbatimArguments: true } : {}),
     });
     child.once("error", error => reject(error));
     child.once("spawn", () => {

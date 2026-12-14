@@ -199,4 +199,59 @@ describe("LocalWarmRenderWorker auxiliary slot early release on foreground busy"
       await warmWorker.close();
     }
   });
+
+  it("aborts in-flight createWorker immediately when caller signal cancels, without killing warm workers on later aborts", async () => {
+    let createCount = 0;
+    let workerClosed = 0;
+    let firstCreateAborted = false;
+    const backend: HtmlCaptureBackend = {
+      id: "mock-abort-frame-buffer",
+      mode: "frame-buffer",
+      async createWorker(_req, _staged, options) {
+        createCount += 1;
+        if (createCount === 1) {
+          return await new Promise<HtmlFrameCaptureWorker>((_resolve, reject) => {
+            const onAbort = () => {
+              firstCreateAborted = true;
+              reject(options.signal?.reason ?? new DOMException("Aborted", "AbortError"));
+            };
+            if (options.signal?.aborted) {
+              onAbort();
+              return;
+            }
+            options.signal?.addEventListener("abort", onAbort, { once: true });
+          });
+        }
+        return {
+          gpuInfo: { vendor: "Mock", renderer: "Mock Hardware GPU", hardwareAccelerated: true },
+          async update() {},
+          async capture() { return new Uint8Array(0); },
+          async exportWebCodecs() {
+            return { encodedFrames: 0, codec: "avc1", hardwareEncoder: true, bytesWritten: 0 };
+          },
+          async close() { workerClosed += 1; },
+        };
+      },
+    };
+    const warmWorker = new LocalWarmRenderWorker({ backend });
+    const program = makeMinimalProgram();
+    try {
+      const startupAbort = new AbortController();
+      const firstRun = warmWorker.runOnSlot(0, program, startupAbort.signal, async () => {});
+      await flushMicrotasks();
+      startupAbort.abort(new DOMException("Cancelled during launch", "AbortError"));
+      await assert.rejects(firstRun, (err: unknown) => err instanceof Error && err.name === "AbortError");
+      assert.equal(firstCreateAborted, true, "caller abort must propagate into createWorker");
+
+      // Next call launches worker 2 cleanly; aborting its signal AFTER createWorker succeeds
+      // must NOT close the warm worker.
+      const laterAbort = new AbortController();
+      await warmWorker.runOnSlot(0, program, laterAbort.signal, async () => {});
+      laterAbort.abort(new DOMException("Late abort", "AbortError"));
+      await flushMicrotasks();
+      assert.equal(workerClosed, 0, "post-startup abort must not close reusable warm worker");
+    } finally {
+      await warmWorker.close();
+    }
+  });
 });

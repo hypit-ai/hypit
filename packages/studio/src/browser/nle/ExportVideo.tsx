@@ -127,7 +127,7 @@ export function ExportVideo({
   const [action, setAction] = useState<NleStudioDeliveryActionObservation>();
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState("");
-  const [cancelling, setCancelling] = useState(false);
+  const [cancellingHandle, setCancellingHandle] = useState<string>();
   const [openingFolder, setOpeningFolder] = useState(false);
   const [submittedRevision, setSubmittedRevision] = useState<number>();
   const [stemDraft, setStemDraft] = useState<string>();
@@ -196,6 +196,7 @@ export function ExportVideo({
 
   const activeStem = stemDraft ?? defaultExportStem(session.project.name);
   const destination = resolveExportDestination(activeStem);
+  const cancelling = pending && cancellingHandle === action?.handle;
   const busy = starting || pending || cancelling;
   const nameError = stemValidationError(activeStem, destination, t);
   const validation = rendererError ?? nameError
@@ -250,6 +251,7 @@ export function ExportVideo({
   const begin = async () => {
     if (busy || disabled || !delivery.hasProgramme || validation !== undefined || renderer === undefined) return;
     setStarting(true);
+    setCancellingHandle(undefined);
     setAction(undefined);
     setSubmittedPath(destination);
     setSubmittedRevision(session.status.projectRevision);
@@ -279,19 +281,29 @@ export function ExportVideo({
   };
 
   const stop = async () => {
-    if (action === undefined) return;
-    setCancelling(true);
-    try { setAction(deliveryAction(await cancelAction(action.handle))); }
-    catch (error) { setFailure(error instanceof Error ? error.message : String(error)); }
-    finally { setCancelling(false); }
+    if (action === undefined || cancelling) return;
+    const handle = action.handle;
+    setCancellingHandle(handle);
+    try {
+      const next = deliveryAction(await cancelAction(handle));
+      setAction(next);
+      if (next.state !== "queued" && next.state !== "running") {
+        setCancellingHandle(undefined);
+      }
+    } catch (error) {
+      setCancellingHandle(undefined);
+      setFailure(error instanceof Error ? error.message : String(error));
+    }
   };
 
   const progress = action?.state === "running" ? action.progress : undefined;
   const visual = progress?.phase === "visual" ? progress : undefined;
-  const stageLabel = visual !== undefined
-    ? t("export.phase.rendering")
-    : progress?.phase === "audio" ? t("export.phase.audio")
-    : progress?.phase === "mux" ? t("export.phase.mux") : t("export.phase.preparing");
+  const stageLabel = cancelling
+    ? t("export.cancelling")
+    : visual !== undefined
+      ? t("export.phase.rendering")
+      : progress?.phase === "audio" ? t("export.phase.audio")
+      : progress?.phase === "mux" ? t("export.phase.mux") : t("export.phase.preparing");
   const percent = visual && visual.totalFrames > 0
     ? Math.min(100, Math.round((visual.completedFrames / visual.totalFrames) * 100))
     : undefined;

@@ -205,10 +205,16 @@ class WarmWorkerSlot {
       this.#stage = await openLiveStage(program, { ...this.#options, signal }, this.#sourceCache);
       signal.throwIfAborted();
       this.#workerController = new AbortController();
-      this.#worker = await this.#backend.createWorker(request, this.#stage, {
-        ...this.#options,
-        signal: this.#workerController.signal,
-      });
+      const onCallerAbort = () => { this.#workerController?.abort(signal.reason); };
+      signal.addEventListener("abort", onCallerAbort, { once: true });
+      try {
+        this.#worker = await this.#backend.createWorker(request, this.#stage, {
+          ...this.#options,
+          signal: this.#workerController.signal,
+        });
+      } finally {
+        signal.removeEventListener("abort", onCallerAbort);
+      }
       if (this.#worker.gpuInfo !== undefined) this.#onGpuObserved(this.#worker.gpuInfo);
       this.#installedState = this.#stage.state;
       this.#installedRevision = 0;
