@@ -148,6 +148,51 @@ const segmentStatusColor: Readonly<Record<Exclude<NleStudioRenderSegmentStatus, 
   failed: "rgba(248, 113, 113, 0.72)",
 };
 
+export type CoalescedRenderSegmentRun = {
+  readonly startFrame: number;
+  readonly endFrameExclusive: number;
+  readonly color: string;
+  readonly pulsing: boolean;
+};
+
+/**
+ * Coalesce contiguous segments sharing the same visual fill & pulse behavior (e.g. adjacent
+ * `clean` segments or `queued` + `dirty` segments) into single solid runs so subpixel DPR edges
+ * and semi-transparent alpha blending can never create hairline seams between segments.
+ */
+export function coalesceRenderSegmentRuns(
+  segments: NleStudioRenderSegmentsProjection["segments"],
+): CoalescedRenderSegmentRun[] {
+  const runs: CoalescedRenderSegmentRun[] = [];
+  for (const seg of segments) {
+    if (seg.status === "light" || seg.endFrameExclusive <= seg.startFrame) continue;
+    const color = segmentStatusColor[seg.status];
+    const pulsing = seg.status === "rendering";
+    const prev = runs.at(-1);
+    if (
+      prev !== undefined
+      && prev.color === color
+      && prev.pulsing === pulsing
+      && seg.startFrame <= prev.endFrameExclusive
+    ) {
+      runs[runs.length - 1] = {
+        startFrame: prev.startFrame,
+        endFrameExclusive: Math.max(prev.endFrameExclusive, seg.endFrameExclusive),
+        color,
+        pulsing,
+      };
+    } else {
+      runs.push({
+        startFrame: seg.startFrame,
+        endFrameExclusive: seg.endFrameExclusive,
+        color,
+        pulsing,
+      });
+    }
+  }
+  return runs;
+}
+
 const chipHeight = 14;
 const chipPadX = 4;
 const chipRadius = 3;
@@ -613,7 +658,7 @@ export class TimelineCanvasRenderer {
     ctx.restore(); // end track area clip
 
     // 3. Sticky Ruler (y = 0..rulerHeight, drawn ON TOP of scrolled tracks)
-    this.drawRuler(ctx, theme, layout, canvasWidthCss, toCanvasX, nowMs, reducedMotion, renderSegments);
+    this.drawRuler(ctx, theme, layout, canvasWidthCss, dpr, toCanvasX, nowMs, reducedMotion, renderSegments);
 
     // 4. Snap guide line (2px pink, full height)
     if (guideFrame !== undefined && guideFrame !== layout.playhead.frame) {
@@ -658,6 +703,7 @@ export class TimelineCanvasRenderer {
     theme: TimelineCanvasTheme,
     layout: TimelineLayout,
     canvasWidthCss: number,
+    dpr: number,
     toCanvasX: (contentX: number) => number,
     nowMs: number,
     reducedMotion: boolean,
@@ -677,17 +723,30 @@ export class TimelineCanvasRenderer {
     ctx.rect(scaleStartX, 0, Math.max(0, canvasWidthCss - scaleStartX), ruler.height - 1);
     ctx.clip();
 
-    // Render cache segment status bar along the top edge (y = 0..3px)
+    // Render cache segment status bar along the top edge (y = 0..3px).
+    // Coalesce contiguous same-color runs and snap boundaries to exact physical device pixels so
+    // fractional Windows HiDPI scaling (1.25x / 1.5x) never leaves anti-aliased hairline seams.
     if (renderSegments !== undefined && renderSegments.segments.length > 0) {
+      const safeDpr = Math.max(1, dpr);
+      const minPixelStep = 1 / safeDpr;
+      const snapPhysical = (cssX: number) => Math.round(cssX * safeDpr) / safeDpr;
+      const runs = coalesceRenderSegmentRuns(renderSegments.segments);
       let renderingPulseAlpha: number | undefined;
-      for (const seg of renderSegments.segments) {
-        if (seg.status === "light") continue;
-        const left = Math.round(toCanvasX(timelineOrigin + seg.startFrame * pixels));
-        const right = Math.max(left + 2, Math.round(toCanvasX(timelineOrigin + seg.endFrameExclusive * pixels)));
+      let prevRight = -Infinity;
+      let prevEndFrame = -1;
+      for (const run of runs) {
+        const rawLeft = snapPhysical(toCanvasX(timelineOrigin + run.startFrame * pixels));
+        const left = run.startFrame === prevEndFrame && Number.isFinite(prevRight)
+          ? prevRight
+          : Math.max(rawLeft, prevRight);
+        const rawRight = snapPhysical(toCanvasX(timelineOrigin + run.endFrameExclusive * pixels));
+        const right = Math.max(left + minPixelStep, rawRight);
+        prevRight = right;
+        prevEndFrame = run.endFrameExclusive;
         const barWidth = right - left;
         if (right < scaleStartX || left > canvasWidthCss) continue;
-        ctx.fillStyle = segmentStatusColor[seg.status];
-        if (seg.status === "rendering" && !reducedMotion) {
+        ctx.fillStyle = run.color;
+        if (run.pulsing && !reducedMotion) {
           if (renderingPulseAlpha === undefined) {
             const phase = ((nowMs % segmentPulsePeriodMs) / segmentPulsePeriodMs) * Math.PI * 2;
             renderingPulseAlpha = 0.45 + 0.55 * (0.5 - 0.5 * Math.cos(phase));
