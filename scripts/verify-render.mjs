@@ -1685,7 +1685,15 @@ export const hypitPackage = {
       },
     });
     if (shouldRun("04b-mkv-remux-hit")) {
-      const remuxBefore = await Promise.all((await readdir(remuxDir)).map(async f => [f, (await stat(join(remuxDir, f))).mtimeMs]));
+      // Remux cache hits refresh mtime via utimes() for LRU quota tracking without rewriting the file;
+      // compare sorted (name, ino, size) so an atomic temp-file + rename rewrite is still caught.
+      const snapshotRemuxFiles = async () => Promise.all(
+        (await readdir(remuxDir)).sort().map(async f => {
+          const info = await stat(join(remuxDir, f), { bigint: true });
+          return [f, String(info.ino), String(info.size)];
+        }),
+      );
+      const remuxBefore = await snapshotRemuxFiles();
       await runExportCase({
         name: "04b-mkv-remux-hit",
         expectedFrames: 60,
@@ -1695,7 +1703,7 @@ export const hypitPackage = {
         }],
         check: async ({ exec }) => {
           enforceWebCodecsDecode("04b-mkv-remux-hit", exec);
-          const remuxAfter = await Promise.all((await readdir(remuxDir)).map(async f => [f, (await stat(join(remuxDir, f))).mtimeMs]));
+          const remuxAfter = await snapshotRemuxFiles();
           assert(JSON.stringify(remuxBefore) === JSON.stringify(remuxAfter),
             "04b-mkv-remux-hit: remux cache was unexpectedly rewritten instead of reused");
         },
