@@ -489,6 +489,8 @@ export function projectNleTimeline(
       affordances: {
         select: true,
         setEnabled: !locked,
+        copy: true,
+        remove: !locked,
         move: capability?.move === true && policy.move,
         trimStart: capability?.trimStart === true && policy.trimStart,
         trimEnd: capability?.trimEnd === true && policy.trimEnd,
@@ -524,6 +526,8 @@ export function projectNleTimeline(
       affordances: {
         select: true,
         setEnabled: !locked,
+        copy: true,
+        remove: !locked,
         move: capability?.move === true && policy.move,
         trimStart: capability?.trimStart === true && policy.trimStart,
         trimEnd: capability?.trimEnd === true && policy.trimEnd,

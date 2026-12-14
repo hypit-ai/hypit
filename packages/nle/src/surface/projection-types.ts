@@ -39,6 +39,8 @@ export type NleTimelineAffordancePolicy = Omit<NleTimelineItemCapabilities, "ite
 export type NleTimelineItemAffordances = NleTimelineAffordancePolicy & {
   readonly select: true;
   readonly setEnabled: boolean;
+  readonly copy: boolean;
+  readonly remove: boolean;
 };
 
 export type NleTimelineRowKind =

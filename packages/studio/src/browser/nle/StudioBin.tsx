@@ -14,6 +14,7 @@ import type {
 } from "@hypit/nle/session/protocol";
 import { useLocale } from "../shared/i18n.js";
 import {
+  canApplyCatalogProcessToStack,
   cardToActivation,
   findAdoptedLibraryAsset,
   libraryAssetPathPrefix,
@@ -526,9 +527,8 @@ function Browser({
                     || (scopes.includes("item") && processSignals?.picture === true)
                     || (scopes.includes("adjust") && processSignals?.pictureAdjust === true)
               );
-              const canApplyStack = isProcess && medium === "picture" && scopes.includes("item")
-                && processSignals?.pictureStack === true
-                && !(item.activation?.kind === "process" && item.activation.controlTimeOverride !== undefined && "edge" in item.activation.controlTimeOverride);
+              const canApplyStack = processSignals?.pictureStack === true
+                && canApplyCatalogProcessToStack(item.activation, item.card);
               const canApplyTrack = isProcess && medium === "audio" && scopes.includes("track") && processSignals?.audioTrack === true;
               const canApplyBus = isProcess && medium === "audio" && scopes.includes("bus") && processSignals?.audioBus === true;
               const canApplyProcess = canAdjust || canApplyItem || canApplyStack || canApplyTrack || canApplyBus;
@@ -1248,7 +1248,7 @@ function Assets({
             onPointerDown={event => {
               if (event.button !== 0 || event.metaKey || event.ctrlKey) return;
               const card = event.currentTarget;
-              if (isAv || isLut) {
+              if (entry.state === "available") {
                 onBeginDrag(event, entry, () => {
                   card.focus({ preventScroll: true });
                   selectMedia(entry);

@@ -24,7 +24,7 @@ import {
   type NleProcess,
   type NleProject,
 } from "../index.js";
-import type { NleComponentDefinitions } from "../surface/index.js";
+import { resolveNleItemAppearance, type NleComponentDefinitions } from "../surface/index.js";
 import { compareExactTemporalValues, exactTemporalZero, type ExactTemporalValue, type TemporalMap } from "@hypit/temporal/algebra";
 import type { NleStudioRenderedPictureTarget, NleStudioTimelinePreview } from "./protocol.js";
 
@@ -464,7 +464,7 @@ export function timelinePreviewSources(
       }
       if (item.source === "component") {
         if (!options.renderedPicture) continue;
-        const appearance = options.componentDefinitions?.find(item.component)?.timeline;
+        const appearance = resolveNleItemAppearance(item, options.componentDefinitions);
         if (appearance !== "card" && appearance !== "stamp") continue;
         const target = { kind: "component", composition: composition.id, item: item.id } as const;
         result.push([item.id, { start: item.start, picture: { target,

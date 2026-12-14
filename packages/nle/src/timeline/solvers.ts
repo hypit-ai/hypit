@@ -24,6 +24,7 @@ import {
   type TimelineSnap,
 } from "./geometry.js";
 import {
+  canPlaceInTimelineGap,
   locateTimelineDropInViewport,
   type TimelineDropEdge,
   type TimelineHit,
@@ -280,15 +281,10 @@ export function createItemMoveSession(input: {
         : lane === undefined ? undefined : { kind: "track", track: lane.id };
       const sameTrack = lane?.id === anchorTrack.id;
       const anchorLaneKinds = new Set(anchorLaneItems.map(item => item.kind));
+      const anchorHasTransitions = anchorLaneItems.some(item =>
+        index.cutsByItem.get(item.id)?.some(cut => cut.kind === "transition") === true);
       const allowsGap = anchorTrack.kind === "picture" || anchorTrack.kind === "audio" || anchorTrack.kind === "signal";
-      const gapInsideSpace = target?.kind === "gap" && (() => {
-        const beforeRow = before === undefined ? undefined : tracks.byId.get(before);
-        const beforeIdx = beforeRow === undefined ? tracks.rows.length : tracks.rows.indexOf(beforeRow);
-        const prev = tracks.rows[beforeIdx - 1]?.track;
-        const next = tracks.rows[beforeIdx]?.track;
-        return prev?.kind === "space-open" || prev?.kind === "camera" || next?.kind === "space-close"
-          || (prev?.inSpace === true && next?.inSpace === true);
-      })();
+      const anchorMedium: "picture" | "audio" = anchorTrack.kind === "audio" ? "audio" : "picture";
       const compatibleTargetTrack = (candidate: NleTimelineSceneTrack): boolean => {
         if (candidate.locked || isTimelineBracketRowKind(candidate.kind)) return false;
         if (sameTrack) return true;
@@ -299,11 +295,15 @@ export function createItemMoveSession(input: {
         if (anchorLaneKinds.size !== 1) return false;
         const [itemKind] = anchorLaneKinds;
         if (itemKind === "adjust" && (candidate.inSpace === true || candidate.kind === "signal")) return false;
+        if (candidate.inSpace === true && anchorHasTransitions) return false;
         return candidate.items.every(other => ids.has(other.id) || other.kind === itemKind);
       };
       const valid = location.inside && target !== undefined && (
         target.kind === "gap"
-          ? allowsGap && !(anchorItem.kind === "adjust" && gapInsideSpace)
+          ? allowsGap && location.gap !== undefined && canPlaceInTimelineGap(tracks, index, location.gap, anchorMedium, {
+              adjust: anchorItem.kind === "adjust",
+              hasTransitionEndpoints: anchorHasTransitions,
+            })
           : lane !== undefined && compatibleTargetTrack(lane)
       );
       const raw = Math.max(minimum, studioGridPosition(pointerDeltaFrames, scene.editRate, frameGrid && !altKey));

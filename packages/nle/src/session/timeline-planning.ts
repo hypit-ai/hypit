@@ -335,9 +335,20 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
     commands.push({ kind: "item.remove", ids: [...ids] });
     count = ids.size;
   };
+  const effectiveLocked = resolveEffectiveLockedTracks(composition, context.lockedTracks).effective;
   const close = (tracks: readonly NleItemBearingTrack[], start: ExactTemporalValue, end: ExactTemporalValue, removed = new Set<string>()) => {
+    const lockedTrack = tracks.find(track => effectiveLocked.has(track.id));
+    if (lockedTrack !== undefined) {
+      throw new Error(`NLE Studio scoped edit includes locked Track ${lockedTrack.name ?? lockedTrack.id}.`);
+    }
     const next = scopedTail(context, tracks, start, end, removed);
-    if (next.length > 0) commands.push({ kind: "item.move", ids: next, delta: subtractExactTemporalValues(start, end) });
+    if (next.length > 0) {
+      const movedLocked = entries.find(entry => next.includes(entry.item.id) && effectiveLocked.has(entry.track.id));
+      if (movedLocked !== undefined) {
+        throw new Error(`NLE Studio scoped edit cannot move Item ${movedLocked.item.id} on locked Track ${movedLocked.track.name ?? movedLocked.track.id}.`);
+      }
+      commands.push({ kind: "item.move", ids: next, delta: subtractExactTemporalValues(start, end) });
+    }
     return next.length;
   };
   switch (edit.kind) {

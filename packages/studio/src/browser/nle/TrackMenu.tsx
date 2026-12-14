@@ -1,4 +1,6 @@
 import { ContextMenu } from "@base-ui/react/context-menu";
+import type { NleStudioClosableGap } from "@hypit/nle/session/protocol";
+import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { createLucideIcon, FoldHorizontal } from "lucide-react";
 import { useNleT } from "./i18n.js";
 
@@ -10,13 +12,14 @@ const CloseAllGaps = createLucideIcon("CloseAllGaps", [
 
 export function TrackMenu({ at, gaps, onCloseGap }: {
   readonly at: number;
-  readonly gaps: readonly { readonly start: number; readonly end: number }[];
-  readonly onCloseGap: (frames: readonly number[]) => void;
+  readonly gaps: readonly NleStudioClosableGap[];
+  readonly onCloseGap: (positions: readonly ExactTemporalValue[]) => void;
 }) {
   const t = useNleT();
+  const targetGap = gaps.find(gap => at >= gap.startFrame && at < gap.endFrame);
   return <>
-    <ContextMenu.Item className="dropdown-item" disabled={!gaps.some(gap => at >= gap.start && at < gap.end)} onClick={() => onCloseGap([at])}><FoldHorizontal size={16}/>{t("trackMenu.closeGap")}</ContextMenu.Item>
+    <ContextMenu.Item className="dropdown-item" disabled={targetGap === undefined} onClick={() => { if (targetGap !== undefined) onCloseGap([targetGap.at]); }}><FoldHorizontal size={16}/>{t("trackMenu.closeGap")}</ContextMenu.Item>
     <ContextMenu.Item className="dropdown-item" disabled={gaps.length === 0}
-      onClick={() => onCloseGap(gaps.toReversed().map(gap => gap.start))}><CloseAllGaps size={16}/>{t("trackMenu.closeAllGaps")}</ContextMenu.Item>
+      onClick={() => onCloseGap(gaps.toReversed().map(gap => gap.at))}><CloseAllGaps size={16}/>{t("trackMenu.closeAllGaps")}</ContextMenu.Item>
   </>;
 }

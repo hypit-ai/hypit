@@ -83,26 +83,43 @@ function trimSourceTime(
         : { start: exactTemporalZero(), end: offset };
       const duration = subtractExactTemporalValues(range.end, range.start);
       if (basis !== undefined) {
-        const item = {
-          id: stage.target.id,
-          duration: stage.target.duration,
-          sourceTime: {
-            pieces: basis.pieces,
-            ...(basis.posterize === undefined ? {} : { posterize: basis.posterize }),
-          },
-          sourceWindow: { start: stage.pieces[0]!.sourceAtStart, duration: basis.target.duration },
-        };
-        clock = nleCompositionSourceMap(
-          { ...item, ...sliceNleCompositionTime(item, range), duration },
-          { ...basis.source, duration: sourceDuration ?? basis.source.duration },
-        );
+        const firstWindowPiece = stage.pieces[0];
+        if (firstWindowPiece === undefined) {
+          clock = { stages: [] };
+        } else {
+          const item = {
+            id: stage.target.id,
+            duration: stage.target.duration,
+            sourceTime: {
+              pieces: basis.pieces,
+              ...(basis.posterize === undefined ? {} : { posterize: basis.posterize }),
+            },
+            sourceWindow: { start: firstWindowPiece.sourceAtStart, duration: basis.target.duration },
+          };
+          clock = nleCompositionSourceMap(
+            { ...item, ...sliceNleCompositionTime(item, range), duration },
+            { ...basis.source, duration: sourceDuration ?? basis.source.duration },
+          );
+        }
       } else {
-        const sliced = sliceNleTimeMapping(
-          { pieces: stage.pieces, ...(stage.posterize === undefined ? {} : { posterize: stage.posterize }) },
-          stage.target.duration,
-          range,
-        );
-        clock = { stages: [{ ...stage, target: { ...stage.target, duration }, pieces: sliced.pieces }] };
+        if (stage.pieces.length === 0) {
+          clock = { stages: [{ ...stage, target: { ...stage.target, duration }, pieces: [] }] };
+        } else {
+          const sliced = sliceNleTimeMapping(
+            { pieces: stage.pieces, ...(stage.posterize === undefined ? {} : { posterize: stage.posterize }) },
+            stage.target.duration,
+            range,
+          );
+          const { posterize: _prevPosterize, ...restStage } = stage;
+          clock = {
+            stages: [{
+              ...restStage,
+              target: { ...stage.target, duration },
+              pieces: sliced.pieces,
+              ...(sliced.posterize === undefined ? {} : { posterize: sliced.posterize }),
+            }],
+          };
+        }
       }
     }
     if (edge === "start") start = at;
@@ -127,9 +144,13 @@ export function computeWaveformSpans(
 ): readonly WaveformSpan[] {
   const [windowStage, basis] = clock.stages;
   if (windowStage === undefined) return [];
-  const offset = basis === undefined ? 0 : mediaSeconds(windowStage.pieces[0]!.sourceAtStart);
+  const firstWindowPiece = windowStage.pieces[0];
+  if (basis !== undefined && firstWindowPiece === undefined) return [];
+  const offset = basis === undefined ? 0 : mediaSeconds(firstWindowPiece!.sourceAtStart);
+  const activeStage = basis ?? windowStage;
+  if (activeStage.pieces.length === 0) return [];
   const spans: WaveformSpan[] = [];
-  for (const piece of (basis ?? windowStage).pieces) {
+  for (const piece of activeStage.pieces) {
     const itemStart = mediaSeconds(piece.target.start) - offset;
     const itemEnd = mediaSeconds(piece.target.end) - offset;
     const sourceStart = mediaSeconds(piece.sourceAtStart);
@@ -201,6 +222,7 @@ export function computeWaveformSpans(
       end = Math.min(end, Math.max(zeroAt, endAt));
       at = time => sourceStart + (time - itemStart) * rate;
     } else {
+      if (!(itemEnd > itemStart)) continue;
       const first = mediaSeconds(piece.sourceControl1);
       const second = mediaSeconds(piece.sourceControl2);
       const last = mediaSeconds(piece.sourceAtEnd);

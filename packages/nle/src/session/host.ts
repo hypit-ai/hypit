@@ -185,6 +185,7 @@ import type {
   NleStudioBatchObservationResult,
   NleStudioDeliveryActionObservation,
   NleStudioCatalogEntry,
+  NleStudioClosableGap,
   NleStudioDropDestination,
   NleStudioCatalogProjection,
   NleStudioClipboardProjection,
@@ -193,6 +194,7 @@ import type {
   NleStudioEventListener,
   NleStudioInspectRequest,
   NleStudioInvalidation,
+  NleStudioItemTimingCapability,
   NleStudioMediaDrop,
   NleStudioMediaDropPreview,
   NleStudioMediaProjection,
@@ -1110,6 +1112,65 @@ export class NleStudioProductSession {
       const roll = projectRollRange(project, left, right, item => sources.get(item.id), { composition, relations: cutRelationIndex });
       if (roll !== undefined) rollRanges.push([crossfade.id, roll]);
     }
+    const timingCapabilities: Record<string, NleStudioItemTimingCapability> = {};
+    const freezableItems: string[] = [];
+    for (const track of flattenNlePictureBearingTracks(composition)) {
+      const trackLocked = effectiveLocked.has(track.id);
+      for (const item of track.items) {
+        if (item.kind !== "present") continue;
+        const timed = sourceForItem(item)?.kind === "timed";
+        const sampledMedia = item.source === "media" && (() => {
+          const entry = entries.get(item.asset.path);
+          return entry?.state === "available" && entry.family !== undefined && entry.picture?.kind === "signal";
+        })();
+        if (timed || sampledMedia) {
+          timingCapabilities[item.id] = {
+            posterize: timed,
+            reconstruction: timed && sampledMedia,
+          };
+        }
+        if (!trackLocked && item.enabled && sampledMedia) {
+          freezableItems.push(item.id);
+        }
+      }
+    }
+    const closableGaps: Record<string, readonly NleStudioClosableGap[]> = {};
+    const rate = observation.value.editRate;
+    for (const track of flattenNleAllTracks(composition)) {
+      if (effectiveLocked.has(track.id) || track.items.length === 0) continue;
+      const sorted = [...track.items].sort((left, right) => compareExactTemporalValues(left.start, right.start));
+      let cursor = exactTemporalZero();
+      const verified: NleStudioClosableGap[] = [];
+      for (const item of sorted) {
+        if (compareExactTemporalValues(cursor, item.start) < 0) {
+          try {
+            const { commands } = planTimelineEdit(
+              { project, composition, lockedTracks: effectiveLocked },
+              {
+                composition: composition.id,
+                expectedProjectRevision: 0,
+                kind: "timeline.close-gap",
+                tracks: [track.id],
+                at: cursor,
+              },
+            );
+            if (commands.length > 0) {
+              applyNleTransaction(project, { commands });
+              verified.push({
+                startFrame: studioFramePosition(cursor, rate),
+                endFrame: studioFramePosition(item.start, rate),
+                at: structuredClone(cursor),
+              });
+            }
+          } catch {
+            // Gap is blocked by linked groups or track constraints; omit from closableGaps.
+          }
+        }
+        const itemEnd = nleItemEnd(item);
+        if (compareExactTemporalValues(itemEnd, cursor) > 0) cursor = itemEnd;
+      }
+      if (verified.length > 0) closableGaps[track.id] = verified;
+    }
     return {
       scene: observation.value,
       previewSources: timelinePreviewSources(project, composition, catalog,
@@ -1140,6 +1201,9 @@ export class NleStudioProductSession {
           const curve = projectSpeedCurve(item);
           return curve === undefined ? [] : [[item.id, curve]];
         }))),
+      timingCapabilities,
+      freezableItems,
+      closableGaps,
       itemMedia,
       ...(composition.values !== undefined && composition.values.length > 0 ? (() => {
         const compIndex = indexNleComposition(composition);
@@ -1233,11 +1297,13 @@ export class NleStudioProductSession {
     } else if (target.medium !== undefined) {
       isAudioTarget = target.medium === "audio";
     } else if (target.before === undefined) {
-      isAudioTarget = composition.audio.tracks.length > 0 && flattenNlePictureTracks(composition.picture.tracks).length === 0;
+      isAudioTarget = composition.audio.tracks.length > 0
+        && composition.picture.tracks.length === 0
+        && (composition.picture.signals?.length ?? 0) === 0;
     } else {
       const gapBefore = target.before;
       isAudioTarget = composition.audio.tracks.findIndex(entry => entry.id === gapBefore)
-        > (flattenNlePictureTracks(composition.picture.tracks).length > 0 ? 0 : -1);
+        > (composition.picture.tracks.length > 0 || (composition.picture.signals?.length ?? 0) > 0 ? 0 : -1);
     }
     const medium: "picture" | "audio" = isAudioTarget && interpretation.audio !== undefined
       ? "audio"
@@ -1604,8 +1670,8 @@ export class NleStudioProductSession {
         }
         const lockedTracks = resolveEffectiveLockedTracks(composition, this.#editing.lockedTracks).effective;
         const items = timelineCutItems(composition, cut.items, cut.at);
-        const canApply = (edit: NleStudioTimelineEdit) => {
-          if (items.length === 0) return false;
+        const canApply = (edit: NleStudioTimelineEdit, requireCutItems = true) => {
+          if (requireCutItems && items.length === 0) return false;
           try {
             const { commands } = planTimelineEdit({ project, composition, lockedTracks }, edit);
             const trims = commands.filter(command => command.kind === "item.trim");
@@ -1617,23 +1683,40 @@ export class NleStudioProductSession {
           }
         };
         const target = { ...cut, items };
+        const rippleTracks = (() => {
+          const trackIds = new Set<string>();
+          const wanted = new Set(cut.items);
+          for (const track of flattenNleAllTracks(composition)) {
+            if (track.items.some(item => wanted.has(item.id))) trackIds.add(track.id);
+          }
+          return [...trackIds];
+        })();
+        const rippleRemove = cut.items.length > 0 && rippleTracks.length > 0
+          && canApply({ ...cut, kind: "timeline.ripple-remove", items: cut.items, tracks: rippleTracks }, false);
         const value: NleStudioTimelineCutsProjection = {
           items,
           split: canApply({ ...target, kind: "timeline.split" }),
           trimStart: canApply({ ...target, kind: "timeline.trim", edge: "start" }),
           trimEnd: canApply({ ...target, kind: "timeline.trim", edge: "end" }),
+          rippleRemove,
         };
         const selected = cut.items.length === 1 ? indexNleComposition(composition).item(cut.items[0]!) : undefined;
         if (selected === undefined || (selected.medium !== "picture" && selected.medium !== "signal")
             || selected.item.kind !== "present" || selected.item.source !== "media") {
           return { kind: request.kind, value };
         }
+        const selectedMediaItem = selected.item;
+        const catalog = await getCatalog();
+        const mediaEntry = catalog.entries.find(entry => entry.reference.path === selectedMediaItem.asset.path);
+        if (mediaEntry?.state !== "available" || mediaEntry.family === undefined || mediaEntry.picture?.kind !== "signal") {
+          return { kind: request.kind, value };
+        }
         let freeze: NonNullable<NleStudioTimelineCutsProjection["freeze"]>;
         try {
-          await this.#planMediaFreeze(project, composition, { item: selected.item.id, at: cut.at });
-          freeze = { item: selected.item.id, available: true };
+          await this.#planMediaFreeze(project, composition, { item: selectedMediaItem.id, at: cut.at });
+          freeze = { item: selectedMediaItem.id, available: true };
         } catch (error) {
-          freeze = { item: selected.item.id, available: false, diagnostic: error instanceof Error ? error.message : String(error) };
+          freeze = { item: selectedMediaItem.id, available: false, diagnostic: error instanceof Error ? error.message : String(error) };
         }
         return { kind: request.kind, value: { ...value, freeze } };
       }
@@ -2775,6 +2858,9 @@ export class NleStudioProductSession {
     ) => {
       if (medium === "picture" && input.track !== undefined
         && composition.picture.signals?.some(signal => signal.id === input.track) === true) {
+        if (lockedTracks.has(input.track)) {
+          throw new Error(`NLE Studio placement Track ${input.track} is locked.`);
+        }
         if (input.insertTracks !== undefined && input.insertTracks.length > 0) {
           throw new Error(`NLE Signal Track ${input.track} does not support ripple insertTracks.`);
         }
@@ -4241,7 +4327,8 @@ export class NleStudioProductSession {
           if (!existing.isolate) {
             throw new Error(`Non-isolated NLE Picture Stack ${existing.id} cannot carry processes.`);
           }
-          if (operation.controlTime !== undefined && "edge" in operation.controlTime && operation.activeRange === undefined) {
+          const effectiveControlTime = operation.controlTime ?? timing;
+          if (effectiveControlTime !== undefined && "edge" in effectiveControlTime && operation.activeRange === undefined) {
             throw new Error(`NLE Picture Stack Process ${operation.offering} cannot use edge-anchored controlTime without an activeRange.`);
           }
           const processId = operation.id ?? identity("process");

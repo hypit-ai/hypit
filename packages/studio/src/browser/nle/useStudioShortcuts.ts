@@ -1,8 +1,10 @@
-import { boundaryIndex, type TimelineIndex } from "@hypit/nle/timeline";
-import { useEffect, useRef, type RefObject } from "react";
+import { boundaryIndex, canSplitAt, timelineEdits, type TimelineIndex } from "@hypit/nle/timeline";
+import { useEffect, type RefObject } from "react";
 import { selectionAtFrame } from "./selection.js";
 import { isLibraryGridTarget, isNleShortcutBlocked, releasePointerControlFocus } from "./shortcuts.js";
 import type { ReviewController } from "./useReviewController.js";
+
+const EMPTY_SHIFTED: ReadonlySet<string> = new Set();
 
 export type StudioShortcutsInput = {
   readonly reviewing: boolean;
@@ -110,9 +112,11 @@ export function useStudioShortcuts(
           current.onSelect(timelineIndex.editable([...timelineIndex.items.keys()]));
         } else if (!inLibraryGrid && event.code === "KeyB") {
           event.preventDefault();
-          const items = selectionAtFrame(timelineIndex, current.selection, current.frame);
-          if (items.length > 0 && items.every(item => item.affordances.split)) {
-            current.onSplit(items.map(item => item.id), current.frame);
+          const at = current.frameRef.current;
+          const edits = timelineEdits(timelineIndex, [], undefined, EMPTY_SHIFTED, 0);
+          const items = selectionAtFrame(timelineIndex, current.selection, at);
+          if (items.length > 0 && items.every(item => canSplitAt(item, at, edits.adjacent(item.id)))) {
+            current.onSplit(items.map(item => item.id), at);
           }
         } else if (!inLibraryGrid && event.code === "KeyG") {
           event.preventDefault();

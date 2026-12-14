@@ -3,6 +3,7 @@ import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import { studioGridPosition, studioPositionTime } from "@hypit/nle/session/shared";
 import {
   acceptsTimelinePlacement,
+  canPlaceInTimelineGap,
   hitTimeline,
   locateTimelineDropInViewport,
   snapTimelineEdges,
@@ -16,7 +17,7 @@ import {
 } from "@hypit/nle/timeline";
 import { subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useState, type PointerEvent as ReactPointerEvent } from "react";
-import { catalogDragId, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
+import { catalogDragId, isEdgeTimedProcessBlockedForStack, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
 import type { MediaDrop, TimelinePlacementPosition } from "./mediaDrag.js";
 import type { TimelineInteraction, TimelineInteractiveSurface } from "./timeline-interaction.js";
 
@@ -60,15 +61,20 @@ export function useAssetDrag(
     let viewport: HTMLElement | undefined;
     const boundaries = index.boundaries;
     const id = source.kind === "media" ? source.entry.id : catalogDragId(source.entry);
-    const medium = asset?.kind === "audio" ? "audio" : "picture";
-    const canCreateAdjust = offering?.kind === "process" && offering.medium === "picture" && offering.scopes.includes("adjust");
+    const isLut = asset?.kind === "lut";
+    const isTimelineMedia = asset !== undefined && (asset.kind === "picture" || asset.kind === "audio" || asset.kind === "audiovisual");
+    const canDropOnTimeline = offering !== undefined || isTimelineMedia || isLut;
+    const medium: "picture" | "audio" = asset?.kind === "audio" ? "audio" : "picture";
+    const gapMediumRequirement: "picture" | "audio" | "audiovisual" = asset?.kind === "audiovisual" ? "audiovisual" : medium;
+    const canCreateAdjust = (offering?.kind === "process" && offering.medium === "picture" && offering.scopes.includes("adjust")) || isLut;
     const destinationAppearance: NleTimelineAppearance = offering?.kind === "component"
       ? offering.timeline
       : canCreateAdjust
         ? "bar"
         : "card";
     const fps = scene.editRate.numerator / scene.editRate.denominator;
-    const offeringDurationFrames = offering?.kind === "component" || canCreateAdjust ? offering.durationFrames : undefined;
+    const offeringDurationFrames = offering?.kind === "component" || (offering?.kind === "process" && canCreateAdjust)
+      ? offering.durationFrames : undefined;
     const duration = asset?.duration === undefined
       ? offeringDurationFrames ?? asset?.durationFrames ?? Math.max(1, Math.round(5 * fps))
       : Number(asset.duration.ticks) * asset.duration.timeBase.numerator / asset.duration.timeBase.denominator * fps;
@@ -76,6 +82,7 @@ export function useAssetDrag(
     let edge: "top" | "bottom" | undefined;
 
     const locatePlacement = (surface: TimelineInteractiveSurface): TimelinePlacementPosition | undefined => {
+      if (!canDropOnTimeline) return undefined;
       const { viewport: scroller, pixels, frameGrid, snap } = surface;
       const bounds = scroller.getBoundingClientRect();
       const localX = pointer.x - bounds.left;
@@ -88,7 +95,7 @@ export function useAssetDrag(
       const isStackProcessCard = offering?.kind === "process"
         && offering.medium === "picture"
         && offering.scopes.includes("item")
-        && (offering.controlTimeOverride === undefined || !("edge" in offering.controlTimeOverride));
+        && !isEdgeTimedProcessBlockedForStack(offering);
       if (!location.inside || !(pixels > 0)) {
         heldSnap = undefined;
         snapDestination = undefined;
@@ -97,7 +104,7 @@ export function useAssetDrag(
             && offering.scopes.includes("track") && hit.row.track.kind === "audio") {
             drop = { id, frame: 0, trackProcess: hit.row.track.id };
           } else if (hit.row.track.kind === "stack-open" && hit.row.track.isolate === true
-            && (isStackProcessCard || asset?.kind === "lut")) {
+            && (isStackProcessCard || isLut)) {
             drop = { id, frame: 0, stackProcess: hit.row.track.id };
           }
         }
@@ -114,7 +121,7 @@ export function useAssetDrag(
       }
       const process = offering?.kind === "process"
         ? (!canCreateAdjust || location.gap === undefined ? offering.medium : undefined)
-        : asset?.kind === "lut" && location.gap === undefined ? "picture" : undefined;
+        : isLut && location.gap === undefined ? "picture" : undefined;
       if (process !== undefined) {
         const allowItem = offering?.kind !== "process" || offering.scopes.includes("item");
         const allowAdjust = process === "picture" && (offering?.kind !== "process" || offering.scopes.includes("adjust"));
@@ -134,18 +141,13 @@ export function useAssetDrag(
       const track = location.track === undefined ? undefined : index.tracks.get(location.track);
       const before = location.gap?.before;
       const gapMedium = location.gap?.medium;
-      const gapInSpace = (() => {
-        if (location.gap === undefined || destinationAppearance !== "bar") return false;
-        if (before === undefined) return false;
-        const beforeRow = tracks.byId.get(before);
-        if (beforeRow === undefined) return false;
-        if (beforeRow.track.kind === "space-close" || beforeRow.track.kind === "camera") return true;
-        const parent = beforeRow.track.parentContainer;
-        return parent !== undefined && index.tracks.get(parent)?.kind === "space-open";
-      })();
-      const gapAllowsPlacement = location.gap !== undefined
-        && !gapInSpace
-        && (destinationAppearance !== "bar" || gapMedium !== "audio");
+      const gapAllowsPlacement = location.gap !== undefined && canPlaceInTimelineGap(
+        tracks,
+        index,
+        location.gap,
+        gapMediumRequirement,
+        { adjust: destinationAppearance === "bar" },
+      );
       const target = gapAllowsPlacement
         ? { gap: true as const, ...(before === undefined ? {} : { before }), ...(gapMedium === undefined ? {} : { medium: gapMedium }) }
         : track !== undefined && (acceptsTimelinePlacement(track, medium, destinationAppearance)
@@ -175,7 +177,7 @@ export function useAssetDrag(
         frame: at,
         durationFrames: duration,
       };
-      if (target !== undefined && (asset !== undefined || "gap" in target
+      if (target !== undefined && ((asset !== undefined && !isLut) || "gap" in target
         || (track !== undefined && index.rows.get(track.id)!.clips(at, at + duration).length === 0))) {
         drop = {
           id,

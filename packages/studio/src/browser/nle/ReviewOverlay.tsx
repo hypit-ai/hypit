@@ -53,9 +53,14 @@ const MIN_BOX_PX = 8;
 const MIN_ARROW_PX = 8;
 const MIN_PATH_PX = 6;
 const PATH_SAMPLE_PX = 2.5;
+const MAX_TEXT_MARK_COORD = 0.88;
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
+}
+
+function clampTextCoord(value: number): number {
+  return Math.max(0, Math.min(MAX_TEXT_MARK_COORD, value));
 }
 
 function roundCoord(value: number): number {
@@ -97,8 +102,8 @@ function makeTextMark(x: number, y: number, text: string, size: number, color: s
   const normalizedSize = roundSize(size);
   return withOptionalMarkColor({
     kind: "text",
-    x: roundCoord(x),
-    y: roundCoord(y),
+    x: roundCoord(clampTextCoord(x)),
+    y: roundCoord(clampTextCoord(y)),
     text: text.trim(),
     ...(Math.abs(normalizedSize - DEFAULT_REVIEW_TEXT_SIZE) < 0.0005 ? {} : { size: normalizedSize }),
   }, color);
@@ -293,7 +298,7 @@ export function ReviewOverlay({
   callbacksRef.current = { onCreateMark, onUpdateMark, onBeginDraw };
 
   const liveFrame = usePlayheadFrame(playheadClock);
-  const currentFrame = Math.round(liveFrame);
+  const currentFrame = Math.floor(liveFrame);
 
   const tool: ReviewAnnotationTool = state.kind === "review" ? "select" : state.tool;
   const canEditMarks = tool === "select";
@@ -401,8 +406,8 @@ export function ReviewOverlay({
       onBeginDraw();
       setActiveTextDraft({
         mode: "new",
-        x: Math.min(0.88, startNorm.x),
-        y: Math.min(0.88, startNorm.y),
+        x: clampTextCoord(startNorm.x),
+        y: clampTextCoord(startNorm.y),
         size: DEFAULT_REVIEW_TEXT_SIZE,
         color: activeColor,
         text: "",
@@ -421,6 +426,11 @@ export function ReviewOverlay({
     let lastClientY = startClientY;
     let pathSpan = 0;
 
+    const readLiveRect = (): DOMRect | undefined => {
+      const liveRect = element.getBoundingClientRect();
+      return liveRect.width > 0 && liveRect.height > 0 ? liveRect : undefined;
+    };
+
     const ensureDrawStarted = () => {
       if (drawNotified) return;
       drawNotified = true;
@@ -430,7 +440,9 @@ export function ReviewOverlay({
     const samplePathPoint = (pointEvent: { readonly clientX: number; readonly clientY: number }) => {
       const stepDist = Math.hypot(pointEvent.clientX - lastClientX, pointEvent.clientY - lastClientY);
       if (stepDist < PATH_SAMPLE_PX) return false;
-      const pointNorm = toNormalized(pointEvent, rect);
+      const liveRect = readLiveRect();
+      if (liveRect === undefined) return false;
+      const pointNorm = toNormalized(pointEvent, liveRect);
       lastClientX = pointEvent.clientX;
       lastClientY = pointEvent.clientY;
       pathSpan += stepDist;
@@ -452,7 +464,9 @@ export function ReviewOverlay({
           if (added) setLiveDraw(makePath([...rawPath], activeColor));
           return;
         }
-        const currentNorm = toNormalized(moveEvent, rect);
+        const liveRect = readLiveRect();
+        if (liveRect === undefined) return;
+        const currentNorm = toNormalized(moveEvent, liveRect);
         const distance = Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY);
         if (!moved && distance < DRAG_THRESHOLD_PX) return;
         moved = true;
@@ -464,7 +478,9 @@ export function ReviewOverlay({
       release: releaseEvent => {
         cancelGesture.current = undefined;
         setLiveDraw(undefined);
-        const endNorm = toNormalized(releaseEvent, rect);
+        const liveRect = readLiveRect();
+        if (liveRect === undefined) return;
+        const endNorm = toNormalized(releaseEvent, liveRect);
         if (tool === "path") {
           rawPath.push([roundCoord(endNorm.x), roundCoord(endNorm.y)]);
           const totalDist = Math.max(pathSpan, Math.hypot(releaseEvent.clientX - startClientX, releaseEvent.clientY - startClientY));
@@ -487,8 +503,8 @@ export function ReviewOverlay({
           }
           return;
         }
-        const wPx = Math.abs(endNorm.x - startNorm.x) * rect.width;
-        const hPx = Math.abs(endNorm.y - startNorm.y) * rect.height;
+        const wPx = Math.abs(endNorm.x - startNorm.x) * liveRect.width;
+        const hPx = Math.abs(endNorm.y - startNorm.y) * liveRect.height;
         if (Math.max(wPx, hPx) >= MIN_BOX_PX && wPx >= 2 && hPx >= 2) {
           callbacksRef.current.onCreateMark(makeBox(startNorm, endNorm, activeColor));
         }
@@ -523,9 +539,11 @@ export function ReviewOverlay({
     let latest: FeedbackMark | undefined;
 
     const computeNext = (moveEvent: PointerEvent): FeedbackMark => {
-      const dx = (moveEvent.clientX - startClientX) / rect.width;
-      const dy = (moveEvent.clientY - startClientY) / rect.height;
-      const cursor = toNormalized(moveEvent, rect);
+      const liveRect = element.getBoundingClientRect();
+      if (liveRect.width <= 0 || liveRect.height <= 0) return mark;
+      const dx = (moveEvent.clientX - startClientX) / liveRect.width;
+      const dy = (moveEvent.clientY - startClientY) / liveRect.height;
+      const cursor = toNormalized(moveEvent, liveRect);
 
       if (mark.kind === "path") {
         const bounds = pathBounds(mark.points);
@@ -540,10 +558,10 @@ export function ReviewOverlay({
       if (mark.kind === "text") {
         if (mode === "text-scale") {
           const baseSize = mark.size ?? DEFAULT_REVIEW_TEXT_SIZE;
-          const delta = ((moveEvent.clientY - startClientY) + (moveEvent.clientX - startClientX) * 0.35) / Math.max(120, rect.height * 2.2);
+          const delta = ((moveEvent.clientY - startClientY) + (moveEvent.clientX - startClientX) * 0.35) / Math.max(120, liveRect.height * 2.2);
           return makeTextMark(mark.x, mark.y, mark.text, baseSize + delta, color);
         }
-        return makeTextMark(clamp01(mark.x + dx), clamp01(mark.y + dy), mark.text, mark.size ?? DEFAULT_REVIEW_TEXT_SIZE, color);
+        return makeTextMark(clampTextCoord(mark.x + dx), clampTextCoord(mark.y + dy), mark.text, mark.size ?? DEFAULT_REVIEW_TEXT_SIZE, color);
       }
 
       if (mark.kind === "box") {
@@ -559,11 +577,11 @@ export function ReviewOverlay({
 
       if (mode === "arrow-start") {
         const next = makeArrow(cursor, { x: mark.x2, y: mark.y2 }, color);
-        return Math.hypot((next.x2 - next.x1) * rect.width, (next.y2 - next.y1) * rect.height) >= MIN_ARROW_PX ? next : mark;
+        return Math.hypot((next.x2 - next.x1) * liveRect.width, (next.y2 - next.y1) * liveRect.height) >= MIN_ARROW_PX ? next : mark;
       }
       if (mode === "arrow-end") {
         const next = makeArrow({ x: mark.x1, y: mark.y1 }, cursor, color);
-        return Math.hypot((next.x2 - next.x1) * rect.width, (next.y2 - next.y1) * rect.height) >= MIN_ARROW_PX ? next : mark;
+        return Math.hypot((next.x2 - next.x1) * liveRect.width, (next.y2 - next.y1) * liveRect.height) >= MIN_ARROW_PX ? next : mark;
       }
       const minX = Math.min(mark.x1, mark.x2);
       const maxX = Math.max(mark.x1, mark.x2);

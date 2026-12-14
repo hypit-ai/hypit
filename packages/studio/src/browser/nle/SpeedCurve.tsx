@@ -62,7 +62,9 @@ function SpeedProposal({ edit, duration, dragging, disabled, onEdit, onCancel }:
   const t = useNleT();
   const client = useNleClient();
   const [check, setCheck] = useState<{ edit: NleStudioSpeedEdit; result: NleStudioSpeedAvailability }>();
-  const checked = !dragging && check !== undefined && check.edit === edit ? check.result : undefined;
+  const checked = !dragging && edit !== undefined && check !== undefined
+    && check.edit === edit && check.edit.expectedProjectRevision === edit.expectedProjectRevision
+    ? check.result : undefined;
   useEffect(() => {
     if (edit === undefined || dragging || disabled) return;
     let stale = false;
@@ -108,6 +110,7 @@ export function SpeedInspector({
   disabled,
   onEdit,
   timingSection,
+  canPosterize = false,
   canReconstruct = false,
   timingDisabled = false,
   onTimingEdit,
@@ -123,6 +126,7 @@ export function SpeedInspector({
   readonly disabled: boolean;
   readonly onEdit: EditSpeed;
   readonly timingSection?: NleInspectorSection | undefined;
+  readonly canPosterize?: boolean | undefined;
   readonly canReconstruct?: boolean | undefined;
   readonly timingDisabled?: boolean | undefined;
   readonly onTimingEdit?: ((section: string, field: string, value: NleInspectorEditValue) => Promise<void> | undefined) | undefined;
@@ -158,7 +162,8 @@ export function SpeedInspector({
   const hasSpeed = rate !== undefined || curve !== undefined;
   const posterizeField = timingSection?.fields.find(field => field.id === "posterize");
   const reconstructionField = timingSection?.fields.find(field => field.id === "reconstruction");
-  const showPosterize = posterizeField?.control === "select" && (hasSpeed || String(posterizeField.value ?? "") !== "");
+  const showPosterize = posterizeField?.control === "select"
+    && (canPosterize || hasSpeed || String(posterizeField.value ?? "") !== "");
   const showReconstruction = reconstructionField?.control === "select"
     && (canReconstruct || String(reconstructionField.value ?? "") !== "");
   if (!hasSpeed && !showPosterize && !showReconstruction) return null;
@@ -178,7 +183,7 @@ export function SpeedInspector({
         onPreview={speed => setRatePreview(speed === undefined ? undefined : { version, rate: speed })}
         onCommit={speed => {
           setRatePreview(undefined);
-          if (speed !== Math.abs(rateNumber(value))) setDraftRate(speedRate(speed, Math.sign(value.numerator)));
+          if (speed !== Math.abs(rateNumber(value))) setDraftRate(speedRate(speed, value.numerator < 0 ? -1 : 1));
         }}/>
       {canReverse && <Row label={t("inspector.speed.reverse")}>
         <Toggle label={t("inspector.speed.reverse")} disabled={rateDisabled} checked={value.numerator < 0}
@@ -247,7 +252,7 @@ function SpeedCurve({ curve, frame, editRate, version, disabled, draft, draftTim
   useLayoutEffect(() => () => cancelDrag.current?.(), [version, disabled]);
 
   const addition = useMemo(() => {
-    if (disabled || !Number.isSafeInteger(frame)) return undefined;
+    if (disabled || !Number.isFinite(frame)) return undefined;
     try {
       if (draft !== undefined && draftTime === undefined) return undefined;
       const projection = draftTime === undefined ? curve

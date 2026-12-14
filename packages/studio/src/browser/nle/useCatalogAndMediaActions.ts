@@ -28,6 +28,7 @@ import {
   cardToActivation,
   catalogDragId,
   findAdoptedLibraryAsset,
+  isEdgeTimedProcessBlockedForStack,
   resolveCardAdoptedAssets,
   stockAssetDragId,
   stockAssetDragPrefix,
@@ -178,7 +179,9 @@ export function useCatalogAndMediaActions({
 
   const mediaDrag = assetDrag.drag?.kind === "media" ? assetDrag.drag : undefined;
   const candidate = mediaDrag?.drop;
-  const mediaDropRequest: NleStudioMediaDrop | undefined = session === undefined || candidate?.target === undefined
+  const skipMediaDropPreflight = mediaDrag !== undefined
+    && (mediaDrag.entry.kind === "lut" || mediaDrag.entry.id.startsWith(stockAssetDragPrefix));
+  const mediaDropRequest: NleStudioMediaDrop | undefined = session === undefined || candidate?.target === undefined || skipMediaDropPreflight
     ? undefined
     : {
         kind: "media.drop",
@@ -230,7 +233,7 @@ export function useCatalogAndMediaActions({
     ? {
         position: mediaDrag.position,
         label: mediaFileLabel(mediaDrag.entry),
-        appearance: "card",
+        appearance: mediaDrag.appearance,
         blocked: mediaDropBlocked,
         ...(mediaPreview === undefined ? {} : { preview: mediaPreview }),
         ...(mediaDropBlocked || candidate?.target === undefined ? {} : { target: candidate.target }),
@@ -302,9 +305,14 @@ export function useCatalogAndMediaActions({
     lutPath: string,
     targetItem?: string,
     targetStack?: string,
+    drop?: MediaDrop,
   ) => {
     let current = initialSession;
-    const targets = targetItem !== undefined ? [targetItem] : processTargets("picture", selection, ["item", "adjust"]).map(item => item.id);
+    const targets = targetItem !== undefined
+      ? [targetItem]
+      : drop?.target !== undefined
+        ? []
+        : processTargets("picture", selection, ["item", "adjust"]).map(item => item.id);
     const hasColorFine = current.catalog.entries.some(item => item.package === "@hypit/color-fine" && item.offering === "grade");
     if (!hasColorFine) {
       await ensureGlobalLibraryPackage({ projectId: client.projectId, package: "@hypit/color-fine" });
@@ -346,7 +354,8 @@ export function useCatalogAndMediaActions({
         kind: "adjust.materialize",
         package: "@hypit/color-fine",
         offering: "grade",
-        at: editTime(frameRef.current),
+        at: drop?.at ?? editTime(drop?.frame ?? frameRef.current),
+        ...(drop?.target === undefined ? {} : { target: drop.target }),
         assets: { lut: lutPath },
       });
       const targetId = typeof receipt.result?.item === "string" ? receipt.result.item : undefined;
@@ -354,11 +363,11 @@ export function useCatalogAndMediaActions({
     }
   };
 
-  const applyLutAsset = (entry: NleStudioMediaEntry, targetItem?: string, targetStack?: string) => {
+  const applyLutAsset = (entry: NleStudioMediaEntry, targetItem?: string, targetStack?: string, drop?: MediaDrop) => {
     void perform(async () => {
       const current = sessionRef.current;
       if (current === undefined) return;
-      await applyLutAssetInSession(current, entry.id, targetItem, targetStack);
+      await applyLutAssetInSession(current, entry.id, targetItem, targetStack, drop);
     });
   };
 
@@ -521,13 +530,18 @@ export function useCatalogAndMediaActions({
   ) => {
     if (timelineIndex === undefined) return;
     const cuts = timelineIndex.transitionTargets;
-    const pictureSelection = selection.filter(id => timelineIndex.trackOf(id)?.kind === "picture");
-    const atPlayhead = cuts.filter(cut => cut.transition === undefined && cut.frame === frame
-      && (pictureSelection.length === 0 || pictureSelection.includes(cut.outgoing) || pictureSelection.includes(cut.incoming)));
-    const cut = drop !== undefined ? drop.transitionCut : pictureSelection.length === 2
-      ? cuts.find(value => pictureSelection.includes(value.outgoing) && pictureSelection.includes(value.incoming))
-      : pictureSelection.length <= 1 && atPlayhead.length === 1 ? atPlayhead[0] : undefined;
-    const transitionId = drop === undefined ? activeTransition ?? cut?.transition : cut?.transition;
+    const currentFrame = frameRef.current;
+    const transitionItems = new Set(cuts.flatMap(cut => [cut.outgoing, cut.incoming]));
+    const cutSelection = selection.filter(id => transitionItems.has(id));
+    const atPlayhead = cuts.filter(cut => cut.transition === undefined && cut.frame === currentFrame
+      && (cutSelection.length === 0 || cutSelection.includes(cut.outgoing) || cutSelection.includes(cut.incoming)));
+    const cut = drop !== undefined ? drop.transitionCut : cutSelection.length === 2
+      ? cuts.find(value => cutSelection.includes(value.outgoing) && cutSelection.includes(value.incoming))
+      : cutSelection.length <= 1 && atPlayhead.length === 1 ? atPlayhead[0] : undefined;
+    const editableActiveTransition = activeTransition !== undefined
+      && cuts.some(candidate => candidate.transition === activeTransition)
+      ? activeTransition : undefined;
+    const transitionId = drop === undefined ? editableActiveTransition ?? cut?.transition : cut?.transition;
     const offering = {
       ...catalogOperationContext(),
       package: entry.package,
@@ -553,8 +567,7 @@ export function useCatalogAndMediaActions({
       case "transition": return materializeSelectedTransition(entry, drop, run);
       case "process": {
         const canAdjust = entry.medium === "picture" && entry.scopes.includes("adjust");
-        const hasEdgeTiming = entry.controlTimeOverride !== undefined && "edge" in entry.controlTimeOverride;
-        const canStack = entry.medium === "picture" && entry.scopes.includes("item") && !hasEdgeTiming;
+        const canStack = entry.medium === "picture" && entry.scopes.includes("item") && !isEdgeTimedProcessBlockedForStack(entry);
         const activeRow = selectedTrack === undefined
           ? undefined
           : session.timeline.scene.tracks.find(item => item.id === selectedTrack);
@@ -644,7 +657,7 @@ export function useCatalogAndMediaActions({
   const dropProjectMedia = (entry: NleStudioMediaEntry, drop: MediaDrop) => {
     if (session === undefined) return;
     if (entry.kind === "lut") {
-      applyLutAsset(entry, drop.item, drop.stackProcess);
+      applyLutAsset(entry, drop.item, drop.stackProcess, drop);
       return;
     }
     if (drop.target === undefined || drop.position === undefined) return;
@@ -697,7 +710,7 @@ export function useCatalogAndMediaActions({
     const existing = findAdoptedLibraryAsset(sessionRef.current?.media.entries ?? [], card.asset);
     if (existing !== undefined) {
       if (card.assetKind === "lut") {
-        applyLutAsset(existing, drop?.item, drop?.stackProcess);
+        applyLutAsset(existing, drop?.item, drop?.stackProcess, drop);
       } else if (card.assetKind === "audio" || card.assetKind === "video" || card.assetKind === "image") {
         if (drop !== undefined) dropProjectMedia(existing, drop);
         else addProjectMedia(existing);
@@ -716,7 +729,7 @@ export function useCatalogAndMediaActions({
         storeSession(refreshed);
         if (prepared.adoptedPath === undefined) return;
         if (card.assetKind === "lut") {
-          await applyLutAssetInSession(refreshed, prepared.adoptedPath, drop?.item, drop?.stackProcess);
+          await applyLutAssetInSession(refreshed, prepared.adoptedPath, drop?.item, drop?.stackProcess, drop);
           return;
         }
         if (card.assetKind === "audio" || card.assetKind === "video" || card.assetKind === "image") {

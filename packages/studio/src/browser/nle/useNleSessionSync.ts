@@ -28,6 +28,7 @@ type EditPosition = {
   readonly selection: readonly string[];
   readonly transition: string | undefined;
   readonly crossfade: string | undefined;
+  readonly selectedTrack: string | undefined;
 };
 
 type EditHistoryEntry = {
@@ -62,7 +63,6 @@ export type NleSessionSyncOptions = {
     requestLocale: string,
     explicitItem: string | undefined,
   ) => Promise<void> | undefined;
-  readonly frame: number;
   readonly frameRef: RefObject<number>;
   readonly playheadTimeRef: RefObject<ExactTemporalValue>;
   readonly setFrame: (value: number | ((previous: number) => number), exact?: ExactTemporalValue) => void;
@@ -101,7 +101,6 @@ export function useNleSessionSync({
   refreshInspector,
   planInspectorBatch,
   applyInspectorBatch,
-  frame,
   frameRef,
   playheadTimeRef,
   setFrame,
@@ -192,6 +191,12 @@ export function useNleSessionSync({
     }
     sessionRef.current = next;
     setSession(next);
+    if (selectionRef.current.length > 0) {
+      const pruned = editableSelection(next.timeline.scene, selectionRef.current);
+      if (pruned.length !== selectionRef.current.length) {
+        selectItems(pruned);
+      }
+    }
     if (next.status.persistence.state === "error") {
       if (next.status.persistence.conflict) { setSaveConflict(true); setConflictOpen(true); }
       else onFailure(next.status.persistence.message);
@@ -199,7 +204,7 @@ export function useNleSessionSync({
     if (!next.status.projectDirty) {
       setSaveConflict(false);
     }
-  }, [frameRef, onFailure, playheadTimeRef, sessionRef, setFrame]);
+  }, [frameRef, onFailure, playheadTimeRef, selectItems, selectionRef, sessionRef, setFrame]);
 
   const enqueue = useCallback((operation: () => Promise<void>) => {
     const result = work.current.then(operation);
@@ -231,6 +236,7 @@ export function useNleSessionSync({
           selection: selectionRef.current,
           transition: transitionRef.current,
           crossfade: crossfadeRef.current,
+          selectedTrack: selectedTrackRef.current,
         });
         const before = position();
         editSteps.current = 0;
@@ -252,7 +258,7 @@ export function useNleSessionSync({
         setBusy(false);
       }
     }
-  }, [crossfadeRef, enqueue, onFailure, playheadTimeRef, selectionRef, stopPlayback, transitionRef]);
+  }, [crossfadeRef, enqueue, onFailure, playheadTimeRef, selectedTrackRef, selectionRef, stopPlayback, transitionRef]);
 
   useEffect(() => {
     let active = true;
@@ -280,9 +286,12 @@ export function useNleSessionSync({
           for (const projection of projectUpdate.invalidated) invalidatedSet.add(projection);
         }
         const invalidated = [...invalidatedSet];
+        const effectiveStatus = status !== undefined
+          && (previous === undefined || status.projectRevision >= previous.status.projectRevision)
+          ? status : undefined;
         if (!reread && invalidated.length === 0) {
-          if (status !== undefined && JSON.stringify(status) !== JSON.stringify(previous.status)) {
-            storeSession({ ...previous, status });
+          if (effectiveStatus !== undefined && JSON.stringify(effectiveStatus) !== JSON.stringify(previous.status)) {
+            storeSession({ ...previous, status: effectiveStatus });
           }
           return;
         }
@@ -295,7 +304,7 @@ export function useNleSessionSync({
         } else {
           const refreshed = await client.refreshOpenBatch(
             previous!,
-            { ...(status === undefined ? {} : { status }), invalidated },
+            { ...(effectiveStatus === undefined ? {} : { status: effectiveStatus }), invalidated },
             batchPlan?.requests ?? [],
           );
           projection = refreshed.session;
@@ -329,7 +338,9 @@ export function useNleSessionSync({
           return;
         }
         if (event.kind === "draft.changed" && drafts.owns(event.draftId)) return;
-        latestStatus = event.status;
+        if (latestStatus === undefined || event.status.projectRevision >= latestStatus.projectRevision) {
+          latestStatus = event.status;
+        }
         if (event.scope === "product" && (event.kind === "project.transaction" || event.kind === "project.undo" || event.kind === "project.redo")) {
           const rev = event.status.projectRevision;
           if (pendingProject === undefined || rev > pendingProject.revision) {
@@ -446,48 +457,71 @@ export function useNleSessionSync({
   }, [command, session]);
 
   const removeSelection = useCallback(() => {
-    if (session === undefined || (selection.length === 0 && activeTransition === undefined && activeCrossfade === undefined)) return;
-    if (selectedCrossfade && timelineIndex?.trackOf(selectedCrossfade.outgoing)?.locked) return;
-    const context = {
-      composition: session.timeline.scene.composition,
-      expectedProjectRevision: session.status.projectRevision,
-    };
+    if (session === undefined || timelineIndex === undefined) return;
+    if (selectedTransition !== undefined) {
+      if (timelineIndex.trackOf(selectedTransition.outgoing)?.locked) return;
+    } else if (selectedCrossfade !== undefined) {
+      if (timelineIndex.trackOf(selectedCrossfade.outgoing)?.locked) return;
+    }
+    const editableItems = timelineIndex.editable(selection).filter(id => timelineIndex.items.get(id)?.affordances.remove === true);
+    if (activeTransition === undefined && activeCrossfade === undefined && editableItems.length === 0) return;
     void perform(async () => {
+      const current = sessionRef.current;
+      if (current === undefined) return;
+      const context = {
+        composition: current.timeline.scene.composition,
+        expectedProjectRevision: current.status.projectRevision,
+      };
       const receipt = await client.operate(activeTransition !== undefined
         ? { ...context, kind: "transition.remove", transition: activeTransition }
         : activeCrossfade !== undefined
           ? { ...context, kind: "crossfade.remove", crossfade: activeCrossfade }
-          : { ...context, kind: "timeline.remove", items: selection });
+          : { ...context, kind: "timeline.remove", items: editableItems });
       selectItems([]);
       await acceptReceipt(receipt);
     });
-  }, [acceptReceipt, activeCrossfade, activeTransition, client, perform, selectedCrossfade, selection, selectItems, session, timelineIndex]);
+  }, [acceptReceipt, activeCrossfade, activeTransition, client, perform, selectedCrossfade, selectedTransition, selection, selectItems, session, sessionRef, timelineIndex]);
 
   const editClipboard = useCallback((kind: "clipboard.copy" | "clipboard.cut" | "clipboard.paste", token?: string) => {
-    if (session === undefined) return;
-    const target = {
-      composition: session.timeline.scene.composition,
-      expectedProjectRevision: session.status.projectRevision,
-    };
+    if (sessionRef.current === undefined) return;
     void perform(async () => {
+      const current = sessionRef.current;
+      if (current === undefined) return;
+      const target = {
+        composition: current.timeline.scene.composition,
+        expectedProjectRevision: current.status.projectRevision,
+      };
       if (kind === "clipboard.paste") {
-        const receipt = await client.operate({ ...target, kind, at: editTimeRef.current(frame) });
+        const receipt = await client.operate({ ...target, kind, at: editTimeRef.current(frameRef.current) });
         const item = receipt.result?.item;
         await acceptReceipt(receipt, typeof item === "string" ? item : undefined);
       } else {
-        await acceptReceipt(await client.operate({ ...target, kind, items: selection }));
+        const items = selectionRef.current;
+        if (items.length === 0) return;
+        await acceptReceipt(await client.operate({ ...target, kind, items }));
         clipboardToken.current = token;
         if (kind === "clipboard.cut") selectItems([]);
       }
     });
-  }, [acceptReceipt, client, editTimeRef, frame, perform, selection, selectItems, session]);
+  }, [acceptReceipt, client, editTimeRef, frameRef, perform, selectItems, selectionRef, sessionRef]);
+
+  const selectedItems = useMemo(
+    () => (timelineIndex === undefined ? [] : selection.flatMap(id => {
+      const item = timelineIndex.items.get(id);
+      return item === undefined ? [] : [item];
+    })),
+    [selection, timelineIndex],
+  );
+  const canCopy = selectedItems.length > 0 && selectedItems.every(item => item.affordances.copy);
+  const canCut = selectedItems.length > 0 && selectedItems.every(item => item.affordances.remove);
 
   useClipClipboard({
     available: session !== undefined && !busy && sourceVisible,
-    canCopy: selection.length > 0,
+    canCopy,
+    canCut,
     copy: (token, cut) => editClipboard(cut ? "clipboard.cut" : "clipboard.copy", token),
     paste: token => {
-      if (token === clipboardToken.current && (session?.clipboard.items ?? 0) > 0) editClipboard("clipboard.paste");
+      if (token === clipboardToken.current && (sessionRef.current?.clipboard.items ?? 0) > 0) editClipboard("clipboard.paste");
     },
   });
 
@@ -650,12 +684,17 @@ export function useNleSessionSync({
         const editMaximum = Math.max(current.programmeEndFrame, current.editEndFrame);
         const target = Math.min(studioFramePosition(position.at, current.editRate), editMaximum);
         setFrame(target, target === editMaximum ? studioFrameTime(target, current.editRate) : position.at);
-        select(editableSelection(current, position.selection));
+        const nextSelection = editableSelection(current, position.selection);
+        selectItems(nextSelection);
         if (position.transition && current.transitions.some(value => value.id === position.transition)) {
-          selectTransition(position.transition);
+          setTransitionSelection(position.transition);
         } else if (position.crossfade && current.crossfades.some(value => value.id === position.crossfade)) {
-          selectCrossfade(position.crossfade);
+          setCrossfadeSelection(position.crossfade);
+        } else if (nextSelection.length === 0 && position.selectedTrack
+          && current.tracks.some(track => track.id === position.selectedTrack && track.kind !== "stack-close" && track.kind !== "space-close")) {
+          setTrackSelection(position.selectedTrack);
         }
+        if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
       }
     } catch (error) {
       history.current = { undo: [], redo: [] };

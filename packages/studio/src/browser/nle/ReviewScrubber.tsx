@@ -173,10 +173,10 @@ export function ReviewScrubber({
     const step = event.shiftKey ? 10 : 1;
     if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
       event.preventDefault();
-      onSeek(Math.max(0, Math.round(clampedFrame) - step));
+      onSeek(Math.max(0, Math.ceil(clampedFrame) - step));
     } else if (event.key === "ArrowRight" || event.key === "ArrowUp") {
       event.preventDefault();
-      onSeek(Math.min(end, Math.round(clampedFrame) + step));
+      onSeek(Math.min(end, Math.floor(clampedFrame) + step));
     } else if (event.key === "Home") {
       event.preventDefault();
       onSeek(0);
@@ -189,7 +189,7 @@ export function ReviewScrubber({
   const draftFraction = draftAnchorFrame !== undefined && end > 0
     ? Math.max(0, Math.min(1, draftAnchorFrame / end))
     : undefined;
-  const draftDrifted = draftAnchorFrame !== undefined && Math.round(clampedFrame) !== draftAnchorFrame;
+  const draftDrifted = draftAnchorFrame !== undefined && Math.floor(clampedFrame) !== draftAnchorFrame;
 
   const tooltipHalf = Math.min(108, Math.max(4, trackWidth / 2 - 4));
   const tooltipLeftPx = hoveredCluster !== undefined && trackWidth > 0
@@ -233,7 +233,7 @@ export function ReviewScrubber({
         aria-label={t("monitor.timelinePlayhead")}
         aria-valuemin={0}
         aria-valuemax={end}
-        aria-valuenow={Math.round(clampedFrame)}
+        aria-valuenow={Math.floor(clampedFrame)}
         aria-valuetext={currentLabel}
         aria-disabled={!canSeek}
         onPointerDown={handleTrackPointerDown}

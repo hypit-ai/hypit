@@ -9,6 +9,7 @@ export function useGestureOrder<T extends { readonly id: string }>(
   onMove: (id: string, before?: string) => Promise<void>,
   scope?: string,
   sliceEnd?: (list: readonly T[], index: number) => number,
+  groupEnd?: (list: readonly T[], index: number) => number,
 ) {
   const [moves, setMoves] = useState<readonly Move[]>([]);
   const [owner, setOwner] = useState(scope);
@@ -24,13 +25,15 @@ export function useGestureOrder<T extends { readonly id: string }>(
       if (from < 0) continue;
       const end = sliceEnd ? Math.max(from, sliceEnd(next, from)) : from;
       const count = end - from + 1;
-      const to = before === undefined ? next.length : next.findIndex(entry => entry.id === before);
+      const to = before === undefined
+        ? (groupEnd ? Math.max(0, Math.min(next.length, groupEnd(next, from))) : next.length)
+        : next.findIndex(entry => entry.id === before);
       if (to < 0 || (to >= from && to <= end + 1)) continue;
       const block = next.splice(from, count);
       next.splice(to > from ? to - count : to, 0, ...block);
     }
     return next;
-  }, [entries, moves, sliceEnd]);
+  }, [entries, groupEnd, moves, sliceEnd]);
 
   const submit = (id: string, before: string | undefined) => {
     const move = { id, before };

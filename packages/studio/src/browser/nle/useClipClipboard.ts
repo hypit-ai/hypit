@@ -1,24 +1,32 @@
 import { useEffect, useRef } from "react";
+import { isNleClipboardBlocked } from "./shortcuts.js";
 
 const mime = "application/x-hypit-clips";
 
 export function useClipClipboard(options: {
   readonly available: boolean;
   readonly canCopy: boolean;
+  readonly canCut: boolean;
   readonly copy: (token: string, cut: boolean) => void;
   readonly paste: (token: string) => void;
 }) {
   const current = useRef(options); current.current = options;
   useEffect(() => {
-    const ownsEvent = () => current.current.available && !document.activeElement?.closest("input,textarea,select,[role=combobox],[contenteditable=true]") && !document.querySelector("[role=dialog],[role=menu],[role=listbox]");
+    const ownsEvent = (event: ClipboardEvent) => current.current.available && !isNleClipboardBlocked(event);
+    const hasDomTextSelection = () => {
+      const sel = window.getSelection();
+      return sel !== null && !sel.isCollapsed && sel.toString().length > 0;
+    };
     const copy = (event: ClipboardEvent) => {
-      if (!ownsEvent() || !current.current.canCopy || !event.clipboardData) return;
+      const isCut = event.type === "cut";
+      const allowed = isCut ? current.current.canCut : current.current.canCopy;
+      if (!ownsEvent(event) || !allowed || !event.clipboardData || hasDomTextSelection()) return;
       const token = crypto.randomUUID();
       event.preventDefault(); event.clipboardData.setData(mime, token);
-      current.current.copy(token, event.type === "cut");
+      current.current.copy(token, isCut);
     };
     const paste = (event: ClipboardEvent) => {
-      if (!ownsEvent()) return;
+      if (!ownsEvent(event)) return;
       const token = event.clipboardData?.getData(mime);
       if (!token) return;
       event.preventDefault(); current.current.paste(token);

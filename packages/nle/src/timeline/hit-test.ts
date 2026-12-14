@@ -332,6 +332,59 @@ export function locateTimelineDropInViewport(
   };
 }
 
+/**
+ * Canonical gap-drop validity rule matching backend `allocateTimelinePlacement` / `planTimelineDrop`:
+ * verifies zone compatibility (picture vs audio), enclosing `<stack>` / `<space>` lock state,
+ * and `<space>` restrictions for Adjust items and Transition endpoints.
+ */
+export function canPlaceInTimelineGap(
+  tracks: TrackLayout,
+  index: TimelineIndex,
+  gap: { readonly before?: string | undefined; readonly medium?: "picture" | "audio" | undefined },
+  medium: "picture" | "audio" | "audiovisual",
+  options?: { readonly adjust?: boolean; readonly hasTransitionEndpoints?: boolean },
+): boolean {
+  const { before, medium: gapMedium } = gap;
+  if (gapMedium === "audio" && medium === "picture") return false;
+  if (gapMedium === "picture" && medium === "audio") return false;
+  if (gapMedium === "audio" || medium === "audio") return true;
+  const pictureRows = tracks.rows.filter(row => row.track.zone === "picture");
+  if (pictureRows.length === 0) return true;
+  let gapIndex = pictureRows.length;
+  if (before !== undefined) {
+    const rawIndex = tracks.rows.findIndex(row => row.track.id === before);
+    if (rawIndex >= 0) {
+      gapIndex = tracks.rows.slice(0, rawIndex).filter(row => row.track.zone === "picture").length;
+    }
+  }
+  if (gapIndex === 0 || gapIndex >= pictureRows.length) return true;
+  const above = pictureRows[gapIndex - 1]!.track;
+  const below = pictureRows[gapIndex]!.track;
+  let parentId: string | undefined;
+  let inSpace = false;
+  if (above.kind === "stack-open") {
+    parentId = above.containerId ?? above.id;
+  } else if (above.kind === "space-open") {
+    parentId = above.containerId ?? above.id;
+    inSpace = true;
+  } else if (above.kind === "camera") {
+    parentId = above.parentContainer;
+    inSpace = true;
+  } else if (below.kind === "stack-close") {
+    parentId = below.containerId;
+  } else if (below.kind === "space-close") {
+    parentId = below.containerId;
+    inSpace = true;
+  } else {
+    parentId = above.parentContainer;
+    inSpace = above.inSpace === true
+      || (parentId !== undefined && index.tracks.get(parentId)?.kind === "space-open");
+  }
+  if (parentId !== undefined && index.tracks.get(parentId)?.locked === true) return false;
+  if (inSpace && (options?.adjust === true || options?.hasTransitionEndpoints === true)) return false;
+  return true;
+}
+
 /** Replacing the transition under the pointer takes precedence over placing one at a nearby cut. */
 export function transitionCutAt(index: TimelineIndex, at: number, track: string, radius: number): TransitionTarget | undefined {
   let nearest: TransitionTarget | undefined;

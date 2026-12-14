@@ -1,4 +1,5 @@
 const overlay = '[role="menu"],[role="dialog"],[role="alertdialog"],[role="listbox"]';
+const editableField = 'input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="combobox"],[role="textbox"],[role="spinbutton"]';
 const controls = 'button,a.button,input[type="range"]';
 
 export function isLibraryGridTarget(target: EventTarget | null): boolean {
@@ -8,7 +9,16 @@ export function isLibraryGridTarget(target: EventTarget | null): boolean {
 export function isNleEditingBlocked(event: KeyboardEvent): boolean {
   if (event.defaultPrevented || event.isComposing || !document.querySelector(".nle-workspace.nle-active")) return true;
   const target = event.target instanceof Element ? event.target : null;
-  if (target?.closest('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="combobox"],[role="textbox"],[role="spinbutton"]')) return true;
+  if (target?.closest(editableField)) return true;
+  return document.querySelector(overlay) !== null;
+}
+
+export function isNleClipboardBlocked(event: ClipboardEvent): boolean {
+  if (event.defaultPrevented || !document.querySelector(".nle-workspace.nle-active")) return true;
+  const target = event.target instanceof Element ? event.target : null;
+  const active = document.activeElement instanceof Element ? document.activeElement : null;
+  if (target?.closest(editableField) || active?.closest(editableField)) return true;
+  if (isLibraryGridTarget(target) || isLibraryGridTarget(active)) return true;
   return document.querySelector(overlay) !== null;
 }
 

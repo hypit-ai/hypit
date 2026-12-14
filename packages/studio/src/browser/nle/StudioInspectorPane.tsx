@@ -505,6 +505,7 @@ export function StudioInspectorPane({
       onListEdit: itemFormWrites.onListEdit!,
     };
     const timingSection = itemInspector?.scene.sections.find(section => section.id === nlePictureInspectorSections.timing);
+    const timingCap = session.timeline.timingCapabilities[selectedProjectItem.id];
     const speed = (rate !== undefined || speedCurve !== undefined || timingSection !== undefined) && (
       <SpeedInspector
         key={JSON.stringify([scene.composition, selectedProjectItem.id])}
@@ -516,10 +517,11 @@ export function StudioInspectorPane({
         scope={{ ...operationContext, item: selectedProjectItem.id }}
         duration={selectedProjectItem.durationFrames * scene.editRate.denominator / scene.editRate.numerator}
         editVersion={editVersion}
-        disabled={playing}
-        onEdit={onPlace}
+        disabled={playing || writes.disabled}
+        onEdit={edit => onOperateAndAccept(edit, { waitForInspector: true })}
         timingSection={timingSection}
-        canReconstruct={selectedProjectItem.source === "media" && selectedProjectItem.signals.picture && (rate !== undefined || speedCurve !== undefined)}
+        canPosterize={timingCap?.posterize ?? false}
+        canReconstruct={timingCap?.reconstruction ?? false}
         timingDisabled={writes.disabled}
         onTimingEdit={writes.onEdit}
       />

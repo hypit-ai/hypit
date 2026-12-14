@@ -1553,7 +1553,8 @@
 .nle-track-label[data-reorderable="true"] .nle-track-kind { cursor: grab; }
 .nle-track[data-reordering] { position: relative; z-index: 4; opacity: .92; pointer-events: none; }
 .nle-track[data-reordering] .nle-track-label { background: var(--hover); }
-.nle-track-kind { display: grid; place-items: center; width: 24px; height: 24px; color: var(--muted); }
+.nle-track-kind { position: relative; display: grid; place-items: center; width: 24px; height: 24px; color: var(--muted); }
+.nle-track-ref-count { position: absolute; right: 0; bottom: 0; min-width: 12px; height: 12px; padding: 0 3px; border-radius: 6px; background: color-mix(in srgb, var(--pink) 20%, var(--surface)); color: var(--pink); font-size: 9px; font-weight: 600; line-height: 12px; text-align: center; font-variant-numeric: tabular-nums; pointer-events: none; }
 .nle-track-label .icon-button { width: 24px; min-width: 24px; height: 24px; padding: 0; color: var(--text); }
 /* A diagonal slash marks a suppressed signal. Active track settings turn pink. */
 .nle-track-label .icon-button:disabled { color: var(--text); opacity: 1; }

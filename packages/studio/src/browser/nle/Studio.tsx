@@ -136,7 +136,7 @@ function LiveReviewPanel({ playheadClock, ...rest }: Omit<Parameters<typeof Revi
   readonly playheadClock: PlayheadClock;
 }) {
   const liveFrame = usePlayheadFrame(playheadClock);
-  return <ReviewPanel {...rest} currentFrame={Math.round(liveFrame)}/>;
+  return <ReviewPanel {...rest} currentFrame={Math.floor(liveFrame)}/>;
 }
 
 export function Studio({
@@ -227,7 +227,6 @@ export function Studio({
     refreshInspector: inspectorCtrl.refreshInspector,
     planInspectorBatch: inspectorCtrl.planInspectorBatch,
     applyInspectorBatch: inspectorCtrl.applyInspectorBatch,
-    frame,
     frameRef,
     playheadTimeRef: playheadTime,
     setFrame,
@@ -487,7 +486,6 @@ export function Studio({
 
   const scene = session.timeline.scene;
   const fps = scene.editRate.numerator / scene.editRate.denominator;
-  const mediaForItem = (itemId: string) => catalogCtrl.mediaByPath.get(timelineIndex.mediaByItem.get(itemId) ?? "");
   const expanded = layout.previewExpanded || reviewing;
   const classes = `nle-editor${expanded ? " nle-preview-expanded" : ""}${reviewing ? " nle-review-mode" : ""}`;
   const projectName = session.project.name;
@@ -952,7 +950,6 @@ export function Studio({
                   fileDrop={catalogCtrl.filePlacement?.composition === scene.composition
                     ? { frame: studioFramePosition(catalogCtrl.filePlacement.at, scene.editRate), pending: true }
                     : catalogCtrl.fileDragOverTimeline && !sync.busy ? { frame, pending: false } : undefined}
-                  isSampledMedia={item => mediaForItem(item)?.pictureKind === "signal"}
                   onFreeze={(item, position) => sync.place({ ...operationContext, kind: "media.freeze", item, at: editTime(position) })}
                   onMove={(intent, continuation) => sync.commitTimelineEdit(current => {
                     const operation = {
@@ -1048,7 +1045,7 @@ export function Studio({
                         ...operationContext,
                         kind: "timeline.close-gap",
                         tracks: [track],
-                        at: editTime(position),
+                        at: position,
                         expectedProjectRevision: status.projectRevision,
                       }));
                     }

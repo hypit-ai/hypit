@@ -369,6 +369,17 @@ export type NleStudioValueChannelProjection = {
   readonly referencedBy: readonly { readonly label: string }[];
 };
 
+export type NleStudioClosableGap = {
+  readonly startFrame: number;
+  readonly endFrame: number;
+  readonly at: ExactTemporalValue;
+};
+
+export type NleStudioItemTimingCapability = {
+  readonly posterize: boolean;
+  readonly reconstruction: boolean;
+};
+
 export type NleStudioTimelineProjection = {
   readonly scene: NleTimelineScene;
   readonly canReturn: boolean;
@@ -382,6 +393,12 @@ export type NleStudioTimelineProjection = {
   }[];
   readonly retimeRates: Readonly<Record<string, TemporalRate>>;
   readonly speedCurves: Readonly<Record<string, NleStudioSpeedCurve>>;
+  /** Backend-verified Picture/Signal Item timing capabilities (including wrapped, multi-piece, and frozen clips). */
+  readonly timingCapabilities: Readonly<Record<string, NleStudioItemTimingCapability>>;
+  /** Enabled sampled Media Picture Items on unlocked Tracks eligible for freeze-frame checks. */
+  readonly freezableItems: readonly string[];
+  /** Backend-verified closable gaps per unlocked Track, honoring linked-group and lock constraints. */
+  readonly closableGaps: Readonly<Record<string, readonly NleStudioClosableGap[]>>;
   /** Active-Composition Media Items resolved to Project Media Catalog identities by the Product backend. */
   readonly itemMedia: readonly { readonly item: string; readonly media: string }[];
   readonly previewSources: Readonly<Record<string, NleStudioTimelinePreview>>;
@@ -615,6 +632,7 @@ export type NleStudioTimelineCutsProjection = {
   readonly split: boolean;
   readonly trimStart: boolean;
   readonly trimEnd: boolean;
+  readonly rippleRemove: boolean;
   readonly freeze?: { readonly item: string } & (
     { readonly available: true } | { readonly available: false; readonly diagnostic: string }
   );

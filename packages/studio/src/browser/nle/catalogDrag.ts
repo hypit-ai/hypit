@@ -107,12 +107,15 @@ export function residentCardToDragActivation(
       const durationFrames = medium === "picture" && scopes.includes("adjust")
         ? durationFramesForRate(overrides?.duration, editRate, 5)
         : undefined;
+      const edgeTimed = (overrides?.controlTime !== undefined && "edge" in overrides.controlTime)
+        || (card.category === "animation" && overrides?.controlTime === undefined && overrides?.activeRange === undefined);
       return {
         ...common,
         kind: "process",
         medium,
         scopes,
         temporal: card.category === "animation" || overrides?.controlTime !== undefined,
+        ...(edgeTimed ? { edgeTimed: true } : {}),
         ...(durationFrames === undefined ? {} : { durationFrames }),
       };
     }
@@ -128,6 +131,38 @@ export const catalogDragId = ({ kind, package: packageName, offering, cardId }: 
   cardId !== undefined
     ? `catalog:${kind}:${packageName}:${offering}:${cardId}`
     : `catalog:${kind}:${packageName}:${offering}`;
+
+/**
+ * Single frontend truth matching backend `process.materialize` (`target.kind === "stack"`):
+ * edge-anchored animations cannot target an isolated `<stack>` without an explicit `activeRange`.
+ */
+export function isEdgeTimedProcessBlockedForStack(
+  entry: Extract<StudioCatalogActivation, { readonly kind: "process" }>,
+): boolean {
+  if (entry.activeRangeOverride !== undefined) return false;
+  if (entry.controlTimeOverride !== undefined) return "edge" in entry.controlTimeOverride;
+  return entry.edgeTimed === true;
+}
+
+export function canApplyCatalogProcessToStack(
+  activation: StudioCatalogActivation | undefined,
+  card: StudioGlobalLibraryPackageCard | undefined,
+): boolean {
+  if (activation !== undefined) {
+    return activation.kind === "process"
+      && activation.medium === "picture"
+      && activation.scopes.includes("item")
+      && !isEdgeTimedProcessBlockedForStack(activation);
+  }
+  if (card === undefined || card.kind !== "process") return false;
+  const medium = card.medium ?? "picture";
+  const scopes = card.scopes ?? (medium === "audio" ? (["item", "track", "bus"] as const) : (["item"] as const));
+  if (medium !== "picture" || !scopes.includes("item")) return false;
+  const overrides = card.overrides;
+  if (overrides?.activeRange !== undefined) return true;
+  if (overrides?.controlTime !== undefined) return !("edge" in overrides.controlTime);
+  return card.category !== "animation";
+}
 
 export const stockAssetDragPrefix = "stock-asset:";
 

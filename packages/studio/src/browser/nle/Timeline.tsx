@@ -179,7 +179,6 @@ export function Timeline({
   pendingSlots: externalPendingSlots,
   renderSegments,
   fileDrop,
-  isSampledMedia,
   onFreeze,
   selectedTrack,
   onSelectTrack,
@@ -214,7 +213,6 @@ export function Timeline({
   readonly pendingSlots?: readonly TimelinePendingSlot[] | undefined;
   readonly renderSegments?: NleStudioRenderSegmentsProjection | undefined;
   readonly fileDrop: { readonly frame: number; readonly pending: boolean } | undefined;
-  readonly isSampledMedia: (item: string) => boolean;
   readonly onFreeze: (item: string, position: number) => void;
   readonly onCompositionCreate: (name: string, canvas: { width: number; height: number }) => void;
   readonly onCompositionInsert: (id: string) => void;
@@ -222,7 +220,7 @@ export function Timeline({
   readonly onCompositionRoot: (id: string) => void;
   readonly onCompositionRemove: (id: string) => void;
   readonly onRippleRemove: (items: readonly NleTimelineSceneItem[]) => void;
-  readonly onCloseGap: (track: string, positions: readonly number[]) => void;
+  readonly onCloseGap: (track: string, positions: readonly ExactTemporalValue[]) => void;
   readonly onCompoundUnique: (item: string) => void;
   readonly onCompoundExplode: (item: string) => void;
   readonly playheadClock: PlayheadClock;
@@ -350,11 +348,37 @@ export function Timeline({
     }
     return index;
   }, []);
+  const bracketGroupEnd = useCallback((list: readonly NleTimelineSceneTrack[], index: number) => {
+    const track = list[index];
+    if (track === undefined) return list.length;
+    if (track.kind === "audio" || track.kind === "signal" || track.kind === "rig") {
+      let last = index;
+      for (let i = index + 1; i < list.length; i += 1) {
+        if (list[i]!.kind === track.kind) last = i;
+      }
+      return last + 1;
+    }
+    if (track.parentContainer !== undefined) {
+      for (let i = index + 1; i < list.length; i += 1) {
+        const candidate = list[i]!;
+        if ((candidate.kind === "stack-close" || candidate.kind === "space-close")
+          && candidate.containerId === track.parentContainer) {
+          return i;
+        }
+      }
+    }
+    let lastPicture = index;
+    for (let i = index + 1; i < list.length; i += 1) {
+      if (list[i]!.zone === "picture") lastPicture = i;
+    }
+    return lastPicture + 1;
+  }, []);
   const { ordered: visibleTracks, order: trackOrder, submit: submitTrackReorder } = useGestureOrder(
     displayedTracks,
     onTrackMove,
     scene.composition,
     bracketSliceEnd,
+    bracketGroupEnd,
   );
   useLayoutEffect(() => () => {
     if (interaction.mode === "reorderingTrack") interaction.cancel();
@@ -524,6 +548,8 @@ export function Timeline({
   const compositionActions = resolvedCompositionActions?.key === compositionIntent && resolvedCompositionActions?.scene === scene
     ? resolvedCompositionActions.value : undefined;
 
+  const freezableSet = useMemo(() => new Set(session.timeline.freezableItems), [session.timeline.freezableItems]);
+
   const getClipMenuMeta = (itemId: string) => {
     const ids = selectionSet.has(itemId) ? selection : [itemId];
     const menuIds = index.editable(ids);
@@ -531,13 +557,8 @@ export function Timeline({
       const entry = sceneItems.get(id);
       return entry === undefined ? [] : [entry];
     }).sort((left, right) => left.startFrame - right.startFrame);
-    let rippleEnd = rippleItems[0]?.startFrame ?? 0;
-    const contiguous = rippleItems.every(entry => {
-      const next = entry.startFrame <= rippleEnd;
-      rippleEnd = Math.max(rippleEnd, entry.startFrame + entry.durationFrames);
-      return next;
-    });
-    return { menuIds, rippleItems, canRippleRemove: rippleItems.length > 0 && contiguous };
+    const sameSelection = menuIds.length === selection.length && menuIds.every(id => selectionSet.has(id));
+    return { menuIds, rippleItems, canRippleRemove: sameSelection && cuts?.rippleRemove === true };
   };
 
   const clipActions = (ids: readonly string[], track: NleTimelineSceneTrack): ClipMenuAction[] => {
@@ -552,20 +573,20 @@ export function Timeline({
         run: () => onItemEnabled(single.id, !single.enabled),
       });
     }
-    if (single?.kind === "present" && single.signals.picture) {
-      if (single.source === "media" && single.enabled && isSampledMedia(single.id)) {
-        const outside = frame < single.startFrame || frame >= single.startFrame + single.durationFrames;
-        const freeze = cuts?.freeze?.item === single.id ? cuts.freeze : undefined;
-        const hint = outside ? t("timeline.clip.freezeMovePlayhead") : freeze?.available === false ? freeze.diagnostic
-          : freeze === undefined && !playing ? t("timeline.clip.freezeChecking") : undefined;
-        actions.push({
-          label: t("timeline.clip.freeze"),
-          Icon: Snowflake,
-          disabled: hint !== undefined,
-          hint,
-          run: () => onFreeze(single.id, frame),
-        });
-      }
+    if (single !== undefined && freezableSet.has(single.id)) {
+      const freeze = cuts?.freeze?.item === single.id ? cuts.freeze : undefined;
+      const hint = playing
+        ? t("timeline.clip.freezeChecking")
+        : freeze === undefined
+          ? t("timeline.clip.freezeChecking")
+          : freeze.available ? undefined : freeze.diagnostic;
+      actions.push({
+        label: t("timeline.clip.freeze"),
+        Icon: Snowflake,
+        disabled: freeze?.available !== true,
+        hint,
+        run: () => onFreeze(single.id, frame),
+      });
     }
     if (track.kind === "audio" && !track.locked) {
       const onTrack = ids.filter(id => sceneItems.get(id)?.track === track.id);
@@ -758,7 +779,7 @@ export function Timeline({
       ? index.cuts.get(cutKey("crossfade", selectedCrossfade))
       : undefined;
   const selectedCutTrackLocked = selectedCut && index.trackOf(selectedCut.source.outgoing)?.locked;
-  const hasSelection = selection.some(id => sceneItems.has(id));
+  const hasSelection = index.editable(selection).some(id => sceneItems.get(id)?.affordances.remove === true);
 
   return <motion.section ref={ref} className="nle-timeline" {...fadeMotion(reduced)} inert={!active}>
     <CompositionTabs
@@ -840,18 +861,29 @@ export function Timeline({
               const busName = isAudio && track.audioBus !== undefined
                 ? (audioBusById.get(track.audioBus) ?? track.audioBus)
                 : undefined;
+              const trackKindLabel = t(titleKey);
+              const isNonStandardTrack = track.kind === "stack-open" || track.kind === "space-open"
+                || track.kind === "camera" || track.kind === "signal" || track.kind === "rig";
               const settingsLabel = isCloseBracket
                 ? t("timeline.track.bracketEnd")
                 : isAudio
                   ? (busName !== undefined ? t("timeline.track.audioSettingsBus", { bus: busName }) : t("timeline.track.audioSettings"))
-                  : t("timeline.track.settings");
+                  : isNonStandardTrack
+                    ? t("timeline.track.settingsFor", { track: trackKindLabel })
+                    : t("timeline.track.settings");
               const enableLabel = isCloseBracket
                 ? t("timeline.track.bracketEnd")
                 : isAudio
                   ? (track.enabled ? t("timeline.track.mute") : t("timeline.track.unmute"))
-                  : adjustTrack
-                    ? (track.enabled ? t("timeline.track.disableEffects") : t("timeline.track.enableEffects"))
-                    : (track.enabled ? t("timeline.track.hidePicture") : t("timeline.track.showPicture"));
+                  : isNonStandardTrack
+                    ? (track.enabled ? t("timeline.track.disable", { track: trackKindLabel }) : t("timeline.track.enable", { track: trackKindLabel }))
+                    : adjustTrack
+                      ? (track.enabled ? t("timeline.track.disableEffects") : t("timeline.track.enableEffects"))
+                      : (track.enabled ? t("timeline.track.hidePicture") : t("timeline.track.showPicture"));
+              const refCount = track.referenceCount !== undefined && track.referenceCount > 0 ? track.referenceCount : undefined;
+              const trackTitle = refCount === undefined
+                ? (track.name ?? trackKindLabel)
+                : `${track.name ?? trackKindLabel} · ${t("timeline.track.references", { count: refCount })}`;
               const lockLabel = isCloseBracket
                 ? t("timeline.track.bracketEnd")
                 : track.lockedByAncestor === true
@@ -886,12 +918,19 @@ export function Timeline({
                     className="nle-track-label"
                     data-reorderable={canReorderTimelineTrack(trackMetrics, track)}
                     data-drop-target={isDropTarget ? "" : undefined}
-                    title={track.name ?? t(titleKey)}
+                    title={trackTitle}
                     onPointerEnter={containerForHover === undefined ? undefined : () => setHoveredContainer(containerForHover)}
                     onPointerLeave={containerForHover === undefined ? undefined : () => setHoveredContainer(prev => (prev === containerForHover ? undefined : prev))}
                   >
                     <span className="nle-track-icons">
-                      <span className="nle-track-kind"><TrackIcon size={14} strokeWidth={1.75} aria-hidden="true"/></span>
+                      <span className="nle-track-kind">
+                        <TrackIcon size={14} strokeWidth={1.75} aria-hidden="true"/>
+                        {refCount !== undefined && (
+                          <span className="nle-track-ref-count" aria-label={t("timeline.track.references", { count: refCount })}>
+                            {refCount}
+                          </span>
+                        )}
+                      </span>
                       <IconButton
                         className="nle-track-signal"
                         label={enableLabel}
@@ -965,7 +1004,7 @@ export function Timeline({
               onRemove={onRemove}
               onRippleRemove={() => onRippleRemove(menuClip.rippleItems)}
             />
-            : <TrackMenu at={menu.at} gaps={index.rows.get(menu.track)!.gaps} onCloseGap={frames => onCloseGap(menu.track, frames)}/>}
+            : <TrackMenu at={menu.at} gaps={session.timeline.closableGaps[menu.track] ?? []} onCloseGap={positions => onCloseGap(menu.track, positions)}/>}
           </ContextMenu.Popup>
         </ContextMenu.Positioner>
       </ContextMenu.Portal>}

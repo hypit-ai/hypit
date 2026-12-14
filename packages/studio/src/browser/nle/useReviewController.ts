@@ -123,9 +123,9 @@ export function useReviewController({
 
   const reviewFrame = (at: Parameters<typeof studioFramePosition>[0]) => editRate === undefined
     ? 0
-    : Math.max(0, Math.min(Math.max(0, playbackEnd - 1), Math.round(studioFramePosition(at, editRate))));
+    : Math.max(0, Math.min(Math.max(0, playbackEnd - 1), Math.floor(studioFramePosition(at, editRate) + 1e-9)));
   const commentAnchor = (at: number) => studioFrameTime(
-    Math.max(0, Math.min(Math.round(at), Math.max(0, playbackEnd - 1))),
+    Math.max(0, Math.min(Math.floor(at), Math.max(0, playbackEnd - 1))),
     editRate ?? { numerator: 30, denominator: 1 },
   );
 
@@ -153,21 +153,21 @@ export function useReviewController({
       ? state.targetFrame
       : undefined;
 
-  const roundedPlayheadFrame = Math.round(frame);
+  const playheadFrame = Math.floor(frame);
   const selectedVisibleIndex = activeSelectedId === undefined
     ? -1
     : visibleComments.findIndex(entry => entry.comment.id === activeSelectedId);
   const effectiveIndex = selectedVisibleIndex >= 0
-    && visibleComments[selectedVisibleIndex]!.frame === roundedPlayheadFrame
+    && visibleComments[selectedVisibleIndex]!.frame === playheadFrame
     ? selectedVisibleIndex
-    : visibleComments.findIndex(entry => entry.frame === roundedPlayheadFrame);
+    : visibleComments.findIndex(entry => entry.frame === playheadFrame);
 
   const previousEntry = (() => {
     if (visibleComments.length === 0) return undefined;
     if (effectiveIndex >= 0) {
       return effectiveIndex > 0 ? visibleComments[effectiveIndex - 1] : undefined;
     }
-    return visibleComments.findLast(entry => entry.frame < roundedPlayheadFrame);
+    return visibleComments.findLast(entry => entry.frame < playheadFrame);
   })();
   const nextEntry = (() => {
     if (visibleComments.length === 0) return undefined;
@@ -176,7 +176,7 @@ export function useReviewController({
         ? visibleComments[effectiveIndex + 1]
         : undefined;
     }
-    return visibleComments.find(entry => entry.frame > roundedPlayheadFrame);
+    return visibleComments.find(entry => entry.frame > playheadFrame);
   })();
 
   const editingNumber = state.kind === "edit"
@@ -186,11 +186,11 @@ export function useReviewController({
   const seekPlayhead = (targetFrame: number, phase: "scrub" | "commit" = "commit") => {
     seekProgramme(targetFrame, phase === "commit", phase);
     if (phase === "scrub") return;
-    const roundedTarget = Math.round(Math.max(0, Math.min(playbackEnd, targetFrame)));
+    const flooredTarget = Math.floor(Math.max(0, Math.min(playbackEnd, targetFrame)));
     setState(current => {
       if (current.kind !== "review" || current.selectedId === undefined) return current;
       const selected = indexedComments.find(entry => entry.comment.id === current.selectedId);
-      if (selected !== undefined && selected.frame === roundedTarget) return current;
+      if (selected !== undefined && selected.frame === flooredTarget) return current;
       return { ...current, selectedId: undefined };
     });
   };
