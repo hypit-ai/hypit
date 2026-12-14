@@ -65,7 +65,7 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
   const prevTrackSigRef = useRef<string>("");
   const trackMotionUntilRef = useRef<number>(0);
   const sizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
-  const lastSyncedZoomRef = useRef<number>(Number.NaN);
+  const lastSeenZoomRef = useRef<number>(Number.NaN);
   const zoomDemandTimerRef = useRef<number | undefined>(undefined);
 
   const scheduleDraw = () => {
@@ -174,20 +174,22 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
       exitingTracks,
     });
     const liveZoom = camera.getZoom();
-    if (Number.isNaN(lastSyncedZoomRef.current) || Math.abs(liveZoom - lastSyncedZoomRef.current) < 1e-6) {
+    const zoomChangedThisFrame = !Number.isNaN(lastSeenZoomRef.current)
+      && Math.abs(liveZoom - lastSeenZoomRef.current) >= 1e-6;
+    lastSeenZoomRef.current = liveZoom;
+    if (!zoomChangedThisFrame) {
       if (zoomDemandTimerRef.current !== undefined) {
         clearTimeout(zoomDemandTimerRef.current);
         zoomDemandTimerRef.current = undefined;
       }
-      lastSyncedZoomRef.current = liveZoom;
       demandSessionRef.current?.sync(result.demands);
     } else {
-      // During active wheel/pinch zoom, display cached mipmaps/nearest tiles at 165 FPS and defer
-      // transient density fetches until zoom settles (80ms) to avoid throwaway HTTP/decode storms.
+      // During active wheel/pinch zoom frames, display cached mipmaps/nearest tiles at 165 FPS and defer
+      // transient density fetches until zoom settles (80ms). If zoom stops and the user immediately pans,
+      // the very next non-zoom frame cancels the timer and syncs the panned viewport at 0ms.
       if (zoomDemandTimerRef.current !== undefined) clearTimeout(zoomDemandTimerRef.current);
       zoomDemandTimerRef.current = window.setTimeout(() => {
         zoomDemandTimerRef.current = undefined;
-        lastSyncedZoomRef.current = camera.getZoom();
         scheduleDraw();
       }, zoomDemandSettleMs);
     }

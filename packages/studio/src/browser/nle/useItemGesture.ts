@@ -5,7 +5,7 @@ import { trackPointerGesture } from "./pointer-gesture.js";
 import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
 import { nleLinkedItems } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
-import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import type { TimelineCamera } from "./timeline-camera.js";
 import type { NleStudioTimelineDrop } from "@hypit/nle/session/protocol";
@@ -121,8 +121,22 @@ export function useItemGesture({ scene, scroller, getLayout, camera, frame, play
 }) {
   const [gesture, setGesture] = useState<ItemGestureState>();
   const [submitted, setSubmitted] = useState<readonly SubmittedMove[]>([]);
+  const [, setPendingCameraTick] = useState(0);
   const cancel = useRef<() => void>(() => undefined);
   useLayoutEffect(() => () => cancel.current(), [scene.composition, busy, editVersion]);
+
+  // Only while an in-flight submitted move ghost is displayed, track live TimelineCamera/vertical scroll changes.
+  useEffect(() => {
+    if (submitted.length === 0) return;
+    const bump = () => setPendingCameraTick(tick => tick + 1);
+    const unsubCamera = camera.subscribe(bump);
+    const host = scroller.current;
+    host?.addEventListener("scroll", bump, { passive: true });
+    return () => {
+      unsubCamera();
+      host?.removeEventListener("scroll", bump);
+    };
+  }, [submitted.length, camera, scroller]);
 
   const viewport = scroller.current;
   const pendingItems = submitted.length === 0 || viewport === null

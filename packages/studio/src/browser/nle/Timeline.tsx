@@ -41,6 +41,7 @@ import {
 } from "./timeline-preview-sampling.js";
 import { TimelineCanvas } from "./TimelineCanvas.js";
 import { TimelineHorizontalScrollbar, TimelineZoomControls } from "./TimelineHorizontalControls.js";
+import type { TimelineCamera } from "./timeline-camera.js";
 import { isNleShortcutBlocked } from "./shortcuts.js";
 import { hitTooltipLabel } from "./timeline-canvas-renderer.js";
 import { resolveStudioUrl } from "./api.js";
@@ -1133,43 +1134,16 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       gaps={trackMenuState === undefined ? [] : (timelineLayout.trackById.get(trackMenuState.trackId)?.gaps ?? [])}
       onCloseGap={frames => { if (trackMenuState !== undefined) onCloseGap(trackMenuState.trackId, frames); }}/>
     {placement !== undefined && <TimelinePlacementPreview draft={placement} editRate={scene.editRate} generation={session.media.generation}/>}
-    {pendingPlacements?.map((entry, index) => {
-      const host = scroller.current;
-      const bounds = host?.getBoundingClientRect();
-      const clipHeight = rowSize(entry) - 6;
-      const livePixels = camera.getPixels();
-      const liveScrollLeft = camera.getScrollLeft();
-      let left = entry.position.left;
-      let top = entry.position.top;
-      let height = clipHeight;
-      if (bounds !== undefined && host !== null) {
-        left = bounds.left + timelineOrigin + entry.position.frame * livePixels - liveScrollLeft;
-        const target = entry.target;
-        if (target !== undefined && "track" in target) {
-          const row = timelineLayout.trackById.get(target.track);
-          if (row !== undefined) {
-            top = bounds.top + row.contentTop - host.scrollTop;
-            height = row.contentHeight;
-          }
-        } else if (target !== undefined && "gap" in target) {
-          const gapY = insertionLineTopInLayout(timelineLayout, target);
-          if (gapY !== undefined) {
-            top = bounds.top + gapY - host.scrollTop - clipHeight / 2;
-          }
-        }
-      }
-      const width = Math.max(8, entry.position.durationFrames * livePixels);
-      const clipPath = bounds === undefined ? undefined : `inset(${Math.max(0, bounds.top + rulerHeight - top)}px ${
-        Math.max(0, left + width - bounds.right)}px ${Math.max(0, top + height - bounds.bottom)}px ${
-        Math.max(0, bounds.left + labelWidth - left)}px)`;
-      return <TimelinePlacementPreview
-        key={entry.id ?? `pending-${index}`}
-        draft={{ ...entry, position: { ...entry.position, left, top, pixels: livePixels } }}
-        heightOverride={height}
-        clipPath={clipPath}
+    {pendingPlacements !== undefined && pendingPlacements.length > 0 && (
+      <PendingPlacementOverlays
+        pendingPlacements={pendingPlacements}
+        scroller={scroller}
+        camera={camera}
+        getLiveLayout={readLiveLayout}
         editRate={scene.editRate}
-        generation={session.media.generation}/>;
-    })}
+        generation={session.media.generation}
+      />
+    )}
     {itemGesture.floating.map(item => {
       const authored = sceneItems.get(item.id);
       const bounds = item.pending ? scroller.current?.getBoundingClientRect() : undefined;
@@ -1188,6 +1162,81 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       </div>;
     })}
   </motion.section>;
+}
+
+/**
+ * Isolated overlay for in-flight download/placement ghosts.
+ * Mounted ONLY while `pendingPlacements.length > 0`, subscribing directly to `TimelineCamera` and vertical scroll
+ * so `<Timeline>` stays 0-rerender during zoom/pan while pending ghosts still track the viewport smoothly.
+ */
+function PendingPlacementOverlays({
+  pendingPlacements,
+  scroller,
+  camera,
+  getLiveLayout,
+  editRate,
+  generation,
+}: {
+  readonly pendingPlacements: readonly TimelinePlacementDraft[];
+  readonly scroller: React.RefObject<HTMLDivElement | null>;
+  readonly camera: TimelineCamera;
+  readonly getLiveLayout: () => TimelineLayout;
+  readonly editRate: NleTimelineScene["editRate"];
+  readonly generation: number;
+}) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setTick(t => t + 1);
+    const unsubCamera = camera.subscribe(bump);
+    const host = scroller.current;
+    host?.addEventListener("scroll", bump, { passive: true });
+    return () => {
+      unsubCamera();
+      host?.removeEventListener("scroll", bump);
+    };
+  }, [camera, scroller]);
+
+  const host = scroller.current;
+  const bounds = host?.getBoundingClientRect();
+  const liveLayout = getLiveLayout();
+  const livePixels = camera.getPixels();
+  const liveScrollLeft = camera.getScrollLeft();
+
+  return <>
+    {pendingPlacements.map((entry, index) => {
+      const clipHeight = rowSize(entry) - 6;
+      let left = entry.position.left;
+      let top = entry.position.top;
+      let height = clipHeight;
+      if (bounds !== undefined && host !== null) {
+        left = bounds.left + timelineOrigin + entry.position.frame * livePixels - liveScrollLeft;
+        const target = entry.target;
+        if (target !== undefined && "track" in target) {
+          const row = liveLayout.trackById.get(target.track);
+          if (row !== undefined) {
+            top = bounds.top + row.contentTop - host.scrollTop;
+            height = row.contentHeight;
+          }
+        } else if (target !== undefined && "gap" in target) {
+          const gapY = insertionLineTopInLayout(liveLayout, target);
+          if (gapY !== undefined) {
+            top = bounds.top + gapY - host.scrollTop - clipHeight / 2;
+          }
+        }
+      }
+      const width = Math.max(8, entry.position.durationFrames * livePixels);
+      const clipPath = bounds === undefined ? undefined : `inset(${Math.max(0, bounds.top + rulerHeight - top)}px ${
+        Math.max(0, left + width - bounds.right)}px ${Math.max(0, top + height - bounds.bottom)}px ${
+        Math.max(0, bounds.left + labelWidth - left)}px)`;
+      return <TimelinePlacementPreview
+        key={entry.id ?? `pending-${index}`}
+        draft={{ ...entry, position: { ...entry.position, left, top, pixels: livePixels } }}
+        heightOverride={height}
+        clipPath={clipPath}
+        editRate={editRate}
+        generation={generation}/>;
+    })}
+  </>;
 }
 
 const placementStampLayout = { width: 24, height: 24 } as const;

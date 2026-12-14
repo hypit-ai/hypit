@@ -141,15 +141,19 @@ describe("TimelineCamera virtual horizontal camera & regression invariants", () 
     const canvasSrc = await readFile(join(import.meta.dirname, "../src/browser/nle/TimelineCanvas.tsx"), "utf8");
     const timelineSrc = await readFile(join(import.meta.dirname, "../src/browser/nle/Timeline.tsx"), "utf8");
     const assetDragSrc = await readFile(join(import.meta.dirname, "../src/browser/nle/useAssetDrag.ts"), "utf8");
+    const itemGestureSrc = await readFile(join(import.meta.dirname, "../src/browser/nle/useItemGesture.ts"), "utf8");
     const cssSrc = await readFile(join(import.meta.dirname, "../src/browser/nle/nle.css"), "utf8");
 
     assert.equal(viewportSrc.includes("flushSync"), false, "useTimelineViewport must not call flushSync");
     assert.equal(viewportSrc.includes("pendingWheel"), false, "wheel zoom must not incur double-rAF lag");
     assert.ok(viewportSrc.includes("TimelineCamera"), "useTimelineViewport must delegate horizontal zoom/pan to TimelineCamera");
     assert.ok(canvasSrc.includes("camera.subscribe(scheduleDraw)"), "TimelineCanvas must subscribe directly to TimelineCamera");
+    assert.ok(canvasSrc.includes("zoomChangedThisFrame"), "TimelineCanvas must detect per-frame zoom delta so zoom-to-pan syncs immediately at 0ms");
     assert.equal(timelineSrc.includes("data-frame-pixels"), false, "Timeline must not mutate dead data-frame-pixels attribute on zoom");
     assert.equal(assetDragSrc.includes("framePixels"), false, "useAssetDrag must read live pixels from TimelineCamera/layout, not removed dataset.framePixels");
     assert.ok(assetDragSrc.includes("readTimelineCamera(scroller)"), "useAssetDrag must read live pixels via TimelineCamera");
+    assert.ok(timelineSrc.includes("<PendingPlacementOverlays"), "Timeline must track live camera/scroll for pending download placement overlays via isolated subscriber");
+    assert.ok(itemGestureSrc.includes("if (submitted.length === 0) return;"), "useItemGesture must subscribe to TimelineCamera only while submitted pending ghosts exist");
     assert.equal(timelineSrc.includes("timelineOrigin + naturalWidth"), false, "Timeline tracks container must stay width: 100% (no DOM width reflow on zoom)");
     assert.ok(timelineSrc.includes("<TimelineHorizontalScrollbar"), "Timeline must mount virtual horizontal scrollbar");
     assert.ok(timelineSrc.includes("<TimelineZoomControls"), "Timeline must mount isolated toolbar zoom controls");
