@@ -161,6 +161,7 @@ export async function refresh() {
 export function startSession(): () => void {
   resetState();
   const events = new EventSource(apiUrl("events"));
+  let attached = false;
   events.addEventListener("change", (event: MessageEvent<string>) => {
     const change = JSON.parse(event.data) as CanvasStudioEvent;
     if (change.kind === "media" || change.kind === "media-library") { void refreshCatalog().catch(report); return; }
@@ -168,7 +169,26 @@ export function startSession(): () => void {
     const authored = change.nodes === "all" || Object.values(change.nodes).some(facets => facets.includes("document"));
     if (authored && pending === 0 && change.revision !== state.board?.revision) void refreshBoard().catch(report);
   });
-  events.addEventListener("ready", () => { if (!pending) void refreshBoard().catch(report); });
+  events.addEventListener("ready", () => {
+    if (state.notice?.problem) notify("");
+    if (!attached) {
+      attached = true;
+      // Single initial attach read after SSE subscription is live: avoids duplicate board fetches
+      // and guarantees no changes are missed between initial read and event subscription.
+      void refreshCatalog(true).catch(report);
+      void refreshBoard().catch(report);
+      return;
+    }
+    if (!pending) {
+      void refreshCatalog().catch(report);
+      void refreshBoard().catch(report);
+    }
+  });
+  events.addEventListener("error", () => {
+    if (!attached && state.board === undefined) {
+      notify(canvasT("session.hostUnavailable"), true);
+    }
+  });
   const close = () => {
     events.close();
     if (retryTimer !== undefined) {
@@ -177,9 +197,6 @@ export function startSession(): () => void {
     }
   };
   window.addEventListener("pagehide", close, { once: true });
-  // A Product Session reads the current Project Media files when it attaches.
-  void refreshCatalog(true).catch(report);
-  void refreshBoard().catch(report);
   return () => {
     window.removeEventListener("pagehide", close);
     close();
