@@ -20,8 +20,9 @@ import type {
   HtmlVideoEncoder,
 } from "@hypit/picture-program/video";
 import { HardwareGate } from "./hardware-gate.js";
-import { buildLocalH264EncoderArgs, computeH264TargetBitrate, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
-import { remuxAnnexBToMp4, renderHtmlVisualLocally } from "./render.js";
+import { buildLocalH264EncoderArgs, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
+import { renderHtmlVisualLocally } from "./render.js";
+import { encodeWebCodecsH264Chunk } from "./webcodecs-chunk.js";
 import { createHtmlSourceFrameIndexReader } from "./source-frames.js";
 import type { HtmlCaptureBackend, HtmlFrameCaptureWorker, LocalHtmlRenderOptions } from "./types.js";
 import { LocalWarmRenderWorker, type WarmLiveStage } from "./warm-worker.js";
@@ -856,33 +857,28 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       let usedColorimetry: PictureOutputColorimetry | undefined;
       let usedHardwareEncoder = true;
       try {
-        const token = randomUUID();
-        const exportStream = stage.registerExportStream(token, tmpH264, (progress) => {
-          options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
-        });
         try {
-          const summary = await worker.exportWebCodecs({
+          const { summary } = await encodeWebCodecsH264Chunk({
+            worker,
+            staged: stage,
             startFrame: slice.startFrame,
             endFrameExclusive: slice.startFrame + slice.frameCount,
             width,
             height,
-            fps,
-            bitrate: computeH264TargetBitrate(job.quality, width, height, fps),
-            gopFrames,
-            uploadChunkUrl: exportStream.uploadChunkUrl,
-            progressUrl: exportStream.progressUrl,
-          }, signal);
-          await exportStream.close();
-          signal.throwIfAborted();
-          if ((options?.slotIndex ?? 0) > 0 && this.#warmWorker.gpuInfo?.hardwareAccelerated === true && !summary.hardwareEncoder) {
-            throw new Error("Auxiliary WebCodecs encoder fell back to software.");
-          }
-          await remuxAnnexBToMp4({
-            h264Path: tmpH264,
-            destination: tmpMedia,
             frameRate: program.frameRate,
-            ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
+            quality: job.quality,
+            gopFrames,
+            destination: tmpMedia,
+            h264Path: tmpH264,
             ffmpegPath,
+            onProgress: (progress) => {
+              options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
+            },
+            validateSummary: (result) => {
+              if ((options?.slotIndex ?? 0) > 0 && this.#warmWorker.gpuInfo?.hardwareAccelerated === true && !result.hardwareEncoder) {
+                throw new Error("Auxiliary WebCodecs encoder fell back to software.");
+              }
+            },
             signal,
           });
           usedEncoder = "webcodecs";
@@ -890,8 +886,6 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
           usedColorimetry = summary.colorimetry;
           usedHardwareEncoder = summary.hardwareEncoder;
         } catch (error) {
-          exportStream.abort();
-          await unlink(tmpH264).catch(() => undefined);
           await unlink(tmpMedia).catch(() => undefined);
           if (signal.aborted || isAbortError(error) || (options?.slotIndex ?? 0) > 0) throw error;
           const probed = await probeLocalVideoEncoder(ffmpegPath);
@@ -906,8 +900,6 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
             usedHardwareEncoder = false;
             await encodeWithFfmpegFallback("libx264");
           }
-        } finally {
-          await unlink(tmpH264).catch(() => undefined);
         }
 
         const info = await stat(tmpMedia);
