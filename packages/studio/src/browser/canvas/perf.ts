@@ -138,6 +138,167 @@ const MIN_SCREEN_DOT_GAP = 12;
 const DOT_RADIUS_DEFAULT = 0.65;
 const DOT_RADIUS_FAR = 0.55;
 
+/** Maximum `majorScreen` tile period (< 48px since `minorScreen < 24px`). */
+export const CANVAS_DOT_GRID_OVERSCAN_PX = 48;
+
+/** Debounce window after the last zoom frame before syncing root `--canvas-counter-scale` for idle connector hitboxes. */
+export const CANVAS_COUNTER_SCALE_SETTLE_MS = 140;
+
+/** Active card elements that visibly read `--canvas-counter-scale` during live zoom gestures. */
+export const ACTIVE_COUNTER_SCALE_SELECTOR =
+  ".graph-object.selected, .graph-object[data-connection-receiving], .react-flow__node:hover > .graph-object";
+
+/**
+ * Compute GPU `translate3d` offset in `[-majorScreen, 0)` so a fixed `(0, 0)` pattern tile
+ * of period `majorScreen` aligns to the exact world-origin lattice `(panX, panY) mod majorScreen`.
+ */
+export function dotGridPanOffset(panX: number, panY: number, majorScreen: number): {
+  readonly tx: number;
+  readonly ty: number;
+} {
+  const mod = (value: number, period: number) => ((value % period) + period) % period;
+  const q = majorScreen / 4;
+  return {
+    tx: mod(panX - q, majorScreen) - majorScreen,
+    ty: mod(panY - q, majorScreen) - majorScreen,
+  };
+}
+
+const PANEL_GAP = 16;
+const PANEL_TOP_GAP = 44;
+const VIEWPORT_INSET = 12;
+const RAIL_INSET = 72;
+const SIDE_GAP = 20;
+const SIDE_WIDTH = 280;
+const SIDE_COMPOSER_GAP = 12;
+const MIN_BESIDE_COMPOSER = 360;
+
+export type NodeRect = readonly [
+  x: number, y: number, width: number, height: number,
+  viewportWidth: number, viewportHeight: number, dragging: boolean,
+];
+
+function solveSideGeometry(x: number, y: number, width: number, height: number, viewportWidth: number, viewportHeight: number) {
+  const leftRail = Math.min(RAIL_INSET, viewportWidth * 0.18);
+  const rightSpace = viewportWidth - (x + width) - SIDE_GAP - VIEWPORT_INSET;
+  const leftSpace = x - SIDE_GAP - leftRail;
+  const rightLeft = x + width + SIDE_GAP;
+  const leftRight = x - SIDE_GAP;
+  const composerWidthIfRight = rightLeft - SIDE_COMPOSER_GAP - leftRail;
+  const composerWidthIfLeft = viewportWidth - VIEWPORT_INSET - (leftRight + SIDE_COMPOSER_GAP);
+
+  let side: "right" | "left";
+  if (rightSpace >= SIDE_WIDTH && composerWidthIfRight >= MIN_BESIDE_COMPOSER) side = "right";
+  else if (leftSpace >= SIDE_WIDTH && composerWidthIfLeft >= MIN_BESIDE_COMPOSER) side = "left";
+  else side = rightSpace >= leftSpace ? "right" : "left";
+
+  const clampedWidth = Math.min(SIDE_WIDTH, Math.max(200, viewportWidth - leftRail - VIEWPORT_INSET));
+  const rawLeft = side === "right" ? x + width + SIDE_GAP : x - SIDE_GAP - clampedWidth;
+  const left = Math.min(Math.max(rawLeft, leftRail), viewportWidth - clampedWidth - VIEWPORT_INSET);
+  const minHeight = Math.min(220, Math.max(120, viewportHeight - 2 * VIEWPORT_INSET));
+  const top = Math.max(VIEWPORT_INSET, Math.min(y, viewportHeight - VIEWPORT_INSET - minHeight));
+  const maxHeight = Math.max(minHeight, Math.min(560, viewportHeight - top - VIEWPORT_INSET));
+  const composerSpace = side === "right"
+    ? left - SIDE_COMPOSER_GAP - leftRail
+    : viewportWidth - VIEWPORT_INSET - (left + clampedWidth + SIDE_COMPOSER_GAP);
+
+  return { side, left, top, width: clampedWidth, maxHeight, composerFitsBeside: composerSpace >= MIN_BESIDE_COMPOSER };
+}
+
+export type SolvedNodePanelLayout = {
+  readonly hidden: boolean;
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly maxHeight: number;
+  readonly translate: string;
+  readonly origin: string;
+};
+
+/** Pure placement solver for the anchored bottom Composer (`NodePanel`). */
+export function solveNodePanelLayout(
+  rect: NodeRect,
+  options: { readonly suspended: boolean; readonly expanded: boolean; readonly maxWidth: number; readonly sidePanelOpen: boolean },
+): SolvedNodePanelLayout {
+  const [x, y, width, height, viewportWidth, viewportHeight, dragging] = rect;
+  const { suspended, expanded, maxWidth, sidePanelOpen } = options;
+  const leftRail = Math.min(RAIL_INSET, viewportWidth * 0.18);
+  let minLeft = leftRail;
+  let maxRight = viewportWidth - VIEWPORT_INSET;
+  if (sidePanelOpen && !expanded) {
+    const sideGeom = solveSideGeometry(x, y, width, height, viewportWidth, viewportHeight);
+    if (sideGeom.composerFitsBeside) {
+      if (sideGeom.side === "right") maxRight = Math.min(maxRight, sideGeom.left - SIDE_COMPOSER_GAP);
+      else minLeft = Math.max(minLeft, sideGeom.left + sideGeom.width + SIDE_COMPOSER_GAP);
+    }
+  }
+
+  const panelWidth = Math.max(0, Math.min(maxWidth, maxRight - minLeft));
+  const below = viewportHeight - y - height - PANEL_GAP - VIEWPORT_INSET;
+  const above = y - PANEL_TOP_GAP - VIEWPORT_INSET;
+  const placeBelow = below >= 280 || below >= above;
+  const preferredHeight = Math.min(280, Math.max(0, viewportHeight - 2 * VIEWPORT_INSET));
+  const anchor = placeBelow
+    ? Math.max(VIEWPORT_INSET, Math.min(y + height + PANEL_GAP, viewportHeight - VIEWPORT_INSET - preferredHeight))
+    : Math.min(viewportHeight - VIEWPORT_INSET, Math.max(y - PANEL_TOP_GAP, VIEWPORT_INSET + preferredHeight));
+  const center = x + width / 2;
+  const left = Math.min(Math.max(center - panelWidth / 2, minLeft), Math.max(minLeft, maxRight - panelWidth));
+  const inView = width > 0 && height > 0 && x + width > 0 && x < viewportWidth && y + height > 0 && y < viewportHeight;
+  const hidden = suspended || dragging || (!expanded && !inView);
+  const expandedWidth = Math.max(0, Math.min(920, viewportWidth - 2 * leftRail));
+
+  if (expanded) {
+    return {
+      hidden,
+      left: (viewportWidth - expandedWidth) / 2,
+      top: viewportHeight / 2,
+      width: expandedWidth,
+      maxHeight: Math.max(0, viewportHeight - 4 * VIEWPORT_INSET),
+      translate: "0 -50%",
+      origin: "50% 50%",
+    };
+  }
+  return {
+    hidden,
+    left,
+    top: anchor,
+    width: panelWidth,
+    maxHeight: Math.max(0, Math.min(440, placeBelow ? viewportHeight - anchor - VIEWPORT_INSET : anchor - VIEWPORT_INSET)),
+    translate: placeBelow ? "0 0%" : "0 -100%",
+    origin: `${Math.max(0, Math.min(panelWidth, center - left))}px ${placeBelow ? "0%" : "100%"}`,
+  };
+}
+
+export type SolvedSidePanelLayout = {
+  readonly hidden: boolean;
+  readonly side: "left" | "right";
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly maxHeight: number;
+  readonly origin: string;
+};
+
+/** Pure placement solver for the side-anchored Node History Strip (`NodeSidePanel`). */
+export function solveSidePanelLayout(
+  rect: NodeRect,
+  options: { readonly suspended: boolean },
+): SolvedSidePanelLayout {
+  const [x, y, width, height, viewportWidth, viewportHeight, dragging] = rect;
+  const geom = solveSideGeometry(x, y, width, height, viewportWidth, viewportHeight);
+  const inView = width > 0 && height > 0 && x + width > 0 && x < viewportWidth && y + height > 0 && y < viewportHeight;
+  const hidden = options.suspended || dragging || !inView;
+  return {
+    hidden,
+    side: geom.side,
+    left: geom.left,
+    top: geom.top,
+    width: geom.width,
+    maxHeight: geom.maxHeight,
+    origin: geom.side === "right" ? "0% 0%" : "100% 0%",
+  };
+}
+
 /**
  * Perceptually calibrated dyadic 2-octave LOD step for the infinite dot grid.
  * Converges visible screen spacing into [12px, 24px) across all zoom levels (8%–800%),

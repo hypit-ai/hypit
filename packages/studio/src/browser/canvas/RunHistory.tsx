@@ -412,7 +412,7 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
   };
 
   return <motion.section className="node-history-strip" aria-label={t("history.generationHistory")}
-    style={{ transformOrigin: "var(--node-panel-origin)" }} {...sidePanelMotion(reduced, side)}>
+    {...sidePanelMotion(reduced, side)}>
     <header className="node-history-header">
       <div className="node-history-title">
         {activeRuns.length > 0 && <span className="history-live-dot" aria-hidden="true"/>}

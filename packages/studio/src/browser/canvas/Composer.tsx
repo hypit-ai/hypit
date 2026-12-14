@@ -462,7 +462,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
       if (!expanded || event.defaultPrevented || event.key !== "Escape") return;
       event.stopPropagation(); setExpanded(false);
     }}
-    style={{ transformOrigin: "var(--node-panel-origin)" }} {...popupMotion(reduced, .94)}>
+    {...popupMotion(reduced, .94)}>
     <div className="generation-composer-corner-actions">
       {layout.content.length > 0 && <IconButton label={expanded ? t("composer.collapseEditor") : t("composer.expandEditor")}
         aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={14}/> : <Maximize2 size={14}/>}</IconButton>}

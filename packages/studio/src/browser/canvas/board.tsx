@@ -566,6 +566,13 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     if (!area) return;
     let frame = 0;
     let next: Viewport | undefined;
+    let cachedRect: DOMRect | undefined;
+    const invalidateRect = () => { cachedRect = undefined; };
+    const getRect = () => (cachedRect ??= area.getBoundingClientRect());
+    const resizeObserver = typeof ResizeObserver !== "undefined" ? new ResizeObserver(invalidateRect) : undefined;
+    resizeObserver?.observe(area);
+    window.addEventListener("resize", invalidateRect, { passive: true });
+    window.addEventListener("scroll", invalidateRect, { capture: true, passive: true });
     const wheel = (event: WheelEvent) => {
       const target = event.target as Element;
       if (!target.closest(".react-flow__renderer")) return;
@@ -578,7 +585,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       if (connection.current || layoutGesture.current) return;
       const current = next ?? flow.current?.getViewport();
       if (!current) return;
-      const surface = area.getBoundingClientRect();
+      const surface = getRect();
       const dx = event.deltaX * (event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? surface.width : 1);
       const dy = event.deltaY * (event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? surface.height : 1);
       const pinchFactor = Math.exp(-Math.max(-45, Math.min(45, dy)) * 0.0065);
@@ -593,7 +600,13 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       });
     };
     area.addEventListener("wheel", wheel, { capture: true, passive: false });
-    return () => { area.removeEventListener("wheel", wheel, { capture: true }); cancelAnimationFrame(frame); };
+    return () => {
+      area.removeEventListener("wheel", wheel, { capture: true });
+      window.removeEventListener("resize", invalidateRect);
+      window.removeEventListener("scroll", invalidateRect, { capture: true });
+      resizeObserver?.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, []);
   useEffect(() => () => receiving.current.cancel(), []);
 

@@ -1,77 +1,100 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useStore } from "@xyflow/react";
-import { motion, useIsPresent, useReducedMotion, type MotionStyle } from "motion/react";
+import { useStore, useStoreApi } from "@xyflow/react";
+import { motion, useIsPresent, useReducedMotion } from "motion/react";
 import { outEase } from "./motion.js";
+import { solveNodePanelLayout, solveSidePanelLayout, type NodeRect } from "./perf.js";
+
+export { solveNodePanelLayout, solveSidePanelLayout, type NodeRect };
 
 const panelVisibility = { visible: { opacity: 1 }, hidden: { opacity: 0 } };
-type PanelPlacement = MotionStyle & { "--node-panel-origin": string };
 
-const PANEL_GAP = 16;
-const PANEL_TOP_GAP = 44;
-const VIEWPORT_INSET = 12;
-const RAIL_INSET = 72;
-const SIDE_GAP = 20;
-const SIDE_WIDTH = 280;
-const SIDE_COMPOSER_GAP = 12;
-const MIN_BESIDE_COMPOSER = 360;
+type FlowStoreSlice = {
+  readonly nodeLookup: Map<string, {
+    readonly internals: { readonly positionAbsolute: { readonly x: number; readonly y: number } };
+    readonly measured: { readonly width?: number; readonly height?: number };
+    readonly width?: number;
+    readonly height?: number;
+    readonly dragging?: boolean;
+  }>;
+  readonly transform: readonly [number, number, number];
+  readonly width: number;
+  readonly height: number;
+};
 
-type NodeRect = readonly [
-  x: number, y: number, width: number, height: number,
-  viewportWidth: number, viewportHeight: number, dragging: boolean,
-];
-
-function useNodeRect(nodeId: string): NodeRect {
-  return useStore(state => {
-    const node = state.nodeLookup.get(nodeId), [panX, panY, zoom] = state.transform;
-    return [
-      (node?.internals.positionAbsolute.x ?? 0) * zoom + panX,
-      (node?.internals.positionAbsolute.y ?? 0) * zoom + panY,
-      (node?.measured.width ?? node?.width ?? 0) * zoom,
-      (node?.measured.height ?? node?.height ?? 0) * zoom,
-      state.width, state.height, node?.dragging ?? false,
-    ] as const;
-  }, (before, after) => before.every((value, index) => value === after[index]));
+function readNodeRect(state: FlowStoreSlice, nodeId: string): NodeRect {
+  const node = state.nodeLookup.get(nodeId);
+  const [panX, panY, zoom] = state.transform;
+  return [
+    (node?.internals.positionAbsolute.x ?? 0) * zoom + panX,
+    (node?.internals.positionAbsolute.y ?? 0) * zoom + panY,
+    (node?.measured.width ?? node?.width ?? 0) * zoom,
+    (node?.measured.height ?? node?.height ?? 0) * zoom,
+    state.width,
+    state.height,
+    node?.dragging ?? false,
+  ] as const;
 }
 
-/**
- * Shared placement solver so the bottom Composer (NodePanel) and the side History Strip (NodeSidePanel)
- * can remain open simultaneously beside the same node without overlapping.
- */
-function solveSideGeometry(x: number, y: number, width: number, height: number, viewportWidth: number, viewportHeight: number) {
-  const leftRail = Math.min(RAIL_INSET, viewportWidth * 0.18);
-  const rightSpace = viewportWidth - (x + width) - SIDE_GAP - VIEWPORT_INSET;
-  const leftSpace = x - SIDE_GAP - leftRail;
-  const rightLeft = x + width + SIDE_GAP;
-  const leftRight = x - SIDE_GAP;
-  const composerWidthIfRight = rightLeft - SIDE_COMPOSER_GAP - leftRail;
-  const composerWidthIfLeft = viewportWidth - VIEWPORT_INSET - (leftRight + SIDE_COMPOSER_GAP);
-
-  let side: "right" | "left";
-  if (rightSpace >= SIDE_WIDTH && composerWidthIfRight >= MIN_BESIDE_COMPOSER) side = "right";
-  else if (leftSpace >= SIDE_WIDTH && composerWidthIfLeft >= MIN_BESIDE_COMPOSER) side = "left";
-  else side = rightSpace >= leftSpace ? "right" : "left";
-
-  const clampedWidth = Math.min(SIDE_WIDTH, Math.max(200, viewportWidth - leftRail - VIEWPORT_INSET));
-  const rawLeft = side === "right" ? x + width + SIDE_GAP : x - SIDE_GAP - clampedWidth;
-  const left = Math.min(Math.max(rawLeft, leftRail), viewportWidth - clampedWidth - VIEWPORT_INSET);
-  const minHeight = Math.min(220, Math.max(120, viewportHeight - 2 * VIEWPORT_INSET));
-  const top = Math.max(VIEWPORT_INSET, Math.min(y, viewportHeight - VIEWPORT_INSET - minHeight));
-  const maxHeight = Math.max(minHeight, Math.min(560, viewportHeight - top - VIEWPORT_INSET));
-  const composerSpace = side === "right"
-    ? left - SIDE_COMPOSER_GAP - leftRail
-    : viewportWidth - VIEWPORT_INSET - (left + clampedWidth + SIDE_COMPOSER_GAP);
-
-  return { side, left, top, width: clampedWidth, maxHeight, composerFitsBeside: composerSpace >= MIN_BESIDE_COMPOSER };
+function sameNodeRect(before: NodeRect | undefined, after: NodeRect): boolean {
+  if (before === undefined) return false;
+  for (let i = 0; i < after.length; i += 1) {
+    if (before[i] !== after[i]) return false;
+  }
+  return true;
 }
+
+type AppliedPanelStyle = {
+  transform: string;
+  width: string;
+  maxHeight: string;
+  translate: string;
+  origin: string;
+};
+
+function applyPanelStyle(
+  element: HTMLElement,
+  prev: AppliedPanelStyle,
+  next: { readonly left: number; readonly top: number; readonly width: number; readonly maxHeight: number; readonly translate?: string; readonly origin: string },
+) {
+  const transform = `translate3d(${next.left}px, ${next.top}px, 0)`;
+  const width = `${next.width}px`;
+  const maxHeight = `${next.maxHeight}px`;
+  const translate = next.translate ?? "";
+  if (prev.transform !== transform) { prev.transform = transform; element.style.transform = transform; }
+  if (prev.width !== width) { prev.width = width; element.style.width = width; }
+  if (prev.maxHeight !== maxHeight) { prev.maxHeight = maxHeight; element.style.maxHeight = maxHeight; }
+  if (prev.translate !== translate) {
+    prev.translate = translate;
+    if (translate) element.style.translate = translate;
+    else element.style.removeProperty("translate");
+  }
+  if (prev.origin !== next.origin) {
+    prev.origin = next.origin;
+    const child = element.firstElementChild as HTMLElement | null;
+    if (child) child.style.transformOrigin = next.origin;
+  }
+}
+
+const rendererOf = (state: { domNode: HTMLDivElement | null }) => state.domNode?.querySelector(".react-flow__renderer");
 
 export function NodePanel({ nodeId, suspended, expanded, maxWidth = 680, sidePanelOpen = false, children }: {
   nodeId: string; suspended: boolean; expanded: boolean; maxWidth?: number; sidePanelOpen?: boolean; children: ReactNode;
 }) {
   const present = useIsPresent();
   const reduced = useReducedMotion();
+  const store = useStoreApi();
+  const container = useStore(rendererOf);
+  const panelRef = useRef<HTMLDivElement>(null);
   const [concealing, setConcealing] = useState(false);
   const [morphing, setMorphing] = useState(false);
+  const [hidden, setHidden] = useState(() =>
+    solveNodePanelLayout(readNodeRect(store.getState(), nodeId), { suspended, expanded, maxWidth, sidePanelOpen }).hidden,
+  );
+  const positionedRef = useRef(false);
+  const lastPanelElRef = useRef<HTMLDivElement | null>(null);
+  const appliedRef = useRef<AppliedPanelStyle>({ transform: "", width: "", maxHeight: "", translate: "", origin: "" });
+
   const prevExpanded = useRef(expanded);
   useEffect(() => {
     if (prevExpanded.current === expanded) return;
@@ -80,59 +103,48 @@ export function NodePanel({ nodeId, suspended, expanded, maxWidth = 680, sidePan
     const timer = window.setTimeout(() => setMorphing(false), 220);
     return () => window.clearTimeout(timer);
   }, [expanded]);
-  const container = useStore(state => state.domNode?.querySelector(".react-flow__renderer"));
-  const [x, y, width, height, viewportWidth, viewportHeight, dragging] = useNodeRect(nodeId);
 
-  const leftRail = Math.min(RAIL_INSET, viewportWidth * 0.18);
-  let minLeft = leftRail;
-  let maxRight = viewportWidth - VIEWPORT_INSET;
-  if (sidePanelOpen && !expanded) {
-    const sideGeom = solveSideGeometry(x, y, width, height, viewportWidth, viewportHeight);
-    if (sideGeom.composerFitsBeside) {
-      if (sideGeom.side === "right") maxRight = Math.min(maxRight, sideGeom.left - SIDE_COMPOSER_GAP);
-      else minLeft = Math.max(minLeft, sideGeom.left + sideGeom.width + SIDE_COMPOSER_GAP);
-    }
-  }
-
-  const panelWidth = Math.max(0, Math.min(maxWidth, maxRight - minLeft));
-  const below = viewportHeight - y - height - PANEL_GAP - VIEWPORT_INSET;
-  const above = y - PANEL_TOP_GAP - VIEWPORT_INSET;
-  const placeBelow = below >= 280 || below >= above;
-  const preferredHeight = Math.min(280, Math.max(0, viewportHeight - 2 * VIEWPORT_INSET));
-  const anchor = placeBelow
-    ? Math.max(VIEWPORT_INSET, Math.min(y + height + PANEL_GAP, viewportHeight - VIEWPORT_INSET - preferredHeight))
-    : Math.min(viewportHeight - VIEWPORT_INSET, Math.max(y - PANEL_TOP_GAP, VIEWPORT_INSET + preferredHeight));
-  const center = x + width / 2;
-  const left = Math.min(Math.max(center - panelWidth / 2, minLeft), Math.max(minLeft, maxRight - panelWidth));
-  const inView = width > 0 && height > 0 && x + width > 0 && x < viewportWidth && y + height > 0 && y < viewportHeight;
-  const hidden = suspended || dragging || (!expanded && !inView);
   const parked = hidden || concealing;
   const interactive = present && !parked;
-  const expandedWidth = Math.max(0, Math.min(920, viewportWidth - 2 * leftRail));
-  const placement: PanelPlacement = expanded ? {
-    left: (viewportWidth - expandedWidth) / 2, top: viewportHeight / 2, width: expandedWidth,
-    maxHeight: Math.max(0, viewportHeight - 4 * VIEWPORT_INSET), translate: "0 -50%", "--node-panel-origin": "50% 50%",
-  } : {
-    left, top: anchor, width: panelWidth,
-    maxHeight: Math.max(0, Math.min(440, placeBelow ? viewportHeight - anchor - VIEWPORT_INSET : anchor - VIEWPORT_INSET)),
-    translate: placeBelow ? "0 0%" : "0 -100%",
-    "--node-panel-origin": `${Math.max(0, Math.min(panelWidth, center - left))}px ${placeBelow ? "0%" : "100%"}`,
-  };
+  const stateRef = useRef({ present, concealing, suspended, expanded, maxWidth, sidePanelOpen });
+  stateRef.current = { present, concealing, suspended, expanded, maxWidth, sidePanelOpen };
 
-  const lastPlacement = useRef<PanelPlacement>(undefined);
   useLayoutEffect(() => {
-    if (hidden && lastPlacement.current) setConcealing(true);
+    if (hidden && positionedRef.current) setConcealing(true);
   }, [hidden]);
+
   useLayoutEffect(() => {
-    if (interactive) lastPlacement.current = placement;
-  });
+    const panel = panelRef.current;
+    if (!panel) return;
+    if (lastPanelElRef.current !== panel) {
+      lastPanelElRef.current = panel;
+      positionedRef.current = false;
+      appliedRef.current = { transform: "", width: "", maxHeight: "", translate: "", origin: "" };
+    }
+    let lastRect: NodeRect | undefined;
+    const sync = (state: FlowStoreSlice, force: boolean) => {
+      const rect = readNodeRect(state, nodeId);
+      if (!force && sameNodeRect(lastRect, rect)) return;
+      lastRect = rect;
+      const opts = stateRef.current;
+      const layout = solveNodePanelLayout(rect, opts);
+      setHidden(prev => prev === layout.hidden ? prev : layout.hidden);
+      const canMove = opts.present && !layout.hidden && !opts.concealing;
+      if (canMove || !positionedRef.current) {
+        applyPanelStyle(panel, appliedRef.current, layout);
+        positionedRef.current = true;
+      }
+    };
+    sync(store.getState(), true);
+    return store.subscribe(state => sync(state, false));
+  }, [store, nodeId, container, suspended, expanded, maxWidth, sidePanelOpen, present, concealing]);
+
   if (!container) return null;
-  return createPortal(<motion.div className={`graph-node-panel nodrag nopan nowheel${morphing ? " is-morphing" : ""}`} initial={false}
+  return createPortal(<motion.div ref={panelRef} className={`graph-node-panel nodrag nopan nowheel${morphing ? " is-morphing" : ""}`} initial={false}
     animate={parked ? "hidden" : "visible"} variants={panelVisibility}
     transition={{ duration: reduced ? 0 : 0.14, ease: outEase }}
     onAnimationComplete={state => { if (state === "hidden") setConcealing(false); }}
-    aria-hidden={!interactive} inert={!interactive}
-    style={interactive ? placement : lastPlacement.current ?? placement}>
+    aria-hidden={!interactive} inert={!interactive}>
     {children}
   </motion.div>, container);
 }
@@ -149,38 +161,61 @@ export function NodeSidePanel({ nodeId, suspended, children }: {
 }) {
   const present = useIsPresent();
   const reduced = useReducedMotion();
+  const store = useStoreApi();
+  const container = useStore(rendererOf);
+  const panelRef = useRef<HTMLDivElement>(null);
   const [concealing, setConcealing] = useState(false);
-  const container = useStore(state => state.domNode?.querySelector(".react-flow__renderer"));
-  const [x, y, width, height, viewportWidth, viewportHeight, dragging] = useNodeRect(nodeId);
-
-  const geom = solveSideGeometry(x, y, width, height, viewportWidth, viewportHeight);
-  const inView = width > 0 && height > 0 && x + width > 0 && x < viewportWidth && y + height > 0 && y < viewportHeight;
-  const hidden = suspended || dragging || !inView;
-  const parked = hidden || concealing;
-  const interactive = present && !parked;
-
-  const placement: PanelPlacement = {
-    left: geom.left,
-    top: geom.top,
-    width: geom.width,
-    maxHeight: geom.maxHeight,
-    "--node-panel-origin": geom.side === "right" ? "0% 0%" : "100% 0%",
-  };
-
-  const lastPlacement = useRef<PanelPlacement>(undefined);
-  useLayoutEffect(() => {
-    if (hidden && lastPlacement.current) setConcealing(true);
-  }, [hidden]);
-  useLayoutEffect(() => {
-    if (interactive) lastPlacement.current = placement;
+  const [view, setView] = useState<{ readonly hidden: boolean; readonly side: "left" | "right" }>(() => {
+    const initial = solveSidePanelLayout(readNodeRect(store.getState(), nodeId), { suspended });
+    return { hidden: initial.hidden, side: initial.side };
   });
+  const positionedRef = useRef(false);
+  const lastPanelElRef = useRef<HTMLDivElement | null>(null);
+  const appliedRef = useRef<AppliedPanelStyle>({ transform: "", width: "", maxHeight: "", translate: "", origin: "" });
+
+  const parked = view.hidden || concealing;
+  const interactive = present && !parked;
+  const stateRef = useRef({ present, concealing, suspended });
+  stateRef.current = { present, concealing, suspended };
+
+  useLayoutEffect(() => {
+    if (view.hidden && positionedRef.current) setConcealing(true);
+  }, [view.hidden]);
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    if (lastPanelElRef.current !== panel) {
+      lastPanelElRef.current = panel;
+      positionedRef.current = false;
+      appliedRef.current = { transform: "", width: "", maxHeight: "", translate: "", origin: "" };
+    }
+    let lastRect: NodeRect | undefined;
+    const sync = (state: FlowStoreSlice, force: boolean) => {
+      const rect = readNodeRect(state, nodeId);
+      if (!force && sameNodeRect(lastRect, rect)) return;
+      lastRect = rect;
+      const opts = stateRef.current;
+      const layout = solveSidePanelLayout(rect, opts);
+      setView(prev => prev.hidden === layout.hidden && prev.side === layout.side
+        ? prev
+        : { hidden: layout.hidden, side: layout.side });
+      const canMove = opts.present && !layout.hidden && !opts.concealing;
+      if (canMove || !positionedRef.current) {
+        applyPanelStyle(panel, appliedRef.current, layout);
+        positionedRef.current = true;
+      }
+    };
+    sync(store.getState(), true);
+    return store.subscribe(state => sync(state, false));
+  }, [store, nodeId, container, suspended, present, concealing]);
+
   if (!container) return null;
-  return createPortal(<motion.div className="graph-node-side-panel nodrag nopan nowheel" initial={false}
+  return createPortal(<motion.div ref={panelRef} className="graph-node-side-panel nodrag nopan nowheel" initial={false}
     animate={parked ? "hidden" : "visible"} variants={panelVisibility}
     transition={{ duration: reduced ? 0 : 0.14, ease: outEase }}
     onAnimationComplete={state => { if (state === "hidden") setConcealing(false); }}
-    aria-hidden={!interactive} inert={!interactive}
-    style={interactive ? placement : lastPlacement.current ?? placement}>
-    <SidePanelSideContext.Provider value={geom.side}>{children}</SidePanelSideContext.Provider>
+    aria-hidden={!interactive} inert={!interactive}>
+    <SidePanelSideContext.Provider value={view.side}>{children}</SidePanelSideContext.Provider>
   </motion.div>, container);
 }
