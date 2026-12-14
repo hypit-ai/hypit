@@ -1,7 +1,12 @@
 import type { CanvasBinding, CanvasCommand, CanvasDocument, CanvasNode, CanvasSource, CanvasValue } from "@hypit/canvas";
 import type { JsonValue } from "@hypit/execution";
 import { evaluateModelFields, type EffectiveModelField } from "@hypit/execution/model";
-import type { Connection } from "@xyflow/react";
+export type CanvasConnection = {
+  readonly source: string;
+  readonly target: string;
+  readonly sourceHandle?: string | null;
+  readonly targetHandle?: string | null;
+};
 import type { CanvasModel, CanvasStudioCatalog } from "@hypit/canvas/session/protocol";
 import { resolveModelLayout } from "./modelLayout.js";
 import { cardSize } from "./placement.js";
@@ -183,7 +188,7 @@ export function inputCommand(node: string, input: string, binding?: CanvasBindin
   return binding === undefined ? { kind: "input.clear", node, input } : { kind: "input.set", node, input, binding };
 }
 
-type Link = Pick<Connection, "source" | "target"> & Partial<Pick<Connection, "sourceHandle" | "targetHandle">>;
+type Link = Pick<CanvasConnection, "source" | "target"> & Partial<Pick<CanvasConnection, "sourceHandle" | "targetHandle">>;
 
 export function literalInputs(node: Recipe): Readonly<Record<string, JsonValue | undefined>> {
   const out: Record<string, JsonValue | undefined> = {};

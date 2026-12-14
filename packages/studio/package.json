@@ -41,7 +41,6 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.0.0",
-    "@xyflow/react": "12.11.1",
     "lucide-react": "^0.468.0",
     "motion": "^12.23.0",
     "react": "^19.2.0",

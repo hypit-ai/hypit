@@ -1,14 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Menu } from '@base-ui/react/menu';
-import { useStore } from '@xyflow/react';
 import { Check } from 'lucide-react';
+import { useCanvasCamera } from './canvas-camera.js';
 import { maxZoom, minZoom } from './viewport.js';
 
 export type ZoomCommand = { id: string; label: string; shortcut?: string; disabled?: boolean; separatorBefore?: boolean; run(): void };
 
 const minPercent = Math.round(minZoom * 100), maxPercent = Math.round(maxZoom * 100);
-
-const zoomPercentOf = (state: { transform: [number, number, number] }) => Math.round(state.transform[2] * 100);
 
 /** The zoom percentage. Opening it turns the percentage into a field that takes 8–800 and shows the zoom commands above. */
 export function ZoomControl({ label, commands, onZoomTo, snap }: {
@@ -17,7 +15,12 @@ export function ZoomControl({ label, commands, onZoomTo, snap }: {
   onZoomTo(percent: number): void;
   snap: { label: string; checked: boolean; onCheckedChange(checked: boolean): void };
 }) {
-  const percent = useStore(zoomPercentOf);
+  const camera = useCanvasCamera();
+  const percent = useSyncExternalStore(
+    listener => camera.subscribeZoomPercent(listener),
+    () => camera.getZoomPercent(),
+    () => 100,
+  );
   const [open, setOpen] = useState(false), [draft, setDraft] = useState(''), edited = useRef(false);
   const input = useRef<HTMLInputElement>(null), trigger = useRef<HTMLButtonElement>(null);
   // A committed value shows until the viewport reaches it, or for 400ms at most.
