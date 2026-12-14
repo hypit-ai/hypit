@@ -17,6 +17,7 @@ import {
   snapNeighbor,
   snapTimelineEdges,
   TIMELINE_ORIGIN,
+  TIMELINE_RULER_HEIGHT,
   TIMELINE_START_PADDING,
   timelineItemLabel,
   type NeighborSnap,
@@ -24,8 +25,11 @@ import {
   type TimelineSnap,
 } from "./geometry.js";
 import {
-  canPlaceInTimelineGap,
   locateTimelineDropInViewport,
+  resolveNearestValidZoneGap,
+  resolveTimelineDropTarget,
+  trackHasRoom,
+  type ResolvedTimelineDropTarget,
   type TimelineDropEdge,
   type TimelineHit,
 } from "./hit-test.js";
@@ -272,22 +276,22 @@ export function createItemMoveSession(input: {
       const followAnchorTrack = fromPending && !movedVertically;
       const location = locateTimelineDropInViewport(tracks, localX, localY, clientWidth, clientHeight, scrollTop, edge);
       edge = location.edge;
-      const lane = !movedVertically
+      const directTrack = !movedVertically
         ? anchorTrack
         : location.track === undefined ? undefined : index.tracks.get(location.track);
-      const before = location.gap?.before;
-      const target: ItemDropIntent["target"] | undefined = movedVertically && location.gap !== undefined
-        ? { kind: "gap", ...(before === undefined ? {} : { before }) }
-        : lane === undefined ? undefined : { kind: "track", track: lane.id };
-      const sameTrack = lane?.id === anchorTrack.id;
+      const directGap = movedVertically ? location.gap : undefined;
       const anchorLaneKinds = new Set(anchorLaneItems.map(item => item.kind));
       const anchorHasTransitions = anchorLaneItems.some(item =>
         index.cutsByItem.get(item.id)?.some(cut => cut.kind === "transition") === true);
       const allowsGap = anchorTrack.kind === "picture" || anchorTrack.kind === "audio" || anchorTrack.kind === "signal";
       const anchorMedium: "picture" | "audio" = anchorTrack.kind === "audio" ? "audio" : "picture";
+      const gapOptions = {
+        adjust: anchorItem.kind === "adjust",
+        hasTransitionEndpoints: anchorHasTransitions,
+      };
       const compatibleTargetTrack = (candidate: NleTimelineSceneTrack): boolean => {
-        if (candidate.locked || isTimelineBracketRowKind(candidate.kind)) return false;
-        if (sameTrack) return true;
+        if (isTimelineBracketRowKind(candidate.kind)) return false;
+        if (candidate.id === anchorTrack.id) return true;
         if (anchorTrack.kind === "camera") return false;
         if (anchorTrack.kind === "rig") return candidate.kind === "rig";
         if (anchorTrack.kind === "audio") return candidate.kind === "audio";
@@ -298,57 +302,106 @@ export function createItemMoveSession(input: {
         if (candidate.inSpace === true && anchorHasTransitions) return false;
         return candidate.items.every(other => ids.has(other.id) || other.kind === itemKind);
       };
-      const valid = location.inside && target !== undefined && (
-        target.kind === "gap"
-          ? allowsGap && location.gap !== undefined && canPlaceInTimelineGap(tracks, index, location.gap, anchorMedium, {
-              adjust: anchorItem.kind === "adjust",
-              hasTransitionEndpoints: anchorHasTransitions,
-            })
-          : lane !== undefined && compatibleTargetTrack(lane)
-      );
-      const raw = Math.max(minimum, studioGridPosition(pointerDeltaFrames, scene.editRate, frameGrid && !altKey));
-      const destination = snap && !altKey && valid && (raw !== 0 || target.kind !== "gap")
-        ? (target.kind === "track" ? `track:${target.track}` : `gap:${target.before ?? ""}`)
-        : undefined;
-      if (destination !== snapDestination) {
-        heldNeighbor = undefined;
-        heldSnap = undefined;
-        snapDestination = destination;
-      }
-      const snapDelta = (value: TimelineSnap) => value.frame - movingEdges[value.movingEdge]!;
-      if (destination !== undefined) {
-        const generalSnap = () => snapTimelineEdges(movingEdges.map(value => value + pointerDeltaFrames), frame, index.boundaries, pixels, {
-          excluding: ids,
-          held: heldSnap,
-          allows: value => snapDelta(value) >= minimum,
-        });
-        const general = heldSnap === undefined ? undefined : generalSnap();
-        const retained = general !== undefined && general.frame === heldSnap?.frame && general.movingEdge === heldSnap.movingEdge;
-        heldNeighbor = !fromPending && !retained && target?.kind === "track" && lane
-          ? snapNeighbor(anchorLaneItems, index.rows.get(lane.id)!.clips, ids, pointerDeltaFrames, minimum, pixels, heldNeighbor)
-          : undefined;
-        heldSnap = heldNeighbor === undefined ? (general ?? generalSnap()) : undefined;
-      }
-      let displacement = heldNeighbor?.delta ?? (heldSnap === undefined ? raw : snapDelta(heldSnap));
-      const snapFrame = heldNeighbor?.frame ?? heldSnap?.frame;
-      const delta = heldNeighbor !== undefined
-        ? subtractExactTemporalValues(editTime(heldNeighbor.frame), (() => {
-            const moving = anchorLaneItems.find(value => value.id === heldNeighbor!.alignment.item)!;
-            return heldNeighbor.alignment.edge === "start" ? moving.start : moving.end;
-          })())
-        : heldSnap !== undefined
-          ? subtractExactTemporalValues(editTime(heldSnap.frame), editTime(movingEdges[heldSnap.movingEdge]!))
-          : displacement === minimum
-            ? subtractExactTemporalValues(editTime(0), editTime(-minimum))
-            : studioPositionTime(displacement, scene.editRate);
-      displacement = studioFramePosition(delta, scene.editRate);
 
-      const intent: ItemDropIntent | undefined = valid
+      const raw = Math.max(minimum, studioGridPosition(pointerDeltaFrames, scene.editRate, frameGrid && !altKey));
+      const pointerContentY = Math.max(TIMELINE_RULER_HEIGHT, localY) + scrollTop;
+      const laneHasRoomAt = (candidate: NleTimelineSceneTrack, disp: number) =>
+        anchorLaneItems.every(moving => trackHasRoom(candidate, startOf(moving) + disp, moving.durationFrames, ids));
+      const snapDelta = (value: TimelineSnap) => value.frame - movingEdges[value.movingEdge]!;
+      const tentativeSnap = snap && !altKey
+        ? snapTimelineEdges(movingEdges.map(value => value + pointerDeltaFrames), frame, index.boundaries, pixels, {
+            excluding: ids,
+            held: heldSnap,
+            allows: value => snapDelta(value) >= minimum,
+          })
+        : undefined;
+      const tentativeNeighbor = !fromPending && snap && !altKey
+        && directTrack !== undefined && !directTrack.locked && compatibleTargetTrack(directTrack)
+        ? snapNeighbor(anchorLaneItems, index.rows.get(directTrack.id)!.clips, ids, pointerDeltaFrames, minimum, pixels, heldNeighbor)
+        : undefined;
+      const tentativeDisp = tentativeNeighbor?.delta ?? (tentativeSnap === undefined ? raw : snapDelta(tentativeSnap));
+
+      let resolved: ResolvedTimelineDropTarget | undefined = location.inside
+        ? resolveTimelineDropTarget({
+            tracks,
+            index,
+            pointerContentY,
+            medium: anchorMedium,
+            directTrack,
+            directGap,
+            isCompatible: compatibleTargetTrack,
+            canPlaceOnTrack: candidate => laneHasRoomAt(candidate, tentativeDisp),
+            allowFallback: anchorTrack.kind !== "camera",
+            allowFallbackGap: allowsGap,
+            gapOptions,
+          })
+        : undefined;
+
+      const computeDestinationSnap = (current: ResolvedTimelineDropTarget | undefined) => {
+        const currentTarget = current?.target;
+        const currentLane = current?.track;
+        const destination = snap && !altKey && currentTarget !== undefined && (raw !== 0 || currentTarget.kind !== "gap")
+          ? (currentTarget.kind === "track" ? `track:${currentTarget.track}` : `gap:${currentTarget.before ?? ""}`)
+          : undefined;
+        if (destination !== snapDestination) {
+          heldNeighbor = undefined;
+          heldSnap = undefined;
+          snapDestination = destination;
+        }
+        if (destination !== undefined) {
+          const generalSnap = () => snapTimelineEdges(movingEdges.map(value => value + pointerDeltaFrames), frame, index.boundaries, pixels, {
+            excluding: ids,
+            held: heldSnap,
+            allows: value => snapDelta(value) >= minimum,
+          });
+          const general = heldSnap === undefined ? undefined : generalSnap();
+          const retained = general !== undefined && general.frame === heldSnap?.frame && general.movingEdge === heldSnap.movingEdge;
+          heldNeighbor = !fromPending && !retained && currentTarget?.kind === "track" && currentLane
+            ? snapNeighbor(anchorLaneItems, index.rows.get(currentLane.id)!.clips, ids, pointerDeltaFrames, minimum, pixels, heldNeighbor)
+            : undefined;
+          heldSnap = heldNeighbor === undefined ? (general ?? generalSnap()) : undefined;
+        }
+        const nextDisp = heldNeighbor?.delta ?? (heldSnap === undefined ? raw : snapDelta(heldSnap));
+        const nextDelta = heldNeighbor !== undefined
+          ? subtractExactTemporalValues(editTime(heldNeighbor.frame), (() => {
+              const moving = anchorLaneItems.find(value => value.id === heldNeighbor!.alignment.item)!;
+              return heldNeighbor.alignment.edge === "start" ? moving.start : moving.end;
+            })())
+          : heldSnap !== undefined
+            ? subtractExactTemporalValues(editTime(heldSnap.frame), editTime(movingEdges[heldSnap.movingEdge]!))
+            : nextDisp === minimum
+              ? subtractExactTemporalValues(editTime(0), editTime(-minimum))
+              : studioPositionTime(nextDisp, scene.editRate);
+        return {
+          delta: nextDelta,
+          displacement: studioFramePosition(nextDelta, scene.editRate),
+          snapFrame: heldNeighbor?.frame ?? heldSnap?.frame,
+        };
+      };
+
+      let snapped = computeDestinationSnap(resolved);
+      if (resolved?.source === "direct-track" && resolved.track !== undefined && !laneHasRoomAt(resolved.track, snapped.displacement)) {
+        resolved = allowsGap
+          ? {
+              target: resolveNearestValidZoneGap(tracks, index, pointerContentY, anchorMedium, gapOptions),
+              source: "insert-gap",
+            }
+          : undefined;
+        snapped = computeDestinationSnap(resolved);
+      }
+
+      const { delta, displacement, snapFrame } = snapped;
+      const intentTarget: ItemDropIntent["target"] | undefined = resolved === undefined
+        ? undefined
+        : resolved.target.kind === "track"
+          ? { kind: "track", track: resolved.target.track }
+          : { kind: "gap", ...(resolved.target.before === undefined ? {} : { before: resolved.target.before }) };
+      const intent: ItemDropIntent | undefined = intentTarget !== undefined
         ? {
             anchor: anchorItem.id,
             items: seeds,
             delta,
-            target,
+            target: intentTarget,
             ...(heldNeighbor === undefined ? {} : { alignment: heldNeighbor.alignment }),
           }
         : undefined;

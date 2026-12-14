@@ -1,5 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { MotionConfig } from "motion/react";
+import type { ApplicationPreviewQuality, ApplicationPreviewTransport } from "../api.js";
 import { Studio } from "./Studio.js";
 import { createNleSessionClient, NleClientContext } from "./api.js";
 import { syncActiveLocale, useLocale } from "../shared/i18n.js";
@@ -30,6 +31,10 @@ export type NleWorkspaceProps = {
   /** Host-owned background segment prerender setting synchronized via ApplicationHost settings. */
   readonly prerenderEnabled?: boolean;
   readonly onSetPrerender?: (enabled: boolean) => void;
+  readonly previewQuality?: ApplicationPreviewQuality;
+  readonly onSetPreviewQuality?: (quality: ApplicationPreviewQuality) => void;
+  readonly previewTransport?: ApplicationPreviewTransport;
+  readonly onSetPreviewTransport?: (transport: ApplicationPreviewTransport) => void;
   /** Whether this keep-alive workspace pane is currently active/visible. */
   readonly active?: boolean;
 };
@@ -46,6 +51,10 @@ export function NleWorkspace({
   localFilesystem = false,
   prerenderEnabled = true,
   onSetPrerender,
+  previewQuality = "auto",
+  onSetPreviewQuality,
+  previewTransport = "realtime",
+  onSetPreviewTransport,
   active = true,
 }: NleWorkspaceProps) {
   const contextLocale = useLocale();
@@ -78,6 +87,10 @@ export function NleWorkspace({
             localFilesystem={localFilesystem}
             prerenderEnabled={prerenderEnabled}
             {...(onSetPrerender === undefined ? {} : { onSetPrerender })}
+            previewQuality={previewQuality}
+            {...(onSetPreviewQuality === undefined ? {} : { onSetPreviewQuality })}
+            previewTransport={previewTransport}
+            {...(onSetPreviewTransport === undefined ? {} : { onSetPreviewTransport })}
             projectId={projectId}
             {...(onModeChange === undefined ? {} : { onModeChange })}
             {...(onSessionExpired === undefined ? {} : { onSessionExpired })}

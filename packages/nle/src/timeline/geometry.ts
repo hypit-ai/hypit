@@ -40,17 +40,26 @@ export function timelineItemLabel(item: Pick<NleTimelineSceneItem, "appearance" 
 }
 
 /** Studio interactive placement rule: Present clips mix freely across Picture/Signal Tracks; Adjust (`"bar"`) stays separate from Present and out of 3D Spaces/Signals. */
+/** Structural/role track compatibility for placement (ignoring track lock state). */
+export function matchesTimelinePlacementTrack(
+  track: NleTimelineSceneTrack,
+  kind: "picture" | "audio",
+  appearance: NleTimelineAppearance,
+): boolean {
+  if (kind === "audio") return track.kind === "audio";
+  if (track.kind !== "picture" && track.kind !== "signal") return false;
+  const isAdjust = appearance === "bar";
+  if (isAdjust && (track.inSpace === true || track.kind === "signal")) return false;
+  return track.items.every(item => (item.kind === "adjust") === isAdjust);
+}
+
 export function acceptsTimelinePlacement(
   track: NleTimelineSceneTrack,
   kind: "picture" | "audio",
   appearance: NleTimelineAppearance,
 ): boolean {
   if (track.locked) return false;
-  if (kind === "audio") return track.kind === "audio";
-  if (track.kind !== "picture" && track.kind !== "signal") return false;
-  const isAdjust = appearance === "bar";
-  if (isAdjust && (track.inSpace === true || track.kind === "signal")) return false;
-  return track.items.every(item => (item.kind === "adjust") === isAdjust);
+  return matchesTimelinePlacementTrack(track, kind, appearance);
 }
 
 /** Convert viewport-local X coordinate + horizontal scroll into continuous timeline edit frames. */

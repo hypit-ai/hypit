@@ -12,6 +12,44 @@ import { computeWaveformSpans, createClipPictureSampler, previewSourceForAudio,
   previewSourceForPicture } from "./timeline-preview-sampling.js";
 
 const stampSize = 24;
+const waveformTileWidthPx = 512;
+const maxCachedWaveformTiles = 96;
+
+/** Bounded LRU cache of pre-rasterized 512px clip-local waveform canvases for steady-zoom scroll/scrubbing. */
+export class WaveformTileCache {
+  readonly #tiles = new Map<string, HTMLCanvasElement>();
+  #themeKey = "";
+
+  syncTheme(audioWaveColor: string, dpr: number): void {
+    const key = `${audioWaveColor}|${dpr}`;
+    if (this.#themeKey !== key) {
+      this.#themeKey = key;
+      this.#tiles.clear();
+    }
+  }
+
+  get(key: string): HTMLCanvasElement | undefined {
+    const cached = this.#tiles.get(key);
+    if (cached !== undefined) {
+      this.#tiles.delete(key);
+      this.#tiles.set(key, cached);
+    }
+    return cached;
+  }
+
+  set(key: string, canvas: HTMLCanvasElement): void {
+    if (this.#tiles.size >= maxCachedWaveformTiles) {
+      const oldest = this.#tiles.keys().next().value;
+      if (oldest !== undefined) this.#tiles.delete(oldest);
+    }
+    this.#tiles.set(key, canvas);
+  }
+
+  clear(): void {
+    this.#tiles.clear();
+    this.#themeKey = "";
+  }
+}
 
 export function drawStampPreview(
   ctx: CanvasRenderingContext2D,
@@ -68,12 +106,15 @@ export function drawCardPreview(
     readonly generation: number;
     readonly previewSource: NleStudioTimelinePreview;
     readonly waveform?: { frame: WaveformFrame; item: string } | undefined;
+    readonly waveformTiles?: WaveformTileCache | undefined;
+    readonly steadyZoom?: boolean | undefined;
     readonly edits: readonly TimelinePreviewTrim[] | undefined;
     readonly demands: PreviewDemandSpec[];
   },
 ): void {
   const preview = env.previewSource;
   const { picture, audio } = preview;
+  const steadyZoom = env.steadyZoom !== false;
 
   // Visible horizontal range in clip-local coordinates (aligned to tile grid for stable sampling)
   const aspect = picture?.displayAspectRatio ?? (picture && "target" in picture
@@ -103,7 +144,7 @@ export function drawCardPreview(
     const fine = readCachedPreviewBlocks(source, plan.fine);
     ctx.save();
     ctx.translate(cx + fromPx, cy);
-    drawFilmstrip(ctx, plan, coarse, fine, ch, env.dpr, createTransparencyPattern(ctx, env.canvas, 1, 1));
+    drawFilmstrip(ctx, plan, coarse, fine, ch, env.dpr, createTransparencyPattern(ctx, env.canvas, 1, 1), false, steadyZoom ? "high" : "low");
     ctx.restore();
     return;
   }
@@ -112,17 +153,21 @@ export function drawCardPreview(
   if (audio !== undefined && sampler.clock !== undefined) {
     const duration = mediaSeconds(audio.duration);
     const audioSource = previewSourceForAudio(env.projectId, audio, env.generation);
-    const spans = computeWaveformSpans(sampler.clock, duration, env.pixelsPerSecond, fromPx, untilPx);
     const waveHeight = ch * 0.82;
     const baseline = cy + ch;
+    const tileCache = env.waveformTiles;
+    const useTileCache = steadyZoom && tileCache !== undefined && typeof document !== "undefined";
+    if (tileCache !== undefined) tileCache.syncTheme(theme.audioWave, env.dpr);
 
-    for (const span of spans) {
+    const renderSpan = (span: ReturnType<typeof computeWaveformSpans>[number]) => {
       const drawLeft = Math.max(cx + span.leftPx, 0);
       const drawRight = Math.min(cx + span.leftPx + span.widthPx, env.canvasWidthCss);
-      if (drawRight <= drawLeft) continue;
-      const columns = Math.max(1, Math.ceil(span.widthPx * env.dpr));
+      if (drawRight <= drawLeft) return;
+      const columns = steadyZoom
+        ? Math.max(1, Math.min(1024, Math.ceil(span.widthPx * env.dpr)))
+        : Math.max(1, Math.min(512, Math.ceil(span.widthPx / 2)));
       const secondsPerPixel = Math.abs(span.toSeconds - span.fromSeconds) / Math.max(1, columns);
-      if (!(secondsPerPixel > 0)) continue;
+      if (!(secondsPerPixel > 0)) return;
 
       const samplesPerPeak = waveformPreviewResolution(secondsPerPixel / 2);
       const fineSel = buildWaveformSelection(duration, span.fromSeconds, span.toSeconds, samplesPerPeak);
@@ -136,19 +181,68 @@ export function drawCardPreview(
 
       const blocks = readCachedPreviewBlocks(audioSource, fineSel);
       const tier = selectWaveformTier(blocks, span.fromSeconds, span.toSeconds);
-      if (tier === undefined) continue;
+      if (tier === undefined) return;
+
+      const tileKey = useTileCache
+        ? `${env.waveform?.item ?? ""}|${env.generation}|${span.leftPx}|${span.widthPx.toFixed(1)}|${ch}|${env.pixelsPerSecond.toFixed(4)}|${span.fromSeconds.toFixed(4)}|${span.toSeconds.toFixed(4)}|${tier.resolution}|${blocks.length}`
+        : "";
+      if (useTileCache) {
+        const cached = tileCache.get(tileKey);
+        if (cached !== undefined) {
+          ctx.drawImage(cached, cx + span.leftPx, cy, span.widthPx, ch);
+          return;
+        }
+      }
 
       const amplitudes = rasterizeWaveform(tier, span.fromSeconds, span.toSeconds, columns, span.sourceAt);
+      const frame = env.waveform?.frame;
+      const sampleKey = env.waveform ? env.waveform.item + "/" + span.leftPx : "";
+      const wave = refineWaveform(frame?.samples.get(sampleKey), tier.resolution, amplitudes, frame?.now ?? 0);
+      frame?.samples.set(sampleKey, wave);
+      const isRefining = frame !== undefined && wave.transition !== undefined;
+
+      if (useTileCache && !isRefining) {
+        const tileW = Math.max(1, Math.ceil(span.widthPx * env.dpr));
+        const tileH = Math.max(1, Math.ceil(ch * env.dpr));
+        const tileCanvas = document.createElement("canvas");
+        tileCanvas.width = tileW;
+        tileCanvas.height = tileH;
+        const tctx = tileCanvas.getContext("2d");
+        if (tctx !== null) {
+          tctx.setTransform(env.dpr, 0, 0, env.dpr, 0, 0);
+          tctx.translate(0, ch);
+          tctx.scale(span.widthPx / columns, waveHeight);
+          tctx.fillStyle = theme.audioWave;
+          paintRefinement(tctx, wave, false, frame?.now ?? 0);
+          tileCache.set(tileKey, tileCanvas);
+          ctx.drawImage(tileCanvas, cx + span.leftPx, cy, span.widthPx, ch);
+          return;
+        }
+      }
+
       ctx.save();
       ctx.translate(cx + span.leftPx, baseline);
       ctx.scale(span.widthPx / columns, waveHeight);
       ctx.fillStyle = theme.audioWave;
-      const frame = env.waveform?.frame;
-      const key = env.waveform ? env.waveform.item + "/" + span.leftPx : "";
-      const wave = refineWaveform(frame?.samples.get(key), tier.resolution, amplitudes, frame?.now ?? 0);
-      frame?.samples.set(key, wave);
       if (paintRefinement(ctx, wave, false, frame?.now ?? 0)) frame?.requestFrame();
       ctx.restore();
+    };
+
+    if (useTileCache) {
+      // Partition visible audio range into fixed 512px clip-local tiles so horizontal/vertical scroll,
+      // scrubbing, and playback reuse cached offscreen waveform tiles with 0 lineTo & 0 re-sampling.
+      const firstTile = Math.floor(visibleLeftLocal / waveformTileWidthPx);
+      const lastTile = Math.ceil(visibleRightLocal / waveformTileWidthPx) - 1;
+      for (let t = firstTile; t <= lastTile; t += 1) {
+        const tFrom = Math.max(0, t * waveformTileWidthPx);
+        const tUntil = Math.min(spanPx, (t + 1) * waveformTileWidthPx);
+        if (tUntil <= tFrom) continue;
+        const spans = computeWaveformSpans(sampler.clock, duration, env.pixelsPerSecond, tFrom, tUntil);
+        for (const span of spans) renderSpan(span);
+      }
+    } else {
+      const spans = computeWaveformSpans(sampler.clock, duration, env.pixelsPerSecond, fromPx, untilPx);
+      for (const span of spans) renderSpan(span);
     }
   }
 }

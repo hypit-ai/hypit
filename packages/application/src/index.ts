@@ -74,6 +74,8 @@ export type {
   ApplicationEventListener,
   ApplicationExecutionDefaults,
   ApplicationLocale,
+  ApplicationPreviewQuality,
+  ApplicationPreviewTransport,
   ApplicationProductProvider,
   ApplicationProductLaunchParameter,
   ApplicationProductSession,

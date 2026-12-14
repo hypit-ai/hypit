@@ -182,6 +182,7 @@ export function openNodeHypitApplication(
   const trackedMediaRuntime = {
     inspectMedia: renderRuntime.inspectMedia.bind(renderRuntime),
     mediaProxyDirectory: renderRuntime.mediaProxyDirectory.bind(renderRuntime),
+    sourcePreviewDirectory: renderRuntime.sourcePreviewDirectory.bind(renderRuntime),
     openMediaViewExecutor: renderRuntime.openMediaViewExecutor.bind(renderRuntime),
     mediaRemuxExecutor: renderRuntime.mediaRemuxExecutor,
     mediaProxyExecutor: {
@@ -238,7 +239,12 @@ export function openNodeHypitApplication(
       },
       ...(renderRuntime.picturePreviewCacheRoot === undefined ? {} : {
         picturePreviewCacheDir: project => renderRuntime.picturePreviewDirectory(projectRenderCacheScope(project)),
+        onPicturePreviewWrite: () => renderRuntime.notifyPicturePreviewWrite(),
       }),
+      initialPreviewTier: () => {
+        const quality = state.settings().previewQuality;
+        return quality === "half" || quality === "quarter" ? quality : "full";
+      },
       assertMediaUnused: assertProjectMediaUnused,
       ...(options.localPictureVideo === undefined ? {} : { mediaTools: options.localPictureVideo }),
     }), createCanvasStudioProductProvider({

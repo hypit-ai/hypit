@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, rename, stat, unlink } from "node:fs/promises";
+import { mkdir, readdir, rename, stat, unlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -198,6 +198,7 @@ export async function maybeRemuxVideoSourceToMp4(input: {
   readonly streamIndex: number;
   readonly destinationPath: string;
   readonly cacheDir?: string;
+  readonly onCacheWrite?: () => void;
   readonly ffmpegPath: string;
   readonly signal?: AbortSignal;
 }): Promise<string | undefined> {
@@ -211,6 +212,8 @@ export async function maybeRemuxVideoSourceToMp4(input: {
       finalPath = join(input.cacheDir, `${key}.mp4`);
       const existing = await stat(finalPath).catch(() => undefined);
       if (existing !== undefined && existing.isFile() && existing.size > 0) {
+        const now = new Date();
+        void utimes(finalPath, now, now).catch(() => undefined);
         return finalPath;
       }
       const pending = inFlightTierAPreparations.get(finalPath);
@@ -239,7 +242,8 @@ export async function maybeRemuxVideoSourceToMp4(input: {
       });
       if (tempPath !== finalPath) {
         await rename(tempPath, finalPath);
-        void enforceRemuxCacheQuota(targetDir!);
+        if (input.onCacheWrite !== undefined) input.onCacheWrite();
+        else void enforceRemuxCacheQuota(targetDir!);
       }
       const info = await stat(finalPath).catch(() => undefined);
       if (info === undefined || !info.isFile() || info.size <= 0) {
@@ -278,6 +282,7 @@ export async function ensureTierAVideoMp4(input: {
   readonly interpretation?: VideoPictureInterpretation;
   readonly destinationPath: string;
   readonly cacheDir?: string;
+  readonly onCacheWrite?: () => void;
   readonly ffmpegPath: string;
   readonly ffprobePath?: string;
   readonly signal?: AbortSignal;
@@ -312,6 +317,7 @@ export async function ensureTierAVideoMp4(input: {
       streamIndex: input.streamIndex,
       destinationPath: input.destinationPath,
       ...(input.cacheDir === undefined ? {} : { cacheDir: input.cacheDir }),
+      ...(input.onCacheWrite === undefined ? {} : { onCacheWrite: input.onCacheWrite }),
       ffmpegPath: input.ffmpegPath,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
@@ -338,6 +344,8 @@ export async function ensureTierAVideoMp4(input: {
     finalPath = join(input.cacheDir!, `${key}.tier-a.mp4`);
     const existing = await stat(finalPath).catch(() => undefined);
     if (existing !== undefined && existing.isFile() && existing.size > 0) {
+      const now = new Date();
+      void utimes(finalPath, now, now).catch(() => undefined);
       return {
         path: finalPath,
         origin: "transcode",
@@ -466,7 +474,8 @@ export async function ensureTierAVideoMp4(input: {
       }
       if (tempPath !== finalPath) {
         await rename(tempPath, finalPath);
-        void enforceRemuxCacheQuota(targetDir!);
+        if (input.onCacheWrite !== undefined) input.onCacheWrite();
+        else void enforceRemuxCacheQuota(targetDir!);
       }
       const info = await stat(finalPath);
       if (!info.isFile() || info.size <= 0) {
@@ -500,6 +509,7 @@ export async function remuxVideoResourceToMp4(input: {
   readonly streamIndex: number;
   readonly interpretation?: VideoPictureInterpretation;
   readonly cacheDir: string;
+  readonly onCacheWrite?: () => void;
   readonly ffmpegPath: string;
   readonly ffprobePath?: string;
   readonly signal?: AbortSignal;
@@ -512,6 +522,7 @@ export async function remuxVideoResourceToMp4(input: {
     ...(input.interpretation === undefined ? {} : { interpretation: input.interpretation }),
     destinationPath: fallbackTarget,
     cacheDir: input.cacheDir,
+    ...(input.onCacheWrite === undefined ? {} : { onCacheWrite: input.onCacheWrite }),
     ffmpegPath: input.ffmpegPath,
     ...(input.ffprobePath === undefined ? {} : { ffprobePath: input.ffprobePath }),
     ...(input.signal === undefined ? {} : { signal: input.signal }),

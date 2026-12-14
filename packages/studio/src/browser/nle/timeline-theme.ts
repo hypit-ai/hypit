@@ -26,8 +26,14 @@ export type TimelineCanvasTheme = {
   readonly audioWave: string;
   readonly cameraBar: string;
   readonly rigBar: string;
-  readonly bracketRowBg: string;
   readonly bracketWash: string;
+  readonly cutFill: string;
+  readonly cutAudioFill: string;
+  readonly cutStripe: string;
+  readonly cutCurve: string;
+  readonly cutCurveSelected: string;
+  readonly cutCenter: string;
+  readonly cutBorder: string;
   readonly segmentStatus: Readonly<Record<Exclude<NleStudioRenderSegmentStatus, "light">, string>>;
   readonly clipBg: Readonly<Record<NleTimelineAppearance, string>>;
   readonly fontFamily: string;
@@ -62,8 +68,14 @@ export function readTimelineCanvasTheme(scroller: HTMLElement): TimelineCanvasTh
     audioWave: c("--nle-audio-wave"),
     cameraBar: c("--nle-camera-bar"),
     rigBar: c("--nle-rig-bar"),
-    bracketRowBg: c("--nle-bracket-row-bg"),
     bracketWash: c("--nle-bracket-wash"),
+    cutFill: c("--nle-cut-fill"),
+    cutAudioFill: c("--nle-cut-audio-fill"),
+    cutStripe: c("--nle-cut-stripe"),
+    cutCurve: c("--nle-cut-curve"),
+    cutCurveSelected: c("--nle-cut-curve-selected"),
+    cutCenter: c("--nle-cut-center"),
+    cutBorder: c("--nle-cut-border"),
     segmentStatus: {
       clean: c("--nle-seg-clean"),
       rendering: c("--nle-seg-rendering"),

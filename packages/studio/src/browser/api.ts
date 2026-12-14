@@ -1,11 +1,14 @@
 import type {
   AgentModelOption,
   ApplicationExecutionDefaults,
+  ApplicationPreviewQuality,
+  ApplicationPreviewTransport,
   ApplicationSettings,
   ApplicationSettingsPatch,
 } from "@hypit/application";
 import type { LocalePreference } from "@hypit/project";
 
+export type { ApplicationPreviewQuality, ApplicationPreviewTransport };
 export type ApplicationTheme = "light" | "dark" | "system";
 export type ApplicationLocale = LocalePreference;
 export type WorkspaceMode = "canvas" | "timeline" | "comments";

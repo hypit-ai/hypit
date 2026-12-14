@@ -167,6 +167,8 @@ function createMemoryStateStore(): ApplicationStateStore {
     theme: "system",
     locale: "system",
     prerender: true,
+    previewQuality: "auto",
+    previewTransport: "realtime",
   };
   const projects = new Map<string, PersistedApplicationProject>();
   const names = new Map<string, string>();

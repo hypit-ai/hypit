@@ -58,12 +58,14 @@ import {
 } from "@hypit/nle/timeline";
 import { isTimelineBracketRowKind, type NleTimelineSceneTrack } from "@hypit/nle/surface";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import { isStudioThemeSwitching } from "../shared/preview-theme.js";
 import {
   createPreviewDemandSession,
   createPreviewPrefetchOwner,
   mediaSeconds,
   sampleTime,
   type BackgroundPreviewPrefetch,
+  type PreviewDemandSpec,
 } from "../shared/source-preview.js";
 import type { NleSessionClient } from "./api.js";
 import type { MediaDrop } from "./mediaDrag.js";
@@ -86,6 +88,7 @@ import {
   type VisibleRow,
 } from "./timeline-canvas-renderer.js";
 import type { TimelineInteraction } from "./timeline-interaction.js";
+import { WaveformTileCache } from "./timeline-media-paint.js";
 import {
   computeWaveformSpans,
   createClipPictureSampler,
@@ -136,7 +139,6 @@ export type TimelineControllerModel = {
   readonly transitionLabel: string;
   readonly crossfadeLabel: string;
   readonly highlightedRows: ReadonlySet<string>;
-  readonly zoneStarts: ReadonlySet<string>;
   readonly bracketCaptions: ReadonlyMap<string, string>;
 };
 
@@ -184,6 +186,8 @@ export class TimelineSurfaceController {
   readonly #client: NleSessionClient;
   readonly #canvas: HTMLCanvasElement;
   readonly #host: HTMLDivElement;
+  readonly #headersViewport: HTMLElement | undefined;
+  readonly #headersList: HTMLElement | undefined;
   readonly #clock: PlayheadClock;
   readonly #interaction: TimelineInteraction;
   readonly #callbacks: TimelineControllerCallbacks;
@@ -196,6 +200,10 @@ export class TimelineSurfaceController {
   readonly #prefetch = createPreviewPrefetchOwner();
   readonly #dirtyRows = new Set<string>();
   readonly #samples = new Map<string, WaveformPaint>();
+  readonly #waveformTiles = new WaveformTileCache();
+  readonly #pendingRowDemands = new Map<string, readonly PreviewDemandSpec[]>();
+  #lastRenderPps = Number.NaN;
+  #zoomDemandTimer: ReturnType<typeof setTimeout> | undefined;
 
   #model: TimelineControllerModel;
   #theme: TimelineCanvasTheme;
@@ -246,10 +254,14 @@ export class TimelineSurfaceController {
     interaction: TimelineInteraction,
     initialModel: TimelineControllerModel,
     callbacks: TimelineControllerCallbacks,
+    headersViewport?: HTMLElement,
+    headersList?: HTMLElement,
   ) {
     this.#client = client;
     this.#canvas = canvas;
     this.#host = host;
+    this.#headersViewport = headersViewport;
+    this.#headersList = headersList;
     this.#clock = clock;
     this.#interaction = interaction;
     this.#model = initialModel;
@@ -280,6 +292,7 @@ export class TimelineSurfaceController {
     document.fonts.addEventListener("loadingdone", this.#onFontsDone);
     this.#unsubscribeClock = clock.subscribe(this.#onClockTick);
 
+    this.#syncHeaderScroll(this.#host.scrollTop, this.#host.clientHeight);
     this.#syncInteractiveSurface();
     this.#schedule();
   }
@@ -308,6 +321,7 @@ export class TimelineSurfaceController {
     this.#modelDirty = true;
     this.#full = true;
     this.#overlayDirty = true;
+    this.#syncHeaderScroll(this.#host.scrollTop, this.#host.clientHeight);
     this.#syncInteractiveSurface();
     this.#schedule();
     this.#schedulePrefetch();
@@ -376,6 +390,12 @@ export class TimelineSurfaceController {
     if (this.#raf) cancelAnimationFrame(this.#raf);
     this.#cancelDropResolve();
     this.#clearPrefetch();
+    if (this.#zoomDemandTimer !== undefined) {
+      clearTimeout(this.#zoomDemandTimer);
+      this.#zoomDemandTimer = undefined;
+    }
+    this.#pendingRowDemands.clear();
+    this.#waveformTiles.clear();
     this.#prefetch.dispose();
     if (this.#interaction.surface?.viewport === this.#host) {
       this.#interaction.surface = undefined;
@@ -1484,6 +1504,10 @@ export class TimelineSurfaceController {
       ?? firstSlot?.snapFrame
       ?? newCut?.frame;
 
+    const pps = model.pixels * model.fps;
+    const steadyZoom = Number.isNaN(this.#lastRenderPps) || Math.abs(pps - this.#lastRenderPps) < 1e-6;
+    const switching = !model.reduced && isStudioThemeSwitching();
+
     const paint: TimelinePaint = {
       projectId: this.#client.projectId,
       layout: this.#layout,
@@ -1499,11 +1523,12 @@ export class TimelineSurfaceController {
       crossfadeLabel: model.crossfadeLabel,
       highlightedTrack,
       highlightedRows: model.highlightedRows,
-      zoneStarts: model.zoneStarts,
       bracketCaptions: model.bracketCaptions,
       dropItem: model.drop?.item,
       dropTransition: transitionDrop?.transition,
       reorder: this.#reorder ? { trackIds: this.#reorder.trackIds, offset: this.#reorder.offset } : undefined,
+      steadyZoom,
+      waveformTiles: switching ? undefined : this.#waveformTiles,
     };
 
     const overlay: TimelineOverlay = {
@@ -1540,17 +1565,31 @@ export class TimelineSurfaceController {
     return visible;
   }
 
+  #syncHeaderScroll(scrollTop: number, viewportHeight: number): void {
+    if (this.#headersViewport !== undefined && viewportHeight > 0) {
+      this.#headersViewport.style.height = `${viewportHeight}px`;
+    }
+    if (this.#headersList !== undefined) {
+      this.#headersList.style.transform = `translate3d(0, ${-scrollTop}px, 0)`;
+    }
+  }
+
   #drawContent(paint: TimelinePaint, overlay: TimelineOverlay, now: number): void {
+    const pps = paint.pixels * paint.fps;
+    const steadyZoom = paint.steadyZoom !== false;
+    this.#lastRenderPps = pps;
     if (this.#full) {
-      this.#samples.clear();
+      if (!steadyZoom) this.#samples.clear();
       const width = Math.max(0, this.#host.clientWidth - TIMELINE_LABEL_WIDTH);
       const height = this.#host.clientHeight;
+      const scrollTop = this.#host.scrollTop;
       const dpr = window.devicePixelRatio || 1;
+      this.#syncHeaderScroll(scrollTop, height);
       this.#view = {
         width,
         height,
         dpr,
-        top: this.#host.scrollTop,
+        top: scrollTop,
         origin: TIMELINE_START_PADDING - this.#host.scrollLeft,
       };
       const w = Math.ceil(width * dpr);
@@ -1570,6 +1609,7 @@ export class TimelineSurfaceController {
         if (!mounted.has(id)) {
           session.dispose();
           this.#rowSessions.delete(id);
+          this.#pendingRowDemands.delete(id);
         }
       }
       this.#controls = collectControls(this.#visibleRows, overlay.focus, this.#view);
@@ -1592,7 +1632,38 @@ export class TimelineSurfaceController {
         this.#rowSessions.set(id, session);
       }
       const waveform = this.#model.reduced ? undefined : { samples: this.#samples, now, requestFrame: () => refining.add(id) };
-      session.sync(paintRow(this.#base, this.#canvas, this.#theme, this.#view, paint, row, top, opacity, waveform));
+      const rowDemands = paintRow(this.#base, this.#canvas, this.#theme, this.#view, paint, row, top, opacity, waveform);
+      if (steadyZoom) {
+        this.#pendingRowDemands.delete(id);
+        session.sync(rowDemands);
+      } else {
+        this.#pendingRowDemands.set(id, rowDemands);
+      }
+    }
+
+    if (steadyZoom) {
+      if (this.#zoomDemandTimer !== undefined) {
+        clearTimeout(this.#zoomDemandTimer);
+        this.#zoomDemandTimer = undefined;
+      }
+      if (this.#pendingRowDemands.size > 0) {
+        for (const [id, demands] of this.#pendingRowDemands) {
+          this.#rowSessions.get(id)?.sync(demands);
+        }
+        this.#pendingRowDemands.clear();
+      }
+    } else {
+      if (this.#zoomDemandTimer !== undefined) clearTimeout(this.#zoomDemandTimer);
+      this.#zoomDemandTimer = setTimeout(() => {
+        this.#zoomDemandTimer = undefined;
+        if (this.#disposed) return;
+        for (const [id, demands] of this.#pendingRowDemands) {
+          this.#rowSessions.get(id)?.sync(demands);
+        }
+        this.#pendingRowDemands.clear();
+        this.#full = true;
+        this.#schedule();
+      }, 80);
     }
 
     paintRuler(this.#base, this.#theme, this.#view, paint, this.#model.renderSegments, this.#model.reduced);
@@ -1605,7 +1676,7 @@ export class TimelineSurfaceController {
     this.#raf = 0;
     if (this.#disposed) return;
 
-    const switching = !this.#model.reduced && document.documentElement.hasAttribute("data-theme-switching");
+    const switching = !this.#model.reduced && isStudioThemeSwitching();
     if (switching) {
       this.#theme = readTimelineCanvasTheme(this.#canvas);
       this.#full = true;

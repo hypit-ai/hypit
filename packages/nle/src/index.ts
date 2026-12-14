@@ -249,6 +249,7 @@ export {
 } from "./picture.js";
 export {
   applyNleTransaction,
+  hasPersistedTrackConfig,
   sliceNleItemDependencies,
   type NleCommand,
   type NleTransaction,

@@ -56,7 +56,7 @@ import {
 } from "@hypit/temporal/algebra";
 import type { NleStudioDropDestination, NleStudioTimelineDrop, NleStudioTimelineEdit } from "./protocol.js";
 import { equalSpeed, materializeSpeedCurve, projectSpeedCurve } from "./speed-curve.js";
-import { studioFrameTime } from "./timeline-time.js";
+import { defaultMediaPlacementTime } from "./timeline-time.js";
 import { nleSessionMessage } from "./messages.js";
 
 function overlapsAfterMove(item: NleTimelineItemBase, other: NleTimelineItemBase, delta: ExactTemporalValue): boolean {
@@ -708,8 +708,7 @@ function makeAudioTrack(): NleAudioTrack {
 type MediaPlacementSource = Pick<Parameters<typeof createMediaAssetMaterialization>[1], "asset" | "interpretation">;
 
 export function defaultMediaPlacementDuration(project: NleProject, interpretation: MediaPlacementSource["interpretation"]) {
-  const { numerator, denominator } = project.editRate;
-  return interpretation.domain?.duration ?? studioFrameTime(Math.max(1, Math.round(5 * numerator / denominator)), project.editRate);
+  return interpretation.domain?.duration ?? defaultMediaPlacementTime(project.editRate);
 }
 
 export function planMediaOnNewTracks(project: NleProject, composition: NleComposition,
@@ -991,12 +990,13 @@ export function planTimelineDrop(context: ActiveTimeline, drop: NleStudioTimelin
     members.push(item);
     membersByRow.set(row, members);
   }
-  const anchorMembers = membersByRow.get(anchorRow)!;
 
   if (drop.target.kind === "track") {
     const lane = rows[target]!;
-    if (!compatibleLane(composition, lane, anchorRow, anchorMembers, ids, transitionEndpoints) || locked(lane)
-      || (lane.id === anchorRow.id && !changesTime)) {
+    if (lane.id === anchorRow.id && !changesTime) {
+      return { commands: [], anchorTrack: anchorRow.id, destination: currentTrack };
+    }
+    if (anchorRow.kind === "camera" && (lane.id !== anchorRow.id || locked(lane))) {
       return { commands: [], anchorTrack: anchorRow.id, destination: currentTrack };
     }
   } else if (anchorRow.kind === "camera") {
@@ -1057,18 +1057,20 @@ export function planTimelineDrop(context: ActiveTimeline, drop: NleStudioTimelin
     const [zoneMin, zoneMax] = zoneBounds(rows, targetGapZone);
     const low = Math.max(minimum, zoneMin);
     const high = Math.min(maximum, zoneMax);
-    const candidates = rows.map((row, index) => ({ row, index }))
-      .filter((entry): entry is { readonly row: ItemBearingRow; readonly index: number } =>
-        entry.index >= low && entry.index < high
-        && compatibleLane(composition, entry.row, source, members, ids, transitionEndpoints)
-        && !locked(entry.row)
-        && fitsWithoutOverlap(entry.row))
-      .sort((left, right) => Math.abs(left.index - desired) - Math.abs(right.index - desired));
-    let destination: ItemBearingRow | undefined = forceNew ? undefined : candidates[0]?.row;
+    const candidates = forceNew || explicitLane !== undefined
+      ? []
+      : rows.map((row, index) => ({ row, index }))
+          .filter((entry): entry is { readonly row: ItemBearingRow; readonly index: number } =>
+            entry.index >= low && entry.index < high
+            && compatibleLane(composition, entry.row, source, members, ids, transitionEndpoints)
+            && !locked(entry.row)
+            && fitsWithoutOverlap(entry.row))
+          .sort((left, right) => Math.abs(left.index - desired) - Math.abs(right.index - desired));
+    let destination: ItemBearingRow | undefined = candidates[0]?.row;
     if (destination === undefined) {
       const clampedMin = Math.max(zoneMin, Math.min(zoneMax, minimum));
       const clampedMax = Math.max(clampedMin, Math.min(zoneMax, maximum));
-      const index = Math.max(clampedMin, Math.min(clampedMax, desired));
+      let index = Math.max(clampedMin, Math.min(clampedMax, desired));
       const beforeRowId = explicitBefore ?? rows[index]?.id;
       if (targetGapZone === "audio") {
         const audioSource = source as Extract<ItemBearingRow, { readonly kind: "audio" }>;
@@ -1099,12 +1101,37 @@ export function planTimelineDrop(context: ActiveTimeline, drop: NleStudioTimelin
           commands.push({ kind: "picture-signal.add", composition: composition.id, signal: signalTrack, ...(before === undefined ? {} : { before }) });
         }
       } else {
-        const insertion = resolvePictureGapInsertion(composition, rows, beforeRowId);
         const hasAdjust = members.some(item => "kind" in item && item.kind === "adjust");
+        const hasTransitions = members.some(item => transitionEndpoints.has(item.id));
+        const isLegalPictureInsertion = (candidate: PictureGapInsertion): boolean => {
+          if ((hasAdjust || hasTransitions) && candidate.parentSpace !== undefined) return false;
+          const parentId = candidate.parentStack ?? candidate.parentSpace;
+          return parentId === undefined || !effectiveLocked.has(parentId);
+        };
+        let insertion = resolvePictureGapInsertion(composition, rows, beforeRowId);
+        if (explicitBefore === undefined && !isLegalPictureInsertion(insertion)) {
+          let bestIdx: number | undefined;
+          let bestDist = Infinity;
+          let bestInsertion: PictureGapInsertion | undefined;
+          for (let candidateIdx = clampedMin; candidateIdx <= clampedMax; candidateIdx += 1) {
+            const candidate = resolvePictureGapInsertion(composition, rows, rows[candidateIdx]?.id);
+            if (!isLegalPictureInsertion(candidate)) continue;
+            const dist = Math.abs(candidateIdx - index);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestIdx = candidateIdx;
+              bestInsertion = candidate;
+            }
+          }
+          if (bestIdx !== undefined && bestInsertion !== undefined) {
+            index = bestIdx;
+            insertion = bestInsertion;
+          }
+        }
         if (hasAdjust && insertion.parentSpace !== undefined) {
           throw new Error(`NLE Picture Space ${insertion.parentSpace} cannot contain Adjust Items.`);
         }
-        if (insertion.parentSpace !== undefined && members.some(item => transitionEndpoints.has(item.id))) {
+        if (insertion.parentSpace !== undefined && hasTransitions) {
           throw new Error(`NLE Picture Space ${insertion.parentSpace} cannot contain Transition endpoints.`);
         }
         const parentId = insertion.parentStack ?? insertion.parentSpace;
@@ -1145,13 +1172,17 @@ export function planTimelineDrop(context: ActiveTimeline, drop: NleStudioTimelin
     return destination;
   };
 
-  const explicitAnchorLane = drop.target.kind === "track" ? rows[target] as ItemBearingRow : undefined;
+  const targetRow = drop.target.kind === "track" ? rows[target] : undefined;
+  const explicitAnchorLane: ItemBearingRow | undefined = targetRow !== undefined
+    && (targetRow.kind === "picture" || targetRow.kind === "signal" || targetRow.kind === "camera" || targetRow.kind === "rig" || targetRow.kind === "audio")
+    ? targetRow
+    : undefined;
   const anchor = placeLane(
     anchorRow,
     target,
     0,
     rows.length,
-    drop.target.kind === "gap",
+    drop.target.kind === "gap" || explicitAnchorLane === undefined,
     drop.target.kind === "gap" ? drop.target.before : undefined,
     explicitAnchorLane,
   );

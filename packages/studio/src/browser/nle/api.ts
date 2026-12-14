@@ -3,7 +3,6 @@ import type { PictureClientDownloadPlan, PictureVideoDeliveryProfile } from "@hy
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import { getTabSurfaceId } from "../api.js";
-import { reportStudioRenderForegroundBusy } from "../render-worker-host.js";
 import { getActiveLocale } from "../shared/i18n.js";
 import { nleT } from "./i18n.js";
 import type {
@@ -300,15 +299,12 @@ export type NleSessionClient = {
   readonly readCompositionActions: (selection: NleStudioCompositionSelection) => Promise<NleStudioCompositionActionsProjection>;
   readonly observeBatch: (requests: readonly NleStudioSingleObservationRequest[]) => Promise<readonly NleStudioBatchObservationResult[]>;
   readonly setPreviewTier: (tier: NleStudioPreviewTier) => Promise<NleStudioPreviewProjection>;
-  readonly updatePreviewLease: (payload: {
-    readonly busy?: boolean;
-    readonly pressure?: "interactive" | "sustained";
+  readonly reportPreviewPlayhead: (payload: {
     readonly playheadFrame?: number;
-    readonly cooldownMs?: number;
     readonly slowFrame?: number;
     readonly durationMs?: number;
-    readonly action?: "clear";
   }) => void;
+  readonly clearPreviewCache: () => void;
   readonly readTransitionPictureRoom: (programmeDocument: string, signal?: AbortSignal) => Promise<NleStudioTransitionPictureRoom | undefined>;
   readonly activateProgrammeDocument: (programmeDocument: string) => void;
   readonly readOpen: () => Promise<NleStudioOpenProjection>;
@@ -504,17 +500,18 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     return result.value;
   };
 
-  const updatePreviewLease: NleSessionClient["updatePreviewLease"] = (payload) => {
-    if (typeof payload.busy === "boolean") {
-      reportStudioRenderForegroundBusy(getTabSurfaceId(), payload.busy, {
-        ...(typeof payload.cooldownMs === "number" ? { cooldownMs: payload.cooldownMs } : {}),
-        ...(payload.pressure === undefined ? {} : { pressure: payload.pressure }),
-      });
-    }
-    void fetch(resolveUrl("api/preview/lease"), {
+  const reportPreviewPlayhead: NleSessionClient["reportPreviewPlayhead"] = (payload) => {
+    void fetch(resolveUrl("api/preview/playhead"), {
       method: "POST",
       headers: studioHeaders({ "content-type": "application/json" }),
       body: JSON.stringify(payload),
+    }).catch(() => undefined);
+  };
+
+  const clearPreviewCache: NleSessionClient["clearPreviewCache"] = () => {
+    void fetch(resolveUrl("api/preview/cache/clear"), {
+      method: "POST",
+      headers: studioHeaders(),
     }).catch(() => undefined);
   };
 
@@ -729,7 +726,8 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     readCompositionActions,
     observeBatch,
     setPreviewTier,
-    updatePreviewLease,
+    reportPreviewPlayhead,
+    clearPreviewCache,
     readTransitionPictureRoom,
     activateProgrammeDocument,
     readOpen,

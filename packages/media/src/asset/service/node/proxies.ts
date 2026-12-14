@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   mediaProxyNeeded, mediaProxySupported, resolveMedia, verifyMediaInterpretation, verifyMediaProxyProfile,
@@ -154,6 +154,8 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
       const interpretation = record.interpretation;
       verifyMediaInterpretation(interpretation);
       if (!sameDomain(source.interpretation, interpretation)) return undefined;
+      const now = new Date();
+      void utimes(address, now, now).catch(() => undefined);
       return { address, interpretation };
     } catch {
       return undefined;

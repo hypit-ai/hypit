@@ -111,12 +111,12 @@ export function planFilmstrip(timed: boolean, spanWidth: number, tileWidth: numb
 
 export function drawFilmstrip(ctx: CanvasRenderingContext2D, plan: ReturnType<typeof planFilmstrip>,
   coarse: readonly SourcePreviewBlock[], fine: readonly SourcePreviewBlock[], height: number, scale: number,
-  checker: CanvasPattern | null, contain = false) {
+  checker: CanvasPattern | null, contain = false, smoothingQuality: ImageSmoothingQuality = "high") {
   const { times, density, tileWidth } = plan;
   const sources: FilmstripSamples[] = [{ density, blocks: fine }, { density: 2, blocks: coarse }];
   let pictures: TimedPictureSample[] | undefined;
   let painted = false;
-  ctx.imageSmoothingQuality = "high";
+  ctx.imageSmoothingQuality = smoothingQuality;
   if (checker) ctx.fillStyle = checker;
   for (let i = 0; i < times.length; i++) {
     const seconds = times[i];

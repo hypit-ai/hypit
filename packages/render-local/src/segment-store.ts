@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { VideoPackedAlpha } from "@hypit/media";
 import {
@@ -21,9 +21,10 @@ import type {
   PictureRenderSubtreeJob,
   PictureVideoEncoder,
 } from "@hypit/picture-program/video";
+import { DEFAULT_RENDER_SEGMENTS_MAX_BYTES, LocalDiskCacheQuotaManager } from "./disk-cache-quota.js";
 import { RenderClientGpuGate } from "./hardware-gate.js";
 import { computeH264TargetBitrate, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
-import { remuxAnnexBToMp4, runRawRgbaExportChunk } from "./render.js";
+import { runRawRgbaExportChunk } from "./render.js";
 import { createPictureSourceFrameIndexReader } from "./source-frames.js";
 import {
   type PictureFrameCaptureWorker,
@@ -31,6 +32,7 @@ import {
   type PictureWorkerBackend,
 } from "./types.js";
 import { LocalWarmRenderWorker, type WarmLiveStage } from "./warm-worker.js";
+import { encodeWebCodecsH264Chunk, remuxAnnexBToMp4 } from "./webcodecs-chunk.js";
 
 const PRIORITY_WEIGHT: Readonly<Record<PictureRenderSegmentPriority, number>> = {
   playhead: 0,
@@ -38,7 +40,6 @@ const PRIORITY_WEIGHT: Readonly<Record<PictureRenderSegmentPriority, number>> = 
   backward: 2,
 };
 
-const DEFAULT_MAX_CACHE_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
 const DEFAULT_SEGMENT_TIMEOUT_MS = 90_000;
 /** Sustained idle delay after cooldown before fanning out auxiliary prerender slots (2s + 6s = 8s). */
 export const DEFAULT_PARALLEL_EXPAND_DELAY_MS = 6_000;
@@ -128,6 +129,7 @@ export type LocalRenderSegmentStoreOptions = LocalPictureRenderOptions & {
   readonly backend?: PictureWorkerBackend;
   readonly gpuGate?: RenderClientGpuGate;
   readonly warmWorker?: LocalWarmRenderWorker;
+  readonly diskCacheQuota?: LocalDiskCacheQuotaManager;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
 };
 
@@ -138,10 +140,11 @@ export type LocalRenderSegmentStoreOptions = LocalPictureRenderOptions & {
  */
 export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   readonly #root: string;
-  readonly #maxBytes: number;
   readonly #options: LocalPictureRenderOptions;
   readonly #warmWorker: LocalWarmRenderWorker;
   readonly #ownsWarmWorker: boolean;
+  readonly #diskCacheQuota: LocalDiskCacheQuotaManager;
+  readonly #ownsDiskCacheQuota: boolean;
 
   readonly #queued = new Map<string, QueuedEntry>();
   readonly #activeBySlot = new Map<number, QueuedEntry>();
@@ -162,12 +165,17 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   readonly #unsubscribeTopology: (() => void) | undefined;
   #parallelExpanded = false;
   #parallelExpandTimer: ReturnType<typeof setTimeout> | undefined;
-  #evicting: Promise<void> | undefined;
   #softwareGpu = false;
 
   constructor(options: LocalRenderSegmentStoreOptions) {
     this.#root = options.directory;
-    this.#maxBytes = Math.max(64 * 1024 * 1024, options.maxBytes ?? DEFAULT_MAX_CACHE_BYTES);
+    this.#ownsDiskCacheQuota = options.diskCacheQuota === undefined;
+    this.#diskCacheQuota = options.diskCacheQuota ?? new LocalDiskCacheQuotaManager({
+      renderSegments: {
+        directory: this.#root,
+        maxBytes: options.maxBytes ?? DEFAULT_RENDER_SEGMENTS_MAX_BYTES,
+      },
+    });
     this.#parallelExpandDelayMs = Math.max(0, options.parallelExpandDelayMs ?? DEFAULT_PARALLEL_EXPAND_DELAY_MS);
     const indexVideoFrames = options.indexVideoFrames ?? createPictureSourceFrameIndexReader();
     this.#options = { ...options, indexVideoFrames };
@@ -377,6 +385,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       const address = join(this.#scopeDir(scope), meta.fileName);
       const info = await stat(address);
       if (!info.isFile() || info.size <= 0) return undefined;
+      const now = new Date();
+      void utimes(metaPath, now, now).catch(() => undefined);
       return {
         signature: meta.signature,
         resource: { address, mediaType: meta.mediaType, size: info.size },
@@ -478,7 +488,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
         await writeFile(tmpMeta, JSON.stringify(record), "utf8");
         await rename(tmpMedia, finalPath);
         await rename(tmpMeta, metaPath);
-        void this.#enforceQuota();
+        this.#diskCacheQuota.notifyWrite("render-segments");
         return {
           ...opfs,
           resource: { address: finalPath, mediaType: "video/mp4", size: info.size },
@@ -517,6 +527,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
         const address = join(this.#subtreeDir(scope), meta.fileName);
         const info = await stat(address);
         if (info.isFile() && info.size > 0) {
+          const now = new Date();
+          void utimes(metaPath, now, now).catch(() => undefined);
           return {
             subtreeSignature: meta.subtreeSignature,
             resource: { address, mediaType: meta.mediaType, size: info.size },
@@ -668,31 +680,25 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     const tmpMeta = join(dir, `.${sanitizeSegment(subtreeSignature)}.${nonce}.tmp.json`);
 
     try {
-      const summary = await this.#warmWorker.run(isolated, runSignal, async ({ worker, stage }) => {
-        const token = randomUUID();
-        const exportStream = stage.registerExportStream(token, { kind: "file", path: tmpH264 });
-        try {
-          const result = await worker.exportVisualRange({
-            sink: "encoded-h264",
-            startFrame,
-            endFrameExclusive: startFrame + frameCount,
-            width,
-            height,
-            fps,
-            frameRate: isolated.frameRate,
-            bitrate,
-            gopFrames,
-            packedAlpha: "vertical-stack",
-            uploadChunkUrl: exportStream.uploadChunkUrl,
-            progressUrl: exportStream.progressUrl,
-          }, runSignal);
-          await exportStream.close();
-          return result;
-        } catch (error) {
-          exportStream.abort();
-          throw error;
-        }
-      });
+      const { summary } = await this.#warmWorker.run(isolated, runSignal, async ({ worker, stage }) =>
+        await encodeWebCodecsH264Chunk({
+          worker,
+          staged: stage,
+          startFrame,
+          endFrameExclusive: startFrame + frameCount,
+          width,
+          height,
+          frameRate: isolated.frameRate,
+          quality: "high",
+          bitrate,
+          gopFrames,
+          packedAlpha: "vertical-stack",
+          destination: tmpMedia,
+          h264Path: tmpH264,
+          keepRawH264: true,
+          signal: runSignal,
+        }),
+      );
       runSignal.throwIfAborted();
       const interpretation = buildInterpretation(summary.colorimetry);
       await remuxAnnexBToMp4({
@@ -724,7 +730,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       await writeFile(tmpMeta, JSON.stringify(record), "utf8");
       await rename(tmpMedia, finalPath);
       await rename(tmpMeta, metaPath);
-      void this.#enforceQuota();
+      this.#diskCacheQuota.notifyWrite("render-segments");
       return {
         subtreeSignature,
         resource: { address: finalPath, mediaType: "video/mp4", size: info.size },
@@ -979,6 +985,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     this.#unsubscribeTopology?.();
     this.#opfsSegments.clear();
     this.#opfsSubtrees.clear();
+    if (this.#ownsDiskCacheQuota) this.#diskCacheQuota.close();
     if (this.#ownsGpuGate) this.#gpuGate.close();
     for (const entry of [...this.#queued.values()]) {
       this.#settleError(entry, new DOMException("Render segment store closed.", "AbortError"));
@@ -1316,34 +1323,28 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       let usedColorimetry: PictureOutputColorimetry | undefined;
       let usedHardwareEncoder = true;
       try {
-        const token = randomUUID();
-        const exportStream = stage.registerExportStream(token, { kind: "file", path: tmpH264 }, (progress) => {
-          options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
-        });
         try {
-          const summary = await worker.exportVisualRange({
-            sink: "encoded-h264",
+          const { summary } = await encodeWebCodecsH264Chunk({
+            worker,
+            staged: stage,
             startFrame: slice.startFrame,
             endFrameExclusive: slice.startFrame + slice.frameCount,
             width,
             height,
-            fps,
-            bitrate: computeH264TargetBitrate(job.quality, width, height, fps),
-            gopFrames,
-            uploadChunkUrl: exportStream.uploadChunkUrl,
-            progressUrl: exportStream.progressUrl,
-          }, signal);
-          await exportStream.close();
-          signal.throwIfAborted();
-          if ((options?.slotIndex ?? 0) > 0 && this.#warmWorker.gpuInfo?.hardwareAccelerated === true && !summary.hardwareEncoder) {
-            throw new Error("Auxiliary WebCodecs encoder fell back to software.");
-          }
-          await remuxAnnexBToMp4({
-            h264Path: tmpH264,
-            destination: tmpMedia,
             frameRate: program.frameRate,
-            ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
+            quality: job.quality,
+            gopFrames,
+            destination: tmpMedia,
+            h264Path: tmpH264,
             ffmpegPath,
+            onProgress: (progress) => {
+              options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
+            },
+            validateSummary: (result) => {
+              if ((options?.slotIndex ?? 0) > 0 && this.#warmWorker.gpuInfo?.hardwareAccelerated === true && !result.hardwareEncoder) {
+                throw new Error("Auxiliary WebCodecs encoder fell back to software.");
+              }
+            },
             signal,
           });
           usedEncoder = "webcodecs";
@@ -1351,9 +1352,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           usedColorimetry = summary.colorimetry;
           usedHardwareEncoder = summary.hardwareEncoder;
         } catch (error) {
-          exportStream.abort();
-          await unlink(tmpH264).catch(() => undefined);
-          await unlink(tmpMedia).catch(() => undefined);
           if (
             signal.aborted
             || isAbortError(error)
@@ -1374,8 +1372,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             usedHardwareEncoder = false;
             await encodeWithRawRgbaFallback("libx264", false);
           }
-        } finally {
-          await unlink(tmpH264).catch(() => undefined);
         }
 
         const info = await stat(tmpMedia);
@@ -1428,57 +1424,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       }
     }
 
-    if (!isEphemeral) void this.#enforceQuota();
+    if (!isEphemeral) this.#diskCacheQuota.notifyWrite("render-segments");
     const primary = artifacts.find(entry => entry.signature === job.signature) ?? artifacts[0]!;
     return { primary, artifacts };
-  }
-
-  #enforceQuota(): Promise<void> {
-    if (this.#evicting !== undefined) return this.#evicting;
-    this.#evicting = (async () => {
-      try {
-        const scopes = await readdir(this.#root, { withFileTypes: true }).catch(() => []);
-        const entries: { readonly metaPath: string; readonly mediaPath: string; readonly bytes: number; readonly updatedAt: number }[] = [];
-        let total = 0;
-        const scanDirectory = async (dirPath: string): Promise<void> => {
-          const files = await readdir(dirPath).catch(() => []);
-          for (const file of files) {
-            if (!file.endsWith(".json") || file.startsWith(".")) continue;
-            const metaPath = join(dirPath, file);
-            try {
-              const meta = JSON.parse(await readFile(metaPath, "utf8")) as { fileName?: string; bytes?: number; updatedAt?: number };
-              if (typeof meta.fileName !== "string") {
-                await unlink(metaPath).catch(() => undefined);
-                continue;
-              }
-              const mediaPath = join(dirPath, meta.fileName);
-              const bytes = Number.isFinite(meta.bytes) ? meta.bytes! : 0;
-              total += bytes;
-              entries.push({ metaPath, mediaPath, bytes, updatedAt: meta.updatedAt ?? 0 });
-            } catch {
-              await unlink(metaPath).catch(() => undefined);
-            }
-          }
-        };
-        for (const dir of scopes) {
-          if (!dir.isDirectory()) continue;
-          const scopeDir = join(this.#root, dir.name);
-          await scanDirectory(scopeDir);
-          await scanDirectory(join(scopeDir, "subtrees"));
-        }
-        if (total <= this.#maxBytes) return;
-        const target = Math.floor(this.#maxBytes * 0.85);
-        entries.sort((a, b) => a.updatedAt - b.updatedAt);
-        for (const entry of entries) {
-          if (total <= target) break;
-          await unlink(entry.metaPath).catch(() => undefined);
-          await unlink(entry.mediaPath).catch(() => undefined);
-          total -= entry.bytes;
-        }
-      } finally {
-        this.#evicting = undefined;
-      }
-    })();
-    return this.#evicting;
   }
 }

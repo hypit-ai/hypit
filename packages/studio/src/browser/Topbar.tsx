@@ -36,7 +36,6 @@ export type TopbarWorkspaceProps = {
 
 export type TopbarProps = {
   readonly surface: "home" | "projects" | "workspace" | "settings";
-  readonly variant?: "floating" | "solid";
   readonly themeSetting: ApplicationTheme;
   readonly capabilities: ApplicationCapabilities;
   readonly account: ApplicationAccountProjection;
@@ -163,7 +162,6 @@ export function Topbar(props: TopbarProps) {
   const { t } = useI18n();
   const summary = accountSummary(props.account, t);
   const pendingLogin = props.account.pendingLogin;
-  const variant = props.variant ?? "solid";
   const workspace = props.workspace;
 
   const [accountOpen, setAccountOpen] = useState(false);
@@ -323,7 +321,7 @@ export function Topbar(props: TopbarProps) {
 
   return (
     <>
-      <header className={`studio-topbar studio-topbar--${variant}`} data-studio-topbar data-surface={props.surface}>
+      <header className="studio-topbar" data-studio-topbar data-surface={props.surface}>
         <div className="studio-topbar-left">
           <a
             className="studio-brand-link"

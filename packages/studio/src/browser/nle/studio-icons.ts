@@ -5,10 +5,7 @@ import {
   Clapperboard,
   createLucideIcon,
   Film,
-  Move3d,
   Palette,
-  Radio,
-  SlidersHorizontal,
   Spline,
   Type,
   Video,
@@ -50,17 +47,24 @@ export const studioIcons = {
     ["path", { d: "m14.5 6.2 3.8 2.1v4.4l-3.8 2.1-3.8-2.1V8.3l3.8-2.1Z", key: "cube" }],
   ]),
   camera: Video,
-  signal: Radio,
-  rig: Move3d,
+  signal: createLucideIcon("SignalFrame", [
+    ["path", { d: "M3.5 8.5v-2a2 2 0 0 1 2-2h2", key: "tl" }],
+    ["path", { d: "M16.5 4.5h2a2 2 0 0 1 2 2v2", key: "tr" }],
+    ["path", { d: "M20.5 15.5v2a2 2 0 0 1-2 2h-2", key: "br" }],
+    ["path", { d: "M7.5 19.5h-2a2 2 0 0 1-2-2v-2", key: "bl" }],
+    ["rect", { x: "8.25", y: "9", width: "7.5", height: "6", rx: "1.2", key: "frame" }],
+  ]),
+  rig: createLucideIcon("NullRig", [
+    ["circle", { cx: "12", cy: "12", r: "3.2", key: "anchor" }],
+    ["path", { d: "M12 4v4.8M12 15.2V20M4 12h4.8M15.2 12H20", key: "axes" }],
+  ]),
 } as const satisfies Record<string, LucideIcon>;
 
-export const trackAudioSettingsIcon = createLucideIcon("AudioKnob", [
+export const trackSettingsIcon = createLucideIcon("TrackKnob", [
   ["circle", { cx: "12", cy: "12", r: "7.5", key: "dial" }],
   ["path", { d: "M12 12l3.8-3.8", key: "pointer" }],
   ["circle", { cx: "12", cy: "12", r: "1", fill: "currentColor", stroke: "none", key: "center" }],
 ]);
-
-export const trackSettingsIcon = SlidersHorizontal;
 
 export const timelineToolbarIcons = {
   frameSnap: createLucideIcon("FrameSnap", [

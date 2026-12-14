@@ -1,4 +1,4 @@
-import { memo, useImperativeHandle, useLayoutEffect, useRef, type Ref } from "react";
+import { memo, useImperativeHandle, useLayoutEffect, useRef, type Ref, type RefObject } from "react";
 import { usePreviewThemeRevision } from "../shared/preview-theme.js";
 import { useNleClient } from "./api.js";
 import type { PlayheadClock } from "./playhead-clock.js";
@@ -20,6 +20,8 @@ type Props = {
   readonly interaction: TimelineInteraction;
   readonly model: TimelineControllerModel;
   readonly callbacks: TimelineControllerCallbacks;
+  readonly headersViewportRef?: RefObject<HTMLDivElement | null>;
+  readonly headersListRef?: RefObject<HTMLDivElement | null>;
   readonly emptyHint?: string;
   readonly emptyVisible?: boolean;
 };
@@ -28,7 +30,17 @@ type Props = {
  * Thin React mount bridge for the pure imperative single Canvas 2D timeline surface.
  * Zero DOM mirrors, zero layout polling, zero per-frame React state updates.
  */
-export const TimelineCanvas = memo(function TimelineCanvas({ ref, clock, interaction, model, callbacks, emptyHint, emptyVisible }: Props) {
+export const TimelineCanvas = memo(function TimelineCanvas({
+  ref,
+  clock,
+  interaction,
+  model,
+  callbacks,
+  headersViewportRef,
+  headersListRef,
+  emptyHint,
+  emptyVisible,
+}: Props) {
   const client = useNleClient();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const controllerRef = useRef<TimelineSurfaceController>(undefined);
@@ -72,6 +84,8 @@ export const TimelineCanvas = memo(function TimelineCanvas({ ref, clock, interac
       interaction,
       latestModelRef.current,
       stableCallbacks,
+      headersViewportRef?.current ?? undefined,
+      headersListRef?.current ?? undefined,
     );
     controllerRef.current = controller;
     return () => {

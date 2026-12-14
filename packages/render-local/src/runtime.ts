@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ProjectMediaRemuxExecutor, ProjectMediaRemuxRequest } from "@hypit/media/asset/service";
 import type { PictureRenderSegmentStore, PictureVideoHardwareProfile } from "@hypit/picture-program/video";
 import { localChromiumPictureBackend } from "./chromium/index.js";
+import { LocalDiskCacheQuotaManager } from "./disk-cache-quota.js";
 import type { GpuRendererInfo, HostMediaProfile, RenderClientProfile } from "./hardware.js";
 import { HostCpuGate, RenderClientGpuGate } from "./hardware-gate.js";
 import type { generateLocalMediaProxy, LocalMediaToolchainOptions } from "./media/index.js";
@@ -56,6 +57,8 @@ export type LocalRenderRuntimeOptions = LocalMediaToolchainOptions & {
   readonly mediaProxyCacheRoot?: string;
   /** ApplicationHost-owned cache directory for rendered component/composition timeline thumbnails (e.g. `<cacheRoot>/picture-previews`). */
   readonly picturePreviewCacheRoot?: string;
+  /** ApplicationHost-owned cache directory for derived source media previews (waveforms, filmstrips, posters; e.g. `<cacheRoot>/source-previews`). */
+  readonly sourcePreviewCacheRoot?: string;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
 };
 
@@ -78,8 +81,10 @@ export class LocalRenderRuntime {
   readonly picture: PictureExecutor;
   readonly video: LocalPictureVideoExecutorHandle;
   readonly segmentStore: PictureRenderSegmentStore | undefined;
+  readonly diskCacheQuota: LocalDiskCacheQuotaManager;
   readonly mediaProxyCacheRoot: string | undefined;
   readonly picturePreviewCacheRoot: string | undefined;
+  readonly sourcePreviewCacheRoot: string | undefined;
   readonly remuxCacheRoot: string | undefined;
   readonly mediaProxyExecutor: {
     generate(generation: Parameters<typeof generateLocalMediaProxy>[0]): ReturnType<typeof generateLocalMediaProxy>;
@@ -98,6 +103,7 @@ export class LocalRenderRuntime {
   readonly #unsubLoopbackPreempt: () => void;
   readonly #unsubLoopbackIdle: () => void;
   readonly #unsubTopology: (() => void) | undefined;
+  readonly #bootSweep: ReturnType<typeof setTimeout>;
 
   constructor(tools: LocalRenderRuntimeOptions = {}) {
     this.tools = { ...tools };
@@ -111,6 +117,31 @@ export class LocalRenderRuntime {
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "media-proxies"));
     this.picturePreviewCacheRoot = tools.picturePreviewCacheRoot?.trim()
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "picture-previews"));
+    this.sourcePreviewCacheRoot = tools.sourcePreviewCacheRoot?.trim()
+      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "source-previews"));
+    this.diskCacheQuota = new LocalDiskCacheQuotaManager({
+      ...(segmentCacheRoot === undefined ? {} : {
+        renderSegments: {
+          directory: segmentCacheRoot,
+          ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
+        },
+      }),
+      ...(this.picturePreviewCacheRoot === undefined ? {} : {
+        picturePreviews: { directory: this.picturePreviewCacheRoot },
+      }),
+      ...(this.mediaProxyCacheRoot === undefined ? {} : {
+        mediaProxies: { directory: this.mediaProxyCacheRoot },
+      }),
+      ...(remuxCacheRoot === undefined ? {} : {
+        renderRemux: { directory: remuxCacheRoot },
+      }),
+      ...(this.sourcePreviewCacheRoot === undefined ? {} : {
+        sourcePreviews: { directory: this.sourcePreviewCacheRoot },
+      }),
+    });
+    // Schedule one gentle background startup sweep so stale caches from closed projects are reclaimed automatically.
+    this.#bootSweep = setTimeout(() => { void this.diskCacheQuota.enforceNow(); }, 10_000);
+    this.#bootSweep.unref();
 
     this.#ownsCpuGate = tools.cpuGate === undefined;
     this.cpuGate = tools.cpuGate ?? new HostCpuGate();
@@ -157,6 +188,9 @@ export class LocalRenderRuntime {
       ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
       ...(this.mediaProxyCacheRoot === undefined ? {} : { proxyCacheRoot: this.mediaProxyCacheRoot }),
       cpuGate: this.cpuGate,
+      onRemuxWrite: () => this.diskCacheQuota.notifyWrite("render-remux"),
+      onProxyWrite: () => this.diskCacheQuota.notifyWrite("media-proxies"),
+      onSourcePreviewWrite: () => this.diskCacheQuota.notifyWrite("source-previews"),
     });
     this.audio = createLocalAudioExecutor({ media: this.media, cpuGate: this.cpuGate });
     this.muxer = createLocalContainerMuxer({ media: this.media });
@@ -204,6 +238,7 @@ export class LocalRenderRuntime {
         gpuGate: this.gpuGate,
         stageRegistry: this.stageRegistry,
         warmWorker: this.#warmWorker,
+        diskCacheQuota: this.diskCacheQuota,
         indexVideoFrames: this.media.indexVideoFrames,
         ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
         ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
@@ -294,6 +329,14 @@ export class LocalRenderRuntime {
     return this.picturePreviewCacheRoot === undefined ? undefined : join(this.picturePreviewCacheRoot, projectId);
   }
 
+  sourcePreviewDirectory(projectId: string): string | undefined {
+    return this.sourcePreviewCacheRoot === undefined ? undefined : join(this.sourcePreviewCacheRoot, projectId);
+  }
+
+  notifyPicturePreviewWrite(): void {
+    this.diskCacheQuota.notifyWrite("picture-previews");
+  }
+
   async clearProjectCache(projectId: string): Promise<void> {
     await Promise.all([
       this.segmentStore?.clearScope(projectId).catch(() => undefined),
@@ -303,10 +346,15 @@ export class LocalRenderRuntime {
       this.picturePreviewCacheRoot === undefined
         ? Promise.resolve()
         : rm(join(this.picturePreviewCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
+      this.sourcePreviewCacheRoot === undefined
+        ? Promise.resolve()
+        : rm(join(this.sourcePreviewCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
     ]);
   }
 
   async close(): Promise<void> {
+    clearTimeout(this.#bootSweep);
+    this.diskCacheQuota.close();
     this.#unsubTopology?.();
     this.#unsubLoopbackPreempt();
     this.#unsubLoopbackIdle();

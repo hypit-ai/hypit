@@ -250,6 +250,8 @@ export type OpenNleStudioProductSessionOptions = {
   readonly segmentStore?: PictureRenderSegmentStore;
   readonly prerender?: import("./segment-coordinator.js").SegmentPrerenderPreference;
   readonly picturePreviewCacheDir?: string;
+  readonly onPicturePreviewWrite?: () => void;
+  readonly initialPreviewTier?: NleStudioPreviewTier;
 };
 
 export type NleStudioProductInput = {
@@ -413,7 +415,10 @@ export class NleStudioProductSession {
     segmentStore: PictureRenderSegmentStore | undefined;
     prerender: import("./segment-coordinator.js").SegmentPrerenderPreference | undefined;
     picturePreviewCacheDir: string | undefined;
+    onPicturePreviewWrite: (() => void) | undefined;
+    initialPreviewTier: NleStudioPreviewTier | undefined;
   }) {
+    if (value.initialPreviewTier !== undefined) this.#previewEffective = value.initialPreviewTier;
     this.#project = value.project;
     this.#context = value.context;
     this.#projectDocument = value.projectDocument;
@@ -440,7 +445,8 @@ export class NleStudioProductSession {
       this.#renderedPreviews = new RenderedPicturePreviews(value.project, value.projectDocument,
         value.frameExecutor.openCapture.bind(value.frameExecutor),
         this.programme?.compilationCache,
-        value.picturePreviewCacheDir);
+        value.picturePreviewCacheDir,
+        value.onPicturePreviewWrite);
     }
     if (value.mediaTools !== undefined) {
       this.#renderedAudio = new RenderedAudioPreviews(value.project, value.projectDocument, value.mediaTools);
@@ -546,6 +552,8 @@ export class NleStudioProductSession {
         segmentStore: options.segmentStore,
         prerender: options.prerender,
         picturePreviewCacheDir: options.picturePreviewCacheDir,
+        onPicturePreviewWrite: options.onPicturePreviewWrite,
+        initialPreviewTier: options.initialPreviewTier,
       });
     } catch (error) {
       projectLease.close();
@@ -5299,36 +5307,29 @@ export class NleStudioProductSession {
       ?? { composition, totalFrames: 0, revision: 0, segments: [] };
   }
 
-  async updatePreviewLease(input: {
-    readonly busy?: boolean;
-    readonly pressure?: "interactive" | "sustained";
+  reportPreviewPlayhead(input: {
     readonly playheadFrame?: number;
-    readonly cooldownMs?: number;
     readonly slowFrame?: number;
     readonly durationMs?: number;
-    readonly action?: "clear";
-  }): Promise<void> {
+  }): void {
     this.#assertOpen();
     const coordinator = this.programme?.segments;
     if (coordinator === undefined) return;
     const composition = this.#editing.activeComposition;
-    if (input.action === "clear") {
-      await coordinator.clearCache(this.#foregroundLeaseId);
-      return;
-    }
-    if (input.busy !== undefined || input.playheadFrame !== undefined || input.cooldownMs !== undefined) {
-      coordinator.setForegroundBusy(
-        this.#foregroundLeaseId,
-        input.busy === true,
-        input.playheadFrame,
-        input.cooldownMs,
-        input.pressure,
-      );
+    if (typeof input.playheadFrame === "number" && Number.isFinite(input.playheadFrame)) {
+      coordinator.setPlayheadFrame(input.playheadFrame);
     }
     if (typeof input.slowFrame === "number" && Number.isFinite(input.slowFrame)
       && typeof input.durationMs === "number" && Number.isFinite(input.durationMs)) {
       coordinator.reportSlowFrame(this.#projectDocument, composition, Math.floor(input.slowFrame), input.durationMs);
     }
+  }
+
+  async clearPreviewCache(): Promise<void> {
+    this.#assertOpen();
+    const coordinator = this.programme?.segments;
+    if (coordinator === undefined) return;
+    await coordinator.clearCache(this.#foregroundLeaseId);
   }
 
   async close(): Promise<void> {
@@ -5401,6 +5402,8 @@ export type NleStudioProductProviderOptions = {
   readonly segmentStore?: PictureRenderSegmentStore;
   readonly prerender?: import("./segment-coordinator.js").SegmentPrerenderPreference;
   readonly picturePreviewCacheDir?: (project: ProjectHost) => string | undefined;
+  readonly onPicturePreviewWrite?: () => void;
+  readonly initialPreviewTier?: () => NleStudioPreviewTier;
   readonly mediaTools?: LocalMediaToolchainOptions;
   readonly assertMediaUnused?: AssertMediaUnused;
 };
@@ -5439,6 +5442,7 @@ export function createNleStudioProductProvider(
         },
       };
       const picturePreviewCacheDir = options.picturePreviewCacheDir?.(project);
+      const initialPreviewTier = options.initialPreviewTier?.();
       const delivery = options.deliveryExecutor === undefined ? undefined
         : projectDeliveryService(project, options.deliveryExecutor);
       return await openNleStudioProductSession({
@@ -5452,6 +5456,8 @@ export function createNleStudioProductProvider(
         ...(options.segmentStore === undefined ? {} : { segmentStore: options.segmentStore }),
         ...(options.prerender === undefined ? {} : { prerender: options.prerender }),
         ...(picturePreviewCacheDir === undefined ? {} : { picturePreviewCacheDir }),
+        ...(options.onPicturePreviewWrite === undefined ? {} : { onPicturePreviewWrite: options.onPicturePreviewWrite }),
+        ...(initialPreviewTier === undefined ? {} : { initialPreviewTier }),
       });
     },
   };

@@ -19,7 +19,7 @@ import {
 } from "@hypit/nle/timeline";
 import type { PreviewDemandSpec } from "../shared/source-preview.js";
 import { timecode } from "./timecode.js";
-import { drawCardPreview, drawStampPreview, type WaveformFrame } from "./timeline-media-paint.js";
+import { drawCardPreview, drawStampPreview, type WaveformFrame, type WaveformTileCache } from "./timeline-media-paint.js";
 import type { TimelineCanvasTheme } from "./timeline-theme.js";
 
 type Row = TimelineLayout[number];
@@ -50,11 +50,12 @@ export type TimelinePaint = {
   readonly crossfadeLabel: string;
   readonly highlightedTrack: string | undefined;
   readonly highlightedRows: ReadonlySet<string>;
-  readonly zoneStarts: ReadonlySet<string>;
   readonly bracketCaptions: ReadonlyMap<string, string>;
   readonly dropItem: string | undefined;
   readonly dropTransition: string | undefined;
   readonly reorder: { readonly trackIds: ReadonlySet<string>; readonly offset: number } | undefined;
+  readonly steadyZoom?: boolean | undefined;
+  readonly waveformTiles?: WaveformTileCache | undefined;
 };
 
 export type TimelineOverlay = {
@@ -83,6 +84,18 @@ const chipHeight = 14;
 const chipPadX = 4;
 const chipRadius = 3;
 const chipGap = 4;
+const labelWidthCache = new Map<string, number>();
+
+function measureLabelText(ctx: CanvasRenderingContext2D, font: string, text: string): number {
+  const key = `${font}\0${text}`;
+  const cached = labelWidthCache.get(key);
+  if (cached !== undefined) return cached;
+  ctx.font = font;
+  const width = ctx.measureText(text).width;
+  if (labelWidthCache.size > 2048) labelWidthCache.clear();
+  labelWidthCache.set(key, width);
+  return width;
+}
 
 function traceRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -193,16 +206,27 @@ function drawLabels(
   badges: readonly TimelineBadge[] = [],
 ): void {
   if (width <= 2) return;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(x, y, width, chipHeight);
-  ctx.clip();
-  ctx.font = `500 10px ${theme.fontFamily}`;
-  ctx.textBaseline = "middle";
+  const font = `500 10px ${theme.fontFamily}`;
+  const titleW = title.length > 0 ? Math.ceil(measureLabelText(ctx, font, title)) + chipPadX * 2 : 0;
+  const durationW = duration.length > 0 ? Math.ceil(measureLabelText(ctx, font, duration)) + chipPadX * 2 : 0;
+  let totalW = 0;
+  if (badges.length > 0) totalW += badges.length * 16 + (badges.length - 1) * chipGap;
+  if (titleW > 0) totalW += (totalW > 0 ? chipGap : 0) + titleW;
+  if (durationW > 0) totalW += (totalW > 0 ? chipGap : 0) + durationW;
+  if (totalW <= 0) return;
+
+  const needsClip = totalW > width;
+  if (needsClip) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, width, chipHeight);
+    ctx.clip();
+  }
   const end = x + width;
+  const chipBg = media ? theme.chipMediaBg : theme.chipBarBg;
   const chip = (w: number) => {
     traceRoundedRect(ctx, x, y, w, chipHeight, chipRadius);
-    ctx.fillStyle = media ? theme.chipMediaBg : theme.chipBarBg;
+    ctx.fillStyle = chipBg;
     ctx.fill();
   };
   for (const badge of badges) {
@@ -210,15 +234,30 @@ function drawLabels(
     drawBadgeIcon(ctx, badge, x + 8, y + chipHeight / 2, theme.chipInk);
     x += 16 + chipGap;
   }
-  for (const text of [title, duration]) {
-    if (x >= end || !text) break;
-    const w = Math.ceil(ctx.measureText(text).width) + chipPadX * 2;
-    chip(w);
+  let fontReady = false;
+  const ensureFont = () => {
+    if (fontReady) return;
+    ctx.font = font;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    fontReady = true;
+  };
+  if (x < end && titleW > 0) {
+    chip(titleW);
+    ensureFont();
     ctx.fillStyle = theme.chipInk;
-    ctx.fillText(text, x + chipPadX, y + chipHeight / 2 + 0.5);
-    x += w + chipGap;
+    ctx.fillText(title, x + chipPadX, y + chipHeight / 2 + 0.5);
+    x += titleW + chipGap;
   }
-  ctx.restore();
+  if (x < end && durationW > 0) {
+    chip(durationW);
+    ensureFont();
+    ctx.fillStyle = theme.chipInk;
+    ctx.fillText(duration, x + chipPadX, y + chipHeight / 2 + 0.5);
+  }
+  if (needsClip) {
+    ctx.restore();
+  }
 }
 
 function stripes(
@@ -253,6 +292,7 @@ function paintCut(
   theme: TimelineCanvasTheme,
   view: PaintViewport,
   paint: TimelinePaint,
+  track: Row["track"],
   cut: Row["cuts"][number],
   y: number,
   h: number,
@@ -264,15 +304,16 @@ function paintCut(
   const { leftHold, rightHold, outEndRatio, inStartRatio } =
     cutCoverage(window, paint.edits.index, paint.projection.crossfadeAudioRoom, paint.pictureRoom);
   ctx.save();
+  if (track.locked) ctx.globalAlpha *= 0.55;
+  if (!track.enabled || track.disabledByAncestor === true) ctx.globalAlpha *= 0.52;
   if (!window.enabled) ctx.globalAlpha *= 0.42;
   traceRoundedRect(ctx, x, y, width, h, 3);
   ctx.clip();
-  ctx.fillStyle = audio ? "rgb(255 255 255 / 14%)" : "rgb(255 255 255 / 18%)";
+  ctx.fillStyle = audio ? theme.cutAudioFill : theme.cutFill;
   ctx.fill();
   if (!audio) {
-    const stripe = "rgb(255 255 255 / 34%)";
-    stripes(ctx, x, y, leftHold * paint.pixels, h, 6, stripe, view.width);
-    stripes(ctx, x + width - rightHold * paint.pixels, y, rightHold * paint.pixels, h, 6, stripe, view.width);
+    stripes(ctx, x, y, leftHold * paint.pixels, h, 6, theme.cutStripe, view.width);
+    stripes(ctx, x + width - rightHold * paint.pixels, y, rightHold * paint.pixels, h, 6, theme.cutStripe, view.width);
     if (paint.dropTransition === window.id) {
       ctx.fillStyle = theme.dropFill;
       ctx.fillRect(x, y, width, h);
@@ -289,18 +330,18 @@ function paintCut(
     ctx.moveTo(inStart, bottom);
     if (window.curve === "linear") ctx.lineTo(x + width, top);
     else ctx.quadraticCurveTo((inStart + x + width) / 2, top, x + width, top);
-    ctx.strokeStyle = selected ? "rgb(255 255 255 / 85%)" : "rgb(255 255 255 / 54%)";
+    ctx.strokeStyle = selected ? theme.cutCurveSelected : theme.cutCurve;
     ctx.lineWidth = 1.4;
     ctx.stroke();
   }
   if (width >= 8) {
-    ctx.fillStyle = "rgb(255 255 255 / 80%)";
+    ctx.fillStyle = theme.cutCenter;
     ctx.fillRect(x + width / 2 - 0.5, y, 1, h);
   }
   const title = audio ? paint.crossfadeLabel : paint.projection.transitionTitles[window.id] ?? paint.transitionLabel;
   drawLabels(ctx, theme, x + 5, y + 4, width - 6, title, timecode(window.frames, paint.fps), true);
   traceRoundedRect(ctx, x, y, width, h, 3);
-  ctx.strokeStyle = selected ? theme.clipSelection : "rgb(255 255 255 / 50%)";
+  ctx.strokeStyle = selected ? theme.clipSelection : theme.cutBorder;
   ctx.lineWidth = selected ? 3 : 2;
   ctx.stroke();
   ctx.restore();
@@ -326,10 +367,6 @@ export function paintRow(
   const inHighlightedContainer = paint.highlightedRows.has(track.id);
   ctx.save();
   ctx.globalAlpha = opacity;
-  if (isBracket) {
-    ctx.fillStyle = theme.bracketRowBg;
-    ctx.fillRect(0, top, view.width, rowHeight);
-  }
   if (inHighlightedContainer) {
     ctx.fillStyle = theme.bracketWash;
     ctx.fillRect(0, top, view.width, rowHeight);
@@ -338,14 +375,8 @@ export function paintRow(
     ctx.fillStyle = theme.trackDropFill;
     ctx.fillRect(Math.max(0, view.origin), y - 1, view.width, h + 2);
   }
-  if (paint.zoneStarts.has(track.id)) {
-    ctx.fillStyle = theme.border;
-    ctx.fillRect(0, top, view.width, 1);
-  } else {
-    ctx.fillStyle = theme.borderFaint;
-    if (row.contentTop - row.top === 4) ctx.fillRect(0, top, view.width, 1);
-  }
   ctx.fillStyle = theme.borderFaint;
+  if (row.contentTop - row.top === 4) ctx.fillRect(0, top, view.width, 1);
   ctx.fillRect(0, top + rowHeight - 1, view.width, 1);
   if (isBracket) {
     const caption = paint.bracketCaptions.get(track.id);
@@ -366,45 +397,64 @@ export function paintRow(
     if (x + w < 0 || x > view.width) continue;
     ctx.save();
     if (track.locked) ctx.globalAlpha *= 0.55;
-    if (track.disabledByAncestor === true) ctx.globalAlpha *= 0.52;
+    if (!track.enabled || track.disabledByAncestor === true) ctx.globalAlpha *= 0.52;
     if (paint.moving.has(item.id)) ctx.globalAlpha *= 0.25;
-    ctx.save();
     if (!item.enabled) ctx.globalAlpha *= 0.45;
-    traceRoundedRect(ctx, x, y, w, h, 3);
-    ctx.clip();
     const leading = Math.max(0, (clip.leading ?? 0) - 1);
     const trailing = Math.max(0, (clip.trailing ?? 0) - 1);
-    ctx.beginPath();
-    ctx.rect(x + leading, y, Math.max(0, w - leading - trailing), h);
-    ctx.clip();
+    const hasInset = leading > 0 || trailing > 0;
     const appearance = item.appearance;
-    ctx.fillStyle = item.kind === "camera"
+    const fill = item.kind === "camera"
       ? theme.cameraBar
       : item.kind === "rig"
         ? theme.rigBar
         : theme.clipBg[appearance];
-    ctx.fillRect(x, y, w, h);
     const previewSource = paint.projection.previewSources[item.id];
-    if (previewSource && appearance === "stamp" && x + 27 > 0) {
-      drawStampPreview(ctx, theme, x, y, h, paint.projectId, previewSource, paint.generation, demands);
-    } else if (previewSource && appearance === "card") {
-      drawCardPreview(ctx, theme, span, x, y, h, {
-        projectId: paint.projectId,
-        canvas,
-        canvasWidthCss: view.width,
-        dpr: view.dpr,
-        pixelsPerSecond: paint.pixels * paint.fps,
-        editRate: paint.projection.scene.editRate,
-        previewSource,
-        waveform: waveform && { frame: waveform, item: item.id },
-        edits: paint.edits.trims.get(item.id),
-        generation: paint.generation,
-        demands,
-      });
-    }
-    if (paint.dropItem === item.id) {
-      ctx.fillStyle = theme.dropFill;
+    const hasPreview = previewSource !== undefined && (appearance === "card" || (appearance === "stamp" && x + 27 > 0));
+    if (!hasInset && !hasPreview) {
+      // Fast path for solid-color clips (text/adjust/camera/rig/unloaded): fill rounded rect directly with zero ctx.clip().
+      traceRoundedRect(ctx, x, y, w, h, 3);
+      ctx.fillStyle = fill;
+      ctx.fill();
+      if (paint.dropItem === item.id) {
+        ctx.fillStyle = theme.dropFill;
+        ctx.fill();
+      }
+    } else {
+      ctx.save();
+      traceRoundedRect(ctx, x, y, w, h, 3);
+      ctx.clip();
+      if (hasInset) {
+        ctx.beginPath();
+        ctx.rect(x + leading, y, Math.max(0, w - leading - trailing), h);
+        ctx.clip();
+      }
+      ctx.fillStyle = fill;
       ctx.fillRect(x, y, w, h);
+      if (previewSource && appearance === "stamp" && x + 27 > 0) {
+        drawStampPreview(ctx, theme, x, y, h, paint.projectId, previewSource, paint.generation, demands);
+      } else if (previewSource && appearance === "card") {
+        drawCardPreview(ctx, theme, span, x, y, h, {
+          projectId: paint.projectId,
+          canvas,
+          canvasWidthCss: view.width,
+          dpr: view.dpr,
+          pixelsPerSecond: paint.pixels * paint.fps,
+          editRate: paint.projection.scene.editRate,
+          previewSource,
+          waveform: waveform && { frame: waveform, item: item.id },
+          waveformTiles: paint.waveformTiles,
+          steadyZoom: paint.steadyZoom,
+          edits: paint.edits.trims.get(item.id),
+          generation: paint.generation,
+          demands,
+        });
+      }
+      if (paint.dropItem === item.id) {
+        ctx.fillStyle = theme.dropFill;
+        ctx.fillRect(x, y, w, h);
+      }
+      ctx.restore();
     }
     const header = appearance === "card";
     const start = (clip.titleStart ?? 0) + (appearance === "stamp" ? 32 : 5);
@@ -420,7 +470,6 @@ export function paintRow(
       clipBadges(item),
     );
     ctx.restore();
-    ctx.restore();
   }
   if (track.locked) {
     ctx.save();
@@ -428,7 +477,7 @@ export function paintRow(
     stripes(ctx, view.origin, y, view.width - view.origin, h, 8, theme.line, view.width);
     ctx.restore();
   }
-  for (const cut of row.cuts) paintCut(ctx, theme, view, paint, cut, y, h);
+  for (const cut of row.cuts) paintCut(ctx, theme, view, paint, track, cut, y, h);
   ctx.restore();
   return demands;
 }
@@ -489,6 +538,23 @@ export function coalesceRenderSegmentRuns(
   return runs;
 }
 
+let lastCoalescedSegments: NleStudioRenderSegmentsProjection["segments"] | undefined;
+let lastCoalescedStatus: TimelineCanvasTheme["segmentStatus"] | undefined;
+let lastCoalescedRuns: CoalescedRenderSegmentRun[] = [];
+
+function coalesceRenderSegmentRunsMemoized(
+  segments: NleStudioRenderSegmentsProjection["segments"],
+  segmentStatus: TimelineCanvasTheme["segmentStatus"],
+): readonly CoalescedRenderSegmentRun[] {
+  if (lastCoalescedSegments === segments && lastCoalescedStatus === segmentStatus) {
+    return lastCoalescedRuns;
+  }
+  lastCoalescedSegments = segments;
+  lastCoalescedStatus = segmentStatus;
+  lastCoalescedRuns = coalesceRenderSegmentRuns(segments, segmentStatus);
+  return lastCoalescedRuns;
+}
+
 /**
  * Snap coalesced prerender runs onto exact physical device pixels so fractional HiDPI scaling
  * (e.g. 1.25x / 1.5x) produces seamless edge-to-edge bars across both the cached ruler backing
@@ -503,7 +569,7 @@ function snapRenderSegmentBars(
   const safeDpr = Math.max(1, view.dpr);
   const minPixelStep = 1 / safeDpr;
   const snapPhysical = (cssX: number) => Math.round(cssX * safeDpr) / safeDpr;
-  const runs = coalesceRenderSegmentRuns(segments, segmentStatus);
+  const runs = coalesceRenderSegmentRunsMemoized(segments, segmentStatus);
   const bars: SnappedRenderSegmentBar[] = [];
   let prevRight = -Infinity;
   let prevEndFrame = -1;

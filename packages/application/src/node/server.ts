@@ -850,6 +850,18 @@ export class NodeApplicationServer {
       if (body.prerender !== undefined && typeof body.prerender !== "boolean") {
         throw new Error("Application prerender setting must be a boolean.");
       }
+      if (body.previewQuality !== undefined
+        && body.previewQuality !== "auto"
+        && body.previewQuality !== "full"
+        && body.previewQuality !== "half"
+        && body.previewQuality !== "quarter") {
+        throw new Error(`Unsupported application previewQuality setting: ${String(body.previewQuality)}.`);
+      }
+      if (body.previewTransport !== undefined
+        && body.previewTransport !== "realtime"
+        && body.previewTransport !== "render-locked") {
+        throw new Error(`Unsupported application previewTransport setting: ${String(body.previewTransport)}.`);
+      }
       const defaultModels: Partial<Record<CapabilityProtocolId, string | null>> = {};
       if (body.defaultModels !== undefined) {
         for (const [key, value] of Object.entries(record(body.defaultModels, "defaultModels"))) {
@@ -866,6 +878,8 @@ export class NodeApplicationServer {
         ...(body.theme === "light" || body.theme === "dark" || body.theme === "system" ? { theme: body.theme } : {}),
         ...(parsedLocale !== undefined ? { locale: parsedLocale } : {}),
         ...(typeof body.prerender === "boolean" ? { prerender: body.prerender } : {}),
+        ...(body.previewQuality !== undefined ? { previewQuality: body.previewQuality } : {}),
+        ...(body.previewTransport !== undefined ? { previewTransport: body.previewTransport } : {}),
         ...(typeof body.registryUrl === "string" ? { registryUrl: body.registryUrl } : {}),
         ...(body.defaultModels !== undefined ? { defaultModels } : {}),
       });

@@ -14,6 +14,8 @@ export type ApplicationProductSessionHandle = string;
 
 export type ApplicationTheme = "light" | "dark" | "system";
 export type ApplicationLocale = LocalePreference;
+export type ApplicationPreviewQuality = "auto" | "full" | "half" | "quarter";
+export type ApplicationPreviewTransport = "realtime" | "render-locked";
 
 export type ApplicationAccountStatus = "signed-out" | "signed-in" | "needs-refresh" | "reconnect";
 
@@ -98,6 +100,8 @@ export type ApplicationSettings = {
   readonly theme: ApplicationTheme;
   readonly locale: ApplicationLocale;
   readonly prerender: boolean;
+  readonly previewQuality: ApplicationPreviewQuality;
+  readonly previewTransport: ApplicationPreviewTransport;
   readonly registryUrl?: string;
   /** Explicit choices for Agent requests. An absent key means no saved preference. */
   readonly defaultModels?: AgentModelPreferences;

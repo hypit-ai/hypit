@@ -71,6 +71,10 @@ export type StudioProps = {
   readonly localFilesystem?: boolean;
   readonly prerenderEnabled?: boolean;
   readonly onSetPrerender?: (enabled: boolean) => void;
+  readonly previewQuality?: import("../api.js").ApplicationPreviewQuality;
+  readonly onSetPreviewQuality?: (quality: import("../api.js").ApplicationPreviewQuality) => void;
+  readonly previewTransport?: import("../api.js").ApplicationPreviewTransport;
+  readonly onSetPreviewTransport?: (transport: import("../api.js").ApplicationPreviewTransport) => void;
   readonly active?: boolean;
 };
 
@@ -148,6 +152,10 @@ export function Studio({
   localFilesystem = false,
   prerenderEnabled = true,
   onSetPrerender,
+  previewQuality: previewQualitySetting = "auto",
+  onSetPreviewQuality,
+  previewTransport = "realtime",
+  onSetPreviewTransport,
   active = true,
 }: StudioProps = {}) {
   const client = useNleClient();
@@ -265,6 +273,10 @@ export function Studio({
   const layout = useWorkspaceLayout({
     canvasPixels,
     sessionTier: picture?.tier,
+    previewQuality: previewQualitySetting,
+    ...(onSetPreviewQuality === undefined ? {} : { onSetPreviewQuality }),
+    previewTransport,
+    ...(onSetPreviewTransport === undefined ? {} : { onSetPreviewTransport }),
     onReportPreview: sync.reportPreview,
   });
 

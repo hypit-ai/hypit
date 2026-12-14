@@ -15,6 +15,7 @@ import { nleSplitTransitionBlocker } from "./transition-cut.js";
 import { resolveNleProcessTime, sliceNleProcessTime, sliceNleProcessWindow } from "./process-time.js";
 import { nleVisibleCompositionTime, shiftNleTimeMapping, sliceNleCompositionTime, sliceNlePictureInput, sliceNleTimeMapping } from "./source-time.js";
 import {
+  defaultNleAudioBusId,
   type NleAudioAnimations,
   type NleAudioBus,
   type NleAudioCrossfade,
@@ -751,6 +752,24 @@ function trimItem(located: MutableItemLocation, edge: "start" | "end", at: Exact
 
 function itemEnd(item: NleTimelineItemBase): ExactTemporalValue {
   return addExactTemporalValues(item.start, item.duration);
+}
+
+/**
+ * Whether a Picture or Audio Track carries persisted author configuration that prevents automatic
+ * empty-track pruning (custom name, disabled/hidden state, or non-default audio routing/fader/pan/
+ * automation/sends/effects).
+ */
+export function hasPersistedTrackConfig(track: NlePictureTrack | NleAudioTrack): boolean {
+  if ((track.name !== undefined && track.name.trim().length > 0) || !track.enabled) return true;
+  if (track.kind === "audio") {
+    if (track.audioBus !== undefined && track.audioBus !== defaultNleAudioBusId) return true;
+    if (track.gain !== undefined && track.gain !== 1) return true;
+    if (track.pan !== undefined && track.pan !== 0) return true;
+    if (track.animations !== undefined && Object.keys(track.animations).length > 0) return true;
+    if (track.sends !== undefined && track.sends.length > 0) return true;
+    if (track.processes !== undefined && track.processes.length > 0) return true;
+  }
+  return false;
 }
 
 /** Pure Project transformation. Open-session concurrency belongs to NleProjectService. */
@@ -1671,14 +1690,18 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         return [layer];
       }
       if (isMutablePictureSpace(layer)) {
-        layer.tracks = layer.tracks.filter(track => track.items.length > 0 || !occupiedPictureTracks.has(track));
+        layer.tracks = layer.tracks.filter(
+          track => track.items.length > 0 || !occupiedPictureTracks.has(track) || hasPersistedTrackConfig(track),
+        );
         return [layer];
       }
-      return layer.items.length > 0 || !occupiedPictureTracks.has(layer) ? [layer] : [];
+      return layer.items.length > 0 || !occupiedPictureTracks.has(layer) || hasPersistedTrackConfig(layer) ? [layer] : [];
     });
   for (const composition of next.compositions) {
     composition.picture.tracks = pruneEmptyPictureTracks(composition.picture.tracks);
-    const retainedAudio = composition.audio.tracks.filter(track => track.items.length > 0 || !occupiedAudioTracks.has(track));
+    const retainedAudio = composition.audio.tracks.filter(
+      track => track.items.length > 0 || !occupiedAudioTracks.has(track) || hasPersistedTrackConfig(track),
+    );
     if (retainedAudio.length !== composition.audio.tracks.length) composition.audio.tracks = retainedAudio;
   }
   assertNleProject(next);

@@ -7,6 +7,8 @@ import {
   getTabSurfaceId,
   launchAccountLoginInNewTab,
   type ApplicationAccountProjection,
+  type ApplicationPreviewQuality,
+  type ApplicationPreviewTransport,
   type ApplicationProjection,
   type ApplicationTheme,
   type WorkspaceMode,
@@ -25,6 +27,8 @@ export type ProjectWorkspaceProps = {
   readonly onRefresh: () => void | Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
   readonly onSetPrerender: (enabled: boolean) => void;
+  readonly onSetPreviewQuality: (quality: ApplicationPreviewQuality) => void;
+  readonly onSetPreviewTransport: (transport: ApplicationPreviewTransport) => void;
 };
 
 type SessionSlot = {
@@ -43,6 +47,10 @@ function KeepAliveWorkspaceStage({
   localFilesystem,
   prerenderEnabled,
   onSetPrerender,
+  previewQuality,
+  onSetPreviewQuality,
+  previewTransport,
+  onSetPreviewTransport,
   onSignIn,
   onModeChange,
 }: {
@@ -54,6 +62,10 @@ function KeepAliveWorkspaceStage({
   readonly localFilesystem: boolean;
   readonly prerenderEnabled: boolean;
   readonly onSetPrerender: (enabled: boolean) => void;
+  readonly previewQuality: ApplicationPreviewQuality;
+  readonly onSetPreviewQuality: (quality: ApplicationPreviewQuality) => void;
+  readonly previewTransport: ApplicationPreviewTransport;
+  readonly onSetPreviewTransport: (transport: ApplicationPreviewTransport) => void;
   readonly onSignIn: () => void;
   readonly onModeChange: (nextMode: "timeline" | "comments") => void;
 }) {
@@ -196,6 +208,10 @@ function KeepAliveWorkspaceStage({
             localFilesystem={localFilesystem}
             prerenderEnabled={prerenderEnabled}
             onSetPrerender={onSetPrerender}
+            previewQuality={previewQuality}
+            onSetPreviewQuality={onSetPreviewQuality}
+            previewTransport={previewTransport}
+            onSetPreviewTransport={onSetPreviewTransport}
             apiBase={apiBase}
             surfaceId={surfaceId}
             mode={nleSubMode}
@@ -288,7 +304,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       <div className="workspace-shell">
         <Topbar
           surface="workspace"
-          variant="solid"
           themeSetting={props.app.settings.theme}
           capabilities={props.app.capabilities}
           account={props.app.account}
@@ -323,7 +338,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     <div className={`workspace-shell workspace-shell--${props.mode}`}>
       <Topbar
         surface="workspace"
-        variant={props.mode === "canvas" ? "floating" : "solid"}
         themeSetting={props.app.settings.theme}
         capabilities={props.app.capabilities}
         account={props.app.account}
@@ -351,6 +365,10 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
           localFilesystem={props.app.capabilities.localFilesystem}
           prerenderEnabled={props.app.settings.prerender}
           onSetPrerender={props.onSetPrerender}
+          previewQuality={props.app.settings.previewQuality}
+          onSetPreviewQuality={props.onSetPreviewQuality}
+          previewTransport={props.app.settings.previewTransport}
+          onSetPreviewTransport={props.onSetPreviewTransport}
           onSignIn={handleSignIn}
           onModeChange={handleModeChange}
         />

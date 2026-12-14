@@ -91,6 +91,13 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     : defaults.theme;
   const locale = parseLocalePreference(raw?.locale) ?? defaults.locale;
   const prerender = typeof raw?.prerender === "boolean" ? raw.prerender : defaults.prerender;
+  const previewQuality = raw?.previewQuality === "auto" || raw?.previewQuality === "full"
+    || raw?.previewQuality === "half" || raw?.previewQuality === "quarter"
+    ? raw.previewQuality
+    : defaults.previewQuality;
+  const previewTransport = raw?.previewTransport === "realtime" || raw?.previewTransport === "render-locked"
+    ? raw.previewTransport
+    : defaults.previewTransport;
   const registryUrl = typeof raw?.registryUrl === "string" && raw.registryUrl.trim().length > 0
     ? raw.registryUrl.trim()
     : undefined;
@@ -101,6 +108,8 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     theme,
     locale,
     prerender,
+    previewQuality,
+    previewTransport,
     ...(registryUrl === undefined ? {} : { registryUrl }),
     ...(Object.keys(defaultModels).length > 0 ? { defaultModels } : {}),
   };
@@ -135,6 +144,8 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
     theme: "system",
     locale: "system",
     prerender: true,
+    previewQuality: "auto",
+    previewTransport: "realtime",
   };
 
   const rawSettings = readJsonSync<SettingsFile>(settingsPath);

@@ -1,5 +1,5 @@
 import type { ProjectMediaAssetChange, ProjectMediaLibraryChange } from "@hypit/media/asset/service";
-import { defaultNleAudioBusId, type NleProcessScope } from "@hypit/nle";
+import { defaultNleAudioBusId, type NleProcessScope, type NleTimelineAppearance } from "@hypit/nle";
 import type {
   NleStudioInvalidation,
   NleStudioMediaDrop,
@@ -10,7 +10,15 @@ import type {
   NleStudioOperationReceipt,
 } from "@hypit/nle/session/protocol";
 import { mediaFileLabel } from "@hypit/nle/session/shared";
-import type { TimelineIndex } from "@hypit/nle/timeline";
+import type { NleTimelineSceneTrack } from "@hypit/nle/surface";
+import {
+  createTimelineIndex,
+  layoutTracks,
+  matchesTimelinePlacementTrack,
+  revalidateTimelineDropDestination,
+  trackHasRoom,
+  type TimelineIndex,
+} from "@hypit/nle/timeline";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { subscribeApplicationEvents } from "../api.js";
@@ -603,8 +611,52 @@ export function useCatalogAndMediaActions({
     }
   };
 
+  const resolveDeferredDrop = (
+    refreshed: NleStudioOpenProjection,
+    dropComposition: string | undefined,
+    dropAt: ExactTemporalValue,
+    drop: MediaDrop,
+    options: {
+      readonly medium: "picture" | "audio" | "audiovisual";
+      readonly appearance: NleTimelineAppearance;
+      readonly adjust?: boolean;
+      readonly checkRoom?: boolean;
+      readonly allowExactStartRipple?: boolean;
+    },
+  ): MediaDrop => {
+    if (drop.target === undefined) return { ...drop, at: dropAt };
+    const refreshedIndex = createTimelineIndex(refreshed.timeline);
+    const refreshedTracks = layoutTracks(refreshed.timeline.scene.tracks, 0);
+    const primaryMedium: "picture" | "audio" = options.medium === "audio" ? "audio" : "picture";
+    const destination = refreshed.timeline.scene.composition === dropComposition
+      ? drop.target
+      : { gap: true as const, medium: primaryMedium };
+    const durationFrames = drop.position?.durationFrames ?? 0;
+    const target = revalidateTimelineDropDestination({
+      tracks: refreshedTracks,
+      index: refreshedIndex,
+      destination,
+      medium: options.medium,
+      isCompatible: track =>
+        matchesTimelinePlacementTrack(track, primaryMedium, options.appearance)
+        || (options.medium === "audiovisual" && matchesTimelinePlacementTrack(track, "audio", "card")),
+      ...(options.checkRoom && durationFrames > 0
+        ? {
+            canPlaceOnTrack: (track: NleTimelineSceneTrack) => trackHasRoom(track, drop.frame, durationFrames)
+              || (options.allowExactStartRipple === true
+                && (track.kind === "picture" || track.kind === "signal")
+                && track.items.some(clip => clip.startFrame === drop.frame)),
+          }
+        : {}),
+      ...(options.adjust === true ? { gapOptions: { adjust: true } } : {}),
+    });
+    return { ...drop, at: dropAt, target };
+  };
+
   const prepareAndActivateGlobalCard = (card: StudioGlobalLibraryPackageCard, drop?: MediaDrop) => {
     const key = card.id;
+    const dropComposition = sessionRef.current?.timeline.scene.composition;
+    const dropAt = drop === undefined ? undefined : (drop.at ?? editTime(drop.frame));
     void perform(async () => {
       setEnsuringKey(key);
       try {
@@ -619,7 +671,26 @@ export function useCatalogAndMediaActions({
         storeSession(refreshed);
         const activated = refreshed.catalog.entries.find(item => item.package === card.package && item.offering === card.offering);
         if (activated !== undefined) {
-          await activateCatalogEntryDirect(cardToActivation(activated, card, locale, prepared.resolvedAssets), drop, operation => operation());
+          const activation = cardToActivation(activated, card, locale, prepared.resolvedAssets);
+          const safeDrop = drop !== undefined && dropAt !== undefined
+            ? (activation.kind === "component"
+                ? resolveDeferredDrop(refreshed, dropComposition, dropAt, drop, {
+                    medium: "picture",
+                    appearance: activation.timeline,
+                    checkRoom: true,
+                  })
+                : activation.kind === "process" && activation.medium === "picture" && activation.scopes.includes("adjust")
+                    && drop.item === undefined && drop.stackProcess === undefined
+                    && drop.trackProcess === undefined && drop.busProcess === undefined
+                  ? resolveDeferredDrop(refreshed, dropComposition, dropAt, drop, {
+                      medium: "picture",
+                      appearance: "bar",
+                      adjust: true,
+                      checkRoom: true,
+                    })
+                  : { ...drop, at: dropAt })
+            : undefined;
+          await activateCatalogEntryDirect(activation, safeDrop, operation => operation());
         }
       } finally {
         setEnsuringKey(prev => (prev === key ? undefined : prev));
@@ -718,6 +789,8 @@ export function useCatalogAndMediaActions({
       return;
     }
     const key = card.id;
+    const dropComposition = sessionRef.current?.timeline.scene.composition;
+    const dropAt = drop === undefined ? undefined : (drop.at ?? editTime(drop.frame));
     void perform(async () => {
       setEnsuringKey(key);
       try {
@@ -729,7 +802,15 @@ export function useCatalogAndMediaActions({
         storeSession(refreshed);
         if (prepared.adoptedPath === undefined) return;
         if (card.assetKind === "lut") {
-          await applyLutAssetInSession(refreshed, prepared.adoptedPath, drop?.item, drop?.stackProcess, drop);
+          const safeDrop = drop !== undefined && dropAt !== undefined
+            ? resolveDeferredDrop(refreshed, dropComposition, dropAt, drop, {
+                medium: "picture",
+                appearance: "bar",
+                adjust: true,
+                checkRoom: true,
+              })
+            : drop;
+          await applyLutAssetInSession(refreshed, prepared.adoptedPath, safeDrop?.item, safeDrop?.stackProcess, safeDrop);
           return;
         }
         if (card.assetKind === "audio" || card.assetKind === "video" || card.assetKind === "image") {
@@ -737,13 +818,24 @@ export function useCatalogAndMediaActions({
             composition: refreshed.timeline.scene.composition,
             expectedProjectRevision: refreshed.status.projectRevision,
           };
-          if (drop?.target !== undefined) {
+          if (drop?.target !== undefined && dropAt !== undefined) {
+            const medium = card.assetKind === "audio"
+              ? "audio"
+              : card.assetKind === "video"
+                ? "audiovisual"
+                : "picture";
+            const safeDrop = resolveDeferredDrop(refreshed, dropComposition, dropAt, drop, {
+              medium,
+              appearance: "card",
+              checkRoom: true,
+              allowExactStartRipple: card.assetKind !== "audio",
+            });
             const receipt = await client.operate({
               kind: "media.drop",
               ...baseCtx,
               media: prepared.adoptedPath,
-              at: drop.at ?? editTime(drop.frame),
-              target: drop.target,
+              at: safeDrop.at ?? dropAt,
+              target: safeDrop.target!,
             });
             await acceptMediaPlacement(receipt);
           } else {

@@ -43,6 +43,7 @@ import {
   type WorldRect,
   type XYPosition,
 } from "@hypit/canvas/board";
+import { isStudioThemeSwitching } from "../shared/preview-theme.js";
 import { createPreviewDemandSession, type PreviewDemandSpec } from "../shared/source-preview.js";
 import { fullClipWaveformSelection } from "../shared/waveform.js";
 import type { CanvasCameraStore } from "./canvas-camera.js";
@@ -181,8 +182,6 @@ export class CanvasSurfaceController {
   #width = 0;
   #height = 0;
   #rafId = 0;
-  #wheelFrameId = 0;
-  #pendingWheelViewport: CanvasViewport | undefined;
   #wheelCommitTimer = 0;
   #settledOverrideTimer = 0;
   #settledOverrides = new Map<string, CanvasCardGeometryOverride>();
@@ -545,11 +544,6 @@ export class CanvasSurfaceController {
       cancelAnimationFrame(this.#rafId);
       this.#rafId = 0;
     }
-    if (this.#wheelFrameId !== 0) {
-      cancelAnimationFrame(this.#wheelFrameId);
-      this.#wheelFrameId = 0;
-    }
-    this.#pendingWheelViewport = undefined;
   }
 
   #clearSettledOverrides(): void {
@@ -709,8 +703,7 @@ export class CanvasSurfaceController {
     const g = this.#gesture;
     if (g.kind === "connect" || g.kind === "node-drag" || g.kind === "node-resize") return;
     const rect = this.#stageEl.getBoundingClientRect();
-    const current = this.#pendingWheelViewport ?? this.#camera.getViewport();
-    this.#pendingWheelViewport = resolveCanvasWheel(current, rect.width, rect.height, {
+    const next = resolveCanvasWheel(this.#camera.getViewport(), rect.width, rect.height, {
       localX: event.clientX - rect.left,
       localY: event.clientY - rect.top,
       deltaX: event.deltaX,
@@ -720,22 +713,14 @@ export class CanvasSurfaceController {
       metaKey: event.metaKey,
       shiftKey: event.shiftKey,
     });
-    if (this.#wheelFrameId === 0) {
-      this.#wheelFrameId = requestAnimationFrame(() => {
-        this.#wheelFrameId = 0;
-        const next = this.#pendingWheelViewport;
-        this.#pendingWheelViewport = undefined;
-        if (next && !this.#disposed) {
-          this.#camera.setViewportImmediate(next, false);
-          window.clearTimeout(this.#wheelCommitTimer);
-          this.#wheelCommitTimer = window.setTimeout(() => {
-            if (!this.#disposed) {
-              this.#callbacks.onEffect({ kind: "viewport.set", viewport: this.#camera.getViewport(), commit: true });
-            }
-          }, 150);
-        }
-      });
-    }
+    // Apply viewport immediately and coalesce painting onto the single #rafId loop (no double-rAF lag).
+    this.#camera.setViewportImmediate(next, false);
+    window.clearTimeout(this.#wheelCommitTimer);
+    this.#wheelCommitTimer = window.setTimeout(() => {
+      if (!this.#disposed) {
+        this.#callbacks.onEffect({ kind: "viewport.set", viewport: this.#camera.getViewport(), commit: true });
+      }
+    }, 150);
   }
 
   #buildInteractionContext(): CanvasInteractionContext {
@@ -886,13 +871,18 @@ export class CanvasSurfaceController {
     const ctx = this.#canvasEl.getContext("2d");
     if (!ctx) return;
 
+    const switching = isStudioThemeSwitching();
+    if (switching) {
+      this.#theme = readCanvasTheme(this.#stageEl);
+    }
+
     const viewport = this.#camera.getViewport();
     const g = this.#gesture;
     const m = this.#model;
 
     this.#syncVisibleAudioWaveforms(viewport);
 
-    let needsNextFrame = false;
+    let needsNextFrame = switching;
 
     let connectorGlyph: ConnectorGlyphState | undefined;
     const cAnim = this.#connectorAnim;

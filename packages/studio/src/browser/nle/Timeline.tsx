@@ -5,7 +5,7 @@ import type {
   NleStudioRenderSegmentsProjection,
   NleStudioTimelineCutsProjection,
 } from "@hypit/nle/session/protocol";
-import { isTimelineBracketRowKind, type NleTimelineSceneItem, type NleTimelineSceneTrack } from "@hypit/nle/surface";
+import type { NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import {
   canReorderTimelineTrack,
   canSplitAt,
@@ -68,7 +68,6 @@ import { isLibraryGridTarget, isNleShortcutBlocked } from "./shortcuts.js";
 import {
   studioIcons,
   timelineToolbarIcons,
-  trackAudioSettingsIcon as AudioSettingsIcon,
   trackSettingsIcon as TrackSettingsIcon,
 } from "./studio-icons.js";
 import type { SeekPhase, TimelineContextMenuRequest, TimelineControllerCallbacks, TimelineControllerModel } from "./timeline-controller.js";
@@ -260,6 +259,8 @@ export function Timeline({
   const reduced = useReducedMotion();
 
   const scroller = useRef<HTMLDivElement>(null);
+  const headersViewportRef = useRef<HTMLDivElement>(null);
+  const headersListRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<TimelineCanvasHandle>(null);
   const menuAnchorRef = useRef<HTMLSpanElement>(null);
   const trackNodesRef = useRef(new Map<string, HTMLDivElement>());
@@ -295,48 +296,20 @@ export function Timeline({
   const [seekActive, setSeekActive] = useState(false);
   const [menu, setMenu] = useState<TimelineContextMenuRequest>();
   const [focusLabel, setFocusLabel] = useState<string>();
-  const [hoveredContainer, setHoveredContainer] = useState<string>();
 
   useLayoutEffect(() => interaction.cancel, [
     interaction, pixels, frameGrid, tool, active, scene.composition, scene.editRate.numerator, scene.editRate.denominator,
   ]);
   useLayoutEffect(() => {
     setMenu(undefined);
-    setHoveredContainer(undefined);
   }, [scene.composition, active, editVersion]);
 
-  const knownTracks = useRef({ composition: scene.composition, ids: new Set(scene.tracks.map(track => track.id)) });
-  const [emptyDestinations, setEmptyDestinations] = useState<ReadonlySet<string>>(() => new Set());
   const [pictureRoom, setPictureRoom] = useState<ReadonlyMap<string, TransitionRoom>>();
 
   useLayoutEffect(() => {
-    const previousTracks = knownTracks.current;
-    knownTracks.current = { composition: scene.composition, ids: new Set(scene.tracks.map(track => track.id)) };
-    if (previousTracks.composition !== scene.composition) {
-      setEmptyDestinations(new Set());
-      setPictureRoom(undefined);
-      return;
-    }
-    const empty = new Set(scene.tracks.filter(track => track.items.length === 0).map(track => track.id));
-    const added = [...empty].filter(id => !previousTracks.ids.has(id));
-    setEmptyDestinations(previous => {
-      const next = new Set([...previous].filter(id => empty.has(id)).concat(added));
-      return next.size === previous.size && [...next].every(id => previous.has(id)) ? previous : next;
-    });
-  }, [scene.composition, scene.tracks]);
+    setPictureRoom(undefined);
+  }, [scene.composition]);
 
-  const displayedTracks = useMemo(
-    () => scene.tracks.filter(track =>
-      track.items.length > 0
-      || isTimelineBracketRowKind(track.kind)
-      || track.kind === "camera"
-      || track.kind === "signal"
-      || track.kind === "rig"
-      || emptyDestinations.has(track.id)
-      || track.id === selectedTrack
-    ),
-    [scene.tracks, emptyDestinations, selectedTrack],
-  );
   const bracketSliceEnd = useCallback((list: readonly NleTimelineSceneTrack[], index: number) => {
     const track = list[index];
     if (track === undefined || (track.kind !== "stack-open" && track.kind !== "space-open")) return index;
@@ -372,7 +345,7 @@ export function Timeline({
     return lastPicture + 1;
   }, []);
   const { ordered: visibleTracks, order: trackOrder, submit: submitTrackReorder } = useGestureOrder(
-    displayedTracks,
+    scene.tracks,
     onTrackMove,
     scene.composition,
     bracketSliceEnd,
@@ -396,28 +369,17 @@ export function Timeline({
     const row = visibleTracks.find(track => track.id === selectedTrack);
     return row?.kind === "stack-open" || row?.kind === "space-open" ? row.containerId : undefined;
   }, [visibleTracks, selectedTrack]);
-  const activeContainerId = hoveredContainer ?? selectedContainerId;
   const highlightedRows = useMemo<ReadonlySet<string>>(() => {
-    if (activeContainerId === undefined) return EMPTY_SET;
+    if (selectedContainerId === undefined) return EMPTY_SET;
     const openIndex = visibleTracks.findIndex(
-      row => (row.kind === "stack-open" || row.kind === "space-open") && row.containerId === activeContainerId,
+      row => (row.kind === "stack-open" || row.kind === "space-open") && row.containerId === selectedContainerId,
     );
     if (openIndex < 0) return EMPTY_SET;
     const closeIndex = bracketSliceEnd(visibleTracks, openIndex);
     const set = new Set<string>();
     for (let i = openIndex; i <= closeIndex; i += 1) set.add(visibleTracks[i]!.id);
     return set;
-  }, [activeContainerId, bracketSliceEnd, visibleTracks]);
-
-  const zoneStarts = useMemo<ReadonlySet<string>>(() => {
-    const set = new Set<string>();
-    for (let i = 1; i < visibleTracks.length; i += 1) {
-      const prev = visibleTracks[i - 1]!;
-      const curr = visibleTracks[i]!;
-      if (curr.zone !== prev.zone) set.add(curr.id);
-    }
-    return set;
-  }, [visibleTracks]);
+  }, [selectedContainerId, bracketSliceEnd, visibleTracks]);
 
   const bracketCaptions = useMemo<ReadonlyMap<string, string>>(() => {
     const map = new Map<string, string>();
@@ -737,13 +699,12 @@ export function Timeline({
     transitionLabel,
     crossfadeLabel,
     highlightedRows,
-    zoneStarts,
     bracketCaptions,
   }), [
     active, reduced, playing, interacting, index, session.timeline, session.status.projectRevision, editVersion,
     visibleTracks, selectionSet, selection, selectedTransition, selectedCrossfade, tool, snap, frameGrid,
     pixels, fps, endFrame, seekEnd, frame, playheadTime, session.media.generation, pictureRoom, drop,
-    unifiedPendingSlots, renderSegments, transitionLabel, crossfadeLabel, highlightedRows, zoneStarts, bracketCaptions,
+    unifiedPendingSlots, renderSegments, transitionLabel, crossfadeLabel, highlightedRows, bracketCaptions,
   ]);
 
   const controllerCallbacks: TimelineControllerCallbacks = {
@@ -836,6 +797,7 @@ export function Timeline({
             data-empty={visibleTracks.length === 0 ? "" : undefined}
             style={{
               width: TIMELINE_ORIGIN + naturalWidth,
+              ...(visibleTracks.length === 0 ? {} : { height: trackMetrics.totalHeight }),
               minWidth: "100%",
               minHeight: "100%",
               "--nle-track-padding": `${trackPadding}px`,
@@ -844,122 +806,124 @@ export function Timeline({
               "--nle-timeline-start-padding": `${TIMELINE_START_PADDING}px`,
             } as React.CSSProperties}
           >
-            <div className="nle-ruler"><div className="nle-ruler-label"/><div className="nle-track-space"/></div>
-            <div className="nle-track-top"><div className="nle-track-label empty"/><div className="nle-track-space"/></div>
-            {visibleTracks.map(track => {
-              const { Icon: TrackIcon, titleKey } = trackHeaderMeta(track);
-              const isAudio = track.kind === "audio";
-              const isBracket = isTimelineBracketRowKind(track.kind);
-              const isCloseBracket = track.kind === "stack-close" || track.kind === "space-close";
-              const adjustTrack = track.kind === "picture" && track.items.length > 0 && track.items.every(item => item.kind === "adjust");
-              const busName = isAudio && track.audioBus !== undefined
-                ? (audioBusById.get(track.audioBus) ?? track.audioBus)
-                : undefined;
-              const trackKindLabel = t(titleKey);
-              const isNonStandardTrack = track.kind === "stack-open" || track.kind === "space-open"
-                || track.kind === "camera" || track.kind === "signal" || track.kind === "rig";
-              const settingsLabel = isCloseBracket
-                ? t("timeline.track.bracketEnd")
-                : isAudio
-                  ? (busName !== undefined ? t("timeline.track.audioSettingsBus", { bus: busName }) : t("timeline.track.audioSettings"))
-                  : isNonStandardTrack
-                    ? t("timeline.track.settingsFor", { track: trackKindLabel })
-                    : t("timeline.track.settings");
-              const enableLabel = isCloseBracket
-                ? t("timeline.track.bracketEnd")
-                : isAudio
-                  ? (track.enabled ? t("timeline.track.mute") : t("timeline.track.unmute"))
-                  : isNonStandardTrack
-                    ? (track.enabled ? t("timeline.track.disable", { track: trackKindLabel }) : t("timeline.track.enable", { track: trackKindLabel }))
-                    : adjustTrack
-                      ? (track.enabled ? t("timeline.track.disableEffects") : t("timeline.track.enableEffects"))
-                      : (track.enabled ? t("timeline.track.hidePicture") : t("timeline.track.showPicture"));
-              const refCount = track.referenceCount !== undefined && track.referenceCount > 0 ? track.referenceCount : undefined;
-              const trackTitle = refCount === undefined
-                ? (track.name ?? trackKindLabel)
-                : `${track.name ?? trackKindLabel} · ${t("timeline.track.references", { count: refCount })}`;
-              const lockLabel = isCloseBracket
-                ? t("timeline.track.bracketEnd")
-                : track.lockedByAncestor === true
-                  ? t("timeline.track.lockedByAncestor")
-                  : track.locked
-                    ? t("timeline.track.unlock")
-                    : t("timeline.track.lock");
-              const isDropTarget = !isCloseBracket && (
-                (isAudio && drop?.trackProcess === track.id)
-                || (track.kind === "stack-open" && track.isolate === true && drop?.stackProcess === track.id)
-              );
-              const containerForHover = isBracket ? track.containerId : undefined;
-              const height = timelineRowHeight(track);
-              return (
-                <div
-                  key={track.id}
-                  ref={node => {
-                    if (node) trackNodesRef.current.set(track.id, node);
-                    else trackNodesRef.current.delete(track.id);
-                  }}
-                  className={`nle-track${track.locked ? " locked" : ""}`}
-                  data-track-id={track.id}
-                  data-track-kind={track.kind}
-                  data-bracket-row={isBracket ? "" : undefined}
-                  data-bracket-close={isCloseBracket ? "" : undefined}
-                  data-locked-by-ancestor={track.lockedByAncestor === true ? "" : undefined}
-                  data-zone-start={zoneStarts.has(track.id) ? track.zone : undefined}
-                  data-container-highlight={highlightedRows.has(track.id) ? "" : undefined}
-                  style={{ height }}
-                >
-                  <div
-                    className="nle-track-label"
-                    data-reorderable={canReorderTimelineTrack(trackMetrics, track)}
-                    data-drop-target={isDropTarget ? "" : undefined}
-                    title={trackTitle}
-                    onPointerEnter={containerForHover === undefined ? undefined : () => setHoveredContainer(containerForHover)}
-                    onPointerLeave={containerForHover === undefined ? undefined : () => setHoveredContainer(prev => (prev === containerForHover ? undefined : prev))}
-                  >
-                    <span className="nle-track-icons">
-                      <span className="nle-track-kind">
-                        <TrackIcon size={14} strokeWidth={1.75} aria-hidden="true"/>
-                        {refCount !== undefined && (
-                          <span className="nle-track-ref-count" aria-label={t("timeline.track.references", { count: refCount })}>
-                            {refCount}
-                          </span>
-                        )}
-                      </span>
-                      <IconButton
-                        className="nle-track-signal"
-                        label={enableLabel}
-                        disabled={isCloseBracket || track.locked}
-                        data-slashed={!isCloseBracket && (!track.enabled || track.disabledByAncestor === true) ? "" : undefined}
-                        aria-pressed={!isCloseBracket ? !track.enabled : undefined}
-                        onClick={() => { if (!isCloseBracket) onTrackEnabled(track.id, !track.enabled); }}
-                      >
-                        {isAudio ? <Volume2 size={14} strokeWidth={1.75}/> : <Eye size={14} strokeWidth={1.75}/>}
-                      </IconButton>
-                      <IconButton
-                        className="nle-track-settings"
-                        label={settingsLabel}
-                        disabled={isCloseBracket}
-                        aria-pressed={!isCloseBracket && selectedTrack === track.id}
-                        onClick={() => { if (!isCloseBracket) onSelectTrack?.(track.id); }}
-                      >
-                        {isAudio ? <AudioSettingsIcon size={14} strokeWidth={1.75}/> : <TrackSettingsIcon size={14} strokeWidth={1.75}/>}
-                      </IconButton>
-                      <IconButton
-                        label={lockLabel}
-                        className="nle-track-lock"
-                        disabled={isCloseBracket || track.lockedByAncestor === true}
-                        aria-pressed={!isCloseBracket && track.locked}
-                        onClick={() => { if (!isCloseBracket && track.lockedByAncestor !== true) onTrackLocked(track.id, !track.locked); }}
-                      >
-                        {track.locked ? <Lock size={14} strokeWidth={1.75}/> : <Unlock size={14} strokeWidth={1.75}/>}
-                      </IconButton>
-                    </span>
+            <div className="nle-track-headers-layer">
+              <div className="nle-track-headers-viewport" ref={headersViewportRef}>
+                <div className="nle-ruler-label"/>
+                <div className="nle-track-headers-body">
+                  <div className="nle-track-headers-list" ref={headersListRef}>
+                    <div className="nle-track-top"/>
+                    {visibleTracks.map(track => {
+                      const { Icon: TrackIcon, titleKey } = trackHeaderMeta(track);
+                      const isAudio = track.kind === "audio";
+                      const isCloseBracket = track.kind === "stack-close" || track.kind === "space-close";
+                      const adjustTrack = track.kind === "picture" && track.items.length > 0 && track.items.every(item => item.kind === "adjust");
+                      const busName = isAudio && track.audioBus !== undefined
+                        ? (audioBusById.get(track.audioBus) ?? track.audioBus)
+                        : undefined;
+                      const trackKindLabel = t(titleKey);
+                      const isNonStandardTrack = track.kind === "stack-open" || track.kind === "space-open"
+                        || track.kind === "camera" || track.kind === "signal" || track.kind === "rig";
+                      const settingsLabel = isCloseBracket
+                        ? t("timeline.track.bracketEnd")
+                        : isAudio
+                          ? (busName !== undefined ? t("timeline.track.audioSettingsBus", { bus: busName }) : t("timeline.track.audioSettings"))
+                          : isNonStandardTrack
+                            ? t("timeline.track.settingsFor", { track: trackKindLabel })
+                            : t("timeline.track.settings");
+                      const enableLabel = isCloseBracket
+                        ? t("timeline.track.bracketEnd")
+                        : isAudio
+                          ? (track.enabled ? t("timeline.track.mute") : t("timeline.track.unmute"))
+                          : isNonStandardTrack
+                            ? (track.enabled ? t("timeline.track.disable", { track: trackKindLabel }) : t("timeline.track.enable", { track: trackKindLabel }))
+                            : adjustTrack
+                              ? (track.enabled ? t("timeline.track.disableEffects") : t("timeline.track.enableEffects"))
+                              : (track.enabled ? t("timeline.track.hidePicture") : t("timeline.track.showPicture"));
+                      const trackTitle = track.name ?? trackKindLabel;
+                      const lockLabel = isCloseBracket
+                        ? t("timeline.track.bracketEnd")
+                        : track.lockedByAncestor === true
+                          ? t("timeline.track.lockedByAncestor")
+                          : track.locked
+                            ? t("timeline.track.unlock")
+                            : t("timeline.track.lock");
+                      const isDropTarget = !isCloseBracket && (
+                        (isAudio && drop?.trackProcess === track.id)
+                        || (track.kind === "stack-open" && track.isolate === true && drop?.stackProcess === track.id)
+                      );
+                      const height = timelineRowHeight(track);
+                      const rowMetric = trackMetrics.byId.get(track.id);
+                      const ensureRowVisible = () => {
+                        const host = scroller.current;
+                        if (!host || !rowMetric) return;
+                        const viewTop = host.scrollTop + TIMELINE_RULER_HEIGHT;
+                        const viewBottom = host.scrollTop + host.clientHeight;
+                        if (rowMetric.top < viewTop) host.scrollTop = Math.max(0, rowMetric.top - TIMELINE_RULER_HEIGHT);
+                        else if (rowMetric.bottom > viewBottom) host.scrollTop = Math.max(0, rowMetric.bottom - host.clientHeight);
+                      };
+                      return (
+                        <div
+                          key={track.id}
+                          ref={node => {
+                            if (node) trackNodesRef.current.set(track.id, node);
+                            else trackNodesRef.current.delete(track.id);
+                          }}
+                          className={`nle-track${track.locked ? " locked" : ""}`}
+                          data-track-id={track.id}
+                          data-track-kind={track.kind}
+                          data-bracket-close={isCloseBracket ? "" : undefined}
+                          data-locked-by-ancestor={track.lockedByAncestor === true ? "" : undefined}
+                          data-container-highlight={highlightedRows.has(track.id) ? "" : undefined}
+                          style={{ height }}
+                          onFocus={ensureRowVisible}
+                        >
+                          <div
+                            className="nle-track-label"
+                            data-reorderable={canReorderTimelineTrack(trackMetrics, track)}
+                            data-drop-target={isDropTarget ? "" : undefined}
+                            title={trackTitle}
+                          >
+                            <span className="nle-track-icons">
+                              <span className="nle-track-kind">
+                                <TrackIcon size={14} strokeWidth={1.75} aria-hidden="true"/>
+                              </span>
+                              <IconButton
+                                className="nle-track-signal"
+                                label={enableLabel}
+                                disabled={isCloseBracket || track.locked}
+                                data-slashed={!isCloseBracket && (!track.enabled || track.disabledByAncestor === true) ? "" : undefined}
+                                aria-pressed={!isCloseBracket ? !track.enabled : undefined}
+                                onClick={() => { if (!isCloseBracket) onTrackEnabled(track.id, !track.enabled); }}
+                              >
+                                {isAudio ? <Volume2 size={14} strokeWidth={1.75}/> : <Eye size={14} strokeWidth={1.75}/>}
+                              </IconButton>
+                              <IconButton
+                                className="nle-track-settings"
+                                label={settingsLabel}
+                                disabled={isCloseBracket}
+                                aria-pressed={!isCloseBracket && selectedTrack === track.id}
+                                onClick={() => { if (!isCloseBracket) onSelectTrack?.(track.id); }}
+                              >
+                                <TrackSettingsIcon size={14} strokeWidth={1.75}/>
+                              </IconButton>
+                              <IconButton
+                                label={lockLabel}
+                                className="nle-track-lock"
+                                disabled={isCloseBracket || track.lockedByAncestor === true}
+                                aria-pressed={!isCloseBracket && track.locked}
+                                onClick={() => { if (!isCloseBracket && track.lockedByAncestor !== true) onTrackLocked(track.id, !track.locked); }}
+                              >
+                                {track.locked ? <Lock size={14} strokeWidth={1.75}/> : <Unlock size={14} strokeWidth={1.75}/>}
+                              </IconButton>
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
-                  <div className="nle-track-content"/>
                 </div>
-              );
-            })}
-            <div className="nle-track-space-row"><div className="nle-track-label empty"/><div className="nle-track-space"/></div>
+              </div>
+            </div>
             {active && <TimelineCanvas
               ref={canvasRef}
               key={scene.composition}
@@ -967,6 +931,8 @@ export function Timeline({
               interaction={interaction}
               model={controllerModel}
               callbacks={controllerCallbacks}
+              headersViewportRef={headersViewportRef}
+              headersListRef={headersListRef}
               emptyHint={t("timeline.emptyHint")}
               emptyVisible={visibleTracks.length === 0 && fileDrop === undefined}
             />}

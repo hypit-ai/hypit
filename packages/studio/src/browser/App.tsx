@@ -5,6 +5,8 @@ import {
   subscribeApplicationEvents,
   updateSettings,
   type ApplicationLocale,
+  type ApplicationPreviewQuality,
+  type ApplicationPreviewTransport,
   type ApplicationProjection,
   type ApplicationTheme,
   type WorkspaceMode,
@@ -53,6 +55,8 @@ function AppContent({
   onRefresh,
   onSetTheme,
   onSetPrerender,
+  onSetPreviewQuality,
+  onSetPreviewTransport,
 }: {
   readonly app: ApplicationProjection | undefined;
   readonly loadError: string | undefined;
@@ -62,6 +66,8 @@ function AppContent({
   readonly onRefresh: () => Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
   readonly onSetPrerender: (enabled: boolean) => void;
+  readonly onSetPreviewQuality: (quality: ApplicationPreviewQuality) => void;
+  readonly onSetPreviewTransport: (transport: ApplicationPreviewTransport) => void;
 }) {
   const { t } = useI18n();
 
@@ -118,6 +124,8 @@ function AppContent({
         onRefresh={onRefresh}
         onSetTheme={onSetTheme}
         onSetPrerender={onSetPrerender}
+        onSetPreviewQuality={onSetPreviewQuality}
+        onSetPreviewTransport={onSetPreviewTransport}
       />
     );
   }
@@ -221,6 +229,16 @@ export function App() {
     void updateSettings({ prerender: enabled }).catch(() => reload());
   }, [reload]);
 
+  const setPreviewQuality = useCallback((quality: ApplicationPreviewQuality) => {
+    setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, previewQuality: quality } } : prev);
+    void updateSettings({ previewQuality: quality }).catch(() => reload());
+  }, [reload]);
+
+  const setPreviewTransport = useCallback((transport: ApplicationPreviewTransport) => {
+    setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, previewTransport: transport } } : prev);
+    void updateSettings({ previewTransport: transport }).catch(() => reload());
+  }, [reload]);
+
   return (
     <I18nProvider preference={localePreference} onPreferenceChange={setLocale}>
       <AppContent
@@ -232,6 +250,8 @@ export function App() {
         onRefresh={reload}
         onSetTheme={setTheme}
         onSetPrerender={setPrerender}
+        onSetPreviewQuality={setPreviewQuality}
+        onSetPreviewTransport={setPreviewTransport}
       />
     </I18nProvider>
   );

@@ -165,6 +165,8 @@
   --surface: color-mix(in srgb, var(--light-2), var(--dark-2) var(--studio-theme-weight));
   --surface-floating: color-mix(in srgb, var(--light-2), var(--dark-3) var(--studio-theme-weight));
   --surface-elevated: color-mix(in srgb, var(--light-3), var(--dark-3) var(--studio-theme-weight));
+  --alpha-checker-bg: var(--bg-well);
+  --alpha-checker-tile: color-mix(in srgb, var(--light-4), var(--dark-3) var(--studio-theme-weight));
   --popover: var(--surface-floating);
   --control-bg: var(--surface-elevated);
   --titlebar: color-mix(in srgb, var(--light-1), var(--dark-2) var(--studio-theme-weight));
@@ -183,25 +185,32 @@
   --control-focus: color-mix(in srgb, var(--light-ink-2), var(--dark-ink-2) var(--studio-theme-weight));
   --scrollbar: color-mix(in srgb, rgb(24 16 20 / 22%), rgb(255 245 248 / 18%) var(--studio-theme-weight));
 
-  /* 2E. Semantic Status & Shadows */
+  /* 2E. Semantic Status, Media Scrims & Shadows */
   --success: color-mix(in srgb, #2f855a, #63c797 var(--studio-theme-weight));
   --error: color-mix(in srgb, #c9364a, #f27486 var(--studio-theme-weight));
   --error-soft: color-mix(in srgb, rgb(201 54 74 / 10%), rgb(242 116 134 / 14%) var(--studio-theme-weight));
+  --media-scrim: color-mix(in srgb, rgb(14 11 12 / 74%), rgb(11 9 10 / 78%) var(--studio-theme-weight));
+  --media-scrim-strong: color-mix(in srgb, rgb(14 11 12 / 86%), rgb(11 9 10 / 90%) var(--studio-theme-weight));
+  --media-scrim-text: #f4eff1;
   --shadow-lg: 0 22px 68px color-mix(in srgb, rgb(0 0 0 / 14%), rgb(0 0 0 / 68%) var(--studio-theme-weight));
   --shadow: 0 1px 3px color-mix(in srgb, rgb(0 0 0 / 5%), rgb(0 0 0 / 26%) var(--studio-theme-weight)),
     0 12px 32px color-mix(in srgb, rgb(0 0 0 / 9%), rgb(0 0 0 / 54%) var(--studio-theme-weight));
 
   /* 2F. NLE Timeline Semantic Palette (Content-Invariance Abstraction)
      Shell chrome flips polarity (light paper <-> warm charcoal); timeline clip objects stay
-     visually invariant: rich mid-lightness solid fills + crisp white ink in BOTH light & dark.
-     - Card clips (media / composition / card component / audio): neutral --nle-media-bg + dark-scrim white chip
+     legible in BOTH themes with soft pastels on light and rich mid-lightness bars on dark.
+     - Card clips (media / composition / card component / audio): neutral --nle-media-bg + frosted chip
      - Audio waveform (bin / timeline / monitor / canvas): #398d9c (light) / #4fa6b5 (dark)
-     - 3 Borderless Solid Bar Archetypes in 3 OKLCH quadrants (cherry-rose 355°–30° reserved for #E83F5F playhead):
-       · text  : Warm Orange ( 58°)
-       · stamp : Emerald     (148°)
-       · bar   : Violet      (304°) */
+     - 5 Borderless Solid Bar Archetypes in OKLCH (cherry-rose 355°–30° reserved for #E83F5F playhead):
+       · text   : Warm Orange ( 58°)
+       · rig    : Olive Amber ( 92°)
+       · stamp  : Emerald     (148°)
+       · camera : Sky Cyan    (222°)
+       · bar    : Violet      (304°) */
   --nle-fam-words-h: 58;
+  --nle-fam-rig-h: 92;
   --nle-fam-graphics-h: 148;
+  --nle-fam-camera-h: 222;
   --nle-fam-post-h: 304;
 
   /* Light mode uses soft pastel fills while label chips stay invariant dark-scrim + white ink
@@ -261,16 +270,24 @@
   );
   --nle-camera-bar: color-mix(
     in oklch,
-    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) 222),
-    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) 222) var(--studio-theme-weight)
+    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) var(--nle-fam-camera-h)),
+    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) var(--nle-fam-camera-h)) var(--studio-theme-weight)
   );
   --nle-rig-bar: color-mix(
     in oklch,
-    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) 82),
-    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) 82) var(--studio-theme-weight)
+    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) var(--nle-fam-rig-h)),
+    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) var(--nle-fam-rig-h)) var(--studio-theme-weight)
   );
-  --nle-bracket-row-bg: color-mix(in srgb, var(--text) 2.5%, var(--surface));
   --nle-bracket-wash: color-mix(in srgb, var(--pink) 7%, transparent);
+
+  /* Transition & Audio Crossfade overlays (theme-aware contrast in both light & dark) */
+  --nle-cut-fill: color-mix(in srgb, rgb(24 16 20 / 12%), rgb(255 255 255 / 18%) var(--studio-theme-weight));
+  --nle-cut-audio-fill: color-mix(in srgb, rgb(24 16 20 / 9%), rgb(255 255 255 / 14%) var(--studio-theme-weight));
+  --nle-cut-stripe: color-mix(in srgb, rgb(24 16 20 / 26%), rgb(255 255 255 / 34%) var(--studio-theme-weight));
+  --nle-cut-curve: color-mix(in srgb, rgb(24 16 20 / 48%), rgb(255 255 255 / 54%) var(--studio-theme-weight));
+  --nle-cut-curve-selected: color-mix(in srgb, rgb(24 16 20 / 78%), rgb(255 255 255 / 85%) var(--studio-theme-weight));
+  --nle-cut-center: color-mix(in srgb, rgb(24 16 20 / 62%), rgb(255 255 255 / 80%) var(--studio-theme-weight));
+  --nle-cut-border: color-mix(in srgb, rgb(24 16 20 / 34%), rgb(255 255 255 / 50%) var(--studio-theme-weight));
 }
 
 :root[data-theme="dark"] {
@@ -319,11 +336,8 @@
   --node-frame-hover: color-mix(in srgb, rgb(24 16 20 / 22%), rgb(255 245 248 / 22%) var(--studio-theme-weight));
   --node-frame-selected: color-mix(in srgb, rgb(24 16 20 / 46%), rgb(255 245 248 / 48%) var(--studio-theme-weight));
   --canvas-dot: color-mix(in srgb, hsl(var(--tone-h) 2% 78%), hsl(var(--tone-h) 4% 18%) var(--studio-theme-weight));
-  --media-scrim: color-mix(in srgb, rgb(14 11 12 / 74%), rgb(11 9 10 / 78%) var(--studio-theme-weight));
-  --media-scrim-strong: color-mix(in srgb, rgb(14 11 12 / 86%), rgb(11 9 10 / 90%) var(--studio-theme-weight));
-  --media-scrim-text: #f4eff1;
-  --canvas-media-bg: var(--bg-well);
-  --canvas-alpha-checker: color-mix(in srgb, var(--light-4), var(--dark-2) var(--studio-theme-weight));
+  --canvas-media-bg: var(--alpha-checker-bg);
+  --canvas-alpha-checker: var(--alpha-checker-tile);
   --media-waveform: var(--nle-audio-wave);
   --folder-back: color-mix(in srgb, #e6e4e5, var(--dark-2) var(--studio-theme-weight));
   --folder-face: color-mix(in srgb, #f3f1f2, var(--dark-3) var(--studio-theme-weight));

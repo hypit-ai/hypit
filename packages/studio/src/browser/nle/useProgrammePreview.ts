@@ -14,6 +14,8 @@ import type {
   ParentToProgrammeMessage,
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
+import { getTabSurfaceId } from "../api.js";
+import { releaseStudioRenderForegroundLease, reportStudioRenderForegroundBusy } from "../render-worker-host.js";
 import { useNleClient } from "./api.js";
 import { nleT } from "./i18n.js";
 import type { PlayheadClock } from "./playhead-clock.js";
@@ -237,7 +239,7 @@ export function useProgrammePreview(
   }, [send]);
 
   const schedulePlayheadLease = useCallback((playheadFrame: number) => {
-    const { programme: latest, isPlaying: playingNow, deviceUnavailable: unavailable, scrubbing: scrubbingNow } = current.current;
+    const { programme: latest, isPlaying: playingNow, deviceUnavailable: unavailable } = current.current;
     if (latest === undefined || playingNow || unavailable) return;
     const now = performance.now();
     const elapsed = now - lastPlayheadLeaseAt.current;
@@ -247,9 +249,7 @@ export function useProgrammePreview(
         playheadLeaseTimer.current = undefined;
       }
       lastPlayheadLeaseAt.current = now;
-      client.updatePreviewLease(scrubbingNow
-        ? { busy: true, playheadFrame, pressure: "interactive" }
-        : { busy: false, playheadFrame });
+      client.reportPreviewPlayhead({ playheadFrame });
       return;
     }
     if (playheadLeaseTimer.current !== undefined) return;
@@ -258,9 +258,7 @@ export function useProgrammePreview(
       const latestState = current.current;
       if (latestState.programme === undefined || latestState.isPlaying || latestState.deviceUnavailable) return;
       lastPlayheadLeaseAt.current = performance.now();
-      client.updatePreviewLease(latestState.scrubbing
-        ? { busy: true, playheadFrame: latestState.target, pressure: "interactive" }
-        : { busy: false, playheadFrame: latestState.target });
+      client.reportPreviewPlayhead({ playheadFrame: latestState.target });
     }, 500 - elapsed);
   }, [client]);
 
@@ -281,7 +279,7 @@ export function useProgrammePreview(
       }
       if (data.kind === "programme-slow-frame"
         && typeof data.frame === "number" && typeof data.durationMs === "number") {
-        client.updatePreviewLease({ slowFrame: data.frame, durationMs: data.durationMs });
+        client.reportPreviewPlayhead({ slowFrame: data.frame, durationMs: data.durationMs });
         return;
       }
       if (data.kind === "programme-installed" && data.generation === updating.current) {
@@ -496,8 +494,9 @@ export function useProgrammePreview(
     if (playheadLeaseTimer.current !== undefined) clearTimeout(playheadLeaseTimer.current);
   }, []);
 
-  // Same-origin Foreground Busy Lease: preempts background segment caching & proxy transcoding while playing, scrubbing, or recovering GPU.
-  // State changes (play/pause/scrub/recovery) notify immediately; scrub playhead heartbeats are throttled (>= 500ms) to avoid 60Hz HTTP chatter.
+  // Foreground Busy Lease via single-owner `/api/render-worker` WS channel (auto-released on disconnect);
+  // playhead prioritization reports separately via `POST /api/preview/playhead`.
+  const previewLeaseId = `nle-preview:${getTabSurfaceId()}`;
   useEffect(() => {
     if (programme === undefined) return;
     if (playheadLeaseTimer.current !== undefined) {
@@ -506,19 +505,19 @@ export function useProgrammePreview(
     }
     if (isPlaying || scrubbing || deviceUnavailable) {
       lastPlayheadLeaseAt.current = performance.now();
-      client.updatePreviewLease({
-        busy: true,
-        playheadFrame: current.current.target,
+      reportStudioRenderForegroundBusy(previewLeaseId, true, {
         pressure: isPlaying || deviceUnavailable ? "sustained" : "interactive",
       });
+      client.reportPreviewPlayhead({ playheadFrame: current.current.target });
       return () => {
         lastPlayheadLeaseAt.current = performance.now();
-        client.updatePreviewLease({ busy: false, playheadFrame: current.current.target });
+        reportStudioRenderForegroundBusy(previewLeaseId, false);
+        client.reportPreviewPlayhead({ playheadFrame: current.current.target });
       };
     }
     lastPlayheadLeaseAt.current = performance.now();
-    client.updatePreviewLease({ busy: false, playheadFrame: current.current.target });
-  }, [client, programme?.generation, isPlaying, scrubbing, deviceUnavailable]);
+    client.reportPreviewPlayhead({ playheadFrame: current.current.target });
+  }, [client, programme?.generation, isPlaying, scrubbing, deviceUnavailable, previewLeaseId]);
 
   useEffect(() => {
     if (programme === undefined || isPlaying || scrubbing || deviceUnavailable) return;
@@ -526,8 +525,8 @@ export function useProgrammePreview(
   }, [programme?.generation, isPlaying, scrubbing, deviceUnavailable, target, schedulePlayheadLease]);
 
   useEffect(() => () => {
-    client.updatePreviewLease({ busy: false, cooldownMs: 0 });
-  }, [client]);
+    releaseStudioRenderForegroundLease(previewLeaseId);
+  }, [previewLeaseId]);
 
   const sourceExtent = useCallback((item: string) => {
     const generation = current.current.visible?.generation;
@@ -608,7 +607,7 @@ export function useProgrammePreview(
         const now = performance.now();
         if (now - lastPlayheadLeaseAt.current >= 1_000) {
           lastPlayheadLeaseAt.current = now;
-          client.updatePreviewLease({ busy: true, playheadFrame: frame, pressure: "sustained" });
+          client.reportPreviewPlayhead({ playheadFrame: frame });
         }
         if (mode === "realtime") {
           callbacks.current.onFrame(frame);
@@ -683,7 +682,7 @@ export function useProgrammePreview(
     setInstallation(value => value + 1);
   }, [client]);
 
-  const clearSegmentCache = useCallback(() => client.updatePreviewLease({ action: "clear" }), [client]);
+  const clearSegmentCache = useCallback(() => client.clearPreviewCache(), [client]);
 
   return {
     visible, loaded, receiveMessage, workerUrl, unlockAudio, failure, failureFrame, deviceStatus: activeDeviceStatus, recoverPreview, sourceExtent,

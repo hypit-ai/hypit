@@ -187,6 +187,9 @@ export type LocalMediaToolchainPortOptions = LocalMediaToolchainOptions & {
   readonly proxyCacheRoot?: string;
   readonly cpuGate: HostCpuGate;
   readonly indexVideoFrames?: PictureSourceFrameIndexReader;
+  readonly onRemuxWrite?: () => void;
+  readonly onProxyWrite?: () => void;
+  readonly onSourcePreviewWrite?: () => void;
 };
 
 export function createLocalMediaToolchain(options: LocalMediaToolchainPortOptions): MediaToolchain {
@@ -231,6 +234,7 @@ export function createLocalMediaToolchain(options: LocalMediaToolchainPortOption
         streamIndex: request.streamIndex,
         ...(request.interpretation === undefined ? {} : { interpretation: request.interpretation }),
         cacheDir: remuxCacheRoot,
+        ...(options.onRemuxWrite === undefined ? {} : { onCacheWrite: options.onRemuxWrite }),
         ffmpegPath: paths.ffmpegPath,
         ffprobePath: paths.ffprobePath,
         ...(request.signal === undefined ? {} : { signal: request.signal }),
@@ -238,18 +242,22 @@ export function createLocalMediaToolchain(options: LocalMediaToolchainPortOption
     },
     async generateProxy(generation, signal) {
       const effectiveSignal = signal ?? generation.signal;
-      return await cpuGate.runBackgroundProxy(
+      const result = await cpuGate.runBackgroundProxy(
         (preemptSignal) => generateLocalMediaProxy(
           { ...generation, signal: preemptSignal },
           { ffmpegPath: paths.ffmpegPath, ffprobePath: paths.ffprobePath },
         ),
         effectiveSignal,
       );
+      options.onProxyWrite?.();
+      return result;
     },
     openMediaViews(directory) {
       const source = new LocalMediaSourcePreviews(directory, {
         ffmpegPath: paths.ffmpegPath,
         ffprobePath: paths.ffprobePath,
+      }, {
+        ...(options.onSourcePreviewWrite === undefined ? {} : { onWrite: options.onSourcePreviewWrite }),
       });
       return {
         sourcePreview: (media, request, signal) => source.read(media, request, signal),

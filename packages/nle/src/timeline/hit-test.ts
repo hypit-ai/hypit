@@ -1,5 +1,6 @@
 import { nleLinkedItems } from "../project.js";
-import { isTimelineBracketRowKind, type NleTimelineScene, type NleTimelineSceneItem } from "../surface/projection-types.js";
+import type { NleStudioDropDestination } from "../session/protocol.js";
+import { isTimelineBracketRowKind, type NleTimelineScene, type NleTimelineSceneItem, type NleTimelineSceneTrack } from "../surface/projection-types.js";
 import {
   TIMELINE_LABEL_WIDTH,
   TIMELINE_MIN_CLIP_WIDTH,
@@ -383,6 +384,221 @@ export function canPlaceInTimelineGap(
   if (parentId !== undefined && index.tracks.get(parentId)?.locked === true) return false;
   if (inSpace && (options?.adjust === true || options?.hasTransitionEndpoints === true)) return false;
   return true;
+}
+
+export type TimelineDropTarget =
+  | { readonly kind: "track"; readonly track: string }
+  | { readonly kind: "gap"; readonly before?: string | undefined; readonly medium?: "picture" | "audio" | undefined };
+
+export type ResolvedTimelineDropTarget = {
+  readonly target: TimelineDropTarget;
+  readonly track?: NleTimelineSceneTrack | undefined;
+  readonly source: "direct-gap" | "direct-track" | "insert-gap";
+};
+
+export function toStudioDropDestination(target: TimelineDropTarget): NleStudioDropDestination {
+  return target.kind === "track"
+    ? { track: target.track }
+    : {
+        gap: true,
+        ...(target.before === undefined ? {} : { before: target.before }),
+        ...(target.medium === undefined ? {} : { medium: target.medium }),
+      };
+}
+
+/** True when `[start, start + duration)` does not overlap any stationary item on `track`. */
+export function trackHasRoom(
+  track: NleTimelineSceneTrack,
+  start: number,
+  duration: number,
+  excludeIds?: ReadonlySet<string>,
+): boolean {
+  const end = start + duration;
+  return track.items.every(clip =>
+    (excludeIds?.has(clip.id) ?? false)
+    || end <= clip.startFrame
+    || start >= clip.startFrame + clip.durationFrames,
+  );
+}
+
+/**
+ * Resolve the nearest SVML-valid track insertion gap boundary for `medium` (`"picture" | "audio" | "audiovisual"`),
+ * strictly honoring `picture` / `offscreen` / `audio` zone boundaries, enclosing `<stack>` / `<space>` locks,
+ * and `<space>` restrictions for adjust items and transition endpoints.
+ */
+export function resolveNearestValidZoneGap(
+  tracks: TrackLayout,
+  index: TimelineIndex,
+  pointerContentY: number,
+  medium: "picture" | "audio" | "audiovisual",
+  options?: { readonly adjust?: boolean; readonly hasTransitionEndpoints?: boolean },
+): Extract<TimelineDropTarget, { readonly kind: "gap" }> {
+  const { rows } = tracks;
+  if (rows.length === 0) {
+    return { kind: "gap", medium: medium === "audio" ? "audio" : "picture" };
+  }
+  const bottomY = rows.at(-1)!.bottom;
+  const candidateY = (idx: number) => (idx < rows.length ? rows[idx]!.top : bottomY);
+
+  const candidates: { readonly before: string | undefined; readonly medium: "picture" | "audio"; readonly y: number }[] = [];
+
+  if (medium === "picture" || medium === "audiovisual") {
+    let pictureEnd = 0;
+    while (pictureEnd < rows.length && rows[pictureEnd]!.track.zone === "picture") pictureEnd += 1;
+    for (let idx = 0; idx <= pictureEnd; idx += 1) {
+      const before = rows[idx]?.track.id;
+      const gap = { ...(before === undefined ? {} : { before }), medium: "picture" as const };
+      if (canPlaceInTimelineGap(tracks, index, gap, "picture", options)) {
+        candidates.push({ before, medium: "picture", y: candidateY(idx) });
+      }
+    }
+  }
+
+  if (medium === "audio" || medium === "audiovisual") {
+    let audioStart = rows.findIndex(row => row.track.zone === "audio");
+    if (audioStart < 0) audioStart = rows.length;
+    for (let idx = audioStart; idx <= rows.length; idx += 1) {
+      const before = rows[idx]?.track.id;
+      candidates.push({ before, medium: "audio", y: candidateY(idx) });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { kind: "gap", medium: medium === "audio" ? "audio" : "picture" };
+  }
+
+  let best = candidates[0]!;
+  let bestDistance = Math.abs(pointerContentY - best.y);
+  for (let i = 1; i < candidates.length; i += 1) {
+    const candidate = candidates[i]!;
+    const distance = Math.abs(pointerContentY - candidate.y);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      best = candidate;
+    }
+  }
+  return {
+    kind: "gap",
+    ...(best.before === undefined ? {} : { before: best.before }),
+    medium: best.medium,
+  };
+}
+
+/**
+ * Single-owner SVML timeline drop target resolver shared by Bin/Catalog drags and existing clip drags.
+ *
+ * Direct-or-insert precedence (no cross-track jumping, no snap-back to source track):
+ * 1. Direct gap -> accepted if valid in SVML zone/container rules; otherwise clamped to nearest valid zone gap
+ *    when `allowFallback && allowFallbackGap` (`direct-gap`).
+ * 2. Direct track that is unlocked, non-bracket, compatible, and placeable (`canPlaceOnTrack`) -> `direct-track`.
+ * 3. Any other location inside the timeline (occupied track, locked track, incompatible track, or blank area)
+ *    when `allowFallback && allowFallbackGap` -> nearest SVML-valid zone gap (`insert-gap`) so releasing
+ *    inserts a new track right at the drop position.
+ */
+export function resolveTimelineDropTarget(input: {
+  readonly tracks: TrackLayout;
+  readonly index: TimelineIndex;
+  readonly pointerContentY: number;
+  readonly medium: "picture" | "audio" | "audiovisual";
+  readonly directTrack: NleTimelineSceneTrack | undefined;
+  readonly directGap: { readonly before?: string | undefined; readonly medium?: "picture" | "audio" | undefined } | undefined;
+  /** Structural/role compatibility predicate (independent of track lock state). */
+  readonly isCompatible: (track: NleTimelineSceneTrack) => boolean;
+  readonly canPlaceOnTrack: (track: NleTimelineSceneTrack) => boolean;
+  readonly allowFallback: boolean;
+  readonly allowFallbackGap?: boolean;
+  readonly gapOptions?: { readonly adjust?: boolean; readonly hasTransitionEndpoints?: boolean };
+}): ResolvedTimelineDropTarget | undefined {
+  const {
+    tracks,
+    index,
+    pointerContentY,
+    medium,
+    directTrack,
+    directGap,
+    isCompatible,
+    canPlaceOnTrack,
+    allowFallback,
+    allowFallbackGap = true,
+    gapOptions,
+  } = input;
+
+  if (directGap !== undefined) {
+    if (!allowFallbackGap) return undefined;
+    if (canPlaceInTimelineGap(tracks, index, directGap, medium, gapOptions)) {
+      return {
+        target: {
+          kind: "gap",
+          ...(directGap.before === undefined ? {} : { before: directGap.before }),
+          ...(directGap.medium === undefined ? {} : { medium: directGap.medium }),
+        },
+        source: "direct-gap",
+      };
+    }
+    if (!allowFallback) return undefined;
+    return {
+      target: resolveNearestValidZoneGap(tracks, index, pointerContentY, medium, gapOptions),
+      source: "direct-gap",
+    };
+  }
+
+  if (
+    directTrack !== undefined
+    && !isTimelineBracketRowKind(directTrack.kind)
+    && !directTrack.locked
+    && isCompatible(directTrack)
+    && canPlaceOnTrack(directTrack)
+  ) {
+    return {
+      target: { kind: "track", track: directTrack.id },
+      track: directTrack,
+      source: "direct-track",
+    };
+  }
+
+  if (!allowFallback || !allowFallbackGap) return undefined;
+  return {
+    target: resolveNearestValidZoneGap(tracks, index, pointerContentY, medium, gapOptions),
+    source: "insert-gap",
+  };
+}
+
+/**
+ * Revalidate an earlier drop destination against a refreshed SVML timeline scene
+ * (e.g., after async global library adoption). Falls back to a valid SVML insertion gap
+ * whenever the target track disappeared, became locked/incompatible, lost room, or a gap became invalid.
+ */
+export function revalidateTimelineDropDestination(input: {
+  readonly tracks: TrackLayout;
+  readonly index: TimelineIndex;
+  readonly destination: NleStudioDropDestination;
+  readonly medium: "picture" | "audio" | "audiovisual";
+  readonly isCompatible?: (track: NleTimelineSceneTrack) => boolean;
+  readonly canPlaceOnTrack?: (track: NleTimelineSceneTrack) => boolean;
+  readonly gapOptions?: { readonly adjust?: boolean; readonly hasTransitionEndpoints?: boolean };
+}): NleStudioDropDestination {
+  const { tracks, index, destination, medium, isCompatible, canPlaceOnTrack, gapOptions } = input;
+  const fallbackBottomY = tracks.rows.at(-1)?.bottom ?? 0;
+  if ("track" in destination) {
+    const track = index.tracks.get(destination.track);
+    if (
+      track !== undefined
+      && !isTimelineBracketRowKind(track.kind)
+      && !track.locked
+      && (isCompatible?.(track) ?? true)
+      && (canPlaceOnTrack?.(track) ?? true)
+    ) {
+      return destination;
+    }
+    const rowTop = tracks.byId.get(destination.track)?.top ?? fallbackBottomY;
+    return toStudioDropDestination(resolveNearestValidZoneGap(tracks, index, rowTop, medium, gapOptions));
+  }
+  const hasBefore = destination.before === undefined || index.tracks.has(destination.before);
+  if (hasBefore && canPlaceInTimelineGap(tracks, index, destination, medium, gapOptions)) {
+    return destination;
+  }
+  const rowTop = (destination.before !== undefined ? tracks.byId.get(destination.before)?.top : undefined) ?? fallbackBottomY;
+  return toStudioDropDestination(resolveNearestValidZoneGap(tracks, index, rowTop, medium, gapOptions));
 }
 
 /** Replacing the transition under the pointer takes precedence over placing one at a nearby cut. */

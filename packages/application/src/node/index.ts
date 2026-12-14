@@ -3,7 +3,7 @@ export {
   type NodeApplicationProjectMediaRuntime,
   type NodeApplicationProjectProviderOptions,
 } from "./project-provider.js";
-export { serveApplicationEventStream } from "./event-stream.js";
+export { serveApplicationEventStream, type ApplicationEventStreamOptions } from "./event-stream.js";
 export { defaultGlobalLibraryCatalogSnapshot } from "./default-catalog.js";
 export {
   defaultGlobalLibraryCatalogUrl,

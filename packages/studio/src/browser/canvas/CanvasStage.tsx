@@ -242,6 +242,14 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
     return scene.edges.find(e => e.selected && e.canDisconnect);
   }, [scene.edges, adjusting, connecting, pick]);
 
+  // Reset hover/audio overlay state when switching away from the keep-alive Canvas pane.
+  useEffect(() => {
+    if (!active) {
+      setHoveredInteractiveId(undefined);
+      setPlayingAudioId(undefined);
+    }
+  }, [active]);
+
   const activeMediaCards = useMemo(() => {
     if (!active || adjusting || connecting || pick) return [] as CanvasSceneCard[];
     const list: CanvasSceneCard[] = [];

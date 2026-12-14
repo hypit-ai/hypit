@@ -41,6 +41,8 @@ export type OpenNodeProjectHostOptions = {
   readonly root: string;
   /** Host-assigned cache scope identifier (e.g. ApplicationProjectId) shared across render caches and eviction. */
   readonly cacheScope?: string;
+  /** Directory this project's derived source media previews (waveforms, filmstrips, posters) are cached in, outside the Project Boundary. */
+  readonly mediaViewDirectory?: string;
   readonly mediaViewExecutor?: (cacheDirectory: string) => ProjectMediaViewExecutor;
   /** Directory this project's derived preview proxies are cached in, outside the Project Boundary. */
   readonly mediaProxyDirectory?: string;
@@ -74,7 +76,10 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
     ...(options.watchComponents === undefined ? {} : { watch: options.watchComponents }),
   });
   const files = createNodeProjectFiles(root);
-  const executor = options.mediaViewExecutor?.(resolve(root, ".hypit/cache/media"));
+  const viewDirectory = options.mediaViewDirectory === undefined
+    ? resolve(root, ".hypit/cache/media")
+    : resolve(options.mediaViewDirectory);
+  const executor = options.mediaViewExecutor?.(viewDirectory);
   const proxyDirectory = options.mediaProxyDirectory === undefined ? undefined : resolve(options.mediaProxyDirectory);
   const assets = openNodeProjectAssetService({ root, files, ...(executor === undefined ? {} : { previews: executor }),
     ...(proxyDirectory === undefined || options.mediaProxyExecutor === undefined ? {} : {

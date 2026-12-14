@@ -11,8 +11,6 @@ export type PanelSide = keyof typeof defaultPanelWidths;
 
 const panelSizesKey = "hypit:nle:panel-sizes";
 const timelineShareKey = "hypit:nle:timeline-share";
-const previewTransportKey = "hypit:nle:preview-transport";
-const previewTierKey = "hypit:nle:preview-tier";
 
 function readPanelWidths(): typeof defaultPanelWidths {
   try {
@@ -34,46 +32,37 @@ function readTimelineShare(): number {
   return .44;
 }
 
-function readPreviewTransport(): ProgrammePlaybackMode {
-  try {
-    return localStorage.getItem(previewTransportKey) === "render-locked" ? "render-locked" : "realtime";
-  } catch { /* Preference can remain session-local. */ }
-  return "realtime";
-}
-
-function readPreviewPreference(): NleStudioPreviewPreference {
-  try {
-    const saved = localStorage.getItem(previewTierKey);
-    if (saved === "auto") return "auto";
-    if (saved === "full" || saved === "half" || saved === "quarter") return saved;
-  } catch { /* Preference can remain session-local. */ }
-  return "auto";
-}
-
 export type WorkspaceLayoutOptions = {
   readonly canvasPixels: number;
   readonly sessionTier: NleStudioPreviewTier | undefined;
+  readonly previewQuality: NleStudioPreviewPreference;
+  readonly onSetPreviewQuality?: (quality: NleStudioPreviewPreference) => void;
+  readonly previewTransport: ProgrammePlaybackMode;
+  readonly onSetPreviewTransport?: (mode: ProgrammePlaybackMode) => void;
   readonly onReportPreview: (tier: NleStudioPreviewTier) => void;
 };
 
 /**
- * Persisted NLE panel geometry, preview resolution tier/transport preferences,
+ * Persisted NLE panel geometry, host-backed preview resolution tier/transport preferences,
  * software-GPU auto-tier capping, and expand state.
  */
 export function useWorkspaceLayout({
   canvasPixels,
   sessionTier,
+  previewQuality,
+  onSetPreviewQuality,
+  previewTransport,
+  onSetPreviewTransport,
   onReportPreview,
 }: WorkspaceLayoutOptions) {
   const [panelWidths, setPanelWidths] = useState(readPanelWidths);
   const [timelineShare, setTimelineShare] = useState(readTimelineShare);
   const [previewExpanded, setPreviewExpanded] = useState(false);
-  const [previewPreference, setPreviewPreferenceState] = useState<NleStudioPreviewPreference>(readPreviewPreference);
-  const [previewTier, setPreviewTierState] = useState<NleStudioPreviewTier>(() => previewTierFor(readPreviewPreference()));
-  const [previewTransport, setPreviewTransportState] = useState<ProgrammePlaybackMode>(readPreviewTransport);
+  const [previewTier, setPreviewTierState] = useState<NleStudioPreviewTier>(() => previewTierFor(previewQuality));
   const [softwareGpu, setSoftwareGpu] = useState(false);
 
   const previewTierRef = useRef<NleStudioPreviewTier>(previewTier);
+  const lastPreferenceRef = useRef<NleStudioPreviewPreference>(previewQuality);
   const syncedInitialTier = useRef(false);
 
   const adoptPreviewTier = useCallback((tier: NleStudioPreviewTier) => {
@@ -84,18 +73,27 @@ export function useWorkspaceLayout({
   }, [onReportPreview]);
 
   const changePreviewPreference = useCallback((preference: NleStudioPreviewPreference) => {
-    setPreviewPreferenceState(preference);
-    try { localStorage.setItem(previewTierKey, preference); } catch { /* Preference can remain session-local. */ }
+    lastPreferenceRef.current = preference;
+    onSetPreviewQuality?.(preference);
     const tier = previewTierFor(preference);
     previewTierRef.current = tier;
     setPreviewTierState(tier);
     onReportPreview(tier);
-  }, [onReportPreview]);
+  }, [onReportPreview, onSetPreviewQuality]);
 
   const changePreviewTransport = useCallback((mode: ProgrammePlaybackMode) => {
-    setPreviewTransportState(mode);
-    try { localStorage.setItem(previewTransportKey, mode); } catch { /* Preference can remain session-local. */ }
-  }, []);
+    onSetPreviewTransport?.(mode);
+  }, [onSetPreviewTransport]);
+
+  useEffect(() => {
+    if (lastPreferenceRef.current === previewQuality) return;
+    lastPreferenceRef.current = previewQuality;
+    const tier = previewTierFor(previewQuality);
+    if (previewTierRef.current === tier) return;
+    previewTierRef.current = tier;
+    setPreviewTierState(tier);
+    onReportPreview(tier);
+  }, [onReportPreview, previewQuality]);
 
   const handleHardwareGpu = useCallback((hw: boolean) => {
     if (!hw) setSoftwareGpu(true);
@@ -110,18 +108,18 @@ export function useWorkspaceLayout({
   }, []);
 
   useEffect(() => {
-    if (!softwareGpu || previewPreference !== "auto") return;
+    if (!softwareGpu || previewQuality !== "auto") return;
     const targetTier: NleStudioPreviewTier = canvasPixels >= 3840 * 2160 ? "quarter" : "half";
     if (previewTierRef.current === "full" || (targetTier === "quarter" && previewTierRef.current === "half")) {
       adoptPreviewTier(targetTier);
     }
-  }, [adoptPreviewTier, canvasPixels, previewPreference, softwareGpu]);
+  }, [adoptPreviewTier, canvasPixels, previewQuality, softwareGpu]);
 
   useEffect(() => {
     if (sessionTier === undefined) return;
     if (!syncedInitialTier.current) {
       syncedInitialTier.current = true;
-      if (previewPreference !== "auto" && previewTierRef.current !== sessionTier) {
+      if (previewQuality !== "auto" && previewTierRef.current !== sessionTier) {
         onReportPreview(previewTierRef.current);
         return;
       }
@@ -129,7 +127,7 @@ export function useWorkspaceLayout({
     if (sessionTier === previewTierRef.current) return;
     previewTierRef.current = sessionTier;
     setPreviewTierState(sessionTier);
-  }, [previewPreference, onReportPreview, sessionTier]);
+  }, [previewQuality, onReportPreview, sessionTier]);
 
   const resizePanel = useCallback((side: PanelSide, width: number) => {
     setPanelWidths(current => {
@@ -149,7 +147,7 @@ export function useWorkspaceLayout({
     timelineShare,
     previewExpanded,
     setPreviewExpanded,
-    previewPreference,
+    previewPreference: previewQuality,
     previewTier,
     previewTransport,
     softwareGpu,
