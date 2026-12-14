@@ -24,7 +24,7 @@ import {
   type BuildCanvasSceneCardInput,
   type CanvasSceneSnapshot,
 } from "../src/browser/canvas/canvas-scene.js";
-import type { Wire } from "../src/browser/canvas/wiring.js";
+import type { CanvasWire as Wire } from "@hypit/canvas";
 
 function makeCardInput(overrides: Partial<BuildCanvasSceneCardInput> & { id: string }): BuildCanvasSceneCardInput {
   const isRecipe = overrides.node ? "recipe" in overrides.node : false;

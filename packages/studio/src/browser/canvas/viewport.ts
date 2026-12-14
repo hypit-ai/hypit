@@ -6,16 +6,8 @@ import type { CanvasCameraStore, CanvasViewport } from "./canvas-camera.js";
 
 export type Rect = { x: number; y: number; width: number; height: number };
 export const minZoom = 0.08, maxZoom = 8, zoomStep = 1.2;
-export const clampZoom = (zoom: number) => Math.min(maxZoom, Math.max(minZoom, zoom));
+const clampZoom = (zoom: number) => Math.min(maxZoom, Math.max(minZoom, zoom));
 
-/** The soft curve: x = 1.6t³ − 1.8t² + 1.2t solved for t, then y = smoothstep(t). It equals cubic-bezier(.4,0,.2,1). */
-export function softEase(progress: number) {
-  if (progress <= 0) return 0;
-  if (progress >= 1) return 1;
-  let t = progress;
-  for (let index = 0; index < 4; index++) t -= (((1.6 * t - 1.8) * t + 1.2) * t - progress) / ((4.8 * t - 3.6) * t + 1.2);
-  return t * t * (3 - 2 * t);
-}
 const outCubic = (progress: number) => progress <= 0 ? 0 : progress >= 1 ? 1 : 1 - (1 - progress) ** 3;
 const reducedMotion = () =>
   typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -173,4 +165,3 @@ export function viewportCommands(camera: CanvasCameraStore) {
     },
   };
 }
-export type ViewportCommands = ReturnType<typeof viewportCommands>;

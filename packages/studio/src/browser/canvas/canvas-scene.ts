@@ -1,7 +1,7 @@
-import type { CanvasDocument, CanvasNode, CanvasPlacement, CanvasSelection } from "@hypit/canvas";
+import type { CanvasDocument, CanvasNode, CanvasPlacement, CanvasSelection, CanvasWire as Wire } from "@hypit/canvas";
 import type { XYPosition } from "./canvas-camera.js";
 import type { History } from "./session.js";
-import type { Catalog, Wire } from "./wiring.js";
+import type { Catalog } from "./wiring.js";
 
 export type CanvasResolvedMedia = {
   readonly posterUrl: string;

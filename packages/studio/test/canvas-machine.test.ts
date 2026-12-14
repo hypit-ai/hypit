@@ -20,7 +20,7 @@ import {
   type BuildCanvasSceneCardInput,
   type CanvasSceneSnapshot,
 } from "../src/browser/canvas/canvas-scene.js";
-import type { Wire } from "../src/browser/canvas/wiring.js";
+import type { CanvasWire as Wire } from "@hypit/canvas";
 
 function cardInput(overrides: Partial<BuildCanvasSceneCardInput> & { id: string }): BuildCanvasSceneCardInput {
   const node = overrides.node ?? { id: overrides.id, media: { path: `assets/${overrides.id}.png` } };

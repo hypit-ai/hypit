@@ -1,11 +1,23 @@
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
-import type { CanvasBinding, CanvasCommand, CanvasDocument, CanvasSource } from "@hypit/canvas";
+import {
+  canvasActiveFields as activeFields,
+  canvasBindingValues as values,
+  canvasInputCommand as inputCommand,
+  canvasNodeOutputs as outputsFor,
+  canvasNodeSuppliesField as supplies,
+  canvasWires as wires,
+  type CanvasBinding,
+  type CanvasCommand,
+  type CanvasDocument,
+  type CanvasSource,
+  type CanvasWire as Wire,
+} from "@hypit/canvas";
 import { useCanvasT } from "./i18n.js";
 import { fieldLabel } from "./presentation.js";
 import { commit } from "./session.js";
 import { Dialog, Picker } from "./ui.js";
-import { activeFields, inputCommand, nodeTitle, outputsFor, supplies, values, wires, type Catalog, type Wire } from "./wiring.js";
+import { nodeTitle, type Catalog } from "./wiring.js";
 
 const portKey = (source: CanvasSource) => JSON.stringify([source.node, source.output]);
 

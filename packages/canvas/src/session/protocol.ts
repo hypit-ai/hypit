@@ -2,7 +2,6 @@ import type { CanvasChange, CanvasHistoryState, CanvasSelection, CanvasTransacti
 import type {
   CanvasAdoptionRequest, CanvasInvokeRequest, CanvasModel, CanvasObservation, CanvasQuoteRequest, NodeCanvas,
 } from "../node.js";
-import type { InvocationAddress } from "@hypit/execution";
 import type {
   ProjectMediaAssetEdit,
   ProjectMediaLibraryEdit,
@@ -16,7 +15,6 @@ export type {
 
 export const canvasStudioProduct = "hypit.canvas-studio";
 
-export type CanvasLaunch = { readonly document: string };
 export type CanvasObservationRequest =
   | { readonly kind: "board" }
   | { readonly kind: "catalog"; readonly refresh?: boolean }
@@ -24,8 +22,6 @@ export type CanvasObservationRequest =
   | { readonly kind: "histories"; readonly nodes: readonly string[] }
   | { readonly kind: "connection-models"; readonly node: string; readonly side: "source" | "target" }
   | { readonly kind: "model-change"; readonly node: string; readonly model: string };
-export type CanvasCancelRequest = { readonly node: string; readonly address: InvocationAddress };
-
 export type CanvasMediaVariant = "poster" | "original";
 
 export type CanvasMediaQuery =
