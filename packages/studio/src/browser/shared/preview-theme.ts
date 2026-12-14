@@ -23,32 +23,39 @@ let cachedReducedMotion = false;
 
 const checkerSize = 6;
 
-function ensureObserver(): void {
-  if (observerStarted || typeof document === "undefined" || typeof MutationObserver === "undefined") return;
-  observerStarted = true;
-  const observer = new MutationObserver(() => {
-    themeRevision += 1;
-    checkerColorCache.clear();
-    cachedWaveRev = -1;
-    for (const listener of listeners) listener();
-  });
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+/** Notify all Canvas/Timeline/preview theme subscribers that computed theme tokens updated (e.g. during or at the end of a theme transition). */
+export function notifyPreviewThemeUpdated(): void {
+  themeRevision += 1;
+  checkerColorCache.clear();
+  cachedWaveRev = -1;
+  for (const listener of listeners) listener();
 }
 
-function subscribe(listener: () => void): () => void {
+/** Subscribe to computed theme token revisions (used by Canvas, TimelineCanvas, and tests). */
+export function subscribePreviewThemeRevision(listener: () => void): () => void {
   ensureObserver();
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
 
-function snapshot(): number {
+/** Current computed theme revision counter. */
+export function getPreviewThemeRevision(): number {
   ensureObserver();
   return themeRevision;
 }
 
-/** Shared singleton subscription to `document.documentElement[data-theme]` changes. */
+function ensureObserver(): void {
+  if (observerStarted || typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+  observerStarted = true;
+  const observer = new MutationObserver(() => {
+    notifyPreviewThemeUpdated();
+  });
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+}
+
+/** Shared singleton subscription to `document.documentElement[data-theme]` and `--studio-theme-weight` transition updates. */
 export function usePreviewThemeRevision(): number {
-  return useSyncExternalStore(subscribe, snapshot, snapshot);
+  return useSyncExternalStore(subscribePreviewThemeRevision, getPreviewThemeRevision, getPreviewThemeRevision);
 }
 
 /** Cached checkerboard theme tokens (read at most once per theme change per token pair). */

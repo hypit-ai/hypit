@@ -1,3 +1,5 @@
+import { notifyPreviewThemeUpdated } from "./preview-theme.js";
+
 export type ResolvedStudioTheme = "light" | "dark";
 
 const storageKey = "hypit:theme";
@@ -5,6 +7,14 @@ const themeWeight = "--studio-theme-weight";
 
 let themeAnimation: Animation | undefined;
 let releaseThemeSwitch: number | undefined;
+let themeSyncRaf: number | undefined;
+
+function stopThemeSyncRaf(): void {
+  if (themeSyncRaf !== undefined) {
+    cancelAnimationFrame(themeSyncRaf);
+    themeSyncRaf = undefined;
+  }
+}
 
 function resumeControlTransitions(root: HTMLElement): void {
   // Paint the final colors before restoring individual controls' hover transitions.
@@ -33,6 +43,9 @@ export function readCachedResolvedTheme(): ResolvedStudioTheme {
  *   headers, timeline tabs, dropdowns, and inputs never lag behind panels.
  * - Smoothly animates `--studio-theme-weight` (0% <-> 100%) in lockstep over 160ms
  *   when `animate` is true and reduced-motion is off.
+ * - Keeps Canvas 2D surfaces (`CanvasStage`, `TimelineCanvas`, waveforms/checkerboards)
+ *   synchronized during every animation frame and at final settlement so canvases never
+ *   cache the stale t=0% pre-animation polarity.
  */
 export function applyStudioTheme(
   value: ResolvedStudioTheme,
@@ -57,6 +70,7 @@ export function applyStudioTheme(
   const to = value === "dark" ? "100%" : "0%";
 
   root.setAttribute("data-theme-switching", "");
+  stopThemeSyncRaf();
   themeAnimation?.cancel();
   themeAnimation = undefined;
   if (releaseThemeSwitch !== undefined) {
@@ -72,11 +86,19 @@ export function applyStudioTheme(
       { duration: 160, easing: "ease-in-out", fill: "both" },
     );
     themeAnimation = animation;
+    const tick = () => {
+      if (themeAnimation !== animation) return;
+      notifyPreviewThemeUpdated();
+      themeSyncRaf = requestAnimationFrame(tick);
+    };
+    themeSyncRaf = requestAnimationFrame(tick);
     void animation.finished.then(
       () => {
         if (themeAnimation !== animation) return;
         themeAnimation = undefined;
+        stopThemeSyncRaf();
         animation.cancel();
+        notifyPreviewThemeUpdated();
         resumeControlTransitions(root);
       },
       () => {
@@ -84,6 +106,7 @@ export function applyStudioTheme(
       },
     );
   } else {
+    notifyPreviewThemeUpdated();
     resumeControlTransitions(root);
   }
 }
