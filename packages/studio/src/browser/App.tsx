@@ -15,6 +15,7 @@ import { ProjectWorkspace } from "./ProjectWorkspace.js";
 import { SettingsPage } from "./SettingsPage.js";
 import { I18nProvider, useI18n } from "./shared/i18n.js";
 import { applyStudioTheme, type ResolvedStudioTheme } from "./shared/theme.js";
+import { useDisableBrowserZoom } from "./useDisableBrowserZoom.js";
 import { useForegroundActivityLease } from "./useForegroundActivityLease.js";
 
 type ParsedRoute =
@@ -129,6 +130,7 @@ function AppContent({
 }
 
 export function App() {
+  useDisableBrowserZoom();
   useForegroundActivityLease();
   const [pathname, setPathname] = useState(() => location.pathname);
   const [app, setApp] = useState<ApplicationProjection>();

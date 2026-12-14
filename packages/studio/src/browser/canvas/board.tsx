@@ -919,12 +919,12 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       if (!activeRef.current) return;
       pasteHandler.current(event);
     };
-    window.addEventListener("keydown", keydown);
+    document.addEventListener("keydown", keydown);
     window.addEventListener("keyup", keyup);
     window.addEventListener("blur", blur);
     window.addEventListener("paste", onPaste);
     return () => {
-      window.removeEventListener("keydown", keydown);
+      document.removeEventListener("keydown", keydown);
       window.removeEventListener("keyup", keyup);
       window.removeEventListener("blur", blur);
       window.removeEventListener("paste", onPaste);
