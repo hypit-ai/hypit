@@ -218,6 +218,7 @@ export type OpenNleStudioProductSessionOptions = {
   readonly segmentStore?: HtmlRenderSegmentStore;
   readonly segmentScope?: string;
   readonly picturePreviewCacheDir?: string;
+  readonly initialPreviewTier?: NleStudioPreviewTier;
 };
 
 export type NleStudioProductInput = {
@@ -394,12 +395,14 @@ export class NleStudioProductSession {
     segmentStore: HtmlRenderSegmentStore | undefined;
     segmentScope: string | undefined;
     picturePreviewCacheDir: string | undefined;
+    initialPreviewTier: NleStudioPreviewTier | undefined;
   }) {
     this.#project = value.project;
     this.#context = value.context;
     this.#projectDocument = value.projectDocument;
     this.#projectLease = value.projectLease;
     this.#editing = value.editing;
+    this.#previewEffective = value.initialPreviewTier ?? "full";
     this.#localAudio = value.mediaTools !== undefined;
     this.#surface = value.surface;
     this.#frameExecutor = value.frameExecutor;
@@ -527,6 +530,7 @@ export class NleStudioProductSession {
         segmentStore: options.segmentStore,
         segmentScope: options.segmentScope,
         picturePreviewCacheDir: options.picturePreviewCacheDir,
+        initialPreviewTier: options.initialPreviewTier,
       });
     } catch (error) {
       projectLease.close();
@@ -3714,6 +3718,7 @@ export type NleStudioProductProviderOptions = {
   readonly picturePreviewCacheDir?: (project: ProjectHost) => string | undefined;
   readonly mediaTools?: LocalMediaToolchainOptions;
   readonly assertMediaUnused?: AssertMediaUnused;
+  readonly initialPreviewTier?: () => NleStudioPreviewTier;
 };
 
 /** Compose the Product Provider with its optional preview, delivery and local-media dependencies. */
@@ -3751,6 +3756,7 @@ export function createNleStudioProductProvider(
       };
       const segmentScope = options.segmentScope?.(project);
       const picturePreviewCacheDir = options.picturePreviewCacheDir?.(project);
+      const initialPreviewTier = options.initialPreviewTier?.();
       const delivery = options.deliveryExecutor === undefined ? undefined
         : projectDeliveryService(project, options.deliveryExecutor, segmentScope);
       return await openNleStudioProductSession({
@@ -3764,6 +3770,7 @@ export function createNleStudioProductProvider(
         ...(options.segmentStore === undefined ? {} : { segmentStore: options.segmentStore }),
         ...(segmentScope === undefined ? {} : { segmentScope }),
         ...(picturePreviewCacheDir === undefined ? {} : { picturePreviewCacheDir }),
+        ...(initialPreviewTier === undefined ? {} : { initialPreviewTier }),
       });
     },
   };

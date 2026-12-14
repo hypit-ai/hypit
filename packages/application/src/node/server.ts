@@ -742,6 +742,8 @@ export class NodeApplicationServer {
         ...(body.theme === "light" || body.theme === "dark" || body.theme === "system" ? { theme: body.theme } : {}),
         ...(parsedLocale !== undefined ? { locale: parsedLocale } : {}),
         ...(typeof body.idlePrerender === "boolean" ? { idlePrerender: body.idlePrerender } : {}),
+        ...(body.previewQuality === "auto" || body.previewQuality === "full" || body.previewQuality === "half" || body.previewQuality === "quarter"
+          ? { previewQuality: body.previewQuality } : {}),
         ...(typeof body.registryUrl === "string" ? { registryUrl: body.registryUrl } : {}),
       });
       sendJson(response, 200, updated);

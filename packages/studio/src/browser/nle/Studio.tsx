@@ -144,16 +144,6 @@ function readPreviewTransport(): ProgrammePlaybackMode {
   return "realtime";
 }
 
-const previewTierKey = "hypit:nle:preview-tier";
-function readPreviewPreference(): NleStudioPreviewPreference {
-  try {
-    const saved = localStorage.getItem(previewTierKey);
-    if (saved === "auto") return "auto";
-    if (saved === "full" || saved === "half" || saved === "quarter") return saved;
-  } catch { /* Preference can remain session-local. */ }
-  return "auto";
-}
-
 const inspectorRoleKeys = {
   picture: "role.picture", audio: "role.audio", component: "role.component",
   text: "role.text", subtitle: "role.subtitle", sticker: "role.sticker", shape: "role.shape",
@@ -394,8 +384,8 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   const [playFrom, setPlayFrom] = useState<{ generation: string; frame: number; composition: string; projectRevision: number }>();
   const [renderSegments, setRenderSegments] = useState<NleStudioRenderSegmentsProjection>();
   const [muted, setMuted] = useState(false);
-  const [previewPreference, setPreviewPreferenceState] = useState<NleStudioPreviewPreference>(readPreviewPreference);
-  const [previewTier, setPreviewTierState] = useState<NleStudioPreviewTier>(() => previewTierFor(readPreviewPreference()));
+  const [previewPreference, setPreviewPreferenceState] = useState<NleStudioPreviewPreference>("auto");
+  const [previewTier, setPreviewTierState] = useState<NleStudioPreviewTier>("full");
   const [previewTransport, setPreviewTransportState] = useState<ProgrammePlaybackMode>(readPreviewTransport);
   const [previewPrerender, setPreviewPrerenderState] = useState<boolean>(true);
   const [playbackProgress, setPlaybackProgress] = useState<{ readonly sent: number; readonly shown: number }>();
@@ -444,7 +434,6 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   const [timelineShare, setTimelineShare] = useState(readTimelineShare);
   const sessionRef = useRef<NleStudioOpenProjection | undefined>(undefined);
   const previewTierRef = useRef<NleStudioPreviewTier>(previewTier);
-  const syncedInitialTier = useRef(false);
   const reportPreview = useCallback((tier: NleStudioPreviewTier) => {
     void reportPreviewTier(tier).then(preview => {
       const current = sessionRef.current;
@@ -464,11 +453,13 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   }, [reportPreview]);
   const changePreviewPreference = useCallback((preference: NleStudioPreviewPreference) => {
     setPreviewPreferenceState(preference);
-    try { localStorage.setItem(previewTierKey, preference); } catch { /* Preference can remain session-local. */ }
     const tier = previewTierFor(preference);
     previewTierRef.current = tier;
     setPreviewTierState(tier);
     reportPreview(tier);
+    void updateSettings({ previewQuality: preference })
+      .then(updated => setPreviewPreferenceState(updated.previewQuality))
+      .catch(() => undefined);
   }, [reportPreview]);
   const changePreviewTransport = useCallback((mode: ProgrammePlaybackMode) => {
     setPreviewTransportState(mode);
@@ -484,7 +475,17 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
     let active = true;
     const syncAppSettings = () => {
       void fetchApplication()
-        .then(app => { if (active) setPreviewPrerenderState(app.settings.idlePrerender); })
+        .then(app => {
+          if (!active) return;
+          setPreviewPrerenderState(app.settings.idlePrerender);
+          const quality = app.settings.previewQuality;
+          setPreviewPreferenceState(quality);
+          if (quality !== "auto" && previewTierRef.current !== quality) {
+            previewTierRef.current = quality;
+            setPreviewTierState(quality);
+            if (sessionRef.current !== undefined) reportPreview(quality);
+          }
+        })
         .catch(() => undefined);
     };
     syncAppSettings();
@@ -493,7 +494,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [reportPreview]);
   const selectionRef = useRef<readonly string[]>([]);
   const inspectorRead = useRef(0);
   const work = useRef<Promise<void>>(Promise.resolve());
@@ -537,18 +538,10 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   );
   const sessionTier = session?.preview.state === "available" ? session.preview.programme?.tier : undefined;
   useEffect(() => {
-    if (sessionTier === undefined) return;
-    if (!syncedInitialTier.current) {
-      syncedInitialTier.current = true;
-      if (previewPreference !== "auto" && previewTierRef.current !== sessionTier) {
-        reportPreview(previewTierRef.current);
-        return;
-      }
-    }
-    if (sessionTier === previewTierRef.current) return;
+    if (sessionTier === undefined || sessionTier === previewTierRef.current) return;
     previewTierRef.current = sessionTier;
     setPreviewTierState(sessionTier);
-  }, [previewPreference, reportPreview, sessionTier]);
+  }, [sessionTier]);
   const visibleGeneration = programme.visible?.generation;
   const visibleRevision = programme.visible?.projectRevision ?? -1;
   const canvasLayers = session?.canvas.layers;

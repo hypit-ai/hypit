@@ -9,12 +9,15 @@ export type ApplicationCapabilities = {
   readonly localFilesystem: boolean;
 };
 
+export type ApplicationPreviewQuality = "auto" | "full" | "half" | "quarter";
+
 export type ApplicationSettings = {
   readonly defaultProjectsDir: string;
   readonly preferredPort: number;
   readonly theme: ApplicationTheme;
   readonly locale: ApplicationLocale;
   readonly idlePrerender: boolean;
+  readonly previewQuality: ApplicationPreviewQuality;
   readonly registryUrl?: string;
 };
 
