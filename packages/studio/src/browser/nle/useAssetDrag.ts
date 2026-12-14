@@ -9,7 +9,7 @@ import { catalogDragId, stockAssetDragPrefix, type StudioCatalogActivation } fro
 import { findNearestAvailableTrack, matchesTimelineTrackRole, scrollTrackIntoView, trackHasRoom, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
 import { labelWidth, readTimelineLayout, rowSize, rulerHeight, snapTimelineEdges, timelineFrameAt, timelineOrigin, timelineSnapBoundaries,
   type TimelineSnap } from "./timelineGeometry.js";
-import { readHorizontalScrollLeft } from "./timeline-camera.js";
+import { readHorizontalScrollLeft, readTimelineCamera } from "./timeline-camera.js";
 import { locateDropInLayout } from "./timeline-layout.js";
 import { hitTestTimeline } from "./timeline-hit-test.js";
 import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
@@ -75,7 +75,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
       };
       edge = location.edge;
       viewport = location.inside ? scroller : undefined;
-      const pixels = Number(scroller.dataset.framePixels);
+      const pixels = readTimelineCamera(scroller)?.getPixels() ?? layout.pixels;
       if (!location.inside || !(pixels > 0)) {
         heldSnap = undefined;
         snapDestination = undefined;

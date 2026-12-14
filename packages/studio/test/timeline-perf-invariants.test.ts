@@ -140,6 +140,7 @@ describe("TimelineCamera virtual horizontal camera & regression invariants", () 
     const viewportSrc = await readFile(join(import.meta.dirname, "../src/browser/nle/useTimelineViewport.ts"), "utf8");
     const canvasSrc = await readFile(join(import.meta.dirname, "../src/browser/nle/TimelineCanvas.tsx"), "utf8");
     const timelineSrc = await readFile(join(import.meta.dirname, "../src/browser/nle/Timeline.tsx"), "utf8");
+    const assetDragSrc = await readFile(join(import.meta.dirname, "../src/browser/nle/useAssetDrag.ts"), "utf8");
     const cssSrc = await readFile(join(import.meta.dirname, "../src/browser/nle/nle.css"), "utf8");
 
     assert.equal(viewportSrc.includes("flushSync"), false, "useTimelineViewport must not call flushSync");
@@ -147,6 +148,8 @@ describe("TimelineCamera virtual horizontal camera & regression invariants", () 
     assert.ok(viewportSrc.includes("TimelineCamera"), "useTimelineViewport must delegate horizontal zoom/pan to TimelineCamera");
     assert.ok(canvasSrc.includes("camera.subscribe(scheduleDraw)"), "TimelineCanvas must subscribe directly to TimelineCamera");
     assert.equal(timelineSrc.includes("data-frame-pixels"), false, "Timeline must not mutate dead data-frame-pixels attribute on zoom");
+    assert.equal(assetDragSrc.includes("framePixels"), false, "useAssetDrag must read live pixels from TimelineCamera/layout, not removed dataset.framePixels");
+    assert.ok(assetDragSrc.includes("readTimelineCamera(scroller)"), "useAssetDrag must read live pixels via TimelineCamera");
     assert.equal(timelineSrc.includes("timelineOrigin + naturalWidth"), false, "Timeline tracks container must stay width: 100% (no DOM width reflow on zoom)");
     assert.ok(timelineSrc.includes("<TimelineHorizontalScrollbar"), "Timeline must mount virtual horizontal scrollbar");
     assert.ok(timelineSrc.includes("<TimelineZoomControls"), "Timeline must mount isolated toolbar zoom controls");
