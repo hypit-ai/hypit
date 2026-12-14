@@ -123,6 +123,15 @@ export class LocalRenderRuntime {
     return this.#warmWorker.stats();
   }
 
+  setForegroundBusy(leaseId: string, busy: boolean, cooldownMs?: number): void {
+    if (busy && !this.gate.isExporting()) this.#warmWorker.releaseAuxiliarySlots();
+    this.gate.setForegroundBusy(leaseId, busy, cooldownMs);
+  }
+
+  releaseForegroundLease(leaseId: string): void {
+    this.gate.releaseForegroundLease(leaseId);
+  }
+
   async hardwareProfile(): Promise<HtmlVideoHardwareProfile> {
     const media = resolveLocalMediaToolchain(this.tools);
     const probed = await probeLocalVideoEncoder(media.ffmpegPath);

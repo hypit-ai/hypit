@@ -550,6 +550,25 @@ export class NodeApplicationServer {
       sendJson(response, 200, hardware);
       return true;
     }
+    if (request.method === "POST" && url.pathname === "/api/application/foreground-lease") {
+      const body = record(await jsonBody(request), "Application foreground lease");
+      const leaseId = typeof body.leaseId === "string" ? body.leaseId.trim().slice(0, 128) : "";
+      if (leaseId.length === 0) {
+        fail(response, "invalid-request", "invalid-foreground-lease", "Foreground lease requires a non-empty leaseId.");
+        return true;
+      }
+      if (body.release === true) {
+        this.application.runtime?.releaseForegroundLease?.(leaseId);
+      } else {
+        const busy = body.busy === true;
+        const cooldownMs = typeof body.cooldownMs === "number" && Number.isFinite(body.cooldownMs)
+          ? Math.max(0, Math.min(30_000, Math.floor(body.cooldownMs)))
+          : undefined;
+        this.application.runtime?.setForegroundBusy?.(leaseId, busy, cooldownMs);
+      }
+      sendJson(response, 200, { ok: true });
+      return true;
+    }
     if (request.method === "GET" && url.pathname === "/api/application/jobs") {
       sendJson(response, 200, { jobs: this.application.jobs.observe() });
       return true;
