@@ -1,4 +1,4 @@
-import { canvasActiveFields, type CanvasDocument, type CanvasNode, type CanvasRecipeNode } from "@hypit/canvas";
+import { canvasActiveFields, type CanvasDocument, type CanvasNode, type CanvasRecipeNode, type MediaReference } from "@hypit/canvas";
 import type { EffectiveModelField } from "@hypit/execution/model";
 import type { CanvasModel, CanvasStudioCatalog } from "@hypit/canvas/session/protocol";
 import { resolveModelLayout } from "./modelLayout.js";
@@ -6,6 +6,7 @@ import { cardSize } from "./placement.js";
 
 export type Catalog = CanvasStudioCatalog;
 export type Field = EffectiveModelField<CanvasModel["authoring"][number]>;
+export type CanvasNodeShape = Omit<CanvasRecipeNode, "id"> | { readonly name?: string; readonly media: MediaReference };
 
 export const audioCardSize = { width: 320, height: 84 };
 
@@ -38,7 +39,7 @@ function mediaAssetAspect(path: string, catalog: Catalog): number | undefined {
   return rotated ? picture.codedHeight / picture.codedWidth : picture.codedWidth / picture.codedHeight;
 }
 
-function recipeAspect(node: CanvasRecipeNode, catalog: Catalog, board?: CanvasDocument): number | undefined {
+function recipeAspect(node: Omit<CanvasRecipeNode, "id">, catalog: Catalog, board?: CanvasDocument): number | undefined {
   const model = catalog.models.find(item => item.id === node.recipe.model);
   const fields = model ? canvasActiveFields(node, model) : [];
   for (const name of ["aspectRatio", "size"]) {
@@ -63,7 +64,7 @@ function recipeAspect(node: CanvasRecipeNode, catalog: Catalog, board?: CanvasDo
   return undefined;
 }
 
-export function nodeSize(node: CanvasNode, catalog?: Catalog, naturalAspect?: number, board?: CanvasDocument) {
+export function nodeSize(node: CanvasNodeShape, catalog?: Catalog, naturalAspect?: number, board?: CanvasDocument) {
   if (!catalog) return cardSize;
   if ("recipe" in node) {
     if (node.media === "audio") return audioCardSize;

@@ -27,6 +27,11 @@ export type CanvasHistoryState = { readonly undo: number; readonly redo: number 
 type Change = { readonly revision: string; readonly changed: ReadonlySet<CanvasAddress> | "all"; readonly session?: string };
 type Step = { readonly revision: string; readonly addresses: ReadonlySet<CanvasAddress>; readonly before: CanvasDocument; readonly after: CanvasDocument };
 type History = { undo: Step[]; redo: Step[] };
+export type RetainedCanvasHistory = {
+  readonly revision: string;
+  readonly history: { readonly undo: readonly Step[]; readonly redo: readonly Step[] };
+  readonly log: readonly Change[];
+};
 
 const loggedChanges = 512;
 const keptSteps = 200;
@@ -279,6 +284,22 @@ export class CanvasService {
   }
 
   endSession(session: string): void { this.#histories.delete(session); }
+
+  exportSessionHistory(session: string): RetainedCanvasHistory | undefined {
+    const history = this.#histories.get(session);
+    if (history === undefined || (history.undo.length === 0 && history.redo.length === 0)) return undefined;
+    return {
+      revision: this.#current.revision,
+      history: { undo: [...history.undo], redo: [...history.redo] },
+      log: [...this.#log],
+    };
+  }
+
+  restoreSessionHistory(session: string, retained: RetainedCanvasHistory): void {
+    if (retained.revision !== this.#current.revision) return;
+    this.#histories.set(session, { undo: [...retained.history.undo], redo: [...retained.history.redo] });
+    this.#log.splice(0, this.#log.length, ...retained.log);
+  }
 
   /** Preserve the lookup address before the Environment can admit the explicit request. */
   async reserve(node: string, address: InvocationAddress, prepared: string, reads: ReadonlySet<CanvasAddress>): Promise<{ revision: string; reserved: boolean }> {

@@ -3,7 +3,7 @@ import type { CanvasNode, CanvasSelection } from "@hypit/canvas";
 import type { CanvasModel } from "@hypit/canvas/session/protocol";
 import { canvasT, type CanvasMessageKey } from "./i18n.js";
 import { canvasMediaUrl, useCanvasSession } from "./session.js";
-import { filename, type Catalog } from "./wiring.js";
+import { filename, type CanvasNodeShape, type Catalog } from "./wiring.js";
 
 export const categories = [
   { id: "image", icon: Image, get label() { return canvasT("media.image"); } },
@@ -17,7 +17,7 @@ export function modelCategory(model?: CanvasModel) {
   return categories.find(category => model?.media === category.id);
 }
 
-export function cardIcon(node: CanvasNode, catalog: Catalog) {
+export function cardIcon(node: CanvasNodeShape, catalog: Catalog) {
   if ("recipe" in node) return categories.find(category => category.id === node.media)?.icon ?? Box;
   const item = catalog.media.entries.find(entry => entry.reference.path === node.media.path);
   return categories.find(category => item?.state === "available" && item.mediaType.startsWith(category.id + "/"))?.icon ?? Box;

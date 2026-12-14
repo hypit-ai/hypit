@@ -13,6 +13,7 @@ import { defaultProjectWorkspaceMode, exitStatus, hypitError, type ProjectWorksp
 import { findLocalServiceEndpoint, localServiceEndpointPath, readLocalServiceEndpoint } from "./local-endpoint.js";
 import { assetCommand } from "./cli/asset.js";
 import { canvasCommand } from "./cli/canvas.js";
+import { formatCanvasApplySchema } from "./cli/canvas-schema.js";
 import { LocalHostError, connectLocalHost, stopLocalHost, type LocalHostClient } from "./cli/client.js";
 import { commentsCommand } from "./cli/comments.js";
 import { componentCommand } from "./cli/component.js";
@@ -63,7 +64,9 @@ const usage = `Usage: hypit <command> [options]
   canvas create <file.canvas.json> --name <name>
   canvas open|inspect|catalog [file.canvas.json] [--project <directory>]
   canvas node|history [file.canvas.json] <node>
-  canvas apply [file.canvas.json] --input <file|->
+  canvas apply [file.canvas.json] --input <ops.json|-> [--if-revision <rev>]
+  canvas apply --schema [filter]
+  canvas undo|redo [file.canvas.json] [--steps <n>]
   canvas quote|invoke [file.canvas.json] <node> [--environment <id>] [--endpoint <id>]
   canvas invoke also requires --if-revision <revision> and accepts --invocation-id <uuid>
   canvas adopt [file.canvas.json] <node> --input <file|->
@@ -127,7 +130,9 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "execution" && action === "resource" ? { output: { type: "string" }, resource: { type: "string" }, to: { type: "string" } } as const : {}),
     ...((group === "nle" || group === "canvas") && action === "open" ? { "no-open": { type: "boolean" } } as const : {}),
     ...(group === "canvas" && action === "create" ? { name: { type: "string" } } as const : {}),
-    ...(group === "canvas" && ["apply", "adopt"].includes(action) ? { input: { type: "string" } } as const : {}),
+    ...(group === "canvas" && action === "apply" ? { input: { type: "string" }, "if-revision": { type: "string" }, schema: { type: "boolean" } } as const : {}),
+    ...(group === "canvas" && action === "adopt" ? { input: { type: "string" } } as const : {}),
+    ...(group === "canvas" && ["undo", "redo"].includes(action) ? { steps: { type: "string" } } as const : {}),
     ...(group === "canvas" && ["quote", "invoke"].includes(action) ? { endpoint: { type: "string" } } as const : {}),
     ...(group === "canvas" && action === "invoke" ? { "if-revision": { type: "string" } } as const : {}),
     ...(group === "canvas" && action === "invoke" ? { "invocation-id": { type: "string" } } as const : {}),
@@ -193,7 +198,7 @@ async function command(args: string[]): Promise<void> {
     auth: ["status", "login", "logout"],
     execution: ["start", "status", "capabilities", "doctor", "quote", "submit", "run", "inspect", "wait", "cancel", "publication", "resource"],
     nle: ["open", "inspect", "validate", "reload", "apply", "undo", "redo", "frame", "export"],
-    canvas: ["create", "open", "inspect", "catalog", "node", "apply", "history", "quote", "invoke", "adopt"],
+    canvas: ["create", "open", "inspect", "catalog", "node", "apply", "undo", "redo", "history", "quote", "invoke", "adopt"],
   };
   if (action === undefined || !Object.hasOwn(actions, group) || !actions[group]!.includes(action)) {
     throw new CliUsageError("Unknown Hypit command. Run hypit --help.");
@@ -233,6 +238,10 @@ async function command(args: string[]): Promise<void> {
 
   if (group === "nle" && action === "apply" && values.schema === true) {
     output(formatNleApplySchema(subject));
+    return;
+  }
+  if (group === "canvas" && action === "apply" && values.schema === true) {
+    output(formatCanvasApplySchema(subject));
     return;
   }
 
@@ -498,6 +507,7 @@ async function command(args: string[]): Promise<void> {
       const expectedRevision = text("if-revision");
       const invocation = text("invocation-id");
       const endpoint = text("endpoint");
+      const steps = text("steps");
       const singleNodeShorthand = takesNode && subject !== undefined && canvasNode === undefined && !subject.toLowerCase().endsWith(".json");
       const canvasDoc = singleNodeShorthand ? undefined : subject;
       const nodeId = singleNodeShorthand ? subject : canvasNode;
@@ -509,6 +519,7 @@ async function command(args: string[]): Promise<void> {
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
         ...(invocation === undefined ? {} : { invocation }),
         ...(endpoint === undefined ? {} : { endpoint }),
+        ...(steps === undefined ? {} : { steps }),
       }, signal));
     } else if (group === "nle") {
       const to = text("to");

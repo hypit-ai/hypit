@@ -6,9 +6,7 @@ import { AudioLines, ChevronDown, FolderOpen, GitBranch, GripVertical, Maximize2
 import {
   canvasActiveFields as activeFields,
   canvasBindingValues as values,
-  canvasInputCommand as inputCommand,
   canvasModelThrough as modelThrough,
-  type CanvasCommand,
   type CanvasDocument,
   type CanvasValue,
 } from "@hypit/canvas";
@@ -23,23 +21,12 @@ import { canvasPlural, useCanvasT } from "./i18n.js";
 import { resolveModelLayout, type ResolvedSettingField } from "./modelLayout.js";
 import { expandMotion, heightExpandMotion, popupMotion } from "./motion.js";
 import { fieldLabel, mediaName, MediaPreview, MediaThumbnail, modelCategory, resolveNodePreview } from "./presentation.js";
-import { commit, currentSelection, importMedia, observe, refreshCatalog, report, useCanvasSession, type Recipe } from "./session.js";
+import { currentSelection, importMedia, observe, operate, refreshCatalog, report, useCanvasSession, type Recipe } from "./session.js";
 import { Dialog, DraftField, IconButton } from "./ui.js";
 import { nodeTitle, type Catalog, type Field } from "./wiring.js";
 
 const labelFor = (field: Field) => field.label ?? fieldLabel(field.name);
 export type PickTarget = { node: string; field: string; index?: number };
-
-function bindingCommand(node: Recipe, field: Field, value: CanvasValue, index?: number) {
-  if (field.kind !== "resources") return inputCommand(node.id, field.name, value);
-  const next = [...values(node.recipe.inputs[field.name])];
-  next[index ?? next.length] = value;
-  return inputCommand(node.id, field.name, { items: next });
-}
-
-export function referenceCommands(node: Recipe, field: Field, value: CanvasValue, index?: number) {
-  return [bindingCommand(node, field, value, index)];
-}
 
 function BindingTile({ source, label, board }: { source: CanvasValue; label: string; board: CanvasDocument }) {
   const { catalog } = useCanvasSession();
@@ -51,8 +38,8 @@ function BindingTile({ source, label, board }: { source: CanvasValue; label: str
     ? <MediaPreview resource={{ url: resolved.posterUrl, mediaType: resolved.mediaType }} title={label}/> : <GitBranch size={16}/>}</span>;
 }
 
-function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, busy, replace = false, trigger, onError, onUploading }: {
-  node: Recipe; field: Field; model?: CanvasModel | undefined; catalog: Catalog; revision: string;
+function ReferenceSourceTrigger({ node, field, catalog, revision, pick, busy, replace = false, trigger, onError, onUploading }: {
+  node: Recipe; field: Field; catalog: Catalog; revision: string;
   pick: (target: PickTarget) => void; busy: boolean; replace?: boolean;
   trigger: React.ReactNode; onError: (message: string) => void; onUploading: (state: boolean) => void;
 }) {
@@ -67,26 +54,13 @@ function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, b
 
   async function add(items: CanvasValue[]) {
     if (!items.length || items.length > remaining) throw new Error(t("composer.tooManyReferences"));
-    const nextRefs = list ? [...refs, ...items] : items;
-    const commands: CanvasCommand[] = [list
-      ? inputCommand(node.id, field.name, { items: nextRefs })
-      : inputCommand(node.id, field.name, items[0]!)];
-    // Keep maxSum partner fields (e.g. Seedream `images + n <= 15`) automatically within bounds.
-    for (const rule of model?.constraints?.maxSum ?? []) {
-      if (!rule.fields.includes(field.name)) continue;
-      for (const partnerName of rule.fields) {
-        if (partnerName === field.name) continue;
-        const partnerField = model?.authoring.find(item => item.name === partnerName);
-        if (partnerField?.kind !== "number") continue;
-        const binding = node.recipe.inputs[partnerName];
-        const current = binding && "value" in binding && typeof binding.value === "number"
-          ? binding.value
-          : typeof partnerField.default === "number" ? partnerField.default : 1;
-        const maxAllowed = Math.max(partnerField.range?.[0] ?? 1, rule.limit - nextRefs.length);
-        if (current > maxAllowed) commands.push(inputCommand(node.id, partnerName, { value: maxAllowed }));
-      }
-    }
-    await commit(commands, revision);
+    await operate({
+      kind: "input.set-resource",
+      node: node.id,
+      input: field.name,
+      mutation: list ? { action: "append", items } : { action: "set", value: items[0]! },
+      expectedRevision: revision,
+    });
   }
 
   async function upload(files: File[]) {
@@ -137,8 +111,8 @@ function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, b
   </>;
 }
 
-function ReferenceFieldGroup({ node, field, model, board, catalog, revision, locate, pick, busy, disabledHint }: {
-  node: Recipe; field: Field; model?: CanvasModel | undefined; board: CanvasDocument; catalog: Catalog; revision: string;
+function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pick, busy, disabledHint }: {
+  node: Recipe; field: Field; board: CanvasDocument; catalog: Catalog; revision: string;
   locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean; disabledHint?: string | undefined;
 }) {
   const t = useCanvasT();
@@ -157,16 +131,22 @@ function ReferenceFieldGroup({ node, field, model, board, catalog, revision, loc
       return origin ? nodeTitle(origin, catalog.models) : source.from.node;
     })() : "";
 
-  const writeList = (items: readonly CanvasValue[]) =>
-    void commit([inputCommand(node.id, field.name, items.length ? { items } : undefined)], revision).catch(() => {});
-  const remove = (index: number) => list ? writeList(refs.filter((_, item) => item !== index))
-    : void commit([inputCommand(node.id, field.name)], revision).catch(() => {});
+  const remove = (index: number) => void operate({
+    kind: "input.set-resource",
+    node: node.id,
+    input: field.name,
+    mutation: { action: "remove", index },
+    expectedRevision: revision,
+  }).catch(() => {});
   const move = (from: number, to: number) => {
     if (from === to) return;
-    const next = [...refs];
-    const [moved] = next.splice(from, 1);
-    next.splice(to, 0, moved!);
-    writeList(next);
+    void operate({
+      kind: "input.set-resource",
+      node: node.id,
+      input: field.name,
+      mutation: { action: "reorder", from, to },
+      expectedRevision: revision,
+    }).catch(() => {});
   };
 
   return <div className={`generation-reference-group${isAudioSlot ? " is-audio" : ""}`}>
@@ -189,7 +169,7 @@ function ReferenceFieldGroup({ node, field, model, board, catalog, revision, loc
               onClick={() => { if ("from" in source) locate(source.from.node); }}>
               <AudioLines size={13} aria-hidden="true"/>
               <span className="generation-audio-chip-name">{name}</span>
-            </button> : <ReferenceSourceTrigger node={node} field={field} model={model} catalog={catalog} revision={revision}
+            </button> : <ReferenceSourceTrigger node={node} field={field} catalog={catalog} revision={revision}
               pick={pick} busy={busy} replace onError={setError} onUploading={setUploading}
               trigger={<Menu.Trigger className="generation-audio-chip-main" title={t("composer.replaceTarget", { name })} disabled={busy || uploading}>
                 <AudioLines size={13} aria-hidden="true"/>
@@ -207,7 +187,7 @@ function ReferenceFieldGroup({ node, field, model, board, catalog, revision, loc
           {list ? <button type="button" className="generation-reference-preview" title={name}
             onClick={() => { if ("from" in source) locate(source.from.node); }}>
             <BindingTile source={source} label={name} board={board}/>
-          </button> : <ReferenceSourceTrigger node={node} field={field} model={model} catalog={catalog} revision={revision}
+          </button> : <ReferenceSourceTrigger node={node} field={field} catalog={catalog} revision={revision}
             pick={pick} busy={busy} replace onError={setError} onUploading={setUploading}
             trigger={<Menu.Trigger className="generation-reference-preview" title={t("composer.replaceTarget", { name })} disabled={busy || uploading}>
               <BindingTile source={source} label={name} board={board}/>
@@ -217,7 +197,7 @@ function ReferenceFieldGroup({ node, field, model, board, catalog, revision, loc
             disabled={busy} onClick={event => { event.stopPropagation(); remove(index); }}><X size={11}/></button>
         </span>;
       })}
-      {remaining > 0 && <ReferenceSourceTrigger node={node} field={field} model={model} catalog={catalog} revision={revision}
+      {remaining > 0 && <ReferenceSourceTrigger node={node} field={field} catalog={catalog} revision={revision}
         pick={pick} busy={busy} onError={setError} onUploading={setUploading}
         trigger={isAudioSlot
           ? <Menu.Trigger className="generation-audio-add" aria-label={label} title={disabledHint ?? label} disabled={busy || uploading || slotDisabled}>
@@ -254,7 +234,7 @@ function SurfaceMediaBar({ node, model, slots, board, catalog, revision, locate,
     return undefined;
   };
   return <div className="generation-reference-groups">
-    {slots.map(field => <ReferenceFieldGroup key={field.name} node={node} field={field} model={model}
+    {slots.map(field => <ReferenceFieldGroup key={field.name} node={node} field={field}
       board={board} catalog={catalog} revision={revision}
       locate={locate} pick={pick} busy={busy} disabledHint={disabledHintFor(field)}/>)}
   </div>;
@@ -370,10 +350,13 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
         value = number;
       }
     } else if (trimmed !== "") value = raw;
-    const command: CanvasCommand = value === undefined
-      ? { kind: "input.clear", node: node.id, input: field.name }
-      : { kind: "input.set", node: node.id, input: field.name, binding: { value } };
-    return commit([command], at).then(() => undefined);
+    return operate({
+      kind: "input.set-value",
+      node: node.id,
+      input: field.name,
+      ...(value === undefined ? {} : { value }),
+      expectedRevision: at,
+    }).then(() => undefined);
   }
 
   async function chooseModel(id: string) {
@@ -389,7 +372,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
 
   async function switchModel(chosen: CanvasModel, at: string) {
     setSwitching(undefined);
-    await commit([{ kind: "node.set-model", node: node.id, model: chosen.id }], at);
+    await operate({ kind: "node.set-model", node: node.id, model: chosen.id, expectedRevision: at });
   }
 
   const renderLinked = (field: Field) => {
@@ -400,7 +383,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     return <span className="graph-linked-field">
       <button type="button" onClick={() => locate(binding.from.node)}><GitBranch size={13}/><span>{name}</span></button>
       <IconButton label={t("common.disconnect")} disabled={busy}
-        onClick={() => void commit([{ kind: "input.clear", node: node.id, input: field.name }], revision).catch(() => {})}><Unlink size={13}/></IconButton>
+        onClick={() => void operate({ kind: "input.set-value", node: node.id, input: field.name, expectedRevision: revision }).catch(() => {})}><Unlink size={13}/></IconButton>
     </span>;
   };
 

@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
 import { serveApplicationEventStream, type NodeApplicationProductAdapter, type NodeApplicationProjectHttpRequest } from "@hypit/application/node";
 import { httpStatus, hypitError } from "@hypit/project";
-import { CanvasError, identity, readMediaReference, readSelection, type CanvasTransaction } from "../index.js";
+import { CanvasError, identity, readMediaReference, readSelection } from "../index.js";
 import {
   CanvasStudioProductSession,
   canvasStudioProduct,
@@ -227,7 +227,8 @@ export const canvasStudioNodeProductAdapter: NodeApplicationProductAdapter = {
           send(response, 200, await session.observe(await json(request), locale));
           break;
         }
-        case "/api/command": send(response, 200, await canvas.transact(await json(request) as CanvasTransaction)); break;
+        case "/api/operate": send(response, 200, await session.operate(await json(request))); break;
+        case "/api/apply": send(response, 200, await session.apply(await json(request))); break;
         case "/api/history/undo": send(response, 200, await canvas.undo()); break;
         case "/api/history/redo": send(response, 200, await canvas.redo()); break;
         case "/api/quote": send(response, 200, await canvas.quote(await json(request), signal)); break;

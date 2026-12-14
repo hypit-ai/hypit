@@ -7,12 +7,11 @@ import {
   canvasNodeOutputs,
   canvasNodeSuppliesField,
   canvasWires,
-  connectCanvasNodes,
-  disconnectCanvasWire,
   type CanvasDocument,
   type CanvasRecipeNode,
   type CanvasWiringCatalog,
 } from "../src/index.js";
+import { connectCanvasNodes, disconnectCanvasWire } from "../src/wiring.js";
 
 function makeFixture(): { document: CanvasDocument; catalog: CanvasWiringCatalog } {
   const document: CanvasDocument = {

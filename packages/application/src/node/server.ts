@@ -22,7 +22,6 @@ import {
   hypitError,
   parseLocalePreference,
   type ErrorCategory,
-  type ProjectHost,
   type ProjectWorkspaceMode,
 } from "@hypit/project";
 import type { NodeProjectHost } from "@hypit/project/node";
@@ -79,26 +78,6 @@ export type NodeApplicationHomeAdapter = {
   handle(request: NodeApplicationHomeRequest): Promise<boolean>;
 };
 
-export type NodeApplicationProjectRequest = {
-  readonly project: ProjectHost;
-  retainProject(): ApplicationProjectLease;
-  readonly operation: string;
-  readonly input: unknown;
-  readonly signal: AbortSignal;
-};
-
-export class NodeApplicationProjectOperationError extends Error {
-  constructor(message: string, readonly category: ErrorCategory, readonly code: string,
-    readonly owner: string, readonly subject?: Readonly<Record<string, string>>) {
-    super(message);
-  }
-}
-
-export type NodeApplicationProjectAdapter = {
-  readonly owner: string;
-  operate(request: NodeApplicationProjectRequest): Promise<unknown>;
-};
-
 export type NodeApplicationExecutionAdapter = {
   handle(request: IncomingMessage, response: ServerResponse, signal: AbortSignal): Promise<boolean>;
 };
@@ -107,7 +86,6 @@ export type OpenNodeApplicationServerOptions = {
   readonly application: ApplicationHost;
   readonly closeApplication?: boolean;
   readonly products: readonly NodeApplicationProductAdapter[];
-  readonly projectAdapters?: readonly NodeApplicationProjectAdapter[];
   /** Embedded local Execution HTTP router mounted under `/api/execution` and `/api/execution/*`. */
   readonly executionAdapter?: NodeApplicationExecutionAdapter;
   readonly home?: NodeApplicationHomeAdapter;
@@ -270,7 +248,6 @@ export class NodeApplicationServer {
   readonly #socketPath: string | undefined;
   readonly #idleTimeoutMs: number | undefined;
   readonly #onShutdownRequested: ((reason: "handover" | "stop" | "idle") => void) | undefined;
-  readonly #projectAdapters = new Map<string, NodeApplicationProjectAdapter>();
   readonly #products = new Map<string, NodeApplicationProductAdapter>();
   readonly #home: NodeApplicationHomeAdapter | undefined;
   readonly #executionAdapter: NodeApplicationExecutionAdapter | undefined;
@@ -314,10 +291,6 @@ export class NodeApplicationServer {
       }
       this.#products.set(product.product, product);
     }
-    for (const adapter of options.projectAdapters ?? []) {
-      if (this.#projectAdapters.has(adapter.owner)) throw new Error(`Application server repeats Project adapter ${adapter.owner}.`);
-      this.#projectAdapters.set(adapter.owner, adapter);
-    }
     const dispatch = (trustedSocket: boolean) => async (request: IncomingMessage, response: ServerResponse) => {
       this.#inFlightRequests += 1;
       this.#clearIdleTimer();
@@ -335,10 +308,7 @@ export class NodeApplicationServer {
       } catch (error) {
         if (response.destroyed) return;
         if (response.headersSent) { response.destroy(); return; }
-        const envelope = error instanceof NodeApplicationProjectOperationError
-          ? { category: error.category, code: error.code, owner: error.owner, message: error.message,
-              ...(error.subject === undefined ? {} : { subject: error.subject }) }
-          : hypitError(error, "host");
+        const envelope = hypitError(error, "host");
         sendJson(response, httpStatus(envelope.category), { error: envelope.message, ...envelope });
       } finally {
         if (response.writableEnded || response.destroyed) done();
@@ -832,28 +802,6 @@ export class NodeApplicationServer {
     }
 
     const projectPrefix = "/api/application/project-leases/";
-    if (request.method === "POST" && url.pathname.startsWith(projectPrefix)) {
-      const [lease, owner, operation, ...extra] = url.pathname.slice(projectPrefix.length).split("/");
-      if (lease && owner && operation && extra.length === 0) {
-        const adapter = this.#projectAdapters.get(pathPart(owner, "Project operation owner"));
-        if (adapter !== undefined) {
-          const disconnected = new AbortController();
-          response.once("close", () => disconnected.abort());
-          const signal = AbortSignal.any([this.#shutdown.signal, disconnected.signal]);
-          const handle = pathPart(lease, "Project lease handle");
-          const project = this.application.project(handle);
-          const result = await adapter.operate({
-            project,
-            retainProject: () => this.application.retainProject(handle),
-            operation: pathPart(operation, "Project operation"),
-            input: await jsonBody(request),
-            signal,
-          });
-          if (!response.destroyed) sendJson(response, 200, result);
-          return true;
-        }
-      }
-    }
     if (request.method === "GET" && url.pathname.startsWith(projectPrefix)) {
       const [encodedLease, projection, ...extra] = url.pathname.slice(projectPrefix.length).split("/");
       if (extra.length === 0 && (projection === undefined || projection === "events")) {

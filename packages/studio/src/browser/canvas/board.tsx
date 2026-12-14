@@ -5,20 +5,23 @@ import {
 } from "lucide-react";
 import {
   canvasActiveFields as activeFields,
+  canvasCanConnect as canConnect,
+  canvasFieldAcceptsMore as fieldAcceptsMore,
+  canvasMediaSuppliesField as mediaSuppliesField,
   canvasNodeOutputs as outputsFor,
   canvasNodeSuppliesField as supplies,
   canvasWires as wires,
-  connectCanvasNodes as connect,
-  disconnectCanvasWire as disconnect,
   isCanvasResourceField as resourceField,
-  type CanvasCommand,
   type CanvasDocument,
   type CanvasNode,
   type CanvasPlacement,
-  type CanvasValue,
   type CanvasWire as Wire,
 } from "@hypit/canvas";
-import type { CanvasStudioObservation } from "@hypit/canvas/session/protocol";
+import type {
+  CanvasNodeCreateConnection,
+  CanvasNodeCreateSpec,
+  CanvasStudioObservation,
+} from "@hypit/canvas/session/protocol";
 import { CanvasCameraContext, CanvasCameraStore, type CanvasViewport, type XYPosition } from "./canvas-camera.js";
 import type { CanvasEffect } from "./canvas-machine.js";
 import {
@@ -30,7 +33,7 @@ import {
 } from "./canvas-scene.js";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage.js";
 import { AddNodeMenu, type AddNodeItem } from "./CanvasOverlays.js";
-import { Composer, referenceCommands, type PickTarget } from "./Composer.js";
+import { Composer, type PickTarget } from "./Composer.js";
 import { useCanvasT } from "./i18n.js";
 import { mediaUsedOnCanvas } from "./libraryMedia.js";
 import { MediaPicker, type MediaChoice } from "./MediaPicker.js";
@@ -41,11 +44,11 @@ import { ZoomControl, type ZoomCommand } from "./ZoomControl.js";
 import { enterMotion, popupMotion } from "./motion.js";
 import { pasteOffset, placeAround, placeFrom, placeLeftOf, placeRightOf, placeRightward, type Box as Area } from "./placement.js";
 import { cardIcon, categories, fieldLabel, mediaName, modelCategory, resolveNodePreview, type Category } from "./presentation.js";
-import { cancel, commit, currentSelection, editHistory, importMedia, invoke, notify, observe, quote, refresh, report, requestedTarget, selectionIs, type Recipe } from "./session.js";
+import { cancel, currentSelection, editHistory, importMedia, invoke, notify, observe, operate, quote, refresh, report, requestedTarget, selectionIs, type Recipe } from "./session.js";
 import { IconButton } from "./ui.js";
 import { viewportCommands, zoomStep, type Rect } from "./viewport.js";
 import {
-  audioCardSize, nodeAudioCaption, nodeMediaMissing, nodeMediaSpec, nodeSize, nodeSpecHint, nodeTitle, type Catalog,
+  audioCardSize, nodeAudioCaption, nodeMediaMissing, nodeMediaSpec, nodeSize, nodeSpecHint, nodeTitle, type CanvasNodeShape, type Catalog,
 } from "./wiring.js";
 import "./canvas.css";
 
@@ -75,7 +78,6 @@ function persist(canvas: string, view: BoardView) {
   try { localStorage.setItem(storageKey(canvas), JSON.stringify(view)); } catch {}
 }
 
-const newId = () => "card-" + crypto.randomUUID();
 const rounded = ({ x, y }: XYPosition) => ({ x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 });
 function bounds(boxes: Area[]): Area | undefined {
   if (!boxes.length) return;
@@ -88,11 +90,27 @@ function inputsFor(node: CanvasNode, catalog: Catalog) {
   const model = "recipe" in node ? modelFor(node, catalog) : undefined;
   return model && "recipe" in node ? activeFields(node, model).filter(resourceField) : [];
 }
-function linksFor(board: CanvasDocument, catalog: Catalog, source: CanvasNode, target: CanvasNode) {
-  return outputsFor(source).flatMap(output => inputsFor(target, catalog).flatMap(field => {
-    const command = connect(board, catalog, { source: source.id, sourceHandle: output, target: target.id, targetHandle: field.name });
-    return command === undefined ? [] : [{ label: fieldLabel(field.name), detail: fieldLabel(output), command }];
-  }));
+type ConnectionOption = {
+  readonly label: string;
+  readonly detail: string;
+  readonly source: string;
+  readonly sourceHandle: string;
+  readonly target: string;
+  readonly targetHandle: string;
+};
+function linksFor(board: CanvasDocument, catalog: Catalog, source: CanvasNode, target: CanvasNode): ConnectionOption[] {
+  return outputsFor(source).flatMap(output => inputsFor(target, catalog).flatMap(field =>
+    canConnect(board, catalog, { source: source.id, sourceHandle: output, target: target.id, targetHandle: field.name })
+      ? [{ label: fieldLabel(field.name), detail: fieldLabel(output), source: source.id, sourceHandle: output, target: target.id, targetHandle: field.name }]
+      : []));
+}
+
+function previewNodeForSpec(spec: CanvasNodeCreateSpec): CanvasNodeShape {
+  if (spec.kind === "media") return { media: spec.media };
+  return {
+    media: spec.media,
+    recipe: { model: spec.model, inputs: spec.mode === undefined ? {} : { mode: { value: spec.mode } } },
+  };
 }
 
 function upstream(root: string, links: Wire[]) {
@@ -179,7 +197,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const pendingLayoutSeq = useRef(0);
   const [pendingLayoutTick, setPendingLayoutTick] = useState(0);
   const freshTimer = useRef(0);
-  const clipboard = useRef<{ nodes: CanvasNode[]; layouts: CanvasDocument["layout"] } | undefined>(undefined);
+  const clipboard = useRef<{ ids: string[] } | undefined>(undefined);
   const framed = useRef(Boolean(initial.viewport) || board.nodes.length === 0);
   const view = useMemo(() => viewportCommands(camera), [camera]);
   const links = useMemo(() => wires(board), [board]);
@@ -306,8 +324,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       setRemoving(valid);
       return;
     }
-    const commands: CanvasCommand[] = valid.map(node => ({ kind: "node.remove", node }));
-    void commit(commands, revision).then(() => {
+    void operate({ kind: "node.remove", nodes: valid, expectedRevision: revision }).then(() => {
       clear();
       notify(valid.length === 1 ? t("board.deletedSingle")
         : t("board.deletedMultiple", { count: valid.length }));
@@ -315,10 +332,9 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   }
 
   function disconnectWire(targetWire: Wire) {
-    const command = disconnect(board, targetWire);
-    if (!command || busy) return;
+    if (busy) return;
     setWire(undefined);
-    void commit([command], revision).catch(() => {});
+    void operate({ kind: "wire.disconnect", wire: targetWire, expectedRevision: revision }).catch(() => {});
   }
 
   function markFresh(ids: readonly string[]) {
@@ -384,7 +400,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       } }] : []),
       ...(isRecipe && currentSelection(board.results[node.id]?.current) !== undefined ? [{ key: "clear-result", label: t("board.clearSelectedOutput"), icon: CircleOff, run: () => {
         setChoices(undefined);
-        void commit([{ kind: "result.clear", node: node.id }], revision).catch(() => {});
+        void operate({ kind: "result.clear", node: node.id, expectedRevision: revision }).catch(() => {});
       } }] : []),
       { key: "rename", label: t("common.rename"), icon: Pencil, run: () => {
         setChoices(undefined); setPicked([node.id]); bringToFront([node.id]); setWire(undefined); setRenamingNode(node.id);
@@ -395,7 +411,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       { key: "back", label: t("board.sendToBack"), shortcut: "[", icon: SendToBack, run: () => { sendToBack([node.id]); setChoices(undefined); } },
       ...(hasManualSize ? [{ key: "reset-size", label: t("board.resetDefaultSize"), icon: Maximize, run: () => {
         setChoices(undefined);
-        void commit([{ kind: "node.resize", node: node.id }], revision).catch(() => {});
+        void operate({ kind: "node.resize", node: node.id, expectedRevision: revision }).catch(() => {});
       } }] : []),
       { key: "delete", label: t("common.delete"), shortcut: "⌫", icon: Trash2, danger: true, separatorBefore: true, run: () => {
         setChoices(undefined); removeNodes([node.id]);
@@ -590,23 +606,41 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     }
     beginLayout();
   }
-  function finishLayout(commands: Extract<CanvasCommand, { kind: "node.move" | "node.resize" }>[]) {
+  type LayoutEdit =
+    | { readonly kind: "move"; readonly moves: readonly { readonly node: string; readonly x: number; readonly y: number }[] }
+    | { readonly kind: "resize"; readonly node: string; readonly width?: number; readonly height?: number };
+
+  function finishLayout(edit?: LayoutEdit) {
     setLayoutPhase(undefined);
-    if (!commands.length) return;
+    if (!edit || (edit.kind === "move" && edit.moves.length === 0)) return;
     const token = ++pendingLayoutSeq.current;
-    for (const command of commands) {
-      const prev = pendingLayouts.current.get(command.node)?.patch;
-      const patch = command.kind === "node.move"
-        ? { ...prev, x: command.x, y: command.y }
-        : command.width === undefined ? { ...prev } : { ...prev, width: command.width, height: command.height! };
-      pendingLayouts.current.set(command.node, { token, patch });
+    const touchedIds: string[] = [];
+    if (edit.kind === "move") {
+      for (const move of edit.moves) {
+        const prev = pendingLayouts.current.get(move.node)?.patch;
+        pendingLayouts.current.set(move.node, { token, patch: { ...prev, x: move.x, y: move.y } });
+        touchedIds.push(move.node);
+      }
+    } else {
+      const prev = pendingLayouts.current.get(edit.node)?.patch;
+      const patch = edit.width === undefined ? { ...prev } : { ...prev, width: edit.width, height: edit.height! };
+      pendingLayouts.current.set(edit.node, { token, patch });
+      touchedIds.push(edit.node);
     }
     setPendingLayoutTick(n => n + 1);
-    void commit(commands, undefined, { quiet: true }).catch(() => {}).finally(() => {
+    const request = edit.kind === "move"
+      ? operate({ kind: "node.move-batch", moves: edit.moves }, { quiet: true })
+      : operate(
+          edit.width === undefined
+            ? { kind: "node.resize", node: edit.node }
+            : { kind: "node.resize", node: edit.node, width: edit.width, height: edit.height! },
+          { quiet: true },
+        );
+    void request.catch(() => {}).finally(() => {
       let cleared = false;
-      for (const command of commands) {
-        if (pendingLayouts.current.get(command.node)?.token === token) {
-          pendingLayouts.current.delete(command.node);
+      for (const id of touchedIds) {
+        if (pendingLayouts.current.get(id)?.token === token) {
+          pendingLayouts.current.delete(id);
           cleared = true;
         }
       }
@@ -622,28 +656,43 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   };
   const selectedIds = picked.filter(id => byId.has(id));
 
-  const recipeNode = (model: Catalog["models"][number], mode?: string): Recipe => ({
-    id: newId(), media: model.media, recipe: { model: model.id, inputs: mode === undefined ? {} : { mode: { value: mode } } },
+  const recipeSpec = (model: Catalog["models"][number], mode?: string): CanvasNodeCreateSpec => ({
+    kind: "recipe",
+    media: model.media,
+    model: model.id,
+    ...(mode === undefined ? {} : { mode }),
   });
   function candidateMedia() {
     return catalog.media.entries.flatMap(entry => entry.state !== "available" ? [] : [{
-      node: { id: newId(), media: entry.reference } satisfies CanvasNode, label: mediaName(entry.reference.path), detail: entry.mediaType,
+      spec: { kind: "media", media: entry.reference } satisfies CanvasNodeCreateSpec,
+      label: mediaName(entry.reference.path),
+      detail: entry.mediaType,
     }]);
   }
-  function create(node: CanvasNode, at: XYPosition, options: { centered?: boolean; anchor?: Anchor; command?: CanvasCommand } = {}) {
+  function create(
+    spec: CanvasNodeCreateSpec,
+    at: XYPosition,
+    options: { centered?: boolean; anchor?: Anchor; connect?: CanvasNodeCreateConnection } = {},
+  ) {
     const source = options.anchor && view.rect([options.anchor.id]);
-    const before = options.anchor?.side === "target", others = obstacles(), size = nodeSize(node, catalog);
+    const before = options.anchor?.side === "target", others = obstacles(), size = nodeSize(previewNodeForSpec(spec), catalog);
     const placement = options.centered ? placeAround(at, size, others)
       : source && menu?.centred ? before ? placeLeftOf(source, size, others) : placeRightOf(source, size, others)
       : options.anchor?.side === "source" ? placeRightward(at, size, others) : placeFrom({ ...at, ...size }, others, before);
     const origin = view.origin(), first = !board.nodes.length;
-    const commands: CanvasCommand[] = [{ kind: "node.add", node, placement: rounded(placement) }];
-    if (options.command) commands.push(options.command);
     setMenu(undefined); setChoices(undefined);
-    void commit(commands, revision).then(() => {
-      setRail(undefined); setTrace(undefined); setPicked([node.id]); bringToFront([node.id]); markFresh([node.id]);
-      setInspecting("recipe" in node ? node.id : undefined); setHistoryNode(undefined);
-      setLocating({ ids: [node.id], fresh: true, origin, first });
+    void operate({
+      kind: "node.create",
+      node: spec,
+      placement: rounded(placement),
+      ...(options.connect === undefined ? {} : { connect: options.connect }),
+      expectedRevision: revision,
+    }).then(receipt => {
+      const id = receipt.ids?.[0];
+      if (!id) return;
+      setRail(undefined); setTrace(undefined); setPicked([id]); bringToFront([id]); markFresh([id]);
+      setInspecting(spec.kind === "recipe" ? id : undefined); setHistoryNode(undefined);
+      setLocating({ ids: [id], fresh: true, origin, first });
     }).catch(() => {});
   }
 
@@ -654,8 +703,17 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     const { node: recipe, field } = target;
     const options = outputsFor(node).filter(output => supplies(node, output, field, catalog));
     const apply = (output: string) => {
-      void commit(referenceCommands(recipe, field, { from: { node: node.id, output } }, pick.index), revision)
-        .then(() => { setPick(undefined); setChoices(undefined); focus(recipe.id); }).catch(() => {});
+      void operate({
+        kind: "input.set-resource",
+        node: recipe.id,
+        input: field.name,
+        mutation: {
+          action: "set",
+          value: { from: { node: node.id, output } },
+          ...(pick.index === undefined ? {} : { index: pick.index }),
+        },
+        expectedRevision: revision,
+      }).then(() => { setPick(undefined); setChoices(undefined); focus(recipe.id); }).catch(() => {});
     };
     if (options.length === 1) { apply(options[0]!); return; }
     const rect = view.rect([node.id]);
@@ -664,10 +722,10 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       items: options.map(output => ({ key: output, label: fieldLabel(output), icon: GitBranch, run: () => apply(output) })) });
   }
 
-  function connectionOptions(anchorVal: Anchor, other: CanvasNode, document = board) {
+  function connectionOptions(anchorVal: Anchor, other: CanvasNode) {
     const start = byId.get(anchorVal.id);
     if (!start || start.id === other.id) return [];
-    return linksFor(document, catalog, anchorVal.side === "source" ? start : other, anchorVal.side === "source" ? other : start);
+    return linksFor(board, catalog, anchorVal.side === "source" ? start : other, anchorVal.side === "source" ? other : start);
   }
 
   function openConnector(id: string, side: ConnectorSide, x: number, y: number) {
@@ -687,17 +745,17 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       ? connectionCatalog?.models.find(item => item.model === model.id)?.connections ?? [] : [];
     const modelLinks = connChoices.flatMap(option => {
       const mode = "mode" in option ? option.mode : undefined;
-      const node = recipeNode(model, mode);
+      const spec = recipeSpec(model, mode);
       const start = byId.get(menuAnchor.id);
       if (!start) return [];
-      const [source, target] = menuAnchor.side === "source" ? [start, node] : [node, start];
-      const command = connect({ ...board, nodes: [...board.nodes, node] }, catalog,
-        { source: source.id, sourceHandle: option.output, target: target.id, targetHandle: option.input });
-      return command === undefined ? [] : [{
+      const connectSpec: CanvasNodeCreateConnection = menuAnchor.side === "source"
+        ? { source: menuAnchor.id, sourceHandle: option.output, targetHandle: option.input }
+        : { target: menuAnchor.id, targetHandle: option.input, sourceHandle: option.output };
+      return [{
         key: JSON.stringify([mode, option.input, option.output]),
         label: [mode && fieldLabel(mode), fieldLabel(option.input)].filter(Boolean).join(" / "),
         detail: fieldLabel(option.output), icon: GitBranch,
-        run: () => create(node, menu.at, { anchor: menuAnchor, command }),
+        run: () => create(spec, menu.at, { anchor: menuAnchor, connect: connectSpec }),
       }];
     });
     return modelLinks.length ? [{ model, links: modelLinks }] : [];
@@ -711,7 +769,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     } },
     ...creationModels.filter(({ model }) => model.media === menu.category).map(({ model, links: modelLinks }) => ({
       key: model.id, label: model.title, icon: modelCategory(model)!.icon, run: () => {
-        if (!menu.connector) create(recipeNode(model), menu.at);
+        if (!menu.connector) create(recipeSpec(model), menu.at);
         else if (modelLinks.length === 1) modelLinks[0]!.run();
         else setChoices({ x: menu.x, y: menu.y, title: t("board.chooseInput"), items: modelLinks,
           cancelled: () => setMenu(undefined) });
@@ -727,33 +785,47 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         run: () => { setRail(undefined); setLibrary({ at: menu.at }); setMenu(undefined); } },
       ...(clipboard.current ? [{ key: "paste", label: t("board.pasteHere"), shortcut: modifier + " V", icon: ClipboardPaste,
         run: () => { setMenu(undefined); paste(menu.at); } }] : []),
-    ] : assets.flatMap(({ node, label, detail }, index) => {
-      const menuAnchor = menu.connector;
-      const item = { key: node.media.path, label, detail, icon: cardIcon(node, catalog), separatorBefore: index === 0 };
-      if (!menuAnchor) return [{ ...item, run: () => create(node, menu.at) }];
-      return connectionOptions(menuAnchor, node, { ...board, nodes: [...board.nodes, node] }).map(({ command, label: input }, position) => ({
-        ...item, key: item.key + "/" + position, label: label + " / " + input, run: () => create(node, menu.at, { anchor: menuAnchor, command }),
-      }));
+    ] : assets.flatMap(({ spec, label, detail }, index) => {
+      const menuAnchor = menu.connector!;
+      if (menuAnchor.side !== "target") return [];
+      const targetNode = byId.get(menuAnchor.id);
+      if (!targetNode || !("recipe" in targetNode)) return [];
+      const item = { key: spec.media.path, label, detail, icon: cardIcon(previewNodeForSpec(spec), catalog), separatorBefore: index === 0 };
+      return inputsFor(targetNode, catalog)
+        .filter(field => mediaSuppliesField(spec.media.path, field, catalog) && fieldAcceptsMore(targetNode, field))
+        .map((field, position) => ({
+          ...item,
+          key: item.key + "/" + position,
+          label: label + " / " + fieldLabel(field.name),
+          run: () => create(spec, menu.at, {
+            anchor: menuAnchor,
+            connect: { target: targetNode.id, sourceHandle: "media", targetHandle: field.name },
+          }),
+        }));
     })),
   ];
 
   async function placeMedia(items: MediaChoice[]) {
     const occupied = obstacles(), at = library?.at ?? centre(), origin = view.origin();
-    const commands: CanvasCommand[] = [];
-    const ids: string[] = [];
+    const existingIds: string[] = [];
+    const toCreate: { readonly node: CanvasNodeCreateSpec; readonly placement: CanvasPlacement }[] = [];
     for (const item of items) {
       const existing = board.nodes.find(node => !("recipe" in node) && node.media.path === item.reference.path);
-      if (existing) { ids.push(existing.id); continue; }
-      const node = { id: newId(), media: item.reference };
-      const size = nodeSize(node, catalog);
+      if (existing) { existingIds.push(existing.id); continue; }
+      const spec: CanvasNodeCreateSpec = { kind: "media", media: item.reference };
+      const size = nodeSize(previewNodeForSpec(spec), catalog);
       const placement = placeAround(at, size, occupied);
-      occupied.push({ ...placement, ...size, id: node.id });
-      commands.push({ kind: "node.add", node, placement: rounded(placement) });
-      ids.push(node.id);
+      occupied.push({ ...placement, ...size, id: item.reference.path });
+      toCreate.push({ node: spec, placement: rounded(placement) });
     }
-    await commit(commands, revision);
-    setPicked(ids); bringToFront(ids); if (commands.length > 0) markFresh(ids); setInspecting(undefined); setTrace(undefined);
-    setLocating({ ids, fresh: commands.length > 0, origin, first: !board.nodes.length });
+    let createdIds: readonly string[] = [];
+    if (toCreate.length > 0) {
+      const receipt = await operate({ kind: "node.create-batch", items: toCreate, expectedRevision: revision });
+      createdIds = receipt.ids ?? [];
+    }
+    const ids = [...existingIds, ...createdIds];
+    setPicked(ids); bringToFront(ids); if (createdIds.length > 0) markFresh(createdIds); setInspecting(undefined); setTrace(undefined);
+    setLocating({ ids, fresh: createdIds.length > 0, origin, first: !board.nodes.length });
   }
 
   async function importFiles(files: readonly File[], at?: XYPosition, folder?: string | null) {
@@ -765,14 +837,14 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       const references = settledEntries.flatMap(item => item.status === "fulfilled" ? [item.value] : []);
       if (at && references.length) {
         const occupied = obstacles();
-        const commands: CanvasCommand[] = references.map((media, index) => {
-          const node = { id: newId(), media };
-          const placement = placeFrom({ ...at, x: at.x + index * 24, y: at.y + index * 24, ...nodeSize(node, catalog) }, occupied);
+        const batchItems = references.map((media, index) => {
+          const spec: CanvasNodeCreateSpec = { kind: "media", media };
+          const placement = placeFrom({ ...at, x: at.x + index * 24, y: at.y + index * 24, ...nodeSize(previewNodeForSpec(spec), catalog) }, occupied);
           occupied.push({ ...placement, id: media.path });
-          return { kind: "node.add", node, placement: rounded(placement) };
+          return { node: spec, placement: rounded(placement) };
         });
-        await commit(commands);
-        const ids = commands.flatMap(command => command.kind === "node.add" ? [command.node.id] : []);
+        const receipt = await operate({ kind: "node.create-batch", items: batchItems });
+        const ids = [...(receipt.ids ?? [])];
         setPicked(ids); bringToFront(ids); markFresh(ids); setInspecting(undefined); setLocating({ ids, fresh: true, origin: view.origin() });
       }
       await refresh();
@@ -786,7 +858,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     const model = catalog.palette.find(item => item.id === event.dataTransfer.getData(modelDragType));
     if (model && !busy) {
       event.preventDefault();
-      create(recipeNode(model), pointOf(event.clientX, event.clientY));
+      create(recipeSpec(model), pointOf(event.clientX, event.clientY));
       return;
     }
     if (event.dataTransfer.files.length && !busy && !importing) {
@@ -795,40 +867,41 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       return;
     }
     const path = event.dataTransfer.getData(mediaDragType);
-    if (!path || busy || !assets.some(asset => asset.node.media.path === path)) return;
+    if (!path || busy || !assets.some(asset => asset.spec.media.path === path)) return;
     event.preventDefault();
     const existing = board.nodes.find(node => !("recipe" in node) && node.media.path === path);
     const point = pointOf(event.clientX, event.clientY);
-    if (existing) void commit([{ kind: "node.move", node: existing.id, ...rounded(point) }], revision).then(() => focus(existing.id)).catch(() => {});
-    else create({ id: newId(), media: { path } }, point);
+    if (existing) {
+      void operate({ kind: "node.move-batch", moves: [{ node: existing.id, ...rounded(point) }], expectedRevision: revision })
+        .then(() => focus(existing.id)).catch(() => {});
+    } else create({ kind: "media", media: { path } }, point);
   }
 
   function copy(ids = selectedIds) {
     if (!ids.length) return;
-    clipboard.current = { nodes: board.nodes.filter(node => ids.includes(node.id)), layouts: board.layout };
+    clipboard.current = { ids: [...ids] };
   }
   function paste(at?: XYPosition) {
     const source = clipboard.current;
     if (!source || busy) return;
-    const copies = new Map(source.nodes.map(node => [node.id, newId()]));
-    const frame = bounds(source.nodes.map(node => ({ ...nodeSize(node, catalog), ...source.layouts[node.id]! })));
+    const liveNodes = source.ids.flatMap(id => {
+      const node = byId.get(id);
+      return node && board.layout[id] ? [node] : [];
+    });
+    if (!liveNodes.length) return;
+    const frame = bounds(liveNodes.map(node => ({ ...nodeSize(node, catalog), ...board.layout[node.id]! })));
     if (!frame) return;
     const offset = at ? { x: at.x - frame.x, y: at.y - frame.y } : pasteOffset(frame, obstacles());
     const origin = view.origin();
-    const commands: CanvasCommand[] = source.nodes.map(node => {
-      const id = copies.get(node.id)!;
-      const placement = source.layouts[node.id]!;
-      const copyNode: CanvasNode = !("recipe" in node) ? { ...node, id } : { ...node, id,
-        recipe: { ...node.recipe, inputs: Object.fromEntries(Object.entries(node.recipe.inputs).map(([field, binding]) => {
-          const remap = (value: CanvasValue) =>
-            "from" in value ? { ...value, from: { ...value.from, node: copies.get(value.from.node) ?? value.from.node } } : value;
-          return [field, "items" in binding ? { items: binding.items.map(remap) } : remap(binding)];
-        })) } };
-      return { kind: "node.add", node: copyNode, placement: { ...placement, ...rounded({ x: placement.x + offset.x, y: placement.y + offset.y }) } };
-    });
-    void commit(commands, revision).then(() => {
-      const ids = [...copies.values()];
-      const sole = ids.length === 1 ? source.nodes[0] : undefined;
+    void operate({
+      kind: "node.duplicate",
+      nodes: liveNodes.map(node => node.id),
+      offset: rounded(offset),
+      expectedRevision: revision,
+    }).then(receipt => {
+      const ids = [...(receipt.ids ?? [])];
+      if (!ids.length) return;
+      const sole = ids.length === 1 ? liveNodes[0] : undefined;
       setPicked(ids); bringToFront(ids); markFresh(ids);
       setInspecting(sole && "recipe" in sole ? ids[0] : undefined);
       setWire(undefined); setHistoryNode(undefined); setRenamingNode(undefined);
@@ -903,7 +976,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           const delta = event.key === "ArrowLeft" ? -1 : 1;
           const nextIndex = activeIndex < 0 ? 0 : (activeIndex + delta + files.length) % files.length;
           const nextFile = files[nextIndex];
-          if (nextFile) void commit([{ kind: "result.select", node: targetNode.id, selection: nextFile.selection }], revision).catch(() => {});
+          if (nextFile) void operate({ kind: "result.select", node: targetNode.id, selection: nextFile.selection, expectedRevision: revision }).catch(() => {});
         }
       }
     }
@@ -1017,11 +1090,11 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         return;
       }
       case "node.dragCommit": {
-        live.finishLayout(effect.moves.map(m => ({ kind: "node.move", node: m.id, x: m.x, y: m.y })));
+        live.finishLayout({ kind: "move", moves: effect.moves.map(m => ({ node: m.id, x: m.x, y: m.y })) });
         return;
       }
       case "node.dragCancel": {
-        live.finishLayout([]);
+        live.finishLayout();
         return;
       }
       case "node.resizeStart": {
@@ -1029,11 +1102,11 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         return;
       }
       case "node.resizeCommit": {
-        live.finishLayout([{ kind: "node.resize", node: effect.nodeId, width: effect.width, height: effect.height }]);
+        live.finishLayout({ kind: "resize", node: effect.nodeId, width: effect.width, height: effect.height });
         return;
       }
       case "node.resizeCancel": {
-        live.finishLayout([]);
+        live.finishLayout();
         return;
       }
       case "connect.start": {
@@ -1066,9 +1139,16 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         const targetNode = live.byId.get(effect.targetId);
         if (!targetNode) return;
         const options = live.connectionOptions(effect.anchor, targetNode);
-        const apply = (command: CanvasCommand) => {
+        const apply = (option: ConnectionOption) => {
           setChoices(undefined);
-          void commit([command], connectRevisionRef.current)
+          void operate({
+            kind: "wire.connect",
+            source: option.source,
+            sourceHandle: option.sourceHandle,
+            target: option.target,
+            targetHandle: option.targetHandle,
+            expectedRevision: connectRevisionRef.current,
+          })
             .then(() => { stageHandleRef.current?.triggerPerspectiveFeedback(targetNode.id, "confirm"); })
             .catch(() => { stageHandleRef.current?.triggerPerspectiveFeedback(targetNode.id, "reject"); });
         };
@@ -1077,7 +1157,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           return;
         }
         if (options.length === 1) {
-          apply(options[0]!.command);
+          apply(options[0]!);
           return;
         }
         stageHandleRef.current?.holdPerspective(targetNode.id);
@@ -1085,12 +1165,12 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           x: effect.clientX,
           y: effect.clientY,
           title: t("board.connectTo"),
-          items: options.map(({ label, detail, command }, index) => ({
+          items: options.map((option, index) => ({
             key: String(index),
-            label,
-            detail,
+            label: option.label,
+            detail: option.detail,
             icon: GitBranch,
-            run: () => apply(command),
+            run: () => apply(option),
           })),
           cancelled: () => {
             stageHandleRef.current?.triggerPerspectiveFeedback(targetNode.id, "settle");
@@ -1210,7 +1290,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     if (!card || !card.files.length) return;
     const nextIndex = card.activeFileIndex < 0 ? 0 : (card.activeFileIndex + delta + card.files.length) % card.files.length;
     const target = card.files[nextIndex];
-    if (target) void commit([{ kind: "result.select", node: nodeId, selection: target.selection }], live.revision).catch(() => {});
+    if (target) void operate({ kind: "result.select", node: nodeId, selection: target.selection, expectedRevision: live.revision }).catch(() => {});
   }, []);
 
   const railTitle = categories.find(item => item.id === rail)?.label;
@@ -1280,7 +1360,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
             </div>
             <div className="graph-catalog">{filtered.map(model => <button type="button" disabled={busy} key={model.id}
               draggable onDragStart={event => event.dataTransfer.setData(modelDragType, model.id)}
-              onClick={() => create(recipeNode(model), centre(), { centered: true })}>
+              onClick={() => create(recipeSpec(model), centre(), { centered: true })}>
               <span className="canvas-catalog-title"><strong>{model.title}</strong></span><Plus size={15}/>
             </button>)}
               {!filtered.length && <p className="library-empty">{t("board.noMatches")}</p>}
@@ -1369,7 +1449,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           onConfirm={async items => {
             const choice = items[0];
             if (!choice) return;
-            await commit([{ kind: "node.set-media", node: replacingMedia, media: choice.reference }], revision);
+            await operate({ kind: "node.set-media", node: replacingMedia, media: choice.reference, expectedRevision: revision });
             setReplacingMedia(undefined);
           }}/>}
       </div>
