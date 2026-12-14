@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { HtmlFrameCapture, HtmlFrameExecutor, MeasureHtmlPictures } from "@hypit/picture-program/video";
 import { isPicturePreviewRate, type MediaSourcePreviewBlock, type PicturePreviewRate } from "@hypit/media";
@@ -40,8 +40,6 @@ export type RenderedPictureReadRequest = {
 };
 
 const cacheBudget = 128 * 1024 * 1024;
-const diskCacheBudget = 256 * 1024 * 1024;
-const diskSweepIntervalWrites = 48;
 const pageSamples = 120;
 const pageLimit = 16;
 const openPageLimit = 3;
@@ -92,8 +90,6 @@ export class RenderedPicturePreviews {
   readonly #inFlightFrames = new Map<string, Promise<Uint8Array>>();
   readonly #lifetime = new AbortController();
   #bytes = 0;
-  #diskWritesSinceSweep = 0;
-  #diskSweeping = false;
   #captureQueue: Promise<void> = Promise.resolve();
 
   constructor(
@@ -103,6 +99,7 @@ export class RenderedPicturePreviews {
     private readonly measurePictures?: MeasureHtmlPictures,
     private readonly compilationCache?: NleCompilationCache,
     private readonly persistentCacheDir?: string,
+    private readonly onDiskCacheWrite?: () => void,
   ) {}
 
   #persistentFramePath(key: string, ordinal: number): string | undefined {
@@ -124,44 +121,6 @@ export class RenderedPicturePreviews {
       this.#cache.delete(id);
       this.#bytes -= entry.byteLength;
     }
-  }
-
-  #scheduleDiskSweep(): void {
-    if (this.persistentCacheDir === undefined || this.#diskSweeping) return;
-    if (this.#diskWritesSinceSweep < diskSweepIntervalWrites) return;
-    this.#diskWritesSinceSweep = 0;
-    this.#diskSweeping = true;
-    const root = this.persistentCacheDir;
-    void (async () => {
-      try {
-        const buckets = await readdir(root, { withFileTypes: true }).catch(() => []);
-        const entries: { readonly path: string; readonly size: number; readonly mtimeMs: number }[] = [];
-        let total = 0;
-        for (const bucket of buckets) {
-          if (!bucket.isDirectory()) continue;
-          const dir = join(root, bucket.name);
-          const files = await readdir(dir, { withFileTypes: true }).catch(() => []);
-          for (const file of files) {
-            if (!file.isFile() || !file.name.endsWith(".png")) continue;
-            const full = join(dir, file.name);
-            const info = await stat(full).catch(() => undefined);
-            if (info === undefined) continue;
-            total += info.size;
-            entries.push({ path: full, size: info.size, mtimeMs: info.mtimeMs });
-          }
-        }
-        if (total <= diskCacheBudget) return;
-        entries.sort((left, right) => left.mtimeMs - right.mtimeMs);
-        const target = Math.floor(diskCacheBudget * 0.8);
-        for (const entry of entries) {
-          if (total <= target) break;
-          await rm(entry.path, { force: true }).catch(() => undefined);
-          total -= entry.size;
-        }
-      } finally {
-        this.#diskSweeping = false;
-      }
-    })();
   }
 
   async read(
@@ -332,8 +291,7 @@ export class RenderedPicturePreviews {
             await rm(tempPath, { force: true }).catch(() => undefined);
             throw error;
           }
-          this.#diskWritesSinceSweep += 1;
-          this.#scheduleDiskSweep();
+          this.onDiskCacheWrite?.();
         }
         this.#rememberFrame(frameKey, bytes);
         return bytes;

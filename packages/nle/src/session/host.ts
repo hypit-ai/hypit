@@ -218,6 +218,7 @@ export type OpenNleStudioProductSessionOptions = {
   readonly segmentStore?: HtmlRenderSegmentStore;
   readonly segmentScope?: string;
   readonly picturePreviewCacheDir?: string;
+  readonly onPicturePreviewWrite?: () => void;
   readonly initialPreviewTier?: NleStudioPreviewTier;
 };
 
@@ -395,6 +396,7 @@ export class NleStudioProductSession {
     segmentStore: HtmlRenderSegmentStore | undefined;
     segmentScope: string | undefined;
     picturePreviewCacheDir: string | undefined;
+    onPicturePreviewWrite: (() => void) | undefined;
     initialPreviewTier: NleStudioPreviewTier | undefined;
   }) {
     this.#project = value.project;
@@ -426,7 +428,8 @@ export class NleStudioProductSession {
         value.frameExecutor.openCapture.bind(value.frameExecutor),
         this.programme?.measurePictures ?? value.frameExecutor.measurePictures?.bind(value.frameExecutor),
         this.programme?.compilationCache,
-        value.picturePreviewCacheDir);
+        value.picturePreviewCacheDir,
+        value.onPicturePreviewWrite);
     }
     if (value.mediaTools !== undefined) {
       this.#renderedAudio = new RenderedAudioPreviews(value.project, value.projectDocument, value.mediaTools);
@@ -530,6 +533,7 @@ export class NleStudioProductSession {
         segmentStore: options.segmentStore,
         segmentScope: options.segmentScope,
         picturePreviewCacheDir: options.picturePreviewCacheDir,
+        onPicturePreviewWrite: options.onPicturePreviewWrite,
         initialPreviewTier: options.initialPreviewTier,
       });
     } catch (error) {
@@ -3716,6 +3720,7 @@ export type NleStudioProductProviderOptions = {
   readonly segmentStore?: HtmlRenderSegmentStore;
   readonly segmentScope?: (project: ProjectHost) => string;
   readonly picturePreviewCacheDir?: (project: ProjectHost) => string | undefined;
+  readonly onPicturePreviewWrite?: () => void;
   readonly mediaTools?: LocalMediaToolchainOptions;
   readonly assertMediaUnused?: AssertMediaUnused;
   readonly initialPreviewTier?: () => NleStudioPreviewTier;
@@ -3770,6 +3775,7 @@ export function createNleStudioProductProvider(
         ...(options.segmentStore === undefined ? {} : { segmentStore: options.segmentStore }),
         ...(segmentScope === undefined ? {} : { segmentScope }),
         ...(picturePreviewCacheDir === undefined ? {} : { picturePreviewCacheDir }),
+        ...(options.onPicturePreviewWrite === undefined ? {} : { onPicturePreviewWrite: options.onPicturePreviewWrite }),
         ...(initialPreviewTier === undefined ? {} : { initialPreviewTier }),
       });
     },

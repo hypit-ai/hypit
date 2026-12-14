@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   isolateSubtreeProgram,
@@ -19,6 +19,10 @@ import type {
   HtmlRenderSegmentStore,
   HtmlVideoEncoder,
 } from "@hypit/picture-program/video";
+import {
+  DEFAULT_RENDER_SEGMENTS_MAX_BYTES,
+  LocalDiskCacheQuotaManager,
+} from "./disk-cache-quota.js";
 import { HardwareGate } from "./hardware-gate.js";
 import { buildLocalH264EncoderArgs, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
 import { renderHtmlVisualLocally } from "./render.js";
@@ -33,7 +37,6 @@ const PRIORITY_WEIGHT: Readonly<Record<HtmlRenderSegmentPriority, number>> = {
   backward: 2,
 };
 
-const DEFAULT_MAX_CACHE_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
 const DEFAULT_SEGMENT_TIMEOUT_MS = 90_000;
 
 type SegmentMetadataRecord = {
@@ -97,6 +100,7 @@ export type LocalRenderSegmentStoreOptions = LocalHtmlRenderOptions & {
   readonly directory: string;
   readonly chromePath?: string;
   readonly maxBytes?: number;
+  readonly diskCacheQuota?: LocalDiskCacheQuotaManager;
   readonly workerIdleTimeoutMs?: number;
   readonly parallelExpandDelayMs?: number;
   readonly backend?: HtmlCaptureBackend;
@@ -112,7 +116,8 @@ export type LocalRenderSegmentStoreOptions = LocalHtmlRenderOptions & {
  */
 export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   readonly #root: string;
-  readonly #maxBytes: number;
+  readonly #diskCacheQuota: LocalDiskCacheQuotaManager;
+  readonly #ownsDiskCacheQuota: boolean;
   readonly #options: LocalHtmlRenderOptions;
   readonly #warmWorker: LocalWarmRenderWorker;
   readonly #ownsWarmWorker: boolean;
@@ -132,11 +137,16 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   readonly #unsubscribeIdle: () => void;
   #parallelExpanded = false;
   #parallelExpandTimer: ReturnType<typeof setTimeout> | undefined;
-  #evicting: Promise<void> | undefined;
 
   constructor(options: LocalRenderSegmentStoreOptions) {
     this.#root = options.directory;
-    this.#maxBytes = Math.max(64 * 1024 * 1024, options.maxBytes ?? DEFAULT_MAX_CACHE_BYTES);
+    this.#ownsDiskCacheQuota = options.diskCacheQuota === undefined;
+    this.#diskCacheQuota = options.diskCacheQuota ?? new LocalDiskCacheQuotaManager({
+      renderSegments: {
+        directory: options.directory,
+        maxBytes: options.maxBytes ?? DEFAULT_RENDER_SEGMENTS_MAX_BYTES,
+      },
+    });
     this.#parallelExpandDelayMs = Math.max(0, options.parallelExpandDelayMs ?? DEFAULT_PARALLEL_EXPAND_DELAY_MS);
     const indexVideoFrames = options.indexVideoFrames ?? createHtmlSourceFrameIndexReader();
     this.#options = { ...options, indexVideoFrames };
@@ -311,6 +321,8 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       const address = join(this.#scopeDir(scope), meta.fileName);
       const info = await stat(address);
       if (!info.isFile() || info.size <= 0) return undefined;
+      const now = new Date();
+      void utimes(metaPath, now, now).catch(() => undefined);
       return {
         signature: meta.signature,
         resource: { address, mediaType: meta.mediaType, size: info.size },
@@ -339,6 +351,8 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       const address = join(this.#subtreeDir(scope), meta.fileName);
       const info = await stat(address);
       if (!info.isFile() || info.size <= 0) return undefined;
+      const now = new Date();
+      void utimes(metaPath, now, now).catch(() => undefined);
       return {
         subtreeSignature: meta.subtreeSignature,
         resource: { address, mediaType: meta.mediaType, size: info.size },
@@ -433,7 +447,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       await writeFile(tmpMeta, JSON.stringify(record), "utf8");
       await rename(tmpMedia, finalPath);
       await rename(tmpMeta, metaPath);
-      void this.#enforceQuota();
+      this.#diskCacheQuota.notifyWrite("render-segments");
       return {
         subtreeSignature,
         resource: { address: finalPath, mediaType: "video/quicktime", size: info.size },
@@ -610,6 +624,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     this.#unsubscribePreempt();
     this.#unsubscribeIdle();
     if (this.#ownsGate) this.#gate.close();
+    if (this.#ownsDiskCacheQuota) this.#diskCacheQuota.close();
     for (const entry of [...this.#queued.values()]) {
       this.#settleError(entry, new DOMException("Render segment store closed.", "AbortError"));
     }
@@ -972,57 +987,8 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       }
     }
 
-    if (!isEphemeral) void this.#enforceQuota();
+    if (!isEphemeral) this.#diskCacheQuota.notifyWrite("render-segments");
     const primary = artifacts.find(entry => entry.signature === job.signature) ?? artifacts[0]!;
     return { primary, artifacts };
-  }
-
-  #enforceQuota(): Promise<void> {
-    if (this.#evicting !== undefined) return this.#evicting;
-    this.#evicting = (async () => {
-      try {
-        const scopes = await readdir(this.#root, { withFileTypes: true }).catch(() => []);
-        const entries: { readonly metaPath: string; readonly mediaPath: string; readonly bytes: number; readonly updatedAt: number }[] = [];
-        let total = 0;
-        const scanDirectory = async (dirPath: string): Promise<void> => {
-          const files = await readdir(dirPath).catch(() => []);
-          for (const file of files) {
-            if (!file.endsWith(".json") || file.startsWith(".")) continue;
-            const metaPath = join(dirPath, file);
-            try {
-              const meta = JSON.parse(await readFile(metaPath, "utf8")) as { fileName?: string; bytes?: number; updatedAt?: number };
-              if (typeof meta.fileName !== "string") {
-                await unlink(metaPath).catch(() => undefined);
-                continue;
-              }
-              const mediaPath = join(dirPath, meta.fileName);
-              const bytes = Number.isFinite(meta.bytes) ? meta.bytes! : 0;
-              total += bytes;
-              entries.push({ metaPath, mediaPath, bytes, updatedAt: meta.updatedAt ?? 0 });
-            } catch {
-              await unlink(metaPath).catch(() => undefined);
-            }
-          }
-        };
-        for (const dir of scopes) {
-          if (!dir.isDirectory()) continue;
-          const scopeDir = join(this.#root, dir.name);
-          await scanDirectory(scopeDir);
-          await scanDirectory(join(scopeDir, "subtrees"));
-        }
-        if (total <= this.#maxBytes) return;
-        const target = Math.floor(this.#maxBytes * 0.85);
-        entries.sort((a, b) => a.updatedAt - b.updatedAt);
-        for (const entry of entries) {
-          if (total <= target) break;
-          await unlink(entry.metaPath).catch(() => undefined);
-          await unlink(entry.mediaPath).catch(() => undefined);
-          total -= entry.bytes;
-        }
-      } finally {
-        this.#evicting = undefined;
-      }
-    })();
-    return this.#evicting;
   }
 }
