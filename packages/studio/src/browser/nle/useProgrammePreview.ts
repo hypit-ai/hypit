@@ -16,6 +16,22 @@ function clampPreviewTarget(raw: number, playbackEnd: number): number {
   return Math.max(0, Math.min(Math.floor(raw), Math.max(0, playbackEnd - 1)));
 }
 
+export function shouldWaitForPreviewPrep(input: {
+  readonly seeking: boolean;
+  readonly scrubbing: boolean;
+  readonly generation: string | undefined;
+  readonly ready: boolean;
+  readonly deviceStatus: ProgrammeDeviceStatus | undefined;
+  readonly failure: string | undefined;
+}): boolean {
+  return input.seeking
+    && !input.scrubbing
+    && input.generation !== undefined
+    && !input.ready
+    && input.deviceStatus === undefined
+    && input.failure === undefined;
+}
+
 export type ProgrammeDeviceStatus = {
   readonly state: "recovering" | "failed";
   readonly message: string;
@@ -52,6 +68,7 @@ export function useProgrammePreview(
   const [installation, setInstallation] = useState(0);
   const [mountRevision, setMountRevision] = useState(0);
   const updating = useRef<string | undefined>(undefined);
+  const installErrorRemounted = useRef<string | undefined>(undefined);
   const [active, setActive] = useState<NleStudioProgrammeProjection>();
   const [presented, setPresented] = useState<{ generation: string; target: number; frame: number; frameCount: number }>();
   const presentedRef = useRef<{ generation: string; target: number; frame: number; frameCount: number }>(undefined);
@@ -164,6 +181,7 @@ export function useProgrammePreview(
         return;
       }
       if (data.kind === "programme-installed" && shared !== undefined && data.generation === updating.current) {
+        installErrorRemounted.current = undefined;
         shared.generation = data.generation; shared.revision = data.revision; delete shared.sent;
         mounted.current.set(data.generation, shared);
         const latest = current.current.programme;
@@ -187,6 +205,16 @@ export function useProgrammePreview(
           setInstallation(value => value + 1);
           return;
         }
+        if (
+          latest !== undefined
+          && installErrorRemounted.current === latest.generation
+          && typeof data.message === "string"
+          && data.message.length > 0
+        ) {
+          setError({ generation: latest.generation, frame: current.current.target, message: data.message });
+          return;
+        }
+        installErrorRemounted.current = latest?.generation;
         const safeFrame = clampPreviewTarget(current.current.target, current.current.playbackEnd);
         mounted.current.clear();
         setActive(undefined);
@@ -511,7 +539,17 @@ export function useProgrammePreview(
   const activeDeviceStatus: ProgrammeDeviceStatus | undefined = deviceStatus !== undefined && deviceStatus.generation === generation
     ? { state: deviceStatus.state, message: deviceStatus.message }
     : undefined;
-  const waiting = seeking && !scrubbing && generation !== undefined && !ready && activeDeviceStatus === undefined;
+  const activeError = error?.generation === generation && error?.frame === target ? error : undefined;
+  const failure = activeError?.message;
+  const failureFrame = activeError?.frame;
+  const waiting = shouldWaitForPreviewPrep({
+    seeking,
+    scrubbing,
+    generation,
+    ready,
+    deviceStatus: activeDeviceStatus,
+    failure,
+  });
   useEffect(() => {
     if (!waiting || generation === undefined) return;
     const timer = window.setTimeout(() => setError({ generation, frame: target, message: nleT("error.previewPrepTimeout") }), 15_000);
@@ -520,6 +558,7 @@ export function useProgrammePreview(
 
   const recoverPreview = useCallback(() => {
     const latest = current.current.programme;
+    installErrorRemounted.current = undefined;
     setDeviceStatus(undefined);
     setGpuBusyGeneration(undefined);
     setError(undefined);
@@ -537,9 +576,8 @@ export function useProgrammePreview(
 
   const clearSegmentCache = useCallback(() => updatePreviewLease({ action: "clear" }), []);
 
-  const failure = error?.generation === generation && error?.frame === target ? error.message : undefined;
   return {
-    visible, loaded, unlockAudio, failure, deviceStatus: activeDeviceStatus, recoverPreview, sourceExtent,
+    visible, loaded, unlockAudio, failure, failureFrame, deviceStatus: activeDeviceStatus, recoverPreview, sourceExtent,
     setLiveTransform,
     clearSegmentCache,
     mountRevision,

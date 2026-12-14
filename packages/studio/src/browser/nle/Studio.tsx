@@ -76,6 +76,7 @@ import { StudioBin } from "./StudioBin.js";
 import { StudioBinTabs, type BinTab } from "./StudioBinTabs.js";
 import { Timeline } from "./Timeline.js";
 import { SpeedInspector } from "./SpeedCurve.js";
+import { timecode } from "./timecode.js";
 import { useProgrammePreview } from "./useProgrammePreview.js";
 import type { ProgrammePlaybackMode } from "./programme-playback.js";
 import { usePreviewQuality } from "./preview-quality.js";
@@ -1182,7 +1183,6 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   if (session === undefined) return <div className="nle-editor nle-loading">{failure ?? t("studio.opening")}</div>;
   const scene = session.timeline.scene;
   const fps = scene.editRate.numerator / scene.editRate.denominator;
-  const previewDiagnostic = programme.failure;
   const mediaByPath = new Map(session.media.entries.map(entry => [entry.id, entry] as const));
   const mediaByItem = new Map(session.timeline.itemMedia.map(entry => [entry.item, entry.media] as const));
   const mediaForItem = (itemId: string) => mediaByPath.get(mediaByItem.get(itemId) ?? "");
@@ -2683,7 +2683,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
             <button type="button" className="button primary" onClick={useFileVersion}>{t("studio.conflictUseFile")}</button></footer>
         </Dialog.Popup></Dialog.Portal>
       </Dialog.Root>
-      <Notice closeLabel={t("common.dismissError")} message={!active ? undefined : (showSaveConflict ? t("studio.autosaveConflict") : failure ?? previewDiagnostic)}
+      <Notice closeLabel={t("common.dismissError")} message={!active ? undefined : (showSaveConflict ? t("studio.autosaveConflict") : failure)}
         {...(showSaveConflict ? {} : { onClose: () => setFailure(undefined) })}>
         {session.status.persistence.state === "error" && !session.status.persistence.conflict && <button type="button" className="button"
           onClick={() => void perform(async () => { await acceptReceipt(await saveSession()); })}>{t("studio.retrySave")}</button>}
@@ -2781,10 +2781,19 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
                   </button>;
                 })}
           </div>
-            {programme.deviceStatus !== undefined && (
-              <div className="studio-preview-device-overlay" data-state={programme.deviceStatus.state} role={programme.deviceStatus.state === "failed" ? "alert" : "status"}>
-                <p>{programme.deviceStatus.message}</p>
-                {programme.deviceStatus.state === "failed" && (
+            {(programme.deviceStatus !== undefined || programme.failure !== undefined) && (
+              <div
+                className="studio-preview-device-overlay"
+                data-state={programme.deviceStatus?.state ?? "failed"}
+                role={(programme.deviceStatus?.state ?? "failed") === "failed" ? "alert" : "status"}
+              >
+                {programme.deviceStatus === undefined && programme.failureFrame !== undefined && (
+                  <span className="studio-preview-error-frame">
+                    {timecode(programme.failureFrame, fps)} · #{programme.failureFrame}
+                  </span>
+                )}
+                <p>{programme.deviceStatus?.message ?? programme.failure}</p>
+                {(programme.deviceStatus?.state ?? "failed") === "failed" && (
                   <button type="button" className="button" onClick={programme.recoverPreview}>
                     {t("studio.reloadPreview")}
                   </button>

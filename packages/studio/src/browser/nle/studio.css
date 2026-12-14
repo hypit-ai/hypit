@@ -15,7 +15,8 @@
   padding: 16px; text-align: center; background: rgb(10 10 12 / 72%); backdrop-filter: blur(4px); color: #f3f3f5;
   font-size: var(--font-size-caption);
 }
-.studio-preview-device-overlay > p { margin: 0; max-width: 340px; line-height: 1.5; }
+.studio-preview-device-overlay > p { margin: 0; max-width: 520px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.studio-preview-error-frame { font-variant-numeric: tabular-nums; font-family: var(--font-mono, monospace); font-size: 11px; opacity: 0.78; }
 .studio-preview-device-overlay[data-state="recovering"] { pointer-events: none; }
 .nle-caption-entry { display: grid; width: 100%; grid-template-columns: auto 1fr; gap: 4px 10px; text-align: left; padding: 6px; border-radius: 4px; }
 .nle-caption-entry time { font-variant-numeric: tabular-nums; color: var(--muted); }
