@@ -645,14 +645,19 @@ export class NleStudioProductSession {
       signal,
       measurePictures: this.programme?.measurePictures ?? this.#frameExecutor.measurePictures?.bind(this.#frameExecutor),
     });
+    const compiledFrames = compilation.expandTemporalFrames(rate, uniqueFrames);
     const program = compilation.compilePicture({
       frameRate: rate,
-      frames: uniqueFrames,
+      frames: compiledFrames,
       canvas: { width, height, background, alpha },
     });
     const capture = await this.#frameExecutor.openCapture({ program, picture: { alpha } }, signal);
     try {
-      const ordinals = uniqueFrames.map((_, index) => index);
+      const ordinals = uniqueFrames.map(frame => {
+        const ordinal = compiledFrames.indexOf(frame);
+        if (ordinal < 0) throw new Error(`Compiled frame plan is missing requested frame ${frame}.`);
+        return ordinal;
+      });
       const images = await capture.captureFrames(ordinals, signal);
       if (images.length !== uniqueFrames.length) {
         throw new Error("Frame capture returned an incomplete batch.");

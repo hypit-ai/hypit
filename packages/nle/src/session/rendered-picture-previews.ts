@@ -20,6 +20,7 @@ type Subject = { readonly composition: NleComposition; readonly item?: NleCompon
 type PreparedPicture = {
   readonly region: { readonly width: number; readonly height: number };
   readonly constant?: boolean;
+  readonly expandTemporalFrames: PreparedNleCompilation["expandTemporalFrames"];
   readonly compilePicture: PreparedNleCompilation["compilePicture"];
 };
 type SampleGrid = { readonly samplesPerSecond: bigint; readonly count: number; readonly firstFrame: number; sample(slot: number): Sample };
@@ -229,8 +230,8 @@ export class RenderedPicturePreviews {
     const input = { host: this.host, document: this.document, snapshot: project, composition: composition.id, signal,
       measurePictures: this.measurePictures, ...(this.compilationCache === undefined ? {} : { cache: this.compilationCache }) };
     if (item === undefined) {
-      const { compilePicture } = await prepareNleCompilation({ ...input, pictureOnly: true });
-      return { compilePicture, region: composition.picture.canvas };
+      const { compilePicture, expandTemporalFrames } = await prepareNleCompilation({ ...input, pictureOnly: true });
+      return { compilePicture, expandTemporalFrames, region: composition.picture.canvas };
     }
     return await prepareNleComponentPicture({ ...input, item: item.id });
   }
@@ -275,10 +276,11 @@ export class RenderedPicturePreviews {
       const frames = firstFrame === undefined
         ? [...new Set(Array.from({ length: count }, (_, index) => grid.sample(first + index).frame))]
         : [firstFrame];
+      const compiledFrames = compilation.expandTemporalFrames(rate, frames);
       const canvas = { ...previewCanvasExtent(compilation.region, 320), background: "transparent" };
       compiled = {
-        program: compilation.compilePicture({ frameRate: rate, canvas, frames }),
-        ordinals: new Map(frames.map((frame, index) => [frame, index])),
+        program: compilation.compilePicture({ frameRate: rate, canvas, frames: compiledFrames }),
+        ordinals: new Map(compiledFrames.map((frame, index) => [frame, index])),
       };
     }
     this.#compiledPages.delete(requestKey);

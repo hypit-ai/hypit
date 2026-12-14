@@ -16,6 +16,53 @@ let outputFrames=state.document.outputFrames;
 const programmeFrameAt=index=>outputFrames===null?index:outputFrames[index];
 const grainFrameAt=index=>Number(BigInt(programmeFrameAt(index))&0xffffffffn);
 let sampleIndices=outputFrames===null?null:new Map(outputFrames.map((frame,index)=>[frame,index]));
+const seconds=value=>Number(value.ticks)*value.timeBase.numerator/value.timeBase.denominator;
+function exactTimeFromSeconds(sec){
+  const base=1000000;
+  return Object.freeze({ticks:String(Math.round(Math.max(0,sec)*base)),timeBase:Object.freeze({numerator:1,denominator:base})});
+}
+function nearestSlot(pf){
+  if(outputFrames===null){
+    return Math.max(0,Math.min(state.frameCount-1,Math.round(pf)));
+  }
+  const rounded=Math.round(pf);
+  const exact=sampleIndices.get(rounded);
+  if(exact!==undefined)return exact;
+  let lo=0,hi=outputFrames.length-1;
+  while(lo<hi){
+    const mid=(lo+hi)>>1;
+    if(outputFrames[mid]<pf)lo=mid+1;
+    else hi=mid;
+  }
+  if(lo>0&&Math.abs(outputFrames[lo-1]-pf)<=Math.abs(outputFrames[lo]-pf))return lo-1;
+  return lo;
+}
+function sampleControlPlanValue(values,frame){
+  if(sampleIndices===null){
+    const clamped=Math.max(0,Math.min(values.length-1,frame));
+    const f0=Math.floor(clamped);
+    const f1=Math.min(values.length-1,Math.ceil(clamped));
+    const v0=values[f0];
+    const v1=values[f1];
+    if(f0===f1||!v0||!v1)return v0??undefined;
+    const frac=clamped-f0;
+    const s0=seconds(v0),s1=seconds(v1);
+    return exactTimeFromSeconds(s0+(s1-s0)*frac);
+  }
+  const f0=Math.floor(frame),f1=Math.ceil(frame);
+  const i0=sampleIndices.get(f0);
+  const i1=sampleIndices.get(f1);
+  if(i0!==undefined&&i1!==undefined){
+    const v0=values[i0],v1=values[i1];
+    if(f0===f1||!v0||!v1)return v0??undefined;
+    const frac=frame-f0;
+    const s0=seconds(v0),s1=seconds(v1);
+    return exactTimeFromSeconds(s0+(s1-s0)*frac);
+  }
+  if(i0!==undefined)return values[i0]??undefined;
+  if(i1!==undefined)return values[i1]??undefined;
+  return values[nearestSlot(frame)]??undefined;
+}
 let sourcePlans=state.sources;
 const failures=[];
 let rgbTransfers=state.document.transfers;
@@ -163,7 +210,6 @@ function waitDrawablePaint(canvas,frameToken,layoutChanged,signal){
     requestAnimationFrame(()=>requestAnimationFrame(finish));
   });
 }
-const seconds=value=>Number(value.ticks)*value.timeBase.numerator/value.timeBase.denominator;
 let preparedSourceFrameBase;
 let preparedSourceFrameFormat='png';
 Object.defineProperty(window,'__hypitUsePreparedSourceFrames',{configurable:false,writable:false,value:(base,format)=>{if(typeof base!=='string'||base.length===0)throw new Error('Prepared Source Frame base is invalid.');preparedSourceFrameBase=base.replace(/\\\/$/u,'');preparedSourceFrameFormat=format==='rgba'?'rgba':'png';}});
@@ -308,9 +354,8 @@ const prepareRender=entry=>{
           const indexInPlans=runtime.controls?.[name];
           const values=indexInPlans===undefined?undefined:controlPlans[indexInPlans];
           if(values===undefined)throw new Error('Undeclared Control '+name);
-          const f=frame===undefined?(runtime.currentFrame??0):Math.floor(frame);
-          const index=sampleIndices===null?Math.max(0,Math.min(values.length-1,f)):sampleIndices.get(f);
-          return index===undefined?undefined:values[index]??undefined;
+          const f=frame===undefined?(runtime.currentFrame??0):frame;
+          return sampleControlPlanValue(values,f);
         },
       };
       const installCanvas=prepared=>{
@@ -410,8 +455,7 @@ const prepareRender=entry=>{
           const indexInPlans=runtime.controls?.[name];
           const values=indexInPlans===undefined?undefined:controlPlans[indexInPlans];
           if(values===undefined)throw new Error('Undeclared Control '+name);
-          const index=sampleIndices===null?Math.max(0,Math.min(values.length-1,Math.floor(frame))):sampleIndices.get(Math.floor(frame));
-          return index===undefined?undefined:values[index]??undefined;
+          return sampleControlPlanValue(values,frame);
         }}
       }:{})
     });
