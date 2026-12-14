@@ -74,6 +74,7 @@ import {
   createNleComponentAuthoringContext,
   planNleComponentMediaEdit,
   openNleEditingSurface,
+  orderNleTimelineTracks,
   type NleEditingContext,
   NleEditingSurfaceRevisionConflict,
   type NleEditingSurface,
@@ -114,6 +115,7 @@ import {
   planFreezeInsertion, planMediaDropPlacement, planTimelineInsertion, planTimelineTrackReorder, planTimelineTransitionMaterialization,
   resolveAudioCrossfadeCut, resolvePictureTransitionCut, timelineCutItems,
 } from "./timeline-planning.js";
+import { resolveMediaDropMedium } from "./drop-policy.js";
 import { isNleStudioPreviewTier, programmeAudioSampleRate, type NleStudioPreviewTier } from "./programme-transport.js";
 import { studioFramePosition, studioFrameTime, studioPointerTimeBase } from "./timeline-time.js";
 import { projectSpeedCurve } from "./speed-curve.js";
@@ -1110,20 +1112,11 @@ export class NleStudioProductSession {
     const at = drop.at;
     const { numerator, denominator } = project.editRate;
     const duration = defaultMediaPlacementDuration(project, interpretation);
-    const target = drop.target;
-    let isAudioTarget: boolean;
-    if ("track" in target) {
-      const targetTrackId = target.track;
-      isAudioTarget = composition.audio.tracks.some(entry => entry.id === targetTrackId);
-    } else if (target.before === undefined) {
-      isAudioTarget = composition.audio.tracks.length > 0;
-    } else {
-      const gapBefore = target.before;
-      isAudioTarget = composition.audio.tracks.findIndex(entry => entry.id === gapBefore) > (composition.picture.tracks.length > 0 ? 0 : -1);
-    }
-    const role: "picture" | "audio" = isAudioTarget && interpretation.audio !== undefined
-      ? "audio"
-      : interpretation.picture === undefined ? "audio" : "picture";
+    const orderedTracks = orderNleTimelineTracks(composition).map(entry => ({ id: entry.track.id, kind: entry.medium }));
+    const role = resolveMediaDropMedium(orderedTracks, drop.target, {
+      picture: interpretation.picture !== undefined,
+      audio: interpretation.audio !== undefined,
+    });
     const placement = planMediaDropPlacement({ project, composition, lockedTracks: this.#editing.lockedTracks },
       drop.target, role, at, duration, this.#lastLocale);
     const item = `media-${randomUUID()}`;

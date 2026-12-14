@@ -4,13 +4,19 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import {
+  DEFAULT_MEDIA_PLACEMENT_SECONDS,
+  defaultMediaPlacementFrames,
+  defaultMediaPlacementTime,
+  isAudioDropDestination,
   matchesTimelineTrackRole,
+  resolveMediaDropMedium,
   resolveNearestZoneGap,
   resolveTimelineDropTarget,
+  revalidateDropDestination,
   toStudioDropDestination,
   trackHasRoom,
-  type TimelineTrackLayoutRow,
-} from "../src/browser/nle/mediaDrag.js";
+  type TimelineDropTrackLayoutRow,
+} from "@hypit/nle/session/shared";
 
 function makeClip(id: string, track: string, startFrame: number, durationFrames: number): NleTimelineSceneItem {
   return {
@@ -37,7 +43,7 @@ function makeTrack(
   } as unknown as NleTimelineSceneTrack;
 }
 
-function makeRows(tracks: readonly NleTimelineSceneTrack[], rowHeight = 40, startY = 30): TimelineTrackLayoutRow[] {
+function makeRows(tracks: readonly NleTimelineSceneTrack[], rowHeight = 40, startY = 30): TimelineDropTrackLayoutRow<NleTimelineSceneTrack>[] {
   return tracks.map((track, index) => ({
     track,
     top: startY + index * rowHeight,
@@ -217,26 +223,82 @@ describe("timeline drop target resolution (single-owner direct-or-insert)", () =
     assert.equal(noFallback, undefined);
   });
 
-  it("single-owner invariant: cross-track fallback is completely removed and both drag hooks share resolveTimelineDropTarget", async () => {
+  it("single-owner invariant: cross-track fallback is completely removed and frontend/backend share @hypit/nle/session/shared drop-policy", async () => {
     const nleDir = join(process.cwd(), "packages/studio/src/browser/nle");
-    const [mediaDragSrc, assetDragSrc, itemGestureSrc, planningSrc] = await Promise.all([
+    const [mediaDragSrc, assetDragSrc, itemGestureSrc, studioSrc, planningSrc, hostSrc] = await Promise.all([
       readFile(join(nleDir, "mediaDrag.ts"), "utf8"),
       readFile(join(nleDir, "useAssetDrag.ts"), "utf8"),
       readFile(join(nleDir, "useItemGesture.ts"), "utf8"),
+      readFile(join(nleDir, "Studio.tsx"), "utf8"),
       readFile(join(process.cwd(), "packages/nle/src/session/timeline-planning.ts"), "utf8"),
+      readFile(join(process.cwd(), "packages/nle/src/session/host.ts"), "utf8"),
     ]);
 
     assert.doesNotMatch(mediaDragSrc, /\bfindNearestAvailableTrack\b/,
       "mediaDrag.ts must not retain cross-track findNearestAvailableTrack fallback");
+    assert.doesNotMatch(mediaDragSrc, /\bacceptsTimelinePlacement\b/,
+      "mediaDrag.ts must not retain unused acceptsTimelinePlacement export");
+    assert.doesNotMatch(mediaDragSrc, /\bresolveTimelineDropTarget\b|\bresolveNearestZoneGap\b|\bclampGapToZone\b/,
+      "mediaDrag.ts must not duplicate shared drop-policy functions");
     assert.doesNotMatch(assetDragSrc, /\bfindNearestAvailableTrack\b/,
       "useAssetDrag.ts must not call findNearestAvailableTrack");
-    assert.doesNotMatch(itemGestureSrc, /\bfindNearestAvailableTrack\b/,
-      "useItemGesture.ts must not call findNearestAvailableTrack");
-    assert.match(assetDragSrc, /\bresolveTimelineDropTarget\s*\(/,
-      "useAssetDrag.ts must resolve drop targets through resolveTimelineDropTarget");
-    assert.match(itemGestureSrc, /\bresolveTimelineDropTarget\s*\(/,
-      "useItemGesture.ts must resolve drop targets through resolveTimelineDropTarget");
+    assert.doesNotMatch(assetDragSrc, /Math\.round\(\s*5\s*\*/,
+      "useAssetDrag.ts must use defaultMediaPlacementFrames instead of duplicating 5s constant");
+    assert.doesNotMatch(planningSrc, /Math\.round\(\s*5\s*\*/,
+      "timeline-planning.ts must use defaultMediaPlacementTime instead of duplicating 5s constant");
+    assert.doesNotMatch(hostSrc, /\blet isAudioTarget\b/,
+      "host.ts must use shared resolveMediaDropMedium instead of handwritten isAudioTarget logic");
+    assert.match(assetDragSrc, /from "@hypit\/nle\/session\/shared"/,
+      "useAssetDrag.ts must import drop policy from @hypit/nle/session/shared");
+    assert.match(itemGestureSrc, /from "@hypit\/nle\/session\/shared"/,
+      "useItemGesture.ts must import drop policy from @hypit/nle/session/shared");
+    assert.match(studioSrc, /\brevalidateDropDestination\s*\(/,
+      "Studio.tsx must delegate deferred drop revalidation to shared revalidateDropDestination");
+    assert.match(planningSrc, /from "\.\/drop-policy\.js"/,
+      "timeline-planning.ts must import shared drop policy");
+    assert.match(hostSrc, /from "\.\/drop-policy\.js"/,
+      "host.ts must import shared drop policy");
     assert.match(planningSrc, /exactIndex:\s*target/,
       "backend planTimelineDrop must restrict anchor track placement to the exact target lane (never jump or snap back)");
+
+    // Shared default duration & audio/picture target consistency
+    assert.equal(DEFAULT_MEDIA_PLACEMENT_SECONDS, 5);
+    assert.equal(defaultMediaPlacementFrames({ numerator: 30, denominator: 1 }), 150);
+    assert.equal(defaultMediaPlacementFrames({ numerator: 24000, denominator: 1001 }), 120);
+    assert.deepEqual(defaultMediaPlacementTime({ numerator: 30, denominator: 1 }), {
+      ticks: "150",
+      timeBase: { numerator: 1, denominator: 30 },
+    });
+    const ordered = [
+      { id: "p1", kind: "picture" as const },
+      { id: "a1", kind: "audio" as const },
+      { id: "a2", kind: "audio" as const },
+    ];
+    assert.equal(isAudioDropDestination(ordered, { track: "p1" }), false);
+    assert.equal(isAudioDropDestination(ordered, { track: "a1" }), true);
+    assert.equal(isAudioDropDestination(ordered, { gap: true, before: "a1" }), false); // picture-zone bottom boundary
+    assert.equal(isAudioDropDestination(ordered, { gap: true, before: "a2" }), true);
+    assert.equal(isAudioDropDestination(ordered, { gap: true }), true);
+    assert.equal(resolveMediaDropMedium(ordered, { gap: true, before: "a2" }, { picture: true, audio: true }), "audio");
+    assert.equal(resolveMediaDropMedium(ordered, { gap: true, before: "a1" }, { picture: true, audio: true }), "picture");
+    assert.equal(resolveMediaDropMedium(ordered, { gap: true, before: "a2" }, { picture: true, audio: false }), "picture");
+
+    // revalidateDropDestination clamps vanished picture track to picture zone (before a1), never leaking into audio zone
+    const tracks = [
+      makeTrack("p1", "picture", "picture"),
+      makeTrack("a1", "audio", "audio"),
+    ];
+    assert.deepEqual(
+      revalidateDropDestination(tracks, { track: "deleted-pic" }, ["picture"]),
+      { gap: true, before: "a1" },
+    );
+    assert.deepEqual(
+      revalidateDropDestination(tracks, { gap: true, before: "deleted-pic" }, ["picture"]),
+      { gap: true, before: "a1" },
+    );
+    assert.deepEqual(
+      revalidateDropDestination(tracks, { track: "p1" }, ["picture"], () => false),
+      { gap: true, before: "p1" },
+    );
   });
 });
