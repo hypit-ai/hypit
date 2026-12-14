@@ -121,6 +121,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   readonly #activeBySlot = new Map<number, QueuedEntry>();
   readonly #pumpBySlot = new Map<number, Promise<void>>();
   #closed = false;
+  #prerenderEnabled = true;
   readonly #listeners = new Set<(event: HtmlRenderSegmentEvent) => void>();
 
   // Unified host hardware gate & two-stage idle ramp (warm slot 0 at cooldown, full parallel after sustained idle)
@@ -210,8 +211,28 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     this.#gate.releaseForegroundLease(leaseId);
   }
 
+  isPrerenderEnabled(): boolean {
+    return this.#prerenderEnabled;
+  }
+
+  setPrerenderEnabled(enabled: boolean): void {
+    if (this.#closed || this.#prerenderEnabled === enabled) return;
+    this.#prerenderEnabled = enabled;
+    if (!enabled) {
+      this.#preemptBackground("Idle prerendering disabled.");
+      if (!this.#gate.isExporting()) {
+        this.#warmWorker.releaseAuxiliarySlots();
+      }
+      return;
+    }
+    if (this.#canRunBackground()) {
+      this.#scheduleParallelExpand();
+      if (this.#queued.size > 0) this.#pump();
+    }
+  }
+
   #canRunBackground(): boolean {
-    return !this.#closed && this.#gate.canRunBackground();
+    return !this.#closed && this.#prerenderEnabled && this.#gate.canRunBackground();
   }
 
   #findActiveByKey(key: string): QueuedEntry | undefined {

@@ -3633,16 +3633,12 @@ export class NleStudioProductSession {
     readonly releaseAuxiliary?: boolean;
     readonly slowFrame?: number;
     readonly durationMs?: number;
-    readonly prerender?: boolean;
     readonly action?: "clear";
   }): Promise<void> {
     this.#assertOpen();
     const coordinator = this.programme?.segments;
     if (coordinator === undefined) return;
     const composition = this.#editing.activeComposition;
-    if (typeof input.prerender === "boolean") {
-      coordinator.setPrerenderEnabled(input.prerender);
-    }
     if (input.action === "clear") {
       await coordinator.clearCache(this.#foregroundLeaseId);
       return;

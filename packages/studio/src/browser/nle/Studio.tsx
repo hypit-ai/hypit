@@ -1,4 +1,4 @@
-import { subscribeApplicationEvents } from "../api.js";
+import { fetchApplication, subscribeApplicationEvents, updateSettings } from "../api.js";
 import { createTimelineTimeIndex } from "./timeline-time.js";
 import { exactTemporalZero, subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { Dialog } from "@base-ui/react/dialog";
@@ -56,7 +56,6 @@ import {
   saveSession,
   setPreviewTier as reportPreviewTier,
   studioProjectId,
-  updatePreviewLease,
   type StudioGlobalLibraryAssetCard,
   type StudioGlobalLibraryPackageCard,
   type StudioGlobalLibraryProjection,
@@ -153,14 +152,6 @@ function readPreviewPreference(): NleStudioPreviewPreference {
     if (saved === "full" || saved === "half" || saved === "quarter") return saved;
   } catch { /* Preference can remain session-local. */ }
   return "auto";
-}
-
-const previewPrerenderKey = "hypit:nle:preview-prerender";
-function readPreviewPrerender(): boolean {
-  try {
-    return localStorage.getItem(previewPrerenderKey) !== "false";
-  } catch { /* Preference can remain session-local. */ }
-  return true;
 }
 
 const inspectorRoleKeys = {
@@ -406,7 +397,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   const [previewPreference, setPreviewPreferenceState] = useState<NleStudioPreviewPreference>(readPreviewPreference);
   const [previewTier, setPreviewTierState] = useState<NleStudioPreviewTier>(() => previewTierFor(readPreviewPreference()));
   const [previewTransport, setPreviewTransportState] = useState<ProgrammePlaybackMode>(readPreviewTransport);
-  const [previewPrerender, setPreviewPrerenderState] = useState<boolean>(readPreviewPrerender);
+  const [previewPrerender, setPreviewPrerenderState] = useState<boolean>(true);
   const [playbackProgress, setPlaybackProgress] = useState<{ readonly sent: number; readonly shown: number }>();
   const [binTab, setBinTab] = useState<BinTab>("assets");
   const [globalLibrary, setGlobalLibrary] = useState<StudioGlobalLibraryProjection>();
@@ -485,13 +476,24 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   }, []);
   const changePreviewPrerender = useCallback((enabled: boolean) => {
     setPreviewPrerenderState(enabled);
-    try { localStorage.setItem(previewPrerenderKey, enabled ? "true" : "false"); } catch { /* Preference can remain session-local. */ }
+    void updateSettings({ idlePrerender: enabled })
+      .then(updated => setPreviewPrerenderState(updated.idlePrerender))
+      .catch(() => undefined);
   }, []);
-  const sessionLoaded = session !== undefined;
   useEffect(() => {
-    if (!sessionLoaded) return;
-    updatePreviewLease({ prerender: previewPrerender });
-  }, [sessionLoaded, previewPrerender]);
+    let active = true;
+    const syncAppSettings = () => {
+      void fetchApplication()
+        .then(app => { if (active) setPreviewPrerenderState(app.settings.idlePrerender); })
+        .catch(() => undefined);
+    };
+    syncAppSettings();
+    const unsubscribe = subscribeApplicationEvents(syncAppSettings, { kinds: new Set(["settings.changed"]) });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
   const selectionRef = useRef<readonly string[]>([]);
   const inspectorRead = useRef(0);
   const work = useRef<Promise<void>>(Promise.resolve());

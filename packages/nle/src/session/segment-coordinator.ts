@@ -162,7 +162,6 @@ export class ProjectSegmentCoordinator {
   readonly #runtimeHeavy = new Set<string>();
   readonly #planAbortByKey = new Map<string, AbortController>();
   readonly #planTimerByKey = new Map<string, ReturnType<typeof setTimeout>>();
-  #prerenderEnabled = true;
   #playheadFrame = 0;
   #activeKey: string | undefined;
   #revision = 0;
@@ -188,32 +187,6 @@ export class ProjectSegmentCoordinator {
 
   get store(): HtmlRenderSegmentStore | undefined {
     return this.#store;
-  }
-
-  get prerenderEnabled(): boolean {
-    return this.#prerenderEnabled;
-  }
-
-  setPrerenderEnabled(enabled: boolean): void {
-    if (this.#prerenderEnabled === enabled) return;
-    this.#prerenderEnabled = enabled;
-    if (!enabled) {
-      this.#store?.cancelScope(this.#scope);
-      for (const [signature, status] of [...this.#statusBySignature]) {
-        if (status === "queued" || status === "rendering") {
-          this.#statusBySignature.delete(signature);
-        }
-      }
-      for (const state of this.#states.values()) {
-        this.#publish(state.documentPath, state.composition, state);
-      }
-      return;
-    }
-    const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
-    if (active !== undefined) {
-      this.#enqueueEligible(active);
-      this.#publish(active.documentPath, active.composition, active);
-    }
   }
 
   subscribe(listener: SegmentCoordinatorListener): () => void {
@@ -490,9 +463,7 @@ export class ProjectSegmentCoordinator {
     if (seg.kind === "light" && seg.frameCount > maxPromotableFrames) return;
     if (!this.#runtimeHeavy.has(seg.signature)) {
       this.#runtimeHeavy.add(seg.signature);
-      if (this.#prerenderEnabled) {
-        this.#enqueueOne(state, seg, "playhead", 0);
-      }
+      this.#enqueueOne(state, seg, "playhead", 0);
       this.#publish(documentPath, composition, state);
     }
   }
@@ -521,7 +492,7 @@ export class ProjectSegmentCoordinator {
   }
 
   #enqueueEligible(state: ActiveCompositionState): void {
-    if (this.#store === undefined || !this.#prerenderEnabled) return;
+    if (this.#store === undefined) return;
     const { enqueues, cancelSignatures } = planEligibleSegmentEnqueues({
       segments: state.plan.segments,
       playheadFrame: this.#playheadFrame,

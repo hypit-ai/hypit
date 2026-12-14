@@ -433,7 +433,6 @@ export function updatePreviewLease(payload: {
   readonly releaseAuxiliary?: boolean;
   readonly slowFrame?: number;
   readonly durationMs?: number;
-  readonly prerender?: boolean;
   readonly action?: "clear";
 }): void {
   void fetch(resolveStudioUrl("api/preview/lease"), {

@@ -157,6 +157,7 @@ function createMemoryStateStore(): ApplicationStateStore {
     preferredPort: defaultApplicationPort,
     theme: "system",
     locale: "system",
+    idlePrerender: true,
   };
   const projects = new Map<string, PersistedApplicationProject>();
   const names = new Map<string, string>();
@@ -379,6 +380,7 @@ export class ApplicationHost {
     this.#closeLibrary = options.closeLibrary === true;
     this.runtime = options.runtime;
     this.#closeRuntime = options.closeRuntime === true;
+    this.runtime?.setIdlePrerenderEnabled?.(this.#state.settings().idlePrerender);
     this.jobs = options.jobs ?? createApplicationJobTracker();
     this.#unsubscribeExecution = this.execution.subscribe(() =>
       this.#emit({ kind: "execution.changed", invalidated: ["application"] }));
@@ -463,6 +465,9 @@ export class ApplicationHost {
   async updateSettings(patch: Partial<ApplicationSettings>): Promise<ApplicationSettings> {
     this.#assertOpen();
     const updated = await this.#state.updateSettings(patch);
+    if (patch.idlePrerender !== undefined) {
+      this.runtime?.setIdlePrerenderEnabled?.(updated.idlePrerender);
+    }
     this.#emit({ kind: "settings.changed", invalidated: ["application"] });
     return updated;
   }
