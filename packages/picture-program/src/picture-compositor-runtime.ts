@@ -2586,6 +2586,9 @@ function createPictureCompositor(canvas, epoch = 0) {
   function renderCanvasLeaf(nodeId, node, frame, density, signal, resolvedInputs) {
     const leaf = rendersById.get(nodeId);
     const cached = canvasTextures.get(nodeId);
+    if (leaf && leaf.state === 'failed') {
+      throw leaf.error;
+    }
     if (!leaf || !leaf.ready) {
       currentFrameProvisional = true;
       if (cached) return { tex: cached.tex, view: cached.view, width: cached.width, height: cached.height, region: node.reference, pooled: false };
@@ -2685,6 +2688,8 @@ function createPictureCompositor(canvas, epoch = 0) {
       } else {
         leaf.render(readTime({ ticks: rawTime.ticks, timeBase: { ...rawTime.timeBase } }), effectiveDensity, renderCtx);
       }
+    } catch (err) {
+      throw formatComponentError(leaf, 'render', err, pf);
     } finally {
       leaf.currentInputs = null;
     }

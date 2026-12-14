@@ -230,6 +230,20 @@ const pruneOpaquePictureBlobUrls=()=>{
     }
   }
 };
+const componentLabel=entry=>{
+  const root=entry?.root??document.getElementById(entry?.id);
+  const raw=root?.dataset?.hypitElementId||entry?.id||'unknown';
+  return raw;
+};
+const formatComponentError=(entry,stage,error,frame)=>{
+  if(error&&typeof error==='object'&&(error.name==='AbortError'||error.code==='GPU_DEVICE_LOST'||error.__hypitComponentAttributed))return error;
+  const label=componentLabel(entry);
+  const rawMessage=error instanceof Error?error.message:String(error);
+  const framePart=typeof frame==='number'&&Number.isFinite(frame)?' at frame '+Math.round(frame):'';
+  const wrapped=new Error('Component '+label+' failed during '+stage+framePart+': '+rawMessage,{cause:error});
+  wrapped.__hypitComponentAttributed=true;
+  return wrapped;
+};
 const prepareRender=entry=>{
   const root=document.getElementById(entry.id);
   const lifetime=new AbortController(),releases=[];
@@ -345,9 +359,16 @@ const prepareRender=entry=>{
           if(lifetime.signal.aborted)return;
           installCanvas(prepared);
         },error=>{
-          if(!lifetime.signal.aborted){runtime.state='failed';runtime.error=error;failures.push(error);}
+          if(!lifetime.signal.aborted){
+            const attributed=formatComponentError(entry,'prepare',error);
+            runtime.state='failed';
+            runtime.ready=true;
+            runtime.error=attributed;
+            throw attributed;
+          }
           throw error;
         });
+        runtime.readyPromise.catch(()=>{});
       }
       return runtime;
     }
@@ -413,8 +434,8 @@ const prepareRender=entry=>{
     });
   }catch(error){
     dispose();
-    failures.push(error);
-    return undefined;
+    const attributed=formatComponentError(entry,'setup',error);
+    return Object.assign({id:entry.id,kind:entry.kind,root,dispose,ready:true,state:'failed',error:attributed,readyPromise:Promise.resolve()});
   }
 };
 function createVideo(plan){
@@ -509,6 +530,7 @@ async function prepare(selection){
   if(selection===undefined||selection.length>0){
     const active=activeRenders(firstFrame);
     await Promise.all(active.filter(entry=>entry.kind==='canvas'&&!entry.ready).map(entry=>entry.readyPromise));
+    checkActiveEntries(active);
   }
   try{const comp=await gpuDevice.ensureReady();comp.precompileShaders?.();}catch{}
   checkVisual();
@@ -527,21 +549,26 @@ function showFrame(frame){
 }
 function readTime(value){Object.freeze(value.timeBase);return Object.freeze(value);}
 function renderEntry(entry,frame){
-  if(entry.kind==='canvas')return;
-  entry.currentFrame=programmeFrameAt(frame);
-  if(entry.sourceTimes===undefined){const value=entry.render(programmeFrameAt(frame));const geometry=pictureGeometry.get(entry.id);if(geometry?.geometry.kind==='effect'&&geometry.geometry.spatial==='render'){applySpatialState(geometry,value);pictureBounds(entry.id);}return;}
-  const sourceTime=entry.sourceTimes[frame];
-  if(sourceTime===undefined)return;
-  const frozenTime=readTime(sourceTime);
-  if(typeof entry.draw==='function'&&typeof entry.atlas==='function'){
-    const sprites=entry.draw(frozenTime);
-    if(sprites!==null){
-      entry.activeSprites=sprites;
-      return;
+  if(entry.kind==='canvas'||entry.state==='failed')return;
+  const pFrame=programmeFrameAt(frame);
+  entry.currentFrame=pFrame;
+  try{
+    if(entry.sourceTimes===undefined){const value=entry.render(pFrame);const geometry=pictureGeometry.get(entry.id);if(geometry?.geometry.kind==='effect'&&geometry.geometry.spatial==='render'){applySpatialState(geometry,value);pictureBounds(entry.id);}return;}
+    const sourceTime=entry.sourceTimes[frame];
+    if(sourceTime===undefined)return;
+    const frozenTime=readTime(sourceTime);
+    if(typeof entry.draw==='function'&&typeof entry.atlas==='function'){
+      const sprites=entry.draw(frozenTime);
+      if(sprites!==null){
+        entry.activeSprites=sprites;
+        return;
+      }
+      entry.activeSprites=null;
     }
-    entry.activeSprites=null;
+    entry.render(frozenTime);
+  }catch(error){
+    throw formatComponentError(entry,'render',error,pFrame);
   }
-  entry.render(frozenTime);
 }
 function waitForFrame(value,signal){
   return new Promise((resolve,reject)=>{
@@ -560,6 +587,11 @@ function frameEvents(frame,signal){
 function checkVisual(){
   if(failures.length)throw failures[0];
   if(window.__hypitHtmlVisualError)throw new Error(window.__hypitHtmlVisualError);
+}
+function checkActiveEntries(activeEntries){
+  for(const entry of activeEntries){
+    if(entry.state==='failed')throw entry.error;
+  }
 }
 
 const rendersById=new Map();
@@ -723,6 +755,7 @@ videoPool=(${createWebCodecsVideoPool.toString()})({
 async function presentFrame(frame,options,signal,playing){
   assertFrame(frame);
   const activeEntries=activeRenders(frame);
+  checkActiveEntries(activeEntries);
   const pendingCanvas=activeEntries.filter(entry=>entry.kind==='canvas'&&!entry.ready);
   if(playing&&pendingCanvas.length>0){
     checkVisual();
@@ -761,6 +794,7 @@ async function presentFrame(frame,options,signal,playing){
         await waitForFrame(Promise.all(pendingCanvas.map(entry=>entry.readyPromise)),signal);
         signal.throwIfAborted();
       }
+      checkActiveEntries(activeEntries);
       for(const entry of activeEntries)renderEntry(entry,frame);
       hicFrameToken+=1;
       warmDecoder(frame,options);
@@ -1015,9 +1049,11 @@ async function prepareFrameForCapture(frame,signal){
   if(fontsDirty)await ensureFontsReady(signal);
   signal.throwIfAborted();
   const activeEntries=activeRenders(frame);
+  checkActiveEntries(activeEntries);
   const pendingCanvas=activeEntries.filter(entry=>entry.kind==='canvas'&&!entry.ready);
   if(pendingCanvas.length>0)await waitForFrame(Promise.all(pendingCanvas.map(entry=>entry.readyPromise)),signal);
   signal.throwIfAborted();
+  checkActiveEntries(activeEntries);
   for(const entry of activeEntries)renderEntry(entry,frame);
   hicFrameToken+=1;
   let videoPromise;
