@@ -2458,6 +2458,7 @@ export class NleStudioProductSession {
         });
         return commit(plan.commands, { item: operation.item });
       }
+      // CLI-only: Studio UI creates Tracks implicitly on drop-insert and never exposes manual track.create.
       case "track.create": {
         const id = operation.id ?? identity(operation.trackKind === "audio" ? "audio" : "track");
         if (operation.trackKind === "audio") {
@@ -2516,6 +2517,7 @@ export class NleStudioProductSession {
           ...(operation.sends === undefined ? {} : { sends: operation.sends }),
         }], { track: audioTrack.id });
       }
+      // CLI-only: Studio UI removes disposable empty Tracks automatically via appendEmptyTrackCleanupCommands.
       case "track.remove": {
         const pictureTrack = composition.picture.tracks.find(entry => entry.id === operation.track);
         if (pictureTrack !== undefined) {
