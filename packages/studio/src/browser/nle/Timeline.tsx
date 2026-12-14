@@ -31,7 +31,7 @@ import { useItemGesture, type ItemDropContinuation, type ItemDropIntent } from "
 import { useTimelineBackgroundPrefetch } from "./TimelineMedia.js";
 import { SourceFilmstrip } from "./SourceFilmstrip.js";
 import { SourceWaveform } from "./SourceWaveform.js";
-import { mediaSeconds } from "./source-preview.js";
+import { mediaSeconds } from "../shared/source-preview.js";
 import {
   computeWaveformSpans,
   createClipPictureSampler,

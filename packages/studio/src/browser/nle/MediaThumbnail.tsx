@@ -5,7 +5,7 @@ import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import { SourceWaveform } from "./SourceWaveform.js";
 import { SourceFilmstrip } from "./SourceFilmstrip.js";
 import { resolveStudioUrl } from "./api.js";
-import { mediaSeconds, sampleTime } from "./source-preview.js";
+import { mediaSeconds, sampleTime } from "../shared/source-preview.js";
 
 const firstFrameAt = () => exactTemporalZero();
 

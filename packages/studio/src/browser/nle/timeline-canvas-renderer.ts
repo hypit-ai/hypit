@@ -8,7 +8,7 @@ import {
   sampleTime,
   type PreviewDemandSpec,
   type SourcePreviewBlock,
-} from "./source-preview.js";
+} from "../shared/source-preview.js";
 import {
   availableFilmstripPictures,
   buildWaveformSelection,
@@ -35,7 +35,7 @@ import type {
   TimelineLayoutTransition,
   TimelineRect,
 } from "./timeline-layout.js";
-import { rasterizeWaveform, selectWaveformTier } from "./waveform.js";
+import { rasterizeWaveform, selectWaveformTier } from "../shared/waveform.js";
 
 export type TimelineCanvasTheme = {
   readonly surface: string;
