@@ -90,11 +90,14 @@ function isAbortError(error: unknown): boolean {
     : error instanceof Error && error.name === "AbortError";
 }
 
+export const DEFAULT_PARALLEL_EXPAND_DELAY_MS = 6_000;
+
 export type LocalRenderSegmentStoreOptions = LocalHtmlRenderOptions & {
   readonly directory: string;
   readonly chromePath?: string;
   readonly maxBytes?: number;
   readonly workerIdleTimeoutMs?: number;
+  readonly parallelExpandDelayMs?: number;
   readonly backend?: HtmlCaptureBackend;
   readonly gate?: HardwareGate;
   readonly warmWorker?: LocalWarmRenderWorker;
@@ -119,16 +122,20 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   #closed = false;
   readonly #listeners = new Set<(event: HtmlRenderSegmentEvent) => void>();
 
-  // Unified host hardware gate
+  // Unified host hardware gate & two-stage idle ramp (warm slot 0 at cooldown, full parallel after sustained idle)
   readonly #gate: HardwareGate;
   readonly #ownsGate: boolean;
+  readonly #parallelExpandDelayMs: number;
   readonly #unsubscribePreempt: () => void;
   readonly #unsubscribeIdle: () => void;
+  #parallelExpanded = false;
+  #parallelExpandTimer: ReturnType<typeof setTimeout> | undefined;
   #evicting: Promise<void> | undefined;
 
   constructor(options: LocalRenderSegmentStoreOptions) {
     this.#root = options.directory;
     this.#maxBytes = Math.max(64 * 1024 * 1024, options.maxBytes ?? DEFAULT_MAX_CACHE_BYTES);
+    this.#parallelExpandDelayMs = Math.max(0, options.parallelExpandDelayMs ?? DEFAULT_PARALLEL_EXPAND_DELAY_MS);
     const indexVideoFrames = options.indexVideoFrames ?? createHtmlSourceFrameIndexReader();
     this.#options = { ...options, indexVideoFrames };
     this.#ownsWarmWorker = options.warmWorker === undefined;
@@ -143,7 +150,10 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     this.#gate = options.gate ?? new HardwareGate();
     this.#unsubscribePreempt = this.#gate.onPreempt(reason => this.#preemptBackground(reason));
     this.#unsubscribeIdle = this.#gate.onIdle(() => {
-      if (this.#canRunBackground() && this.#queued.size > 0) this.#pump();
+      if (this.#canRunBackground()) {
+        this.#scheduleParallelExpand();
+        if (this.#queued.size > 0) this.#pump();
+      }
     });
   }
 
@@ -182,10 +192,15 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     return this.#gate.beginExport();
   }
 
-  setForegroundBusy(leaseId: string, busy: boolean, cooldownMs?: number): void {
+  setForegroundBusy(
+    leaseId: string,
+    busy: boolean,
+    cooldownMs?: number,
+    options?: { readonly releaseAuxiliary?: boolean },
+  ): void {
     if (this.#closed) return;
     this.#gate.setForegroundBusy(leaseId, busy, cooldownMs);
-    if (busy && !this.#gate.isExporting()) {
+    if (busy && options?.releaseAuxiliary === true && !this.#gate.isExporting()) {
       this.#warmWorker.releaseAuxiliarySlots();
     }
   }
@@ -230,7 +245,32 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     });
   }
 
+  #clearParallelExpandTimer(): void {
+    if (this.#parallelExpandTimer !== undefined) {
+      clearTimeout(this.#parallelExpandTimer);
+      this.#parallelExpandTimer = undefined;
+    }
+  }
+
+  #scheduleParallelExpand(): void {
+    if (this.#closed || this.#parallelExpanded || this.#parallelExpandTimer !== undefined || !this.#canRunBackground()) {
+      return;
+    }
+    if (this.#parallelExpandDelayMs === 0) {
+      this.#parallelExpanded = true;
+      return;
+    }
+    this.#parallelExpandTimer = setTimeout(() => {
+      this.#parallelExpandTimer = undefined;
+      if (this.#closed || !this.#canRunBackground()) return;
+      this.#parallelExpanded = true;
+      if (this.#queued.size > 0) this.#pump();
+    }, this.#parallelExpandDelayMs).unref();
+  }
+
   #preemptBackground(reason: string): void {
+    this.#clearParallelExpandTimer();
+    this.#parallelExpanded = false;
     for (const active of this.#activeBySlot.values()) {
       if (!active.settled) {
         active.preempted = true;
@@ -544,6 +584,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#clearParallelExpandTimer();
     this.#unsubscribePreempt();
     this.#unsubscribeIdle();
     if (this.#ownsGate) this.#gate.close();
@@ -591,9 +632,10 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
 
   #pump(): void {
     if (!this.#canRunBackground() || this.#queued.size === 0) return;
-    // Before GPU hardware capability is observed, start slot 0 alone so software-GPU hosts
-    // never speculatively open auxiliary tabs; once slot 0 observes gpuInfo, fan out immediately.
-    const maxSlots = this.#warmWorker.gpuInfo === undefined
+    if (!this.#parallelExpanded) this.#scheduleParallelExpand();
+    // Two-stage idle ramp: run the already-warm slot 0 alone during short pauses (zero cold-start
+    // ramp), and fan out auxiliary slots only after sustained idle AND observed hardware GPU info.
+    const maxSlots = !this.#parallelExpanded || this.#warmWorker.gpuInfo === undefined
       ? 1
       : this.#warmWorker.parallelBudget();
     const desired = Math.min(maxSlots, this.#queued.size + this.#activeBySlot.size);

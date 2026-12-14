@@ -1528,6 +1528,7 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
           ...(typeof body.busy === "boolean" ? { busy: body.busy } : {}),
           ...(typeof body.playheadFrame === "number" ? { playheadFrame: body.playheadFrame } : {}),
           ...(typeof body.cooldownMs === "number" ? { cooldownMs: body.cooldownMs } : {}),
+          ...(typeof body.releaseAuxiliary === "boolean" ? { releaseAuxiliary: body.releaseAuxiliary } : {}),
           ...(typeof body.slowFrame === "number" ? { slowFrame: body.slowFrame } : {}),
           ...(typeof body.durationMs === "number" ? { durationMs: body.durationMs } : {}),
           ...(typeof body.prerender === "boolean" ? { prerender: body.prerender } : {}),

@@ -124,7 +124,8 @@ export class LocalRenderRuntime {
   }
 
   setForegroundBusy(leaseId: string, busy: boolean, cooldownMs?: number): void {
-    if (busy && !this.gate.isExporting()) this.#warmWorker.releaseAuxiliarySlots();
+    // Ordinary UI interactions preempt background rendering without destroying warm auxiliary slots;
+    // sustained foreground video playback releases auxiliary slots explicitly via NLE preview leases.
     this.gate.setForegroundBusy(leaseId, busy, cooldownMs);
   }
 
