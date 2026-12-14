@@ -1,6 +1,6 @@
 import { waveformPreviewResolution } from "@hypit/media";
 import { exactTemporalZero, isAffineTemporalMapPiece, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect } from "react";
 import type { NleTimelineSceneTrack } from "@hypit/nle/surface";
 import type { NleStudioTimelineProjection } from "@hypit/nle/session/protocol";
 import { mediaSeconds, sampleTime, setBackgroundPreviewPrefetch, type BackgroundPreviewPrefetch } from "./source-preview.js";
@@ -23,7 +23,6 @@ export function useTimelineBackgroundPrefetch(
   generation: number,
   editRate: TemporalRate,
   enabled: boolean,
-  scroller?: RefObject<HTMLDivElement | null>,
 ) {
   useEffect(() => {
     if (!enabled) {
@@ -38,9 +37,8 @@ export function useTimelineBackgroundPrefetch(
         const snap = camera.getSnapshot();
         const frameWidth = snap.pixels;
         if (snap.viewportHeight <= 0 || snap.viewportWidth <= 0 || frameWidth <= 0) return;
-        const scrollerEl = scroller?.current;
         const liveLeft = snap.scrollLeft - timelineStartPadding;
-        const liveTop = scrollerEl ? scrollerEl.scrollTop : 0;
+        const liveTop = camera.getScrollTop();
         const ratio = window.devicePixelRatio || 1;
         const pixelsPerSecond = frameWidth * editRate.numerator / editRate.denominator;
         if (pixelsPerSecond <= 0) return;
@@ -199,6 +197,6 @@ export function useTimelineBackgroundPrefetch(
       unsubZoom();
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [previewSources, tracks, camera, trackPadding, generation, editRate, enabled, scroller]);
+  }, [previewSources, tracks, camera, trackPadding, generation, editRate, enabled]);
   useEffect(() => () => setBackgroundPreviewPrefetch([]), []);
 }

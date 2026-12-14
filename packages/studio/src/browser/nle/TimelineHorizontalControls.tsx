@@ -4,10 +4,11 @@ import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import type { PlayheadClock } from "./playhead-clock.js";
 import {
-  computeHorizontalScrollbarGeometry,
-  horizontalScrollbarTrackPaddingPx as trackPaddingPx,
+  computeScrollbarGeometry,
+  scrollbarTrackPaddingPx as trackPaddingPx,
   type TimelineCamera,
 } from "./timeline-camera.js";
+import { timelineStartPadding } from "./timelineGeometry.js";
 
 /**
  * Isolated toolbar zoom controls subscribed directly to `TimelineCamera`.
@@ -86,21 +87,45 @@ export const TimelineZoomControls = memo(function TimelineZoomControls({
 });
 
 /**
- * Lightweight imperative horizontal scrollbar driven directly by `TimelineCamera`.
- * Renders with GPU `translate3d` and 0 React re-renders during continuous wheel zoom & panning.
+ * Shared 1D imperative virtual scrollbar driven directly by `TimelineCamera`.
+ * Both horizontal (`axis: "x"`) and vertical (`axis: "y"`) scrollbars share this single
+ * implementation — GPU `translate3d`, `visibility: hidden` anti-deadlock, and 0 React re-renders.
  */
-export const TimelineHorizontalScrollbar = memo(function TimelineHorizontalScrollbar({
+const TimelineVirtualScrollbar = memo(function TimelineVirtualScrollbar({
   camera,
+  axis,
 }: {
   readonly camera: TimelineCamera;
+  readonly axis: "x" | "y";
 }) {
   const trackRef = useRef<HTMLDivElement>(null);
   const thumbRef = useRef<HTMLDivElement>(null);
-  const dragRef = useRef<{ readonly startX: number; readonly startLeft: number; readonly maxTrackTravel: number; readonly maxScroll: number } | undefined>(undefined);
+  const dragRef = useRef<{ readonly startCoord: number; readonly startOffset: number; readonly maxTrackTravel: number; readonly maxScroll: number } | undefined>(undefined);
+  const horizontal = axis === "x";
+
+  const readOffset = () => horizontal ? camera.getScrollLeft() : camera.getScrollTop();
+  const writeOffset = (offset: number) => {
+    if (horizontal) camera.setScrollLeft(offset, true);
+    else camera.setScrollTop(offset, true);
+  };
 
   const computeGeometry = () => {
+    const snap = camera.getSnapshot();
     const trackEl = trackRef.current;
-    return computeHorizontalScrollbarGeometry(camera.getSnapshot(), trackEl ? trackEl.clientWidth : 0);
+    if (horizontal) {
+      return computeScrollbarGeometry(
+        snap.scrollLeft,
+        timelineStartPadding + snap.contentWidth,
+        snap.viewportWidth,
+        trackEl ? trackEl.clientWidth : 0,
+      );
+    }
+    return computeScrollbarGeometry(
+      snap.scrollTop,
+      snap.contentHeight,
+      snap.viewportHeight,
+      trackEl ? trackEl.clientHeight : 0,
+    );
   };
 
   useLayoutEffect(() => {
@@ -114,8 +139,13 @@ export const TimelineHorizontalScrollbar = memo(function TimelineHorizontalScrol
         return;
       }
       delete trackEl.dataset.hidden;
-      thumbEl.style.width = `${g.thumbW.toFixed(1)}px`;
-      thumbEl.style.transform = `translate3d(${g.thumbX.toFixed(1)}px, 0, 0)`;
+      if (horizontal) {
+        thumbEl.style.width = `${g.thumbSize.toFixed(1)}px`;
+        thumbEl.style.transform = `translate3d(${g.thumbOffset.toFixed(1)}px, 0, 0)`;
+      } else {
+        thumbEl.style.height = `${g.thumbSize.toFixed(1)}px`;
+        thumbEl.style.transform = `translate3d(0, ${g.thumbOffset.toFixed(1)}px, 0)`;
+      }
     };
     sync();
     const unsub = camera.subscribe(sync);
@@ -126,7 +156,7 @@ export const TimelineHorizontalScrollbar = memo(function TimelineHorizontalScrol
       unsub();
       ro?.disconnect();
     };
-  }, [camera]);
+  }, [camera, horizontal]);
 
   const onTrackPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || !event.isPrimary) return;
@@ -137,13 +167,13 @@ export const TimelineHorizontalScrollbar = memo(function TimelineHorizontalScrol
     const g = computeGeometry();
     if (!g.visible) return;
     const rect = trackEl.getBoundingClientRect();
-    const clickX = event.clientX - rect.left;
-    const targetThumbLeft = Math.max(0, Math.min(g.maxTrackTravel, clickX - trackPaddingPx - g.thumbW / 2));
-    const nextScroll = (targetThumbLeft / g.maxTrackTravel) * g.maxScroll;
-    camera.setScrollLeft(nextScroll, true);
+    const clickPos = horizontal ? event.clientX - rect.left : event.clientY - rect.top;
+    const targetThumbPos = Math.max(0, Math.min(g.maxTrackTravel, clickPos - trackPaddingPx - g.thumbSize / 2));
+    const nextScroll = (targetThumbPos / g.maxTrackTravel) * g.maxScroll;
+    writeOffset(nextScroll);
     dragRef.current = {
-      startX: event.clientX,
-      startLeft: camera.getScrollLeft(),
+      startCoord: horizontal ? event.clientX : event.clientY,
+      startOffset: readOffset(),
       maxTrackTravel: g.maxTrackTravel,
       maxScroll: g.maxScroll,
     };
@@ -160,8 +190,8 @@ export const TimelineHorizontalScrollbar = memo(function TimelineHorizontalScrol
     const g = computeGeometry();
     if (!g.visible) return;
     dragRef.current = {
-      startX: event.clientX,
-      startLeft: camera.getScrollLeft(),
+      startCoord: horizontal ? event.clientX : event.clientY,
+      startOffset: readOffset(),
       maxTrackTravel: g.maxTrackTravel,
       maxScroll: g.maxScroll,
     };
@@ -172,9 +202,9 @@ export const TimelineHorizontalScrollbar = memo(function TimelineHorizontalScrol
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (drag === undefined) return;
-    const dx = event.clientX - drag.startX;
-    const nextScroll = drag.startLeft + (dx / drag.maxTrackTravel) * drag.maxScroll;
-    camera.setScrollLeft(nextScroll, true);
+    const delta = (horizontal ? event.clientX : event.clientY) - drag.startCoord;
+    const nextScroll = drag.startOffset + (delta / drag.maxTrackTravel) * drag.maxScroll;
+    writeOffset(nextScroll);
   };
 
   const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -187,10 +217,13 @@ export const TimelineHorizontalScrollbar = memo(function TimelineHorizontalScrol
     }
   };
 
+  const trackClass = horizontal ? "nle-h-scrollbar" : "nle-v-scrollbar";
+  const thumbClass = horizontal ? "nle-h-scrollbar-thumb" : "nle-v-scrollbar-thumb";
+
   return (
     <div
       ref={trackRef}
-      className="nle-h-scrollbar"
+      className={trackClass}
       aria-hidden="true"
       onPointerDown={onTrackPointerDown}
       onPointerMove={onPointerMove}
@@ -199,9 +232,25 @@ export const TimelineHorizontalScrollbar = memo(function TimelineHorizontalScrol
     >
       <div
         ref={thumbRef}
-        className="nle-h-scrollbar-thumb"
+        className={thumbClass}
         onPointerDown={onThumbPointerDown}
       />
     </div>
   );
+});
+
+export const TimelineHorizontalScrollbar = memo(function TimelineHorizontalScrollbar({
+  camera,
+}: {
+  readonly camera: TimelineCamera;
+}) {
+  return <TimelineVirtualScrollbar camera={camera} axis="x"/>;
+});
+
+export const TimelineVerticalScrollbar = memo(function TimelineVerticalScrollbar({
+  camera,
+}: {
+  readonly camera: TimelineCamera;
+}) {
+  return <TimelineVirtualScrollbar camera={camera} axis="y"/>;
 });

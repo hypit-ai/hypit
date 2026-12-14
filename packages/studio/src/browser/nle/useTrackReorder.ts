@@ -3,7 +3,7 @@ import type { NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { useGestureOrder } from "./useGestureOrder.js";
 import { labelWidth, rulerHeight, timelineStartPadding } from "./timelineGeometry.js";
-import { readHorizontalScrollLeft } from "./timeline-camera.js";
+import { readHorizontalScrollLeft, subscribeScrollContainer } from "./timeline-camera.js";
 import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
 
 type DropPosition = { readonly trackId: string; readonly top?: number };
@@ -112,6 +112,7 @@ export function useTrackReorder(
     const grabOffset = startY - bounds.top;
     let pointerY = startY, destination = originalIndex;
     let stopAutoScroll = () => {};
+    let unsubScroll = () => {};
     let ghost: ReturnType<typeof makeTrackGhost> | undefined;
     const insideDrop = () => {
       const rect = viewport.getBoundingClientRect();
@@ -145,7 +146,7 @@ export function useTrackReorder(
     };
     const cleanup = () => {
       stopAutoScroll();
-      viewport.removeEventListener("scroll", locate);
+      unsubScroll();
       ghost?.remove();
       setPosition(undefined);
       cancel.current = () => {};
@@ -159,7 +160,7 @@ export function useTrackReorder(
       if (moveTrack) submit(track.id, before);
     };
     cancel.current = trackPointerGesture(handle, event.pointerId, { move, release: finish, cancel: cleanup });
-    viewport.addEventListener("scroll", locate);
+    unsubScroll = subscribeScrollContainer(viewport, locate);
     stopAutoScroll = startEdgeAutoScroll({
       viewport: () => viewport,
       pointer: () => ({ x: 0, y: pointerY }),

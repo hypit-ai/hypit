@@ -28,6 +28,7 @@ export function useTimelineViewport(
   identity: string,
   lastClipEnd: number,
   fps: number,
+  contentHeightForViewport: (viewportHeight: number) => number,
   { playheadClock, playing, reveal }: {
     readonly playheadClock: PlayheadClock;
     readonly playing: boolean;
@@ -41,22 +42,26 @@ export function useTimelineViewport(
     initialStored.current = read(storageKey);
   }
 
+  const contentHeightForViewportRef = useRef(contentHeightForViewport);
+  contentHeightForViewportRef.current = contentHeightForViewport;
+
   const cameraRef = useRef<TimelineCamera | null>(null);
   if (cameraRef.current === null) {
     cameraRef.current = new TimelineCamera({
       zoom: initialStored.current.zoom,
       scrollLeft: initialStored.current.left,
+      scrollTop: initialStored.current.top ?? 0,
       viewportWidth: 900,
       viewportHeight: 0,
+      contentHeight: 0,
       lastClipEnd,
       fps,
     });
   }
   const camera = cameraRef.current;
 
-  // React state ONLY tracks container dimensions (width, height) so zoom & scroll cause ZERO <Timeline> re-renders!
+  // React state ONLY tracks container dimensions (width, height) so zoom & 2D scroll cause ZERO <Timeline> re-renders!
   const [size, setSize] = useState<{ readonly width: number; readonly height: number }>({ width: 900, height: 0 });
-  const knownTop = useRef(initialStored.current.top ?? 0);
   const knownClientLeft = useRef<number | undefined>(undefined);
   const follow = useRef<"paused" | "following" | "detached">("paused");
   const lastReveal = useRef(reveal);
@@ -81,7 +86,7 @@ export function useTimelineViewport(
       key: activeStorageKey.current,
       zoom: camera.getZoom(),
       left: camera.getScrollLeft(),
-      top: knownTop.current,
+      top: camera.getScrollTop(),
     };
     if (saveTimer.current !== undefined) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(flushSave, storageDebounceMs);
@@ -95,28 +100,24 @@ export function useTimelineViewport(
     };
   }, [flushSave]);
 
-  // Keep camera configured with latest scene duration & edit rate without re-rendering on zoom/scroll.
-  useLayoutEffect(() => {
-    camera.configure({ lastClipEnd, fps });
-  }, [camera, lastClipEnd, fps]);
+  const liveContentHeight = contentHeightForViewport(size.height);
 
-  // Composition / document switch: restore saved camera + vertical scrollTop.
+  // Keep camera configured with latest scene duration, edit rate, and vertical content height.
+  useLayoutEffect(() => {
+    camera.configure({ lastClipEnd, fps, contentHeight: liveContentHeight });
+  }, [camera, lastClipEnd, fps, liveContentHeight]);
+
+  // Composition / document switch: restore saved 2D camera state atomically.
   useLayoutEffect(() => {
     if (activeStorageKey.current === storageKey) return;
     flushSave();
     activeStorageKey.current = storageKey;
     const next = read(storageKey);
     follow.current = "paused";
-    knownTop.current = next.top ?? 0;
-    const element = scroller.current;
-    if (element !== null) {
-      element.scrollTop = knownTop.current;
-      element.scrollLeft = 0;
-    }
-    camera.reset({ zoom: next.zoom, scrollLeft: next.left });
-  }, [camera, scroller, storageKey, flushSave]);
+    camera.reset({ zoom: next.zoom, scrollLeft: next.left, scrollTop: next.top ?? 0 });
+  }, [camera, storageKey, flushSave]);
 
-  // Mount scroller bindings: register camera, ResizeObserver, imperative wheel zoom/pan, vertical scroll save.
+  // Mount scroller bindings: register camera (with native scroll-zero guard), ResizeObserver, unified wheel zoom/2D pan.
   useLayoutEffect(() => {
     const element = scroller.current;
     if (element === null) return;
@@ -126,26 +127,20 @@ export function useTimelineViewport(
       const width = Math.max(0, element.clientWidth - labelWidth);
       const height = element.clientHeight;
       knownClientLeft.current = element.getBoundingClientRect().left;
-      camera.configure({ viewportWidth: width, viewportHeight: height });
+      camera.configure({
+        viewportWidth: width,
+        viewportHeight: height,
+        contentHeight: contentHeightForViewportRef.current(height),
+      });
       setSize(prev => prev.width === width && prev.height === height ? prev : { width, height });
     };
 
-    // Apply initial vertical scrollTop on first mount and measure container bounds.
-    element.scrollTop = knownTop.current;
-    element.scrollLeft = 0;
     measure();
 
     const unsubCameraSave = camera.subscribe(scheduleSave);
     const unsubUserHoriz = camera.subscribeUserHorizontalChange(() => {
       if (follow.current === "following") follow.current = "detached";
     });
-
-    const onVerticalScroll = () => {
-      const top = element.scrollTop;
-      if (top === knownTop.current) return;
-      knownTop.current = top;
-      scheduleSave();
-    };
 
     const onWheel = (event: WheelEvent) => {
       const unitX = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
@@ -162,18 +157,14 @@ export function useTimelineViewport(
 
       const dx = event.shiftKey && event.deltaX === 0 ? event.deltaY * unitY : event.deltaX * unitX;
       const dy = event.shiftKey && event.deltaX === 0 ? 0 : event.deltaY * unitY;
-      if (dx !== 0) {
+      if (dx !== 0 || dy !== 0) {
         event.preventDefault();
-        camera.panBy(dx, true);
-        if (dy !== 0) {
-          element.scrollTop += dy;
-        }
+        camera.panByXY(dx, dy, true);
       }
     };
 
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    element.addEventListener("scroll", onVerticalScroll, { passive: true });
     element.addEventListener("wheel", onWheel, { passive: false });
 
     return () => {
@@ -181,7 +172,6 @@ export function useTimelineViewport(
       unsubCameraSave();
       unsubUserHoriz();
       observer.disconnect();
-      element.removeEventListener("scroll", onVerticalScroll);
       element.removeEventListener("wheel", onWheel);
     };
   }, [camera, scroller, labelWidth, scheduleSave]);
