@@ -3,7 +3,7 @@ import { exactTemporalZero, isAffineTemporalMapPiece, type ExactTemporalValue, t
 import { useEffect } from "react";
 import type { NleTimelineSceneTrack } from "@hypit/nle/surface";
 import type { NleStudioTimelineProjection } from "@hypit/nle/session/protocol";
-import { mediaSeconds, sampleTime, setBackgroundPreviewPrefetch, type BackgroundPreviewPrefetch } from "./source-preview.js";
+import { mediaSeconds, sampleTime, setBackgroundPreviewPrefetch, type BackgroundPreviewPrefetch } from "../shared/source-preview.js";
 import { buildWaveformSelection, compileFastAffineMap, evaluateFastAffineMap } from "./timeline-preview-sampling.js";
 import { rowSize, rulerHeight, timelineStartPadding } from "./timelineGeometry.js";
 import type { TimelineCamera } from "./timeline-camera.js";

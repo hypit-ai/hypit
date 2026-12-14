@@ -20,7 +20,7 @@ import {
   sourceBlock,
   type PreviewSource,
   type SourcePreviewBlock,
-} from "./source-preview.js";
+} from "../shared/source-preview.js";
 import type { TimelinePreviewTrim } from "./timeline-layout.js";
 
 export type FastAffinePiece = {

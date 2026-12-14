@@ -3,7 +3,7 @@ import type { TemporalRate } from "@hypit/temporal/algebra";
 import { memo, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import type { PlayheadClock } from "./playhead-clock.js";
 import { usePreviewThemeRevision } from "./preview-theme.js";
-import { createPreviewDemandSession } from "./source-preview.js";
+import { createPreviewDemandSession } from "../shared/source-preview.js";
 import type { TimelineCamera } from "./timeline-camera.js";
 import {
   readTimelineCanvasTheme,

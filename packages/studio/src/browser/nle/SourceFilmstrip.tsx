@@ -2,7 +2,7 @@ import { picturePreviewRates, type PicturePreviewRate } from "@hypit/media";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createTransparencyPattern, usePreviewThemeRevision } from "./preview-theme.js";
-import { mediaSeconds, previewImageSize, sampleTime, useSourcePreview, type PreviewSource, type SourcePreviewBlock } from "./source-preview.js";
+import { mediaSeconds, previewImageSize, sampleTime, useSourcePreview, type PreviewSource, type SourcePreviewBlock } from "../shared/source-preview.js";
 import {
   availableFilmstripPictures,
   nearestFilmstripPicture,

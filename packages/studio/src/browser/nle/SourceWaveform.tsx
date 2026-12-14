@@ -1,8 +1,8 @@
 import { mediaPreviewSampleRate, waveformPeaksPerBlock, waveformPreviewResolution } from "@hypit/media";
 import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { prefersReducedMotion, readWaveformColor, usePreviewThemeRevision } from "./preview-theme.js";
-import { useSourcePreview, type PreviewSource } from "./source-preview.js";
-import { rasterizeWaveform, selectWaveformTier } from "./waveform.js";
+import { useSourcePreview, type PreviewSource } from "../shared/source-preview.js";
+import { rasterizeWaveform, selectWaveformTier } from "../shared/waveform.js";
 
 type WaveformTier = NonNullable<ReturnType<typeof selectWaveformTier>>;
 type WaveformLayout = { readonly width: number; readonly height: number };
