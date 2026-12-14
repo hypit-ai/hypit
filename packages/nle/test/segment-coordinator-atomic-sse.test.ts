@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { EventEmitter } from "node:events";
-import type { ServerResponse } from "node:http";
+import { createServer, get as httpGet, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -377,5 +377,141 @@ describe("Single-channel SSE segment-cache delivery", () => {
     );
     assert.equal(studioSrc.includes("readPreviewSegments"), false);
     assert.equal(studioSrc.includes('event.scope === "segment-cache"'), true);
+  });
+
+  it("real HTTP serveApplicationEventStream delivers >64 KiB onReady and live payloads without killing healthy sockets", async () => {
+    const bigInitial = {
+      scope: "segment-cache",
+      revision: 1,
+      segments: Array.from({ length: 120 }, (_, i) => ({
+        index: i,
+        start: i * 120,
+        end: (i + 1) * 120,
+        state: "clean",
+        hash: `${i}`.padStart(64, "a"),
+        padding: "x".repeat(600),
+      })),
+    };
+    assert.ok(JSON.stringify(bigInitial).length > 64 * 1024, "fixture must exceed Node 16 KiB highWaterMark");
+
+    const bigLive = {
+      scope: "segment-cache",
+      revision: 2,
+      segments: bigInitial.segments.slice(0, 70),
+    };
+    assert.ok(JSON.stringify(bigLive).length > 32 * 1024);
+
+    let pushLive: ((event: unknown) => void) | undefined;
+    const shutdown = new AbortController();
+    const server = createServer((_req, res) => {
+      serveApplicationEventStream(
+        res,
+        shutdown.signal,
+        listener => {
+          pushLive = listener;
+          return () => { pushLive = undefined; };
+        },
+        emit => {
+          emit(bigInitial);
+        },
+      );
+    });
+
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object");
+
+    try {
+      const receivedEvents: Array<{ readonly event: string; readonly data: string }> = [];
+      await new Promise<void>((resolve, reject) => {
+        const req = httpGet(`http://127.0.0.1:${addr.port}/api/events`, res => {
+          assert.equal(res.statusCode, 200);
+          res.setEncoding("utf8");
+          let buffer = "";
+          let pushed = false;
+          res.on("data", (chunk: string) => {
+            buffer += chunk;
+            let sep: number;
+            while ((sep = buffer.indexOf("\n\n")) !== -1) {
+              const block = buffer.slice(0, sep);
+              buffer = buffer.slice(sep + 2);
+              const eventLine = block.split("\n").find(l => l.startsWith("event: "));
+              const dataLine = block.split("\n").find(l => l.startsWith("data: "));
+              if (eventLine && dataLine) {
+                receivedEvents.push({
+                  event: eventLine.slice("event: ".length),
+                  data: dataLine.slice("data: ".length),
+                });
+              }
+            }
+            if (!pushed && receivedEvents.length >= 2 && pushLive) {
+              pushed = true;
+              pushLive(bigLive);
+            }
+            if (receivedEvents.length >= 3) {
+              req.destroy();
+              resolve();
+            }
+          });
+          res.on("error", reject);
+          res.on("end", () => {
+            if (receivedEvents.length < 3) {
+              reject(new Error(`SSE stream ended prematurely after ${receivedEvents.length} events`));
+            }
+          });
+        });
+        req.on("error", err => {
+          if (receivedEvents.length >= 3) resolve();
+          else reject(err);
+        });
+      });
+
+      assert.equal(receivedEvents.length, 3);
+      assert.equal(receivedEvents[0]!.event, "ready");
+      assert.equal(receivedEvents[1]!.event, "change");
+      assert.equal(JSON.parse(receivedEvents[1]!.data).revision, 1);
+      assert.equal(JSON.parse(receivedEvents[1]!.data).segments.length, 120);
+      assert.equal(receivedEvents[2]!.event, "change");
+      assert.equal(JSON.parse(receivedEvents[2]!.data).revision, 2);
+    } finally {
+      shutdown.abort();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it("serveApplicationEventStream still destroys genuinely stalled clients after drainTimeoutMs", async () => {
+    const emitter = new EventEmitter();
+    let destroyed = false;
+    const fakeResponse = Object.assign(emitter, {
+      get destroyed() { return destroyed; },
+      writableEnded: false,
+      writableLength: 20_000,
+      setTimeout: () => fakeResponse,
+      writeHead: () => fakeResponse,
+      flushHeaders: () => {},
+      write: () => false, // Always backpressured, never emits "drain"
+      end: () => fakeResponse,
+      destroy: () => {
+        destroyed = true;
+        emitter.emit("close");
+        return fakeResponse;
+      },
+    }) as unknown as ServerResponse;
+
+    const ac = new AbortController();
+    serveApplicationEventStream<{ readonly big: string }>(
+      fakeResponse,
+      ac.signal,
+      () => () => {},
+      emit => { emit({ big: "y".repeat(20_000) }); },
+      { drainTimeoutMs: 40, maxBufferedBytes: 1_000_000 },
+    );
+
+    // Must NOT destroy synchronously on the first >16 KiB write
+    assert.equal(destroyed, false);
+    await new Promise(resolve => setTimeout(resolve, 90));
+    // Must destroy once drain never arrives within drainTimeoutMs
+    assert.equal(destroyed, true);
+    ac.abort();
   });
 });
