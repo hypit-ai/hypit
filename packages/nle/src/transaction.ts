@@ -433,6 +433,27 @@ function itemEnd(item: NleItem): ExactTemporalValue {
 }
 
 /** Pure Project transformation. Open-session concurrency belongs to NleProjectService. */
+/**
+ * Whether a Track carries special persisted configuration that prevents automatic empty-track cleanup
+ * (custom name, disabled/hidden state, or non-default audio routing/fader/pan/automation/sends/effects).
+ */
+export function hasPersistedTrackConfig(
+  track: NlePictureTrack | NleAudioTrack,
+  medium: "picture" | "audio",
+): boolean {
+  if ((track.name !== undefined && track.name.trim().length > 0) || !track.enabled) return true;
+  if (medium === "audio") {
+    const audio = track as NleAudioTrack;
+    if (audio.audioBus !== undefined) return true;
+    if (audio.gain !== undefined && audio.gain !== 1) return true;
+    if (audio.pan !== undefined && audio.pan !== 0) return true;
+    if (audio.animations !== undefined && Object.keys(audio.animations).length > 0) return true;
+    if (audio.sends !== undefined && audio.sends.length > 0) return true;
+    if (audio.processes !== undefined && audio.processes.length > 0) return true;
+  }
+  return false;
+}
+
 export function applyNleTransaction(project: NleProject, transaction: NleTransaction): NleProject {
   assertNleProject(project);
   if (!Array.isArray(transaction.commands) || transaction.commands.length === 0) {
@@ -1021,9 +1042,13 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
     }
   }
   for (const composition of next.compositions) {
-    const retainedPicture = composition.picture.tracks.filter(track => track.items.length > 0 || !occupiedPictureTracks.has(track));
+    const retainedPicture = composition.picture.tracks.filter(
+      track => track.items.length > 0 || !occupiedPictureTracks.has(track) || hasPersistedTrackConfig(track, "picture"),
+    );
     if (retainedPicture.length !== composition.picture.tracks.length) composition.picture.tracks = retainedPicture;
-    const retainedAudio = composition.audio.tracks.filter(track => track.items.length > 0 || !occupiedAudioTracks.has(track));
+    const retainedAudio = composition.audio.tracks.filter(
+      track => track.items.length > 0 || !occupiedAudioTracks.has(track) || hasPersistedTrackConfig(track, "audio"),
+    );
     if (retainedAudio.length !== composition.audio.tracks.length) composition.audio.tracks = retainedAudio;
   }
   assertNleProject(next);

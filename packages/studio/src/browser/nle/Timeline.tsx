@@ -229,25 +229,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   const present = true;
   const scroller = useRef<HTMLDivElement>(null);
   const tracksBodyRef = useRef<HTMLDivElement>(null);
-  const knownTracks = useRef({ composition: scene.composition, ids: new Set(scene.tracks.map(track => track.id)) });
-  const [emptyDestinations, setEmptyDestinations] = useState<ReadonlySet<string>>(() => new Set());
-  useLayoutEffect(() => {
-    if (knownTracks.current.composition !== scene.composition) {
-      knownTracks.current = { composition: scene.composition, ids: new Set(scene.tracks.map(track => track.id)) };
-      setEmptyDestinations(previous => previous.size === 0 ? previous : new Set());
-      return;
-    }
-    const empty = new Set(scene.tracks.filter(track => track.items.length === 0).map(track => track.id));
-    const added = [...empty].filter(id => !knownTracks.current.ids.has(id));
-    knownTracks.current = { composition: scene.composition, ids: new Set(scene.tracks.map(track => track.id)) };
-    setEmptyDestinations(previous => {
-      const next = new Set([...previous].filter(id => empty.has(id)).concat(added));
-      return next.size === previous.size && [...next].every(id => previous.has(id)) ? previous : next;
-    });
-  }, [scene.composition, scene.tracks]);
-  const displayedTracks = useMemo(() => scene.tracks.filter(track => track.items.length > 0 || emptyDestinations.has(track.id)),
-    [scene.tracks, emptyDestinations]);
-  const reorder = useTrackReorder(scroller, displayedTracks, !present, editVersion, onTrackMove);
+  const reorder = useTrackReorder(scroller, scene.tracks, !present, editVersion, onTrackMove);
   const visibleTracks = reorder.ordered;
   const trackRowsHeight = useMemo(() => visibleTracks.reduce((sum, track) => sum + rowSize(track), 0), [visibleTracks]);
   const contentHeightForViewport = useCallback(

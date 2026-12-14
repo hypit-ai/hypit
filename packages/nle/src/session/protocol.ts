@@ -643,6 +643,7 @@ export type NleStudioOperation =
       readonly assets?: Readonly<Record<string, string | null>>;
       readonly mask?: NleEffectMask | null;
     })
+  /** CLI-only: Studio UI creates Tracks implicitly on drop-insert rather than via track.create. */
   | (NleStudioCompositionOperation & ({
       readonly kind: "track.create";
       readonly id?: string;
@@ -671,6 +672,7 @@ export type NleStudioOperation =
       readonly audioBus?: string | null;
       readonly sends?: readonly NleAudioSend[] | null;
     })
+  /** CLI-only: Studio UI removes disposable empty Tracks automatically in editing transactions. */
   | (NleStudioCompositionOperation & {
       readonly kind: "track.remove";
       readonly track: string;
