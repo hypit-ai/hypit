@@ -3,6 +3,7 @@ import type { NleTimelineScene, NleTimelineSceneTrack } from "@hypit/nle/surface
 import { exactTemporalZero, identityTemporalMap } from "@hypit/temporal/algebra";
 import type { NleStudioDropDestination, NleStudioMediaEntry, NleStudioTimelinePreview } from "@hypit/nle/session/protocol";
 import { rulerHeight } from "./timelineGeometry.js";
+import { readVerticalMaxScrollTop, readVerticalScrollTop, writeVerticalScrollTop } from "./timeline-camera.js";
 
 export type TransitionCut = {
   readonly frame: number;
@@ -247,10 +248,11 @@ export function scrollTrackIntoView(
 ): void {
   const row = layout?.trackById.get(trackId);
   if (row === undefined) return;
-  const nextTop = revealTrackScrollTop(row, scroller.scrollTop, scroller.clientHeight, scroller.scrollHeight);
-  if (nextTop === undefined || Math.abs(nextTop - scroller.scrollTop) < 1) return;
-  const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  scroller.scrollTo({ top: nextTop, behavior: reduced ? "auto" : "smooth" });
+  const currentTop = readVerticalScrollTop(scroller);
+  const maxScrollTop = readVerticalMaxScrollTop(scroller);
+  const nextTop = revealTrackScrollTop(row, currentTop, scroller.clientHeight, scroller.clientHeight + maxScrollTop);
+  if (nextTop === undefined || Math.abs(nextTop - currentTop) < 1) return;
+  writeVerticalScrollTop(scroller, nextTop, false);
 }
 
 export function transitionCuts(scene: NleTimelineScene): TransitionCut[] {

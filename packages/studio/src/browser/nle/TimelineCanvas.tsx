@@ -42,8 +42,8 @@ const trackMotionWindowMs = 320;
 const zoomDemandSettleMs = 80;
 
 /**
- * Sticky single-Canvas 2D timeline renderer.
- * Subscribes directly to `TimelineCamera`, `playheadClock`, native vertical scroller events,
+ * Single-Canvas 2D timeline renderer.
+ * Subscribes directly to `TimelineCamera` (zoom + 2D virtual scroll), `playheadClock`,
  * and `source-preview.ts` via a single `requestAnimationFrame` dirty-flag loop
  * (0 React re-renders on zoom/pan/scroll/scrub/play/preview arrival).
  */
@@ -208,8 +208,6 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
     const unsubCamera = camera.subscribe(scheduleDraw);
     const unsubPlayhead = playheadClock.subscribe(scheduleDraw);
     const host = scroller.current;
-    const onScroll = () => scheduleDraw();
-    host?.addEventListener("scroll", onScroll, { passive: true });
     const resizeObserver = host === null ? undefined : new ResizeObserver(() => {
       sizeRef.current = {
         w: Math.max(0, host.clientWidth - labelWidth),
@@ -231,7 +229,6 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
       propsRef.current.invalidateRef.current = () => {};
       unsubCamera();
       unsubPlayhead();
-      host?.removeEventListener("scroll", onScroll);
       resizeObserver?.disconnect();
       if (rafRef.current !== 0) {
         cancelAnimationFrame(rafRef.current);

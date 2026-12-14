@@ -1463,35 +1463,26 @@
 .nle-zoom-slider input:focus-visible { outline: 1px solid var(--control-focus); border-radius: 4px; }
 .nle-timeline-toolbar .nle-export-trigger { box-sizing: border-box; height: 28px; min-height: 28px; margin-left: 8px; padding: 0 11px; gap: 5px; border: 0; border-radius: 5px; font-size: 12px; font-weight: 560; line-height: 1; letter-spacing: 0.01em; }
 .nle-timeline-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.nle-timeline-scroll { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: none; overflow-anchor: none; contain: layout style; background: var(--nle-band); }
+.nle-timeline-scroll { position: relative; flex: 1; min-height: 0; overflow: clip; overscroll-behavior: none; overflow-anchor: none; contain: layout style; background: var(--nle-band); }
 .nle-h-scrollbar { position: absolute; left: var(--nle-timeline-label-width, 124px); right: 10px; bottom: 0; height: 10px; z-index: 8; cursor: default; touch-action: none; background: var(--nle-band); }
-.nle-h-scrollbar[data-hidden="true"] { visibility: hidden; pointer-events: none; }
+.nle-v-scrollbar { position: absolute; top: 30px; bottom: 10px; right: 0; width: 10px; z-index: 8; cursor: default; touch-action: none; background: var(--nle-band); }
+.nle-h-scrollbar[data-hidden="true"], .nle-v-scrollbar[data-hidden="true"] { visibility: hidden; pointer-events: none; }
 .nle-h-scrollbar-thumb { position: absolute; top: 2px; left: 0; height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--text) 26%, transparent); will-change: transform; transition: background-color .12s; }
-.nle-h-scrollbar:hover .nle-h-scrollbar-thumb { background: color-mix(in srgb, var(--text) 44%, transparent); }
-.nle-h-scrollbar[data-dragging="true"] .nle-h-scrollbar-thumb { background: color-mix(in srgb, var(--text) 56%, transparent); }
-@supports (-moz-appearance: none) {
-  .nle-timeline-scroll { scrollbar-width: thin; scrollbar-color: var(--scrollbar) transparent; }
-}
-.nle-timeline-scroll::-webkit-scrollbar { width: 10px; height: 10px; }
-.nle-timeline-scroll::-webkit-scrollbar:vertical { background: linear-gradient(to bottom, var(--surface) 0, var(--surface) 29px, var(--border) 29px, var(--border) 30px, var(--nle-band) 30px); }
-.nle-timeline-scroll::-webkit-scrollbar-track { background: var(--nle-band); }
-.nle-timeline-scroll::-webkit-scrollbar-track:vertical { margin-top: 30px; }
-.nle-timeline-scroll::-webkit-scrollbar-corner { background: var(--nle-band); }
-.nle-timeline-scroll::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--text) 26%, transparent); border: 2px solid transparent; border-radius: 999px; background-clip: content-box; min-width: 28px; min-height: 28px; }
-.nle-timeline-scroll::-webkit-scrollbar-thumb:hover { background: color-mix(in srgb, var(--text) 44%, transparent); border: 2px solid transparent; background-clip: content-box; }
-.nle-timeline-scroll::-webkit-scrollbar-thumb:active { background: color-mix(in srgb, var(--text) 56%, transparent); border: 2px solid transparent; background-clip: content-box; }
+.nle-v-scrollbar-thumb { position: absolute; left: 2px; top: 0; width: 6px; border-radius: 999px; background: color-mix(in srgb, var(--text) 26%, transparent); will-change: transform; transition: background-color .12s; }
+.nle-h-scrollbar:hover .nle-h-scrollbar-thumb, .nle-v-scrollbar:hover .nle-v-scrollbar-thumb { background: color-mix(in srgb, var(--text) 44%, transparent); }
+.nle-h-scrollbar[data-dragging="true"] .nle-h-scrollbar-thumb, .nle-v-scrollbar[data-dragging="true"] .nle-v-scrollbar-thumb { background: color-mix(in srgb, var(--text) 56%, transparent); }
 .nle-timeline-scroll:focus { outline: none; }
-.nle-tracks { position: relative; display: flex; flex-direction: column; overflow: clip; }
+.nle-tracks { position: relative; width: 100%; height: 100%; overflow: clip; }
+.nle-tracks-body { position: relative; z-index: 1; display: flex; flex-direction: column; padding-top: 30px; min-height: 100%; box-sizing: border-box; will-change: transform; }
 .nle-timeline-canvas-layer { position: absolute; top: 0; bottom: 0; left: var(--nle-timeline-label-width); right: 0; z-index: 6; pointer-events: none; }
-.nle-timeline-canvas { position: sticky; top: 0; left: var(--nle-timeline-label-width); display: block; }
-.nle-tracks > .nle-ruler { flex-shrink: 0; }
-.nle-ruler { display: flex; height: 30px; position: sticky; top: 0; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--border); }
-.nle-ruler-label, .nle-track-label { box-sizing: border-box; flex: 0 0 var(--nle-timeline-label-width); position: sticky; left: 0; z-index: 3; background: var(--surface); border-right: 1px solid var(--border-faint); }
+.nle-timeline-canvas { display: block; }
+.nle-ruler { position: absolute; top: 0; left: 0; right: 0; display: flex; height: 30px; z-index: 5; background: var(--surface); border-bottom: 1px solid var(--border); }
+.nle-ruler-label, .nle-track-label { box-sizing: border-box; flex: 0 0 var(--nle-timeline-label-width); position: relative; z-index: 3; background: var(--surface); border-right: 1px solid var(--border-faint); }
 .nle-track-content { margin-left: var(--nle-timeline-start-padding); }
 :root.nle-seeking, :root.nle-seeking * { cursor: default !important; }
 .nle-track { display: flex; flex-shrink: 0; height: 62px; padding: 0; box-sizing: border-box; border-bottom: 1px solid var(--border-faint); }
 .nle-track-top + .nle-track { border-top: 1px solid var(--border-faint); }
-.nle-tracks > .nle-track-top { display: flex; flex: 0 0 var(--nle-track-padding, 62px); }
+.nle-tracks-body > .nle-track-top { display: flex; flex: 0 0 var(--nle-track-padding, 62px); }
 .nle-track-top .nle-track-space { min-height: 0; }
 .nle-track-label { display: flex; align-items: center; padding: 0; background: var(--nle-track-head); touch-action: none; transition: background-color .12s, box-shadow .12s; }
 .nle-track-label[data-drop-target] { background: var(--nle-drop-fill); box-shadow: inset 0 0 0 1px var(--pink); }
@@ -1860,8 +1851,8 @@
 .nle-semantic-fields small, .nle-semantic-inspector > small { color: var(--muted); font-size:var(--font-size-caption); line-height: 1.5; }
 @media (prefers-reduced-motion: reduce) { .nle-semantic-inspector, .nle-clip-semantic-rows { animation: none; } }
 .nle-track-space-row { display: flex; flex: 1; min-height: 62px; }
-.nle-tracks[data-empty] > .nle-track-top { flex-basis: 0; }
-.nle-tracks[data-empty] > .nle-track-space-row { min-height: 0; }
+.nle-tracks[data-empty] .nle-track-top { flex-basis: 0; }
+.nle-tracks[data-empty] .nle-track-space-row { min-height: 0; }
 .nle-audio-bus-section { border-bottom: 1px solid var(--border); transition: background-color .12s, box-shadow .12s; }
 .nle-audio-bus-section:last-child { border-bottom: 0; }
 .nle-audio-bus-section > .nle-section { border-bottom: 0; }
