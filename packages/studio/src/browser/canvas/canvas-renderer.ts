@@ -62,7 +62,7 @@ export function readCanvasTheme(host: Element): CanvasTheme {
     dot: v("--canvas-dot", "rgba(0,0,0,0.22)"),
     nodeFrameHover: v("--node-frame-hover", "rgba(0,0,0,0.34)"),
     nodeFrameSelected: v("--node-frame-selected", "#18181b"),
-    danger: v("--danger", "#dc2626"),
+    danger: v("--error", v("--danger", "#dc2626")),
     fontSans: v("--font-sans", '"Hanken Grotesk Variable", system-ui, -apple-system, sans-serif'),
   };
 }
@@ -1038,16 +1038,23 @@ export class CanvasRenderer {
     labels: CanvasRenderLabels,
     zoom: number,
   ): void {
-    const titlePx = 12 * zoom;
-    if (titlePx < 5) return;
     const cx = sRect.x + sRect.width / 2;
     const cy = sRect.y + sRect.height / 2;
+    const titlePx = 12 * zoom;
+    const iconRadius = Math.max(2.5, Math.min(sRect.height * 0.24, 7 * zoom));
+
+    // Keep error indicator clearly legible even in far overview zoom (e.g. 8%), matching DOM .canvas-card-missing-head (--error)
+    if (titlePx < 5) {
+      drawAlertIcon(ctx, cx, cy, iconRadius, theme.danger);
+      return;
+    }
+
     const heading = card.mediaMissing ? labels.mediaMissing : labels.previewUnavailable;
     const detail = card.mediaMissing?.reason || card.mediaMissing?.name || "";
 
-    drawAlertIcon(ctx, cx, cy - 12 * zoom, 7 * zoom, theme.muted);
+    drawAlertIcon(ctx, cx, cy - 12 * zoom, iconRadius, theme.danger);
     ctx.font = `600 ${titlePx}px ${theme.fontSans}`;
-    ctx.fillStyle = theme.textSecondary;
+    ctx.fillStyle = theme.danger;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(truncateEllipsis(ctx, heading, sRect.width - 20 * zoom), cx, cy + 4 * zoom);
