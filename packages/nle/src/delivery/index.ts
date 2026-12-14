@@ -16,7 +16,7 @@ import type { AudioProgram } from "@hypit/picture-program/audio";
 import { isHtmlCanvasVisual, isHtmlShaderVisual, type HtmlCanvas, type HtmlFrameRate, type HtmlFrameRequest, type HtmlVisual } from "@hypit/picture-program";
 import { exactTemporalRational, type ExactTemporalValue, type TemporalRange } from "@hypit/temporal/algebra";
 import { compileAudio } from "./compiler/compile-audio.js";
-import { compilePicture } from "./compiler/compile-picture.js";
+import { compilePicture, expandTemporalSupportFrames } from "./compiler/compile-picture.js";
 import type { NlePicturePlacementPart, NleTransitionPictureRoom } from "./compiler/types.js";
 export type { NlePicturePlacementPart, NleTransitionPictureEdgeRoom, NleTransitionPictureRoom } from "./compiler/types.js";
 import { lowerNleComponentPicture, lowerNleProject, resolveComponentPicture } from "./compiler/lower.js";
@@ -143,6 +143,7 @@ export type PreparedNleCompilation = {
   readonly duration: ExactTemporalValue;
   readonly transitionPictureRoom: NleTransitionPictureRoom;
   planSegments(options: Omit<PlanNleRenderSegmentsOptions, "composition"> & { readonly composition?: string }): NleRenderSegmentPlan;
+  expandTemporalFrames(frameRate: HtmlFrameRate, frames: readonly number[]): readonly number[];
   compilePicture(output: { readonly canvas: HtmlCanvas; readonly frameRate: HtmlFrameRate;
     readonly frames?: readonly number[];
     readonly onItemPlacement?: (part: NlePicturePlacementPart, element: string) => void }): HtmlFrameRequest["program"];
@@ -274,7 +275,7 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
   readonly composition: string;
   readonly item: string;
 }): Promise<{ readonly region: { readonly width: number; readonly height: number };
-  readonly constant: boolean; readonly compilePicture: PreparedNleCompilation["compilePicture"] }> {
+  readonly constant: boolean; readonly expandTemporalFrames: PreparedNleCompilation["expandTemporalFrames"]; readonly compilePicture: PreparedNleCompilation["compilePicture"] }> {
   const files = input.fileReads ?? new ProjectFileReads(input.host.files);
   const project = readCompilationProject(input, files);
   const composition = project.compositions.find(value => value.id === input.composition);
@@ -297,6 +298,7 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
   return {
     region: program.pictureDomain!.region,
     constant: occurrence?.picture.kind === "constant" && isStaticVisual,
+    expandTemporalFrames: (frameRate: HtmlFrameRate, frames: readonly number[]) => expandTemporalSupportFrames(program, frameRate, frames),
     compilePicture: output => compilePicture(program, output, input.cache?.picture),
   };
 }
@@ -481,6 +483,9 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
         ...options,
         composition: options.composition ?? input.composition ?? program.id,
       });
+    },
+    expandTemporalFrames(frameRate, frames) {
+      return expandTemporalSupportFrames(program, frameRate, frames);
     },
     compilePicture(output) {
       if (input.pictureDemand !== undefined && (JSON.stringify(output.frameRate) !== JSON.stringify(input.pictureDemand.frameRate)

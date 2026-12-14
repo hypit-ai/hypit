@@ -1042,26 +1042,8 @@ function readControlTimeSec(controls, name, frame) {
   if (values === undefined) {
     return frame * state.frameRate.denominator / state.frameRate.numerator;
   }
-  if (sampleIndices === null) {
-    const clamped = Math.max(0, Math.min(values.length - 1, frame));
-    const f0 = Math.floor(clamped);
-    const f1 = Math.min(values.length - 1, Math.ceil(clamped));
-    const v0 = values[f0], v1 = values[f1];
-    if (f0 === f1 || !v0 || !v1) return v0 ? seconds(v0) : 0;
-    const frac = clamped - f0;
-    const s0 = seconds(v0), s1 = seconds(v1);
-    return s0 + (s1 - s0) * frac;
-  }
-  const f0 = Math.floor(frame), f1 = Math.ceil(frame);
-  const i0 = sampleIndices.get(f0);
-  if (i0 === undefined) return 0;
-  const v0 = values[i0];
-  if (f0 === f1 || !v0) return v0 ? seconds(v0) : 0;
-  const i1 = sampleIndices.get(f1);
-  const v1 = i1 === undefined ? undefined : values[i1];
-  if (!v1) return seconds(v0);
-  const s0 = seconds(v0), s1 = seconds(v1);
-  return s0 + (s1 - s0) * (frame - f0);
+  const sampled = sampleControlPlanValue(values, frame);
+  return sampled ? seconds(sampled) : 0;
 }
 function evalAnimatedParamOn(host, name, frame, fallback) {
   const track = host?.animatedParams?.[name];
@@ -2578,12 +2560,7 @@ function createPictureCompositor(canvas, epoch = 0) {
     }
   }
 
-  function exactTimeFromSeconds(sec) {
-    const base = 1000000;
-    return Object.freeze({ ticks: String(Math.round(Math.max(0, sec) * base)), timeBase: Object.freeze({ numerator: 1, denominator: base }) });
-  }
-
-  function renderCanvasLeaf(nodeId, node, frame, density, signal, resolvedInputs) {
+  function renderCanvasLeaf(nodeId, node, pf, density, signal, resolvedInputs) {
     const leaf = rendersById.get(nodeId);
     const cached = canvasTextures.get(nodeId);
     if (leaf && leaf.state === 'failed') {
@@ -2603,20 +2580,20 @@ function createPictureCompositor(canvas, epoch = 0) {
       ph = Math.max(1, Math.floor(ph * k));
     }
     const effectiveDensity = pw / refW;
-    const df = Math.max(0, Math.min(Math.max(0, state.frameCount - 1), Math.round(frame)));
+    const df = nearestSlot(pf);
     const dt = state.frameRate.denominator / state.frameRate.numerator;
     const baseTime = leaf.sourceTimes?.[df] ?? {
       ticks: String(BigInt(programmeFrameAt(df)) * BigInt(state.frameRate.denominator)),
       timeBase: { numerator: 1, denominator: state.frameRate.numerator },
     };
-    const rawTime = Math.abs(frame - df) > 1e-6
-      ? exactTimeFromSeconds(Math.max(0, seconds(baseTime) + (frame - df) * dt))
+    const deltaFrames = pf - programmeFrameAt(df);
+    const rawTime = Math.abs(deltaFrames) > 1e-6
+      ? exactTimeFromSeconds(Math.max(0, seconds(baseTime) + deltaFrames * dt))
       : baseTime;
     const tSec = seconds(rawTime);
     const timeKey = rawTime.ticks + '/' + rawTime.timeBase.numerator + '/' + rawTime.timeBase.denominator;
     const temporal = leaf.temporal ?? node.temporal ?? { mode: 'pure' };
     const hasLiveInputs = Boolean(resolvedInputs && resolvedInputs.size > 0);
-    const pf = programmeFrameAt(df) + (frame - df);
     const hasAnimParams = Boolean(leaf.animatedParams && Object.keys(leaf.animatedParams).length > 0);
     const cacheKey = (hasAnimParams ? ('pf=' + pf.toFixed(4) + '|') : '') + timeKey + '|' + pw + 'x' + ph;
     if (!hasLiveInputs && cached && cached.key === cacheKey && (
@@ -3098,28 +3075,7 @@ struct HypitBuiltins {
         const indexInPlans = node.controls?.[name];
         const values = indexInPlans === undefined ? undefined : controlPlans[indexInPlans];
         if (values === undefined) throw new Error('Undeclared Control ' + name);
-        if (sampleIndices === null) {
-          const clamped = Math.max(0, Math.min(values.length - 1, frame));
-          const f0 = Math.floor(clamped);
-          const f1 = Math.min(values.length - 1, Math.ceil(clamped));
-          const v0 = values[f0];
-          const v1 = values[f1];
-          if (f0 === f1 || !v0 || !v1) return v0 ?? undefined;
-          const frac = clamped - f0;
-          const s0 = seconds(v0), s1 = seconds(v1);
-          return exactTimeFromSeconds(s0 + (s1 - s0) * frac);
-        }
-        const f0 = Math.floor(frame), f1 = Math.ceil(frame);
-        const i0 = sampleIndices.get(f0);
-        if (i0 === undefined) return undefined;
-        const v0 = values[i0];
-        if (f0 === f1 || !v0) return v0 ?? undefined;
-        const i1 = sampleIndices.get(f1);
-        const v1 = i1 === undefined ? undefined : values[i1];
-        if (!v1) return v0;
-        const frac = frame - f0;
-        const s0 = seconds(v0), s1 = seconds(v1);
-        return exactTimeFromSeconds(s0 + (s1 - s0) * frac);
+        return sampleControlPlanValue(values, frame);
       },
     });
     const factory = new Function('data', 'context', script);
@@ -3371,8 +3327,9 @@ struct HypitBuiltins {
     } else {
       weights = new Array(count).fill(1 / count);
     }
+    const maxFrame = Math.max(0, (state.document.outputFrameCount ?? state.frameCount) - 1);
     return offsets.map((off, i) => ({
-      sampleFrame: Math.max(0, Math.min(state.frameCount - 1, centerFrame + off)),
+      sampleFrame: Math.max(0, Math.min(maxFrame, centerFrame + off)),
       weight: weights[i],
     }));
   }
@@ -3424,14 +3381,10 @@ struct HypitBuiltins {
     const frameToken = typeof getHicFrameToken === 'function' ? getHicFrameToken() : 0;
     const frameHtmlLeafSurfaces = new Map();
 
-    const pFrameAt = f => {
-      if (outputFrames === null) return f;
-      const clamped = Math.max(0, Math.min(outputFrames.length - 1, f));
-      const f0 = Math.floor(clamped), f1 = Math.min(outputFrames.length - 1, Math.ceil(clamped));
-      return f0 === f1 ? outputFrames[f0] : outputFrames[f0] + (outputFrames[f1] - outputFrames[f0]) * (clamped - f0);
-    };
-    const nearestDiscrete = f => Math.max(0, Math.min(state.frameCount - 1, Math.round(f)));
-    const timeSecAt = f => pFrameAt(f) * state.frameRate.denominator / state.frameRate.numerator;
+    const rootPf = outputFrames === null ? frame : outputFrames[frame];
+    const pFrameAt = f => f;
+    const nearestDiscrete = f => nearestSlot(f);
+    const timeSecAt = f => f * state.frameRate.denominator / state.frameRate.numerator;
     const evalCache = new Map();
     const supportCache = new Map();
     const dagCountsByFrame = new Map();
@@ -3489,8 +3442,8 @@ struct HypitBuiltins {
       dagSurfaceCache.clear();
     }
 
-    function evalDynamic(nodeId, node, f = frame) {
-      const cacheKey = f === frame ? nodeId : nodeId + '@' + f;
+    function evalDynamic(nodeId, node, f = rootPf) {
+      const cacheKey = f === rootPf ? nodeId : nodeId + '@' + f;
       if (evalCache.has(cacheKey)) return evalCache.get(cacheKey);
       const pf = pFrameAt(f);
       node.__currentFrame = pf;
@@ -3503,7 +3456,8 @@ struct HypitBuiltins {
         const df = nearestDiscrete(f);
         const sourceTime = node.sourceTimes?.[df];
         const bound = evalUniformBindings(node, pf);
-        const dyn = fn ? fn(sourceTime !== undefined ? exactTimeFromSeconds(seconds(sourceTime) + (f - df) * state.frameRate.denominator / state.frameRate.numerator) : pf, rootDensity) : {};
+        const deltaFrames = pf - programmeFrameAt(df);
+        const dyn = fn ? fn(sourceTime !== undefined ? exactTimeFromSeconds(Math.max(0, seconds(sourceTime) + deltaFrames * state.frameRate.denominator / state.frameRate.numerator)) : pf, rootDensity) : {};
         result = {
           uniforms: { ...(node.uniforms ?? {}), ...(bound ?? {}), ...(dyn?.uniforms ?? {}) },
           spatial: dyn?.spatial ?? (node.spatial && node.spatial !== 'render' ? node.spatial : undefined),
@@ -3519,9 +3473,9 @@ struct HypitBuiltins {
       return result;
     }
 
-    function nodeSupport(nodeId, f = frame) {
+    function nodeSupport(nodeId, f = rootPf) {
       const unwrapped = liveUnwrapped.has(nodeId);
-      const cacheKey = (unwrapped ? '~' : '') + (f === frame ? nodeId : nodeId + '@' + f);
+      const cacheKey = (unwrapped ? '~' : '') + (f === rootPf ? nodeId : nodeId + '@' + f);
       if (supportCache.has(cacheKey)) return supportCache.get(cacheKey);
       const node = comp.nodes[nodeId];
       const df = nearestDiscrete(f);
@@ -3656,7 +3610,7 @@ struct HypitBuiltins {
       return { region: { x, y, width: w / d, height: h / d }, width: w, height: h };
     }
 
-    async function evalToSurface(nodeId, density, requestedRegion, f = frame, bypassShared = false) {
+    async function evalToSurface(nodeId, density, requestedRegion, f = rootPf, bypassShared = false) {
       signal?.throwIfAborted();
       const node = comp.nodes[nodeId];
       const df = nearestDiscrete(f);
@@ -4052,7 +4006,8 @@ struct HypitBuiltins {
         const pf = pFrameAt(f);
         const tSec = timeSecAt(f);
         const sourceTime = node.sourceTimes?.[df];
-        const sourceTimeSec = sourceTime !== undefined ? (seconds(sourceTime) + (f - df) * state.frameRate.denominator / state.frameRate.numerator) : tSec;
+        const deltaFrames = pf - programmeFrameAt(df);
+        const sourceTimeSec = sourceTime !== undefined ? Math.max(0, seconds(sourceTime) + deltaFrames * state.frameRate.denominator / state.frameRate.numerator) : tSec;
 
         const qFull = quantizeRegion(currentRegion, density);
         const buffers = new Map();
@@ -4128,7 +4083,7 @@ struct HypitBuiltins {
       }
     }
 
-    async function renderIntoTarget(nodeId, targetTex, targetView, targetFmt, targetRegion, targetW, targetH, worldMatrix, opacity, clipRect, density, f = frame, bypassShared = false) {
+    async function renderIntoTarget(nodeId, targetTex, targetView, targetFmt, targetRegion, targetW, targetH, worldMatrix, opacity, clipRect, density, f = rootPf, bypassShared = false) {
       signal?.throwIfAborted();
       const node = comp.nodes[nodeId];
       const df = nearestDiscrete(f);
@@ -4579,7 +4534,7 @@ struct HypitBuiltins {
           collect(node.input, sup, mat4Identity(), 1, null, curDensity, f);
         }
       };
-      collect(rootId, targetRegion, mat4Identity(), 1, null, density, frame);
+      collect(rootId, targetRegion, mat4Identity(), 1, null, density, rootPf);
       if (pending.size === 0) return;
       const entries = [...pending.entries()];
       if (canUseHtmlInCanvas) {

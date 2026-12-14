@@ -278,6 +278,109 @@ function refreshPicture(template: PictureTemplate, graph: CompilationGraph): Pic
   return { ...template, graph, elements, input };
 }
 
+/** Compute the minimal sorted frame set needed to evaluate temporal (motion blur) neighborhoods for `frames`. */
+export function expandTemporalSupportFrames(
+  program: CompilationGraph,
+  frameRate: HtmlFrameRate,
+  frames: readonly number[],
+  range?: TemporalRange,
+): readonly number[] {
+  if (frames.length === 0 || program.picture === undefined) return frames;
+  const totalFrames = exactTemporalFrameCount(
+    range === undefined ? program.domain.duration : subtractExactTemporalValues(range.end, range.start),
+    frameRate,
+  );
+  if (!Number.isSafeInteger(totalFrames) || totalFrames <= 0) return frames;
+
+  const visitGraph = (graphProgram: CompilationGraph): { readonly back: number; readonly fwd: number } => {
+    const graph = graphProgram.picture;
+    if (graph === undefined) return { back: 0, fwd: 0 };
+    const memo = new Map<string, { readonly back: number; readonly fwd: number }>();
+    const visitNode = (nodeId: string): { readonly back: number; readonly fwd: number } => {
+      const cached = memo.get(nodeId);
+      if (cached !== undefined) return cached;
+      // Cycle guard in case of malformed graph.
+      memo.set(nodeId, { back: 0, fwd: 0 });
+      const node = graph.nodes[nodeId];
+      if (node === undefined) return { back: 0, fwd: 0 };
+      let back = 0;
+      let fwd = 0;
+      const merge = (child: { readonly back: number; readonly fwd: number }) => {
+        if (child.back > back) back = child.back;
+        if (child.fwd > fwd) fwd = child.fwd;
+      };
+      switch (node.kind) {
+        case "temporal": {
+          const inner = visitNode(node.input);
+          const shutter = Math.max(0, node.temporal.shutter);
+          const anchor = node.temporal.anchor ?? "centered";
+          const addBack = anchor === "trailing" ? shutter : anchor === "leading" ? 0 : shutter / 2;
+          const addFwd = anchor === "leading" ? shutter : anchor === "trailing" ? 0 : shutter / 2;
+          back = inner.back + addBack;
+          fwd = inner.fwd + addFwd;
+          break;
+        }
+        case "composition":
+          merge(visitGraph(node.child));
+          break;
+        case "use":
+        case "transparent":
+          break;
+        case "over":
+          for (const input of node.inputs) merge(visitNode(input));
+          break;
+        case "alpha-mask":
+          merge(visitNode(node.content));
+          merge(visitNode(node.matte));
+          break;
+        case "alpha-mix":
+          merge(visitNode(node.input));
+          merge(visitNode(node.effect));
+          merge(visitNode(node.matte));
+          break;
+        case "dissolve":
+          merge(visitNode(node.outgoing));
+          merge(visitNode(node.incoming));
+          break;
+        case "shader":
+        case "canvas":
+          for (const input of Object.values(node.inputs)) merge(visitNode(input));
+          break;
+        case "restrict":
+        case "composite":
+        case "crop":
+        case "remap":
+        case "gaussian-blur":
+        case "drop-shadow":
+        case "border":
+        case "rgb-transfer":
+        case "spatial":
+          merge(visitNode(node.input));
+          break;
+        case "path-mask":
+          break;
+      }
+      const result = { back, fwd };
+      memo.set(nodeId, result);
+      return result;
+    };
+    return visitNode(graph.root);
+  };
+
+  const radius = visitGraph(program);
+  const padBack = Math.ceil(radius.back);
+  const padFwd = Math.ceil(radius.fwd);
+  if (padBack === 0 && padFwd === 0) return frames;
+
+  const expanded = new Set<number>();
+  for (const frame of frames) {
+    const start = Math.max(0, frame - padBack);
+    const end = Math.min(totalFrames - 1, frame + padFwd);
+    for (let f = start; f <= end; f += 1) expanded.add(f);
+  }
+  return [...expanded].sort((a, b) => a - b);
+}
+
 export function compilePicture(
   program: CompilationGraph,
   output: { readonly frameRate: HtmlFrameRate; readonly canvas: HtmlCanvas;
