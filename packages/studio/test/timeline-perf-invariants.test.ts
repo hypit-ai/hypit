@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
+  computeHorizontalScrollbarGeometry,
   readHorizontalMaxScrollLeft,
   readHorizontalScrollLeft,
   registerTimelineCamera,
@@ -150,6 +151,57 @@ describe("TimelineCamera virtual horizontal camera & regression invariants", () 
     assert.ok(timelineSrc.includes("<TimelineHorizontalScrollbar"), "Timeline must mount virtual horizontal scrollbar");
     assert.ok(timelineSrc.includes("<TimelineZoomControls"), "Timeline must mount isolated toolbar zoom controls");
     assert.ok(cssSrc.includes("overflow-x: hidden; overflow-y: auto;"), "Timeline scroller must use native vertical scroll + virtual horizontal camera");
+    assert.equal(
+      cssSrc.includes('.nle-h-scrollbar[data-hidden="true"] { display: none; }'),
+      false,
+      "Horizontal scrollbar must use visibility: hidden (never display: none) so clientWidth / ResizeObserver never deadlock at 0",
+    );
+    assert.ok(
+      cssSrc.includes('.nle-h-scrollbar[data-hidden="true"] { visibility: hidden; pointer-events: none; }'),
+      "Horizontal scrollbar hidden state must preserve layout geometry",
+    );
+  });
+
+  it("computes horizontal scrollbar visibility and thumb geometry without deadlocking when measured width is 0", () => {
+    const cam = new TimelineCamera({
+      zoom: 60,
+      scrollLeft: 0,
+      viewportWidth: 1000,
+      viewportHeight: 300,
+      lastClipEnd: 9000,
+      fps: 30,
+    });
+
+    // Even before first layout paint (measuredTrackWidth === 0), scrollbar must report visible when maxScrollLeft > 0
+    const initial = computeHorizontalScrollbarGeometry(cam.getSnapshot(), 0);
+    assert.equal(initial.visible, true);
+    assert.ok(initial.thumbW >= 28 && initial.thumbW < 1000, `unexpected thumbW=${initial.thumbW}`);
+    assert.equal(initial.thumbX, 2);
+
+    // At half scroll with measured track width 990
+    const halfScroll = cam.getMaxScrollLeft() / 2;
+    cam.setScrollLeft(halfScroll, true);
+    const mid = computeHorizontalScrollbarGeometry(cam.getSnapshot(), 990);
+    assert.equal(mid.visible, true);
+    assert.ok(Math.abs(mid.thumbX - (2 + mid.maxTrackTravel / 2)) < 0.5);
+
+    // At max scroll, thumb sits flush at right end
+    cam.setScrollLeft(cam.getMaxScrollLeft(), true);
+    const end = computeHorizontalScrollbarGeometry(cam.getSnapshot(), 990);
+    assert.equal(end.visible, true);
+    assert.ok(Math.abs(end.thumbX - (2 + end.maxTrackTravel)) < 0.5);
+
+    // When fitted so timeline fits viewport (maxScrollLeft <= 0.5), scrollbar hides cleanly
+    const shortCam = new TimelineCamera({
+      zoom: 2,
+      scrollLeft: 0,
+      viewportWidth: 1000,
+      viewportHeight: 300,
+      lastClipEnd: 300,
+      fps: 30,
+    });
+    const hidden = computeHorizontalScrollbarGeometry(shortCam.getSnapshot(), 990);
+    assert.equal(hidden.visible, false);
   });
 
   it("memoizes coalesced renderSegments runs and skips ctx.clip() on solid clips", () => {

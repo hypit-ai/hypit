@@ -1,13 +1,13 @@
-import { memo, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { CircleMinus, CirclePlus, Scan } from "lucide-react";
 import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import type { PlayheadClock } from "./playhead-clock.js";
-import type { TimelineCamera } from "./timeline-camera.js";
-import { timelineStartPadding } from "./timelineGeometry.js";
-
-const minThumbWidthPx = 28;
-const trackPaddingPx = 2;
+import {
+  computeHorizontalScrollbarGeometry,
+  horizontalScrollbarTrackPaddingPx as trackPaddingPx,
+  type TimelineCamera,
+} from "./timeline-camera.js";
 
 /**
  * Isolated toolbar zoom controls subscribed directly to `TimelineCamera`.
@@ -100,21 +100,10 @@ export const TimelineHorizontalScrollbar = memo(function TimelineHorizontalScrol
 
   const computeGeometry = () => {
     const trackEl = trackRef.current;
-    const snap = camera.getSnapshot();
-    const trackW = trackEl ? trackEl.clientWidth : snap.viewportWidth;
-    const totalScrollable = timelineStartPadding + snap.contentWidth;
-    const maxScroll = snap.maxScrollLeft;
-    if (trackW <= 0 || maxScroll <= 0.5 || totalScrollable <= snap.viewportWidth) {
-      return { visible: false as const, thumbW: 0, thumbX: 0, maxTrackTravel: 0, maxScroll: 0 };
-    }
-    const usableW = Math.max(1, trackW - trackPaddingPx * 2);
-    const thumbW = Math.min(usableW, Math.max(minThumbWidthPx, (snap.viewportWidth / totalScrollable) * usableW));
-    const maxTrackTravel = Math.max(1, usableW - thumbW);
-    const thumbX = trackPaddingPx + (snap.scrollLeft / maxScroll) * maxTrackTravel;
-    return { visible: true as const, thumbW, thumbX, maxTrackTravel, maxScroll };
+    return computeHorizontalScrollbarGeometry(camera.getSnapshot(), trackEl ? trackEl.clientWidth : 0);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const sync = () => {
       const trackEl = trackRef.current;
       const thumbEl = thumbRef.current;
@@ -202,7 +191,6 @@ export const TimelineHorizontalScrollbar = memo(function TimelineHorizontalScrol
     <div
       ref={trackRef}
       className="nle-h-scrollbar"
-      data-hidden="true"
       aria-hidden="true"
       onPointerDown={onTrackPointerDown}
       onPointerMove={onPointerMove}

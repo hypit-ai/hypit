@@ -996,7 +996,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       <TimelineZoomControls camera={camera} playheadClock={playheadClock}/>
       {exportControl}
     </div>
-    <div className="nle-timeline-body">
+    <div className="nle-timeline-body" style={{ "--nle-timeline-label-width": `${labelWidth}px` } as React.CSSProperties}>
     <motion.div layoutScroll data-snap={snap} data-frame-grid={frameGrid} className={`nle-timeline-scroll${tool === "cut" ? " cut-mode" : tool === "left" || tool === "right" ? " direction-mode" : ""}`} ref={scroller}
       tabIndex={-1} role="region" aria-label={t("timeline.editorAria")}
       style={{ cursor: hoverCursor === "default" ? undefined : hoverCursor }}

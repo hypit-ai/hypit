@@ -357,3 +357,36 @@ export function writeHorizontalScrollLeft(element: HTMLElement, nextLeft: number
   element.scrollLeft = nextLeft;
   return element.scrollLeft - before;
 }
+
+const minHorizontalScrollbarThumbWidthPx = 28;
+export const horizontalScrollbarTrackPaddingPx = 2;
+
+export interface HorizontalScrollbarGeometry {
+  readonly visible: boolean;
+  readonly thumbW: number;
+  readonly thumbX: number;
+  readonly maxTrackTravel: number;
+  readonly maxScroll: number;
+}
+
+/**
+ * Computes thumb width and horizontal translation for the virtual timeline scrollbar.
+ * Falls back to `snap.viewportWidth` if `measuredTrackWidth` is 0 (e.g. initial mount before paint)
+ * so the scrollbar can never deadlock in a hidden state.
+ */
+export function computeHorizontalScrollbarGeometry(
+  snap: Pick<TimelineCameraSnapshot, "viewportWidth" | "contentWidth" | "scrollLeft" | "maxScrollLeft">,
+  measuredTrackWidth: number,
+): HorizontalScrollbarGeometry {
+  const trackW = measuredTrackWidth > 0 ? measuredTrackWidth : snap.viewportWidth;
+  const totalScrollable = timelineStartPadding + snap.contentWidth;
+  const maxScroll = snap.maxScrollLeft;
+  if (trackW <= 0 || maxScroll <= 0.5 || totalScrollable <= snap.viewportWidth) {
+    return { visible: false, thumbW: 0, thumbX: 0, maxTrackTravel: 0, maxScroll: 0 };
+  }
+  const usableW = Math.max(1, trackW - horizontalScrollbarTrackPaddingPx * 2);
+  const thumbW = Math.min(usableW, Math.max(minHorizontalScrollbarThumbWidthPx, (snap.viewportWidth / totalScrollable) * usableW));
+  const maxTrackTravel = Math.max(1, usableW - thumbW);
+  const thumbX = horizontalScrollbarTrackPaddingPx + Math.max(0, Math.min(1, snap.scrollLeft / maxScroll)) * maxTrackTravel;
+  return { visible: true, thumbW, thumbX, maxTrackTravel, maxScroll };
+}
