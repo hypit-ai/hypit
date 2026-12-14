@@ -92,9 +92,10 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     }
     const pixels = input.width * input.height;
     // Main profile first for broader Windows MediaFoundation / Intel QSV / AMD AMF reliability,
-    // followed by High and Constrained Baseline profiles.
+    // followed by High and Constrained Baseline profiles. H.264 Level 4.0 Main caps MaxBR at 20 Mbps,
+    // so bitrates above 20 Mbps step up to Level 4.2 (50 Mbps Main / 62.5 Mbps High).
     const codecCandidates = pixels <= 1920 * 1080
-      ? (input.fps <= 30.5
+      ? (input.fps <= 30.5 && input.bitrate <= 20_000_000
         ? ["avc1.4d4028", "avc1.640028", "avc1.42e028", "avc1.64002a", "avc1.640032"]
         : ["avc1.4d402a", "avc1.64002a", "avc1.42e02a", "avc1.640032", "avc1.640034"])
       : ["avc1.4d4033", "avc1.640033", "avc1.640034", "avc1.42e033"];
