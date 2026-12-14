@@ -87,8 +87,85 @@ export function trackHasRoom(
     || start >= clip.startFrame + clip.durationFrames);
 }
 
+export type TimelineTrackLayoutRow = {
+  readonly track: NleTimelineSceneTrack;
+  readonly top: number;
+  readonly bottom: number;
+};
+
+export type TimelineDropTarget =
+  | { readonly kind: "track"; readonly track: string }
+  | { readonly kind: "gap"; readonly before?: string };
+
+export type ResolvedTimelineDropTarget = {
+  readonly target: TimelineDropTarget;
+  readonly track?: NleTimelineSceneTrack | undefined;
+  readonly source: "direct-gap" | "direct-track" | "fallback-track" | "fallback-gap";
+};
+
+export function toStudioDropDestination(target: TimelineDropTarget): NleStudioDropDestination {
+  return target.kind === "track"
+    ? { track: target.track }
+    : { gap: true, ...(target.before === undefined ? {} : { before: target.before }) };
+}
+
+function zoneGapRange(
+  layoutTracks: readonly TimelineTrackLayoutRow[],
+  allowedKinds: readonly NleTimelineSceneTrack["kind"][],
+): readonly [number, number] {
+  const allowsPicture = allowedKinds.includes("picture");
+  const allowsAudio = allowedKinds.includes("audio");
+  const split = layoutTracks.filter(row => row.track.kind === "picture").length;
+  if (allowsPicture && allowsAudio) return [0, layoutTracks.length];
+  if (allowsPicture) return [0, split];
+  if (allowsAudio) return [split, layoutTracks.length];
+  return [0, layoutTracks.length];
+}
+
+function gapTargetAtIndex(
+  layoutTracks: readonly TimelineTrackLayoutRow[],
+  rawIndex: number,
+  allowedKinds: readonly NleTimelineSceneTrack["kind"][],
+): Extract<TimelineDropTarget, { readonly kind: "gap" }> {
+  const [min, max] = zoneGapRange(layoutTracks, allowedKinds);
+  const clamped = Math.max(min, Math.min(max, rawIndex));
+  const before = layoutTracks[clamped]?.track.id;
+  return before === undefined ? { kind: "gap" } : { kind: "gap", before };
+}
+
+function clampGapToZone(
+  layoutTracks: readonly TimelineTrackLayoutRow[],
+  gap: { readonly before?: string | undefined },
+  allowedKinds: readonly NleTimelineSceneTrack["kind"][],
+): Extract<TimelineDropTarget, { readonly kind: "gap" }> {
+  const rawIndex = gap.before === undefined
+    ? layoutTracks.length
+    : layoutTracks.findIndex(row => row.track.id === gap.before);
+  return gapTargetAtIndex(layoutTracks, rawIndex < 0 ? layoutTracks.length : rawIndex, allowedKinds);
+}
+
+/**
+ * Single-owner zone-clamped track-insertion boundary resolver.
+ * Maps pointer content Y to the nearest track boundary inside the allowed picture/audio zone(s).
+ */
+export function resolveNearestZoneGap(
+  layoutTracks: readonly TimelineTrackLayoutRow[],
+  pointerContentY: number,
+  allowedKinds: readonly NleTimelineSceneTrack["kind"][],
+): Extract<TimelineDropTarget, { readonly kind: "gap" }> {
+  let rawIndex = layoutTracks.length;
+  for (let index = 0; index < layoutTracks.length; index += 1) {
+    const row = layoutTracks[index]!;
+    if (pointerContentY < (row.top + row.bottom) / 2) {
+      rawIndex = index;
+      break;
+    }
+  }
+  return gapTargetAtIndex(layoutTracks, rawIndex, allowedKinds);
+}
+
 export function findNearestAvailableTrack(
-  layoutTracks: readonly { readonly track: NleTimelineSceneTrack; readonly top: number; readonly bottom: number }[],
+  layoutTracks: readonly TimelineTrackLayoutRow[],
   pointerContentY: number,
   isCompatible: (track: NleTimelineSceneTrack) => boolean,
   hasRoom: (track: NleTimelineSceneTrack) => boolean,
@@ -111,6 +188,74 @@ export function findNearestAvailableTrack(
     }
   }
   return best;
+}
+
+/**
+ * Single-owner timeline drop target resolver shared by Bin/Catalog drags and existing timeline clip drags.
+ *
+ * Precedence:
+ * 1. Direct gap -> clamped to allowed picture/audio zone(s).
+ * 2. Direct compatible track -> accepted if unlocked; blocked (`undefined`) if locked.
+ * 3. Incompatible track or empty row (when `allowFallback` is true):
+ *    a. Nearest unlocked compatible track with room (`fallback-track`).
+ *    b. Otherwise (0 compatible tracks exist, or none have room) -> nearest zone-clamped gap (`fallback-gap`)
+ *       so a new track is inserted at the drop position.
+ */
+export function resolveTimelineDropTarget(input: {
+  readonly layoutTracks: readonly TimelineTrackLayoutRow[];
+  readonly pointerContentY: number;
+  readonly allowedKinds: readonly NleTimelineSceneTrack["kind"][];
+  readonly directTrack: NleTimelineSceneTrack | undefined;
+  readonly directGap: { readonly before?: string | undefined } | undefined;
+  readonly isCompatible: (track: NleTimelineSceneTrack) => boolean;
+  readonly hasRoom: (track: NleTimelineSceneTrack) => boolean;
+  readonly allowDirectGap?: boolean;
+  readonly allowFallback?: boolean;
+}): ResolvedTimelineDropTarget | undefined {
+  const {
+    layoutTracks,
+    pointerContentY,
+    allowedKinds,
+    directTrack,
+    directGap,
+    isCompatible,
+    hasRoom,
+    allowDirectGap = true,
+    allowFallback = true,
+  } = input;
+
+  if (directGap !== undefined) {
+    if (!allowDirectGap) return undefined;
+    return {
+      target: clampGapToZone(layoutTracks, directGap, allowedKinds),
+      source: "direct-gap",
+    };
+  }
+
+  if (directTrack !== undefined && isCompatible(directTrack)) {
+    if (directTrack.locked) return undefined;
+    return {
+      target: { kind: "track", track: directTrack.id },
+      track: directTrack,
+      source: "direct-track",
+    };
+  }
+
+  if (!allowFallback) return undefined;
+
+  const fallbackTrack = findNearestAvailableTrack(layoutTracks, pointerContentY, isCompatible, hasRoom);
+  if (fallbackTrack !== undefined) {
+    return {
+      target: { kind: "track", track: fallbackTrack.id },
+      track: fallbackTrack,
+      source: "fallback-track",
+    };
+  }
+
+  return {
+    target: resolveNearestZoneGap(layoutTracks, pointerContentY, allowedKinds),
+    source: "fallback-gap",
+  };
 }
 
 export function revealTrackScrollTop(

@@ -6,7 +6,7 @@ import type { NleTimelineScene, NleTimelineSceneTrack } from "@hypit/nle/surface
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import { catalogDragId, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
-import { findNearestAvailableTrack, matchesTimelineTrackRole, scrollTrackIntoView, trackHasRoom, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
+import { matchesTimelineTrackRole, resolveNearestZoneGap, resolveTimelineDropTarget, scrollTrackIntoView, toStudioDropDestination, trackHasRoom, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
 import { labelWidth, readTimelineLayout, rowSize, rulerHeight, snapTimelineEdges, timelineFrameAt, timelineOrigin, timelineSnapBoundaries,
   type TimelineSnap } from "./timelineGeometry.js";
 import { readHorizontalScrollLeft, readTimelineCamera } from "./timeline-camera.js";
@@ -118,17 +118,10 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
       const isRoleCompatible = (candidate: NleTimelineSceneTrack) =>
         matchesTimelineTrackRole(candidate, medium, destinationRole, placement === undefined && medium === "picture")
         || (asset?.kind === "audiovisual" && matchesTimelineTrackRole(candidate, "audio", "audio", false));
-      const track = scene.tracks.find(candidate => candidate.id === location.track);
-      const before = location.gap?.before;
-      const directTarget = location.gap !== undefined
-        ? { gap: true as const, ...(before === undefined ? {} : { before }) }
-        : track !== undefined && !track.locked && isRoleCompatible(track)
-          ? { track: track.id } : undefined;
-      const canFallbackToNearest = directTarget === undefined
-        && location.gap === undefined
-        && !incompatibleItemEffect
-        && asset?.kind !== "lut"
-        && (track === undefined || !isRoleCompatible(track));
+      const allowedKinds: readonly NleTimelineSceneTrack["kind"][] =
+        asset?.kind === "audiovisual" ? ["picture", "audio"] : [medium];
+      const pointerContentY = Math.max(rulerHeight, pointer.y - bounds.top) + liveViewport.top;
+      const directTrack = scene.tracks.find(candidate => candidate.id === location.track);
       const raw = Math.max(0, frameAtPointer);
       const snapEnabled = scroller.dataset.snap === "true" && !pointer.alt;
       const frameGridEnabled = scroller.dataset.frameGrid !== "false";
@@ -141,44 +134,41 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
         ? studioGridPosition(raw, scene.editRate, frameGridEnabled)
         : snapped.frame - (snapped.movingEdge === 1 ? duration : 0);
 
-      let target = directTarget;
-      let resolvedTrack = track;
-      let nextSnap: TimelineSnap | undefined;
+      const tentativeAt = frameFromSnap(computeSnap(heldSnap));
+      let resolved = resolveTimelineDropTarget({
+        layoutTracks: layout.tracks,
+        pointerContentY,
+        allowedKinds,
+        directTrack,
+        directGap: location.gap,
+        isCompatible: isRoleCompatible,
+        hasRoom: candidate => trackHasRoom(candidate, tentativeAt, duration),
+        allowFallback: !incompatibleItemEffect && asset?.kind !== "lut",
+      });
 
-      if (directTarget !== undefined) {
-        const key = "track" in directTarget ? `track:${directTarget.track}` : `gap:${directTarget.before ?? ""}`;
+      let nextSnap: TimelineSnap | undefined;
+      if (resolved !== undefined) {
+        const key = resolved.target.kind === "track"
+          ? `track:${resolved.target.track}`
+          : `gap:${resolved.target.before ?? ""}`;
         if (key !== snapDestination) heldSnap = undefined;
         snapDestination = key;
         nextSnap = computeSnap(heldSnap);
-      } else if (canFallbackToNearest) {
-        const pointerContentY = Math.max(rulerHeight, pointer.y - bounds.top) + liveViewport.top;
-        const tentativeAt = frameFromSnap(computeSnap(heldSnap));
-        const fallback = findNearestAvailableTrack(
-          layout.tracks,
-          pointerContentY,
-          isRoleCompatible,
-          candidate => trackHasRoom(candidate, tentativeAt, duration),
-        );
-        if (fallback !== undefined) {
-          const key = `track:${fallback.id}`;
-          if (key !== snapDestination) heldSnap = undefined;
-          snapDestination = key;
+        if (resolved.source === "fallback-track" && resolved.track !== undefined
+          && !trackHasRoom(resolved.track, frameFromSnap(nextSnap), duration)) {
+          const gapTarget = resolveNearestZoneGap(layout.tracks, pointerContentY, allowedKinds);
+          resolved = { target: gapTarget, source: "fallback-gap" };
+          const gapKey = `gap:${gapTarget.before ?? ""}`;
+          if (gapKey !== snapDestination) heldSnap = undefined;
+          snapDestination = gapKey;
           nextSnap = computeSnap(heldSnap);
-          const finalAt = frameFromSnap(nextSnap);
-          if (trackHasRoom(fallback, finalAt, duration)) {
-            target = { track: fallback.id };
-            resolvedTrack = fallback;
-          } else {
-            nextSnap = undefined;
-            snapDestination = undefined;
-          }
-        } else {
-          snapDestination = undefined;
         }
       } else {
         snapDestination = undefined;
       }
       heldSnap = nextSnap;
+      const target = resolved === undefined ? undefined : toStudioDropDestination(resolved.target);
+      const resolvedTrack = resolved?.track;
       const at = frameFromSnap(heldSnap);
       const time = heldSnap === undefined ? studioPositionTime(at, scene.editRate)
         : heldSnap.movingEdge === 0 ? editTime(heldSnap.frame)
