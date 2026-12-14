@@ -4,7 +4,9 @@ import { access, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { HtmlRasterRequest } from "@hypit/picture-program";
-import type { HtmlVideoEncoder, HtmlVideoFormat } from "@hypit/picture-program/video";
+import { computeH264TargetBitrate, type HtmlVideoEncoder, type HtmlVideoFormat } from "@hypit/picture-program/video";
+
+export { computeH264TargetBitrate };
 
 const execFileAsync = promisify(execFile);
 
@@ -21,11 +23,6 @@ export type ProbedVideoEncoder = {
 
 const h264Crf: Record<HtmlRasterRequest["quality"], number> = { draft: 28, standard: 23, high: 18 };
 const hardwareCq: Record<HtmlRasterRequest["quality"], number> = { draft: 26, standard: 21, high: 17 };
-const hardwareBitrate1080p30: Record<HtmlRasterRequest["quality"], number> = {
-  draft: 6_000_000,
-  standard: 14_000_000,
-  high: 26_000_000,
-};
 
 async function isExecutableFile(path: string): Promise<boolean> {
   try {
@@ -173,17 +170,6 @@ export type BuiltH264EncoderArgs = {
   readonly inputArgs: readonly string[];
   readonly outputArgs: readonly string[];
 };
-
-/** Compute resolution- and frame-rate-scaled H.264 target bitrate in bits/sec. */
-export function computeH264TargetBitrate(
-  quality: HtmlRasterRequest["quality"],
-  width: number,
-  height: number,
-  fps: number,
-): number {
-  const scaleFactor = Math.max(0.25, (width * height) / (1920 * 1080) * (Math.max(1, fps) / 30));
-  return Math.max(1_500_000, Math.min(100_000_000, Math.round(hardwareBitrate1080p30[quality] * scaleFactor)));
-}
 
 /** Build color-accurate BT.709 limited-range FFmpeg encoding arguments for any probed H.264 encoder. */
 export function buildLocalH264EncoderArgs(input: {

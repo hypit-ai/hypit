@@ -1,6 +1,6 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
-import type { HtmlVideoDeliveryProfile } from "@hypit/picture-program/video";
+import { computeH264TargetBitrate, type HtmlVideoDeliveryProfile } from "@hypit/picture-program/video";
 import { assertProjectRelativePath } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import { ArrowUpFromLine, Check, CircleAlert, Link2, Unlink2 } from "lucide-react";
@@ -13,10 +13,10 @@ import { nleT, useNleT, type NleMessageKey } from "./i18n.js";
 
 type ExportQuality = HtmlVideoDeliveryProfile["picture"]["quality"];
 
-const bitrateTiers: readonly { readonly value: ExportQuality; readonly labelKey: NleMessageKey; readonly mbps1080p30: number }[] = [
-  { value: "draft", labelKey: "export.quality.draft", mbps1080p30: 6 },
-  { value: "standard", labelKey: "export.quality.standard", mbps1080p30: 14 },
-  { value: "high", labelKey: "export.quality.high", mbps1080p30: 26 },
+const bitrateTiers: readonly { readonly value: ExportQuality; readonly labelKey: NleMessageKey }[] = [
+  { value: "draft", labelKey: "export.quality.draft" },
+  { value: "standard", labelKey: "export.quality.standard" },
+  { value: "high", labelKey: "export.quality.high" },
 ];
 
 const resolutionShortEdges = [
@@ -90,12 +90,6 @@ function formatDuration(seconds: number): string {
   return h > 0
     ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
     : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-function computeVideoBitrateBps(quality: ExportQuality, width: number, height: number, fps: number): number {
-  const tier = bitrateTiers.find(entry => entry.value === quality) ?? bitrateTiers[1]!;
-  const scaleFactor = Math.max(0.25, ((width * height) / (1920 * 1080)) * (Math.max(1, fps) / 30));
-  return Math.max(1_500_000, Math.min(100_000_000, Math.round(tier.mbps1080p30 * 1_000_000 * scaleFactor)));
 }
 
 function formatMbps(bps: number): string {
@@ -191,7 +185,7 @@ export function ExportVideo({
   const editRate = session.timeline.scene.editRate;
   const durationSec = session.timeline.scene.programmeEndFrame * (editRate.denominator / Math.max(1, editRate.numerator));
 
-  const videoBps = computeVideoBitrateBps(quality, width, height, fps);
+  const videoBps = computeH264TargetBitrate(quality, width, height, fps);
   const estimatedBytes = Math.round(((videoBps + 192_000) / 8) * Math.max(0, durationSec));
 
   const activeStem = stemDraft ?? defaultExportStem(session.project.name);
@@ -214,7 +208,7 @@ export function ExportVideo({
   const bitrateOptions = bitrateTiers.map(tier => ({
     value: tier.value,
     label: t(tier.labelKey),
-    hint: formatMbps(computeVideoBitrateBps(tier.value, width, height, fps)),
+    hint: formatMbps(computeH264TargetBitrate(tier.value, width, height, fps)),
   }));
 
   const clearCompleted = () => {
