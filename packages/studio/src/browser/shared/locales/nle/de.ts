@@ -503,7 +503,7 @@ const de: NleMessages = {
   "review.title": "Kommentare",
   "review.openBadge": "{count} offen",
   "review.copyPrompt": "Prompt kopieren",
-  "review.agentPrompt": "Bitte lies die Kommentarliste unter {path} und bearbeite alle offenen (resolved: false) Kommentare und Bildmarkierungen für die Komposition \"{composition}\". Markiere jeden erledigten Punkt anschließend in {path} mit \"resolved\": true als abgeschlossen.",
+  "review.agentPrompt": "Führe `{listCommand}` aus, um alle offenen Kommentare und Bildmarkierungen für die Komposition \"{composition}\" abzurufen, und bearbeite jeden Punkt. Markiere jeden erledigten Punkt anschließend mit `{resolveCommand}` als erledigt.",
   "review.copied": "Kopiert",
   "review.filter.all": "Alle",
   "review.filter.open": "Offen",

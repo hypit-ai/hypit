@@ -503,7 +503,7 @@ const pt: NleMessages = {
   "review.title": "Comentários",
   "review.openBadge": "{count} abertos",
   "review.copyPrompt": "Copiar prompt",
-  "review.agentPrompt": "Leia o arquivo de comentários em {path} e resolva todos os comentários pendentes (resolved: false) e anotações da composição \"{composition}\". Ao concluir cada item, marque-o como resolvido definindo \"resolved\": true em {path}.",
+  "review.agentPrompt": "Execute `{listCommand}` para listar todos os comentários pendentes e anotações da composição \"{composition}\" e resolva cada item. Ao concluir cada item, execute `{resolveCommand}` para marcá-lo como resolvido.",
   "review.copied": "Copiado",
   "review.filter.all": "Todos",
   "review.filter.open": "Abertos",
