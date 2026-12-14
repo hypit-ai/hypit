@@ -32,10 +32,12 @@ import {
 import {
   buildLocalH264EncoderArgs,
   buildLocalVideoFormatEncoderArgs,
-  computeH264TargetBitrate,
   probeLocalVideoEncoder,
   type GpuRendererInfo,
 } from "./hardware.js";
+import { encodeWebCodecsH264Chunk, remuxAnnexBToMp4 } from "./webcodecs-chunk.js";
+
+export { remuxAnnexBToMp4 };
 import { openLiveStage } from "./live-stage.js";
 import { OrderedFrameSink } from "./ordered-frame-sink.js";
 import { PreviewSourceCache } from "./preview-sources.js";
@@ -51,79 +53,6 @@ import type {
 } from "./types.js";
 
 const execFileAsync = promisify(execFile);
-
-/**
- * Losslessly mux a raw Annex-B H.264 stream from WebCodecs into a faststart MP4 container
- * with exact rational CFR timestamps and VUI tags matching the encoder's observed colorimetry
- * (~20-50ms, zero re-encoding).
- */
-export async function remuxAnnexBToMp4(input: {
-  readonly h264Path: string;
-  readonly audioPath?: string;
-  readonly destination: string;
-  readonly frameRate: { readonly numerator: number; readonly denominator: number };
-  readonly colorimetry?: PictureOutputColorimetry;
-  readonly ffmpegPath: string;
-  readonly faststart?: boolean;
-  readonly signal?: AbortSignal;
-}): Promise<void> {
-  const { numerator, denominator } = input.frameRate;
-  const colorimetry = input.colorimetry ?? DEFAULT_PICTURE_OUTPUT_COLORIMETRY;
-  const primariesTag = "bt709";
-  const primariesCode = 1;
-  const transferTag = colorimetry.transfer === "srgb" ? "iec61966-2-1" : "bt709";
-  const transferCode = colorimetry.transfer === "srgb" ? 13 : 1;
-  const matrixTag = colorimetry.matrix === "bt601" ? "smpte170m" : "bt709";
-  const matrixCode = colorimetry.matrix === "bt601" ? 6 : 1;
-  const rangeTag = colorimetry.range === "full" ? "pc" : "tv";
-  const fullRangeFlag = colorimetry.range === "full" ? 1 : 0;
-  const faststart = input.faststart ?? true;
-  const audioArgs = input.audioPath === undefined
-    ? ["-an"]
-    : ["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac"];
-  const baseArgs = [
-    "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-    "-fflags", "+genpts",
-    "-r", `${numerator}/${denominator}`,
-    "-i", input.h264Path,
-    ...(input.audioPath === undefined ? [] : ["-i", input.audioPath]),
-    ...audioArgs,
-    "-c:v", "copy",
-    "-video_track_timescale", String(numerator),
-    "-colorspace", matrixTag,
-    "-color_primaries", primariesTag,
-    "-color_trc", transferTag,
-    "-color_range", rangeTag,
-    ...(faststart ? ["-movflags", "+faststart"] : []),
-  ];
-  const withVui = [
-    ...baseArgs,
-    "-bsf:v",
-    `h264_metadata=colour_primaries=${primariesCode}:transfer_characteristics=${transferCode}:matrix_coefficients=${matrixCode}:video_full_range_flag=${fullRangeFlag},setts=pts=N:dts=N:duration=1:time_base=${denominator}/${numerator}`,
-    input.destination,
-  ];
-  const withoutVui = [
-    ...baseArgs,
-    "-bsf:v",
-    `setts=pts=N:dts=N:duration=1:time_base=${denominator}/${numerator}`,
-    input.destination,
-  ];
-  try {
-    await execFileAsync(input.ffmpegPath, withVui, {
-      timeout: 120_000,
-      windowsHide: true,
-      ...(input.signal === undefined ? {} : { signal: input.signal }),
-    });
-  } catch (error) {
-    if (input.signal?.aborted) throw error;
-    await rm(input.destination, { force: true }).catch(() => undefined);
-    await execFileAsync(input.ffmpegPath, withoutVui, {
-      timeout: 120_000,
-      windowsHide: true,
-      ...(input.signal === undefined ? {} : { signal: input.signal }),
-    });
-  }
-}
 
 export async function openStaged(
   program: HtmlRasterRequest["program"],
@@ -341,90 +270,62 @@ async function runWebCodecsExportChunk(input: {
   const frameCount = range.endFrameExclusive - range.startFrame;
   const { width, height } = input.request.program.canvas;
   const fps = input.request.program.frameRate.numerator / input.request.program.frameRate.denominator;
-  const bitrate = computeH264TargetBitrate(input.request.quality, width, height, fps);
   const gopFrames = Math.max(1, Math.round(fps * 2));
-  const token = randomUUID();
   const keepRawH264 = input.rawH264Destination !== undefined;
-  const h264Path = input.rawH264Destination ?? join(input.staged.directory, `export-${token}.h264`);
-  const stream = input.staged.registerExportStream(token, h264Path, input.options.onProgress);
-  const tierCSpawnsBefore = input.staged.tierCSpawns?.() ?? 0;
+  const { summary, outputPath, tierCSpawns } = await encodeWebCodecsH264Chunk({
+    worker: input.worker,
+    staged: input.staged,
+    startFrame: range.startFrame,
+    endFrameExclusive: range.endFrameExclusive,
+    width,
+    height,
+    frameRate: input.request.program.frameRate,
+    quality: input.request.quality,
+    gopFrames,
+    destination: input.destination,
+    ...(input.rawH264Destination === undefined ? {} : { h264Path: input.rawH264Destination }),
+    keepRawH264,
+    ...(input.options.ffmpegPath === undefined ? {} : { ffmpegPath: input.options.ffmpegPath }),
+    ...(input.faststart === undefined ? {} : { faststart: input.faststart }),
+    ...(input.muxAudio && input.options.audioPathPromise !== undefined
+      ? { audioPathPromise: input.options.audioPathPromise } : {}),
+    ...(input.options.onAudioMuxed === undefined ? {} : { onAudioMuxed: input.options.onAudioMuxed }),
+    ...(input.options.onProgress === undefined ? {} : { onProgress: input.options.onProgress }),
+    signal: input.signal,
+  });
 
-  try {
-    const summary = await input.worker.exportWebCodecs({
-      startFrame: range.startFrame,
-      endFrameExclusive: range.endFrameExclusive,
+  const gpuInfo = input.worker.gpuInfo;
+  const timings = summary.timings === undefined
+    ? undefined
+    : {
+        ...summary.timings,
+        ...(tierCSpawns > 0 || summary.timings.tierCFrames > 0 ? { tierCSpawns } : {}),
+      };
+  const detail: HtmlVisualExecutionTelemetry = {
+    capture: "webcodecs",
+    encoder: "webcodecs",
+    codec: summary.codec,
+    hardwareEncoder: summary.hardwareEncoder,
+    ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
+    ...(timings === undefined ? {} : { timings }),
+    ...(summary.encoderFallback === undefined ? {} : { fallbackReason: summary.encoderFallback }),
+    ...(gpuInfo === undefined ? {} : {
+      gpuRenderer: gpuInfo.renderer,
+      hardwareGpu: gpuInfo.hardwareAccelerated,
+    }),
+  };
+  const information = await stat(outputPath);
+  return {
+    rendered: {
+      resource: { address: outputPath, mediaType: keepRawH264 ? "video/h264" : "video/mp4", size: information.size },
+      frameRate: structuredClone(input.request.program.frameRate),
+      frameCount,
       width,
       height,
-      fps,
-      bitrate,
-      gopFrames,
-      uploadChunkUrl: stream.uploadChunkUrl,
-      progressUrl: stream.progressUrl,
-    }, input.signal);
-    await stream.close();
-    input.signal.throwIfAborted();
-
-    if (!keepRawH264) {
-      const audioPath = input.muxAudio && input.options.audioPathPromise !== undefined
-        ? await input.options.audioPathPromise
-        : undefined;
-      input.signal.throwIfAborted();
-
-      await remuxAnnexBToMp4({
-        h264Path,
-        destination: input.destination,
-        frameRate: input.request.program.frameRate,
-        ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
-        ffmpegPath: input.options.ffmpegPath ?? "ffmpeg",
-        ...(audioPath === undefined ? {} : { audioPath }),
-        ...(input.faststart === undefined ? {} : { faststart: input.faststart }),
-        signal: input.signal,
-      });
-      if (audioPath !== undefined) input.options.onAudioMuxed?.();
-    }
-
-    const gpuInfo = input.worker.gpuInfo;
-    const tierCSpawns = Math.max(0, (input.staged.tierCSpawns?.() ?? 0) - tierCSpawnsBefore);
-    const timings = summary.timings === undefined
-      ? undefined
-      : {
-          ...summary.timings,
-          ...(tierCSpawns > 0 || summary.timings.tierCFrames > 0 ? { tierCSpawns } : {}),
-        };
-    const detail: HtmlVisualExecutionTelemetry = {
-      capture: "webcodecs",
-      encoder: "webcodecs",
-      codec: summary.codec,
-      hardwareEncoder: summary.hardwareEncoder,
-      ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
-      ...(timings === undefined ? {} : { timings }),
-      ...(summary.encoderFallback === undefined ? {} : { fallbackReason: summary.encoderFallback }),
-      ...(gpuInfo === undefined ? {} : {
-        gpuRenderer: gpuInfo.renderer,
-        hardwareGpu: gpuInfo.hardwareAccelerated,
-      }),
-    };
-    const outPath = keepRawH264 ? h264Path : input.destination;
-    const information = await stat(outPath);
-    return {
-      rendered: {
-        resource: { address: outPath, mediaType: keepRawH264 ? "video/h264" : "video/mp4", size: information.size },
-        frameRate: structuredClone(input.request.program.frameRate),
-        frameCount,
-        width,
-        height,
-      },
-      detail,
-      ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
-    };
-  } catch (error) {
-    stream.abort();
-    await rm(h264Path, { force: true }).catch(() => undefined);
-    if (!keepRawH264) await rm(input.destination, { force: true }).catch(() => undefined);
-    throw error;
-  } finally {
-    if (!keepRawH264) await rm(h264Path, { force: true }).catch(() => undefined);
-  }
+    },
+    detail,
+    ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
+  };
 }
 
 async function tryZeroCopyWebCodecsExport(input: {
