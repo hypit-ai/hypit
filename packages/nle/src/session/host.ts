@@ -1317,6 +1317,8 @@ export class NleStudioProductSession {
     if (!compositions.has(this.#editing.activeComposition)) {
       this.#editing.activeComposition = project.rootComposition;
       this.#navigation = [];
+      const segments = this.observeSegments();
+      this.#emit({ scope: "segment-cache", composition: segments.composition, segments });
     } else if (this.#navigation.some(visit => !compositions.has(visit.parent) || !compositions.has(visit.child))) {
       this.#navigation = [];
     }
@@ -2443,6 +2445,8 @@ export class NleStudioProductSession {
       if (!project.compositions.some(entry => entry.id === target)) throw new Error(`Unknown NLE Composition ${target}.`);
       this.#editing.activeComposition = target;
       this.#navigation = next;
+      const segments = this.observeSegments();
+      this.#emit({ scope: "segment-cache", composition: segments.composition, segments });
       return this.#sessionChange(operation.kind, ["timeline", "canvas", "inspector", "preview"],
         { composition: target, frame });
     };

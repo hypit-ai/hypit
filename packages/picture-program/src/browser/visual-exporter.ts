@@ -102,7 +102,6 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     readonly hardware: boolean;
     readonly strategyKey: string;
     readonly label: string;
-    readonly quantizer?: number;
   };
 
   function buildTimings(
@@ -158,8 +157,8 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     };
   }
 
-  // Strategy-scoped circuit breaker (`"${tier}:cqp"` / `"${tier}:vbr"`) so a runtime CQP failure on a
-  // Windows driver falls back cleanly to `"hw:vbr"` without poisoning the entire hardware quality tier.
+  // Strategy-scoped circuit breaker (`"${tier}:vbr"`) so a runtime VBR quality failure on a
+  // driver falls back cleanly to realtime within the same tier without repeating failed probes.
   const rejectedStrategies = new Set<string>();
 
   function encodeDims(input: EncodedH264Request): { readonly width: number; readonly height: number } {
@@ -167,21 +166,6 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       width: input.width,
       height: input.packedAlpha === "vertical-stack" ? input.height * 2 : input.height,
     };
-  }
-
-  function computeQuantizer(bitrate: number, width: number, height: number, fps: number): number {
-    const pixelsPerSecond = Math.max(1, width * height * Math.max(1, fps));
-    const bpp = Math.max(0.01, bitrate / pixelsPerSecond);
-    // H.264 ~6-QP-per-bitrate-doubling law anchored at standard tier (0.2251 bpp -> QP 20):
-    // draft (6 Mbps @ 1080p30) -> QP 27, standard (14 Mbps @ 1080p30) -> QP 20, high (26 Mbps @ 1080p30) -> QP 15.
-    return Math.max(12, Math.min(34, Math.round(20 - 6 * Math.log2(bpp / 0.2251))));
-  }
-
-  function isWindowsExecutionClient(): boolean {
-    if (typeof navigator === "undefined") return false;
-    const ua = typeof navigator.userAgent === "string" ? navigator.userAgent : "";
-    const plat = typeof navigator.platform === "string" ? navigator.platform : "";
-    return /\bWindows\b/i.test(ua) || /^Win/i.test(plat);
   }
 
   async function collectEncoderCandidates(
@@ -197,15 +181,13 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     }
     const pixels = encWidth * encHeight;
     // Main profile first for broader Windows MediaFoundation / Intel QSV / AMD AMF reliability,
-    // followed by High and Constrained Baseline profiles.
+    // followed by High and Constrained Baseline profiles. H.264 Level 4.0 Main caps MaxBR at 20 Mbps,
+    // so bitrates above 20 Mbps step up to Level 4.2 (50 Mbps Main / 62.5 Mbps High).
     const codecCandidates = pixels <= 1920 * 1080
-      ? (input.fps <= 30.5
+      ? (input.fps <= 30.5 && input.bitrate <= 20_000_000
         ? ["avc1.4d4028", "avc1.640028", "avc1.42e028", "avc1.64002a", "avc1.640032"]
         : ["avc1.4d402a", "avc1.64002a", "avc1.42e02a", "avc1.640032", "avc1.640034"])
       : ["avc1.4d4033", "avc1.640033", "avc1.640034", "avc1.42e033"];
-
-    const preferWindowsHwCqp = isWindowsExecutionClient();
-    const targetQuantizer = computeQuantizer(input.bitrate, encWidth, encHeight, input.fps);
 
     const accelOrder: readonly { readonly accel: HardwareAcceleration; readonly hardware: boolean; readonly tag: string }[] = [
       { accel: "prefer-hardware", hardware: true, tag: "hw" },
@@ -216,46 +198,12 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     for (const tier of accelOrder) {
       let tierQualityCount = 0;
       let tierRealtimeFallback: EncoderCandidate | undefined;
-      const cqpStrategyKey = `${tier.tag}:cqp`;
       const vbrStrategyKey = `${tier.tag}:vbr`;
       const realtimeStrategyKey = `${tier.tag}:realtime`;
-      const allowCqp = tier.hardware && preferWindowsHwCqp && !rejectedStrategies.has(cqpStrategyKey);
       const allowVbr = !rejectedStrategies.has(vbrStrategyKey);
-      const allowAnyQuality = allowCqp || allowVbr;
       for (const codec of codecCandidates) {
         signal?.throwIfAborted();
         let qualityAccepted = false;
-        // On Windows MediaFoundation (Intel QSV / Xe-LPG, etc.), bitrate-controlled VBR/CBR modes
-        // initialize every GOP at QP ~40 with a -1/frame ramp and clamp min QP, starving short
-        // prerender segments and exports to ~3-4 Mbps regardless of target bitrate. Hardware CQP
-        // (`bitrateMode: "quantizer"`) bypasses the broken MFT rate controller with exact per-frame QP.
-        if (allowCqp) {
-          const quantizerConfig: VideoEncoderConfig = {
-            codec,
-            width: encWidth,
-            height: encHeight,
-            bitrateMode: "quantizer",
-            framerate: input.fps,
-            latencyMode: "quality",
-            hardwareAcceleration: tier.accel,
-            avc: { format: "annexb" },
-          };
-          try {
-            const check = await VideoEncoder.isConfigSupported(quantizerConfig);
-            if (check.supported) {
-              supported.push({
-                config: quantizerConfig,
-                hardware: true,
-                strategyKey: cqpStrategyKey,
-                label: `${tier.tag}:${codec}:cqp${targetQuantizer}`,
-                quantizer: targetQuantizer,
-              });
-              qualityAccepted = true;
-            }
-          } catch {
-            // Fall through to VBR quality candidate.
-          }
-        }
         if (allowVbr) {
           // Prefer offline VBR quality mode over WebRTC-style realtime rate control, which uses a
           // tight sliding VBV window that can starve frames (QP=51) after high-entropy/grain bursts.
@@ -279,14 +227,12 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
                 strategyKey: vbrStrategyKey,
                 label: `${tier.tag}:${codec}:quality`,
               });
+              tierQualityCount += 1;
               qualityAccepted = true;
             }
           } catch {
             // Try realtime fallback / next codec candidate.
           }
-        }
-        if (qualityAccepted) {
-          tierQualityCount += 1;
         }
         // Keep one realtime fallback per tier so drivers that reject quality mode or emit reordered
         // B-frames under quality mode can fall back cleanly within the same acceleration tier.
@@ -316,7 +262,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
           }
         }
         if (!tier.hardware && (tierQualityCount >= 1 || (!qualityAccepted && tierRealtimeFallback !== undefined))) break;
-        if (tier.hardware && (allowAnyQuality ? tierQualityCount >= 2 : tierRealtimeFallback !== undefined)) break;
+        if (tier.hardware && (allowVbr ? tierQualityCount >= 2 : tierRealtimeFallback !== undefined)) break;
       }
       if (tierRealtimeFallback !== undefined) {
         supported.push(tierRealtimeFallback);
@@ -611,11 +557,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
           const encSubmitStart = performance.now();
           try {
             ensureEncoderConfigured();
-            const encodeOptions: VideoEncoderEncodeOptions & { readonly avc?: { readonly quantizer?: number } } =
-              selected.quantizer !== undefined
-                ? { keyFrame: item.keyFrame, avc: { quantizer: selected.quantizer } }
-                : { keyFrame: item.keyFrame };
-            encoder.encode(item.frame, encodeOptions);
+            encoder.encode(item.frame, { keyFrame: item.keyFrame });
           } finally {
             inFlightSubmit = false;
             item.frame.close();

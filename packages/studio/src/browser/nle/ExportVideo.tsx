@@ -1,7 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { defaultNleAudioBusId } from "@hypit/nle";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
-import type { HtmlAudioFormat, HtmlDeliveryProfile, HtmlVideoDeliveryProfile } from "@hypit/picture-program/video";
+import { computeH264TargetBitrate, type HtmlAudioFormat, type HtmlDeliveryProfile, type HtmlVideoDeliveryProfile } from "@hypit/picture-program/video";
 import { assertProjectRelativePath } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import { ArrowUpFromLine, Check as CheckIcon, CircleAlert, Download, Link2, LoaderCircle, Unlink2 } from "lucide-react";
@@ -61,10 +61,10 @@ const audioFormats: readonly {
 
 const audioBitrateTiers: readonly AudioBitrateKbps[] = [128, 192, 256, 320];
 
-const bitrateTiers: readonly { readonly value: ExportQuality; readonly labelKey: NleMessageKey; readonly mbps1080p30: number }[] = [
-  { value: "draft", labelKey: "export.quality.draft", mbps1080p30: 6 },
-  { value: "standard", labelKey: "export.quality.standard", mbps1080p30: 14 },
-  { value: "high", labelKey: "export.quality.high", mbps1080p30: 26 },
+const bitrateTiers: readonly { readonly value: ExportQuality; readonly labelKey: NleMessageKey }[] = [
+  { value: "draft", labelKey: "export.quality.draft" },
+  { value: "standard", labelKey: "export.quality.standard" },
+  { value: "high", labelKey: "export.quality.high" },
 ];
 
 const resolutionShortEdges = [
@@ -157,9 +157,7 @@ function formatDuration(seconds: number): string {
 }
 
 function computeVideoBitrateBps(quality: ExportQuality, width: number, height: number, fps: number, factor: number): number {
-  const tier = bitrateTiers.find(entry => entry.value === quality) ?? bitrateTiers[1]!;
-  const scaleFactor = Math.max(0.25, ((width * height) / (1920 * 1080)) * (Math.max(1, fps) / 30));
-  const base = Math.max(1_500_000, Math.min(100_000_000, Math.round(tier.mbps1080p30 * 1_000_000 * scaleFactor)));
+  const base = computeH264TargetBitrate(quality, width, height, fps);
   return Math.max(1_000_000, Math.round(base * factor));
 }
 

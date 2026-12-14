@@ -22,7 +22,6 @@ import type {
   NleStudioOperationReceipt,
   NleStudioPlayableMediaProjection,
   NleStudioPreviewProjection,
-  NleStudioRenderSegmentsProjection,
   NleStudioSingleObservationRequest,
   NleStudioSpeedEdit,
   NleStudioTimelineCut,
@@ -316,7 +315,6 @@ export type NleSessionClient = {
   readonly readCompositionActions: (selection: NleStudioCompositionSelection) => Promise<NleStudioCompositionActionsProjection>;
   readonly observeBatch: (requests: readonly NleStudioSingleObservationRequest[]) => Promise<readonly NleStudioBatchObservationResult[]>;
   readonly setPreviewTier: (tier: NleStudioPreviewTier) => Promise<NleStudioPreviewProjection>;
-  readonly readPreviewSegments: (signal?: AbortSignal) => Promise<NleStudioRenderSegmentsProjection | undefined>;
   readonly updatePreviewLease: (payload: {
     readonly busy?: boolean;
     readonly pressure?: "interactive" | "sustained";
@@ -519,16 +517,6 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     const result = await observe({ kind: "preview", tier });
     if (result.kind !== "preview") throw new Error("NLE Studio returned an invalid preview observation.");
     return result.value;
-  };
-
-  const readPreviewSegments = async (signal?: AbortSignal): Promise<NleStudioRenderSegmentsProjection | undefined> => {
-    const headers = studioHeaders();
-    const response = await fetch(resolveUrl("api/preview/segments"), {
-      ...(Object.keys(headers).length === 0 ? {} : { headers }),
-      ...(signal === undefined ? {} : { signal }),
-    });
-    if (!response.ok) return undefined;
-    return await response.json() as NleStudioRenderSegmentsProjection;
   };
 
   const updatePreviewLease: NleSessionClient["updatePreviewLease"] = (payload) => {
@@ -756,7 +744,6 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     readCompositionActions,
     observeBatch,
     setPreviewTier,
-    readPreviewSegments,
     updatePreviewLease,
     readTransitionPictureRoom,
     activateProgrammeDocument,

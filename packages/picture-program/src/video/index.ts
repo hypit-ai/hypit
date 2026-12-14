@@ -26,6 +26,30 @@ export const HTML_AUDIO_FORMATS = ["wav-16", "wav-24", "mp3", "aac", "flac"] as 
 
 export type HtmlAudioFormat = (typeof HTML_AUDIO_FORMATS)[number];
 
+/** Single-owner baseline H.264 target bitrates at 1920x1080 @ 30fps (bits/sec). */
+export const H264_TARGET_BITRATE_1080P30: Readonly<Record<HtmlRasterRequest["quality"], number>> = {
+  draft: 6_000_000,
+  standard: 14_000_000,
+  high: 26_000_000,
+};
+
+export const H264_TARGET_BITRATE_MIN_BPS = 1_500_000;
+export const H264_TARGET_BITRATE_MAX_BPS = 100_000_000;
+
+/** Single-owner resolution- and frame-rate-scaled H.264 target bitrate in bits/sec. */
+export function computeH264TargetBitrate(
+  quality: HtmlRasterRequest["quality"],
+  width: number,
+  height: number,
+  fps: number,
+): number {
+  const scaleFactor = Math.max(0.25, ((width * height) / (1920 * 1080)) * (Math.max(1, fps) / 30));
+  return Math.max(
+    H264_TARGET_BITRATE_MIN_BPS,
+    Math.min(H264_TARGET_BITRATE_MAX_BPS, Math.round(H264_TARGET_BITRATE_1080P30[quality] * scaleFactor)),
+  );
+}
+
 export type VideoDeliveryFormatKind = "video" | "animated-image" | "still-image";
 
 export type VideoDeliveryFormatSpec = {

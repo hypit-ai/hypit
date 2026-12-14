@@ -133,8 +133,6 @@ export function useNleSessionSync({
   cancelInteractionRef.current = onCancelTimelineInteraction;
 
   const timelineIndex = useMemo(() => session && createTimelineIndex(session.timeline), [session?.timeline]);
-  const picture = session?.preview.state === "available" ? session.preview.programme : undefined;
-  const composition = session?.canvas.composition;
 
   const transitionCut = transition === undefined ? undefined : timelineIndex?.cuts.get(cutKey("transition", transition));
   const selectedTransition = transitionCut?.kind === "transition" ? transitionCut.source : undefined;
@@ -173,18 +171,6 @@ export function useNleSessionSync({
       setSession(next);
     }).catch(error => onFailure(error instanceof Error ? error.message : String(error)));
   }, [client, onFailure, sessionRef]);
-
-  useEffect(() => {
-    if (composition === undefined || picture === undefined) {
-      setRenderSegments(undefined);
-      return;
-    }
-    const controller = new AbortController();
-    void client.readPreviewSegments(controller.signal)
-      .then(data => { if (!controller.signal.aborted && data !== undefined) setRenderSegments(data); })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [client, composition, picture?.generation]);
 
   const storeSession = useCallback((next: NleStudioOpenProjection) => {
     const visible = sessionRef.current?.preview;

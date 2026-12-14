@@ -160,7 +160,9 @@ export class ProjectSegmentCoordinator {
   readonly #listeners = new Set<SegmentCoordinatorListener>();
 
   readonly #states = new Map<string, ActiveCompositionState>();
+  readonly #published = new Map<string, NleStudioRenderSegmentsProjection>();
   readonly #cachedStates = new WeakMap<NleProject, Map<string, ActiveCompositionState>>();
+  readonly #previousSignatures = new Map<string, readonly string[]>();
   readonly #artifacts = new Map<string, HtmlRenderSegmentArtifact>();
   readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
   readonly #runtimeHeavy = new Set<string>();
@@ -172,7 +174,7 @@ export class ProjectSegmentCoordinator {
   #activeKey: string | undefined;
   #revision = 0;
   #notifyTimer: ReturnType<typeof setTimeout> | undefined;
-  readonly #pendingNotifyCompositions = new Set<string>();
+  readonly #pendingNotifyKeys = new Set<string>();
 
   constructor(
     host: ProjectHost,
@@ -226,14 +228,14 @@ export class ProjectSegmentCoordinator {
         }
       }
       for (const state of this.#states.values()) {
-        this.#scheduleNotify(state.composition);
+        this.#publish(state.documentPath, state.composition, state);
       }
       return;
     }
     const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
     if (active !== undefined) {
       this.#enqueueEligible(active);
-      this.#scheduleNotify(active.composition);
+      this.#publish(active.documentPath, active.composition, active);
     }
   }
 
@@ -291,70 +293,76 @@ export class ProjectSegmentCoordinator {
     this.#planAbortByKey.get(key)?.abort();
     this.#planAbortByKey.delete(key);
 
-    const applyState = (nextState: ActiveCompositionState, signal?: AbortSignal) => {
-      const prior = this.#states.get(key);
-      this.#states.set(key, nextState);
+    const applyState = async (nextState: ActiveCompositionState, signal: AbortSignal): Promise<void> => {
+      const probedHits = new Map<string, HtmlRenderSegmentArtifact>();
+      if (this.#store !== undefined) {
+        const candidates = nextState.plan.segments.filter(
+          seg => !this.#artifacts.has(seg.signature) && (seg.kind !== "light" || this.#runtimeHeavy.has(seg.signature)),
+        );
+        if (candidates.length > 0) {
+          const concurrency = Math.min(16, candidates.length);
+          let cursor = 0;
+          await Promise.all(Array.from({ length: concurrency }, async () => {
+            while (!signal.aborted) {
+              const seg = candidates[cursor++];
+              if (seg === undefined) break;
+              const hit = await this.#store!.lookup(this.#scope, seg.signature);
+              if (hit !== undefined && !signal.aborted) {
+                probedHits.set(seg.signature, hit);
+              }
+            }
+          }));
+        }
+      }
+      if (signal.aborted) return;
 
-      if (this.#store !== undefined && prior !== undefined) {
+      // Atomically commit probed disk hits + segment plan so observers never see a half-probed state.
+      for (const [signature, hit] of probedHits) {
+        this.#artifacts.set(signature, hit);
+        this.#statusBySignature.set(signature, "clean");
+      }
+      this.#states.set(key, nextState);
+      const priorSigs = this.#previousSignatures.get(key);
+      this.#previousSignatures.set(key, nextState.plan.segments.map(seg => seg.signature));
+
+      if (this.#store !== undefined && priorSigs !== undefined) {
         const activeSigs = new Set<string>();
         for (const st of this.#states.values()) {
           for (const seg of st.plan.segments) activeSigs.add(seg.signature);
         }
-        for (const oldSeg of prior.plan.segments) {
-          if (!activeSigs.has(oldSeg.signature)) {
-            this.#store.cancel(this.#scope, oldSeg.signature);
+        for (const oldSig of priorSigs) {
+          if (!activeSigs.has(oldSig)) {
+            this.#store.cancel(this.#scope, oldSig);
           }
         }
       }
 
-      if (this.#store === undefined) {
-        this.#scheduleNotify(input.composition);
-        return;
-      }
-
-      const candidates = nextState.plan.segments.filter(
-        seg => !this.#artifacts.has(seg.signature) && (seg.kind !== "light" || this.#runtimeHeavy.has(seg.signature)),
-      );
-      if (candidates.length === 0) {
-        this.#enqueueEligible(nextState);
-        this.#scheduleNotify(input.composition);
-        return;
-      }
-
-      void (async () => {
-        try {
-          const concurrency = Math.min(16, candidates.length);
-          let cursor = 0;
-          await Promise.all(Array.from({ length: concurrency }, async () => {
-            while (!signal?.aborted) {
-              const seg = candidates[cursor++];
-              if (seg === undefined) break;
-              const hit = await this.#store!.lookup(this.#scope, seg.signature);
-              if (hit !== undefined && !signal?.aborted) {
-                this.#artifacts.set(seg.signature, hit);
-                this.#statusBySignature.set(seg.signature, "clean");
-              }
-            }
-          }));
-          if (signal?.aborted || this.#states.get(key) !== nextState) return;
-          this.#enqueueEligible(nextState);
-          this.#scheduleNotify(input.composition);
-        } catch {
-          // Ignore aborted disk probes.
-        }
-      })();
+      this.#enqueueEligible(nextState);
+      this.#publish(input.documentPath, input.composition, nextState);
     };
 
     const cachedState = this.#cachedStates.get(input.snapshot)?.get(`${key}\u0000${canvasKey}`);
     if (cachedState !== undefined) {
-      applyState(cachedState);
+      const controller = new AbortController();
+      this.#planAbortByKey.set(key, controller);
+      void (async () => {
+        try {
+          await applyState(cachedState, controller.signal);
+        } catch {
+          // Ignore aborted disk probes.
+        } finally {
+          if (this.#planAbortByKey.get(key) === controller) {
+            this.#planAbortByKey.delete(key);
+          }
+        }
+      })();
       return;
     }
 
     if (previous !== undefined) {
       // Never serve an obsolete segment plan from an earlier snapshot while replanning.
       this.#states.delete(key);
-      this.#scheduleNotify(input.composition);
+      this.#publish(input.documentPath, input.composition, undefined);
     }
 
     const controller = new AbortController();
@@ -399,7 +407,7 @@ export class ProjectSegmentCoordinator {
             this.#cachedStates.set(input.snapshot, bySnapshot);
           }
           bySnapshot.set(`${key}\u0000${canvasKey}`, nextState);
-          applyState(nextState, controller.signal);
+          await applyState(nextState, controller.signal);
         } catch {
           // Ignore aborted or invalid intermediate snapshots during rapid edits.
         } finally {
@@ -418,9 +426,18 @@ export class ProjectSegmentCoordinator {
   }
 
   projection(documentPath: string, composition: string): NleStudioRenderSegmentsProjection {
-    const state = this.#states.get(`${documentPath}\u0000${composition}`);
+    const published = this.#published.get(`${documentPath}\u0000${composition}`);
+    if (published !== undefined) return published;
+    return { composition, totalFrames: 0, revision: this.#revision, segments: [] };
+  }
+
+  #buildProjection(
+    state: ActiveCompositionState | undefined,
+    composition: string,
+    revision: number,
+  ): NleStudioRenderSegmentsProjection {
     if (state === undefined) {
-      return { composition, totalFrames: 0, revision: this.#revision, segments: [] };
+      return { composition, totalFrames: 0, revision, segments: [] };
     }
     const entries: NleStudioRenderSegmentEntry[] = state.plan.segments.map(seg => {
       const artifact = this.#artifacts.get(seg.signature);
@@ -460,9 +477,20 @@ export class ProjectSegmentCoordinator {
     return {
       composition,
       totalFrames: state.plan.totalFrames,
-      revision: this.#revision,
+      revision,
       segments: entries,
     };
+  }
+
+  #publish(
+    documentPath: string,
+    composition: string,
+    state: ActiveCompositionState | undefined,
+  ): void {
+    const key = `${documentPath}\u0000${composition}`;
+    this.#revision += 1;
+    this.#published.set(key, this.#buildProjection(state, composition, this.#revision));
+    this.#scheduleNotify(key);
   }
 
   async segmentResource(signature: string): Promise<MediaResource | undefined> {
@@ -472,6 +500,11 @@ export class ProjectSegmentCoordinator {
       const materialized = await this.#store?.materializeToHostDisk?.(this.#scope, signature);
       if (materialized !== undefined) {
         this.#artifacts.set(signature, materialized);
+        for (const state of this.#states.values()) {
+          if (state.plan.segments.some(seg => seg.signature === signature)) {
+            this.#publish(state.documentPath, state.composition, state);
+          }
+        }
         return materialized.resource;
       }
       return undefined;
@@ -485,6 +518,11 @@ export class ProjectSegmentCoordinator {
     }
     this.#artifacts.set(signature, hit);
     this.#statusBySignature.set(signature, "clean");
+    for (const state of this.#states.values()) {
+      if (state.plan.segments.some(seg => seg.signature === signature)) {
+        this.#publish(state.documentPath, state.composition, state);
+      }
+    }
     return hit.resource;
   }
 
@@ -504,7 +542,7 @@ export class ProjectSegmentCoordinator {
       if (this.#prerenderEnabled && this.#store?.isSoftwareGpu?.() !== true) {
         this.#enqueueOne(state, seg, "playhead", 0);
       }
-      this.#scheduleNotify(composition);
+      this.#publish(documentPath, composition, state);
     }
   }
 
@@ -520,7 +558,7 @@ export class ProjectSegmentCoordinator {
       this.#enqueueEligible(active);
     }
     for (const state of this.#states.values()) {
-      this.#scheduleNotify(state.composition);
+      this.#publish(state.documentPath, state.composition, state);
     }
   }
 
@@ -682,25 +720,23 @@ export class ProjectSegmentCoordinator {
     this.#statusBySignature.set(event.signature, event.status);
     for (const state of this.#states.values()) {
       if (state.plan.segments.some(seg => seg.signature === event.signature)) {
-        this.#scheduleNotify(state.composition);
+        this.#publish(state.documentPath, state.composition, state);
       }
     }
   }
 
-  #scheduleNotify(composition: string): void {
-    this.#revision += 1;
-    this.#pendingNotifyCompositions.add(composition);
+  #scheduleNotify(key: string): void {
+    this.#pendingNotifyKeys.add(key);
     if (this.#notifyTimer !== undefined) return;
     this.#notifyTimer = setTimeout(() => {
       this.#notifyTimer = undefined;
-      const comps = [...this.#pendingNotifyCompositions];
-      this.#pendingNotifyCompositions.clear();
-      for (const comp of comps) {
-        const state = [...this.#states.values()].find(s => s.composition === comp);
-        if (state === undefined) continue;
-        const proj = this.projection(state.documentPath, comp);
+      const keys = [...this.#pendingNotifyKeys];
+      this.#pendingNotifyKeys.clear();
+      for (const k of keys) {
+        const proj = this.#published.get(k);
+        if (proj === undefined) continue;
         for (const listener of this.#listeners) {
-          try { listener(comp, proj); } catch { /* Ignore subscriber failures. */ }
+          try { listener(proj.composition, proj); } catch { /* Ignore subscriber failures. */ }
         }
       }
     }, 120).unref();
@@ -717,6 +753,8 @@ export class ProjectSegmentCoordinator {
     this.#planTimerByKey.clear();
     for (const controller of this.#planAbortByKey.values()) controller.abort();
     this.#planAbortByKey.clear();
+    this.#pendingNotifyKeys.clear();
+    this.#published.clear();
     this.#listeners.clear();
   }
 }
