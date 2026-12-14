@@ -286,9 +286,9 @@ function truncateEllipsis(ctx: CanvasRenderingContext2D, text: string, maxWidth:
   return text.slice(0, lo) + ell;
 }
 
-/** Precomputed cubic Bézier Bernstein basis weights for adaptive polyline tessellation (sub-pixel identical < 0.15px, hits Skia AA polyline GPU fast path). */
-const BEZIER_MIN_STEPS = 8;
-const BEZIER_MAX_STEPS = 36;
+/** Precomputed cubic Bézier Bernstein basis weights for adaptive polyline tessellation (sub-pixel < 0.5px, hits Skia AA polyline GPU fast path). */
+const BEZIER_MIN_STEPS = 6;
+const BEZIER_MAX_STEPS = 32;
 const bezierBasisTable: readonly Float32Array[] = Array.from({ length: BEZIER_MAX_STEPS + 1 }, (_, steps) => {
   if (steps < BEZIER_MIN_STEPS) return new Float32Array(0);
   const weights = new Float32Array((steps - 1) * 4);
@@ -315,12 +315,13 @@ export function traceAdaptiveCubicPolyline(
   x3: number,
   y3: number,
 ): void {
-  // Wang's formula for cubic Bézier flatness: guarantees sub-pixel (<0.35px) chord accuracy
-  // while using minimal segments (8) on gently curved overview edges.
-  const ddx = Math.max(Math.abs(x0 - 2 * x1 + x2), Math.abs(x1 - 2 * x2 + x3));
-  const ddy = Math.max(Math.abs(y0 - 2 * y1 + y2), Math.abs(y1 - 2 * y2 + y3));
-  const curvature = Math.hypot(ddx, ddy);
-  const steps = Math.max(BEZIER_MIN_STEPS, Math.min(BEZIER_MAX_STEPS, Math.ceil(Math.sqrt(curvature * 3))));
+  // Exact Wang's formula for cubic Bézier flatness (0.5px chord tolerance):
+  // deviation <= (3 / (4 * N^2)) * max(||P0 - 2P1 + P2||, ||P1 - 2P2 + P3||)
+  const maxAccel = Math.max(
+    Math.hypot(x0 - 2 * x1 + x2, y0 - 2 * y1 + y2),
+    Math.hypot(x1 - 2 * x2 + x3, y1 - 2 * y2 + y3),
+  );
+  const steps = Math.max(BEZIER_MIN_STEPS, Math.min(BEZIER_MAX_STEPS, Math.ceil(Math.sqrt(maxAccel * 1.5))));
   const w = bezierBasisTable[steps]!;
   ctx.beginPath();
   ctx.moveTo(x0, y0);
@@ -330,6 +331,10 @@ export function traceAdaptiveCubicPolyline(
   }
   ctx.lineTo(x3, y3);
 }
+
+const ICON_SPRITE_PX = 48;
+const ICON_SPRITE_BASE_SIZE = 15;
+const ICON_SPRITE_MAX_DRAW_SIZE = 32;
 
 /**
  * Single-owner Canvas 2D painter for the entire Hypit Canvas workspace.
@@ -344,6 +349,7 @@ export class CanvasRenderer {
   #dotPatternCtx: CanvasRenderingContext2D | null = null;
   #frameCheckerPattern: CanvasPattern | null = null;
   #imagePatterns = new WeakMap<CanvasRenderingContext2D, WeakMap<CanvasImageSource, CanvasPattern>>();
+  #iconSprites = new Map<string, HTMLCanvasElement>();
   #textCacheFont = "";
   #titleTruncCache = new Map<string, string>();
   #textWidthCache = new Map<string, number>();
@@ -351,6 +357,32 @@ export class CanvasRenderer {
 
   constructor(logoMarkSvg = "") {
     this.#logoMarkSvg = logoMarkSvg;
+  }
+
+  #drawCategoryIconCached(ctx: CanvasRenderingContext2D, kind: CardIconKind, x: number, y: number, size: number, color: string): void {
+    if (size > ICON_SPRITE_MAX_DRAW_SIZE || typeof document === "undefined") {
+      drawCategoryIcon(ctx, kind, x, y, size, color);
+      return;
+    }
+    const key = `${kind}|${color}`;
+    let sprite = this.#iconSprites.get(key);
+    if (sprite === undefined) {
+      if (this.#iconSprites.size >= 32) this.#iconSprites.clear();
+      const canvas = document.createElement("canvas");
+      canvas.width = ICON_SPRITE_PX;
+      canvas.height = ICON_SPRITE_PX;
+      const sctx = canvas.getContext("2d");
+      if (!sctx) {
+        drawCategoryIcon(ctx, kind, x, y, size, color);
+        return;
+      }
+      const scale = ICON_SPRITE_PX / ICON_SPRITE_BASE_SIZE;
+      sctx.scale(scale, scale);
+      drawCategoryIcon(sctx, kind, 0, 0, ICON_SPRITE_BASE_SIZE, color);
+      sprite = canvas;
+      this.#iconSprites.set(key, sprite);
+    }
+    ctx.drawImage(sprite, x, y, size, size);
   }
 
   #getImagePattern(ctx: CanvasRenderingContext2D, source: CanvasImageSource): CanvasPattern | null {
@@ -592,8 +624,8 @@ export class CanvasRenderer {
       else idleEdges.push(edge);
     }
 
-    // Stroke each idle edge independently as an adaptive polyline (sub-pixel identical to cubic Bézier,
-    // hits Skia's hardware AA polyline fast path at 165 FPS on D3D11 instead of slow cubic path tessellation).
+    // Stroke each idle edge independently as an adaptive polyline (sub-pixel < 0.5px to cubic Bézier,
+    // hits Skia's hardware AA polyline fast path on D3D11 instead of multi-subpath SW path fallback).
     const vx = viewport.x;
     const vy = viewport.y;
     const vz = viewport.zoom;
@@ -817,9 +849,11 @@ export class CanvasRenderer {
   ): void {
     const { viewport, theme } = frame;
     const zoom = viewport.zoom;
+    const titleFontPx = 13 * zoom;
+    // Skip the entire header row (icon + title + badge) while titles are illegible (< 5px, zoom < 0.385)
+    // so icon and title appear together cleanly instead of drawing 2–5px orphan vector icons at mid-far zoom.
+    if (titleFontPx < 5 && !card.renaming) return;
     const headerH = 24 * zoom;
-    // Skip illegible sub-pixel text at extreme far zoom-out (< 0.14x) to stay razor crisp and fast
-    if (headerH < 3.5) return;
 
     this.#ensureTextCaches(theme.fontSans);
     const headerY = sRect.y - (6 + 24) * zoom;
@@ -834,7 +868,7 @@ export class CanvasRenderer {
     const gap = 6 * zoom;
     const textColor = card.selected || isHovered ? theme.textSecondary : theme.muted;
 
-    drawCategoryIcon(ctx, card.iconKind, sRect.x, headerY + (headerH - iconSize) / 2, iconSize, textColor);
+    this.#drawCategoryIconCached(ctx, card.iconKind, sRect.x, headerY + (headerH - iconSize) / 2, iconSize, textColor);
 
     if (card.renaming) return;
 
@@ -885,8 +919,6 @@ export class CanvasRenderer {
       }
     }
 
-    const titleFontPx = 13 * zoom;
-    if (titleFontPx < 5) return;
     const worldTitleMaxW = worldAvailableW - 15 - 6 - worldBadgeW;
     if (worldTitleMaxW * zoom <= 6) return;
     const titleFont = `500 13px ${theme.fontSans}`;
@@ -1206,7 +1238,7 @@ export class CanvasRenderer {
 
     const iconSize = 22 * zoom;
     if (iconSize >= 5) {
-      drawCategoryIcon(
+      this.#drawCategoryIconCached(
         ctx,
         card.iconKind,
         sRect.x + (sRect.width - iconSize) / 2,

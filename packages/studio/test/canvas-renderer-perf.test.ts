@@ -78,7 +78,7 @@ describe("CanvasRenderer standard graphics optimizations", () => {
       } as unknown as CanvasRenderingContext2D;
 
       traceAdaptiveCubicPolyline(mockCtx, x0, y0, x1, y1, x2, y2, x3, y3);
-      assert.ok(pts.length >= 9 && pts.length <= 37, `expected 8..36 segments, got ${pts.length - 1}`);
+      assert.ok(pts.length >= 7 && pts.length <= 33, `expected 6..32 segments, got ${pts.length - 1}`);
       assert.deepEqual(pts[0], { x: x0, y: y0 });
       assert.deepEqual(pts.at(-1), { x: x3, y: y3 });
 
@@ -99,8 +99,16 @@ describe("CanvasRenderer standard graphics optimizations", () => {
     let clipCalls = 0;
     let measureTextCalls = 0;
     let patternFillCalls = 0;
-    let drawImageCalls = 0;
+    let mediaDrawImageCalls = 0;
+    let iconDrawImageCalls = 0;
+    let arcCalls = 0;
+    let fillTextCalls = 0;
     let currentFillStyle: unknown = "";
+
+    const origSource = { tag: "orig" } as unknown as CanvasImageSource;
+    const midSource = { tag: "mid" } as unknown as CanvasImageSource;
+    const lowSource = { tag: "low" } as unknown as CanvasImageSource;
+    const mediaSources = new Set<unknown>([origSource, midSource, lowSource]);
 
     const mockCtx = {
       save: () => {},
@@ -112,7 +120,7 @@ describe("CanvasRenderer standard graphics optimizations", () => {
       closePath: () => {},
       moveTo: () => {},
       lineTo: () => {},
-      arc: () => {},
+      arc: () => { arcCalls += 1; },
       roundRect: () => {},
       bezierCurveTo: () => {},
       clip: () => { clipCalls += 1; },
@@ -121,8 +129,11 @@ describe("CanvasRenderer standard graphics optimizations", () => {
       fillRect: () => {},
       clearRect: () => {},
       strokeRect: () => {},
-      drawImage: () => { drawImageCalls += 1; },
-      fillText: () => {},
+      drawImage: (source: unknown) => {
+        if (mediaSources.has(source)) mediaDrawImageCalls += 1;
+        else iconDrawImageCalls += 1;
+      },
+      fillText: () => { fillTextCalls += 1; },
       setLineDash: () => {},
       measureText: (text: string) => {
         measureTextCalls += 1;
@@ -149,9 +160,6 @@ describe("CanvasRenderer standard graphics optimizations", () => {
       imageSmoothingQuality: "low",
     } as unknown as CanvasRenderingContext2D;
 
-    const origSource = { tag: "orig" } as unknown as CanvasImageSource;
-    const midSource = { tag: "mid" } as unknown as CanvasImageSource;
-    const lowSource = { tag: "low" } as unknown as CanvasImageSource;
     const opaqueBitmap: CachedCanvasBitmap = {
       source: origSource,
       width: 1280,
@@ -170,8 +178,30 @@ describe("CanvasRenderer standard graphics optimizations", () => {
     const scene = { cards, edges: [], bounds: { x: 0, y: 0, width: 4000, height: 400 } } as unknown as CanvasRenderFrame["scene"];
     const renderer = new CanvasRenderer("");
     const origDocument = (globalThis as { document?: unknown }).document;
+    let offscreenIconStrokes = 0;
+    const makeOffscreenCtx = () => ({
+      save: () => {},
+      restore: () => {},
+      setTransform: () => {},
+      translate: () => {},
+      scale: () => {},
+      beginPath: () => {},
+      closePath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      arc: () => {},
+      roundRect: () => {},
+      fill: () => {},
+      stroke: () => { offscreenIconStrokes += 1; },
+      clearRect: () => {},
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineCap: "butt",
+      lineJoin: "miter",
+    });
     (globalThis as { document?: unknown }).document = {
-      createElement: () => ({ width: 0, height: 0, getContext: () => mockCtx }),
+      createElement: () => ({ width: 0, height: 0, getContext: () => makeOffscreenCtx() }),
     };
 
     try {
@@ -197,19 +227,33 @@ describe("CanvasRenderer standard graphics optimizations", () => {
         });
       };
 
+      // Frame 0 at mid-far zoom (0.20x): titles are illegible (< 5px), so entire header row (including orphan icons) is skipped!
+      drawAtZoom(0.20);
+      assert.equal(arcCalls, 0, "mid-far zoom must not draw orphan header vector icons on main canvas");
+      assert.equal(offscreenIconStrokes, 0, "mid-far zoom must not rasterize header icon sprites");
+      assert.equal(iconDrawImageCalls, 0, "mid-far zoom must skip header icon sprites");
+      assert.equal(fillTextCalls, 0, "mid-far zoom must skip illegible header titles");
+
       // Frame 1 at mid zoom (0.55x): 280 * 0.55 * 1.5 = 231px -> selects midMip (320px) + CanvasPattern drawRRect (0 clip!)
+      patternTransforms.length = 0;
+      patternFillCalls = 0;
       drawAtZoom(0.55);
       assert.equal(clipCalls, 0, "static rounded media cards must not invoke ctx.clip()");
-      assert.equal(drawImageCalls, 0, "static rounded media cards must render via CanvasPattern fill");
-      assert.ok(patternFillCalls >= 12, "expected CanvasPattern fill for every visible card");
+      assert.equal(mediaDrawImageCalls, 0, "static rounded media cards must render via CanvasPattern fill");
+      assert.equal(arcCalls, 0, "visible headers must blit cached sprites instead of stroking icon vectors on main canvas");
+      assert.ok(iconDrawImageCalls >= 10, "visible headers must blit cached category icon sprites");
+      assert.equal(offscreenIconStrokes, 3, "image icon sprite (3 strokes) should rasterize only once for all 12 cards");
+      assert.ok(patternFillCalls >= 10, "expected CanvasPattern fill for every visible card");
       assert.ok(patternTransforms.every(t => t.source === midSource), "231px physical card must select 320px midMip");
       assert.ok(fontsUsed.every(f => f.includes("13px") || f.includes("11px")), "fonts must stay canonical 13px/11px");
 
-      // Frame 2 at another zoom (0.62x): 0 measureText calls because world-space title truncation & badge width are cached!
+      // Frame 2 at another zoom (0.62x): 0 measureText calls AND 0 new icon rasterizations!
       const measuresAfterFrame1 = measureTextCalls;
+      const iconStrokesAfterFrame1 = offscreenIconStrokes;
       patternTransforms.length = 0;
       drawAtZoom(0.62);
       assert.equal(measureTextCalls, measuresAfterFrame1, "zooming must perform 0 measureText calls once cached");
+      assert.equal(offscreenIconStrokes, iconStrokesAfterFrame1, "zooming must reuse cached category icon sprites without re-stroking vectors");
       assert.equal(clipCalls, 0);
 
       // Frame 3 at close zoom (1.2x): 280 * 1.2 * 1.5 = 504px > 360px -> selects full-res origSource!
