@@ -182,6 +182,22 @@ export function updateSettings(patch: Partial<ApplicationSettings>): Promise<App
   });
 }
 
+export type ApplicationForegroundLeasePayload =
+  | { readonly leaseId: string; readonly release: true }
+  | { readonly leaseId: string; readonly busy: boolean; readonly cooldownMs?: number };
+
+export function updateApplicationForegroundLease(payload: ApplicationForegroundLeasePayload): void {
+  void fetch("/api/application/foreground-lease", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-hypit-surface": getTabSurfaceId(),
+    },
+    body: JSON.stringify(payload),
+    keepalive: true,
+  }).catch(() => undefined);
+}
+
 export function createProject(input: { readonly name: string; readonly parentDir?: string; readonly root?: string }): Promise<RegisteredProject> {
   return fetchJson<RegisteredProject>("/api/application/projects/create", {
     method: "POST",
