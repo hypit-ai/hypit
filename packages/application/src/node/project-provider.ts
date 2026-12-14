@@ -219,6 +219,7 @@ async function trashNodeApplicationProject(options: { readonly root: string }): 
 export type NodeApplicationProjectMediaRuntime = {
   inspectMedia: NonNullable<OpenNodeProjectHostOptions["mediaInspector"]>;
   mediaProxyDirectory(projectId: string): string | undefined;
+  sourcePreviewDirectory?(projectId: string): string | undefined;
   readonly mediaProxyExecutor: NonNullable<OpenNodeProjectHostOptions["mediaProxyExecutor"]>;
   readonly mediaRemuxExecutor?: OpenNodeProjectHostOptions["mediaRemuxExecutor"];
   openMediaViewExecutor(cacheDirectory: string): ReturnType<NonNullable<OpenNodeProjectHostOptions["mediaViewExecutor"]>>;
@@ -246,6 +247,7 @@ export function createNodeApplicationProjectProvider(
       const { mediaRuntime, projectIdForRoot, ...shared } = options;
       const projectId = projectIdForRoot?.(selected.root);
       const proxyDirectory = projectId === undefined ? undefined : mediaRuntime?.mediaProxyDirectory(projectId);
+      const sourcePreviewDirectory = projectId === undefined ? undefined : mediaRuntime?.sourcePreviewDirectory?.(projectId);
       return await openNodeProjectHost({
         ...shared,
         root: selected.root,
@@ -255,6 +257,7 @@ export function createNodeApplicationProjectProvider(
           ...(mediaRuntime.mediaRemuxExecutor === undefined ? {} : { mediaRemuxExecutor: mediaRuntime.mediaRemuxExecutor }),
           mediaViewExecutor: directory => mediaRuntime.openMediaViewExecutor(directory),
         }),
+        ...(sourcePreviewDirectory === undefined ? {} : { mediaViewCacheDirectory: sourcePreviewDirectory }),
         ...(proxyDirectory === undefined ? {} : { mediaProxyDirectory: proxyDirectory }),
         executionClients,
         ...(discoverExecutionClients === undefined ? {} : { discoverExecutionClients }),

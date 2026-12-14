@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -16,8 +16,6 @@ import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./t
 import { indexLocalVideoFrames, type LocalVideoFrameIndex } from "./video-frames.js";
 
 const sampleCount = filmstripSamplesPerBlock;
-const cacheBytes = 256 * 1024 * 1024;
-const sourceKeyPattern = /^[0-9a-f]{64}$/u;
 const posterMaxHeight = 480;
 const posterMaxWidth = 1280;
 const alphaPixFmtPattern = /^(?:rgba|bgra|argb|abgr|yuva|ya|gbra|pal8|ayuv)/iu;
@@ -71,16 +69,21 @@ async function fileVersion(path: string): Promise<string> {
   return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":");
 }
 
-/** One project-local cache of fixed Media-clock samples. */
+/** One project-scoped cache of fixed Media-clock samples. Disk eviction is owned globally by LocalDiskCacheQuotaManager. */
 export class LocalMediaSourcePreviews {
   readonly #pending = new Map<string, Promise<CachedBlock>>();
   readonly #pendingPosters = new Map<string, Promise<MediaPosterView>>();
   readonly #indexes = new Map<string, Promise<LocalVideoFrameIndex>>();
   readonly #lifetime = new AbortController();
-  #pruning: Promise<void> | undefined;
-  #pruneRequested = false;
+  readonly #onWrite: (() => void) | undefined;
 
-  constructor(readonly directory: string, readonly tools: LocalMediaToolchainOptions = {}) {}
+  constructor(
+    readonly directory: string,
+    readonly tools: LocalMediaToolchainOptions = {},
+    options?: { readonly onWrite?: () => void },
+  ) {
+    this.#onWrite = options?.onWrite;
+  }
 
   async read(media: ResolvedMedia, request: MediaSourcePreviewRequest, signal: AbortSignal): Promise<readonly CachedBlock[]> {
     signal.throwIfAborted();
@@ -192,7 +195,7 @@ export class LocalMediaSourcePreviews {
       await this.#store(join(this.directory, keys[offset]!), result, "peaks.json");
       return result;
     }));
-    this.#schedulePrune();
+    this.#onWrite?.();
     return results;
   }
 
@@ -236,7 +239,7 @@ export class LocalMediaSourcePreviews {
     signal.throwIfAborted();
     if (await fileVersion(media.resource.address) !== version) throw new Error("The source changed while generating previews.");
     await this.#store(entry, result, "preview.png");
-    this.#schedulePrune();
+    this.#onWrite?.();
     return result;
   }
 
@@ -254,20 +257,6 @@ export class LocalMediaSourcePreviews {
         if (!(error instanceof Error && "code" in error && (error.code === "EEXIST" || error.code === "ENOTEMPTY"))) throw error;
       }
     } finally { await rm(staged, { recursive: true, force: true }); }
-  }
-
-  #schedulePrune(): void {
-    this.#pruneRequested = true;
-    this.#pruning ??= this.#pruneAfterWrites();
-  }
-
-  async #pruneAfterWrites(): Promise<void> {
-    try {
-      while (this.#pruneRequested) {
-        this.#pruneRequested = false;
-        await this.#prune().catch(() => undefined);
-      }
-    } finally { this.#pruning = undefined; }
   }
 
   async #read(entry: string, resource: string): Promise<CachedBlock | undefined> {
@@ -289,28 +278,6 @@ export class LocalMediaSourcePreviews {
     if (this.#indexes.size > 8) this.#indexes.delete(this.#indexes.keys().next().value!);
     void job.catch(() => { if (this.#indexes.get(key) === job) this.#indexes.delete(key); });
     return job;
-  }
-
-  async #prune(): Promise<void> {
-    const directories = (await readdir(this.directory, { withFileTypes: true }))
-      .filter(entry => entry.isDirectory() && sourceKeyPattern.test(entry.name));
-    const entries = [];
-    let bytes = 0;
-    for (const directory of directories) {
-      const path = join(this.directory, directory.name);
-      const info = await stat(path).catch(() => undefined);
-      if (info === undefined) continue;
-      const files = await readdir(path).catch(() => []);
-      const sizes = await Promise.all(files.map(file => stat(join(path, file)).catch(() => undefined)));
-      const size = sizes.reduce((total, file) => total + (file?.size ?? 0), 0);
-      entries.push({ path, time: info.mtimeMs, size: size + 1024 });
-      bytes += size + 1024;
-    }
-    for (const entry of entries.sort((a, b) => a.time - b.time)) {
-      if (bytes <= cacheBytes) break;
-      await rm(entry.path, { recursive: true, force: true });
-      bytes -= entry.size;
-    }
   }
 
   async readPoster(media: ResolvedMedia, signal: AbortSignal): Promise<MediaPosterView> {
@@ -406,7 +373,7 @@ export class LocalMediaSourcePreviews {
       ...(durationSeconds === undefined || !(durationSeconds > 0) || !Number.isFinite(durationSeconds) ? {} : { durationSeconds }),
     };
     await this.#storePoster(entry, meta, bytes);
-    this.#schedulePrune();
+    this.#onWrite?.();
     return { ...meta, bytes, etag: key };
   }
 
@@ -427,7 +394,7 @@ export class LocalMediaSourcePreviews {
       const bytes = Buffer.concat(chunks);
       const meta: CachedPosterMetadata = { mediaType: source.mediaType };
       await this.#storePoster(entry, meta, bytes);
-      this.#schedulePrune();
+      this.#onWrite?.();
       return { ...meta, bytes, etag: key };
     }
 
@@ -506,7 +473,7 @@ export class LocalMediaSourcePreviews {
         ...(durationSeconds === undefined ? {} : { durationSeconds }),
       };
       await this.#storePoster(entry, meta, bytes);
-      this.#schedulePrune();
+      this.#onWrite?.();
       return { ...meta, bytes, etag: key };
     } finally {
       await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
@@ -564,7 +531,6 @@ export class LocalMediaSourcePreviews {
   async close(): Promise<void> {
     this.#lifetime.abort();
     await Promise.allSettled([...this.#pending.values(), ...this.#pendingPosters.values()]);
-    await this.#pruning;
     this.#indexes.clear();
   }
 }

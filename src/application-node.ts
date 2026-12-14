@@ -174,6 +174,7 @@ export function openNodeHypitApplication(
   const trackedMediaRuntime = {
     inspectMedia: renderRuntime.inspectMedia.bind(renderRuntime),
     mediaProxyDirectory: renderRuntime.mediaProxyDirectory.bind(renderRuntime),
+    sourcePreviewDirectory: renderRuntime.sourcePreviewDirectory.bind(renderRuntime),
     openMediaViewExecutor: renderRuntime.openMediaViewExecutor.bind(renderRuntime),
     mediaRemuxExecutor: renderRuntime.mediaRemuxExecutor,
     mediaProxyExecutor: {

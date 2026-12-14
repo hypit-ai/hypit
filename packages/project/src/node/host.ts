@@ -39,6 +39,8 @@ export async function observeNodeCanonicalFiles(root: string): Promise<ProjectCa
 export type OpenNodeProjectHostOptions = {
   readonly root: string;
   readonly mediaViewExecutor?: (cacheDirectory: string) => ProjectMediaViewExecutor;
+  /** Directory this project's derived source previews (waveforms, filmstrips, posters) are cached in, outside the Project Boundary. */
+  readonly mediaViewCacheDirectory?: string;
   /** Directory this project's derived preview proxies are cached in, outside the Project Boundary. */
   readonly mediaProxyDirectory?: string;
   readonly mediaProxyExecutor?: ProjectMediaProxyExecutor;
@@ -71,7 +73,10 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
     ...(options.watchComponents === undefined ? {} : { watch: options.watchComponents }),
   });
   const files = createNodeProjectFiles(root);
-  const executor = options.mediaViewExecutor?.(resolve(root, ".hypit/cache/media"));
+  const viewCacheDirectory = options.mediaViewCacheDirectory === undefined
+    ? resolve(root, ".hypit/cache/media")
+    : resolve(options.mediaViewCacheDirectory);
+  const executor = options.mediaViewExecutor?.(viewCacheDirectory);
   const proxyDirectory = options.mediaProxyDirectory === undefined ? undefined : resolve(options.mediaProxyDirectory);
   const assets = openNodeProjectAssetService({ root, files, ...(executor === undefined ? {} : { previews: executor }),
     ...(proxyDirectory === undefined || options.mediaProxyExecutor === undefined ? {} : {
