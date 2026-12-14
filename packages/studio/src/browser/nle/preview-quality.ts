@@ -7,6 +7,8 @@ export type PreviewQualityOptions = {
   readonly playing: boolean;
   readonly tier: NleStudioPreviewTier;
   readonly fps: number;
+  /** Session-scoped lock key so only one visible playing window per session reports automatic tier changes. */
+  readonly sessionKey?: string;
   readonly onTier: (tier: NleStudioPreviewTier) => void;
 };
 
@@ -20,36 +22,42 @@ const upgradeWindows = 20;
 const cooldownMs = 5_000;
 const changeLimit = 6;
 const changeWindowMs = 60_000;
-const reporterKey = "hypit:nle:preview-reporter";
-const reporterLifetimeMs = 8_000;
 
-const reporterId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-
-/** One visible, playing window at a time measures the session's automatic tier. */
-function claimReporter(wallNow = Date.now(), force = false): boolean {
-  try {
-    if (!force) {
-      const raw = localStorage.getItem(reporterKey);
-      if (raw !== null) {
-        const value = JSON.parse(raw) as { readonly id?: unknown; readonly at?: unknown };
-        if (typeof value.id === "string" && typeof value.at === "number"
-          && wallNow - value.at >= 0 && wallNow - value.at < reporterLifetimeMs && value.id !== reporterId) {
-          return false;
-        }
-      }
+/**
+ * Acquires a browser-managed exclusive Web Lock scoped to one NLE session.
+ * The browser automatically releases the lock on tab close or crash and never blocks
+ * unrelated sessions in other tabs.
+ */
+function acquireSessionReporterLock(lockName: string, onGranted: (active: boolean) => void): () => void {
+  let released = false;
+  let releaseHold: (() => void) | undefined;
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (locks === undefined || typeof locks.request !== "function") {
+    onGranted(true);
+    return () => { onGranted(false); };
+  }
+  void locks.request(lockName, { ifAvailable: true }, async lock => {
+    if (lock === null || released) {
+      if (!released) onGranted(false);
+      return;
     }
-    localStorage.setItem(reporterKey, JSON.stringify({ id: reporterId, at: wallNow }));
-    return true;
-  } catch { return true; }
-}
-
-function releaseReporter(): void {
-  try {
-    const raw = localStorage.getItem(reporterKey);
-    if (raw === null) return;
-    const value = JSON.parse(raw) as { readonly id?: unknown };
-    if (value.id === reporterId) localStorage.removeItem(reporterKey);
-  } catch { /* The measurement has stopped either way. */ }
+    onGranted(true);
+    await new Promise<void>(resolve => {
+      if (released) {
+        resolve();
+        return;
+      }
+      releaseHold = resolve;
+    });
+  }).catch(() => {
+    if (!released) onGranted(true);
+  });
+  return () => {
+    released = true;
+    onGranted(false);
+    releaseHold?.();
+    releaseHold = undefined;
+  };
 }
 
 /**
@@ -75,48 +83,58 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
 
   useEffect(() => {
     if (!options.auto || !options.playing) {
-      releaseReporter();
       samples.current = [];
       misses.current = 0;
       steady.current = 0;
       startedAt.current = undefined;
       return;
     }
-    samples.current = [];
-    misses.current = 0;
-    steady.current = 0;
-    startedAt.current = performance.now();
-    if (document.visibilityState === "visible") claimReporter(Date.now(), true);
-    const onVisibility = () => {
-      if (document.visibilityState !== "visible") {
-        releaseReporter();
-        samples.current = [];
-        misses.current = 0;
-        steady.current = 0;
-        startedAt.current = performance.now();
+    const lockName = `hypit:nle:preview-reporter:${options.sessionKey ?? "default"}`;
+    let isReporter = false;
+    let releaseLock: (() => void) | undefined;
+
+    const resetWindow = (now = performance.now()) => {
+      samples.current = [];
+      misses.current = 0;
+      steady.current = 0;
+      startedAt.current = now;
+    };
+
+    const syncLock = () => {
+      if (document.visibilityState === "visible") {
+        if (releaseLock === undefined) {
+          releaseLock = acquireSessionReporterLock(lockName, granted => {
+            isReporter = granted;
+            if (granted) resetWindow();
+          });
+        }
       } else {
-        claimReporter(Date.now(), true);
-        samples.current = [];
-        startedAt.current = performance.now();
+        releaseLock?.();
+        releaseLock = undefined;
+        isReporter = false;
+        resetWindow();
       }
     };
+
+    resetWindow();
+    syncLock();
+
+    const onVisibility = () => { syncLock(); };
     document.addEventListener("visibilitychange", onVisibility);
     const timer = window.setInterval(() => {
       const now = performance.now();
       const active = current.current;
       if (!active.auto || !active.playing || !(active.fps > 0)) return;
       if (document.visibilityState !== "visible") {
-        releaseReporter();
-        samples.current = [];
-        misses.current = 0;
-        steady.current = 0;
-        startedAt.current = now;
+        syncLock();
         return;
       }
-      if (!claimReporter(Date.now())) {
-        samples.current = [];
-        misses.current = 0;
-        steady.current = 0;
+      if (!isReporter) {
+        // Retry acquiring the session Web Lock if the previous holder stopped playing or closed.
+        releaseLock?.();
+        releaseLock = undefined;
+        syncLock();
+        resetWindow(now);
         return;
       }
       const started = startedAt.current ?? now;
@@ -145,22 +163,21 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
       if (next === undefined || recent.length >= changeLimit) return;
       changedAt.current = now;
       changes.current.push(now);
-      misses.current = 0;
-      steady.current = 0;
-      samples.current = [];
-      startedAt.current = now;
+      resetWindow(now);
       active.onTier(next);
     }, tickMs);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(timer);
-      releaseReporter();
+      releaseLock?.();
+      releaseLock = undefined;
+      isReporter = false;
       samples.current = [];
       misses.current = 0;
       steady.current = 0;
       startedAt.current = undefined;
     };
-  }, [options.auto, options.playing]);
+  }, [options.auto, options.playing, options.sessionKey]);
 
   return presented;
 }

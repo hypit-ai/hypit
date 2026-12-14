@@ -10,6 +10,7 @@ export type ApplicationCapabilities = {
 };
 
 export type ApplicationPreviewQuality = "auto" | "full" | "half" | "quarter";
+export type ApplicationPreviewTransport = "realtime" | "render-locked";
 
 export type ApplicationSettings = {
   readonly defaultProjectsDir: string;
@@ -18,6 +19,7 @@ export type ApplicationSettings = {
   readonly locale: ApplicationLocale;
   readonly idlePrerender: boolean;
   readonly previewQuality: ApplicationPreviewQuality;
+  readonly previewTransport: ApplicationPreviewTransport;
   readonly registryUrl?: string;
 };
 
