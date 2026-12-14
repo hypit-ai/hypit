@@ -4,6 +4,7 @@ import { memo, useEffect, useLayoutEffect, useRef, type RefObject } from "react"
 import type { PlayheadClock } from "./playhead-clock.js";
 import { usePreviewThemeRevision } from "./preview-theme.js";
 import { createPreviewDemandSession } from "./source-preview.js";
+import type { TimelineCamera } from "./timeline-camera.js";
 import {
   readTimelineCanvasTheme,
   TimelineCanvasRenderer,
@@ -12,20 +13,15 @@ import {
   type TimelineCanvasTheme,
 } from "./timeline-canvas-renderer.js";
 import type { TimelineHitTarget } from "./timeline-hit-test.js";
-import {
-  computeRulerTicks,
-  withLayoutPlayhead,
-  type PendingTrim,
-  type TimelineLayout,
-  type TimelineLayoutTrack,
-} from "./timeline-layout.js";
-import { labelWidth, timelineStartPadding } from "./timelineGeometry.js";
+import type { PendingTrim, TimelineLayout, TimelineLayoutTrack } from "./timeline-layout.js";
+import { labelWidth } from "./timelineGeometry.js";
 
 export type TimelineCanvasProps = {
   readonly scroller: RefObject<HTMLDivElement | null>;
+  readonly camera: TimelineCamera;
   readonly playheadClock: PlayheadClock;
-  readonly layout: TimelineLayout;
-  readonly endFrame: number;
+  readonly getLiveLayout: () => TimelineLayout;
+  readonly trackSignature: string;
   readonly previewSources: Readonly<Record<string, NleStudioTimelinePreview | undefined>>;
   readonly previewTrims: ReadonlyMap<string, readonly PendingTrim[]>;
   readonly generation: number;
@@ -35,7 +31,6 @@ export type TimelineCanvasProps = {
   readonly marqueeBox: { readonly left: number; readonly top: number; readonly width: number; readonly height: number } | undefined;
   readonly insertionTop: number | undefined;
   readonly guideFrame: number | undefined;
-  readonly seekSnapped: boolean;
   readonly emptyHint: string;
   readonly fileDropHint: { readonly frame: number; readonly text: string } | undefined;
   readonly renderSegments?: NleStudioRenderSegmentsProjection | undefined;
@@ -44,14 +39,16 @@ export type TimelineCanvasProps = {
 };
 
 const trackMotionWindowMs = 320;
+const zoomDemandSettleMs = 80;
 
 /**
  * Sticky single-Canvas 2D timeline renderer.
- * Subscribes directly to `playheadClock`, native scroller scroll events, and `source-preview.ts`
- * via a single `requestAnimationFrame` dirty-flag loop (0 React re-renders on scrub/play/scroll/preview arrival).
+ * Subscribes directly to `TimelineCamera`, `playheadClock`, native vertical scroller events,
+ * and `source-preview.ts` via a single `requestAnimationFrame` dirty-flag loop
+ * (0 React re-renders on zoom/pan/scroll/scrub/play/preview arrival).
  */
 export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvasProps) {
-  const { scroller, playheadClock } = props;
+  const { scroller, camera, playheadClock } = props;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<TimelineCanvasRenderer | null>(null);
   const themeRef = useRef<{ readonly rev: number; readonly theme: TimelineCanvasTheme } | null>(null);
@@ -67,6 +64,9 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
   const lastTrackSnapshotsRef = useRef(new Map<string, TimelineLayoutTrack>());
   const prevTrackSigRef = useRef<string>("");
   const trackMotionUntilRef = useRef<number>(0);
+  const sizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  const lastSeenZoomRef = useRef<number>(Number.NaN);
+  const zoomDemandTimerRef = useRef<number | undefined>(undefined);
 
   const scheduleDraw = () => {
     dirtyRef.current = true;
@@ -86,8 +86,13 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
     if (canvas === null || host === null) return;
 
     const current = propsRef.current;
-    const viewW = Math.max(0, host.clientWidth - labelWidth);
-    const viewH = Math.max(0, host.clientHeight);
+    let viewW = sizeRef.current.w;
+    let viewH = sizeRef.current.h;
+    if (viewW === 0 || viewH === 0) {
+      viewW = Math.max(0, host.clientWidth - labelWidth);
+      viewH = Math.max(0, host.clientHeight);
+      sizeRef.current = { w: viewW, h: viewH };
+    }
     if (viewW === 0 || viewH === 0) return;
 
     const dpr = window.devicePixelRatio || 1;
@@ -108,29 +113,8 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
       themeRef.current = { rev: themeRev, theme: readTimelineCanvasTheme(host) };
     }
 
-    const scrollLeft = host.scrollLeft;
-    const scrollTop = host.scrollTop;
-    let liveLayout = current.layout;
-    if (
-      liveLayout.viewport.left !== scrollLeft
-      || liveLayout.viewport.top !== scrollTop
-      || liveLayout.viewport.width !== viewW
-      || liveLayout.viewport.height !== viewH
-    ) {
-      const { frameStep, ticks } = computeRulerTicks(
-        scrollLeft - timelineStartPadding,
-        viewW,
-        current.endFrame,
-        liveLayout.pixels,
-        liveLayout.fps,
-      );
-      liveLayout = {
-        ...liveLayout,
-        viewport: { left: scrollLeft, top: scrollTop, width: viewW, height: viewH },
-        ruler: { ...liveLayout.ruler, frameStep, ticks },
-      };
-    }
-    liveLayout = withLayoutPlayhead(liveLayout, playheadClock.read(), current.guideFrame, current.seekSnapped);
+    const liveLayout = current.getLiveLayout();
+    const scrollTop = liveLayout.viewport.top;
 
     const nowMs = performance.now();
     let trackMotions: Map<string, LiveTrackMotion> | undefined;
@@ -189,30 +173,63 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
       trackMotions,
       exitingTracks,
     });
-    demandSessionRef.current?.sync(result.demands);
+    const liveZoom = camera.getZoom();
+    const zoomChangedThisFrame = !Number.isNaN(lastSeenZoomRef.current)
+      && Math.abs(liveZoom - lastSeenZoomRef.current) >= 1e-6;
+    lastSeenZoomRef.current = liveZoom;
+    if (!zoomChangedThisFrame) {
+      if (zoomDemandTimerRef.current !== undefined) {
+        clearTimeout(zoomDemandTimerRef.current);
+        zoomDemandTimerRef.current = undefined;
+      }
+      demandSessionRef.current?.sync(result.demands);
+    } else {
+      // During active wheel/pinch zoom frames, display cached mipmaps/nearest tiles at 165 FPS and defer
+      // transient density fetches until zoom settles (80ms). If zoom stops and the user immediately pans,
+      // the very next non-zoom frame cancels the timer and syncs the panned viewport at 0ms.
+      if (zoomDemandTimerRef.current !== undefined) clearTimeout(zoomDemandTimerRef.current);
+      zoomDemandTimerRef.current = window.setTimeout(() => {
+        zoomDemandTimerRef.current = undefined;
+        scheduleDraw();
+      }, zoomDemandSettleMs);
+    }
 
     if (result.animating || trackMotionActive) {
       scheduleDraw();
     }
   };
 
-  // Mount demand session + imperative subscriptions (playheadClock, scroll, resize)
+  // Mount demand session + imperative subscriptions (camera, playheadClock, vertical scroll, resize)
   useEffect(() => {
     const session = createPreviewDemandSession(scheduleDraw);
     demandSessionRef.current = session;
     propsRef.current.invalidateRef.current = scheduleDraw;
 
+    const unsubCamera = camera.subscribe(scheduleDraw);
     const unsubPlayhead = playheadClock.subscribe(scheduleDraw);
     const host = scroller.current;
     const onScroll = () => scheduleDraw();
     host?.addEventListener("scroll", onScroll, { passive: true });
-    const resizeObserver = host === null ? undefined : new ResizeObserver(() => scheduleDraw());
-    if (host !== null) resizeObserver?.observe(host);
+    const resizeObserver = host === null ? undefined : new ResizeObserver(() => {
+      sizeRef.current = {
+        w: Math.max(0, host.clientWidth - labelWidth),
+        h: Math.max(0, host.clientHeight),
+      };
+      scheduleDraw();
+    });
+    if (host !== null) {
+      sizeRef.current = {
+        w: Math.max(0, host.clientWidth - labelWidth),
+        h: Math.max(0, host.clientHeight),
+      };
+      resizeObserver?.observe(host);
+    }
 
     scheduleDraw();
 
     return () => {
       propsRef.current.invalidateRef.current = () => {};
+      unsubCamera();
       unsubPlayhead();
       host?.removeEventListener("scroll", onScroll);
       resizeObserver?.disconnect();
@@ -220,10 +237,14 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
         cancelAnimationFrame(rafRef.current);
         rafRef.current = 0;
       }
+      if (zoomDemandTimerRef.current !== undefined) {
+        clearTimeout(zoomDemandTimerRef.current);
+        zoomDemandTimerRef.current = undefined;
+      }
       session.dispose();
       demandSessionRef.current = null;
     };
-  }, [playheadClock, scroller]);
+  }, [camera, playheadClock, scroller]);
 
   // Reset animation caches on composition switch so old-tab tracks never fade into the new tab.
   useLayoutEffect(() => {
@@ -234,24 +255,28 @@ export const TimelineCanvas = memo(function TimelineCanvas(props: TimelineCanvas
   }, [props.composition]);
 
   // Detect track list / order / vertical band changes to sync with Framer Motion's 220ms layout + 150ms fade animations.
-  const trackSig = props.layout.tracks.map(t => `${t.track.id}:${t.top}:${t.height}`).join("|");
   useLayoutEffect(() => {
-    if (prevTrackSigRef.current !== "" && prevTrackSigRef.current !== trackSig && !propsRef.current.reducedMotion) {
+    if (prevTrackSigRef.current !== "" && prevTrackSigRef.current !== props.trackSignature && !propsRef.current.reducedMotion) {
       trackMotionUntilRef.current = performance.now() + trackMotionWindowMs;
     }
-    prevTrackSigRef.current = trackSig;
-  }, [trackSig]);
+    prevTrackSigRef.current = props.trackSignature;
+  }, [props.trackSignature]);
 
-  // Repaint synchronously on React prop/theme updates so zoom, selection, and edits never lag by 1 frame.
+  // Repaint synchronously on React prop/theme updates so selection and edits never lag by 1 frame.
   useLayoutEffect(() => {
+    if (rafRef.current !== 0) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = 0;
+    }
     dirtyRef.current = false;
     drawRef.current();
     // Snapshot active tracks AFTER drawing so exiting tracks retain their pre-removal content for fade-out.
-    for (const track of propsRef.current.layout.tracks) {
+    const liveLayout = propsRef.current.getLiveLayout();
+    for (const track of liveLayout.tracks) {
       lastTrackSnapshotsRef.current.set(track.track.id, track);
     }
     if (lastTrackSnapshotsRef.current.size > 128) {
-      const liveIds = propsRef.current.layout.trackById;
+      const liveIds = liveLayout.trackById;
       for (const id of lastTrackSnapshotsRef.current.keys()) {
         if (!liveIds.has(id)) lastTrackSnapshotsRef.current.delete(id);
       }

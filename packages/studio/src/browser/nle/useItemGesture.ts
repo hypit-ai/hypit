@@ -5,8 +5,9 @@ import { trackPointerGesture } from "./pointer-gesture.js";
 import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
 import { nleLinkedItems } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
-import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import type { TimelineCamera } from "./timeline-camera.js";
 import type { NleStudioTimelineDrop } from "@hypit/nle/session/protocol";
 import { labelWidth, rulerHeight, timelineOrigin, snapTimelineEdges, timelineFrameAt, timelineItemLabel, timelineSnapBoundaries, timelineSnapPixels,
   timelineSnapReleasePixels, type TimelineSnap } from "./timelineGeometry.js";
@@ -103,11 +104,11 @@ const emptyMoving = new Set<string>();
 const emptyFloating: readonly FloatingItem[] = [];
 
 /** Session-local pointer feedback. The operation resolves destinations after release. */
-export function useItemGesture({ scene, scroller, getLayout, pixels, frame, playheadTime, snap, frameGrid, busy, editVersion, selection, onSelect, onMove }: {
+export function useItemGesture({ scene, scroller, getLayout, camera, frame, playheadTime, snap, frameGrid, busy, editVersion, selection, onSelect, onMove }: {
   readonly scene: NleTimelineScene;
   readonly scroller: RefObject<HTMLDivElement | null>;
   readonly getLayout: () => TimelineLayout;
-  readonly pixels: number;
+  readonly camera: TimelineCamera;
   readonly frame: number;
   readonly playheadTime: ExactTemporalValue;
   readonly snap: boolean;
@@ -120,10 +121,22 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
 }) {
   const [gesture, setGesture] = useState<ItemGestureState>();
   const [submitted, setSubmitted] = useState<readonly SubmittedMove[]>([]);
+  const [, setPendingCameraTick] = useState(0);
   const cancel = useRef<() => void>(() => undefined);
-  const scale = useRef(pixels);
-  useLayoutEffect(() => { scale.current = pixels; }, [pixels]);
   useLayoutEffect(() => () => cancel.current(), [scene.composition, busy, editVersion]);
+
+  // Only while an in-flight submitted move ghost is displayed, track live TimelineCamera/vertical scroll changes.
+  useEffect(() => {
+    if (submitted.length === 0) return;
+    const bump = () => setPendingCameraTick(tick => tick + 1);
+    const unsubCamera = camera.subscribe(bump);
+    const host = scroller.current;
+    host?.addEventListener("scroll", bump, { passive: true });
+    return () => {
+      unsubCamera();
+      host?.removeEventListener("scroll", bump);
+    };
+  }, [submitted.length, camera, scroller]);
 
   const viewport = scroller.current;
   const pendingItems = submitted.length === 0 || viewport === null
@@ -131,12 +144,14 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
     : (() => {
       const map = new Map<string, FloatingItem>();
       const bounds = viewport.getBoundingClientRect();
+      const livePixels = camera.getPixels();
+      const liveScrollLeft = camera.getScrollLeft();
       const authoredItems = new Set(scene.tracks.flatMap(track => track.items.map(item => item.id)));
       for (const move of submitted) for (const item of move.floating) {
         if (!authoredItems.has(item.id)) continue;
         map.set(item.id, { ...item, pending: true,
-          left: bounds.left + timelineOrigin + item.startFrame * pixels - viewport.scrollLeft,
-          top: item.top + move.scrollTop - viewport.scrollTop, width: Math.max(8, item.width * pixels / move.pixels) });
+          left: bounds.left + timelineOrigin + item.startFrame * livePixels - liveScrollLeft,
+          top: item.top + move.scrollTop - viewport.scrollTop, width: Math.max(8, item.width * livePixels / move.pixels) });
       }
       return map;
     })();
@@ -166,7 +181,9 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
     const capture = viewport;
     const startX = event.clientX, startY = event.clientY;
     const initialBounds = viewport.getBoundingClientRect();
-    const pointerStart = timelineFrameAt(viewport, initialBounds, startX, pixels);
+    const initialPixels = camera.getPixels();
+    const initialScrollLeft = camera.getScrollLeft();
+    const pointerStart = timelineFrameAt(viewport, initialBounds, startX, initialPixels);
     const initialLayout = getLayout();
     const origins = new Map<string, { readonly picture?: HTMLCanvasElement | undefined; readonly bounds: DOMRect }>();
     for (const id of ids) {
@@ -182,7 +199,7 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
       if (layoutClip !== undefined) {
         origins.set(id, {
           bounds: DOMRect.fromRect({
-            x: initialBounds.left + layoutClip.rect.left - viewport.scrollLeft,
+            x: initialBounds.left + layoutClip.rect.left - initialScrollLeft,
             y: initialBounds.top + layoutClip.rect.top - viewport.scrollTop,
             width: layoutClip.rect.width,
             height: layoutClip.rect.height,
@@ -223,10 +240,11 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
       followAnchorTrack = fromPending && !movedVertically;
       const bounds = viewport.getBoundingClientRect();
       const layoutNow = getLayout();
+      const liveScrollLeft = camera.getScrollLeft();
       const dropLoc = locateDropInLayout(
         {
           viewport: {
-            left: viewport.scrollLeft,
+            left: liveScrollLeft,
             top: viewport.scrollTop,
             width: Math.max(0, viewport.clientWidth - labelWidth),
             height: viewport.clientHeight,
@@ -247,7 +265,7 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
       const directRoleCompatible = directLane !== undefined && directLane.kind === track.kind && directLane.role === track.role;
       const directValid = location.inside && directTarget !== undefined && (directTarget.kind === "gap"
         || (directRoleCompatible && !directLane.locked));
-      const frameWidth = scale.current;
+      const frameWidth = camera.getPixels();
       const pointerDelta = timelineFrameAt(viewport, location.bounds, pointer.x, frameWidth) - pointerStart;
       const raw = Math.max(minimum, studioGridPosition(pointerDelta, scene.editRate, frameGrid && !pointer.alt));
       const snapDelta = (value: TimelineSnap) => value.frame - movingEdges[value.movingEdge]!;
@@ -322,7 +340,7 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
         const picture = pictures.get(id);
         return [{ id, title: timelineItemLabel(member.item, member.track.role), role: member.track.role,
           left: location.bounds.left + timelineOrigin
-            + (startOf(member.item) + displacement) * frameWidth - viewport.scrollLeft,
+            + (startOf(member.item) + displacement) * frameWidth - liveScrollLeft,
           top: origin.bounds.top + (movedVertically ? pointer.y - startY : 0),
           width: Math.max(8, member.item.durationFrames * frameWidth), height: origin.bounds.height,
           start: addExactTemporalValues(editTime(startOf(member.item)), delta),
@@ -351,7 +369,7 @@ export function useItemGesture({ scene, scroller, getLayout, pixels, frame, play
       if (!wasActive) { onSelect([item.id]); return; }
       if (accepted === undefined || (displacement === 0
         && accepted.target.kind === "track" && accepted.target.track === track.id)) return;
-      const pending: SubmittedMove = { floating: preview, pixels: scale.current, scrollTop: viewport.scrollTop };
+      const pending: SubmittedMove = { floating: preview, pixels: camera.getPixels(), scrollTop: viewport.scrollTop };
       flushSync(() => setSubmitted(previous => [...previous, pending]));
       if (accepted.target.kind === "track") {
         scrollTrackIntoView(viewport, accepted.target.track, getLayout());

@@ -1281,6 +1281,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           </motion.div>}</AnimatePresence>
           <CanvasStage
             ref={stageHandleRef}
+            active={active}
             camera={camera}
             scene={scene}
             picked={picked}

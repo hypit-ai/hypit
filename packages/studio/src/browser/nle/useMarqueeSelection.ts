@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { trackPointerGesture } from "./pointer-gesture.js";
 import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
+import { readHorizontalScrollLeft } from "./timeline-camera.js";
 
 type Point = { readonly x: number; readonly y: number };
 type Box = { readonly left: number; readonly top: number; readonly width: number; readonly height: number }
@@ -51,7 +52,7 @@ export function useMarqueeSelection({
     cancel();
     event.preventDefault();
     const additive = event.metaKey || event.ctrlKey;
-    const origin = { x: event.clientX - initial.x + element.scrollLeft, y: event.clientY - initial.y + element.scrollTop };
+    const origin = { x: event.clientX - initial.x + readHorizontalScrollLeft(element), y: event.clientY - initial.y + element.scrollTop };
     const startPointer = { x: event.clientX, y: event.clientY };
     let pointer = startPointer;
     let active = false;
@@ -63,7 +64,7 @@ export function useMarqueeSelection({
       if (!active) return;
 
       const view = viewport();
-      const originX = view.x - element.scrollLeft;
+      const originX = view.x - readHorizontalScrollLeft(element);
       const originY = view.y - element.scrollTop;
       const viewLeft = view.left - originX, viewRight = view.right - originX;
       const viewTop = view.top - originY, viewBottom = view.bottom - originY;

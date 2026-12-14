@@ -1462,7 +1462,13 @@
 .nle-zoom-slider:hover input::-webkit-slider-thumb { transform: scaleX(1.3); }
 .nle-zoom-slider input:focus-visible { outline: 1px solid var(--control-focus); border-radius: 4px; }
 .nle-timeline-toolbar .nle-export-trigger { box-sizing: border-box; height: 28px; min-height: 28px; margin-left: 8px; padding: 0 11px; gap: 5px; border: 0; border-radius: 5px; font-size: 12px; font-weight: 560; line-height: 1; letter-spacing: 0.01em; }
-.nle-timeline-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: none; overflow-anchor: none; background: var(--nle-band); }
+.nle-timeline-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.nle-timeline-scroll { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: none; overflow-anchor: none; contain: layout style; background: var(--nle-band); }
+.nle-h-scrollbar { position: absolute; left: var(--nle-timeline-label-width, 124px); right: 10px; bottom: 0; height: 10px; z-index: 8; cursor: default; touch-action: none; background: var(--nle-band); }
+.nle-h-scrollbar[data-hidden="true"] { visibility: hidden; pointer-events: none; }
+.nle-h-scrollbar-thumb { position: absolute; top: 2px; left: 0; height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--text) 26%, transparent); will-change: transform; transition: background-color .12s; }
+.nle-h-scrollbar:hover .nle-h-scrollbar-thumb { background: color-mix(in srgb, var(--text) 44%, transparent); }
+.nle-h-scrollbar[data-dragging="true"] .nle-h-scrollbar-thumb { background: color-mix(in srgb, var(--text) 56%, transparent); }
 @supports (-moz-appearance: none) {
   .nle-timeline-scroll { scrollbar-width: thin; scrollbar-color: var(--scrollbar) transparent; }
 }

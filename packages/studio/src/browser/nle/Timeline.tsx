@@ -11,8 +11,8 @@ import { acceptsNleAdjustTrackRole } from "@hypit/nle";
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
-  ArrowLeft, CircleMinus, CirclePlus, Copy, Eye, EyeOff, Group, Layers, LoaderCircle, Lock, LogIn, Magnet,
-  PanelLeftClose, PanelRightClose, Redo2, Scan, Scissors, Snowflake, Trash2, Undo2, Unlock,
+  ArrowLeft, Copy, Eye, EyeOff, Group, Layers, LoaderCircle, Lock, LogIn, Magnet,
+  PanelLeftClose, PanelRightClose, Redo2, Scissors, Snowflake, Trash2, Undo2, Unlock,
   Ungroup, Volume2,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
@@ -22,7 +22,7 @@ import type { NleStudioCompositionActionsProjection, NleStudioOpenProjection, Nl
 import { IconButton } from "./common.js";
 import { timecode } from "./timecode.js";
 import { studioIcons, timelineBadgeIcons, timelineToolbarIcons, trackAudioSettingsIcon as AudioSettingsIcon, trackLayoutLinkIcons } from "./studio-icons.js";
-import { labelWidth, registerTimelineLayoutReader, rowSize, rulerHeight, timelineEndPadding,
+import { labelWidth, registerTimelineLayoutReader, rowSize, rulerHeight,
   timelineOrigin, timelineSnapBoundaries, timelineStartPadding, timelineTrackPresentation, type TimelineSnap } from "./timelineGeometry.js";
 import { ToolSelector, type TimelineTool } from "./ToolSelector.js";
 import { useTimelineSeek, type SeekPhase } from "./useTimelineSeek.js";
@@ -40,6 +40,8 @@ import {
   previewSourceForPicture,
 } from "./timeline-preview-sampling.js";
 import { TimelineCanvas } from "./TimelineCanvas.js";
+import { TimelineHorizontalScrollbar, TimelineZoomControls } from "./TimelineHorizontalControls.js";
+import type { TimelineCamera } from "./timeline-camera.js";
 import { isNleShortcutBlocked } from "./shortcuts.js";
 import { hitTooltipLabel } from "./timeline-canvas-renderer.js";
 import { resolveStudioUrl } from "./api.js";
@@ -62,6 +64,7 @@ import {
 } from "./timeline-virtualization.js";
 import {
   canSplitAt,
+  computeRulerTicks,
   computeTimelineLayout,
   computeTrackPadding,
   insertionLineTopInLayout,
@@ -70,6 +73,7 @@ import {
   withLayoutPlayhead,
   type BoundaryChange,
   type ClipTransitions,
+  type ComputeTimelineLayoutInput,
   type PendingTrim,
   type TimelineLayout,
   type TimelineLayoutPendingClip,
@@ -224,16 +228,10 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   const reduced = useReducedMotion();
   const present = true;
   const scroller = useRef<HTMLDivElement>(null);
-  const {
-    viewport, zoom, minZoom, maxZoom, zoomPosition, fit, changeZoomPosition, stepZoom,
-    contentWidth: width, naturalContentWidth: naturalWidth,
-  } = useTimelineViewport(
+  const { camera, viewportSize } = useTimelineViewport(
     scroller, labelWidth, JSON.stringify([session.project.name, session.project.document, scene.composition]),
     scene.editEndFrame,
     fps, { playheadClock, playing, reveal });
-  const pixels = zoom / fps;
-  const timeViewport = useMemo(() => ({ ...viewport, left: viewport.left - timelineStartPadding }), [viewport]);
-  const endFrame = Math.floor((width - timelineEndPadding) / pixels);
   const [snap, setSnap] = useState(true), [tool, setTool] = useState<TimelineTool>("select");
   const [draft, setDraft] = useState<BoundaryDraft>();
   const [pending, setPending] = useState<readonly BoundaryChange[]>([]);
@@ -242,9 +240,9 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   const cancelTrim = useRef<() => void>(() => undefined);
   const snapBoundaries = useMemo(() => timelineSnapBoundaries(scene), [scene]);
   const seekEnd = Math.max(scene.programmeEndFrame, scene.editEndFrame);
-  const seek = useTimelineSeek(scroller, pixels, seekEnd, snap ? snapBoundaries : undefined, onSeek, present, scene.editRate, frameGrid);
+  const seek = useTimelineSeek(scroller, camera, seekEnd, snap ? snapBoundaries : undefined, onSeek, present, scene.editRate, frameGrid);
   const marqueeResolverRef = useRef<(rect: TimelineRect) => readonly string[]>(() => []);
-  const layoutRef = useRef<TimelineLayout | null>(null);
+  const readLiveLayoutRef = useRef<() => TimelineLayout | null>(() => null);
   const { box: marqueeBox, start: startMarquee, cancel: cancelMarquee } = useMarqueeSelection({
     selection, onSelect, disabled: !present,
     targetAttribute: "data-clip-id", exclude: ".nle-track-label",
@@ -252,7 +250,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     filterSelection: ids => editableSelection(scene, ids),
     resolveTargetsInRect: rect => marqueeResolverRef.current(rect),
     onBlankClick: origin => {
-      const currentLayout = layoutRef.current;
+      const currentLayout = readLiveLayoutRef.current();
       if (currentLayout === null) return;
       const at = resolveBlankClickSeek(origin.x, seekEnd, {
         scene,
@@ -264,7 +262,8 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       onSeek(at, "commit");
     },
   });
-  useLayoutEffect(() => cancelMarquee, [cancelMarquee, editVersion, pixels, tool, present]);
+  useLayoutEffect(() => cancelMarquee, [cancelMarquee, editVersion, tool, present]);
+  useEffect(() => camera.subscribeZoom(() => cancelMarquee()), [camera, cancelMarquee]);
   const knownTracks = useRef({ composition: scene.composition, ids: new Set(scene.tracks.map(track => track.id)) });
   const [emptyDestinations, setEmptyDestinations] = useState<ReadonlySet<string>>(() => new Set());
   useLayoutEffect(() => {
@@ -291,7 +290,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   const shift = placement?.position.durationFrames ?? 0;
   const trackLayout = useMemo(() => JSON.stringify(visibleTracks.map(track => [track.id, rowSize(track)])), [visibleTracks]);
   const itemGesture = useItemGesture({
-    scene, scroller, getLayout: () => layoutRef.current!, pixels, frame, playheadTime, snap, frameGrid, busy: !present, editVersion, selection, onSelect, onMove,
+    scene, scroller, getLayout: () => readLiveLayoutRef.current()!, camera, frame, playheadTime, snap, frameGrid, busy: !present, editVersion, selection, onSelect, onMove,
   });
   const [resolvedDrop, setResolvedDrop] = useState<{ key: string; value: NleStudioDropDestination }>();
   const itemDrag = itemGesture.gesture;
@@ -317,10 +316,10 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
   const highlightedTrack = (placementTarget !== undefined && "track" in placementTarget ? placementTarget.track : undefined)
     ?? newCut?.track ?? (itemTarget !== undefined && "track" in itemTarget ? itemTarget.track : undefined);
   const resolvedGap = placementGap ?? (itemTarget && "gap" in itemTarget ? itemTarget : undefined);
-  const trackPadding = computeTrackPadding(visibleTracks, viewport.height);
+  const trackPadding = computeTrackPadding(visibleTracks, viewportSize.height);
   const guide = itemDrag?.snapFrame ?? draft?.snapFrame ?? placement?.snapFrame ?? newCut?.frame;
-  useTimelineBackgroundPrefetch(session.timeline, visibleTracks, pixels, timeViewport, trackPadding,
-    session.media.generation, scene.editRate, !playing && present);
+  useTimelineBackgroundPrefetch(session.timeline, visibleTracks, camera, trackPadding,
+    session.media.generation, scene.editRate, !playing && present, scroller);
   const { previewTrims, durationEdits } = useMemo(() => {
     const edits = new Map<string, PendingTrim[]>();
     for (const trim of [...pendingTrims, ...(draft?.change.kind === "item-edges" ? draft.change.edits : [])]) {
@@ -388,7 +387,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     trackBands.list,
     rect,
     {
-      pixels,
+      pixels: camera.getPixels(),
       resolveWindow: item => {
         const edits = previewTrims.get(item.id);
         const unshifted = itemWindow(item, edits ?? []);
@@ -462,14 +461,9 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     }
     return list;
   }, [itemGesture.pendingItems, sceneItems]);
-  const timelineLayout = useMemo(() => computeTimelineLayout({
+  const baseLayoutInputs = useMemo<Omit<ComputeTimelineLayoutInput, "viewport" | "pixels" | "contentWidth" | "endFrame" | "playheadFrame">>(() => ({
     scene,
     visibleTracks,
-    viewport,
-    pixels,
-    contentWidth: width,
-    endFrame,
-    playheadFrame: playheadClock.read(),
     tool,
     selectionSet,
     selectedTransition,
@@ -497,28 +491,82 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     seekSnapped: seek.snapped,
     handlesVisible: tool === "select" && placement === undefined && itemDrag === undefined,
   }), [
-    scene, visibleTracks, viewport, pixels, width, endFrame, playheadClock, tool, selectionSet,
+    scene, visibleTracks, tool, selectionSet,
     selectedTransition, itemGesture.moving, pendingMoveIds, pendingFloatingClips, previewTrims, durationEdits, pendingTrims,
     pending, trimRanges, rollRanges, transitionDurationRanges, session.timeline.transitionTitles,
     defaultTransitionTitle, pictureRoom, shiftedByMedia, shift, highlightedTrack, reorder.position?.trackId,
     drop?.item, transitionDrop?.transition, cutCursor, guide, seek.snapped, placement, itemDrag,
   ]);
-  layoutRef.current = timelineLayout;
-  const insertion = reorder.position?.top ?? insertionLineTopInLayout(timelineLayout, resolvedGap);
-  const readLiveLayout = () => {
-    const base = layoutRef.current ?? timelineLayout;
+
+  const layoutCacheRef = useRef<{
+    inputs: typeof baseLayoutInputs;
+    pixels: number;
+    width: number;
+    height: number;
+    layout: TimelineLayout;
+  } | null>(null);
+
+  const getScaleLayout = useCallback((): TimelineLayout => {
+    const snap = camera.getSnapshot();
+    const width = snap.viewportWidth || viewportSize.width;
+    const height = snap.viewportHeight || viewportSize.height;
+    const cached = layoutCacheRef.current;
+    if (
+      cached !== null
+      && cached.inputs === baseLayoutInputs
+      && cached.pixels === snap.pixels
+      && cached.width === width
+      && cached.height === height
+    ) {
+      return cached.layout;
+    }
     const el = scroller.current;
-    const synced = el === null ? base : {
-      ...base,
-      viewport: {
-        left: el.scrollLeft,
-        top: el.scrollTop,
-        width: Math.max(0, el.clientWidth - labelWidth),
-        height: el.clientHeight,
-      },
-    };
+    const layout = computeTimelineLayout({
+      ...baseLayoutInputs,
+      viewport: { left: snap.scrollLeft, top: el?.scrollTop ?? 0, width, height },
+      pixels: snap.pixels,
+      contentWidth: snap.contentWidth,
+      endFrame: snap.endFrame,
+      playheadFrame: playheadClock.read(),
+    });
+    layoutCacheRef.current = { inputs: baseLayoutInputs, pixels: snap.pixels, width, height, layout };
+    return layout;
+  }, [baseLayoutInputs, camera, playheadClock, viewportSize.width, viewportSize.height]);
+
+  const timelineLayout = getScaleLayout();
+  const trackSignature = timelineLayout.tracks.map(t => `${t.track.id}:${t.top}:${t.height}`).join("|");
+  const insertion = reorder.position?.top ?? insertionLineTopInLayout(timelineLayout, resolvedGap);
+  const readLiveLayout = useCallback((): TimelineLayout => {
+    const base = getScaleLayout();
+    const snap = camera.getSnapshot();
+    const el = scroller.current;
+    const scrollLeft = snap.scrollLeft;
+    const scrollTop = el?.scrollTop ?? base.viewport.top;
+    const viewW = snap.viewportWidth || base.viewport.width;
+    const viewH = snap.viewportHeight || base.viewport.height;
+    let synced = base;
+    if (
+      synced.viewport.left !== scrollLeft
+      || synced.viewport.top !== scrollTop
+      || synced.viewport.width !== viewW
+      || synced.viewport.height !== viewH
+    ) {
+      const { frameStep, ticks } = computeRulerTicks(
+        scrollLeft - timelineStartPadding,
+        viewW,
+        snap.endFrame,
+        synced.pixels,
+        synced.fps,
+      );
+      synced = {
+        ...synced,
+        viewport: { left: scrollLeft, top: scrollTop, width: viewW, height: viewH },
+        ruler: { ...synced.ruler, frameStep, ticks },
+      };
+    }
     return withLayoutPlayhead(synced, playheadClock.read(), guide, seek.snapped);
-  };
+  }, [getScaleLayout, camera, playheadClock, guide, seek.snapped]);
+  readLiveLayoutRef.current = readLiveLayout;
   const hoveredHitRef = useRef<TimelineHitTarget | undefined>(undefined);
   const invalidateCanvasRef = useRef<() => void>(() => {});
   const [focusedHandle, setFocusedHandle] = useState<TimelineFocusedHandle>();
@@ -546,7 +594,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     const el = scroller.current;
     if (el === null) return;
     return registerTimelineLayoutReader(el, readLiveLayout);
-  }, [playheadClock, guide, seek.snapped, timelineLayout]);
+  }, [readLiveLayout]);
   const cutTarget = playing || selection.length === 0 ? undefined : JSON.stringify({
     composition: scene.composition, items: selection, at: editTime(frame),
   });
@@ -642,7 +690,8 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     }
     return actions;
   };
-  useLayoutEffect(() => () => cancelTrim.current(), [pixels, scene.composition, editVersion, tool, present]);
+  useLayoutEffect(() => () => cancelTrim.current(), [scene.composition, editVersion, tool, present]);
+  useEffect(() => camera.subscribeZoom(() => cancelTrim.current()), [camera]);
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
@@ -667,7 +716,8 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
     cancelTrim.current();
     const element = event.currentTarget;
     const { clientX } = event;
-    const scrollLeft = viewport.scrollLeft;
+    const scrollLeft = camera.getScrollLeft();
+    const livePixels = camera.getPixels();
     event.preventDefault();
     const pendingItems = new Set(pendingTrims.map(trim => trim.item));
     const boundaries = timelineSnapBoundaries(scene, new Set([...items, ...pendingItems]));
@@ -678,10 +728,10 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       if (start > 0) boundaries.push(start);
       boundaries.push(start + duration);
     }
-    const params = { origin, minimum, maximum, pixels, snap, playheadFrame: playheadClock.read(), boundaries, project };
+    const params = { origin, minimum, maximum, pixels: livePixels, snap, playheadFrame: playheadClock.read(), boundaries, project };
     let heldSnap: TimelineSnap | undefined;
     const propose = (next: PointerEvent) => {
-      const deltaPx = next.clientX - clientX + viewport.scrollLeft - scrollLeft;
+      const deltaPx = next.clientX - clientX + camera.getScrollLeft() - scrollLeft;
       const stepped = stepBoundaryDrag(params, deltaPx, next.altKey, heldSnap);
       heldSnap = stepped.heldSnap;
       return stepped.proposal;
@@ -944,19 +994,11 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       <span className="nle-toolbar-space"/>
       <IconButton label={t("timeline.snapping")} className="nle-snap-toggle" aria-pressed={snap} onClick={() => setSnap(value => !value)}><Magnet size={18} strokeWidth={1.6}/></IconButton>
       <IconButton label={frameGrid ? t("timeline.frameSnapOn") : t("timeline.frameSnapOff")} className="nle-snap-toggle" aria-pressed={frameGrid} onClick={() => onFrameGridChange(!frameGrid)}><timelineToolbarIcons.frameSnap size={18} strokeWidth={1.6}/></IconButton>
-      <IconButton label={t("timeline.fit")} onClick={fit}><Scan size={18} strokeWidth={1.6}/></IconButton>
-      <div className="nle-zoom">
-        <IconButton label={t("timeline.zoomOut")} disabled={zoom <= minZoom} onClick={() => stepZoom(-1, playheadClock.read())}><CircleMinus size={18} strokeWidth={1.6}/></IconButton>
-        <div className="nle-zoom-slider">
-          <span className="nle-zoom-rail" aria-hidden="true" style={{ "--fill": `${zoomPosition * 100}%` } as React.CSSProperties}/>
-          <input type="range" aria-label={t("timeline.zoom")} min="0" max="100" step="any" value={zoomPosition * 100}
-            onChange={event => changeZoomPosition(Number(event.target.value) / 100, playheadClock.read())}/>
-        </div>
-        <IconButton label={t("timeline.zoomIn")} disabled={zoom >= maxZoom} onClick={() => stepZoom(1, playheadClock.read())}><CirclePlus size={18} strokeWidth={1.6}/></IconButton>
-      </div>
+      <TimelineZoomControls camera={camera} playheadClock={playheadClock}/>
       {exportControl}
     </div>
-    <motion.div layoutScroll data-frame-pixels={pixels} data-snap={snap} data-frame-grid={frameGrid} className={`nle-timeline-scroll${tool === "cut" ? " cut-mode" : tool === "left" || tool === "right" ? " direction-mode" : ""}`} ref={scroller}
+    <div className="nle-timeline-body" style={{ "--nle-timeline-label-width": `${labelWidth}px` } as React.CSSProperties}>
+    <motion.div layoutScroll data-snap={snap} data-frame-grid={frameGrid} className={`nle-timeline-scroll${tool === "cut" ? " cut-mode" : tool === "left" || tool === "right" ? " direction-mode" : ""}`} ref={scroller}
       tabIndex={-1} role="region" aria-label={t("timeline.editorAria")}
       style={{ cursor: hoverCursor === "default" ? undefined : hoverCursor }}
       onPointerDownCapture={event => {
@@ -975,7 +1017,7 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       onContextMenu={handleContainerContextMenu}
       onKeyDown={handleContainerKeyDown}>
       <div className="nle-tracks" data-empty={visibleTracks.length === 0 ? "" : undefined}
-        style={{ width: timelineOrigin + naturalWidth, minWidth: "100%", minHeight: "100%", "--nle-track-padding": `${trackPadding}px`,
+        style={{ width: "100%", minWidth: "100%", minHeight: "100%", "--nle-track-padding": `${trackPadding}px`,
           "--nle-timeline-label-width": `${labelWidth}px`, "--nle-timeline-start-padding": `${timelineStartPadding}px` } as React.CSSProperties}>
         <div className="nle-ruler"><div className="nle-ruler-label"/><div className="nle-track-space"/></div>
         <div className="nle-track-top"><div className="nle-track-label empty"/><div className="nle-track-space"/></div>
@@ -1041,9 +1083,10 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
         <div className="nle-track-space-row"><div className="nle-track-label empty"/><div className="nle-track-space"/></div>
         <TimelineCanvas
           scroller={scroller}
+          camera={camera}
           playheadClock={playheadClock}
-          layout={timelineLayout}
-          endFrame={endFrame}
+          getLiveLayout={readLiveLayout}
+          trackSignature={trackSignature}
           previewSources={session.timeline.previewSources}
           previewTrims={previewTrims}
           generation={session.media.generation}
@@ -1053,7 +1096,6 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
           marqueeBox={marqueeBox}
           insertionTop={insertion}
           guideFrame={guide}
-          seekSnapped={seek.snapped}
           emptyHint={t("timeline.emptyHint")}
           fileDropHint={fileDrop === undefined ? undefined : {
             frame: fileDrop.frame,
@@ -1065,6 +1107,8 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
         />
       </div>
     </motion.div>
+    <TimelineHorizontalScrollbar camera={camera}/>
+    </div>
     {(() => {
       const clipMenuTrack = clipMenuState === undefined ? undefined : scene.tracks.find(row => row.id === clipMenuState.trackId);
       const clipMenuMeta = clipMenuState === undefined ? undefined : getClipMenuMeta(clipMenuState.itemId);
@@ -1090,42 +1134,16 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       gaps={trackMenuState === undefined ? [] : (timelineLayout.trackById.get(trackMenuState.trackId)?.gaps ?? [])}
       onCloseGap={frames => { if (trackMenuState !== undefined) onCloseGap(trackMenuState.trackId, frames); }}/>
     {placement !== undefined && <TimelinePlacementPreview draft={placement} editRate={scene.editRate} generation={session.media.generation}/>}
-    {pendingPlacements?.map((entry, index) => {
-      const host = scroller.current;
-      const bounds = host?.getBoundingClientRect();
-      const clipHeight = rowSize(entry) - 6;
-      const livePixels = pixels;
-      let left = entry.position.left;
-      let top = entry.position.top;
-      let height = clipHeight;
-      if (bounds !== undefined && host !== null) {
-        left = bounds.left + timelineOrigin + entry.position.frame * livePixels - host.scrollLeft;
-        const target = entry.target;
-        if (target !== undefined && "track" in target) {
-          const row = timelineLayout.trackById.get(target.track);
-          if (row !== undefined) {
-            top = bounds.top + row.contentTop - host.scrollTop;
-            height = row.contentHeight;
-          }
-        } else if (target !== undefined && "gap" in target) {
-          const gapY = insertionLineTopInLayout(timelineLayout, target);
-          if (gapY !== undefined) {
-            top = bounds.top + gapY - host.scrollTop - clipHeight / 2;
-          }
-        }
-      }
-      const width = Math.max(8, entry.position.durationFrames * livePixels);
-      const clipPath = bounds === undefined ? undefined : `inset(${Math.max(0, bounds.top + rulerHeight - top)}px ${
-        Math.max(0, left + width - bounds.right)}px ${Math.max(0, top + height - bounds.bottom)}px ${
-        Math.max(0, bounds.left + labelWidth - left)}px)`;
-      return <TimelinePlacementPreview
-        key={entry.id ?? `pending-${index}`}
-        draft={{ ...entry, position: { ...entry.position, left, top, pixels: livePixels } }}
-        heightOverride={height}
-        clipPath={clipPath}
+    {pendingPlacements !== undefined && pendingPlacements.length > 0 && (
+      <PendingPlacementOverlays
+        pendingPlacements={pendingPlacements}
+        scroller={scroller}
+        camera={camera}
+        getLiveLayout={readLiveLayout}
         editRate={scene.editRate}
-        generation={session.media.generation}/>;
-    })}
+        generation={session.media.generation}
+      />
+    )}
     {itemGesture.floating.map(item => {
       const authored = sceneItems.get(item.id);
       const bounds = item.pending ? scroller.current?.getBoundingClientRect() : undefined;
@@ -1144,6 +1162,81 @@ export function Timeline({ playheadClock, playheadTime, frameGrid, onFrameGridCh
       </div>;
     })}
   </motion.section>;
+}
+
+/**
+ * Isolated overlay for in-flight download/placement ghosts.
+ * Mounted ONLY while `pendingPlacements.length > 0`, subscribing directly to `TimelineCamera` and vertical scroll
+ * so `<Timeline>` stays 0-rerender during zoom/pan while pending ghosts still track the viewport smoothly.
+ */
+function PendingPlacementOverlays({
+  pendingPlacements,
+  scroller,
+  camera,
+  getLiveLayout,
+  editRate,
+  generation,
+}: {
+  readonly pendingPlacements: readonly TimelinePlacementDraft[];
+  readonly scroller: React.RefObject<HTMLDivElement | null>;
+  readonly camera: TimelineCamera;
+  readonly getLiveLayout: () => TimelineLayout;
+  readonly editRate: NleTimelineScene["editRate"];
+  readonly generation: number;
+}) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setTick(t => t + 1);
+    const unsubCamera = camera.subscribe(bump);
+    const host = scroller.current;
+    host?.addEventListener("scroll", bump, { passive: true });
+    return () => {
+      unsubCamera();
+      host?.removeEventListener("scroll", bump);
+    };
+  }, [camera, scroller]);
+
+  const host = scroller.current;
+  const bounds = host?.getBoundingClientRect();
+  const liveLayout = getLiveLayout();
+  const livePixels = camera.getPixels();
+  const liveScrollLeft = camera.getScrollLeft();
+
+  return <>
+    {pendingPlacements.map((entry, index) => {
+      const clipHeight = rowSize(entry) - 6;
+      let left = entry.position.left;
+      let top = entry.position.top;
+      let height = clipHeight;
+      if (bounds !== undefined && host !== null) {
+        left = bounds.left + timelineOrigin + entry.position.frame * livePixels - liveScrollLeft;
+        const target = entry.target;
+        if (target !== undefined && "track" in target) {
+          const row = liveLayout.trackById.get(target.track);
+          if (row !== undefined) {
+            top = bounds.top + row.contentTop - host.scrollTop;
+            height = row.contentHeight;
+          }
+        } else if (target !== undefined && "gap" in target) {
+          const gapY = insertionLineTopInLayout(liveLayout, target);
+          if (gapY !== undefined) {
+            top = bounds.top + gapY - host.scrollTop - clipHeight / 2;
+          }
+        }
+      }
+      const width = Math.max(8, entry.position.durationFrames * livePixels);
+      const clipPath = bounds === undefined ? undefined : `inset(${Math.max(0, bounds.top + rulerHeight - top)}px ${
+        Math.max(0, left + width - bounds.right)}px ${Math.max(0, top + height - bounds.bottom)}px ${
+        Math.max(0, bounds.left + labelWidth - left)}px)`;
+      return <TimelinePlacementPreview
+        key={entry.id ?? `pending-${index}`}
+        draft={{ ...entry, position: { ...entry.position, left, top, pixels: livePixels } }}
+        heightOverride={height}
+        clipPath={clipPath}
+        editRate={editRate}
+        generation={generation}/>;
+    })}
+  </>;
 }
 
 const placementStampLayout = { width: 24, height: 24 } as const;
