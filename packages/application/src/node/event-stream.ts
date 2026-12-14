@@ -7,17 +7,19 @@ export function serveApplicationEventStream<Event>(
   response: ServerResponse,
   signal: AbortSignal,
   subscribe: (listener: (event: Event) => void) => () => void,
+  onReady?: (emit: (event: Event) => void) => void,
 ): void {
   signal.throwIfAborted();
   response.setTimeout(0);
   let closed = false;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
-  const unsubscribe = subscribe((event) => {
+  const emit = (event: Event) => {
     if (closed || response.destroyed || response.writableEnded) return;
     if (!response.write(`event: change\ndata: ${JSON.stringify(event)}\n\n`)) {
       response.destroy();
     }
-  });
+  };
+  const unsubscribe = subscribe(emit);
   const cleanup = () => {
     if (closed) return;
     closed = true;
@@ -41,6 +43,7 @@ export function serveApplicationEventStream<Event>(
     "x-content-type-options": "nosniff",
   });
   response.write("event: ready\ndata: {}\n\n");
+  onReady?.(emit);
   heartbeat = setInterval(() => {
     if (closed || response.destroyed || response.writableEnded) {
       cleanup();
