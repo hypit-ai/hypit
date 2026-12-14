@@ -1,7 +1,7 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { useStore, useStoreApi } from "@xyflow/react";
 import { motion, useIsPresent, useReducedMotion } from "motion/react";
+import { useCanvasCamera, type CanvasCameraStore } from "./canvas-camera.js";
 import { outEase } from "./motion.js";
 import { solveNodePanelLayout, solveSidePanelLayout, type NodeRect } from "./perf.js";
 
@@ -9,30 +9,18 @@ export { solveNodePanelLayout, solveSidePanelLayout, type NodeRect };
 
 const panelVisibility = { visible: { opacity: 1 }, hidden: { opacity: 0 } };
 
-type FlowStoreSlice = {
-  readonly nodeLookup: Map<string, {
-    readonly internals: { readonly positionAbsolute: { readonly x: number; readonly y: number } };
-    readonly measured: { readonly width?: number; readonly height?: number };
-    readonly width?: number;
-    readonly height?: number;
-    readonly dragging?: boolean;
-  }>;
-  readonly transform: readonly [number, number, number];
-  readonly width: number;
-  readonly height: number;
-};
-
-function readNodeRect(state: FlowStoreSlice, nodeId: string): NodeRect {
-  const node = state.nodeLookup.get(nodeId);
-  const [panX, panY, zoom] = state.transform;
+function readNodeRect(camera: CanvasCameraStore, nodeId: string): NodeRect {
+  const box = camera.getCardBox(nodeId);
+  const { x: panX, y: panY, zoom } = camera.getViewport();
+  const { width: viewW, height: viewH } = camera.getSurfaceSize();
   return [
-    (node?.internals.positionAbsolute.x ?? 0) * zoom + panX,
-    (node?.internals.positionAbsolute.y ?? 0) * zoom + panY,
-    (node?.measured.width ?? node?.width ?? 0) * zoom,
-    (node?.measured.height ?? node?.height ?? 0) * zoom,
-    state.width,
-    state.height,
-    node?.dragging ?? false,
+    (box?.x ?? 0) * zoom + panX,
+    (box?.y ?? 0) * zoom + panY,
+    (box?.width ?? 0) * zoom,
+    (box?.height ?? 0) * zoom,
+    viewW,
+    viewH,
+    box?.dragging ?? false,
   ] as const;
 }
 
@@ -76,20 +64,26 @@ function applyPanelStyle(
   }
 }
 
-const rendererOf = (state: { domNode: HTMLDivElement | null }) => state.domNode?.querySelector(".react-flow__renderer");
+function useSurfaceHost(camera: CanvasCameraStore): HTMLElement | null {
+  return useSyncExternalStore(
+    listener => camera.subscribe(listener),
+    () => camera.getSurfaceHost(),
+    () => null,
+  );
+}
 
 export function NodePanel({ nodeId, suspended, expanded, maxWidth = 680, sidePanelOpen = false, children }: {
   nodeId: string; suspended: boolean; expanded: boolean; maxWidth?: number; sidePanelOpen?: boolean; children: ReactNode;
 }) {
   const present = useIsPresent();
   const reduced = useReducedMotion();
-  const store = useStoreApi();
-  const container = useStore(rendererOf);
+  const camera = useCanvasCamera();
+  const container = useSurfaceHost(camera);
   const panelRef = useRef<HTMLDivElement>(null);
   const [concealing, setConcealing] = useState(false);
   const [morphing, setMorphing] = useState(false);
   const [hidden, setHidden] = useState(() =>
-    solveNodePanelLayout(readNodeRect(store.getState(), nodeId), { suspended, expanded, maxWidth, sidePanelOpen }).hidden,
+    solveNodePanelLayout(readNodeRect(camera, nodeId), { suspended, expanded, maxWidth, sidePanelOpen }).hidden,
   );
   const positionedRef = useRef(false);
   const lastPanelElRef = useRef<HTMLDivElement | null>(null);
@@ -122,8 +116,8 @@ export function NodePanel({ nodeId, suspended, expanded, maxWidth = 680, sidePan
       appliedRef.current = { transform: "", width: "", maxHeight: "", translate: "", origin: "" };
     }
     let lastRect: NodeRect | undefined;
-    const sync = (state: FlowStoreSlice, force: boolean) => {
-      const rect = readNodeRect(state, nodeId);
+    const sync = (force: boolean) => {
+      const rect = readNodeRect(camera, nodeId);
       if (!force && sameNodeRect(lastRect, rect)) return;
       lastRect = rect;
       const opts = stateRef.current;
@@ -135,15 +129,16 @@ export function NodePanel({ nodeId, suspended, expanded, maxWidth = 680, sidePan
         positionedRef.current = true;
       }
     };
-    sync(store.getState(), true);
-    return store.subscribe(state => sync(state, false));
-  }, [store, nodeId, container, suspended, expanded, maxWidth, sidePanelOpen, present, concealing]);
+    sync(true);
+    return camera.subscribe(() => sync(false));
+  }, [camera, nodeId, container, suspended, expanded, maxWidth, sidePanelOpen, present, concealing]);
 
   if (!container) return null;
-  return createPortal(<motion.div ref={panelRef} className={`graph-node-panel nodrag nopan nowheel${morphing ? " is-morphing" : ""}`} initial={false}
+  return createPortal(<motion.div ref={panelRef} className={`graph-node-panel nowheel${morphing ? " is-morphing" : ""}`} initial={false}
     animate={parked ? "hidden" : "visible"} variants={panelVisibility}
     transition={{ duration: reduced ? 0 : 0.14, ease: outEase }}
     onAnimationComplete={state => { if (state === "hidden") setConcealing(false); }}
+    onPointerDown={event => event.stopPropagation()}
     aria-hidden={!interactive} inert={!interactive}>
     {children}
   </motion.div>, container);
@@ -161,12 +156,12 @@ export function NodeSidePanel({ nodeId, suspended, children }: {
 }) {
   const present = useIsPresent();
   const reduced = useReducedMotion();
-  const store = useStoreApi();
-  const container = useStore(rendererOf);
+  const camera = useCanvasCamera();
+  const container = useSurfaceHost(camera);
   const panelRef = useRef<HTMLDivElement>(null);
   const [concealing, setConcealing] = useState(false);
   const [view, setView] = useState<{ readonly hidden: boolean; readonly side: "left" | "right" }>(() => {
-    const initial = solveSidePanelLayout(readNodeRect(store.getState(), nodeId), { suspended });
+    const initial = solveSidePanelLayout(readNodeRect(camera, nodeId), { suspended });
     return { hidden: initial.hidden, side: initial.side };
   });
   const positionedRef = useRef(false);
@@ -191,8 +186,8 @@ export function NodeSidePanel({ nodeId, suspended, children }: {
       appliedRef.current = { transform: "", width: "", maxHeight: "", translate: "", origin: "" };
     }
     let lastRect: NodeRect | undefined;
-    const sync = (state: FlowStoreSlice, force: boolean) => {
-      const rect = readNodeRect(state, nodeId);
+    const sync = (force: boolean) => {
+      const rect = readNodeRect(camera, nodeId);
       if (!force && sameNodeRect(lastRect, rect)) return;
       lastRect = rect;
       const opts = stateRef.current;
@@ -206,15 +201,16 @@ export function NodeSidePanel({ nodeId, suspended, children }: {
         positionedRef.current = true;
       }
     };
-    sync(store.getState(), true);
-    return store.subscribe(state => sync(state, false));
-  }, [store, nodeId, container, suspended, present, concealing]);
+    sync(true);
+    return camera.subscribe(() => sync(false));
+  }, [camera, nodeId, container, suspended, present, concealing]);
 
   if (!container) return null;
-  return createPortal(<motion.div ref={panelRef} className="graph-node-side-panel nodrag nopan nowheel" initial={false}
+  return createPortal(<motion.div ref={panelRef} className="graph-node-side-panel nowheel" initial={false}
     animate={parked ? "hidden" : "visible"} variants={panelVisibility}
     transition={{ duration: reduced ? 0 : 0.14, ease: outEase }}
     onAnimationComplete={state => { if (state === "hidden") setConcealing(false); }}
+    onPointerDown={event => event.stopPropagation()}
     aria-hidden={!interactive} inert={!interactive}>
     <SidePanelSideContext.Provider value={view.side}>{children}</SidePanelSideContext.Provider>
   </motion.div>, container);

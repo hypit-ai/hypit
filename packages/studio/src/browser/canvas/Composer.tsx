@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
-import { useReactFlow, useStoreApi } from "@xyflow/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useCanvasCamera } from "./canvas-camera.js";
 import { AudioLines, ChevronDown, FolderOpen, GitBranch, GripVertical, Maximize2, Minimize2, MousePointer2, Plus, Unlink, Upload, X } from "lucide-react";
 import type { CanvasCommand, CanvasDocument, CanvasValue } from "@hypit/canvas";
 import type { JsonValue } from "@hypit/execution";
@@ -272,37 +272,35 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
   const [extraOpen, setExtraOpen] = useState(false);
   const composerRef = useRef<HTMLElement>(null);
   const extraTrayRef = useRef<HTMLDivElement>(null);
-  const { getViewport, setViewport } = useReactFlow();
-  const store = useStoreApi();
+  const camera = useCanvasCamera();
   const [switching, setSwitching] = useState<{ model: CanvasModel; revision: string; links: string[] }>();
   const reduced = useReducedMotion();
   useLayoutEffect(() => {
     if (!extraOpen || expanded) return;
     const composer = composerRef.current;
     const tray = extraTrayRef.current;
-    const { domNode, nodeLookup } = store.getState();
-    const renderer = domNode?.querySelector(".react-flow__renderer");
-    if (!composer || !tray || !renderer) return;
+    const surfaceHost = camera.getSurfaceHost();
+    if (!composer || !tray || !surfaceHost) return;
     const panelRect = composer.getBoundingClientRect();
-    const viewRect = renderer.getBoundingClientRect();
+    const viewRect = surfaceHost.getBoundingClientRect();
     const trayHeight = tray.scrollHeight;
     if (trayHeight <= 0) return;
     const projectedBottom = panelRect.bottom + 6 + trayHeight;
     const overflow = projectedBottom - (viewRect.bottom - 16);
     if (overflow <= 0) return;
-    const viewport = getViewport();
-    const rfNode = nodeLookup.get(node.id);
+    const viewport = camera.getViewport();
+    const cardBox = camera.getCardBox(node.id);
     let clampSlack = 0;
-    if (rfNode) {
-      const nodeBottom = viewRect.top + (rfNode.internals.positionAbsolute.y + (rfNode.measured.height ?? rfNode.height ?? 0)) * viewport.zoom + viewport.y;
+    if (cardBox) {
+      const nodeBottom = viewRect.top + (cardBox.y + cardBox.height) * viewport.zoom + viewport.y;
       const desiredTop = nodeBottom + 16;
       if (panelRect.top < desiredTop && panelRect.top >= nodeBottom - 4) {
         clampSlack = desiredTop - panelRect.top;
       }
     }
     const shift = Math.ceil(overflow + clampSlack);
-    void setViewport({ x: viewport.x, y: viewport.y - shift, zoom: viewport.zoom }, { duration: reduced ? 0 : 200 });
-  }, [extraOpen, expanded, getViewport, node.id, reduced, setViewport, store]);
+    void camera.setViewport({ x: viewport.x, y: viewport.y - shift, zoom: viewport.zoom }, { duration: reduced ? 0 : 200 });
+  }, [extraOpen, expanded, camera, node.id, reduced]);
   const { targets } = useCanvasSession();
   const listed = catalog.models.find(item => item.id === node.recipe.model);
   const model = listed && modelThrough(listed, catalog, targets[node.id]);

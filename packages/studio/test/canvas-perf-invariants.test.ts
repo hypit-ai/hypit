@@ -1,140 +1,120 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  ACTIVE_COUNTER_SCALE_SELECTOR,
-  CANVAS_COUNTER_SCALE_SETTLE_MS,
-  CANVAS_DOT_GRID_OVERSCAN_PX,
-  CANVAS_VIRTUALIZATION_THRESHOLD,
-  createRevealedPreviewSet,
-  createSnapGuidesStore,
-  dotGridPanOffset,
+  CanvasCameraStore,
+  screenToWorld,
+  worldRectToScreen,
+  worldToScreen,
+  type CanvasViewport,
+} from "../src/browser/canvas/canvas-camera.js";
+import {
+  evaluateTerminalFeedback,
+  isNearRestMotion,
+  pointerMotion,
+  projectCardPoint,
+  restMotion,
+  stepSurfaceMotion,
+} from "../src/browser/canvas/canvas-perspective.js";
+import {
   dotGridStep,
-  sameCardData,
   solveNodePanelLayout,
   solveSidePanelLayout,
-  type CardData,
 } from "../src/browser/canvas/perf.js";
 import { canvasMediaUrl, configureCanvasSession } from "../src/browser/canvas/session.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const canvasDir = resolve(here, "../src/browser/canvas");
 
-function baseCardData(): CardData {
-  return {
-    node: { id: "n1", media: { path: "assets/a.media.json" } },
-    catalog: {
-      kind: "catalog",
-      models: [],
-      environments: [],
-      media: { generation: 1, entries: [] },
-      mediaLibrary: { state: "available", revision: "r1", folders: [], assignments: {} },
-      derivedViews: true,
-      removeAssets: true,
-    } as unknown as CardData["catalog"],
-    accepts: false,
-    supplies: true,
-    run: undefined,
-    runsCount: 0,
-    backgroundRunning: false,
-    files: [],
-    selection: undefined,
-    specHint: "16:9",
-    mediaSpec: "1920×1080",
-    audioCaption: undefined,
-    mediaMissing: undefined,
-    awaiting: false,
-    singleSelected: false,
-    historyOpen: false,
-    fresh: false,
-    renaming: false,
-    revision: "rev-1",
-    busy: false,
-    canReplaceMedia: true,
-    canRetry: false,
-    canCancelRun: false,
-    lazyPreview: false,
-    idealAspect: 16 / 9,
-  };
-}
+test("CanvasCameraStore maintains exact coordinate round-trips and deduplicates zoomPercent notifications", () => {
+  const camera = new CanvasCameraStore({ x: 120, y: -45, zoom: 1 });
+  let anyEvents = 0;
+  let zoomPercentEvents = 0;
+  const unsubAll = camera.subscribe(() => { anyEvents += 1; });
+  const unsubZoom = camera.subscribeZoomPercent(() => { zoomPercentEvents += 1; });
 
-test("sameCardData returns true for structurally equal CardData and false when ANY single field changes", () => {
-  const a = baseCardData();
-  const b = { ...a };
-  assert.equal(sameCardData(a, b), true);
-  assert.equal(sameCardData(undefined, a), false);
+  // Panning notifies camera subscribers but MUST NOT notify ZoomControl percent subscribers
+  camera.setViewportImmediate({ x: 200, y: 10, zoom: 1 });
+  camera.setViewportImmediate({ x: 250, y: 20, zoom: 1.004 });
+  assert.equal(anyEvents, 2);
+  assert.equal(zoomPercentEvents, 0);
+  assert.equal(camera.getZoomPercent(), 100);
 
-  const mutations: ReadonlyArray<[string, Partial<CardData>]> = [
-    ["node", { node: { id: "n1", name: "Renamed", media: { path: "assets/a.media.json" } } }],
-    ["catalog", { catalog: { ...a.catalog } }],
-    ["accepts", { accepts: true }],
-    ["supplies", { supplies: false }],
-    ["run", { run: { phase: "running" } as unknown as CardData["run"] }],
-    ["runsCount", { runsCount: 1 }],
-    ["backgroundRunning", { backgroundRunning: true }],
-    ["files", { files: [] }],
-    ["selection", { selection: { address: { environment: "e", invocation: "i" }, output: "o", resource: "r" } }],
-    ["specHint", { specHint: "9:16" }],
-    ["mediaSpec", { mediaSpec: "1280×720" }],
-    ["audioCaption", { audioCaption: "narration" }],
-    ["mediaMissing.name", { mediaMissing: { name: "x.png" } }],
-    ["mediaMissing.reason", { mediaMissing: { name: "x.png", reason: "deleted" } }],
-    ["awaiting", { awaiting: true }],
-    ["singleSelected", { singleSelected: true }],
-    ["historyOpen", { historyOpen: true }],
-    ["fresh", { fresh: true }],
-    ["renaming", { renaming: true }],
-    ["revision", { revision: "rev-2" }],
-    ["busy", { busy: true }],
-    ["canReplaceMedia", { canReplaceMedia: false }],
-    ["canRetry", { canRetry: true }],
-    ["canCancelRun", { canCancelRun: true }],
-    ["lazyPreview", { lazyPreview: true }],
-    ["idealAspect", { idealAspect: 1 }],
-  ];
+  // Integer zoom change notifies ZoomControl once
+  camera.setViewportImmediate({ x: 250, y: 20, zoom: 1.5 });
+  assert.equal(zoomPercentEvents, 1);
+  assert.equal(camera.getZoomPercent(), 150);
 
-  for (const [label, patch] of mutations) {
-    assert.equal(sameCardData(a, { ...a, ...patch }), false, `sameCardData MUST detect change to ${label}`);
+  // Structural cardBox deduplication prevents redundant notifications
+  const prevEvents = anyEvents;
+  camera.setCardBoxes([{ id: "n1", x: 10, y: 20, width: 320, height: 180 }]);
+  camera.setCardBoxes([{ id: "n1", x: 10, y: 20, width: 320, height: 180 }]);
+  assert.equal(anyEvents, prevEvents + 1);
+
+  // Exact screenToWorld / worldToScreen / worldRectToScreen round-trips across 8%–800% zoom
+  for (const zoom of [0.08, 0.25, 0.5, 1, 2.5, 8]) {
+    const vp: CanvasViewport = { x: -345.5, y: 812.25, zoom };
+    const screen = worldToScreen(vp, 420, -180);
+    const back = screenToWorld(vp, screen.x, screen.y);
+    assert.ok(Math.abs(back.x - 420) < 1e-9);
+    assert.ok(Math.abs(back.y - -180) < 1e-9);
+    const sRect = worldRectToScreen(vp, { x: 100, y: 200, width: 320, height: 180 });
+    assert.ok(Math.abs(sRect.width - 320 * zoom) < 1e-9);
+    assert.ok(Math.abs(sRect.height - 180 * zoom) < 1e-9);
   }
-  // Equivalent mediaMissing values must stay equal
-  const m1 = { ...a, mediaMissing: { name: "a.png", reason: "missing" } };
-  const m2 = { ...a, mediaMissing: { name: "a.png", reason: "missing" } };
-  assert.equal(sameCardData(m1, m2), true);
+
+  unsubAll();
+  unsubZoom();
+  camera.dispose();
 });
 
-test("createSnapGuidesStore suppresses redundant empty/identical notifications during drag", () => {
-  const store = createSnapGuidesStore();
-  let notifications = 0;
-  const unsub = store.subscribe(() => { notifications += 1; });
+test("canvas-perspective produces genuine 3D projective foreshortening and bounded confirm/reject/settle feedback", () => {
+  const w = 320;
+  const h = 180;
 
-  assert.deepEqual(store.get(), []);
-  // Repeated empty arrays MUST NOT notify (prevents Canvas re-render storm!)
-  store.set([]);
-  store.set([]);
-  assert.equal(notifications, 0);
+  // Identity at rest
+  const tlRest = projectCardPoint(0, 0, w, h, restMotion);
+  const brRest = projectCardPoint(1, 1, w, h, restMotion);
+  assert.ok(Math.abs(tlRest.x) < 1e-9 && Math.abs(tlRest.y) < 1e-9);
+  assert.ok(Math.abs(brRest.x - w) < 1e-9 && Math.abs(brRest.y - h) < 1e-9);
 
-  // First non-empty guide notifies once
-  store.set([{ id: "g1", axis: "x", coordinate: 100, start: 0, end: 200 }]);
-  assert.equal(notifications, 1);
+  // Positive rotateY tilts left edge toward viewer (height expands) and right edge away (height foreshortens):
+  // strictly projective trapezoid, NOT an affine shear!
+  const tilt = pointerMotion({ x: 0, y: 0, width: w, height: h }, w, h / 2);
+  assert.equal(tilt.rotateY, 7.5);
+  assert.equal(tilt.z, 22);
+  assert.equal(tilt.scale, 1.024);
+  const tl = projectCardPoint(0, 0, w, h, tilt);
+  const bl = projectCardPoint(0, 1, w, h, tilt);
+  const tr = projectCardPoint(1, 0, w, h, tilt);
+  const br = projectCardPoint(1, 1, w, h, tilt);
+  const leftHeight = bl.y - tl.y;
+  const rightHeight = br.y - tr.y;
+  assert.ok(Math.abs(leftHeight - rightHeight) > 4, `expected genuine projective foreshortening, got left=${leftHeight}, right=${rightHeight}`);
 
-  // Equivalent new array instance MUST NOT notify
-  store.set([{ id: "g1", axis: "x", coordinate: 100, start: 0, end: 200 }]);
-  assert.equal(notifications, 1);
+  // Settling converges monotonically to restMotion
+  let curr = tilt;
+  for (let i = 0; i < 60; i += 1) {
+    curr = stepSurfaceMotion(curr, restMotion, true);
+  }
+  assert.equal(isNearRestMotion(curr), true);
 
-  // Changed coordinate notifies
-  store.set([{ id: "g1", axis: "x", coordinate: 120, start: 0, end: 200 }]);
-  assert.equal(notifications, 2);
+  // Terminal animations: settle (200ms), confirm (400ms), reject (800ms)
+  const confirmMid = evaluateTerminalFeedback("confirm", tilt, 120);
+  assert.equal(confirmMid.done, false);
+  assert.ok(confirmMid.motion.y > tilt.y + 5, "confirm must press card downward");
+  assert.ok(confirmMid.motion.scale < tilt.scale, "confirm must compress card scale");
+  assert.equal(evaluateTerminalFeedback("confirm", tilt, 400).done, true);
 
-  // Clearing notifies once, repeated clears notify 0
-  store.set([]);
-  assert.equal(notifications, 3);
-  store.set([]);
-  assert.equal(notifications, 3);
-
-  unsub();
-  store.set([{ id: "g2", axis: "y", coordinate: 50, start: 0, end: 100 }]);
-  assert.equal(notifications, 3);
+  const rejectEarly = evaluateTerminalFeedback("reject", tilt, 178);
+  const rejectMid = evaluateTerminalFeedback("reject", tilt, 398);
+  assert.equal(rejectEarly.done, false);
+  assert.ok(rejectEarly.motion.rotateZ < tilt.rotateZ, "reject first swings negative Z");
+  assert.ok(rejectMid.motion.rotateZ > tilt.rotateZ, "reject then swings positive Z");
+  assert.equal(evaluateTerminalFeedback("reject", tilt, 800).done, true);
+  assert.equal(evaluateTerminalFeedback("settle", tilt, 200).done, true);
 });
 
 test("dotGridStep maintains smooth bounded screen spacing across 8%–800% zoom", () => {
@@ -170,61 +150,7 @@ test("canvasMediaUrl builds deterministic cacheable URLs for media and AI output
   assert.equal(outputOriginal, "/sessions/test-s1/api/canvas-media?kind=output&variant=original&node=card-1&env=env-a&inv=inv-1&out=video&res=video-1");
 });
 
-test("createRevealedPreviewSet tracks revealed URLs with bounded LRU-FIFO eviction and threshold >= 200", () => {
-  assert.ok(CANVAS_VIRTUALIZATION_THRESHOLD >= 200, "typical boards must stay mounted without zoom-out unmount flash");
-  const set = createRevealedPreviewSet(3);
-  assert.equal(set.has(""), false);
-  set.mark("");
-  assert.equal(set.size, 0);
-
-  set.mark("a");
-  set.mark("b");
-  set.mark("c");
-  assert.equal(set.size, 3);
-  assert.equal(set.has("a"), true);
-
-  // Duplicate mark does not evict
-  set.mark("b");
-  assert.equal(set.has("a"), true);
-
-  // 4th distinct key evicts oldest ("a")
-  set.mark("d");
-  assert.equal(set.size, 3);
-  assert.equal(set.has("a"), false);
-  assert.equal(set.has("d"), true);
-
-  set.clear();
-  assert.equal(set.size, 0);
-});
-
-test("dotGridPanOffset keeps exact world-origin lattice alignment within GPU overscan bounds", () => {
-  const mod = (value: number, period: number) => ((value % period) + period) % period;
-  for (const zoom of [0.08, 0.15, 0.25, 0.35, 0.5, 0.75, 1, 1.5, 2, 4, 8]) {
-    const { majorScreen } = dotGridStep(zoom);
-    assert.ok(majorScreen < CANVAS_DOT_GRID_OVERSCAN_PX, `majorScreen (${majorScreen}) must fit within overscan (${CANVAS_DOT_GRID_OVERSCAN_PX})`);
-    const q = majorScreen / 4;
-    for (const pan of [-5432.75, -100, -0.25, 0, 0.1, 13.7, 999.9, 12345.6]) {
-      const { tx, ty } = dotGridPanOffset(pan, -pan * 0.7, majorScreen);
-      // Must stay within (-overscan, 0] so an SVG oversized by +overscan covers 100% of the viewport
-      assert.ok(tx > -CANVAS_DOT_GRID_OVERSCAN_PX && tx <= 0, `tx=${tx} out of (-${CANVAS_DOT_GRID_OVERSCAN_PX}, 0]`);
-      assert.ok(ty > -CANVAS_DOT_GRID_OVERSCAN_PX && ty <= 0, `ty=${ty} out of (-${CANVAS_DOT_GRID_OVERSCAN_PX}, 0]`);
-      // Subpixel equivalence with pattern x/y = mod(pan - q, majorScreen)
-      const screenDotX = mod(tx + q, majorScreen);
-      const expectedDotX = mod(pan, majorScreen);
-      const diffX = Math.min(Math.abs(screenDotX - expectedDotX), majorScreen - Math.abs(screenDotX - expectedDotX));
-      assert.ok(diffX < 1e-9, `dot X mismatch at zoom=${zoom}, pan=${pan}: ${diffX}`);
-
-      const panY = -pan * 0.7;
-      const screenDotY = mod(ty + q, majorScreen);
-      const expectedDotY = mod(panY, majorScreen);
-      const diffY = Math.min(Math.abs(screenDotY - expectedDotY), majorScreen - Math.abs(screenDotY - expectedDotY));
-      assert.ok(diffY < 1e-9, `dot Y mismatch at zoom=${zoom}, panY=${panY}: ${diffY}`);
-    }
-  }
-});
-
 test("solveNodePanelLayout and solveSidePanelLayout preserve placement, clamping, and hide states", () => {
-  // Centered card in a 1440x900 viewport: composer places below, side panel on right
   const normal = solveNodePanelLayout([400, 180, 320, 180, 1440, 900, false], {
     suspended: false,
     expanded: false,
@@ -236,7 +162,6 @@ test("solveNodePanelLayout and solveSidePanelLayout preserve placement, clamping
   assert.equal(normal.top, 180 + 180 + 16);
   assert.equal(normal.width, 680);
 
-  // Near bottom of viewport: composer flips above card
   const nearBottom = solveNodePanelLayout([400, 680, 320, 180, 1440, 900, false], {
     suspended: false,
     expanded: false,
@@ -247,7 +172,6 @@ test("solveNodePanelLayout and solveSidePanelLayout preserve placement, clamping
   assert.equal(nearBottom.translate, "0 -100%");
   assert.equal(nearBottom.top, 680 - 44);
 
-  // Dragging or off-screen hides panel unless expanded
   assert.equal(
     solveNodePanelLayout([400, 180, 320, 180, 1440, 900, true], {
       suspended: false, expanded: false, maxWidth: 680, sidePanelOpen: false,
@@ -267,7 +191,6 @@ test("solveNodePanelLayout and solveSidePanelLayout preserve placement, clamping
     false,
   );
 
-  // Side panel docks right when space permits, flips left near right edge
   const sideRight = solveSidePanelLayout([300, 200, 300, 200, 1440, 900, false], { suspended: false });
   assert.equal(sideRight.hidden, false);
   assert.equal(sideRight.side, "right");
@@ -279,19 +202,42 @@ test("solveNodePanelLayout and solveSidePanelLayout preserve placement, clamping
   assert.equal(sideLeft.origin, "100% 0%");
 });
 
-test("canvas pan/zoom hot paths avoid full-tree style invalidation, forced wheel layout, and viewport will-change", () => {
-  const overlays = readFileSync(resolve(here, "../src/browser/canvas/CanvasOverlays.tsx"), "utf8");
-  const board = readFileSync(resolve(here, "../src/browser/canvas/board.tsx"), "utf8");
-  const panel = readFileSync(resolve(here, "../src/browser/canvas/NodePanel.tsx"), "utf8");
-  const css = readFileSync(resolve(here, "../src/browser/canvas/canvas.css"), "utf8");
+test("Single-Canvas architecture invariants: zero @xyflow/react and zero legacy DOM workarounds", () => {
+  const pkgJson = readFileSync(resolve(here, "../package.json"), "utf8");
+  assert.ok(!pkgJson.includes("@xyflow/react"), "@xyflow/react must be completely removed from packages/studio/package.json");
 
-  assert.ok(CANVAS_COUNTER_SCALE_SETTLE_MS >= 80 && CANVAS_COUNTER_SCALE_SETTLE_MS <= 300);
-  assert.ok(ACTIVE_COUNTER_SCALE_SELECTOR.includes(".graph-object.selected"));
-  assert.ok(overlays.includes("ACTIVE_COUNTER_SCALE_SELECTOR"), "CanvasZoom must target active elements during live zoom");
-  assert.ok(overlays.includes("dotGridPanOffset("), "CanvasDots must GPU-translate instead of mutating pattern x/y during pan");
-  assert.ok(!overlays.includes("pattern.setAttribute('x'"), "CanvasDots must not mutate SVG pattern x during pan");
-  assert.ok(board.includes("cachedRect"), "board wheel handler must cache stage DOMRect via ResizeObserver");
-  assert.ok(!panel.includes("useNodeRect("), "NodePanel must not subscribe to viewport transform via React useStore");
-  assert.ok(panel.includes("translate3d("), "NodePanel must position via GPU translate3d");
-  assert.ok(!/\.react-flow__viewport\s*\{[^}]*will-change:\s*transform/.test(css), "must not add will-change: transform on .react-flow__viewport (triggers severe Layerize regression)");
+  // All 5 legacy DOM/ReactFlow files must be permanently deleted
+  for (const legacy of ["ObjectNode.tsx", "CanvasEdges.tsx", "ArrivalLayer.tsx", "connectorGlyph.ts", "connectionMotion.ts"]) {
+    assert.equal(existsSync(resolve(canvasDir, legacy)), false, `Legacy file ${legacy} must be deleted`);
+  }
+
+  // Zero @xyflow/react imports anywhere in canvas source directory
+  for (const file of readdirSync(canvasDir)) {
+    if (!file.endsWith(".ts") && !file.endsWith(".tsx")) continue;
+    const content = readFileSync(resolve(canvasDir, file), "utf8");
+    assert.ok(!content.includes("@xyflow/react"), `${file} must not import @xyflow/react`);
+  }
+
+  // Zero .react-flow__ or --canvas-counter-scale in canvas.css
+  const css = readFileSync(resolve(canvasDir, "canvas.css"), "utf8");
+  assert.ok(!css.includes(".react-flow__"), "canvas.css must not contain .react-flow__ selectors");
+  assert.ok(!css.includes("--canvas-counter-scale"), "canvas.css must not contain --canvas-counter-scale workaround");
+
+  // perf.ts must not keep any obsolete DOM/ReactFlow workarounds
+  const perfSrc = readFileSync(resolve(canvasDir, "perf.ts"), "utf8");
+  for (const obsolete of [
+    "sameCardData",
+    "createSnapGuidesStore",
+    "createRevealedPreviewSet",
+    "dotGridPanOffset",
+    "CANVAS_VIRTUALIZATION_THRESHOLD",
+    "ACTIVE_COUNTER_SCALE_SELECTOR",
+  ]) {
+    assert.ok(!perfSrc.includes(obsolete), `perf.ts must not contain obsolete DOM workaround: ${obsolete}`);
+  }
+
+  // NodePanel must read from single-owner CanvasCameraStore and position with GPU translate3d
+  const panelSrc = readFileSync(resolve(canvasDir, "NodePanel.tsx"), "utf8");
+  assert.ok(panelSrc.includes("useCanvasCamera("), "NodePanel must read from CanvasCameraStore");
+  assert.ok(panelSrc.includes("translate3d("), "NodePanel must position via GPU translate3d");
 });
