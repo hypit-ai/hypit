@@ -42,7 +42,8 @@ textarea,
 
 /* ── Brand Lockup ─────────────────────────────────────────────────────────── */
 .hypit-brand { display: inline-flex; flex: none; align-items: center; color: var(--studio-text); }
-.hypit-brand-svg { display: block; width: auto; height: 18px; }
+/* Offset vertically so the lowercase wordmark baseline (h/i/t at y≈325 of viewBox 130..371) aligns with adjacent topbar text. */
+.hypit-brand-svg { display: block; width: auto; height: 18px; transform: translateY(-1.75px); }
 
 /* ── Unified 42px Dual-Mode Workspace Topbar (evolved from svml 2209d49b) ── */
 .workspace-shell {
@@ -267,6 +268,7 @@ textarea,
 .studio-topbar[data-surface="projects"] .hypit-brand-svg,
 .studio-topbar[data-surface="settings"] .hypit-brand-svg {
   height: 21px;
+  transform: translateY(-2.5px);
 }
 .studio-topbar[data-surface="home"] .studio-topbar-icons,
 .studio-topbar[data-surface="projects"] .studio-topbar-icons,
