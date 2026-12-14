@@ -18,7 +18,8 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { request } from "./api.js";
+import { editProjectComments, fetchProjectComments } from "../api.js";
+import { studioProjectId } from "./api.js";
 import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import {
@@ -131,37 +132,40 @@ function InteractiveMarkChips({
   );
 }
 
-export function useReviewComments(composition: string | undefined) {
-  const [result, setResult] = useState<{ composition: string; comments: readonly FeedbackComment[] }>();
+export function useReviewComments(document: string | undefined, composition: string | undefined) {
+  const [result, setResult] = useState<{ key: string; comments: readonly FeedbackComment[] }>();
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
   const pendingWrites = useRef(0);
   const deferredRefresh = useRef(false);
   const writeQueue = useRef<Promise<void>>(Promise.resolve());
-  const activeResource = useRef<string | undefined>(undefined);
-  const resource = composition === undefined ? undefined : `api/feedback?composition=${encodeURIComponent(composition)}`;
-  activeResource.current = resource;
+  const activeKey = useRef<string | undefined>(undefined);
+  const projectId = studioProjectId();
+  const resourceKey = projectId !== undefined && document !== undefined && composition !== undefined
+    ? `${projectId}\0${document}\0${composition}`
+    : undefined;
+  activeKey.current = resourceKey;
 
   const refresh = useCallback(async () => {
-    if (composition === undefined || resource === undefined) return;
+    if (projectId === undefined || document === undefined || composition === undefined || resourceKey === undefined) return;
     if (pendingWrites.current > 0) {
       deferredRefresh.current = true;
       return;
     }
     const key = ++sequence.current;
     try {
-      const comments = await request<readonly FeedbackComment[]>(resource);
-      if (key === sequence.current && activeResource.current === resource) {
-        setResult({ composition, comments });
+      const comments = await fetchProjectComments(projectId, { document, composition });
+      if (key === sequence.current && activeKey.current === resourceKey) {
+        setResult({ key: resourceKey, comments });
         setFailure("");
       }
     } catch (error) {
-      if (key === sequence.current && activeResource.current === resource) {
+      if (key === sequence.current && activeKey.current === resourceKey) {
         setFailure(error instanceof Error ? error.message : String(error));
       }
     }
-  }, [composition, resource]);
+  }, [projectId, document, composition, resourceKey]);
 
   useEffect(() => {
     setFailure("");
@@ -171,9 +175,13 @@ export function useReviewComments(composition: string | undefined) {
   }, [refresh]);
 
   const edit = (operation: FeedbackEdit): Promise<boolean> => {
-    if (composition === undefined || resource === undefined) return Promise.resolve(false);
+    if (projectId === undefined || document === undefined || composition === undefined || resourceKey === undefined) {
+      return Promise.resolve(false);
+    }
+    const targetProjectId = projectId;
+    const targetDocument = document;
     const targetComposition = composition;
-    const targetResource = resource;
+    const targetKey = resourceKey;
     pendingWrites.current += 1;
     setBusy(true);
 
@@ -182,15 +190,19 @@ export function useReviewComments(composition: string | undefined) {
 
     writeQueue.current = writeQueue.current.then(async () => {
       const key = ++sequence.current;
-      if (activeResource.current === targetResource) setFailure("");
+      if (activeKey.current === targetKey) setFailure("");
       try {
-        const comments = await request<readonly FeedbackComment[]>(targetResource, operation);
-        if (activeResource.current === targetResource && key === sequence.current) {
-          setResult({ composition: targetComposition, comments });
+        const comments = await editProjectComments(targetProjectId, {
+          document: targetDocument,
+          composition: targetComposition,
+          edit: operation,
+        });
+        if (activeKey.current === targetKey && key === sequence.current) {
+          setResult({ key: targetKey, comments });
         }
         settle(true);
       } catch (error) {
-        if (activeResource.current === targetResource && key === sequence.current) {
+        if (activeKey.current === targetKey && key === sequence.current) {
           setFailure(error instanceof Error ? error.message : String(error));
         }
         settle(false);
@@ -212,8 +224,8 @@ export function useReviewComments(composition: string | undefined) {
   useEffect(() => { latestRefresh.current = refresh; }, [refresh]);
 
   return {
-    comments: result?.composition === composition ? result?.comments ?? empty : empty,
-    loaded: result !== undefined && result.composition === composition,
+    comments: resourceKey !== undefined && result?.key === resourceKey ? result.comments : empty,
+    loaded: resourceKey !== undefined && result !== undefined && result.key === resourceKey,
     failure,
     busy,
     refresh,

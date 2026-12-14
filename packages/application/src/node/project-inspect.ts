@@ -1,4 +1,5 @@
 import { extname, resolve } from "node:path";
+import { classifyProductionAssetFile } from "@hypit/media/asset/service/node";
 import { isLocalComponentPackage, type ProjectHost } from "@hypit/project";
 import type { NodeProjectHost } from "@hypit/project/node";
 
@@ -6,6 +7,7 @@ type ProjectAssetCatalogEntry = Awaited<ReturnType<ProjectHost["assets"]["observ
 
 const audiovisualMediaTypes: Readonly<Record<string, string>> = {
   ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
   ".mov": "video/quicktime",
   ".webm": "video/webm",
   ".mkv": "video/x-matroska",
@@ -13,11 +15,13 @@ const audiovisualMediaTypes: Readonly<Record<string, string>> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
+  ".gif": "image/gif",
   ".avif": "image/avif",
   ".svg": "image/svg+xml",
   ".exr": "image/x-exr",
   ".wav": "audio/wav",
   ".mp3": "audio/mpeg",
+  ".opus": "audio/opus",
   ".flac": "audio/flac",
   ".aac": "audio/aac",
   ".m4a": "audio/mp4",
@@ -88,15 +92,20 @@ export async function importProjectAssetFile(
   host: NodeProjectHost,
   request: {
     readonly sourcePath: string;
+    readonly sourceName?: string;
     readonly target?: string;
     readonly displayName?: string;
     readonly folder?: string;
     readonly link?: boolean;
   },
+  options?: { readonly signal?: AbortSignal },
 ) {
   const sourcePath = resolve(request.sourcePath);
   const filePolicy = request.link === true ? "link" as const : "copy" as const;
-  const audiovisualType = inferAudiovisualMediaType(sourcePath);
+  const nameForType = request.sourceName ?? sourcePath;
+  const audiovisualType = classifyProductionAssetFile(nameForType) === undefined
+    ? inferAudiovisualMediaType(nameForType)
+    : undefined;
   if (audiovisualType !== undefined) {
     let target: { readonly path: string } | undefined;
     if (request.target !== undefined) {
@@ -111,12 +120,13 @@ export async function importProjectAssetFile(
     }
     const adopted = await host.assets.adopt({
       sourcePath,
+      ...(request.sourceName === undefined ? {} : { sourceName: request.sourceName }),
       mediaType: audiovisualType,
       filePolicy,
       ...(target === undefined ? {} : { target }),
       ...(request.displayName === undefined ? {} : { displayName: request.displayName }),
       ...(request.folder === undefined ? {} : { folder: request.folder }),
-    });
+    }, options);
     const entry = adopted.catalog.entries.find(item => item.reference.path === adopted.reference.path);
     return { reference: adopted.reference, kind: entry?.state !== "invalid" ? entry?.kind : undefined, entry };
   }
@@ -127,6 +137,7 @@ export async function importProjectAssetFile(
   }
   const adopted = await host.assets.adoptAsset({
     sourcePath,
+    ...(request.sourceName === undefined ? {} : { sourceName: request.sourceName }),
     filePolicy,
     ...(target === undefined ? {} : { target }),
     ...(request.folder === undefined ? {} : { folder: request.folder }),

@@ -1,10 +1,13 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { chmod, mkdir, readdir, stat, unlink } from "node:fs/promises";
+import { createReadStream, createWriteStream } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, unlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect as netConnect, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
+import type { MediaAssetReference } from "@hypit/media/asset";
+import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import {
   ApplicationHandoffError,
   workspaceRoute,
@@ -22,6 +25,7 @@ import {
   hypitError,
   parseLocalePreference,
   type ErrorCategory,
+  type ProjectHost,
   type ProjectWorkspaceMode,
 } from "@hypit/project";
 import type { NodeProjectHost } from "@hypit/project/node";
@@ -86,6 +90,8 @@ export type OpenNodeApplicationServerOptions = {
   readonly application: ApplicationHost;
   readonly closeApplication?: boolean;
   readonly products: readonly NodeApplicationProductAdapter[];
+  /** Optional check invoked before deleting a project media asset via `/api/projects/:id/assets/asset`. */
+  readonly assertMediaUnused?: (project: ProjectHost, asset: MediaAssetReference) => Promise<void>;
   /** Embedded local Execution HTTP router mounted under `/api/execution` and `/api/execution/*`. */
   readonly executionAdapter?: NodeApplicationExecutionAdapter;
   readonly home?: NodeApplicationHomeAdapter;
@@ -251,6 +257,7 @@ export class NodeApplicationServer {
   readonly #products = new Map<string, NodeApplicationProductAdapter>();
   readonly #home: NodeApplicationHomeAdapter | undefined;
   readonly #executionAdapter: NodeApplicationExecutionAdapter | undefined;
+  readonly #assertMediaUnused: ((project: ProjectHost, asset: MediaAssetReference) => Promise<void>) | undefined;
   readonly #server: Server;
   readonly #socketServer: Server | undefined;
   readonly #shutdown = new AbortController();
@@ -284,6 +291,7 @@ export class NodeApplicationServer {
     this.token = options.token ?? randomBytes(32).toString("base64url");
     this.#home = options.home;
     this.#executionAdapter = options.executionAdapter;
+    this.#assertMediaUnused = options.assertMediaUnused;
     if (this.token.length < 32) throw new Error("Application server token is too short.");
     for (const product of options.products) {
       if (this.#products.has(product.product)) {
@@ -1117,21 +1125,96 @@ export class NodeApplicationServer {
         fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
         return true;
       }
-      const body = record(await jsonBody(request), "Asset import request");
-      if (typeof body.sourcePath !== "string" || body.sourcePath.trim().length === 0) {
-        throw new Error("Asset import requires sourcePath.");
+      const contentType = request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+      if (contentType === "application/json") {
+        const body = record(await jsonBody(request), "Asset import request");
+        if (typeof body.sourcePath !== "string" || body.sourcePath.trim().length === 0) {
+          throw new Error("Asset import requires sourcePath.");
+        }
+        const lease = await this.application.openProject({ id: projectId });
+        try {
+          const nodeHost = lease.host as unknown as NodeProjectHost;
+          const imported = await importProjectAssetFile(nodeHost, {
+            sourcePath: body.sourcePath.trim(),
+            ...(typeof body.target === "string" && body.target.trim().length > 0 ? { target: body.target.trim() } : {}),
+            ...(typeof body.displayName === "string" && body.displayName.trim().length > 0 ? { displayName: body.displayName.trim() } : {}),
+            ...(typeof body.folder === "string" && body.folder.trim().length > 0 ? { folder: body.folder.trim() } : {}),
+            ...(body.link === true ? { link: true } : {}),
+          });
+          sendJson(response, 201, { id: projectId, root: lease.host.boundary.root, ...imported });
+        } finally {
+          await lease.close().catch(() => undefined);
+        }
+        return true;
       }
+      const sourceName = (url.searchParams.get("name") ?? "").trim();
+      if (sourceName.length === 0) {
+        fail(response, "invalid-request", "missing-filename", "Media import requires a filename.");
+        return true;
+      }
+      const rawFolder = url.searchParams.get("folder");
+      const folder = rawFolder !== null && rawFolder.trim().length > 0 ? rawFolder.trim() : undefined;
+      const disconnected = new AbortController();
+      response.once("close", () => disconnected.abort());
+      const signal = AbortSignal.any([this.#shutdown.signal, disconnected.signal]);
+      const uploadDir = await mkdtemp(join(tmpdir(), "hypit-project-asset-upload-"));
+      const tempFile = join(uploadDir, "upload");
+      try {
+        await pipeline(request, createWriteStream(tempFile, { flags: "wx" }), { signal });
+        const info = await stat(tempFile);
+        if (info.size === 0) {
+          fail(response, "invalid-request", "empty-media", `The uploaded media file ${sourceName} is empty.`);
+          return true;
+        }
+        const lease = await this.application.openProject({ id: projectId });
+        try {
+          const nodeHost = lease.host as unknown as NodeProjectHost;
+          const imported = await importProjectAssetFile(nodeHost, {
+            sourcePath: tempFile,
+            sourceName,
+            ...(folder === undefined ? {} : { folder }),
+          }, { signal });
+          sendJson(response, 201, { id: projectId, root: lease.host.boundary.root, ...imported });
+        } finally {
+          await lease.close().catch(() => undefined);
+        }
+      } finally {
+        await rm(uploadDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "assets" && rest === "/library" && request.method === "POST") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const edit = readProjectMediaLibraryEdit(await jsonBody(request));
       const lease = await this.application.openProject({ id: projectId });
       try {
-        const nodeHost = lease.host as unknown as NodeProjectHost;
-        const imported = await importProjectAssetFile(nodeHost, {
-          sourcePath: body.sourcePath.trim(),
-          ...(typeof body.target === "string" && body.target.trim().length > 0 ? { target: body.target.trim() } : {}),
-          ...(typeof body.displayName === "string" && body.displayName.trim().length > 0 ? { displayName: body.displayName.trim() } : {}),
-          ...(typeof body.folder === "string" && body.folder.trim().length > 0 ? { folder: body.folder.trim() } : {}),
-          ...(body.link === true ? { link: true } : {}),
+        const snapshot = await lease.host.assets.editLibrary(edit);
+        sendJson(response, 200, { state: "available" as const, ...snapshot });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "assets" && rest === "/asset" && request.method === "POST") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const edit = readProjectMediaAssetEdit(await jsonBody(request));
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const result = await lease.host.assets.editAsset(edit, async asset => {
+          if (this.#assertMediaUnused === undefined) {
+            throw new Error("Removing Media requires a Project reference check.");
+          }
+          await this.#assertMediaUnused(lease.host, asset);
         });
-        sendJson(response, 201, { id: projectId, root: lease.host.boundary.root, ...imported });
+        sendJson(response, 200, result);
       } finally {
         await lease.close().catch(() => undefined);
       }
