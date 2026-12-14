@@ -366,6 +366,8 @@ export class NleStudioProductSession {
   #programmeMediaGeneration = 0;
   #previewEffective: NleStudioPreviewTier = "full";
   #fileGeneration = 0;
+  #synchronizingComponents = false;
+  #pendingComponentGeneration: number | undefined;
   #clipboard: StudioClipboard | undefined;
   #navigation: readonly NestedVisit[] = [];
   #lastLocale: string | undefined;
@@ -458,25 +460,23 @@ export class NleStudioProductSession {
         return;
       }
       if (event.kind === "components.changed") {
-        this.#packages = createNleStudioPackageBridge(this.#project.packages);
-        this.#surface.updatePackages({
-          authoring: this.#packages.authoring,
-          componentDefinitions: this.#packages.componentDefinitions,
-          inspectorPresentations: this.#packages.inspectorPresentations,
-          packageMessage: this.#project.packages.message.bind(this.#project.packages),
-        });
-        for (const token of this.#catalogTokens) this.#project.resources.revoke(token);
-        this.#catalogTokens.clear();
-        this.#catalogResources.clear();
-        this.#fileGeneration += 1;
-        this.programme?.invalidateAudio();
-        this.#emit({
-          scope: "project",
-          kind: "components.changed",
-          status: this.#status(),
-          invalidated: ["catalog", "timeline", "canvas", "inspector", "preview"],
-          generation: event.generation,
-        });
+        if (this.#synchronizingComponents) {
+          this.#pendingComponentGeneration = event.generation;
+          return;
+        }
+        void this.#withProjectFile(async () => {
+          let reloaded = false;
+          try {
+            reloaded = await nleProjectOwnerProvider.reloadIfChangedOnDisk(
+              this.#context,
+              this.#projectDocument,
+              this.#projectLease.service,
+            );
+          } catch {
+            // Disk SVML may be mid-edit; keep current document until the next reload or edit completes.
+          }
+          this.#commitComponentChange(event.generation, reloaded);
+        }).catch(() => undefined);
         return;
       }
       if (event.kind !== "media.catalog") return;
@@ -541,10 +541,15 @@ export class NleStudioProductSession {
 
   async validate(options: { readonly composition?: string; readonly signal?: AbortSignal } = {}) {
     this.#assertOpen();
-    await Promise.all([
-      this.#project.components?.refresh(),
-      this.#project.assets.refresh(),
-    ]);
+    const diagnostics: Array<{ readonly owner: string; readonly message: string; readonly path?: string }> = [];
+    try {
+      await this.#syncExternalInputs({ refreshAssets: true });
+    } catch (error) {
+      diagnostics.push({
+        owner: "nle",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
     const snapshot = this.#projectLease.service.snapshot();
     const compositionId = options.composition ?? this.#editing.activeComposition;
     const composition = findNleComposition(snapshot.project, compositionId);
@@ -554,7 +559,6 @@ export class NleStudioProductSession {
     const durationSeconds = Number(durationRational.numerator) / Number(durationRational.denominator);
     const totalFrames = Number((durationRational.numerator * BigInt(rate.numerator) + durationRational.denominator * BigInt(rate.denominator) - 1n)
       / (durationRational.denominator * BigInt(rate.denominator)));
-    const diagnostics: Array<{ readonly owner: string; readonly message: string; readonly path?: string }> = [];
     for (const diag of this.#project.components?.diagnostics() ?? []) {
       diagnostics.push({ owner: "components", message: diag.message, path: diag.path });
     }
@@ -623,10 +627,7 @@ export class NleStudioProductSession {
         throw new Error(`Invalid frame index ${frame}.`);
       }
     }
-    await Promise.all([
-      this.#project.components?.refresh(),
-      this.#project.assets.refresh(),
-    ]);
+    await this.#syncExternalInputs({ refreshAssets: true });
     const snapshot = this.#projectLease.service.snapshot();
     const compositionId = options.composition ?? this.#editing.activeComposition;
     const composition = findNleComposition(snapshot.project, compositionId);
@@ -3537,16 +3538,70 @@ export class NleStudioProductSession {
     });
   }
 
-  reload(): Promise<NleStudioOperationReceipt> {
-    return this.#withProjectFile(async () => {
-      await nleProjectOwnerProvider.reload(this.#context, this.#projectDocument, this.#projectLease.service);
-      return {
-        operation: "document.reload",
-        status: this.#status(),
-        projectChanged: true,
-        invalidated: ["project", "timeline", "canvas", "inspector", "media", "preview"],
-      };
+  #commitComponentChange(generation: number, reloadedProject: boolean): void {
+    this.#packages = createNleStudioPackageBridge(this.#project.packages);
+    this.#surface.updatePackages({
+      authoring: this.#packages.authoring,
+      componentDefinitions: this.#packages.componentDefinitions,
+      inspectorPresentations: this.#packages.inspectorPresentations,
+      packageMessage: this.#project.packages.message.bind(this.#project.packages),
     });
+    for (const token of this.#catalogTokens) this.#project.resources.revoke(token);
+    this.#catalogTokens.clear();
+    this.#catalogResources.clear();
+    this.#fileGeneration += 1;
+    this.programme?.invalidateAudio();
+    this.#emit({
+      scope: "project",
+      kind: "components.changed",
+      status: this.#status(),
+      invalidated: reloadedProject
+        ? ["project", "catalog", "timeline", "canvas", "inspector", "preview"]
+        : ["catalog", "timeline", "canvas", "inspector", "preview"],
+      generation,
+    });
+  }
+
+  #syncExternalInputs(options: { readonly forceReload?: boolean; readonly refreshAssets?: boolean } = {}): Promise<boolean> {
+    return this.#withProjectFile(async () => {
+      this.#synchronizingComponents = true;
+      this.#pendingComponentGeneration = undefined;
+      let reloaded = false;
+      try {
+        if (options.forceReload) {
+          await nleProjectOwnerProvider.reload(this.#context, this.#projectDocument, this.#projectLease.service);
+          if (options.refreshAssets) await this.#project.assets.refresh();
+          reloaded = true;
+        } else {
+          await Promise.all([
+            this.#project.components?.refresh(),
+            options.refreshAssets ? this.#project.assets.refresh() : Promise.resolve(),
+          ]);
+          reloaded = await nleProjectOwnerProvider.reloadIfChangedOnDisk(
+            this.#context,
+            this.#projectDocument,
+            this.#projectLease.service,
+          );
+        }
+        return reloaded;
+      } finally {
+        this.#synchronizingComponents = false;
+        const pendingGeneration = this.#pendingComponentGeneration;
+        this.#pendingComponentGeneration = undefined;
+        if (pendingGeneration !== undefined) {
+          this.#commitComponentChange(pendingGeneration, reloaded);
+        }
+      }
+    });
+  }
+
+  reload(): Promise<NleStudioOperationReceipt> {
+    return this.#syncExternalInputs({ forceReload: true }).then(() => ({
+      operation: "document.reload",
+      status: this.#status(),
+      projectChanged: true,
+      invalidated: ["project", "catalog", "timeline", "canvas", "inspector", "media", "preview"],
+    }));
   }
 
   retainWhenDisconnected(): boolean {
