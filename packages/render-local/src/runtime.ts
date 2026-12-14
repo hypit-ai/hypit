@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ProjectMediaRemuxExecutor, ProjectMediaRemuxRequest } from "@hypit/media/asset/service";
 import type { HtmlRenderSegmentStore, HtmlVideoHardwareProfile } from "@hypit/picture-program/video";
 import { chromiumHtmlBackend, SharedChromiumBrowser } from "./chromium/index.js";
+import { LocalDiskCacheQuotaManager } from "./disk-cache-quota.js";
 import { probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
 import { HardwareGate } from "./hardware-gate.js";
 import {
@@ -40,6 +41,7 @@ export type LocalRenderRuntimeOptions = LocalHtmlVideoTools & {
 export class LocalRenderRuntime {
   readonly tools: LocalHtmlVideoTools;
   readonly gate = new HardwareGate();
+  readonly diskCacheQuota: LocalDiskCacheQuotaManager;
   readonly video: LocalHtmlVideoExecutorHandle;
   readonly segmentStore: HtmlRenderSegmentStore | undefined;
   readonly mediaProxyCacheRoot: string | undefined;
@@ -68,6 +70,26 @@ export class LocalRenderRuntime {
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "media-proxies"));
     this.picturePreviewCacheRoot = tools.picturePreviewCacheRoot?.trim()
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "picture-previews"));
+    this.diskCacheQuota = new LocalDiskCacheQuotaManager({
+      ...(segmentCacheRoot === undefined ? {} : {
+        renderSegments: {
+          directory: segmentCacheRoot,
+          ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
+        },
+      }),
+      ...(this.picturePreviewCacheRoot === undefined ? {} : {
+        picturePreviews: { directory: this.picturePreviewCacheRoot },
+      }),
+      ...(this.mediaProxyCacheRoot === undefined ? {} : {
+        mediaProxies: { directory: this.mediaProxyCacheRoot },
+      }),
+      ...(remuxCacheRoot === undefined ? {} : {
+        renderRemux: { directory: remuxCacheRoot },
+      }),
+    });
+    // Schedule one gentle background startup sweep so stale caches from closed projects are reclaimed automatically.
+    const bootSweep = setTimeout(() => { void this.diskCacheQuota.enforceNow(); }, 10_000);
+    bootSweep.unref();
     this.mediaProxyExecutor = {
       generate: (generation) => this.generateMediaProxy(generation),
       close: async () => {},
@@ -92,6 +114,7 @@ export class LocalRenderRuntime {
       this.#segmentStoreImpl = new LocalRenderSegmentStore({
         directory: segmentCacheRoot,
         gate: this.gate,
+        diskCacheQuota: this.diskCacheQuota,
         warmWorker: this.#warmWorker,
         indexVideoFrames: sharedVideoIndexReader,
         ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
@@ -173,13 +196,15 @@ export class LocalRenderRuntime {
   async remuxVideo(request: ProjectMediaRemuxRequest) {
     if (this.remuxCacheRoot === undefined) return undefined;
     const media = resolveLocalMediaToolchain(this.tools);
-    return await remuxVideoResourceToMp4({
+    const result = await remuxVideoResourceToMp4({
       source: request.source,
       streamIndex: request.streamIndex,
       cacheDir: this.remuxCacheRoot,
       ffmpegPath: media.ffmpegPath,
       ...(request.signal === undefined ? {} : { signal: request.signal }),
     });
+    if (result !== undefined) this.diskCacheQuota.notifyWrite("render-remux");
+    return result;
   }
 
   async generateMediaProxy(
@@ -187,7 +212,7 @@ export class LocalRenderRuntime {
     signal?: AbortSignal,
   ): ReturnType<typeof generateLocalMediaProxy> {
     const effectiveSignal = signal ?? generation.signal;
-    return await this.gate.runBackgroundProxy(
+    const result = await this.gate.runBackgroundProxy(
       (preemptSignal) => generateLocalMediaProxy(
         { ...generation, signal: preemptSignal },
         {
@@ -197,6 +222,8 @@ export class LocalRenderRuntime {
       ),
       effectiveSignal,
     );
+    this.diskCacheQuota.notifyWrite("media-proxies");
+    return result;
   }
 
   openMediaViewExecutor(directory: string) {
@@ -232,6 +259,10 @@ export class LocalRenderRuntime {
     return this.picturePreviewCacheRoot === undefined ? undefined : join(this.picturePreviewCacheRoot, projectId);
   }
 
+  notifyPicturePreviewWrite(): void {
+    this.diskCacheQuota.notifyWrite("picture-previews");
+  }
+
   async clearProjectCache(projectId: string): Promise<void> {
     await Promise.all([
       this.segmentStore?.clearScope(projectId).catch(() => undefined),
@@ -246,6 +277,7 @@ export class LocalRenderRuntime {
 
   async close(): Promise<void> {
     while (this.#exportReleases.length > 0) this.#exportReleases.pop()?.();
+    this.diskCacheQuota.close();
     this.gate.close();
     await Promise.all([
       this.#segmentStoreImpl?.close(),

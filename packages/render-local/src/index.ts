@@ -7,6 +7,7 @@ export * from "./concurrency.js";
 export * from "./process-tree.js";
 export * from "./hardware.js";
 export * from "./hardware-gate.js";
+export * from "./disk-cache-quota.js";
 export * from "./segment-store.js";
 export * from "./execution-plan.js";
 export * from "./warm-worker.js";

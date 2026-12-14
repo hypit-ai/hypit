@@ -218,6 +218,7 @@ export function openNodeHypitApplication(
       }),
       ...(renderRuntime.picturePreviewCacheRoot === undefined ? {} : {
         picturePreviewCacheDir: project => renderRuntime.picturePreviewDirectory(projectCacheScope(project)),
+        onPicturePreviewWrite: () => renderRuntime.notifyPicturePreviewWrite(),
       }),
       initialPreviewTier: () => {
         const quality = state.settings().previewQuality;
