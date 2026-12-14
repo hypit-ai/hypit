@@ -240,4 +240,12 @@ test("Single-Canvas architecture invariants: zero @xyflow/react and zero legacy 
   const panelSrc = readFileSync(resolve(canvasDir, "NodePanel.tsx"), "utf8");
   assert.ok(panelSrc.includes("useCanvasCamera("), "NodePanel must read from CanvasCameraStore");
   assert.ok(panelSrc.includes("translate3d("), "NodePanel must position via GPU translate3d");
+
+  // Topbar must be a single unified 42px solid bar across Canvas, Timeline, and Comments (no floating variant split)
+  const topbarSrc = readFileSync(resolve(here, "../src/browser/Topbar.tsx"), "utf8");
+  const workspaceSrc = readFileSync(resolve(here, "../src/browser/ProjectWorkspace.tsx"), "utf8");
+  const shellCss = readFileSync(resolve(here, "../src/browser/style.css"), "utf8");
+  assert.equal(topbarSrc.includes("studio-topbar--floating"), false);
+  assert.equal(workspaceSrc.includes('"floating"'), false);
+  assert.equal(shellCss.includes(".studio-topbar--floating"), false);
 });

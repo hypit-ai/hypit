@@ -79,6 +79,7 @@ textarea,
 }
 
 .studio-topbar {
+  position: relative;
   z-index: 120;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
@@ -89,28 +90,10 @@ textarea,
   height: 42px;
   min-width: 0;
   padding: 0 14px;
+  background: var(--studio-bg);
+  border-bottom: 0;
   color: var(--studio-text);
   user-select: none;
-}
-
-.studio-topbar--floating {
-  position: absolute;
-  inset: 0 0 auto;
-  background: transparent;
-  pointer-events: none;
-}
-
-.studio-topbar--solid {
-  position: relative;
-  background: transparent;
-  border-bottom: 0;
-}
-
-.studio-topbar--solid[data-surface="home"],
-.studio-topbar--solid[data-surface="projects"],
-.studio-topbar--solid[data-surface="settings"] {
-  position: relative;
-  background: var(--studio-bg);
 }
 
 .studio-topbar-left,
@@ -242,12 +225,6 @@ textarea,
   background: currentColor;
   content: "";
   opacity: 0.78;
-}
-
-:root[data-theme="dark"] .studio-topbar--floating .studio-mode-tab,
-:root[data-theme="dark"] .studio-topbar--floating .studio-project-title,
-:root[data-theme="dark"] .studio-topbar--floating .studio-chrome-btn {
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
 }
 
 .studio-topbar[data-surface="home"],

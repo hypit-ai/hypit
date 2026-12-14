@@ -277,7 +277,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
       <div className="workspace-shell">
         <Topbar
           surface="workspace"
-          variant="solid"
           themeSetting={props.app.settings.theme}
           capabilities={props.app.capabilities}
           account={props.app.account}
@@ -312,7 +311,6 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
     <div className={`workspace-shell workspace-shell--${props.mode}`}>
       <Topbar
         surface="workspace"
-        variant={props.mode === "canvas" ? "floating" : "solid"}
         themeSetting={props.app.settings.theme}
         capabilities={props.app.capabilities}
         account={props.app.account}
