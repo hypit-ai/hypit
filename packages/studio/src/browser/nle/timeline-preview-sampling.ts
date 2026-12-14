@@ -138,8 +138,63 @@ export function computeWaveformSpans(
     let at: (time: number) => number;
     let curved = false;
     if (isAffineTemporalMapPiece(piece)) {
-      if (piece.wrap !== undefined || piece.rate.numerator === 0) continue;
+      if (piece.rate.numerator === 0) continue;
       const rate = piece.rate.numerator / piece.rate.denominator;
+      if (piece.wrap !== undefined) {
+        if (!(end > start)) continue;
+        const w0 = mediaSeconds(piece.wrap.start);
+        const w1 = mediaSeconds(piece.wrap.end);
+        const wrapLen = w1 - w0;
+        if (!(wrapLen > 1e-9)) continue;
+        const clampW0 = Math.max(0, w0);
+        const clampW1 = Math.min(duration, w1);
+        if (!(clampW1 > clampW0)) continue;
+        const u0 = sourceStart + (start - itemStart) * rate;
+        const u1 = sourceStart + (end - itemStart) * rate;
+        const maxCycles = 2048;
+        if (rate > 0) {
+          const kStart = Math.floor((u0 - w0) / wrapLen);
+          const kEnd = Math.ceil((u1 - w0) / wrapLen) - 1;
+          if (kEnd - kStart + 1 > maxCycles) continue;
+          for (let k = kStart; k <= kEnd; k += 1) {
+            const shift = k * wrapLen;
+            const sLo = Math.max(u0, clampW0 + shift);
+            const sHi = Math.min(u1, clampW1 + shift);
+            if (!(sHi > sLo)) continue;
+            const tLo = start + (sLo - u0) / rate;
+            const tHi = start + (sHi - u0) / rate;
+            if (tHi > tLo) {
+              spans.push({
+                leftPx: tLo * pixelsPerSecond,
+                widthPx: (tHi - tLo) * pixelsPerSecond,
+                fromSeconds: Math.max(0, Math.min(duration, sLo - shift)),
+                toSeconds: Math.max(0, Math.min(duration, sHi - shift)),
+              });
+            }
+          }
+        } else {
+          const kHigh = Math.ceil((u0 - w0) / wrapLen) - 1;
+          const kLow = Math.floor((u1 - w0) / wrapLen);
+          if (kHigh - kLow + 1 > maxCycles) continue;
+          for (let k = kHigh; k >= kLow; k -= 1) {
+            const shift = k * wrapLen;
+            const sHi = Math.min(u0, clampW1 + shift);
+            const sLo = Math.max(u1, clampW0 + shift);
+            if (!(sHi > sLo)) continue;
+            const tLo = start + (sHi - u0) / rate;
+            const tHi = start + (sLo - u0) / rate;
+            if (tHi > tLo) {
+              spans.push({
+                leftPx: tLo * pixelsPerSecond,
+                widthPx: (tHi - tLo) * pixelsPerSecond,
+                fromSeconds: Math.max(0, Math.min(duration, sHi - shift)),
+                toSeconds: Math.max(0, Math.min(duration, sLo - shift)),
+              });
+            }
+          }
+        }
+        continue;
+      }
       const zeroAt = itemStart - sourceStart / rate;
       const endAt = itemStart + (duration - sourceStart) / rate;
       start = Math.max(start, Math.min(zeroAt, endAt));

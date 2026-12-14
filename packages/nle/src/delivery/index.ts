@@ -340,7 +340,9 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
   const mediaRefs: NleMediaReference[] = [];
   const assetRefs: NleAssetReference[] = [...Object.values(item.assets ?? {})];
   const compInputs: ComponentInput[] = [{ composition, track, item }];
-  for (const pictureInput of Object.values(item.pictureInputs ?? {})) {
+  const visitedSignals = new Set<string>();
+  const signalById = new Map((composition.picture.signals ?? []).map(entry => [entry.id, entry] as const));
+  const collectPictureInputRef = (pictureInput: NlePictureInput): void => {
     if (pictureInput.source === "media") {
       mediaRefs.push(pictureInput.asset);
     } else if (pictureInput.source === "composition") {
@@ -348,7 +350,48 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
       mediaRefs.push(...childInputs.mediaReferences);
       assetRefs.push(...childInputs.assetReferences);
       compInputs.push(...childInputs.components);
+    } else if (pictureInput.source === "signal") {
+      collectSignal(pictureInput.signal);
     }
+  };
+  const collectSignal = (signalId: string): void => {
+    if (visitedSignals.has(signalId)) return;
+    visitedSignals.add(signalId);
+    const sigTrack = signalById.get(signalId);
+    if (sigTrack === undefined || !sigTrack.enabled) return;
+    const activeIds = new Set<string>();
+    for (const sigItem of sigTrack.items) {
+      if (!sigItem.enabled) continue;
+      activeIds.add(sigItem.id);
+      if (sigItem.source === "media") {
+        mediaRefs.push(sigItem.asset);
+      } else if (sigItem.source === "component") {
+        assetRefs.push(...Object.values(sigItem.assets ?? {}));
+        compInputs.push({ composition, track: undefined, item: sigItem });
+        for (const nested of Object.values(sigItem.pictureInputs ?? {})) collectPictureInputRef(nested);
+      } else {
+        const childInputs = compositionInputs(project, sigItem.composition, { picture: true, audio: false });
+        mediaRefs.push(...childInputs.mediaReferences);
+        assetRefs.push(...childInputs.assetReferences);
+        compInputs.push(...childInputs.components);
+      }
+      for (const process of sigItem.picture.processes ?? []) {
+        if (!process.enabled) continue;
+        assetRefs.push(...Object.values(process.assets ?? {}));
+        for (const nested of Object.values(process.pictureInputs ?? {})) collectPictureInputRef(nested);
+        if (process.mask?.kind === "picture") collectPictureInputRef(process.mask.input);
+      }
+    }
+    for (const transition of composition.picture.transitions) {
+      if (transition.enabled === false) continue;
+      if (activeIds.has(transition.outgoing) && activeIds.has(transition.incoming)) {
+        assetRefs.push(...Object.values(transition.assets ?? {}));
+        for (const nested of Object.values(transition.pictureInputs ?? {})) collectPictureInputRef(nested);
+      }
+    }
+  };
+  for (const pictureInput of Object.values(item.pictureInputs ?? {})) {
+    collectPictureInputRef(pictureInput);
   }
   const resolver = await prepareRenderResolver(input, files, project, mediaRefs, assetRefs, compInputs);
   const program = lowerNleComponentPicture(project, composition, track, item, resolver);

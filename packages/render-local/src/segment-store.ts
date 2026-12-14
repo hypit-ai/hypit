@@ -1018,20 +1018,35 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     const maxSlots = !this.#parallelExpanded || this.#softwareGpu || this.#warmWorker.gpuInfo === undefined
       ? 1
       : this.#warmWorker.parallelBudget();
-    const desired = Math.min(maxSlots, this.#queued.size + this.#activeBySlot.size);
-    for (let slot = 0; slot < desired; slot += 1) {
+    if (!this.#pumpBySlot.has(0)) {
+      this.#startSlotPump(0);
+    }
+    if (maxSlots <= 1) return;
+    // Auxiliary slots (`slot > 0`) only execute full segment jobs; subtree bakes are pinned to slot 0.
+    // Never spawn an auxiliary slot unless an eligible segment job is queued, or its empty loop would
+    // resolve synchronously and spin `#pump()` on the microtask queue.
+    let queuedSegments = 0;
+    for (const entry of this.#queued.values()) {
+      if (entry.kind === "segment") queuedSegments += 1;
+    }
+    if (queuedSegments === 0) return;
+    let spawned = 0;
+    for (let slot = 1; slot < maxSlots && spawned < queuedSegments; slot += 1) {
       if (!this.#pumpBySlot.has(slot)) {
         this.#startSlotPump(slot);
+        spawned += 1;
       }
     }
   }
 
   #startSlotPump(slotIndex: number): void {
+    let didWork = false;
     const loop = (async () => {
       while (this.#canRunBackground()) {
         if (slotIndex > 0 && (this.#softwareGpu || slotIndex >= this.#warmWorker.parallelBudget())) break;
         const entry = this.#pickNext(slotIndex);
         if (entry === undefined) break;
+        didWork = true;
         entry.preempted = false;
         entry.controller = new AbortController();
         this.#activeBySlot.set(slotIndex, entry);
@@ -1112,7 +1127,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       }
     })().finally(() => {
       if (this.#pumpBySlot.get(slotIndex) === loop) this.#pumpBySlot.delete(slotIndex);
-      if (this.#canRunBackground() && this.#queued.size > 0) this.#pump();
+      if (didWork && this.#canRunBackground() && this.#queued.size > 0) this.#pump();
     });
     this.#pumpBySlot.set(slotIndex, loop);
   }

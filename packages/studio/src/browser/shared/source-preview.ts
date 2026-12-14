@@ -74,8 +74,12 @@ type Request = PreviewSource & { readonly key: string; readonly selection: Selec
 type Demand = Request & { readonly attempted: Set<number> };
 type Lane = "media" | "rendered-picture" | "rendered-audio";
 type Job = { readonly lane: Lane; readonly priority: number; readonly request: Request };
-const laneLimits = { media: 16, "rendered-picture": 6, "rendered-audio": 8 };
-const maxConcurrentJobs = 20;
+// Keep background preview fetches well below Chromium's 6-socket HTTP/1.1 per-origin pool so SSE,
+// foreground `observe`/`draft`/`preview/lease`, and same-origin `RenderStage` fetches never starve.
+// Server-side `rendered-picture` capture is already serial (`#captureQueue`), so capping it at 1
+// eliminates queued socket pile-ups without reducing throughput.
+const laneLimits = { media: 2, "rendered-picture": 1, "rendered-audio": 2 };
+const maxConcurrentJobs = 3;
 const maxCacheBytes = 256 * 1024 * 1024;
 const maxCacheKeys = 2048;
 const empty: readonly SourcePreviewBlock[] = [];
@@ -392,52 +396,48 @@ async function load({ key, projectId, media, generation, audioStream, target, ve
     : { projectId, media, generation, version, audioStream };
   const waveform = needed.preset === "waveform";
   // For an uncached rendered picture with multiple requested slots, probe the first slot first:
-  // constant components return a single full-range block that covers every remaining slot.
+  // constant components return a single full-range block that covers every remaining slot, and a
+  // failed probe bails out cleanly without spamming follow-up slots.
   if (target !== undefined && !waveform && needed.positions.length > 1 && (cache.get(key)?.length ?? 0) === 0) {
     const firstUrl = previewUrlsForSelection(source, { ...needed, positions: [needed.positions[0]!] })[0];
     if (firstUrl !== undefined) {
+      let probeSucceeded = false;
       try {
         const firstBlocks = await fetchPreviewUrl(firstUrl, false, signal);
-        if (firstBlocks.length > 0 && !signal.aborted) publishPreviewBlocks(key, firstBlocks);
+        if (firstBlocks.length > 0 && !signal.aborted) {
+          publishPreviewBlocks(key, firstBlocks);
+          probeSucceeded = true;
+        }
       } catch (error) {
         if (!signal.aborted) console.warn("Source preview resource could not be read.", error);
       }
-      if (signal.aborted) return;
+      if (signal.aborted || !probeSucceeded) return;
       const remaining = missing(needed, cache.get(key) ?? empty);
       if (remaining === undefined) return;
       const restUrls = previewUrlsForSelection(source, remaining);
-      if (restUrls.length === 0) return;
-      const decoded: SourcePreviewBlock[] = [];
-      const publish = () => { if (!signal.aborted) publishPreviewBlocks(key, decoded.splice(0)); };
-      await Promise.all(restUrls.map(async url => {
+      for (const url of restUrls) {
+        if (signal.aborted) return;
         try {
           const blocks = await fetchPreviewUrl(url, false, signal);
-          if (blocks.length === 0) return;
-          decoded.push(...blocks);
-          if (decoded.length === blocks.length) queueMicrotask(publish);
+          if (blocks.length > 0 && !signal.aborted) publishPreviewBlocks(key, blocks);
         } catch (error) {
           if (!signal.aborted) console.warn("Source preview resource could not be read.", error);
         }
-      }));
-      publish();
+      }
       return;
     }
   }
   const urls = previewUrlsForSelection(source, needed);
   if (urls.length === 0) return;
-  const decoded: SourcePreviewBlock[] = [];
-  const publish = () => { if (!signal.aborted) publishPreviewBlocks(key, decoded.splice(0)); };
-  await Promise.all(urls.map(async url => {
+  for (const url of urls) {
+    if (signal.aborted) return;
     try {
       const blocks = await fetchPreviewUrl(url, waveform, signal);
-      if (blocks.length === 0) return;
-      decoded.push(...blocks);
-      if (decoded.length === blocks.length) queueMicrotask(publish);
+      if (blocks.length > 0 && !signal.aborted) publishPreviewBlocks(key, blocks);
     } catch (error) {
       if (!signal.aborted) console.warn("Source preview resource could not be read.", error);
     }
-  }));
-  publish();
+  }
 }
 
 function waveformBlockIndex(block: SourcePreviewBlock): number | undefined {

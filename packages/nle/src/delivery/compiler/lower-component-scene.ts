@@ -126,10 +126,11 @@ export function lowerComponentSceneGraph(input: {
   readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
   readonly itemClock?: TemporalMap;
   readonly window?: NleTimeMapping;
+  readonly compScope?: { readonly start: ExactTemporalValue; readonly duration: ExactTemporalValue };
 }): { readonly root: string; readonly space: LocalSpatialDomain } {
   const {
     id, region, scene, occurrences, nodes, parent, start, duration, scope,
-    item, localTime, sourceDuration, declaredPorts, env, animatedParams, itemClock, window,
+    item, localTime, sourceDuration, declaredPorts, env, animatedParams, itemClock, window, compScope,
   } = input;
   const zero = exactTemporalZero();
   const sceneSpace = sealLocalSpatialDomain({ id: `${id}:source-space`, region });
@@ -266,7 +267,7 @@ export function lowerComponentSceneGraph(input: {
         const extraInputs = { ...mediaExtraInputs, ...layerExtraInputs, ...picExtraInputs };
         if (Object.keys(extraInputs).length === 0) {
           nodeRoot = `${layerPrefix}:use`;
-          const layerControls = bindScopeAnimatedControls(nodeRoot, animatedParams, start, duration, parent, itemClock);
+          const layerControls = bindScopeAnimatedControls(nodeRoot, animatedParams, start, duration, parent, itemClock, compScope);
           nodes[nodeRoot] = {
             kind: "use",
             occurrence: occId,
@@ -275,7 +276,7 @@ export function lowerComponentSceneGraph(input: {
           };
         } else {
           nodeRoot = `${layerPrefix}:canvas`;
-          const layerControls = bindScopeAnimatedControls(nodeRoot, animatedParams, start, duration, parent, itemClock);
+          const layerControls = bindScopeAnimatedControls(nodeRoot, animatedParams, start, duration, parent, itemClock, compScope);
           nodes[nodeRoot] = {
             kind: "canvas",
             visual: layer.content.visual,
@@ -316,7 +317,7 @@ export function lowerComponentSceneGraph(input: {
           const mergedAnim = animatedParams === undefined && layer.content.visual.shader.animatedParams === undefined
             ? undefined
             : { ...(animatedParams ?? {}), ...(layer.content.visual.shader.animatedParams ?? {}) };
-          const layerControls = bindScopeAnimatedControls(nodeRoot, mergedAnim, start, duration, parent, itemClock);
+          const layerControls = bindScopeAnimatedControls(nodeRoot, mergedAnim, start, duration, parent, itemClock, compScope);
           nodes[nodeRoot] = {
             kind: "use",
             occurrence: occId,
@@ -328,7 +329,7 @@ export function lowerComponentSceneGraph(input: {
           const mergedAnim = animatedParams === undefined && layer.content.visual.shader.animatedParams === undefined
             ? undefined
             : { ...(animatedParams ?? {}), ...(layer.content.visual.shader.animatedParams ?? {}) };
-          const layerControls = bindScopeAnimatedControls(nodeRoot, mergedAnim, start, duration, parent, itemClock);
+          const layerControls = bindScopeAnimatedControls(nodeRoot, mergedAnim, start, duration, parent, itemClock, compScope);
           const shader = mergedAnim === undefined
             ? layer.content.visual.shader
             : { ...layer.content.visual.shader, animatedParams: mergedAnim };

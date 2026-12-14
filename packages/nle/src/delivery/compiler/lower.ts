@@ -143,68 +143,25 @@ export function lowerPictureItem(
   return lowerPictureItemWithLower(project, composition, track, item, host, children, context, record, lowerComposition);
 }
 
-function lowerPictureComposition(
-  project: NleProject,
-  composition: NleComposition,
-  duration: ExactTemporalValue,
-  domain: LocalTemporalDomain,
-  selected: ReturnType<typeof selectNleCompositionOutputs>,
-  host: NleRenderResolver,
-  children: Map<string, CompilationGraph>,
-  record?: RecordPictureItemLowering,
-  selection?: NlePictureSelection,
-): {
+function createTransitionChainBuilder(input: {
+  readonly project: NleProject;
+  readonly composition: NleComposition;
+  readonly host: NleRenderResolver;
+  readonly domain: LocalTemporalDomain;
   readonly pictureDomain: LocalSpatialDomain;
-  readonly picture: PictureGraph;
-  readonly transitionPictureRoom: NonNullable<CompilationGraph["transitionPictureRoom"]>;
-} {
-  const { pictureItems, pictureOrder, requiredPicture, signalItems, requiredSignals } = selected;
-  const pictureDomain = programmeSpace(composition);
-  const occurrences: Record<string, PictureOccurrence> = {};
-  const pictureNodes: Record<string, PictureNode> = {};
+  readonly compositionEnv: PictureInputLoweringEnv;
+  readonly animContext: ReturnType<typeof createCompositionAnimationContext>;
+  readonly itemById: (id: string) => NlePictureItem;
+  readonly transitionWindows: ReadonlyMap<string, TemporalRange>;
+  readonly itemPictureRoots: ReadonlyMap<string, string>;
+  readonly occurrences: Record<string, PictureOccurrence>;
+  readonly pictureNodes: Record<string, PictureNode>;
+}) {
+  const {
+    project, composition, host, domain, pictureDomain, compositionEnv, animContext,
+    itemById, transitionWindows, itemPictureRoots, occurrences, pictureNodes,
+  } = input;
 
-  const activeMainTransitions = composition.picture.transitions.filter(value => value.enabled !== false
-    && requiredPicture.has(value.outgoing) && requiredPicture.has(value.incoming));
-  const activeSignalTransitions = composition.picture.transitions.filter(value => value.enabled !== false
-    && requiredSignals.has(value.outgoing) && requiredSignals.has(value.incoming));
-  const allActiveTransitions = [...activeSignalTransitions, ...activeMainTransitions];
-  const itemById = (id: string): NlePictureItem =>
-    (pictureItems.get(id) ?? signalItems.get(id))!.item;
-  const transitionWindows = new Map(allActiveTransitions.map(value => [
-    value.id, nleTransitionWindow(itemById(value.incoming).start, value.duration),
-  ]));
-  const pictureWindows = new Map<string, TemporalRange>();
-  const extendPicture = (id: string, requested: TemporalRange): void => {
-    const item = itemById(id);
-    const current = pictureWindows.get(id) ?? { start: item.start, end: nleItemEnd(item) };
-    const start = compareExactTemporalValues(requested.start, current.start) < 0 ? requested.start : current.start;
-    const end = compareExactTemporalValues(requested.end, current.end) > 0 ? requested.end : current.end;
-    if (start === current.start && end === current.end) return;
-    pictureWindows.set(id, { start, end });
-  };
-  for (const value of allActiveTransitions) {
-    const window = transitionWindows.get(value.id)!;
-    extendPicture(value.outgoing, window);
-    extendPicture(value.incoming, window);
-  }
-
-  const itemPictureRoots = new Map<string, string>();
-  const placements = new Map<string, NlePicturePlacementPart>();
-  const movingRoom = new Map<string, Partial<Record<"start" | "end", NleTransitionPictureEdgeRoom>>>();
-  const signalRoots = new Map<string, string>();
-  const compositionEnv: PictureInputLoweringEnv = {
-    project,
-    host,
-    children,
-    pictureDomain,
-    lowerChildComposition: lowerComposition,
-    ...(composition.picture.colorSpace === undefined ? {} : { colorSpace: composition.picture.colorSpace }),
-    signalRoots,
-    ...(record === undefined ? {} : { record }),
-    ...(selection === undefined ? {} : { selection }),
-  };
-
-  const animContext = createCompositionAnimationContext(composition, duration);
   const linearControlMappings = (
     id: string,
     names: readonly string[] | undefined,
@@ -359,97 +316,233 @@ function lowerPictureComposition(
     return chains;
   };
 
-  // Lower offscreen `<signal>` tracks in topological dependency order before main tracks.
-  const signalTracks = composition.picture.signals ?? [];
-  if (signalTracks.length > 0) {
-    const signalById = new Map(signalTracks.map(signal => [signal.id, signal] as const));
-    const signalOfItem = new Map<string, string>();
-    const signalDeps = new Map<string, Set<string>>();
-    for (const signal of signalTracks) {
-      signalDeps.set(signal.id, new Set());
-      for (const item of signal.items) signalOfItem.set(item.id, signal.id);
-    }
-    const addSignalDep = (ownerSignal: string, input: NlePictureInput) => {
-      if (input.source === "signal") signalDeps.get(ownerSignal)!.add(input.signal);
-    };
-    for (const signal of signalTracks) {
-      for (const item of signal.items) {
-        if (item.source === "component") {
-          for (const input of Object.values(item.pictureInputs ?? {})) addSignalDep(signal.id, input);
-        }
-        for (const process of item.picture.processes ?? []) {
-          for (const input of Object.values(process.pictureInputs ?? {})) addSignalDep(signal.id, input);
-          if (process.mask?.kind === "picture") addSignalDep(signal.id, process.mask.input);
-        }
-      }
-    }
-    for (const transition of composition.picture.transitions) {
-      const owner = signalOfItem.get(transition.outgoing);
-      if (owner === undefined) continue;
-      for (const input of Object.values(transition.pictureInputs ?? {})) addSignalDep(owner, input);
-    }
-    const orderedSignals: NlePictureSignalTrack[] = [];
-    const visitedSignals = new Set<string>();
-    const visitSignal = (signalId: string) => {
-      if (visitedSignals.has(signalId)) return;
-      visitedSignals.add(signalId);
-      for (const dep of signalDeps.get(signalId) ?? []) visitSignal(dep);
-      const track = signalById.get(signalId);
-      if (track !== undefined) orderedSignals.push(track);
-    };
-    for (const signal of signalTracks) visitSignal(signal.id);
+  return { pictureRootOf, buildTransitionChains };
+}
 
-    for (const signal of orderedSignals) {
-      const activeIds = signal.enabled
-        ? signal.items.filter(item => requiredSignals.has(item.id)).map(item => item.id)
-        : [];
-      if (activeIds.length === 0) {
-        const emptyId = `${composition.id}:signal:${signal.id}:empty`;
-        pictureNodes[emptyId] = { kind: "transparent", spatialDomain: pictureDomain };
-        signalRoots.set(signal.id, emptyId);
-        continue;
+function lowerCompositionSignals(input: {
+  readonly project: NleProject;
+  readonly composition: NleComposition;
+  readonly signalTracks: readonly NlePictureSignalTrack[];
+  readonly duration: ExactTemporalValue;
+  readonly domain: LocalTemporalDomain;
+  readonly pictureDomain: LocalSpatialDomain;
+  readonly signalItems: ReadonlyMap<string, { readonly item: NlePicturePresentItem }>;
+  readonly requiredSignals: ReadonlySet<string>;
+  readonly activeSignalTransitions: readonly NlePictureTransition[];
+  readonly pictureWindows: ReadonlyMap<string, TemporalRange>;
+  readonly host: NleRenderResolver;
+  readonly children: Map<string, CompilationGraph>;
+  readonly occurrences: Record<string, PictureOccurrence>;
+  readonly pictureNodes: Record<string, PictureNode>;
+  readonly itemPictureRoots: Map<string, string>;
+  readonly placements: Map<string, NlePicturePlacementPart>;
+  readonly movingRoom: Map<string, Partial<Record<"start" | "end", NleTransitionPictureEdgeRoom>>>;
+  readonly signalRoots: Map<string, string>;
+  readonly pictureRootOf: (id: string) => string;
+  readonly buildTransitionChains: (
+    order: readonly string[],
+    transitions: readonly NlePictureTransition[],
+  ) => Map<string, { readonly root: string; readonly emit: string }>;
+  readonly record?: RecordPictureItemLowering;
+  readonly selection?: NlePictureSelection;
+}): void {
+  const {
+    project, composition, signalTracks, duration, domain, pictureDomain, signalItems, requiredSignals,
+    activeSignalTransitions, pictureWindows, host, children, occurrences, pictureNodes, itemPictureRoots,
+    placements, movingRoom, signalRoots, pictureRootOf, buildTransitionChains, record, selection,
+  } = input;
+  if (signalTracks.length === 0) return;
+  const signalById = new Map(signalTracks.map(signal => [signal.id, signal] as const));
+  const signalOfItem = new Map<string, string>();
+  const signalDeps = new Map<string, Set<string>>();
+  for (const signal of signalTracks) {
+    signalDeps.set(signal.id, new Set());
+    for (const item of signal.items) signalOfItem.set(item.id, signal.id);
+  }
+  const addSignalDep = (ownerSignal: string, picInput: NlePictureInput) => {
+    if (picInput.source === "signal") signalDeps.get(ownerSignal)!.add(picInput.signal);
+  };
+  for (const signal of signalTracks) {
+    for (const item of signal.items) {
+      if (item.source === "component") {
+        for (const picInput of Object.values(item.pictureInputs ?? {})) addSignalDep(signal.id, picInput);
       }
-      const activeIdSet = new Set(activeIds);
-      for (const id of activeIds) {
-        const { item } = signalItems.get(id)!;
-        const context: NlePictureItemLoweringContext = {
-          duration,
-          domain,
-          pictureDomain,
-          pictureWindow: pictureWindows.get(id),
-          signalRoots,
-          ...(selection === undefined ? {} : { selection }),
-        };
-        const unit = lowerPicturePresent(project, composition, undefined, item, host, children, context, record);
-        Object.assign(occurrences, unit.occurrences);
-        Object.assign(pictureNodes, unit.pictureNodes);
-        for (const [key, value] of unit.itemPictureRoots) itemPictureRoots.set(key, value);
-        for (const [key, value] of unit.placements) placements.set(key, value);
-        for (const [key, value] of unit.movingRoom) movingRoom.set(key, value);
+      for (const process of item.picture.processes ?? []) {
+        for (const picInput of Object.values(process.pictureInputs ?? {})) addSignalDep(signal.id, picInput);
+        if (process.mask?.kind === "picture") addSignalDep(signal.id, process.mask.input);
       }
-      const trackTransitions = activeSignalTransitions.filter(
-        value => activeIdSet.has(value.outgoing) && activeIdSet.has(value.incoming),
-      );
-      const signalChains = buildTransitionChains(activeIds, trackTransitions);
-      const contributions: string[] = [];
-      for (const id of activeIds) {
-        const chain = signalChains.get(id);
-        if (chain !== undefined && chain.emit !== id) continue;
-        contributions.push(chain?.root ?? pictureRootOf(id));
-      }
-      let signalRoot: string;
-      if (contributions.length === 0) {
-        signalRoot = `${composition.id}:signal:${signal.id}:empty`;
-        pictureNodes[signalRoot] = { kind: "transparent", spatialDomain: pictureDomain };
-      } else if (contributions.length === 1) {
-        signalRoot = contributions[0]!;
-      } else {
-        signalRoot = `${composition.id}:signal:${signal.id}`;
-        pictureNodes[signalRoot] = { kind: "over", inputs: contributions };
-      }
-      signalRoots.set(signal.id, signalRoot);
     }
   }
+  for (const transition of composition.picture.transitions) {
+    const owner = signalOfItem.get(transition.outgoing);
+    if (owner === undefined) continue;
+    for (const picInput of Object.values(transition.pictureInputs ?? {})) addSignalDep(owner, picInput);
+  }
+  const orderedSignals: NlePictureSignalTrack[] = [];
+  const visitedSignals = new Set<string>();
+  const visitSignal = (signalId: string) => {
+    if (visitedSignals.has(signalId)) return;
+    visitedSignals.add(signalId);
+    for (const dep of signalDeps.get(signalId) ?? []) visitSignal(dep);
+    const track = signalById.get(signalId);
+    if (track !== undefined) orderedSignals.push(track);
+  };
+  for (const signal of signalTracks) visitSignal(signal.id);
+
+  for (const signal of orderedSignals) {
+    const activeIds = signal.enabled
+      ? signal.items.filter(item => requiredSignals.has(item.id)).map(item => item.id)
+      : [];
+    if (activeIds.length === 0) {
+      const emptyId = `${composition.id}:signal:${signal.id}:empty`;
+      pictureNodes[emptyId] = { kind: "transparent", spatialDomain: pictureDomain };
+      signalRoots.set(signal.id, emptyId);
+      continue;
+    }
+    const activeIdSet = new Set(activeIds);
+    for (const id of activeIds) {
+      const { item } = signalItems.get(id)!;
+      const context: NlePictureItemLoweringContext = {
+        duration,
+        domain,
+        pictureDomain,
+        pictureWindow: pictureWindows.get(id),
+        signalRoots,
+        ...(selection === undefined ? {} : { selection }),
+      };
+      const unit = lowerPicturePresent(project, composition, undefined, item, host, children, context, record);
+      Object.assign(occurrences, unit.occurrences);
+      Object.assign(pictureNodes, unit.pictureNodes);
+      for (const [key, value] of unit.itemPictureRoots) itemPictureRoots.set(key, value);
+      for (const [key, value] of unit.placements) placements.set(key, value);
+      for (const [key, value] of unit.movingRoom) movingRoom.set(key, value);
+    }
+    const trackTransitions = activeSignalTransitions.filter(
+      value => activeIdSet.has(value.outgoing) && activeIdSet.has(value.incoming),
+    );
+    const signalChains = buildTransitionChains(activeIds, trackTransitions);
+    const contributions: string[] = [];
+    for (const id of activeIds) {
+      const chain = signalChains.get(id);
+      if (chain !== undefined && chain.emit !== id) continue;
+      contributions.push(chain?.root ?? pictureRootOf(id));
+    }
+    let signalRoot: string;
+    if (contributions.length === 0) {
+      signalRoot = `${composition.id}:signal:${signal.id}:empty`;
+      pictureNodes[signalRoot] = { kind: "transparent", spatialDomain: pictureDomain };
+    } else if (contributions.length === 1) {
+      signalRoot = contributions[0]!;
+    } else {
+      signalRoot = `${composition.id}:signal:${signal.id}`;
+      pictureNodes[signalRoot] = { kind: "over", inputs: contributions };
+    }
+    signalRoots.set(signal.id, signalRoot);
+  }
+}
+
+function lowerPictureComposition(
+  project: NleProject,
+  composition: NleComposition,
+  duration: ExactTemporalValue,
+  domain: LocalTemporalDomain,
+  selected: ReturnType<typeof selectNleCompositionOutputs>,
+  host: NleRenderResolver,
+  children: Map<string, CompilationGraph>,
+  record?: RecordPictureItemLowering,
+  selection?: NlePictureSelection,
+): {
+  readonly pictureDomain: LocalSpatialDomain;
+  readonly picture: PictureGraph;
+  readonly transitionPictureRoom: NonNullable<CompilationGraph["transitionPictureRoom"]>;
+} {
+  const { pictureItems, pictureOrder, requiredPicture, signalItems, requiredSignals } = selected;
+  const pictureDomain = programmeSpace(composition);
+  const occurrences: Record<string, PictureOccurrence> = {};
+  const pictureNodes: Record<string, PictureNode> = {};
+
+  const activeMainTransitions = composition.picture.transitions.filter(value => value.enabled !== false
+    && requiredPicture.has(value.outgoing) && requiredPicture.has(value.incoming));
+  const activeSignalTransitions = composition.picture.transitions.filter(value => value.enabled !== false
+    && requiredSignals.has(value.outgoing) && requiredSignals.has(value.incoming));
+  const allActiveTransitions = [...activeSignalTransitions, ...activeMainTransitions];
+  const itemById = (id: string): NlePictureItem =>
+    (pictureItems.get(id) ?? signalItems.get(id))!.item;
+  const transitionWindows = new Map(allActiveTransitions.map(value => [
+    value.id, nleTransitionWindow(itemById(value.incoming).start, value.duration),
+  ]));
+  const pictureWindows = new Map<string, TemporalRange>();
+  const extendPicture = (id: string, requested: TemporalRange): void => {
+    const item = itemById(id);
+    const current = pictureWindows.get(id) ?? { start: item.start, end: nleItemEnd(item) };
+    const start = compareExactTemporalValues(requested.start, current.start) < 0 ? requested.start : current.start;
+    const end = compareExactTemporalValues(requested.end, current.end) > 0 ? requested.end : current.end;
+    if (start === current.start && end === current.end) return;
+    pictureWindows.set(id, { start, end });
+  };
+  for (const value of allActiveTransitions) {
+    const window = transitionWindows.get(value.id)!;
+    extendPicture(value.outgoing, window);
+    extendPicture(value.incoming, window);
+  }
+
+  const itemPictureRoots = new Map<string, string>();
+  const placements = new Map<string, NlePicturePlacementPart>();
+  const movingRoom = new Map<string, Partial<Record<"start" | "end", NleTransitionPictureEdgeRoom>>>();
+  const signalRoots = new Map<string, string>();
+  const compositionEnv: PictureInputLoweringEnv = {
+    project,
+    host,
+    children,
+    pictureDomain,
+    lowerChildComposition: lowerComposition,
+    ...(composition.picture.colorSpace === undefined ? {} : { colorSpace: composition.picture.colorSpace }),
+    signalRoots,
+    ...(record === undefined ? {} : { record }),
+    ...(selection === undefined ? {} : { selection }),
+  };
+
+  const animContext = createCompositionAnimationContext(composition, duration);
+  const { pictureRootOf, buildTransitionChains } = createTransitionChainBuilder({
+    project,
+    composition,
+    host,
+    domain,
+    pictureDomain,
+    compositionEnv,
+    animContext,
+    itemById,
+    transitionWindows,
+    itemPictureRoots,
+    occurrences,
+    pictureNodes,
+  });
+
+  // Lower offscreen `<signal>` tracks in topological dependency order before main tracks.
+  lowerCompositionSignals({
+    project,
+    composition,
+    signalTracks: composition.picture.signals ?? [],
+    duration,
+    domain,
+    pictureDomain,
+    signalItems,
+    requiredSignals,
+    activeSignalTransitions,
+    pictureWindows,
+    host,
+    children,
+    occurrences,
+    pictureNodes,
+    itemPictureRoots,
+    placements,
+    movingRoom,
+    signalRoots,
+    pictureRootOf,
+    buildTransitionChains,
+    ...(record === undefined ? {} : { record }),
+    ...(selection === undefined ? {} : { selection }),
+  });
 
   // Map each track to its enclosing non-isolated `<stack isolate="false">` ancestors (innermost first, resetting at any `isolate="true"`),
   // and record which tracks live inside a 3D `<space>`.
@@ -1095,19 +1188,209 @@ export function lowerNleComponentPicture(
   item: NleComponentItem,
   host: NleRenderResolver,
 ): CompilationGraph {
-  const { picture: compPicture, declaredPorts, duration: compDuration } = resolveComponentPicture(project, track, item, host, composition.picture.canvas);
   const zero = exactTemporalZero();
+  const selected = selectNleCompositionOutputs(project, composition, { picture: true, audio: false });
+  let compDuration = nleItemEnd(item);
+  if (compareExactTemporalValues(selected.programmeEnd, compDuration) > 0) compDuration = selected.programmeEnd;
+  if (compareExactTemporalValues(selected.sourceEnd, compDuration) > 0) compDuration = selected.sourceEnd;
+  for (const signal of composition.picture.signals ?? []) {
+    for (const sigItem of signal.items) {
+      const end = nleItemEnd(sigItem);
+      if (compareExactTemporalValues(end, compDuration) > 0) compDuration = end;
+    }
+  }
+  const animContext = createCompositionAnimationContext(composition, compDuration);
+  const compScope = { start: item.start, duration: compDuration };
+  const colorSpaceField = composition.picture.colorSpace === undefined
+    ? {}
+    : { colorSpace: composition.picture.colorSpace };
+
+  const { picture: compPicture, declaredPorts, duration: compDurationResolved } = resolveComponentPicture(
+    project, track, item, host, composition.picture.canvas, animContext,
+  );
   const domain = sealLocalTemporalDomain({ id: `${composition.id}:${item.id}:preview`, duration: item.duration });
   const localTime = sealLocalTemporalDomain({ id: `${item.id}:time`, duration: item.duration });
   const occurrences: Record<string, PictureOccurrence> = {};
   const pictureNodes: Record<string, PictureNode> = {};
+  const children = new Map<string, CompilationGraph>();
+  const progDomain = programmeSpace(composition);
+
+  // If this component reads any offscreen `<signal>` tracks, lower the reachable signal subgraph on
+  // composition time and mount each requested signal aligned to `[item.start, item.start + item.duration)`.
+  const referencedSignals = new Set<string>();
+  for (const picInput of Object.values(item.pictureInputs ?? {})) {
+    if (picInput.source === "signal") referencedSignals.add(picInput.signal);
+  }
+  let signalRoots: Map<string, string> | undefined;
+  const allSignals = composition.picture.signals ?? [];
+  if (referencedSignals.size > 0 && allSignals.length > 0) {
+    const signalById = new Map(allSignals.map(signal => [signal.id, signal] as const));
+    const neededSignalIds = new Set<string>();
+    const collectTransitiveSignals = (signalId: string): void => {
+      if (neededSignalIds.has(signalId)) return;
+      const sigTrack = signalById.get(signalId);
+      if (sigTrack === undefined) return;
+      neededSignalIds.add(signalId);
+      for (const sigItem of sigTrack.items) {
+        if (sigItem.source === "component") {
+          for (const picInput of Object.values(sigItem.pictureInputs ?? {})) {
+            if (picInput.source === "signal") collectTransitiveSignals(picInput.signal);
+          }
+        }
+        for (const process of sigItem.picture.processes ?? []) {
+          for (const picInput of Object.values(process.pictureInputs ?? {})) {
+            if (picInput.source === "signal") collectTransitiveSignals(picInput.signal);
+          }
+          if (process.mask?.kind === "picture" && process.mask.input.source === "signal") {
+            collectTransitiveSignals(process.mask.input.signal);
+          }
+        }
+      }
+      for (const tr of composition.picture.transitions) {
+        if (sigTrack.items.some(sigItem => sigItem.id === tr.outgoing)) {
+          for (const picInput of Object.values(tr.pictureInputs ?? {})) {
+            if (picInput.source === "signal") collectTransitiveSignals(picInput.signal);
+          }
+        }
+      }
+    };
+    for (const signalId of referencedSignals) collectTransitiveSignals(signalId);
+
+    const neededSignalTracks = allSignals.filter(signal => neededSignalIds.has(signal.id));
+    const sigItems = new Map<string, { readonly item: NlePicturePresentItem }>();
+    const requiredSigItems = new Set<string>();
+    for (const sigTrack of neededSignalTracks) {
+      for (const sigItem of sigTrack.items) {
+        sigItems.set(sigItem.id, { item: sigItem });
+        if (sigTrack.enabled && sigItem.enabled) requiredSigItems.add(sigItem.id);
+      }
+    }
+    const activeSigTransitions = composition.picture.transitions.filter(value => value.enabled !== false
+      && requiredSigItems.has(value.outgoing) && requiredSigItems.has(value.incoming));
+    const sigItemById = (id: string): NlePictureItem => sigItems.get(id)!.item;
+    const sigTransitionWindows = new Map(activeSigTransitions.map(value => [
+      value.id, nleTransitionWindow(sigItemById(value.incoming).start, value.duration),
+    ]));
+    for (const win of sigTransitionWindows.values()) {
+      if (compareExactTemporalValues(win.end, compDuration) > 0) compDuration = win.end;
+    }
+    const sigPictureWindows = new Map<string, TemporalRange>();
+    const extendSig = (id: string, requested: TemporalRange): void => {
+      const sigItem = sigItemById(id);
+      const current = sigPictureWindows.get(id) ?? { start: sigItem.start, end: nleItemEnd(sigItem) };
+      const start = compareExactTemporalValues(requested.start, current.start) < 0 ? requested.start : current.start;
+      const end = compareExactTemporalValues(requested.end, current.end) > 0 ? requested.end : current.end;
+      if (start === current.start && end === current.end) return;
+      sigPictureWindows.set(id, { start, end });
+    };
+    for (const value of activeSigTransitions) {
+      const window = sigTransitionWindows.get(value.id)!;
+      extendSig(value.outgoing, window);
+      extendSig(value.incoming, window);
+    }
+
+    const sigDomain = sealLocalTemporalDomain({ id: `${composition.id}:${item.id}:signals`, duration: compDuration });
+    const sigOccurrences: Record<string, PictureOccurrence> = {};
+    const sigNodes: Record<string, PictureNode> = {};
+    const sigItemRoots = new Map<string, string>();
+    const sigPlacements = new Map<string, NlePicturePlacementPart>();
+    const sigMovingRoom = new Map<string, Partial<Record<"start" | "end", NleTransitionPictureEdgeRoom>>>();
+    const sigRoots = new Map<string, string>();
+    const sigEnv: PictureInputLoweringEnv = {
+      project,
+      host,
+      children,
+      pictureDomain: progDomain,
+      lowerChildComposition: lowerComposition,
+      ...colorSpaceField,
+      signalRoots: sigRoots,
+    };
+    const sigAnimContext = createCompositionAnimationContext(composition, compDuration);
+    const { pictureRootOf: sigPictureRootOf, buildTransitionChains: sigBuildTransitionChains } = createTransitionChainBuilder({
+      project,
+      composition,
+      host,
+      domain: sigDomain,
+      pictureDomain: progDomain,
+      compositionEnv: sigEnv,
+      animContext: sigAnimContext,
+      itemById: sigItemById,
+      transitionWindows: sigTransitionWindows,
+      itemPictureRoots: sigItemRoots,
+      occurrences: sigOccurrences,
+      pictureNodes: sigNodes,
+    });
+    lowerCompositionSignals({
+      project,
+      composition,
+      signalTracks: neededSignalTracks,
+      duration: compDuration,
+      domain: sigDomain,
+      pictureDomain: progDomain,
+      signalItems: sigItems,
+      requiredSignals: requiredSigItems,
+      activeSignalTransitions: activeSigTransitions,
+      pictureWindows: sigPictureWindows,
+      host,
+      children,
+      occurrences: sigOccurrences,
+      pictureNodes: sigNodes,
+      itemPictureRoots: sigItemRoots,
+      placements: sigPlacements,
+      movingRoom: sigMovingRoom,
+      signalRoots: sigRoots,
+      pictureRootOf: sigPictureRootOf,
+      buildTransitionChains: sigBuildTransitionChains,
+    });
+
+    signalRoots = new Map<string, string>();
+    const itemToCompMap = sealTemporalMap({
+      stages: [{
+        target: domain,
+        source: sigDomain,
+        pieces: [{
+          target: { start: zero, end: item.duration },
+          sourceAtStart: item.start,
+          rate: { numerator: 1, denominator: 1 },
+        }],
+      }],
+    });
+    for (const signalId of referencedSignals) {
+      const loweredRoot = sigRoots.get(signalId);
+      const nodeId = `${item.id}:signal:${signalId}`;
+      if (loweredRoot === undefined) {
+        pictureNodes[nodeId] = { kind: "transparent", spatialDomain: progDomain };
+      } else {
+        const sigChild = sealCompilationGraph({
+          id: `${project.id}:${composition.id}:${item.id}:signal:${signalId}`,
+          domain: sigDomain,
+          pictureDomain: progDomain,
+          picture: {
+            root: loweredRoot,
+            nodes: sigNodes,
+            occurrences: sigOccurrences,
+            ...colorSpaceField,
+          },
+        }, false);
+        pictureNodes[nodeId] = {
+          kind: "composition",
+          child: sigChild,
+          start: zero,
+          mapping: itemToCompMap,
+        };
+      }
+      signalRoots.set(signalId, nodeId);
+    }
+  }
+
   const env: PictureInputLoweringEnv = {
     project,
     host,
-    children: new Map(),
-    pictureDomain: programmeSpace(composition),
+    children,
+    pictureDomain: progDomain,
     lowerChildComposition: lowerComposition,
-    ...(composition.picture.colorSpace === undefined ? {} : { colorSpace: composition.picture.colorSpace }),
+    ...colorSpaceField,
+    ...(signalRoots === undefined ? {} : { signalRoots }),
   };
 
   if (isNleComponentScene(compPicture.visual)) {
@@ -1123,10 +1406,11 @@ export function lowerNleComponentPicture(
       scope: { start: zero, duration: item.duration },
       item,
       localTime,
-      sourceDuration: compDuration,
+      sourceDuration: compDurationResolved,
       ...(declaredPorts === undefined ? {} : { declaredPorts }),
       env,
       ...(compPicture.animatedParams === undefined ? {} : { animatedParams: compPicture.animatedParams }),
+      compScope,
     });
     let sceneRoot = scene.root;
     if (compPicture.motionBlur !== undefined) {
@@ -1141,11 +1425,11 @@ export function lowerNleComponentPicture(
       id: `${project.id}:${composition.id}:${item.id}`,
       domain,
       pictureDomain: scene.space,
-      picture: { root: sceneRoot, nodes: pictureNodes, occurrences },
+      picture: { root: sceneRoot, nodes: pictureNodes, occurrences, ...colorSpaceField },
     });
   }
 
-  const source = resolvePictureItem(project, track, item, host, composition.picture.canvas);
+  const source = resolvePictureItem(project, track, item, host, composition.picture.canvas, animContext);
   assert(source.picture !== undefined, `NLE Component ${item.id} requires a Picture source.`);
   const occurrence: PictureOccurrence = {
     id: item.id,
@@ -1188,7 +1472,7 @@ export function lowerNleComponentPicture(
     }
     const extraInputs = { ...mediaExtraInputs, ...picExtraInputs };
     if (isHtmlCanvasVisual(compPicture.visual)) {
-      const compControls = bindScopeAnimatedControls("component-picture", compAnim, zero, item.duration, domain);
+      const compControls = bindScopeAnimatedControls("component-picture", compAnim, zero, item.duration, domain, undefined, compScope);
       pictureNodes["component-picture"] = {
         kind: "canvas",
         visual: compPicture.visual,
@@ -1202,7 +1486,7 @@ export function lowerNleComponentPicture(
       const mergedAnim = compAnim === undefined && compPicture.visual.shader.animatedParams === undefined
         ? undefined
         : { ...(compAnim ?? {}), ...(compPicture.visual.shader.animatedParams ?? {}) };
-      const compControls = bindScopeAnimatedControls("component-picture", mergedAnim, zero, item.duration, domain);
+      const compControls = bindScopeAnimatedControls("component-picture", mergedAnim, zero, item.duration, domain, undefined, compScope);
       const shader = mergedAnim === undefined
         ? compPicture.visual.shader
         : { ...compPicture.visual.shader, animatedParams: mergedAnim };
@@ -1221,7 +1505,7 @@ export function lowerNleComponentPicture(
     const mergedAnim = compAnim === undefined && shaderAnim === undefined
       ? undefined
       : { ...(compAnim ?? {}), ...(shaderAnim ?? {}) };
-    const compControls = bindScopeAnimatedControls("component-picture", mergedAnim, zero, item.duration, domain);
+    const compControls = bindScopeAnimatedControls("component-picture", mergedAnim, zero, item.duration, domain, undefined, compScope);
     pictureNodes["component-picture"] = {
       kind: "use",
       occurrence: item.id,
@@ -1242,7 +1526,7 @@ export function lowerNleComponentPicture(
     id: `${project.id}:${composition.id}:${item.id}`,
     domain,
     pictureDomain: source.picture.spatialDomain,
-    picture: { root: compRoot, nodes: pictureNodes, occurrences },
+    picture: { root: compRoot, nodes: pictureNodes, occurrences, ...colorSpaceField },
   });
 }
 

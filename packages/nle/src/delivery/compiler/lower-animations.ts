@@ -159,6 +159,7 @@ export function bindScopeAnimatedControls(
   duration: ExactTemporalValue,
   parent: LocalTemporalDomain,
   itemClock?: TemporalMap,
+  compScope?: { readonly start: ExactTemporalValue; readonly duration: ExactTemporalValue },
 ): Readonly<Record<string, TemporalMap>> | undefined {
   const names = mergeAnimatedControlNames(undefined, animatedParams);
   if (names === undefined || names.length === 0) return undefined;
@@ -166,6 +167,18 @@ export function bindScopeAnimatedControls(
   const compMapping = resolveNleProcessTime(undefined, parent.duration);
   return Object.fromEntries(names.map(name => {
     if (name === "comp") {
+      if (compScope !== undefined) {
+        const control: LocalTemporalDomain = { id: `${id}:comp`, duration: compScope.duration };
+        return [name, sealTemporalMap({ stages: [{
+          target: parent,
+          source: control,
+          pieces: [{
+            target: { start: exactTemporalZero(), end: parent.duration },
+            sourceAtStart: compScope.start,
+            rate: { numerator: 1, denominator: 1 },
+          }],
+        }] })];
+      }
       const control: LocalTemporalDomain = { id: `${id}:comp`, duration: parent.duration };
       return [name, operatorControlMapping(compMapping, exactTemporalZero(), parent, control)];
     }
