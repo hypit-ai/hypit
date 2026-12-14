@@ -628,7 +628,7 @@ export function saveSession(): Promise<NleStudioOperationReceipt> {
 }
 
 export function reloadSession(): Promise<NleStudioOperationReceipt> {
-  return request("api/reload", {});
+  return request("api/reload", { force: true });
 }
 
 export function observeFonts(sources: readonly string[]) {

@@ -17,6 +17,7 @@ import { openNodeProjectAssetService } from "@hypit/media/asset/service/node";
 import { createNleProject, serializeNleProject, type NleProject } from "../src/index.js";
 import { nleRenderContributionKind, type NleRenderContribution } from "../src/delivery/render-contribution.js";
 import { nleComponentDefinitionKind } from "../src/surface/component-definition.js";
+import { NleDocumentConflict } from "../src/node/index.js";
 import { NleStudioProductSession } from "../src/session/host.js";
 
 const frame = (n: number) => ({ ticks: String(n), timeBase: { numerator: 1, denominator: 24 } });
@@ -253,6 +254,53 @@ describe("atomic custom component + SVML reload", () => {
     } finally {
       await env.project.close();
       await rm(env.root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects reload({ force: false }) with NleDocumentConflict when unsaved edits exist, and succeeds with { force: true }", async () => {
+    const env = await createTempSession();
+    try {
+      // Make an unsaved in-memory edit so the document is dirty.
+      const applied = await env.session.applyBatch({
+        operations: [{
+          kind: "project.transact",
+          commands: [{ kind: "project.update", name: "Edited In Memory" }],
+        }],
+        save: false,
+      });
+      assert.equal(applied.saved, false);
+
+      // Replace component + SVML on disk.
+      env.setDiskSymbol("portrait");
+      await writeFile(env.svmlPath, makeProjectSvml("portrait"), "utf8");
+
+      // Default CLI semantics (force: false) must refuse to silently discard unsaved edits.
+      await assert.rejects(
+        () => env.session.reload({ force: false }),
+        (error: unknown) => {
+          assert.ok(error instanceof NleDocumentConflict);
+          assert.match(error.message, /unsaved edits/i);
+          return true;
+        },
+      );
+
+      // In-memory edits must remain intact after rejected reload.
+      const beforeForce = await env.session.observe({ kind: "project" });
+      assert.equal(beforeForce.kind, "project");
+      assert.equal(beforeForce.value.name, "Edited In Memory");
+
+      // Explicit force: true reloads both components and SVML atomically and clears dirty flag.
+      const forced = await env.session.reload({ force: true });
+      assert.equal(forced.operation, "document.reload");
+      assert.equal(forced.status.projectDirty, false);
+      const afterForceProject = await env.session.observe({ kind: "project" });
+      assert.equal(afterForceProject.kind, "project");
+      assert.equal(afterForceProject.value.name, "Atomic Reload Test");
+      const afterForce = await env.session.observe({ kind: "timeline" });
+      assert.equal(afterForce.kind, "timeline");
+      assert.equal(afterForce.value.scene.tracks[0]?.items[0]?.display.title, "portrait");
+    } finally {
+      await env.cleanup();
     }
   });
 });

@@ -3562,14 +3562,19 @@ export class NleStudioProductSession {
     });
   }
 
-  #syncExternalInputs(options: { readonly forceReload?: boolean; readonly refreshAssets?: boolean } = {}): Promise<boolean> {
+  #syncExternalInputs(options: { readonly reload?: boolean; readonly force?: boolean; readonly refreshAssets?: boolean } = {}): Promise<boolean> {
     return this.#withProjectFile(async () => {
       this.#synchronizingComponents = true;
       this.#pendingComponentGeneration = undefined;
       let reloaded = false;
       try {
-        if (options.forceReload) {
-          await nleProjectOwnerProvider.reload(this.#context, this.#projectDocument, this.#projectLease.service);
+        if (options.reload) {
+          await nleProjectOwnerProvider.reload(
+            this.#context,
+            this.#projectDocument,
+            this.#projectLease.service,
+            options.force === undefined ? undefined : { force: options.force },
+          );
           if (options.refreshAssets) await this.#project.assets.refresh();
           reloaded = true;
         } else {
@@ -3595,8 +3600,12 @@ export class NleStudioProductSession {
     });
   }
 
-  reload(): Promise<NleStudioOperationReceipt> {
-    return this.#syncExternalInputs({ forceReload: true }).then(() => ({
+  reload(options?: { readonly force?: boolean }): Promise<NleStudioOperationReceipt> {
+    return this.#syncExternalInputs({
+      reload: true,
+      ...(options?.force === undefined ? {} : { force: options.force }),
+      refreshAssets: true,
+    }).then(() => ({
       operation: "document.reload",
       status: this.#status(),
       projectChanged: true,
@@ -3651,7 +3660,11 @@ export class NleStudioProductSession {
 
   async close(): Promise<void> {
     if (this.closed.aborted) return;
-    await this.#autoSave?.flush();
+    try {
+      await this.#autoSave?.flush();
+    } catch {
+      // Persistence conflict/error is already tracked by autosave state and must not leak session teardown.
+    }
     this.#autoSave?.release();
     this.#lifetime.abort();
     this.#clipboard = undefined;

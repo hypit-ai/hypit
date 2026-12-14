@@ -53,6 +53,7 @@ const usage = `Usage: hypit <command> [options]
   execution inspect|wait|cancel|publication <invocation>
   execution resource <invocation> --output <name> --resource <name> --to <file>
   nle open|validate [file.svml] [--project <directory>] [--composition <id>]
+  nle reload [file.svml] [--project <directory>] [--force]
   nle inspect [file.svml] [--composition <id>] [--item <id>|--track <id>|--mix|--at <sec|f:frame>|--catalog]
   nle apply [file.svml] --input <ops.json|-> [--composition <id>] [--if-revision <rev>] [--dry-run] [--no-save]
   nle apply --schema [filter]
@@ -130,6 +131,7 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "canvas" && ["quote", "invoke"].includes(action) ? { endpoint: { type: "string" } } as const : {}),
     ...(group === "canvas" && action === "invoke" ? { "if-revision": { type: "string" } } as const : {}),
     ...(group === "canvas" && action === "invoke" ? { "invocation-id": { type: "string" } } as const : {}),
+    ...(group === "nle" && action === "reload" ? { force: { type: "boolean" } } as const : {}),
     ...(group === "nle" && ["inspect", "validate", "apply", "frame", "export"].includes(action) ? { composition: { type: "string" } } as const : {}),
     ...(group === "nle" && action === "inspect" ? {
       item: { type: "string" }, track: { type: "string" }, mix: { type: "boolean" },
@@ -190,7 +192,7 @@ async function command(args: string[]): Promise<void> {
     comments: ["list", "add", "resolve", "reopen", "remove"],
     auth: ["status", "login", "logout"],
     execution: ["start", "status", "capabilities", "doctor", "quote", "submit", "run", "inspect", "wait", "cancel", "publication", "resource"],
-    nle: ["open", "inspect", "validate", "apply", "undo", "redo", "frame", "export"],
+    nle: ["open", "inspect", "validate", "reload", "apply", "undo", "redo", "frame", "export"],
     canvas: ["create", "open", "inspect", "catalog", "node", "apply", "history", "quote", "invoke", "adopt"],
   };
   if (action === undefined || !Object.hasOwn(actions, group) || !actions[group]!.includes(action)) {
@@ -546,6 +548,7 @@ async function command(args: string[]): Promise<void> {
         ...(ifRevision === undefined ? {} : { ifRevision }),
         ...(values["dry-run"] === true ? { dryRun: true } : {}),
         ...(values["no-save"] === true ? { noSave: true } : {}),
+        ...(values.force === true ? { force: true } : {}),
         ...(steps === undefined ? {} : { steps }),
         ...(inTime === undefined ? {} : { inTime }),
         ...(outTime === undefined ? {} : { outTime }),

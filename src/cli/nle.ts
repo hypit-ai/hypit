@@ -11,6 +11,7 @@ import type {
   NleStudioDeliveryActionObservation,
   NleStudioInspectRequest,
   NleStudioObservation,
+  NleStudioOperationReceipt,
   NleStudioUndoResponse,
 } from "@hypit/nle/session/protocol";
 type TemporalRange = NonNullable<Extract<NleStudioActionRequest, { kind: "delivery" }>["range"]>;
@@ -312,6 +313,7 @@ export async function nleCommand(host: LocalHostClient, action: string, document
   readonly ifRevision?: string;
   readonly dryRun?: boolean;
   readonly noSave?: boolean;
+  readonly force?: boolean;
   readonly steps?: string;
   readonly inTime?: string;
   readonly outTime?: string;
@@ -372,6 +374,24 @@ export async function nleCommand(host: LocalHostClient, action: string, document
       method: "POST", body: { project: project.handle, product: nleStudioProduct, input, browser: false }, signal,
     });
     const routes = new URL("api/", session!.url).pathname;
+
+    if (action === "reload") {
+      const receipt = await host.request<NleStudioOperationReceipt>(routes + "reload", {
+        method: "POST",
+        body: { force: options.force === true },
+        signal,
+      });
+      return {
+        value: {
+          document: relativeDocument,
+          operation: receipt.operation,
+          revision: receipt.status.projectRevision,
+          dirty: receipt.status.projectDirty,
+          invalidated: receipt.invalidated,
+        },
+        text: `Reloaded ${relativeDocument} (revision ${receipt.status.projectRevision}).`,
+      };
+    }
 
     if (action === "validate") {
       const result = await host.request<{
