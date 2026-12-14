@@ -6,7 +6,7 @@ import type {
   PictureRead,
   ResolvedSource,
 } from "./types.js";
-import type { HtmlPictureAnimatedTrack } from "@hypit/picture-program";
+import type { PictureAnimatedTrack } from "@hypit/picture-program";
 import {
   isNleComponentScene,
   type NleComponentScene,
@@ -123,7 +123,7 @@ export function lowerComponentSceneGraph(input: {
   readonly sourceDuration: ExactTemporalValue | undefined;
   readonly declaredPorts?: readonly NlePictureInputPortSpec[];
   readonly env: PictureInputLoweringEnv;
-  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+  readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
   readonly itemClock?: TemporalMap;
   readonly window?: NleTimeMapping;
   readonly compScope?: { readonly start: ExactTemporalValue; readonly duration: ExactTemporalValue };

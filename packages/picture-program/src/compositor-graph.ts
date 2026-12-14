@@ -1,12 +1,12 @@
 import {
   PICTURE_GAUSSIAN_BLUR,
-  type HtmlPictureSurfacePrecision,
+  type PictureSurfacePrecision,
   type PictureCompositorDocument,
   type PictureCompositorNode,
   type PictureVideoTemporalBudget,
 } from "./gpu-compositor.js";
-import type { HtmlPictureRect } from "./picture-space.js";
-import type { HtmlFrameSpan, HtmlVideoSource } from "./types.js";
+import type { PictureRect } from "./picture-space.js";
+import type { PictureFrameSpan, PictureVideoSource } from "./types.js";
 import {
   gaussianSupportMargin,
   isAxisAligned2d,
@@ -30,7 +30,7 @@ export type WorkingColorSpace = "srgb" | "linear-srgb";
 
 export type StaticBound =
   | { readonly kind: "empty" }
-  | { readonly kind: "rect"; readonly rect: HtmlPictureRect }
+  | { readonly kind: "rect"; readonly rect: PictureRect }
   | { readonly kind: "unbounded" };
 
 const BOUND_EMPTY: StaticBound = { kind: "empty" };
@@ -156,7 +156,7 @@ export function analyzeCompositorColorSpaces(
 export function analyzeCompositorSurfaceFormats(
   compositor: Pick<PictureCompositorDocument, "root" | "nodes">,
   nodeSpaces: Readonly<Record<string, WorkingColorSpace>>,
-): Readonly<Record<string, HtmlPictureSurfacePrecision>> {
+): Readonly<Record<string, PictureSurfacePrecision>> {
   const nodes = compositor.nodes;
   const hasF16SourceCache = new Map<string, boolean>();
   const visiting = new Set<string>();
@@ -219,7 +219,7 @@ export function analyzeCompositorSurfaceFormats(
     for (const cid of compositorContentChildIds(node)) enqueue(cid);
   }
 
-  const formats: Record<string, HtmlPictureSurfacePrecision> = Object.create(null);
+  const formats: Record<string, PictureSurfacePrecision> = Object.create(null);
   for (const [id, node] of Object.entries(nodes)) {
     if (nodeSpaces[id] === "linear-srgb") {
       formats[id] = "rgba16f";
@@ -263,12 +263,12 @@ export function analyzeCompositorFanOut(
   return { fanOut, sharedNodes };
 }
 
-function boundRect(rect: HtmlPictureRect): StaticBound {
+function boundRect(rect: PictureRect): StaticBound {
   return rect.width > 0 && rect.height > 0 ? { kind: "rect", rect } : BOUND_EMPTY;
 }
 
 function boundUnion(bounds: readonly StaticBound[]): StaticBound {
-  const rects: HtmlPictureRect[] = [];
+  const rects: PictureRect[] = [];
   for (let i = 0; i < bounds.length; i++) {
     const b = bounds[i]!;
     if (b.kind === "unbounded") return BOUND_UNBOUNDED;
@@ -310,16 +310,16 @@ function boundUnmapAxisAligned(b: StaticBound, m: readonly number[]): StaticBoun
 }
 
 function staticSpatialClipRect(
-  ref: HtmlPictureRect,
-  clip: HtmlPictureRect | "reference" | undefined,
+  ref: PictureRect,
+  clip: PictureRect | "reference" | undefined,
   clipInset: readonly [number, number, number, number] | undefined,
-): HtmlPictureRect | null {
-  let rect: HtmlPictureRect | null = clip === "reference"
+): PictureRect | null {
+  let rect: PictureRect | null = clip === "reference"
     ? ref
     : (clip !== undefined ? { x: clip.x, y: clip.y, width: Math.max(0, clip.width), height: Math.max(0, clip.height) } : null);
   if (clipInset !== undefined) {
     const [t, r, b, l] = clipInset;
-    const insetRect: HtmlPictureRect = {
+    const insetRect: PictureRect = {
       x: ref.x + ref.width * l,
       y: ref.y + ref.height * t,
       width: Math.max(0, ref.width * (1 - l - r)),
@@ -465,7 +465,7 @@ export function analyzeCompositorStaticBounds(
           if (!Number.isFinite(minX)) {
             b = BOUND_EMPTY;
           } else {
-            let rect: HtmlPictureRect = { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
+            let rect: PictureRect = { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
             if (hasInvertedShape) rect = rectUnion([rect, ref]);
             const pad = Math.max(0, node.expansion ?? 0) + gaussianSupportMargin(node.feather ?? 0) + 2;
             rect = rectExpandUniform(rect, pad);
@@ -710,7 +710,7 @@ export type CanonicalNodeTransferInfo = {
 
 export type CanonicalNodePayloadContext = {
   readonly includeNodeId?: boolean;
-  readonly spans?: readonly HtmlFrameSpan[];
+  readonly spans?: readonly PictureFrameSpan[];
   readonly artifactByUrl: ReadonlyMap<string, unknown>;
   readonly evaluators: readonly string[];
   readonly shaders: readonly string[];
@@ -855,7 +855,7 @@ export function canonicalCompositorNodePayload(
 
 export function analyzeCompositorVideoTemporalBudgets(
   compositor: Pick<PictureCompositorDocument, "root" | "nodes">,
-  videoSources: readonly HtmlVideoSource[] | undefined,
+  videoSources: readonly PictureVideoSource[] | undefined,
   frameRate?: { readonly numerator: number; readonly denominator: number },
 ): Readonly<Record<string, PictureVideoTemporalBudget>> | undefined {
   if (videoSources === undefined || videoSources.length === 0) return undefined;

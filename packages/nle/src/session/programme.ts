@@ -2,16 +2,16 @@ import { createHash, randomUUID } from "node:crypto";
 import type { AudioAutomationTrack, AudioProgram } from "@hypit/picture-program/audio";
 import {
   DEFAULT_PICTURE_OUTPUT_BACKGROUND,
-  HtmlProgramMaterializer,
-  htmlPictureElementId,
-  diffHtmlProgramState,
+  PictureProgramMaterializer,
+  pictureElementId,
+  diffPictureProgramState,
   substituteCachedSubtrees,
   type CachedSubtreeReplacement,
-  type HtmlProgramState,
-  type HtmlProgram,
+  type PictureProgramState,
+  type PictureProgram,
   type PictureNodeOverride,
 } from "@hypit/picture-program";
-import type { HtmlFrameExecutor, HtmlRenderSegmentStore } from "@hypit/picture-program/video";
+import type { PictureFrameExecutor, PictureRenderSegmentStore } from "@hypit/picture-program/video";
 import type { MediaProxyProfile, MediaResource } from "@hypit/media";
 import { assertLocalAudioProgramExecutable, openLocalAudioProgramBuffer, type LocalAudioProgramBuffer,
   type LocalMediaToolchainOptions } from "@hypit/render-local/media";
@@ -79,7 +79,7 @@ function sharedCompilationCache(host: ProjectHost): NleCompilationCache {
 }
 
 export type NleStudioProgrammeSegmentOptions = {
-  readonly store?: HtmlRenderSegmentStore;
+  readonly store?: PictureRenderSegmentStore;
   readonly scope?: string;
   readonly prerender?: SegmentPrerenderPreference;
 };
@@ -229,10 +229,10 @@ type PictureWindow = {
   readonly clientId?: string;
   readonly controller: AbortController;
   readonly placementElements: Map<string, (NlePicturePlacementPart & { readonly element: string })[]>;
-  program?: Promise<HtmlProgram>;
-  compiledProgram?: HtmlProgram;
+  program?: Promise<PictureProgram>;
+  compiledProgram?: PictureProgram;
   prepared?: PreparedNleCompilation;
-  state?: Promise<HtmlProgramState>;
+  state?: Promise<PictureProgramState>;
 };
 
 type Programme = {
@@ -391,14 +391,14 @@ type ResolvedRenditions = {
 };
 
 function reachesNodeThroughPixelOps(
-  nodes: HtmlProgram["document"]["compositor"]["nodes"],
+  nodes: PictureProgram["document"]["compositor"]["nodes"],
   startId: string,
   targetId: string,
 ): boolean {
   let cursor: string | undefined = startId;
   for (let steps = 0; steps < 32 && cursor !== undefined; steps += 1) {
     if (cursor === targetId) return true;
-    const node: HtmlProgram["document"]["compositor"]["nodes"][string] | undefined = nodes[cursor];
+    const node: PictureProgram["document"]["compositor"]["nodes"][string] | undefined = nodes[cursor];
     if (node === undefined) return false;
     if (node.kind === "remap" || node.kind === "crop" || node.kind === "rgb-transfer") {
       cursor = node.input;
@@ -411,7 +411,7 @@ function reachesNodeThroughPixelOps(
 
 function programmePresentation(
   value: Programme,
-  program: HtmlProgram,
+  program: PictureProgram,
   window: PictureWindow,
   tier: NleStudioPreviewTier,
   renditions: ResolvedRenditions,
@@ -447,18 +447,18 @@ function programmePresentation(
     const opacities = parts.filter(part => part.kind === "opacity");
     const processes = parts.filter(part => part.kind === "process");
     if (positions.length !== 1 || crops.length > 1 || composites.length > 1 || opacities.length > 1) continue;
-    const placed = htmlPictureElementId(positions[0]!.element);
-    const fitted = htmlPictureElementId(fit.element);
-    const clip = crops[0] === undefined ? undefined : htmlPictureElementId(crops[0]!.element);
-    const compositeId = composites[0] === undefined ? undefined : htmlPictureElementId(composites[0]!.element);
-    const opacityAnimId = opacities[0] === undefined ? undefined : htmlPictureElementId(opacities[0]!.element);
+    const placed = pictureElementId(positions[0]!.element);
+    const fitted = pictureElementId(fit.element);
+    const clip = crops[0] === undefined ? undefined : pictureElementId(crops[0]!.element);
+    const compositeId = composites[0] === undefined ? undefined : pictureElementId(composites[0]!.element);
+    const opacityAnimId = opacities[0] === undefined ? undefined : pictureElementId(opacities[0]!.element);
     const pose = nodes[placed];
     if (nodes[fitted]?.kind !== "remap" || (pose?.kind !== "remap" && pose?.kind !== "spatial")) continue;
     if (clip !== undefined) {
       const cropNode = nodes[clip];
       if (cropNode?.kind !== "crop" || cropNode.input !== fitted) continue;
     }
-    const allPixelWise = processes.every(proc => nodes[htmlPictureElementId(proc.element)]?.kind === "rgb-transfer");
+    const allPixelWise = processes.every(proc => nodes[pictureElementId(proc.element)]?.kind === "rgb-transfer");
     const fitEditable = allPixelWise && reachesNodeThroughPixelOps(nodes, pose.input, clip ?? fitted);
     let opacityNode: string;
     let opacityKind: NleStudioPlacementBinding["opacityKind"];
@@ -548,9 +548,9 @@ function stripStackProcesses(stack: Extract<NlePictureStack, { readonly isolate:
 }
 
 function effectToNodeOverride(
-  program: HtmlProgram,
+  program: PictureProgram,
   nodeId: string,
-  installedNode: HtmlProgram["document"]["compositor"]["nodes"][string] | undefined,
+  installedNode: PictureProgram["document"]["compositor"]["nodes"][string] | undefined,
   beforeEffect: NleResolvedPictureProcessEffect,
   afterEffect: NleResolvedPictureProcessEffect,
 ): PictureNodeOverride | undefined {
@@ -713,11 +713,11 @@ export class NleStudioProgramme {
   #revision = 0;
   readonly #compilationCache: NleCompilationCache;
   readonly segments: ProjectSegmentCoordinator;
-  #materializer = new HtmlProgramMaterializer();
+  #materializer = new PictureProgramMaterializer();
   #fileCheck: ReturnType<typeof setTimeout> | undefined;
   readonly #retiring = new Set<Promise<unknown>>();
 
-  constructor(readonly host: ProjectHost, readonly documentPath: string, readonly executor: HtmlFrameExecutor,
+  constructor(readonly host: ProjectHost, readonly documentPath: string, readonly executor: PictureFrameExecutor,
     readonly mediaTools?: LocalMediaToolchainOptions, readonly onInputsChanged?: () => void,
     readonly onProxyReady?: () => void, segmentOptions?: NleStudioProgrammeSegmentOptions) {
     this.#compilationCache = sharedCompilationCache(host);
@@ -801,7 +801,7 @@ export class NleStudioProgramme {
     return `../../programme-assets/${key}`;
   }
 
-  async #resolveRenditions(value: Programme, program: HtmlProgram, window: PictureWindow): Promise<ResolvedRenditions> {
+  async #resolveRenditions(value: Programme, program: PictureProgram, window: PictureWindow): Promise<ResolvedRenditions> {
     const renditions = this.host.assets.renditions;
     const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition);
     const profile = composition === undefined ? undefined : previewMediaProfile(composition.picture.canvas);
@@ -982,7 +982,7 @@ export class NleStudioProgramme {
 
   clear(): void {
     this.#stopFileCheck();
-    this.#materializer = new HtmlProgramMaterializer();
+    this.#materializer = new PictureProgramMaterializer();
     this.invalidateAudio();
     const retiring = new Set([this.#current, ...this.#recent.values(), this.#active, this.#installed, this.#installing,
       ...this.#pendingInstallations.values()]);
@@ -1133,7 +1133,7 @@ export class NleStudioProgramme {
     }
   }
 
-  #prepare(value: Programme, window: PictureWindow): Promise<HtmlProgram> {
+  #prepare(value: Programme, window: PictureWindow): Promise<PictureProgram> {
     if (window.program !== undefined) return window.program;
     const { snapshot, rate, projection: { composition } } = value;
     const signal = AbortSignal.any([value.controller.signal, window.controller.signal]);
@@ -1247,7 +1247,7 @@ export class NleStudioProgramme {
     return await this.#resolveRenditions(value, program, window);
   }
 
-  #state(value: Programme, window: PictureWindow): Promise<HtmlProgramState> {
+  #state(value: Programme, window: PictureWindow): Promise<PictureProgramState> {
     if (window.state !== undefined) return window.state;
     const pending = this.#prepare(value, window).then(program => this.#materializer.materialize(program, resource => {
       value.controller.signal.throwIfAborted();
@@ -1274,7 +1274,7 @@ export class NleStudioProgramme {
     this.#trackPendingInstallation(value, window);
     const [before, after, program] = await Promise.all([this.#state(previous, beforeWindow), this.#state(value, window), this.#prepare(value, window)]);
     const renditions = await this.#resolveRenditions(value, program, window);
-    return { generation, update: diffHtmlProgramState(before, after, revision, revision + 1),
+    return { generation, update: diffPictureProgramState(before, after, revision, revision + 1),
       presentation: programmePresentation(value, program, window, value.tier, renditions, value.projection.draft !== undefined) };
   }
 
@@ -1324,7 +1324,7 @@ export class NleStudioProgramme {
         if (JSON.stringify(beforeResolved.parameters) === JSON.stringify(afterResolved.parameters)) continue;
         if (!afterProc.enabled) continue;
         const procParts = parts.filter(part => part.kind === "process" && part.process === afterProc.id);
-        const nodeIds = [...new Set(procParts.map(part => htmlPictureElementId(part.element)))];
+        const nodeIds = [...new Set(procParts.map(part => pictureElementId(part.element)))];
         if (nodeIds.length === 0) return undefined;
         try {
           const beforeEffect = prepared.evaluatePictureOperator(installed.snapshot, scopeFor(beforeProc), beforeProc);

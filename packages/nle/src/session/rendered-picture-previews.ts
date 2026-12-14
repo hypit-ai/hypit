@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { HtmlFrameCapture, HtmlFrameExecutor } from "@hypit/picture-program/video";
+import type { PictureFrameCapture, PictureFrameExecutor } from "@hypit/picture-program/video";
 import {
   isPicturePreviewRate,
   type MediaSourcePreviewBlock,
@@ -25,7 +25,7 @@ import { previewCanvasExtent } from "./programme.js";
 import type { NleStudioRenderedPictureTarget } from "./protocol.js";
 import { studioFrameTime } from "./timeline-time.js";
 
-type OpenCapture = NonNullable<HtmlFrameExecutor["openCapture"]>;
+type OpenCapture = NonNullable<PictureFrameExecutor["openCapture"]>;
 type Sample = { readonly slot: number; readonly frame: number; readonly block: MediaSourcePreviewBlock };
 type Subject = { readonly composition: NleComposition; readonly item?: NleComponentItem };
 type PreparedPicture = {
@@ -38,7 +38,7 @@ type SampleGrid = { readonly samplesPerSecond: bigint; readonly count: number; r
 type PicturePage = {
   readonly program: ReturnType<PreparedPicture["compilePicture"]>;
   readonly ordinals: ReadonlyMap<number, number>;
-  capture?: HtmlFrameCapture | undefined;
+  capture?: PictureFrameCapture | undefined;
   idle?: ReturnType<typeof setTimeout> | undefined;
   closing?: Promise<void> | undefined;
 };

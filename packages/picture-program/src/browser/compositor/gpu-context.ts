@@ -1,4 +1,4 @@
-import type { HtmlPictureRect } from "../../picture-space.js";
+import type { PictureRect } from "../../picture-space.js";
 import {
   wgslAlphaMixSource,
   wgslBlendSource,
@@ -236,7 +236,7 @@ export type GpuContext = {
   startReadbackSlot(slotIndex: 0 | 1, srcTex: GpuTexture, width: number, height: number): void;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
   discardPackedSlot(slotIndex: 0 | 1): void;
-  acquireSurface(width: number, height: number, region: HtmlPictureRect, format?: OffscreenSurfaceFormat): CompositorSurface;
+  acquireSurface(width: number, height: number, region: PictureRect, format?: OffscreenSurfaceFormat): CompositorSurface;
   releaseSurface(surface: CompositorSurface | null | undefined): void;
   clearSurfacePool(): void;
   createUploadTexture(w: number, h: number): UploadTextureEntry;
@@ -251,14 +251,14 @@ export type GpuContext = {
   flushAllPendingClears(): void;
   drawQuad(
     target: RenderTarget,
-    targetRegion: HtmlPictureRect,
+    targetRegion: PictureRect,
     targetW: number,
     targetH: number,
     srcView: GpuTextureView | null,
-    quadRect: HtmlPictureRect,
+    quadRect: PictureRect,
     worldMatrix: Mat4,
     opacity: number,
-    clipRect: HtmlPictureRect | null,
+    clipRect: PictureRect | null,
     clipRadius?: number,
     blendMode?: BlitBlendMode,
     uvRect?: readonly [number, number, number, number] | null,
@@ -1066,7 +1066,7 @@ export async function createGpuContext(
   function acquireSurface(
     width: number,
     height: number,
-    region: HtmlPictureRect,
+    region: PictureRect,
     format: OffscreenSurfaceFormat = OFFSCREEN_FORMAT,
   ): CompositorSurface {
     assertAlive("acquireSurface");
@@ -1251,14 +1251,14 @@ export async function createGpuContext(
 
   function drawQuad(
     target: RenderTarget,
-    targetRegion: HtmlPictureRect,
+    targetRegion: PictureRect,
     targetW: number,
     targetH: number,
     srcView: GpuTextureView | null,
-    quadRect: HtmlPictureRect,
+    quadRect: PictureRect,
     worldMatrix: Mat4,
     opacity: number,
-    clipRect: HtmlPictureRect | null,
+    clipRect: PictureRect | null,
     clipRadius = 0,
     blendMode: BlitBlendMode = "over",
     uvRect: readonly [number, number, number, number] | null = null,
@@ -1667,7 +1667,7 @@ export async function createGpuContext(
     if (canvas.height !== pixelH) canvas.height = pixelH;
     const screenTex = ctx!.getCurrentTexture();
     const screenTarget: RenderTarget = { tex: screenTex, view: screenTex.createView(), format: presentationFormat, isScreen: true };
-    const canvasRegion: HtmlPictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
+    const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
     clearTarget(screenTarget, [0, 0, 0, 0]);
     const canImportExt = typeof VideoFrame === "function" && source instanceof VideoFrame && isOpaqueVideoSource(source);
     if (canImportExt) {

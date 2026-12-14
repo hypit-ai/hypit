@@ -1,5 +1,5 @@
 import { joinPictureTemporalMode, type PictureNodeTemporalMode } from "./gpu-compositor.js";
-import type { HtmlPictureDocument } from "./picture-program.js";
+import type { PictureDocument } from "./picture-program.js";
 import {
   verifyPictureInterpretation,
   type MediaResource,
@@ -7,8 +7,8 @@ import {
   type VideoRenditionTransport,
 } from "@hypit/media";
 import { assertExactTemporalValue, type ExactTemporalValue } from "@hypit/temporal/algebra";
-import { assertHtmlPictureReconstruction } from "./reconstruction.js";
-import type { HtmlArtifact, HtmlArtifactUsage, HtmlFrameSpan, HtmlProgram, HtmlVideoSource } from "./types.js";
+import { assertPictureReconstruction } from "./reconstruction.js";
+import type { PictureArtifact, PictureArtifactUsage, PictureFrameSpan, PictureProgram, PictureVideoSource } from "./types.js";
 
 const ARTIFACT_URI = /hypit-artifact:\/\/([A-Za-z][A-Za-z0-9._:-]*)/gu;
 const IDENTITY = /^[A-Za-z][A-Za-z0-9._:-]*$/u;
@@ -22,13 +22,13 @@ function assertResource(value: MediaResource, label: string): void {
   }
 }
 
-function assertSpan(value: HtmlFrameSpan, frameCount: number, label: string): void {
+function assertSpan(value: PictureFrameSpan, frameCount: number, label: string): void {
   if (!Number.isSafeInteger(value.startFrame) || !Number.isSafeInteger(value.endFrameExclusive)
     || value.startFrame < 0 || value.endFrameExclusive <= value.startFrame
     || value.endFrameExclusive > frameCount) throw new Error(`${label} is outside the Programme frame domain.`);
 }
 
-function assertUsage(value: HtmlArtifactUsage, frameCount: number, label: string): void {
+function assertUsage(value: PictureArtifactUsage, frameCount: number, label: string): void {
   if (value.kind === "never" || value.kind === "always") return;
   if (value.kind !== "frames" || !Array.isArray(value.spans) || value.spans.length === 0) {
     throw new Error(`${label} is invalid.`);
@@ -41,71 +41,71 @@ function assertUsage(value: HtmlArtifactUsage, frameCount: number, label: string
   }
 }
 
-export function htmlArtifactUrl(id: string): string {
-  if (!IDENTITY.test(id)) throw new Error("HTML Programme Artifact id is invalid.");
+export function pictureArtifactUrl(id: string): string {
+  if (!IDENTITY.test(id)) throw new Error("Picture Programme Artifact id is invalid.");
   return `hypit-artifact://${id}`;
 }
 
-export function assertHtmlProgram(value: HtmlProgram): void {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("HTML Programme must be an object.");
+export function assertPictureProgram(value: PictureProgram): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Picture Programme must be an object.");
   if (!Number.isSafeInteger(value.frameRate.numerator) || value.frameRate.numerator <= 0
     || !Number.isSafeInteger(value.frameRate.denominator) || value.frameRate.denominator <= 0) {
-    throw new Error("HTML Programme frame rate is invalid.");
+    throw new Error("Picture Programme frame rate is invalid.");
   }
-  if (!Number.isSafeInteger(value.frameCount) || value.frameCount <= 0) throw new Error("HTML Programme frame count is invalid.");
+  if (!Number.isSafeInteger(value.frameCount) || value.frameCount <= 0) throw new Error("Picture Programme frame count is invalid.");
   if (!Number.isSafeInteger(value.canvas.width) || value.canvas.width <= 0
     || !Number.isSafeInteger(value.canvas.height) || value.canvas.height <= 0
     || typeof value.canvas.background !== "string" || value.canvas.background.length === 0) {
-    throw new Error("HTML Programme canvas is invalid.");
+    throw new Error("Picture Programme canvas is invalid.");
   }
   const document = value.document;
   if (document === null || typeof document !== "object"
     || document.compositor === null || typeof document.compositor !== "object"
     || document.compositor.nodes[document.compositor.root] === undefined) {
-    throw new Error("HTML Programme document is invalid.");
+    throw new Error("Picture Programme document is invalid.");
   }
   if (!Number.isSafeInteger(document.outputFrameCount) || document.outputFrameCount <= 0
     || (document.outputFrames === null ? document.outputFrameCount !== value.frameCount
       : !Array.isArray(document.outputFrames) || document.outputFrames.length !== value.frameCount
         || !document.outputFrames.every((frame, index, frames) => Number.isSafeInteger(frame) && frame >= 0
           && frame < document.outputFrameCount && (index === 0 || frame > frames[index - 1]!)))) {
-    throw new Error("HTML Programme logical output clock is invalid.");
+    throw new Error("Picture Programme logical output clock is invalid.");
   }
   if (!Array.isArray(document.fonts)) {
-    throw new Error("HTML Programme fonts table is invalid.");
+    throw new Error("Picture Programme fonts table is invalid.");
   }
   for (const font of document.fonts) {
     if (font === null || typeof font !== "object"
       || typeof font.id !== "string" || font.id.length === 0
       || typeof font.family !== "string" || font.family.length === 0
       || typeof font.url !== "string" || font.url.length === 0) {
-      throw new Error("HTML Programme font descriptor is invalid.");
+      throw new Error("Picture Programme font descriptor is invalid.");
     }
   }
   const artifactIds = new Set<string>();
   for (const artifact of value.artifacts) {
-    if (!IDENTITY.test(artifact.id) || artifactIds.has(artifact.id)) throw new Error(`HTML Programme Artifact ${artifact.id} is invalid or repeated.`);
+    if (!IDENTITY.test(artifact.id) || artifactIds.has(artifact.id)) throw new Error(`Picture Programme Artifact ${artifact.id} is invalid or repeated.`);
     artifactIds.add(artifact.id);
-    assertResource(artifact.resource, `HTML Programme Artifact ${artifact.id}`);
-    assertUsage(artifact.usage, value.frameCount, `HTML Programme Artifact ${artifact.id} usage`);
+    assertResource(artifact.resource, `Picture Programme Artifact ${artifact.id}`);
+    assertUsage(artifact.usage, value.frameCount, `Picture Programme Artifact ${artifact.id} usage`);
     if (artifact.kind === "picture") verifyPictureInterpretation(artifact.picture,
-      `HTML Programme Artifact ${artifact.id} Picture`);
+      `Picture Programme Artifact ${artifact.id} Picture`);
   }
   const referenced = new Set([
     ...[...JSON.stringify(value.document).matchAll(ARTIFACT_URI)].map((match) => match[1]!),
     ...value.videoSources.map((source) => source.artifactId),
   ]);
   if (referenced.size !== artifactIds.size || [...referenced].some((id) => !artifactIds.has(id))) {
-    throw new Error("HTML Programme Artifact placeholders do not match its declared dependencies.");
+    throw new Error("Picture Programme Artifact placeholders do not match its declared dependencies.");
   }
   const sourceIds = new Set<string>();
   for (const source of value.videoSources) {
     if (!IDENTITY.test(source.id) || sourceIds.has(source.id) || !IDENTITY.test(source.elementId)
       || !IDENTITY.test(source.artifactId) || !artifactIds.has(source.artifactId)) {
-      throw new Error(`HTML Programme Video Source ${source.id} is invalid or repeated.`);
+      throw new Error(`Picture Programme Video Source ${source.id} is invalid or repeated.`);
     }
     sourceIds.add(source.id);
-    assertResource(source.resource, `HTML Programme Video Source ${source.id}`);
+    assertResource(source.resource, `Picture Programme Video Source ${source.id}`);
     if (!Number.isSafeInteger(source.interpretation.codedWidth) || source.interpretation.codedWidth <= 0
       || !Number.isSafeInteger(source.interpretation.codedHeight) || source.interpretation.codedHeight <= 0
       || !Number.isSafeInteger(source.interpretation.sampleAspectRatio.numerator)
@@ -113,47 +113,47 @@ export function assertHtmlProgram(value: HtmlProgram): void {
       || !Number.isSafeInteger(source.interpretation.sampleAspectRatio.denominator)
       || source.interpretation.sampleAspectRatio.denominator <= 0
       || ![0, 90, 180, 270].includes(source.interpretation.rotationDegrees)) {
-      throw new Error(`HTML Programme Video Source ${source.id} interpretation is invalid.`);
+      throw new Error(`Picture Programme Video Source ${source.id} interpretation is invalid.`);
     }
     verifyPictureInterpretation(source.interpretation.picture,
-      `HTML Programme Video Source ${source.id} Picture`);
+      `Picture Programme Video Source ${source.id} Picture`);
     if (!Number.isSafeInteger(source.streamIndex) || source.streamIndex < 0
-      || source.sourceFrames.length !== value.frameCount) throw new Error(`HTML Programme Video Source ${source.id} plan is invalid.`);
-    assertExactTemporalValue(source.presentationStart, `HTML Programme Video Source ${source.id} presentation start`);
-    assertUsage(source.usage, value.frameCount, `HTML Programme Video Source ${source.id} usage`);
-    if (source.reconstruction !== undefined) assertHtmlPictureReconstruction(source.reconstruction);
+      || source.sourceFrames.length !== value.frameCount) throw new Error(`Picture Programme Video Source ${source.id} plan is invalid.`);
+    assertExactTemporalValue(source.presentationStart, `Picture Programme Video Source ${source.id} presentation start`);
+    assertUsage(source.usage, value.frameCount, `Picture Programme Video Source ${source.id} usage`);
+    if (source.reconstruction !== undefined) assertPictureReconstruction(source.reconstruction);
     if (source.packedAlpha !== undefined && source.packedAlpha !== "vertical-stack") {
-      throw new Error(`HTML Programme Video Source ${source.id} packedAlpha is invalid.`);
+      throw new Error(`Picture Programme Video Source ${source.id} packedAlpha is invalid.`);
     }
     for (const [frame, sample] of source.sourceFrames.entries()) {
       if (sample !== null) {
-        assertExactTemporalValue(sample.position, `HTML Programme Video Source ${source.id} frame ${frame}`);
+        assertExactTemporalValue(sample.position, `Picture Programme Video Source ${source.id} frame ${frame}`);
         if (sample.side !== "before" && sample.side !== "after") {
-          throw new Error(`HTML Programme Video Source ${source.id} frame ${frame} side is invalid.`);
+          throw new Error(`Picture Programme Video Source ${source.id} frame ${frame} side is invalid.`);
         }
       }
     }
   }
 }
 
-function overlaps(usage: HtmlArtifactUsage, selection?: readonly HtmlFrameSpan[]): boolean {
+function overlaps(usage: PictureArtifactUsage, selection?: readonly PictureFrameSpan[]): boolean {
   return usage.kind === "always" || usage.kind === "frames"
     && (selection === undefined || usage.spans.some((left) => selection.some((right) =>
       left.startFrame < right.endFrameExclusive && right.startFrame < left.endFrameExclusive)));
 }
 
-export function selectHtmlArtifacts(program: HtmlProgram, selection?: readonly HtmlFrameSpan[]): readonly HtmlArtifact[] {
-  assertHtmlProgram(program);
+export function selectPictureArtifacts(program: PictureProgram, selection?: readonly PictureFrameSpan[]): readonly PictureArtifact[] {
+  assertPictureProgram(program);
   return program.artifacts.filter((artifact) => overlaps(artifact.usage, selection));
 }
 
-export function selectHtmlVideoSources(program: HtmlProgram, selection?: readonly HtmlFrameSpan[]): readonly HtmlVideoSource[] {
-  assertHtmlProgram(program);
+export function selectPictureVideoSources(program: PictureProgram, selection?: readonly PictureFrameSpan[]): readonly PictureVideoSource[] {
+  assertPictureProgram(program);
   return program.videoSources.filter((source) => overlaps(source.usage, selection));
 }
 
 /** Authoritative temporal execution mode for a compiled Picture Programme over an optional frame range. */
-export function programTemporalMode(program: HtmlProgram, range?: HtmlFrameSpan): PictureNodeTemporalMode {
+export function programTemporalMode(program: PictureProgram, range?: PictureFrameSpan): PictureNodeTemporalMode {
   const segments = program.document.segments;
   if (segments === undefined || segments.length === 0) return program.document.compositor.temporal;
   let mode: PictureNodeTemporalMode = "static";
@@ -167,54 +167,54 @@ export function programTemporalMode(program: HtmlProgram, range?: HtmlFrameSpan)
   return mode;
 }
 
-export type HtmlProgramVideoSourceState = {
+export type PictureProgramVideoSourceState = {
   readonly id: string;
   readonly url: string;
   readonly transport: VideoRenditionTransport;
   readonly streamIndex: number;
   readonly presentationStart: ExactTemporalValue;
-  readonly interpretation: HtmlVideoSource["interpretation"];
-  readonly frames: HtmlVideoSource["sourceFrames"];
+  readonly interpretation: PictureVideoSource["interpretation"];
+  readonly frames: PictureVideoSource["sourceFrames"];
   readonly reconstruction?: "sided" | "nearest" | "frame-blend";
   readonly packedAlpha?: VideoPackedAlpha;
 };
 
-export type HtmlProgramVideoSourceOverride = {
+export type PictureProgramVideoSourceOverride = {
   readonly url?: string;
   readonly transport?: VideoRenditionTransport;
   readonly streamIndex?: number;
   readonly presentationStart?: ExactTemporalValue;
-  readonly interpretation?: HtmlVideoSource["interpretation"];
+  readonly interpretation?: PictureVideoSource["interpretation"];
   readonly packedAlpha?: VideoPackedAlpha;
 };
 
-export type HtmlProgramState = {
-  readonly frameRate: HtmlProgram["frameRate"];
+export type PictureProgramState = {
+  readonly frameRate: PictureProgram["frameRate"];
   readonly frameCount: number;
-  readonly canvas: HtmlProgram["canvas"];
-  readonly document: HtmlPictureDocument;
-  readonly sources: readonly HtmlProgramVideoSourceState[];
+  readonly canvas: PictureProgram["canvas"];
+  readonly document: PictureDocument;
+  readonly sources: readonly PictureProgramVideoSourceState[];
 };
 
-export type HtmlProgramUpdate = {
+export type PictureProgramUpdate = {
   readonly baseRevision: number;
   readonly revision: number;
-  readonly state: Partial<Omit<HtmlProgramState, "document">>;
-  readonly document: Partial<Omit<HtmlPictureDocument, "spans" | "transfers">>;
+  readonly state: Partial<Omit<PictureProgramState, "document">>;
+  readonly document: Partial<Omit<PictureDocument, "spans" | "transfers">>;
   readonly transfers: {
     readonly length: number;
     readonly changes: readonly {
       readonly index: number;
-      readonly set: Partial<HtmlPictureDocument["transfers"][number]>;
-      readonly remove: readonly (keyof HtmlPictureDocument["transfers"][number])[];
+      readonly set: Partial<PictureDocument["transfers"][number]>;
+      readonly remove: readonly (keyof PictureDocument["transfers"][number])[];
     }[];
   };
-  readonly spans: { readonly upsert: Readonly<Record<string, readonly HtmlFrameSpan[]>>; readonly remove: readonly string[] };
+  readonly spans: { readonly upsert: Readonly<Record<string, readonly PictureFrameSpan[]>>; readonly remove: readonly string[] };
 };
 
-const incrementalPrograms = new WeakMap<HtmlProgram, WeakRef<HtmlProgram>>();
+const incrementalPrograms = new WeakMap<PictureProgram, WeakRef<PictureProgram>>();
 /** Record a successor constructed and locally validated by the Picture program compiler. */
-export function recordHtmlProgramSuccessor(previous: HtmlProgram, next: HtmlProgram): void {
+export function recordPictureProgramSuccessor(previous: PictureProgram, next: PictureProgram): void {
   incrementalPrograms.set(next, new WeakRef(previous));
 }
 
@@ -228,18 +228,18 @@ function equalValue(left: unknown, right: unknown): boolean {
     && keys.every(key => equalValue(a[key], b[key]));
 }
 
-export function diffHtmlProgramState(previous: HtmlProgramState, next: HtmlProgramState,
-  baseRevision: number, revision: number): HtmlProgramUpdate {
+export function diffPictureProgramState(previous: PictureProgramState, next: PictureProgramState,
+  baseRevision: number, revision: number): PictureProgramUpdate {
   if (!Number.isSafeInteger(baseRevision) || !Number.isSafeInteger(revision) || revision <= baseRevision) {
-    throw new Error("HTML Programme update revisions are invalid.");
+    throw new Error("Picture Programme update revisions are invalid.");
   }
   const changed = (left: unknown, right: unknown) => !equalValue(left, right);
   return {
     baseRevision, revision,
     state: Object.fromEntries(Object.entries(next).filter(([key, value]) => key !== "document"
-      && changed(previous[key as keyof HtmlProgramState], value))),
+      && changed(previous[key as keyof PictureProgramState], value))),
     document: Object.fromEntries(Object.entries(next.document).filter(([key, value]) => key !== "spans" && key !== "transfers"
-      && changed(previous.document[key as keyof HtmlPictureDocument], value))),
+      && changed(previous.document[key as keyof PictureDocument], value))),
     transfers: {
       length: next.document.transfers.length,
       changes: next.document.transfers.flatMap((value, index) => {
@@ -259,19 +259,19 @@ export function diffHtmlProgramState(previous: HtmlProgramState, next: HtmlProgr
 }
 
 /** Resource bindings and unchanged execution records survive author revisions within one origin. */
-export class HtmlProgramMaterializer {
-  readonly #validated = new WeakSet<HtmlProgram>();
-  #sources = new WeakMap<HtmlProgram["videoSources"], HtmlProgramState["sources"]>();
+export class PictureProgramMaterializer {
+  readonly #validated = new WeakSet<PictureProgram>();
+  #sources = new WeakMap<PictureProgram["videoSources"], PictureProgramState["sources"]>();
   #addresses = new Map<string, string>();
   #records = new WeakMap<object, unknown>();
   materialize(
-    program: HtmlProgram,
+    program: PictureProgram,
     resolve: (resource: MediaResource, id: string) => string,
-    resolveVideoSource?: (source: HtmlVideoSource, baseUrl: string) => HtmlProgramVideoSourceOverride | undefined,
-  ): HtmlProgramState {
+    resolveVideoSource?: (source: PictureVideoSource, baseUrl: string) => PictureProgramVideoSourceOverride | undefined,
+  ): PictureProgramState {
     if (!this.#validated.has(program)) {
       const predecessor = incrementalPrograms.get(program)?.deref();
-      if (predecessor === undefined || !this.#validated.has(predecessor)) assertHtmlProgram(program);
+      if (predecessor === undefined || !this.#validated.has(predecessor)) assertPictureProgram(program);
       this.#validated.add(program);
     }
     const encodeUrl = (value: string): string => value.replace(/[\s"'<>\\]/gu, char => [...new TextEncoder().encode(char)]
@@ -292,7 +292,7 @@ export class HtmlProgramMaterializer {
     const replace = (value: unknown): unknown => {
       if (typeof value === "string") return value.replace(ARTIFACT_URI, (_value, id: string) => {
         const address = addresses.get(id);
-        if (address === undefined) throw new Error(`HTML Programme Artifact ${id} is undeclared.`);
+        if (address === undefined) throw new Error(`Picture Programme Artifact ${id} is undeclared.`);
         return address;
       });
       if (value !== null && typeof value === "object") {
@@ -305,14 +305,14 @@ export class HtmlProgramMaterializer {
       }
       return value;
     };
-    const replaceDocument = (doc: HtmlPictureDocument): HtmlPictureDocument => {
-      return replace(doc) as HtmlPictureDocument;
+    const replaceDocument = (doc: PictureDocument): PictureDocument => {
+      return replace(doc) as PictureDocument;
     };
     let sources = resolveVideoSource === undefined ? this.#sources.get(program.videoSources) : undefined;
     if (sources === undefined) {
       sources = program.videoSources.map(source => {
         const baseUrl = addresses.get(source.artifactId);
-        if (baseUrl === undefined) throw new Error(`HTML Programme Video Source ${source.id} Artifact ${source.artifactId} is undeclared.`);
+        if (baseUrl === undefined) throw new Error(`Picture Programme Video Source ${source.id} Artifact ${source.artifactId} is undeclared.`);
         const override = resolveVideoSource?.(source, baseUrl);
         const url = override?.url === undefined ? baseUrl : encodeUrl(override.url);
         const interpretation = override?.interpretation ?? source.interpretation;
@@ -340,15 +340,15 @@ export class HtmlProgramMaterializer {
   }
 }
 
-export function materializeHtmlProgramState(
-  program: HtmlProgram,
+export function materializePictureProgramState(
+  program: PictureProgram,
   resolve: (resource: MediaResource, id: string) => string,
-  resolveVideoSource?: (source: HtmlVideoSource, baseUrl: string) => HtmlProgramVideoSourceOverride | undefined,
-): HtmlProgramState {
-  return new HtmlProgramMaterializer().materialize(program, resolve, resolveVideoSource);
+  resolveVideoSource?: (source: PictureVideoSource, baseUrl: string) => PictureProgramVideoSourceOverride | undefined,
+): PictureProgramState {
+  return new PictureProgramMaterializer().materialize(program, resolve, resolveVideoSource);
 }
 
-export function sealHtmlProgram(value: HtmlProgram): HtmlProgram {
-  assertHtmlProgram(value);
+export function sealPictureProgram(value: PictureProgram): PictureProgram {
+  assertPictureProgram(value);
   return structuredClone(value);
 }

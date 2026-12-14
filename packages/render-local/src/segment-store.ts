@@ -5,34 +5,34 @@ import type { VideoPackedAlpha } from "@hypit/media";
 import {
   isolateSubtreeProgram,
   type CachedSubtreeReplacement,
-  type HtmlFrameRequest,
-  type HtmlPictureRect,
-  type HtmlVideoSource,
+  type PictureFrameRequest,
+  type PictureRect,
+  type PictureVideoSource,
   type PictureOutputColorimetry,
 } from "@hypit/picture-program";
 import type {
-  HtmlRenderForegroundPressure,
-  HtmlRenderSegmentArtifact,
-  HtmlRenderSegmentEvent,
-  HtmlRenderSegmentJob,
-  HtmlRenderSegmentPriority,
-  HtmlRenderSegmentSlice,
-  HtmlRenderSegmentStore,
-  HtmlRenderSubtreeJob,
-  HtmlVideoEncoder,
+  PictureRenderForegroundPressure,
+  PictureRenderSegmentArtifact,
+  PictureRenderSegmentEvent,
+  PictureRenderSegmentJob,
+  PictureRenderSegmentPriority,
+  PictureRenderSegmentSlice,
+  PictureRenderSegmentStore,
+  PictureRenderSubtreeJob,
+  PictureVideoEncoder,
 } from "@hypit/picture-program/video";
 import { RenderClientGpuGate } from "./hardware-gate.js";
 import { computeH264TargetBitrate, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
 import { remuxAnnexBToMp4, runRawRgbaExportChunk } from "./render.js";
-import { createHtmlSourceFrameIndexReader } from "./source-frames.js";
+import { createPictureSourceFrameIndexReader } from "./source-frames.js";
 import {
-  type HtmlFrameCaptureWorker,
-  type LocalHtmlRenderOptions,
+  type PictureFrameCaptureWorker,
+  type LocalPictureRenderOptions,
   type PictureWorkerBackend,
 } from "./types.js";
 import { LocalWarmRenderWorker, type WarmLiveStage } from "./warm-worker.js";
 
-const PRIORITY_WEIGHT: Readonly<Record<HtmlRenderSegmentPriority, number>> = {
+const PRIORITY_WEIGHT: Readonly<Record<PictureRenderSegmentPriority, number>> = {
   playhead: 0,
   forward: 1,
   backward: 2,
@@ -49,12 +49,12 @@ type SegmentMetadataRecord = {
   readonly height: number;
   readonly frameCount: number;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
-  readonly quality: HtmlRenderSegmentArtifact["quality"];
+  readonly quality: PictureRenderSegmentArtifact["quality"];
   readonly mediaType: string;
   readonly fileName: string;
   readonly bytes: number;
   readonly updatedAt: number;
-  readonly encoder?: HtmlVideoEncoder;
+  readonly encoder?: PictureVideoEncoder;
   readonly codec?: string;
   readonly colorimetry?: PictureOutputColorimetry;
   readonly hardwareEncoder?: boolean;
@@ -70,20 +70,20 @@ type SubtreeMetadataRecord = {
   readonly frameCount: number;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly startFrame: number;
-  readonly reference?: HtmlPictureRect;
-  readonly interpretation: HtmlVideoSource["interpretation"];
+  readonly reference?: PictureRect;
+  readonly interpretation: PictureVideoSource["interpretation"];
   readonly packedAlpha: VideoPackedAlpha;
 };
 
 type QueuedSegmentEntry = {
   readonly kind: "segment";
   readonly key: string;
-  job: HtmlRenderSegmentJob;
+  job: PictureRenderSegmentJob;
   priorityWeight: number;
   order: number;
   enqueuedAt: number;
-  readonly promise: Promise<HtmlRenderSegmentArtifact>;
-  readonly resolve: (value: HtmlRenderSegmentArtifact) => void;
+  readonly promise: Promise<PictureRenderSegmentArtifact>;
+  readonly resolve: (value: PictureRenderSegmentArtifact) => void;
   readonly reject: (reason: unknown) => void;
   controller: AbortController;
   settled: boolean;
@@ -93,7 +93,7 @@ type QueuedSegmentEntry = {
 type QueuedSubtreeEntry = {
   readonly kind: "subtree";
   readonly key: string;
-  job: HtmlRenderSubtreeJob;
+  job: PictureRenderSubtreeJob;
   priorityWeight: number;
   order: number;
   enqueuedAt: number;
@@ -118,7 +118,7 @@ function isAbortError(error: unknown): boolean {
     : error instanceof Error && error.name === "AbortError";
 }
 
-export type LocalRenderSegmentStoreOptions = LocalHtmlRenderOptions & {
+export type LocalRenderSegmentStoreOptions = LocalPictureRenderOptions & {
   readonly directory: string;
   readonly chromePath?: string;
   readonly maxBytes?: number;
@@ -136,10 +136,10 @@ export type LocalRenderSegmentStoreOptions = LocalHtmlRenderOptions & {
  * Priority hierarchy: EXPORTING (renderImmediate / active export) > FOREGROUND_BUSY > IDLE_CACHING.
  * Shares the host-owned multi-slot persistent WebGPU capture pool with full exports via LocalWarmRenderWorker.
  */
-export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
+export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   readonly #root: string;
   readonly #maxBytes: number;
-  readonly #options: LocalHtmlRenderOptions;
+  readonly #options: LocalPictureRenderOptions;
   readonly #warmWorker: LocalWarmRenderWorker;
   readonly #ownsWarmWorker: boolean;
 
@@ -147,11 +147,11 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   readonly #activeBySlot = new Map<number, QueuedEntry>();
   readonly #pumpBySlot = new Map<number, Promise<void>>();
   /** Single-authority in-memory index of remote browser `client-opfs(clientId)` segments & subtrees. */
-  readonly #opfsSegments = new Map<string, HtmlRenderSegmentArtifact>();
+  readonly #opfsSegments = new Map<string, PictureRenderSegmentArtifact>();
   readonly #opfsSubtrees = new Map<string, Map<string, CachedSubtreeReplacement>>();
-  readonly #materializing = new Map<string, Promise<HtmlRenderSegmentArtifact | undefined>>();
+  readonly #materializing = new Map<string, Promise<PictureRenderSegmentArtifact | undefined>>();
   #closed = false;
-  readonly #listeners = new Set<(event: HtmlRenderSegmentEvent) => void>();
+  readonly #listeners = new Set<(event: PictureRenderSegmentEvent) => void>();
 
   // Render-client GPU & encoder gate + two-stage idle ramp (warm slot 0 at cooldown, full parallel after sustained idle)
   readonly #gpuGate: RenderClientGpuGate;
@@ -169,7 +169,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     this.#root = options.directory;
     this.#maxBytes = Math.max(64 * 1024 * 1024, options.maxBytes ?? DEFAULT_MAX_CACHE_BYTES);
     this.#parallelExpandDelayMs = Math.max(0, options.parallelExpandDelayMs ?? DEFAULT_PARALLEL_EXPAND_DELAY_MS);
-    const indexVideoFrames = options.indexVideoFrames ?? createHtmlSourceFrameIndexReader();
+    const indexVideoFrames = options.indexVideoFrames ?? createPictureSourceFrameIndexReader();
     this.#options = { ...options, indexVideoFrames };
     this.#ownsWarmWorker = options.warmWorker === undefined;
     this.#warmWorker = options.warmWorker ?? new LocalWarmRenderWorker({
@@ -260,13 +260,13 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     return `${scope}\u0000${signature}`;
   }
 
-  #emit(event: HtmlRenderSegmentEvent): void {
+  #emit(event: PictureRenderSegmentEvent): void {
     for (const listener of this.#listeners) {
       try { listener(event); } catch { /* Ignore subscriber failures. */ }
     }
   }
 
-  subscribe(listener: (event: HtmlRenderSegmentEvent) => void): () => void {
+  subscribe(listener: (event: PictureRenderSegmentEvent) => void): () => void {
     this.#listeners.add(listener);
     return () => { this.#listeners.delete(listener); };
   }
@@ -279,7 +279,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     leaseId: string,
     busy: boolean,
     cooldownMs?: number,
-    pressure?: HtmlRenderForegroundPressure,
+    pressure?: PictureRenderForegroundPressure,
   ): void {
     if (this.#closed) return;
     this.#gpuGate.setForegroundBusy(leaseId, busy, cooldownMs, pressure);
@@ -309,8 +309,8 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   }
 
   #emitJobStatus(
-    job: Pick<HtmlRenderSegmentJob, "scope" | "signature" | "slices">,
-    status: Exclude<HtmlRenderSegmentEvent["status"], "clean">,
+    job: Pick<PictureRenderSegmentJob, "scope" | "signature" | "slices">,
+    status: Exclude<PictureRenderSegmentEvent["status"], "clean">,
     diagnostic?: string,
   ): void {
     const slices = job.slices;
@@ -367,7 +367,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     }
   }
 
-  async #lookupHostDisk(scope: string, signature: string): Promise<HtmlRenderSegmentArtifact | undefined> {
+  async #lookupHostDisk(scope: string, signature: string): Promise<PictureRenderSegmentArtifact | undefined> {
     if (this.#closed) return undefined;
     const metaPath = this.#metaPath(scope, signature);
     try {
@@ -396,7 +396,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     }
   }
 
-  async lookup(scope: string, signature: string): Promise<HtmlRenderSegmentArtifact | undefined> {
+  async lookup(scope: string, signature: string): Promise<PictureRenderSegmentArtifact | undefined> {
     if (this.#closed) return undefined;
     const disk = await this.#lookupHostDisk(scope, signature);
     if (disk !== undefined) return disk;
@@ -414,7 +414,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     scope: string,
     signature: string,
     signal?: AbortSignal,
-  ): Promise<HtmlRenderSegmentArtifact | undefined> {
+  ): Promise<PictureRenderSegmentArtifact | undefined> {
     if (this.#closed) return undefined;
     signal?.throwIfAborted();
     const disk = await this.#lookupHostDisk(scope, signature);
@@ -437,7 +437,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       return undefined;
     }
 
-    const task = (async (): Promise<HtmlRenderSegmentArtifact | undefined> => {
+    const task = (async (): Promise<PictureRenderSegmentArtifact | undefined> => {
       const dir = this.#scopeDir(scope);
       await mkdir(dir, { recursive: true });
       const fileName = `${sanitizeSegment(signature)}.mp4`;
@@ -551,7 +551,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
 
   async cacheSubtree(
     scope: string,
-    program: HtmlFrameRequest["program"],
+    program: PictureFrameRequest["program"],
     nodeId: string,
     signal?: AbortSignal,
   ): Promise<CachedSubtreeReplacement> {
@@ -565,7 +565,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
 
   async #renderAndCommitSubtree(
     scope: string,
-    program: HtmlFrameRequest["program"],
+    program: PictureFrameRequest["program"],
     nodeId: string,
     signal?: AbortSignal,
   ): Promise<CachedSubtreeReplacement> {
@@ -593,7 +593,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     const gopFrames = Math.min(15, Math.max(1, frameCount));
     const buildInterpretation = (
       colorimetry: import("@hypit/picture-program").PictureOutputColorimetry | undefined,
-    ): HtmlVideoSource["interpretation"] => ({
+    ): PictureVideoSource["interpretation"] => ({
       codedWidth: width,
       codedHeight: height,
       sampleAspectRatio: { numerator: 1, denominator: 1 },
@@ -746,7 +746,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     }
   }
 
-  #publishRenderedArtifacts(scope: string, artifacts: readonly HtmlRenderSegmentArtifact[]): void {
+  #publishRenderedArtifacts(scope: string, artifacts: readonly PictureRenderSegmentArtifact[]): void {
     for (const artifact of artifacts) {
       const key = this.#entryKey(scope, artifact.signature);
       const queued = this.#queued.get(key);
@@ -759,16 +759,16 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   }
 
   async #lookupAllSlices(
-    job: Pick<HtmlRenderSegmentJob, "scope" | "signature" | "slices">,
+    job: Pick<PictureRenderSegmentJob, "scope" | "signature" | "slices">,
     options?: { readonly requireHostDisk?: boolean },
-  ): Promise<HtmlRenderSegmentArtifact | undefined> {
+  ): Promise<PictureRenderSegmentArtifact | undefined> {
     const readSlice = (signature: string) => options?.requireHostDisk === true
       ? this.#lookupHostDisk(job.scope, signature)
       : this.lookup(job.scope, signature);
     if (job.slices === undefined || job.slices.length === 0) {
       return await readSlice(job.signature);
     }
-    let primary: HtmlRenderSegmentArtifact | undefined;
+    let primary: PictureRenderSegmentArtifact | undefined;
     for (const slice of job.slices) {
       const hit = await readSlice(slice.signature);
       if (hit === undefined) return undefined;
@@ -778,9 +778,9 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   }
 
   async renderImmediate(
-    job: Omit<HtmlRenderSegmentJob, "priority" | "order">,
+    job: Omit<PictureRenderSegmentJob, "priority" | "order">,
     signal?: AbortSignal,
-  ): Promise<HtmlRenderSegmentArtifact> {
+  ): Promise<PictureRenderSegmentArtifact> {
     if (this.#closed) {
       throw new DOMException("Render segment store is closed.", "AbortError");
     }
@@ -791,7 +791,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     // Preempt any background idle render so export takes the warm worker immediately.
     this.#preemptBackground("Preempted by immediate delivery segment render.");
 
-    const fullJob: HtmlRenderSegmentJob = { ...job, priority: "playhead", order: 0 };
+    const fullJob: PictureRenderSegmentJob = { ...job, priority: "playhead", order: 0 };
     const controller = new AbortController();
     const runSignal = signal === undefined ? controller.signal : AbortSignal.any([controller.signal, signal]);
 
@@ -806,16 +806,16 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   }
 
   async renderToFile(
-    job: Omit<HtmlRenderSegmentJob, "priority" | "order">,
+    job: Omit<PictureRenderSegmentJob, "priority" | "order">,
     destination: string,
     options: { readonly signal?: AbortSignal; readonly onProgress?: (completedFrames: number) => void } = {},
-  ): Promise<HtmlRenderSegmentArtifact> {
+  ): Promise<PictureRenderSegmentArtifact> {
     if (this.#closed) {
       throw new DOMException("Render segment store is closed.", "AbortError");
     }
     options.signal?.throwIfAborted();
     this.#preemptBackground("Preempted by direct delivery span render.");
-    const fullJob: HtmlRenderSegmentJob = { ...job, priority: "playhead", order: 0 };
+    const fullJob: PictureRenderSegmentJob = { ...job, priority: "playhead", order: 0 };
     const controller = new AbortController();
     const runSignal = options.signal === undefined
       ? controller.signal
@@ -829,7 +829,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     return primary;
   }
 
-  enqueue(job: HtmlRenderSegmentJob): Promise<HtmlRenderSegmentArtifact> {
+  enqueue(job: PictureRenderSegmentJob): Promise<PictureRenderSegmentArtifact> {
     if (this.#closed) {
       return Promise.reject(new DOMException("Render segment store is closed.", "AbortError"));
     }
@@ -848,9 +848,9 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       existing.job = job;
       return existing.promise;
     }
-    let resolve!: (value: HtmlRenderSegmentArtifact) => void;
+    let resolve!: (value: PictureRenderSegmentArtifact) => void;
     let reject!: (reason: unknown) => void;
-    const promise = new Promise<HtmlRenderSegmentArtifact>((res, rej) => { resolve = res; reject = rej; });
+    const promise = new Promise<PictureRenderSegmentArtifact>((res, rej) => { resolve = res; reject = rej; });
     const entry: QueuedSegmentEntry = {
       kind: "segment",
       key,
@@ -871,7 +871,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     return promise;
   }
 
-  enqueueSubtree(job: HtmlRenderSubtreeJob): Promise<CachedSubtreeReplacement> {
+  enqueueSubtree(job: PictureRenderSubtreeJob): Promise<CachedSubtreeReplacement> {
     if (this.#closed) {
       return Promise.reject(new DOMException("Render segment store is closed.", "AbortError"));
     }
@@ -994,7 +994,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     }
   }
 
-  #settleSegmentSuccess(entry: QueuedSegmentEntry, artifact: HtmlRenderSegmentArtifact): void {
+  #settleSegmentSuccess(entry: QueuedSegmentEntry, artifact: PictureRenderSegmentArtifact): void {
     if (entry.settled) return;
     entry.settled = true;
     entry.resolve(artifact);
@@ -1158,7 +1158,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   }
 
   async #executeSegment(
-    job: HtmlRenderSegmentJob,
+    job: PictureRenderSegmentJob,
     signal: AbortSignal,
     options?: {
       readonly slotIndex?: number;
@@ -1166,7 +1166,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       readonly forceHostDisk?: boolean;
       readonly onProgress?: (completedFrames: number) => void;
     },
-  ): Promise<{ readonly primary: HtmlRenderSegmentArtifact; readonly artifacts: readonly HtmlRenderSegmentArtifact[] }> {
+  ): Promise<{ readonly primary: PictureRenderSegmentArtifact; readonly artifacts: readonly PictureRenderSegmentArtifact[] }> {
     signal.throwIfAborted();
 
     const slotIndex = options?.slotIndex ?? 0;
@@ -1204,10 +1204,10 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   }
 
   async #renderClosedGopMp4(
-    job: HtmlRenderSegmentJob,
+    job: PictureRenderSegmentJob,
     targetDir: string,
-    program: Awaited<ReturnType<HtmlRenderSegmentJob["compileProgram"]>>,
-    worker: HtmlFrameCaptureWorker,
+    program: Awaited<ReturnType<PictureRenderSegmentJob["compileProgram"]>>,
+    worker: PictureFrameCaptureWorker,
     stage: WarmLiveStage,
     signal: AbortSignal,
     options?: {
@@ -1216,7 +1216,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       readonly forceHostDisk?: boolean;
       readonly onProgress?: (completedFrames: number) => void;
     },
-  ): Promise<{ readonly primary: HtmlRenderSegmentArtifact; readonly artifacts: readonly HtmlRenderSegmentArtifact[] }> {
+  ): Promise<{ readonly primary: PictureRenderSegmentArtifact; readonly artifacts: readonly PictureRenderSegmentArtifact[] }> {
     const ffmpegPath = this.#options.ffmpegPath ?? "ffmpeg";
     const isEphemeral = options?.ephemeralDestination !== undefined;
     const activeClient = this.#warmWorker.backend.clientProfile();
@@ -1226,11 +1226,11 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       && activeClient?.opfsAvailable === true;
     const { width, height } = program.canvas;
     const fps = program.frameRate.numerator / program.frameRate.denominator;
-    const slices: readonly HtmlRenderSegmentSlice[] = !isEphemeral && job.slices !== undefined && job.slices.length > 0
+    const slices: readonly PictureRenderSegmentSlice[] = !isEphemeral && job.slices !== undefined && job.slices.length > 0
       ? [...job.slices].sort((a, b) => a.startFrame - b.startFrame)
       : [{ signature: job.signature, startFrame: 0, frameCount: job.frameCount }];
 
-    const artifacts: HtmlRenderSegmentArtifact[] = [];
+    const artifacts: PictureRenderSegmentArtifact[] = [];
     let completedFramesPrefix = 0;
 
     for (const slice of slices) {
@@ -1257,7 +1257,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
           throw new Error("Auxiliary WebCodecs encoder fell back to software.");
         }
         const opfsUrl = `hypit-opfs://${opfsKey}`;
-        const artifact: HtmlRenderSegmentArtifact = {
+        const artifact: PictureRenderSegmentArtifact = {
           signature: slice.signature,
           resource: { address: opfsUrl, mediaType: "video/mp4", size: summary.bytesWritten },
           width: program.canvas.width,
@@ -1285,7 +1285,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       const tmpH264 = join(targetDir, `.${sanitizeSegment(slice.signature)}.${nonce}.tmp.h264`);
       const tmpMeta = isEphemeral ? undefined : join(targetDir, `.${sanitizeSegment(slice.signature)}.${nonce}.tmp.json`);
 
-      const encodeWithRawRgbaFallback = async (encoder: HtmlVideoEncoder, hardwareEncoder: boolean): Promise<void> => {
+      const encodeWithRawRgbaFallback = async (encoder: PictureVideoEncoder, hardwareEncoder: boolean): Promise<void> => {
         await runRawRgbaExportChunk({
           worker,
           request: {
@@ -1311,7 +1311,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
         });
       };
 
-      let usedEncoder: HtmlVideoEncoder = "webcodecs";
+      let usedEncoder: PictureVideoEncoder = "webcodecs";
       let usedCodec: string | undefined;
       let usedColorimetry: PictureOutputColorimetry | undefined;
       let usedHardwareEncoder = true;

@@ -12,7 +12,7 @@ import {
   type RenderedAudio,
 } from "@hypit/picture-program/audio";
 import type { RenderedVisual } from "@hypit/picture-program";
-import { videoDeliveryFormatSpec, type HtmlAudioFormat, type HtmlVideoFormat } from "@hypit/picture-program/video";
+import { videoDeliveryFormatSpec, type PictureAudioFormat, type PictureVideoFormat } from "@hypit/picture-program/video";
 import { isWaveformPreviewResolution, type MediaAudioPeaks } from "@hypit/media";
 import {
   addExactTemporalValues, compareExactTemporalValues, composeTemporalMaps, exactTemporalZero,
@@ -634,7 +634,7 @@ export type LocalAudioFormatSpec = {
 };
 
 export function resolveLocalAudioFormatSpec(
-  format: HtmlAudioFormat = "wav-16",
+  format: PictureAudioFormat = "wav-16",
   destination = "",
   bitrateKbps?: number,
 ): LocalAudioFormatSpec {
@@ -660,7 +660,7 @@ export function resolveLocalAudioFormatSpec(
 export async function renderAudioProgramLocally(input: {
   readonly program: AudioProgram;
   readonly destination: string;
-  readonly format?: HtmlAudioFormat;
+  readonly format?: PictureAudioFormat;
   readonly bitrateKbps?: number;
   readonly ffmpegPath?: string;
   readonly signal?: AbortSignal;
@@ -792,7 +792,7 @@ export async function renderAudioProgramWaveformLocally(input: {
 export async function muxLocalVideo(input: {
   readonly visual: RenderedVisual;
   readonly audio?: RenderedAudio;
-  readonly format?: HtmlVideoFormat;
+  readonly format?: PictureVideoFormat;
   readonly destination: string;
   readonly ffmpegPath?: string;
   readonly signal?: AbortSignal;

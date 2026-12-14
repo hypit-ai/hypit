@@ -90,7 +90,7 @@ live Host (add `--json` when scripting or verifying). If `hypit` is not installe
 1. **Choose the right visual tier — never cross tier boundaries.** All preview, segment caching, and
    delivery run through one unified **WebGPU / WGSL** pipeline driven by exact rational time `t`
    (see [Components & WebGPU Render](references/contracts/components-and-render.md) for exact SDK APIs):
-   - **`canvas` (`HtmlCanvasVisual` / `scene.ts`)**: Worker-native `OffscreenCanvas` 2D / WebGL / WebGPU
+   - **`canvas` (`PictureCanvasVisual` / `scene.ts`)**: Worker-native `OffscreenCanvas` 2D / WebGL / WebGPU
      covering typography, captions, badges, cards, charts, Lottie, Three.js, and 3DGS (`clientModule()`
      for multi-file bundles; `temporal: { mode: "static" }` for cached constant leaves; `atlas()`/`draw()`
      for GPU sprite motion; separate logical `region` from ink bleed `outset`; read live video via
@@ -161,7 +161,7 @@ Read only the references relevant to the current task:
 | [Workspace, CLI & Local System](references/contracts/workspace-and-cli.md) | Projects, multi-project/resume discipline, Host/Library/Asset/Comments commands, env vars, error envelope & CLI exit codes |
 | [AIGC Execution & Canvas](references/contracts/aigc-and-canvas.md) | Interactive/`--manual` auth, defaults, capabilities, 6 quote states & Money policy, 7 protocols, direct Execution, `canvas.json`, or BYO APIs |
 | [NLE, SVML & Editing](references/contracts/nle-and-svml.md) | `<picture>`/`<audio>`, 2.5D pose & `<motion-blur>`, `<space>`/`<signal>`/`<rig>`/`<mask>`, `nle apply` transactions, `<bus>` mix & bulk captions |
-| [Components & WebGPU Render](references/contracts/components-and-render.md) | `@hypit/sdk`, `HtmlCanvasVisual`/`NleComponentScene`, `p.asset`/`p.picture()`, WGSL shaders, Studio editability & sharing |
+| [Components & WebGPU Render](references/contracts/components-and-render.md) | `@hypit/sdk`, `PictureCanvasVisual`/`NleComponentScene`, `p.asset`/`p.picture()`, WGSL shaders, Studio editability & sharing |
 | [Review & Delivery](references/contracts/review-and-delivery.md) | Contact sheets (`--grid`/`--cell`), full-res stills (`--at`/`--every`), Studio Comments cycles, delivery formats & post-export QC |
 | [Production Paradigms & Seams](references/production-notes.md) | Choosing code vs diffusion paradigms, frontier diffusion control strategies, reference video adaptation, audio/timing craft, fonts/Emoji & repair ownership |
 | [External Toolchain](references/toolchain.md) | On-demand external tools kept outside the CLI (capture, image/diagram prep, creative JS libs, CV conditioning, 3DGS, audio separation/beats, ComfyUI/upscaling) |

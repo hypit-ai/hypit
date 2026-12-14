@@ -214,7 +214,7 @@ const {
   parallelExportBudget,
   planWorkStealingGopLanes,
   REMOTE_RAW_RGBA_DISALLOWED_CODE,
-  renderHtmlVisualLocally,
+  renderPictureVisualLocally,
   resolveDefaultChromiumPath,
   splitWorkStealingGopChunks,
 } = await import(pathToFileURL(join(repoRoot, "packages/render-local/dist/index.js")).href);
@@ -622,7 +622,7 @@ try {
   const reg = await app.createProject({ root: projRoot, name: "VerifyRenderMatrix" });
 
   // Install a minimal project-local Canvas component package (`pure` + `sequential` leaves)
-  // to test project component loading, HtmlCanvasVisual, and texSubImage2D reuse.
+  // to test project component loading, PictureCanvasVisual, and texSubImage2D reuse.
   const customPkgName = "hypit-verify-canvas";
   const customPkgDir = join(projRoot, "node_modules", customPkgName);
   await mkdir(customPkgDir, { recursive: true });
@@ -5635,7 +5635,7 @@ export const hypitPackage = {
       });
     }
 
-    // Shared RGB24 extraction / PSNR helpers for HTML-in-Canvas and work-stealing verification
+    // Shared RGB24 extraction / PSNR helpers for Canvas-leaf and work-stealing verification
     const extractFrameRgb24 = async (mp4Path, frameIndex) => {
       const { stdout } = await execFileAsync("ffmpeg", [
         "-hide_banner", "-loglevel", "error",
@@ -6123,7 +6123,7 @@ export const hypitPackage = {
       let raw33Detail;
       const warm33 = new LocalWarmRenderWorker();
       try {
-        await renderHtmlVisualLocally({
+        await renderPictureVisualLocally({
           backend: localChromiumPictureBackend(),
           request: { program: prog33, picture: { alpha: "opaque", matte: "#183050" }, quality: "high" },
           destination: rawLibx264Path,
@@ -8806,7 +8806,7 @@ export const hypitPackage = {
     }
 
     // Case 44: Warm-vs-Cold State-Transition Gauntlet (Frame-0 pixel equivalence across non-integer scale,
-    //          portrait 9:16 orientation flip, WebGL2+rgba16f -> HTML-in-Canvas, and encoded-h264 <-> raw-rgba sinks)
+    //          portrait 9:16 orientation flip, WebGL2+rgba16f -> Canvas-leaf, and encoded-h264 <-> raw-rgba sinks)
     if (shouldRun("44-warm-state-transition-gauntlet")) {
       const c44T0 = performance.now();
       const warmBefore44 = renderRuntime.warmWorkerStats();
@@ -12675,9 +12675,9 @@ export const hypitPackage = {
     // Case 52: C2 Stage 2 DAG CSE, Bidirectional DOD/ROI Culling & Expansion, and Precomputed Precision/ColorSpace
     //          End-to-end verification through real NLE compilation & delivery paths:
     //          - 52a: Off-screen shadow caster & blur source bleed accurately into visible viewport while
-    //                 far-off-screen static HTML leaf is statically ROI-culled in Stage 2 (0 rasterizations)
-    //          - 52b: Two identical pure HTML leaves placed at distinct canvas positions deduplicate via Stage 2 DAG CSE
-    //                 into 1 canonical shared node (`sharedNodes` non-empty, 1 htmlLeafRasterization, 100% pixel parity)
+    //                 far-off-screen static Canvas leaf is statically ROI-culled in Stage 2 (0 rasterizations)
+    //          - 52b: Two identical pure Canvas leaves placed at distinct canvas positions deduplicate via Stage 2 DAG CSE
+    //                 into 1 canonical shared node (`sharedNodes` non-empty, 1 pictureLeafRasterization, 100% pixel parity)
     //                 with Stage 2 precomputed `nodeColorSpaces` / `nodeSurfaceFormats` (`rgba16f` in `linear-srgb`)
     if (shouldRun("52-c2-dag-cse-dod-roi-and-precision")) {
       const c52T0 = performance.now();
@@ -12759,7 +12759,7 @@ export const hypitPackage = {
                   }],
                 },
                 {
-                  id: "v-far-offscreen-html",
+                  id: "v-far-offscreen-leaf",
                   kind: "picture",
                   enabled: true,
                   items: [{
@@ -12807,7 +12807,7 @@ export const hypitPackage = {
         assert(centerDark[0] < 12 && centerDark[1] < 12 && centerDark[2] < 12,
           `52a: expected black center at x=160, got ${JSON.stringify(centerDark)}`);
         assert((res52a.execution.timings?.leafRasterizations ?? 0) === 2,
-          `52a: expected exactly 2 HTML leaf rasterizations (off-screen slide culled, 2 shape casters kept), got ${res52a.execution.timings?.leafRasterizations}`);
+          `52a: expected exactly 2 Canvas leaf rasterizations (off-screen slide culled, 2 shape casters kept), got ${res52a.execution.timings?.leafRasterizations}`);
 
         // --- 52b: Stage 2 DAG CSE deduplication + sharedNodes + precomputed linear-srgb / rgba16f metadata ---
         const base52b = createNleProject({ id: "case-52b-cse-precision", name: "52b-cse-precision", canvas: { width: 320, height: 180 } });
@@ -12890,7 +12890,7 @@ export const hypitPackage = {
         assert(Math.abs(leftPx[0] - rightPx[0]) <= 8 && Math.abs(leftPx[1] - rightPx[1]) <= 8 && Math.abs(leftPx[2] - rightPx[2]) <= 8,
           `52b: expected symmetric CSE shared slide parity left=${JSON.stringify(leftPx)} vs right=${JSON.stringify(rightPx)}`);
         assert((res52b.execution.timings?.leafRasterizations ?? 0) === 1,
-          `52b: expected 1 shared HTML leaf rasterization across both placements, got ${res52b.execution.timings?.leafRasterizations}`);
+          `52b: expected 1 shared Canvas leaf rasterization across both placements, got ${res52b.execution.timings?.leafRasterizations}`);
 
         const c52WallMs = Math.round(performance.now() - c52T0);
         console.log(`  PASS 52-c2-dag-cse-dod-roi-and-precision | 52a(shadowG=${shadowBleed[1]},blurB=${blurBleed[2]},culledLeafRast=0) 52b(cseLeaves=1,shared=${comp52b.sharedNodes.length},leafRast=1,parity=${JSON.stringify(leftPx)}/${JSON.stringify(rightPx)}) | ${(c52WallMs / 1000).toFixed(2)}s`);
@@ -13520,7 +13520,7 @@ export const hypitPackage = {
                     ),
                   ],
                 },
-                // 3) Far-off-screen animated-opacity HTML slide (nle-opacity preserves static DOD -> statically ROI-culled!)
+                // 3) Far-off-screen animated-opacity Canvas slide (nle-opacity preserves static DOD -> statically ROI-culled!)
                 {
                   id: "v-54b-offscreen-fade",
                   kind: "picture",
@@ -14608,7 +14608,7 @@ export const hypitPackage = {
           && dlPlan57.segments.length === 2
           && dlPlan57.segments[0].kind === "client-opfs"
           && dlPlan57.segments[1].kind === "gpu-render",
-          `57b: unexpected HtmlClientDownloadPlan: ${JSON.stringify(dlPlan57)}`);
+          `57b: unexpected PictureClientDownloadPlan: ${JSON.stringify(dlPlan57)}`);
 
         // Gather the 2 MP4 video chunks + Host ADTS AAC stream:
         //  - seg0: OPFS MP4 produced by remote browser ([0..60))
@@ -14798,7 +14798,7 @@ export const hypitPackage = {
             && passPlan.segments.length === 1
             && passPlan.segments[0].kind === "host-mp4"
             && typeof passPlan.audioUrl === "string",
-            `57b2: unexpected passthrough HtmlClientDownloadPlan: ${JSON.stringify(passPlan)}`);
+            `57b2: unexpected passthrough PictureClientDownloadPlan: ${JSON.stringify(passPlan)}`);
           const passMp4Resp = await fetch(new URL(passPlan.segments[0].url, remoteAddr57.origin));
           assert(passMp4Resp.ok, `57b2: fetch passthrough host-mp4 failed (${passMp4Resp.status})`);
           const passMp4Bytes = new Uint8Array(await passMp4Resp.arrayBuffer());

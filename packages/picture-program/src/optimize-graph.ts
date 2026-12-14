@@ -12,13 +12,13 @@ import {
   isDestructiveStencilBlend,
 } from "./compositor-graph.js";
 import type { PictureCompositorDocument, PictureCompositorNode } from "./gpu-compositor.js";
-import type { HtmlPictureDocument } from "./picture-program.js";
-import { htmlArtifactUrl } from "./program.js";
+import type { PictureDocument } from "./picture-program.js";
+import { pictureArtifactUrl } from "./program.js";
 import { isIdentityMat4, mat4Multiply, rectContains } from "./space-math.js";
-import type { HtmlArtifact, HtmlFrameSpan, HtmlVideoSource } from "./types.js";
+import type { PictureArtifact, PictureFrameSpan, PictureVideoSource } from "./types.js";
 
 /** True iff every frame covered by `inner` is also covered by `outer`. */
-function spansCover(outer: readonly HtmlFrameSpan[] | undefined, inner: readonly HtmlFrameSpan[] | undefined): boolean {
+function spansCover(outer: readonly PictureFrameSpan[] | undefined, inner: readonly PictureFrameSpan[] | undefined): boolean {
   if (inner === undefined || inner.length === 0) return true;
   if (outer === undefined || outer.length === 0) return false;
   let outerIdx = 0;
@@ -116,14 +116,14 @@ export type OptimizePictureGraphInput = {
   /** Output programme frame rate enabling Stage 2 per-source temporal ring sizing. */
   readonly frameRate?: { readonly numerator: number; readonly denominator: number } | undefined;
   readonly compositor: PictureCompositorDocument;
-  readonly spans: Readonly<Record<string, readonly HtmlFrameSpan[]>>;
-  readonly transfers?: readonly HtmlPictureDocument["transfers"][number][];
-  readonly lutTables?: readonly HtmlPictureDocument["lutTables"][number][];
-  readonly entries?: readonly HtmlPictureDocument["entries"][number][];
-  readonly timeMaps?: HtmlPictureDocument["timeMaps"];
+  readonly spans: Readonly<Record<string, readonly PictureFrameSpan[]>>;
+  readonly transfers?: readonly PictureDocument["transfers"][number][];
+  readonly lutTables?: readonly PictureDocument["lutTables"][number][];
+  readonly entries?: readonly PictureDocument["entries"][number][];
+  readonly timeMaps?: PictureDocument["timeMaps"];
   readonly setups?: readonly string[];
-  readonly artifacts?: readonly HtmlArtifact[];
-  readonly videoSources?: readonly HtmlVideoSource[];
+  readonly artifacts?: readonly PictureArtifact[];
+  readonly videoSources?: readonly PictureVideoSource[];
 };
 
 /**
@@ -437,7 +437,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
 
   // Shared lookup tables for structural fingerprinting (used by both DAG CSE and subtreeSignatures).
   const artifactByUrl = new Map((input.artifacts ?? []).map(artifact => [
-    htmlArtifactUrl(artifact.id),
+    pictureArtifactUrl(artifact.id),
     { address: artifact.resource.address, mediaType: artifact.resource.mediaType, size: artifact.resource.size },
   ] as const));
   const videoById = new Map((input.videoSources ?? []).map(source => [source.id, source] as const));

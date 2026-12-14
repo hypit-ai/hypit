@@ -3,13 +3,13 @@ export * from "./visual.js";
 export * from "./program.js";
 export * from "./picture-program.js";
 export * from "./reconstruction.js";
-export { htmlLut3dMaximumSize, type HtmlLut3d } from "./lut3d.js";
-export { readHtmlSrgbColor } from "./oklab.js";
+export { pictureLut3dMaximumSize, type PictureLut3d } from "./lut3d.js";
+export { readPictureSrgbColor } from "./oklab.js";
 export * from "./rgb-transfer.js";
 
-export { HtmlPictureCompilation } from "./picture-program.js";
+export { PictureCompilation } from "./picture-program.js";
 
-export { HtmlProgramMaterializer } from "./program.js";
+export { PictureProgramMaterializer } from "./program.js";
 
 export * from "./picture-space.js";
 export { isIdentityMat4, rectContains } from "./space-math.js";

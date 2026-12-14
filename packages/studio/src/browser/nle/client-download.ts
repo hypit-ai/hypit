@@ -5,7 +5,7 @@ import {
   type PictureWorkerExportResult,
   type PictureWorkerRpcMessage,
 } from "@hypit/picture-program";
-import type { HtmlClientDownloadPlan, HtmlClientDownloadSegment } from "@hypit/picture-program/video";
+import type { PictureClientDownloadPlan, PictureClientDownloadSegment } from "@hypit/picture-program/video";
 
 export type LocalSaveWritableLike = {
   write(data: Uint8Array | { readonly type: "write"; readonly position: number; readonly data: Uint8Array }): Promise<void>;
@@ -195,7 +195,7 @@ function triggerBlobDownload(bytes: Uint8Array, filename: string): void {
  *   `FileSystemWritableFileStream` (or Blob fallback).
  */
 export async function executeClientLocalDownload(input: {
-  readonly plan: HtmlClientDownloadPlan;
+  readonly plan: PictureClientDownloadPlan;
   readonly fileHandle?: LocalSaveFileHandleLike | null;
   readonly filename: string;
   readonly maxWorkers?: number;
@@ -315,7 +315,7 @@ export async function executeClientLocalDownload(input: {
     };
   };
 
-  const resolveSegmentMp4Chunks = async (seg: HtmlClientDownloadSegment): Promise<readonly ResolvedMp4Chunk[]> => {
+  const resolveSegmentMp4Chunks = async (seg: PictureClientDownloadSegment): Promise<readonly ResolvedMp4Chunk[]> => {
     signal?.throwIfAborted();
     if (seg.kind === "client-opfs") {
       const bytes = await readOpfsFileBytes(seg.opfsKey);

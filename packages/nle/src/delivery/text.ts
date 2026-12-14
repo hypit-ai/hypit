@@ -1,5 +1,5 @@
 import { readProjectFontSource } from "@hypit/project";
-import type { HtmlVisualDependency } from "@hypit/picture-program";
+import type { PictureVisualDependency } from "@hypit/picture-program";
 
 export type NleTextTypography = {
   /** Ordered system families, project-relative files prefixed with ./, or installed Fontsource packages. */
@@ -24,7 +24,7 @@ export type ResolveNleTextFont = (
   style: NonNullable<NleTextTypography["fontStyle"]>,
 ) => {
   readonly family: string;
-  readonly dependencies: readonly Extract<HtmlVisualDependency, { kind: "font" }>[];
+  readonly dependencies: readonly Extract<PictureVisualDependency, { kind: "font" }>[];
 };
 
 export { readProjectFontSource as readNleTextFontSource } from "@hypit/project";

@@ -11,9 +11,9 @@ import type {
   ResolvedSource,
 } from "./types.js";
 import type {
-  HtmlPictureAnimatedTrack,
-  HtmlPicturePointProjection3d,
-  HtmlPictureReconstruction,
+  PictureAnimatedTrack,
+  PicturePointProjection3d,
+  PictureReconstruction,
 } from "@hypit/picture-program";
 import type {
   NlePictureInputPortSpec,
@@ -142,7 +142,7 @@ export function compileAnimationMap(
 
 export function mergeAnimatedControlNames(
   declared: readonly string[] | undefined,
-  animatedParams: Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined,
+  animatedParams: Readonly<Record<string, PictureAnimatedTrack>> | undefined,
 ): readonly string[] | undefined {
   if (animatedParams === undefined || Object.keys(animatedParams).length === 0) return declared;
   const names = new Set(declared ?? []);
@@ -154,7 +154,7 @@ export function mergeAnimatedControlNames(
 
 export function bindScopeAnimatedControls(
   id: string,
-  animatedParams: Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined,
+  animatedParams: Readonly<Record<string, PictureAnimatedTrack>> | undefined,
   start: ExactTemporalValue,
   duration: ExactTemporalValue,
   parent: LocalTemporalDomain,
@@ -219,11 +219,11 @@ export function compileRigChain(
   animContext?: NleAnimationCompileContext,
 ): {
   readonly rigs: Readonly<Record<string, readonly CompiledRigItemData[]>>;
-  readonly animatedParams: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+  readonly animatedParams: Readonly<Record<string, PictureAnimatedTrack>>;
 } {
   const byId = new Map((composition.picture.rigs ?? []).map(rig => [rig.id, rig] as const));
   const rigs: Record<string, CompiledRigItemData[]> = {};
-  const animatedParams: Record<string, HtmlPictureAnimatedTrack> = {};
+  const animatedParams: Record<string, PictureAnimatedTrack> = {};
   let rigCounter = 0;
 
   const visit = (rigId: string): void => {
@@ -324,11 +324,11 @@ export function compileStackTransformChain(
   animContext?: NleAnimationCompileContext,
 ): {
   readonly stacks: readonly CompiledStackTransformData[];
-  readonly animatedParams: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+  readonly animatedParams: Readonly<Record<string, PictureAnimatedTrack>>;
   readonly parentRigs: readonly string[];
 } {
   const compiled: CompiledStackTransformData[] = [];
-  const animatedParams: Record<string, HtmlPictureAnimatedTrack> = {};
+  const animatedParams: Record<string, PictureAnimatedTrack> = {};
   const parentRigs: string[] = [];
   for (let i = 0; i < stacks.length; i++) {
     const stk = stacks[i]!;
@@ -395,11 +395,11 @@ export function createCompositionAnimationContext(
   const ctx: NleAnimationCompileContext = {
     compDuration,
     resolveVal: (id) => valsById.get(id),
-    resolveProject3d: (track: NlePointProjection3dTrack): HtmlPicturePointProjection3d => {
+    resolveProject3d: (track: NlePointProjection3dTrack): PicturePointProjection3d => {
       const located = findSpaceWithOuterStacks(composition.picture.tracks, track.projectSpace);
       assert(located !== undefined, `Unknown Picture Space "${track.projectSpace}" for 3D point projection.`);
       const { space, outerStacks } = located;
-      const projAnimParams: Record<string, HtmlPictureAnimatedTrack> = {};
+      const projAnimParams: Record<string, PictureAnimatedTrack> = {};
       const rigRoots: string[] = [];
       const defaultFov = defaultNleCameraFov(composition.picture.canvas.height);
       const cameraShots: Record<string, unknown>[] = [];
@@ -451,7 +451,7 @@ export function createCompositionAnimationContext(
         }
       }
 
-      let target: HtmlPicturePointProjection3d["target"];
+      let target: PicturePointProjection3d["target"];
       if (track.projectRig !== undefined) {
         rigRoots.push(track.projectRig);
         target = { kind: "rig", rig: track.projectRig };
@@ -686,7 +686,7 @@ export function pictureRead(
   item: NlePicturePresentItem,
   domain: LocalTemporalDomain,
   picture: NonNullable<ResolvedSource["picture"]>,
-  reconstruction: HtmlPictureReconstruction | undefined,
+  reconstruction: PictureReconstruction | undefined,
   window?: NleTimeMapping,
 ): PictureRead {
   if (picture.time === undefined) {

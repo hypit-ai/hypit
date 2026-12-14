@@ -1,6 +1,6 @@
 import { evaluateShapePreservingCurve, type NleInspectorCurve, type NleInspectorCurveEdit,
   type NleInspectorCurvePlot, type NleInspectorCurvePoint } from "@hypit/nle/surface";
-import { readHtmlSrgbColor } from "@hypit/picture-program";
+import { readPictureSrgbColor } from "@hypit/picture-program";
 import { RotateCcw, Trash2 } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { useInspectorGestureSubmissions, type InspectorGestureView } from "./inspector-gestures.js";
@@ -124,7 +124,7 @@ function CurveGraph({ active, overlays, minimumSpacing, maximumPoints, editable,
   const marker = sampleX === undefined || pointAtSample(sampleX) !== undefined ? undefined
     : { x: sampleX, y: clamp(evaluateShapePreservingCurve(points, active.input === "hue")(sampleX), lowY, highY) };
   const sampleColor = (color: string) => {
-    const x = readHtmlSrgbColor(color)[active.input];
+    const x = readPictureSrgbColor(color)[active.input];
     setSample(x ?? "achromatic");
     const point = x === undefined ? undefined : pointAtSample(x);
     setSelection(point?.id);

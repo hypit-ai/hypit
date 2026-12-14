@@ -1,4 +1,4 @@
-import type { HtmlCanvasVisual, HtmlPictureOutset } from "@hypit/picture-program";
+import type { PictureCanvasVisual, PictureOutset } from "@hypit/picture-program";
 import type { NlePictureFrame } from "@hypit/nle";
 import { assertNleTextTypography, type NleTextTypography, type ResolveNleTextFont } from "@hypit/nle/delivery";
 import { textFineCanvasEngineRuntime } from "../canvas-engine.js";
@@ -221,7 +221,7 @@ type PaintInput = {
 export function compileCaptionFine(
   source: { readonly id: string; readonly parameters: unknown; readonly frame?: NlePictureFrame },
   resolveTextFont: ResolveNleTextFont,
-): { readonly region: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly visual: HtmlCanvasVisual } {
+): { readonly region: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly visual: PictureCanvasVisual } {
   const parameters = record(source.parameters, `Fine Caption ${source.id} parameters`);
   exactKeys(parameters, ["caption", "style"], `Fine Caption ${source.id} parameters`);
   const { parts, segments } = readCaptionContent(parameters.caption, `Fine Caption ${source.id}`);
@@ -524,7 +524,7 @@ export function compileCaptionFine(
     : Math.max(8, fontSizePx * 0.15) * loop.intensity;
   const extraBleed = Math.max(atomBleed, responseBleed, loopBleed);
   if (extraBleed > 0) expand(extraBleed, extraBleed, extraBleed, extraBleed);
-  const outset: HtmlPictureOutset | undefined = (outLeft > 0 || outRight > 0 || outTop > 0 || outBottom > 0)
+  const outset: PictureOutset | undefined = (outLeft > 0 || outRight > 0 || outTop > 0 || outBottom > 0)
     ? {
         top: Math.ceil(outTop * outsetScale),
         right: Math.ceil(outRight * outsetScale),

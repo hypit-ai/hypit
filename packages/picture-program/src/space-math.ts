@@ -1,11 +1,11 @@
-import { PICTURE_GAUSSIAN_BLUR, type HtmlPictureOutset } from "./gpu-compositor.js";
-import type { HtmlPictureRect } from "./picture-space.js";
+import { PICTURE_GAUSSIAN_BLUR, type PictureOutset } from "./gpu-compositor.js";
+import type { PictureRect } from "./picture-space.js";
 
 /** Pure 2D/3D projective bounding-box, matrix, and rectangle helpers shared by Stage 2 and Stage 4. */
 
 export type Mat4 = readonly number[];
 
-export function emptyPicture(): HtmlPictureRect {
+export function emptyPicture(): PictureRect {
   return { x: 0, y: 0, width: 0, height: 0 };
 }
 
@@ -31,7 +31,7 @@ export function clipNearPlane(points: readonly HomPoint[], eps: number): HomPoin
   return out;
 }
 
-export function projectPicture(rect: HtmlPictureRect, m: Mat4): HtmlPictureRect {
+export function projectPicture(rect: PictureRect, m: Mat4): PictureRect {
   if (rect.width <= 0 || rect.height <= 0) return emptyPicture();
   const m0 = m[0]!, m1 = m[1]!, m3 = m[3]!;
   const m4 = m[4]!, m5 = m[5]!, m7 = m[7]!;
@@ -65,7 +65,7 @@ export function projectPicture(rect: HtmlPictureRect, m: Mat4): HtmlPictureRect 
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
 }
 
-export function pictureMagnification(rect: HtmlPictureRect, m: Mat4): number {
+export function pictureMagnification(rect: PictureRect, m: Mat4): number {
   const m0 = m[0]!, m1 = m[1]!, m3 = m[3]!;
   const m4 = m[4]!, m5 = m[5]!, m7 = m[7]!;
   const m12 = m[12]!, m13 = m[13]!, m15 = m[15]!;
@@ -150,13 +150,13 @@ export function isUniformAxisAligned2d(m: Mat4): boolean {
   return isAxisAligned2d(m) && Math.abs(m[0]! - m[5]!) <= Math.max(1e-4, Math.abs(m[0]!) * 1e-4);
 }
 
-export function rectContains(outer: HtmlPictureRect, inner: HtmlPictureRect): boolean {
+export function rectContains(outer: PictureRect, inner: PictureRect): boolean {
   return inner.x >= outer.x - 1e-4 && inner.y >= outer.y - 1e-4
     && inner.x + inner.width <= outer.x + outer.width + 1e-4
     && inner.y + inner.height <= outer.y + outer.height + 1e-4;
 }
 
-export function mapAxisAlignedRect(rect: HtmlPictureRect, m: Mat4): HtmlPictureRect {
+export function mapAxisAlignedRect(rect: PictureRect, m: Mat4): PictureRect {
   return {
     x: rect.x * m[0]! + m[12]!,
     y: rect.y * m[5]! + m[13]!,
@@ -165,7 +165,7 @@ export function mapAxisAlignedRect(rect: HtmlPictureRect, m: Mat4): HtmlPictureR
   };
 }
 
-export function unmapAxisAlignedRect(rect: HtmlPictureRect, m: Mat4): HtmlPictureRect {
+export function unmapAxisAlignedRect(rect: PictureRect, m: Mat4): PictureRect {
   return {
     x: (rect.x - m[12]!) / m[0]!,
     y: (rect.y - m[13]!) / m[5]!,
@@ -174,11 +174,11 @@ export function unmapAxisAlignedRect(rect: HtmlPictureRect, m: Mat4): HtmlPictur
   };
 }
 
-export function rectEmpty(): HtmlPictureRect {
+export function rectEmpty(): PictureRect {
   return { x: 0, y: 0, width: 0, height: 0 };
 }
 
-export function rectUnion(rects: readonly (HtmlPictureRect | null | undefined)[]): HtmlPictureRect {
+export function rectUnion(rects: readonly (PictureRect | null | undefined)[]): PictureRect {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
@@ -196,7 +196,7 @@ export function rectUnion(rects: readonly (HtmlPictureRect | null | undefined)[]
   return count > 0 ? { x: minX, y: minY, width: maxX - minX, height: maxY - minY } : rectEmpty();
 }
 
-export function rectIntersect(a: HtmlPictureRect | null | undefined, b: HtmlPictureRect | null | undefined): HtmlPictureRect {
+export function rectIntersect(a: PictureRect | null | undefined, b: PictureRect | null | undefined): PictureRect {
   if (!a || !b || a.width <= 0 || a.height <= 0 || b.width <= 0 || b.height <= 0) return rectEmpty();
   const x = Math.max(a.x, b.x);
   const y = Math.max(a.y, b.y);
@@ -205,7 +205,7 @@ export function rectIntersect(a: HtmlPictureRect | null | undefined, b: HtmlPict
   return w > 0 && h > 0 ? { x, y, width: w, height: h } : rectEmpty();
 }
 
-export function rectExpand(rect: HtmlPictureRect, outset: HtmlPictureOutset | null | undefined): HtmlPictureRect {
+export function rectExpand(rect: PictureRect, outset: PictureOutset | null | undefined): PictureRect {
   if (!outset || rect.width <= 0 || rect.height <= 0) return rect;
   return {
     x: rect.x - (outset.left || 0),
@@ -215,7 +215,7 @@ export function rectExpand(rect: HtmlPictureRect, outset: HtmlPictureOutset | nu
   };
 }
 
-export function rectExpandUniform(rect: HtmlPictureRect, margin: number): HtmlPictureRect {
+export function rectExpandUniform(rect: PictureRect, margin: number): PictureRect {
   if (!(margin > 0) || rect.width <= 0 || rect.height <= 0) return rect;
   return {
     x: rect.x - margin,
@@ -225,7 +225,7 @@ export function rectExpandUniform(rect: HtmlPictureRect, margin: number): HtmlPi
   };
 }
 
-export function rectShift(rect: HtmlPictureRect, dx: number, dy: number): HtmlPictureRect {
+export function rectShift(rect: PictureRect, dx: number, dy: number): PictureRect {
   if ((dx === 0 && dy === 0) || rect.width <= 0 || rect.height <= 0) return rect;
   return { x: rect.x + dx, y: rect.y + dy, width: rect.width, height: rect.height };
 }

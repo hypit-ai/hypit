@@ -1,5 +1,5 @@
-import type { HtmlPictureBlendMode, PictureCompositorNode } from "../../gpu-compositor.js";
-import type { HtmlPictureRect } from "../../picture-space.js";
+import type { PictureBlendMode, PictureCompositorNode } from "../../gpu-compositor.js";
+import type { PictureRect } from "../../picture-space.js";
 import { BLEND_MODES } from "../animation-eval.js";
 import type { GpuRenderPassEncoder, GpuTexture } from "../webgpu-types.js";
 import { surfTarget, type GpuContext } from "./gpu-context.js";
@@ -12,7 +12,7 @@ export type Space3dSurfaceEval = {
   readonly matrix?: readonly number[];
   readonly width: number;
   readonly height: number;
-  readonly blendMode?: HtmlPictureBlendMode;
+  readonly blendMode?: PictureBlendMode;
   readonly backfaceVisible?: boolean;
 };
 
@@ -33,7 +33,7 @@ type BspPoly = {
   readonly surf: CompositorSurface;
   readonly trackOrder: number;
   readonly opacity: number;
-  readonly blendMode: HtmlPictureBlendMode;
+  readonly blendMode: PictureBlendMode;
   readonly normal: readonly [number, number, number];
   readonly d: number;
   readonly verts: readonly Vertex5[];
@@ -50,8 +50,8 @@ type BspNode = {
 const EPS = 1e-3;
 
 export function buildSpace3dViewProj(
-  ref: HtmlPictureRect,
-  targetRegion: HtmlPictureRect,
+  ref: PictureRect,
+  targetRegion: PictureRect,
   rawVp: readonly number[],
 ): Float32Array {
   const sx = ref.width / targetRegion.width;
@@ -309,7 +309,7 @@ export async function renderSpace3dNode(params: {
   readonly gpu: GpuContext;
   readonly node: Space3dNode;
   readonly ev: Space3dEvaluation | null;
-  readonly qFull: { readonly region: HtmlPictureRect; readonly width: number; readonly height: number };
+  readonly qFull: { readonly region: PictureRect; readonly width: number; readonly height: number };
   readonly nodeFmt: OffscreenSurfaceFormat;
   readonly density: number;
   readonly f: number;

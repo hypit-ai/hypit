@@ -1,4 +1,4 @@
-import type { HtmlPicturePointProjection3d } from "@hypit/picture-program";
+import type { PicturePointProjection3d } from "@hypit/picture-program";
 import {
   addExactTemporalValues,
   assertExactTemporalValue,
@@ -222,7 +222,7 @@ export type NleAnimatedTrackAssertOptions = {
 
 export type NleAnimationCompileContext = {
   readonly resolveVal?: (id: string) => NleKeyframeAnimatedTrack | undefined;
-  readonly resolveProject3d?: (track: NlePointProjection3dTrack) => HtmlPicturePointProjection3d;
+  readonly resolveProject3d?: (track: NlePointProjection3dTrack) => PicturePointProjection3d;
   readonly compDuration?: ExactTemporalValue;
 };
 
@@ -1118,7 +1118,7 @@ export type CompiledNleAnimatedTrack<V extends NleAnimatedValue = NleAnimatedVal
   readonly offset?: number | readonly number[];
   readonly min?: number;
   readonly max?: number;
-  readonly project3d?: HtmlPicturePointProjection3d;
+  readonly project3d?: PicturePointProjection3d;
 };
 
 type VecTuple = readonly number[];

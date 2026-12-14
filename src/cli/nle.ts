@@ -6,12 +6,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { projectTimelineFile } from "@hypit/project";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import {
-  HTML_AUDIO_FORMATS,
-  HTML_VIDEO_FORMATS,
+  PICTURE_AUDIO_FORMATS,
+  PICTURE_VIDEO_FORMATS,
   videoDeliveryFormatSpec,
-  type HtmlAudioFormat,
-  type HtmlDeliveryProfile,
-  type HtmlVideoFormat,
+  type PictureAudioFormat,
+  type PictureDeliveryProfile,
+  type PictureVideoFormat,
 } from "@hypit/picture-program/video";
 import type {
   NleStudioActionRequest,
@@ -232,14 +232,14 @@ function sampleRangeFrames(
   return unique;
 }
 
-const videoFormats: readonly HtmlVideoFormat[] = HTML_VIDEO_FORMATS;
-const audioFormats: readonly HtmlAudioFormat[] = HTML_AUDIO_FORMATS;
+const videoFormats: readonly PictureVideoFormat[] = PICTURE_VIDEO_FORMATS;
+const audioFormats: readonly PictureAudioFormat[] = PICTURE_AUDIO_FORMATS;
 
 function inferExportFormat(
   destination: string,
   stems: boolean,
   stillFormat: "jpg" | "png" | undefined,
-): HtmlVideoFormat | HtmlAudioFormat {
+): PictureVideoFormat | PictureAudioFormat {
   if (stems) return "wav-24";
   const lower = destination.toLowerCase();
   if (lower.endsWith(".mov")) return "mov-prores4444";
@@ -810,9 +810,9 @@ export async function nleCommand(host: LocalHostClient, action: string, options:
     const grid = options.grid === undefined ? undefined : parseGridSpec(options.grid);
     const destination = projectPath(root, options.to);
     let range: TemporalRange | undefined;
-    let profile: HtmlDeliveryProfile;
+    let profile: PictureDeliveryProfile;
     if (options.profile !== undefined) {
-      profile = await readJsonInput(options.profile) as HtmlDeliveryProfile;
+      profile = await readJsonInput(options.profile) as PictureDeliveryProfile;
       if (options.inTime !== undefined || options.outTime !== undefined) {
         const start = options.inTime === undefined
           ? { ticks: "0", timeBase: { numerator: 1, denominator: 1 } }
@@ -839,11 +839,11 @@ export async function nleCommand(host: LocalHostClient, action: string, options:
       if (bitrateKbps !== undefined && (!Number.isSafeInteger(bitrateKbps) || bitrateKbps < 32 || bitrateKbps > 512)) {
         throw new CliUsageError("nle export --bitrate must be an integer between 32 and 512 (kbps).");
       }
-      if (stems || audioFormats.includes(requestedFormat as HtmlAudioFormat)) {
+      if (stems || audioFormats.includes(requestedFormat as PictureAudioFormat)) {
         if (hasStillSampling) {
           throw new CliUsageError('nle export --at, --count, --every, and --grid require a still-image format ("png" or "jpg").');
         }
-        if (!audioFormats.includes(requestedFormat as HtmlAudioFormat)) {
+        if (!audioFormats.includes(requestedFormat as PictureAudioFormat)) {
           throw new CliUsageError(`nle export --stems requires an audio format (${audioFormats.join("|")}).`);
         }
         if (options.inTime !== undefined || options.outTime !== undefined) {
@@ -855,7 +855,7 @@ export async function nleCommand(host: LocalHostClient, action: string, options:
             : parseTimePoint(options.outTime, editRate, "--out");
           range = { start, end };
         }
-        const audioFormat = requestedFormat as HtmlAudioFormat;
+        const audioFormat = requestedFormat as PictureAudioFormat;
         const buses = options.buses === undefined
           ? undefined
           : options.buses.split(",").map(item => item.trim()).filter(Boolean);
@@ -869,10 +869,10 @@ export async function nleCommand(host: LocalHostClient, action: string, options:
               audio: { sampleRate, channels, format: audioFormat, ...(bitrateKbps === undefined ? {} : { bitrateKbps }) },
             };
       } else {
-        if (!videoFormats.includes(requestedFormat as HtmlVideoFormat)) {
+        if (!videoFormats.includes(requestedFormat as PictureVideoFormat)) {
           throw new CliUsageError(`Unknown nle export --format "${requestedFormat}". Use ${[...videoFormats, ...audioFormats].join("|")}.`);
         }
-        const videoFormat = requestedFormat as HtmlVideoFormat;
+        const videoFormat = requestedFormat as PictureVideoFormat;
         const spec = videoDeliveryFormatSpec(videoFormat);
         if (hasStillSampling && spec.kind !== "still-image") {
           throw new CliUsageError('nle export --at, --count, --every, and --grid require a still-image format ("png" or "jpg"); use --in and --out for video ranges.');

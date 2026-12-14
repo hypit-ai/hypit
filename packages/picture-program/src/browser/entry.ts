@@ -3,9 +3,9 @@ import { isOpfsUrl } from "./opfs-cache.js";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { compositorChildIds } from "../compositor-graph.js";
 import { PICTURE_MOTION_BLUR_SAMPLES } from "../gpu-compositor.js";
-import type { HtmlPictureDocument } from "../picture-program.js";
-import type { HtmlProgramState, HtmlProgramUpdate, HtmlProgramVideoSourceOverride, HtmlProgramVideoSourceState } from "../program.js";
-import type { HtmlFrameSpan } from "../types.js";
+import type { PictureDocument } from "../picture-program.js";
+import type { PictureProgramState, PictureProgramUpdate, PictureProgramVideoSourceOverride, PictureProgramVideoSourceState } from "../program.js";
+import type { PictureFrameSpan } from "../types.js";
 import type {
   PictureWorkerDeviceStateEvent,
   PictureWorkerExportRequest,
@@ -40,7 +40,7 @@ import { createWebCodecsVideoPool, type WebCodecsDecodeMode, type WebCodecsVideo
 /** Pure Dedicated Web Worker Stage 3 Picture Runtime (zero DOM globals). */
 
 type FrameSpanPair = { readonly start: number; readonly end: number };
-type VisualDocEntry = HtmlPictureDocument["entries"][number];
+type VisualDocEntry = PictureDocument["entries"][number];
 
 type WorkerVisualRuntime = RuntimeVisualEntry & {
   dispose: () => void;
@@ -69,7 +69,7 @@ type AcquiredVideoSample = {
   readonly secondarySource: VideoSourceLike | null;
   readonly blendAlpha: number;
   readonly origin: "coded" | "normalized";
-  readonly interpretation: HtmlProgramVideoSourceState["interpretation"];
+  readonly interpretation: PictureProgramVideoSourceState["interpretation"];
   readonly packedAlpha?: VideoPackedAlpha | undefined;
   readonly release?: () => void;
 };
@@ -100,13 +100,13 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as
 ) => (...fnArgs: unknown[]) => Promise<unknown>;
 
 function createPictureRuntime(input: {
-  readonly initialState: HtmlProgramState;
+  readonly initialState: PictureProgramState;
   readonly baseUrl: string;
   readonly mode?: DisplaySurfaceMode;
   readonly canvas?: OffscreenCanvas;
   readonly onDeviceState?: (event: PictureWorkerDeviceStateEvent) => void;
 }) {
-  let state: HtmlProgramState = input.initialState;
+  let state: PictureProgramState = input.initialState;
   let baseUrl = input.baseUrl;
   let entries = state.document.entries;
   let setups = state.document.setups;
@@ -502,7 +502,7 @@ function createPictureRuntime(input: {
     }
   }
 
-  function createVideo(plan: HtmlProgramVideoSourceState): WorkerVideoEntry {
+  function createVideo(plan: PictureProgramVideoSourceState): WorkerVideoEntry {
     return {
       ...plan,
       currentFrameSource: null,
@@ -605,7 +605,7 @@ function createPictureRuntime(input: {
 
   refreshVideoTemporalSpecs();
 
-  const spansOverlap = (values: readonly FrameSpanPair[], selection: readonly HtmlFrameSpan[] | undefined): boolean =>
+  const spansOverlap = (values: readonly FrameSpanPair[], selection: readonly PictureFrameSpan[] | undefined): boolean =>
     selection === undefined || values.some(left => selection.some(right => left.start < right.endFrameExclusive && right.startFrame < left.end));
 
   const imageNodes = new Map<string, ImageNodeRecord>();
@@ -681,7 +681,7 @@ function createPictureRuntime(input: {
 
   syncImageNodes();
 
-  function activate(selection: readonly HtmlFrameSpan[] | undefined): void {
+  function activate(selection: readonly PictureFrameSpan[] | undefined): void {
     for (const rec of imageNodes.values()) {
       if (!rec.started && spansOverlap(rec.spans, selection)) {
         void startImageLoad(rec);
@@ -701,7 +701,7 @@ function createPictureRuntime(input: {
 
   function syncFonts(): boolean {
     const fontSet = getFontSet();
-    const desired = new Map<string, { readonly font: HtmlPictureDocument["fonts"][number]; readonly url: string }>();
+    const desired = new Map<string, { readonly font: PictureDocument["fonts"][number]; readonly url: string }>();
     const keyParts: string[] = [];
     for (const font of state.document.fonts) {
       const url = resolveRuntimeUrl(font.url);
@@ -761,7 +761,7 @@ function createPictureRuntime(input: {
   syncFonts();
 
   function effectiveVideoRendition(entry: WorkerVideoEntry, options?: PictureWorkerPresentOptions) {
-    const override: HtmlProgramVideoSourceOverride | undefined = options?.sourceRenditions?.[entry.id];
+    const override: PictureProgramVideoSourceOverride | undefined = options?.sourceRenditions?.[entry.id];
     const rawUrl = override?.url || entry.url;
     return {
       url: rawUrl ? resolveRuntimeUrl(rawUrl) : "",
@@ -1061,7 +1061,7 @@ function createPictureRuntime(input: {
     presentExternalFrame: (source, density) => gpuDevice.presentExternalFrame(source, density),
   });
 
-  async function prepare(selection?: readonly HtmlFrameSpan[], signal?: AbortSignal): Promise<void> {
+  async function prepare(selection?: readonly PictureFrameSpan[], signal?: AbortSignal): Promise<void> {
     const firstFrame = selection?.[0]?.startFrame ?? 0;
     activate(selection);
     const pendingImages = [...imageNodes.values()]
@@ -1165,7 +1165,7 @@ function createPictureRuntime(input: {
   let installedRevision = 0;
   let activeCaptureCount = 0;
 
-  function applyProgramUpdate(update: HtmlProgramUpdate, nextBaseUrl?: string): { readonly revision: number } {
+  function applyProgramUpdate(update: PictureProgramUpdate, nextBaseUrl?: string): { readonly revision: number } {
     if (update.baseRevision !== installedRevision || !Number.isSafeInteger(update.revision) || update.revision <= installedRevision) {
       throw new Error("Picture Program update base does not match installed revision " + installedRevision + ".");
     }
@@ -1173,7 +1173,7 @@ function createPictureRuntime(input: {
     if (typeof nextBaseUrl === "string" && nextBaseUrl.length > 0) baseUrl = nextBaseUrl;
     releaseInteractiveFrame();
     clearCapturePrefetch();
-    const nodeSpans: Record<string, readonly HtmlFrameSpan[]> = { ...state.document.spans, ...update.spans.upsert };
+    const nodeSpans: Record<string, readonly PictureFrameSpan[]> = { ...state.document.spans, ...update.spans.upsert };
     for (const id of update.spans.remove) delete nodeSpans[id];
     const transfers = state.document.transfers.slice(0, update.transfers.length) as Record<string, unknown>[];
     for (const change of update.transfers.changes) {
@@ -1187,7 +1187,7 @@ function createPictureRuntime(input: {
     if (transfers.length !== update.transfers.length || Array.from(transfers).some(value => !value)) {
       throw new Error("Missing RGB transfer.");
     }
-    const typedTransfers = transfers as unknown as HtmlProgramState["document"]["transfers"];
+    const typedTransfers = transfers as unknown as PictureProgramState["document"]["transfers"];
     const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
     const fontsChanged = update.document.fonts !== undefined && !same(state.document.fonts, update.document.fonts);
 
@@ -1210,7 +1210,7 @@ function createPictureRuntime(input: {
       return { revision: installedRevision };
     }
 
-    const next: HtmlProgramState = {
+    const next: PictureProgramState = {
       ...state,
       ...update.state,
       document: { ...state.document, ...update.document, spans: nodeSpans, transfers: typedTransfers },

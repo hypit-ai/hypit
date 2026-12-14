@@ -25,9 +25,9 @@ import {
   type ExactTemporalValue,
   type RationalTemporalMapEvaluation,
 } from '@hypit/temporal/algebra';
-import type { HtmlFrameRate } from '@hypit/picture-program';
+import type { PictureFrameRate } from '@hypit/picture-program';
 export type NlePictureDemand = {
-  readonly frameRate: HtmlFrameRate;
+  readonly frameRate: PictureFrameRate;
   readonly frames: readonly number[];
   /** Optional multi-frame neighborhood required by temporal operators (e.g. motion blur, echo). */
   readonly window?: { readonly beforeFrames: number; readonly afterFrames: number };

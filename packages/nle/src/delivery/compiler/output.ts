@@ -1,4 +1,4 @@
-import type { HtmlFrameRate } from "@hypit/picture-program";
+import type { PictureFrameRate } from "@hypit/picture-program";
 import {
   addExactTemporalValues,
   compareExactTemporalValues,
@@ -15,14 +15,14 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-function assertFrameRate(value: HtmlFrameRate): void {
+function assertFrameRate(value: PictureFrameRate): void {
   assert(Number.isSafeInteger(value.numerator) && value.numerator > 0
     && Number.isSafeInteger(value.denominator) && value.denominator > 0,
   "Picture frame rate is invalid.");
 }
 
 /** Exact Programme-local position of one zero-origin output frame. */
-function framePosition(frame: number, rate: HtmlFrameRate): ExactTemporalValue {
+function framePosition(frame: number, rate: PictureFrameRate): ExactTemporalValue {
   assertFrameRate(rate);
   assert(Number.isSafeInteger(frame) && frame >= 0, "Picture frame is invalid.");
   return {
@@ -34,7 +34,7 @@ function framePosition(frame: number, rate: HtmlFrameRate): ExactTemporalValue {
 /** Close an invocation-selected Picture range and grid into exact frame observations. */
 export function pictureFramePositions(
   program: CompilationGraph,
-  rate: HtmlFrameRate,
+  rate: PictureFrameRate,
   range: TemporalRange = { start: exactTemporalZero(), end: structuredClone(program.domain.duration) },
   frames?: readonly number[],
 ): readonly ExactTemporalValue[] {

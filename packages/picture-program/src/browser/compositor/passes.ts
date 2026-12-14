@@ -1,7 +1,7 @@
 import type {
-  HtmlPictureUniformValue,
+  PictureUniformValue,
 } from "../../gpu-compositor.js";
-import type { HtmlPictureRect } from "../../picture-space.js";
+import type { PictureRect } from "../../picture-space.js";
 import { wgslCustomShaderHeader } from "../../webgpu-shaders.js";
 import type { WgslParamsLayout } from "../../wgsl-params.js";
 import {
@@ -50,20 +50,20 @@ type EvaluatorCacheEntry = {
   readonly data: unknown;
   readonly controls: unknown;
   readonly animatedParams: unknown;
-  readonly reference: HtmlPictureRect;
+  readonly reference: PictureRect;
   readonly fn: (...args: unknown[]) => unknown;
 };
 
 export type ShaderAndGradePasses = {
   getCustomPipeline(shaderIndex: number, passInputs: Readonly<Record<string, string>>, format?: OffscreenSurfaceFormat): CustomPipelineEntry;
-  packCustomParams(entry: CustomPipelineEntry, uniforms: Readonly<Record<string, HtmlPictureUniformValue>> | undefined): GpuBufferBinding;
+  packCustomParams(entry: CustomPipelineEntry, uniforms: Readonly<Record<string, PictureUniformValue>> | undefined): GpuBufferBinding;
   precompileShaders(): void;
   getEvaluator(nodeId: string, node: RuntimeCompositorNode): ((...args: unknown[]) => unknown) | null;
   runRgbTransfer(
     inputSurf: CompositorSurface,
     transferIndex: number,
     frame: number,
-    reference: HtmlPictureRect,
+    reference: PictureRect,
     override: RgbTransferOverride | null,
     outputFormat?: OffscreenSurfaceFormat,
     isLinearSpace?: boolean,
@@ -154,7 +154,7 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
 
   function packCustomParams(
     entry: CustomPipelineEntry,
-    uniforms: Readonly<Record<string, HtmlPictureUniformValue>> | undefined,
+    uniforms: Readonly<Record<string, PictureUniformValue>> | undefined,
   ): GpuBufferBinding {
     const layout = entry.layout!;
     const buf = entry.scratchBuf!;
@@ -323,7 +323,7 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     inputSurf: CompositorSurface,
     transferIndex: number,
     frame: number,
-    reference: HtmlPictureRect,
+    reference: PictureRect,
     override: RgbTransferOverride | null,
     outputFormat: OffscreenSurfaceFormat = OFFSCREEN_FORMAT,
     isLinearSpace = false,

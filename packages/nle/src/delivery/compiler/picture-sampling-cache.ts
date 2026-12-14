@@ -1,10 +1,10 @@
-import type { HtmlPictureGraphNode } from '@hypit/picture-program';
+import type { PictureGraphNode } from '@hypit/picture-program';
 import { compilationGraphChanges } from './graph-changes.js';
 import { pictureInputs } from './picture.js';
 import type { CompilationGraph } from './types.js';
 export type CachedPictureSubgraph = {
   readonly root: string;
-  readonly nodes: Readonly<Record<string, HtmlPictureGraphNode>>;
+  readonly nodes: Readonly<Record<string, PictureGraphNode>>;
 };
 type Index = {
   graph: CompilationGraph;

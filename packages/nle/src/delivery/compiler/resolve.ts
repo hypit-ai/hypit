@@ -1,23 +1,23 @@
 import { readProjectFontSource, type ProjectFileReads } from "@hypit/project";
 import type { NleCompilationCache } from "../compilation-cache.js";
 import {
-  assertHtmlCanvasVisual,
-  assertHtmlContentVisual,
-  assertHtmlPictureAnimatedParams,
-  assertHtmlPictureBlurProgram,
-  assertHtmlPictureBorderProgram,
-  assertHtmlPictureDissolveProgram,
-  assertHtmlPictureMediaMatteProgram,
-  assertHtmlPicturePathMaskProgram,
-  assertHtmlPictureReconstruction,
-  assertHtmlPictureShaderProgram,
-  assertHtmlPictureShadowProgram,
-  assertHtmlPictureSpatialProgram,
-  assertHtmlPictureTemporalProgram,
-  assertHtmlRgbTransfer,
+  assertPictureCanvasVisual,
+  assertPictureContentVisual,
+  assertPictureAnimatedParams,
+  assertPictureBlurProgram,
+  assertPictureBorderProgram,
+  assertPictureDissolveProgram,
+  assertPictureMediaMatteProgram,
+  assertPicturePathMaskProgram,
+  assertPictureReconstruction,
+  assertPictureShaderProgram,
+  assertPictureShadowProgram,
+  assertPictureSpatialProgram,
+  assertPictureTemporalProgram,
+  assertPictureRgbTransfer,
   assertPictureBuiltinEvaluatorId,
-  assertHtmlShaderVisual,
-  type HtmlLut3d,
+  assertPictureShaderVisual,
+  type PictureLut3d,
 } from "@hypit/picture-program";
 import {
   assertIdentity,
@@ -108,7 +108,7 @@ export function createNleRenderResolver(
   resolveMedia: ResolveNleMedia,
   resolveAsset: ResolveNleAsset,
   resolveTextFont: ResolveNleTextFont,
-  resolveLut: (path: string, ownerPackage?: string) => HtmlLut3d,
+  resolveLut: (path: string, ownerPackage?: string) => PictureLut3d,
   files: ProjectFileReads,
   cache?: NleCompilationCache,
   resolvePackageResource?: (packageName: string, path: string, mediaType?: string) => {
@@ -136,7 +136,7 @@ export function createNleRenderResolver(
         },
       }),
     };
-    assertHtmlRgbTransfer(rgbTransfer);
+    assertPictureRgbTransfer(rgbTransfer);
     if (effect.builtinEvaluator !== undefined) {
       assertPictureBuiltinEvaluatorId(effect.builtinEvaluator, "Picture RGB transfer builtinEvaluator");
     }
@@ -144,7 +144,7 @@ export function createNleRenderResolver(
       throw new Error(`Picture RGB transfer evaluator must be a non-empty string.`);
     }
     if (effect.animatedParams !== undefined) {
-      assertHtmlPictureAnimatedParams(effect.animatedParams, "Picture RGB transfer animatedParams");
+      assertPictureAnimatedParams(effect.animatedParams, "Picture RGB transfer animatedParams");
     }
     return {
       rgbTransfer,
@@ -176,30 +176,30 @@ export function createNleRenderResolver(
   const validatePictureEffect = (effect: NlePictureProcessEffect, ownerPackage: string, label: string) => {
     if ("rgbTransfer" in effect) return resolveRgbTransfer(effect, ownerPackage);
     if ("spatial" in effect) {
-      assertHtmlPictureSpatialProgram(effect.spatial);
+      assertPictureSpatialProgram(effect.spatial);
       return effect;
     }
     if ("shader" in effect) {
-      assertHtmlPictureShaderProgram(effect.shader);
+      assertPictureShaderProgram(effect.shader);
       assertMediaInputs(effect.mediaInputs, label);
       return effect;
     }
     if ("canvas" in effect) {
-      assertHtmlCanvasVisual(effect.canvas);
+      assertPictureCanvasVisual(effect.canvas);
       assertMediaInputs(effect.mediaInputs, label);
-      if (effect.animatedParams !== undefined) assertHtmlPictureAnimatedParams(effect.animatedParams, `${label} animatedParams`);
+      if (effect.animatedParams !== undefined) assertPictureAnimatedParams(effect.animatedParams, `${label} animatedParams`);
       return effect;
     }
     if ("temporal" in effect) {
-      assertHtmlPictureTemporalProgram(effect.temporal);
+      assertPictureTemporalProgram(effect.temporal);
       return effect;
     }
     if ("pathMask" in effect) {
-      assertHtmlPicturePathMaskProgram(effect.pathMask, `${label} pathMask`);
+      assertPicturePathMaskProgram(effect.pathMask, `${label} pathMask`);
       return effect;
     }
     if ("mediaMatte" in effect) {
-      assertHtmlPictureMediaMatteProgram(effect.mediaMatte, `${label} mediaMatte`);
+      assertPictureMediaMatteProgram(effect.mediaMatte, `${label} mediaMatte`);
       assertMediaInputs(effect.mediaInputs, label);
       if (effect.pictureInput !== undefined && (typeof effect.pictureInput !== "string" || effect.pictureInput.length === 0)) {
         throw new Error(`${label} mediaMatte pictureInput must be a non-empty string.`);
@@ -207,15 +207,15 @@ export function createNleRenderResolver(
       return effect;
     }
     if ("blur" in effect) {
-      assertHtmlPictureBlurProgram(effect.blur, `${label} blur`);
+      assertPictureBlurProgram(effect.blur, `${label} blur`);
       return effect;
     }
     if ("border" in effect) {
-      assertHtmlPictureBorderProgram(effect.border, `${label} border`);
+      assertPictureBorderProgram(effect.border, `${label} border`);
       return effect;
     }
     if ("shadow" in effect) {
-      assertHtmlPictureShadowProgram(effect.shadow, `${label} shadow`);
+      assertPictureShadowProgram(effect.shadow, `${label} shadow`);
       return effect;
     }
     throw new Error(`${label} returned an unsupported GPU picture effect.`);
@@ -274,11 +274,11 @@ export function createNleRenderResolver(
         }
         let resolvedContent = layer.content;
         if (layer.content.kind === "canvas") {
-          assertHtmlCanvasVisual(layer.content.visual);
+          assertPictureCanvasVisual(layer.content.visual);
           assertMediaInputs(layer.content.mediaInputs, label);
           assertLayerInputs(layer.content.layerInputs, layer.content.mediaInputs, layer.content.pictureInputs, label);
         } else if (layer.content.kind === "shader") {
-          assertHtmlShaderVisual(layer.content.visual);
+          assertPictureShaderVisual(layer.content.visual);
           assertMediaInputs(layer.content.mediaInputs, label);
           assertLayerInputs(layer.content.layerInputs, layer.content.mediaInputs, layer.content.pictureInputs, label);
         } else if (layer.content.kind === "media") {
@@ -300,7 +300,7 @@ export function createNleRenderResolver(
         } else {
           throw new Error(`${label} has an unsupported content kind.`);
         }
-        if (layer.spatial !== undefined) assertHtmlPictureSpatialProgram(layer.spatial);
+        if (layer.spatial !== undefined) assertPictureSpatialProgram(layer.spatial);
         if (layer.motionBlur !== undefined) assertNlePictureMotionBlur(layer.motionBlur, `${label} motionBlur`);
         const processes = layer.processes?.map((proc: NlePictureProcessEffect, pIdx: number) =>
           validatePictureEffect(proc, ownerPackage, `${label} process ${pIdx}`),
@@ -425,7 +425,7 @@ export function createNleRenderResolver(
         assertNlePictureMotionBlur(picture.motionBlur, `NLE Item ${item.id} motionBlur`);
       }
       if (picture.animatedParams !== undefined) {
-        assertHtmlPictureAnimatedParams(picture.animatedParams, `NLE Item ${item.id} animatedParams`);
+        assertPictureAnimatedParams(picture.animatedParams, `NLE Item ${item.id} animatedParams`);
       }
       assertMediaInputs(picture.mediaInputs, `NLE Item ${item.id}`);
       if (
@@ -443,7 +443,7 @@ export function createNleRenderResolver(
         rendered.set(item.id, resolvedPicture);
         return resolvedPicture;
       }
-      assertHtmlContentVisual(picture.visual);
+      assertPictureContentVisual(picture.visual);
       rendered.set(item.id, picture);
       return picture;
     },
@@ -484,32 +484,32 @@ export function createNleRenderResolver(
             },
           );
           if ("spatial" in rendered) {
-            assertHtmlPictureSpatialProgram(rendered.spatial);
+            assertPictureSpatialProgram(rendered.spatial);
             return rendered;
           }
           if ("shader" in rendered) {
-            assertHtmlPictureShaderProgram(rendered.shader);
+            assertPictureShaderProgram(rendered.shader);
             assertMediaInputs(rendered.mediaInputs, `Process ${process.id}`);
             return rendered;
           }
           if ("canvas" in rendered) {
-            assertHtmlCanvasVisual(rendered.canvas);
+            assertPictureCanvasVisual(rendered.canvas);
             assertMediaInputs(rendered.mediaInputs, `Process ${process.id}`);
             if (rendered.animatedParams !== undefined) {
-              assertHtmlPictureAnimatedParams(rendered.animatedParams, `Process ${process.id} animatedParams`);
+              assertPictureAnimatedParams(rendered.animatedParams, `Process ${process.id} animatedParams`);
             }
             return rendered;
           }
           if ("temporal" in rendered) {
-            assertHtmlPictureTemporalProgram(rendered.temporal);
+            assertPictureTemporalProgram(rendered.temporal);
             return rendered;
           }
           if ("pathMask" in rendered) {
-            assertHtmlPicturePathMaskProgram(rendered.pathMask, `Process ${process.id} pathMask`);
+            assertPicturePathMaskProgram(rendered.pathMask, `Process ${process.id} pathMask`);
             return rendered;
           }
           if ("mediaMatte" in rendered) {
-            assertHtmlPictureMediaMatteProgram(rendered.mediaMatte, `Process ${process.id} mediaMatte`);
+            assertPictureMediaMatteProgram(rendered.mediaMatte, `Process ${process.id} mediaMatte`);
             assertMediaInputs(rendered.mediaInputs, `Process ${process.id}`);
             if (rendered.pictureInput !== undefined && (typeof rendered.pictureInput !== "string" || rendered.pictureInput.length === 0)) {
               throw new Error(`Process ${process.id} mediaMatte pictureInput must be a non-empty string.`);
@@ -517,15 +517,15 @@ export function createNleRenderResolver(
             return rendered;
           }
           if ("blur" in rendered) {
-            assertHtmlPictureBlurProgram(rendered.blur, `Process ${process.id} blur`);
+            assertPictureBlurProgram(rendered.blur, `Process ${process.id} blur`);
             return rendered;
           }
           if ("border" in rendered) {
-            assertHtmlPictureBorderProgram(rendered.border, `Process ${process.id} border`);
+            assertPictureBorderProgram(rendered.border, `Process ${process.id} border`);
             return rendered;
           }
           if ("shadow" in rendered) {
-            assertHtmlPictureShadowProgram(rendered.shadow, `Process ${process.id} shadow`);
+            assertPictureShadowProgram(rendered.shadow, `Process ${process.id} shadow`);
             return rendered;
           }
           if ("rgbTransfer" in rendered) return rendered;
@@ -597,20 +597,20 @@ export function createNleRenderResolver(
           }),
         });
         if ("shader" in effect) {
-          assertHtmlPictureShaderProgram(effect.shader);
+          assertPictureShaderProgram(effect.shader);
           assertMediaInputs(effect.mediaInputs, `Transition ${value.id}`);
           return effect;
         }
         if ("canvas" in effect) {
-          assertHtmlCanvasVisual(effect.canvas);
+          assertPictureCanvasVisual(effect.canvas);
           assertMediaInputs(effect.mediaInputs, `Transition ${value.id}`);
           if (effect.animatedParams !== undefined) {
-            assertHtmlPictureAnimatedParams(effect.animatedParams, `Transition ${value.id} animatedParams`);
+            assertPictureAnimatedParams(effect.animatedParams, `Transition ${value.id} animatedParams`);
           }
           return effect;
         }
         if ("dissolve" in effect) {
-          assertHtmlPictureDissolveProgram(effect.dissolve, `Transition ${value.id} dissolve`);
+          assertPictureDissolveProgram(effect.dissolve, `Transition ${value.id} dissolve`);
           assertMediaInputs(effect.mediaInputs, `Transition ${value.id}`);
           return effect;
         }
@@ -620,7 +620,7 @@ export function createNleRenderResolver(
     resolvePictureReconstruction(value: NlePictureReconstruction,
       context: NlePictureReconstructionContext) {
       const output = pictureReconstruction(value.using, "Picture Reconstruction").render(value, context);
-      assertHtmlPictureReconstruction(output);
+      assertPictureReconstruction(output);
       return output;
     },
   };

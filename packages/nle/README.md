@@ -9,7 +9,7 @@ Internal workspace package owning NLE final composition (`timeline.svml`), exact
 ## Picture timing and shutter
 
 The [delivery compiler](src/delivery/compiler/compile-picture.ts) composes each use's source and control clocks
-through nested Compositions into exact piecewise [`HtmlTimeMap`](../picture-program/src/time-map.ts) programs
+through nested Compositions into exact piecewise [`PictureTimeMap`](../picture-program/src/time-map.ts) programs
 and carries each authored shutter angle as an exact frame ratio (`angle / 360`). The WebGPU compositor evaluates
 those maps directly in exact rational arithmetic at any subframe or echo sample without per-frame clock tables
 or quality-coupled precomputation. The [SVML specification](SVML.md) defines the authored shutter and which

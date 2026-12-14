@@ -9,22 +9,22 @@ import {
   isIdentityMat4,
   programTemporalMode,
   rectContains,
-  type HtmlFrameSpan,
-  type HtmlProgram,
-  type HtmlRasterRequest,
-  type HtmlVideoSource,
+  type PictureFrameSpan,
+  type PictureProgram,
+  type PictureRasterRequest,
+  type PictureVideoSource,
   type PictureCompositorNode,
   type PictureOutputColorimetry,
 } from "@hypit/picture-program";
 import {
   videoDeliveryFormatSpec,
-  type HtmlRenderSegmentArtifact,
-  type HtmlRenderSegmentStore,
-  type HtmlVideoDeliveryCacheHint,
-  type HtmlVideoFormat,
+  type PictureRenderSegmentArtifact,
+  type PictureRenderSegmentStore,
+  type PictureVideoDeliveryCacheHint,
+  type PictureVideoFormat,
 } from "@hypit/picture-program/video";
 import { localVideoFrameOrdinal } from "./media/index.js";
-import type { HtmlSourceFrameIndexReader } from "./types.js";
+import type { PictureSourceFrameIndexReader } from "./types.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -34,7 +34,7 @@ export type DeliveryExecutionSegment =
       readonly startFrame: number;
       readonly endFrameExclusive: number;
       readonly signature: string;
-      readonly artifact: HtmlRenderSegmentArtifact;
+      readonly artifact: PictureRenderSegmentArtifact;
     }
   | {
       readonly kind: "passthrough-copy";
@@ -61,7 +61,7 @@ export type DeliveryExecutionSegment =
     };
 
 export type DeliveryExecutionPlan = {
-  readonly range: HtmlFrameSpan;
+  readonly range: PictureFrameSpan;
   readonly segments: readonly DeliveryExecutionSegment[];
   readonly cachedFrames: number;
   readonly passthroughFrames: number;
@@ -72,19 +72,19 @@ export type DeliveryExecutionPlan = {
 };
 
 export type PlanDeliveryExecutionInput = {
-  readonly program: HtmlProgram;
-  readonly range: HtmlFrameSpan;
-  readonly quality: HtmlRasterRequest["quality"];
-  readonly format: HtmlVideoFormat;
+  readonly program: PictureProgram;
+  readonly range: PictureFrameSpan;
+  readonly quality: PictureRasterRequest["quality"];
+  readonly format: PictureVideoFormat;
   readonly alpha: "opaque" | "straight";
   /** Allow stream-copy passthrough and cached MP4 segment reuse (true for opaque WebCodecs MP4). */
   readonly allowEncodedReuse?: boolean;
   readonly smartRender?: boolean;
-  readonly segmentStore?: HtmlRenderSegmentStore;
-  readonly cache?: HtmlVideoDeliveryCacheHint;
+  readonly segmentStore?: PictureRenderSegmentStore;
+  readonly cache?: PictureVideoDeliveryCacheHint;
   /** Materialize `client-opfs` cached segments onto host disk via on-demand upload (defaults to true for Host delivery; false for client-side local muxing). */
   readonly materializeClientOpfs?: boolean;
-  readonly indexVideoFrames?: HtmlSourceFrameIndexReader;
+  readonly indexVideoFrames?: PictureSourceFrameIndexReader;
   readonly ffprobePath?: string;
   readonly signal?: AbortSignal;
 };
@@ -98,12 +98,12 @@ function escapeConcatPath(filePath: string): string {
   return filePath.replaceAll("'", "'\\''");
 }
 
-function spansOverlapRange(spans: readonly HtmlFrameSpan[] | undefined, startFrame: number, endFrameExclusive: number): boolean {
+function spansOverlapRange(spans: readonly PictureFrameSpan[] | undefined, startFrame: number, endFrameExclusive: number): boolean {
   if (spans === undefined || spans.length === 0) return false;
   return spans.some(span => span.startFrame < endFrameExclusive && span.endFrameExclusive > startFrame);
 }
 
-function spansCoverRange(spans: readonly HtmlFrameSpan[] | undefined, startFrame: number, endFrameExclusive: number): boolean {
+function spansCoverRange(spans: readonly PictureFrameSpan[] | undefined, startFrame: number, endFrameExclusive: number): boolean {
   if (spans === undefined || spans.length === 0) return false;
   let cursor = startFrame;
   for (const span of spans) {
@@ -116,10 +116,10 @@ function spansCoverRange(spans: readonly HtmlFrameSpan[] | undefined, startFrame
 }
 
 function findSoleUnmodifiedVideoSource(
-  program: HtmlProgram,
+  program: PictureProgram,
   startFrame: number,
   endFrameExclusive: number,
-): HtmlVideoSource | undefined {
+): PictureVideoSource | undefined {
   const { compositor, spans } = program.document;
   if ((program.document.workingSpace?.colorSpace ?? compositor.workingSpace?.colorSpace) === "linear-srgb") {
     return undefined;
@@ -328,8 +328,8 @@ async function probeH264PassthroughSource(
 }
 
 async function tryPlanFullPassthrough(input: {
-  readonly program: HtmlProgram;
-  readonly range: HtmlFrameSpan;
+  readonly program: PictureProgram;
+  readonly range: PictureFrameSpan;
   readonly ffprobePath: string;
   readonly signal?: AbortSignal;
 }): Promise<readonly Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>[] | undefined> {
@@ -347,7 +347,7 @@ async function tryPlanFullPassthrough(input: {
     }
   }
   const sorted = [...boundaries].sort((a, b) => a - b);
-  const rawSpans: { startFrame: number; endFrameExclusive: number; source: HtmlVideoSource }[] = [];
+  const rawSpans: { startFrame: number; endFrameExclusive: number; source: PictureVideoSource }[] = [];
   for (let i = 0; i + 1 < sorted.length; i += 1) {
     const s = sorted[i]!;
     const e = sorted[i + 1]!;
@@ -505,16 +505,16 @@ export async function extractPassthroughMp4Segment(input: {
  * Split a parallelizable GPU span into `workerCount` contiguous GOP-aligned sub-ranges for concurrent export.
  */
 export function splitParallelChunks(
-  span: HtmlFrameSpan,
+  span: PictureFrameSpan,
   fps: number,
   workerCount: number,
-): readonly HtmlFrameSpan[] {
+): readonly PictureFrameSpan[] {
   const total = span.endFrameExclusive - span.startFrame;
   const count = Math.max(1, Math.min(workerCount, total));
   if (count <= 1) return [span];
   const gop = Math.max(1, Math.round(fps * 2));
   const targetChunk = total / count;
-  const chunks: HtmlFrameSpan[] = [];
+  const chunks: PictureFrameSpan[] = [];
   let cursor = span.startFrame;
   for (let i = 0; i < count; i += 1) {
     if (i === count - 1) {
@@ -540,7 +540,7 @@ export type WorkStealingLaneRange = {
 };
 
 export type WorkStealingLanePlan = {
-  readonly chunks: readonly HtmlFrameSpan[];
+  readonly chunks: readonly PictureFrameSpan[];
   readonly lanes: readonly WorkStealingLaneRange[];
 };
 
@@ -555,7 +555,7 @@ export type WorkStealingLanePlan = {
  *     fine-grained work stealing on uneven timelines.
  */
 export function planWorkStealingGopLanes(
-  span: HtmlFrameSpan,
+  span: PictureFrameSpan,
   fps: number,
   workerCount: number,
 ): WorkStealingLanePlan {
@@ -576,7 +576,7 @@ export function planWorkStealingGopLanes(
   const trailingFrames = total - fullGops * gop;
   const totalGops = trailingFrames > Math.floor(gop / 2) ? fullGops + 1 : fullGops;
   const activeLanes = Math.max(1, Math.min(count, totalGops));
-  const chunks: HtmlFrameSpan[] = [];
+  const chunks: PictureFrameSpan[] = [];
   const lanes: WorkStealingLaneRange[] = [];
 
   for (let w = 0; w < activeLanes; w += 1) {
@@ -606,10 +606,10 @@ export function planWorkStealingGopLanes(
  * for concurrent export.
  */
 export function splitWorkStealingGopChunks(
-  span: HtmlFrameSpan,
+  span: PictureFrameSpan,
   fps: number,
   workerCount: number,
-): readonly HtmlFrameSpan[] {
+): readonly PictureFrameSpan[] {
   return planWorkStealingGopLanes(span, fps, workerCount).chunks;
 }
 
@@ -666,7 +666,7 @@ export async function concatBinaryFiles(
  * via FFmpeg's concat demuxer (`-c:v copy`, zero re-encoding), optionally muxing audio in the same pass.
  */
 export async function concatMediaSegmentsLosslessly(input: {
-  readonly format: HtmlVideoFormat;
+  readonly format: PictureVideoFormat;
   readonly segmentPaths: readonly string[];
   readonly destination: string;
   readonly ffmpegPath: string;

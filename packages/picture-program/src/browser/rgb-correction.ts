@@ -1,11 +1,11 @@
 import { createOklabMath, oklabHueSamples, oklabLightnessSamples } from "../oklab.js";
-import { htmlRgbCurveNames, htmlRgbCurveSamples, type HtmlRgbCorrection } from "../rgb-transfer.js";
+import { pictureRgbCurveNames, pictureRgbCurveSamples, type PictureRgbCorrection } from "../rgb-transfer.js";
 import { GPU_TEXTURE_USAGE, type GpuDevice, type GpuTexture, type GpuTextureFormat, type GpuTextureView } from "./webgpu-types.js";
 
 const FULL_TURN = Math.PI * 2;
 const { decodeSigned, toOklab, getSaturationBoundary } = createOklabMath(oklabHueSamples, oklabLightnessSamples);
 
-export type PreparedCorrection = HtmlRgbCorrection & {
+export type PreparedCorrection = PictureRgbCorrection & {
   readonly packedRanges: Float32Array;
   readonly rangeCount: number;
   readonly useChannelCurves: boolean;
@@ -31,9 +31,9 @@ export type CorrectionTextureResolver = {
   dispose(): void;
 };
 
-const preparedCorrections = new WeakMap<HtmlRgbCorrection, PreparedCorrection>();
+const preparedCorrections = new WeakMap<PictureRgbCorrection, PreparedCorrection>();
 
-export function prepareCorrection(correction: HtmlRgbCorrection | undefined): PreparedCorrection | undefined {
+export function prepareCorrection(correction: PictureRgbCorrection | undefined): PreparedCorrection | undefined {
   if (!correction) return undefined;
   const cached = preparedCorrections.get(correction);
   if (cached) return cached;
@@ -127,13 +127,13 @@ export function createCorrectionTextures(
     }
     let rowsEntry = rowsCache.get(correction);
     if (!rowsEntry) {
-      const rows = new Float32Array(htmlRgbCurveNames.length * htmlRgbCurveSamples);
-      for (let index = 0; index < htmlRgbCurveNames.length; index++) {
-        const name = htmlRgbCurveNames[index]!;
+      const rows = new Float32Array(pictureRgbCurveNames.length * pictureRgbCurveSamples);
+      for (let index = 0; index < pictureRgbCurveNames.length; index++) {
+        const name = pictureRgbCurveNames[index]!;
         const row = correction.curves[name];
-        if (row) rows.set(row, index * htmlRgbCurveSamples);
+        if (row) rows.set(row, index * pictureRgbCurveSamples);
       }
-      rowsEntry = makeTex(htmlRgbCurveSamples, htmlRgbCurveNames.length, "r32float", rows, htmlRgbCurveSamples * 4);
+      rowsEntry = makeTex(pictureRgbCurveSamples, pictureRgbCurveNames.length, "r32float", rows, pictureRgbCurveSamples * 4);
       touchEntry(rowsCache, correction, rowsEntry);
     } else {
       touchEntry(rowsCache, correction, rowsEntry);

@@ -1,5 +1,5 @@
 import type {
-  HtmlProgramUpdate,
+  PictureProgramUpdate,
   PictureNodeOverride,
   PictureWorkerDeviceStateEvent,
   PictureWorkerPresentOptions,
@@ -37,7 +37,7 @@ export type ProgrammeWorkerHost = {
 /**
  * Main-thread controller driving a Stage 3 Dedicated Web Worker bound to an
  * OffscreenCanvas transferred from Studio's preview stage. Shares the exact
- * `PictureWorkerRpcRequest` / `HtmlProgramState` / `HtmlProgramUpdate` protocol
+ * `PictureWorkerRpcRequest` / `PictureProgramState` / `PictureProgramUpdate` protocol
  * with headless Chromium render workers (zero `<iframe>`, zero `index.html`).
  */
 export function createProgrammeWorkerHost(input: {
@@ -470,7 +470,7 @@ export function createProgrammeWorkerHost(input: {
     }
     const next = await response.json() as {
       readonly generation: string;
-      readonly update: HtmlProgramUpdate;
+      readonly update: PictureProgramUpdate;
       readonly presentation: NleStudioProgrammePresentation;
     };
     signal.throwIfAborted();

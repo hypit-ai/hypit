@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProjectMediaRemuxExecutor, ProjectMediaRemuxRequest } from "@hypit/media/asset/service";
-import type { HtmlRenderSegmentStore, HtmlVideoHardwareProfile } from "@hypit/picture-program/video";
+import type { PictureRenderSegmentStore, PictureVideoHardwareProfile } from "@hypit/picture-program/video";
 import { localChromiumPictureBackend } from "./chromium/index.js";
 import type { GpuRendererInfo, HostMediaProfile, RenderClientProfile } from "./hardware.js";
 import { HostCpuGate, RenderClientGpuGate } from "./hardware-gate.js";
@@ -26,7 +26,7 @@ import {
 import { LocalRenderSegmentStore } from "./segment-store.js";
 import { createRenderStageRegistry, type RenderStageRegistry } from "./server.js";
 import type { PictureWorkerBackend } from "./types.js";
-import { createLocalHtmlVideoExecutor, type LocalHtmlVideoExecutorHandle } from "./video/index.js";
+import { createLocalPictureVideoExecutor, type LocalPictureVideoExecutorHandle } from "./video/index.js";
 import { LocalWarmRenderWorker } from "./warm-worker.js";
 
 export type LocalRenderRuntimeOptions = LocalMediaToolchainOptions & {
@@ -76,8 +76,8 @@ export class LocalRenderRuntime {
   readonly audio: AudioExecutor;
   readonly muxer: ContainerMuxer;
   readonly picture: PictureExecutor;
-  readonly video: LocalHtmlVideoExecutorHandle;
-  readonly segmentStore: HtmlRenderSegmentStore | undefined;
+  readonly video: LocalPictureVideoExecutorHandle;
+  readonly segmentStore: PictureRenderSegmentStore | undefined;
   readonly mediaProxyCacheRoot: string | undefined;
   readonly picturePreviewCacheRoot: string | undefined;
   readonly remuxCacheRoot: string | undefined;
@@ -234,7 +234,7 @@ export class LocalRenderRuntime {
       onGpuObserved: recordObservedGpu,
     });
 
-    this.video = createLocalHtmlVideoExecutor({
+    this.video = createLocalPictureVideoExecutor({
       media: this.media,
       audio: this.audio,
       muxer: this.muxer,
@@ -262,7 +262,7 @@ export class LocalRenderRuntime {
     return this.picture.clientProfile();
   }
 
-  async hardwareProfile(): Promise<HtmlVideoHardwareProfile> {
+  async hardwareProfile(): Promise<PictureVideoHardwareProfile> {
     const host = await this.media.hostProfile();
     return buildHardwareProfile(host, this.picture.clientProfile());
   }

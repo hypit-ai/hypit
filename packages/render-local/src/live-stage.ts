@@ -1,24 +1,24 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HtmlProgramMaterializer, type HtmlProgram, type HtmlProgramState } from "@hypit/picture-program";
-import { stageHtmlProgram } from "./stage.js";
-import { serveHtmlProgram } from "./server.js";
-import type { LocalHtmlRenderOptions } from "./types.js";
+import { PictureProgramMaterializer, type PictureProgram, type PictureProgramState } from "@hypit/picture-program";
+import { stagePictureProgram } from "./stage.js";
+import { servePictureProgram } from "./server.js";
+import type { LocalPictureRenderOptions } from "./types.js";
 
 /**
  * Reusable live resource origin for headless Dedicated Web Worker frame capture,
  * still delivery, and heavy-segment rendering. Serves Tier A ISO-BMFF video files
  * directly via HTTP Range alongside in-memory Programme state and Worker runtime.
  */
-export async function openLiveStage(program: HtmlProgram, options: LocalHtmlRenderOptions) {
+export async function openLiveStage(program: PictureProgram, options: LocalPictureRenderOptions) {
   const directory = await mkdtemp(join(tmpdir(), "hypit-stage-"));
   const resources = new Map<string, string>();
-  const materializer = new HtmlProgramMaterializer();
-  let currentState: HtmlProgramState | undefined;
+  const materializer = new PictureProgramMaterializer();
+  let currentState: PictureProgramState | undefined;
 
-  const prepare = async (next: HtmlProgram, signal?: AbortSignal) => {
-    const files = await stageHtmlProgram(
+  const prepare = async (next: PictureProgram, signal?: AbortSignal) => {
+    const files = await stagePictureProgram(
       next,
       directory,
       undefined,
@@ -37,7 +37,7 @@ export async function openLiveStage(program: HtmlProgram, options: LocalHtmlRend
     return files;
   };
 
-  let server: Awaited<ReturnType<typeof serveHtmlProgram>> | undefined;
+  let server: Awaited<ReturnType<typeof servePictureProgram>> | undefined;
   const close = async () => {
     try {
       await server?.close();
@@ -47,7 +47,7 @@ export async function openLiveStage(program: HtmlProgram, options: LocalHtmlRend
   };
   try {
     const files = await prepare(program, options.signal);
-    server = await serveHtmlProgram(directory, {
+    server = await servePictureProgram(directory, {
       getState: () => currentState!,
       referencedArtifacts: resources,
       ...(options.stageRegistry === undefined ? {} : { stageRegistry: options.stageRegistry }),
@@ -57,7 +57,7 @@ export async function openLiveStage(program: HtmlProgram, options: LocalHtmlRend
       url: server.url,
       registerExportStream: server.registerExportStream,
       registerStillStream: server.registerStillStream,
-      update: (next: HtmlProgram, signal?: AbortSignal) => prepare(next, signal),
+      update: (next: PictureProgram, signal?: AbortSignal) => prepare(next, signal),
       close,
     };
   } catch (error) {

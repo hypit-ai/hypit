@@ -1,10 +1,10 @@
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type { PictureBuiltinEvaluatorId } from "../gpu-compositor.js";
-import type { HtmlPictureRect } from "../picture-space.js";
+import type { PictureRect } from "../picture-space.js";
 import { mat4Identity, mat4Multiply, type Mat4 } from "../space-math.js";
 
 export type BuiltinEvaluatorContext = {
-  readonly reference: Readonly<HtmlPictureRect>;
+  readonly reference: Readonly<PictureRect>;
   readonly frameRate: number;
   resource(id: string): string | undefined;
   param<T = unknown>(name: string, frame?: number, fallback?: T): T;

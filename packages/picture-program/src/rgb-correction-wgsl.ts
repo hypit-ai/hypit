@@ -1,7 +1,7 @@
 import { oklabHueSamples as hueSamples, oklabLightnessSamples as lightnessSamples } from "./oklab.js";
-import { htmlRgbCurveNames, htmlRgbCurveSamples } from "./rgb-transfer.js";
+import { pictureRgbCurveNames, pictureRgbCurveSamples } from "./rgb-transfer.js";
 
-const shaderRows = htmlRgbCurveNames.map((name, index) => `const ROW_${name}: i32 = ${index};`).join("\n");
+const shaderRows = pictureRgbCurveNames.map((name, index) => `const ROW_${name}: i32 = ${index};`).join("\n");
 
 export const rgbCorrectionWgsl = `
 ${shaderRows}
@@ -41,9 +41,9 @@ fn corrToLinearSrgb(lab: vec3<f32>) -> vec3<f32> {
 }
 
 fn correctionAt(row: i32, x: f32) -> f32 {
-  let sampleAt = clamp(x, 0.0, 1.0) * ${htmlRgbCurveSamples - 1}.0;
+  let sampleAt = clamp(x, 0.0, 1.0) * ${pictureRgbCurveSamples - 1}.0;
   let i = i32(sampleAt);
-  let iNext = min(i + 1, ${htmlRgbCurveSamples - 1});
+  let iNext = min(i + 1, ${pictureRgbCurveSamples - 1});
   return mix(
     textureLoad(correctionRows, vec2<i32>(i, row), 0).r,
     textureLoad(correctionRows, vec2<i32>(iNext, row), 0).r,

@@ -1,8 +1,8 @@
 import {
-  htmlVisualDependencyUrl,
-  type HtmlPictureAnimatedTrack,
-  type HtmlPictureReconstruction,
-  type HtmlVisualDependency,
+  pictureVisualDependencyUrl,
+  type PictureAnimatedTrack,
+  type PictureReconstruction,
+  type PictureVisualDependency,
 } from "@hypit/picture-program";
 import type { AudioAutomationTrack } from "@hypit/picture-program/audio";
 import {
@@ -120,7 +120,7 @@ export type SdkAnimatedContext = {
   /** True when `path` has an explicit `<animate>` track. */
   readonly has: (path: string) => boolean;
   /** Return selected (or all) compiled `<animate>` tracks for `@hypit/picture-program`. */
-  readonly compilePictureParams: (paths?: readonly string[]) => Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+  readonly compilePictureParams: (paths?: readonly string[]) => Readonly<Record<string, PictureAnimatedTrack>>;
   /** Conservative `[min, max]` bounds of a numeric property (including cubic-bezier overshoot), falling back to `base`. */
   readonly numberBounds: (path: string, base: number) => { readonly min: number; readonly max: number };
   /** Conservative `[min, max]` bounds for both components of a `vec2` property (supporting whole `vec2` or `.0`/`.1` tracks). */
@@ -239,9 +239,9 @@ function createSdkAnimatedContextFromCompiled(
   const keys = Object.keys(tracks).filter(key => tracks[key] !== undefined);
   const any = keys.length > 0;
   const has = (path: string): boolean => tracks[path] !== undefined;
-  const compilePictureParams = (paths?: readonly string[]): Readonly<Record<string, HtmlPictureAnimatedTrack>> => {
+  const compilePictureParams = (paths?: readonly string[]): Readonly<Record<string, PictureAnimatedTrack>> => {
     const selected = paths ?? keys;
-    const result: Record<string, HtmlPictureAnimatedTrack> = {};
+    const result: Record<string, PictureAnimatedTrack> = {};
     for (const path of selected) {
       const track = tracks[path];
       if (track === undefined) continue;
@@ -325,13 +325,13 @@ export type SdkDuration = number | ExactTemporalValue;
 
 export type SdkPackageAssetHandle = {
   readonly url: string;
-  readonly dependency: HtmlVisualDependency;
+  readonly dependency: PictureVisualDependency;
 };
 
 export type SdkClientModuleHandle = SdkPackageAssetHandle & {
-  /** Ready-to-use `HtmlCanvasVisual.prepare` body importing this component's bundled ESM `client.mjs` (and running optional `export async function prepare(data, context)`). */
+  /** Ready-to-use `PictureCanvasVisual.prepare` body importing this component's bundled ESM `client.mjs` (and running optional `export async function prepare(data, context)`). */
   readonly prepare: string;
-  /** Ready-to-use `HtmlCanvasVisual.setup` body calling the module's exported setup function (default `"default"`). */
+  /** Ready-to-use `PictureCanvasVisual.setup` body calling the module's exported setup function (default `"default"`). */
   readonly setup: string;
 };
 
@@ -727,12 +727,12 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
               const resolved = input.resources.resolvePackageResource(path, options?.mediaType);
               assetCounter += 1;
               const id = options?.id ?? sanitizeDependencyId(path, `asset_${assetCounter}`);
-              const dependency: HtmlVisualDependency = {
+              const dependency: PictureVisualDependency = {
                 id,
                 kind: "data",
                 resource: { address: resolved.address, mediaType: resolved.mediaType },
               };
-              return { url: htmlVisualDependencyUrl(id), dependency };
+              return { url: pictureVisualDependencyUrl(id), dependency };
             };
             const clientModule: SdkComponentRenderContext<S>["clientModule"] = (options) => {
               const asset = packageAsset("client.mjs", {
@@ -1194,7 +1194,7 @@ function mergeHypitPackages(
 
 export function definePictureReconstruction(spec: {
   readonly id: string;
-  readonly kind: HtmlPictureReconstruction["kind"];
+  readonly kind: PictureReconstruction["kind"];
 }): HypitSdkDescriptor {
   return {
     hypitSdkKind: "reconstruction",

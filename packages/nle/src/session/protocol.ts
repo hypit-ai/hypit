@@ -14,7 +14,7 @@ import type {
   NleTransitionInspectorScene,
 } from "../surface/index.js";
 import type { PictureNodeOverride } from "@hypit/picture-program";
-import type { HtmlDeliveryProfile, HtmlVideoCapabilities, HtmlVideoExecutionProgress, HtmlVideoExecutionReport, HtmlVideoRenderer } from "@hypit/picture-program/video";
+import type { PictureDeliveryProfile, PictureVideoCapabilities, PictureVideoExecutionProgress, PictureVideoExecutionReport, PictureVideoRenderer } from "@hypit/picture-program/video";
 import type { MediaRational, PicturePreviewRate, VideoPackedAlpha, VideoPictureInterpretation, VideoRenditionTransport } from "@hypit/media";
 import type {
   NleCanvas,
@@ -182,7 +182,7 @@ export type NleStudioProgrammeSourceRendition = {
 
 export type NleStudioProgrammeStateResponse = {
   readonly generation: string;
-  readonly state: import("@hypit/picture-program").HtmlProgramState;
+  readonly state: import("@hypit/picture-program").PictureProgramState;
   readonly presentation: NleStudioProgrammePresentation;
 };
 
@@ -332,7 +332,7 @@ export type NleStudioDeliveryProjection =
       readonly height: number;
       readonly hasProgramme: boolean;
       readonly compositions: readonly NleStudioDeliveryComposition[];
-    } & HtmlVideoCapabilities)
+    } & PictureVideoCapabilities)
   | { readonly state: "unavailable" };
 
 export type NleStudioClipboardProjection = {
@@ -757,15 +757,15 @@ export type NleStudioActionRequest = {
   readonly kind: "delivery";
   readonly expectedProjectRevision: number;
   readonly destination: string;
-  readonly profile: HtmlDeliveryProfile;
+  readonly profile: PictureDeliveryProfile;
   readonly composition?: string;
   readonly range?: TemporalRange;
-  readonly renderer?: HtmlVideoRenderer;
+  readonly renderer?: PictureVideoRenderer;
   readonly overwrite?: boolean;
 };
 
 export type NleStudioActionKind = NleStudioActionRequest["kind"];
-type NleStudioDeliveryProgress = { readonly phase: "prepare" } | HtmlVideoExecutionProgress;
+type NleStudioDeliveryProgress = { readonly phase: "prepare" } | PictureVideoExecutionProgress;
 export type NleStudioDeliveryOutputEntry = {
   readonly path: string;
   readonly resource: string;
@@ -786,7 +786,7 @@ export type NleStudioDeliveryActionObservation = { readonly handle: string; read
   | { readonly state: "complete"; readonly result: {
     readonly resource: string;
     readonly mediaType: string;
-    readonly execution: HtmlVideoExecutionReport;
+    readonly execution: PictureVideoExecutionReport;
     readonly stems?: readonly {
       readonly bus: string;
       readonly name: string;

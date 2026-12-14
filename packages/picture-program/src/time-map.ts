@@ -18,7 +18,7 @@ import {
 } from "@hypit/temporal/algebra";
 
 /** One compiled stage of a continuous programme-to-target time relation. */
-export type HtmlTimeMapStage = {
+export type PictureTimeMapStage = {
   /** Optional signed offset added to the incoming time before matching `pieces`. */
   readonly shift?: ExactTemporalValue;
   readonly pieces: readonly TemporalMapPiece[];
@@ -27,9 +27,9 @@ export type HtmlTimeMapStage = {
 };
 
 /** Closed, piecewise-exact continuous time map embedded in Picture Programme IR. */
-export type HtmlTimeMap =
+export type PictureTimeMap =
   | { readonly constant: ExactTemporalValue }
-  | { readonly stages: readonly HtmlTimeMapStage[] };
+  | { readonly stages: readonly PictureTimeMapStage[] };
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -70,7 +70,7 @@ function assertPiece(piece: TemporalMapPiece, previousEnd: Rational | undefined,
   return end;
 }
 
-export function assertHtmlTimeMap(value: HtmlTimeMap, label = "HtmlTimeMap"): void {
+export function assertPictureTimeMap(value: PictureTimeMap, label = "PictureTimeMap"): void {
   assert(value !== null && typeof value === "object", `${label} must be an object.`);
   if ("constant" in value) {
     assertExactTemporalValue(value.constant, `${label}.constant`);
@@ -174,8 +174,8 @@ function quantizePosterizeRational(
 }
 
 /** Exact rational sided evaluation matching `@hypit/temporal/algebra`. */
-export function evaluateHtmlTimeMap(
-  map: HtmlTimeMap,
+export function evaluatePictureTimeMap(
+  map: PictureTimeMap,
   targetAt: Rational,
   side: TemporalMapSide = "after",
 ): RationalTemporalMapEvaluation | undefined {
@@ -220,12 +220,12 @@ function rationalPairKey(value: Rational): readonly [string, string] {
 }
 
 /**
- * Frame-rate-independent analytic classification of an `HtmlTimeMap` over `[start, end)`.
+ * Frame-rate-independent analytic classification of an `PictureTimeMap` over `[start, end)`.
  * Single unwrapped affine paths collapse to exact `(rate, intercept)` (or `const` when `rate === 0`).
  * Piecewise jumps, wraps, and cubics retain their exact stage representation so sub-frame trajectories stay distinct.
  */
-export function analyzeHtmlTimeMapRange(
-  map: HtmlTimeMap,
+export function analyzePictureTimeMapRange(
+  map: PictureTimeMap,
   start: Rational,
   end: Rational,
 ): { readonly constant: boolean; readonly key: unknown } {
@@ -266,11 +266,11 @@ export function analyzeHtmlTimeMapRange(
     curEnd = addRational(srcStart, multiplyRational(subtractRational(e, ps), pieceRate));
     totalRate = multiplyRational(totalRate, pieceRate);
     if (pieceRate.numerator === 0n) {
-      const rest: HtmlTimeMap = { stages: map.stages.slice(stageIndex + 1) };
+      const rest: PictureTimeMap = { stages: map.stages.slice(stageIndex + 1) };
       if (rest.stages.length === 0) {
         constantValue = curStart;
       } else {
-        const held = evaluateHtmlTimeMap(rest, curStart, covering.holdSide ?? "after");
+        const held = evaluatePictureTimeMap(rest, curStart, covering.holdSide ?? "after");
         if (held === undefined) return { constant: true, key: null };
         constantValue = held.position;
       }

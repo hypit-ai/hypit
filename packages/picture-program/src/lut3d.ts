@@ -1,4 +1,4 @@
-export type HtmlLut3d = {
+export type PictureLut3d = {
   readonly size: number;
   readonly minimum: readonly [number, number, number];
   readonly maximum: readonly [number, number, number];
@@ -6,20 +6,20 @@ export type HtmlLut3d = {
   readonly rgb: readonly number[];
 };
 
-export const htmlLut3dMaximumSize = 65;
+export const pictureLut3dMaximumSize = 65;
 
-export function assertHtmlLut3d(table: HtmlLut3d): void {
-  if (!Number.isInteger(table.size) || table.size < 2 || table.size > htmlLut3dMaximumSize
+export function assertPictureLut3d(table: PictureLut3d): void {
+  if (!Number.isInteger(table.size) || table.size < 2 || table.size > pictureLut3dMaximumSize
     || table.minimum.length !== 3 || table.maximum.length !== 3
     || !table.minimum.every((value, channel) => Number.isFinite(value)
       && Number.isFinite(table.maximum[channel]) && value < table.maximum[channel]!)
     || table.rgb.length !== 3 * table.size ** 3 || !table.rgb.every(Number.isFinite)) {
-    throw new Error("HTML Picture LUT has an invalid 3D table.");
+    throw new Error("Picture LUT has an invalid 3D table.");
   }
 }
 
 /** Pack large cubes without serializing every Float32 sample as decimal text. */
-export function packHtmlLut3d(table: HtmlLut3d): Omit<HtmlLut3d, "rgb"> & { readonly rgb: string } {
+export function packPictureLut3d(table: PictureLut3d): Omit<PictureLut3d, "rgb"> & { readonly rgb: string } {
   const bytes = new Uint8Array(table.rgb.length * 4);
   const view = new DataView(bytes.buffer);
   table.rgb.forEach((value, index) => view.setFloat32(index * 4, value, true));

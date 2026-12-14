@@ -9,12 +9,12 @@ import { posix, relative, sep } from "node:path";
 import type { ApplicationProductProvider } from "@hypit/application";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import type {
-  HtmlClientDownloadPlan,
-  HtmlClientDownloadSession,
-  HtmlFrameExecutor,
-  HtmlRenderSegmentStore,
-  HtmlVideoDeliveryProfile,
-  HtmlVideoExecutor,
+  PictureClientDownloadPlan,
+  PictureClientDownloadSession,
+  PictureFrameExecutor,
+  PictureRenderSegmentStore,
+  PictureVideoDeliveryProfile,
+  PictureVideoExecutor,
 } from "@hypit/picture-program/video";
 import { resolveMediaAudioStream, type PreviewWireBlock } from "@hypit/media";
 import { classifyProductionAssetFile, type NodeProjectAssetService } from "@hypit/media/asset/service/node";
@@ -227,7 +227,7 @@ const sharedDeliveryServices = new WeakMap<ProjectHost, NleDeliveryService>();
 /** Singleton project-scoped delivery queue so closing one browser tab never cancels an active export. */
 function projectDeliveryService(
   project: ProjectHost,
-  executor: HtmlVideoExecutor,
+  executor: PictureVideoExecutor,
 ): NleDeliveryService {
   const existing = sharedDeliveryServices.get(project);
   if (existing !== undefined) return existing;
@@ -240,14 +240,14 @@ export type OpenNleStudioProductSessionOptions = {
   readonly project: ProjectHost;
   readonly document: string;
   readonly autoSave?: false | { readonly delayMs: number };
-  readonly frameExecutor?: HtmlFrameExecutor;
+  readonly frameExecutor?: PictureFrameExecutor;
   readonly mediaTools?: LocalMediaToolchainOptions;
   readonly mediaImport?: NleStudioMediaImportPort;
   readonly assertMediaUnused?: AssertMediaUnused;
   readonly delivery?: NleDeliveryService;
   /** True only when the session exclusively owns the delivery service lifetime (default false for shared project delivery). */
   readonly ownsDelivery?: boolean;
-  readonly segmentStore?: HtmlRenderSegmentStore;
+  readonly segmentStore?: PictureRenderSegmentStore;
   readonly prerender?: import("./segment-coordinator.js").SegmentPrerenderPreference;
   readonly picturePreviewCacheDir?: string;
 };
@@ -372,7 +372,7 @@ export class NleStudioProductSession {
   readonly #deliveryHandles = new Set<NleDeliveryActionHandle>();
   readonly #deliveryStemHandles = new Map<string, { readonly handle: NleDeliveryActionHandle; readonly bus: string }>();
   readonly #deliveryOutputHandles = new Map<string, { readonly handle: NleDeliveryActionHandle; readonly index: number }>();
-  readonly #clientDownloadSessions = new Map<string, { readonly session: HtmlClientDownloadSession; readonly timer: ReturnType<typeof setTimeout> }>();
+  readonly #clientDownloadSessions = new Map<string, { readonly session: PictureClientDownloadSession; readonly timer: ReturnType<typeof setTimeout> }>();
   readonly #unsubscribeSurface: () => void;
   readonly #unsubscribeMedia: () => void;
   readonly #unsubscribeProxies: (() => void) | undefined;
@@ -404,13 +404,13 @@ export class NleStudioProductSession {
     surface: NleEditingSurface;
     packages: NleStudioPackageBridge;
     autoSave: OpenNleStudioProductSessionOptions["autoSave"];
-    frameExecutor: HtmlFrameExecutor | undefined;
+    frameExecutor: PictureFrameExecutor | undefined;
     mediaTools: LocalMediaToolchainOptions | undefined;
     mediaImport: NleStudioMediaImportPort | undefined;
     assertMediaUnused: AssertMediaUnused | undefined;
     delivery: NleDeliveryService | undefined;
     ownsDelivery: boolean;
-    segmentStore: HtmlRenderSegmentStore | undefined;
+    segmentStore: PictureRenderSegmentStore | undefined;
     prerender: import("./segment-coordinator.js").SegmentPrerenderPreference | undefined;
     picturePreviewCacheDir: string | undefined;
   }) {
@@ -5163,11 +5163,11 @@ export class NleStudioProductSession {
 
   async prepareClientDownload(input: {
     readonly expectedProjectRevision: number;
-    readonly profile: HtmlVideoDeliveryProfile;
+    readonly profile: PictureVideoDeliveryProfile;
     readonly composition?: string;
     readonly range?: TemporalRange;
     readonly clientId?: string;
-  }, signal?: AbortSignal): Promise<HtmlClientDownloadPlan> {
+  }, signal?: AbortSignal): Promise<PictureClientDownloadPlan> {
     this.#assertOpen();
     const snapshot = this.#projectLease.service.snapshot();
     if (snapshot.revision !== input.expectedProjectRevision) {
@@ -5396,9 +5396,9 @@ function productInput(value: unknown): NleStudioProductInput {
 }
 
 export type NleStudioProductProviderOptions = {
-  readonly frameExecutor?: HtmlFrameExecutor;
-  readonly deliveryExecutor?: HtmlVideoExecutor;
-  readonly segmentStore?: HtmlRenderSegmentStore;
+  readonly frameExecutor?: PictureFrameExecutor;
+  readonly deliveryExecutor?: PictureVideoExecutor;
+  readonly segmentStore?: PictureRenderSegmentStore;
   readonly prerender?: import("./segment-coordinator.js").SegmentPrerenderPreference;
   readonly picturePreviewCacheDir?: (project: ProjectHost) => string | undefined;
   readonly mediaTools?: LocalMediaToolchainOptions;

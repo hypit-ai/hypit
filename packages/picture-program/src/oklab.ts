@@ -73,7 +73,7 @@ export function createOklabMath(hueSamples: number, lightnessSamples: number) {
 
 const screenMath = createOklabMath(oklabHueSamples, oklabLightnessSamples);
 
-export function readHtmlSrgbColor(color: string) {
+export function readPictureSrgbColor(color: string) {
   if (!/^#[\da-f]{6}$/iu.test(color)) throw new Error("An sRGB sample must have six hex digits.");
   const red = Number.parseInt(color.slice(1, 3), 16) / 255;
   const green = Number.parseInt(color.slice(3, 5), 16) / 255;

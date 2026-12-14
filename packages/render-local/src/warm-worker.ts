@@ -1,8 +1,8 @@
-import { diffHtmlProgramState, type HtmlProgram, type HtmlProgramState } from "@hypit/picture-program";
+import { diffPictureProgramState, type PictureProgram, type PictureProgramState } from "@hypit/picture-program";
 import { localChromiumPictureBackend } from "./chromium/index.js";
 import { parallelExportBudget, type GpuRendererInfo, type RenderClientProfile } from "./hardware.js";
 import { openLiveStage } from "./live-stage.js";
-import type { HtmlFrameCaptureWorker, LocalHtmlRenderOptions, PictureWorkerBackend } from "./types.js";
+import type { PictureFrameCaptureWorker, LocalPictureRenderOptions, PictureWorkerBackend } from "./types.js";
 
 const DEFAULT_WORKER_IDLE_MS = 150_000;
 const AUX_WORKER_IDLE_MS = 45_000;
@@ -10,11 +10,11 @@ const AUX_WORKER_IDLE_MS = 45_000;
 export type WarmLiveStage = Awaited<ReturnType<typeof openLiveStage>>;
 
 export type WarmRenderWorkerLease = {
-  readonly worker: HtmlFrameCaptureWorker;
+  readonly worker: PictureFrameCaptureWorker;
   readonly stage: WarmLiveStage;
 };
 
-export type LocalWarmRenderWorkerOptions = LocalHtmlRenderOptions & {
+export type LocalWarmRenderWorkerOptions = LocalPictureRenderOptions & {
   readonly chromePath?: string;
   readonly backend?: PictureWorkerBackend;
   readonly workerIdleTimeoutMs?: number;
@@ -27,7 +27,7 @@ function isAbortError(error: unknown): boolean {
 
 class WarmWorkerSlot {
   readonly #idleTimeoutMs: number;
-  readonly #options: LocalHtmlRenderOptions;
+  readonly #options: LocalPictureRenderOptions;
   readonly #backend: PictureWorkerBackend;
   readonly #onGpuObserved: (info: GpuRendererInfo) => void;
   readonly #onLaunch: () => void;
@@ -38,9 +38,9 @@ class WarmWorkerSlot {
   #closed = false;
 
   #stage: WarmLiveStage | undefined;
-  #worker: HtmlFrameCaptureWorker | undefined;
+  #worker: PictureFrameCaptureWorker | undefined;
   #workerController: AbortController | undefined;
-  #installedState: HtmlProgramState | undefined;
+  #installedState: PictureProgramState | undefined;
   #installedRevision = 0;
   #installedBackendId: string | undefined;
   #installedClientId: string | undefined;
@@ -49,7 +49,7 @@ class WarmWorkerSlot {
 
   constructor(input: {
     readonly idleTimeoutMs: number;
-    readonly options: LocalHtmlRenderOptions;
+    readonly options: LocalPictureRenderOptions;
     readonly backend: PictureWorkerBackend;
     readonly onGpuObserved: (info: GpuRendererInfo) => void;
     readonly onLaunch: () => void;
@@ -68,7 +68,7 @@ class WarmWorkerSlot {
   }
 
   run<T>(
-    program: HtmlProgram,
+    program: PictureProgram,
     signal: AbortSignal,
     operation: (lease: WarmRenderWorkerLease) => Promise<T>,
   ): Promise<T> {
@@ -122,7 +122,7 @@ class WarmWorkerSlot {
     return next;
   }
 
-  async prepareInsideLock(program: HtmlProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
+  async prepareInsideLock(program: PictureProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
     if (this.#closed) {
       throw new DOMException("Warm render worker is closed.", "AbortError");
     }
@@ -192,7 +192,7 @@ class WarmWorkerSlot {
     }
   }
 
-  async #ensureWarmWorker(program: HtmlProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
+  async #ensureWarmWorker(program: PictureProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
     signal.throwIfAborted();
     const picture = { alpha: "opaque" as const };
     const request = { program, picture, frames: [] };
@@ -231,7 +231,7 @@ class WarmWorkerSlot {
     }
     const next = await this.#stage.update(program, signal);
     signal.throwIfAborted();
-    const update = diffHtmlProgramState(this.#installedState, next.state, this.#installedRevision, this.#installedRevision + 1);
+    const update = diffPictureProgramState(this.#installedState, next.state, this.#installedRevision, this.#installedRevision + 1);
     this.#workerDirty = true;
     try {
       await this.#worker.update(update);
@@ -256,7 +256,7 @@ class WarmWorkerSlot {
  */
 export class LocalWarmRenderWorker {
   readonly #idleTimeoutMs: number;
-  readonly #options: LocalHtmlRenderOptions;
+  readonly #options: LocalPictureRenderOptions;
   readonly #backend: PictureWorkerBackend;
   readonly #ownsBackend: boolean;
   readonly #onGpuObserved: ((info: GpuRendererInfo) => void) | undefined;
@@ -376,7 +376,7 @@ export class LocalWarmRenderWorker {
 
   /** Run an exclusive render operation on the primary warm worker slot (slot 0). */
   run<T>(
-    program: HtmlProgram,
+    program: PictureProgram,
     signal: AbortSignal,
     operation: (lease: WarmRenderWorkerLease) => Promise<T>,
   ): Promise<T> {
@@ -386,7 +386,7 @@ export class LocalWarmRenderWorker {
   /** Run a render operation on a specific warm pool slot (slot 0..N-1). */
   runOnSlot<T>(
     slotIndex: number,
-    program: HtmlProgram,
+    program: PictureProgram,
     signal: AbortSignal,
     operation: (lease: WarmRenderWorkerLease) => Promise<T>,
   ): Promise<T> {
@@ -410,12 +410,12 @@ export class LocalWarmRenderWorker {
   }
 
   /** Prepare or update slot 0 inside an existing `serialize(...)` critical section. */
-  prepareInsideLock(program: HtmlProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
+  prepareInsideLock(program: PictureProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
     return this.prepareInsideSlot(0, program, signal);
   }
 
   /** Prepare or update a specific slot inside an existing `serializeSlot(slotIndex, ...)` section. */
-  prepareInsideSlot(slotIndex: number, program: HtmlProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
+  prepareInsideSlot(slotIndex: number, program: PictureProgram, signal: AbortSignal): Promise<WarmRenderWorkerLease> {
     if (this.#closed) {
       return Promise.reject(new DOMException("Warm render worker is closed.", "AbortError"));
     }

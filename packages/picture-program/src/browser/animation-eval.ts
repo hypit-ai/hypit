@@ -1,20 +1,20 @@
 import type {
-  HtmlPictureAnimatedEasing,
-  HtmlPictureAnimatedKeyframe,
-  HtmlPictureAnimatedTrack,
-  HtmlPictureAnimatedValue,
-  HtmlPictureBlendMode,
-  HtmlPicturePath,
-  HtmlPicturePathPoint,
-  HtmlPicturePointProjection3d,
-  HtmlPictureUniformBinding,
-  HtmlPictureUniformValue,
+  PictureAnimatedEasing,
+  PictureAnimatedKeyframe,
+  PictureAnimatedTrack,
+  PictureAnimatedValue,
+  PictureBlendMode,
+  PicturePath,
+  PicturePathPoint,
+  PicturePointProjection3d,
+  PictureUniformBinding,
+  PictureUniformValue,
 } from "../gpu-compositor.js";
 import type { TimeMapEvaluator } from "./time-map-eval.js";
 
 /** Blend modes, animated parameter tracks, spatial arc-length motion paths, 3D->2D projection, and CSS color parsing. */
 
-export const BLEND_MODES: Readonly<Record<HtmlPictureBlendMode, number>> = {
+export const BLEND_MODES: Readonly<Record<PictureBlendMode, number>> = {
   normal: 0,
   multiply: 1,
   screen: 2,
@@ -77,7 +77,7 @@ function animSolveBezier(x1: number, y1: number, x2: number, y2: number, t: numb
   return animSampleBezier(y1, y2, (lo + hi) * 0.5);
 }
 
-function animEvalEasing(e: HtmlPictureAnimatedEasing | undefined, t: number): number {
+function animEvalEasing(e: PictureAnimatedEasing | undefined, t: number): number {
   if (t <= 0) return 0;
   if (t >= 1) return 1;
   if (!e || e === "linear") return t;
@@ -86,7 +86,7 @@ function animEvalEasing(e: HtmlPictureAnimatedEasing | undefined, t: number): nu
   return p ? animSolveBezier(p[0], p[1], p[2], p[3], t) : t;
 }
 
-function animEndSlope(e: HtmlPictureAnimatedEasing | undefined): number {
+function animEndSlope(e: PictureAnimatedEasing | undefined): number {
   if (!e || e === "linear") return 1;
   if (e === "hold") return 0;
   const p = typeof e === "string" ? ANIM_EASING_PRESETS[e] : e.cubicBezier;
@@ -195,7 +195,7 @@ function animInterpColor(c0: string, c1: string, p: number): string {
     + (incA ? animByteHex(a0[3] + (a1[3] - a0[3]) * p) : "");
 }
 
-function animSubdividePathOnce(pts: readonly HtmlPicturePathPoint[], closed: boolean): HtmlPicturePathPoint[] {
+function animSubdividePathOnce(pts: readonly PicturePathPoint[], closed: boolean): PicturePathPoint[] {
   const segCount = closed ? pts.length : pts.length - 1;
   if (segCount <= 0) return pts.slice();
   let bestIdx = 0;
@@ -242,7 +242,7 @@ function animSubdividePathOnce(pts: readonly HtmlPicturePathPoint[], closed: boo
   return out;
 }
 
-function animInterpPath(a: HtmlPicturePath, b: HtmlPicturePath, p: number): HtmlPicturePath {
+function animInterpPath(a: PicturePath, b: PicturePath, p: number): PicturePath {
   if (p <= 0) return a;
   if (p >= 1) return b;
   if (a.closed !== b.closed) return p >= 1 ? b : a;
@@ -250,7 +250,7 @@ function animInterpPath(a: HtmlPicturePath, b: HtmlPicturePath, p: number): Html
   let ptsB = b.points.slice();
   while (ptsA.length < ptsB.length) ptsA = animSubdividePathOnce(ptsA, a.closed);
   while (ptsB.length < ptsA.length) ptsB = animSubdividePathOnce(ptsB, b.closed);
-  const points: HtmlPicturePathPoint[] = new Array(ptsA.length);
+  const points: PicturePathPoint[] = new Array(ptsA.length);
   for (let i = 0; i < ptsA.length; i++) {
     const pa = ptsA[i]!;
     const pb = ptsB[i]!;
@@ -273,11 +273,11 @@ function animInterpPath(a: HtmlPicturePath, b: HtmlPicturePath, p: number): Html
 }
 
 function animInterp(
-  type: HtmlPictureAnimatedTrack["type"],
-  a: HtmlPictureAnimatedValue,
-  b: HtmlPictureAnimatedValue,
+  type: PictureAnimatedTrack["type"],
+  a: PictureAnimatedValue,
+  b: PictureAnimatedValue,
   p: number,
-): HtmlPictureAnimatedValue {
+): PictureAnimatedValue {
   if (type === "number") return (a as number) + ((b as number) - (a as number)) * p;
   if (type === "vec2") {
     const va = a as readonly [number, number];
@@ -290,17 +290,17 @@ function animInterp(
     return [va[0] + (vb[0] - va[0]) * p, va[1] + (vb[1] - va[1]) * p, va[2] + (vb[2] - va[2]) * p];
   }
   if (type === "color") return animInterpColor(a as string, b as string, p);
-  if (type === "path") return animInterpPath(a as HtmlPicturePath, b as HtmlPicturePath, p);
+  if (type === "path") return animInterpPath(a as PicturePath, b as PicturePath, p);
   return p >= 1 ? b : a;
 }
 
 function animAddDelta(
-  type: HtmlPictureAnimatedTrack["type"],
-  base: HtmlPictureAnimatedValue,
-  from: HtmlPictureAnimatedValue,
-  to: HtmlPictureAnimatedValue,
+  type: PictureAnimatedTrack["type"],
+  base: PictureAnimatedValue,
+  from: PictureAnimatedValue,
+  to: PictureAnimatedValue,
   f: number,
-): HtmlPictureAnimatedValue {
+): PictureAnimatedValue {
   if (type === "number") return (base as number) + ((to as number) - (from as number)) * f;
   if (type === "vec2") {
     const vb = base as readonly [number, number];
@@ -318,10 +318,10 @@ function animAddDelta(
 }
 
 function animEvalKeyframes(
-  type: HtmlPictureAnimatedTrack["type"],
-  kfs: readonly HtmlPictureAnimatedKeyframe[],
+  type: PictureAnimatedTrack["type"],
+  kfs: readonly PictureAnimatedKeyframe[],
   t: number,
-): HtmlPictureAnimatedValue {
+): PictureAnimatedValue {
   const first = kfs[0]!;
   if (t <= first.t) return first.v;
   const last = kfs[kfs.length - 1]!;
@@ -370,7 +370,7 @@ type SpatialSpan = {
   readonly endIdx: number;
   readonly t0: number;
   readonly t1: number;
-  readonly e: HtmlPictureAnimatedEasing | undefined;
+  readonly e: PictureAnimatedEasing | undefined;
   readonly segments: readonly SpatialSubSegment[];
   readonly totalLen: number;
 };
@@ -382,7 +382,7 @@ type SpatialPlan = {
 };
 
 const ANIM_SPATIAL_STEPS = 64;
-const animSpatialPlanCache = new WeakMap<HtmlPictureAnimatedTrack, SpatialPlan>();
+const animSpatialPlanCache = new WeakMap<PictureAnimatedTrack, SpatialPlan>();
 
 function animZeroVec(v: readonly number[] | undefined): boolean {
   return !v || v.every(n => n === 0);
@@ -504,7 +504,7 @@ function animSubTangent(sub: SpatialSubSegment, u: number): Vec | null {
   return animVecLenSq(fb) > 1e-12 ? fb : null;
 }
 
-function animGetSpatialPlan(track: HtmlPictureAnimatedTrack): SpatialPlan {
+function animGetSpatialPlan(track: PictureAnimatedTrack): SpatialPlan {
   let plan = animSpatialPlanCache.get(track);
   if (plan) return plan;
   const kfs = track.keyframes;
@@ -597,7 +597,7 @@ function animEvalSpatialSpan(span: SpatialSpan, p: number): { readonly value: Ve
 }
 
 function animEvalSpatialPlanAt(
-  track: HtmlPictureAnimatedTrack,
+  track: PictureAnimatedTrack,
   plan: SpatialPlan,
   t: number,
 ): { readonly value: Vec; readonly tangent: Vec | null } {
@@ -620,7 +620,7 @@ function animEvalSpatialPlanAt(
 }
 
 function evalCompiledSpatialWithTangent(
-  track: HtmlPictureAnimatedTrack,
+  track: PictureAnimatedTrack,
   t: number,
 ): { readonly value: Vec; readonly tangent: Vec | null } {
   const kfs = track.keyframes;
@@ -678,7 +678,7 @@ function projMatMul(a: readonly number[], b: readonly number[]): number[] {
 }
 
 function projEvalParam<T>(
-  params: Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined,
+  params: Readonly<Record<string, PictureAnimatedTrack>> | undefined,
   name: string,
   t: number,
   fallback: T,
@@ -689,7 +689,7 @@ function projEvalParam<T>(
 }
 
 function projEvalTangent(
-  params: Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined,
+  params: Readonly<Record<string, PictureAnimatedTrack>> | undefined,
   name: string,
   t: number,
 ): readonly number[] | null {
@@ -765,7 +765,7 @@ type ProjSurfaceSpec = {
 
 function projEvalXform(
   spec: ProjXformSpec,
-  params: Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined,
+  params: Readonly<Record<string, PictureAnimatedTrack>> | undefined,
   t: number,
 ): number[] {
   const p = spec.prefix || "";
@@ -800,7 +800,7 @@ function projEvalXform(
 }
 
 export function evalPointProjection3d(
-  proj: HtmlPicturePointProjection3d,
+  proj: PicturePointProjection3d,
   tComp: number,
 ): { readonly point: [number, number]; readonly visible: boolean } {
   const params = proj.animatedParams;
@@ -991,8 +991,8 @@ export function evalPointProjection3d(
   return { point: [sx, sy], visible: true };
 }
 
-function applyAnimatedTrackModifiers(track: HtmlPictureAnimatedTrack, raw: HtmlPictureAnimatedValue): HtmlPictureAnimatedValue {
-  let v: HtmlPictureAnimatedValue = raw;
+function applyAnimatedTrackModifiers(track: PictureAnimatedTrack, raw: PictureAnimatedValue): PictureAnimatedValue {
+  let v: PictureAnimatedValue = raw;
   if (track.component !== undefined && Array.isArray(v)) {
     v = (v[track.component] as number | undefined) ?? 0;
   }
@@ -1017,12 +1017,12 @@ function applyAnimatedTrackModifiers(track: HtmlPictureAnimatedTrack, raw: HtmlP
       const s = Array.isArray(track.scale) ? (track.scale[i] ?? 1) : (track.scale ?? 1);
       const o = Array.isArray(track.offset) ? (track.offset[i] ?? 0) : (track.offset ?? 0);
       return clampNum((elem as number) * s + o);
-    }) as unknown as HtmlPictureAnimatedValue;
+    }) as unknown as PictureAnimatedValue;
   }
   return v;
 }
 
-function evalCompiledAnimatedTrackRaw(track: HtmlPictureAnimatedTrack, t: number): HtmlPictureAnimatedValue {
+function evalCompiledAnimatedTrackRaw(track: PictureAnimatedTrack, t: number): PictureAnimatedValue {
   if (track.project3d) {
     return evalPointProjection3d(track.project3d, t).point;
   }
@@ -1065,11 +1065,11 @@ function evalCompiledAnimatedTrackRaw(track: HtmlPictureAnimatedTrack, t: number
   return last.v;
 }
 
-export function evalCompiledAnimatedTrack(track: HtmlPictureAnimatedTrack, t: number): HtmlPictureAnimatedValue {
+export function evalCompiledAnimatedTrack(track: PictureAnimatedTrack, t: number): PictureAnimatedValue {
   return applyAnimatedTrackModifiers(track, evalCompiledAnimatedTrackRaw(track, t));
 }
 
-export function evalCompiledAnimatedTangent(track: HtmlPictureAnimatedTrack, t: number): readonly number[] | null {
+export function evalCompiledAnimatedTangent(track: PictureAnimatedTrack, t: number): readonly number[] | null {
   if (track.type !== "vec2" && track.type !== "vec3") return null;
   if (track.project3d) {
     const dt = 1 / 120;
@@ -1085,9 +1085,9 @@ export function evalCompiledAnimatedTangent(track: HtmlPictureAnimatedTrack, t: 
 }
 
 export type AnimatedParamHost = {
-  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined;
+  readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>> | undefined;
   readonly controls?: Readonly<Record<string, number>> | undefined;
-  readonly uniformBindings?: Readonly<Record<string, HtmlPictureUniformBinding>> | undefined;
+  readonly uniformBindings?: Readonly<Record<string, PictureUniformBinding>> | undefined;
   __currentFrame?: number | undefined;
 };
 
@@ -1135,15 +1135,15 @@ export function evalUniformBindings(
   timeEval: TimeMapEvaluator,
   node: AnimatedParamHost,
   frame: number,
-): Record<string, HtmlPictureUniformValue> | null {
+): Record<string, PictureUniformValue> | null {
   const bindings = node.uniformBindings;
   if (!bindings) return null;
-  const out: Record<string, HtmlPictureUniformValue> = {};
+  const out: Record<string, PictureUniformValue> = {};
   for (const [uName, spec] of Object.entries(bindings)) {
     const paramName = typeof spec === "string" ? spec : spec.param;
     const track = node.animatedParams?.[paramName];
     if (!track) continue;
-    const val = evalAnimatedParamOn<HtmlPictureAnimatedValue | undefined>(timeEval, node, paramName, frame);
+    const val = evalAnimatedParamOn<PictureAnimatedValue | undefined>(timeEval, node, paramName, frame);
     if (val === undefined) continue;
     const scale = typeof spec === "object" && spec.scale !== undefined ? spec.scale : 1;
     const offset = typeof spec === "object" && spec.offset !== undefined ? spec.offset : 0;

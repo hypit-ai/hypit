@@ -1,4 +1,4 @@
-import type { HtmlLut3d } from "@hypit/picture-program";
+import type { PictureLut3d } from "@hypit/picture-program";
 import type { NleIncrementalLowering } from "./compiler/incremental-lowering.js";
 import type { NlePictureDemandIndex } from "./compiler/picture-demand.js";
 import type { NleRenderResolver } from "./compiler/resolve.js";
@@ -15,7 +15,7 @@ type RecordValue = {
 
 type LutValue = {
   readonly dependencies: ReadonlyMap<string, string | undefined>;
-  readonly table: HtmlLut3d;
+  readonly table: PictureLut3d;
 };
 
 /** Bounded, disposable contribution records owned by one project's compilation session. */
@@ -46,7 +46,7 @@ export class NleCompilationCache {
     return value;
   }
 
-  readLut(path: string, files: ProjectFileReads): HtmlLut3d | undefined {
+  readLut(path: string, files: ProjectFileReads): PictureLut3d | undefined {
     const previous = this.#luts.get(path);
     if (previous === undefined || !files.reuse(previous.dependencies)) return undefined;
     this.#luts.delete(path);
@@ -57,7 +57,7 @@ export class NleCompilationCache {
   writeLut(
     path: string,
     dependencies: ReadonlyMap<string, string | undefined>,
-    table: HtmlLut3d,
+    table: PictureLut3d,
   ): void {
     this.#luts.delete(path);
     this.#luts.set(path, { dependencies, table });

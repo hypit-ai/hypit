@@ -1,13 +1,13 @@
 import type { MediaResource, PictureInterpretation, VideoPackedAlpha } from "@hypit/media";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import type { HtmlPictureReconstruction } from "./reconstruction.js";
+import type { PictureReconstruction } from "./reconstruction.js";
 
-export type HtmlFrameRate = {
+export type PictureFrameRate = {
   readonly numerator: number;
   readonly denominator: number;
 };
 
-export type HtmlCanvas = {
+export type PictureCanvas = {
   readonly width: number;
   readonly height: number;
   readonly background: string;
@@ -28,7 +28,7 @@ export type PictureOutputColorimetry = {
 };
 
 export type PictureOutputSpec = {
-  readonly canvas: HtmlCanvas;
+  readonly canvas: PictureCanvas;
   readonly workingSpace: PictureWorkingSpace;
   readonly outputColorimetry: PictureOutputColorimetry;
 };
@@ -49,33 +49,33 @@ export const DEFAULT_PICTURE_OUTPUT_COLORIMETRY: PictureOutputColorimetry = {
   bitDepth: 8,
 };
 
-export type HtmlFrameSpan = {
+export type PictureFrameSpan = {
   readonly startFrame: number;
   readonly endFrameExclusive: number;
 };
 
-export type HtmlArtifactUsage =
+export type PictureArtifactUsage =
   | { readonly kind: "never" }
   | { readonly kind: "always" }
-  | { readonly kind: "frames"; readonly spans: readonly HtmlFrameSpan[] };
+  | { readonly kind: "frames"; readonly spans: readonly PictureFrameSpan[] };
 
-type HtmlArtifactBase = {
+type PictureArtifactBase = {
   /** Programme-local identity, independent from the resource address. */
   readonly id: string;
   readonly resource: MediaResource;
-  readonly usage: HtmlArtifactUsage;
+  readonly usage: PictureArtifactUsage;
 };
 
-export type HtmlArtifact = HtmlArtifactBase & (
+export type PictureArtifact = PictureArtifactBase & (
   | { readonly kind: "bytes" }
   | { readonly kind: "picture"; readonly picture: PictureInterpretation }
 );
 
 /** One compiler-owned display plane and its exact output-frame sampling demand. */
-export type HtmlVideoSource = {
+export type PictureVideoSource = {
   readonly id: string;
   readonly elementId: string;
-  /** Declared HtmlArtifact identity in `HtmlProgram.artifacts` supplying this video resource. */
+  /** Declared PictureArtifact identity in `PictureProgram.artifacts` supplying this video resource. */
   readonly artifactId: string;
   /** Optional Project Media Asset path so preview Hosts can select low-density proxy renditions at runtime without altering the compiled closure. */
   readonly assetPath?: string;
@@ -90,18 +90,18 @@ export type HtmlVideoSource = {
     readonly rotationDegrees: 0 | 90 | 180 | 270;
     readonly picture: PictureInterpretation;
   };
-  readonly usage: HtmlArtifactUsage;
+  readonly usage: PictureArtifactUsage;
   /** Exact sided Source observations on the output grid. A null sample contributes no pixels. */
   readonly sourceFrames: readonly ({
     readonly position: ExactTemporalValue;
     readonly side: "before" | "after";
   } | null)[];
-  readonly reconstruction?: HtmlPictureReconstruction;
+  readonly reconstruction?: PictureReconstruction;
   /** Optional packed-alpha video layout (e.g. "vertical-stack" Color+Alpha MP4). */
   readonly packedAlpha?: VideoPackedAlpha;
 };
 
-export type HtmlVisualDependency =
+export type PictureVisualDependency =
   | { readonly kind: "data"; readonly id: string; readonly resource: MediaResource }
   | {
       readonly kind: "font";
@@ -126,7 +126,7 @@ export type PictureTemporalSemantics =
   | { readonly mode: "sequential"; readonly preroll: ExactTemporalValue; readonly checkpointable?: boolean };
 
 /** Worker-first Canvas-backed component or operator leaf (2D OffscreenCanvas, WebGL, WebGPU, GPU Sprite Atlas). */
-export type HtmlCanvasVisual = {
+export type PictureCanvasVisual = {
   readonly kind: "canvas";
   /** Optional async function body `(data, context) => Promise<unknown>` executed once per leaf before first render.
    *  Receives closed `context.resource(id)`, `context.loadImage(id)` (`Promise<ImageBitmap>`), `context.signal`, and `context.onDispose(callback)`. */
@@ -137,55 +137,55 @@ export type HtmlCanvasVisual = {
    *  `controlPosition(name, frame)`, `signal`, `onDispose(callback)`, `reference`, `frameRate`, and `prepared` (from `prepare`). */
   readonly setup: string;
   readonly data?: unknown;
-  readonly dependencies?: readonly HtmlVisualDependency[];
+  readonly dependencies?: readonly PictureVisualDependency[];
   /** Optional visual bleed outside the logical reference box (word boxes, strokes, shadows, overshoot animations). */
-  readonly outset?: import("./gpu-compositor.js").HtmlPictureOutset;
+  readonly outset?: import("./gpu-compositor.js").PictureOutset;
   readonly temporal?: PictureTemporalSemantics;
 };
 
 /** GPU content leaf authored as one or more WGSL passes, optionally sampling declared media `inputs`. */
-export type HtmlShaderVisual = {
+export type PictureShaderVisual = {
   readonly kind: "shader";
-  readonly shader: import("./gpu-compositor.js").HtmlPictureShaderProgram;
-  readonly dependencies?: readonly HtmlVisualDependency[];
+  readonly shader: import("./gpu-compositor.js").PictureShaderProgram;
+  readonly dependencies?: readonly PictureVisualDependency[];
   readonly temporal?: PictureTemporalSemantics;
 };
 
 /** Unified Picture content visual backends: Worker Canvas leaf or procedural GPU Shader leaf. */
-export type HtmlContentVisual = HtmlCanvasVisual | HtmlShaderVisual;
+export type PictureContentVisual = PictureCanvasVisual | PictureShaderVisual;
 
 /** Portable, frame-addressed Picture terminal program. */
-export type HtmlProgram = {
-  readonly frameRate: HtmlFrameRate;
+export type PictureProgram = {
+  readonly frameRate: PictureFrameRate;
   readonly frameCount: number;
-  readonly canvas: HtmlCanvas;
-  readonly artifacts: readonly HtmlArtifact[];
-  readonly videoSources: readonly HtmlVideoSource[];
+  readonly canvas: PictureCanvas;
+  readonly artifacts: readonly PictureArtifact[];
+  readonly videoSources: readonly PictureVideoSource[];
   /** Structured execution nodes. Resource URLs remain placeholders until execution. */
-  readonly document: import("./picture-program.js").HtmlPictureDocument;
+  readonly document: import("./picture-program.js").PictureDocument;
 };
 
-export type HtmlPictureOutput = {
+export type PictureOutput = {
   readonly alpha: "opaque" | "straight";
   readonly matte?: string;
 };
 
-export type HtmlRasterRequest = {
-  readonly program: HtmlProgram;
-  readonly range?: HtmlFrameSpan;
-  readonly picture: HtmlPictureOutput;
+export type PictureRasterRequest = {
+  readonly program: PictureProgram;
+  readonly range?: PictureFrameSpan;
+  readonly picture: PictureOutput;
   readonly quality: "draft" | "standard" | "high";
 };
 
-export type HtmlFrameRequest = {
-  readonly program: HtmlProgram;
+export type PictureFrameRequest = {
+  readonly program: PictureProgram;
   readonly frames: readonly number[];
-  readonly picture: HtmlPictureOutput;
+  readonly picture: PictureOutput;
 };
 
 export type RenderedVisual = {
   readonly resource: MediaResource;
-  readonly frameRate: HtmlFrameRate;
+  readonly frameRate: PictureFrameRate;
   readonly frameCount: number;
   readonly width: number;
   readonly height: number;

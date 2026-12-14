@@ -13,7 +13,7 @@ export {
 } from "./segment-plan.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { AudioProgram } from "@hypit/picture-program/audio";
-import { isHtmlCanvasVisual, isHtmlShaderVisual, type HtmlCanvas, type HtmlFrameRate, type HtmlFrameRequest } from "@hypit/picture-program";
+import { isPictureCanvasVisual, isPictureShaderVisual, type PictureCanvas, type PictureFrameRate, type PictureFrameRequest } from "@hypit/picture-program";
 import { exactTemporalRational, type ExactTemporalValue, type TemporalRange } from "@hypit/temporal/algebra";
 import { compileAudio } from "./compiler/compile-audio.js";
 import { compilePicture, expandTemporalSupportFrames } from "./compiler/compile-picture.js";
@@ -38,21 +38,21 @@ export type {
 } from "./render-contribution.js";
 import {
   videoDeliveryFormatSpec,
-  type HtmlAudioDeliveryPlan,
-  type HtmlAudioDeliveryProfile,
-  type HtmlAudioStemEntry,
-  type HtmlAudioStemsDeliveryPlan,
-  type HtmlAudioStemsDeliveryProfile,
-  type HtmlClientDownloadSession,
-  type HtmlDeliveryProfile,
-  type HtmlStillFrameMetadata,
-  type HtmlVideoCapabilities,
-  type HtmlVideoDeliveryPlan,
-  type HtmlVideoDeliveryProfile,
-  type HtmlVideoExecutionProgress,
-  type HtmlVideoExecutionResult,
-  type HtmlVideoExecutor,
-  type HtmlVideoRenderer,
+  type PictureAudioDeliveryPlan,
+  type PictureAudioDeliveryProfile,
+  type PictureAudioStemEntry,
+  type PictureAudioStemsDeliveryPlan,
+  type PictureAudioStemsDeliveryProfile,
+  type PictureClientDownloadSession,
+  type PictureDeliveryProfile,
+  type PictureStillFrameMetadata,
+  type PictureVideoCapabilities,
+  type PictureVideoDeliveryPlan,
+  type PictureVideoDeliveryProfile,
+  type PictureVideoExecutionProgress,
+  type PictureVideoExecutionResult,
+  type PictureVideoExecutor,
+  type PictureVideoRenderer,
 } from "@hypit/picture-program/video";
 import {
   defaultNleAudioBusId,
@@ -213,15 +213,15 @@ export type PreparedNleCompilation = {
     readonly composition?: string;
     readonly resourceVersion?: PlanNleRenderSegmentsOptions["resourceVersion"];
   }): NleRenderSegmentPlan;
-  expandTemporalFrames(frameRate: HtmlFrameRate, frames: readonly number[]): readonly number[];
-  compilePicture(output: { readonly canvas: HtmlCanvas; readonly frameRate: HtmlFrameRate;
-    readonly quality?: import("@hypit/picture-program").HtmlRasterRequest["quality"];
+  expandTemporalFrames(frameRate: PictureFrameRate, frames: readonly number[]): readonly number[];
+  compilePicture(output: { readonly canvas: PictureCanvas; readonly frameRate: PictureFrameRate;
+    readonly quality?: import("@hypit/picture-program").PictureRasterRequest["quality"];
     readonly frames?: readonly number[];
-    readonly onItemPlacement?: (part: NlePicturePlacementPart, element: string) => void }): HtmlFrameRequest["program"];
-  compileFrame(output: { readonly canvas: HtmlCanvas; readonly frameRate: HtmlFrameRate; readonly range: TemporalRange;
-    readonly quality?: import("@hypit/picture-program").HtmlRasterRequest["quality"] }): HtmlFrameRequest;
-  compileAudio(profile?: HtmlVideoDeliveryProfile["audio"]): AudioProgram | undefined;
-  compileVideo(profile: HtmlVideoDeliveryProfile, range?: TemporalRange, validateAudio?: HtmlVideoExecutor["validateAudio"]): HtmlVideoDeliveryPlan;
+    readonly onItemPlacement?: (part: NlePicturePlacementPart, element: string) => void }): PictureFrameRequest["program"];
+  compileFrame(output: { readonly canvas: PictureCanvas; readonly frameRate: PictureFrameRate; readonly range: TemporalRange;
+    readonly quality?: import("@hypit/picture-program").PictureRasterRequest["quality"] }): PictureFrameRequest;
+  compileAudio(profile?: PictureVideoDeliveryProfile["audio"]): AudioProgram | undefined;
+  compileVideo(profile: PictureVideoDeliveryProfile, range?: TemporalRange, validateAudio?: PictureVideoExecutor["validateAudio"]): PictureVideoDeliveryPlan;
 };
 
 type NleCompilationInput = {
@@ -400,9 +400,9 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
   const occurrence = pictureOccurrences[item.id];
   const isStaticVisual = occurrence !== undefined
     && occurrence.content.kind === "visual"
-    && (isHtmlCanvasVisual(occurrence.content.visual)
+    && (isPictureCanvasVisual(occurrence.content.visual)
       ? occurrence.content.visual.temporal?.mode === "static"
-      : isHtmlShaderVisual(occurrence.content.visual)
+      : isPictureShaderVisual(occurrence.content.visual)
         ? occurrence.content.visual.shader.evaluate === undefined
           && occurrence.content.visual.shader.uniformBindings === undefined
           && occurrence.content.visual.shader.animatedParams === undefined
@@ -411,7 +411,7 @@ export async function prepareNleComponentPicture(input: NleCompilationInput & {
   return {
     region: program.pictureDomain!.region,
     constant: occurrence?.picture.kind === "constant" && isStaticVisual,
-    expandTemporalFrames: (frameRate: HtmlFrameRate, frames: readonly number[]) => expandTemporalSupportFrames(program, frameRate, frames),
+    expandTemporalFrames: (frameRate: PictureFrameRate, frames: readonly number[]) => expandTemporalSupportFrames(program, frameRate, frames),
     compilePicture: output => compilePicture(program, output, input.cache?.picture),
   };
 }
@@ -514,7 +514,7 @@ async function prepareCompositionGraph(input: NleCompilationInput, outputs: NleC
 
 /** Compile a Composition's mix independently of its Picture programme. */
 export async function prepareNleCompositionAudio(input: Omit<NleCompilationInput, "pictureOnly"> & {
-  readonly profile: NonNullable<HtmlVideoDeliveryProfile["audio"]>;
+  readonly profile: NonNullable<PictureVideoDeliveryProfile["audio"]>;
 }): Promise<AudioProgram | undefined> {
   input.signal?.throwIfAborted();
   const files = input.fileReads ?? new ProjectFileReads(input.host.files);
@@ -530,10 +530,10 @@ export async function prepareNleCompositionAudio(input: Omit<NleCompilationInput
 
 /** Prepare a pure-audio delivery plan without lowering or measuring Picture tracks. */
 export async function prepareNleAudioDelivery(input: Omit<NleCompilationInput, "pictureOnly" | "pictureDemand"> & {
-  readonly profile: HtmlAudioDeliveryProfile;
+  readonly profile: PictureAudioDeliveryProfile;
   readonly range?: TemporalRange;
-  readonly validateAudio?: NonNullable<HtmlVideoExecutor["validateAudio"]>;
-}): Promise<HtmlAudioDeliveryPlan> {
+  readonly validateAudio?: NonNullable<PictureVideoExecutor["validateAudio"]>;
+}): Promise<PictureAudioDeliveryPlan> {
   const audio = await prepareNleCompositionAudio({
     ...input,
     profile: { sampleRate: input.profile.audio.sampleRate, channels: input.profile.audio.channels },
@@ -552,10 +552,10 @@ export async function prepareNleAudioDelivery(input: Omit<NleCompilationInput, "
 
 /** Prepare one sample-aligned Audio Program per selected Composition Audio Bus. */
 export async function prepareNleAudioStemsDelivery(input: Omit<NleCompilationInput, "pictureOnly" | "pictureDemand"> & {
-  readonly profile: HtmlAudioStemsDeliveryProfile;
+  readonly profile: PictureAudioStemsDeliveryProfile;
   readonly range?: TemporalRange;
-  readonly validateAudio?: NonNullable<HtmlVideoExecutor["validateAudio"]>;
-}): Promise<HtmlAudioStemsDeliveryPlan> {
+  readonly validateAudio?: NonNullable<PictureVideoExecutor["validateAudio"]>;
+}): Promise<PictureAudioStemsDeliveryPlan> {
   input.signal?.throwIfAborted();
   const files = input.fileReads ?? new ProjectFileReads(input.host.files);
   const project = readCompilationProject(input, files);
@@ -579,7 +579,7 @@ export async function prepareNleAudioStemsDelivery(input: Omit<NleCompilationInp
   const requestedIds = input.profile.buses !== undefined && input.profile.buses.length > 0
     ? [...new Set(input.profile.buses)]
     : orderedIds;
-  const stems: HtmlAudioStemEntry[] = requestedIds.map(busId => {
+  const stems: PictureAudioStemEntry[] = requestedIds.map(busId => {
     const stemProgram = compileAudio({
       program,
       sampleRate: input.profile.audio.sampleRate,
@@ -603,7 +603,7 @@ export function projectRenderCacheScope(host: ProjectHost): string {
   return host.cacheScope ?? createHash("sha256").update(host.boundary.root).digest("hex").slice(0, 16);
 }
 
-function exactStartFrameOffset(range: TemporalRange | undefined, frameRate: HtmlFrameRate): number | undefined {
+function exactStartFrameOffset(range: TemporalRange | undefined, frameRate: PictureFrameRate): number | undefined {
   if (range === undefined) return 0;
   const start = exactTemporalRational(range.start);
   const num = start.numerator * BigInt(frameRate.numerator);
@@ -614,7 +614,7 @@ function exactStartFrameOffset(range: TemporalRange | undefined, frameRate: Html
 
 export async function prepareNleCompilation(input: NleCompilationInput): Promise<PreparedNleCompilation> {
   const { program, resolver } = await prepareCompositionGraph(input, { picture: true, audio: input.pictureOnly !== true });
-  function audioProgram(profile?: HtmlVideoDeliveryProfile["audio"]): AudioProgram | undefined {
+  function audioProgram(profile?: PictureVideoDeliveryProfile["audio"]): AudioProgram | undefined {
     return program.audio === undefined ? undefined : compileAudio({
       program,
       sampleRate: profile?.sampleRate ?? 48_000,
@@ -696,7 +696,7 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
       const renderWidth = sheet?.cellWidth ?? width;
       const renderHeight = sheet?.cellHeight ?? height;
       const requestedStillFrames = spec.kind === "still-image" ? (profile.picture.frames ?? [0]) : undefined;
-      let stillFrames: readonly HtmlStillFrameMetadata[] | undefined;
+      let stillFrames: readonly PictureStillFrameMetadata[] | undefined;
       if (requestedStillFrames !== undefined) {
         const positions = pictureFramePositions(program, frameRate, range, requestedStillFrames);
         stillFrames = positions.map((position) => {
@@ -758,23 +758,23 @@ export async function prepareNleCompilation(input: NleCompilationInput): Promise
 export async function prepareNleDelivery(input: {
   readonly host: ProjectHost;
   readonly document: string;
-  readonly profile: HtmlVideoDeliveryProfile;
+  readonly profile: PictureVideoDeliveryProfile;
   readonly composition?: string;
   readonly range?: TemporalRange;
   readonly snapshot?: NleProject;
   readonly signal?: AbortSignal;
-  readonly validateAudio?: NonNullable<HtmlVideoExecutor["validateAudio"]>;
-}): Promise<HtmlVideoDeliveryPlan> {
+  readonly validateAudio?: NonNullable<PictureVideoExecutor["validateAudio"]>;
+}): Promise<PictureVideoDeliveryPlan> {
   const compilation = await prepareNleCompilation(input);
   return compilation.compileVideo(input.profile, input.range, input.validateAudio);
 }
 
 export type NleDeliveryActionHandle = string;
-export type NleDeliveryProgress = { readonly phase: "prepare" } | HtmlVideoExecutionProgress;
+export type NleDeliveryProgress = { readonly phase: "prepare" } | PictureVideoExecutionProgress;
 export type NleDeliveryActionObservation = { readonly handle: NleDeliveryActionHandle } & (
   | { readonly state: "queued"; readonly cancelling?: true }
   | { readonly state: "running"; readonly progress: NleDeliveryProgress; readonly cancelling?: true }
-  | { readonly state: "complete"; readonly result: HtmlVideoExecutionResult }
+  | { readonly state: "complete"; readonly result: PictureVideoExecutionResult }
   | { readonly state: "failed"; readonly diagnostic: string }
   | { readonly state: "cancelled" }
 );
@@ -783,16 +783,16 @@ export type NleDeliveryActionListener = (observation: NleDeliveryActionObservati
 export type NleDeliveryRequest = {
   readonly document: string;
   readonly destination: string;
-  readonly profile: HtmlDeliveryProfile;
+  readonly profile: PictureDeliveryProfile;
   readonly composition?: string;
   readonly range?: TemporalRange;
-  readonly renderer?: HtmlVideoRenderer;
+  readonly renderer?: PictureVideoRenderer;
   readonly overwrite?: boolean;
   readonly snapshot?: NleProject;
 };
 
 export interface NleDeliveryService {
-  observeCapabilities(): Promise<HtmlVideoCapabilities>;
+  observeCapabilities(): Promise<PictureVideoCapabilities>;
   subscribeCapabilities?(listener: () => void): () => void;
   start(request: NleDeliveryRequest): Promise<NleDeliveryActionHandle>;
   observe(handle: NleDeliveryActionHandle): NleDeliveryActionObservation;
@@ -800,13 +800,13 @@ export interface NleDeliveryService {
   cancel(handle: NleDeliveryActionHandle): NleDeliveryActionObservation;
   prepareClientDownload?(request: {
     readonly document: string;
-    readonly profile: HtmlVideoDeliveryProfile;
+    readonly profile: PictureVideoDeliveryProfile;
     readonly composition?: string;
     readonly range?: TemporalRange;
     readonly snapshot?: NleProject;
     readonly clientId?: string;
     readonly signal?: AbortSignal;
-  }): Promise<HtmlClientDownloadSession>;
+  }): Promise<PictureClientDownloadSession>;
   close(): void;
 }
 
@@ -818,16 +818,16 @@ type Action = {
 
 class ProjectNleDeliveryService implements NleDeliveryService {
   readonly #host: ProjectHost;
-  readonly #executor: HtmlVideoExecutor;
+  readonly #executor: PictureVideoExecutor;
   readonly #actions = new Map<string, Action>();
   #closed = false;
 
-  constructor(host: ProjectHost, executor: HtmlVideoExecutor) {
+  constructor(host: ProjectHost, executor: PictureVideoExecutor) {
     this.#host = host;
     this.#executor = executor;
   }
 
-  observeCapabilities(): Promise<HtmlVideoCapabilities> {
+  observeCapabilities(): Promise<PictureVideoCapabilities> {
     return this.#executor.observeCapabilities();
   }
 
@@ -885,13 +885,13 @@ class ProjectNleDeliveryService implements NleDeliveryService {
 
   async prepareClientDownload(request: {
     readonly document: string;
-    readonly profile: HtmlVideoDeliveryProfile;
+    readonly profile: PictureVideoDeliveryProfile;
     readonly composition?: string;
     readonly range?: TemporalRange;
     readonly snapshot?: NleProject;
     readonly clientId?: string;
     readonly signal?: AbortSignal;
-  }): Promise<HtmlClientDownloadSession> {
+  }): Promise<PictureClientDownloadSession> {
     if (this.#closed) throw new Error("NLE Delivery Service is closed.");
     if (this.#executor.prepareClientDownload === undefined) {
       throw new Error("Browser local download is unavailable on this delivery executor.");
@@ -941,7 +941,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
 
   async #run(action: Action, request: NleDeliveryRequest, destination: string): Promise<void> {
     const handle = action.observation.handle;
-    const onProgress = (progress: HtmlVideoExecutionProgress) => {
+    const onProgress = (progress: PictureVideoExecutionProgress) => {
       if (!action.abort.signal.aborted && action.observation.state === "running") {
         this.#publish(action, { handle, state: "running", progress });
       }
@@ -1030,7 +1030,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
 
 export function openNleDeliveryService(input: {
   readonly host: ProjectHost;
-  readonly executor: HtmlVideoExecutor;
+  readonly executor: PictureVideoExecutor;
 }): NleDeliveryService {
   return new ProjectNleDeliveryService(input.host, input.executor);
 }

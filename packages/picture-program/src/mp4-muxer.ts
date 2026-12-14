@@ -1,4 +1,4 @@
-import type { HtmlFrameRate, PictureOutputColorimetry } from "./types.js";
+import type { PictureFrameRate, PictureOutputColorimetry } from "./types.js";
 
 /**
  * Zero-dependency, DOM-free ISO-BMFF (MP4) muxer and H.264/AAC bitstream utilities.
@@ -27,7 +27,7 @@ export type Mp4MuxerStreamingSink = {
 export type Mp4MuxerVideoConfig = {
   readonly width: number;
   readonly height: number;
-  readonly frameRate: HtmlFrameRate;
+  readonly frameRate: PictureFrameRate;
   /** Optional initial `avcC` decoder configuration record (extracted automatically from Annex-B SPS/PPS if omitted). */
   readonly avcC?: Uint8Array;
   readonly colorimetry?: PictureOutputColorimetry;
@@ -822,7 +822,7 @@ type CompressedChunk = {
   readonly descIndex: number;
 };
 
-function computeRationalVideoTiming(frameRate: HtmlFrameRate): {
+function computeRationalVideoTiming(frameRate: PictureFrameRate): {
   readonly timescale: number;
   readonly frameDurationTicks: number;
 } {
@@ -1516,7 +1516,7 @@ export async function muxAnnexBToFaststartMp4(input: {
   readonly annexB: Uint8Array;
   readonly width: number;
   readonly height: number;
-  readonly frameRate: HtmlFrameRate;
+  readonly frameRate: PictureFrameRate;
   readonly colorimetry?: PictureOutputColorimetry;
   readonly adtsAudio?: Uint8Array;
 }): Promise<Uint8Array> {

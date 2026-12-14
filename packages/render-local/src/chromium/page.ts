@@ -206,7 +206,7 @@ async function launchHeadlessChromiumBrowser(input: {
   readonly signal?: AbortSignal;
 }): Promise<LaunchedChromiumBrowser> {
   input.signal?.throwIfAborted();
-  const directory = await mkdtemp(join(tmpdir(), "hypit-html-chromium-"));
+  const directory = await mkdtemp(join(tmpdir(), "hypit-picture-chromium-"));
   const windowWidth = Math.max(256, input.width);
   const windowHeight = Math.max(256, input.height);
   const child = spawn(input.executable, [
@@ -339,7 +339,7 @@ async function launchHeadlessChromiumBrowser(input: {
   }
 }
 
-export class ChromiumHtmlPage {
+export class ChromiumPicturePage {
   readonly #process: ChildProcess;
   readonly #transport: CdpTransport;
   readonly #directory: string;
@@ -411,7 +411,7 @@ export class ChromiumHtmlPage {
 
   static async open(input: { readonly executable: string; readonly url: string; readonly width: number; readonly height: number;
     readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
-    readonly signal?: AbortSignal }): Promise<ChromiumHtmlPage> {
+    readonly signal?: AbortSignal }): Promise<ChromiumPicturePage> {
     input.signal?.throwIfAborted();
     const launched = await launchHeadlessChromiumBrowser({
       executable: input.executable,
@@ -427,10 +427,10 @@ export class ChromiumHtmlPage {
     input.signal?.addEventListener("abort", abort, { once: true });
     if (input.signal?.aborted) abort();
     const prepare = async () => {
-      const provisional = new ChromiumHtmlPage(launched.process, launched.transport, launched.directory, "", "", false);
+      const provisional = new ChromiumPicturePage(launched.process, launched.transport, launched.directory, "", "", false);
       const target = await provisional.#call("Target.createTarget", { url: "about:blank" }) as { targetId: string };
       const attached = await provisional.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
-      const page = new ChromiumHtmlPage(launched.process, launched.transport, launched.directory, attached.sessionId, target.targetId, true);
+      const page = new ChromiumPicturePage(launched.process, launched.transport, launched.directory, attached.sessionId, target.targetId, true);
       provisional.#detach();
       await page.#initializeLoadedProgram(input.url, input.width, input.height, input.selection, nextStage => { stage = nextStage; });
       return page;
@@ -459,9 +459,9 @@ export class ChromiumHtmlPage {
     readonly gpuInfo?: GpuRendererInfo;
     readonly signal?: AbortSignal;
     readonly onClosed?: () => void;
-  }): Promise<ChromiumHtmlPage> {
+  }): Promise<ChromiumPicturePage> {
     input.signal?.throwIfAborted();
-    const control = new ChromiumHtmlPage(
+    const control = new ChromiumPicturePage(
       input.browser.process,
       input.browser.transport,
       input.browser.directory,
@@ -471,7 +471,7 @@ export class ChromiumHtmlPage {
     );
     let browserContextId: string | undefined;
     let targetId: string | undefined;
-    let page: ChromiumHtmlPage | undefined;
+    let page: ChromiumPicturePage | undefined;
     let stage = "creating an isolated capture context";
     let rejectReadiness!: (error: unknown) => void;
     const cancelled = new Promise<never>((_resolve, reject) => { rejectReadiness = reject; });
@@ -493,7 +493,7 @@ export class ChromiumHtmlPage {
       }) as { targetId: string };
       targetId = target.targetId;
       const attached = await control.#call("Target.attachToTarget", { targetId, flatten: true }) as { sessionId: string };
-      page = new ChromiumHtmlPage(
+      page = new ChromiumPicturePage(
         input.browser.process,
         input.browser.transport,
         input.browser.directory,
@@ -515,7 +515,7 @@ export class ChromiumHtmlPage {
       if (page !== undefined) {
         await page.close().catch(() => undefined);
       } else {
-        const cleanup = new ChromiumHtmlPage(
+        const cleanup = new ChromiumPicturePage(
           input.browser.process,
           input.browser.transport,
           input.browser.directory,
@@ -626,7 +626,7 @@ export class ChromiumHtmlPage {
     }
   }
 
-  async update(update: import("@hypit/picture-program").HtmlProgramUpdate): Promise<void> {
+  async update(update: import("@hypit/picture-program").PictureProgramUpdate): Promise<void> {
     const result = await this.#evaluate(
       `window.__hypitWorkerHost.call("update", ${JSON.stringify({ update })})`,
       true,
@@ -683,7 +683,7 @@ export class ChromiumHtmlPage {
     readonly height: number;
     readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
     readonly signal?: AbortSignal;
-  }): Promise<ChromiumHtmlPage> {
+  }): Promise<ChromiumPicturePage> {
     input.signal?.throwIfAborted();
     let browserContextId: string | undefined;
     try {
@@ -706,7 +706,7 @@ export class ChromiumHtmlPage {
       throw error;
     }
     const attached = await this.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
-    const sibling = new ChromiumHtmlPage(
+    const sibling = new ChromiumPicturePage(
       this.#process,
       this.#transport,
       this.#directory,
@@ -906,7 +906,7 @@ export class SharedChromiumBrowser {
     readonly height: number;
     readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
     readonly signal?: AbortSignal;
-  }): Promise<ChromiumHtmlPage> {
+  }): Promise<ChromiumPicturePage> {
     input.signal?.throwIfAborted();
     this.#clearIdleTimer();
     this.#activePages += 1;
@@ -920,7 +920,7 @@ export class SharedChromiumBrowser {
     try {
       const browser = await this.#ensureBrowser(input.executable, input.signal);
       input.signal?.throwIfAborted();
-      const page = await ChromiumHtmlPage.openOnBrowser({
+      const page = await ChromiumPicturePage.openOnBrowser({
         browser,
         url: input.url,
         width: input.width,

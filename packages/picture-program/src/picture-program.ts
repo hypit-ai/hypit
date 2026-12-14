@@ -1,86 +1,86 @@
-import type { HtmlPictureRect } from "./picture-space.js";
+import type { PictureRect } from "./picture-space.js";
 import { pictureNeedsColorSpaceTransform, type MediaResource, type PictureInterpretation } from "@hypit/media";
 import { addRational, assertExactTemporalValue, exactTemporalRational, multiplyRational, rational, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
-  assertHtmlPictureAnimatedParams,
-  assertHtmlPictureBlurProgram,
-  assertHtmlPictureBorderProgram,
-  assertHtmlPictureDissolveProgram,
-  assertHtmlPicturePathMaskProgram,
-  assertHtmlPictureShaderProgram,
-  assertHtmlPictureShadowProgram,
-  assertHtmlPictureSpace3dProgram,
-  assertHtmlPictureSpatialProgram,
-  assertHtmlPictureTemporalProgram,
+  assertPictureAnimatedParams,
+  assertPictureBlurProgram,
+  assertPictureBorderProgram,
+  assertPictureDissolveProgram,
+  assertPicturePathMaskProgram,
+  assertPictureShaderProgram,
+  assertPictureShadowProgram,
+  assertPictureSpace3dProgram,
+  assertPictureSpatialProgram,
+  assertPictureTemporalProgram,
   joinPictureTemporalMode,
   shaderUsesTimeUniforms,
-  type HtmlPictureAnimatedTrack,
-  type HtmlPictureBlendMode,
-  type HtmlPictureBlurProgram,
-  type HtmlPictureBorderProgram,
-  type HtmlPictureDissolveProgram,
-  type HtmlPictureOutset,
-  type HtmlPicturePathMaskProgram,
-  type HtmlPictureShaderProgram,
-  type HtmlPictureShadowProgram,
-  type HtmlPictureSpace3dProgram,
-  type HtmlPictureSpatialProgram,
-  type HtmlPictureTemporalProgram,
+  type PictureAnimatedTrack,
+  type PictureBlendMode,
+  type PictureBlurProgram,
+  type PictureBorderProgram,
+  type PictureDissolveProgram,
+  type PictureOutset,
+  type PicturePathMaskProgram,
+  type PictureShaderProgram,
+  type PictureShadowProgram,
+  type PictureSpace3dProgram,
+  type PictureSpatialProgram,
+  type PictureTemporalProgram,
   type PictureBuiltinEvaluatorId,
   type PictureCompositorDocument,
   type PictureCompositorNode,
   type PictureNodeContract,
   type PictureNodeTemporalMode,
 } from "./gpu-compositor.js";
-import { analyzeHtmlTimeMapRange, assertHtmlTimeMap, type HtmlTimeMap } from "./time-map.js";
-import { assertHtmlLut3d, packHtmlLut3d, type HtmlLut3d } from "./lut3d.js";
+import { analyzePictureTimeMapRange, assertPictureTimeMap, type PictureTimeMap } from "./time-map.js";
+import { assertPictureLut3d, packPictureLut3d, type PictureLut3d } from "./lut3d.js";
 import { parseWgslParamsLayout } from "./wgsl-params.js";
 import { canonicalCompositorNodePayload, compositorChildIds, hash128, hashLutTable } from "./compositor-graph.js";
 import { optimizePictureGraph } from "./optimize-graph.js";
-import { assertHtmlProgram, htmlArtifactUrl, recordHtmlProgramSuccessor } from "./program.js";
-import type { HtmlPictureReconstruction } from "./reconstruction.js";
-import { assertHtmlRgbTransfer, type HtmlRgbTransfer } from "./rgb-transfer.js";
-import { assertHtmlCanvasVisual } from "./visual.js";
+import { assertPictureProgram, pictureArtifactUrl, recordPictureProgramSuccessor } from "./program.js";
+import type { PictureReconstruction } from "./reconstruction.js";
+import { assertPictureRgbTransfer, type PictureRgbTransfer } from "./rgb-transfer.js";
+import { assertPictureCanvasVisual } from "./visual.js";
 import type {
-  HtmlArtifact,
-  HtmlCanvas,
-  HtmlCanvasVisual,
-  HtmlFrameSpan,
-  HtmlProgram,
-  HtmlVideoSource,
-  HtmlVisualDependency,
+  PictureArtifact,
+  PictureCanvas,
+  PictureCanvasVisual,
+  PictureFrameSpan,
+  PictureProgram,
+  PictureVideoSource,
+  PictureVisualDependency,
   PictureTemporalSemantics,
   PictureWorkingSpace,
 } from "./types.js";
 
-type HtmlPictureGraphNodeBase = {
-  readonly spans: readonly HtmlFrameSpan[];
-  readonly reference: HtmlPictureRect;
+type PictureGraphNodeBase = {
+  readonly spans: readonly PictureFrameSpan[];
+  readonly reference: PictureRect;
 };
 
-export type HtmlPictureGraphNode =
-  | (HtmlPictureGraphNodeBase & {
+export type PictureGraphNode =
+  | (PictureGraphNodeBase & {
       readonly kind: "box";
       readonly children: readonly string[];
       readonly clip?: boolean;
       readonly offset?: readonly [number, number];
       readonly scale?: number;
       readonly matrix?: readonly number[];
-      readonly blendMode?: HtmlPictureBlendMode;
+      readonly blendMode?: PictureBlendMode;
       readonly opacity?: number;
       readonly isolate?: boolean;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "crop";
       readonly input: string;
-      readonly rect: HtmlPictureRect;
+      readonly rect: PictureRect;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "remap";
       readonly input: string;
       readonly matrix: readonly number[];
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "alpha-mix";
       readonly content?: string;
       readonly effect: string;
@@ -92,105 +92,105 @@ export type HtmlPictureGraphNode =
       readonly opacity?: number;
       readonly opacityParam?: string;
       readonly opacityScale?: number;
-      readonly controls?: Readonly<Record<string, HtmlTimeMap>>;
-      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+      readonly controls?: Readonly<Record<string, PictureTimeMap>>;
+      readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "blur";
       readonly input: string;
-      readonly blur: HtmlPictureBlurProgram;
-      readonly controls?: Readonly<Record<string, HtmlTimeMap>>;
+      readonly blur: PictureBlurProgram;
+      readonly controls?: Readonly<Record<string, PictureTimeMap>>;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "border";
       readonly input: string;
-      readonly border: HtmlPictureBorderProgram;
-      readonly controls?: Readonly<Record<string, HtmlTimeMap>>;
+      readonly border: PictureBorderProgram;
+      readonly controls?: Readonly<Record<string, PictureTimeMap>>;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "shadow";
       readonly input: string;
-      readonly shadow: HtmlPictureShadowProgram;
-      readonly controls?: Readonly<Record<string, HtmlTimeMap>>;
+      readonly shadow: PictureShadowProgram;
+      readonly controls?: Readonly<Record<string, PictureTimeMap>>;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "dissolve";
       readonly outgoing: string;
       readonly incoming: string;
-      readonly dissolve: HtmlPictureDissolveProgram;
-      readonly controls?: Readonly<Record<string, HtmlTimeMap>>;
+      readonly dissolve: PictureDissolveProgram;
+      readonly controls?: Readonly<Record<string, PictureTimeMap>>;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "path-mask";
-      readonly pathMask: HtmlPicturePathMaskProgram;
-      readonly controls?: Readonly<Record<string, HtmlTimeMap>>;
+      readonly pathMask: PicturePathMaskProgram;
+      readonly controls?: Readonly<Record<string, PictureTimeMap>>;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "rgb-transfer";
       readonly input: string;
-      readonly transfer: HtmlRgbTransfer;
+      readonly transfer: PictureRgbTransfer;
       readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
       readonly evaluate?: string;
       readonly data?: unknown;
-      readonly controls?: Readonly<Record<string, HtmlTimeMap>>;
-      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+      readonly controls?: Readonly<Record<string, PictureTimeMap>>;
+      readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "spatial";
       readonly input: string;
-      readonly spatial: HtmlPictureSpatialProgram;
-      readonly controls?: Readonly<Record<string, HtmlTimeMap>>;
+      readonly spatial: PictureSpatialProgram;
+      readonly controls?: Readonly<Record<string, PictureTimeMap>>;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "color-space-convert";
       readonly input: string;
       readonly direction: "srgb-to-linear" | "linear-to-srgb";
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "temporal";
       readonly input: string;
-      readonly temporal: HtmlPictureTemporalProgram;
+      readonly temporal: PictureTemporalProgram;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "shader";
       readonly inputs: Readonly<Record<string, string>>;
-      readonly shader: HtmlPictureShaderProgram;
-      readonly controls?: Readonly<Record<string, HtmlTimeMap>>;
-      readonly sourceTime?: HtmlTimeMap;
-      readonly dependencies?: readonly HtmlVisualDependency[];
+      readonly shader: PictureShaderProgram;
+      readonly controls?: Readonly<Record<string, PictureTimeMap>>;
+      readonly sourceTime?: PictureTimeMap;
+      readonly dependencies?: readonly PictureVisualDependency[];
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "space-3d";
       readonly inputs: Readonly<Record<string, string>>;
-      readonly space3d: HtmlPictureSpace3dProgram;
-      readonly controls?: Readonly<Record<string, HtmlTimeMap>>;
+      readonly space3d: PictureSpace3dProgram;
+      readonly controls?: Readonly<Record<string, PictureTimeMap>>;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "canvas";
-      readonly program: HtmlCanvasVisual;
+      readonly program: PictureCanvasVisual;
       readonly inputs?: Readonly<Record<string, string>>;
-      readonly controls?: Readonly<Record<string, HtmlTimeMap>>;
-      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+      readonly controls?: Readonly<Record<string, PictureTimeMap>>;
+      readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
       /** Continuous programme-to-source time relation for source visuals. */
-      readonly sourceTime?: HtmlTimeMap;
+      readonly sourceTime?: PictureTimeMap;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "image";
       readonly resource: MediaResource;
       readonly picture: PictureInterpretation;
     })
-  | (HtmlPictureGraphNodeBase & {
+  | (PictureGraphNodeBase & {
       readonly kind: "video";
       readonly assetPath?: string;
       readonly resource: MediaResource;
       readonly streamIndex: number;
       readonly presentationStart: ExactTemporalValue;
-      readonly interpretation: HtmlVideoSource["interpretation"];
-      readonly sourceFrames: HtmlVideoSource["sourceFrames"];
-      readonly reconstruction?: HtmlPictureReconstruction;
+      readonly interpretation: PictureVideoSource["interpretation"];
+      readonly sourceFrames: PictureVideoSource["sourceFrames"];
+      readonly reconstruction?: PictureReconstruction;
     });
 
-export function htmlPictureGraphNodeChildren(node: HtmlPictureGraphNode): readonly string[] {
+export function pictureGraphNodeChildren(node: PictureGraphNode): readonly string[] {
   switch (node.kind) {
     case "box": return node.children;
     case "crop":
@@ -211,7 +211,7 @@ export function htmlPictureGraphNodeChildren(node: HtmlPictureGraphNode): readon
   }
 }
 
-export type HtmlPictureProgramInput = {
+export type PictureProgramInput = {
   /** Compositor nodes that must stay independently addressable for interactive live overrides. */
   readonly retainedNodes?: ReadonlySet<string>;
   readonly id: string;
@@ -225,12 +225,12 @@ export type HtmlPictureProgramInput = {
   readonly origin?: ExactTemporalValue;
   /** Optional explicit working color space & surface precision (defaults to sRGB uint8). */
   readonly workingSpace?: PictureWorkingSpace;
-  readonly canvas: HtmlCanvas;
+  readonly canvas: PictureCanvas;
   readonly root: string;
-  readonly nodes: Readonly<Record<string, HtmlPictureGraphNode>>;
+  readonly nodes: Readonly<Record<string, PictureGraphNode>>;
 };
 
-export type HtmlPictureSegment = {
+export type PictureSegment = {
   /** Inclusive start frame in this batch's local frame index. */
   readonly startFrame: number;
   /** Exclusive end frame in this batch's local frame index. */
@@ -242,7 +242,7 @@ export type HtmlPictureSegment = {
 };
 
 /** Structured Worker-loadable font face descriptor (`new FontFace(family, url, descriptors)`). */
-export type HtmlPictureFontFace = {
+export type PictureFontFace = {
   readonly id: string;
   readonly family: string;
   readonly url: string;
@@ -251,33 +251,33 @@ export type HtmlPictureFontFace = {
   readonly unicodeRange?: string;
 };
 
-export type HtmlPictureDocument = {
-  readonly spans: Readonly<Record<string, readonly HtmlFrameSpan[]>>;
-  readonly fonts: readonly HtmlPictureFontFace[];
+export type PictureDocument = {
+  readonly spans: Readonly<Record<string, readonly PictureFrameSpan[]>>;
+  readonly fonts: readonly PictureFontFace[];
   readonly compositor: PictureCompositorDocument;
   readonly workingSpace: PictureWorkingSpace | null;
-  readonly segments?: readonly HtmlPictureSegment[];
+  readonly segments?: readonly PictureSegment[];
   readonly entries: readonly {
     readonly id: string;
     readonly sourceTime?: number;
     readonly controls?: Readonly<Record<string, number>>;
-    readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+    readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
     readonly data?: unknown;
-    readonly reference?: HtmlPictureRect;
-    readonly outset?: HtmlPictureOutset;
+    readonly reference?: PictureRect;
+    readonly outset?: PictureOutset;
     readonly prepare?: number;
     readonly setup: number;
     readonly temporal?: PictureTemporalSemantics;
     readonly resources: Readonly<Record<string, string>>;
   }[];
   readonly setups: readonly string[];
-  readonly timeMaps: readonly HtmlTimeMap[];
+  readonly timeMaps: readonly PictureTimeMap[];
   /** Non-zero programme start time when compiling a sub-range, or `null` at zero origin. */
   readonly origin: ExactTemporalValue | null;
   readonly outputFrames: readonly number[] | null;
   readonly outputFrameCount: number;
-  readonly transfers: readonly (Omit<HtmlRgbTransfer, "lut"> & { readonly lut?: { readonly table: number; readonly amount: number } | undefined })[];
-  readonly lutTables: readonly ReturnType<typeof packHtmlLut3d>[];
+  readonly transfers: readonly (Omit<PictureRgbTransfer, "lut"> & { readonly lut?: { readonly table: number; readonly amount: number } | undefined })[];
+  readonly lutTables: readonly ReturnType<typeof packPictureLut3d>[];
 };
 
 function exactTimeSec(value: ExactTemporalValue): number {
@@ -346,14 +346,14 @@ function videoMotionFingerprint(
 }
 
 /** Partition a PictureProgram into frame-rate-independent continuous Segments with deterministic active-subtree signatures. */
-export function computeHtmlPictureSegments(input: {
+export function computePictureSegments(input: {
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly frameCount: number;
-  readonly canvas: HtmlCanvas;
-  readonly document: Omit<HtmlPictureDocument, "segments">;
-  readonly artifacts: readonly HtmlArtifact[];
-  readonly videoSources: readonly HtmlVideoSource[];
-}): readonly HtmlPictureSegment[] {
+  readonly canvas: PictureCanvas;
+  readonly document: Omit<PictureDocument, "segments">;
+  readonly artifacts: readonly PictureArtifact[];
+  readonly videoSources: readonly PictureVideoSource[];
+}): readonly PictureSegment[] {
   const { frameRate, frameCount, canvas, document: doc, artifacts, videoSources } = input;
   const cutSet = new Set<number>([0, frameCount]);
   for (const nodeSpans of Object.values(doc.spans)) {
@@ -364,7 +364,7 @@ export function computeHtmlPictureSegments(input: {
   }
   const cuts = [...cutSet].sort((a, b) => a - b);
   const artifactByUrl = new Map(artifacts.map(a => [
-    htmlArtifactUrl(a.id),
+    pictureArtifactUrl(a.id),
     { address: a.resource.address, mediaType: a.resource.mediaType, size: a.resource.size, ...(a.kind === "picture" ? { picture: a.picture } : {}) },
   ] as const));
   const videoById = new Map(videoSources.map(v => [v.id, v] as const));
@@ -386,7 +386,7 @@ export function computeHtmlPictureSegments(input: {
   const dtRat = rational(BigInt(frameRate.denominator), BigInt(frameRate.numerator));
   const progRat = (pf: number) => addRational(originRat, multiplyRational(rational(BigInt(pf)), dtRat));
 
-  const segments: HtmlPictureSegment[] = [];
+  const segments: PictureSegment[] = [];
   for (let i = 0; i < cuts.length - 1; i++) {
     const startFrame = cuts[i]!;
     const endFrameExclusive = cuts[i + 1]!;
@@ -397,7 +397,7 @@ export function computeHtmlPictureSegments(input: {
     const segEnd = progRat(pfEnd);
     const timeMapMotion = (index: number) => {
       const map = doc.timeMaps[index];
-      return map === undefined ? { constant: true, key: null } : analyzeHtmlTimeMapRange(map, segStart, segEnd);
+      return map === undefined ? { constant: true, key: null } : analyzePictureTimeMapRange(map, segStart, segEnd);
     };
     const controlMapKeys = (controls?: Readonly<Record<string, number>>) => controls === undefined ? undefined
       : Object.fromEntries(Object.entries(controls).map(([k, idx]) => [k, timeMapMotion(idx).key]));
@@ -492,7 +492,7 @@ export function computeHtmlPictureSegments(input: {
 }
 
 /** Stable bounded execution address; duplicate addresses are rejected while building the node table. */
-export function htmlPictureElementId(id: string): string {
+export function pictureElementId(id: string): string {
   return "picture-" + hash128(id);
 }
 
@@ -500,7 +500,7 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-function mergeSpans(values: readonly HtmlFrameSpan[]): HtmlFrameSpan[] {
+function mergeSpans(values: readonly PictureFrameSpan[]): PictureFrameSpan[] {
   const result: { startFrame: number; endFrameExclusive: number }[] = [];
   for (const span of [...values].sort((left, right) => left.startFrame - right.startFrame
     || left.endFrameExclusive - right.endFrameExclusive)) {
@@ -515,7 +515,7 @@ function mergeSpans(values: readonly HtmlFrameSpan[]): HtmlFrameSpan[] {
 type ArtifactPlan = {
   readonly resource: MediaResource;
   picture?: PictureInterpretation;
-  readonly spans: HtmlFrameSpan[];
+  readonly spans: PictureFrameSpan[];
 };
 
 function resourceKey(value: MediaResource): string {
@@ -523,12 +523,12 @@ function resourceKey(value: MediaResource): string {
 }
 
 function fontDescriptor(
-  dependency: Extract<HtmlVisualDependency, { readonly kind: "font" }>,
+  dependency: Extract<PictureVisualDependency, { readonly kind: "font" }>,
   url: string,
-): HtmlPictureFontFace {
+): PictureFontFace {
   const key = JSON.stringify([dependency.family, url, dependency.weight ?? "normal", dependency.style ?? "normal", dependency.unicodeRange ?? null]);
   return {
-    id: htmlPictureElementId(key),
+    id: pictureElementId(key),
     family: dependency.family,
     url,
     ...(dependency.weight === undefined ? {} : { weight: dependency.weight }),
@@ -537,7 +537,7 @@ function fontDescriptor(
   };
 }
 
-function assertPictureRect(rect: HtmlPictureRect, label: string): void {
+function assertPictureRect(rect: PictureRect, label: string): void {
   if (rect === null || typeof rect !== "object"
     || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)
     || rect.width <= 0 || rect.height <= 0) {
@@ -551,17 +551,17 @@ function assertMatrix16(matrix: readonly number[], label: string): void {
   }
 }
 
-function collectArtifacts(root: string, graphNodes: Readonly<Record<string, HtmlPictureGraphNode>>): {
-  readonly artifacts: readonly HtmlArtifact[];
+function collectArtifacts(root: string, graphNodes: Readonly<Record<string, PictureGraphNode>>): {
+  readonly artifacts: readonly PictureArtifact[];
   readonly ids: ReadonlyMap<string, string>;
 } {
   const plans = new Map<string, ArtifactPlan>();
-  const add = (resource: MediaResource, spans: readonly HtmlFrameSpan[], picture?: PictureInterpretation): void => {
+  const add = (resource: MediaResource, spans: readonly PictureFrameSpan[], picture?: PictureInterpretation): void => {
     if (spans.length === 0) return;
     const key = resourceKey(resource);
     const plan = plans.get(key) ?? { resource: structuredClone(resource), spans: [] };
     if (plan.picture !== undefined && picture !== undefined && JSON.stringify(plan.picture) !== JSON.stringify(picture)) {
-      throw new Error(`HTML Picture resource ${resource.address} has conflicting interpretations.`);
+      throw new Error(`Picture resource ${resource.address} has conflicting interpretations.`);
     }
     if (plan.picture === undefined && picture !== undefined) plan.picture = structuredClone(picture);
     plan.spans.push(...spans.map((span) => ({ ...span })));
@@ -578,19 +578,19 @@ function collectArtifacts(root: string, graphNodes: Readonly<Record<string, Html
         add(dependency.resource, node.spans, dependency.kind === "picture" ? dependency.picture : undefined);
       }
     } else if (node.kind === "canvas") {
-      assertHtmlCanvasVisual(node.program);
+      assertPictureCanvasVisual(node.program);
       for (const dependency of node.program.dependencies ?? []) {
         add(dependency.resource, node.spans, dependency.kind === "picture" ? dependency.picture : undefined);
       }
     } else if (node.kind === "image") add(node.resource, node.spans, node.picture);
     else if (node.kind === "video") add(node.resource, node.spans);
-    for (const cid of htmlPictureGraphNodeChildren(node)) visit(cid);
+    for (const cid of pictureGraphNodeChildren(node)) visit(cid);
   };
   visit(root);
   const entries = [...plans.entries()].sort(([left], [right]) => left.localeCompare(right));
   const ids = new Map<string, string>();
-  const artifacts = entries.map(([key, plan]): HtmlArtifact => {
-    const id = `artifact-${htmlPictureElementId(key)}`;
+  const artifacts = entries.map(([key, plan]): PictureArtifact => {
+    const id = `artifact-${pictureElementId(key)}`;
     ids.set(key, id);
     return {
       id,
@@ -605,144 +605,144 @@ function collectArtifacts(root: string, graphNodes: Readonly<Record<string, Html
 }
 
 /** Compile a lowered flat Picture DAG to one stable, frame-addressed GPU compositor + Worker leaf document. */
-export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlProgram {
-  return compileHtmlPictureProgramInternal(input, true);
+export function compilePictureProgram(input: PictureProgramInput): PictureProgram {
+  return compilePictureProgramInternal(input, true);
 }
 
-function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optimize: boolean): HtmlProgram {
-  assert(input.id.length > 0, "HTML Picture Programme id is empty.");
+function compilePictureProgramInternal(input: PictureProgramInput, optimize: boolean): PictureProgram {
+  assert(input.id.length > 0, "Picture Programme id is empty.");
   assert(Number.isSafeInteger(input.frameRate.numerator) && input.frameRate.numerator > 0
     && Number.isSafeInteger(input.frameRate.denominator) && input.frameRate.denominator > 0,
-  "HTML Picture Programme frame rate is invalid.");
+  "Picture Programme frame rate is invalid.");
   assert(Number.isSafeInteger(input.frameCount) && input.frameCount > 0
     && Number.isSafeInteger(input.canvas.width) && input.canvas.width > 0
     && Number.isSafeInteger(input.canvas.height) && input.canvas.height > 0
-    && input.canvas.background.length > 0, "HTML Picture Programme output is invalid.");
+    && input.canvas.background.length > 0, "Picture Programme output is invalid.");
   assert(input.outputFrames === undefined || (input.outputFrames.length === input.frameCount
     && input.outputFrames.every((frame, index, frames) => Number.isSafeInteger(frame) && frame >= 0
-      && (index === 0 || frame > frames[index - 1]!))), "HTML Picture Programme output indices are invalid.");
+      && (index === 0 || frame > frames[index - 1]!))), "Picture Programme output indices are invalid.");
   const outputFrameCount = input.outputFrameCount ?? input.frameCount;
   assert(Number.isSafeInteger(outputFrameCount) && outputFrameCount > 0
     && (input.outputFrames === undefined ? outputFrameCount === input.frameCount : input.outputFrames.every(frame => frame < outputFrameCount)),
-  "HTML Picture Programme logical duration is invalid.");
-  if (input.origin !== undefined) assertExactTemporalValue(input.origin, "HTML Picture Programme origin");
+  "Picture Programme logical duration is invalid.");
+  if (input.origin !== undefined) assertExactTemporalValue(input.origin, "Picture Programme origin");
   assert(typeof input.root === "string" && input.root.length > 0 && input.nodes[input.root] !== undefined,
-    "HTML Picture Programme root node is missing.");
-  const lutTables = new Map<HtmlLut3d, number>();
-  const rgbTransfers = new Map<HtmlRgbTransfer, number>();
-  const validateControls = (id: string, controls?: Readonly<Record<string, HtmlTimeMap>>) => {
+    "Picture Programme root node is missing.");
+  const lutTables = new Map<PictureLut3d, number>();
+  const rgbTransfers = new Map<PictureRgbTransfer, number>();
+  const validateControls = (id: string, controls?: Readonly<Record<string, PictureTimeMap>>) => {
     for (const [name, map] of Object.entries(controls ?? {})) {
-      assert(name.length > 0, `HTML Picture ${id} Control name must be non-empty.`);
-      assertHtmlTimeMap(map, `HTML Picture ${id} Control ${name}`);
+      assert(name.length > 0, `Picture ${id} Control name must be non-empty.`);
+      assertPictureTimeMap(map, `Picture ${id} Control ${name}`);
     }
   };
   const validated = new Set<string>();
   const visiting = new Set<string>();
   const domIdToNodeId = new Map<string, string>();
   const validate = (id: string): void => {
-    assert(!visiting.has(id), `HTML Picture DAG node ${id} forms a cycle.`);
+    assert(!visiting.has(id), `Picture DAG node ${id} forms a cycle.`);
     if (validated.has(id)) return;
     const node = input.nodes[id];
-    assert(node !== undefined, `HTML Picture DAG references missing node ${id}.`);
-    const domId = htmlPictureElementId(id);
+    assert(node !== undefined, `Picture DAG references missing node ${id}.`);
+    const domId = pictureElementId(id);
     const existingOwner = domIdToNodeId.get(domId);
-    assert(existingOwner === undefined || existingOwner === id, `HTML Picture repeats identity ${id}.`);
+    assert(existingOwner === undefined || existingOwner === id, `Picture repeats identity ${id}.`);
     domIdToNodeId.set(domId, id);
     visiting.add(id);
-    assertPictureRect(node.reference, `HTML Picture ${id} reference`);
+    assertPictureRect(node.reference, `Picture ${id} reference`);
     let previousEnd = -1;
     for (const span of node.spans) {
       assert(Number.isSafeInteger(span.startFrame) && Number.isSafeInteger(span.endFrameExclusive)
         && span.startFrame >= 0 && span.endFrameExclusive > span.startFrame
         && span.endFrameExclusive <= input.frameCount && span.startFrame >= previousEnd,
-      `HTML Picture ${id} spans are invalid.`);
+      `Picture ${id} spans are invalid.`);
       previousEnd = span.endFrameExclusive;
     }
     if (node.kind === "box") {
       if (node.offset !== undefined) {
         assert(node.offset.length === 2 && Number.isFinite(node.offset[0]) && Number.isFinite(node.offset[1]),
-          `HTML Picture ${id} offset is invalid.`);
+          `Picture ${id} offset is invalid.`);
       }
-      if (node.scale !== undefined) assert(Number.isFinite(node.scale), `HTML Picture ${id} scale is invalid.`);
-      if (node.matrix !== undefined) assertMatrix16(node.matrix, `HTML Picture ${id} matrix`);
+      if (node.scale !== undefined) assert(Number.isFinite(node.scale), `Picture ${id} scale is invalid.`);
+      if (node.matrix !== undefined) assertMatrix16(node.matrix, `Picture ${id} matrix`);
       node.children.forEach(validate);
     } else if (node.kind === "crop") {
-      assertPictureRect(node.rect, `HTML Picture ${id} crop`);
+      assertPictureRect(node.rect, `Picture ${id} crop`);
       validate(node.input);
     } else if (node.kind === "remap") {
-      assertMatrix16(node.matrix, `HTML Picture ${id} remap`);
+      assertMatrix16(node.matrix, `Picture ${id} remap`);
       validate(node.input);
     } else if (node.kind === "alpha-mix") {
       if (node.content !== undefined) validate(node.content);
       validate(node.effect);
       validate(node.matte);
-      assertHtmlPictureAnimatedParams(node.animatedParams, `HTML Picture ${id} animatedParams`);
+      assertPictureAnimatedParams(node.animatedParams, `Picture ${id} animatedParams`);
       validateControls(id, node.controls);
     } else if (node.kind === "rgb-transfer") {
       validate(node.input);
       const { transfer, evaluate, controls, animatedParams } = node;
-      assertHtmlRgbTransfer(transfer);
+      assertPictureRgbTransfer(transfer);
       if (evaluate !== undefined && (typeof evaluate !== "string" || evaluate.trim().length === 0)) {
-        throw new Error(`HTML Picture ${id} rgb-transfer evaluator must be a non-empty string.`);
+        throw new Error(`Picture ${id} rgb-transfer evaluator must be a non-empty string.`);
       }
-      assertHtmlPictureAnimatedParams(animatedParams, `HTML Picture ${id} animatedParams`);
+      assertPictureAnimatedParams(animatedParams, `Picture ${id} animatedParams`);
       validateControls(id, controls);
       const table = transfer.lut?.table;
       if (table !== undefined && !lutTables.has(table)) {
-        assertHtmlLut3d(table);
+        assertPictureLut3d(table);
         lutTables.set(table, lutTables.size);
       }
       if (!rgbTransfers.has(transfer)) rgbTransfers.set(transfer, rgbTransfers.size);
     } else if (node.kind === "path-mask") {
-      assertHtmlPicturePathMaskProgram(node.pathMask, `HTML Picture ${id} path-mask`);
+      assertPicturePathMaskProgram(node.pathMask, `Picture ${id} path-mask`);
       validateControls(id, node.controls);
     } else if (node.kind === "color-space-convert") {
       assert(node.direction === "srgb-to-linear" || node.direction === "linear-to-srgb",
-        `HTML Picture ${id} color-space-convert direction is invalid.`);
+        `Picture ${id} color-space-convert direction is invalid.`);
       validate(node.input);
     } else if (node.kind === "spatial") {
-      assertHtmlPictureSpatialProgram(node.spatial);
+      assertPictureSpatialProgram(node.spatial);
       validate(node.input);
       validateControls(id, node.controls);
     } else if (node.kind === "temporal") {
-      assertHtmlPictureTemporalProgram(node.temporal);
+      assertPictureTemporalProgram(node.temporal);
       validate(node.input);
     } else if (node.kind === "blur") {
-      assertHtmlPictureBlurProgram(node.blur, `HTML Picture ${id} blur`);
+      assertPictureBlurProgram(node.blur, `Picture ${id} blur`);
       validate(node.input);
       validateControls(id, node.controls);
     } else if (node.kind === "border") {
-      assertHtmlPictureBorderProgram(node.border, `HTML Picture ${id} border`);
+      assertPictureBorderProgram(node.border, `Picture ${id} border`);
       validate(node.input);
       validateControls(id, node.controls);
     } else if (node.kind === "shadow") {
-      assertHtmlPictureShadowProgram(node.shadow, `HTML Picture ${id} shadow`);
+      assertPictureShadowProgram(node.shadow, `Picture ${id} shadow`);
       validate(node.input);
       validateControls(id, node.controls);
     } else if (node.kind === "dissolve") {
-      assertHtmlPictureDissolveProgram(node.dissolve, `HTML Picture ${id} dissolve`);
+      assertPictureDissolveProgram(node.dissolve, `Picture ${id} dissolve`);
       validate(node.outgoing);
       validate(node.incoming);
       validateControls(id, node.controls);
     } else if (node.kind === "shader") {
-      assertHtmlPictureShaderProgram(node.shader);
+      assertPictureShaderProgram(node.shader);
       Object.values(node.inputs).forEach(validate);
-      if (node.sourceTime !== undefined) assertHtmlTimeMap(node.sourceTime, `HTML Picture ${id} sourceTime`);
+      if (node.sourceTime !== undefined) assertPictureTimeMap(node.sourceTime, `Picture ${id} sourceTime`);
       validateControls(id, node.controls);
     } else if (node.kind === "space-3d") {
-      assertHtmlPictureSpace3dProgram(node.space3d, `HTML Picture ${id} space-3d`);
+      assertPictureSpace3dProgram(node.space3d, `Picture ${id} space-3d`);
       Object.values(node.inputs).forEach(validate);
       validateControls(id, node.controls);
     } else if (node.kind === "canvas") {
-      assertHtmlCanvasVisual(node.program);
-      assertHtmlPictureAnimatedParams(node.animatedParams, `HTML Picture ${id} animatedParams`);
+      assertPictureCanvasVisual(node.program);
+      assertPictureAnimatedParams(node.animatedParams, `Picture ${id} animatedParams`);
       if (node.inputs !== undefined) Object.values(node.inputs).forEach(validate);
-      if (node.sourceTime !== undefined) assertHtmlTimeMap(node.sourceTime, `HTML Picture ${id} sourceTime`);
+      if (node.sourceTime !== undefined) assertPictureTimeMap(node.sourceTime, `Picture ${id} sourceTime`);
       validateControls(id, node.controls);
     } else if (node.kind === "video") {
       assert(Number.isSafeInteger(node.streamIndex) && node.streamIndex >= 0
         && node.sourceFrames.length === input.frameCount,
-      `HTML Picture ${id} video sampling plan is invalid.`);
+      `Picture ${id} video sampling plan is invalid.`);
     }
     visiting.delete(id);
     validated.add(id);
@@ -750,7 +750,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
   validate(input.root);
   const hasEntries = (value: Readonly<Record<string, unknown>> | undefined): boolean =>
     value !== undefined && Object.keys(value).length > 0;
-  const videoHasVaryingSamples = (frames: HtmlVideoSource["sourceFrames"]): boolean => {
+  const videoHasVaryingSamples = (frames: PictureVideoSource["sourceFrames"]): boolean => {
     let firstSec: number | undefined;
     for (const sample of frames) {
       if (sample === null) continue;
@@ -763,11 +763,11 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
   const { artifacts, ids } = collectArtifacts(input.root, input.nodes);
   const artifactIdFor = (resource: MediaResource): string => {
     const id = ids.get(resourceKey(resource));
-    assert(id !== undefined, `HTML Picture Programme references undeclared resource ${resource.address}.`);
+    assert(id !== undefined, `Picture Programme references undeclared resource ${resource.address}.`);
     return id;
   };
-  const artifactUrl = (resource: MediaResource): string => htmlArtifactUrl(artifactIdFor(resource));
-  const videoSources: HtmlVideoSource[] = [];
+  const artifactUrl = (resource: MediaResource): string => pictureArtifactUrl(artifactIdFor(resource));
+  const videoSources: PictureVideoSource[] = [];
   const setups = new Map<string, number>();
   const shaders = new Map<string, number>();
   const evaluators = new Map<string, number>();
@@ -779,9 +779,9 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
     table.set(value, index);
     return index;
   };
-  const internTimeMap = (map: HtmlTimeMap | undefined): number | undefined =>
+  const internTimeMap = (map: PictureTimeMap | undefined): number | undefined =>
     map === undefined ? undefined : intern(timeMaps, JSON.stringify(map));
-  const internControls = (controls?: Readonly<Record<string, HtmlTimeMap>>) => {
+  const internControls = (controls?: Readonly<Record<string, PictureTimeMap>>) => {
     if (controls === undefined) return undefined;
     const entries = Object.entries(controls);
     if (entries.length === 0) return undefined;
@@ -791,24 +791,24 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
     readonly id: string;
     readonly sourceTime?: number;
     readonly controls?: Readonly<Record<string, number>>;
-    readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+    readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
     readonly data?: unknown;
-    readonly reference?: HtmlPictureRect;
-    readonly outset?: HtmlPictureOutset;
+    readonly reference?: PictureRect;
+    readonly outset?: PictureOutset;
     readonly prepare?: number;
     readonly setup: number;
     readonly temporal?: PictureTemporalSemantics;
     readonly resources: Readonly<Record<string, string>>;
   }[] = [];
-  const spans: Record<string, readonly HtmlFrameSpan[]> = Object.create(null);
+  const spans: Record<string, readonly PictureFrameSpan[]> = Object.create(null);
   const compositorNodes: Record<string, PictureCompositorNode> = Object.create(null);
-  const fontFaces = new Map<string, HtmlPictureFontFace>();
+  const fontFaces = new Map<string, PictureFontFace>();
   const renderedIds = new Set<string>();
   const render = (id: string): void => {
     if (renderedIds.has(id)) return;
     renderedIds.add(id);
     const node = input.nodes[id]!;
-    const domId = htmlPictureElementId(id);
+    const domId = pictureElementId(id);
     const reference = node.reference;
     const nodeSpans = node.spans.map((span) => ({ startFrame: span.startFrame, endFrameExclusive: span.endFrameExclusive }));
     spans[domId] = nodeSpans;
@@ -820,7 +820,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       for (const cid of node.children) render(cid);
       compositorNodes[domId] = {
         kind: "box",
-        children: node.children.map(htmlPictureElementId),
+        children: node.children.map(pictureElementId),
         reference,
         contract: { temporal: "static" },
         ...(node.clip ? { clip: true } : {}),
@@ -837,7 +837,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       render(node.input);
       compositorNodes[domId] = {
         kind: "crop",
-        input: htmlPictureElementId(node.input),
+        input: pictureElementId(node.input),
         rect: node.rect,
         reference,
         contract: { temporal: "static" },
@@ -848,7 +848,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       render(node.input);
       compositorNodes[domId] = {
         kind: "remap",
-        input: htmlPictureElementId(node.input),
+        input: pictureElementId(node.input),
         matrix: node.matrix,
         reference,
         contract: { temporal: "static" },
@@ -863,9 +863,9 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       const temporal: PictureNodeTemporalMode = hasEntries(node.animatedParams) ? "pure" : "static";
       compositorNodes[domId] = {
         kind: "alpha-mix",
-        ...(node.content !== undefined ? { content: htmlPictureElementId(node.content) } : {}),
-        effect: htmlPictureElementId(node.effect),
-        matte: htmlPictureElementId(node.matte),
+        ...(node.content !== undefined ? { content: pictureElementId(node.content) } : {}),
+        effect: pictureElementId(node.effect),
+        matte: pictureElementId(node.matte),
         ...(node.mode !== undefined ? { mode: node.mode } : {}),
         ...(node.invert ? { invert: true } : {}),
         ...(node.feather !== undefined ? { feather: node.feather } : {}),
@@ -886,7 +886,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       const temporal: PictureNodeTemporalMode = hasEntries(node.blur.animatedParams) ? "pure" : "static";
       compositorNodes[domId] = {
         kind: "blur",
-        input: htmlPictureElementId(node.input),
+        input: pictureElementId(node.input),
         radius: node.blur.radius,
         ...(node.blur.radiusParam !== undefined ? { radiusParam: node.blur.radiusParam } : {}),
         ...(node.blur.outset !== undefined ? { outset: node.blur.outset } : {}),
@@ -903,7 +903,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       const temporal: PictureNodeTemporalMode = hasEntries(node.border.animatedParams) ? "pure" : "static";
       compositorNodes[domId] = {
         kind: "border",
-        input: htmlPictureElementId(node.input),
+        input: pictureElementId(node.input),
         color: node.border.color,
         ...(node.border.colorParam !== undefined ? { colorParam: node.border.colorParam } : {}),
         width: node.border.width,
@@ -922,7 +922,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       const temporal: PictureNodeTemporalMode = hasEntries(node.shadow.animatedParams) ? "pure" : "static";
       compositorNodes[domId] = {
         kind: "shadow",
-        input: htmlPictureElementId(node.input),
+        input: pictureElementId(node.input),
         color: node.shadow.color,
         ...(node.shadow.colorParam !== undefined ? { colorParam: node.shadow.colorParam } : {}),
         opacity: node.shadow.opacity,
@@ -950,8 +950,8 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       const isStaticMix = d.progress !== undefined && d.progressParam === undefined && !hasEntries(d.animatedParams);
       compositorNodes[domId] = {
         kind: "dissolve",
-        outgoing: htmlPictureElementId(node.outgoing),
-        incoming: htmlPictureElementId(node.incoming),
+        outgoing: pictureElementId(node.outgoing),
+        incoming: pictureElementId(node.incoming),
         ...(d.easing !== undefined ? { easing: d.easing } : {}),
         ...(d.durationSeconds !== undefined ? { durationSeconds: d.durationSeconds } : {}),
         ...(d.progressControl !== undefined ? { progressControl: d.progressControl } : {}),
@@ -995,7 +995,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
           : "static";
       compositorNodes[domId] = {
         kind: "rgb-transfer",
-        input: htmlPictureElementId(node.input),
+        input: pictureElementId(node.input),
         transfer: rgbTransfers.get(node.transfer)!,
         ...(node.builtinEvaluator !== undefined ? { builtinEvaluator: node.builtinEvaluator } : {}),
         ...(node.evaluate !== undefined ? { evaluate: intern(evaluators, node.evaluate) } : {}),
@@ -1011,7 +1011,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       render(node.input);
       compositorNodes[domId] = {
         kind: "color-space-convert",
-        input: htmlPictureElementId(node.input),
+        input: pictureElementId(node.input),
         direction: node.direction,
         reference,
         contract: { temporal: "static" },
@@ -1025,7 +1025,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
         node.spatial.builtinEvaluator !== undefined || node.spatial.evaluate !== undefined || hasEntries(node.spatial.animatedParams) ? "pure" : "static";
       compositorNodes[domId] = {
         kind: "spatial",
-        input: htmlPictureElementId(node.input),
+        input: pictureElementId(node.input),
         ...(node.spatial.state !== undefined ? { state: node.spatial.state } : {}),
         ...(node.spatial.builtinEvaluator !== undefined ? { builtinEvaluator: node.spatial.builtinEvaluator } : {}),
         ...(node.spatial.evaluate !== undefined ? { evaluate: intern(evaluators, node.spatial.evaluate) } : {}),
@@ -1042,7 +1042,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       const isShutter = node.temporal.semantics === "shutter";
       compositorNodes[domId] = {
         kind: "temporal",
-        input: htmlPictureElementId(node.input),
+        input: pictureElementId(node.input),
         samples: node.temporal.samples,
         shutter: node.temporal.shutter,
         ...(node.temporal.shutterRatio !== undefined ? { shutterRatio: node.temporal.shutterRatio } : {}),
@@ -1070,7 +1070,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
           : "static";
       compositorNodes[domId] = {
         kind: "shader",
-        inputs: Object.fromEntries(Object.entries(node.inputs).map(([name, cid]) => [name, htmlPictureElementId(cid)])),
+        inputs: Object.fromEntries(Object.entries(node.inputs).map(([name, cid]) => [name, pictureElementId(cid)])),
         passes: node.shader.passes.map(pass => ({
           id: pass.id,
           shader: intern(shaders, pass.fragment),
@@ -1099,7 +1099,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
       const controls = internControls(node.controls);
       compositorNodes[domId] = {
         kind: "space-3d",
-        inputs: Object.fromEntries(Object.entries(node.inputs).map(([name, cid]) => [name, htmlPictureElementId(cid)])),
+        inputs: Object.fromEntries(Object.entries(node.inputs).map(([name, cid]) => [name, pictureElementId(cid)])),
         surfaces: node.space3d.surfaces,
         ...(node.space3d.builtinEvaluator !== undefined ? { builtinEvaluator: node.space3d.builtinEvaluator } : {}),
         ...(node.space3d.evaluate !== undefined ? { evaluate: intern(evaluators, node.space3d.evaluate) } : {}),
@@ -1153,7 +1153,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
         reference,
         contract: canvasContract,
         ...(childInputs.length > 0 ? {
-          inputs: Object.fromEntries(childInputs.map(([name, cid]) => [name, htmlPictureElementId(cid)])),
+          inputs: Object.fromEntries(childInputs.map(([name, cid]) => [name, pictureElementId(cid)])),
         } : {}),
         ...(controls === undefined ? {} : { controls }),
         ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
@@ -1199,7 +1199,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
     };
   };
   render(input.root);
-  const rootId = htmlPictureElementId(input.root);
+  const rootId = pictureElementId(input.root);
   const transfers = [...rgbTransfers.keys()].map(({ lut, ...stages }) => ({
     ...stages, lut: lut === undefined ? undefined : { table: lutTables.get(lut.table)!, amount: lut.amount },
   }));
@@ -1218,9 +1218,9 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
     ...(input.workingSpace === undefined ? {} : { workingSpace: structuredClone(input.workingSpace) }),
   };
   const allFonts = [...fontFaces.values()].sort((left, right) => left.id.localeCompare(right.id));
-  const packedLutTables = [...lutTables.keys()].map(packHtmlLut3d);
+  const packedLutTables = [...lutTables.keys()].map(packPictureLut3d);
   const setupList = [...setups.keys()];
-  const timeMapList: readonly HtmlTimeMap[] = [...timeMaps.keys()].map(value => JSON.parse(value));
+  const timeMapList: readonly PictureTimeMap[] = [...timeMaps.keys()].map(value => JSON.parse(value));
   const finalCompositor = optimize
     ? optimizePictureGraph({
         retainedNodes: input.retainedNodes,
@@ -1247,7 +1247,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
         videoSources,
       })
     : { spans, fonts: allFonts, entries: programs, artifacts, videoSources };
-  const baseDocument: Omit<HtmlPictureDocument, "segments"> = {
+  const baseDocument: Omit<PictureDocument, "segments"> = {
     spans: pruned.spans,
     fonts: pruned.fonts,
     compositor: finalCompositor,
@@ -1258,7 +1258,7 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
     outputFrames: input.outputFrames ?? null, outputFrameCount,
     transfers, lutTables: packedLutTables,
   };
-  const segments = computeHtmlPictureSegments({
+  const segments = computePictureSegments({
     frameRate: input.frameRate, frameCount: input.frameCount, canvas: input.canvas,
     document: baseDocument, artifacts: pruned.artifacts, videoSources: pruned.videoSources,
   });
@@ -1266,16 +1266,16 @@ function compileHtmlPictureProgramInternal(input: HtmlPictureProgramInput, optim
     (acc, seg) => joinPictureTemporalMode(acc, seg.temporal),
     "static",
   );
-  const document: HtmlPictureDocument = {
+  const document: PictureDocument = {
     ...baseDocument,
     compositor: { ...baseDocument.compositor, temporal: docTemporal },
     segments,
   };
-  const program: HtmlProgram = {
+  const program: PictureProgram = {
     frameRate: structuredClone(input.frameRate), frameCount: input.frameCount,
     canvas: structuredClone(input.canvas), artifacts: pruned.artifacts, videoSources: pruned.videoSources, document,
   };
-  assertHtmlProgram(program);
+  assertPictureProgram(program);
   return program;
 }
 
@@ -1284,20 +1284,20 @@ const ARTIFACT_REF_PATTERN = /hypit-artifact:\/\/([A-Za-z][A-Za-z0-9._:-]*)/gu;
 /** Prune spans, fonts, entries, video sources, and artifacts to match the optimized DAG. */
 function pruneDocumentToCompositor(input: {
   readonly compositor: PictureCompositorDocument;
-  readonly spans: Readonly<Record<string, readonly HtmlFrameSpan[]>>;
-  readonly fonts: readonly HtmlPictureFontFace[];
-  readonly entries: HtmlPictureDocument["entries"];
-  readonly artifacts: readonly HtmlArtifact[];
-  readonly videoSources: readonly HtmlVideoSource[];
+  readonly spans: Readonly<Record<string, readonly PictureFrameSpan[]>>;
+  readonly fonts: readonly PictureFontFace[];
+  readonly entries: PictureDocument["entries"];
+  readonly artifacts: readonly PictureArtifact[];
+  readonly videoSources: readonly PictureVideoSource[];
 }): {
-  readonly spans: Readonly<Record<string, readonly HtmlFrameSpan[]>>;
-  readonly fonts: readonly HtmlPictureFontFace[];
-  readonly entries: HtmlPictureDocument["entries"];
-  readonly artifacts: readonly HtmlArtifact[];
-  readonly videoSources: readonly HtmlVideoSource[];
+  readonly spans: Readonly<Record<string, readonly PictureFrameSpan[]>>;
+  readonly fonts: readonly PictureFontFace[];
+  readonly entries: PictureDocument["entries"];
+  readonly artifacts: readonly PictureArtifact[];
+  readonly videoSources: readonly PictureVideoSource[];
 } {
   const compNodes = input.compositor.nodes;
-  const liveSpans: Record<string, readonly HtmlFrameSpan[]> = Object.create(null);
+  const liveSpans: Record<string, readonly PictureFrameSpan[]> = Object.create(null);
   for (const [id, nodeSpans] of Object.entries(input.spans)) {
     if (compNodes[id] !== undefined) liveSpans[id] = nodeSpans;
   }
@@ -1327,9 +1327,9 @@ function pruneDocumentToCompositor(input: {
 }
 
 /** Build a minimal 1-node DAG slice with empty stubs for direct children so one record compiles standalone. */
-function ownGraph(id: string, node: HtmlPictureGraphNode): Readonly<Record<string, HtmlPictureGraphNode>> {
-  const nodes: Record<string, HtmlPictureGraphNode> = { [id]: node };
-  for (const cid of htmlPictureGraphNodeChildren(node)) {
+function ownGraph(id: string, node: PictureGraphNode): Readonly<Record<string, PictureGraphNode>> {
+  const nodes: Record<string, PictureGraphNode> = { [id]: node };
+  for (const cid of pictureGraphNodeChildren(node)) {
     if (nodes[cid] === undefined) {
       nodes[cid] = { kind: "box", spans: [], reference: node.reference, children: [] };
     }
@@ -1338,25 +1338,25 @@ function ownGraph(id: string, node: HtmlPictureGraphNode): Readonly<Record<strin
 }
 
 /** A bounded, session-owned record compiler. Updates carry the changed DAG nodes, not another graph diff. */
-export class HtmlPictureCompilation {
-  #program: HtmlProgram;
+export class PictureCompilation {
+  #program: PictureProgram;
   #rawCompositor: PictureCompositorDocument;
-  #rawSpans: Readonly<Record<string, readonly HtmlFrameSpan[]>>;
-  #rawFonts: readonly HtmlPictureFontFace[];
-  #rawEntries: HtmlPictureDocument["entries"];
-  #rawArtifacts: readonly HtmlArtifact[];
-  #rawVideoSources: readonly HtmlVideoSource[];
-  readonly #nodes = new Map<string, HtmlPictureGraphNode>();
-  readonly #artifactOwners = new Map<string, Map<string, { readonly spans: readonly HtmlFrameSpan[]; readonly resource: MediaResource; readonly picture?: PictureInterpretation }>>();
+  #rawSpans: Readonly<Record<string, readonly PictureFrameSpan[]>>;
+  #rawFonts: readonly PictureFontFace[];
+  #rawEntries: PictureDocument["entries"];
+  #rawArtifacts: readonly PictureArtifact[];
+  #rawVideoSources: readonly PictureVideoSource[];
+  readonly #nodes = new Map<string, PictureGraphNode>();
+  readonly #artifactOwners = new Map<string, Map<string, { readonly spans: readonly PictureFrameSpan[]; readonly resource: MediaResource; readonly picture?: PictureInterpretation }>>();
   readonly #fontOwners = new Map<string, Set<string>>();
   readonly #transferUsers = new Map<number, Set<string>>();
   #tableCeiling: number;
-  #input: HtmlPictureProgramInput;
+  #input: PictureProgramInput;
 
-  constructor(readonly input: HtmlPictureProgramInput, readonly maxAdditionalTables = 16) {
-    assert(Number.isSafeInteger(maxAdditionalTables) && maxAdditionalTables >= 0, "HTML Picture table retention budget is invalid.");
+  constructor(readonly input: PictureProgramInput, readonly maxAdditionalTables = 16) {
+    assert(Number.isSafeInteger(maxAdditionalTables) && maxAdditionalTables >= 0, "Picture table retention budget is invalid.");
     this.#input = input;
-    const rawProgram = compileHtmlPictureProgramInternal(input, false);
+    const rawProgram = compilePictureProgramInternal(input, false);
     this.#rawCompositor = rawProgram.document.compositor;
     this.#rawSpans = rawProgram.document.spans;
     this.#rawFonts = rawProgram.document.fonts;
@@ -1385,14 +1385,14 @@ export class HtmlPictureCompilation {
       artifacts: this.#rawArtifacts,
       videoSources: this.#rawVideoSources,
     });
-    const baseDoc: Omit<HtmlPictureDocument, "segments"> = {
+    const baseDoc: Omit<PictureDocument, "segments"> = {
       ...rawProgram.document,
       spans: pruned.spans,
       fonts: pruned.fonts,
       entries: pruned.entries,
       compositor: optimized,
     };
-    const segments = computeHtmlPictureSegments({
+    const segments = computePictureSegments({
       frameRate: rawProgram.frameRate, frameCount: rawProgram.frameCount, canvas: rawProgram.canvas,
       document: baseDoc, artifacts: pruned.artifacts, videoSources: pruned.videoSources,
     });
@@ -1414,7 +1414,7 @@ export class HtmlPictureCompilation {
       const node = input.nodes[id]!;
       this.#nodes.set(id, node);
       if (node.kind === "rgb-transfer") {
-        const compNode = this.#rawCompositor.nodes[htmlPictureElementId(id)];
+        const compNode = this.#rawCompositor.nodes[pictureElementId(id)];
         if (compNode?.kind === "rgb-transfer") {
           const users = this.#transferUsers.get(compNode.transfer) ?? new Set<string>();
           users.add(id);
@@ -1422,13 +1422,13 @@ export class HtmlPictureCompilation {
         }
       }
       this.#own(id, node, true);
-      for (const cid of htmlPictureGraphNodeChildren(node)) visit(cid);
+      for (const cid of pictureGraphNodeChildren(node)) visit(cid);
     };
     visit(input.root);
   }
-  get program(): HtmlProgram { return this.#program; }
+  get program(): PictureProgram { return this.#program; }
 
-  #own(id: string, node: HtmlPictureGraphNode, add: boolean): void {
+  #own(id: string, node: PictureGraphNode, add: boolean): void {
     if (node.spans.length === 0) return;
     const dependencies = node.kind === "canvas"
       ? node.program.dependencies ?? []
@@ -1437,25 +1437,25 @@ export class HtmlPictureCompilation {
       ? [{ resource: node.resource, ...(node.kind === "image" ? { picture: node.picture } : {}) }]
       : dependencies.map(value => ({ resource: value.resource, ...(value.kind === "picture" ? { picture: value.picture } : {}) }));
     for (const { resource, picture } of resources) {
-      const artifactId = `artifact-${htmlPictureElementId(resourceKey(resource))}`;
+      const artifactId = `artifact-${pictureElementId(resourceKey(resource))}`;
       const owners = this.#artifactOwners.get(artifactId) ?? new Map();
       if (add) owners.set(id, { spans: node.spans, resource, ...(picture === undefined ? {} : { picture }) }); else owners.delete(id);
       this.#artifactOwners.set(artifactId, owners);
     }
     for (const dependency of dependencies) if (dependency.kind === "font") {
-      const face = fontDescriptor(dependency, htmlArtifactUrl(`artifact-${htmlPictureElementId(resourceKey(dependency.resource))}`));
+      const face = fontDescriptor(dependency, pictureArtifactUrl(`artifact-${pictureElementId(resourceKey(dependency.resource))}`));
       const owners = this.#fontOwners.get(face.id) ?? new Set();
       if (add) owners.add(id); else owners.delete(id);
       this.#fontOwners.set(face.id, owners);
     }
   }
 
-  update(input: HtmlPictureProgramInput, replacements: ReadonlyMap<string, HtmlPictureGraphNode>): HtmlProgram {
+  update(input: PictureProgramInput, replacements: ReadonlyMap<string, PictureGraphNode>): PictureProgram {
     const before = this.#input;
     try { const program = this.#update(input, replacements); this.#input = input; return program; }
     catch (error) { this.#reset(before); throw error; }
   }
-  #update(input: HtmlPictureProgramInput, replacements: ReadonlyMap<string, HtmlPictureGraphNode>): HtmlProgram {
+  #update(input: PictureProgramInput, replacements: ReadonlyMap<string, PictureGraphNode>): PictureProgram {
     const sameJson = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
     if (!sameJson(input.origin ?? null, this.#program.document.origin)) return this.#reset(input);
     if (replacements.size === 0) return this.#program;
@@ -1468,14 +1468,14 @@ export class HtmlPictureCompilation {
     let entries = this.#rawEntries, transfers = old.document.transfers, lutTables = old.document.lutTables;
     const artifacts = new Map(this.#rawArtifacts.map(value => [value.id, value]));
     const dirtyArtifacts = new Set<string>();
-    const compiled: { id: string; node: HtmlPictureGraphNode; previous: HtmlPictureGraphNode; fragment: HtmlProgram }[] = [];
+    const compiled: { id: string; node: PictureGraphNode; previous: PictureGraphNode; fragment: PictureProgram }[] = [];
     for (const [id, node] of replacements) {
       const previous = this.#nodes.get(id);
       if (previous === node) continue;
       if (previous === undefined
         || !["box", "remap", "canvas", "rgb-transfer", "spatial", "temporal", "blur", "border", "shadow", "dissolve", "shader"].includes(node.kind)
         || previous.kind !== node.kind
-        || !sameJson(htmlPictureGraphNodeChildren(previous), htmlPictureGraphNodeChildren(node))) return this.#reset(input);
+        || !sameJson(pictureGraphNodeChildren(previous), pictureGraphNodeChildren(node))) return this.#reset(input);
       if (node.kind === "canvas" && previous.kind === "canvas"
         && (node.program.setup !== previous.program.setup
           || node.program.prepare !== previous.program.prepare
@@ -1521,12 +1521,12 @@ export class HtmlPictureCompilation {
           || node.controls !== previous.controls
           || !sameJson(node.space3d.animatedParams, previous.space3d.animatedParams)
           || !sameJson(node.space3d.surfaces, previous.space3d.surfaces))) return this.#reset(input);
-      const fragment = compileHtmlPictureProgramInternal({ ...input, root: id, nodes: ownGraph(id, node) }, false);
+      const fragment = compilePictureProgramInternal({ ...input, root: id, nodes: ownGraph(id, node) }, false);
       compiled.push({ id, node, previous, fragment });
     }
     if (compiled.length === 0) return this.#program;
     for (const { id: nodeId, node, previous, fragment } of compiled) {
-      const id = htmlPictureElementId(nodeId);
+      const id = pictureElementId(nodeId);
       let compNode = fragment.document.compositor.nodes[id]!;
       if (node.kind === "rgb-transfer" && compNode.kind === "rgb-transfer") {
         const local = fragment.document.transfers[0]!;
@@ -1620,7 +1620,7 @@ export class HtmlPictureCompilation {
         ? previous.program.dependencies ?? []
         : previous.kind === "shader" ? previous.dependencies ?? [] : [];
       const previousFonts = previousDeps.flatMap(dependency =>
-        dependency.kind === "font" ? [fontDescriptor(dependency, htmlArtifactUrl(`artifact-${htmlPictureElementId(resourceKey(dependency.resource))}`)).id] : []);
+        dependency.kind === "font" ? [fontDescriptor(dependency, pictureArtifactUrl(`artifact-${pictureElementId(resourceKey(dependency.resource))}`)).id] : []);
       for (const key of previousFonts) if (this.#fontOwners.get(key)?.size === 0) {
         fontMap.delete(key); this.#fontOwners.delete(key);
       }
@@ -1650,7 +1650,7 @@ export class HtmlPictureCompilation {
       const dependencies = previous.kind === "canvas"
         ? previous.program.dependencies ?? []
         : previous.kind === "shader" ? previous.dependencies ?? [] : [];
-      for (const { resource } of dependencies) dirtyArtifacts.add(`artifact-${htmlPictureElementId(resourceKey(resource))}`);
+      for (const { resource } of dependencies) dirtyArtifacts.add(`artifact-${pictureElementId(resourceKey(resource))}`);
     }
     for (const id of dirtyArtifacts) {
       const artifact = artifacts.get(id), owners = this.#artifactOwners.get(id);
@@ -1658,7 +1658,7 @@ export class HtmlPictureCompilation {
       if (artifact !== undefined && owners !== undefined) {
         const contributions = [...owners.values()];
         const pictures = contributions.flatMap(value => value.picture === undefined ? [] : [value.picture]);
-        if (pictures.some(value => JSON.stringify(value) !== JSON.stringify(pictures[0]))) throw new Error(`HTML Picture resource ${artifact.resource.address} has conflicting interpretations.`);
+        if (pictures.some(value => JSON.stringify(value) !== JSON.stringify(pictures[0]))) throw new Error(`Picture resource ${artifact.resource.address} has conflicting interpretations.`);
         artifacts.set(id, { id, resource: artifact.resource,
           usage: { kind: "frames", spans: mergeSpans(contributions.flatMap(value => value.spans)) },
           ...(pictures[0] === undefined ? { kind: "bytes" } : { kind: "picture", picture: pictures[0] }) });
@@ -1689,7 +1689,7 @@ export class HtmlPictureCompilation {
       artifacts: nextRawArtifacts,
       videoSources: this.#rawVideoSources,
     });
-    const baseNextDocument: Omit<HtmlPictureDocument, "segments"> = {
+    const baseNextDocument: Omit<PictureDocument, "segments"> = {
       ...old.document,
       spans: pruned.spans,
       fonts: pruned.fonts,
@@ -1698,7 +1698,7 @@ export class HtmlPictureCompilation {
       lutTables,
       compositor: nextOptimizedCompositor,
     };
-    const segments = computeHtmlPictureSegments({
+    const segments = computePictureSegments({
       frameRate: old.frameRate, frameCount: old.frameCount, canvas: old.canvas,
       document: baseNextDocument, artifacts: pruned.artifacts, videoSources: pruned.videoSources,
     });
@@ -1720,11 +1720,11 @@ export class HtmlPictureCompilation {
         segments,
       },
     };
-    recordHtmlProgramSuccessor(old, this.#program);
+    recordPictureProgramSuccessor(old, this.#program);
     return this.#program;
   }
-  #reset(input: HtmlPictureProgramInput): HtmlProgram {
-    const next = new HtmlPictureCompilation(input, this.maxAdditionalTables);
+  #reset(input: PictureProgramInput): PictureProgram {
+    const next = new PictureCompilation(input, this.maxAdditionalTables);
     this.#nodes.clear(); this.#artifactOwners.clear(); this.#fontOwners.clear(); this.#transferUsers.clear();
     for (const [id, value] of next.#nodes) this.#nodes.set(id, value);
     for (const [id, value] of next.#artifactOwners) this.#artifactOwners.set(id, value);

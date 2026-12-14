@@ -7,30 +7,30 @@ import type { ProjectMediaRemuxRequest, ProjectMediaRemuxResult } from "@hypit/m
 import {
   substituteCachedSubtrees,
   type CachedSubtreeReplacement,
-  type HtmlFrameRequest,
-  type HtmlProgramState,
-  type HtmlRasterRequest,
+  type PictureFrameRequest,
+  type PictureProgramState,
+  type PictureRasterRequest,
 } from "@hypit/picture-program";
 import {
   videoDeliveryFormatSpec,
-  type HtmlAudioDeliveryPlan,
-  type HtmlAudioStemResult,
-  type HtmlAudioStemsDeliveryPlan,
-  type HtmlClientDownloadPlan,
-  type HtmlClientDownloadSegment,
-  type HtmlClientDownloadSession,
-  type HtmlDeliveryOutputFile,
-  type HtmlFrameCapture,
-  type HtmlRenderSegmentStore,
-  type HtmlVideoCapabilities,
-  type HtmlVideoDeliveryPlan,
-  type HtmlVideoExecution,
-  type HtmlVideoExecutionOptions,
-  type HtmlVideoExecutionReport,
-  type HtmlVideoExecutionResult,
-  type HtmlVideoHardwareProfile,
-  type HtmlVideoRenderer,
-  type HtmlVideoRendererAvailability,
+  type PictureAudioDeliveryPlan,
+  type PictureAudioStemResult,
+  type PictureAudioStemsDeliveryPlan,
+  type PictureClientDownloadPlan,
+  type PictureClientDownloadSegment,
+  type PictureClientDownloadSession,
+  type PictureDeliveryOutputFile,
+  type PictureFrameCapture,
+  type PictureRenderSegmentStore,
+  type PictureVideoCapabilities,
+  type PictureVideoDeliveryPlan,
+  type PictureVideoExecution,
+  type PictureVideoExecutionOptions,
+  type PictureVideoExecutionReport,
+  type PictureVideoExecutionResult,
+  type PictureVideoHardwareProfile,
+  type PictureVideoRenderer,
+  type PictureVideoRendererAvailability,
 } from "@hypit/picture-program/video";
 import {
   concatBinaryFiles,
@@ -60,20 +60,20 @@ import {
   type LocalMediaToolchainOptions,
 } from "./media/index.js";
 import {
-  captureHtmlFramesLocally,
-  openHtmlFrameCaptureLocally,
+  capturePictureFramesLocally,
+  openPictureFrameCaptureLocally,
   remuxAnnexBToMp4,
-  renderHtmlStillDeliveryLocally,
-  renderHtmlVisualLocally,
+  renderPictureStillDeliveryLocally,
+  renderPictureVisualLocally,
 } from "./render.js";
 import type { RenderStageRegistry } from "./server.js";
-import { createHtmlSourceFrameIndexReader, remuxVideoResourceToMp4 } from "./source-frames.js";
-import { stageHtmlProgram } from "./stage.js";
+import { createPictureSourceFrameIndexReader, remuxVideoResourceToMp4 } from "./source-frames.js";
+import { stagePictureProgram } from "./stage.js";
 import {
   NO_RENDER_CLIENT_CONNECTED_CODE,
   NoRenderClientError,
-  type HtmlSourceFrameIndexReader,
-  type HtmlVisualExecutionTelemetry,
+  type PictureSourceFrameIndexReader,
+  type PictureVisualExecutionTelemetry,
   type PictureWorkerBackend,
 } from "./types.js";
 import type { LocalWarmRenderWorker } from "./warm-worker.js";
@@ -107,7 +107,7 @@ function stripImageExtension(filePath: string): string {
 export function buildHardwareProfile(
   host: HostMediaProfile,
   client?: RenderClientProfile,
-): HtmlVideoHardwareProfile {
+): PictureVideoHardwareProfile {
   return {
     platform: host.platform,
     videoEncoder: host.videoEncoder,
@@ -165,7 +165,7 @@ export type MediaToolchain = {
   readonly paths: LocalMediaToolchain;
   readonly remuxCacheRoot: string | undefined;
   readonly proxyCacheRoot: string | undefined;
-  readonly indexVideoFrames: HtmlSourceFrameIndexReader;
+  readonly indexVideoFrames: PictureSourceFrameIndexReader;
   checkReady(): Promise<void>;
   hostProfile(): Promise<HostMediaProfile>;
   inspectMedia(
@@ -186,14 +186,14 @@ export type LocalMediaToolchainPortOptions = LocalMediaToolchainOptions & {
   readonly remuxCacheRoot?: string;
   readonly proxyCacheRoot?: string;
   readonly cpuGate: HostCpuGate;
-  readonly indexVideoFrames?: HtmlSourceFrameIndexReader;
+  readonly indexVideoFrames?: PictureSourceFrameIndexReader;
 };
 
 export function createLocalMediaToolchain(options: LocalMediaToolchainPortOptions): MediaToolchain {
   const paths = resolveLocalMediaToolchain(options);
   const remuxCacheRoot = options.remuxCacheRoot;
   const proxyCacheRoot = options.proxyCacheRoot;
-  const indexVideoFrames = options.indexVideoFrames ?? createHtmlSourceFrameIndexReader();
+  const indexVideoFrames = options.indexVideoFrames ?? createPictureSourceFrameIndexReader();
   const cpuGate = options.cpuGate;
   let mediaReady: Promise<void> | undefined;
 
@@ -274,13 +274,13 @@ export type AudioExecutor = {
     input: Omit<Parameters<typeof renderAudioProgramLocally>[0], "ffmpegPath">,
   ): ReturnType<typeof renderAudioProgramLocally>;
   executeAudio(
-    plan: HtmlAudioDeliveryPlan,
-    options: HtmlVideoExecutionOptions,
-  ): Promise<HtmlVideoExecutionResult>;
+    plan: PictureAudioDeliveryPlan,
+    options: PictureVideoExecutionOptions,
+  ): Promise<PictureVideoExecutionResult>;
   executeAudioStems(
-    plan: HtmlAudioStemsDeliveryPlan,
-    options: HtmlVideoExecutionOptions,
-  ): Promise<HtmlVideoExecutionResult>;
+    plan: PictureAudioStemsDeliveryPlan,
+    options: PictureVideoExecutionOptions,
+  ): Promise<PictureVideoExecutionResult>;
 };
 
 export function createLocalAudioExecutor(input: {
@@ -416,7 +416,7 @@ export function createLocalAudioExecutor(input: {
           options.onProgress?.({ phase: "audio", completedStems, totalStems });
         }
         options.signal?.throwIfAborted();
-        const stems: HtmlAudioStemResult[] = [];
+        const stems: PictureAudioStemResult[] = [];
         for (const entry of staged) {
           await publishDeliveryFile(entry.tempPath, entry.filePath, options.overwrite === true);
           if (options.overwrite !== true) publishedPaths.push(entry.filePath);
@@ -489,24 +489,24 @@ export type PictureExecutor = {
   readonly stageRegistry: RenderStageRegistry;
   readonly gpuGate: RenderClientGpuGate;
   clientProfile(): RenderClientProfile | undefined;
-  observeCapabilities(): Promise<HtmlVideoCapabilities>;
+  observeCapabilities(): Promise<PictureVideoCapabilities>;
   subscribeCapabilities?(listener: () => void): () => void;
-  prepare(renderer?: HtmlVideoRenderer, signal?: AbortSignal): Promise<HtmlVideoExecution>;
+  prepare(renderer?: PictureVideoRenderer, signal?: AbortSignal): Promise<PictureVideoExecution>;
   executeVisual(
-    plan: HtmlVideoDeliveryPlan,
-    options: HtmlVideoExecutionOptions,
-    renderer?: HtmlVideoRenderer,
-  ): Promise<HtmlVideoExecutionResult>;
-  capture(request: HtmlFrameRequest, signal?: AbortSignal): Promise<Uint8Array>;
-  captureFrames(request: HtmlFrameRequest, signal?: AbortSignal): Promise<readonly Uint8Array[]>;
+    plan: PictureVideoDeliveryPlan,
+    options: PictureVideoExecutionOptions,
+    renderer?: PictureVideoRenderer,
+  ): Promise<PictureVideoExecutionResult>;
+  capture(request: PictureFrameRequest, signal?: AbortSignal): Promise<Uint8Array>;
+  captureFrames(request: PictureFrameRequest, signal?: AbortSignal): Promise<readonly Uint8Array[]>;
   openCapture(
-    request: Pick<HtmlRasterRequest, "program" | "picture">,
+    request: Pick<PictureRasterRequest, "program" | "picture">,
     signal?: AbortSignal,
-  ): Promise<HtmlFrameCapture>;
+  ): Promise<PictureFrameCapture>;
   prepareClientDownload(
-    plan: HtmlVideoDeliveryPlan,
+    plan: PictureVideoDeliveryPlan,
     options?: { readonly clientId?: string; readonly signal?: AbortSignal },
-  ): Promise<HtmlClientDownloadSession>;
+  ): Promise<PictureClientDownloadSession>;
   close(): Promise<void>;
 };
 
@@ -519,7 +519,7 @@ export type LocalPictureExecutorOptions = {
   readonly stageRegistry: RenderStageRegistry;
   readonly backend?: PictureWorkerBackend;
   readonly warmWorker?: LocalWarmRenderWorker;
-  readonly segmentStore?: HtmlRenderSegmentStore;
+  readonly segmentStore?: PictureRenderSegmentStore;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
 };
 
@@ -554,7 +554,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     return backend;
   };
 
-  const observeCapabilities = async (): Promise<HtmlVideoCapabilities> => {
+  const observeCapabilities = async (): Promise<PictureVideoCapabilities> => {
     let mediaError: string | undefined;
     let host: HostMediaProfile | undefined;
     try {
@@ -563,7 +563,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       mediaError = error instanceof Error ? error.message : String(error);
     }
 
-    let availability: HtmlVideoRendererAvailability;
+    let availability: PictureVideoRendererAvailability;
     if (mediaError !== undefined) {
       availability = { renderer: "chromium", state: "unavailable", diagnostic: mediaError };
     } else if (backend === undefined) {
@@ -588,11 +588,11 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
   };
 
   const executeStill = async (
-    renderer: HtmlVideoRenderer,
-    plan: HtmlVideoDeliveryPlan,
+    renderer: PictureVideoRenderer,
+    plan: PictureVideoDeliveryPlan,
     format: "png" | "jpg",
-    execOptions: HtmlVideoExecutionOptions,
-  ): Promise<HtmlVideoExecutionResult> => {
+    execOptions: PictureVideoExecutionOptions,
+  ): Promise<PictureVideoExecutionResult> => {
     const activeBackend = requireBackend();
     const formatSpec = videoDeliveryFormatSpec(format);
     const ext = formatSpec.extension;
@@ -650,17 +650,17 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
 
     const parentDir = destIsDir ? execOptions.destination : dirname(execOptions.destination);
     await mkdir(parentDir, { recursive: true });
-    const directory = await mkdtemp(join(parentDir, ".hypit-html-still-"));
+    const directory = await mkdtemp(join(parentDir, ".hypit-picture-still-"));
     const releaseCpu = cpuGate.beginPriorityWork("Preempted by still-image export.");
     const releaseGpu = gpuGate.beginExport("Preempted by still-image export.");
     const exportStartedAt = performance.now();
     const publishedPaths: string[] = [];
-    let detail: HtmlVisualExecutionTelemetry | undefined;
+    let detail: PictureVisualExecutionTelemetry | undefined;
     try {
       const onProgress = (frames: { completedFrames: number; totalFrames: number }) =>
         execOptions.onProgress?.({ phase: "visual", attempt: "initial", ...frames });
       onProgress({ completedFrames: 0, totalFrames });
-      const rendered = await renderHtmlStillDeliveryLocally({
+      const rendered = await renderPictureStillDeliveryLocally({
         backend: activeBackend,
         request: plan.visual,
         format,
@@ -678,7 +678,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           ...(plan.cache === undefined ? {} : { cache: plan.cache }),
           indexVideoFrames: media.indexVideoFrames,
           onGpuObserved: recordGpu,
-          onExecutionDetail: (next: HtmlVisualExecutionTelemetry) => { detail = next; },
+          onExecutionDetail: (next: PictureVisualExecutionTelemetry) => { detail = next; },
           onProgress,
           ...(execOptions.signal === undefined ? {} : { signal: execOptions.signal }),
         },
@@ -688,7 +688,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
         throw new Error(`Still-image delivery produced ${rendered.length} of ${targetPaths.length} expected file(s).`);
       }
 
-      const outputs: HtmlDeliveryOutputFile[] = [];
+      const outputs: PictureDeliveryOutputFile[] = [];
       for (let i = 0; i < rendered.length; i += 1) {
         const entry = rendered[i]!;
         const targetPath = targetPaths[i]!;
@@ -707,7 +707,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       }
 
       const elapsedSec = Math.max(0.001, (performance.now() - exportStartedAt) / 1000);
-      const execution: HtmlVideoExecutionReport = {
+      const execution: PictureVideoExecutionReport = {
         renderer,
         capture: detail?.capture ?? "frame-buffer",
         encoder: detail?.encoder ?? (format === "png" ? "png" : "mjpeg"),
@@ -741,10 +741,10 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
   };
 
   const executeVisual = async (
-    plan: HtmlVideoDeliveryPlan,
-    execOptions: HtmlVideoExecutionOptions,
-    renderer: HtmlVideoRenderer = "chromium",
-  ): Promise<HtmlVideoExecutionResult> => {
+    plan: PictureVideoDeliveryPlan,
+    execOptions: PictureVideoExecutionOptions,
+    renderer: PictureVideoRenderer = "chromium",
+  ): Promise<PictureVideoExecutionResult> => {
     execOptions.signal?.throwIfAborted();
     if (plan.audio !== undefined) audio.validateAudio(plan.audio, plan.range);
     await media.checkReady();
@@ -765,7 +765,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     }
     await mkdir(dirname(execOptions.destination), { recursive: true });
     const videoExt = formatSpec.extension;
-    const directory = await mkdtemp(join(dirname(execOptions.destination), ".hypit-html-video-"));
+    const directory = await mkdtemp(join(dirname(execOptions.destination), ".hypit-picture-video-"));
     const visualPath = join(directory, `visual${videoExt}`);
     const audioPath = join(directory, "audio.wav");
     const outputPath = join(directory, `delivery${videoExt}`);
@@ -799,11 +799,11 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     const renderVisual = async () => {
       const range = plan.visual.range;
       const totalFrames = range === undefined ? plan.visual.program.frameCount : range.endFrameExclusive - range.startFrame;
-      let detail: HtmlVisualExecutionTelemetry | undefined;
+      let detail: PictureVisualExecutionTelemetry | undefined;
       const onProgress = (frames: { completedFrames: number; totalFrames: number }) =>
         execOptions.onProgress?.({ phase: "visual", attempt: "initial", ...frames });
       onProgress({ completedFrames: 0, totalFrames });
-      const visual = await renderHtmlVisualLocally({
+      const visual = await renderPictureVisualLocally({
         ...(backend === undefined ? {} : { backend }),
         request: plan.visual,
         destination: visualPath,
@@ -821,13 +821,13 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           ...(plan.smartRender === undefined ? {} : { smartRender: plan.smartRender }),
           indexVideoFrames: media.indexVideoFrames,
           onGpuObserved: recordGpu,
-          onExecutionDetail: (next: HtmlVisualExecutionTelemetry) => { detail = next; },
+          onExecutionDetail: (next: PictureVisualExecutionTelemetry) => { detail = next; },
           onProgress,
           signal: combinedSignal,
         },
       });
       const elapsedSec = Math.max(0.001, (performance.now() - exportStartedAt) / 1000);
-      const execution: HtmlVideoExecutionReport = {
+      const execution: PictureVideoExecutionReport = {
         renderer,
         capture: detail?.capture ?? "webcodecs",
         encoder: detail?.encoder ?? "webcodecs",
@@ -954,14 +954,14 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     },
     executeVisual,
     async capture(request, signal) {
-      if (request.frames.length !== 1) throw new Error("HTML capture requires one frame.");
+      if (request.frames.length !== 1) throw new Error("Picture capture requires one frame.");
       const [frame] = await this.captureFrames(request, signal);
       return frame!;
     },
     async captureFrames(request, signal) {
       const activeBackend = requireBackend();
       if (request.program.videoSources.length > 0) await media.checkReady();
-      return await captureHtmlFramesLocally({
+      return await capturePictureFramesLocally({
         backend: activeBackend,
         request,
         options: {
@@ -977,7 +977,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     async openCapture(request, signal) {
       const activeBackend = requireBackend();
       if (request.program.videoSources.length > 0) await media.checkReady();
-      return await openHtmlFrameCaptureLocally({
+      return await openPictureFrameCaptureLocally({
         backend: activeBackend,
         request,
         options: {
@@ -990,7 +990,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
         },
       });
     },
-    async prepareClientDownload(plan, dlOptions = {}): Promise<HtmlClientDownloadSession> {
+    async prepareClientDownload(plan, dlOptions = {}): Promise<PictureClientDownloadSession> {
       const signal = dlOptions.signal;
       signal?.throwIfAborted();
       const format = plan.format ?? "mp4";
@@ -1049,7 +1049,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           }
         })();
 
-        let stagedState: HtmlProgramState | undefined;
+        let stagedState: PictureProgramState | undefined;
         let stageRoot = workDir;
         const needsGpuStage = execPlan.gpuFrames > 0 || execPlan.segments.some(
           seg => seg.kind === "cached-segment" && seg.artifact.location?.kind === "client-opfs",
@@ -1081,7 +1081,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
             }
           }
           const stageDir = join(workDir, "stage");
-          const stagedFiles = await stageHtmlProgram(
+          const stagedFiles = await stagePictureProgram(
             effectiveProgram,
             stageDir,
             [range],
@@ -1195,7 +1195,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           if (!stagePrefix.endsWith("/")) stagePrefix = `${stagePrefix}/`;
         }
 
-        const segments: HtmlClientDownloadSegment[] = rawSegments.map((seg) =>
+        const segments: PictureClientDownloadSegment[] = rawSegments.map((seg) =>
           seg.kind === "host-mp4"
             ? {
                 kind: "host-mp4",
@@ -1211,7 +1211,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           .filter((seg) => seg.kind === "gpu-render")
           .reduce((sum, seg) => sum + (seg.endFrameExclusive - seg.startFrame), 0);
 
-        const downloadPlan: HtmlClientDownloadPlan = {
+        const downloadPlan: PictureClientDownloadPlan = {
           sessionId,
           ...(stagedState === undefined ? {} : { stagePath: stagePrefix }),
           ...(audioSubpath === undefined ? {} : { audioUrl: `${stagePrefix}${audioSubpath}` }),

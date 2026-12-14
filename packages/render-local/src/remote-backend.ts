@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
   RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
-  type HtmlFrameRequest,
-  type HtmlFrameSpan,
-  type HtmlProgramUpdate,
-  type HtmlRasterRequest,
+  type PictureFrameRequest,
+  type PictureFrameSpan,
+  type PictureProgramUpdate,
+  type PictureRasterRequest,
   type RemoteRenderClientProfileWire,
   type RemoteWorkerGpuInfoWire,
   type RenderWorkerBytesWire,
@@ -18,11 +18,11 @@ import {
   NO_RENDER_CLIENT_CONNECTED_CODE,
   NoRenderClientError,
   RemoteRawRgbaDisallowedError,
-  type HtmlFrameCaptureWorker,
-  type LocalHtmlRenderOptions,
+  type PictureFrameCaptureWorker,
+  type LocalPictureRenderOptions,
   type PictureWorkerBackend,
   type PictureWorkerBackendAvailability,
-  type StagedHtmlProgram,
+  type StagedPictureProgram,
   type WorkerStillExportRequest,
   type WorkerStillExportResult,
   type WorkerVisualExportRequest,
@@ -543,16 +543,16 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
   }
 
   async createWorker(
-    request: HtmlRasterRequest | HtmlFrameRequest,
-    staged: StagedHtmlProgram,
-    options: LocalHtmlRenderOptions,
-  ): Promise<HtmlFrameCaptureWorker> {
+    request: PictureRasterRequest | PictureFrameRequest,
+    staged: StagedPictureProgram,
+    options: LocalPictureRenderOptions,
+  ): Promise<PictureFrameCaptureWorker> {
     options.signal?.throwIfAborted();
     const client = this.#selectClient();
     if (client === undefined) {
       throw new NoRenderClientError();
     }
-    const selection: readonly HtmlFrameSpan[] = "frames" in request
+    const selection: readonly PictureFrameSpan[] = "frames" in request
       ? request.frames.map((frame) => ({ startFrame: frame, endFrameExclusive: frame + 1 }))
       : [request.range ?? { startFrame: 0, endFrameExclusive: request.program.frameCount }];
     return await this.#openWorkerOnClient(client, {
@@ -570,10 +570,10 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
       readonly url: string;
       readonly width: number;
       readonly height: number;
-      readonly selection: readonly HtmlFrameSpan[];
+      readonly selection: readonly PictureFrameSpan[];
       readonly signal?: AbortSignal;
     },
-  ): Promise<HtmlFrameCaptureWorker> {
+  ): Promise<PictureFrameCaptureWorker> {
     input.signal?.throwIfAborted();
     if (!client.socket.isOpen) {
       throw new Error("Remote render client disconnected.");
@@ -741,7 +741,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
     input.signal?.addEventListener("abort", onOpenSignalAbort, { once: true });
 
     return {
-      update: async (update: HtmlProgramUpdate): Promise<void> => {
+      update: async (update: PictureProgramUpdate): Promise<void> => {
         await callWorker("update", { update });
       },
       capture: async (frame: number, transparent: boolean, callSignal?: AbortSignal): Promise<Uint8Array> => {
@@ -864,7 +864,7 @@ export function createRoutingPictureBackend(options: {
     clientProfile(): RenderClientProfile | undefined {
       return active()?.clientProfile();
     },
-    async createWorker(request, staged, renderOptions): Promise<HtmlFrameCaptureWorker> {
+    async createWorker(request, staged, renderOptions): Promise<PictureFrameCaptureWorker> {
       const target = active();
       if (target === undefined) {
         throw new NoRenderClientError();

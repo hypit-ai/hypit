@@ -1,4 +1,4 @@
-import type { HtmlVisualDependency } from "@hypit/picture-program";
+import type { PictureVisualDependency } from "@hypit/picture-program";
 import { assertNleTextTypography, type NleTextTypography, type ResolveNleTextFont } from "@hypit/nle/delivery";
 import {
   textDecorationLines,
@@ -156,7 +156,7 @@ export type ResolvedTextTree = {
   readonly typography: ClosedTextTypography;
   readonly rootBoxes: readonly TextBoxDecoration[];
   readonly runs: readonly ResolvedTextRun[];
-  readonly dependencies: readonly Extract<HtmlVisualDependency, { readonly kind: "font" }>[];
+  readonly dependencies: readonly Extract<PictureVisualDependency, { readonly kind: "font" }>[];
 };
 
 function buildTextTree(spec: TextDocumentSpec, resolveFont?: ResolveNleTextFont): ResolvedTextTree {
@@ -166,7 +166,7 @@ function buildTextTree(spec: TextDocumentSpec, resolveFont?: ResolveNleTextFont)
   assertDecoration(spec.decoration, `Text ${spec.id} decoration`);
   assert(Array.isArray(spec.children) && spec.children.length > 0, `Text ${spec.id} children is empty.`);
 
-  const dependencies = new Map<string, Extract<HtmlVisualDependency, { readonly kind: "font" }>>();
+  const dependencies = new Map<string, Extract<PictureVisualDependency, { readonly kind: "font" }>>();
   const closeTypography = (typo: NleTextTypography): ClosedTextTypography => {
     const { fonts, ...styles } = typo;
     if (fonts === undefined || resolveFont === undefined) return styles;

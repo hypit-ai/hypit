@@ -42,7 +42,7 @@ import {
   openLocalRenderRuntime,
   type LocalRenderRuntime,
 } from "@hypit/render-local";
-import { type LocalHtmlVideoTools } from "@hypit/render-local/video";
+import { type LocalPictureVideoTools } from "@hypit/render-local/video";
 
 import { canvasProjectAdapter } from "./canvas-project.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
@@ -71,7 +71,7 @@ export type OpenNodeHypitApplicationOptions = {
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
   /** Local audiovisual tools supplied to the default NLE Studio executors. */
-  readonly localHtmlVideo?: LocalHtmlVideoTools;
+  readonly localPictureVideo?: LocalPictureVideoTools;
   /** Disable local headless Chromium fallback (cloud/headless host mode). */
   readonly disableLocalBrowser?: boolean;
   /** Optional shared host-scoped local render runtime. */
@@ -175,7 +175,7 @@ export function openNodeHypitApplication(
   });
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
-    ...(options.localHtmlVideo ?? {}),
+    ...(options.localPictureVideo ?? {}),
     ...(options.disableLocalBrowser === undefined ? {} : { disableLocalBrowser: options.disableLocalBrowser }),
     cacheRoot,
   });
@@ -240,7 +240,7 @@ export function openNodeHypitApplication(
         picturePreviewCacheDir: project => renderRuntime.picturePreviewDirectory(projectRenderCacheScope(project)),
       }),
       assertMediaUnused: assertProjectMediaUnused,
-      ...(options.localHtmlVideo === undefined ? {} : { mediaTools: options.localHtmlVideo }),
+      ...(options.localPictureVideo === undefined ? {} : { mediaTools: options.localPictureVideo }),
     }), createCanvasStudioProductProvider({
       assertMediaUnused: assertProjectMediaUnused,
     }), ...(options.products ?? [])],

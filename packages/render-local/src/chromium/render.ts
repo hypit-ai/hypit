@@ -6,7 +6,7 @@ import {
   type GpuRendererInfo,
 } from "../hardware.js";
 import type { PictureWorkerBackend } from "../types.js";
-import { ChromiumHtmlPage, SharedChromiumBrowser } from "./page.js";
+import { ChromiumPicturePage, SharedChromiumBrowser } from "./page.js";
 
 export { SharedChromiumBrowser };
 
@@ -17,13 +17,13 @@ export async function inspectChromiumExecutable(chromePath?: string): Promise<st
   return resolved;
 }
 
-function wrapChromiumPage(page: ChromiumHtmlPage, signal?: AbortSignal) {
+function wrapChromiumPage(page: ChromiumPicturePage, signal?: AbortSignal) {
   let closing: Promise<void> | undefined;
   const close = () => closing ??= page.close();
   const abort = () => { void close().catch(() => undefined); };
   signal?.addEventListener("abort", abort, { once: true });
   return {
-    update: (update: import("@hypit/picture-program").HtmlProgramUpdate) => page.update(update),
+    update: (update: import("@hypit/picture-program").PictureProgramUpdate) => page.update(update),
     capture: (frame: number, transparent: boolean, callSignal?: AbortSignal) => page.capture(frame, transparent, callSignal),
     exportVisualRange: (exportReq: import("../types.js").WorkerVisualExportRequest, callSignal?: AbortSignal) =>
       page.exportVisualRange(exportReq, callSignal),

@@ -2,11 +2,11 @@ import type { MediaResource, VideoPackedAlpha } from "@hypit/media";
 import { analyzeCompositorStaticBounds, compositorChildIds } from "./compositor-graph.js";
 import { joinPictureTemporalMode, type PictureCompositorNode, type PictureNodeTemporalMode } from "./gpu-compositor.js";
 import { optimizePictureGraph } from "./optimize-graph.js";
-import { computeHtmlPictureSegments, type HtmlPictureDocument } from "./picture-program.js";
-import type { HtmlPictureRect } from "./picture-space.js";
-import { assertHtmlProgram } from "./program.js";
+import { computePictureSegments, type PictureDocument } from "./picture-program.js";
+import type { PictureRect } from "./picture-space.js";
+import { assertPictureProgram } from "./program.js";
 import { rectUnion } from "./space-math.js";
-import type { HtmlArtifact, HtmlFrameSpan, HtmlProgram, HtmlVideoSource, PictureWorkingSpace } from "./types.js";
+import type { PictureArtifact, PictureFrameSpan, PictureProgram, PictureVideoSource, PictureWorkingSpace } from "./types.js";
 
 export type CachedSubtreeReplacement = {
   readonly subtreeSignature: string;
@@ -14,11 +14,11 @@ export type CachedSubtreeReplacement = {
   readonly streamIndex: number;
   readonly frameCount: number;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
-  readonly interpretation: HtmlVideoSource["interpretation"];
+  readonly interpretation: PictureVideoSource["interpretation"];
   /** Programme frame where this cached subtree clip begins (defaults to 0). */
   readonly startFrame?: number;
   /** World-space baked region (including DOD outset when the isolated subtree extends beyond `node.reference`). */
-  readonly reference?: HtmlPictureRect;
+  readonly reference?: PictureRect;
   /** Packed-alpha video layout (e.g. "vertical-stack" Color+Alpha H.264 MP4). */
   readonly packedAlpha?: VideoPackedAlpha;
   /** Optional explicit physical cache location (`host-disk` vs `client-opfs`). */
@@ -43,11 +43,11 @@ export type SubtreeCacheCandidate = {
 };
 
 function pruneProgramReachable(
-  base: HtmlProgram,
-  nextDoc: HtmlPictureDocument,
-  extraArtifacts: readonly HtmlArtifact[],
-  extraVideoSources: readonly HtmlVideoSource[],
-): HtmlProgram {
+  base: PictureProgram,
+  nextDoc: PictureDocument,
+  extraArtifacts: readonly PictureArtifact[],
+  extraVideoSources: readonly PictureVideoSource[],
+): PictureProgram {
   const liveComp = new Set<string>();
   const visitComp = (id: string): void => {
     if (liveComp.has(id)) return;
@@ -58,7 +58,7 @@ function pruneProgramReachable(
   };
   visitComp(nextDoc.compositor.root);
 
-  const liveSpans: Record<string, readonly HtmlFrameSpan[]> = {};
+  const liveSpans: Record<string, readonly PictureFrameSpan[]> = {};
   for (const id of liveComp) {
     if (nextDoc.spans[id] !== undefined) liveSpans[id] = nextDoc.spans[id]!;
   }
@@ -79,7 +79,7 @@ function pruneProgramReachable(
   const allVideos = [...base.videoSources, ...extraVideoSources];
   const videoSources = allVideos.filter(src => liveVideoSourceIds.has(src.id));
 
-  const docWithoutSegments: Omit<HtmlPictureDocument, "segments"> = {
+  const docWithoutSegments: Omit<PictureDocument, "segments"> = {
     ...nextDoc,
     spans: liveSpans,
     fonts: liveFonts,
@@ -95,7 +95,7 @@ function pruneProgramReachable(
     ...[...JSON.stringify(docWithoutSegments).matchAll(ARTIFACT_URI)].map(match => match[1]!),
     ...videoSources.map(src => src.artifactId),
   ]);
-  const artifactMap = new Map<string, HtmlArtifact>();
+  const artifactMap = new Map<string, PictureArtifact>();
   for (const artifact of [...base.artifacts, ...extraArtifacts]) {
     if (referencedArtifacts.has(artifact.id) && !artifactMap.has(artifact.id)) {
       artifactMap.set(artifact.id, artifact);
@@ -116,11 +116,11 @@ function pruneProgramReachable(
     artifacts,
     videoSources,
   });
-  const baseWithOpt: Omit<HtmlPictureDocument, "segments"> = {
+  const baseWithOpt: Omit<PictureDocument, "segments"> = {
     ...docWithoutSegments,
     compositor: optimizedCompositor,
   };
-  const segments = computeHtmlPictureSegments({
+  const segments = computePictureSegments({
     frameRate: base.frameRate,
     frameCount: base.frameCount,
     canvas: base.canvas,
@@ -132,7 +132,7 @@ function pruneProgramReachable(
     (acc, seg) => joinPictureTemporalMode(acc, seg.temporal),
     "static",
   );
-  const program: HtmlProgram = {
+  const program: PictureProgram = {
     ...base,
     artifacts,
     videoSources,
@@ -142,22 +142,22 @@ function pruneProgramReachable(
       segments,
     },
   };
-  assertHtmlProgram(program);
+  assertPictureProgram(program);
   return program;
 }
 
 const MAX_BAKED_SUBTREE_EXTENT = 8192;
 
 /**
- * Isolate a single compositor subtree `nodeId` into a standalone straight-alpha `HtmlProgram`:
+ * Isolate a single compositor subtree `nodeId` into a standalone straight-alpha `PictureProgram`:
  * - Expands the baked canvas to cover the node's static DOD (preserving blur/shadow/canvas-leaf outset);
  * - Preserves the node's exact precomputed working color space (`srgb` vs `linear-srgb`), preventing
  *   double-gamma when isolating an sRGB child inside a `linear-srgb` parent or vice versa.
  */
 export function isolateSubtreeProgram(
-  program: HtmlProgram,
+  program: PictureProgram,
   nodeId: string,
-): { readonly program: HtmlProgram; readonly startFrame: number; readonly frameCount: number; readonly reference: HtmlPictureRect } {
+): { readonly program: PictureProgram; readonly startFrame: number; readonly frameCount: number; readonly reference: PictureRect } {
   const comp = program.document.compositor;
   const node = comp.nodes[nodeId];
   if (node === undefined) throw new Error(`Cannot isolate missing compositor node ${nodeId}.`);
@@ -183,7 +183,7 @@ export function isolateSubtreeProgram(
   const originY = Math.floor(targetRect.y);
   const width = Math.max(2, Math.ceil((targetRect.x + targetRect.width - originX) / 2) * 2);
   const height = Math.max(2, Math.ceil((targetRect.y + targetRect.height - originY) / 2) * 2);
-  const bakeRegion: HtmlPictureRect = { x: originX, y: originY, width, height };
+  const bakeRegion: PictureRect = { x: originX, y: originY, width, height };
 
   const compNodes = { ...comp.nodes };
   const spans = { ...program.document.spans };
@@ -207,7 +207,7 @@ export function isolateSubtreeProgram(
       ? null
       : program.document.workingSpace;
 
-  const isolatedBase: HtmlProgram = {
+  const isolatedBase: PictureProgram = {
     ...program,
     canvas: { width, height, background: "#000000", alpha: "straight" },
   };
@@ -221,7 +221,7 @@ export function isolateSubtreeProgram(
   } else {
     (nextComp as { workingSpace?: PictureWorkingSpace }).workingSpace = isolatedWorkingSpace;
   }
-  const nextDoc: HtmlPictureDocument = {
+  const nextDoc: PictureDocument = {
     ...program.document,
     spans,
     workingSpace: isolatedWorkingSpace,
@@ -236,7 +236,7 @@ export function isolateSubtreeProgram(
  * shared `<signal>`/CSE nodes, 3D `<space>` nodes, multi-sample `temporal` accumulators,
  * multi-pass `shader` or `sequential` canvas leaves, and isolated heavy stacks.
  */
-export function selectCacheableSubtreeCandidates(program: HtmlProgram): readonly SubtreeCacheCandidate[] {
+export function selectCacheableSubtreeCandidates(program: PictureProgram): readonly SubtreeCacheCandidate[] {
   const comp = program.document.compositor;
   const sigs = comp.subtreeSignatures;
   if (sigs === undefined) return [];
@@ -325,16 +325,16 @@ export function selectCacheableSubtreeCandidates(program: HtmlProgram): readonly
  * keeping GPU backends completely cache-agnostic.
  */
 export function substituteCachedSubtrees(
-  program: HtmlProgram,
+  program: PictureProgram,
   replacements: ReadonlyMap<string, CachedSubtreeReplacement>,
-): { readonly program: HtmlProgram; readonly substitutedNodeIds: readonly string[] } {
+): { readonly program: PictureProgram; readonly substitutedNodeIds: readonly string[] } {
   if (replacements.size === 0) return { program, substitutedNodeIds: [] };
   const sigs = program.document.compositor.subtreeSignatures;
   if (sigs === undefined) return { program, substitutedNodeIds: [] };
 
   const compNodes = { ...program.document.compositor.nodes };
-  const extraArtifacts: HtmlArtifact[] = [];
-  const extraVideos: HtmlVideoSource[] = [];
+  const extraArtifacts: PictureArtifact[] = [];
+  const extraVideos: PictureVideoSource[] = [];
   const substitutedNodeIds: string[] = [];
   const visited = new Set<string>();
 
@@ -356,7 +356,7 @@ export function substituteCachedSubtrees(
       const safeTag = sig.replace(/[^a-zA-Z0-9_-]+/gu, "").slice(0, 32);
       const artifactId = `artifact-sub-${safeTag}-${substitutedNodeIds.length}`;
       const sourceId = `source-sub-${safeTag}-${substitutedNodeIds.length}`;
-      const sourceFrames: HtmlVideoSource["sourceFrames"] = Array.from({ length: program.frameCount }, (_, frame) => {
+      const sourceFrames: PictureVideoSource["sourceFrames"] = Array.from({ length: program.frameCount }, (_, frame) => {
         const active = nodeSpans.some(span => frame >= span.startFrame && frame < span.endFrameExclusive);
         if (!active) return null;
         const local = Math.max(0, Math.min(hit.frameCount - 1, frame - spanStart));
@@ -401,7 +401,7 @@ export function substituteCachedSubtrees(
 
   if (substitutedNodeIds.length === 0) return { program, substitutedNodeIds: [] };
 
-  const nextDoc: HtmlPictureDocument = {
+  const nextDoc: PictureDocument = {
     ...program.document,
     compositor: {
       ...program.document.compositor,

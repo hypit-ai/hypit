@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { HtmlClientDownloadPlan, HtmlVideoDeliveryProfile } from "@hypit/picture-program/video";
+import type { PictureClientDownloadPlan, PictureVideoDeliveryProfile } from "@hypit/picture-program/video";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import { getTabSurfaceId } from "../api.js";
@@ -341,10 +341,10 @@ export type NleSessionClient = {
   readonly cancelAction: (handle: string) => Promise<NleStudioActionObservation>;
   readonly prepareClientDownload: (value: {
     readonly expectedProjectRevision: number;
-    readonly profile: HtmlVideoDeliveryProfile;
+    readonly profile: PictureVideoDeliveryProfile;
     readonly composition?: string;
     readonly clientId?: string;
-  }) => Promise<HtmlClientDownloadPlan>;
+  }) => Promise<PictureClientDownloadPlan>;
   readonly releaseClientDownload: (sessionId: string) => Promise<void>;
   readonly saveSession: () => Promise<NleStudioOperationReceipt>;
   readonly reloadSession: () => Promise<NleStudioOperationReceipt>;
@@ -691,7 +691,7 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
   };
 
   const prepareClientDownload: NleSessionClient["prepareClientDownload"] = (value) =>
-    request<HtmlClientDownloadPlan>("api/delivery/client-download", value);
+    request<PictureClientDownloadPlan>("api/delivery/client-download", value);
 
   const releaseClientDownload: NleSessionClient["releaseClientDownload"] = async (sessionId) => {
     await fetch(resolveUrl(`api/delivery/client-download/${encodeURIComponent(sessionId)}`), {

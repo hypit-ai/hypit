@@ -9,9 +9,9 @@ import type {
   PictureOccurrence,
 } from "./types.js";
 import {
-  isHtmlCanvasVisual,
-  isHtmlShaderVisual,
-  type HtmlPictureAnimatedTrack,
+  isPictureCanvasVisual,
+  isPictureShaderVisual,
+  type PictureAnimatedTrack,
 } from "@hypit/picture-program";
 import { isNleComponentScene } from "../render-contribution.js";
 import {
@@ -175,7 +175,7 @@ export function lowerPicturePresentWithLower(
           transform: { kind: "affine", xx: 1, xy: 0, yx: 0, yy: 1, tx: 0, ty: 0 },
         }),
       };
-      const framingParams: Record<string, HtmlPictureAnimatedTrack> = {};
+      const framingParams: Record<string, PictureAnimatedTrack> = {};
       if (animations?.size !== undefined) framingParams.size = compileNleAnimatedTrack(animations.size, item.duration, 0, animContext);
       if (animations?.width !== undefined) framingParams.width = compileNleAnimatedTrack(animations.width, item.duration, 0, animContext);
       if (animations?.height !== undefined) framingParams.height = compileNleAnimatedTrack(animations.height, item.duration, 0, animContext);
@@ -320,7 +320,7 @@ export function lowerPicturePresentWithLower(
         }
       }
     } else {
-      const makeAnimControls = (params: Readonly<Record<string, HtmlPictureAnimatedTrack>>, forceComp: boolean): Readonly<Record<string, TemporalMap>> => {
+      const makeAnimControls = (params: Readonly<Record<string, PictureAnimatedTrack>>, forceComp: boolean): Readonly<Record<string, TemporalMap>> => {
         const mapped = bindScopeAnimatedControls(`${id}:picture-animate`, params, item.start, item.duration, domain, placementClock) ?? {};
         if (!forceComp || mapped.comp !== undefined) return mapped;
         return {
@@ -343,7 +343,7 @@ export function lowerPicturePresentWithLower(
             transform: { kind: "affine", xx: 1, xy: 0, yx: 0, yy: 1, tx: 0, ty: 0 },
           }),
         };
-        const animatedParams: Record<string, HtmlPictureAnimatedTrack> = {};
+        const animatedParams: Record<string, PictureAnimatedTrack> = {};
         if (compiledPosition !== undefined) animatedParams.position = compiledPosition;
         if (animations?.x !== undefined) animatedParams.x = compileNleAnimatedTrack(animations.x, item.duration, 0, animContext);
         if (animations?.y !== undefined) animatedParams.y = compileNleAnimatedTrack(animations.y, item.duration, 0, animContext);
@@ -508,7 +508,7 @@ export function lowerPicturePresentWithLower(
     return finish();
   }
 
-  let componentAnimatedParams: Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined;
+  let componentAnimatedParams: Readonly<Record<string, PictureAnimatedTrack>> | undefined;
   let componentMotionBlur: NlePictureMotionBlur | undefined;
   if (item.source === "component") {
     const { picture: compPicture, declaredPorts, duration: compDuration } = resolveComponentPicture(project, item, host, composition.picture.canvas, animContext);
@@ -553,7 +553,7 @@ export function lowerPicturePresentWithLower(
     const hasMediaInputs = compPicture.mediaInputs !== undefined && Object.keys(compPicture.mediaInputs).length > 0;
     const hasPictureInputs = item.pictureInputs !== undefined && Object.keys(item.pictureInputs).length > 0;
     if ((hasMediaInputs || hasPictureInputs)
-      && (isHtmlCanvasVisual(compPicture.visual) || isHtmlShaderVisual(compPicture.visual))) {
+      && (isPictureCanvasVisual(compPicture.visual) || isPictureShaderVisual(compPicture.visual))) {
       const compSpace = sealLocalSpatialDomain({ id: `${id}:source-space`, region: compPicture.region });
       const compSourceTime = compDuration === undefined ? undefined : sealLocalTemporalDomain({ id: `${id}:source-time`, duration: compDuration });
       const occId = localRange === undefined ? id : `${id}:picture-read`;
@@ -595,7 +595,7 @@ export function lowerPicturePresentWithLower(
       }
       const extraInputs = { ...mediaExtraInputs, ...picExtraInputs };
       const rootNodeId = `${id}:picture`;
-      if (isHtmlCanvasVisual(compPicture.visual)) {
+      if (isPictureCanvasVisual(compPicture.visual)) {
         const compControls = bindScopeAnimatedControls(rootNodeId, componentAnimatedParams, item.start, item.duration, domain, placementClock);
         pictureNodes[rootNodeId] = {
           kind: "canvas",
@@ -660,7 +660,7 @@ export function lowerPicturePresentWithLower(
     picture: pictureReadValue,
   };
   const input = `${id}:picture`;
-  const shaderAnim = resolved.content.kind === "visual" && isHtmlShaderVisual(resolved.content.visual)
+  const shaderAnim = resolved.content.kind === "visual" && isPictureShaderVisual(resolved.content.visual)
     ? resolved.content.visual.shader.animatedParams
     : undefined;
   const mergedAnim = componentAnimatedParams === undefined && shaderAnim === undefined

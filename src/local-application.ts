@@ -56,13 +56,13 @@ export async function startLocalApplication(
       ...(options.executionEndpointFile === undefined ? {} : { executionEndpointFile: options.executionEndpointFile }),
     });
 
-    const localHtmlVideo = {
+    const localPictureVideo = {
       ...(process.env.HYPIT_FFMPEG_PATH?.trim() ? { ffmpegPath: process.env.HYPIT_FFMPEG_PATH.trim() } : {}),
       ...(process.env.HYPIT_FFPROBE_PATH?.trim() ? { ffprobePath: process.env.HYPIT_FFPROBE_PATH.trim() } : {}),
       ...(process.env.HYPIT_CHROME_PATH?.trim() ? { chromePath: process.env.HYPIT_CHROME_PATH.trim() } : {}),
     };
     application = openNodeHypitApplication({
-      localHtmlVideo,
+      localPictureVideo,
       account: binding.account,
       execution: binding.execution,
       closeExecution: true,
@@ -84,7 +84,7 @@ export async function startLocalApplication(
           options.onShutdown?.(reason);
         });
       },
-      localHtmlVideo,
+      localPictureVideo,
       ...(binding.executionAdapter === undefined ? {} : { executionAdapter: binding.executionAdapter }),
     });
     const selectedServer = server;

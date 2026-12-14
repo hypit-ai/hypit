@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isHtmlCanvasVisual, shaderUsesTimeUniforms, type HtmlCanvas, type HtmlRasterRequest } from "@hypit/picture-program";
+import { isPictureCanvasVisual, shaderUsesTimeUniforms, type PictureCanvas, type PictureRasterRequest } from "@hypit/picture-program";
 import {
   addExactTemporalValues,
   addRational,
@@ -38,7 +38,7 @@ export type NleRenderSegmentPlan = {
   readonly composition: string;
   readonly frameRate: TemporalRate;
   readonly canvas: { readonly width: number; readonly height: number; readonly background: string };
-  readonly quality: HtmlRasterRequest["quality"];
+  readonly quality: PictureRasterRequest["quality"];
   readonly totalFrames: number;
   readonly segments: readonly NleRenderSegmentDescriptor[];
 };
@@ -46,8 +46,8 @@ export type NleRenderSegmentPlan = {
 export type PlanNleRenderSegmentsOptions = {
   readonly composition: string;
   readonly frameRate: TemporalRate;
-  readonly canvas: HtmlCanvas;
-  readonly quality: HtmlRasterRequest["quality"];
+  readonly canvas: PictureCanvas;
+  readonly quality: PictureRasterRequest["quality"];
   /** Host-owned resource version resolver (e.g. `ProjectHost.files.resourceVersion`). */
   readonly resourceVersion: (address: string) => string | undefined;
 };
@@ -279,8 +279,8 @@ function normalizeSegmentFromGraph(
   startFrame: number,
   endFrameExclusive: number,
   rate: TemporalRate,
-  canvas: HtmlCanvas,
-  quality: HtmlRasterRequest["quality"],
+  canvas: PictureCanvas,
+  quality: PictureRasterRequest["quality"],
   fingerprint: (address: string) => string,
 ): { readonly signature: string; readonly kind: NleRenderSegmentKind; readonly hasSequential: boolean } {
   const frameCount = endFrameExclusive - startFrame;
@@ -348,7 +348,7 @@ function normalizeSegmentFromGraph(
       fingerprint: trackResource(dep.resource.address),
     }));
 
-    if (isHtmlCanvasVisual(visual)) {
+    if (isPictureCanvasVisual(visual)) {
       if (visual.temporal?.mode !== "static") hasDynamicVisual = true;
       if (visual.temporal?.mode === "sequential") hasSequential = true;
       if (visual.prepare !== undefined || visual.temporal?.mode === "sequential") hasHeavyDynamic = true;

@@ -1,4 +1,4 @@
-import { htmlRgbCurveSamples, type HtmlPictureAnimatedTrack, type HtmlRgbCurveName } from "@hypit/picture-program";
+import { pictureRgbCurveSamples, type PictureAnimatedTrack, type PictureRgbCurveName } from "@hypit/picture-program";
 import { compileNleAnimatedTrack, type CompiledNleAnimatedTrack, type NleAnimationMap } from "@hypit/nle";
 import type { NlePictureProcessEffect, NleProcessRenderContext } from "@hypit/nle/delivery";
 import { evaluateShapePreservingCurve } from "@hypit/nle/surface";
@@ -39,9 +39,9 @@ function closeTransfer(grade: ColorFineParameters, lutPath?: string): RgbTransfe
   const linear = exposure === 0 && contrast === 0 && temperature === 0 && tint === 0 && saturation === 0 ? undefined
     : { gains: [red * gain, green * gain, blue * gain] as const, contrast: 2 ** contrast, pivot: 0.18, saturation: 1 + saturation };
 
-  const rows: Partial<Record<HtmlRgbCurveName, readonly number[]>> = {};
-  const sampleRow = (name: HtmlRgbCurveName, sample: (x: number) => number) => {
-    const row = Array.from({ length: htmlRgbCurveSamples }, (_, i) => Math.fround(sample(i / (htmlRgbCurveSamples - 1))));
+  const rows: Partial<Record<PictureRgbCurveName, readonly number[]>> = {};
+  const sampleRow = (name: PictureRgbCurveName, sample: (x: number) => number) => {
+    const row = Array.from({ length: pictureRgbCurveSamples }, (_, i) => Math.fround(sample(i / (pictureRgbCurveSamples - 1))));
     if (row.some(value => value !== 0)) rows[name] = row;
   };
   const curve = (name: ColorFineCurveName) => {
@@ -118,7 +118,7 @@ export function renderColorFine(
   const lutPath = lutAsset?.reference.path;
   assertColorFineAnimations(animations, lutPath !== undefined);
   const rgbTransfer = closeTransfer(parameters, lutPath);
-  const animatedParams: Record<string, HtmlPictureAnimatedTrack> = {};
+  const animatedParams: Record<string, PictureAnimatedTrack> = {};
   if (compiledAnimations !== undefined) {
     for (const [key, track] of Object.entries(compiledAnimations)) {
       if (track !== undefined) animatedParams[key] = track;

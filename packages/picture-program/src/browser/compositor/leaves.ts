@@ -1,10 +1,10 @@
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   PICTURE_GAUSSIAN_BLUR,
-  type HtmlPicturePath,
+  type PicturePath,
   type PictureCompositorNode,
 } from "../../gpu-compositor.js";
-import type { HtmlPictureRect } from "../../picture-space.js";
+import type { PictureRect } from "../../picture-space.js";
 import {
   evalAnimatedParamOn,
   evalAnimatedParamTangentOn,
@@ -46,7 +46,7 @@ type SpriteAtlasItemLayout = {
   readonly item: SpriteAtlasItem;
   readonly idx: number;
   readonly cell: { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
-  readonly rect: HtmlPictureRect;
+  readonly rect: PictureRect;
   readonly pad: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
   readonly pageIndex: number;
 };
@@ -65,7 +65,7 @@ type CheckpointEntry = {
 
 export type EvaluatedPathMaskState = {
   readonly shapes: readonly {
-    readonly path: HtmlPicturePath;
+    readonly path: PicturePath;
     readonly mode: "add" | "subtract" | "intersect";
     readonly opacity: number;
     readonly invert: boolean;
@@ -90,7 +90,7 @@ export type LeafRenderer = {
   rasterizePathMask(
     nodeId: string,
     node: PathMaskNode,
-    q: { readonly region: HtmlPictureRect; readonly width: number; readonly height: number },
+    q: { readonly region: PictureRect; readonly width: number; readonly height: number },
     density: number,
     pf: number,
   ): CompositorSurface | null;
@@ -323,7 +323,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     const padB = Math.max(0, Math.ceil(node.outset?.bottom ?? 0));
     const totalW = refW + padL + padR;
     const totalH = refH + padT + padB;
-    const region: HtmlPictureRect = (padL || padR || padT || padB)
+    const region: PictureRect = (padL || padR || padT || padB)
       ? { x: node.reference.x - padL, y: node.reference.y - padT, width: totalW, height: totalH }
       : node.reference;
     let pw = Math.max(1, Math.round(totalW * density));
@@ -357,7 +357,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
           const page = atlas.pages[entry.pageIndex]!;
           const r = entry.rect;
           const pad = entry.pad;
-          const quadRect: HtmlPictureRect = {
+          const quadRect: PictureRect = {
             x: node.reference.x + r.x - pad.left,
             y: node.reference.y + r.y - pad.top,
             width: r.width + pad.left + pad.right,
@@ -373,7 +373,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
           const oy = node.reference.y + r.y + (cmd.originY ?? r.height / 2);
           const localMat = spriteAffineMat4(cmd, ox, oy);
           const worldMat = mat4Multiply(rootMat, localMat);
-          let spriteClip: HtmlPictureRect | null = null;
+          let spriteClip: PictureRect | null = null;
           if (cmd.clipInset) {
             const [ct, cr, cb, cl] = cmd.clipInset;
             const x0 = node.reference.x + r.x + cl * r.width - (cl <= 1e-6 ? pad.left : 0);
@@ -416,7 +416,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     const padB = Math.max(0, Math.ceil(node.outset?.bottom ?? 0));
     const totalW = refW + padL + padR;
     const totalH = refH + padT + padB;
-    const region: HtmlPictureRect = (padL || padR || padT || padB)
+    const region: PictureRect = (padL || padR || padT || padB)
       ? { x: node.reference.x - padL, y: node.reference.y - padT, width: totalW, height: totalH }
       : node.reference;
     const outsetObj = Object.freeze({ top: padT, right: padR, bottom: padB, left: padL });
@@ -579,7 +579,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
 
   function evalPathMaskState(node: PathMaskNode, f: number): EvaluatedPathMaskState {
     const shapes = node.shapes.map(sh => {
-      const path = sh.pathParam ? (evalAnimatedParamOn<HtmlPicturePath>(host.timeEval, node, sh.pathParam, f, sh.path) || sh.path) : sh.path;
+      const path = sh.pathParam ? (evalAnimatedParamOn<PicturePath>(host.timeEval, node, sh.pathParam, f, sh.path) || sh.path) : sh.path;
       const rawOp = sh.opacityParam
         ? evalAnimatedParamOn<number>(host.timeEval, node, sh.opacityParam, f, sh.opacity ?? 1) * (sh.opacityScale ?? 1)
         : (sh.opacity ?? 1);
@@ -607,7 +607,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     };
   }
 
-  function buildPathMaskPath2D(path: HtmlPicturePath, ref: HtmlPictureRect, region: HtmlPictureRect, w: number, h: number): Path2D {
+  function buildPathMaskPath2D(path: PicturePath, ref: PictureRect, region: PictureRect, w: number, h: number): Path2D {
     const p2d = new Path2D();
     const pts = path.points;
     if (!pts || pts.length < 2) return p2d;
@@ -643,7 +643,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
   function rasterizePathMask(
     nodeId: string,
     node: PathMaskNode,
-    q: { readonly region: HtmlPictureRect; readonly width: number; readonly height: number },
+    q: { readonly region: PictureRect; readonly width: number; readonly height: number },
     density: number,
     pf: number,
   ): CompositorSurface | null {

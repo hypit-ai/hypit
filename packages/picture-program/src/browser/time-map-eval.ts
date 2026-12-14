@@ -1,7 +1,7 @@
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
-import type { HtmlTimeMap } from "../time-map.js";
+import type { PictureTimeMap } from "../time-map.js";
 
-/** Exact BigInt rational arithmetic and browser-side HtmlTimeMap evaluation. */
+/** Exact BigInt rational arithmetic and browser-side PictureTimeMap evaluation. */
 
 export type BigRat = readonly [bigint, bigint];
 
@@ -135,7 +135,7 @@ type CompiledTimeMap =
   | { readonly constant: BigRat; readonly constantExact: ExactTemporalValue }
   | { readonly constant?: undefined; readonly stages: readonly CompiledStage[] };
 
-const compiledTimeMapCache = new WeakMap<HtmlTimeMap, CompiledTimeMap>();
+const compiledTimeMapCache = new WeakMap<PictureTimeMap, CompiledTimeMap>();
 
 function ratPosterize(val: BigRat, rateRat: BigRat, side: "before" | "after", minRat: BigRat, maxRat: BigRat): BigRat {
   const s = ratMul(val, rateRat);
@@ -149,7 +149,7 @@ function ratPosterize(val: BigRat, rateRat: BigRat, side: "before" | "after", mi
   return out;
 }
 
-function getCompiledTimeMap(map: HtmlTimeMap): CompiledTimeMap {
+function getCompiledTimeMap(map: PictureTimeMap): CompiledTimeMap {
   let compiled = compiledTimeMapCache.get(map);
   if (compiled) return compiled;
   if ("constant" in map) {
@@ -212,7 +212,7 @@ export type TimeMapEvalResult = {
 };
 
 export function evalCompiledTimeMap(
-  map: HtmlTimeMap,
+  map: PictureTimeMap,
   targetRat: BigRat,
   side: "before" | "after" = "after",
 ): TimeMapEvalResult | null {
@@ -285,7 +285,7 @@ export function evalCompiledTimeMap(
 export type TimeMapClockDeps = {
   readonly getFrameRate: () => { readonly numerator: number; readonly denominator: number };
   readonly getOrigin: () => ExactTemporalValue | null | undefined;
-  readonly getTimeMaps: () => readonly HtmlTimeMap[];
+  readonly getTimeMaps: () => readonly PictureTimeMap[];
 };
 
 export type TimeMapEvaluator = {
@@ -293,7 +293,7 @@ export type TimeMapEvaluator = {
   getExactProgrammeFrameRat(pfFloat: number): BigRat | undefined;
   clearExactProgrammeFrames(): void;
   programmeFrameToRat(frame: number): BigRat;
-  evalTimeMapAtProgrammeFrame(map: HtmlTimeMap | undefined, frame: number, fallbackFrame?: number): TimeMapEvalResult | null;
+  evalTimeMapAtProgrammeFrame(map: PictureTimeMap | undefined, frame: number, fallbackFrame?: number): TimeMapEvalResult | null;
   controlPosition(controls: Readonly<Record<string, number>> | undefined, name: string, frame: number): ExactTemporalValue | undefined;
   readControlTimeSec(controls: Readonly<Record<string, number>> | undefined, name: string, frame: number): number;
   readSourceTimeExact(sourceTimeIndex: number | undefined, programmeFrame: number, fallbackFrame?: number): ExactTemporalValue | null;
@@ -337,7 +337,7 @@ export function createTimeMapEvaluator(deps: TimeMapClockDeps): TimeMapEvaluator
   }
 
   function evalTimeMapAtProgrammeFrame(
-    map: HtmlTimeMap | undefined,
+    map: PictureTimeMap | undefined,
     frame: number,
     fallbackFrame?: number,
   ): TimeMapEvalResult | null {

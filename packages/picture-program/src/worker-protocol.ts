@@ -1,5 +1,5 @@
-import type { HtmlProgramState, HtmlProgramUpdate, HtmlProgramVideoSourceOverride } from "./program.js";
-import type { HtmlFrameRate, HtmlFrameSpan, PictureOutputColorimetry } from "./types.js";
+import type { PictureProgramState, PictureProgramUpdate, PictureProgramVideoSourceOverride } from "./program.js";
+import type { PictureFrameRate, PictureFrameSpan, PictureOutputColorimetry } from "./types.js";
 import type { PictureNodeOverride } from "./gpu-compositor.js";
 import type { StillFrameMetadataLike } from "./contact-sheet.js";
 
@@ -14,7 +14,7 @@ export type PictureWorkerPresentOptions = {
   readonly draft?: boolean;
   readonly policyMode?: string;
   readonly nodeOverrides?: readonly PictureNodeOverride[];
-  readonly sourceRenditions?: Readonly<Record<string, HtmlProgramVideoSourceOverride>>;
+  readonly sourceRenditions?: Readonly<Record<string, PictureProgramVideoSourceOverride>>;
 };
 
 export type PictureWorkerExportRequest =
@@ -25,7 +25,7 @@ export type PictureWorkerExportRequest =
       readonly width: number;
       readonly height: number;
       readonly fps: number;
-      readonly frameRate?: HtmlFrameRate;
+      readonly frameRate?: PictureFrameRate;
       readonly bitrate: number;
       readonly gopFrames: number;
       /** Optional vertical-stack Color+Alpha packing (encodes W x 2H opaque H.264 for alpha subtree cache). */
@@ -127,9 +127,9 @@ export type PictureWorkerDeviceStateEvent = {
 };
 
 export type PictureWorkerRpcRequest =
-  | { readonly id: number; readonly kind: "init"; readonly state: HtmlProgramState; readonly baseUrl: string; readonly mode?: "interactive" | "headless"; readonly canvas?: unknown }
-  | { readonly id: number; readonly kind: "prepare"; readonly selection?: readonly HtmlFrameSpan[] }
-  | { readonly id: number; readonly kind: "update"; readonly update: HtmlProgramUpdate; readonly baseUrl?: string }
+  | { readonly id: number; readonly kind: "init"; readonly state: PictureProgramState; readonly baseUrl: string; readonly mode?: "interactive" | "headless"; readonly canvas?: unknown }
+  | { readonly id: number; readonly kind: "prepare"; readonly selection?: readonly PictureFrameSpan[] }
+  | { readonly id: number; readonly kind: "update"; readonly update: PictureProgramUpdate; readonly baseUrl?: string }
   | { readonly id: number; readonly kind: "ensureGpuReady" }
   | { readonly id: number; readonly kind: "getGpuInfo" }
   | { readonly id: number; readonly kind: "getDeviceState" }
@@ -263,7 +263,7 @@ export type RenderWorkerHostMessage =
       readonly stagePath: string;
       readonly width: number;
       readonly height: number;
-      readonly selection: readonly HtmlFrameSpan[];
+      readonly selection: readonly PictureFrameSpan[];
     }
   | {
       readonly type: "worker.call";

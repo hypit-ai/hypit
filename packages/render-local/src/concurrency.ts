@@ -6,23 +6,23 @@ function hostMemory(): number {
 }
 
 /** Stable browser-process ceiling for one local capture action. */
-export function autoHtmlWorkerLimit(cpu = availableParallelism(), memory = hostMemory()): number {
+export function autoPictureWorkerLimit(cpu = availableParallelism(), memory = hostMemory()): number {
   const byMemory = Math.floor(memory / 2 / (1.5 * 1024 ** 3));
   return Math.max(1, Math.min(Math.max(1, cpu - 2), byMemory));
 }
 
-export type HtmlWorkerPlan = { readonly limit: number; readonly automatic: boolean };
+export type PictureWorkerPlan = { readonly limit: number; readonly automatic: boolean };
 
 /** Validate the caller's ceiling without deciding the attempt's final live count. */
-export function htmlWorkerPlan(config: {
+export function pictureWorkerPlan(config: {
   readonly workers?: number | "auto";
   readonly maxWorkers?: number;
-}, frames: number, framesPerSecond?: number): HtmlWorkerPlan {
+}, frames: number, framesPerSecond?: number): PictureWorkerPlan {
   const workers = config.workers ?? "auto";
-  const maximum = config.maxWorkers ?? autoHtmlWorkerLimit();
+  const maximum = config.maxWorkers ?? autoPictureWorkerLimit();
   if (!Number.isSafeInteger(maximum) || maximum < 1
     || workers !== "auto" && (!Number.isSafeInteger(workers) || workers < 1)) {
-    throw new Error("HTML capture worker configuration is invalid.");
+    throw new Error("Picture capture worker configuration is invalid.");
   }
   const useful = framesPerSecond === undefined ? frames : Math.max(1, Math.ceil(frames / framesPerSecond));
   return {

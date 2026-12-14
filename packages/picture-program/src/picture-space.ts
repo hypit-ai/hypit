@@ -1,21 +1,21 @@
 /** Picture coordinates are independent of raster pixels and NLE placement. */
-export type HtmlPictureRect = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+export type PictureRect = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 
 /** Column-major CSS matrix3d, applied to the input's z=0 plane. */
-export type HtmlPictureSpatialState = {
+export type PictureSpatialState = {
   readonly transform?: readonly number[];
   /** Decorations may add pixels in the stable reference frame. */
   readonly includeReference?: boolean;
   readonly outset?: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
-  readonly clip?: "reference" | HtmlPictureRect;
+  readonly clip?: "reference" | PictureRect;
   /** Optional rounded corner radius (in local pixels) applied to the reference clip box in the blit pass. */
   readonly clipRadius?: number;
 };
 
 /** A visual either declares a constant operation or returns one from render(). */
-export type HtmlPictureSpatialEffect = HtmlPictureSpatialState | "render";
+export type PictureSpatialEffect = PictureSpatialState | "render";
 
-export function assertHtmlPictureSpatialState(value: HtmlPictureSpatialState): void {
+export function assertPictureSpatialState(value: PictureSpatialState): void {
   if (value === null || typeof value !== "object" || Array.isArray(value)
     || Object.keys(value).some(key => !["transform", "outset", "clip", "clipRadius", "includeReference"].includes(key))) throw new Error("Invalid Picture spatial state.");
   if (value.includeReference !== undefined && typeof value.includeReference !== "boolean") throw new Error("Invalid Picture reference inclusion.");

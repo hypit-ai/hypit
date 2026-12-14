@@ -1,6 +1,6 @@
 import type { MediaResource } from "@hypit/media";
-import { DEFAULT_PICTURE_OUTPUT_BACKGROUND, selectCacheableSubtreeCandidates, type HtmlProgram } from "@hypit/picture-program";
-import type { HtmlRenderForegroundPressure, HtmlRenderSegmentArtifact, HtmlRenderSegmentEvent, HtmlRenderSegmentPriority, HtmlRenderSegmentStore } from "@hypit/picture-program/video";
+import { DEFAULT_PICTURE_OUTPUT_BACKGROUND, selectCacheableSubtreeCandidates, type PictureProgram } from "@hypit/picture-program";
+import type { PictureRenderForegroundPressure, PictureRenderSegmentArtifact, PictureRenderSegmentEvent, PictureRenderSegmentPriority, PictureRenderSegmentStore } from "@hypit/picture-program/video";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import {
@@ -36,14 +36,14 @@ export type PlannedSegmentEnqueue =
   | {
     readonly kind: "sequential";
     readonly group: readonly NleRenderSegmentDescriptor[];
-    readonly priority: HtmlRenderSegmentPriority;
+    readonly priority: PictureRenderSegmentPriority;
     readonly order: number;
     readonly rank: number;
   }
   | {
     readonly kind: "single";
     readonly segment: NleRenderSegmentDescriptor;
-    readonly priority: HtmlRenderSegmentPriority;
+    readonly priority: PictureRenderSegmentPriority;
     readonly order: number;
     readonly rank: number;
   };
@@ -72,7 +72,7 @@ export function planEligibleSegmentEnqueues(input: {
   // Bound automatic idle pre-rendering on very long timelines to a ±120s window around the playhead.
   const windowRadiusFrames = Math.round(120 * Math.max(1, fps));
 
-  const priorityOf = (seg: NleRenderSegmentDescriptor): { readonly priority: HtmlRenderSegmentPriority; readonly order: number; readonly rank: number } => {
+  const priorityOf = (seg: NleRenderSegmentDescriptor): { readonly priority: PictureRenderSegmentPriority; readonly order: number; readonly rank: number } => {
     if (seg.index === playheadIdx) return { priority: "playhead", order: 0, rank: 0 };
     if (seg.index > playheadIdx) return { priority: "forward", order: seg.index - playheadIdx, rank: 1 };
     return { priority: "backward", order: playheadIdx - seg.index, rank: 2 };
@@ -153,7 +153,7 @@ type ActiveCompositionState = {
 export class ProjectSegmentCoordinator {
   readonly #host: ProjectHost;
   readonly #compilationCache: NleCompilationCache;
-  readonly #store: HtmlRenderSegmentStore | undefined;
+  readonly #store: PictureRenderSegmentStore | undefined;
   readonly #scope: string;
   readonly #unsubscribeStore: (() => void) | undefined;
   readonly #unsubscribePrerender: (() => void) | undefined;
@@ -163,7 +163,7 @@ export class ProjectSegmentCoordinator {
   readonly #published = new Map<string, NleStudioRenderSegmentsProjection>();
   readonly #cachedStates = new WeakMap<NleProject, Map<string, ActiveCompositionState>>();
   readonly #previousSignatures = new Map<string, readonly string[]>();
-  readonly #artifacts = new Map<string, HtmlRenderSegmentArtifact>();
+  readonly #artifacts = new Map<string, PictureRenderSegmentArtifact>();
   readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
   readonly #runtimeHeavy = new Set<string>();
   readonly #scheduledSubtrees = new Set<string>();
@@ -179,7 +179,7 @@ export class ProjectSegmentCoordinator {
   constructor(
     host: ProjectHost,
     compilationCache: NleCompilationCache,
-    store: HtmlRenderSegmentStore | undefined,
+    store: PictureRenderSegmentStore | undefined,
     scope?: string,
     prerender?: SegmentPrerenderPreference,
   ) {
@@ -208,7 +208,7 @@ export class ProjectSegmentCoordinator {
     return this.#scope;
   }
 
-  get store(): HtmlRenderSegmentStore | undefined {
+  get store(): PictureRenderSegmentStore | undefined {
     return this.#store;
   }
 
@@ -249,7 +249,7 @@ export class ProjectSegmentCoordinator {
     busy: boolean,
     playheadFrame?: number,
     cooldownMs?: number,
-    pressure?: HtmlRenderForegroundPressure,
+    pressure?: PictureRenderForegroundPressure,
   ): void {
     if (playheadFrame !== undefined && Number.isFinite(playheadFrame)) {
       this.#playheadFrame = Math.max(0, Math.floor(playheadFrame));
@@ -294,7 +294,7 @@ export class ProjectSegmentCoordinator {
     this.#planAbortByKey.delete(key);
 
     const applyState = async (nextState: ActiveCompositionState, signal: AbortSignal): Promise<void> => {
-      const probedHits = new Map<string, HtmlRenderSegmentArtifact>();
+      const probedHits = new Map<string, PictureRenderSegmentArtifact>();
       if (this.#store !== undefined) {
         const candidates = nextState.plan.segments.filter(
           seg => !this.#artifacts.has(seg.signature) && (seg.kind !== "light" || this.#runtimeHeavy.has(seg.signature)),
@@ -600,8 +600,8 @@ export class ProjectSegmentCoordinator {
    * Returns the queued subtree signatures (bounded to 4 distinct subtrees per call).
    */
   enqueueSubtreeCandidates(
-    program: HtmlProgram,
-    priority: HtmlRenderSegmentPriority = "backward",
+    program: PictureProgram,
+    priority: PictureRenderSegmentPriority = "backward",
     baseOrder = 0,
   ): readonly string[] {
     if (this.#store?.enqueueSubtree === undefined || !this.#prerenderEnabled) return [];
@@ -632,7 +632,7 @@ export class ProjectSegmentCoordinator {
   #enqueueSequentialSpan(
     state: ActiveCompositionState,
     group: readonly NleRenderSegmentDescriptor[],
-    priority: HtmlRenderSegmentPriority,
+    priority: PictureRenderSegmentPriority,
     order: number,
   ): void {
     if (this.#store === undefined || group.length === 0) return;
@@ -676,7 +676,7 @@ export class ProjectSegmentCoordinator {
   #enqueueOne(
     state: ActiveCompositionState,
     seg: NleRenderSegmentDescriptor,
-    priority: HtmlRenderSegmentPriority,
+    priority: PictureRenderSegmentPriority,
     order: number,
   ): void {
     if (this.#store === undefined) return;
@@ -710,7 +710,7 @@ export class ProjectSegmentCoordinator {
     }).catch(() => undefined);
   }
 
-  #onStoreEvent(event: HtmlRenderSegmentEvent): void {
+  #onStoreEvent(event: PictureRenderSegmentEvent): void {
     if (event.scope !== this.#scope) return;
     if (event.status === "clean" && event.artifact !== undefined) {
       this.#artifacts.set(event.signature, event.artifact);
@@ -762,7 +762,7 @@ export class ProjectSegmentCoordinator {
 export function sharedProjectSegmentCoordinator(
   host: ProjectHost,
   compilationCache: NleCompilationCache,
-  store: HtmlRenderSegmentStore | undefined,
+  store: PictureRenderSegmentStore | undefined,
   scope?: string,
   prerender?: SegmentPrerenderPreference,
 ): ProjectSegmentCoordinator {

@@ -1,15 +1,15 @@
 import type {
-  HtmlAudioDeliveryPlan,
-  HtmlAudioStemsDeliveryPlan,
-  HtmlFrameCapture,
-  HtmlFrameExecutor,
-  HtmlRenderSegmentStore,
-  HtmlVideoCapabilities,
-  HtmlVideoExecution,
-  HtmlVideoExecutionOptions,
-  HtmlVideoExecutionResult,
-  HtmlVideoExecutor,
-  HtmlVideoRenderer,
+  PictureAudioDeliveryPlan,
+  PictureAudioStemsDeliveryPlan,
+  PictureFrameCapture,
+  PictureFrameExecutor,
+  PictureRenderSegmentStore,
+  PictureVideoCapabilities,
+  PictureVideoExecution,
+  PictureVideoExecutionOptions,
+  PictureVideoExecutionResult,
+  PictureVideoExecutor,
+  PictureVideoRenderer,
 } from "@hypit/picture-program/video";
 import { localChromiumPictureBackend } from "../chromium/index.js";
 import type { GpuRendererInfo } from "../hardware.js";
@@ -29,7 +29,7 @@ import { createRenderStageRegistry, type RenderStageRegistry } from "../server.j
 import type { PictureWorkerBackend } from "../types.js";
 import type { LocalWarmRenderWorker } from "../warm-worker.js";
 
-export type LocalHtmlVideoTools = LocalMediaToolchainOptions & {
+export type LocalPictureVideoTools = LocalMediaToolchainOptions & {
   readonly chromePath?: string;
   readonly backend?: PictureWorkerBackend;
   readonly disableLocalBrowser?: boolean;
@@ -42,11 +42,11 @@ export type LocalHtmlVideoTools = LocalMediaToolchainOptions & {
   readonly picture?: PictureExecutor;
   readonly remuxCacheRoot?: string;
   readonly warmWorker?: LocalWarmRenderWorker;
-  readonly segmentStore?: HtmlRenderSegmentStore;
+  readonly segmentStore?: PictureRenderSegmentStore;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
 };
 
-export type LocalHtmlVideoExecutorHandle = HtmlVideoExecutor & HtmlFrameExecutor & {
+export type LocalPictureVideoExecutorHandle = PictureVideoExecutor & PictureFrameExecutor & {
   readonly media: MediaToolchain;
   readonly audio: AudioExecutor;
   readonly muxer: ContainerMuxer;
@@ -55,10 +55,10 @@ export type LocalHtmlVideoExecutorHandle = HtmlVideoExecutor & HtmlFrameExecutor
 };
 
 /**
- * Thin `HtmlVideoExecutor & HtmlFrameExecutor` composition facade over the four orthogonal
+ * Thin `PictureVideoExecutor & PictureFrameExecutor` composition facade over the four orthogonal
  * Stage 4 ports (`MediaToolchain`, `AudioExecutor`, `ContainerMuxer`, `PictureExecutor`).
  */
-export function createLocalHtmlVideoExecutor(tools: LocalHtmlVideoTools = {}): LocalHtmlVideoExecutorHandle {
+export function createLocalPictureVideoExecutor(tools: LocalPictureVideoTools = {}): LocalPictureVideoExecutorHandle {
   const ownsCpuGate = tools.cpuGate === undefined;
   const cpuGate = tools.cpuGate ?? new HostCpuGate();
   const ownsGpuGate = tools.gpuGate === undefined;
@@ -103,13 +103,13 @@ export function createLocalHtmlVideoExecutor(tools: LocalHtmlVideoTools = {}): L
     audio,
     muxer,
     picture,
-    observeCapabilities(): Promise<HtmlVideoCapabilities> {
+    observeCapabilities(): Promise<PictureVideoCapabilities> {
       return picture.observeCapabilities();
     },
     subscribeCapabilities(listener: () => void): () => void {
       return picture.subscribeCapabilities?.(listener) ?? (() => {});
     },
-    prepare(renderer?: HtmlVideoRenderer, signal?: AbortSignal): Promise<HtmlVideoExecution> {
+    prepare(renderer?: PictureVideoRenderer, signal?: AbortSignal): Promise<PictureVideoExecution> {
       return picture.prepare(renderer, signal);
     },
     capture(request, signal?: AbortSignal): Promise<Uint8Array> {
@@ -118,14 +118,14 @@ export function createLocalHtmlVideoExecutor(tools: LocalHtmlVideoTools = {}): L
     captureFrames(request, signal?: AbortSignal): Promise<readonly Uint8Array[]> {
       return picture.captureFrames(request, signal);
     },
-    openCapture(request, signal?: AbortSignal): Promise<HtmlFrameCapture> {
+    openCapture(request, signal?: AbortSignal): Promise<PictureFrameCapture> {
       return picture.openCapture(request, signal);
     },
     validateAudio: audio.validateAudio,
-    executeAudio(plan: HtmlAudioDeliveryPlan, options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult> {
+    executeAudio(plan: PictureAudioDeliveryPlan, options: PictureVideoExecutionOptions): Promise<PictureVideoExecutionResult> {
       return audio.executeAudio(plan, options);
     },
-    executeAudioStems(plan: HtmlAudioStemsDeliveryPlan, options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult> {
+    executeAudioStems(plan: PictureAudioStemsDeliveryPlan, options: PictureVideoExecutionOptions): Promise<PictureVideoExecutionResult> {
       return audio.executeAudioStems(plan, options);
     },
     prepareClientDownload(plan, options) {

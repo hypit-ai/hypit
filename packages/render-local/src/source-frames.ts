@@ -20,7 +20,7 @@ import {
   localPictureProxyFilters,
   type LocalVideoFrameIndex,
 } from "./media/index.js";
-import type { HtmlSourceFrameIndexReader } from "./types.js";
+import type { PictureSourceFrameIndexReader } from "./types.js";
 
 const maximumCachedVideos = 16;
 const maximumCachedTimestamps = 1_000_000;
@@ -55,7 +55,7 @@ export async function localVideoSourceVersion(address: string): Promise<string |
 }
 
 /** Reuse completed indexes of unchanged videos across renders by one local Executor. */
-export function createHtmlSourceFrameIndexReader(): HtmlSourceFrameIndexReader {
+export function createPictureSourceFrameIndexReader(): PictureSourceFrameIndexReader {
   const cache = new Map<string, LocalVideoFrameIndex>();
   let timestamps = 0;
   return async (input, sourceVersion) => {

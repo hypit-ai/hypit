@@ -14,7 +14,7 @@ import { pipeline } from "node:stream/promises";
 import { serveApplicationEventStream, type NodeApplicationProductAdapter, type NodeApplicationProjectHttpRequest } from "@hypit/application/node";
 import { encodePreviewBlocks, isPicturePreviewRate, isWaveformPreviewResolution, type MediaResource, type PicturePreviewRate } from "@hypit/media";
 import { pictureWorkerRuntime } from "@hypit/picture-program";
-import { HTML_AUDIO_FORMATS, HTML_VIDEO_FORMATS } from "@hypit/picture-program/video";
+import { PICTURE_AUDIO_FORMATS, PICTURE_VIDEO_FORMATS } from "@hypit/picture-program/video";
 import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import { assertNlePictureCropInsets } from "../index.js";
 import { NleDocumentConflict } from "../node/index.js";
@@ -469,7 +469,7 @@ function actionRequest(value: unknown): NleStudioActionRequest {
       || typeof picture.background !== "string" || !/^#[a-f0-9]{6}$/iu.test(picture.background)
       || !["draft", "standard", "high"].includes(String(picture.quality))
       || (picture.alpha !== undefined && picture.alpha !== "opaque" && picture.alpha !== "straight")
-      || (picture.format !== undefined && !(HTML_VIDEO_FORMATS as readonly string[]).includes(String(picture.format)))
+      || (picture.format !== undefined && !(PICTURE_VIDEO_FORMATS as readonly string[]).includes(String(picture.format)))
       || (picture.loop !== undefined && !integer(picture.loop, 0))
       || (picture.smartRender !== undefined && typeof picture.smartRender !== "boolean")
       || !validFrames
@@ -487,7 +487,7 @@ function actionRequest(value: unknown): NleStudioActionRequest {
     || !fields(audio, "sampleRate", "channels", "format", "bitrateKbps")
     || !integer(audio.sampleRate, 1)
     || (audio.channels !== 1 && audio.channels !== 2)
-    || !(HTML_AUDIO_FORMATS as readonly string[]).includes(String(audio.format))
+    || !(PICTURE_AUDIO_FORMATS as readonly string[]).includes(String(audio.format))
     || (audio.bitrateKbps !== undefined && (!integer(audio.bitrateKbps, 32) || (audio.bitrateKbps as number) > 512))
     || (isStems && profile.buses !== undefined && (!Array.isArray(profile.buses) || !profile.buses.every(identity)))) {
     throw new Error("NLE Studio audio delivery Action fields are invalid.");

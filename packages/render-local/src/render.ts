@@ -11,21 +11,21 @@ import {
   programTemporalMode,
   substituteCachedSubtrees,
   type CachedSubtreeReplacement,
-  type HtmlFrameSpan,
-  type HtmlFrameRequest,
-  type HtmlRasterRequest,
+  type PictureFrameSpan,
+  type PictureFrameRequest,
+  type PictureRasterRequest,
   type PictureOutputColorimetry,
   type RenderedVisual,
 } from "@hypit/picture-program";
 import {
   videoDeliveryFormatSpec,
-  type HtmlStillFrameMetadata,
-  type HtmlVideoContactSheetSpec,
-  type HtmlVideoEncoder,
-  type HtmlVideoExecutionTimings,
-  type HtmlVideoFormat,
+  type PictureStillFrameMetadata,
+  type PictureVideoContactSheetSpec,
+  type PictureVideoEncoder,
+  type PictureVideoExecutionTimings,
+  type PictureVideoFormat,
 } from "@hypit/picture-program/video";
-import { CaptureConcurrency, captureBatches, htmlWorkerPlan } from "./concurrency.js";
+import { CaptureConcurrency, captureBatches, pictureWorkerPlan } from "./concurrency.js";
 import {
   concatBinaryFiles,
   concatMediaSegmentsLosslessly,
@@ -44,16 +44,16 @@ import {
   probeLocalVideoEncoder,
   type GpuRendererInfo,
 } from "./hardware.js";
-import { serveHtmlProgram } from "./server.js";
-import { stageHtmlProgram } from "./stage.js";
+import { servePictureProgram } from "./server.js";
+import { stagePictureProgram } from "./stage.js";
 import {
   NoRenderClientError,
   RemoteRawRgbaDisallowedError,
-  type HtmlFrameCaptureWorker,
-  type HtmlVisualExecutionTelemetry,
-  type LocalHtmlRenderOptions,
+  type PictureFrameCaptureWorker,
+  type PictureVisualExecutionTelemetry,
+  type LocalPictureRenderOptions,
   type PictureWorkerBackend,
-  type StagedHtmlProgram,
+  type StagedPictureProgram,
 } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -132,14 +132,14 @@ export async function remuxAnnexBToMp4(input: {
 }
 
 export async function openStaged(
-  program: HtmlRasterRequest["program"],
+  program: PictureRasterRequest["program"],
   selection: readonly { startFrame: number; endFrameExclusive: number }[],
-  options: LocalHtmlRenderOptions,
+  options: LocalPictureRenderOptions,
 ) {
-  const directory = await mkdtemp(join(tmpdir(), "hypit-html-render-"));
+  const directory = await mkdtemp(join(tmpdir(), "hypit-picture-render-"));
   const controller = new AbortController();
   const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
-  let server: Awaited<ReturnType<typeof serveHtmlProgram>> | undefined;
+  let server: Awaited<ReturnType<typeof servePictureProgram>> | undefined;
   const close = async () => {
     controller.abort();
     try {
@@ -149,7 +149,7 @@ export async function openStaged(
     }
   };
   try {
-    const files = await stageHtmlProgram(
+    const files = await stagePictureProgram(
       program,
       directory,
       selection,
@@ -164,7 +164,7 @@ export async function openStaged(
     );
     signal.throwIfAborted();
 
-    server = await serveHtmlProgram(directory, {
+    server = await servePictureProgram(directory, {
       getState: () => files.state,
       ...(files.referencedArtifacts === undefined ? {} : { referencedArtifacts: files.referencedArtifacts }),
       ...(options.stageRegistry === undefined ? {} : { stageRegistry: options.stageRegistry }),
@@ -185,10 +185,10 @@ export async function openStaged(
 }
 
 async function staged<T>(
-  program: HtmlRasterRequest["program"],
+  program: PictureRasterRequest["program"],
   selection: readonly { startFrame: number; endFrameExclusive: number }[],
-  options: LocalHtmlRenderOptions,
-  run: (staged: StagedHtmlProgram) => Promise<T>,
+  options: LocalPictureRenderOptions,
+  run: (staged: StagedPictureProgram) => Promise<T>,
 ): Promise<T> {
   const files = await openStaged(program, selection, options);
   try {
@@ -202,15 +202,15 @@ async function staged<T>(
 
 export type VisualExportChunkResult = {
   readonly rendered: RenderedVisual;
-  readonly detail: HtmlVisualExecutionTelemetry;
+  readonly detail: PictureVisualExecutionTelemetry;
   readonly colorimetry?: PictureOutputColorimetry;
 };
 
-function mediaTypeForFormat(format: HtmlVideoFormat): string {
+function mediaTypeForFormat(format: PictureVideoFormat): string {
   return videoDeliveryFormatSpec(format).mediaType;
 }
 
-function extensionForFormat(format: HtmlVideoFormat): string {
+function extensionForFormat(format: PictureVideoFormat): string {
   return videoDeliveryFormatSpec(format).extension;
 }
 
@@ -226,23 +226,23 @@ function isWebCodecsOnlyError(error: unknown): boolean {
 }
 
 function mergeDecoderMode(
-  a: HtmlVideoExecutionTimings["decoderMode"],
-  b: HtmlVideoExecutionTimings["decoderMode"],
-): HtmlVideoExecutionTimings["decoderMode"] {
+  a: PictureVideoExecutionTimings["decoderMode"],
+  b: PictureVideoExecutionTimings["decoderMode"],
+): PictureVideoExecutionTimings["decoderMode"] {
   if (a === undefined || a === "none") return b;
   if (b === undefined || b === "none") return a;
   return a === b ? a : "mixed";
 }
 
 function mergeExecutionTimings(
-  chunks: readonly { readonly frames: number; readonly timings?: HtmlVideoExecutionTimings }[],
+  chunks: readonly { readonly frames: number; readonly timings?: PictureVideoExecutionTimings }[],
   extras: {
     readonly cachedSegmentFrames?: number;
     readonly subtreeCacheHits?: number;
     readonly passthroughFrames?: number;
     readonly parallelWorkers?: number;
   },
-): HtmlVideoExecutionTimings {
+): PictureVideoExecutionTimings {
   let totalFrames = 0;
   let decodeWeighted = 0;
   let renderWeighted = 0;
@@ -250,7 +250,7 @@ function mergeExecutionTimings(
   let staticReuseFrames = 0;
   let decoderResets = 0;
   let hasResets = false;
-  let decoderMode: HtmlVideoExecutionTimings["decoderMode"];
+  let decoderMode: PictureVideoExecutionTimings["decoderMode"];
   let peakSurfaces = 0;
   let hasPeak = false;
   let leafRasterizations = 0;
@@ -386,12 +386,12 @@ function mergeExecutionTimings(
  * Stage 4 Sink A (`encoded-h264`): zero-copy WebCodecs H.264 Annex-B export chunk runner.
  */
 async function runEncodedH264ExportChunk(input: {
-  readonly worker: HtmlFrameCaptureWorker;
-  readonly request: HtmlRasterRequest;
-  readonly staged: StagedHtmlProgram;
+  readonly worker: PictureFrameCaptureWorker;
+  readonly request: PictureRasterRequest;
+  readonly staged: StagedPictureProgram;
   readonly destination: string;
   readonly rawH264Destination?: string;
-  readonly options: LocalHtmlRenderOptions;
+  readonly options: LocalPictureRenderOptions;
   readonly faststart?: boolean;
   readonly muxAudio?: boolean;
   readonly signal: AbortSignal;
@@ -444,7 +444,7 @@ async function runEncodedH264ExportChunk(input: {
 
     const gpuInfo = input.worker.gpuInfo;
     const timings = summary.timings;
-    const detail: HtmlVisualExecutionTelemetry = {
+    const detail: PictureVisualExecutionTelemetry = {
       capture: "webcodecs",
       encoder: "webcodecs",
       ...(summary.codec === undefined ? {} : { codec: summary.codec }),
@@ -490,14 +490,14 @@ async function runEncodedH264ExportChunk(input: {
  * Shared identically by ProRes 4444, VP9 Alpha, HEVC, GIF/WebP, and FFmpeg H.264 fallback.
  */
 export async function runRawRgbaExportChunk(input: {
-  readonly worker: HtmlFrameCaptureWorker;
-  readonly request: HtmlRasterRequest;
-  readonly staged: StagedHtmlProgram;
+  readonly worker: PictureFrameCaptureWorker;
+  readonly request: PictureRasterRequest;
+  readonly staged: StagedPictureProgram;
   readonly destination: string;
-  readonly format: HtmlVideoFormat;
-  readonly encoder: HtmlVideoEncoder;
+  readonly format: PictureVideoFormat;
+  readonly encoder: PictureVideoEncoder;
   readonly hardwareEncoder: boolean;
-  readonly options: LocalHtmlRenderOptions;
+  readonly options: LocalPictureRenderOptions;
   readonly faststart?: boolean;
   readonly gopFrames?: number;
   readonly threads?: number;
@@ -587,12 +587,12 @@ export async function runRawRgbaExportChunk(input: {
     const [code] = await encoderExit;
     input.signal.throwIfAborted();
     if (code !== 0) {
-      throw new Error(`HTML visual encoding (${resolvedEncoder}) failed (${code ?? "signal"}): ${diagnostic.trim()}`);
+      throw new Error(`Picture visual encoding (${resolvedEncoder}) failed (${code ?? "signal"}): ${diagnostic.trim()}`);
     }
 
     const gpuInfo: GpuRendererInfo | undefined = input.worker.gpuInfo;
     const timings = summary.timings;
-    const detail: HtmlVisualExecutionTelemetry = {
+    const detail: PictureVisualExecutionTelemetry = {
       capture: "frame-buffer",
       encoder: resolvedEncoder,
       ...(nonMp4Args === undefined ? {} : { codec: nonMp4Args.codec }),
@@ -628,7 +628,7 @@ export async function runRawRgbaExportChunk(input: {
     }
     const ffmpegMsg = diagnostic.trim();
     if (ffmpegMsg.length > 0 && exited[0] !== 0) {
-      throw new Error(`HTML visual encoding (${resolvedEncoder}) failed (${exited[0] ?? "signal"}): ${ffmpegMsg}`, {
+      throw new Error(`Picture visual encoding (${resolvedEncoder}) failed (${exited[0] ?? "signal"}): ${ffmpegMsg}`, {
         cause: error,
       });
     }
@@ -640,10 +640,10 @@ export async function runRawRgbaExportChunk(input: {
 }
 
 async function applyCachedSubtreeSubstitutions(
-  request: HtmlRasterRequest,
-  options: LocalHtmlRenderOptions,
+  request: PictureRasterRequest,
+  options: LocalPictureRenderOptions,
   targetClientId?: string,
-): Promise<{ readonly request: HtmlRasterRequest; readonly hits: number }> {
+): Promise<{ readonly request: PictureRasterRequest; readonly hits: number }> {
   const store = options.segmentStore;
   const scope = options.cache?.scope;
   if (store?.lookupSubtree === undefined || scope === undefined) return { request, hits: 0 };
@@ -681,8 +681,8 @@ type DeliverySinkSpec =
   | { readonly kind: "encoded-h264" }
   | {
       readonly kind: "raw-rgba";
-      readonly format: HtmlVideoFormat;
-      readonly encoder: HtmlVideoEncoder;
+      readonly format: PictureVideoFormat;
+      readonly encoder: PictureVideoEncoder;
       readonly hardwareEncoder: boolean;
       readonly fallbackReason?: string;
     };
@@ -700,12 +700,12 @@ type DeliveryPlanOutcome =
  */
 async function executeDeliveryPlan(input: {
   readonly backend?: PictureWorkerBackend;
-  readonly request: HtmlRasterRequest;
+  readonly request: PictureRasterRequest;
   readonly plan: DeliveryExecutionPlan;
-  readonly format: HtmlVideoFormat;
+  readonly format: PictureVideoFormat;
   readonly sink: DeliverySinkSpec;
   readonly destination: string;
-  readonly options: LocalHtmlRenderOptions;
+  readonly options: LocalPictureRenderOptions;
   readonly subtreeCacheHits: number;
   readonly signal: AbortSignal;
 }): Promise<DeliveryPlanOutcome> {
@@ -848,7 +848,7 @@ async function executeDeliveryPlan(input: {
     readonly taskId: number;
     readonly segIdx: number;
     readonly subIdx: number;
-    readonly span: HtmlFrameSpan;
+    readonly span: PictureFrameSpan;
     readonly path: string;
   };
   type GpuTaskOutput = {
@@ -858,8 +858,8 @@ async function executeDeliveryPlan(input: {
 
   const fps = request.program.frameRate.numerator / request.program.frameRate.denominator;
   const gopFrames = Math.max(1, Math.round(fps * 2));
-  const parallelGpuSegs: { readonly segIdx: number; readonly span: HtmlFrameSpan }[] = [];
-  const sequentialGpuSegs: { readonly segIdx: number; readonly span: HtmlFrameSpan }[] = [];
+  const parallelGpuSegs: { readonly segIdx: number; readonly span: PictureFrameSpan }[] = [];
+  const sequentialGpuSegs: { readonly segIdx: number; readonly span: PictureFrameSpan }[] = [];
   for (let segIdx = 0; segIdx < plan.segments.length; segIdx += 1) {
     const seg = plan.segments[segIdx]!;
     if (seg.kind === "gpu-parallel-chunk") {
@@ -1028,12 +1028,12 @@ async function executeDeliveryPlan(input: {
 
     const executeGpuTask = async (
       task: GpuTask,
-      laneWorker: HtmlFrameCaptureWorker,
-      laneStage: StagedHtmlProgram,
+      laneWorker: PictureFrameCaptureWorker,
+      laneStage: StagedPictureProgram,
     ): Promise<void> => {
       signal.throwIfAborted();
-      const taskRequest: HtmlRasterRequest = { ...request, range: task.span };
-      const taskOptions: LocalHtmlRenderOptions = {
+      const taskRequest: PictureRasterRequest = { ...request, range: task.span };
+      const taskOptions: LocalPictureRenderOptions = {
         ...options,
         onProgress: (p) => {
           perTaskCompleted[task.taskId] = p.completedFrames;
@@ -1077,8 +1077,8 @@ async function executeDeliveryPlan(input: {
 
     const runLane = async (
       lane: number,
-      laneWorker: HtmlFrameCaptureWorker,
-      laneStage: StagedHtmlProgram,
+      laneWorker: PictureFrameCaptureWorker,
+      laneStage: StagedPictureProgram,
     ): Promise<void> => {
       if (lane === 0) {
         for (const seqTask of sequentialTasks) {
@@ -1109,14 +1109,14 @@ async function executeDeliveryPlan(input: {
       }
     };
 
-    const gpuSelections: readonly HtmlFrameSpan[] = [
+    const gpuSelections: readonly PictureFrameSpan[] = [
       ...sequentialGpuSegs.map(item => item.span),
       ...parallelGpuSegs.map(item => item.span),
     ];
 
     const runAcrossWorkers = async (
-      primaryWorker: HtmlFrameCaptureWorker,
-      primaryStage: StagedHtmlProgram,
+      primaryWorker: PictureFrameCaptureWorker,
+      primaryStage: StagedPictureProgram,
       useWarmPool: boolean,
     ): Promise<void> => {
       if (primaryWorker.gpuInfo !== undefined) options.onGpuObserved?.(primaryWorker.gpuInfo);
@@ -1431,7 +1431,7 @@ async function executeDeliveryPlan(input: {
   }
 }
 
-function buildFullGpuPlan(program: HtmlRasterRequest["program"], range: HtmlFrameSpan): DeliveryExecutionPlan {
+function buildFullGpuPlan(program: PictureRasterRequest["program"], range: PictureFrameSpan): DeliveryExecutionPlan {
   const frames = Math.max(0, range.endFrameExclusive - range.startFrame);
   if (frames === 0) return { range, segments: [], cachedFrames: 0, passthroughFrames: 0, gpuFrames: 0 };
   const mode = programTemporalMode(program, range);
@@ -1458,7 +1458,7 @@ export type RenderedStillOutput = {
   readonly seconds?: number;
   readonly page?: number;
   readonly pages?: number;
-  readonly frames?: readonly HtmlStillFrameMetadata[];
+  readonly frames?: readonly PictureStillFrameMetadata[];
 };
 
 /**
@@ -1466,19 +1466,19 @@ export type RenderedStillOutput = {
  * or paginated labeled contact sheets directly inside the Dedicated Web Worker via
  * `OffscreenCanvas.convertToBlob` and writes finished image files over the staged sink.
  */
-export async function renderHtmlStillDeliveryLocally(input: {
+export async function renderPictureStillDeliveryLocally(input: {
   readonly backend: PictureWorkerBackend;
-  readonly request: HtmlRasterRequest;
+  readonly request: PictureRasterRequest;
   readonly format: "png" | "jpg";
   readonly tempDir: string;
-  readonly stillFrames?: readonly HtmlStillFrameMetadata[];
-  readonly sheet?: HtmlVideoContactSheetSpec;
-  readonly options?: LocalHtmlRenderOptions;
+  readonly stillFrames?: readonly PictureStillFrameMetadata[];
+  readonly sheet?: PictureVideoContactSheetSpec;
+  readonly options?: LocalPictureRenderOptions;
 }): Promise<readonly RenderedStillOutput[]> {
   const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
   const totalFrames = range.endFrameExclusive - range.startFrame;
   if (totalFrames <= 0) throw new Error("Still-image delivery frame range is empty.");
-  const baseOptions: LocalHtmlRenderOptions = { ...input.options };
+  const baseOptions: LocalPictureRenderOptions = { ...input.options };
   const controller = new AbortController();
   const signal = baseOptions.signal === undefined
     ? controller.signal
@@ -1495,7 +1495,7 @@ export async function renderHtmlStillDeliveryLocally(input: {
   const { width, height, background } = effectiveRequest.program.canvas;
   const ext = extensionForFormat(input.format);
   const mediaType = mediaTypeForFormat(input.format);
-  const formatEncoder: HtmlVideoEncoder = input.format === "png" ? "png" : "mjpeg";
+  const formatEncoder: PictureVideoEncoder = input.format === "png" ? "png" : "mjpeg";
   const quality = effectiveRequest.quality === "draft" ? 0.78 : effectiveRequest.quality === "high" ? 0.95 : 0.90;
   const sheet = input.sheet;
   const geometry = sheet === undefined
@@ -1512,7 +1512,7 @@ export async function renderHtmlStillDeliveryLocally(input: {
   const outputWidth = geometry?.sheetWidth ?? width;
   const outputHeight = geometry?.sheetHeight ?? height;
 
-  const runOnWorker = async (worker: HtmlFrameCaptureWorker, stage: StagedHtmlProgram) => {
+  const runOnWorker = async (worker: PictureFrameCaptureWorker, stage: StagedPictureProgram) => {
     if (worker.gpuInfo !== undefined) baseOptions.onGpuObserved?.(worker.gpuInfo);
     const token = randomUUID();
     const stream = stage.registerStillStream(
@@ -1624,14 +1624,14 @@ export async function renderHtmlStillDeliveryLocally(input: {
   return outputs;
 }
 
-export async function renderHtmlVisualLocally(input: {
+export async function renderPictureVisualLocally(input: {
   readonly backend?: PictureWorkerBackend;
-  readonly request: HtmlRasterRequest;
+  readonly request: PictureRasterRequest;
   readonly destination: string;
-  readonly options?: LocalHtmlRenderOptions;
+  readonly options?: LocalPictureRenderOptions;
 }): Promise<RenderedVisual> {
   const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
-  const baseOptions: LocalHtmlRenderOptions = { ...input.options };
+  const baseOptions: LocalPictureRenderOptions = { ...input.options };
   const format = baseOptions.format ?? "mp4";
   const alpha = input.request.picture.alpha;
   const controller = new AbortController();
@@ -1802,7 +1802,7 @@ export async function renderHtmlVisualLocally(input: {
     if (format === "webp" && !(await probeLocalFfmpegEncoderAvailable(ffmpegPath, "libwebp_anim"))) {
       throw new Error('Animated WebP ("webp") delivery requires a host FFmpeg compiled with the "libwebp_anim" encoder.');
     }
-    const formatEncoder: HtmlVideoEncoder = format === "mov-prores4444" || format === "mov-prores422hq"
+    const formatEncoder: PictureVideoEncoder = format === "mov-prores4444" || format === "mov-prores422hq"
       ? "prores_ks"
       : format === "webm-vp9"
         ? "libvpx-vp9"
@@ -1884,25 +1884,25 @@ export async function renderHtmlVisualLocally(input: {
   }
 }
 
-export async function captureHtmlFrameLocally(input: {
+export async function capturePictureFrameLocally(input: {
   readonly backend: PictureWorkerBackend;
-  readonly request: HtmlFrameRequest;
-  readonly options?: LocalHtmlRenderOptions;
+  readonly request: PictureFrameRequest;
+  readonly options?: LocalPictureRenderOptions;
 }): Promise<Uint8Array> {
-  if (input.request.frames.length !== 1) throw new Error("HTML capture requires one frame.");
-  const [frame] = await captureHtmlFramesLocally(input);
+  if (input.request.frames.length !== 1) throw new Error("Picture capture requires one frame.");
+  const [frame] = await capturePictureFramesLocally(input);
   return frame!;
 }
 
-export async function captureHtmlFramesLocally(input: {
+export async function capturePictureFramesLocally(input: {
   readonly backend: PictureWorkerBackend;
-  readonly request: HtmlFrameRequest;
-  readonly options?: LocalHtmlRenderOptions;
+  readonly request: PictureFrameRequest;
+  readonly options?: LocalPictureRenderOptions;
 }): Promise<readonly Uint8Array[]> {
   const { backend, request, options = {} } = input;
   if (request.frames.length === 0 || request.frames.some(frame => !Number.isSafeInteger(frame)
     || frame < 0 || frame >= request.program.frameCount)) {
-    throw new Error("HTML capture requires frames inside the Programme.");
+    throw new Error("Picture capture requires frames inside the Programme.");
   }
   options.signal?.throwIfAborted();
   if (backend.clientProfile() === undefined) throw new NoRenderClientError();
@@ -1925,10 +1925,10 @@ export async function captureHtmlFramesLocally(input: {
 }
 
 /** Keep a prepared Picture render worker open for repeated, serialized frame reads. */
-export async function openHtmlFrameCaptureLocally(input: {
+export async function openPictureFrameCaptureLocally(input: {
   readonly backend: PictureWorkerBackend;
-  readonly request: Pick<HtmlRasterRequest, "program" | "picture">;
-  readonly options?: LocalHtmlRenderOptions;
+  readonly request: Pick<PictureRasterRequest, "program" | "picture">;
+  readonly options?: LocalPictureRenderOptions;
 }) {
   const { backend, request, options = {} } = input;
   if (backend.clientProfile() === undefined) throw new NoRenderClientError();
@@ -1962,7 +1962,7 @@ export async function openHtmlFrameCaptureLocally(input: {
         signal.throwIfAborted();
         batchSignal?.throwIfAborted();
         if (requested.length === 0 || requested.some(frame => !Number.isSafeInteger(frame)
-          || frame < 0 || frame >= request.program.frameCount)) throw new Error("HTML capture requires frames inside the Programme.");
+          || frame < 0 || frame >= request.program.frameCount)) throw new Error("Picture capture requires frames inside the Programme.");
         const callSignal = batchSignal === undefined ? signal : AbortSignal.any([signal, batchSignal]);
         try {
           const images: Uint8Array[] = [];
@@ -1983,11 +1983,11 @@ export async function openHtmlFrameCaptureLocally(input: {
   };
 }
 
-export async function renderHtmlFramesLocally(input: {
+export async function renderPictureFramesLocally(input: {
   readonly backend: PictureWorkerBackend;
-  readonly request: HtmlFrameRequest;
+  readonly request: PictureFrameRequest;
   readonly destination: string;
-  readonly options?: LocalHtmlRenderOptions;
+  readonly options?: LocalPictureRenderOptions;
 }): Promise<readonly string[]> {
   if (input.request.frames.length === 0) return [];
   const backend = input.backend;
@@ -2000,7 +2000,7 @@ export async function renderHtmlFramesLocally(input: {
     const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
     const fps = input.request.program.frameRate.numerator / input.request.program.frameRate.denominator;
     const requiresSequential = programTemporalMode(input.request.program) === "sequential";
-    const plan = htmlWorkerPlan(options, input.request.frames.length, fps);
+    const plan = pictureWorkerPlan(options, input.request.frames.length, fps);
     const effectiveLimit = requiresSequential ? 1 : plan.limit;
     const effectiveAutomatic = requiresSequential ? false : plan.automatic;
     const concurrency = new CaptureConcurrency(effectiveLimit, effectiveAutomatic);
@@ -2036,7 +2036,7 @@ export async function renderHtmlFramesLocally(input: {
               signal.throwIfAborted();
               const frame = input.request.frames[ordinal]!;
               if (!Number.isSafeInteger(frame) || frame < 0 || frame >= input.request.program.frameCount) {
-                throw new Error(`HTML frame ${frame} is outside Programme.`);
+                throw new Error(`Picture frame ${frame} is outside Programme.`);
               }
               const path = join(input.destination, `${String(frame).padStart(8, "0")}.png`);
               await writeFile(path, await worker.capture(frame, input.request.picture.alpha === "straight"));

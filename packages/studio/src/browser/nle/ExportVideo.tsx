@@ -1,7 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { defaultNleAudioBusId } from "@hypit/nle";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
-import { computeH264TargetBitrate, type HtmlAudioFormat, type HtmlDeliveryProfile, type HtmlVideoDeliveryProfile } from "@hypit/picture-program/video";
+import { computeH264TargetBitrate, type PictureAudioFormat, type PictureDeliveryProfile, type PictureVideoDeliveryProfile } from "@hypit/picture-program/video";
 import { assertProjectRelativePath } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import { ArrowUpFromLine, Check as CheckIcon, CircleAlert, Download, Link2, LoaderCircle, Unlink2 } from "lucide-react";
@@ -25,7 +25,7 @@ import { FrameRateField } from "./FrameRateField.js";
 import { nleT, useNleT, type NleMessageKey } from "./i18n.js";
 
 type ExportModality = "video" | "audio";
-type ExportQuality = HtmlVideoDeliveryProfile["picture"]["quality"];
+type ExportQuality = PictureVideoDeliveryProfile["picture"]["quality"];
 type StudioVideoFormat = "mp4" | "mp4-hevc" | "mov-prores422hq" | "mov-prores4444" | "webm-vp9";
 type AudioBitrateKbps = 128 | 192 | 256 | 320;
 
@@ -46,7 +46,7 @@ const videoFormats: readonly {
 ];
 
 const audioFormats: readonly {
-  readonly value: HtmlAudioFormat;
+  readonly value: PictureAudioFormat;
   readonly label: string;
   readonly extension: ".wav" | ".flac" | ".mp3" | ".aac";
   readonly lossy: boolean;
@@ -228,7 +228,7 @@ export function ExportVideo({
   const [includeAudio, setIncludeAudio] = useState(true);
 
   // Audio settings
-  const [audioFormat, setAudioFormat] = useState<HtmlAudioFormat>("wav-16");
+  const [audioFormat, setAudioFormat] = useState<PictureAudioFormat>("wav-16");
   const [audioBitrateKbps, setAudioBitrateKbps] = useState<AudioBitrateKbps>(192);
   const [audioChannels, setAudioChannels] = useState<1 | 2>(2);
   const [stemsEnabled, setStemsEnabled] = useState(false);
@@ -427,7 +427,7 @@ export function ExportVideo({
       targetDestination = resolveExportDestination(targetStem, activeExtension);
       setStemDraft(targetStem);
     }
-    const profile: HtmlDeliveryProfile = modality === "video"
+    const profile: PictureDeliveryProfile = modality === "video"
       ? {
           picture: {
             width,
@@ -517,7 +517,7 @@ export function ExportVideo({
     setFailure("");
     let sessionId: string | undefined;
     try {
-      const profile: HtmlVideoDeliveryProfile = {
+      const profile: PictureVideoDeliveryProfile = {
         picture: {
           width,
           height,

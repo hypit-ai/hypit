@@ -4,27 +4,27 @@ import { occurrenceParentRange } from "./occurrence.js";
 import { pictureFramePositions } from "./output.js";
 import { pictureNodeSpatialDomains } from "./picture.js";
 import { invertSpatialMap, type SpatialMap } from "./spatial.js";
-import type { CompilationGraph, NlePicturePlacementPart, PictureOccurrence, PictureTemporalProgram } from "./types.js";
+import type { CompilationGraph, LoweredPictureTemporalProgram, NlePicturePlacementPart, PictureOccurrence } from "./types.js";
 import {
-  compileHtmlPictureProgram,
-  htmlPictureElementId,
-  htmlPictureGraphNodeChildren,
-  HtmlPictureCompilation,
-  isHtmlCanvasVisual,
-  isHtmlShaderVisual,
+  compilePictureProgram,
+  pictureElementId,
+  pictureGraphNodeChildren,
+  PictureCompilation,
+  isPictureCanvasVisual,
+  isPictureShaderVisual,
   motionBlurSamplesForQuality,
   shutterAngleToRatio,
-  type HtmlCanvas,
-  type HtmlFrameRate,
-  type HtmlFrameSpan,
-  type HtmlPictureGraphNode,
-  type HtmlPictureProgramInput,
-  type HtmlPictureReconstruction,
-  type HtmlPictureTemporalProgram,
-  type HtmlProgram,
-  type HtmlRasterRequest,
-  type HtmlTimeMap,
-  type HtmlTimeMapStage,
+  type PictureCanvas,
+  type PictureFrameRate,
+  type PictureFrameSpan,
+  type PictureGraphNode,
+  type PictureProgramInput,
+  type PictureReconstruction,
+  type PictureTemporalProgram,
+  type PictureProgram,
+  type PictureRasterRequest,
+  type PictureTimeMap,
+  type PictureTimeMapStage,
 } from "@hypit/picture-program";
 import {
   addRational, compareExactTemporalValues, compareRational, createRationalTemporalMapEvaluator,
@@ -57,7 +57,7 @@ function activeSpans(active: readonly { readonly frame: number }[]): readonly { 
   return spans;
 }
 
-function mergeFrameSpans(values: readonly HtmlFrameSpan[]): readonly HtmlFrameSpan[] {
+function mergeFrameSpans(values: readonly PictureFrameSpan[]): readonly PictureFrameSpan[] {
   if (values.length <= 1) return values;
   const result: { startFrame: number; endFrameExclusive: number }[] = [];
   for (const span of [...values].sort((left, right) => left.startFrame - right.startFrame
@@ -74,13 +74,13 @@ type SampledFrame = RationalTemporalMapEvaluation & { readonly frame: number };
 type CompositionScope = {
   readonly scope: string;
   readonly path: readonly string[];
-  readonly stages: readonly HtmlTimeMapStage[];
+  readonly stages: readonly PictureTimeMapStage[];
 };
 
 function bindTemporalProgram(
-  temporal: PictureTemporalProgram,
-  quality: HtmlRasterRequest["quality"] = "standard",
-): HtmlPictureTemporalProgram {
+  temporal: LoweredPictureTemporalProgram,
+  quality: PictureRasterRequest["quality"] = "standard",
+): PictureTemporalProgram {
   if ("samples" in temporal) return temporal;
   const { shutterAngle, ...program } = temporal;
   return {
@@ -91,8 +91,8 @@ function bindTemporalProgram(
   };
 }
 
-function intersectSpans(left: readonly HtmlFrameSpan[], right: readonly HtmlFrameSpan[]): readonly HtmlFrameSpan[] {
-  const result: HtmlFrameSpan[] = [];
+function intersectSpans(left: readonly PictureFrameSpan[], right: readonly PictureFrameSpan[]): readonly PictureFrameSpan[] {
+  const result: PictureFrameSpan[] = [];
   let a = 0, b = 0;
   while (a < left.length && b < right.length) {
     const first = left[a]!, second = right[b]!;
@@ -105,7 +105,7 @@ function intersectSpans(left: readonly HtmlFrameSpan[], right: readonly HtmlFram
   return result;
 }
 
-function framesInSpans<T extends { readonly frame: number }>(frames: readonly T[], spans: readonly HtmlFrameSpan[]): T[] {
+function framesInSpans<T extends { readonly frame: number }>(frames: readonly T[], spans: readonly PictureFrameSpan[]): T[] {
   let index = 0;
   return frames.filter(({ frame }) => {
     while (index < spans.length && frame >= spans[index]!.endFrameExclusive) index++;
@@ -115,10 +115,10 @@ function framesInSpans<T extends { readonly frame: number }>(frames: readonly T[
 
 type PictureBinding = { readonly path: readonly string[]; readonly node: string; readonly occurrence?: string };
 type PictureTemplate = {
-  readonly html: HtmlPictureCompilation;
+  readonly compilation: PictureCompilation;
   readonly sampling: NlePictureSamplingCache;
   readonly graph: CompilationGraph;
-  readonly input: HtmlPictureProgramInput;
+  readonly input: PictureProgramInput;
   readonly dependencies: ReadonlyMap<string, readonly string[]>;
   readonly bindings: ReadonlyMap<string, PictureBinding>;
   readonly placements: readonly { readonly part: NlePicturePlacementPart; readonly element: string }[];
@@ -130,7 +130,7 @@ export class NlePictureCompilationCache {
   clear(): void { this.templates.clear(); }
 }
 
-function indexTemplate(graph: CompilationGraph, input: HtmlPictureProgramInput, bindings: ReadonlyMap<string, PictureBinding>,
+function indexTemplate(graph: CompilationGraph, input: PictureProgramInput, bindings: ReadonlyMap<string, PictureBinding>,
   placements: PictureTemplate["placements"], sampling: NlePictureSamplingCache): PictureTemplate {
   const liveIds = new Set(Object.keys(input.nodes));
   sampling.retain(liveIds);
@@ -144,7 +144,7 @@ function indexTemplate(graph: CompilationGraph, input: HtmlPictureProgramInput, 
     const key = JSON.stringify([binding.path, binding.occurrence === undefined ? "node" : "occurrence", binding.occurrence ?? binding.node]);
     const consumers = dependencies.get(key) ?? []; consumers.push(id); dependencies.set(key, consumers);
   }
-  return { html: new HtmlPictureCompilation(input), sampling, graph, input, bindings, placements, dependencies };
+  return { compilation: new PictureCompilation(input), sampling, graph, input, bindings, placements, dependencies };
 }
 
 function shape(value: unknown): string | undefined {
@@ -248,11 +248,11 @@ function changedBindings(before: CompilationGraph, next: CompilationGraph, path:
 function refreshPicture(
   template: PictureTemplate,
   graph: CompilationGraph,
-  quality: HtmlRasterRequest["quality"] | undefined,
+  quality: PictureRasterRequest["quality"] | undefined,
 ): PictureTemplate | undefined {
   const changed = new Set<string>();
   if (!changedBindings(template.graph, graph, [], changed)) return undefined;
-  const replacements = new Map<string, HtmlPictureGraphNode>();
+  const replacements = new Map<string, PictureGraphNode>();
   for (const key of changed) for (const id of template.dependencies.get(key) ?? []) {
     const binding = template.bindings.get(id)!;
     let selected = graph;
@@ -262,7 +262,7 @@ function refreshPicture(
     if (node.kind === "use") {
       const content = selected.picture!.occurrences[node.occurrence]!.content;
       if (content.kind !== "visual") return undefined;
-      if (isHtmlShaderVisual(content.visual) && existing.kind === "shader") {
+      if (isPictureShaderVisual(content.visual) && existing.kind === "shader") {
         const shader = node.animatedParams === undefined
           ? content.visual.shader
           : { ...content.visual.shader, animatedParams: { ...node.animatedParams, ...(content.visual.shader.animatedParams ?? {}) } };
@@ -271,7 +271,7 @@ function refreshPicture(
           shader,
           ...(content.visual.dependencies === undefined ? {} : { dependencies: content.visual.dependencies }),
         });
-      } else if (isHtmlCanvasVisual(content.visual) && existing.kind === "canvas") {
+      } else if (isPictureCanvasVisual(content.visual) && existing.kind === "canvas") {
         replacements.set(id, { ...existing, program: content.visual });
       } else {
         return undefined;
@@ -287,10 +287,10 @@ function refreshPicture(
     else if (node.kind === "canvas" && existing.kind === "canvas") replacements.set(id, { ...existing, program: node.visual });
     else if (node.kind === "remap" && existing.kind === "remap") replacements.set(id, { ...existing, matrix: remapMatrix(node.mapping) });
   }
-  const nextNodes: Record<string, HtmlPictureGraphNode> = { ...template.input.nodes };
+  const nextNodes: Record<string, PictureGraphNode> = { ...template.input.nodes };
   for (const [id, node] of replacements) nextNodes[id] = node;
-  const input: HtmlPictureProgramInput = { ...template.input, nodes: nextNodes };
-  template.html.update(input, replacements);
+  const input: PictureProgramInput = { ...template.input, nodes: nextNodes };
+  template.compilation.update(input, replacements);
   template.sampling.begin(graph);
   return { ...template, graph, input };
 }
@@ -298,7 +298,7 @@ function refreshPicture(
 /** Compute the minimal sorted frame set needed to evaluate temporal (shutter / echo / trail) neighborhoods for `frames`. */
 export function expandTemporalSupportFrames(
   program: CompilationGraph,
-  frameRate: HtmlFrameRate,
+  frameRate: PictureFrameRate,
   frames: readonly number[],
   range?: TemporalRange,
 ): readonly number[] {
@@ -403,14 +403,14 @@ export function expandTemporalSupportFrames(
 
 export function compilePicture(
   program: CompilationGraph,
-  output: { readonly frameRate: HtmlFrameRate; readonly canvas: HtmlCanvas;
-    readonly quality?: HtmlRasterRequest["quality"];
+  output: { readonly frameRate: PictureFrameRate; readonly canvas: PictureCanvas;
+    readonly quality?: PictureRasterRequest["quality"];
     readonly range?: TemporalRange; readonly frames?: readonly number[];
     readonly onItemPlacement?: (part: NlePicturePlacementPart, element: string) => void },
   cache?: NlePictureCompilationCache,
-): HtmlProgram {
+): PictureProgram {
   if (program.picture === undefined || program.pictureDomain === undefined) {
-    throw new Error("HTML compilation requires Picture output.");
+    throw new Error("Picture compilation requires Picture output.");
   }
   const { onItemPlacement: _callback, ...profile } = output;
   const key = JSON.stringify([program.id, profile, output.onItemPlacement !== undefined]);
@@ -420,7 +420,7 @@ export function compilePicture(
     for (const { part, element } of refreshed.placements) output.onItemPlacement?.(part, element);
     cache!.templates.delete(key);
     cache!.templates.set(key, refreshed);
-    return refreshed.html.program;
+    return refreshed.compilation.program;
   }
   const sampling = previous?.sampling ?? new NlePictureSamplingCache();
   sampling.begin(program);
@@ -431,12 +431,12 @@ export function compilePicture(
   }
   const outputPositions = pictureFramePositions(program, output.frameRate, output.range, output.frames);
   const frameCount = outputPositions.length;
-  if (!Number.isSafeInteger(frameCount) || frameCount <= 0) throw new Error("HTML output frame count is invalid.");
+  if (!Number.isSafeInteger(frameCount) || frameCount <= 0) throw new Error("Picture output frame count is invalid.");
   const { width, height } = program.pictureDomain.region;
   const scale = Math.min(output.canvas.width / width, output.canvas.height / height);
-  const whole: readonly HtmlFrameSpan[] = [{ startFrame: 0, endFrameExclusive: frameCount }];
+  const whole: readonly PictureFrameSpan[] = [{ startFrame: 0, endFrameExclusive: frameCount }];
   const spatialDomains = new Map<CompilationGraph, ReturnType<typeof pictureNodeSpatialDomains>>();
-  const outputNodes: Record<string, HtmlPictureGraphNode> = Object.create(null);
+  const outputNodes: Record<string, PictureGraphNode> = Object.create(null);
   const outputGrid = <T>(samples: readonly SampledFrame[], read: (sample: SampledFrame) => T | null): (T | null)[] => {
     const frames = Array<T | null>(frameCount).fill(null);
     for (const sample of samples) frames[sample.frame] = read(sample);
@@ -446,7 +446,7 @@ export function compilePicture(
     if (sub.nodes[sub.root] === undefined && outputNodes[sub.root] === undefined) return false;
     for (const [id, node] of Object.entries(sub.nodes)) {
       if (outputNodes[id] !== undefined) return false;
-      for (const cid of htmlPictureGraphNodeChildren(node)) {
+      for (const cid of pictureGraphNodeChildren(node)) {
         if (sub.nodes[cid] === undefined && outputNodes[cid] === undefined) return false;
       }
     }
@@ -455,7 +455,7 @@ export function compilePicture(
   const commitSubgraph = (sub: CachedPictureSubgraph): void => {
     for (const [id, node] of Object.entries(sub.nodes)) outputNodes[id] = node;
   };
-  const mergeVisibleInto = (targetId: string, visible: readonly HtmlFrameSpan[]): void => {
+  const mergeVisibleInto = (targetId: string, visible: readonly PictureFrameSpan[]): void => {
     const existing = outputNodes[targetId];
     if (existing === undefined || visible.length === 0) return;
     const merged = mergeFrameSpans([...existing.spans, ...visible]);
@@ -501,14 +501,14 @@ export function compilePicture(
         return sample.sourceSide === "before" ? starts > 0 && ends <= 0 : starts >= 0 && ends < 0;
       });
     };
-    const spansForRange = (range: TemporalRange): readonly HtmlFrameSpan[] => {
+    const spansForRange = (range: TemporalRange): readonly PictureFrameSpan[] => {
       if (!rootScope) return activeSpans(framesForRange(range));
       const startFrame = firstFrameAt(range.start);
       const endFrameExclusive = firstFrameAt(range.end);
       return startFrame === endFrameExclusive ? [] : [{ startFrame, endFrameExclusive }];
     };
     type PictureFrames = {
-      readonly spans: readonly HtmlFrameSpan[];
+      readonly spans: readonly PictureFrameSpan[];
       readonly samples?: readonly SampledFrame[];
     };
     const occurrenceOffset = (occurrence: PictureOccurrence) =>
@@ -540,8 +540,8 @@ export function compilePicture(
       elementId: string,
       reference: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
       read: ReturnType<typeof readPicture>,
-      reconstruction: HtmlPictureReconstruction | undefined,
-    ): HtmlPictureGraphNode => {
+      reconstruction: PictureReconstruction | undefined,
+    ): PictureGraphNode => {
       const picture = media.interpretation.picture;
       if (picture === undefined) throw new Error(`Media Picture ${elementId} has no selected stream.`);
       const { spans } = read;
@@ -574,7 +574,7 @@ export function compilePicture(
     const clockKey = JSON.stringify([positions, stages],
       (_key, value: unknown) => typeof value === "bigint" ? value.toString() : value);
     const build = (nodeId: string, density: number, sharedNodes?: ReadonlyMap<string, string>,
-      coverage: readonly HtmlFrameSpan[] = active, branch = ""): CachedPictureSubgraph => {
+      coverage: readonly PictureFrameSpan[] = active, branch = ""): CachedPictureSubgraph => {
       const node = graph.nodes[nodeId]!;
       const elementId = `${scope}/${branch}/${nodeId}`;
       const visible = node.kind === "restrict" ? intersectSpans(coverage, spansForRange(node.range)) : coverage;
@@ -602,15 +602,15 @@ export function compilePicture(
       return sampled.value;
     };
     const buildSubgraph = (nodeId: string, density: number, sharedNodes?: ReadonlyMap<string, string>,
-      coverage: readonly HtmlFrameSpan[] = active, branch = ""): CachedPictureSubgraph => {
+      coverage: readonly PictureFrameSpan[] = active, branch = ""): CachedPictureSubgraph => {
       const node = graph.nodes[nodeId]!;
       const domain = localDomains.get(nodeId)!;
       const reference = { x: 0, y: 0, width: domain.region.width, height: domain.region.height };
       const elementId = `${scope}/${branch}/${nodeId}`;
       bindings.delete(elementId);
       placementRecords.delete(elementId);
-      const localNodes: Record<string, HtmlPictureGraphNode> = Object.create(null);
-      const emit = (id: string, value: HtmlPictureGraphNode): string => {
+      const localNodes: Record<string, PictureGraphNode> = Object.create(null);
+      const emit = (id: string, value: PictureGraphNode): string => {
         localNodes[id] = value;
         outputNodes[id] = value;
         return id;
@@ -644,7 +644,7 @@ export function compilePicture(
         const shift = compareExactTemporalValues(node.start, exactTemporalZero()) === 0
           ? undefined
           : subtractExactTemporalValues(exactTemporalZero(), node.start);
-        const childStages: readonly HtmlTimeMapStage[] = [
+        const childStages: readonly PictureTimeMapStage[] = [
           ...stages,
           ...node.mapping.stages.map((stage, idx) => ({
             ...(idx === 0 && shift !== undefined ? { shift } : {}),
@@ -670,7 +670,7 @@ export function compilePicture(
           ...(read.samples === undefined ? {} : { samples: framesInSpans(read.samples, visible) }),
         };
       };
-      const sourceTimeFor = (occurrence: PictureOccurrence): HtmlTimeMap => {
+      const sourceTimeFor = (occurrence: PictureOccurrence): PictureTimeMap => {
         if (occurrence.picture.kind === "constant") return { constant: exactTemporalZero() };
         return {
           stages: [
@@ -689,7 +689,7 @@ export function compilePicture(
           ],
         };
       };
-      const controlsFor = (controlMappings?: Readonly<Record<string, TemporalMap>>): Readonly<Record<string, HtmlTimeMap>> | undefined => {
+      const controlsFor = (controlMappings?: Readonly<Record<string, TemporalMap>>): Readonly<Record<string, PictureTimeMap>> | undefined => {
         if (controlMappings === undefined) return undefined;
         const entries = Object.entries(controlMappings);
         if (entries.length === 0) return undefined;
@@ -719,7 +719,7 @@ export function compilePicture(
         }
         bindings.set(elementId, { path, node: nodeId, occurrence: occurrence.id });
         const controls = controlsFor(node.controlMappings);
-        if (isHtmlCanvasVisual(content.visual)) {
+        if (isPictureCanvasVisual(content.visual)) {
           return {
             root: emit(elementId, {
               kind: "canvas",
@@ -733,7 +733,7 @@ export function compilePicture(
             nodes: localNodes,
           };
         }
-        if (isHtmlShaderVisual(content.visual)) {
+        if (isPictureShaderVisual(content.visual)) {
           const shader = node.animatedParams === undefined
             ? content.visual.shader
             : { ...content.visual.shader, animatedParams: { ...node.animatedParams, ...(content.visual.shader.animatedParams ?? {}) } };
@@ -1038,9 +1038,9 @@ export function compilePicture(
     rootId = fittedId;
   }
   const placements = [...placementRecords.values()].flat();
-  const input: HtmlPictureProgramInput = {
+  const input: PictureProgramInput = {
     ...(output.onItemPlacement === undefined ? {} : {
-      retainedNodes: new Set(placements.map(({ element }) => htmlPictureElementId(element))),
+      retainedNodes: new Set(placements.map(({ element }) => pictureElementId(element))),
     }),
     id: program.id,
     frameRate: output.frameRate,
@@ -1063,8 +1063,8 @@ export function compilePicture(
     cache.templates.delete(key);
     cache.templates.set(key, template);
     while (cache.templates.size > 8) cache.templates.delete(cache.templates.keys().next().value!);
-    return template.html.program;
+    return template.compilation.program;
   }
   for (const { part, element } of placements) output.onItemPlacement?.(part, element);
-  return compileHtmlPictureProgram(input);
+  return compilePictureProgram(input);
 }

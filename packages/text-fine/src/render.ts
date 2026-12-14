@@ -1,4 +1,4 @@
-import type { HtmlCanvasVisual, HtmlPictureOutset } from "@hypit/picture-program";
+import type { PictureCanvasVisual, PictureOutset } from "@hypit/picture-program";
 import type { NleComponentPicture, NleComponentPreparation } from "@hypit/nle/delivery";
 import { textFineCanvasEngineRuntime } from "./canvas-engine.js";
 import { graphemeSegments, wordSegments } from "./multilingual.js";
@@ -683,7 +683,7 @@ export function renderTextFine(item: NleComponentPreparation): NleComponentPictu
       }
     }
   }
-  const outset: HtmlPictureOutset | undefined = (outLeft > 0 || outRight > 0 || outTop > 0 || outBottom > 0)
+  const outset: PictureOutset | undefined = (outLeft > 0 || outRight > 0 || outTop > 0 || outBottom > 0)
     ? {
         top: Math.ceil(outTop * outsetScale),
         right: Math.ceil(outRight * outsetScale),
@@ -695,7 +695,7 @@ export function renderTextFine(item: NleComponentPreparation): NleComponentPictu
   const hasMotion = textFineHasMotion(parameters);
   const canUseSpriteAtlas = compiledSequences.length > 0 && placement.kind !== "path" && !clipped;
 
-  const visual: HtmlCanvasVisual = {
+  const visual: PictureCanvasVisual = {
     kind: "canvas",
     setup: textFineCanvasSetup,
     dependencies: tree.dependencies,

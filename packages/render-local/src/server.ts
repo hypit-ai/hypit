@@ -4,8 +4,8 @@ import { stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, resolve, sep } from "node:path";
 import type { Writable } from "node:stream";
-import { pictureWorkerRuntime, type HtmlProgramState } from "@hypit/picture-program";
-import type { HtmlRenderProgress } from "./types.js";
+import { pictureWorkerRuntime, type PictureProgramState } from "@hypit/picture-program";
+import type { PictureRenderProgress } from "./types.js";
 
 const mediaTypes: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -142,7 +142,7 @@ export type StillStreamHandle = {
 };
 
 export type RenderStageOptions = {
-  readonly getState: () => HtmlProgramState;
+  readonly getState: () => PictureProgramState;
   readonly referencedArtifacts?: ReadonlyMap<string, string>;
   readonly stageRegistry?: RenderStageRegistry;
 };
@@ -152,12 +152,12 @@ export type MountedRenderStage = {
   readonly registerExportStream: (
     token: string,
     target: ExportStreamTarget,
-    onProgress?: (progress: HtmlRenderProgress) => void,
+    onProgress?: (progress: PictureRenderProgress) => void,
   ) => ExportStreamHandle;
   readonly registerStillStream: (
     token: string,
     target: StillStreamTarget,
-    onProgress?: (progress: HtmlRenderProgress) => void,
+    onProgress?: (progress: PictureRenderProgress) => void,
   ) => StillStreamHandle;
   close(): Promise<void>;
 };
@@ -174,14 +174,14 @@ type ActiveExportStream = {
   writable: Writable;
   readonly lastFrame?: Buffer;
   hasLastFrame: boolean;
-  readonly onProgress?: (progress: HtmlRenderProgress) => void;
+  readonly onProgress?: (progress: PictureRenderProgress) => void;
   closed: boolean;
   error: unknown;
 };
 
 type ActiveStillStream = {
   readonly target: StillStreamTarget;
-  readonly onProgress?: (progress: HtmlRenderProgress) => void;
+  readonly onProgress?: (progress: PictureRenderProgress) => void;
   closed: boolean;
   error: unknown;
   inFlight: Set<Promise<void>>;
@@ -217,13 +217,13 @@ type RenderStageController = {
     baseUrl: string,
     token: string,
     target: ExportStreamTarget,
-    onProgress?: (progress: HtmlRenderProgress) => void,
+    onProgress?: (progress: PictureRenderProgress) => void,
   ) => ExportStreamHandle;
   readonly registerStillStream: (
     baseUrl: string,
     token: string,
     target: StillStreamTarget,
-    onProgress?: (progress: HtmlRenderProgress) => void,
+    onProgress?: (progress: PictureRenderProgress) => void,
   ) => StillStreamHandle;
   readonly disposeStreams: () => void;
 };
@@ -462,7 +462,7 @@ export function createRenderStageHandler(
     baseUrl: string,
     token: string,
     target: ExportStreamTarget,
-    onProgress?: (progress: HtmlRenderProgress) => void,
+    onProgress?: (progress: PictureRenderProgress) => void,
   ): ExportStreamHandle => {
     const writable = target.kind === "file" ? createWriteStream(target.path) : target.writable;
     const entry: ActiveExportStream = {
@@ -514,7 +514,7 @@ export function createRenderStageHandler(
     baseUrl: string,
     token: string,
     target: StillStreamTarget,
-    onProgress?: (progress: HtmlRenderProgress) => void,
+    onProgress?: (progress: PictureRenderProgress) => void,
   ): StillStreamHandle => {
     const entry: ActiveStillStream = {
       target,
@@ -716,7 +716,7 @@ async function serveStandaloneRenderStage(
  * Mount one request-local RenderStage onto the shared same-origin `RenderStageRegistry`
  * when bound to `ApplicationHost`, or fall back to an ephemeral loopback server standalone.
  */
-export async function serveHtmlProgram(
+export async function servePictureProgram(
   root: string,
   options: RenderStageOptions,
 ): Promise<MountedRenderStage> {

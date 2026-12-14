@@ -2,14 +2,14 @@ import { compositorChildIds, type WorkingColorSpace } from "../../compositor-gra
 import {
   PICTURE_GAUSSIAN_BLUR,
   shutterMidpoint,
-  type HtmlPictureDissolveEasing,
-  type HtmlPictureSpatialEvaluation,
-  type HtmlPictureUniformValue,
+  type PictureDissolveEasing,
+  type PictureSpatialEvaluation,
+  type PictureUniformValue,
   type PictureCompositorDocument,
   type PictureCompositorNode,
 } from "../../gpu-compositor.js";
-import type { HtmlPictureSegment } from "../../picture-program.js";
-import type { HtmlPictureRect } from "../../picture-space.js";
+import type { PictureSegment } from "../../picture-program.js";
+import type { PictureRect } from "../../picture-space.js";
 import {
   BLEND_MODES,
   evalAnimatedParamOn,
@@ -82,8 +82,8 @@ type TemporalNode = Extract<PictureCompositorNode, { readonly kind: "temporal" }
 type AlphaMixNode = Extract<PictureCompositorNode, { readonly kind: "alpha-mix" }>;
 
 type ShaderDynamicResult = {
-  readonly uniforms: Record<string, HtmlPictureUniformValue>;
-  readonly spatial?: HtmlPictureSpatialEvaluation;
+  readonly uniforms: Record<string, PictureUniformValue>;
+  readonly spatial?: PictureSpatialEvaluation;
 };
 
 type ShutterChainEntry = {
@@ -99,7 +99,7 @@ type DagCacheEntry = {
 };
 
 export type FrameRenderer = {
-  segmentAt(frame: number): HtmlPictureSegment | null;
+  segmentAt(frame: number): PictureSegment | null;
   staticSignatureAt(frame: number): string | null;
   renderFrame(
     frame: number,
@@ -114,7 +114,7 @@ export type FrameRenderer = {
   ): Promise<RenderFrameResult>;
 };
 
-function evalDissolveEasing(x: number, kind: HtmlPictureDissolveEasing): number {
+function evalDissolveEasing(x: number, kind: PictureDissolveEasing): number {
   if (kind === "ease-in") return x * x;
   if (kind === "ease-out") return 1 - (1 - x) * (1 - x);
   if (kind === "ease-in-out") return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
@@ -122,18 +122,18 @@ function evalDissolveEasing(x: number, kind: HtmlPictureDissolveEasing): number 
 }
 
 function computeSpatialClip(
-  ref: HtmlPictureRect,
-  clip: HtmlPictureRect | "reference" | null | undefined,
+  ref: PictureRect,
+  clip: PictureRect | "reference" | null | undefined,
   clipInset: readonly [number, number, number, number] | undefined,
-): HtmlPictureRect | null {
-  let rect: HtmlPictureRect | null = clip === "reference"
+): PictureRect | null {
+  let rect: PictureRect | null = clip === "reference"
     ? { ...ref }
     : (clip && typeof clip === "object"
       ? { x: clip.x, y: clip.y, width: Math.max(0, clip.width), height: Math.max(0, clip.height) }
       : null);
   if (clipInset) {
     const [t, r, b, l] = clipInset;
-    const insetRect: HtmlPictureRect = {
+    const insetRect: PictureRect = {
       x: ref.x + ref.width * l,
       y: ref.y + ref.height * t,
       width: Math.max(0, ref.width * (1 - l - r)),
@@ -151,7 +151,7 @@ export function createFrameRenderer(
   leaves: LeafRenderer,
   passes: ShaderAndGradePasses,
 ): FrameRenderer {
-  function segmentAt(frame: number): HtmlPictureSegment | null {
+  function segmentAt(frame: number): PictureSegment | null {
     const segs = host.getState().document.segments;
     if (!Array.isArray(segs) || segs.length === 0) return null;
     let lo = 0;
@@ -411,7 +411,7 @@ export function createFrameRenderer(
     const activeDiscreteFrame = (f: number): number => (shutterHostFrame !== null ? shutterHostFrame : nearestDiscrete(f));
     const timeSecAt = (f: number): number => ratToSec(host.timeEval.programmeFrameToRat(pFrameAt(f)));
     const evalCache = new Map<string, unknown>();
-    const supportCache = new Map<string, HtmlPictureRect>();
+    const supportCache = new Map<string, PictureRect>();
     const dagCountsByFrame = new Map<number, Map<string, number>>();
     const dagSurfaceCache = new Map<string, DagCacheEntry>();
     const sequentialFrameResults = new Map<string, CompositorSurface | null>();
@@ -573,7 +573,7 @@ export function createFrameRenderer(
             mat = mat4Multiply(mat, mat4TranslateScale(ox, oy, s, s));
           }
         } else if (node.kind === "spatial") {
-          const ev = (evalDynamic(id, node, sampleFrame) as HtmlPictureSpatialEvaluation | null) ?? {};
+          const ev = (evalDynamic(id, node, sampleFrame) as PictureSpatialEvaluation | null) ?? {};
           if (ev.clip || ev.clipInset || (ev.clipRadius && ev.clipRadius > 0)) return null;
           op *= (ev.opacity ?? 1);
           if (ev.transform) mat = mat4Multiply(mat, ev.transform);
@@ -582,7 +582,7 @@ export function createFrameRenderer(
       return { mat, op };
     }
 
-    function shutterChainIsStationary(baseSup: HtmlPictureRect, samples: readonly { readonly mat: Mat4; readonly op: number }[]): boolean {
+    function shutterChainIsStationary(baseSup: PictureRect, samples: readonly { readonly mat: Mat4; readonly op: number }[]): boolean {
       let refCorners: number[] | null = null;
       let refOp: number | null = null;
       const x0 = baseSup.x, y0 = baseSup.y, x1 = baseSup.x + baseSup.width, y1 = baseSup.y + baseSup.height;
@@ -672,17 +672,17 @@ export function createFrameRenderer(
       let result: unknown = null;
       if (node.kind === "spatial") {
         const fn = passes.getEvaluator(nodeId, node);
-        const base = (fn ? fn(pf) : (node.state ?? {})) as HtmlPictureSpatialEvaluation;
+        const base = (fn ? fn(pf) : (node.state ?? {})) as PictureSpatialEvaluation;
         result = node.stateOverride ? { ...base, ...node.stateOverride } : base;
       } else if (node.kind === "shader") {
         const fn = passes.getEvaluator(nodeId, node);
         const tSourceExact = node.sourceTime !== undefined ? host.timeEval.readSourceTimeExact(node.sourceTime, pf) : null;
         const bound = evalUniformBindings(host.timeEval, node, pf);
         const dyn = (fn ? fn(tSourceExact ?? pf, rootDensity) : {}) as {
-          readonly uniforms?: Readonly<Record<string, HtmlPictureUniformValue>>;
-          readonly spatial?: HtmlPictureSpatialEvaluation;
+          readonly uniforms?: Readonly<Record<string, PictureUniformValue>>;
+          readonly spatial?: PictureSpatialEvaluation;
         } | null;
-        const spatial = dyn?.spatial ?? (node.spatial && node.spatial !== "render" ? (node.spatial as HtmlPictureSpatialEvaluation) : undefined);
+        const spatial = dyn?.spatial ?? (node.spatial && node.spatial !== "render" ? (node.spatial as PictureSpatialEvaluation) : undefined);
         result = {
           uniforms: { ...(node.uniforms ?? {}), ...(bound ?? {}), ...(dyn?.uniforms ?? {}), ...(node.uniformsOverride ?? {}) },
           ...(spatial !== undefined ? { spatial } : {}),
@@ -698,7 +698,7 @@ export function createFrameRenderer(
       return result;
     }
 
-    function nodeSupport(nodeId: string, f = frame): HtmlPictureRect {
+    function nodeSupport(nodeId: string, f = frame): PictureRect {
       const cacheKey = (shutterHostFrame !== null ? "s" + shutterHostFrame + ":" : "") + (f === frame ? nodeId : nodeId + "@" + f);
       if (supportCache.has(cacheKey)) return supportCache.get(cacheKey)!;
       const node = compNodes[nodeId];
@@ -708,7 +708,7 @@ export function createFrameRenderer(
         supportCache.set(cacheKey, e);
         return e;
       }
-      let rect: HtmlPictureRect;
+      let rect: PictureRect;
       if (node.kind === "image" || node.kind === "video") {
         rect = node.reference;
       } else if (node.kind === "canvas-leaf") {
@@ -817,7 +817,7 @@ export function createFrameRenderer(
           }
         }
       } else if (node.kind === "spatial") {
-        const ev = (evalDynamic(nodeId, node, f) as HtmlPictureSpatialEvaluation | null) ?? {};
+        const ev = (evalDynamic(nodeId, node, f) as PictureSpatialEvaluation | null) ?? {};
         if (ev.opacity !== undefined && ev.opacity <= 0) rect = rectEmpty();
         else {
           rect = nodeSupport(node.input, f);
@@ -847,7 +847,7 @@ export function createFrameRenderer(
       return rect;
     }
 
-    function quantizeRegion(rect: HtmlPictureRect, density: number): { readonly region: HtmlPictureRect; readonly width: number; readonly height: number } {
+    function quantizeRegion(rect: PictureRect, density: number): { readonly region: PictureRect; readonly width: number; readonly height: number } {
       const d = Math.max(1e-3, density);
       const x = Math.floor(rect.x * d) / d;
       const y = Math.floor(rect.y * d) / d;
@@ -876,7 +876,7 @@ export function createFrameRenderer(
       mode: "alpha" | "luma" | undefined,
       feather: number,
       opacity: number,
-      q: { readonly region: HtmlPictureRect; readonly width: number; readonly height: number },
+      q: { readonly region: PictureRect; readonly width: number; readonly height: number },
       density: number,
     ): { readonly surf: CompositorSurface; readonly owned: boolean; readonly effectiveMode: number; readonly effectiveOpacity: number } {
       if (feather <= PICTURE_GAUSSIAN_BLUR.zeroEpsilon) {
@@ -901,7 +901,7 @@ export function createFrameRenderer(
     async function evalToSurface(
       nodeId: string,
       density: number,
-      requestedRegion: HtmlPictureRect | null,
+      requestedRegion: PictureRect | null,
       f = frame,
       bypassShared = false,
     ): Promise<CompositorSurface | null> {
@@ -1698,12 +1698,12 @@ export function createFrameRenderer(
     async function renderIntoTarget(
       nodeId: string,
       target: RenderTarget,
-      targetRegion: HtmlPictureRect,
+      targetRegion: PictureRect,
       targetW: number,
       targetH: number,
       worldMatrix: Mat4,
       opacity: number,
-      clipRect: HtmlPictureRect | null,
+      clipRect: PictureRect | null,
       clipRadius: number,
       density: number,
       f = frame,
@@ -2023,7 +2023,7 @@ export function createFrameRenderer(
       }
 
       if (node.kind === "spatial") {
-        const ev = (evalDynamic(nodeId, node, f) as HtmlPictureSpatialEvaluation | null) ?? {};
+        const ev = (evalDynamic(nodeId, node, f) as PictureSpatialEvaluation | null) ?? {};
         const op = ev.opacity ?? 1;
         if (op <= 0) return;
         const m = ev.transform ?? mat4Identity();
@@ -2125,7 +2125,7 @@ export function createFrameRenderer(
       }
 
       // Leaf or rasterizing node
-      let requestedRegion: HtmlPictureRect | null = null;
+      let requestedRegion: PictureRect | null = null;
       if (isAxisAligned2d(worldMatrix)) {
         requestedRegion = unmapAxisAlignedRect(targetRegion, worldMatrix);
         if (clipRect) requestedRegion = rectIntersect(requestedRegion, clipRect);
@@ -2152,7 +2152,7 @@ export function createFrameRenderer(
     const bgRgba = overrideBgRgba ?? (effectiveAlpha === "straight" ? [0, 0, 0, 0] as const : parseCssColor(effectiveBackground));
     const workingBgRgba = rootIsLinear ? srgbToLinearRgba(bgRgba) : bgRgba;
     const rootFormat: OffscreenSurfaceFormat = rootIsLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-    const canvasRegion: HtmlPictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
+    const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
     const directFastPath = !rootIsLinear && !isVerticalStackPresent && presentToScreen && !gpu.brokenCanvasSwapchain && comp.canRenderDirectToScreen === true;
 
     if (directFastPath && policy?.holdOnProvisional) {

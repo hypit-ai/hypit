@@ -5,8 +5,8 @@ import { sealLocalSpatialDomain, sealSpatialMap, type LocalSpatialDomain } from 
 import type { PictureNode, PictureOccurrence, PictureRead } from "./types.js";
 import {
   gaussianBlurSupportRadius,
-  type HtmlPictureAnimatedTrack,
-  type HtmlPicturePathMaskProgram,
+  type PictureAnimatedTrack,
+  type PicturePathMaskProgram,
 } from "@hypit/picture-program";
 import type {
   NlePictureInputPortSpec,
@@ -733,11 +733,11 @@ export function compileMaskAnimations(
   animations: NleAnimationMap | undefined,
   duration: ExactTemporalValue,
   animContext?: NleAnimationCompileContext,
-): Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined {
+): Readonly<Record<string, PictureAnimatedTrack>> | undefined {
   if (animations === undefined) return undefined;
   const entries = Object.entries(animations);
   if (entries.length === 0) return undefined;
-  const compiled: Record<string, HtmlPictureAnimatedTrack> = {};
+  const compiled: Record<string, PictureAnimatedTrack> = {};
   for (const [key, track] of entries) {
     compiled[key] = compileNleAnimatedTrack(track, duration, 0, animContext);
   }
@@ -746,7 +746,7 @@ export function compileMaskAnimations(
 
 export function scopeAnimatedControlMappings(
   id: string,
-  animatedParams: Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined,
+  animatedParams: Readonly<Record<string, PictureAnimatedTrack>> | undefined,
   context: ProcessContext,
   parent: LocalTemporalDomain,
   itemClock?: TemporalMap,
@@ -821,7 +821,7 @@ export function applyEffectMask(
         ...(entry.invert ? { invert: true } : {}),
       };
     });
-    const pathMask: HtmlPicturePathMaskProgram = {
+    const pathMask: PicturePathMaskProgram = {
       shapes,
       ...(expansion !== 0 ? { expansion } : {}),
       ...(animatedParams?.expansion === undefined ? {} : { expansionParam: "expansion" }),

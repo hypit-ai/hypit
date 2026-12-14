@@ -1,15 +1,15 @@
 import { assertExactTemporalValue, compareExactTemporalValues, exactTemporalZero } from "@hypit/temporal/algebra";
-import { assertHtmlPictureOutset, assertHtmlPictureShaderProgram } from "./gpu-compositor.js";
+import { assertPictureOutset, assertPictureShaderProgram } from "./gpu-compositor.js";
 import type {
-  HtmlCanvasVisual,
-  HtmlContentVisual,
-  HtmlShaderVisual,
-  HtmlVisualDependency,
+  PictureCanvasVisual,
+  PictureContentVisual,
+  PictureShaderVisual,
+  PictureVisualDependency,
   PictureTemporalSemantics,
 } from "./types.js";
 
-export function htmlVisualDependencyUrl(id: string): string {
-  if (!/^[A-Za-z][A-Za-z0-9_.:-]{0,191}$/u.test(id)) throw new Error("HTML visual dependency id is invalid.");
+export function pictureVisualDependencyUrl(id: string): string {
+  if (!/^[A-Za-z][A-Za-z0-9_.:-]{0,191}$/u.test(id)) throw new Error("Picture visual dependency id is invalid.");
   return `hypit-dependency://${encodeURIComponent(id)}`;
 }
 
@@ -38,21 +38,21 @@ function closed(value: unknown, label: string, ancestors: Set<object>): void {
   ancestors.delete(value);
 }
 
-function dependency(value: HtmlVisualDependency, index: number): void {
-  record(value, `HTML visual dependency ${index}`);
-  if (!/^[A-Za-z][A-Za-z0-9_.:-]{0,191}$/u.test(value.id)) throw new Error(`HTML visual dependency ${index} id is invalid.`);
-  if (!["data", "font", "picture"].includes(value.kind)) throw new Error(`HTML visual dependency ${value.id} kind is invalid.`);
-  record(value.resource, `HTML visual dependency ${value.id} resource`);
+function dependency(value: PictureVisualDependency, index: number): void {
+  record(value, `Picture visual dependency ${index}`);
+  if (!/^[A-Za-z][A-Za-z0-9_.:-]{0,191}$/u.test(value.id)) throw new Error(`Picture visual dependency ${index} id is invalid.`);
+  if (!["data", "font", "picture"].includes(value.kind)) throw new Error(`Picture visual dependency ${value.id} kind is invalid.`);
+  record(value.resource, `Picture visual dependency ${value.id} resource`);
   if (typeof value.resource.address !== "string" || value.resource.address.length === 0
     || typeof value.resource.mediaType !== "string" || value.resource.mediaType.length === 0) {
-    throw new Error(`HTML visual dependency ${value.id} resource is invalid.`);
+    throw new Error(`Picture visual dependency ${value.id} resource is invalid.`);
   }
   if (value.kind === "font") {
     if (typeof value.family !== "string" || !/^[\p{L}\p{M}\p{N} _-]+$/u.test(value.family)
       || value.weight !== undefined && !/^(?:normal|bold|[0-9]{1,4}(?: [0-9]{1,4})?)$/u.test(value.weight)
       || value.style !== undefined && !["normal", "italic", "oblique"].includes(value.style)
       || value.unicodeRange !== undefined && !/^U\+[\da-f?]{1,6}(?:-[\da-f]{1,6})?(?:,U\+[\da-f?]{1,6}(?:-[\da-f]{1,6})?)*$/iu.test(value.unicodeRange)) {
-      throw new Error(`HTML visual font ${value.id} has an invalid face descriptor.`);
+      throw new Error(`Picture visual font ${value.id} has an invalid face descriptor.`);
     }
   }
 }
@@ -86,29 +86,26 @@ export function assertPictureTemporalSemantics(value: PictureTemporalSemantics, 
   throw new Error(`${label} mode is invalid.`);
 }
 
-export function isHtmlCanvasVisual(value: HtmlContentVisual): value is HtmlCanvasVisual {
+export function isPictureCanvasVisual(value: PictureContentVisual): value is PictureCanvasVisual {
   return "kind" in value && value.kind === "canvas";
 }
 
-export function isHtmlShaderVisual(value: HtmlContentVisual): value is HtmlShaderVisual {
+export function isPictureShaderVisual(value: PictureContentVisual): value is PictureShaderVisual {
   return "kind" in value && value.kind === "shader";
 }
 
-function assertDependencies(dependencies: readonly HtmlVisualDependency[] | undefined): void {
+function assertDependencies(dependencies: readonly PictureVisualDependency[] | undefined): void {
   const identities = new Set<string>();
   for (const [index, item] of (dependencies ?? []).entries()) {
     dependency(item, index);
-    if (identities.has(item.id)) throw new Error(`HTML visual repeats dependency ${item.id}.`);
+    if (identities.has(item.id)) throw new Error(`Picture visual repeats dependency ${item.id}.`);
     identities.add(item.id);
   }
 }
 
-export function assertHtmlCanvasVisual(value: HtmlCanvasVisual): void {
+export function assertPictureCanvasVisual(value: PictureCanvasVisual): void {
   record(value, "Canvas visual");
   if (value.kind !== "canvas") throw new Error("Canvas visual kind must be 'canvas'.");
-  if ("html" in value && (value as { html?: unknown }).html !== undefined) {
-    throw new Error("Canvas visual does not accept an html field.");
-  }
   if (value.prepare !== undefined && (typeof value.prepare !== "string" || value.prepare.trim().length === 0)) {
     throw new Error("Canvas visual prepare must be a non-empty string.");
   }
@@ -116,39 +113,39 @@ export function assertHtmlCanvasVisual(value: HtmlCanvasVisual): void {
     throw new Error("Canvas visual setup must be a non-empty string.");
   }
   if (value.data !== undefined) closed(value.data, "Canvas visual data", new Set());
-  if (value.outset !== undefined) assertHtmlPictureOutset(value.outset, "Canvas visual outset");
+  if (value.outset !== undefined) assertPictureOutset(value.outset, "Canvas visual outset");
   if (value.temporal !== undefined) assertPictureTemporalSemantics(value.temporal, "Canvas visual temporal semantics");
   assertDependencies(value.dependencies);
 }
 
-export function assertHtmlShaderVisual(value: HtmlShaderVisual): void {
+export function assertPictureShaderVisual(value: PictureShaderVisual): void {
   record(value, "Shader visual");
   if (value.kind !== "shader") throw new Error("Shader visual kind must be 'shader'.");
-  assertHtmlPictureShaderProgram(value.shader);
+  assertPictureShaderProgram(value.shader);
   if (value.shader.data !== undefined) closed(value.shader.data, "Shader visual data", new Set());
   if (value.temporal !== undefined) assertPictureTemporalSemantics(value.temporal, "Shader visual temporal semantics");
   assertDependencies(value.dependencies);
 }
 
-export function assertHtmlContentVisual(value: HtmlContentVisual): void {
+export function assertPictureContentVisual(value: PictureContentVisual): void {
   record(value, "Picture visual");
-  if (isHtmlCanvasVisual(value)) { assertHtmlCanvasVisual(value); return; }
-  if (isHtmlShaderVisual(value)) { assertHtmlShaderVisual(value); return; }
+  if (isPictureCanvasVisual(value)) { assertPictureCanvasVisual(value); return; }
+  if (isPictureShaderVisual(value)) { assertPictureShaderVisual(value); return; }
   throw new Error("Picture visual must be a canvas or shader visual.");
 }
 
-export function defineHtmlCanvasVisual(
-  value: Omit<HtmlCanvasVisual, "kind"> & { readonly kind?: "canvas" },
-): HtmlCanvasVisual {
-  const closed: HtmlCanvasVisual = { ...value, kind: "canvas" };
-  assertHtmlCanvasVisual(closed);
+export function definePictureCanvasVisual(
+  value: Omit<PictureCanvasVisual, "kind"> & { readonly kind?: "canvas" },
+): PictureCanvasVisual {
+  const closed: PictureCanvasVisual = { ...value, kind: "canvas" };
+  assertPictureCanvasVisual(closed);
   return structuredClone(closed);
 }
 
-export function defineHtmlShaderVisual(
-  value: Omit<HtmlShaderVisual, "kind"> & { readonly kind?: "shader" },
-): HtmlShaderVisual {
-  const closed: HtmlShaderVisual = { ...value, kind: "shader" };
-  assertHtmlShaderVisual(closed);
+export function definePictureShaderVisual(
+  value: Omit<PictureShaderVisual, "kind"> & { readonly kind?: "shader" },
+): PictureShaderVisual {
+  const closed: PictureShaderVisual = { ...value, kind: "shader" };
+  assertPictureShaderVisual(closed);
   return structuredClone(closed);
 }

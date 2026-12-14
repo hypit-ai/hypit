@@ -1,16 +1,16 @@
 import type { PictureInterpretation, VideoPackedAlpha } from "@hypit/media";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type {
-  HtmlPictureAnimatedTrack,
-  HtmlPictureBlendMode,
-  HtmlPictureOutset,
-  HtmlPictureSpatialEvaluation,
-  HtmlPictureUniformValue,
+  PictureAnimatedTrack,
+  PictureBlendMode,
+  PictureOutset,
+  PictureSpatialEvaluation,
+  PictureUniformValue,
   PictureCompositorNode,
 } from "../../gpu-compositor.js";
-import type { HtmlPictureRect } from "../../picture-space.js";
-import type { HtmlProgramState, HtmlProgramVideoSourceState } from "../../program.js";
-import type { HtmlLinearRgbTransfer, HtmlPictureDetail, HtmlRgbCorrection } from "../../rgb-transfer.js";
+import type { PictureRect } from "../../picture-space.js";
+import type { PictureProgramState, PictureProgramVideoSourceState } from "../../program.js";
+import type { PictureLinearRgbTransfer, PictureDetail, PictureRgbCorrection } from "../../rgb-transfer.js";
 import type { PictureTemporalSemantics } from "../../types.js";
 import type { PictureCompositorHandle } from "../display-surface.js";
 import type { TimeMapEvaluator } from "../time-map-eval.js";
@@ -40,25 +40,25 @@ export type VideoFrameSlot = {
   readonly secondarySource?: VideoSourceLike | null;
   readonly blendAlpha?: number;
   readonly origin: "coded" | "normalized";
-  readonly interpretation?: HtmlProgramVideoSourceState["interpretation"];
+  readonly interpretation?: PictureProgramVideoSourceState["interpretation"];
   readonly packedAlpha?: VideoPackedAlpha | undefined;
 };
 
 export type RuntimeVideoEntry = {
   readonly id: string;
   readonly url: string;
-  readonly transport: HtmlProgramVideoSourceState["transport"];
+  readonly transport: PictureProgramVideoSourceState["transport"];
   readonly streamIndex: number;
   readonly presentationStart: ExactTemporalValue;
-  readonly interpretation: HtmlProgramVideoSourceState["interpretation"];
-  readonly frames: HtmlProgramVideoSourceState["frames"];
+  readonly interpretation: PictureProgramVideoSourceState["interpretation"];
+  readonly frames: PictureProgramVideoSourceState["frames"];
   readonly reconstruction?: "sided" | "nearest" | "frame-blend";
   readonly packedAlpha?: VideoPackedAlpha | undefined;
   currentFrameSource: VideoSourceLike | null;
   currentSecondarySource: VideoSourceLike | null;
   currentBlendAlpha: number;
   currentFrameOrigin: "coded" | "normalized";
-  activeInterpretation: HtmlProgramVideoSourceState["interpretation"] | undefined;
+  activeInterpretation: PictureProgramVideoSourceState["interpretation"] | undefined;
   activePackedAlpha: VideoPackedAlpha | undefined;
   frameSources: Map<number, VideoFrameSlot> | null;
 };
@@ -91,8 +91,8 @@ export type SpriteDrawResult =
 
 export type SpriteAtlasItem = {
   readonly id: string;
-  readonly rect: HtmlPictureRect;
-  readonly pad?: Partial<HtmlPictureOutset>;
+  readonly rect: PictureRect;
+  readonly pad?: Partial<PictureOutset>;
   readonly paint: (ctx: OffscreenCanvasRenderingContext2D, density: number) => void;
 };
 
@@ -105,7 +105,7 @@ export type RuntimeVisualEntry = {
   readonly id: string;
   readonly sourceTime?: number;
   readonly controls?: Readonly<Record<string, number>>;
-  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+  readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
   readonly temporal?: PictureTemporalSemantics;
   readonly outset?: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number };
   readonly canvas?: OffscreenCanvas;
@@ -140,12 +140,12 @@ export type LutTableEntry = {
   rgb: string | Float32Array;
 };
 
-export type RgbTransferEntry = HtmlProgramState["document"]["transfers"][number];
+export type RgbTransferEntry = PictureProgramState["document"]["transfers"][number];
 
 export type RgbTransferOverride = {
-  readonly linear?: HtmlLinearRgbTransfer | null;
-  readonly correction?: HtmlRgbCorrection | null;
-  readonly detail?: HtmlPictureDetail | null;
+  readonly linear?: PictureLinearRgbTransfer | null;
+  readonly correction?: PictureRgbCorrection | null;
+  readonly detail?: PictureDetail | null;
   readonly lutAmount?: number;
 };
 
@@ -167,7 +167,7 @@ export type CompositorSurface = {
   readonly height: number;
   readonly format?: OffscreenSurfaceFormat;
   readonly bytes?: number;
-  region: HtmlPictureRect;
+  region: PictureRect;
   readonly pooled: boolean;
   __consumeDag?: () => void;
 };
@@ -181,22 +181,22 @@ export type RenderTarget = {
 
 export type CompositorNodeOverride =
   | { readonly node: string; readonly kind: "remap"; readonly matrix?: readonly number[]; readonly opacity?: number }
-  | { readonly node: string; readonly kind: "crop"; readonly rect: HtmlPictureRect }
+  | { readonly node: string; readonly kind: "crop"; readonly rect: PictureRect }
   | {
       readonly node: string;
       readonly kind: "spatial";
       readonly transform?: readonly number[];
       readonly opacity?: number;
-      readonly clip?: HtmlPictureRect | "reference" | null;
+      readonly clip?: PictureRect | "reference" | null;
       readonly clipRadius?: number;
     }
-  | { readonly node: string; readonly kind: "box"; readonly opacity?: number; readonly blendMode?: HtmlPictureBlendMode }
+  | { readonly node: string; readonly kind: "box"; readonly opacity?: number; readonly blendMode?: PictureBlendMode }
   | {
       readonly node: string;
       readonly kind: "rgb-transfer";
-      readonly linear?: HtmlLinearRgbTransfer | null;
-      readonly correction?: HtmlRgbCorrection | null;
-      readonly detail?: HtmlPictureDetail | null;
+      readonly linear?: PictureLinearRgbTransfer | null;
+      readonly correction?: PictureRgbCorrection | null;
+      readonly detail?: PictureDetail | null;
       readonly lutAmount?: number;
     }
   | { readonly node: string; readonly kind: "blur"; readonly radius: number }
@@ -208,9 +208,9 @@ export type CompositorNodeOverride =
       readonly opacity?: number;
       readonly offset?: readonly [number, number];
       readonly blur?: number;
-      readonly outset?: HtmlPictureOutset;
+      readonly outset?: PictureOutset;
     }
-  | { readonly node: string; readonly kind: "shader"; readonly uniforms?: Readonly<Record<string, HtmlPictureUniformValue>> };
+  | { readonly node: string; readonly kind: "shader"; readonly uniforms?: Readonly<Record<string, PictureUniformValue>> };
 
 export type CompositorPolicy = {
   readonly motionBlurSamplesCap?: number;
@@ -258,13 +258,13 @@ export type CompositorRenderStats = {
 export type RuntimeCompositorNode = PictureCompositorNode & {
   __currentFrame?: number;
   readonly opacity?: number;
-  readonly stateOverride?: Partial<HtmlPictureSpatialEvaluation>;
+  readonly stateOverride?: Partial<PictureSpatialEvaluation>;
   readonly transferOverride?: RgbTransferOverride;
-  readonly uniformsOverride?: Readonly<Record<string, HtmlPictureUniformValue>>;
+  readonly uniformsOverride?: Readonly<Record<string, PictureUniformValue>>;
 };
 
 export type CompositorHostDeps = {
-  readonly getState: () => HtmlProgramState;
+  readonly getState: () => PictureProgramState;
   readonly getOutputFrames: () => readonly number[] | null;
   readonly getRgbTransfers: () => readonly RgbTransferEntry[];
   readonly getLutTables: () => LutTableEntry[];

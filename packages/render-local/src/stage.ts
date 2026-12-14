@@ -2,9 +2,9 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { copyFile, mkdir, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
-import { HtmlProgramMaterializer, selectHtmlArtifacts, type HtmlFrameSpan, type HtmlProgram } from "@hypit/picture-program";
+import { PictureProgramMaterializer, selectPictureArtifacts, type PictureFrameSpan, type PictureProgram } from "@hypit/picture-program";
 import { ensureTierAVideoMp4, localVideoSourceVersion, type TierAVideoPrepared } from "./source-frames.js";
-import type { StagedHtmlFiles } from "./types.js";
+import type { StagedPictureFiles } from "./types.js";
 
 const extensions: Readonly<Record<string, string>> = {
   "text/javascript": ".mjs", "application/json": ".json", "application/wasm": ".wasm", "model/gltf-binary": ".glb",
@@ -18,21 +18,21 @@ function extension(address: string, mediaType: string): string {
 }
 
 /** Stage only resources observable in this render request, normalizing videos to Tier A MP4. */
-export async function stageHtmlProgram(
-  program: HtmlProgram,
+export async function stagePictureProgram(
+  program: PictureProgram,
   directory: string,
-  frameSelection?: readonly HtmlFrameSpan[],
+  frameSelection?: readonly PictureFrameSpan[],
   resources: "copy" | "reference" = "copy",
-  materializer = new HtmlProgramMaterializer(),
+  materializer = new PictureProgramMaterializer(),
   prepareVideo?: {
     readonly ffmpegPath: string;
     readonly ffprobePath?: string;
     readonly cacheDir?: string;
     readonly signal?: AbortSignal;
   },
-): Promise<StagedHtmlFiles> {
+): Promise<StagedPictureFiles> {
   await mkdir(join(directory, "artifacts"), { recursive: true });
-  const selected = new Set(selectHtmlArtifacts(program, frameSelection).map((artifact) => artifact.id));
+  const selected = new Set(selectPictureArtifacts(program, frameSelection).map((artifact) => artifact.id));
   const paths = new Map<string, string>();
   const artifactPaths = new Map<string, string>();
   const videoSourceByArtifact = new Map(program.videoSources.map(source => [source.artifactId, source]));
@@ -83,7 +83,7 @@ export async function stageHtmlProgram(
     if (!selected.has(artifact.id)) continue;
     if (resources === "reference") {
       if (!information!.isFile() || artifact.resource.size !== undefined && information!.size !== artifact.resource.size) {
-        throw new Error(`HTML Programme Artifact ${artifact.id} differs from its declared resource.`);
+        throw new Error(`Picture Programme Artifact ${artifact.id} differs from its declared resource.`);
       }
       artifactPaths.set(artifact.resource.address, artifact.resource.address);
       referencedArtifacts.set(`/${relative}`, servedPath);
@@ -94,7 +94,7 @@ export async function stageHtmlProgram(
     const version = videoSource !== undefined ? await localVideoSourceVersion(artifact.resource.address) : undefined;
     await copyFile(servedPath, destination, constants.COPYFILE_FICLONE);
     if (servedPath === artifact.resource.address && artifact.resource.size !== undefined && (await stat(destination)).size !== artifact.resource.size) {
-      throw new Error(`HTML Programme Artifact ${artifact.id} size differs from its declared resource.`);
+      throw new Error(`Picture Programme Artifact ${artifact.id} size differs from its declared resource.`);
     }
     if (version !== undefined && version === await localVideoSourceVersion(artifact.resource.address)) {
       videoVersions.set(artifact.resource.address, version);
@@ -105,7 +105,7 @@ export async function stageHtmlProgram(
     program,
     (_resource, id) => {
       const path = paths.get(id);
-      if (path === undefined) throw new Error(`HTML Programme Artifact ${id} has no staged path.`);
+      if (path === undefined) throw new Error(`Picture Programme Artifact ${id} has no staged path.`);
       return path;
     },
     (source) => {

@@ -4,8 +4,8 @@ import { access, stat } from "node:fs/promises";
 import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { HtmlRasterRequest } from "@hypit/picture-program";
-import { computeH264TargetBitrate, videoDeliveryFormatSpec, type HtmlVideoEncoder, type HtmlVideoFormat, type VideoDeliveryFormatSpec } from "@hypit/picture-program/video";
+import type { PictureRasterRequest } from "@hypit/picture-program";
+import { computeH264TargetBitrate, videoDeliveryFormatSpec, type PictureVideoEncoder, type PictureVideoFormat, type VideoDeliveryFormatSpec } from "@hypit/picture-program/video";
 
 export { computeH264TargetBitrate };
 
@@ -18,7 +18,7 @@ export type GpuRendererInfo = {
 };
 
 export type ProbedVideoEncoder = {
-  readonly encoder: HtmlVideoEncoder;
+  readonly encoder: PictureVideoEncoder;
   readonly hardware: boolean;
 };
 
@@ -28,9 +28,9 @@ export type HostMediaProfile = {
   readonly arch: string;
   readonly availableCores: number;
   readonly totalMemoryBytes: number;
-  readonly videoEncoder: HtmlVideoEncoder;
+  readonly videoEncoder: PictureVideoEncoder;
   readonly hardwareEncoder: boolean;
-  readonly hevcEncoder?: HtmlVideoEncoder;
+  readonly hevcEncoder?: PictureVideoEncoder;
   readonly hardwareHevcEncoder?: boolean;
 };
 
@@ -49,8 +49,8 @@ export type RenderClientProfile = {
   readonly opfsAvailable?: boolean;
 };
 
-const h264Crf: Record<HtmlRasterRequest["quality"], number> = { draft: 28, standard: 23, high: 18 };
-const hardwareCq: Record<HtmlRasterRequest["quality"], number> = { draft: 26, standard: 21, high: 17 };
+const h264Crf: Record<PictureRasterRequest["quality"], number> = { draft: 28, standard: 23, high: 18 };
+const hardwareCq: Record<PictureRasterRequest["quality"], number> = { draft: 26, standard: 21, high: 17 };
 
 async function isExecutableFile(path: string): Promise<boolean> {
   try {
@@ -138,7 +138,7 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
   ];
 }
 
-function candidateEncodersForPlatform(): readonly HtmlVideoEncoder[] {
+function candidateEncodersForPlatform(): readonly PictureVideoEncoder[] {
   if (process.platform === "darwin") {
     return ["h264_videotoolbox", "libx264"];
   }
@@ -148,7 +148,7 @@ function candidateEncodersForPlatform(): readonly HtmlVideoEncoder[] {
   return ["h264_nvenc", "h264_vaapi", "libx264"];
 }
 
-function candidateHevcEncodersForPlatform(): readonly HtmlVideoEncoder[] {
+function candidateHevcEncodersForPlatform(): readonly PictureVideoEncoder[] {
   if (process.platform === "darwin") {
     return ["hevc_videotoolbox", "libx265"];
   }
@@ -158,7 +158,7 @@ function candidateHevcEncodersForPlatform(): readonly HtmlVideoEncoder[] {
   return ["hevc_nvenc", "hevc_vaapi", "libx265"];
 }
 
-async function testEncoder(ffmpegPath: string, encoder: HtmlVideoEncoder): Promise<boolean> {
+async function testEncoder(ffmpegPath: string, encoder: PictureVideoEncoder): Promise<boolean> {
   if ((encoder === "h264_vaapi" || encoder === "hevc_vaapi") && !existsSync("/dev/dri/renderD128")) return false;
   const isVaapi = encoder === "h264_vaapi" || encoder === "hevc_vaapi";
   const isVideoToolbox = encoder === "h264_videotoolbox" || encoder === "hevc_videotoolbox";
@@ -304,7 +304,7 @@ function hardwareEncoderSessionCeiling(options: {
   readonly platform?: string;
   readonly arch?: string;
   readonly gpuRenderer?: string;
-  readonly hardwareEncoder?: HtmlVideoEncoder;
+  readonly hardwareEncoder?: PictureVideoEncoder;
 }): number {
   const renderer = options.gpuRenderer;
   if (renderer !== undefined && /(swiftshader|llvmpipe|softpipe|software|basic render)/iu.test(renderer)) {
@@ -358,7 +358,7 @@ function hardwareEncoderSessionCeiling(options: {
 export function parallelExportBudget(options: {
   readonly requested?: number | "auto";
   readonly client?: RenderClientProfile;
-  readonly hardwareEncoder?: HtmlVideoEncoder;
+  readonly hardwareEncoder?: PictureVideoEncoder;
   readonly learnedCeiling?: number;
   readonly canvasPixels?: number;
 } = {}): number {
@@ -400,8 +400,8 @@ export function parallelExportBudget(options: {
 
 /** Build color-accurate BT.709 limited-range FFmpeg encoding arguments for any probed H.264 encoder. */
 export function buildLocalH264EncoderArgs(input: {
-  readonly encoder: HtmlVideoEncoder;
-  readonly quality: HtmlRasterRequest["quality"];
+  readonly encoder: PictureVideoEncoder;
+  readonly quality: PictureRasterRequest["quality"];
   readonly width: number;
   readonly height: number;
   readonly fps: number;
@@ -506,16 +506,16 @@ export function buildLocalH264EncoderArgs(input: {
 }
 
 export type BuiltVideoFormatEncoderArgs = BuiltH264EncoderArgs & {
-  readonly encoder: HtmlVideoEncoder;
+  readonly encoder: PictureVideoEncoder;
   readonly codec: string;
   readonly mediaType: VideoDeliveryFormatSpec["mediaType"];
 };
 
-const hevcCrf: Record<HtmlRasterRequest["quality"], number> = { draft: 30, standard: 24, high: 19 };
+const hevcCrf: Record<PictureRasterRequest["quality"], number> = { draft: 30, standard: 24, high: 19 };
 
 function buildLocalHevcEncoderArgs(input: {
-  readonly encoder: HtmlVideoEncoder;
-  readonly quality: HtmlRasterRequest["quality"];
+  readonly encoder: PictureVideoEncoder;
+  readonly quality: PictureRasterRequest["quality"];
   readonly width: number;
   readonly height: number;
   readonly fps: number;
@@ -638,13 +638,13 @@ function buildLocalHevcEncoderArgs(input: {
  * finite `VIDEO_DELIVERY_FORMAT_SPECS` table over the unified `raw-rgba` Sink B.
  */
 export function buildLocalVideoFormatEncoderArgs(input: {
-  readonly format: Exclude<HtmlVideoFormat, "mp4">;
+  readonly format: Exclude<PictureVideoFormat, "mp4">;
   readonly alpha: "opaque" | "straight";
-  readonly quality: HtmlRasterRequest["quality"];
+  readonly quality: PictureRasterRequest["quality"];
   readonly width?: number;
   readonly height?: number;
   readonly fps?: number;
-  readonly encoder?: HtmlVideoEncoder;
+  readonly encoder?: PictureVideoEncoder;
   readonly loop?: number;
   readonly faststart?: boolean;
   readonly threads?: number;

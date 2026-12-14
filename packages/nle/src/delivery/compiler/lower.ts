@@ -10,10 +10,10 @@ import type {
   PictureOccurrence,
 } from "./types.js";
 import {
-  isHtmlCanvasVisual,
-  isHtmlShaderVisual,
-  type HtmlPictureAnimatedTrack,
-  type HtmlPictureSpace3dSurface,
+  isPictureCanvasVisual,
+  isPictureShaderVisual,
+  type PictureAnimatedTrack,
+  type PictureSpace3dSurface,
 } from "@hypit/picture-program";
 import { isNleComponentScene } from "../render-contribution.js";
 import {
@@ -609,9 +609,9 @@ function lowerPictureComposition(
     for (const layer of layers) {
       if (!layer.enabled) continue;
       if (isNlePictureSpace(layer)) {
-        const spaceSurfaces: HtmlPictureSpace3dSurface[] = [];
+        const spaceSurfaces: PictureSpace3dSurface[] = [];
         const spaceInputs: Record<string, string> = {};
-        const spaceAnimatedParams: Record<string, HtmlPictureAnimatedTrack> = {};
+        const spaceAnimatedParams: Record<string, PictureAnimatedTrack> = {};
         const spaceRigRoots: string[] = [];
         const surfaceSpecs: Record<string, unknown>[] = [];
         let surfIdx = 0;
@@ -761,7 +761,7 @@ function lowerPictureComposition(
           const outerRigBundle = stackBundle.parentRigs.length > 0
             ? compileRigChain(composition, stackBundle.parentRigs, animContext)
             : undefined;
-          const animatedParams: Record<string, HtmlPictureAnimatedTrack> = {
+          const animatedParams: Record<string, PictureAnimatedTrack> = {
             ...stackBundle.animatedParams,
             ...(outerRigBundle?.animatedParams ?? {}),
           };
@@ -985,7 +985,7 @@ function lowerPictureComposition(
         const rigBundle = stackBundle.parentRigs.length > 0
           ? compileRigChain(composition, stackBundle.parentRigs, animContext)
           : undefined;
-        const animatedParams: Record<string, HtmlPictureAnimatedTrack> = {
+        const animatedParams: Record<string, PictureAnimatedTrack> = {
           ...stackBundle.animatedParams,
           ...(rigBundle?.animatedParams ?? {}),
         };
@@ -1445,7 +1445,7 @@ export function lowerNleComponentPicture(
   const hasMediaInputs = compPicture.mediaInputs !== undefined && Object.keys(compPicture.mediaInputs).length > 0;
   const hasPictureInputs = item.pictureInputs !== undefined && Object.keys(item.pictureInputs).length > 0;
   if ((hasMediaInputs || hasPictureInputs)
-    && (isHtmlCanvasVisual(compPicture.visual) || isHtmlShaderVisual(compPicture.visual))) {
+    && (isPictureCanvasVisual(compPicture.visual) || isPictureShaderVisual(compPicture.visual))) {
     const mediaExtraInputs = lowerNamedMediaInputs({
       prefix: item.id,
       mediaInputs: compPicture.mediaInputs,
@@ -1473,7 +1473,7 @@ export function lowerNleComponentPicture(
       assert(mediaExtraInputs[name] === undefined, `NLE Component ${item.id} input "${name}" collides between pictureInputs and mediaInputs.`);
     }
     const extraInputs = { ...mediaExtraInputs, ...picExtraInputs };
-    if (isHtmlCanvasVisual(compPicture.visual)) {
+    if (isPictureCanvasVisual(compPicture.visual)) {
       const compControls = bindScopeAnimatedControls("component-picture", compAnim, zero, item.duration, domain, undefined, compScope);
       pictureNodes["component-picture"] = {
         kind: "canvas",
@@ -1503,7 +1503,7 @@ export function lowerNleComponentPicture(
       };
     }
   } else {
-    const shaderAnim = isHtmlShaderVisual(compPicture.visual) ? compPicture.visual.shader.animatedParams : undefined;
+    const shaderAnim = isPictureShaderVisual(compPicture.visual) ? compPicture.visual.shader.animatedParams : undefined;
     const mergedAnim = compAnim === undefined && shaderAnim === undefined
       ? undefined
       : { ...(compAnim ?? {}), ...(shaderAnim ?? {}) };
