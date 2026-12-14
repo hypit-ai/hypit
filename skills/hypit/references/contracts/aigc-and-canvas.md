@@ -213,67 +213,72 @@ project's canonical `canvas.json`; pass `--project <directory>` when outside the
 ```sh
 hypit canvas inspect --json                           # Current revision, nodes, layout, results
 hypit canvas catalog --json                           # Available Canvas models, restrictions & project media
-hypit canvas apply --schema [filter]                  # Self-describing CanvasCommand schema & binding syntax
+hypit canvas apply --schema [filter]                  # Self-describing semantic CanvasStudioOperation schema
 hypit canvas node <node-id> --json                    # Evaluated fields, target endpoint & node issues
 hypit canvas history <node-id> --json                 # Attached Invocations & selectable Publications
+hypit canvas undo|redo [--steps <n>] --json           # Undo/redo recent CLI canvas edits
 hypit open --mode canvas                              # Open canonical Canvas in Hypit Studio
 ```
 
-### Edit via Revisioned Transactions (`canvas apply`)
+### Edit via Semantic Operations (`canvas apply`, `undo`, `redo`)
 
-`canvas apply --input <tx.json|->` executes an atomic `CanvasTransaction` requiring the latest
-`expectedRevision`:
+`canvas apply --input <ops.json|-> [--if-revision <rev>]` executes one or more semantic
+`CanvasStudioOperation` entries atomically through the Canvas Product Session (accepts a single
+operation object, an array of operations, or `{ expectedRevision?, operations: [...] }`; backend
+allocates node IDs on `node.create` / `node.create-batch` / `node.duplicate` and returns them in
+`ids` and `steps`):
 
 ```json
 {
   "expectedRevision": "<revision-from-canvas-inspect>",
-  "commands": [
+  "operations": [
     {
-      "kind": "node.add",
+      "kind": "node.create",
       "node": {
-        "id": "hero-portrait",
+        "kind": "recipe",
         "name": "Hero Portrait",
         "media": "image",
-        "recipe": {
-          "model": "google/nano-banana-2",
-          "inputs": {
-            "mode": { "value": "text" },
-            "prompt": { "value": "..." },
-            "aspectRatio": { "value": "9:16" }
-          }
-        }
+        "model": "google/nano-banana-2",
+        "mode": "text"
       },
       "placement": { "x": 120, "y": 120 }
-    },
-    {
-      "kind": "node.add",
-      "node": {
-        "id": "shot-01",
-        "name": "Opening Shot",
-        "media": "video",
-        "recipe": {
-          "model": "bytedance/seedance-2.5-flash",
-          "inputs": {
-            "mode": { "value": "frames" },
-            "prompt": { "value": "..." },
-            "duration": { "value": 5 },
-            "firstFrame": { "from": { "node": "hero-portrait", "output": "image" } }
-          }
-        }
-      },
-      "placement": { "x": 540, "y": 120 }
     }
   ]
 }
 ```
 
-Supported `CanvasCommand` kinds (15 total): `node.add`, `node.remove`, `node.rename`, `node.move`,
-`node.resize`, `node.set-recipe`, `node.set-model`, `node.set-media`, `input.set`, `input.clear`,
-`result.attach`, `result.detach`, `result.follow`, `result.select`, `result.clear`.
+Then configure inputs or wire follow-up nodes with the allocated node ID (or use `connect` inline
+inside `node.create` to create + wire in one atomic step):
 
-Input bindings accept literal `{ "value": ... }`, media asset `{ "media": { "path": "assets/.../*.media.json" } }`,
-upstream node edge `{ "from": { "node": "<id>", "output": "image|video|audio|media" } }`, or ordered
-list wrapper `{ "items": [...] }` for multi-resource fields (such as `referenceImages` or `images`).
+```json
+{
+  "operations": [
+    { "kind": "input.set-value", "node": "<portrait-id>", "input": "prompt", "value": "..." },
+    { "kind": "input.set-value", "node": "<portrait-id>", "input": "aspectRatio", "value": "9:16" },
+    {
+      "kind": "node.create",
+      "node": {
+        "kind": "recipe",
+        "name": "Opening Shot",
+        "media": "video",
+        "model": "bytedance/seedance-2.5-flash",
+        "mode": "frames"
+      },
+      "placement": { "x": 540, "y": 120 },
+      "connect": { "source": "<portrait-id>", "sourceHandle": "image", "targetHandle": "firstFrame" }
+    }
+  ]
+}
+```
+
+Supported semantic `CanvasStudioOperation` kinds (17 total — query `hypit canvas apply --schema` for exact fields):
+- **Nodes**: `node.create`, `node.create-batch`, `node.duplicate`, `node.remove`, `node.rename`, `node.set-model`, `node.set-media`.
+- **Layout**: `node.move-batch`, `node.resize`.
+- **Wiring**: `wire.connect`, `wire.disconnect`.
+- **Inputs**: `input.set-value` (literal JSON value, or omit `value` to clear), `input.set-resource` (`set` / `append` / `replace-all` / `remove` / `reorder` / `clear` with `{ media: { path } }` or `{ from: { node, output } }`, auto-clamping model `maxSum` partner fields).
+- **Results**: `result.select`, `result.follow`, `result.detach`, `result.clear`.
+
+Use `hypit canvas undo [--steps <n>]` / `hypit canvas redo [--steps <n>]` to step back/forward across CLI edits (backed by the Host's retained `"cli"` history key).
 
 ### Quote → Invoke → Wait → Adopt
 

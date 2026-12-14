@@ -1,43 +1,14 @@
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
-import type { CanvasBinding, CanvasCommand, CanvasDocument, CanvasSource } from "@hypit/canvas";
+import type { CanvasDocument, CanvasSource } from "@hypit/canvas";
+import type { CanvasReferenceReplacement } from "@hypit/canvas/session/protocol";
 import { useCanvasT } from "./i18n.js";
 import { fieldLabel } from "./presentation.js";
 import { useCanvasSessionClient } from "./session.js";
 import { Dialog, Picker } from "./ui.js";
-import { activeFields, inputCommand, nodeTitle, outputsFor, supplies, values, wires, type CanvasBoardCatalog as Catalog, type Wire } from "@hypit/canvas/board";
+import { activeFields, dependsOn, nodeTitle, outputsFor, supplies, wires, type CanvasBoardCatalog as Catalog, type Wire } from "@hypit/canvas/board";
 
 const portKey = (source: CanvasSource) => JSON.stringify([source.node, source.output]);
-
-function dependsOn(links: readonly Wire[], node: string, target: string) {
-  const seen = new Set([node]), queue = [node];
-  for (const next of queue) {
-    if (next === target) return true;
-    for (const link of links) {
-      if (link.target === next && !seen.has(link.source.node)) {
-        seen.add(link.source.node);
-        queue.push(link.source.node);
-      }
-    }
-  }
-  return false;
-}
-
-function replaceInputs(board: CanvasDocument, affected: readonly Wire[], choices: ReadonlyMap<string, CanvasSource>) {
-  const nodes = new Map(board.nodes.map(node => [node.id, node]));
-  const updated = new Map<string, { node: string; input: string; binding: CanvasBinding }>();
-  for (const link of affected) {
-    const node = nodes.get(link.target);
-    if (!node || !("recipe" in node)) continue;
-    const key = JSON.stringify([node.id, link.input]);
-    const old = updated.get(key)?.binding ?? node.recipe.inputs[link.input];
-    const replacement = choices.get(portKey(link.source));
-    if (!old || !replacement) continue;
-    const next = values(old).map((value, index) => index === link.index ? { from: replacement } : value);
-    updated.set(key, { node: node.id, input: link.input, binding: "items" in old ? { items: next } : next[0]! });
-  }
-  return [...updated.values()].map(({ node, input, binding }) => inputCommand(node, input, binding));
-}
 
 export function RemoveObjectsDialog({ ids, board, catalog, revision, busy, close, onRemoved }: {
   ids: string[]; board: CanvasDocument; catalog: Catalog; revision: string; busy: boolean; close: () => void; onRemoved: () => void;
@@ -73,13 +44,17 @@ export function RemoveObjectsDialog({ ids, board, catalog, revision, busy, close
     const picked = row.choices.find(choice => choice.value === chosen[row.key]);
     return picked ? [[row.key, picked.source] as const] : [];
   }));
+  const replacementList: CanvasReferenceReplacement[] = rows.flatMap(row => {
+    const to = replacements.get(row.key);
+    return to ? [{ from: row.source, to }] : [];
+  });
   const rewritten = affected.flatMap(link => {
     const source = replacements.get(portKey(link.source));
     return source ? [{ ...link, source }] : [];
   });
   const cyclic = rewritten.some(link => dependsOn([...kept, ...rewritten], link.source.node, link.target));
   const ready = rows.length > 0 && replacements.size === rows.length && !cyclic;
-  const remove: CanvasCommand[] = ids.filter(id => nodes.has(id)).map(node => ({ kind: "node.remove", node }));
+  const targetIds = ids.filter(id => nodes.has(id));
 
   return <Dialog title={t("removeDialog.title")} close={close}>
     <div className="canvas-dialog-form">
@@ -96,16 +71,17 @@ export function RemoveObjectsDialog({ ids, board, catalog, revision, busy, close
       </section>)}
       {cyclic && <p role="alert" className="canvas-error-text">{t("removeDialog.circularError")}</p>}
       <div className="canvas-dialog-actions">
-        <button type="button" className="button danger" disabled={busy || !remove.length} onClick={() => void session.commit(remove, revision).then(onRemoved).catch(() => {})}>
+        <button type="button" className="button danger" disabled={busy || !targetIds.length}
+          onClick={() => void session.operate({ kind: "node.remove", nodes: targetIds, expectedRevision: revision }).then(onRemoved).catch(() => {})}>
           <Trash2 size={15}/>{affected.length ? t("removeDialog.deleteAndDisconnect") : t("common.delete")}
         </button>
         {rows.length > 0 && <>
           <button type="button" className="button" disabled={busy || !ready}
-            onClick={() => void session.commit(replaceInputs(board, affected, replacements), revision).then(() => setChosen({})).catch(() => {})}>
+            onClick={() => void session.operate({ kind: "node.remove", nodes: targetIds, replacements: replacementList, onlyReplace: true, expectedRevision: revision }).then(() => setChosen({})).catch(() => {})}>
             {t("removeDialog.replaceReferences")}
           </button>
           <button type="button" className="button primary" disabled={busy || !ready}
-            onClick={() => void session.commit([...replaceInputs(board, affected, replacements), ...remove], revision).then(onRemoved).catch(() => {})}>
+            onClick={() => void session.operate({ kind: "node.remove", nodes: targetIds, replacements: replacementList, expectedRevision: revision }).then(onRemoved).catch(() => {})}>
             {t("removeDialog.replaceAndDelete")}
           </button>
         </>}

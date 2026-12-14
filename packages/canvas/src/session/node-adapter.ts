@@ -1,7 +1,3 @@
-import { createWriteStream } from "node:fs";
-import { mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { pipeline } from "node:stream/promises";
 import {
@@ -10,7 +6,7 @@ import {
   type NodeApplicationProjectHttpRequest,
 } from "@hypit/application/node";
 import { httpStatus, hypitError } from "@hypit/project";
-import { CanvasError, identity, readSelection, type CanvasTransaction } from "../index.js";
+import { CanvasError, identity, readSelection } from "../index.js";
 import {
   CanvasStudioProductSession,
   canvasStudioProduct,
@@ -178,19 +174,6 @@ async function sendCanvasOutput(
   else await pipeline(selected === undefined ? result.source.bytes : slice(result.source.bytes, selected), response);
 }
 
-async function receiveMedia(session: CanvasStudioProductSession, request: IncomingMessage, name: string, folder: string | undefined, signal: AbortSignal) {
-  if (!name.trim()) throw new CanvasError("missing-filename", "Media import requires a filename.");
-  const directory = await mkdtemp(join(tmpdir(), "hypit-canvas-media-"));
-  const sourcePath = join(directory, "upload");
-  try {
-    await pipeline(request, createWriteStream(sourcePath, { flags: "wx" }), { signal });
-    if (!(await stat(sourcePath)).size) throw new CanvasError("empty-media", "The uploaded Media file is empty.");
-    return await session.importMedia({ sourcePath, sourceName: name, ...(folder === undefined ? {} : { folder }) }, signal);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-}
-
 export const canvasStudioNodeProductAdapter: NodeApplicationProductAdapter = {
   product: canvasStudioProduct,
   async handleProject({ request, response, namespace, rest, url, signal, session, openProject }: NodeApplicationProjectHttpRequest) {
@@ -235,16 +218,15 @@ export const canvasStudioNodeProductAdapter: NodeApplicationProductAdapter = {
           send(response, 200, await session.observe(await json(request), locale));
           break;
         }
-        case "/api/command": send(response, 200, await canvas.transact(await json(request) as CanvasTransaction)); break;
+        case "/api/operate": send(response, 200, await session.operate(await json(request))); break;
+        case "/api/apply": send(response, 200, await session.apply(await json(request))); break;
         case "/api/history/undo": send(response, 200, await canvas.undo()); break;
         case "/api/history/redo": send(response, 200, await canvas.redo()); break;
         case "/api/quote": send(response, 200, await canvas.quote(await json(request), signal)); break;
         case "/api/invocations": send(response, 202, await session.invoke(await json(request), signal)); break;
+        case "/api/invocations/wait": send(response, 200, await session.wait(await json(request), signal)); break;
         case "/api/invocations/cancel": send(response, 200, await canvas.cancel(await json(request))); break;
         case "/api/adoptions": send(response, 201, await canvas.adopt(await json(request), signal)); break;
-        case "/api/media/import": send(response, 201, await receiveMedia(session, request, url.searchParams.get("name") ?? "", url.searchParams.get("folder") || undefined, signal)); break;
-        case "/api/media/library": send(response, 200, await session.editMediaLibrary(await json(request))); break;
-        case "/api/media/asset": send(response, 200, await session.editMediaAsset(await json(request))); break;
         default: return false;
       }
       return true;

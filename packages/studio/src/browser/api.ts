@@ -6,6 +6,12 @@ import type {
   ApplicationSettings,
   ApplicationSettingsPatch,
 } from "@hypit/application";
+import type { MediaAssetReference } from "@hypit/media/asset";
+import type {
+  ProjectMediaAssetEdit,
+  ProjectMediaLibraryEdit,
+  ProjectMediaLibrarySnapshot,
+} from "@hypit/media/asset/service";
 import type { LocalePreference } from "@hypit/project";
 
 export type { ApplicationPreviewQuality, ApplicationPreviewTransport };
@@ -83,6 +89,7 @@ export class ApplicationApiError extends Error {
     message: string,
     readonly status: number,
     readonly code?: string,
+    readonly category?: string,
   ) {
     super(message);
     this.name = "ApplicationApiError";
@@ -135,15 +142,66 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (response.status === 204) return undefined as T;
   const text = await response.text();
-  const data = text.length > 0 ? JSON.parse(text) as T & { error?: string; message?: string; code?: string } : undefined;
+  const data = text.length > 0 ? JSON.parse(text) as T & { error?: string; message?: string; code?: string; category?: string } : undefined;
   if (!response.ok) {
     throw new ApplicationApiError(
       data?.error ?? data?.message ?? `Request failed (${response.status})`,
       response.status,
       typeof data?.code === "string" ? data.code : undefined,
+      typeof data?.category === "string" ? data.category : undefined,
     );
   }
   return data as T;
+}
+
+export async function importProjectMediaFile(
+  projectId: string,
+  file: File,
+  folder?: string | null,
+): Promise<{ readonly reference: MediaAssetReference }> {
+  const query = new URLSearchParams({ name: file.name });
+  if (folder !== undefined && folder !== null && folder.length > 0) query.set("folder", folder);
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/assets/import?${query}`, {
+    method: "POST",
+    headers: {
+      "content-type": file.type || "application/octet-stream",
+      "x-hypit-surface": getTabSurfaceId(),
+    },
+    body: file,
+  });
+  const text = await response.text();
+  const data = text.length > 0
+    ? JSON.parse(text) as { readonly reference?: MediaAssetReference; readonly error?: string; readonly message?: string; readonly code?: string; readonly category?: string }
+    : undefined;
+  if (!response.ok || data?.reference === undefined) {
+    throw new ApplicationApiError(
+      data?.error ?? data?.message ?? `Media import failed (${response.status})`,
+      response.status,
+      typeof data?.code === "string" ? data.code : undefined,
+      typeof data?.category === "string" ? data.category : undefined,
+    );
+  }
+  return { reference: data.reference };
+}
+
+export function editProjectMediaLibrary(
+  projectId: string,
+  edit: ProjectMediaLibraryEdit,
+): Promise<{ readonly state: "available" } & ProjectMediaLibrarySnapshot> {
+  return fetchJson(`/api/projects/${encodeURIComponent(projectId)}/assets/library`, {
+    method: "POST",
+    body: JSON.stringify(edit),
+  });
+}
+
+export function editProjectMediaAsset(
+  projectId: string,
+  edit: ProjectMediaAssetEdit,
+): Promise<unknown> {
+  return fetchJson(`/api/projects/${encodeURIComponent(projectId)}/assets/asset`, {
+    method: "POST",
+    body: JSON.stringify(edit),
+  });
 }
 
 export function fetchApplication(): Promise<ApplicationProjection> {

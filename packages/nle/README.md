@@ -4,7 +4,6 @@ Internal workspace package owning NLE final composition (`timeline.svml`), exact
 
 - **SVML specification**: [SVML.md](SVML.md) (complete canonical element, attribute, `<val>` shared value channels, dynamic framing/anchor & 3D→2D point projection, `posterize` & `frame-blend`, `<picture color-space="linear-srgb">`, multi-process `<adjust>`, `<rig>`/`<xform>`, `<stack isolate="false|true">`, `<space>`/`<camera>`/`<shot>`, `<signal>`, `<picture-input>`, `<animate>`, 2.5D/3D pose, `<motion-blur />`, `<mask>`, `<audio>` bus/crossfade, and validation contract).
 - **Exports**: `.`, `./node`, `./surface`, `./sdk`, `./delivery`, `./timeline`, `./session`, `./session/operations`, `./session/protocol`, `./session/shared`, `./session/node`.
-- **Authority**: `design/nle.md`, `design/authoring.md`, and `src/` types.
 
 ## Picture timing and shutter
 
@@ -49,9 +48,10 @@ hypit nle apply --schema NlePictureTransform
 ```
 
 [NLE operation definitions](src/session/operations.ts) supply the Reader, TypeScript inputs, typed
-step results and CLI descriptions for all 69 batch operations. An exact name selects one entry with
+step results and CLI descriptions for all 70 batch operations (including `composition.move`). An exact name selects one entry with
 `inputSchema`, `resultSchema` and `examples`. A family such as `audio-mixing` selects all its members.
-Session navigation, track locks, layout linking and clipboard edits stay in Studio. The batch form
+Studio UI routes all timeline, inspector, and composition mutations through semantic `operate`; session
+navigation, track locks and clipboard edits stay in Studio. The batch form
 of `composition.select` changes the destination of subsequent edits without moving the Studio viewport.
 
 The CLI accepts one operation, an array or an object containing `operations` and an optional

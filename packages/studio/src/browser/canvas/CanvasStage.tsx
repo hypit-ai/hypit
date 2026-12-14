@@ -135,7 +135,7 @@ function InlineRenameInput({
     const trimmed = draft.trim();
     onStopRename(card.id);
     if (save && trimmed && trimmed !== card.title && !busy) {
-      void session.commit([{ kind: "node.rename", node: card.id, name: trimmed }], revision).catch(() => {});
+      void session.operate({ kind: "node.rename", node: card.id, name: trimmed, expectedRevision: revision }).catch(() => {});
     }
   };
 

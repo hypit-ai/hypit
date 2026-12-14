@@ -1,237 +1,225 @@
-import type { CliResult } from "./io.js";
-
-export type CanvasCommandSchemaEntry = {
+export type CanvasApplyOpSchema = {
   readonly kind: string;
-  readonly group: "node" | "input" | "result";
+  readonly family: "nodes" | "layout" | "wiring" | "inputs" | "results";
   readonly summary: string;
   readonly fields: Readonly<Record<string, string>>;
   readonly example: Readonly<Record<string, unknown>>;
 };
 
-export const canvasCommandSchemas: readonly CanvasCommandSchemaEntry[] = [
+export const canvasApplySyntax = {
+  inputShapes: [
+    "Single operation object: { kind: ..., expectedRevision?: string, ... }",
+    "Array of operations: [ { kind: ..., ... }, ... ]",
+    "Envelope object: { expectedRevision?: string, operations: [ ... ] }",
+  ],
+  placement: "{ x: number, y: number, width?: number, height?: number }",
+  value: '{ media: { path: string } } | { from: { node: string, output: string } }',
+} as const;
+
+export const canvasApplyOperationSchemas: readonly CanvasApplyOpSchema[] = [
+  // 1. Node lifecycle
   {
-    kind: "node.add",
-    group: "node",
-    summary: "Add a generation recipe node or project media node with canvas placement.",
+    kind: "node.create",
+    family: "nodes",
+    summary: "Create a media or recipe node (backend allocates its ID and optionally connects it to an existing node in the same atomic transaction).",
     fields: {
-      node: "CanvasNode: recipe node `{ id, name?, media: 'image'|'video'|'audio', recipe: { model, inputs } }` OR media node `{ id, name?, media: { path: 'assets/.../*.media.json' } }`",
-      placement: "CanvasPlacement: `{ x, y, width?, height? }` (width and height must be given together or omitted)",
+      node: '{ kind: "media", media: { path: string }, name?: string } | { kind: "recipe", media: "image"|"video"|"audio", model: string, mode?: string, name?: string }',
+      placement: "CanvasPlacement",
+      connect: '{ source: string, sourceHandle: string, targetHandle: string } | { target: string, targetHandle: string, sourceHandle: string }?',
+      expectedRevision: "string?",
     },
     example: {
-      kind: "node.add",
-      node: {
-        id: "hero-still",
-        name: "Hero Still",
-        media: "image",
-        recipe: {
-          model: "google/nano-banana-2",
-          inputs: {
-            mode: { value: "text" },
-            prompt: { value: "Cinematic studio portrait of an orange tabby cat in rim light" },
-          },
-        },
-      },
-      placement: { x: 120, y: 120 },
+      kind: "node.create",
+      node: { kind: "recipe", media: "image", model: "google/nano-banana-pro" },
+      placement: { x: 420, y: 120 },
+      connect: { source: "card-existing", sourceHandle: "media", targetHandle: "images" },
+    },
+  },
+  {
+    kind: "node.create-batch",
+    family: "nodes",
+    summary: "Create multiple media or recipe nodes atomically (backend allocates all IDs and returns them in order).",
+    fields: {
+      items: "{ node: CanvasNodeCreateSpec, placement: CanvasPlacement }[]",
+      expectedRevision: "string?",
+    },
+    example: {
+      kind: "node.create-batch",
+      items: [
+        { node: { kind: "media", media: { path: "assets/a.media.json" } }, placement: { x: 0, y: 0 } },
+        { node: { kind: "media", media: { path: "assets/b.media.json" } }, placement: { x: 400, y: 0 } },
+      ],
+    },
+  },
+  {
+    kind: "node.duplicate",
+    family: "nodes",
+    summary: "Deep-clone existing nodes with an offset, remapping internal links between duplicated nodes to their newly allocated IDs.",
+    fields: {
+      nodes: "string[]",
+      offset: "{ x: number, y: number }",
+      expectedRevision: "string?",
+    },
+    example: {
+      kind: "node.duplicate",
+      nodes: ["card-1", "card-2"],
+      offset: { x: 48, y: 48 },
     },
   },
   {
     kind: "node.remove",
-    group: "node",
-    summary: "Remove a node, its layout/results, and any downstream links referencing it.",
-    fields: { node: "Node id" },
-    example: { kind: "node.remove", node: "hero-still" },
+    family: "nodes",
+    summary: "Remove nodes, optionally replacing downstream references first (validating compatibility and rejecting cycles), or set onlyReplace=true to rewrite references without deleting.",
+    fields: {
+      nodes: "string[]",
+      replacements: "{ from: { node: string, output: string }, to: { node: string, output: string } }[]?",
+      onlyReplace: "boolean? (default false)",
+      expectedRevision: "string?",
+    },
+    example: {
+      kind: "node.remove",
+      nodes: ["card-old"],
+      replacements: [{ from: { node: "card-old", output: "image" }, to: { node: "card-new", output: "image" } }],
+    },
   },
   {
     kind: "node.rename",
-    group: "node",
-    summary: "Rename a node (omit `name` to clear its display name).",
-    fields: { node: "Node id", name: "optional nonempty string" },
-    example: { kind: "node.rename", node: "hero-still", name: "Hero Still v2" },
-  },
-  {
-    kind: "node.move",
-    group: "node",
-    summary: "Move a node to new 2D canvas coordinates.",
-    fields: { node: "Node id", x: "finite number", y: "finite number" },
-    example: { kind: "node.move", node: "hero-still", x: 360, y: 180 },
-  },
-  {
-    kind: "node.resize",
-    group: "node",
-    summary: "Set a node's explicit width/height, or omit both to reset to automatic sizing.",
-    fields: { node: "Node id", width: "optional positive number (paired with height)", height: "optional positive number (paired with width)" },
-    example: { kind: "node.resize", node: "hero-still", width: 320, height: 240 },
-  },
-  {
-    kind: "node.set-recipe",
-    group: "node",
-    summary: "Replace the entire `{ model, inputs }` recipe on a recipe node.",
-    fields: { node: "Recipe node id", recipe: "CanvasRecipe: `{ model: '<vendor>/<model>', inputs: Record<string, CanvasBinding> }`" },
-    example: {
-      kind: "node.set-recipe",
-      node: "hero-video",
-      recipe: {
-        model: "bytedance/seedance-2.5",
-        inputs: {
-          mode: { value: "frames" },
-          prompt: { value: "Slow camera push-in, gentle breathing motion" },
-          firstFrame: { from: { node: "hero-still", output: "image" } },
-        },
-      },
-    },
+    family: "nodes",
+    summary: "Set or clear a node's display name.",
+    fields: { node: "string", name: "string? (omit to clear custom name)", expectedRevision: "string?" },
+    example: { kind: "node.rename", node: "card-1", name: "Hero Shot" },
   },
   {
     kind: "node.set-model",
-    group: "node",
-    summary: "Switch a recipe node's Capability Catalog model id while keeping its existing inputs map.",
-    fields: { node: "Recipe node id", model: "Capability id (`<vendor>/<model>`)" },
-    example: { kind: "node.set-model", node: "hero-still", model: "openai/gpt-image-2" },
+    family: "nodes",
+    summary: "Switch a recipe node's capability model (backend prunes incompatible inputs).",
+    fields: { node: "string", model: "string (vendor/model)", expectedRevision: "string?" },
+    example: { kind: "node.set-model", node: "card-1", model: "google/nano-banana-pro" },
   },
   {
     kind: "node.set-media",
-    group: "node",
-    summary: "Update the project `.media.json` reference on a media node.",
-    fields: { node: "Media node id", media: "`{ path: 'assets/.../*.media.json' }`" },
-    example: { kind: "node.set-media", node: "ref-photo", media: { path: "assets/ref/ref.media.json" } },
+    family: "nodes",
+    summary: "Replace the backing Project Media reference of a media node.",
+    fields: { node: "string", media: "{ path: string }", expectedRevision: "string?" },
+    example: { kind: "node.set-media", node: "card-media-1", media: { path: "assets/shot-v2.media.json" } },
+  },
+
+  // 2. Layout
+  {
+    kind: "node.move-batch",
+    family: "layout",
+    summary: "Move one or more nodes to new canvas coordinates atomically.",
+    fields: { moves: "{ node: string, x: number, y: number }[]", expectedRevision: "string?" },
+    example: { kind: "node.move-batch", moves: [{ node: "card-1", x: 240, y: 180 }] },
   },
   {
-    kind: "input.set",
-    group: "input",
-    summary: "Bind one input field on a recipe node to a literal value, project media asset, upstream node output, or item list.",
+    kind: "node.resize",
+    family: "layout",
+    summary: "Set explicit width/height on a node, or omit both to reset to automatic sizing.",
+    fields: { node: "string", width: "number?", height: "number?", expectedRevision: "string?" },
+    example: { kind: "node.resize", node: "card-1", width: 420, height: 280 },
+  },
+
+  // 3. Wiring
+  {
+    kind: "wire.connect",
+    family: "wiring",
+    summary: "Connect a source node output handle to a compatible target recipe input handle (rejecting cycles and incompatible ports).",
+    fields: { source: "string", sourceHandle: "string", target: "string", targetHandle: "string", expectedRevision: "string?" },
+    example: { kind: "wire.connect", source: "card-img", sourceHandle: "media", target: "card-vid", targetHandle: "firstFrame" },
+  },
+  {
+    kind: "wire.disconnect",
+    family: "wiring",
+    summary: "Disconnect a specific wire from a target recipe input slot.",
+    fields: { wire: "{ source: { node: string, output: string }, target: string, input: string, index: number }", expectedRevision: "string?" },
+    example: { kind: "wire.disconnect", wire: { source: { node: "card-img", output: "media" }, target: "card-vid", input: "firstFrame", index: 0 } },
+  },
+
+  // 4. Inputs
+  {
+    kind: "input.set-value",
+    family: "inputs",
+    summary: "Set a literal JSON value on a recipe input, or omit value to clear the input binding.",
+    fields: { node: "string", input: "string", value: "JsonValue? (omit to clear)", expectedRevision: "string?" },
+    example: { kind: "input.set-value", node: "card-1", input: "prompt", value: "cinematic neon rain at midnight" },
+  },
+  {
+    kind: "input.set-resource",
+    family: "inputs",
+    summary: "Mutate a single-resource or multi-resource recipe input (auto-clamping model maxSum partner fields).",
     fields: {
-      node: "Recipe node id",
-      input: "Input field name declared by the model descriptor",
-      binding: "CanvasBinding: `{ value }` | `{ media: { path } }` | `{ from: { node, output } }` | `{ items: CanvasValue[] }`",
+      node: "string",
+      input: "string",
+      mutation: '{ action: "set", value, index? } | { action: "append", items } | { action: "replace-all", items } | { action: "remove", index } | { action: "reorder", from, to } | { action: "clear" }',
+      expectedRevision: "string?",
     },
     example: {
-      kind: "input.set",
-      node: "hero-video",
-      input: "firstFrame",
-      binding: { from: { node: "hero-still", output: "image" } },
+      kind: "input.set-resource",
+      node: "card-1",
+      input: "images",
+      mutation: { action: "append", items: [{ media: { path: "assets/ref.media.json" } }] },
     },
   },
+
+  // 5. Results
   {
-    kind: "input.clear",
-    group: "input",
-    summary: "Remove one input binding from a recipe node.",
-    fields: { node: "Recipe node id", input: "Input field name" },
-    example: { kind: "input.clear", node: "hero-video", input: "lastFrame" },
-  },
-  {
-    kind: "result.attach",
-    group: "result",
-    summary: "Attach an existing durable Invocation address to a recipe node's history.",
-    fields: { node: "Recipe node id", address: "InvocationAddress: `{ environment, invocation }`" },
-    example: { kind: "result.attach", node: "hero-still", address: { environment: "local", invocation: "00000000-0000-0000-0000-000000000000" } },
-  },
-  {
-    kind: "result.detach",
-    group: "result",
-    summary: "Detach an Invocation address from a recipe node's history (clears `current` if it pointed there).",
-    fields: { node: "Recipe node id", address: "InvocationAddress: `{ environment, invocation }`" },
-    example: { kind: "result.detach", node: "hero-still", address: { environment: "local", invocation: "00000000-0000-0000-0000-000000000000" } },
+    kind: "result.select",
+    family: "results",
+    summary: "Select a published invocation resource as a recipe node's current output.",
+    fields: { node: "string", selection: "{ address: { environment, invocation }, output: string, resource: string }", expectedRevision: "string?" },
+    example: {
+      kind: "result.select",
+      node: "card-1",
+      selection: { address: { environment: "local", invocation: "00000000-0000-4000-8000-000000000000" }, output: "image", resource: "r0" },
+    },
   },
   {
     kind: "result.follow",
-    group: "result",
-    summary: "Point a recipe node's `current` selection to track an in-flight Invocation for automatic write-back.",
-    fields: { node: "Recipe node id", address: "InvocationAddress: `{ environment, invocation }`" },
-    example: { kind: "result.follow", node: "hero-still", address: { environment: "local", invocation: "00000000-0000-0000-0000-000000000000" } },
+    family: "results",
+    summary: "Set an in-flight invocation as a recipe node's followed current run.",
+    fields: { node: "string", address: "{ environment: string, invocation: string }", expectedRevision: "string?" },
+    example: { kind: "result.follow", node: "card-1", address: { environment: "local", invocation: "00000000-0000-4000-8000-000000000000" } },
   },
   {
-    kind: "result.select",
-    group: "result",
-    summary: "Select a completed Publication output resource as the node's active output (also attaches its Invocation if absent).",
-    fields: {
-      node: "Recipe node id",
-      selection: "CanvasSelection: `{ address: { environment, invocation }, output, resource }`",
-    },
-    example: {
-      kind: "result.select",
-      node: "hero-still",
-      selection: {
-        address: { environment: "local", invocation: "00000000-0000-0000-0000-000000000000" },
-        output: "image",
-        resource: "image-1",
-      },
-    },
+    kind: "result.detach",
+    family: "results",
+    summary: "Detach an invocation address from a recipe node's run history.",
+    fields: { node: "string", address: "{ environment: string, invocation: string }", expectedRevision: "string?" },
+    example: { kind: "result.detach", node: "card-1", address: { environment: "local", invocation: "00000000-0000-4000-8000-000000000000" } },
   },
   {
     kind: "result.clear",
-    group: "result",
-    summary: "Clear a recipe node's `current` selection while keeping its attached invocation history.",
-    fields: { node: "Recipe node id" },
-    example: { kind: "result.clear", node: "hero-still" },
+    family: "results",
+    summary: "Clear a recipe node's current output selection.",
+    fields: { node: "string", expectedRevision: "string?" },
+    example: { kind: "result.clear", node: "card-1" },
   },
 ];
 
-const transactionEnvelope = {
-  expectedRevision: "Revision string from `hypit canvas inspect` (optimistic concurrency lock)",
-  commands: "Non-empty array of CanvasCommand objects applied atomically",
-};
-
-const sharedTypes = {
-  CanvasNode: [
-    "Recipe node: `{ id, name?, media: 'image' | 'video' | 'audio', recipe: { model: '<vendor>/<model>', inputs: Record<string, CanvasBinding> } }`",
-    "Media node: `{ id, name?, media: { path: 'assets/.../*.media.json' } }`",
-  ],
-  CanvasBinding: [
-    "Literal JSON value: `{ value: JsonValue }`",
-    "Project Media Asset: `{ media: { path: 'assets/.../*.media.json' } }`",
-    "Upstream node output link: `{ from: { node: '<node-id>', output: '<output-name>' } }`",
-    "Ordered multi-value list (for resources[] fields): `{ items: [CanvasValue, ...] }`",
-  ],
-  CanvasPlacement: "`{ x: number, y: number, width?: number, height?: number }` (width & height paired or omitted)",
-  InvocationAddress: "`{ environment: string, invocation: string }`",
-  CanvasSelection: "`{ address: InvocationAddress, output: string, resource: string }`",
-};
-
-export function formatCanvasApplySchema(filter?: string): CliResult {
-  const normalized = filter?.trim().toLowerCase();
-  const byKindOrGroup = normalized
-    ? canvasCommandSchemas.filter(entry =>
-        entry.kind.toLowerCase().includes(normalized)
-        || entry.group.toLowerCase() === normalized)
-    : canvasCommandSchemas;
-  const matched = normalized && byKindOrGroup.length === 0
-    ? canvasCommandSchemas.filter(entry => entry.summary.toLowerCase().includes(normalized))
-    : byKindOrGroup;
-
-  const lines: string[] = [];
-  if (!normalized) {
-    lines.push("Canvas apply transaction envelope (`hypit canvas apply --input <tx.json|->`):");
-    lines.push("  { \"expectedRevision\": \"<rev from canvas inspect>\", \"commands\": [ ... ] }");
-    lines.push("");
-    lines.push("Shared structures:");
-    for (const [name, desc] of Object.entries(sharedTypes)) {
-      if (Array.isArray(desc)) {
-        lines.push(`  ${name}:`);
-        for (const item of desc) lines.push(`    - ${item}`);
-      } else {
-        lines.push(`  ${name}: ${desc}`);
-      }
-    }
-    lines.push("");
-    lines.push(`Commands (${matched.length} total — pass \`canvas apply --schema <filter>\` to narrow):`);
-  } else {
-    lines.push(`Canvas apply commands matching "${filter}" (${matched.length}):`);
+export function formatCanvasApplySchema(filter?: string): { readonly value: unknown; readonly text: string } {
+  const needle = filter?.trim().toLowerCase();
+  const entries = needle === undefined || needle.length === 0
+    ? canvasApplyOperationSchemas
+    : canvasApplyOperationSchemas.filter(entry =>
+        entry.kind.toLowerCase().includes(needle)
+        || entry.family.toLowerCase().includes(needle)
+        || entry.summary.toLowerCase().includes(needle));
+  const lines: string[] = [
+    `Canvas Apply Operations (${entries.length}${needle ? ` matching "${filter}"` : ""})`,
+    `Input shapes: ${canvasApplySyntax.inputShapes.join(" | ")}`,
+    `Placement: ${canvasApplySyntax.placement}`,
+    `Resource value: ${canvasApplySyntax.value}`,
+    "",
+  ];
+  for (const entry of entries) {
+    lines.push(`[${entry.family}] ${entry.kind}`);
+    lines.push(`  ${entry.summary}`);
+    lines.push(`  fields:  ${JSON.stringify(entry.fields)}`);
+    lines.push(`  example: ${JSON.stringify(entry.example)}`);
   }
-
-  for (const entry of matched) {
-    lines.push("");
-    lines.push(`  ${entry.kind}  [${entry.group}] — ${entry.summary}`);
-    for (const [field, desc] of Object.entries(entry.fields)) {
-      lines.push(`    ${field}: ${desc}`);
-    }
-    lines.push(`    example: ${JSON.stringify(entry.example)}`);
-  }
-
   return {
-    value: {
-      envelope: transactionEnvelope,
-      types: sharedTypes,
-      commands: matched,
-    },
+    value: { syntax: canvasApplySyntax, operations: entries },
     text: lines.join("\n"),
   };
 }

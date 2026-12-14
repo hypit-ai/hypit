@@ -854,19 +854,23 @@ export function useCatalogAndMediaActions({
       if (targetPlacement !== undefined) setFilePlacement(targetPlacement);
       const media: string[] = [];
       const failures: string[] = [];
-      let latest: NleStudioOperationReceipt | undefined;
       try {
         for (const file of files) {
           try {
-            latest = await client.importMedia(file, folder);
-            const id = latest.result?.media;
-            if (typeof id !== "string") throw new Error(nleT("studio.importMissingRef"));
+            const imported = await client.importMedia(file, folder);
+            const id = imported.reference.path;
+            if (typeof id !== "string" || id.length === 0) throw new Error(nleT("studio.importMissingRef"));
             media.push(id);
           } catch (error) {
             failures.push(`${file.name}: ${error instanceof Error ? error.message : String(error)}`);
           }
         }
-        if (latest !== undefined) await acceptReceipt(latest);
+        if (media.length > 0) {
+          const latest = sessionRef.current;
+          if (latest !== undefined) {
+            storeSession(await client.refreshOpen(latest, { status: latest.status, invalidated: ["media", "media-library"] }));
+          }
+        }
         if (targetPlacement !== undefined && media.length > 0) {
           let receipt: NleStudioOperationReceipt;
           try {
@@ -893,7 +897,11 @@ export function useCatalogAndMediaActions({
     void enqueue(async () => {
       onFailure(undefined);
       try {
-        await acceptReceipt(await client.editMediaLibrary({ ...change, expectedRevision: library.revision }));
+        await client.editMediaLibrary({ ...change, expectedRevision: library.revision });
+        const latest = sessionRef.current;
+        if (latest !== undefined) {
+          storeSession(await client.refreshOpen(latest, { status: latest.status, invalidated: ["media-library"] }));
+        }
       } catch (error) {
         const current = sessionRef.current;
         if (current) storeSession(await client.refreshOpen(current, { status: current.status, invalidated: ["media-library"] }));
@@ -906,7 +914,18 @@ export function useCatalogAndMediaActions({
     const current = sessionRef.current;
     if (current === undefined) return;
     onFailure(undefined);
-    await acceptReceipt(await client.editMediaAsset({ ...change, expectedGeneration: current.media.generation }));
+    await client.editMediaAsset({ ...change, expectedGeneration: current.media.generation });
+    const latest = sessionRef.current;
+    if (latest !== undefined) {
+      storeSession(await client.refreshOpen(latest, {
+        status: latest.status,
+        invalidated: change.kind === "asset.remove"
+          ? ["media", "media-library"]
+          : change.kind === "asset.reinterpret"
+            ? ["media", "timeline", "canvas", "inspector", "preview"]
+            : ["media", "timeline", "canvas", "inspector"],
+      }));
+    }
     if (change.kind === "asset.remove") clearRemovedSource(change.asset.path);
   });
 

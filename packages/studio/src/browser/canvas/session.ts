@@ -1,12 +1,19 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import type { CanvasChange, CanvasCommand, CanvasCurrent, CanvasNode, CanvasSelection, MediaReference } from "@hypit/canvas";
+import type { CanvasChange, CanvasCurrent, CanvasNode, CanvasSelection, MediaReference } from "@hypit/canvas";
 import type { InvocationAddress } from "@hypit/execution";
 import type {
-  CanvasAdoptionReceipt, CanvasAdoptionRequest, CanvasCancelReceipt, CanvasCommandReceipt, CanvasHistoryReceipt, CanvasInvokeReceipt,
+  CanvasAdoptionReceipt, CanvasAdoptionRequest, CanvasCancelReceipt, CanvasHistoryReceipt, CanvasInvokeReceipt,
   CanvasMediaLibraryProjection, CanvasMediaVariant,
   CanvasObservationRequest, CanvasQuoteReceipt, CanvasQuoteRequest,
-  CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, ProjectMediaAssetEdit, ProjectMediaLibraryEdit,
+  CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, CanvasStudioOperation, CanvasStudioOperationReceipt,
+  ProjectMediaAssetEdit, ProjectMediaLibraryEdit,
 } from "@hypit/canvas/session/protocol";
+import {
+  ApplicationApiError,
+  editProjectMediaAsset,
+  editProjectMediaLibrary,
+  importProjectMediaFile,
+} from "../api.js";
 import { getActiveLocale } from "../shared/i18n.js";
 import { canvasT } from "./i18n.js";
 
@@ -118,7 +125,10 @@ export type CanvasSessionClient = {
   readonly report: (error: unknown) => void;
   readonly refreshCatalog: (readFreshMedia?: boolean) => Promise<void>;
   readonly refresh: () => Promise<void>;
-  readonly commit: (commands: CanvasCommand[], revision?: string, options?: { readonly quiet?: boolean }) => Promise<void>;
+  readonly operate: (
+    operation: CanvasStudioOperation,
+    options?: { readonly quiet?: boolean },
+  ) => Promise<CanvasStudioOperationReceipt>;
   readonly editHistory: (direction: "undo" | "redo") => Promise<void>;
   readonly importMedia: (file: File, folder?: string | null) => Promise<MediaReference>;
   readonly editMediaLibrary: (edit: ProjectMediaLibraryEdit) => Promise<CanvasMediaLibraryProjection>;
@@ -314,16 +324,20 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     return state.board;
   };
 
-  const transact = (commands: CanvasCommand[], expectedRevision: string) =>
-    request<CanvasCommandReceipt>("command", { expectedRevision, commands });
-
-  const commit = (commands: CanvasCommand[], revision?: string, commitOptions?: { readonly quiet?: boolean }) => {
-    if (!commands.length) return Promise.resolve();
-    const quiet = commitOptions?.quiet === true;
+  const operate = (
+    operation: CanvasStudioOperation,
+    operateOptions?: { readonly quiet?: boolean },
+  ): Promise<CanvasStudioOperationReceipt> => {
+    const quiet = operateOptions?.quiet === true;
     return serialized(async () => {
-      await transact(commands, quiet ? boardNow().revision : (revision ?? boardNow().revision));
+      const payload: CanvasStudioOperation = {
+        ...operation,
+        expectedRevision: quiet ? boardNow().revision : (operation.expectedRevision ?? boardNow().revision),
+      };
+      const receipt = await request<CanvasStudioOperationReceipt>("operate", payload);
       await refreshBoard();
       if (!quiet) notify("");
+      return receipt;
     }, quiet);
   };
 
@@ -334,26 +348,40 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     });
 
   const importMedia = async (file: File, folder?: string | null): Promise<MediaReference> => {
-    const params = new URLSearchParams({ name: file.name });
-    if (folder) params.set("folder", folder);
-    const response = await fetch(apiUrl("media/import?" + params), {
-      method: "POST",
-      body: file,
-    });
-    const value = await response.json() as { reference: MediaReference; error?: string; code?: string; category?: string };
-    if (!response.ok) throw new RequestError(value.error ?? canvasT("session.mediaImportFailed"), value.code, value.category);
-    return value.reference;
+    try {
+      const result = await importProjectMediaFile(projectId, file, folder);
+      return result.reference;
+    } catch (error) {
+      if (error instanceof ApplicationApiError) {
+        throw new RequestError(error.message || canvasT("session.mediaImportFailed"), error.code, error.category);
+      }
+      throw error;
+    }
   };
 
   const editMediaLibrary = async (edit: ProjectMediaLibraryEdit): Promise<CanvasMediaLibraryProjection> => {
-    const result = await request<CanvasMediaLibraryProjection>("media/library", edit);
-    await refreshCatalog();
-    return result;
+    try {
+      const result = await editProjectMediaLibrary(projectId, edit);
+      await refreshCatalog();
+      return result;
+    } catch (error) {
+      if (error instanceof ApplicationApiError) {
+        throw new RequestError(error.message, error.code, error.category);
+      }
+      throw error;
+    }
   };
 
   const editMediaAsset = async (edit: ProjectMediaAssetEdit): Promise<void> => {
-    await request<unknown>("media/asset", edit);
-    await refreshCatalog();
+    try {
+      await editProjectMediaAsset(projectId, edit);
+      await refreshCatalog();
+    } catch (error) {
+      if (error instanceof ApplicationApiError) {
+        throw new RequestError(error.message, error.code, error.category);
+      }
+      throw error;
+    }
   };
 
   const quote = async (input: CanvasQuoteRequest, signal?: AbortSignal) => {
@@ -404,7 +432,7 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     report,
     refreshCatalog,
     refresh,
-    commit,
+    operate,
     editHistory,
     importMedia,
     editMediaLibrary,

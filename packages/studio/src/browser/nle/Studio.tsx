@@ -1,5 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { defaultNleAudioBusId, type NleCommand } from "@hypit/nle";
+import { defaultNleAudioBusId } from "@hypit/nle";
 import type {
   NleStudioMediaEntry,
   NleStudioOpenProjection,
@@ -687,7 +687,7 @@ export function Studio({
                   mediaGeneration={session.media.derivedViews ? session.media.generation : undefined}
                   canvas={currentComposition.canvas}
                   canvasDisabled={false}
-                  onCanvas={canvas => { void sync.transact([{ kind: "composition.update", id: scene.composition, canvas }]); }}
+                  onCanvas={canvas => { void sync.place({ ...operationContext, kind: "composition.update", width: canvas.width, height: canvas.height }); }}
                   muted={muted}
                   onMute={() => setMuted(value => !value)}
                   expanded={expanded}
@@ -903,8 +903,7 @@ export function Studio({
                       onFocusBus={inspectorCtrl.focusBus}
                       onCommand={sync.command}
                       onSendCommand={sync.sendCommand}
-                      onTransact={sync.transact}
-                      onOperateAndAccept={(operation, options) => void sync.perform(async () => {
+                      onOperateAndAccept={(operation, options) => sync.perform(async () => {
                         const receipt = await client.operate(operation);
                         options?.onReceipt?.(receipt);
                         await sync.acceptReceipt(receipt, undefined, options?.waitForInspector ? { waitForInspector: true } : undefined);
@@ -983,7 +982,11 @@ export function Studio({
                   onTrim={(items, edge, position) => sync.place({ ...operationContext, kind: "timeline.trim", items, edge, at: editTime(position) })}
                   onSplit={sync.split}
                   onRemove={sync.removeSelection}
-                  onItemEnabled={(id, enabled) => void sync.transact([{ kind: "item.update", id, enabled }])}
+                  onItemEnabled={(id, enabled) => {
+                    const itemKind = timelineIndex.items.get(id)?.kind;
+                    const kind = itemKind === "camera" ? "camera-shot.update" : itemKind === "rig" ? "rig-item.update" : "item.patch";
+                    void sync.place({ ...operationContext, kind, item: id, enabled });
+                  }}
                   onTrackEnabled={(track, enabled) => {
                     const row = scene.tracks.find(candidate => candidate.id === track);
                     if (row === undefined) return;
@@ -995,22 +998,17 @@ export function Studio({
                   }}
                   onTrackLocked={(track, locked) => sync.place({ ...operationContext, kind: "track-lock.set", track, locked })}
                   onCompositionCreate={(name, canvas) => void sync.perform(async () => {
-                    const id = `composition-${crypto.randomUUID()}`;
-                    const { receipt } = await sync.sendCommand({
-                      kind: "project.transact",
-                      expectedProjectRevision: session.status.projectRevision,
-                      commands: [{
-                        kind: "composition.add",
-                        composition: { id, name, picture: { canvas, tracks: [], transitions: [] }, audio: { tracks: [], buses: [], crossfades: [] }, groups: [] },
-                      }],
-                    });
-                    await sync.openCreatedComposition(id, receipt);
+                    const result = await client.operate({ ...operationContext, kind: "composition.create", name, width: canvas.width, height: canvas.height });
+                    const id = result.result?.composition;
+                    if (typeof id !== "string") throw new Error(nleT("studio.copyMissing"));
+                    await sync.openCreatedComposition(id, result);
                   })}
-                  onCompositionMove={(id, before) => sync.commitTimelineEdit(current => sync.sendCommand({
-                    kind: "project.transact",
-                    expectedProjectRevision: current.status.projectRevision,
-                    commands: [{ kind: "composition.move", id, ...(before === undefined ? {} : { before }) }],
-                  }))}
+                  onCompositionMove={(id, before) => sync.commitTimelineGesture({
+                    ...operationContext,
+                    kind: "composition.move",
+                    target: id,
+                    ...(before === undefined ? {} : { before }),
+                  })}
                   onCompositionInsert={compSource => sync.place({ ...operationContext, kind: "composition.materialize", source: compSource, at: editTime(frameRef.current) })}
                   onCompositionCopy={compSource => void sync.perform(async () => {
                     const result = await client.operate({ ...operationContext, kind: "composition.duplicate", source: compSource });
@@ -1018,22 +1016,22 @@ export function Studio({
                     if (typeof copy !== "string") throw new Error(nleT("studio.copyMissing"));
                     await sync.openCreatedComposition(copy, result);
                   })}
-                  onCompositionRoot={id => void sync.transact([{ kind: "project.update", rootComposition: id }])}
+                  onCompositionRoot={id => void sync.place({ ...operationContext, kind: "project.update", rootComposition: id })}
                   onCompositionRemove={id => {
-                    const commands = [{ kind: "composition.remove", id }] satisfies readonly NleCommand[];
                     if (id !== scene.composition) {
-                      void sync.transact(commands);
+                      void sync.place({ ...operationContext, kind: "composition.remove", target: id });
                       return;
                     }
                     void sync.perform(async () => {
                       const result = await client.operate({ ...operationContext, kind: "composition.select", target: session.project.rootComposition });
                       await sync.acceptReceipt(result);
-                      const { receipt } = await sync.sendCommand({
-                        kind: "project.transact",
+                      const removed = await client.operate({
+                        composition: session.project.rootComposition,
                         expectedProjectRevision: result.status.projectRevision,
-                        commands,
+                        kind: "composition.remove",
+                        target: id,
                       });
-                      await sync.acceptReceipt(receipt);
+                      await sync.acceptReceipt(removed);
                       inspectorCtrl.selectItems([]);
                       setFrame(0);
                     });

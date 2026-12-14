@@ -115,6 +115,8 @@ export const structureOperations = family("structure",
   operation("composition.update", { target: opt(id), name: opt(name), ...size, colorSpace: opt(colorSpace) }, composition,
     "Rename, resize, or change the working color space of the target composition. Omit target to edit the active composition.", { target: "main", width: 1080, height: 1920 },
     { anyOf: ["name", "width", "height", "colorSpace"].map(field => ({ required: [field] })) }),
+  operation("composition.move", { target: id, before: opt(id) }, composition,
+    "Move a composition before a sibling or to the end.", { target: "intro", before: "main" }),
   operation("composition.remove", { target: id }, composition,
     "Remove an unreferenced composition.", { target: "intro" }),
   operation("composition.compound", {

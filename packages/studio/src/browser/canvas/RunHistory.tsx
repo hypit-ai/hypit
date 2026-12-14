@@ -4,7 +4,7 @@ import {
   ArrowLeft, ArrowRight, AudioLines, Check, CircleAlert, CircleOff, Clock3, Download, Expand, Film,
   FolderPlus, Image, LoaderCircle, RotateCw, Square, X,
 } from "lucide-react";
-import type { CanvasCommand, CanvasDocument, CanvasNode } from "@hypit/canvas";
+import type { CanvasDocument, CanvasNode } from "@hypit/canvas";
 import type { InvocationAddress } from "@hypit/execution";
 import { useCanvasT } from "./i18n.js";
 import {
@@ -204,10 +204,11 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
   }, [isRecipe, files.length]);
 
   const choose = (item: MediaCandidate) => {
-    const command: CanvasCommand = selectionIs(current, item.selection)
-      ? { kind: "result.clear", node: node.id }
-      : { kind: "result.select", node: node.id, selection: item.selection };
-    void session.commit([command], revision).catch(() => {});
+    void session.operate(
+      selectionIs(current, item.selection)
+        ? { kind: "result.clear", node: node.id, expectedRevision: revision }
+        : { kind: "result.select", node: node.id, selection: item.selection, expectedRevision: revision },
+    ).catch(() => {});
   };
 
   const metaSummary = formatMetaSummary(meta);
@@ -407,17 +408,17 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
 
   const selectResult = (entry: MediaCandidate) => {
     if (busy || selectionIs(current, entry.selection)) return;
-    void session.commit([{ kind: "result.select", node: node.id, selection: entry.selection }], revision).catch(() => {});
+    void session.operate({ kind: "result.select", node: node.id, selection: entry.selection, expectedRevision: revision }).catch(() => {});
   };
 
   const followRun = (address: InvocationAddress) => {
     if (busy || sameAddress(followedAddress, address)) return;
-    void session.commit([{ kind: "result.follow", node: node.id, address }], revision).catch(() => {});
+    void session.operate({ kind: "result.follow", node: node.id, address, expectedRevision: revision }).catch(() => {});
   };
 
   const clearSelection = () => {
     if (busy || !currentResult) return;
-    void session.commit([{ kind: "result.clear", node: node.id }], revision).catch(() => {});
+    void session.operate({ kind: "result.clear", node: node.id, expectedRevision: revision }).catch(() => {});
   };
 
   return <motion.section className="node-history-strip" aria-label={t("history.generationHistory")}
@@ -487,7 +488,7 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
                     aria-label={t("history.removeRun")} title={t("history.removeRun")}
                     onClick={event => {
                       event.stopPropagation();
-                      void session.commit([{ kind: "result.detach", node: node.id, address: run.address }], revision).then(refresh).catch(() => {});
+                      void session.operate({ kind: "result.detach", node: node.id, address: run.address, expectedRevision: revision }).then(refresh).catch(() => {});
                     }}>
                     <X size={12}/>
                   </button>

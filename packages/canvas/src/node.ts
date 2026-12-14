@@ -6,7 +6,7 @@ import { CanvasError, encodeCanvas, readAddress, readSelection, record, identity
 import { mediaReaders } from "./dependencies.js";
 import { canvasFileStore, canvasPath, prepareProjectDestination, writeNewDocument } from "./node-files.js";
 import { CanvasOperations } from "./operations.js";
-import { CanvasService, type CanvasChange } from "./service.js";
+import { CanvasService, type CanvasChange, type RetainedCanvasHistory } from "./service.js";
 import type { CanvasTransaction } from "./transaction.js";
 
 export type {
@@ -29,6 +29,9 @@ type OpenCanvas = {
   close(): Promise<void>;
 };
 
+const CLI_HISTORY_SESSION = "cli";
+const retainedCliHistories = new Map<string, RetainedCanvasHistory>();
+
 function watchKey(node: string, address: InvocationAddress): string {
   return `${node}\0${address.environment}\0${address.invocation}`;
 }
@@ -40,6 +43,12 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
     const store = canvasFileStore(context.boundary.root, path);
     const operations = new CanvasOperations(context);
     const service = new CanvasService(store, await store.read(), (before, after, commands) => operations.validate(before, after, commands));
+    const retainKey = `${context.boundary.root}\0${path}`;
+    const retained = retainedCliHistories.get(retainKey);
+    if (retained !== undefined) {
+      service.restoreSessionHistory(CLI_HISTORY_SESSION, retained);
+      retainedCliHistories.delete(retainKey);
+    }
     const lifetime = new AbortController();
     const runListeners = new Set<(change: CanvasChange) => void>();
     const watchers = new Map<string, {
@@ -201,6 +210,9 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
         watchers.clear();
         for (const key of [...settlementWaiters.keys()]) notifySettlement(key);
         await observing?.catch(() => undefined);
+        const snapshot = service.exportSessionHistory(CLI_HISTORY_SESSION);
+        if (snapshot !== undefined) retainedCliHistories.set(retainKey, snapshot);
+        else retainedCliHistories.delete(retainKey);
       },
     };
   },
@@ -232,16 +244,24 @@ export async function ensureNodeCanvas(
   }
 }
 
-export async function openNodeCanvas(project: ProjectHost, path: string = projectCanvasFile) {
+export async function openNodeCanvas(
+  project: ProjectHost,
+  path: string = projectCanvasFile,
+  options: { readonly historyKey?: string } = {},
+) {
   const document = await canvasPath(project.boundary.root, path);
   const lease = await project.documents.open(canvasOwnerProvider, document);
   const { service, operations, reconcile, settled, wakeWatcher, subscribeRuns } = lease.service;
   try { await reconcile(); }
   catch (error) { lease.close(); throw error; }
-  const session = randomUUID();
+  const retainedKey = options.historyKey;
+  const session = retainedKey ?? randomUUID();
   return {
     document,
-    close() { service.endSession(session); lease.close(); },
+    close() {
+      if (retainedKey === undefined) service.endSession(session);
+      lease.close();
+    },
     /** Wait for a run's write-back; the wait holds the document open after this caller closes. */
     async settled(node: string, address: InvocationAddress, signal?: AbortSignal) {
       const hold = await project.documents.open(canvasOwnerProvider, document);

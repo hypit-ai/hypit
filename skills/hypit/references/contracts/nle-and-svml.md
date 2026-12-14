@@ -150,7 +150,7 @@ hypit nle apply --schema <kind|type|filter>                # Exact fields, resul
    - `project.update` edits project `name`, `rootComposition`, and **`editRate`** (e.g.
      `{ "kind": "project.update", "editRate": 24 }`). Later frame literals in the same batch use
      the updated `editRate`.
-   - `composition.create|update|select|compound|duplicate|make-unique|explode`
+   - `composition.create|update|move|remove|select|compound|duplicate|make-unique|explode`
      (`composition.update` edits `name`, `width`, `height`, and `colorSpace`: `"srgb" | "linear-srgb"` — e.g.
      `{ "kind": "composition.update", "width": 1080, "height": 1920, "colorSpace": "linear-srgb" }`).
    - `group.link|unlink`, `parameter-record.create|update|remove`, and low-level escape hatch

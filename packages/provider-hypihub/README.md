@@ -11,4 +11,3 @@ For example, PixVerse V6 accepts one frame in `frames` mode and one to seven ima
 The [account catalog](src/catalog.ts) reads `/v1/models` on demand with no static snapshot clipping and shares successful results for five minutes by default. The embedded deployment invalidates this cache when authorization changes. When a signed-out quote is unavailable, `models.reference()` fetches HypiHub's unauthenticated public model catalogue (`GET /api/hub/public/models`) with `If-None-Match` ETag revalidation and atomic local disk caching (`public-catalog.json`), returning explicit provenance (`provider`, `origin`, `scope: "public-reference"`, `updatedAt`, `freshness: "live" | "cached"`, `fetchedAt`), or omitting `reference` when offline without a prior cache.
 
 - **Exports**: `.` (`createHypiHubProvider`, `HypiHubClient`, OAuth credential store & authorization helpers).
-- **Authority**: `design/execution.md` and `src/` types.

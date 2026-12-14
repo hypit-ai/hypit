@@ -1,5 +1,5 @@
 import { Plus } from "lucide-react";
-import { defaultNleAudioBusId, type NleAudioCrossfadeCurve, type NleAudioSend, type NleCommand, type NlePictureExtent } from "@hypit/nle";
+import { defaultNleAudioBusId, type NleAudioCrossfadeCurve, type NleAudioSend, type NlePictureExtent } from "@hypit/nle";
 import type {
   NleStudioOpenProjection,
   NleStudioOperation,
@@ -106,8 +106,7 @@ export type StudioInspectorPaneProps = {
   readonly onFocusBus: (busId: string, bumpToken?: boolean) => void;
   readonly onCommand: (value: NleEditingSurfaceCommand) => Promise<void>;
   readonly onSendCommand: (command: NleEditingSurfaceCommand) => Promise<{ readonly receipt: NleStudioOperationReceipt; readonly preview?: NleStudioPreviewProjection }>;
-  readonly onTransact: (commands: readonly NleCommand[]) => Promise<void> | undefined;
-  readonly onOperateAndAccept: (operation: NleStudioOperation, options?: { readonly waitForInspector?: boolean; readonly onReceipt?: (receipt: NleStudioOperationReceipt) => void }) => void;
+  readonly onOperateAndAccept: (operation: NleStudioOperation, options?: { readonly waitForInspector?: boolean; readonly onReceipt?: (receipt: NleStudioOperationReceipt) => void }) => Promise<void>;
   readonly onInspectorEdit: (section: string, field: string, value: NleInspectorEditValue) => Promise<void> | undefined;
   readonly onCommitInspectorGesture: (
     submit: (current: NleStudioOpenProjection) => Promise<NleStudioOperationReceipt | { readonly receipt: NleStudioOperationReceipt; readonly preview?: NleStudioPreviewProjection }>,
@@ -154,7 +153,6 @@ export function StudioInspectorPane({
   onFocusBus,
   onCommand,
   onSendCommand,
-  onTransact,
   onOperateAndAccept,
   onInspectorEdit,
   onCommitInspectorGesture,
@@ -301,7 +299,7 @@ export function StudioInspectorPane({
               scene={trackScene}
               buses={compositionBusOptions}
               disabled={trackDisabled}
-              onUpdate={patch => void onTransact([{ kind: "audio-track.update", id: trackId, ...patch }])}
+              onUpdate={patch => onOperateAndAccept({ ...operationContext, kind: "track.update", track: trackId, ...patch }, { waitForInspector: true })}
             />
           );
           break;
@@ -434,10 +432,10 @@ export function StudioInspectorPane({
             editRate={scene.editRate}
             values={session.timeline.values}
             disabled={false}
-            onName={name => void onTransact([{ kind: "composition.update", id: scene.composition, name }])}
-            onCanvas={canvas => void onTransact([{ kind: "composition.update", id: scene.composition, canvas }])}
-            onColorSpace={colorSpace => void onTransact([{ kind: "composition.update", id: scene.composition, colorSpace }])}
-            onEditRate={editRate => void onTransact([{ kind: "project.update", editRate }])}
+            onName={name => onOperateAndAccept({ ...operationContext, kind: "composition.update", name })}
+            onCanvas={canvas => onOperateAndAccept({ ...operationContext, kind: "composition.update", width: canvas.width, height: canvas.height })}
+            onColorSpace={colorSpace => onOperateAndAccept({ ...operationContext, kind: "composition.update", colorSpace })}
+            onEditRate={editRate => onOperateAndAccept({ ...operationContext, kind: "project.update", editRate })}
             onUpdateVal={(val, nextName) => onOperateAndAccept({ ...operationContext, kind: "val.update", val, name: nextName })}
             onRemoveVal={val => onOperateAndAccept({ ...operationContext, kind: "val.remove", val })}
           />

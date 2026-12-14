@@ -44,7 +44,6 @@ import {
 } from "@hypit/render-local";
 import { type LocalPictureVideoTools } from "@hypit/render-local/video";
 
-import { canvasProjectAdapter } from "./canvas-project.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
 import { loadNodeModelCatalog } from "./execution-node.js";
 import { hypitRelease } from "./release.js";
@@ -245,10 +244,10 @@ export function openNodeHypitApplication(
         const quality = state.settings().previewQuality;
         return quality === "half" || quality === "quarter" ? quality : "full";
       },
-      assertMediaUnused: assertProjectMediaUnused,
+      removeAssets: true,
       ...(options.localPictureVideo === undefined ? {} : { mediaTools: options.localPictureVideo }),
     }), createCanvasStudioProductProvider({
-      assertMediaUnused: assertProjectMediaUnused,
+      removeAssets: true,
     }), ...(options.products ?? [])],
     ...(options.execution === undefined ? {} : { execution: options.execution }),
     ...(options.closeExecution === undefined ? {} : { closeExecution: options.closeExecution }),
@@ -286,7 +285,6 @@ export function openNodeHypitApplicationServer(
     application,
     closeApplication: options.application === undefined,
     home,
-    projectAdapters: [canvasProjectAdapter()],
     assertMediaUnused: assertProjectMediaUnused,
     offeringDetails: nleOfferingDetails,
     release: hypitRelease,

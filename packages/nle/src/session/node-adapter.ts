@@ -5,17 +5,14 @@ import { httpStatus, hypitError } from "@hypit/project";
 import { definedKind, sessionInputs, operationInput } from "./operations.js";
 import { inputField, NleOperationError } from "./input-error.js";
 import type { NleDraftRequest, NleDraftEdit } from "../surface/index.js";
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { serveApplicationEventStream, type NodeApplicationProductAdapter, type NodeApplicationProjectHttpRequest } from "@hypit/application/node";
 import { encodePreviewBlocks, isPicturePreviewRate, isWaveformPreviewResolution, type MediaResource, type PicturePreviewRate } from "@hypit/media";
 import { pictureWorkerRuntime } from "@hypit/picture-program";
 import { PICTURE_AUDIO_FORMATS, PICTURE_VIDEO_FORMATS } from "@hypit/picture-program/video";
-import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import { assertNlePictureCropInsets } from "../index.js";
 import { NleDocumentConflict } from "../node/index.js";
 import type { NleEditingSurfaceCommand } from "../surface/index.js";
@@ -701,25 +698,6 @@ async function sendProgramme(
   return false;
 }
 
-async function receiveMediaFile(
-  studio: NleStudioProductSession,
-  request: IncomingMessage,
-  name: string,
-  folder: string | null,
-): Promise<NleStudioOperationReceipt> {
-  if (name.length === 0) throw new Error("NLE Studio Media import requires a filename.");
-  const directory = await mkdtemp(join(tmpdir(), "hypit-media-upload-"));
-  const source = join(directory, "source");
-  try {
-    await pipeline(request, createWriteStream(source, { flags: "wx" }));
-    const information = await stat(source);
-    if (information.size === 0) throw new Error(`NLE Studio Media import ${name} is empty.`);
-    return await studio.importMediaFile({ sourcePath: source, sourceName: name, ...(folder === null ? {} : { folder }) });
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-}
-
 // Programme state, runtime Worker, and content-key asset addresses are capability-scoped to their session.
 const programmeCapabilityRoute = /^\/api\/(?:programme\/[0-9a-f-]{36}\/.+|programme-assets\/[a-f0-9]{64}|programme-segments\/[a-f0-9]{32}\.mp4|programme-runtime\/picture-worker\.js)$/u;
 
@@ -783,10 +761,6 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         sendJson(response, 200, await studio.inspectDetailed(inspectRequest(raw), locale));
         return true;
       }
-      if (request.method === "POST" && pathname === "/api/media/import") {
-        sendJson(response, 200, await receiveMediaFile(studio, request, url.searchParams.get("name") ?? "", url.searchParams.get("folder")));
-        return true;
-      }
       if (request.method === "POST" && pathname === "/api/fonts/catalog") {
         const query = record(await jsonBody(request), "Font catalog query");
         if (Object.keys(query).length !== 1 || !Array.isArray(query.sources) || !query.sources.every(identity)) {
@@ -799,14 +773,6 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         const locale = url.searchParams.get("locale") ?? request.headers["accept-language"]?.split(",")[0];
         const bytes = await requestBytes(request, maximumProjectFontBytes, nleSessionMessage(locale, "fontTooLarge"));
         sendJson(response, 200, await studio.importFontFile(url.searchParams.get("name") ?? "", bytes));
-        return true;
-      }
-      if (request.method === "POST" && pathname === "/api/media/library") {
-        sendJson(response, 200, await studio.editMediaLibrary(readProjectMediaLibraryEdit(await jsonBody(request))));
-        return true;
-      }
-      if (request.method === "POST" && pathname === "/api/media/asset") {
-        sendJson(response, 200, await studio.editMediaAsset(readProjectMediaAssetEdit(await jsonBody(request))));
         return true;
       }
       if (request.method === "POST" && pathname === "/api/actions") {

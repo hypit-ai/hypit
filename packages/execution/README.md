@@ -27,4 +27,3 @@ The version tracks the running deployment and account changes. The service settl
 
 - **Lifecycle**: `queued -> submitting -> running -> collecting -> received -> complete (Publication)` (or `failed` / `cancelled`), persisted on disk. Recoverable jobs resume from Provider receipts across restarts and handovers.
 - **Exports**: `.` (client, Invocation & Publication contracts), `./model` (Capability Descriptor reader & protocol schemas), `./provider` (Provider binding interface), `./node` (local `ExecutionEnvironment` & loopback `ExecutionHost`).
-- **Authority**: `design/execution.md` and `src/` types.

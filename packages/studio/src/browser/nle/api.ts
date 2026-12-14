@@ -1,7 +1,9 @@
 import { createContext, useContext } from "react";
 import type { PictureClientDownloadPlan, PictureVideoDeliveryProfile } from "@hypit/picture-program/video";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
+import type { MediaAssetReference } from "@hypit/media/asset";
 import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
+import { editProjectMediaAsset, editProjectMediaLibrary, importProjectMediaFile } from "../api.js";
 import { getTabSurfaceId } from "../api.js";
 import { getActiveLocale } from "../shared/i18n.js";
 import { nleT } from "./i18n.js";
@@ -328,9 +330,9 @@ export type NleSessionClient = {
   ) => Promise<NleStudioOpenProjection>;
   readonly sendCommand: (command: NleEditingSurfaceCommand) => Promise<NleStudioOperationReceipt>;
   readonly operate: (value: NleStudioOperation) => Promise<NleStudioOperationReceipt>;
-  readonly editMediaLibrary: (value: ProjectMediaLibraryEdit) => Promise<NleStudioOperationReceipt>;
-  readonly editMediaAsset: (value: ProjectMediaAssetEdit) => Promise<NleStudioOperationReceipt>;
-  readonly importMedia: (file: File, folder: string | null) => Promise<NleStudioOperationReceipt>;
+  readonly editMediaLibrary: (value: ProjectMediaLibraryEdit) => Promise<unknown>;
+  readonly editMediaAsset: (value: ProjectMediaAssetEdit) => Promise<unknown>;
+  readonly importMedia: (file: File, folder: string | null) => Promise<{ readonly reference: MediaAssetReference }>;
   readonly startAction: (value: NleStudioActionRequest) => Promise<NleStudioActionObservation>;
   readonly readAction: (handle: string) => Promise<NleStudioActionObservation>;
   readonly readPlayableMedia: (media: string) => Promise<NleStudioPlayableMediaProjection>;
@@ -646,24 +648,14 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
   const operate = (value: NleStudioOperation): Promise<NleStudioOperationReceipt> =>
     request("api/operate", value);
 
-  const editMediaLibrary = (value: ProjectMediaLibraryEdit): Promise<NleStudioOperationReceipt> =>
-    request("api/media/library", value);
+  const editMediaLibrary = (value: ProjectMediaLibraryEdit): Promise<unknown> =>
+    editProjectMediaLibrary(projectId, value);
 
-  const editMediaAsset = (value: ProjectMediaAssetEdit): Promise<NleStudioOperationReceipt> =>
-    request("api/media/asset", value);
+  const editMediaAsset = (value: ProjectMediaAssetEdit): Promise<unknown> =>
+    editProjectMediaAsset(projectId, value);
 
-  const importMedia = async (file: File, folder: string | null): Promise<NleStudioOperationReceipt> => {
-    const query = new URLSearchParams({ name: file.name });
-    if (folder !== null) query.set("folder", folder);
-    const response = await fetch(resolveUrl(`api/media/import?${query}`), {
-      method: "POST",
-      headers: studioHeaders({ "content-type": file.type || "application/octet-stream" }),
-      body: file,
-    });
-    const value = await response.json() as NleStudioOperationReceipt & { error?: string };
-    if (!response.ok) throw new Error(value.error ?? `NLE Studio Media import failed with ${response.status}.`);
-    return value;
-  };
+  const importMedia = (file: File, folder: string | null): Promise<{ readonly reference: MediaAssetReference }> =>
+    importProjectMediaFile(projectId, file, folder);
 
   const startAction = (value: NleStudioActionRequest): Promise<NleStudioActionObservation> =>
     request("api/actions", value);

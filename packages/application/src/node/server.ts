@@ -1,12 +1,14 @@
 import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execution/model";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { chmod, mkdir, readdir, stat, unlink } from "node:fs/promises";
+import { createReadStream, createWriteStream } from "node:fs";
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, unlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect as netConnect, type AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve, sep, win32 } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import {
   ApplicationHandoffError,
   workspaceRoute,
@@ -15,8 +17,8 @@ import {
   type AgentHandoffStatus,
   type ApplicationHost,
   type ApplicationProductSession,
-  type ApplicationProjectLease,
   type ApplicationProductSessionHandle,
+  type ApplicationProjectLease,
 } from "../index.js";
 import {
   assertProjectRelativePath,
@@ -93,26 +95,6 @@ export type NodeApplicationHomeAdapter = {
   handle(request: NodeApplicationHomeRequest): Promise<boolean>;
 };
 
-export type NodeApplicationProjectRequest = {
-  readonly project: ProjectHost;
-  retainProject(): ApplicationProjectLease;
-  readonly operation: string;
-  readonly input: unknown;
-  readonly signal: AbortSignal;
-};
-
-export class NodeApplicationProjectOperationError extends Error {
-  constructor(message: string, readonly category: ErrorCategory, readonly code: string,
-    readonly owner: string, readonly subject?: Readonly<Record<string, string>>) {
-    super(message);
-  }
-}
-
-export type NodeApplicationProjectAdapter = {
-  readonly owner: string;
-  operate(request: NodeApplicationProjectRequest): Promise<unknown>;
-};
-
 export type NodeApplicationExecutionAdapter = {
   handle(request: IncomingMessage, response: ServerResponse, signal: AbortSignal): Promise<boolean>;
 };
@@ -131,7 +113,6 @@ export type OpenNodeApplicationServerOptions = {
   readonly application: ApplicationHost;
   readonly closeApplication?: boolean;
   readonly products: readonly NodeApplicationProductAdapter[];
-  readonly projectAdapters?: readonly NodeApplicationProjectAdapter[];
   /** Embedded local Execution HTTP router mounted under `/api/execution` and `/api/execution/*`. */
   readonly executionAdapter?: NodeApplicationExecutionAdapter;
   /** Capability-scoped same-origin RenderStage router mounted under `/__render-stage/:stageId/*`. */
@@ -332,7 +313,6 @@ export class NodeApplicationServer {
   readonly #socketPath: string | undefined;
   readonly #idleTimeoutMs: number | undefined;
   readonly #onShutdownRequested: ((reason: "handover" | "stop" | "idle") => void) | undefined;
-  readonly #projectAdapters = new Map<string, NodeApplicationProjectAdapter>();
   readonly #products = new Map<string, NodeApplicationProductAdapter>();
   readonly #home: NodeApplicationHomeAdapter | undefined;
   readonly #executionAdapter: NodeApplicationExecutionAdapter | undefined;
@@ -385,10 +365,6 @@ export class NodeApplicationServer {
       }
       this.#products.set(product.product, product);
     }
-    for (const adapter of options.projectAdapters ?? []) {
-      if (this.#projectAdapters.has(adapter.owner)) throw new Error(`Application server repeats Project adapter ${adapter.owner}.`);
-      this.#projectAdapters.set(adapter.owner, adapter);
-    }
     const dispatch = (trustedSocket: boolean) => async (request: IncomingMessage, response: ServerResponse) => {
       this.#inFlightRequests += 1;
       this.#clearIdleTimer();
@@ -406,10 +382,7 @@ export class NodeApplicationServer {
       } catch (error) {
         if (response.destroyed) return;
         if (response.headersSent) { response.destroy(); return; }
-        const envelope = error instanceof NodeApplicationProjectOperationError
-          ? { category: error.category, code: error.code, owner: error.owner, message: error.message,
-              ...(error.subject === undefined ? {} : { subject: error.subject }) }
-          : hypitError(error, "host");
+        const envelope = hypitError(error, "host");
         sendJson(response, httpStatus(envelope.category), { error: envelope.message, ...envelope });
       } finally {
         if (response.writableEnded || response.destroyed) done();
@@ -967,28 +940,6 @@ export class NodeApplicationServer {
     }
 
     const projectPrefix = "/api/application/project-leases/";
-    if (request.method === "POST" && url.pathname.startsWith(projectPrefix)) {
-      const [lease, owner, operation, ...extra] = url.pathname.slice(projectPrefix.length).split("/");
-      if (lease && owner && operation && extra.length === 0) {
-        const adapter = this.#projectAdapters.get(pathPart(owner, "Project operation owner"));
-        if (adapter !== undefined) {
-          const disconnected = new AbortController();
-          response.once("close", () => disconnected.abort());
-          const signal = AbortSignal.any([this.#shutdown.signal, disconnected.signal]);
-          const handle = pathPart(lease, "Project lease handle");
-          const project = this.application.project(handle);
-          const result = await adapter.operate({
-            project,
-            retainProject: () => this.application.retainProject(handle),
-            operation: pathPart(operation, "Project operation"),
-            input: await jsonBody(request),
-            signal,
-          });
-          if (!response.destroyed) sendJson(response, 200, result);
-          return true;
-        }
-      }
-    }
     if (request.method === "GET" && url.pathname.startsWith(projectPrefix)) {
       const [encodedLease, projection, ...extra] = url.pathname.slice(projectPrefix.length).split("/");
       if (extra.length === 0 && (projection === undefined || projection === "events")) {
@@ -1525,21 +1476,92 @@ export class NodeApplicationServer {
         fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
         return true;
       }
-      const body = record(await jsonBody(request), "Asset import request");
-      if (typeof body.sourcePath !== "string" || body.sourcePath.trim().length === 0) {
-        throw new Error("Asset import requires sourcePath.");
+      const contentType = request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
+      if (contentType === "application/json") {
+        const body = record(await jsonBody(request), "Asset import request");
+        if (typeof body.sourcePath !== "string" || body.sourcePath.trim().length === 0) {
+          throw new Error("Asset import requires sourcePath.");
+        }
+        const lease = await this.application.openProject({ id: projectId });
+        try {
+          const nodeHost = lease.host as unknown as NodeProjectHost;
+          const imported = await importProjectAssetFile(nodeHost, {
+            sourcePath: body.sourcePath.trim(),
+            ...(typeof body.target === "string" && body.target.trim().length > 0 ? { target: body.target.trim() } : {}),
+            ...(typeof body.displayName === "string" && body.displayName.trim().length > 0 ? { displayName: body.displayName.trim() } : {}),
+            ...(typeof body.folder === "string" && body.folder.trim().length > 0 ? { folder: body.folder.trim() } : {}),
+            ...(body.link === true ? { link: true } : {}),
+          });
+          sendJson(response, 201, { id: projectId, root: lease.host.boundary.root, ...imported });
+        } finally {
+          await lease.close().catch(() => undefined);
+        }
+        return true;
       }
+      const sourceName = url.searchParams.get("name")?.trim() ?? "";
+      if (sourceName.length === 0) {
+        fail(response, "invalid-request", "missing-filename", "Asset import requires a filename.");
+        return true;
+      }
+      const folder = url.searchParams.get("folder") || undefined;
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      response.once("close", abort);
+      const directory = await mkdtemp(join(tmpdir(), "hypit-asset-upload-"));
+      const sourcePath = join(directory, "upload");
       const lease = await this.application.openProject({ id: projectId });
       try {
+        await pipeline(request, createWriteStream(sourcePath, { flags: "wx" }), { signal: controller.signal });
+        if ((await stat(sourcePath)).size === 0) {
+          fail(response, "invalid-request", "empty-media", `Uploaded file ${sourceName} is empty.`);
+          return true;
+        }
         const nodeHost = lease.host as unknown as NodeProjectHost;
-        const imported = await importProjectAssetFile(nodeHost, {
-          sourcePath: body.sourcePath.trim(),
-          ...(typeof body.target === "string" && body.target.trim().length > 0 ? { target: body.target.trim() } : {}),
-          ...(typeof body.displayName === "string" && body.displayName.trim().length > 0 ? { displayName: body.displayName.trim() } : {}),
-          ...(typeof body.folder === "string" && body.folder.trim().length > 0 ? { folder: body.folder.trim() } : {}),
-          ...(body.link === true ? { link: true } : {}),
-        });
+        const imported = await importProjectAssetFile(
+          nodeHost,
+          { sourcePath, sourceName, ...(folder === undefined ? {} : { folder }) },
+          { signal: controller.signal },
+        );
         sendJson(response, 201, { id: projectId, root: lease.host.boundary.root, ...imported });
+      } finally {
+        response.off("close", abort);
+        await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "assets" && rest === "/library" && request.method === "POST") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const edit = readProjectMediaLibraryEdit(await jsonBody(request));
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const snapshot = await lease.host.assets.editLibrary(edit);
+        sendJson(response, 200, { state: "available" as const, ...snapshot });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "assets" && rest === "/asset" && request.method === "POST") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const edit = readProjectMediaAssetEdit(await jsonBody(request));
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const result = await lease.host.assets.editAsset(edit, async asset => {
+          if (this.#assertMediaUnused === undefined) {
+            throw new Error("Removing Media requires a Project reference check.");
+          }
+          await this.#assertMediaUnused(lease.host, asset);
+        });
+        sendJson(response, 200, result);
       } finally {
         await lease.close().catch(() => undefined);
       }

@@ -4,7 +4,6 @@ Bundled official baseline color-grading filter package running on `@hypit/pictur
 
 - **Offerings (`./hypit`)**: `grade` (`adjust` + `process`, 8 collapsible grading sections: light, color, detail, `.cube` LUT via `p.asset`, HSL, curves, selective curves, color wheels).
 - **Exports**: `./hypit`.
-- **Authority**: `design/nle.md`, `design/authoring.md`, and `src/` types.
 
 Use `hypit component inspect '@hypit/color-fine#grade' --compact --json` to see both adjustment-layer
 and picture-item placement options. Omit `--compact` for `offering.parameterSchema`. It describes

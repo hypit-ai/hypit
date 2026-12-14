@@ -77,8 +77,9 @@ const usage = `Usage: hypit <command> [options]
   nle export --to <project-relative-path> [--project <directory>] [--composition <id>] [--in <sec|f:frame>] [--out <sec|f:frame>] [--at <t1,t2,...>] [--count <n>|--every <sec|f:n>] [--grid <cols>x<rows>] [--cell <width|WxH>] [--no-label] [--overwrite] [--format mp4|mp4-hevc|mov-prores422hq|mov-prores4444|webm-vp9|gif|webp|png|jpg|wav-16|wav-24|mp3|aac|flac] [--alpha opaque|straight] [--quality draft|standard|high] [--loop <n>] [--stems] [--buses <id1,id2>] [--sample-rate <hz>] [--channels 1|2] [--bitrate <kbps>] [--width <px>] [--height <px>] [--background <#rrggbb>] [--profile <file>]
   canvas inspect|catalog [--project <directory>]
   canvas node|history <node> [--project <directory>]
-  canvas apply --input <file|-> [--project <directory>]
+  canvas apply --input <file|-> [--if-revision <rev>] [--project <directory>]
   canvas apply --schema [filter]
+  canvas undo|redo [--steps <n>] [--project <directory>]
   canvas quote|invoke <node> [--environment <id>] [--endpoint <id>] [--project <directory>]
   canvas invoke also requires --if-revision <revision> and accepts --if-quote <quoteId> and --invocation-id <uuid>
   canvas wait|cancel <node> [--invocation-id <env/id>] [--environment <id>] [--project <directory>]
@@ -160,7 +161,8 @@ function argumentsFor(raw: string[], group: string, action: string) {
       protocol: { type: "string" }, set: { type: "string" }, clear: { type: "string" },
     } as const : {}),
     ...(group === "execution" && action === "resource" ? { output: { type: "string" }, resource: { type: "string" }, to: { type: "string" } } as const : {}),
-    ...(group === "canvas" && action === "apply" ? { input: { type: "string" }, schema: { type: "boolean" } } as const : {}),
+    ...(group === "canvas" && action === "apply" ? { input: { type: "string" }, "if-revision": { type: "string" }, schema: { type: "boolean" } } as const : {}),
+    ...(group === "canvas" && ["undo", "redo"].includes(action) ? { steps: { type: "string" } } as const : {}),
     ...(group === "canvas" && action === "adopt" ? {
       input: { type: "string" }, to: { type: "string" }, name: { type: "string" }, folder: { type: "string" },
     } as const : {}),
@@ -241,7 +243,7 @@ async function command(args: string[]): Promise<void> {
     auth: ["status", "login", "logout"],
     execution: ["start", "status", "environments", "capabilities", "defaults", "doctor", "quote", "submit", "inspect", "wait", "cancel", "publication", "resource"],
     nle: ["inspect", "validate", "reload", "apply", "undo", "redo", "export"],
-    canvas: ["inspect", "catalog", "node", "apply", "history", "quote", "invoke", "wait", "cancel", "adopt"],
+    canvas: ["inspect", "catalog", "node", "apply", "undo", "redo", "history", "quote", "invoke", "wait", "cancel", "adopt"],
   };
   if (action === undefined || !Object.hasOwn(actions, group) || !actions[group]!.includes(action)) {
     throw new CliUsageError("Unknown Hypit command. Run hypit --help.");
@@ -633,6 +635,7 @@ async function command(args: string[]): Promise<void> {
       const expectedQuote = text("if-quote");
       const invocation = text("invocation-id");
       const endpoint = text("endpoint");
+      const steps = text("steps");
       const to = text("to");
       const folder = text("folder");
       output(await canvasCommand(host, action, {
@@ -644,6 +647,7 @@ async function command(args: string[]): Promise<void> {
         ...(expectedQuote === undefined ? {} : { expectedQuote }),
         ...(invocation === undefined ? {} : { invocation }),
         ...(endpoint === undefined ? {} : { endpoint }),
+        ...(steps === undefined ? {} : { steps }),
         ...(to === undefined ? {} : { to }),
         ...(folder === undefined ? {} : { folder }),
       }, signal));

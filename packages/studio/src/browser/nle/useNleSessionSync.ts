@@ -1,4 +1,4 @@
-import type { NleAudioCrossfadeCurve, NleCommand } from "@hypit/nle";
+import type { NleAudioCrossfadeCurve } from "@hypit/nle";
 import type {
   NleStudioBatchObservationResult,
   NleStudioInvalidation,
@@ -451,11 +451,6 @@ export function useNleSessionSync({
     });
   }), [acceptReceipt, perform, sendCommand]);
 
-  const transact = useCallback((commands: readonly NleCommand[]) => {
-    if (session === undefined) return;
-    return command({ kind: "project.transact", expectedProjectRevision: session.status.projectRevision, commands });
-  }, [command, session]);
-
   const removeSelection = useCallback(() => {
     if (session === undefined || timelineIndex === undefined) return;
     if (selectedTransition !== undefined) {
@@ -703,12 +698,12 @@ export function useNleSessionSync({
   });
 
   const editGroup = (items: readonly string[], intent?: "link" | "unlink") => {
-    if (session === undefined || timelineIndex === undefined) return;
+    if (operationContext === undefined || timelineIndex === undefined) return;
     const action = resolveGroupSelection(timelineIndex, items);
     if (action === undefined || action.disabled || (intent !== undefined && action.kind !== intent)) return;
-    void transact([action.kind === "unlink"
-      ? { kind: "group.unlink", composition: session.timeline.scene.composition, id: action.id, items }
-      : { kind: "group.link", composition: session.timeline.scene.composition, group: { id: `group-${crypto.randomUUID()}`, items } }]);
+    void place(action.kind === "unlink"
+      ? { ...operationContext, kind: "group.unlink", group: action.id, items }
+      : { ...operationContext, kind: "group.link", items });
   };
 
   const split = (items: readonly string[], position: number) => {
@@ -741,7 +736,6 @@ export function useNleSessionSync({
     perform,
     acceptReceipt,
     command,
-    transact,
     select,
     selectTransition,
     selectCrossfade,

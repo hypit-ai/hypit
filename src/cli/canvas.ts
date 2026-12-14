@@ -3,7 +3,14 @@ import { resolve } from "node:path";
 import type { InvocationAddress } from "@hypit/execution";
 import { projectCanvasFile } from "@hypit/project";
 import {
-  type CanvasAdoptionReceipt, type CanvasInvokeReceipt, type CanvasObservation, type CanvasQuoteReceipt,
+  canvasStudioProduct,
+  type CanvasAdoptionReceipt,
+  type CanvasHistoryReceipt,
+  type CanvasInvokeReceipt,
+  type CanvasObservation,
+  type CanvasQuoteReceipt,
+  type CanvasStudioApplyResponse,
+  type CanvasWaitReceipt,
 } from "@hypit/canvas/session/protocol";
 import type { LocalHostClient } from "./client.js";
 import { formatExecutionQuoteText } from "./execution.js";
@@ -20,23 +27,13 @@ type Options = {
   readonly expectedQuote?: string;
   readonly invocation?: string;
   readonly endpoint?: string;
+  readonly steps?: string;
   readonly to?: string;
   readonly folder?: string;
 };
 
-type CanvasWaitReceipt = {
-  readonly revision: string;
-  readonly node: string;
-  readonly waited?: InvocationAddress;
-  readonly current?:
-    | { readonly kind: "invocation"; readonly address: InvocationAddress }
-    | { readonly kind: "resource"; readonly address: InvocationAddress; readonly output: string; readonly resource: string };
-  readonly runs: readonly {
-    readonly address: InvocationAddress;
-    readonly phase: string;
-    readonly issue?: string;
-  }[];
-  readonly files: readonly unknown[];
+type LaunchedSession = {
+  readonly handle: string;
 };
 
 function parseAddressOption(raw: string, fallbackEnvironment?: string): InvocationAddress {
@@ -89,10 +86,21 @@ export async function canvasCommand(
     : await projectRoot(await realpath(resolve(options.project)));
   const path = projectCanvasFile;
   const project = await host.openProject(root, signal);
+  let session: LaunchedSession | undefined;
   try {
-    const prefix = `/api/application/project-leases/${encodeURIComponent(project.handle)}/canvas/`;
-    const post = <T>(operation: string, value: unknown) => host.request<T>(prefix + operation,
-      { method: "POST", body: { document: path, value }, signal });
+    session = await host.request<LaunchedSession>("/api/application/sessions", {
+      method: "POST",
+      body: {
+        project: project.handle,
+        product: canvasStudioProduct,
+        input: { document: path, historyKey: "cli" },
+        browser: false,
+      },
+      signal,
+    });
+    const sessionApi = `/sessions/${encodeURIComponent(session.handle)}/api/`;
+    const post = <T>(endpoint: string, body: unknown) =>
+      host.request<T>(sessionApi + endpoint, { method: "POST", body, signal });
     const node = options.node;
     switch (action) {
       case "inspect": {
@@ -105,27 +113,90 @@ export async function canvasCommand(
       case "node":
       case "history": return { value: await post("observe", { kind: action, node }) };
       case "apply": {
-        const value = await post<{ readonly revision: string }>("command", await readJsonInput(options.input!));
-        return { value, text: "Saved " + value.revision };
+        const raw = await readJsonInput(options.input!);
+        let body: unknown = raw;
+        if (options.expectedRevision !== undefined) {
+          if (Array.isArray(raw)) {
+            body = { expectedRevision: options.expectedRevision, operations: raw };
+          } else if (raw !== null && typeof raw === "object") {
+            body = { ...(raw as Record<string, unknown>), expectedRevision: options.expectedRevision };
+          }
+        }
+        const response = await post<CanvasStudioApplyResponse>("apply", body);
+        const stepLines = response.steps.map(step => {
+          const idSuffix = step.ids && step.ids.length > 0 ? `  ids=${step.ids.join(",")}` : "";
+          return `  #${step.index} ${step.kind} (${step.commands} cmd)${idSuffix}`;
+        });
+        return {
+          value: response,
+          text: [
+            `APPLIED ${path}  rev ${response.baseRevision} -> ${response.revision} · ${response.commandCount} cmd(s)`,
+            ...stepLines,
+          ].join("\n"),
+        };
+      }
+      case "undo":
+      case "redo": {
+        const requestedSteps = options.steps === undefined ? 1 : Number(options.steps);
+        if (!Number.isSafeInteger(requestedSteps) || requestedSteps < 1) {
+          throw new CliUsageError(`canvas ${action} --steps must be a positive integer.`);
+        }
+        const initial = await post<CanvasObservation>("observe", { kind: "board" });
+        if (initial.kind !== "board") throw new Error("Canvas Host returned an unexpected observation.");
+        const baseRevision = initial.revision;
+        let last: CanvasHistoryReceipt | undefined;
+        let stepsApplied = 0;
+        const touchedNodes = new Set<string>();
+        for (let i = 0; i < requestedSteps; i++) {
+          const stepResult = await post<CanvasHistoryReceipt>("history/" + action, {});
+          last = stepResult;
+          if (stepResult.nodes.length === 0) break;
+          stepsApplied += 1;
+          for (const touched of stepResult.nodes) touchedNodes.add(touched);
+        }
+        const revision = last?.revision ?? baseRevision;
+        const result = {
+          document: path,
+          stepsApplied,
+          baseRevision,
+          revision,
+          nodes: [...touchedNodes],
+          undo: last?.undo ?? 0,
+          redo: last?.redo ?? 0,
+        };
+        return {
+          value: result,
+          text: stepsApplied === 0
+            ? `Nothing to ${action} on ${path} (rev ${revision}).`
+            : `${action.toUpperCase()} ${stepsApplied} step(s) on ${path}: rev ${baseRevision} -> ${revision}.`,
+        };
       }
       case "quote":
       case "invoke": {
-        const request = { node, ...(options.environment === undefined ? {} : { environment: options.environment }),
-          ...(options.endpoint === undefined ? {} : { endpoint: options.endpoint }) };
+        const request = {
+          node,
+          ...(options.environment === undefined ? {} : { environment: options.environment }),
+          ...(options.endpoint === undefined ? {} : { endpoint: options.endpoint }),
+        };
         if (action === "quote") {
           const receipt = await post<CanvasQuoteReceipt>("quote", request);
           return { value: receipt, text: formatCanvasQuoteText(receipt), failed: receipt.quoteId === undefined };
         }
-        const value = await post<CanvasInvokeReceipt>("invoke", { ...request,
+        const value = await post<CanvasInvokeReceipt>("invocations", {
+          ...request,
           ...(options.expectedRevision === undefined ? {} : { expectedRevision: options.expectedRevision }),
           ...(options.expectedQuote === undefined ? {} : { expectedQuote: options.expectedQuote }),
-          ...(options.invocation === undefined ? {} : { invocation: options.invocation }) });
-        return { value, text: `${value.address.environment}/${value.address.invocation} · ${value.admission}${"issue" in value ? "\n" + value.issue : ""}`,
-          failed: value.admission !== "accepted" };
+          ...(options.invocation === undefined ? {} : { invocation: options.invocation }),
+        });
+        return {
+          value,
+          text: `${value.address.environment}/${value.address.invocation} · ${value.admission}${"issue" in value ? "\n" + value.issue : ""}`,
+          failed: value.admission !== "accepted",
+        };
       }
       case "wait": {
         const address = options.invocation === undefined ? undefined : parseAddressOption(options.invocation, options.environment);
-        const value = await post<CanvasWaitReceipt>("wait", {
+        const value = await post<CanvasWaitReceipt>("invocations/wait", {
           node,
           ...(address === undefined ? {} : { address }),
         });
@@ -158,14 +229,16 @@ export async function canvasCommand(
           }
           address = current.address;
         }
-        const value = await post<unknown>("cancel", { node, address });
+        const value = await post<unknown>("invocations/cancel", { node, address });
         return { value, text: `Cancelled ${address.environment}/${address.invocation}` };
       }
       case "adopt": {
         if (options.input !== undefined) {
           const body = await readJsonInput(options.input);
-          if (body === null || typeof body !== "object" || Array.isArray(body)) throw new CliUsageError("Adoption input must contain selection and target.");
-          const value = await post<CanvasAdoptionReceipt>("adopt", { ...body, node });
+          if (body === null || typeof body !== "object" || Array.isArray(body)) {
+            throw new CliUsageError("Adoption input must contain selection and target.");
+          }
+          const value = await post<CanvasAdoptionReceipt>("adoptions", { ...body, node });
           return { value, text: value.reference.path };
         }
         const board = await post<CanvasObservation>("observe", { kind: "board" });
@@ -178,7 +251,7 @@ export async function canvasCommand(
               : `Node ${node} has no selected output to adopt (run \`hypit canvas invoke\` + \`wait\` or pass --input).`,
           );
         }
-        const value = await post<CanvasAdoptionReceipt>("adopt", {
+        const value = await post<CanvasAdoptionReceipt>("adoptions", {
           node,
           selection: { address: current.address, output: current.output, resource: current.resource },
           target: {
@@ -193,6 +266,12 @@ export async function canvasCommand(
       default: throw new CliUsageError("Unknown Canvas command.");
     }
   } finally {
-    await host.closeProject(project.handle);
+    try {
+      if (session !== undefined) {
+        await host.request(`/api/application/sessions/${encodeURIComponent(session.handle)}`, { method: "DELETE" });
+      }
+    } finally {
+      await host.closeProject(project.handle);
+    }
   }
 }

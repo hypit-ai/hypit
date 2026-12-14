@@ -17,12 +17,9 @@ import type {
   PictureVideoExecutor,
 } from "@hypit/picture-program/video";
 import { resolveMediaAudioStream, type PreviewWireBlock } from "@hypit/media";
-import { classifyProductionAssetFile, type NodeProjectAssetService } from "@hypit/media/asset/service/node";
-import type { MediaAssetReference } from "@hypit/media/asset";
-import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit, ProjectMediaCatalog, ProjectMediaCatalogEntry } from "@hypit/media/asset/service";
+import type { ProjectMediaCatalog, ProjectMediaCatalogEntry } from "@hypit/media/asset/service";
 import {
   assertLocalAudioMediaReadExecutable,
-  mediaTypeFromFile,
   type LocalMediaToolchainOptions,
 } from "@hypit/render-local/media";
 import {
@@ -242,8 +239,7 @@ export type OpenNleStudioProductSessionOptions = {
   readonly autoSave?: false | { readonly delayMs: number };
   readonly frameExecutor?: PictureFrameExecutor;
   readonly mediaTools?: LocalMediaToolchainOptions;
-  readonly mediaImport?: NleStudioMediaImportPort;
-  readonly assertMediaUnused?: AssertMediaUnused;
+  readonly removeAssets?: boolean;
   readonly delivery?: NleDeliveryService;
   /** True only when the session exclusively owns the delivery service lifetime (default false for shared project delivery). */
   readonly ownsDelivery?: boolean;
@@ -257,18 +253,6 @@ export type OpenNleStudioProductSessionOptions = {
 export type NleStudioProductInput = {
   readonly document: string;
 };
-
-export type NleStudioMediaImportRequest = {
-  readonly sourcePath: string;
-  readonly sourceName: string;
-  readonly folder?: string;
-};
-
-export type NleStudioMediaImportPort = {
-  adopt(request: NleStudioMediaImportRequest): Promise<{ readonly reference: { readonly path: string } }>;
-};
-
-type AssertMediaUnused = (project: ProjectHost, asset: MediaAssetReference) => Promise<void>;
 
 export const nleStudioProduct = "hypit.nle-studio";
 
@@ -359,8 +343,7 @@ export class NleStudioProductSession {
   readonly #renderedAudio: RenderedAudioPreviews | undefined;
   readonly programme: NleStudioProgramme | undefined;
   readonly #localAudio: boolean;
-  readonly #mediaImport: NleStudioMediaImportPort | undefined;
-  readonly #assertMediaUnused: AssertMediaUnused | undefined;
+  readonly #removeAssets: boolean;
   readonly #delivery: NleDeliveryService | undefined;
   readonly #ownsDelivery: boolean;
   readonly #mediaResources = new Map<string, Promise<ProjectHostResource>>();
@@ -408,8 +391,7 @@ export class NleStudioProductSession {
     autoSave: OpenNleStudioProductSessionOptions["autoSave"];
     frameExecutor: PictureFrameExecutor | undefined;
     mediaTools: LocalMediaToolchainOptions | undefined;
-    mediaImport: NleStudioMediaImportPort | undefined;
-    assertMediaUnused: AssertMediaUnused | undefined;
+    removeAssets: boolean;
     delivery: NleDeliveryService | undefined;
     ownsDelivery: boolean;
     segmentStore: PictureRenderSegmentStore | undefined;
@@ -451,8 +433,7 @@ export class NleStudioProductSession {
     if (value.mediaTools !== undefined) {
       this.#renderedAudio = new RenderedAudioPreviews(value.project, value.projectDocument, value.mediaTools);
     }
-    this.#mediaImport = value.mediaImport;
-    this.#assertMediaUnused = value.assertMediaUnused;
+    this.#removeAssets = value.removeAssets;
     this.#delivery = value.delivery;
     this.#ownsDelivery = value.ownsDelivery;
     this.#unsubscribeDeliveryCapabilities = this.#delivery?.subscribeCapabilities?.(() => {
@@ -545,8 +526,7 @@ export class NleStudioProductSession {
         autoSave: options.autoSave,
         frameExecutor: options.frameExecutor,
         mediaTools: options.mediaTools,
-        mediaImport: options.mediaImport,
-        assertMediaUnused: options.assertMediaUnused,
+        removeAssets: options.removeAssets === true,
         delivery: options.delivery,
         ownsDelivery: options.ownsDelivery === true,
         segmentStore: options.segmentStore,
@@ -783,7 +763,7 @@ export class NleStudioProductSession {
     return {
       generation: catalog.generation,
       derivedViews: this.#project.assets.views !== undefined,
-      removeAssets: this.#assertMediaUnused !== undefined,
+      removeAssets: this.#removeAssets,
       entries: await Promise.all(catalog.entries.map(async (entry) => {
         const name = entry.state === "invalid" ? mediaName(entry.reference.path) : entry.displayName;
         if (entry.state === "invalid") {
@@ -1845,37 +1825,6 @@ export class NleStudioProductSession {
       invalidated: [...invalidated],
       ...(result === undefined ? {} : { result }),
     };
-  }
-
-  async importMediaFile(request: NleStudioMediaImportRequest): Promise<NleStudioOperationReceipt> {
-    this.#assertOpen();
-    if (this.#mediaImport === undefined) {
-      throw new Error("NLE Studio has no Project Media import port.");
-    }
-    const adopted = await this.#mediaImport.adopt(request);
-    return this.#observationReceipt("media.import", ["media", "media-library"], { media: adopted.reference.path });
-  }
-
-  async editMediaLibrary(request: ProjectMediaLibraryEdit): Promise<NleStudioOperationReceipt> {
-    this.#assertOpen();
-    await this.#project.assets.editLibrary(request);
-    return this.#observationReceipt(request.kind, ["media-library"]);
-  }
-
-  async editMediaAsset(request: ProjectMediaAssetEdit): Promise<NleStudioOperationReceipt> {
-    this.#assertOpen();
-    await this.#project.assets.editAsset(request, async asset => {
-      if (this.#assertMediaUnused === undefined) throw new Error(nleSessionMessage(this.#lastLocale, "mediaDeleteNeedsCheck"));
-      await this.#assertMediaUnused(this.#project, asset);
-    });
-    return this.#observationReceipt(
-      request.kind,
-      request.kind === "asset.remove"
-        ? ["media", "media-library"]
-        : request.kind === "asset.reinterpret"
-          ? ["media", "timeline", "canvas", "inspector", "preview"]
-          : ["media", "timeline", "canvas", "inspector"],
-    );
   }
 
   draft(request: NleDraftRequest): NleStudioDraftResponse {
@@ -3819,6 +3768,15 @@ export class NleStudioProductSession {
           ...(operation.colorSpace === undefined ? {} : { colorSpace: operation.colorSpace }),
         }], { composition: targetComp.id });
       }
+      case "composition.move": {
+        const targetComp = project.compositions.find(entry => entry.id === operation.target);
+        if (targetComp === undefined) throw new Error(`Unknown NLE Composition ${operation.target}.`);
+        return commit(operation.kind, [{
+          kind: "composition.move",
+          id: targetComp.id,
+          ...(operation.before === undefined ? {} : { before: operation.before }),
+        }], { composition: targetComp.id });
+      }
       case "rig-item.create": {
         const rig = composition.picture.rigs?.find(candidate => candidate.id === operation.rig);
         if (rig === undefined) {
@@ -5405,7 +5363,7 @@ export type NleStudioProductProviderOptions = {
   readonly onPicturePreviewWrite?: () => void;
   readonly initialPreviewTier?: () => NleStudioPreviewTier;
   readonly mediaTools?: LocalMediaToolchainOptions;
-  readonly assertMediaUnused?: AssertMediaUnused;
+  readonly removeAssets?: boolean;
 };
 
 /** Compose the Product Provider with its optional preview, delivery and local-media dependencies. */
@@ -5426,21 +5384,6 @@ export function createNleStudioProductProvider(
     ],
     async open(project, value) {
       const selected = productInput(value);
-      const media = project.assets as Partial<NodeProjectAssetService>;
-      const mediaImport: NleStudioMediaImportPort | undefined = typeof media.adopt !== "function" ? undefined : {
-        async adopt(request) {
-          if (classifyProductionAssetFile(request.sourceName) !== undefined && typeof media.adoptAsset === "function") {
-            const result = await media.adoptAsset({
-              sourcePath: request.sourcePath,
-              sourceName: request.sourceName,
-              ...(request.folder === undefined ? {} : { folder: request.folder }),
-            });
-            return { reference: result.reference };
-          }
-          const result = await media.adopt!({ ...request, mediaType: mediaTypeFromFile(request.sourceName) });
-          return { reference: result.reference };
-        },
-      };
       const picturePreviewCacheDir = options.picturePreviewCacheDir?.(project);
       const initialPreviewTier = options.initialPreviewTier?.();
       const delivery = options.deliveryExecutor === undefined ? undefined
@@ -5450,8 +5393,7 @@ export function createNleStudioProductProvider(
         document: selected.document,
         ...(options.frameExecutor === undefined ? {} : { frameExecutor: options.frameExecutor }),
         mediaTools: options.mediaTools ?? {},
-        ...(mediaImport === undefined ? {} : { mediaImport }),
-        ...(options.assertMediaUnused === undefined ? {} : { assertMediaUnused: options.assertMediaUnused }),
+        ...(options.removeAssets === true ? { removeAssets: true } : {}),
         ...(delivery === undefined ? {} : { delivery, ownsDelivery: false }),
         ...(options.segmentStore === undefined ? {} : { segmentStore: options.segmentStore }),
         ...(options.prerender === undefined ? {} : { prerender: options.prerender }),
