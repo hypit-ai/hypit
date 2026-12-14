@@ -136,6 +136,23 @@ export function summarizeMarks(marks: readonly FeedbackMark[] | undefined): Mark
   return { path, box, arrow, text, total: marks.length };
 }
 
+export const REVIEW_COMMENT_RESOLVE_COMMAND = "hypit comments resolve <comment-id>";
+
+function formatCliArg(value: string): string {
+  return /^[A-Za-z0-9._/@:+-]+$/.test(value) ? value : JSON.stringify(value);
+}
+
+/** Build the official `hypit comments list` CLI command scoped to the active document & composition. */
+export function buildReviewCommentsListCommand(document: string, composition: string): string {
+  const args = ["hypit", "comments", "list", "--status", "open"];
+  const doc = document.trim();
+  const comp = composition.trim();
+  if (doc.length > 0) args.push("--document", formatCliArg(doc));
+  if (comp.length > 0) args.push("--composition", formatCliArg(comp));
+  args.push("--json");
+  return args.join(" ");
+}
+
 /** Resolve primary preview label for a comment, falling back to canvas text marks when body is blank. */
 export function commentPreviewText(
   comment: FeedbackComment,

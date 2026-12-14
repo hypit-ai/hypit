@@ -503,7 +503,7 @@ const ko: NleMessages = {
   "review.title": "댓글",
   "review.openBadge": "미해결 {count}",
   "review.copyPrompt": "프롬프트 복사",
-  "review.agentPrompt": "댓글 목록 파일 {path}을(를) 읽고 컴포지션 \"{composition}\"의 미해결(resolved: false) 댓글과 화면 주석을 모두 처리해 주세요. 각 항목을 완료한 뒤 {path}에서 해당 댓글의 \"resolved\" 값을 true로 변경해 체크 표시해 주세요.",
+  "review.agentPrompt": "`{listCommand}`를 실행해 컴포지션 \"{composition}\"의 미해결 댓글과 화면 주석을 모두 조회하고 차례대로 처리해 주세요. 각 항목을 완료한 뒤 `{resolveCommand}`를 실행해 해결됨으로 표시해 주세요.",
   "review.copied": "복사됨",
   "review.filter.all": "전체",
   "review.filter.open": "미해결",

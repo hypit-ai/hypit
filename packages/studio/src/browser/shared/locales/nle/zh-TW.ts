@@ -503,7 +503,7 @@ const zhTW: NleMessages = {
   "review.title": "評論",
   "review.openBadge": "{count} 待處理",
   "review.copyPrompt": "複製提示詞",
-  "review.agentPrompt": "請讀取評論清單檔案 {path}，處理合成「{composition}」中所有未解決（resolved: false）的評論與對應畫面標註；每完成一項修改後，請在該檔案中將對應評論的 resolved 欄位改為 true（打勾標記為已解決）。",
+  "review.agentPrompt": "請執行 `{listCommand}` 取得合成「{composition}」中所有未解決的評論與畫面標註，逐項完成修改；每完成一項後，執行 `{resolveCommand}` 將對應評論標記為已解決。",
   "review.copied": "已複製",
   "review.filter.all": "全部",
   "review.filter.open": "待處理",

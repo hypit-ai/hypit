@@ -3,7 +3,7 @@ import type { NleStudioDraftResponse } from "./protocol.js";
 import { mediaFileLabel } from "./media-label.js";
 import { openNodeFeedback } from "@hypit/project/comments/node";
 import { randomUUID } from "node:crypto";
-import { join, posix, relative, sep } from "node:path";
+import { posix, relative, sep } from "node:path";
 import type { ApplicationProductProvider } from "@hypit/application";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlVideoExecutor } from "@hypit/picture-program/video";
@@ -80,13 +80,12 @@ import {
   type NleEditingSurfaceCommand,
   type NleEditingSurfaceReceipt,
 } from "../surface/index.js";
-import {
-  projectCommentsFile,
-  type ProjectDocumentLease,
-  type ProjectHost,
-  type ProjectHostContext,
-  type ProjectHostResource,
-  type ProjectHostResourceResolution,
+import type {
+  ProjectDocumentLease,
+  ProjectHost,
+  ProjectHostContext,
+  ProjectHostResource,
+  ProjectHostResourceResolution,
 } from "@hypit/project";
 import { importNodeProjectFont, observeNodeProjectFonts } from "@hypit/project/node";
 import { captureStudioClipboard, planStudioPaste, type StudioClipboard } from "./clipboard.js";
@@ -1345,7 +1344,6 @@ export class NleStudioProductSession {
       name: project.name,
       rootComposition: project.rootComposition,
       document: this.#projectDocument,
-      commentsFile: join(this.#project.boundary.root, projectCommentsFile),
       usedMedia: [...new Set(paths)],
     };
   }

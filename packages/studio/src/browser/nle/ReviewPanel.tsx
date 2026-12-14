@@ -22,6 +22,8 @@ import { request } from "./api.js";
 import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import {
+  REVIEW_COMMENT_RESOLVE_COMMAND,
+  buildReviewCommentsListCommand,
   commentPreviewText,
   resolveMarkColor,
   reviewTimecode,
@@ -221,7 +223,7 @@ export function useReviewComments(composition: string | undefined) {
 
 export function ReviewPanel({
   review,
-  commentsFile,
+  document,
   composition,
   indexedComments,
   visibleComments,
@@ -253,7 +255,7 @@ export function ReviewPanel({
   onCancelEdit,
 }: {
   readonly review: ReturnType<typeof useReviewComments>;
-  readonly commentsFile: string;
+  readonly document: string;
   readonly composition: string;
   readonly indexedComments: readonly IndexedReviewComment[];
   readonly visibleComments: readonly IndexedReviewComment[];
@@ -339,7 +341,11 @@ export function ReviewPanel({
 
   const handleCopyPrompt = () => {
     if (openCount === 0) return;
-    const text = t("review.agentPrompt", { path: commentsFile, composition });
+    const text = t("review.agentPrompt", {
+      listCommand: buildReviewCommentsListCommand(document, composition),
+      resolveCommand: REVIEW_COMMENT_RESOLVE_COMMAND,
+      composition,
+    });
     void navigator.clipboard?.writeText(text).then(() => {
       setCopied(true);
       if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current);
