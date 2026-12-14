@@ -1,6 +1,6 @@
 import { Popover } from "@base-ui/react/popover";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronsLeft, ChevronsRight, ExternalLink, FolderKanban, LogIn, Moon, RefreshCw, Settings, Sun, User } from "lucide-react";
+import { ChevronsLeft, ChevronsRight, Clapperboard, ExternalLink, FolderKanban, LogIn, Moon, RefreshCw, Settings, Sun, User } from "lucide-react";
 import {
   cancelAccountLogin,
   completeAccountLogin,
@@ -20,6 +20,8 @@ import { useI18n, type StudioMessageKey } from "./shared/i18n.js";
 import { LanguageMenu } from "./shared/LanguageMenu.js";
 import { Notice } from "./shared/Notice.js";
 
+export const STUDIO_SHOWCASE_HREF = "/new-tab?page=hypit";
+
 export type TopbarHomeProps = {
   readonly tabs: readonly DiscoverTab[];
   readonly activeTab: string | null;
@@ -36,6 +38,7 @@ export type TopbarWorkspaceProps = {
 
 export type TopbarProps = {
   readonly surface: "home" | "projects" | "workspace" | "settings";
+  readonly showcase?: boolean;
   readonly variant?: "floating" | "solid";
   readonly themeSetting: ApplicationTheme;
   readonly capabilities: ApplicationCapabilities;
@@ -160,7 +163,9 @@ function accountSummary(
 }
 
 export function Topbar(props: TopbarProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const homeHref = props.showcase ? STUDIO_SHOWCASE_HREF : "/new-tab";
+  const showcaseLabel = locale === "zh-CN" ? "Hypit 作品展示" : "Hypit Showcase";
   const summary = accountSummary(props.account, t);
   const pendingLogin = props.account.pendingLogin;
   const variant = props.variant ?? "solid";
@@ -327,7 +332,7 @@ export function Topbar(props: TopbarProps) {
         <div className="studio-topbar-left">
           <a
             className="studio-brand-link"
-            href="/new-tab"
+            href={homeHref}
             aria-label={t("nav.home")}
             title={t("nav.home")}
             onClick={(event) => {
@@ -338,7 +343,7 @@ export function Topbar(props: TopbarProps) {
               } else if (props.surface === "home" && props.home) {
                 props.home.onSelectTab(null);
               } else {
-                props.onNavigate("/new-tab");
+                props.onNavigate(homeHref);
               }
             }}
           >
@@ -425,6 +430,21 @@ export function Topbar(props: TopbarProps) {
 
         <div className="studio-topbar-right">
           <div className="studio-topbar-icons">
+            {!props.showcase && (props.surface === "home" || props.onHomeClick !== undefined) && (
+              <a
+                href={STUDIO_SHOWCASE_HREF}
+                className="studio-chrome-btn"
+                aria-label={showcaseLabel}
+                title={showcaseLabel}
+                onClick={(event) => {
+                  if (!shouldInterceptLinkClick(event)) return;
+                  event.preventDefault();
+                  props.onNavigate(STUDIO_SHOWCASE_HREF);
+                }}
+              >
+                <Clapperboard size={16} strokeWidth={1.75} aria-hidden="true" />
+              </a>
+            )}
             {props.surface !== "workspace" && COMMUNITY_LINKS.map(({ label, href, Icon }) => (
               <a
                 key={label}

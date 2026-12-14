@@ -1,8 +1,9 @@
-import { useState, type MouseEvent } from "react";
+import { useRef, useState, type MouseEvent } from "react";
 import { Menu } from "@base-ui/react/menu";
-import { FolderMinus, MoreHorizontal, Pin, Trash2 } from "lucide-react";
+import { ArrowUpRight, FolderMinus, MoreHorizontal, Pencil, Pin, Trash2 } from "lucide-react";
 import { shouldInterceptLinkClick, type RegisteredProject } from "../api.js";
 import type { I18nContextValue, SupportedLocale } from "./i18n.js";
+import { RenameInput } from "./RenameInput.js";
 
 function formatRelativeTime(
   iso: string | undefined,
@@ -35,6 +36,7 @@ export type ProjectCardProps = {
   readonly locale: SupportedLocale;
   readonly t: I18nContextValue["t"];
   readonly onOpen: () => void;
+  readonly onRename: (name: string) => Promise<void>;
   readonly onTogglePin: () => void;
   readonly onDelete: () => void;
   readonly onRemove: () => void;
@@ -50,15 +52,31 @@ export function ProjectCard({
   locale,
   t,
   onOpen,
+  onRename,
   onTogglePin,
   onDelete,
   onRemove,
 }: ProjectCardProps) {
   const [coverFailed, setCoverFailed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameBusy, setRenameBusy] = useState(false);
+  const renameRequested = useRef(false);
   const projectHref = `/projects/${encodeURIComponent(project.id)}/timeline`;
   const pinLabel = project.pinned ? t("home.project.unpin") : t("home.project.pin");
   const canTrashManaged = project.managed && project.exists;
+
+  const commitRename = async (value: string) => {
+    setRenaming(false);
+    const name = value.trim();
+    if (!name || name === project.name) return;
+    setRenameBusy(true);
+    try {
+      await onRename(name);
+    } finally {
+      setRenameBusy(false);
+    }
+  };
 
   const handleLinkClick = (event: MouseEvent<HTMLAnchorElement>) => {
     if (!project.exists) {
@@ -69,6 +87,29 @@ export function ProjectCard({
     event.preventDefault();
     onOpen();
   };
+
+  const details = (
+    <>
+      <span className="project-card-title-row">
+        {renaming ? (
+          <RenameInput
+            value={project.name}
+            label={t("nav.renameProject")}
+            onCommit={(name) => void commitRename(name)}
+            onCancel={() => setRenaming(false)}
+          />
+        ) : (
+          <span className="project-card-name">{project.name}</span>
+        )}
+        {project.pinned && (
+          <Pin className="project-card-pin-mark" size={11} strokeWidth={2} aria-hidden="true" />
+        )}
+      </span>
+      <span className={`project-card-meta${!project.exists ? " is-missing" : ""}`}>
+        {!project.exists ? t("home.project.directoryMissing") : formatRelativeTime(project.lastOpenedAt, locale, t)}
+      </span>
+    </>
+  );
 
   return (
     <article
@@ -102,26 +143,29 @@ export function ProjectCard({
       </a>
 
       <div className="project-card-foot">
-        <a
-          href={project.exists ? projectHref : undefined}
-          className="project-card-info"
-          aria-disabled={!project.exists || undefined}
-          onClick={handleLinkClick}
-        >
-          <span className="project-card-title-row">
-            <span className="project-card-name">{project.name}</span>
-            {project.pinned && (
-              <Pin className="project-card-pin-mark" size={11} strokeWidth={2} aria-hidden="true" />
-            )}
-          </span>
-          <span className={`project-card-meta${!project.exists ? " is-missing" : ""}`}>
-            {!project.exists
-              ? t("home.project.directoryMissing")
-              : formatRelativeTime(project.lastOpenedAt, locale, t)}
-          </span>
-        </a>
+        {renaming ? (
+          <div className="project-card-info is-renaming">{details}</div>
+        ) : (
+          <a
+            href={project.exists ? projectHref : undefined}
+            className="project-card-info"
+            aria-disabled={!project.exists || undefined}
+            onClick={handleLinkClick}
+          >
+            {details}
+          </a>
+        )}
 
-        <Menu.Root modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
+        <Menu.Root
+          modal={false}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          onOpenChangeComplete={(open) => {
+            if (open || !renameRequested.current) return;
+            renameRequested.current = false;
+            setRenaming(true);
+          }}
+        >
           <Menu.Trigger
             className="project-card-menu-btn"
             aria-label={project.name}
@@ -131,6 +175,18 @@ export function ProjectCard({
           <Menu.Portal>
             <Menu.Positioner className="dropdown-positioner" sideOffset={4} align="end">
               <Menu.Popup className="dropdown-content dropdown-menu project-card-menu">
+                <Menu.Item className="dropdown-item" disabled={!project.exists} onClick={onOpen}>
+                  <ArrowUpRight size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{t("projects.card.open")}</span>
+                </Menu.Item>
+                <Menu.Item
+                  className="dropdown-item"
+                  disabled={!project.exists || renameBusy}
+                  onClick={() => { renameRequested.current = true; }}
+                >
+                  <Pencil size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>{t("nav.renameProject")}</span>
+                </Menu.Item>
                 <Menu.Item className="dropdown-item" onClick={onTogglePin}>
                   <Pin size={13} strokeWidth={1.75} aria-hidden="true" />
                   <span>{pinLabel}</span>

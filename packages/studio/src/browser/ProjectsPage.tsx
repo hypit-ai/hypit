@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { ChevronDown, FolderOpen, LayoutGrid, List, Plus, Search, Trash2, X } from "lucide-react";
 import {
@@ -7,6 +7,7 @@ import {
   patchProjectMeta,
   registerProject,
   removeProjectFromRegistry,
+  renameProjectManifest,
   trashProject,
   type ApplicationProjection,
   type ApplicationTheme,
@@ -189,15 +190,17 @@ export function ProjectsPage(props: ProjectsPageProps) {
                         ["all", t("projects.sort.all")],
                         ["recent", t("projects.sort.recent")],
                         ["name", t("projects.sort.name")],
-                      ] as const).map(([id, label]) => (
-                        <Menu.Item
-                          key={id}
-                          className="dropdown-item"
-                          data-selected={sort === id ? "true" : undefined}
-                          onClick={() => setSort(id)}
-                        >
-                          <span>{label}</span>
-                        </Menu.Item>
+                      ] as const).map(([id, label], index) => (
+                        <Fragment key={id}>
+                          {index > 0 && <Menu.Separator className="dropdown-separator" />}
+                          <Menu.Item
+                            className="dropdown-item"
+                            data-selected={sort === id ? "true" : undefined}
+                            onClick={() => setSort(id)}
+                          >
+                            <span>{label}</span>
+                          </Menu.Item>
+                        </Fragment>
                       ))}
                     </Menu.Popup>
                   </Menu.Positioner>
@@ -259,7 +262,14 @@ export function ProjectsPage(props: ProjectsPageProps) {
             </div>
           ) : (
             <div className={`projects-grid${view === "list" ? " is-list" : ""}`}>
-              {trimmedQuery.length === 0 && (
+              {view === "list" && visibleProjects.length > 0 && (
+                <div className="projects-list-head">
+                  <span>{t("projects.list.preview")}</span>
+                  <span>{t("projects.sort.name")}</span>
+                  <span>{t("projects.list.lastOpened")}</span>
+                </div>
+              )}
+              {trimmedQuery.length === 0 && (view === "grid" || visibleProjects.length === 0) && (
                 <button
                   type="button"
                   className="project-new-card"
@@ -279,6 +289,15 @@ export function ProjectsPage(props: ProjectsPageProps) {
                   locale={locale}
                   t={t}
                   onOpen={() => openProjectWorkspace(project.id, "timeline")}
+                  onRename={async (name) => {
+                    setProjectError(undefined);
+                    try {
+                      await renameProjectManifest(project.id, name);
+                      await props.onRefresh();
+                    } catch (error) {
+                      setProjectError(error instanceof Error ? error.message : String(error));
+                    }
+                  }}
                   onTogglePin={() => {
                     void patchProjectMeta(project.id, { pinned: !project.pinned })
                       .then(() => props.onRefresh())

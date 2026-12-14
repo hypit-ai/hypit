@@ -869,6 +869,7 @@ textarea,
   cursor: pointer;
 }
 .project-card-info[aria-disabled="true"] { cursor: default; }
+.project-card-info.is-renaming { cursor: text; }
 
 .project-card-title-row {
   display: flex;
@@ -885,6 +886,14 @@ textarea,
   font-weight: 560;
   line-height: 1.35;
   color: var(--studio-text);
+}
+.project-card-rename {
+  width: 100%;
+  padding: 0 0 3px;
+  border: 0;
+  border-radius: 0;
+  font-family: inherit;
+  background: linear-gradient(var(--studio-accent), var(--studio-accent)) left bottom / 50% 1px no-repeat;
 }
 .project-card-pin-mark {
   flex: none;
@@ -937,20 +946,25 @@ textarea,
   min-width: 156px;
 }
 
-/* List view reuses the same card as a sleek compact 16:9 horizontal row. */
+/* The list shares the card actions and lines up each thumbnail with its column heading. */
 .projects-grid.is-list {
+  --projects-list-columns: clamp(56px, 12cqw, 116px) minmax(0, 1fr) clamp(72px, 18cqw, 160px) 26px;
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
+.projects-list-head,
 .projects-grid.is-list .project-card {
-  flex-direction: row;
+  display: grid;
+  grid-template-columns: var(--projects-list-columns);
   align-items: center;
-  padding: 6px 8px 6px 6px;
+  padding: 8px 10px;
   gap: 12px;
 }
-.projects-grid.is-list .project-card-cover-link {
-  width: 76px;
-  flex: none;
+.projects-list-head {
+  border: 1px solid transparent;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+  color: var(--studio-text-2);
 }
 .projects-grid.is-list .project-card-media {
   border-radius: 6px;
@@ -962,14 +976,19 @@ textarea,
   height: 14px;
 }
 .projects-grid.is-list .project-card-foot {
-  flex: 1;
+  display: grid;
+  grid-column: span 3;
+  grid-template-columns: subgrid;
+  gap: normal;
   padding: 0;
 }
 .projects-grid.is-list .project-card-info {
-  flex-direction: row;
+  display: grid;
+  grid-column: span 2;
+  grid-template-columns: subgrid;
+  gap: normal;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  font-family: var(--font-mono);
 }
 .projects-grid.is-list .project-new-card {
   flex-direction: row;
