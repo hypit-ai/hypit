@@ -29,6 +29,7 @@ describe("Global single-owner previewQuality preference", () => {
         defaultProjectsDir: join(dir, "projects"),
       });
       assert.equal(store1.settings().previewQuality, "auto");
+      assert.equal(store1.settings().previewTransport, "realtime");
 
       const host1 = openApplicationHost({
         projects: {
@@ -37,8 +38,9 @@ describe("Global single-owner previewQuality preference", () => {
         },
         state: store1,
       });
-      const updated = await host1.updateSettings({ previewQuality: "quarter" });
+      const updated = await host1.updateSettings({ previewQuality: "quarter", previewTransport: "render-locked" });
       assert.equal(updated.previewQuality, "quarter");
+      assert.equal(updated.previewTransport, "render-locked");
       await host1.close();
 
       const store2 = openNodeApplicationStateStore({
@@ -46,6 +48,7 @@ describe("Global single-owner previewQuality preference", () => {
         defaultProjectsDir: join(dir, "projects"),
       });
       assert.equal(store2.settings().previewQuality, "quarter");
+      assert.equal(store2.settings().previewTransport, "render-locked");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -176,10 +179,15 @@ describe("Global single-owner previewQuality preference", () => {
     }
   });
 
-  it("removes per-tab localStorage preview-tier and syncedInitialTier bounce workaround from Studio.tsx", async () => {
+  it("removes per-tab localStorage preview settings and reporter TTL workaround from Studio.tsx and preview-quality.ts", async () => {
     const studioSrc = await readFile(join(import.meta.dirname, "../../studio/src/browser/nle/Studio.tsx"), "utf8");
+    const qualitySrc = await readFile(join(import.meta.dirname, "../../studio/src/browser/nle/preview-quality.ts"), "utf8");
     assert.equal(studioSrc.includes("hypit:nle:preview-tier"), false);
+    assert.equal(studioSrc.includes("hypit:nle:preview-transport"), false);
     assert.equal(studioSrc.includes("syncedInitialTier"), false);
     assert.equal(studioSrc.includes("previewQuality"), true);
+    assert.equal(studioSrc.includes("previewTransport"), true);
+    assert.equal(qualitySrc.includes("localStorage"), false);
+    assert.equal(qualitySrc.includes("navigator.locks"), true);
   });
 });

@@ -98,6 +98,9 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     || raw?.previewQuality === "quarter"
     ? raw.previewQuality
     : defaults.previewQuality;
+  const previewTransport = raw?.previewTransport === "realtime" || raw?.previewTransport === "render-locked"
+    ? raw.previewTransport
+    : defaults.previewTransport;
   const registryUrl = typeof raw?.registryUrl === "string" && raw.registryUrl.trim().length > 0
     ? raw.registryUrl.trim()
     : undefined;
@@ -108,6 +111,7 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     locale,
     idlePrerender,
     previewQuality,
+    previewTransport,
     ...(registryUrl === undefined ? {} : { registryUrl }),
   };
 }
@@ -142,6 +146,7 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
     locale: "system",
     idlePrerender: true,
     previewQuality: "auto",
+    previewTransport: "realtime",
   };
 
   const rawSettings = readJsonSync<SettingsFile>(settingsPath);

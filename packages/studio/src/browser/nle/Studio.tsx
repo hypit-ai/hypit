@@ -136,14 +136,6 @@ function readTimelineShare(): number {
   return .44;
 }
 
-const previewTransportKey = "hypit:nle:preview-transport";
-function readPreviewTransport(): ProgrammePlaybackMode {
-  try {
-    return localStorage.getItem(previewTransportKey) === "render-locked" ? "render-locked" : "realtime";
-  } catch { /* Preference can remain session-local. */ }
-  return "realtime";
-}
-
 const inspectorRoleKeys = {
   picture: "role.picture", audio: "role.audio", component: "role.component",
   text: "role.text", subtitle: "role.subtitle", sticker: "role.sticker", shape: "role.shape",
@@ -386,7 +378,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   const [muted, setMuted] = useState(false);
   const [previewPreference, setPreviewPreferenceState] = useState<NleStudioPreviewPreference>("auto");
   const [previewTier, setPreviewTierState] = useState<NleStudioPreviewTier>("full");
-  const [previewTransport, setPreviewTransportState] = useState<ProgrammePlaybackMode>(readPreviewTransport);
+  const [previewTransport, setPreviewTransportState] = useState<ProgrammePlaybackMode>("realtime");
   const [previewPrerender, setPreviewPrerenderState] = useState<boolean>(true);
   const [playbackProgress, setPlaybackProgress] = useState<{ readonly sent: number; readonly shown: number }>();
   const [binTab, setBinTab] = useState<BinTab>("assets");
@@ -463,7 +455,9 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   }, [reportPreview]);
   const changePreviewTransport = useCallback((mode: ProgrammePlaybackMode) => {
     setPreviewTransportState(mode);
-    try { localStorage.setItem(previewTransportKey, mode); } catch { /* Preference can remain session-local. */ }
+    void updateSettings({ previewTransport: mode })
+      .then(updated => setPreviewTransportState(updated.previewTransport))
+      .catch(() => undefined);
   }, []);
   const changePreviewPrerender = useCallback((enabled: boolean) => {
     setPreviewPrerenderState(enabled);
@@ -478,6 +472,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
         .then(app => {
           if (!active) return;
           setPreviewPrerenderState(app.settings.idlePrerender);
+          setPreviewTransportState(app.settings.previewTransport);
           const quality = app.settings.previewQuality;
           setPreviewPreferenceState(quality);
           if (quality !== "auto" && previewTierRef.current !== quality) {
@@ -517,6 +512,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
     playing,
     tier: previewTier,
     fps: editRate === undefined ? 0 : editRate.numerator / editRate.denominator,
+    sessionKey: resolveStudioUrl("api/preview/tier"),
     onTier: adoptPreviewTier,
   });
   const stopPlayback = useCallback(() => {

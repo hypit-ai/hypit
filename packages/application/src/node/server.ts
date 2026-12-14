@@ -744,6 +744,8 @@ export class NodeApplicationServer {
         ...(typeof body.idlePrerender === "boolean" ? { idlePrerender: body.idlePrerender } : {}),
         ...(body.previewQuality === "auto" || body.previewQuality === "full" || body.previewQuality === "half" || body.previewQuality === "quarter"
           ? { previewQuality: body.previewQuality } : {}),
+        ...(body.previewTransport === "realtime" || body.previewTransport === "render-locked"
+          ? { previewTransport: body.previewTransport } : {}),
         ...(typeof body.registryUrl === "string" ? { registryUrl: body.registryUrl } : {}),
       });
       sendJson(response, 200, updated);
