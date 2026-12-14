@@ -282,9 +282,13 @@ fn linearToSrgbPack(c: vec3<f32>) -> vec3<f32> {
   let alphaMode = i32(round(u.params.x));
   let encodeSrgb = u.params.y > 0.5;
   if (alphaMode == 3) {
-    // Vertical-stack Color+Alpha packing for hardware WebCodecs H.264 alpha subtree caching:
-    // top half [0, srcH): straight RGB (sRGB-encoded when root is linear) with opaque alpha=1;
-    // bottom half [srcH, 2*srcH): straight alpha grayscale (A, A, A, 1).
+    // Vertical-stack Color+Alpha packing for hardware WebCodecs 8-bit SDR H.264 alpha subtree caching:
+    // - Top half [0, srcH): straight RGB clamped to SDR [0, 1] (sRGB-transfer-encoded via linearToSrgbPack
+    //   when root is linear-srgb, inverted by srgbToLinearNorm in finishVideoNorm on decode), alpha=1.
+    //   Constraint: 8-bit SDR H.264 cannot preserve HDR (> 1.0), negative wide-gamut, or super-luminous
+    //   premultiplied (rgb > a) values; those clamp to [0, 1].
+    // - Bottom half [srcH, 2*srcH): raw linear alpha grayscale (A, A, A, 1) without sRGB transfer so
+    //   luma quantization is uniform across [0, 1] and reads back directly via aPx.g on decode.
     let srcH = max(1, i32(round(u.params.z)));
     let px = i32(in.pos.x);
     let py = i32(in.pos.y);

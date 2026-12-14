@@ -291,8 +291,6 @@ export function viewportCommands(camera: CanvasCameraStore) {
   };
 }
 
-export type ViewportCommands = ReturnType<typeof viewportCommands>;
-
 export const CanvasCameraContext = createContext<CanvasCameraStore | null>(null);
 
 export function useCanvasCamera(): CanvasCameraStore {

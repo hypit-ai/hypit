@@ -1684,8 +1684,6 @@
   color: var(--error);
   font-size: var(--font-size-caption);
 }
-.canvas-reference-sources { min-width: 188px; }
-.reference-positioner { z-index: 150; }
 
 /* Composer Footer: Primary Dropdown Row + Collapsible Extra Row + Credits-Only Quote + CTA */
 .generation-composer > footer {
@@ -2743,7 +2741,6 @@
     animation-duration: 0s !important;
     transition-duration: 0s !important;
   }
-  .graph-edge-pulse,
   .canvas-card-sheen,
   .history-run-sheen {
     display: none;

@@ -24,7 +24,6 @@ const zhTW: StudioMessages = {
   "theme.light": "淺色",
   "theme.dark": "深色",
   "theme.system": "跟隨系統",
-  "language.label": "語言",
   "language.system": "跟隨系統",
   "language.systemWithDetected": "跟隨系統（{detected}）",
   "language.menuAria": "選擇介面語言",
@@ -55,7 +54,6 @@ const zhTW: StudioMessages = {
   "common.close": "關閉",
   "common.cancel": "取消",
   "common.save": "儲存",
-  "common.edit": "編輯",
   "notice.dismiss": "關閉提示",
 
   "workspace.projectNotRegistered": "專案「{projectId}」尚未註冊。",
@@ -70,7 +68,6 @@ const zhTW: StudioMessages = {
   "discover.defaultProjectName": "未命名專案",
 
   "home.projects.heading": "我的專案",
-  "home.projects.empty": "還沒有專案。",
   "home.projects.emptySearch": "找不到符合的專案。",
   "home.search.placeholder": "搜尋專案…",
   "projects.search.clear": "清除",

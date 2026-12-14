@@ -58,13 +58,9 @@ const pt: CanvasMessages = {
   "phase.unavailable": "Indisponível",
 
   // Edges & connectors
-  "edge.disconnect": "Desconectar referência",
-  "node.connectOutput": "Conectar saída",
-  "node.connectInput": "Conectar entrada",
 
   // Object node card & toolbar
   "node.renameInputAria": "Renomear nó",
-  "node.doubleClickRename": "Clique duplo para renomear",
   "node.actionsAria": "Ações do nó",
   "node.replaceMedia": "Substituir mídia",
   "node.preview": "Visualizar",
@@ -132,7 +128,6 @@ const pt: CanvasMessages = {
   "pricing.dependsOn": "Depende de",
   "pricing.balance": "Saldo",
   "pricing.free": "Grátis",
-  "pricing.external": "Cobrança externa",
   "pricing.unavailable": "Preço indisponível",
   "actions.submitting": "Enviando…",
   "actions.generate": "Gerar",

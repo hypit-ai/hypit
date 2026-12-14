@@ -621,14 +621,16 @@ async function sendProgramme(
   if (programme === undefined || match === null) return false;
   const generation = match[1]!;
   const route = match[2]!;
+  const rawClientId = url.searchParams.get("clientId")?.trim();
+  const clientId = rawClientId && rawClientId.length > 0 ? rawClientId : undefined;
   if (request.method === "GET" && route === "update.json") {
     response.setHeader("access-control-allow-origin", "*");
-    sendJson(response, 200, await programme.update(generation, url.searchParams.get("base") ?? "", Number(url.searchParams.get("revision")), url.searchParams.get("window") ?? "", Number(url.searchParams.get("frame"))));
+    sendJson(response, 200, await programme.update(generation, url.searchParams.get("base") ?? "", Number(url.searchParams.get("revision")), url.searchParams.get("window") ?? "", Number(url.searchParams.get("frame")), clientId));
     return true;
   }
   if (request.method === "GET" && route === "prepare-window") {
     response.setHeader("access-control-allow-origin", "*");
-    await programme.prepareWindow(generation, Number(url.searchParams.get("frame")));
+    await programme.prepareWindow(generation, Number(url.searchParams.get("frame")), clientId);
     response.writeHead(204, { "cache-control": "no-store" }).end();
     return true;
   }
@@ -655,7 +657,7 @@ async function sendProgramme(
   if (request.method === "GET" && route === "state.json") {
     response.setHeader("access-control-allow-origin", "*");
     const rawFrame = Number(url.searchParams.get("frame") ?? "0");
-    sendJson(response, 200, await programme.state(generation, Number.isFinite(rawFrame) ? rawFrame : 0));
+    sendJson(response, 200, await programme.state(generation, Number.isFinite(rawFrame) ? rawFrame : 0, clientId));
     return true;
   }
   if (request.method === "GET" && route === "audio/plan.json") {

@@ -58,13 +58,9 @@ const fr: CanvasMessages = {
   "phase.unavailable": "Indisponible",
 
   // Edges & connectors
-  "edge.disconnect": "Déconnecter la référence",
-  "node.connectOutput": "Connecter une sortie",
-  "node.connectInput": "Connecter une entrée",
 
   // Object node card & toolbar
   "node.renameInputAria": "Renommer le nœud",
-  "node.doubleClickRename": "Double-cliquer pour renommer",
   "node.actionsAria": "Actions du nœud",
   "node.replaceMedia": "Remplacer le média",
   "node.preview": "Aperçu",
@@ -132,7 +128,6 @@ const fr: CanvasMessages = {
   "pricing.dependsOn": "Dépend de",
   "pricing.balance": "Solde",
   "pricing.free": "Gratuit",
-  "pricing.external": "Facturation externe",
   "pricing.unavailable": "Tarif indisponible",
   "actions.submitting": "Envoi…",
   "actions.generate": "Générer",

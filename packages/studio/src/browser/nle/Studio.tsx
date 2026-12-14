@@ -533,7 +533,6 @@ export function Studio({
     activeTransition: sync.activeTransition,
     activeCrossfade: sync.activeCrossfade,
     selectedTrack: inspectorCtrl.selectedTrack,
-    frame,
     frameRef,
     playbackEnd,
     editEnd,
@@ -898,7 +897,6 @@ export function Studio({
                         options?.onReceipt?.(receipt);
                         await sync.acceptReceipt(receipt, undefined, options?.waitForInspector ? { waitForInspector: true } : undefined);
                       })}
-                      onPlace={sync.place}
                       onInspectorEdit={canvasCtrl.inspectorEdit}
                       onCommitInspectorGesture={submit => sync.commitGestureEdit("inspector", submit)}
                       onEditProcess={sync.editProcess}

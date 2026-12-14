@@ -224,23 +224,6 @@ const catalogPreviewTypes: Readonly<Record<"poster" | "motion", Readonly<Record<
 
 const sharedDeliveryServices = new WeakMap<ProjectHost, NleDeliveryService>();
 
-function mergeOfferingParameters(
-  base: Readonly<Record<string, unknown>>,
-  override: Readonly<Record<string, unknown>> | undefined,
-): Readonly<Record<string, unknown>> {
-  if (override === undefined) return base;
-  const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
-  const merge = (left: Record<string, unknown>, right: Record<string, unknown>): Record<string, unknown> => {
-    const out: Record<string, unknown> = { ...left };
-    for (const [key, value] of Object.entries(right)) {
-      const prev = out[key];
-      out[key] = isObj(prev) && isObj(value) ? merge(prev, value) : structuredClone(value);
-    }
-    return out;
-  };
-  return merge(structuredClone(base) as Record<string, unknown>, override as Record<string, unknown>);
-}
-
 /** Singleton project-scoped delivery queue so closing one browser tab never cancels an active export. */
 function projectDeliveryService(
   project: ProjectHost,
@@ -369,7 +352,6 @@ export class NleStudioProductSession {
   readonly #editing: StudioEditingContext;
   readonly #surface: NleEditingSurface;
   readonly #autoSave: NleAutoSaveLease | undefined;
-  readonly #frameExecutor: HtmlFrameExecutor | undefined;
   #packages: NleStudioPackageBridge;
   readonly #renderedPreviews: RenderedPicturePreviews | undefined;
   readonly #renderedAudio: RenderedAudioPreviews | undefined;
@@ -395,6 +377,7 @@ export class NleStudioProductSession {
   readonly #unsubscribeMedia: () => void;
   readonly #unsubscribeProxies: (() => void) | undefined;
   readonly #unsubscribeSegments: (() => void) | undefined;
+  readonly #unsubscribeDeliveryCapabilities: (() => void) | undefined;
   readonly #foregroundLeaseId = randomUUID();
   #mediaGeneration = -1;
   #programmeMediaGeneration = 0;
@@ -438,7 +421,6 @@ export class NleStudioProductSession {
     this.#editing = value.editing;
     this.#localAudio = value.mediaTools !== undefined;
     this.#surface = value.surface;
-    this.#frameExecutor = value.frameExecutor;
     this.#packages = value.packages;
     this.programme = value.frameExecutor === undefined ? undefined
       : new NleStudioProgramme(value.project, value.projectDocument, value.frameExecutor, value.mediaTools, () => {
@@ -467,6 +449,15 @@ export class NleStudioProductSession {
     this.#assertMediaUnused = value.assertMediaUnused;
     this.#delivery = value.delivery;
     this.#ownsDelivery = value.ownsDelivery;
+    this.#unsubscribeDeliveryCapabilities = this.#delivery?.subscribeCapabilities?.(() => {
+      if (this.closed.aborted) return;
+      this.#emit({
+        scope: "product",
+        kind: "delivery.capabilities",
+        status: this.#status(),
+        invalidated: ["delivery"],
+      });
+    });
     this.#unsubscribeSurface = this.#surface.subscribe((change) => {
       if (change.kind !== "savepoint") {
         this.#updateEditingContext(this.#projectLease.service.snapshot().project);
@@ -2847,7 +2838,6 @@ export class NleStudioProductSession {
     const rawLockedTracks = this.#editing.lockedTracks;
     const lockedTracks = resolveEffectiveLockedTracks(composition, rawLockedTracks).effective;
     const context = { project, composition, lockedTracks, componentDefinitions: this.#packages.componentDefinitions };
-    const allTracks = (): readonly NleTrack[] => [...flattenNlePictureTracks(composition.picture.tracks), ...composition.audio.tracks];
     const identity = (prefix: string) => `${prefix}-${randomUUID()}`;
     const placePresent = (
       input: { readonly track?: string; readonly target?: NleStudioDropDestination; readonly insertTracks?: readonly string[] },
@@ -5356,6 +5346,7 @@ export class NleStudioProductSession {
     this.#unsubscribeMedia();
     this.#unsubscribeProxies?.();
     this.#unsubscribeSegments?.();
+    this.#unsubscribeDeliveryCapabilities?.();
     this.programme?.segments.releaseForegroundLease(this.#foregroundLeaseId);
     for (const unsubscribe of this.#deliverySubscriptions.values()) unsubscribe();
     this.#deliverySubscriptions.clear();

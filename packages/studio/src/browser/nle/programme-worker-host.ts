@@ -455,11 +455,13 @@ export function createProgrammeWorkerHost(input: {
   }
 
   async function install(_target: string, targetBase: string, frame: number, signal: AbortSignal): Promise<void> {
+    const activeClientId = getActiveStudioRenderClientId();
     const query = new URLSearchParams({
       base: generation,
       revision: String(workerRevision),
       window: coverage.key,
       frame: String(frame),
+      ...(activeClientId === undefined ? {} : { clientId: activeClientId }),
     });
     const response = await fetch(`${targetBase}update.json?${query}`, { signal });
     if (!response.ok) {
@@ -649,7 +651,12 @@ export function createProgrammeWorkerHost(input: {
         prefetched = coverage.end;
         prefetchController = new AbortController();
         const target = prefetched;
-        void fetch(`${base}prepare-window?frame=${target}`, { signal: prefetchController.signal })
+        const activeClientId = getActiveStudioRenderClientId();
+        const prefetchQuery = new URLSearchParams({
+          frame: String(target),
+          ...(activeClientId === undefined ? {} : { clientId: activeClientId }),
+        });
+        void fetch(`${base}prepare-window?${prefetchQuery}`, { signal: prefetchController.signal })
           .then((response) => {
             if (!response.ok && prefetched === target) prefetched = undefined;
           })
@@ -774,7 +781,10 @@ export function createProgrammeWorkerHost(input: {
 
   void (async () => {
     try {
-      const response = await fetch(input.stateUrl, { cache: "no-store", signal: initController.signal });
+      const initialUrl = new URL(input.stateUrl, window.location.href);
+      const activeClientId = getActiveStudioRenderClientId();
+      if (activeClientId !== undefined) initialUrl.searchParams.set("clientId", activeClientId);
+      const response = await fetch(initialUrl.href, { cache: "no-store", signal: initController.signal });
       if (!response.ok) {
         const issue = await response.json().catch(() => undefined) as { error?: string } | undefined;
         throw new Error(issue?.error ?? `Failed to load preview state (${response.status}).`);

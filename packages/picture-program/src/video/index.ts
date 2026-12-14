@@ -374,6 +374,8 @@ export type HtmlVideoCapabilities = {
   readonly renderers: readonly HtmlVideoRendererAvailability[];
   readonly defaultRenderer?: HtmlVideoRenderer;
   readonly hardware?: HtmlVideoHardwareProfile;
+  /** False when the active render client is remote and cannot stream uncompressed raw RGBA frames. */
+  readonly supportsRawRgba?: boolean;
 };
 
 export type HtmlVideoExecutionTimings = {
@@ -494,6 +496,7 @@ export type HtmlClientDownloadPlan = {
   readonly quality: HtmlRasterRequest["quality"];
   readonly bitrate: number;
   readonly gopFrames: number;
+  readonly colorimetry?: PictureOutputColorimetry;
   readonly segments: readonly HtmlClientDownloadSegment[];
   readonly cachedOpfsFrames: number;
   readonly passthroughFrames: number;
@@ -507,6 +510,7 @@ export type HtmlClientDownloadSession = {
 
 export interface HtmlVideoExecutor {
   observeCapabilities(): Promise<HtmlVideoCapabilities>;
+  subscribeCapabilities?(listener: () => void): () => void;
   prepare(renderer?: HtmlVideoRenderer, signal?: AbortSignal): Promise<HtmlVideoExecution>;
   executeAudio?(plan: HtmlAudioDeliveryPlan, options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult>;
   executeAudioStems?(plan: HtmlAudioStemsDeliveryPlan, options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult>;

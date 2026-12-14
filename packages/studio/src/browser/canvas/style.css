@@ -74,13 +74,6 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.canvas-dialog-form .canvas-inline-checkbox {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text);
-}
-.canvas-inline-checkbox input { width: auto; margin: 0; }
 .canvas-replacement { display: grid; gap: 6px; border-top: 1px solid var(--border-faint); padding-top: 10px; }
 .canvas-replacement ul { color: var(--muted); }
 

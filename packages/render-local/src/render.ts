@@ -1488,6 +1488,7 @@ export async function renderHtmlStillDeliveryLocally(input: {
   const { request: effectiveRequest, hits: subtreeCacheHits } = await applyCachedSubtreeSubstitutions(
     input.request,
     baseOptions,
+    input.backend.clientProfile()?.clientId,
   );
   signal.throwIfAborted();
 
@@ -1923,7 +1924,7 @@ export async function captureHtmlFramesLocally(input: {
   });
 }
 
-/** Keep a prepared HTML page open for repeated, serialized frame reads. */
+/** Keep a prepared Picture render worker open for repeated, serialized frame reads. */
 export async function openHtmlFrameCaptureLocally(input: {
   readonly backend: PictureWorkerBackend;
   readonly request: Pick<HtmlRasterRequest, "program" | "picture">;

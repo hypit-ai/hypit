@@ -604,7 +604,7 @@ function collectArtifacts(root: string, graphNodes: Readonly<Record<string, Html
   return { artifacts, ids };
 }
 
-/** Compile a lowered flat Picture DAG to one stable, frame-addressed GPU compositor + HTML leaf document. */
+/** Compile a lowered flat Picture DAG to one stable, frame-addressed GPU compositor + Worker leaf document. */
 export function compileHtmlPictureProgram(input: HtmlPictureProgramInput): HtmlProgram {
   return compileHtmlPictureProgramInternal(input, true);
 }

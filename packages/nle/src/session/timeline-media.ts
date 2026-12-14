@@ -192,6 +192,41 @@ function componentLocalContent(item: NleComponentItem) {
   return local;
 }
 
+function stripPictureLayerNames(layer: NlePictureLayer): unknown {
+  return isNlePictureStack(layer)
+    ? { ...omitName(layer), tracks: layer.tracks.map(stripPictureLayerNames) }
+    : isNlePictureSpace(layer)
+      ? {
+          ...omitName(layer),
+          ...(layer.camera === undefined ? {} : { camera: { ...omitName(layer.camera), items: layer.camera.items.map(omitName) } }),
+          tracks: layer.tracks.map(stripPictureLayerNames),
+        }
+      : { ...omitName(layer), items: layer.items.map(omitName) };
+}
+
+function collectPictureSpaceSnapshots(layers: readonly NlePictureLayer[], outerStacks: readonly unknown[] = []): unknown[] {
+  const result: unknown[] = [];
+  for (const layer of layers) {
+    if (isNlePictureSpace(layer)) {
+      result.push({
+        outerStacks,
+        space: stripPictureLayerNames(layer),
+      });
+      continue;
+    }
+    if (isNlePictureStack(layer)) {
+      const stackCtx = {
+        id: layer.id,
+        enabled: layer.enabled,
+        ...(layer.transform === undefined ? {} : { transform: layer.transform }),
+        ...(layer.animations === undefined ? {} : { animations: layer.animations }),
+      };
+      result.push(...collectPictureSpaceSnapshots(layer.tracks, [...outerStacks, stackCtx]));
+    }
+  }
+  return result;
+}
+
 function collectScopedCompositionGraph(
   project: NleProject,
   rootId: string,
@@ -214,22 +249,13 @@ function collectScopedCompositionGraph(
     if (comp === undefined) return;
     const duration = nleCompositionDuration(project, comp);
     if (medium === "picture") {
-      const stripLayerNames = (layer: NlePictureLayer): unknown => isNlePictureStack(layer)
-        ? { ...omitName(layer), tracks: layer.tracks.map(stripLayerNames) }
-        : isNlePictureSpace(layer)
-          ? {
-              ...omitName(layer),
-              ...(layer.camera === undefined ? {} : { camera: { ...omitName(layer.camera), items: layer.camera.items.map(omitName) } }),
-              tracks: layer.tracks.map(stripLayerNames),
-            }
-          : { ...omitName(layer), items: layer.items.map(omitName) };
       ordered.push({
         id: comp.id,
         duration,
         ...(comp.values === undefined ? {} : { values: comp.values.map(omitName) }),
         picture: {
           ...comp.picture,
-          tracks: comp.picture.tracks.map(stripLayerNames),
+          tracks: comp.picture.tracks.map(stripPictureLayerNames),
           ...(comp.picture.signals === undefined ? {} : {
             signals: comp.picture.signals.map(signal => ({ ...omitName(signal), items: signal.items.map(omitName) })),
           }),
@@ -278,10 +304,15 @@ function collectScopedCompositionGraph(
         collectPictureInputsDeps(transition.pictureInputs, assetPaths, visit);
       }
     } else {
+      const spaces = collectPictureSpaceSnapshots(comp.picture.tracks);
       ordered.push({
         id: comp.id,
         duration,
         ...(comp.values === undefined ? {} : { values: comp.values.map(omitName) }),
+        ...(comp.picture.rigs === undefined || comp.picture.rigs.length === 0 ? {} : {
+          rigs: comp.picture.rigs.map(rig => ({ ...omitName(rig), items: rig.items.map(omitName) })),
+        }),
+        ...(spaces.length === 0 ? {} : { spaces, canvas: comp.picture.canvas }),
         audio: {
           ...comp.audio,
           tracks: comp.audio.tracks.map(track => ({ ...omitName(track), items: track.items.map(omitName) })),
@@ -382,8 +413,16 @@ export function renderedPreviewVersion(
       collectAssetRefs(componentItem.assets, assetPaths);
       collectPictureInputsDeps(componentItem.pictureInputs, assetPaths, visitChildComp, visitSignal);
     }
+    const rigs = composition?.picture.rigs === undefined || composition.picture.rigs.length === 0
+      ? null
+      : composition.picture.rigs.map(rig => ({ ...omitName(rig), items: rig.items.map(omitName) }));
+    const spaces = composition === undefined ? [] : collectPictureSpaceSnapshots(composition.picture.tracks);
+    const usesCompClock = referencedSignals.length > 0
+      || (composition?.values !== undefined && composition.values.length > 0)
+      || rigs !== null
+      || spaces.length > 0;
     return createHash("sha256").update(canonicalJson([
-      "component-v4",
+      "component-v5",
       project.id,
       project.editRate,
       files,
@@ -391,6 +430,10 @@ export function renderedPreviewVersion(
       composition?.picture.canvas ?? null,
       composition?.picture.colorSpace ?? "srgb",
       composition?.values?.map(omitName) ?? null,
+      rigs,
+      spaces.length === 0 ? null : spaces,
+      usesCompClock ? (componentItem?.start ?? null) : null,
+      usesCompClock && composition !== undefined ? nleCompositionDuration(project, composition) : null,
       track?.id ?? signal?.id ?? null,
       track !== undefined ? "picture" : (signal === undefined ? null : "signal"),
       componentItem === undefined ? null : componentLocalContent(componentItem),

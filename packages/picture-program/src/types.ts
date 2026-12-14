@@ -154,7 +154,7 @@ export type HtmlShaderVisual = {
 /** Unified Picture content visual backends: Worker Canvas leaf or procedural GPU Shader leaf. */
 export type HtmlContentVisual = HtmlCanvasVisual | HtmlShaderVisual;
 
-/** Portable, frame-addressed HTML Picture terminal program. */
+/** Portable, frame-addressed Picture terminal program. */
 export type HtmlProgram = {
   readonly frameRate: HtmlFrameRate;
   readonly frameCount: number;

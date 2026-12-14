@@ -1,5 +1,5 @@
 import { sealMediaInspection } from "@hypit/media";
-import type { MediaAudioStream, MediaInspection, MediaOtherStream, MediaPictureStream, MediaRational, MediaStream, MediaTimestamp, PictureObservation } from "@hypit/media";
+import type { MediaAudioStream, MediaInspection, MediaOtherStream, MediaRational, MediaStream, MediaTimestamp, PictureObservation } from "@hypit/media";
 import { ffprobeDisplayRotation } from "./ffprobe-display.js";
 
 type JsonObject = Record<string, unknown>;

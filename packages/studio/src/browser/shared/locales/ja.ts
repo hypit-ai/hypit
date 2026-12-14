@@ -24,7 +24,6 @@ const ja: StudioMessages = {
   "theme.light": "ライト",
   "theme.dark": "ダーク",
   "theme.system": "システムに合わせる",
-  "language.label": "言語",
   "language.system": "システムに合わせる",
   "language.systemWithDetected": "システムに合わせる（{detected}）",
   "language.menuAria": "表示言語を選択",
@@ -55,7 +54,6 @@ const ja: StudioMessages = {
   "common.close": "閉じる",
   "common.cancel": "キャンセル",
   "common.save": "保存",
-  "common.edit": "編集",
   "notice.dismiss": "通知を閉じる",
 
   "workspace.projectNotRegistered": "プロジェクト「{projectId}」は登録されていません。",
@@ -70,7 +68,6 @@ const ja: StudioMessages = {
   "discover.defaultProjectName": "無題のプロジェクト",
 
   "home.projects.heading": "プロジェクト",
-  "home.projects.empty": "プロジェクトがまだありません。",
   "home.projects.emptySearch": "一致するプロジェクトがありません。",
   "home.search.placeholder": "プロジェクトを検索…",
   "projects.search.clear": "クリア",

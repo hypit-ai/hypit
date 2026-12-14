@@ -17,8 +17,6 @@
 .studio-preview-device-overlay > p { margin: 0; max-width: 520px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .studio-preview-error-frame { font-variant-numeric: tabular-nums; font-family: var(--font-mono, monospace); font-size: 11px; opacity: 0.78; }
 .studio-preview-device-overlay[data-state="recovering"] { pointer-events: none; }
-.studio-composition-back { display: flex; align-items: center; padding-inline: 4px; }
-.studio-composition-back .icon-button { width: 24px; height: 24px; }
 
 .studio-library-thumbnail { color: var(--muted); }
 
@@ -51,7 +49,6 @@
 .nle-drag-card-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-caption); }
 .nle-workspace[data-media-drop-blocked] .nle-timeline-scroll,
 .nle-workspace[data-media-drop-blocked] .nle-timeline-scroll * { cursor: not-allowed; }
-.studio-asset-floating { position: fixed; z-index: 100; max-width: 220px; overflow: hidden; padding: 12px 16px; border: 1px solid var(--pink); border-radius: 6px; background: var(--surface); color: var(--text); font-size: var(--font-size-caption); text-overflow: ellipsis; white-space: nowrap; pointer-events: none; box-shadow: var(--shadow); }
 .nle-editor-dialog { width: min(400px, calc(100vw - 32px)); padding: 24px; }
 .nle-editor-dialog h2 { margin: 0 0 20px; font-size: 18px; }
 .nle-editor-dialog form, .nle-editor-dialog label { display: flex; flex-direction: column; gap: 8px; }

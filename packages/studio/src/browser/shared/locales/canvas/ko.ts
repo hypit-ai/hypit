@@ -58,13 +58,9 @@ const ko: CanvasMessages = {
   "phase.unavailable": "사용 불가",
 
   // Edges & connectors
-  "edge.disconnect": "연결 해제",
-  "node.connectOutput": "출력 연결",
-  "node.connectInput": "입력 연결",
 
   // Object node card & toolbar
   "node.renameInputAria": "노드 이름 변경",
-  "node.doubleClickRename": "더블클릭하여 이름 변경",
   "node.actionsAria": "노드 작업",
   "node.replaceMedia": "미디어 교체",
   "node.preview": "미리보기",
@@ -132,7 +128,6 @@ const ko: CanvasMessages = {
   "pricing.dependsOn": "요금 기준",
   "pricing.balance": "현재 잔액",
   "pricing.free": "무료",
-  "pricing.external": "서비스 자체 결제",
   "pricing.unavailable": "견적 불가",
   "actions.submitting": "제출 중…",
   "actions.generate": "생성",

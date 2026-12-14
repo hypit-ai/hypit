@@ -108,7 +108,6 @@ export type StudioInspectorPaneProps = {
   readonly onSendCommand: (command: NleEditingSurfaceCommand) => Promise<{ readonly receipt: NleStudioOperationReceipt; readonly preview?: NleStudioPreviewProjection }>;
   readonly onTransact: (commands: readonly NleCommand[]) => Promise<void> | undefined;
   readonly onOperateAndAccept: (operation: NleStudioOperation, options?: { readonly waitForInspector?: boolean; readonly onReceipt?: (receipt: NleStudioOperationReceipt) => void }) => void;
-  readonly onPlace: (operation: NleStudioOperation) => Promise<void>;
   readonly onInspectorEdit: (section: string, field: string, value: NleInspectorEditValue) => Promise<void> | undefined;
   readonly onCommitInspectorGesture: (
     submit: (current: NleStudioOpenProjection) => Promise<NleStudioOperationReceipt | { readonly receipt: NleStudioOperationReceipt; readonly preview?: NleStudioPreviewProjection }>,
@@ -157,7 +156,6 @@ export function StudioInspectorPane({
   onSendCommand,
   onTransact,
   onOperateAndAccept,
-  onPlace,
   onInspectorEdit,
   onCommitInspectorGesture,
   onEditProcess,

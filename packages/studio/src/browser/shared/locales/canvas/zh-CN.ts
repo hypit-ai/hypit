@@ -58,13 +58,9 @@ const zhCN: CanvasMessages = {
   "phase.unavailable": "暂不可用",
 
   // Edges & connectors
-  "edge.disconnect": "断开连线",
-  "node.connectOutput": "连接下游",
-  "node.connectInput": "连接上游",
 
   // Object node card & toolbar
   "node.renameInputAria": "重命名节点",
-  "node.doubleClickRename": "双击重命名",
   "node.actionsAria": "节点操作",
   "node.replaceMedia": "替换素材",
   "node.preview": "大图预览",
@@ -132,7 +128,6 @@ const zhCN: CanvasMessages = {
   "pricing.dependsOn": "计费依据",
   "pricing.balance": "当前余额",
   "pricing.free": "免费",
-  "pricing.external": "服务方计费",
   "pricing.unavailable": "暂无法报价",
   "actions.submitting": "提交中…",
   "actions.generate": "生成",

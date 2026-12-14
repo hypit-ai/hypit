@@ -277,11 +277,16 @@ export async function executeClientLocalDownload(input: {
     return workers.slice(0, target);
   };
 
+  type ResolvedMp4Chunk = {
+    readonly bytes: Uint8Array;
+    readonly colorimetry?: import("@hypit/picture-program").PictureOutputColorimetry;
+  };
+
   const renderSpanOnWorker = async (
     slot: LocalWorkerSlot,
     startFrame: number,
     endFrameExclusive: number,
-  ): Promise<Uint8Array> => {
+  ): Promise<ResolvedMp4Chunk> => {
     const res = await slot.call<PictureWorkerExportResult>(
       "exportVisualRange",
       {
@@ -304,16 +309,19 @@ export async function executeClientLocalDownload(input: {
       throw new Error("Local download worker returned an empty MP4 segment.");
     }
     reportVisual(endFrameExclusive - startFrame);
-    return new Uint8Array(res.inlineMp4);
+    return {
+      bytes: new Uint8Array(res.inlineMp4),
+      ...(res.colorimetry === undefined ? {} : { colorimetry: res.colorimetry }),
+    };
   };
 
-  const resolveSegmentMp4Chunks = async (seg: HtmlClientDownloadSegment): Promise<readonly Uint8Array[]> => {
+  const resolveSegmentMp4Chunks = async (seg: HtmlClientDownloadSegment): Promise<readonly ResolvedMp4Chunk[]> => {
     signal?.throwIfAborted();
     if (seg.kind === "client-opfs") {
       const bytes = await readOpfsFileBytes(seg.opfsKey);
       if (bytes !== null && bytes.byteLength > 0) {
         reportVisual(seg.endFrameExclusive - seg.startFrame);
-        return [bytes];
+        return [{ bytes }];
       }
       // OPFS entry evicted locally -> transparently fall back to local GPU render if stage is mounted.
       if (plan.stagePath !== undefined) {
@@ -331,7 +339,7 @@ export async function executeClientLocalDownload(input: {
       if (!res.ok) throw new Error(`Failed to fetch prepared MP4 segment (${res.status}).`);
       const bytes = new Uint8Array(await res.arrayBuffer());
       reportVisual(seg.endFrameExclusive - seg.startFrame);
-      return [bytes];
+      return [{ bytes }];
     }
 
     // `gpu-render`: parallel GOP fan-out for parallelizable spans; single lane for sequential spans.
@@ -342,7 +350,7 @@ export async function executeClientLocalDownload(input: {
 
     const chunks = splitGpuSpanIntoGopChunks(seg.startFrame, seg.endFrameExclusive, plan.gopFrames, workerLimit);
     const pool = await ensureWorkerPool(chunks.length);
-    const outputs = new Array<Uint8Array>(chunks.length);
+    const outputs = new Array<ResolvedMp4Chunk>(chunks.length);
     let nextIdx = 0;
     await Promise.all(pool.map(async (slot) => {
       while (true) {
@@ -375,13 +383,7 @@ export async function executeClientLocalDownload(input: {
         width: plan.width,
         height: plan.height,
         frameRate: plan.frameRate,
-        colorimetry: {
-          primaries: "bt709",
-          transfer: "bt709",
-          matrix: "bt709",
-          range: "limited",
-          bitDepth: 8,
-        },
+        ...(plan.colorimetry === undefined ? {} : { colorimetry: plan.colorimetry }),
       },
       ...(parsedAudio === undefined || parsedAudio.frames.length === 0
         ? {}
@@ -414,7 +416,7 @@ export async function executeClientLocalDownload(input: {
     for (const seg of plan.segments) {
       const mp4Buffers = await resolveSegmentMp4Chunks(seg);
       for (const mp4 of mp4Buffers) {
-        await muxer.spliceMp4VideoTrack(mp4);
+        await muxer.spliceMp4VideoTrack(mp4.bytes, undefined, mp4.colorimetry ?? plan.colorimetry);
       }
     }
 

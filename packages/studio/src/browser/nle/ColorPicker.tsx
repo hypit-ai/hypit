@@ -7,7 +7,7 @@ import { useNleT } from "./i18n.js";
 import { blurPointerEditFocus, trackPointerGesture } from "./pointer-gesture.js";
 import { useScreenColor } from "./useScreenColor.js";
 
-type Hsva = {
+export type Hsva = {
   readonly hue: number;
   readonly saturation: number;
   readonly brightness: number;
@@ -15,12 +15,13 @@ type Hsva = {
   readonly hasAlpha: boolean;
 };
 
-function readHex(text: string): string | undefined {
+export function readHex(text: string, allowAlpha = true): string | undefined {
   const digits = text.trim().replace(/^#/, "");
-  return /^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(digits) ? `#${digits.toLowerCase()}` : undefined;
+  const pattern = allowAlpha ? /^[0-9a-f]{6}([0-9a-f]{2})?$/i : /^[0-9a-f]{6}$/i;
+  return pattern.test(digits) ? `#${digits.toLowerCase()}` : undefined;
 }
 
-function fromHex(color: string, neutralHue = 0): Hsva {
+export function fromHex(color: string, neutralHue = 0): Hsva {
   const channelAt = (index: number) => Number.parseInt(color.slice(index, index + 2), 16) / 255;
   const red = channelAt(1);
   const green = channelAt(3);
@@ -35,7 +36,7 @@ function fromHex(color: string, neutralHue = 0): Hsva {
   return { hue: ((sector + 6) % 6) * 60, saturation: chroma / brightness, brightness, alpha, hasAlpha };
 }
 
-function toHex({ hue, saturation, brightness, alpha, hasAlpha }: Hsva): string {
+export function toHex({ hue, saturation, brightness, alpha, hasAlpha }: Hsva): string {
   const channels = [5, 3, 1].map(offset => {
     const sector = (offset + hue / 60) % 6;
     const weight = Math.max(0, Math.min(sector, 4 - sector, 1));
@@ -49,11 +50,11 @@ function toHex({ hue, saturation, brightness, alpha, hasAlpha }: Hsva): string {
   return `#${channels.join("")}`;
 }
 
-function toOpaqueHex(point: Hsva): string {
+export function toOpaqueHex(point: Pick<Hsva, "hue" | "saturation" | "brightness">): string {
   return toHex({ ...point, alpha: 1, hasAlpha: false });
 }
 
-function clamp(value: number) {
+export function clamp(value: number) {
   return Math.min(1, Math.max(0, value));
 }
 

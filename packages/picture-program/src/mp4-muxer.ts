@@ -86,6 +86,7 @@ export type ExtractedMp4H264Track = {
   readonly height: number;
   readonly timescale: number;
   readonly avcCList: readonly Uint8Array[];
+  readonly colorimetryList: readonly (PictureOutputColorimetry | undefined)[];
   readonly samples: readonly ExtractedMp4H264Sample[];
 };
 
@@ -218,6 +219,80 @@ function buildPasp(): Uint8Array {
 // H.264 Annex-B / AVCC Bitstream Helpers
 // ---------------------------------------------------------------------------
 
+function parseH264SpsChromaAndBitDepth(sps: Uint8Array): {
+  readonly chromaFormatIdc: number;
+  readonly bitDepthLumaMinus8: number;
+  readonly bitDepthChromaMinus8: number;
+} {
+  const fallback = { chromaFormatIdc: 1, bitDepthLumaMinus8: 0, bitDepthChromaMinus8: 0 };
+  if (sps.byteLength < 5) return fallback;
+  const rbsp: number[] = [];
+  for (let i = 4; i < sps.byteLength; i += 1) {
+    if (i >= 6 && sps[i - 2] === 0 && sps[i - 1] === 0 && sps[i] === 3) continue;
+    rbsp.push(sps[i]!);
+  }
+  let bitPos = 0;
+  const totalBits = rbsp.length * 8;
+  const readBit = (): number | undefined => {
+    if (bitPos >= totalBits) return undefined;
+    const bit = (rbsp[bitPos >> 3]! >> (7 - (bitPos & 7))) & 1;
+    bitPos += 1;
+    return bit;
+  };
+  const readUe = (): number | undefined => {
+    let zeros = 0;
+    while (true) {
+      const b = readBit();
+      if (b === undefined || zeros > 30) return undefined;
+      if (b === 1) break;
+      zeros += 1;
+    }
+    let val = 0;
+    for (let i = 0; i < zeros; i += 1) {
+      const b = readBit();
+      if (b === undefined) return undefined;
+      val = (val << 1) | b;
+    }
+    return ((1 << zeros) - 1) + val;
+  };
+  if (readUe() === undefined) return fallback; // seq_parameter_set_id
+  const chromaFormatIdc = readUe();
+  if (chromaFormatIdc === undefined || chromaFormatIdc > 3) return fallback;
+  if (chromaFormatIdc === 3 && readBit() === undefined) return fallback; // separate_colour_plane_flag
+  const bitDepthLumaMinus8 = readUe();
+  const bitDepthChromaMinus8 = readUe();
+  if (bitDepthLumaMinus8 === undefined || bitDepthChromaMinus8 === undefined
+    || bitDepthLumaMinus8 > 6 || bitDepthChromaMinus8 > 6) {
+    return fallback;
+  }
+  return { chromaFormatIdc, bitDepthLumaMinus8, bitDepthChromaMinus8 };
+}
+
+function parseColrBox(bytes: Uint8Array, start: number, end: number): PictureOutputColorimetry | undefined {
+  if (end - start < 11) return undefined;
+  if (readFourcc(bytes, start) !== "nclx") return undefined;
+  const transferCode = (bytes[start + 6]! << 8) | bytes[start + 7]!;
+  const matrixCode = (bytes[start + 8]! << 8) | bytes[start + 9]!;
+  const fullRangeFlag = (bytes[start + 10]! & 0x80) !== 0;
+  return {
+    primaries: "bt709",
+    transfer: transferCode === 13 ? "srgb" : "bt709",
+    matrix: matrixCode === 5 || matrixCode === 6 ? "bt601" : "bt709",
+    range: fullRangeFlag ? "full" : "limited",
+    bitDepth: 8,
+  };
+}
+
+function colorimetryEqual(a: PictureOutputColorimetry | undefined, b: PictureOutputColorimetry | undefined): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return a.primaries === b.primaries
+    && a.transfer === b.transfer
+    && a.matrix === b.matrix
+    && a.range === b.range
+    && a.bitDepth === b.bitDepth;
+}
+
 /** Build an ISO 14496-15 `AVCDecoderConfigurationRecord` (`avcC` payload) from SPS and PPS NAL units. */
 export function buildAvcDecoderConfigRecord(
   spsList: readonly Uint8Array[],
@@ -262,9 +337,10 @@ export function buildAvcDecoderConfigRecord(
     pos += pps.byteLength;
   }
   if (needsHighExt) {
-    out[pos++] = 0xfd; // chroma_format_idc = 1 (4:2:0)
-    out[pos++] = 0xf8; // bit_depth_luma_minus8 = 0
-    out[pos++] = 0xf8; // bit_depth_chroma_minus8 = 0
+    const ext = parseH264SpsChromaAndBitDepth(firstSps);
+    out[pos++] = 0xfc | (ext.chromaFormatIdc & 0x03);
+    out[pos++] = 0xf8 | (ext.bitDepthLumaMinus8 & 0x07);
+    out[pos++] = 0xf8 | (ext.bitDepthChromaMinus8 & 0x07);
     out[pos++] = 0x00; // numOfSequenceParameterSetExt = 0
   }
   return out;
@@ -590,6 +666,7 @@ export function extractMp4H264Track(mp4Bytes: Uint8Array): ExtractedMp4H264Track
     let width = 0;
     let height = 0;
     const avcCList: Uint8Array[] = [];
+    const colorimetryList: (PictureOutputColorimetry | undefined)[] = [];
     for (const entry of entryBoxes) {
       if (entry.type !== "avc1" && entry.type !== "avc3") continue;
       const body = entry.start + entry.headerSize;
@@ -599,8 +676,12 @@ export function extractMp4H264Track(mp4Bytes: Uint8Array): ExtractedMp4H264Track
       }
       const entryChildren = iterateBoxes(mp4Bytes, body + 78, entry.end);
       const avcCBox = entryChildren.find((b) => b.type === "avcC");
+      const colrBox = entryChildren.find((b) => b.type === "colr");
       if (avcCBox !== undefined) {
         avcCList.push(mp4Bytes.subarray(avcCBox.start + avcCBox.headerSize, avcCBox.end));
+        colorimetryList.push(colrBox === undefined
+          ? undefined
+          : parseColrBox(mp4Bytes, colrBox.start + colrBox.headerSize, colrBox.end));
       }
     }
     if (avcCList.length === 0) throw new Error("MP4 video track does not contain an avcC configuration.");
@@ -714,7 +795,7 @@ export function extractMp4H264Track(mp4Bytes: Uint8Array): ExtractedMp4H264Track
       }
     }
 
-    return { width, height, timescale, avcCList, samples };
+    return { width, height, timescale, avcCList, colorimetryList, samples };
   }
 
   throw new Error("MP4 buffer does not contain an H.264 video track.");
@@ -1069,7 +1150,7 @@ export class Mp4Muxer {
   readonly #layout: "faststart" | "streaming";
   readonly #sink: Mp4MuxerStreamingSink | undefined;
 
-  readonly #avcCList: Uint8Array[] = [];
+  readonly #videoEntries: { readonly avcC: Uint8Array; readonly colorimetry: PictureOutputColorimetry | undefined }[] = [];
   readonly #videoSamples: RecordedSample[] = [];
   readonly #audioSamples: RecordedSample[] = [];
   readonly #bufferedChunks: Uint8Array[] = [];
@@ -1088,7 +1169,7 @@ export class Mp4Muxer {
     this.#videoTimescale = timing.timescale;
     this.#videoFrameDurationTicks = timing.frameDurationTicks;
     if (options.video.avcC !== undefined && options.video.avcC.byteLength > 0) {
-      this.#avcCList.push(options.video.avcC);
+      this.#videoEntries.push({ avcC: options.video.avcC, colorimetry: options.video.colorimetry });
     }
     if (options.audio !== undefined) {
       const asc = options.audio.audioSpecificConfig ?? buildAacAudioSpecificConfig(
@@ -1127,12 +1208,16 @@ export class Mp4Muxer {
   }
 
   /** Register an `avcC` decoder configuration record and return its 1-based `stsd` description index. */
-  registerAvcC(avcC: Uint8Array): number {
-    for (let i = 0; i < this.#avcCList.length; i += 1) {
-      if (bytesEqual(this.#avcCList[i]!, avcC)) return i + 1;
+  registerAvcC(avcC: Uint8Array, colorimetry?: PictureOutputColorimetry): number {
+    const effectiveColorimetry = colorimetry ?? this.#colorimetry;
+    for (let i = 0; i < this.#videoEntries.length; i += 1) {
+      const existing = this.#videoEntries[i]!;
+      if (bytesEqual(existing.avcC, avcC) && colorimetryEqual(existing.colorimetry, effectiveColorimetry)) {
+        return i + 1;
+      }
     }
-    this.#avcCList.push(avcC.slice());
-    return this.#avcCList.length;
+    this.#videoEntries.push({ avcC: avcC.slice(), colorimetry: effectiveColorimetry });
+    return this.#videoEntries.length;
   }
 
   async #ensureStreamingHeader(): Promise<void> {
@@ -1176,7 +1261,7 @@ export class Mp4Muxer {
     if (input.data.byteLength === 0) return;
     const descIndex = input.avcC !== undefined
       ? this.registerAvcC(input.avcC)
-      : (input.descIndex ?? (this.#avcCList.length > 0 ? this.#avcCList.length : 1));
+      : (input.descIndex ?? (this.#videoEntries.length > 0 ? this.#videoEntries.length : 1));
     const mdatRelOffset = await this.#appendMdatBytes(input.data);
     this.#videoSamples.push({
       mdatRelOffset,
@@ -1234,11 +1319,14 @@ export class Mp4Muxer {
   async spliceMp4VideoTrack(
     mp4Bytes: Uint8Array,
     range?: { readonly startSample?: number; readonly endSampleExclusive?: number },
+    fallbackColorimetry?: PictureOutputColorimetry,
   ): Promise<number> {
     const track = extractMp4H264Track(mp4Bytes);
     const start = Math.max(0, range?.startSample ?? 0);
     const end = Math.min(track.samples.length, range?.endSampleExclusive ?? track.samples.length);
-    const descMap = track.avcCList.map((avcC) => this.registerAvcC(avcC));
+    const descMap = track.avcCList.map((avcC, idx) =>
+      this.registerAvcC(avcC, track.colorimetryList[idx] ?? fallbackColorimetry),
+    );
     const sameTimescale = track.timescale === this.#videoTimescale;
     let added = 0;
     for (let i = start; i < end; i += 1) {
@@ -1288,7 +1376,7 @@ export class Mp4Muxer {
   }
 
   #buildMoov(mdatDataStartOffset: number): Uint8Array {
-    if (this.#avcCList.length === 0) {
+    if (this.#videoEntries.length === 0) {
       throw new Error("Mp4Muxer cannot finalize without an H.264 avcC configuration (no SPS/PPS received).");
     }
     const movieTimescale = this.#videoTimescale;
@@ -1305,8 +1393,8 @@ export class Mp4Muxer {
       : Math.round((audioDurationTicks * movieTimescale) / this.#audioConfig.sampleRate);
     const movieDuration = Math.max(videoDurationTicks, audioDurationMovieTicks);
 
-    const videoEntries = this.#avcCList.map((avcC) =>
-      buildAvc1Entry(this.#width, this.#height, avcC, this.#colorimetry),
+    const videoEntries = this.#videoEntries.map(({ avcC, colorimetry }) =>
+      buildAvc1Entry(this.#width, this.#height, avcC, colorimetry ?? this.#colorimetry),
     );
     const videoChunks = buildTrackSampleChunks(this.#videoSamples);
     const videoCtts = buildCtts(this.#videoSamples);

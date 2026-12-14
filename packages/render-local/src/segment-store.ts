@@ -148,7 +148,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
   readonly #pumpBySlot = new Map<number, Promise<void>>();
   /** Single-authority in-memory index of remote browser `client-opfs(clientId)` segments & subtrees. */
   readonly #opfsSegments = new Map<string, HtmlRenderSegmentArtifact>();
-  readonly #opfsSubtrees = new Map<string, CachedSubtreeReplacement>();
+  readonly #opfsSubtrees = new Map<string, Map<string, CachedSubtreeReplacement>>();
   readonly #materializing = new Map<string, Promise<HtmlRenderSegmentArtifact | undefined>>();
   #closed = false;
   readonly #listeners = new Set<(event: HtmlRenderSegmentEvent) => void>();
@@ -225,11 +225,14 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
         }
       }
     }
-    for (const [key, sub] of [...this.#opfsSubtrees.entries()]) {
-      const loc = sub.location;
-      if (loc?.kind === "client-opfs" && !this.#isClientOpfsAlive(loc.clientId)) {
-        this.#opfsSubtrees.delete(key);
+    for (const [key, byClient] of [...this.#opfsSubtrees.entries()]) {
+      for (const [clientId, sub] of [...byClient.entries()]) {
+        const loc = sub.location;
+        if (loc?.kind === "client-opfs" && !this.#isClientOpfsAlive(loc.clientId)) {
+          byClient.delete(clientId);
+        }
       }
+      if (byClient.size === 0) this.#opfsSubtrees.delete(key);
     }
   }
 
@@ -531,16 +534,15 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     } catch {
       // Fall through to client-opfs lookup.
     }
-    if (options?.requireHostDisk === true) return undefined;
+    if (options?.requireHostDisk === true || options?.targetClientId === undefined) return undefined;
     const key = this.#subtreeEntryKey(scope, subtreeSignature);
-    const opfs = this.#opfsSubtrees.get(key);
+    const byClient = this.#opfsSubtrees.get(key);
+    const opfs = byClient?.get(options.targetClientId);
     if (opfs === undefined) return undefined;
     if (opfs.location?.kind === "client-opfs") {
       if (!this.#isClientOpfsAlive(opfs.location.clientId)) {
-        this.#opfsSubtrees.delete(key);
-        return undefined;
-      }
-      if (options?.targetClientId !== undefined && opfs.location.clientId !== options.targetClientId) {
+        byClient!.delete(options.targetClientId);
+        if (byClient!.size === 0) this.#opfsSubtrees.delete(key);
         return undefined;
       }
     }
@@ -572,9 +574,11 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       throw new Error(`Compositor node ${nodeId} does not have a compiled subtreeSignature.`);
     }
     const activeClient = this.#warmWorker.backend.clientProfile();
-    const existing = await this.lookupSubtree(scope, subtreeSignature, {
-      ...(activeClient?.clientId === undefined ? {} : { targetClientId: activeClient.clientId }),
-    });
+    const existing = await this.lookupSubtree(
+      scope,
+      subtreeSignature,
+      activeClient?.clientId === undefined ? { requireHostDisk: true } : { targetClientId: activeClient.clientId },
+    );
     if (existing !== undefined) return existing;
 
     const { program: isolated, startFrame, frameCount, reference } = isolateSubtreeProgram(program, nodeId);
@@ -587,20 +591,22 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     const fps = isolated.frameRate.numerator / isolated.frameRate.denominator;
     const bitrate = computeH264TargetBitrate("high", width, height * 2, fps);
     const gopFrames = Math.min(15, Math.max(1, frameCount));
-    const interpretation: HtmlVideoSource["interpretation"] = {
+    const buildInterpretation = (
+      colorimetry: import("@hypit/picture-program").PictureOutputColorimetry | undefined,
+    ): HtmlVideoSource["interpretation"] => ({
       codedWidth: width,
       codedHeight: height,
       sampleAspectRatio: { numerator: 1, denominator: 1 },
       rotationDegrees: 0,
       picture: {
-        colorPrimaries: "bt709",
-        colorTransfer: "bt709",
-        colorMatrix: "bt709",
-        colorRange: "limited",
-        bitDepth: 8,
+        colorPrimaries: colorimetry?.primaries ?? "bt709",
+        colorTransfer: colorimetry?.transfer ?? "bt709",
+        colorMatrix: colorimetry?.matrix ?? "bt709",
+        colorRange: colorimetry?.range ?? "limited",
+        bitDepth: colorimetry?.bitDepth ?? 8,
         alphaMode: "straight",
       },
-    };
+    });
     const runSignal = signal ?? new AbortController().signal;
 
     // On remote browsers with OPFS, bake vertical-stack H.264 MP4 directly into browser OPFS (0 video upload).
@@ -625,6 +631,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
         }, runSignal);
       });
       runSignal.throwIfAborted();
+      const interpretation = buildInterpretation(summary.colorimetry);
       const opfsUrl = `hypit-opfs://${opfsKey}`;
       const replacement: CachedSubtreeReplacement = {
         subtreeSignature,
@@ -638,7 +645,13 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
         packedAlpha: "vertical-stack",
         location: { kind: "client-opfs", clientId: activeClient.clientId, opfsKey },
       };
-      this.#opfsSubtrees.set(this.#subtreeEntryKey(scope, subtreeSignature), replacement);
+      const subKey = this.#subtreeEntryKey(scope, subtreeSignature);
+      let byClient = this.#opfsSubtrees.get(subKey);
+      if (byClient === undefined) {
+        byClient = new Map();
+        this.#opfsSubtrees.set(subKey, byClient);
+      }
+      byClient.set(activeClient.clientId, replacement);
       return replacement;
     }
 
@@ -681,6 +694,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
         }
       });
       runSignal.throwIfAborted();
+      const interpretation = buildInterpretation(summary.colorimetry);
       await remuxAnnexBToMp4({
         h264Path: tmpH264,
         destination: tmpMedia,
@@ -744,13 +758,19 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
     }
   }
 
-  async #lookupAllSlices(job: Pick<HtmlRenderSegmentJob, "scope" | "signature" | "slices">): Promise<HtmlRenderSegmentArtifact | undefined> {
+  async #lookupAllSlices(
+    job: Pick<HtmlRenderSegmentJob, "scope" | "signature" | "slices">,
+    options?: { readonly requireHostDisk?: boolean },
+  ): Promise<HtmlRenderSegmentArtifact | undefined> {
+    const readSlice = (signature: string) => options?.requireHostDisk === true
+      ? this.#lookupHostDisk(job.scope, signature)
+      : this.lookup(job.scope, signature);
     if (job.slices === undefined || job.slices.length === 0) {
-      return await this.lookup(job.scope, job.signature);
+      return await readSlice(job.signature);
     }
     let primary: HtmlRenderSegmentArtifact | undefined;
     for (const slice of job.slices) {
-      const hit = await this.lookup(job.scope, slice.signature);
+      const hit = await readSlice(slice.signature);
       if (hit === undefined) return undefined;
       if (slice.signature === job.signature || primary === undefined) primary = hit;
     }
@@ -765,7 +785,7 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
       throw new DOMException("Render segment store is closed.", "AbortError");
     }
     signal?.throwIfAborted();
-    const existing = await this.#lookupAllSlices(job);
+    const existing = await this.#lookupAllSlices(job, { requireHostDisk: true });
     if (existing !== undefined) return existing;
 
     // Preempt any background idle render so export takes the warm worker immediately.
@@ -777,8 +797,8 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
 
     return await this.#warmWorker.serialize(async () => {
       runSignal.throwIfAborted();
-      const cached = await this.#lookupAllSlices(job);
-      if (cached !== undefined && cached.location?.kind !== "client-opfs") return cached;
+      const cached = await this.#lookupAllSlices(job, { requireHostDisk: true });
+      if (cached !== undefined) return cached;
       const { primary, artifacts } = await this.#executeSegment(fullJob, runSignal, { forceHostDisk: true });
       this.#publishRenderedArtifacts(job.scope, artifacts);
       return primary;
@@ -1058,7 +1078,12 @@ export class LocalRenderSegmentStore implements HtmlRenderSegmentStore {
                 entry.preempted = true;
                 throw new DOMException("Preempted before subtree start.", "AbortError");
               }
-              const existing = await this.lookupSubtree(entry.job.scope, entry.job.subtreeSignature);
+              const activeClient = this.#warmWorker.backend.clientProfile();
+              const existing = await this.lookupSubtree(
+                entry.job.scope,
+                entry.job.subtreeSignature,
+                activeClient?.clientId === undefined ? { requireHostDisk: true } : { targetClientId: activeClient.clientId },
+              );
               if (existing !== undefined) return existing;
               const { program, nodeId } = await entry.job.compileSubtree(entry.controller.signal);
               entry.controller.signal.throwIfAborted();

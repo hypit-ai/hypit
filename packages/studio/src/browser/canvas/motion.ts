@@ -8,7 +8,6 @@
  * Dialogs use their own 400ms curve in `components/common.tsx`. With reduced motion, positions and sizes do not
  * animate (MotionConfig in `main.tsx`), and passing `reduced` also drops the fade.
  */
-import { softEase } from "../shared/motion.js";
 export { enterMotion, softEase } from "../shared/motion.js";
 
 /** Immediate-response ease-out curve (max velocity on frame 1, smooth settle) for user-triggered entrances. */

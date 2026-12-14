@@ -10,7 +10,6 @@ import type {
 } from "../worker-protocol.js";
 import { writeOpfsFile } from "./opfs-cache.js";
 
-export type BrowserVisualExportSink = "encoded-h264" | "raw-rgba";
 export type BrowserVisualExportRequest = PictureWorkerExportRequest;
 export type BrowserVisualExportTimings = PictureWorkerTimings;
 export type BrowserVisualExportResult = PictureWorkerExportResult;

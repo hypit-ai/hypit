@@ -1,13 +1,10 @@
 import type { NleTimelineAppearance } from "@hypit/nle";
 import type { NleStudioDropDestination, NleStudioMediaEntry, NleStudioTimelinePreview } from "@hypit/nle/session/protocol";
 import {
-  acceptsTimelinePlacement,
   type TimelinePendingSlot,
   type TransitionTarget,
 } from "@hypit/nle/timeline";
 import { exactTemporalZero, identityTemporalMap } from "@hypit/temporal/algebra";
-
-export { acceptsTimelinePlacement };
 
 export type MediaDrop = {
   readonly at?: import("@hypit/temporal/algebra").ExactTemporalValue;

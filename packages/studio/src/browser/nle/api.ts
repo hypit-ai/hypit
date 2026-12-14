@@ -243,21 +243,6 @@ export async function ensureGlobalLibraryPackage(input: {
   return data;
 }
 
-export async function ensureGlobalLibraryAsset(input: {
-  readonly projectId?: string;
-  readonly assetId: string;
-  readonly displayName?: string;
-}): Promise<{ readonly id: string; readonly filename: string; readonly adoptedPath?: string; readonly downloaded: boolean; readonly reused?: boolean }> {
-  const response = await fetch("/api/library/ensure", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  const data = await response.json() as { readonly id: string; readonly filename: string; readonly adoptedPath?: string; readonly downloaded: boolean; readonly reused?: boolean; readonly error?: string };
-  if (!response.ok) throw new Error(data.error ?? `Global Library asset ensure failed (${response.status}).`);
-  return data;
-}
-
 export type StudioApplicationHardwareProfile = {
   readonly platform?: string;
   readonly hardwareGpu?: boolean;

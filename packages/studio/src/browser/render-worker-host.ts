@@ -602,16 +602,32 @@ export function startStudioRenderWorkerHost(options: {
     }, delayMs);
   };
 
+  let useWsTicket = false;
   const connect = async () => {
     if (disposed) return;
     cachedProfile ??= await probeBrowserRenderClientProfile(options.clientId);
     lockClientId = cachedProfile.clientId;
     if (disposed) return;
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${protocol}//${window.location.host}/api/render-worker`);
+    let ticketQuery = "";
+    if (useWsTicket) {
+      try {
+        const res = await fetch("/api/auth/ws-ticket", { method: "POST", credentials: "same-origin" });
+        if (res.ok) {
+          const data = await res.json() as { readonly ticket?: string };
+          if (typeof data.ticket === "string" && data.ticket.length > 0) {
+            ticketQuery = `?ticket=${encodeURIComponent(data.ticket)}`;
+          }
+        }
+      } catch { /* fall back to direct connect */ }
+    }
+    if (disposed) return;
+    let opened = false;
+    const ws = new WebSocket(`${protocol}//${window.location.host}/api/render-worker${ticketQuery}`);
     socket = ws;
 
     ws.addEventListener("open", () => {
+      opened = true;
       if (disposed || socket !== ws) {
         ws.close();
         return;
@@ -636,6 +652,7 @@ export function startStudioRenderWorkerHost(options: {
 
     ws.addEventListener("close", () => {
       if (socket === ws) socket = undefined;
+      if (!opened) useWsTicket = true;
       disposeAllWorkers();
       scheduleReconnect();
     });

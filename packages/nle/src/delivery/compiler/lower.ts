@@ -1208,7 +1208,7 @@ export function lowerNleComponentPicture(
     : { colorSpace: composition.picture.colorSpace };
 
   const { picture: compPicture, declaredPorts, duration: compDurationResolved } = resolveComponentPicture(
-    project, track, item, host, composition.picture.canvas, animContext,
+    project, item, host, composition.picture.canvas, animContext,
   );
   const domain = sealLocalTemporalDomain({ id: `${composition.id}:${item.id}:preview`, duration: item.duration });
   const localTime = sealLocalTemporalDomain({ id: `${item.id}:time`, duration: item.duration });

@@ -106,6 +106,9 @@ export function createLocalHtmlVideoExecutor(tools: LocalHtmlVideoTools = {}): L
     observeCapabilities(): Promise<HtmlVideoCapabilities> {
       return picture.observeCapabilities();
     },
+    subscribeCapabilities(listener: () => void): () => void {
+      return picture.subscribeCapabilities?.(listener) ?? (() => {});
+    },
     prepare(renderer?: HtmlVideoRenderer, signal?: AbortSignal): Promise<HtmlVideoExecution> {
       return picture.prepare(renderer, signal);
     },

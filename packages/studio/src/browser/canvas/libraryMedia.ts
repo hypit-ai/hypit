@@ -1,4 +1,3 @@
-import { compareExactTemporalValues } from "@hypit/temporal/algebra";
 import type { CanvasDocument } from "@hypit/canvas";
 import type { ProjectMediaCatalogEntry, ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
 import {
@@ -8,7 +7,6 @@ import {
   type SharedLibraryListItem,
   type SharedLibrarySort,
 } from "../shared/library-media.js";
-import { canvasT } from "./i18n.js";
 import { values } from "@hypit/canvas/board";
 
 export type PresentMediaEntry = Extract<ProjectMediaCatalogEntry, { readonly state: "available" | "missing"; readonly family: string }>;
@@ -40,10 +38,6 @@ export function formatMediaDuration(time: ExactTime): string {
   return parts.map(part => String(part).padStart(2, "0")).join(":");
 }
 
-export function compareExactTime(left: ExactTime, right: ExactTime): number {
-  return compareExactTemporalValues(left, right);
-}
-
 export function mediaFileLabel(entry: { readonly displayName: string; readonly fileExtension?: string }): string {
   const { displayName, fileExtension } = entry;
   return fileExtension === undefined || displayName.toLowerCase().endsWith(fileExtension.toLowerCase())
@@ -57,12 +51,6 @@ export function libraryMediaType(entry: PresentMediaEntry): LibraryMediaType | u
   if (entry.mediaType.startsWith("video/")) return "video";
   if (entry.audio || entry.mediaType.startsWith("audio/")) return "audio";
   return undefined;
-}
-
-export function libraryTypeLabel(type: LibraryMediaType): string {
-  if (type === "image") return canvasT("media.images");
-  if (type === "video") return canvasT("media.videos");
-  return canvasT("media.audio");
 }
 
 export type FolderLocation = {

@@ -664,8 +664,8 @@ export function createBuiltinEvaluator(
           }
           surfaces.push({
             matrix: world,
-            width: s.width,
-            height: s.height,
+            width: w,
+            height: h,
             opacity,
             blendMode: s.blendMode,
             backfaceVisible: s.backfaceVisible,

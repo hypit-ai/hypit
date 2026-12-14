@@ -309,7 +309,8 @@ export function ExportVideo({
   const height = resolutionPreset === "custom" ? (outputHeight ?? presets[0]!.height) : activePreset!.height;
   const frameRate = outputRate ?? editRate;
   const fps = frameRate.numerator / Math.max(1, frameRate.denominator);
-  const effectiveAlpha = videoSpec.supportsAlpha && transparent ? "straight" : "opaque";
+  const supportsRawRgba = delivery.supportsRawRgba ?? (delivery.hardware?.client?.locality !== "remote");
+  const effectiveAlpha = supportsRawRgba && videoSpec.supportsAlpha && transparent ? "straight" : "opaque";
   const effectiveIncludeAudio = includeAudio && targetHasAudio;
 
   let estimatedBytes: number | undefined;
@@ -337,11 +338,19 @@ export function ExportVideo({
   const canDirectDownload = modality === "video" && videoFormat === "mp4" && effectiveAlpha === "opaque"
     && typeof Worker === "function" && typeof VideoEncoder === "function";
   const nameError = stemValidationError(activeStem, destination, t);
+  const rawRgbaError = modality === "video" && !supportsRawRgba && (videoFormat !== "mp4" || effectiveAlpha === "straight")
+    ? t("export.remoteMp4Only")
+    : undefined;
+  const commonValidation = (!targetHasProgramme ? t("export.noProgramme") : undefined)
+    ?? (modality === "video" && (width % 2 !== 0 || height % 2 !== 0) ? t("export.evenDimensions") : undefined);
+  const localDownloadStem = stripKnownExtension(activeStem).split("/").at(-1)?.trim() ?? "";
+  const directDownloadValidation = commonValidation
+    ?? (localDownloadStem.length === 0 ? t("export.enterFilename") : undefined);
 
   const validation = rendererError
     ?? nameError
-    ?? (!targetHasProgramme ? t("export.noProgramme") : undefined)
-    ?? (modality === "video" && (width % 2 !== 0 || height % 2 !== 0) ? t("export.evenDimensions") : undefined)
+    ?? rawRgbaError
+    ?? commonValidation
     ?? (modality === "audio" && !targetHasAudio ? t("export.noAudio") : undefined)
     ?? (isStems && effectiveSelectedBuses.length === 0 ? t("export.selectBus") : undefined);
 
@@ -484,8 +493,8 @@ export function ExportVideo({
   };
 
   const beginLocalDownload = async () => {
-    if (busy || disabled || !canDirectDownload || validation !== undefined) return;
-    const baseName = stripKnownExtension(activeStem).split("/").at(-1) || "Hypit";
+    if (busy || disabled || !canDirectDownload || directDownloadValidation !== undefined) return;
+    const baseName = localDownloadStem || "Hypit";
     const filename = `${baseName}.mp4`;
     let fileHandle: LocalSaveFileHandleLike | null = null;
     try {
@@ -633,10 +642,20 @@ export function ExportVideo({
               <>
                 <Row label={t("export.format")}>
                   <SelectField label={t("export.formatAria")} value={videoFormat} size="long" disabled={busy}
-                    options={videoFormats.map(item => ({ value: item.value, label: item.label }))}
+                    options={videoFormats.map(item => {
+                      const blockedRemote = !supportsRawRgba && item.value !== "mp4";
+                      return {
+                        value: item.value,
+                        label: item.label,
+                        ...(blockedRemote ? { disabled: true, title: t("export.remoteMp4Only") } : {}),
+                      };
+                    })}
                     onChange={value => {
                       const next = videoFormats.find(item => item.value === value);
-                      if (next !== undefined) { clearCompletedReceipt(); setVideoFormat(next.value); }
+                      if (next !== undefined && (supportsRawRgba || next.value === "mp4")) {
+                        clearCompletedReceipt();
+                        setVideoFormat(next.value);
+                      }
                     }}/>
                 </Row>
                 <Row label={t("export.resolution")}>
@@ -666,7 +685,7 @@ export function ExportVideo({
                       if (selected !== undefined) { clearCompletedReceipt(); setQuality(selected.value); }
                     }}/>
                 </Row>
-                {videoSpec.supportsAlpha && (
+                {videoSpec.supportsAlpha && supportsRawRgba && (
                   <Row label={t("export.alpha")}>
                     <Toggle checked={transparent} disabled={busy} label={t("export.alpha")}
                       onChange={value => { clearCompletedReceipt(); setTransparent(value); }}/>
@@ -826,7 +845,7 @@ export function ExportVideo({
                     <button
                       type="button"
                       className="button"
-                      disabled={busy || disabled || validation !== undefined}
+                      disabled={busy || disabled || directDownloadValidation !== undefined}
                       onClick={() => void beginLocalDownload()}
                     >
                       <Download size={12} aria-hidden="true"/>

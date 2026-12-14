@@ -20,11 +20,14 @@ import {
   flattenNlePictureTracks,
   indexNleProject,
   isNlePictureBackfaceCulled,
+  isNlePictureSpace,
+  isNlePictureStack,
   nleCompositionDuration,
   normalizeNlePictureFrame,
   resolveNleProcess,
   type NlePictureFrame,
   type NlePictureItem,
+  type NlePictureLayer,
   type NlePicturePresentItem,
   type NlePictureProcess,
   type NlePictureStack,
@@ -223,6 +226,7 @@ type PictureWindow = {
   readonly start: number;
   readonly end: number;
   readonly frameCount: number;
+  readonly clientId?: string;
   readonly controller: AbortController;
   readonly placementElements: Map<string, (NlePicturePlacementPart & { readonly element: string })[]>;
   program?: Promise<HtmlProgram>;
@@ -256,6 +260,39 @@ type SharedAudio = {
 
 const programmeRecentLimit = 8;
 const programmeAudioCacheLimit = 4;
+
+function audioSpaceSnapshots(layers: readonly NlePictureLayer[], outerStacks: readonly unknown[] = []): unknown[] {
+  const omit = <T extends { readonly name?: string }>(value: T) => {
+    const { name: _name, ...rest } = value;
+    return rest;
+  };
+  const stripLayer = (layer: NlePictureLayer): unknown => isNlePictureStack(layer)
+    ? { ...omit(layer), tracks: layer.tracks.map(stripLayer) }
+    : isNlePictureSpace(layer)
+      ? {
+          ...omit(layer),
+          ...(layer.camera === undefined ? {} : { camera: { ...omit(layer.camera), items: layer.camera.items.map(omit) } }),
+          tracks: layer.tracks.map(stripLayer),
+        }
+      : { ...omit(layer), items: layer.items.map(omit) };
+  const result: unknown[] = [];
+  for (const layer of layers) {
+    if (isNlePictureSpace(layer)) {
+      result.push({ outerStacks, space: stripLayer(layer) });
+      continue;
+    }
+    if (isNlePictureStack(layer)) {
+      const stackCtx = {
+        id: layer.id,
+        enabled: layer.enabled,
+        ...(layer.transform === undefined ? {} : { transform: layer.transform }),
+        ...(layer.animations === undefined ? {} : { animations: layer.animations }),
+      };
+      result.push(...audioSpaceSnapshots(layer.tracks, [...outerStacks, stackCtx]));
+    }
+  }
+  return result;
+}
 
 function audioSignature(project: NleProject, compositionId: string, rate: TemporalRate): string {
   const seen = new Set<string>();
@@ -296,10 +333,17 @@ function audioSignature(project: NleProject, compositionId: string, rate: Tempor
     const audioCrossfades = composition.audio.crossfades.filter(c =>
       activeAudioItems.has(c.outgoing) && activeAudioItems.has(c.incoming) && c.enabled !== false);
     const values = composition.values?.map(({ name: _name, ...rest }) => rest);
+    const rigs = composition.picture.rigs?.map(({ name: _name, items, ...rest }) => ({
+      ...rest,
+      items: items.map(({ name: _itemName, ...itemRest }) => itemRest),
+    }));
+    const spaces = audioSpaceSnapshots(composition.picture.tracks);
     return {
       id,
       duration: nleCompositionDuration(project, composition),
       ...(values === undefined ? {} : { values }),
+      ...(rigs === undefined || rigs.length === 0 ? {} : { rigs }),
+      ...(spaces.length === 0 ? {} : { spaces, canvas: composition.picture.canvas }),
       tracks,
       audioBuses: composition.audio.buses,
       audioCrossfades,
@@ -1020,7 +1064,10 @@ export class NleStudioProgramme {
     if (value.compilation !== undefined) return value.compilation;
     const { snapshot, projection: { composition }, controller: { signal }, files } = value;
     const selected = snapshot.compositions.find(entry => entry.id === composition)!;
-    const items = new Map(flattenNlePictureTracks(selected.picture.tracks).flatMap(track => track.items.map(item => [item.id, { item, track }] as const)));
+    const items = new Map([
+      ...flattenNlePictureTracks(selected.picture.tracks),
+      ...(selected.picture.signals ?? []),
+    ].flatMap(track => track.items.map(item => [item.id, { item, track }] as const)));
     const frames = [...new Set(selected.picture.transitions
       .filter(transition => {
         const out = items.get(transition.outgoing);
@@ -1041,17 +1088,26 @@ export class NleStudioProgramme {
     return pending;
   }
 
-  #window(value: Programme, frame: number): PictureWindow {
+  #window(value: Programme, frame: number, clientId?: string): PictureWindow {
     const composition = value.snapshot.compositions.find(c => c.id === value.projection.composition)!;
     const frameCount = exactTemporalFrameCount(nleCompositionDuration(value.snapshot, composition), value.rate);
     if (!Number.isSafeInteger(frame) || frame < 0) throw new Error("Invalid Programme frame demand.");
     const clampedFrame = Math.min(frame, Math.max(0, frameCount - 1));
     const size = programmePictureFrames(value.rate.numerator / value.rate.denominator);
     const start = Math.floor(clampedFrame / size) * size;
-    const end = Math.min(frameCount, start + size), key = `${start}-${end}`;
+    const end = Math.min(frameCount, start + size);
+    const key = clientId === undefined ? `${start}-${end}` : `${start}-${end}@${clientId}`;
     let window = value.windows.get(key);
     if (window === undefined) {
-      window = { key, start, end, frameCount, controller: new AbortController(), placementElements: new Map() };
+      window = {
+        key,
+        start,
+        end,
+        frameCount,
+        ...(clientId === undefined ? {} : { clientId }),
+        controller: new AbortController(),
+        placementElements: new Map(),
+      };
       value.windows.set(key, window);
     }
     // Retain the current, preceding and prefetched windows, with one slot for an in-flight handoff.
@@ -1113,9 +1169,12 @@ export class NleStudioProgramme {
           }
           if (uniqueSigs.size > 0) {
             const scope = this.segments.scope;
+            const lookupOpts = window.clientId === undefined
+              ? { requireHostDisk: true }
+              : { targetClientId: window.clientId };
             const replacements = new Map<string, CachedSubtreeReplacement>();
             await Promise.all([...uniqueSigs].map(async sig => {
-              const hit = await this.segments.store!.lookupSubtree!(scope, sig);
+              const hit = await this.segments.store!.lookupSubtree!(scope, sig, lookupOpts);
               if (hit !== undefined) replacements.set(sig, hit);
             }));
             signal.throwIfAborted();
@@ -1138,16 +1197,18 @@ export class NleStudioProgramme {
     return pending;
   }
 
-  async prepareWindow(generation: string, frame: number): Promise<void> {
+  async prepareWindow(generation: string, frame: number, clientId?: string): Promise<void> {
     const value = this.#find(generation);
-    await this.#state(value, this.#window(value, frame));
+    await this.#state(value, this.#window(value, frame, clientId));
   }
 
   async transitionPictures(generation: string): Promise<NleStudioTransitionPictureRoom> {
     const value = this.#find(generation);
     const active = value.snapshot.compositions.find(entry => entry.id === value.projection.composition)!;
-    const activePictureItems = new Set(flattenNlePictureTracks(active.picture.tracks).flatMap(track =>
-      track.enabled ? track.items.filter(item => item.enabled).map(item => item.id) : []));
+    const activePictureItems = new Set([
+      ...flattenNlePictureTracks(active.picture.tracks),
+      ...(active.picture.signals ?? []),
+    ].flatMap(track => track.enabled ? track.items.filter(item => item.enabled).map(item => item.id) : []));
     if (!active.picture.transitions.some(t => activePictureItems.has(t.outgoing) && activePictureItems.has(t.incoming) && t.enabled !== false)) return {};
     const { transitionPictureRoom } = await this.#compile(value);
     value.controller.signal.throwIfAborted();
@@ -1162,8 +1223,8 @@ export class NleStudioProgramme {
     }]));
   }
 
-  async state(generation: string, frame = 0): Promise<NleStudioProgrammeStateResponse> {
-    const value = this.#find(generation), window = this.#window(value, frame);
+  async state(generation: string, frame = 0, clientId?: string): Promise<NleStudioProgrammeStateResponse> {
+    const value = this.#find(generation), window = this.#window(value, frame, clientId);
     this.#installing = value; this.#installingWindow = window;
     this.#trackPendingInstallation(value, window);
     const program = await this.#prepare(value, window);
@@ -1199,7 +1260,7 @@ export class NleStudioProgramme {
     return pending;
   }
 
-  async update(generation: string, base: string, revision: number, baseWindow: string, frame: number) {
+  async update(generation: string, base: string, revision: number, baseWindow: string, frame: number, clientId?: string) {
     const value = this.#find(generation), previous = this.#find(base);
     if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("Invalid installed preview revision.");
     const abandoned = this.#installing;
@@ -1208,7 +1269,7 @@ export class NleStudioProgramme {
     const beforeWindow = previous.windows.get(baseWindow);
     if (beforeWindow === undefined) throw new Error("Installed preview window is no longer available.");
     this.#installedWindow = beforeWindow;
-    const window = this.#window(value, frame);
+    const window = this.#window(value, frame, clientId);
     this.#installingWindow = window;
     this.#trackPendingInstallation(value, window);
     const [before, after, program] = await Promise.all([this.#state(previous, beforeWindow), this.#state(value, window), this.#prepare(value, window)]);

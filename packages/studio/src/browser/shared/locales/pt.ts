@@ -24,7 +24,6 @@ const pt: StudioMessages = {
   "theme.light": "Claro",
   "theme.dark": "Escuro",
   "theme.system": "Sistema",
-  "language.label": "Idioma",
   "language.system": "Seguir sistema",
   "language.systemWithDetected": "Seguir sistema ({detected})",
   "language.menuAria": "Selecionar idioma",
@@ -55,7 +54,6 @@ const pt: StudioMessages = {
   "common.close": "Fechar",
   "common.cancel": "Cancelar",
   "common.save": "Salvar",
-  "common.edit": "Editar",
   "notice.dismiss": "Dispensar aviso",
 
   "workspace.projectNotRegistered": "O projeto “{projectId}” não está registrado.",
@@ -70,7 +68,6 @@ const pt: StudioMessages = {
   "discover.defaultProjectName": "Projeto sem título",
 
   "home.projects.heading": "Projetos",
-  "home.projects.empty": "Ainda não há projetos.",
   "home.projects.emptySearch": "Nenhum projeto correspondente.",
   "home.search.placeholder": "Buscar projetos…",
   "projects.search.clear": "Limpar",

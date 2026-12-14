@@ -58,13 +58,9 @@ const ja: CanvasMessages = {
   "phase.unavailable": "利用不可",
 
   // Edges & connectors
-  "edge.disconnect": "接続を解除",
-  "node.connectOutput": "出力を接続",
-  "node.connectInput": "入力を接続",
 
   // Object node card & toolbar
   "node.renameInputAria": "ノード名を変更",
-  "node.doubleClickRename": "ダブルクリックで名前を変更",
   "node.actionsAria": "ノード操作",
   "node.replaceMedia": "メディアを差し替え",
   "node.preview": "プレビュー",
@@ -132,7 +128,6 @@ const ja: CanvasMessages = {
   "pricing.dependsOn": "課金基準",
   "pricing.balance": "残高",
   "pricing.free": "無料",
-  "pricing.external": "サービス側で請求",
   "pricing.unavailable": "見積もり不可",
   "actions.submitting": "送信中…",
   "actions.generate": "生成",

@@ -671,14 +671,16 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         const canonicalRemap: PictureCompositorNode = innerId === node.input && matrix === node.matrix
           ? node
           : { ...node, input: innerId, matrix };
+        const cs = nodeColorSpaces[id] ?? "srgb";
         const payload = buildNodeStructuralPayload(id, canonicalRemap, computeSubtreeSig, false);
         const timingKeys = nodeTimingKeys(id, canonicalRemap);
-        sig = "sub-" + hash128(JSON.stringify(timingKeys.length ? [payload, timingKeys] : payload));
+        sig = "sub-" + hash128(JSON.stringify(timingKeys.length ? [cs, payload, timingKeys] : [cs, payload]));
       }
     } else {
+      const cs = nodeColorSpaces[id] ?? "srgb";
       const payload = buildNodeStructuralPayload(id, node, computeSubtreeSig, false);
       const timingKeys = nodeTimingKeys(id, node);
-      sig = "sub-" + hash128(JSON.stringify(timingKeys.length ? [payload, timingKeys] : payload));
+      sig = "sub-" + hash128(JSON.stringify(timingKeys.length ? [cs, payload, timingKeys] : [cs, payload]));
     }
     subtreeSignatures[id] = sig;
     sigVisiting.delete(id);

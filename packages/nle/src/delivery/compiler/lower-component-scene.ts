@@ -59,7 +59,7 @@ import {
   type PictureEffect,
 } from "./lower-processes.js";
 
-export function resolveComponentPicture(project: NleProject, track: NlePictureTrack | undefined,
+export function resolveComponentPicture(project: NleProject,
   item: NleComponentItem, host: NleRenderResolver, compositionCanvas?: NleCanvas, animContext?: NleAnimationCompileContext) {
   const resources = resolveAssetResources(item.assets, host) ?? { media: {}, assets: {} };
   const bounds = host.componentDefinitions.resolve(project, item);
@@ -96,7 +96,7 @@ export function resolvePictureItem(
     return resolvedMediaSource(`${item.id}:source`, media, item.asset.path);
   }
   assert(item.source === "component", `NLE Item ${item.id} is not a resolvable Media or Component source.`);
-  const { picture: { region, visual }, duration } = resolveComponentPicture(project, track, item, host, compositionCanvas, animContext);
+  const { picture: { region, visual }, duration } = resolveComponentPicture(project, item, host, compositionCanvas, animContext);
   assert(!isNleComponentScene(visual), `NLE Item ${item.id} scene Component must be lowered via lowerComponentScene.`);
   return {
     content: { kind: "visual", visual },

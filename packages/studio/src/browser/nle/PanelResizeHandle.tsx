@@ -8,7 +8,7 @@ import {
   type PanelSide,
 } from './useWorkspaceLayout.js';
 
-export { defaultPanelWidths, maximumPanelWidths, minimumPanelWidths, type PanelSide };
+export { minimumPanelWidths };
 
 function focusResizeHandle(element: HTMLDivElement) {
   element.dataset.resizePointerFocus = '';

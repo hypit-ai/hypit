@@ -591,37 +591,92 @@ export function renderTextFine(item: NleComponentPreparation): NleComponentPictu
     outTop = Math.max(outTop, Math.max(0, top));
     outBottom = Math.max(outBottom, Math.max(0, bottom));
   };
-  const clipped = (placement.kind === "flow" || placement.kind === "path") && placement.overflow === "clip";
+  let backdropPadL = 4, backdropPadR = 4, backdropPadT = 4, backdropPadB = 4;
+  const expandBackdropPad = (left: number, right: number, top: number, bottom: number) => {
+    backdropPadL = Math.max(backdropPadL, Math.max(0, left) + 4);
+    backdropPadR = Math.max(backdropPadR, Math.max(0, right) + 4);
+    backdropPadT = Math.max(backdropPadT, Math.max(0, top) + 4);
+    backdropPadB = Math.max(backdropPadB, Math.max(0, bottom) + 4);
+  };
+  const clipped = (placement.kind === "flow" && (placement.overflow === "clip" || placement.overflow === "ellipsis"))
+    || (placement.kind === "path" && placement.overflow === "clip");
   const backdrop = parameters.backdrop;
-  if (!clipped) {
-    if (backdrop !== undefined) expand(backdrop.paddingX, backdrop.paddingX, backdrop.paddingY, backdrop.paddingY);
-    for (const paint of parameters.paints) {
-      if (paint.kind === "stroke") {
-        expand(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
-        expandPaint(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
-      } else if (paint.kind === "shadow") {
-        const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
-        expand(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
-        expandPaint(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
-      } else if (paint.kind === "glow") {
-        const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
-        expand(r, r, r, r);
-        expandPaint(r, r, r, r);
-      } else if (paint.kind === "long-shadow") {
-        const rad = (paint.angleDeg * Math.PI) / 180;
-        const dx = Math.cos(rad) * paint.distancePx;
-        const dy = Math.sin(rad) * paint.distancePx;
-        expand(-dx, dx, -dy, dy);
-        expandPaint(-dx, dx, -dy, dy);
-      }
+  if (backdrop !== undefined) {
+    expandBackdropPad(backdrop.paddingX, backdrop.paddingX, backdrop.paddingY, backdrop.paddingY);
+    if (!clipped) expand(backdrop.paddingX, backdrop.paddingX, backdrop.paddingY, backdrop.paddingY);
+  }
+
+  const measureBoxDecoration = (
+    decoration: import("./types.js").TextBoxDecoration,
+    includeBackdropPad: boolean,
+  ) => {
+    const padL = decoration.paddingPx?.left ?? 0;
+    const padR = decoration.paddingPx?.right ?? 0;
+    const padT = decoration.paddingPx?.top ?? 0;
+    const padB = decoration.paddingPx?.bottom ?? 0;
+    const border = decoration.border?.widthPx ?? 0;
+    let extL = padL + border;
+    let extR = padR + border;
+    let extT = padT + border;
+    let extB = padB + border;
+    for (const sh of decoration.shadows ?? []) {
+      const r = sh.blurPx * 2 + sh.spreadPx;
+      extL = Math.max(extL, padL + border + r - sh.offsetX);
+      extR = Math.max(extR, padR + border + r + sh.offsetX);
+      extT = Math.max(extT, padT + border + r - sh.offsetY);
+      extB = Math.max(extB, padB + border + r + sh.offsetY);
     }
+    expandPaint(extL, extR, extT, extB);
+    if (includeBackdropPad) expandBackdropPad(extL, extR, extT, extB);
+    if (!clipped) expand(extL, extR, extT, extB);
+  };
+
+  const measurePaintLayer = (paint: import("./types.js").TextPaintLayer, isRoot: boolean) => {
+    if (paint.kind === "stroke") {
+      expandPaint(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
+      if (!clipped) expand(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
+    } else if (paint.kind === "shadow") {
+      const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
+      expandPaint(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
+      if (!clipped) expand(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
+    } else if (paint.kind === "glow") {
+      const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
+      expandPaint(r, r, r, r);
+      if (!clipped) expand(r, r, r, r);
+    } else if (paint.kind === "long-shadow") {
+      const rad = (paint.angleDeg * Math.PI) / 180;
+      const dx = Math.cos(rad) * paint.distancePx;
+      const dy = Math.sin(rad) * paint.distancePx;
+      expandPaint(-dx, dx, -dy, dy);
+      if (!clipped) expand(-dx, dx, -dy, dy);
+    } else if (paint.kind === "box") {
+      measureBoxDecoration(paint.decoration, isRoot);
+    }
+  };
+
+  for (const paint of parameters.paints) {
+    measurePaintLayer(paint, true);
+  }
+  for (const rootBox of tree.rootBoxes) {
+    measureBoxDecoration(rootBox, true);
+  }
+  let maxFontSizePx = fontSizePx;
+  for (const run of tree.runs) {
+    if (run.kind === "break") continue;
+    const runFontSize = run.typography.fontSizePx;
+    if (runFontSize !== undefined && runFontSize > maxFontSizePx) maxFontSizePx = runFontSize;
+    for (const paint of run.paints) {
+      measurePaintLayer(paint, false);
+    }
+  }
+  if (!clipped) {
     for (const seq of parameters.sequences ?? []) {
       for (const kf of seq.keyframes) {
         const s = kf.state;
         const blur = (s.blurPx ?? 0) * 2;
         const dx = Math.abs(s.translateXPx ?? 0);
         const dy = Math.abs(s.translateYPx ?? 0);
-        const scaleExtra = Math.max(0, (s.scale ?? 1) - 1) * fontSizePx * 2;
+        const scaleExtra = Math.max(0, (s.scale ?? 1) - 1) * maxFontSizePx * 2;
         if (blur > 0 || dx > 0 || dy > 0 || scaleExtra > 0) {
           expand(blur + dx + scaleExtra, blur + dx + scaleExtra, blur + dy + scaleExtra, blur + dy + scaleExtra);
         }
@@ -638,7 +693,7 @@ export function renderTextFine(item: NleComponentPreparation): NleComponentPictu
     : undefined;
 
   const hasMotion = textFineHasMotion(parameters);
-  const canUseSpriteAtlas = compiledSequences.length > 0 && placement.kind !== "path";
+  const canUseSpriteAtlas = compiledSequences.length > 0 && placement.kind !== "path" && !clipped;
 
   const visual: HtmlCanvasVisual = {
     kind: "canvas",
@@ -657,9 +712,7 @@ export function renderTextFine(item: NleComponentPreparation): NleComponentPictu
       motionRate: parameters.motionRate ?? null,
       canUseSpriteAtlas,
       paintPad: { left: Math.ceil(paintL), top: Math.ceil(paintT), right: Math.ceil(paintR), bottom: Math.ceil(paintB) },
-      backdropPad: backdrop === undefined
-        ? { left: 4, top: 4, right: 4, bottom: 4 }
-        : { left: Math.ceil(backdrop.paddingX + 4), top: Math.ceil(backdrop.paddingY + 4), right: Math.ceil(backdrop.paddingX + 4), bottom: Math.ceil(backdrop.paddingY + 4) },
+      backdropPad: { left: Math.ceil(backdropPadL), top: Math.ceil(backdropPadT), right: Math.ceil(backdropPadR), bottom: Math.ceil(backdropPadB) },
     },
   };
   return { region, visual };

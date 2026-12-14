@@ -289,12 +289,43 @@ function isLoopbackHost(hostHeader: string | undefined): boolean {
     || /^\[::1\](?::\d+)?$/u.test(lower);
 }
 
+function isValidHostHeader(hostHeader: string | undefined): boolean {
+  if (hostHeader === undefined) return false;
+  const trimmed = hostHeader.trim();
+  if (trimmed.length === 0 || trimmed.length > 255) return false;
+  if (/[\s/\\@#?]/u.test(trimmed)) return false;
+  try {
+    const parsed = new URL(`http://${trimmed}`);
+    return parsed.hostname.length > 0 && parsed.host.toLowerCase() === trimmed.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function readCookieValue(cookieHeader: string | undefined, name: string): string | undefined {
+  if (cookieHeader === undefined) return undefined;
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    if (part.slice(0, eq).trim() === name) {
+      return part.slice(eq + 1).trim();
+    }
+  }
+  return undefined;
+}
+
+const WS_BEARER_PROTOCOL_PREFIX = "hypit-bearer.";
+const WS_TICKET_TTL_MS = 30_000;
+const WS_TICKET_LIMIT = 256;
+
 export class NodeApplicationServer {
   readonly application: ApplicationHost;
   readonly instance: string;
   readonly token: string;
   readonly #hostname: string;
+  readonly #isLoopbackBind: boolean;
   readonly #requireAuth: boolean;
+  readonly #wsTickets = new Map<string, number>();
   readonly #release: string;
   readonly #port: number;
   readonly #allowPortFallback: boolean;
@@ -330,6 +361,7 @@ export class NodeApplicationServer {
     this.instance = `application_${randomUUID()}`;
     this.#hostname = options.hostname ?? "127.0.0.1";
     const isLoopbackBind = this.#hostname === "127.0.0.1" || this.#hostname === "localhost" || this.#hostname === "::1";
+    this.#isLoopbackBind = isLoopbackBind;
     this.#requireAuth = options.requireAuth === true || !isLoopbackBind;
     this.#release = options.release;
     this.#port = options.port ?? 0;
@@ -386,7 +418,7 @@ export class NodeApplicationServer {
     this.#server = createServer(dispatch(false));
     this.#socketServer = this.#socketPath === undefined ? undefined : createServer(dispatch(true));
     const handleUpgrade = (trustedSocket: boolean) => (request: IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) => {
-      if (!trustedSocket && !isLoopbackHost(request.headers.host)) {
+      if (!trustedSocket && !this.#isAllowedHost(request.headers.host)) {
         socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
       }
@@ -396,7 +428,8 @@ export class NodeApplicationServer {
         socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
       }
-      if (!this.#authorized(request, trustedSocket, true)) {
+      const selectedProtocol = this.#extractWsBearerProtocol(request);
+      if (!this.#authorized(request, trustedSocket, true, url, selectedProtocol)) {
         socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
       }
@@ -417,6 +450,7 @@ export class NodeApplicationServer {
           head,
           maxMessageBytes: 32 * 1024 * 1024,
           heartbeatIntervalMs: 15_000,
+          ...(selectedProtocol === undefined ? {} : { selectedProtocol }),
           signal: this.#shutdown.signal,
           onDisconnect: () => {
             this.#wsConnections = Math.max(0, this.#wsConnections - 1);
@@ -444,6 +478,7 @@ export class NodeApplicationServer {
         release: this.#release,
         protocolVersion: applicationProtocolVersion,
         ...(sinceParsed === undefined ? {} : { since: sinceParsed }),
+        ...(selectedProtocol === undefined ? {} : { selectedProtocol }),
         signal: this.#shutdown.signal,
         onDisconnect: () => {
           this.#wsConnections = Math.max(0, this.#wsConnections - 1);
@@ -488,11 +523,80 @@ export class NodeApplicationServer {
     }, this.#idleTimeoutMs);
   }
 
+  #isAllowedHost(hostHeader: string | undefined): boolean {
+    return this.#isLoopbackBind ? isLoopbackHost(hostHeader) : isValidHostHeader(hostHeader);
+  }
+
   #hasBearerAuth(request: IncomingMessage, trustedSocket = false): boolean {
     if (trustedSocket) return true;
     const auth = request.headers.authorization;
     if (auth === undefined || !auth.startsWith("Bearer ")) return false;
     return secretsEqual(auth.slice("Bearer ".length), this.token);
+  }
+
+  #extractWsBearerProtocol(request: IncomingMessage): string | undefined {
+    const header = request.headers["sec-websocket-protocol"];
+    if (typeof header !== "string") return undefined;
+    for (const raw of header.split(",")) {
+      const token = raw.trim();
+      if (!token.startsWith(WS_BEARER_PROTOCOL_PREFIX)) continue;
+      const secret = token.slice(WS_BEARER_PROTOCOL_PREFIX.length);
+      if (secret.length > 0 && secretsEqual(secret, this.token)) {
+        return token;
+      }
+    }
+    return undefined;
+  }
+
+  #matchesRequestOrigin(request: IncomingMessage): boolean {
+    const origin = request.headers.origin;
+    const host = request.headers.host?.trim().toLowerCase();
+    if (typeof origin !== "string" || host === undefined || host.length === 0) return false;
+    try {
+      const parsed = new URL(origin);
+      return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+
+  #hasCookieAuth(request: IncomingMessage, isWebSocket = false): boolean {
+    const cookieToken = readCookieValue(request.headers.cookie, "hypit_auth");
+    if (cookieToken === undefined || !secretsEqual(cookieToken, this.token)) return false;
+    const method = request.method ?? "GET";
+    if (isWebSocket || (method !== "GET" && method !== "HEAD" && method !== "OPTIONS")) {
+      const secFetchSite = request.headers["sec-fetch-site"];
+      if (typeof secFetchSite === "string" && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+        return false;
+      }
+      return this.#matchesRequestOrigin(request);
+    }
+    return true;
+  }
+
+  #issueWsTicket(): { readonly ticket: string; readonly expiresAt: number } {
+    const now = Date.now();
+    for (const [key, exp] of this.#wsTickets) {
+      if (exp <= now) this.#wsTickets.delete(key);
+    }
+    while (this.#wsTickets.size >= WS_TICKET_LIMIT) {
+      const oldest = this.#wsTickets.keys().next().value;
+      if (oldest === undefined) break;
+      this.#wsTickets.delete(oldest);
+    }
+    const ticket = randomBytes(24).toString("base64url");
+    const expiresAt = now + WS_TICKET_TTL_MS;
+    this.#wsTickets.set(ticket, expiresAt);
+    return { ticket, expiresAt };
+  }
+
+  #consumeWsTicket(url: URL): boolean {
+    const candidate = url.searchParams.get("ticket")?.trim();
+    if (candidate === undefined || candidate.length === 0) return false;
+    const exp = this.#wsTickets.get(candidate);
+    if (exp === undefined) return false;
+    this.#wsTickets.delete(candidate);
+    return exp > Date.now();
   }
 
   /**
@@ -523,8 +627,17 @@ export class NodeApplicationServer {
     return true;
   }
 
-  #authorized(request: IncomingMessage, trustedSocket = false, isWebSocket = false): boolean {
+  #authorized(
+    request: IncomingMessage,
+    trustedSocket = false,
+    isWebSocket = false,
+    url?: URL,
+    selectedProtocol?: string,
+  ): boolean {
     if (this.#hasBearerAuth(request, trustedSocket)) return true;
+    if (this.#hasCookieAuth(request, isWebSocket)) return true;
+    if (isWebSocket && selectedProtocol !== undefined) return true;
+    if (isWebSocket && url !== undefined && this.#consumeWsTicket(url)) return true;
     return this.#isTrustedLoopbackBrowser(request, isWebSocket);
   }
 
@@ -1760,8 +1873,10 @@ export class NodeApplicationServer {
   }
 
   async #handle(request: IncomingMessage, response: ServerResponse, trustedSocket: boolean): Promise<void> {
-    if (!trustedSocket && !isLoopbackHost(request.headers.host)) {
-      fail(response, "invalid-request", "host-not-allowed", "Non-loopback Host header is rejected.");
+    if (!trustedSocket && !this.#isAllowedHost(request.headers.host)) {
+      fail(response, "invalid-request", "host-not-allowed", this.#isLoopbackBind
+        ? "Non-loopback Host header is rejected."
+        : "Invalid Host header is rejected.");
       return;
     }
     const hostHeader = trustedSocket ? "127.0.0.1" : (request.headers.host ?? this.#hostname);
@@ -1777,6 +1892,14 @@ export class NodeApplicationServer {
     }
     if (this.#draining) {
       fail(response, "unavailable", "host-draining", "Hypit Host is shutting down for handover.");
+      return;
+    }
+    if (request.method === "POST" && url.pathname === "/api/auth/ws-ticket") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return;
+      }
+      sendJson(response, 200, this.#issueWsTicket());
       return;
     }
     if (url.pathname.startsWith("/__render-stage/") && this.#renderStageAdapter !== undefined

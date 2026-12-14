@@ -24,7 +24,6 @@ export const en = {
   "theme.light": "Light",
   "theme.dark": "Dark",
   "theme.system": "System",
-  "language.label": "Language",
   "language.system": "Follow system",
   "language.systemWithDetected": "Follow system ({detected})",
   "language.menuAria": "Select language",
@@ -58,7 +57,6 @@ export const en = {
   "common.close": "Close",
   "common.cancel": "Cancel",
   "common.save": "Save",
-  "common.edit": "Edit",
   "notice.dismiss": "Dismiss notice",
 
   // Project workspace shell
@@ -76,7 +74,6 @@ export const en = {
 
   // Projects page (/projects & offline fallback)
   "home.projects.heading": "Projects",
-  "home.projects.empty": "No projects yet.",
   "home.projects.emptySearch": "No matching projects.",
   "home.search.placeholder": "Search projects…",
   "projects.search.clear": "Clear",

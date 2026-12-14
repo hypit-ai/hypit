@@ -1,7 +1,7 @@
 export const oklabHueSamples = 96;
 export const oklabLightnessSamples = 65;
 
-// The HTML Picture program embeds this factory, so all of its dependencies are local.
+// The Picture program embeds this factory, so all of its dependencies are local.
 export function createOklabMath(hueSamples: number, lightnessSamples: number) {
   const fullTurn = 2 * Math.PI;
   const clampUnit = (value: number) => Math.max(0, Math.min(1, value));

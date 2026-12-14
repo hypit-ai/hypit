@@ -192,23 +192,3 @@ export function runMediaProcessLines(options: {
     });
   });
 }
-
-/** Run one external program to completion and return its stdout; stderr becomes the error text. */
-export async function runProcess(executable: string, args: readonly string[], timeoutMs = 300_000): Promise<Buffer> {
-  return (await run(executable, args, undefined, timeoutMs)).stdout;
-}
-
-/** Successful stderr can carry tool metadata, such as the timestamp of an extracted frame. */
-export function runProcessOutput(executable: string, args: readonly string[], timeoutMs = 300_000, onStderrLine?: (line: string) => void): Promise<ProcessOutput> {
-  return run(executable, args, undefined, timeoutMs, onStderrLine);
-}
-
-/** The same process boundary when a deterministic byte stream is one of the program's inputs. */
-export async function runProcessWithInput(
-  executable: string,
-  args: readonly string[],
-  input: ProcessInput,
-  timeoutMs = 300_000,
-): Promise<Buffer> {
-  return (await run(executable, args, input, timeoutMs)).stdout;
-}

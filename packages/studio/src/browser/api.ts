@@ -5,7 +5,6 @@ import type {
   ApplicationSettingsPatch,
 } from "@hypit/application";
 import type { LocalePreference } from "@hypit/project";
-export type { ApplicationSettings, ApplicationSettingsPatch } from "@hypit/application";
 
 export type ApplicationTheme = "light" | "dark" | "system";
 export type ApplicationLocale = LocalePreference;
@@ -236,13 +235,6 @@ export function focusProductSession(handle: string): Promise<unknown> {
   });
 }
 
-export function refreshExecution(): Promise<unknown> {
-  return fetchJson<unknown>("/api/application/execution/refresh", {
-    method: "POST",
-    body: JSON.stringify({}),
-  });
-}
-
 export function refreshAccount(): Promise<{ readonly account: ApplicationAccountProjection }> {
   return fetchJson<{ readonly account: ApplicationAccountProjection }>("/api/application/account/refresh", {
     method: "POST",
@@ -337,12 +329,29 @@ export function subscribeApplicationEvents(
     }, 150);
   };
 
-  const connect = () => {
+  let useTicket = false;
+  const connect = async () => {
     if (closed) return;
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    const qs = generation > 0 ? `?since=${generation}` : "";
-    const ws = new WebSocket(`${protocol}//${location.host}/api/application/ws${qs}`);
+    const params = new URLSearchParams();
+    if (generation > 0) params.set("since", String(generation));
+    if (useTicket) {
+      try {
+        const res = await fetch("/api/auth/ws-ticket", { method: "POST", credentials: "same-origin" });
+        if (res.ok) {
+          const data = await res.json() as { readonly ticket?: string };
+          if (typeof data.ticket === "string" && data.ticket.length > 0) params.set("ticket", data.ticket);
+        }
+      } catch { /* retry without ticket */ }
+    }
+    if (closed) return;
+    const qs = params.toString();
+    let opened = false;
+    const ws = new WebSocket(`${protocol}//${location.host}/api/application/ws${qs ? `?${qs}` : ""}`);
     socket = ws;
+    ws.addEventListener("open", () => {
+      opened = true;
+    });
     ws.addEventListener("message", (event) => {
       try {
         const message = JSON.parse(String(event.data)) as {
@@ -366,14 +375,15 @@ export function subscribeApplicationEvents(
     });
     ws.addEventListener("close", () => {
       if (closed) return;
-      reconnectTimer = window.setTimeout(connect, 2000);
+      if (!opened) useTicket = true;
+      reconnectTimer = window.setTimeout(() => void connect(), 2000);
     });
     ws.addEventListener("error", () => {
       ws.close();
     });
   };
 
-  connect();
+  void connect();
   return () => {
     closed = true;
     if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);

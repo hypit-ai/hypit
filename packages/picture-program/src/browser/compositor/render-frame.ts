@@ -59,8 +59,6 @@ import { PATH_MASK_AA_MARGIN_PX, type LeafRenderer } from "./leaves.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
 import type { ShaderAndGradePasses } from "./passes.js";
 import {
-  buildSpace3dViewProj,
-  estimateSpace3dSurfaceDensity,
   renderSpace3dNode,
   type Space3dEvaluation,
 } from "./space3d-bsp.js";
@@ -889,8 +887,8 @@ export function createFrameRenderer(
         : feather > PICTURE_GAUSSIAN_BLUR.halfScaleThresholdPx ? 0.5 : 1;
       const bw = Math.max(1, Math.min(gpu.maxTexSize, Math.round(q.width * blurScale)));
       const bh = Math.max(1, Math.min(gpu.maxTexSize, Math.round(q.height * blurScale)));
-      const blurX = gpu.acquireSurface(bw, bh, q.region);
-      const blurY = gpu.acquireSurface(bw, bh, q.region);
+      const blurX = gpu.acquireSurface(bw, bh, q.region, rawMatteSurf.format);
+      const blurY = gpu.acquireSurface(bw, bh, q.region, rawMatteSurf.format);
       try {
         gpu.runGaussianBlurPass(blurX, rawMatteSurf.view!, 1, 0, q.region.width, q.region.height, feather, density * blurScale, 1, mode === "luma" ? 2 : 1);
         gpu.runGaussianBlurPass(blurY, blurX.view!, 0, 1, q.region.width, q.region.height, feather, density * blurScale, opacity, 1);
@@ -1508,6 +1506,7 @@ export function createFrameRenderer(
         const hasContent = node.content !== undefined;
         const contentFmt: OffscreenSurfaceFormat = (hasContent && (surfaceFormatFor(node.content!) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT)) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
         const effectFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.effect) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+        const matteFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.matte) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
         let contentSurf: CompositorSurface | null = null;
         let effectSurf: CompositorSurface | null = null;
         let rawMatteSurf: CompositorSurface | null = null;
@@ -1520,7 +1519,7 @@ export function createFrameRenderer(
             await renderIntoTarget(node.content!, cTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, f);
           }
           effectSurf = gpu.acquireSurface(q.width, q.height, q.region, effectFmt);
-          rawMatteSurf = gpu.acquireSurface(q.width, q.height, q.region);
+          rawMatteSurf = gpu.acquireSurface(q.width, q.height, q.region, matteFmt);
           const eTarget = surfTarget(effectSurf);
           const mTarget = surfTarget(rawMatteSurf);
           gpu.clearTarget(eTarget, [0, 0, 0, 0]);

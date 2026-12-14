@@ -11,8 +11,6 @@
   --studio-border-strong: var(--border-strong);
   --studio-hover: var(--hover);
   --studio-accent: var(--brand-fill);
-  --studio-accent-ink: var(--brand-ink);
-  --studio-shadow: var(--shadow-lg);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -206,7 +204,6 @@ textarea,
   color: var(--studio-text);
   background: var(--studio-hover);
 }
-.studio-chrome-btn.is-pinned { color: var(--studio-accent); }
 
 .studio-mode-tabs {
   display: flex;
@@ -537,7 +534,6 @@ textarea,
 }
 .studio-account-hint code { color: var(--text); }
 
-.studio-btn-subtle { flex: 1; }
 :is(.studio-btn-primary, .studio-btn-secondary) { block-size: var(--control-height); }
 .studio-btn-primary, .studio-btn-secondary { font-weight: 550; }
 
@@ -1552,21 +1548,6 @@ textarea,
   color: var(--success);
 }
 
-.settings-code-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid var(--studio-border);
-  background: var(--studio-bg);
-  color: var(--studio-text-2);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-
 @media (max-width: 820px) {
   .settings-layout {
     flex-direction: column;
@@ -1641,7 +1622,6 @@ textarea,
   width: min(440px, calc(100vw - 32px));
   padding: 18px;
 }
-.studio-modal--wide { width: min(560px, calc(100vw - 32px)); }
 .studio-modal-header {
   display: flex;
   align-items: center;
@@ -1701,37 +1681,6 @@ textarea,
   color: var(--studio-text-2);
 }
 
-.studio-segmented {
-  display: inline-flex;
-  padding: 2px;
-  border: 1px solid var(--studio-border);
-  border-radius: 7px;
-  background: var(--studio-bg);
-}
-.studio-segmented button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: var(--segment-height, 26px);
-  padding-inline: var(--segment-inset, 10px);
-  border-radius: 5px;
-  font-size: var(--segment-font-size, 12px);
-  line-height: 1;
-  color: var(--studio-text-2);
-  white-space: nowrap;
-}
-.studio-segmented--compact {
-  --segment-height: 22px;
-  --segment-inset: 7px;
-  --segment-font-size: 11px;
-}
-.studio-segmented--compact button:hover { color: var(--studio-text); }
-.studio-segmented button[aria-pressed="true"] {
-  color: var(--studio-text);
-  background: var(--studio-surface-2);
-  font-weight: 550;
-}
-
 /* ── Keep-Alive Workspace Panes ─────────────────────────────────────────── */
 .workspace-pane {
   position: relative;
@@ -1747,16 +1696,9 @@ textarea,
 }
 
 /* ── Semantic Anchor Links ──────────────────────────────────────────────── */
-a.dropdown-item,
-a.home-project-cover,
-a.home-project-name {
+a.dropdown-item {
   text-decoration: none;
   color: inherit;
-}
-a.home-project-cover[aria-disabled="true"],
-a.home-project-name[aria-disabled="true"] {
-  pointer-events: none;
-  opacity: 0.52;
 }
 
 /* ── Account Popover & Settings Additions ───────────────────────────────── */

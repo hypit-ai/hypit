@@ -15,16 +15,11 @@ export type {
   CompositorHostDeps,
   CompositorNodeOverride,
   CompositorPolicy,
-  CompositorRenderStats,
-  GpuInfo,
   LutTableEntry,
   PictureCompositor,
   RenderFrameResult,
   RuntimeVideoEntry,
   RuntimeVisualEntry,
-  SpriteAtlasPlan,
-  SpriteDrawResult,
-  VideoFrameSlot,
   VideoSourceLike,
 } from "./types.js";
 

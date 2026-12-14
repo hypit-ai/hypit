@@ -1,13 +1,12 @@
 import {
   describeGroupSelection,
-  directionalSelection,
   editableSelection,
   selectionAtFrame,
   type TimelineIndex,
 } from "@hypit/nle/timeline";
 import { nleT } from "./i18n.js";
 
-export { directionalSelection, editableSelection, selectionAtFrame };
+export { editableSelection, selectionAtFrame };
 
 export function resolveGroupSelection(index: TimelineIndex, ids: readonly string[]) {
   const desc = describeGroupSelection(index, ids);

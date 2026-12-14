@@ -58,13 +58,9 @@ const zhTW: CanvasMessages = {
   "phase.unavailable": "暫不可用",
 
   // Edges & connectors
-  "edge.disconnect": "中斷連線",
-  "node.connectOutput": "連接下游",
-  "node.connectInput": "連接上游",
 
   // Object node card & toolbar
   "node.renameInputAria": "重新命名節點",
-  "node.doubleClickRename": "雙擊重新命名",
   "node.actionsAria": "節點操作",
   "node.replaceMedia": "取代素材",
   "node.preview": "大圖預覽",
@@ -132,7 +128,6 @@ const zhTW: CanvasMessages = {
   "pricing.dependsOn": "計費依據",
   "pricing.balance": "目前餘額",
   "pricing.free": "免費",
-  "pricing.external": "服務方計費",
   "pricing.unavailable": "暫時無法報價",
   "actions.submitting": "提交中…",
   "actions.generate": "生成",

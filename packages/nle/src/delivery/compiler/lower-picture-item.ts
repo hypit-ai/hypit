@@ -511,7 +511,7 @@ export function lowerPicturePresentWithLower(
   let componentAnimatedParams: Readonly<Record<string, HtmlPictureAnimatedTrack>> | undefined;
   let componentMotionBlur: NlePictureMotionBlur | undefined;
   if (item.source === "component") {
-    const { picture: compPicture, declaredPorts, duration: compDuration } = resolveComponentPicture(project, track, item, host, composition.picture.canvas, animContext);
+    const { picture: compPicture, declaredPorts, duration: compDuration } = resolveComponentPicture(project, item, host, composition.picture.canvas, animContext);
     componentAnimatedParams = compPicture.animatedParams;
     componentMotionBlur = compPicture.motionBlur;
     const compStart = localRange === undefined ? item.start : pictureRange.start;

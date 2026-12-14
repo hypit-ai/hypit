@@ -26,7 +26,7 @@ export function isNleShortcutBlocked(event: KeyboardEvent): boolean {
   if (isNleEditingBlocked(event)) return true;
   const target = event.target instanceof Element ? event.target : null;
   // Keep native activation and navigation for controls reached with the keyboard.
-  if (target?.closest('button,a,[role="button"]:not([data-clip-id]),[role="slider"],[role="tab"],[role="switch"],[role="checkbox"]')
+  if (target?.closest('button,a,[role="button"],[role="slider"],[role="tab"],[role="switch"],[role="checkbox"]')
     && (event.code === "Space" || event.key.startsWith("Arrow") || event.key === "Home" || event.key === "End")) return true;
   return false;
 }

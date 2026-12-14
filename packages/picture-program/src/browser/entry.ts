@@ -1204,6 +1204,7 @@ function createPictureRuntime(input: {
         gpuDevice.getCurrentCompositor()?.clearTables();
         lutTables = structuredClone(state.document.lutTables) as LutTableEntry[];
       }
+      if (update.document.compositor !== undefined) refreshVideoTemporalSpecs();
       syncImageNodes();
       installedRevision = update.revision;
       return { revision: installedRevision };

@@ -52,6 +52,7 @@ export function upgradeJsonWebSocket(options: {
   readonly head: Buffer;
   readonly maxMessageBytes?: number;
   readonly heartbeatIntervalMs?: number;
+  readonly selectedProtocol?: string;
   readonly signal: AbortSignal;
   readonly onDisconnect?: () => void;
 }): JsonWebSocketConnection | undefined {
@@ -61,6 +62,7 @@ export function upgradeJsonWebSocket(options: {
     head,
     maxMessageBytes = defaultMaxMessageBytes,
     heartbeatIntervalMs = defaultHeartbeatMs,
+    selectedProtocol,
     signal,
     onDisconnect,
   } = options;
@@ -72,11 +74,16 @@ export function upgradeJsonWebSocket(options: {
   }
 
   const accept = createHash("sha1").update(key.trim() + wsMagicGuid).digest("base64");
+  const protocolHeader = selectedProtocol !== undefined && selectedProtocol.length > 0
+    ? `Sec-WebSocket-Protocol: ${selectedProtocol}\r\n`
+    : "";
   socket.write(
     "HTTP/1.1 101 Switching Protocols\r\n"
     + "Upgrade: websocket\r\n"
     + "Connection: Upgrade\r\n"
-    + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+    + `Sec-WebSocket-Accept: ${accept}\r\n`
+    + protocolHeader
+    + "\r\n",
   );
 
   let closed = false;
@@ -248,16 +255,18 @@ export function upgradeApplicationWebSocket(options: {
   readonly release: string;
   readonly protocolVersion: number;
   readonly since?: number;
+  readonly selectedProtocol?: string;
   readonly signal: AbortSignal;
   readonly onDisconnect?: () => void;
 }): boolean {
-  const { request, socket, head, application, instance, release, protocolVersion, since, signal, onDisconnect } = options;
+  const { request, socket, head, application, instance, release, protocolVersion, since, selectedProtocol, signal, onDisconnect } = options;
   const connection = upgradeJsonWebSocket({
     request,
     socket,
     head,
     maxMessageBytes: defaultMaxMessageBytes,
     heartbeatIntervalMs: defaultHeartbeatMs,
+    ...(selectedProtocol === undefined ? {} : { selectedProtocol }),
     signal,
     ...(onDisconnect === undefined ? {} : { onDisconnect }),
   });

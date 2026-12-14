@@ -56,13 +56,9 @@ export const canvasEn = {
   "phase.unavailable": "Unavailable",
 
   // Edges & connectors
-  "edge.disconnect": "Disconnect reference",
-  "node.connectOutput": "Connect an output",
-  "node.connectInput": "Connect an input",
 
   // Object node card & toolbar
   "node.renameInputAria": "Rename node",
-  "node.doubleClickRename": "Double-click to rename",
   "node.actionsAria": "Node actions",
   "node.replaceMedia": "Replace media",
   "node.preview": "Preview",
@@ -130,7 +126,6 @@ export const canvasEn = {
   "pricing.dependsOn": "Depends on",
   "pricing.balance": "Balance",
   "pricing.free": "Free",
-  "pricing.external": "Provider billing",
   "pricing.unavailable": "Quote unavailable",
   "actions.submitting": "Submitting…",
   "actions.generate": "Generate",

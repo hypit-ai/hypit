@@ -793,6 +793,7 @@ export type NleDeliveryRequest = {
 
 export interface NleDeliveryService {
   observeCapabilities(): Promise<HtmlVideoCapabilities>;
+  subscribeCapabilities?(listener: () => void): () => void;
   start(request: NleDeliveryRequest): Promise<NleDeliveryActionHandle>;
   observe(handle: NleDeliveryActionHandle): NleDeliveryActionObservation;
   subscribe(handle: NleDeliveryActionHandle, listener: NleDeliveryActionListener): () => void;
@@ -828,6 +829,10 @@ class ProjectNleDeliveryService implements NleDeliveryService {
 
   observeCapabilities(): Promise<HtmlVideoCapabilities> {
     return this.#executor.observeCapabilities();
+  }
+
+  subscribeCapabilities(listener: () => void): () => void {
+    return this.#executor.subscribeCapabilities?.(listener) ?? (() => {});
   }
 
   async start(request: NleDeliveryRequest): Promise<string> {

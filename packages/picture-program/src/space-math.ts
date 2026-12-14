@@ -230,11 +230,6 @@ export function rectShift(rect: HtmlPictureRect, dx: number, dy: number): HtmlPi
   return { x: rect.x + dx, y: rect.y + dy, width: rect.width, height: rect.height };
 }
 
-export function rectApproxEqual(a: HtmlPictureRect, b: HtmlPictureRect): boolean {
-  return Math.abs(a.x - b.x) < 1e-3 && Math.abs(a.y - b.y) < 1e-3
-    && Math.abs(a.width - b.width) < 1e-3 && Math.abs(a.height - b.height) < 1e-3;
-}
-
 /** Conservative Gaussian filter support margin (in local picture coordinates) for a given blur/feather radius. */
 export function gaussianSupportMargin(radius: number): number {
   if (!(radius > PICTURE_GAUSSIAN_BLUR.zeroEpsilon)) return 0;

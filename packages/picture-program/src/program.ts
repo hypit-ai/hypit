@@ -213,7 +213,7 @@ export type HtmlProgramUpdate = {
 };
 
 const incrementalPrograms = new WeakMap<HtmlProgram, WeakRef<HtmlProgram>>();
-/** Record a successor constructed and locally validated by the HTML record compiler. */
+/** Record a successor constructed and locally validated by the Picture program compiler. */
 export function recordHtmlProgramSuccessor(previous: HtmlProgram, next: HtmlProgram): void {
   incrementalPrograms.set(next, new WeakRef(previous));
 }

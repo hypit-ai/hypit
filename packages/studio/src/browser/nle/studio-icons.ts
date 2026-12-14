@@ -5,8 +5,6 @@ import {
   Clapperboard,
   createLucideIcon,
   Film,
-  Group,
-  Layers,
   Move3d,
   Palette,
   Radio,
@@ -71,9 +69,4 @@ export const timelineToolbarIcons = {
     ["path", { d: "M7.5 4.5v4M12 4.5v4M16.5 4.5v4", key: "top-perfs" }],
     ["path", { d: "M7.5 15.5v4M12 15.5v4M16.5 15.5v4", key: "bottom-perfs" }],
   ]),
-} as const;
-
-export const timelineBadgeIcons = {
-  composition: { Icon: Layers, labelKey: "badge.composition" },
-  group: { Icon: Group, labelKey: "badge.group" },
 } as const;

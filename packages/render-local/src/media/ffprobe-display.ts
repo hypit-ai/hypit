@@ -36,19 +36,3 @@ export function ffprobeDisplayRotation(
   }
   throw new Error(`${label} uses unsupported non-quarter display rotation ${raw}`);
 }
-
-/** Dimensions of the frames FFmpeg emits after its ordinary autorotation. */
-export function ffprobeDisplayExtent(
-  stream: FfprobeDisplayStream,
-  label = "video stream",
-): { readonly width: number; readonly height: number } {
-  const width = Number(stream.width);
-  const height = Number(stream.height);
-  if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0) {
-    throw new Error(`${label} dimensions are invalid`);
-  }
-  const rotation = ffprobeDisplayRotation(stream, label);
-  return rotation === 90 || rotation === 270
-    ? { width: height, height: width }
-    : { width, height };
-}

@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { isHtmlCanvasVisual, isHtmlShaderVisual, shaderUsesTimeUniforms, type HtmlCanvas, type HtmlRasterRequest } from "@hypit/picture-program";
+import { isHtmlCanvasVisual, shaderUsesTimeUniforms, type HtmlCanvas, type HtmlRasterRequest } from "@hypit/picture-program";
 import {
   addExactTemporalValues,
+  addRational,
   compareRational,
   exactTemporalFrameCount,
   exactTemporalRational,
@@ -15,7 +16,7 @@ import {
 import { occurrenceParentRange } from "./compiler/occurrence.js";
 import type { CompilationGraph, PictureNode, PictureNodeId, PictureOccurrence } from "./compiler/types.js";
 
-const SEGMENT_SIGNATURE_VERSION = 7;
+const SEGMENT_SIGNATURE_VERSION = 8;
 
 export type NleRenderSegmentKind = "still" | "light" | "heavy";
 
@@ -615,7 +616,31 @@ function normalizeSegmentFromGraph(
         break;
       }
       case "temporal": {
-        const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
+        let childStart = activeStart;
+        let childEnd = activeEnd;
+        if (activeStart !== undefined && activeEnd !== undefined) {
+          const shutter = "samples" in node.temporal
+            ? Math.max(0, node.temporal.shutter)
+            : Math.max(0, node.temporal.shutterAngle / 360);
+          const anchor = node.temporal.anchor ?? "centered";
+          const addBack = anchor === "trailing" ? shutter : anchor === "leading" ? 0 : shutter / 2;
+          const addFwd = anchor === "leading" ? shutter : anchor === "trailing" ? 0 : shutter / 2;
+          if (addBack > 0) {
+            const backDuration: Rational = {
+              numerator: BigInt(Math.ceil(addBack * 1_000_000)) * BigInt(rate.denominator),
+              denominator: 1_000_000n * BigInt(rate.numerator),
+            };
+            childStart = subtractRational(activeStart, backDuration);
+          }
+          if (addFwd > 0) {
+            const fwdDuration: Rational = {
+              numerator: BigInt(Math.ceil(addFwd * 1_000_000)) * BigInt(rate.denominator),
+              denominator: 1_000_000n * BigInt(rate.numerator),
+            };
+            childEnd = addRational(activeEnd, fwdDuration);
+          }
+        }
+        const child = normalizeNode(currentGraph, node.input, origin, childStart, childEnd);
         const childDynamic = hasAnimatedNode;
         if (child === null) { result = null; break; }
         if (node.temporal.semantics === "shutter") {
@@ -708,7 +733,7 @@ function normalizeSegmentFromGraph(
         }));
         result = digestNormalized({
           kind: "canvas",
-          visual: { setup: node.visual.setup, prepare: node.visual.prepare, data: node.visual.data, temporal: node.visual.temporal, deps },
+          visual: { setup: node.visual.setup, prepare: node.visual.prepare, data: node.visual.data, outset: node.visual.outset, temporal: node.visual.temporal, deps },
           ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
           controls: normalizeControlMappings(node.controlMappings),
           inputs: entries,
@@ -748,6 +773,7 @@ function normalizeSegmentFromGraph(
           kind: "composition",
           relStart: origin === undefined ? rationalKey(exactTemporalRational(node.start)) : relRationalKey(node.start, origin),
           mapping: normalizeTemporalMap(node.mapping),
+          colorSpace: childGraph.picture?.colorSpace ?? "srgb",
           child: childTree,
         });
         break;

@@ -24,7 +24,6 @@ const ko: StudioMessages = {
   "theme.light": "라이트",
   "theme.dark": "다크",
   "theme.system": "시스템 설정 따르기",
-  "language.label": "언어",
   "language.system": "시스템 설정 따르기",
   "language.systemWithDetected": "시스템 설정 따르기 ({detected})",
   "language.menuAria": "언어 선택",
@@ -55,7 +54,6 @@ const ko: StudioMessages = {
   "common.close": "닫기",
   "common.cancel": "취소",
   "common.save": "저장",
-  "common.edit": "편집",
   "notice.dismiss": "알림 닫기",
 
   "workspace.projectNotRegistered": "프로젝트 “{projectId}”이(가) 등록되어 있지 않습니다.",
@@ -70,7 +68,6 @@ const ko: StudioMessages = {
   "discover.defaultProjectName": "제목 없는 프로젝트",
 
   "home.projects.heading": "프로젝트",
-  "home.projects.empty": "아직 프로젝트가 없습니다.",
   "home.projects.emptySearch": "일치하는 프로젝트가 없습니다.",
   "home.search.placeholder": "프로젝트 검색…",
   "projects.search.clear": "지우기",

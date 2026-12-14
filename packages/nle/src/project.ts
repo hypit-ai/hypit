@@ -1453,7 +1453,7 @@ function builtInHostAnimationExpectation(
     return {};
   }
   if (host.kind === "stack") {
-    if (host.slot === "layout") {
+    if (host.slot === "transform") {
       if (prop === "position") return { expectedTypes: ["vec2", "vec3"] };
       if (prop === "scale") return { expectedTypes: ["vec2", "vec3"], bounds: { min: 0 } };
       const bounds: NleAnimatedBounds | undefined = prop === "opacity"
@@ -1573,7 +1573,7 @@ function assertCompositionValuesAndProjections(composition: NleComposition): voi
     if (entry.property === "position" && resolvedType === "vec3") {
       const hostAnims = entry.kind === "picture-item" && entry.slot === "appearance" && entry.item.kind === "present"
         ? entry.item.picture.animations
-        : entry.kind === "stack" && entry.slot === "layout"
+        : entry.kind === "stack" && entry.slot === "transform"
           ? entry.stack.animations
           : entry.kind === "rig"
             ? entry.item.animations

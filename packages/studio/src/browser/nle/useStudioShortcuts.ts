@@ -16,7 +16,6 @@ export type StudioShortcutsInput = {
   readonly activeTransition: string | undefined;
   readonly activeCrossfade: string | undefined;
   readonly selectedTrack: string | undefined;
-  readonly frame: number;
   readonly frameRef: RefObject<number>;
   readonly playbackEnd: number;
   readonly editEnd: number;

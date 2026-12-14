@@ -1,4 +1,4 @@
-/** Minimal strict WebGPU and HTML-in-Canvas browser type surface (zero global ambient pollution). */
+/** Minimal strict WebGPU browser type surface (zero global ambient pollution). */
 
 export type GpuTextureFormat = "rgba8unorm" | "bgra8unorm" | "rgba16float" | "r32float" | "rgba32float" | string;
 

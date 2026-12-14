@@ -881,11 +881,6 @@ export function projectCompositionParents(project: NleProject): ReadonlyMap<stri
   return parents;
 }
 
-export type NleEnumeratedAudioAssetUser =
-  | { readonly kind: "audio-track"; readonly composition: NleComposition; readonly track: NleAudioTrack; readonly process: NleAudioTrackProcess }
-  | { readonly kind: "audio-bus"; readonly composition: NleComposition; readonly bus: NleAudioBus; readonly process: NleAudioBusProcess }
-  | { readonly kind: "audio-item"; readonly composition: NleComposition; readonly track: NleAudioTrack; readonly item: NleAudioItem };
-
 export type NleAnimatedTrackHost =
   | {
       readonly kind: "picture-item";
@@ -905,7 +900,7 @@ export type NleAnimatedTrackHost =
       readonly medium: "picture";
       readonly composition: NleComposition;
       readonly stack: NlePictureStack;
-      readonly slot: "layout" | "process" | "mask";
+      readonly slot: "transform" | "process" | "mask";
       readonly process?: NlePictureProcess;
       readonly property: string;
       readonly track: NleAnimatedTrack;
@@ -1111,7 +1106,7 @@ export function forEachNleCompositionAnimation(
           medium: "picture",
           composition,
           stack: layer,
-          slot: "layout",
+          slot: "transform",
           property,
           track,
           label: `Stack ${layer.id} animation "${property}"`,

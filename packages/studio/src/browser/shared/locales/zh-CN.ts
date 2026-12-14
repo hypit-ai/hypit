@@ -24,7 +24,6 @@ const zhCN: StudioMessages = {
   "theme.light": "浅色",
   "theme.dark": "深色",
   "theme.system": "跟随系统",
-  "language.label": "语言",
   "language.system": "跟随系统",
   "language.systemWithDetected": "跟随系统（{detected}）",
   "language.menuAria": "选择界面语言",
@@ -55,7 +54,6 @@ const zhCN: StudioMessages = {
   "common.close": "关闭",
   "common.cancel": "取消",
   "common.save": "保存",
-  "common.edit": "编辑",
   "notice.dismiss": "关闭提示",
 
   "workspace.projectNotRegistered": "项目“{projectId}”未注册。",
@@ -70,7 +68,6 @@ const zhCN: StudioMessages = {
   "discover.defaultProjectName": "未命名项目",
 
   "home.projects.heading": "我的项目",
-  "home.projects.empty": "还没有项目。",
   "home.projects.emptySearch": "没有匹配的项目。",
   "home.search.placeholder": "搜索项目…",
   "projects.search.clear": "清除",

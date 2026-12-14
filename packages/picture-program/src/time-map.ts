@@ -4,7 +4,6 @@ import {
   compareRational,
   divideRational,
   exactTemporalRational,
-  exactTemporalValue,
   isAffineTemporalMapPiece,
   multiplyRational,
   rational,

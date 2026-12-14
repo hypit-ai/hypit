@@ -490,6 +490,7 @@ export type PictureExecutor = {
   readonly gpuGate: RenderClientGpuGate;
   clientProfile(): RenderClientProfile | undefined;
   observeCapabilities(): Promise<HtmlVideoCapabilities>;
+  subscribeCapabilities?(listener: () => void): () => void;
   prepare(renderer?: HtmlVideoRenderer, signal?: AbortSignal): Promise<HtmlVideoExecution>;
   executeVisual(
     plan: HtmlVideoDeliveryPlan,
@@ -577,10 +578,12 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     const renderers = [availability];
     const defaultRenderer = renderers.find(option => option.state === "available")?.renderer;
     const hardware = host === undefined ? undefined : buildHardwareProfile(host, clientProfile());
+    const supportsRawRgba = backend?.locality !== "remote";
     return {
       renderers,
       ...(defaultRenderer === undefined ? {} : { defaultRenderer }),
       ...(hardware === undefined ? {} : { hardware }),
+      supportsRawRgba,
     };
   };
 
@@ -902,6 +905,9 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     gpuGate,
     clientProfile,
     observeCapabilities,
+    subscribeCapabilities(listener) {
+      return backend?.onTopologyChanged?.(listener) ?? (() => {});
+    },
     async prepare(renderer, signal) {
       signal?.throwIfAborted();
       if (backend === undefined) {
@@ -1111,7 +1117,8 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
             const loc = seg.artifact.location;
             if (
               loc?.kind === "client-opfs"
-              && (dlOptions.clientId === undefined || loc.clientId === dlOptions.clientId)
+              && dlOptions.clientId !== undefined
+              && loc.clientId === dlOptions.clientId
             ) {
               cachedOpfsFrames += seg.endFrameExclusive - seg.startFrame;
               rawSegments.push({
@@ -1215,6 +1222,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           quality: plan.visual.quality,
           bitrate: computeH264TargetBitrate(plan.visual.quality, program.canvas.width, program.canvas.height, fps),
           gopFrames: Math.max(1, Math.min(totalFrames, Math.round(fps * 2))),
+          ...(execPlan.expectedColorimetry === undefined ? {} : { colorimetry: execPlan.expectedColorimetry }),
           segments,
           cachedOpfsFrames,
           passthroughFrames: execPlan.passthroughFrames,

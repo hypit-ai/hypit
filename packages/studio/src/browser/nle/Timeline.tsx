@@ -176,7 +176,6 @@ export function Timeline({
   onRedo,
   drop,
   placement,
-  pendingSlots: externalPendingSlots,
   renderSegments,
   fileDrop,
   onFreeze,
@@ -210,7 +209,6 @@ export function Timeline({
   readonly editVersion: number;
   readonly drop: MediaDrop | undefined;
   readonly placement: TimelinePlacementDraft | undefined;
-  readonly pendingSlots?: readonly TimelinePendingSlot[] | undefined;
   readonly renderSegments?: NleStudioRenderSegmentsProjection | undefined;
   readonly fileDrop: { readonly frame: number; readonly pending: boolean } | undefined;
   readonly onFreeze: (item: string, position: number) => void;
@@ -575,11 +573,9 @@ export function Timeline({
     }
     if (single !== undefined && freezableSet.has(single.id)) {
       const freeze = cuts?.freeze?.item === single.id ? cuts.freeze : undefined;
-      const hint = playing
+      const hint = freeze === undefined
         ? t("timeline.clip.freezeChecking")
-        : freeze === undefined
-          ? t("timeline.clip.freezeChecking")
-          : freeze.available ? undefined : freeze.diagnostic;
+        : freeze.available ? undefined : freeze.diagnostic;
       actions.push({
         label: t("timeline.clip.freeze"),
         Icon: Snowflake,
@@ -702,12 +698,10 @@ export function Timeline({
     setFocusLabel(focus.kind === "crossfade" ? t("timeline.crossfade.default") : (session.timeline.transitionTitles[focus.id] ?? t("timeline.transition.default")));
   }, [sceneItems, session.timeline.transitionTitles, t]);
 
-  const unifiedPendingSlots = useMemo<readonly TimelinePendingSlot[]>(() => {
-    const list: TimelinePendingSlot[] = [];
-    if (placement !== undefined) list.push(placementDraftToPendingSlot("__placement__", placement, "preview"));
-    if (externalPendingSlots !== undefined && externalPendingSlots.length > 0) list.push(...externalPendingSlots);
-    return list;
-  }, [placement, externalPendingSlots]);
+  const unifiedPendingSlots = useMemo<readonly TimelinePendingSlot[]>(
+    () => (placement === undefined ? [] : [placementDraftToPendingSlot("__placement__", placement, "preview")]),
+    [placement],
+  );
 
   const transitionLabel = t("timeline.transition.default");
   const crossfadeLabel = t("timeline.crossfade.default");
@@ -831,7 +825,7 @@ export function Timeline({
     <ContextMenu.Root open={menu !== undefined} onOpenChange={menuChange}>
       <ContextMenu.Trigger style={{ display: "contents" }}>
         <div
-          className={`nle-timeline-scroll${tool === "cut" ? " cut-mode" : tool === "left" || tool === "right" ? " direction-mode" : ""}`}
+          className="nle-timeline-scroll"
           ref={scroller}
           tabIndex={0}
           role="region"
@@ -904,7 +898,7 @@ export function Timeline({
                     if (node) trackNodesRef.current.set(track.id, node);
                     else trackNodesRef.current.delete(track.id);
                   }}
-                  className={`nle-track${height === 36 ? " compact" : ""}${track.locked ? " locked" : ""}`}
+                  className={`nle-track${track.locked ? " locked" : ""}`}
                   data-track-id={track.id}
                   data-track-kind={track.kind}
                   data-bracket-row={isBracket ? "" : undefined}

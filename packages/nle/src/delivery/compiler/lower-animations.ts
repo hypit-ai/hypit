@@ -708,20 +708,6 @@ export function pictureRead(
   };
 }
 
-export function bindControls(
-  id: string,
-  names: readonly string[] | undefined,
-  duration: ExactTemporalValue,
-  mapping: (domain: LocalTemporalDomain) => TemporalMap,
-): Readonly<Record<string, TemporalMap>> {
-  assert(names === undefined || (Array.isArray(names) && new Set(names).size === names.length),
-    `NLE ${id} must declare distinct control names.`);
-  return Object.fromEntries((names ?? []).map(name => {
-    assertIdentity(name, `NLE ${id} control name`);
-    return [name, mapping({ id: `${id}:${name}`, duration })];
-  }));
-}
-
 export function operatorControlMapping(
   mapping: NleTimeMapping,
   start: ExactTemporalValue,

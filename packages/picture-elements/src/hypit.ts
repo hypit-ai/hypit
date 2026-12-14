@@ -306,6 +306,9 @@ return (_time, density, renderCtx) => {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.scale(density, density);
+  const padL = renderCtx?.outset?.left ?? 0;
+  const padT = renderCtx?.outset?.top ?? 0;
+  if (padL !== 0 || padT !== 0) ctx.translate(padL, padT);
   ctx.lineJoin = 'round';
   ctx.lineCap = lineCap || 'round';
 
@@ -419,11 +422,91 @@ const shape = defineComponent({
   render: ({ props, animated, sourceSize }) => {
     const width = sourceSize?.width ?? 200;
     const height = sourceSize?.height ?? 200;
+    const copiesBounds = animated.numberBounds("repeater.copies", props.repeater.copies);
+    const maxCopies = Math.max(1, Math.min(64, Math.round(copiesBounds.max)));
+    const offsetBounds = animated.numberBounds("repeater.offset", props.repeater.offset);
+    const [posXBounds, posYBounds] = animated.vec2Bounds("repeater.position", props.repeater.position);
+    const [scaleXBounds, scaleYBounds] = animated.vec2Bounds("repeater.scale", props.repeater.scale);
+    const rotBounds = animated.numberBounds("repeater.rotation", props.repeater.rotation);
+    const strokeBounds = animated.numberBounds("stroke.width", props.stroke.width);
+    const maxStrokePad = Math.max(0, strokeBounds.max) * 0.5;
+    const cx = width * 0.5;
+    const cy = height * 0.5;
+    // Compute local base shape half-extents relative to (cx, cy).
+    let baseMinX = 0, baseMaxX = width, baseMinY = 0, baseMaxY = height;
+    if (props.kind === "path" && props.path.points.length > 0) {
+      baseMinX = Infinity; baseMaxX = -Infinity; baseMinY = Infinity; baseMaxY = -Infinity;
+      for (const pt of props.path.points) {
+        const px = pt.p[0] * width, py = pt.p[1] * height;
+        if (px < baseMinX) baseMinX = px;
+        if (px > baseMaxX) baseMaxX = px;
+        if (py < baseMinY) baseMinY = py;
+        if (py > baseMaxY) baseMaxY = py;
+        if (pt.in !== undefined) {
+          const ix = px + pt.in[0] * width, iy = py + pt.in[1] * height;
+          if (ix < baseMinX) baseMinX = ix;
+          if (ix > baseMaxX) baseMaxX = ix;
+          if (iy < baseMinY) baseMinY = iy;
+          if (iy > baseMaxY) baseMaxY = iy;
+        }
+        if (pt.out !== undefined) {
+          const ox = px + pt.out[0] * width, oy = py + pt.out[1] * height;
+          if (ox < baseMinX) baseMinX = ox;
+          if (ox > baseMaxX) baseMaxX = ox;
+          if (oy < baseMinY) baseMinY = oy;
+          if (oy > baseMaxY) baseMaxY = oy;
+        }
+      }
+    }
+    const baseHalfX = Math.max(Math.abs(baseMinX - cx), Math.abs(baseMaxX - cx)) + maxStrokePad;
+    const baseHalfY = Math.max(Math.abs(baseMinY - cy), Math.abs(baseMaxY - cy)) + maxStrokePad;
+    const hasRotation = Math.abs(rotBounds.min) > 1e-6 || Math.abs(rotBounds.max) > 1e-6;
+    const kCandidates = [offsetBounds.min, offsetBounds.max, (maxCopies - 1) + offsetBounds.min, (maxCopies - 1) + offsetBounds.max];
+    const scaleXCandidates = [Math.max(0.01, scaleXBounds.min), Math.max(0.01, scaleXBounds.max)];
+    const scaleYCandidates = [Math.max(0.01, scaleYBounds.min), Math.max(0.01, scaleYBounds.max)];
+    let minX = 0, maxX = width, minY = 0, maxY = height;
+    for (const k of kCandidates) {
+      let maxSx = 1;
+      for (const sx of scaleXCandidates) {
+        const v = Math.pow(sx, k);
+        if (Number.isFinite(v) && v > maxSx) maxSx = v;
+      }
+      let maxSy = 1;
+      for (const sy of scaleYCandidates) {
+        const v = Math.pow(sy, k);
+        if (Number.isFinite(v) && v > maxSy) maxSy = v;
+      }
+      const scaledHalfX = baseHalfX * maxSx;
+      const scaledHalfY = baseHalfY * maxSy;
+      const halfX = hasRotation ? Math.hypot(scaledHalfX, scaledHalfY) : scaledHalfX;
+      const halfY = hasRotation ? halfX : scaledHalfY;
+      const dxA = posXBounds.min * k;
+      const dxB = posXBounds.max * k;
+      const dyA = posYBounds.min * k;
+      const dyB = posYBounds.max * k;
+      const copyMinX = cx + Math.min(dxA, dxB) - halfX;
+      const copyMaxX = cx + Math.max(dxA, dxB) + halfX;
+      const copyMinY = cy + Math.min(dyA, dyB) - halfY;
+      const copyMaxY = cy + Math.max(dyA, dyB) + halfY;
+      if (copyMinX < minX) minX = copyMinX;
+      if (copyMaxX > maxX) maxX = copyMaxX;
+      if (copyMinY < minY) minY = copyMinY;
+      if (copyMaxY > maxY) maxY = copyMaxY;
+    }
+    const MAX_OUTSET = 4096;
+    const outLeft = Math.min(MAX_OUTSET, Math.ceil(Math.max(0, -minX)));
+    const outTop = Math.min(MAX_OUTSET, Math.ceil(Math.max(0, -minY)));
+    const outRight = Math.min(MAX_OUTSET, Math.ceil(Math.max(0, maxX - width)));
+    const outBottom = Math.min(MAX_OUTSET, Math.ceil(Math.max(0, maxY - height)));
+    const outset = (outLeft > 0 || outTop > 0 || outRight > 0 || outBottom > 0)
+      ? { top: outTop, right: outRight, bottom: outBottom, left: outLeft }
+      : undefined;
     return {
       region: { x: 0, y: 0, width, height },
       visual: {
         kind: "canvas",
         setup: shapeCanvasSetup,
+        ...(outset === undefined ? {} : { outset }),
         data: {
           width,
           height,
