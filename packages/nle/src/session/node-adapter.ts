@@ -1430,7 +1430,16 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         return true;
       }
       if (request.method === "POST" && pathname === "/api/reload") {
-        sendJson(response, 200, await studio.reload());
+        const raw = await jsonBody(request).catch(() => ({}));
+        const body = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+          ? raw as { readonly force?: unknown }
+          : {};
+        if (body.force !== undefined && typeof body.force !== "boolean") {
+          throw new Error("NLE reload force option must be a boolean.");
+        }
+        sendJson(response, 200, await studio.reload(
+          body.force === undefined ? undefined : { force: body.force },
+        ));
         return true;
       }
       if (request.method === "POST" && pathname === "/api/validate") {
