@@ -81,7 +81,23 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
     readonly config: VideoEncoderConfig;
     readonly hardware: boolean;
     readonly label: string;
+    readonly quantizer?: number;
   };
+
+  function computeQuantizer(input: Pick<WebCodecsExportRequest, "bitrate" | "width" | "height" | "fps">): number {
+    const pixelsPerSecond = Math.max(1, input.width * input.height * Math.max(1, input.fps));
+    const bpp = Math.max(0.01, input.bitrate / pixelsPerSecond);
+    // H.264 ~6-QP-per-bitrate-doubling law anchored at standard tier (0.2251 bpp -> QP 20):
+    // draft (6 Mbps @ 1080p30) -> QP 27, standard (14 Mbps @ 1080p30) -> QP 20, high (26 Mbps @ 1080p30) -> QP 15.
+    return Math.max(12, Math.min(34, Math.round(20 - 6 * Math.log2(bpp / 0.2251))));
+  }
+
+  function isWindowsPlatform(): boolean {
+    if (typeof navigator === "undefined") return false;
+    const ua = typeof navigator.userAgent === "string" ? navigator.userAgent : "";
+    const plat = typeof navigator.platform === "string" ? navigator.platform : "";
+    return /\bWindows\b/i.test(ua) || /^Win/i.test(plat);
+  }
 
   async function collectEncoderCandidates(input: WebCodecsExportRequest, signal?: AbortSignal): Promise<EncoderCandidate[]> {
     signal?.throwIfAborted();
@@ -99,6 +115,9 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
         : ["avc1.4d402a", "avc1.64002a", "avc1.42e02a", "avc1.640032", "avc1.640034"])
       : ["avc1.4d4033", "avc1.640033", "avc1.640034", "avc1.42e033"];
 
+    const preferWindowsHwCqp = isWindowsPlatform();
+    const targetQuantizer = computeQuantizer(input);
+
     const accelOrder: readonly { readonly accel: HardwareAcceleration; readonly hardware: boolean; readonly tag: string }[] = [
       { accel: "prefer-hardware", hardware: true, tag: "hw" },
       { accel: "prefer-software", hardware: false, tag: "sw" },
@@ -110,6 +129,37 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
       let tierRealtimeFallback: EncoderCandidate | undefined;
       for (const codec of codecCandidates) {
         signal?.throwIfAborted();
+        let qualityAccepted = false;
+        // On Windows MediaFoundation (Intel QSV / Xe-LPG, etc.), bitrate-controlled VBR/CBR modes
+        // initialize every GOP at QP ~40 with a -1/frame ramp and clamp min QP, starving short
+        // prerender segments and exports to ~3-4 Mbps regardless of target bitrate. Hardware CQP
+        // (`bitrateMode: "quantizer"`) bypasses the broken MFT rate controller with exact per-frame QP.
+        if (tier.hardware && preferWindowsHwCqp) {
+          const quantizerConfig: VideoEncoderConfig = {
+            codec,
+            width: input.width,
+            height: input.height,
+            bitrateMode: "quantizer",
+            framerate: input.fps,
+            latencyMode: "quality",
+            hardwareAcceleration: tier.accel,
+            avc: { format: "annexb" },
+          };
+          try {
+            const check = await VideoEncoder.isConfigSupported(quantizerConfig);
+            if (check.supported) {
+              supported.push({
+                config: quantizerConfig,
+                hardware: true,
+                label: `${tier.tag}:${codec}:cqp${targetQuantizer}`,
+                quantizer: targetQuantizer,
+              });
+              qualityAccepted = true;
+            }
+          } catch {
+            // Fall through to VBR quality candidate.
+          }
+        }
         // Prefer offline VBR quality mode over WebRTC-style realtime rate control, which uses a tight
         // sliding VBV window that starves subsequent frames (QP=51) after high-entropy/grain bursts.
         const qualityConfig: VideoEncoderConfig = {
@@ -123,16 +173,17 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
           hardwareAcceleration: tier.accel,
           avc: { format: "annexb" },
         };
-        let qualityAccepted = false;
         try {
           const check = await VideoEncoder.isConfigSupported(qualityConfig);
           if (check.supported) {
             supported.push({ config: qualityConfig, hardware: tier.hardware, label: `${tier.tag}:${codec}:quality` });
-            tierQualityCount += 1;
             qualityAccepted = true;
           }
         } catch {
           // Try realtime fallback / next codec candidate.
+        }
+        if (qualityAccepted) {
+          tierQualityCount += 1;
         }
         // Keep one realtime fallback per tier so drivers that reject quality mode or emit reordered
         // B-frames under quality mode can fall back cleanly within the same hardware tier.
@@ -455,7 +506,11 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
           const encSubmitStart = performance.now();
           try {
             ensureEncoderConfigured();
-            encoder.encode(item.frame, { keyFrame: item.keyFrame });
+            const encodeOptions: VideoEncoderEncodeOptions & { readonly avc?: { readonly quantizer?: number } } =
+              selected.quantizer !== undefined
+                ? { keyFrame: item.keyFrame, avc: { quantizer: selected.quantizer } }
+                : { keyFrame: item.keyFrame };
+            encoder.encode(item.frame, encodeOptions);
           } finally {
             inFlightSubmit = false;
             item.frame.close();
@@ -587,6 +642,7 @@ export function createWebCodecsExporter(deps: WebCodecsExportDeps) {
   }
 
   return {
+    resolveQuantizer: computeQuantizer,
     async exportRange(
       input: WebCodecsExportRequest,
       signal: AbortSignal,
