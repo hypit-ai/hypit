@@ -134,6 +134,10 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
         ? studioGridPosition(raw, scene.editRate, frameGridEnabled)
         : snapped.frame - (snapped.movingEdge === 1 ? duration : 0);
 
+      const canPlaceOnTrack = (candidate: NleTimelineSceneTrack, atFrame: number) =>
+        trackHasRoom(candidate, atFrame, duration)
+        || (asset !== undefined && candidate.kind === "picture"
+          && candidate.items.some(clip => clip.startFrame === atFrame));
       const tentativeAt = frameFromSnap(computeSnap(heldSnap));
       let resolved = resolveTimelineDropTarget({
         layoutTracks: layout.tracks,
@@ -142,7 +146,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
         directTrack,
         directGap: location.gap,
         isCompatible: isRoleCompatible,
-        hasRoom: candidate => trackHasRoom(candidate, tentativeAt, duration),
+        canPlaceOnTrack: candidate => canPlaceOnTrack(candidate, tentativeAt),
         allowFallback: !incompatibleItemEffect && asset?.kind !== "lut",
       });
 
@@ -154,21 +158,26 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
         if (key !== snapDestination) heldSnap = undefined;
         snapDestination = key;
         nextSnap = computeSnap(heldSnap);
-        if (resolved.source === "fallback-track" && resolved.track !== undefined
-          && !trackHasRoom(resolved.track, frameFromSnap(nextSnap), duration)) {
-          const gapTarget = resolveNearestZoneGap(layout.tracks, pointerContentY, allowedKinds);
-          resolved = { target: gapTarget, source: "fallback-gap" };
-          const gapKey = `gap:${gapTarget.before ?? ""}`;
-          if (gapKey !== snapDestination) heldSnap = undefined;
-          snapDestination = gapKey;
-          nextSnap = computeSnap(heldSnap);
+        if (resolved.source === "direct-track" && resolved.track !== undefined
+          && !canPlaceOnTrack(resolved.track, frameFromSnap(nextSnap))) {
+          if (!incompatibleItemEffect && asset?.kind !== "lut") {
+            const gapTarget = resolveNearestZoneGap(layout.tracks, pointerContentY, allowedKinds);
+            resolved = { target: gapTarget, source: "insert-gap" };
+            const gapKey = `gap:${gapTarget.before ?? ""}`;
+            if (gapKey !== snapDestination) heldSnap = undefined;
+            snapDestination = gapKey;
+            nextSnap = computeSnap(heldSnap);
+          } else {
+            resolved = undefined;
+            snapDestination = undefined;
+            nextSnap = undefined;
+          }
         }
       } else {
         snapDestination = undefined;
       }
       heldSnap = nextSnap;
       const target = resolved === undefined ? undefined : toStudioDropDestination(resolved.target);
-      const resolvedTrack = resolved?.track;
       const at = frameFromSnap(heldSnap);
       const time = heldSnap === undefined ? studioPositionTime(at, scene.editRate)
         : heldSnap.movingEdge === 0 ? editTime(heldSnap.frame)
@@ -178,7 +187,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
         top: pointer.y - (rowSize({ role: destinationRole }) - 6) / 2,
         pixels, frame: at, durationFrames: duration,
       };
-      if (target !== undefined && (asset !== undefined || "gap" in target || (resolvedTrack !== undefined && trackHasRoom(resolvedTrack, at, duration)))) {
+      if (target !== undefined) {
         drop = { id, frame: at, at: time, target, position,
           ...(heldSnap === undefined ? {} : { snapFrame: heldSnap.frame }) };
       }

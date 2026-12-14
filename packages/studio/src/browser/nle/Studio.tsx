@@ -1404,7 +1404,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
         const track = refreshed.timeline.scene.tracks.find(candidate => candidate.id === targetTrack);
         const durationFrames = drop.position?.durationFrames ?? 0;
         if (track === undefined || track.locked || (checkRoom && durationFrames > 0 && !trackHasRoom(track, drop.frame, durationFrames))) {
-          return { ...drop, at: dropAt, target: { gap: true } };
+          return { ...drop, at: dropAt, target: track === undefined ? { gap: true } : { gap: true, before: track.id } };
         }
       } else if ("gap" in drop.target && drop.target.before !== undefined) {
         const beforeTrack = drop.target.before;

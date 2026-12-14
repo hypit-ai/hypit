@@ -100,7 +100,7 @@ export type TimelineDropTarget =
 export type ResolvedTimelineDropTarget = {
   readonly target: TimelineDropTarget;
   readonly track?: NleTimelineSceneTrack | undefined;
-  readonly source: "direct-gap" | "direct-track" | "fallback-track" | "fallback-gap";
+  readonly source: "direct-gap" | "direct-track" | "insert-gap";
 };
 
 export function toStudioDropDestination(target: TimelineDropTarget): NleStudioDropDestination {
@@ -164,42 +164,15 @@ export function resolveNearestZoneGap(
   return gapTargetAtIndex(layoutTracks, rawIndex, allowedKinds);
 }
 
-export function findNearestAvailableTrack(
-  layoutTracks: readonly TimelineTrackLayoutRow[],
-  pointerContentY: number,
-  isCompatible: (track: NleTimelineSceneTrack) => boolean,
-  hasRoom: (track: NleTimelineSceneTrack) => boolean,
-): NleTimelineSceneTrack | undefined {
-  let best: NleTimelineSceneTrack | undefined;
-  let bestEdgeDist = Infinity;
-  let bestCenterDist = Infinity;
-  for (const row of layoutTracks) {
-    if (row.track.locked || !isCompatible(row.track) || !hasRoom(row.track)) continue;
-    const edgeDist = pointerContentY < row.top
-      ? row.top - pointerContentY
-      : pointerContentY > row.bottom
-        ? pointerContentY - row.bottom
-        : 0;
-    const centerDist = Math.abs(pointerContentY - (row.top + row.bottom) / 2);
-    if (edgeDist < bestEdgeDist || (edgeDist === bestEdgeDist && centerDist < bestCenterDist)) {
-      best = row.track;
-      bestEdgeDist = edgeDist;
-      bestCenterDist = centerDist;
-    }
-  }
-  return best;
-}
-
 /**
  * Single-owner timeline drop target resolver shared by Bin/Catalog drags and existing timeline clip drags.
  *
- * Precedence:
- * 1. Direct gap -> clamped to allowed picture/audio zone(s).
- * 2. Direct compatible track -> accepted if unlocked; blocked (`undefined`) if locked.
- * 3. Incompatible track or empty row (when `allowFallback` is true):
- *    a. Nearest unlocked compatible track with room (`fallback-track`).
- *    b. Otherwise (0 compatible tracks exist, or none have room) -> nearest zone-clamped gap (`fallback-gap`)
- *       so a new track is inserted at the drop position.
+ * Precedence (no cross-track jumping, no snap-back to source track):
+ * 1. Direct gap -> clamped to allowed picture/audio zone(s) (`direct-gap`).
+ * 2. Direct track that is unlocked, compatible, and placeable (`canPlaceOnTrack`) -> `direct-track`.
+ * 3. Any other location inside the timeline (incompatible track, occupied track, locked track, or blank area)
+ *    when `allowFallback` is true -> nearest zone-clamped gap (`insert-gap`) so releasing always inserts a new track
+ *    right at the drop position.
  */
 export function resolveTimelineDropTarget(input: {
   readonly layoutTracks: readonly TimelineTrackLayoutRow[];
@@ -208,7 +181,7 @@ export function resolveTimelineDropTarget(input: {
   readonly directTrack: NleTimelineSceneTrack | undefined;
   readonly directGap: { readonly before?: string | undefined } | undefined;
   readonly isCompatible: (track: NleTimelineSceneTrack) => boolean;
-  readonly hasRoom: (track: NleTimelineSceneTrack) => boolean;
+  readonly canPlaceOnTrack: (track: NleTimelineSceneTrack) => boolean;
   readonly allowDirectGap?: boolean;
   readonly allowFallback?: boolean;
 }): ResolvedTimelineDropTarget | undefined {
@@ -219,7 +192,7 @@ export function resolveTimelineDropTarget(input: {
     directTrack,
     directGap,
     isCompatible,
-    hasRoom,
+    canPlaceOnTrack,
     allowDirectGap = true,
     allowFallback = true,
   } = input;
@@ -232,8 +205,7 @@ export function resolveTimelineDropTarget(input: {
     };
   }
 
-  if (directTrack !== undefined && isCompatible(directTrack)) {
-    if (directTrack.locked) return undefined;
+  if (directTrack !== undefined && !directTrack.locked && isCompatible(directTrack) && canPlaceOnTrack(directTrack)) {
     return {
       target: { kind: "track", track: directTrack.id },
       track: directTrack,
@@ -243,18 +215,9 @@ export function resolveTimelineDropTarget(input: {
 
   if (!allowFallback) return undefined;
 
-  const fallbackTrack = findNearestAvailableTrack(layoutTracks, pointerContentY, isCompatible, hasRoom);
-  if (fallbackTrack !== undefined) {
-    return {
-      target: { kind: "track", track: fallbackTrack.id },
-      track: fallbackTrack,
-      source: "fallback-track",
-    };
-  }
-
   return {
     target: resolveNearestZoneGap(layoutTracks, pointerContentY, allowedKinds),
-    source: "fallback-gap",
+    source: "insert-gap",
   };
 }
 

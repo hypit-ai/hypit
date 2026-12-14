@@ -710,8 +710,7 @@ export function planTimelineDrop(context: ActiveTimeline, drop: NleStudioTimelin
     }
   } else {
     const lane = rows[target]!;
-    if (!compatibleLane(lane, anchorRow) || locked(lane)
-      || (lane.track.id === anchorRow.track.id && !changesTime)) {
+    if (lane.track.id === anchorRow.track.id && !changesTime) {
       return { commands, anchorTrack: anchorRow.track.id, destination: currentTrack };
     }
   }
@@ -724,7 +723,14 @@ export function planTimelineDrop(context: ActiveTimeline, drop: NleStudioTimelin
     members.push(item);
     membersByRow.set(row, members);
   }
-  const placeLane = (source: NleOrderedTimelineTrack, desired: number, minimum: number, maximum: number, forceNew = false): NleOrderedTimelineTrack => {
+  const placeLane = (
+    source: NleOrderedTimelineTrack,
+    desired: number,
+    minimum: number,
+    maximum: number,
+    options: { readonly forceNew?: boolean; readonly exactIndex?: number } = {},
+  ): NleOrderedTimelineTrack => {
+    const { forceNew = false, exactIndex } = options;
     const members = membersByRow.get(source)!;
     const split = rows.filter(row => row.medium === "picture").length;
     const zoneMin = source.medium === "picture" ? 0 : split;
@@ -733,6 +739,7 @@ export function planTimelineDrop(context: ActiveTimeline, drop: NleStudioTimelin
     const high = Math.min(maximum, zoneMax);
     const candidates = rows.map((row, index) => ({ row, index }))
       .filter(({ row, index }) => index >= low && index < high
+        && (exactIndex === undefined || index === exactIndex)
         && compatibleLane(row, source) && !locked(row)
         && row.track.items.every(other => ids.has(other.id)
           || members.every(item => !overlapsAfterMove(item, other, delta))))
@@ -769,7 +776,9 @@ export function planTimelineDrop(context: ActiveTimeline, drop: NleStudioTimelin
     }
     return destination;
   };
-  const anchor = placeLane(anchorRow, target, 0, rows.length, drop.target.kind === "gap");
+  const anchor = placeLane(anchorRow, target, 0, rows.length, drop.target.kind === "gap"
+    ? { forceNew: true }
+    : { exactIndex: target });
   let neighbor = anchor;
   for (let index = sourceIndex - 1; index >= 0; index -= 1) {
     const source = sourceRows[index]!;
