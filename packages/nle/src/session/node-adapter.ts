@@ -1526,10 +1526,6 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         await sendResource(studio.resource(token), request, response);
         return true;
       }
-      if (request.method === "GET" && pathname === "/api/preview/segments") {
-        sendJson(response, 200, studio.observeSegments());
-        return true;
-      }
       if (request.method === "POST" && pathname === "/api/preview/playhead") {
         const body = record(await jsonBody(request), "Preview playhead report");
         studio.reportPreviewPlayhead({
