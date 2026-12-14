@@ -370,12 +370,17 @@ describe("Single-channel SSE segment-cache delivery", () => {
     ]);
   });
 
-  it("Studio.tsx receives renderSegments exclusively from the SSE stream (no competing readPreviewSegments HTTP writer)", async () => {
+  it("Studio.tsx receives renderSegments exclusively from the SSE stream (no competing HTTP route or writer)", async () => {
     const studioSrc = await readFile(
       join(import.meta.dirname, "../../studio/src/browser/nle/Studio.tsx"),
       "utf8",
     );
+    const adapterSrc = await readFile(
+      join(import.meta.dirname, "../src/session/node-adapter.ts"),
+      "utf8",
+    );
     assert.equal(studioSrc.includes("readPreviewSegments"), false);
+    assert.equal(adapterSrc.includes("/api/preview/segments"), false);
     assert.equal(studioSrc.includes('event.scope === "segment-cache"'), true);
   });
 
