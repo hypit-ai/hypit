@@ -283,9 +283,10 @@ function operationRequest(value: unknown): NleStudioOperation {
   const validSendsField = (entry: unknown) => entry === undefined || entry === null || (Array.isArray(entry) && entry.every(item => {
     if (item === null || typeof item !== "object" || Array.isArray(item)) return false;
     const send = item as Readonly<Record<string, unknown>>;
-    return Object.keys(send).every(key => key === "to" || key === "gain")
+    return Object.keys(send).every(key => key === "to" || key === "gain" || key === "animations")
       && identity(send.to)
-      && (send.gain === undefined || (typeof send.gain === "number" && Number.isFinite(send.gain) && send.gain >= 0));
+      && (send.gain === undefined || (typeof send.gain === "number" && Number.isFinite(send.gain) && send.gain >= 0))
+      && validParamObject(send.animations);
   }));
   const validCrop = (entry: unknown) => {
     if (entry === undefined || entry === null) return true;
@@ -458,6 +459,11 @@ function operationRequest(value: unknown): NleStudioOperation {
     case "timeline.slide":
       valid = currentFields("item", "delta") && identity(request.item) && exact(request.delta);
       break;
+    case "item.setEnabled":
+      valid = currentFields("item", "enabled")
+        && identity(request.item)
+        && typeof request.enabled === "boolean";
+      break;
     case "track.create": {
       const pictureRoles = ["picture", "text", "subtitle", "sticker", "shape", "component", "filter", "effect"];
       if (request.trackKind === "audio") {
@@ -497,6 +503,36 @@ function operationRequest(value: unknown): NleStudioOperation {
         && (request.width === undefined || integer(request.width, 2))
         && (request.height === undefined || integer(request.height, 2));
       break;
+    case "composition.update": {
+      const canvas = request.canvas !== null && typeof request.canvas === "object" && !Array.isArray(request.canvas)
+        ? request.canvas as Readonly<Record<string, unknown>> : undefined;
+      valid = currentFields("target", "name", "canvas")
+        && (request.target === undefined || identity(request.target))
+        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0))
+        && (request.canvas === undefined
+          || (canvas !== undefined && Object.keys(canvas).length === 2
+            && integer(canvas.width, 2) && integer(canvas.height, 2)))
+        && (request.name !== undefined || request.canvas !== undefined);
+      break;
+    }
+    case "composition.move":
+      valid = currentFields("target", "before") && identity(request.target) && before;
+      break;
+    case "composition.remove":
+      valid = currentFields("target") && identity(request.target);
+      break;
+    case "project.update": {
+      const rate = request.editRate !== null && typeof request.editRate === "object" && !Array.isArray(request.editRate)
+        ? request.editRate as Readonly<Record<string, unknown>> : undefined;
+      valid = currentFields("name", "rootComposition", "editRate")
+        && (request.name === undefined || (typeof request.name === "string" && request.name.trim().length > 0))
+        && (request.rootComposition === undefined || identity(request.rootComposition))
+        && (request.editRate === undefined
+          || (rate !== undefined && Object.keys(rate).length === 2
+            && integer(rate.numerator, 1) && integer(rate.denominator, 1)))
+        && (request.name !== undefined || request.rootComposition !== undefined || request.editRate !== undefined);
+      break;
+    }
     case "group.link":
       valid = currentFields("id", "items") && optionalId && items !== undefined && items.length >= 2;
       break;

@@ -4,7 +4,7 @@ import { exactTemporalZero, subtractExactTemporalValues, type ExactTemporalValue
 import { Dialog } from "@base-ui/react/dialog";
 import { Plus } from "lucide-react";
 import type { ProjectMediaAssetChange, ProjectMediaLibraryChange } from "@hypit/media/asset/service";
-import { acceptsNleMediaTrackRole, defaultNleAudioBusId, transformNlePictureFrame, type NleAudioSend, type NleCommand } from "@hypit/nle";
+import { acceptsNleMediaTrackRole, defaultNleAudioBusId, transformNlePictureFrame, type NleAudioSend } from "@hypit/nle";
 import type { NleCanvasSceneLayer, NleInspectorEditValue } from "@hypit/nle/surface";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
@@ -1062,11 +1062,6 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
         || value.kind === "audio-mix-inspector.edit",
     });
   }), [acceptReceipt, perform]);
-
-  const transact = useCallback((commands: readonly NleCommand[]) => {
-    if (session === undefined) return;
-    return command({ kind: "project.transact", expectedProjectRevision: session.status.projectRevision, commands });
-  }, [command, session]);
 
   const removeSelection = useCallback(() => {
     if (session === undefined || (selection.length === 0 && activeTransition === undefined)) return;
@@ -2312,9 +2307,9 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
   const editGroup = (items: readonly string[], intent?: "link" | "unlink") => {
     const action = resolveGroupSelection(scene, items);
     if (action === undefined || action.disabled || (intent !== undefined && action.kind !== intent)) return;
-    transact([action.kind === "unlink"
-      ? { kind: "group.unlink", composition: scene.composition, id: action.id, items }
-      : { kind: "group.link", composition: scene.composition, group: { id: `group-${crypto.randomUUID()}`, items } }]);
+    place(action.kind === "unlink"
+      ? { ...operationContext, kind: "group.unlink", group: action.id, items }
+      : { ...operationContext, kind: "group.link", items });
   };
   const split = (items: readonly string[], position: number) => place({ ...operationContext, kind: "timeline.split", items, at: editTime(position) });
   keyboard.current = event => {
@@ -2477,7 +2472,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
     inspectorPages = [{ id: "audio-track", label: t("studio.audioTrack"), content:
       attributes === undefined ? <p className="nle-empty" role="status">{t("studio.loadingTrack")}</p>
         : <AudioTrackInspector scene={attributes.scene} buses={compositionBusOptions} disabled={trackDisabled}
-          onUpdate={patch => transact([{ kind: "audio-track.update", id: trackId, ...patch }])}/> }];
+          onUpdate={patch => place({ ...operationContext, kind: "track.update", track: trackId, ...patch })}/> }];
     if (attributes !== undefined && attributes.scene.processes.length > 0) {
       inspectorPages.push({ id: "process", label: t("studio.processing"), content:
         <AudioTrackProcessInspector trackId={trackId} processes={attributes.scene.processes} disabled={trackDisabled}
@@ -2514,9 +2509,9 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
         <TimelineSettings name={currentComposition.name} canvas={currentComposition.canvas}
           endFrame={playbackEnd}
           editRate={scene.editRate} disabled={false}
-          onName={name => transact([{ kind: "composition.update", id: scene.composition, name }])}
-          onCanvas={canvas => transact([{ kind: "composition.update", id: scene.composition, canvas }])}
-          onEditRate={editRate => transact([{ kind: "project.update", editRate }])}/> },
+          onName={name => place({ ...operationContext, kind: "composition.update", name })}
+          onCanvas={canvas => place({ ...operationContext, kind: "composition.update", canvas })}
+          onEditRate={editRate => place({ ...operationContext, kind: "project.update", editRate })}/> },
       { id: "mix", label: t("studio.audioMix"),
         actions: <button type="button" className="nle-properties-action" disabled={mixDisabled} onClick={createNextBus}>
           <Plus size={13} strokeWidth={2} aria-hidden="true"/>
@@ -2694,7 +2689,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
         <PanelResizeHandle side="bin" label={t("resize.binPanel")} width={panelWidths.bin} onResize={width => resizePanel("bin", width)}/>
         <PreviewMonitor projectName={projectName} source={source} mediaGeneration={session.media.derivedViews ? session.media.generation : undefined}
           canvas={currentComposition.canvas} canvasDisabled={false}
-          onCanvas={canvas => { void transact([{ kind: "composition.update", id: scene.composition, canvas }]); }}
+          onCanvas={canvas => { void place({ ...operationContext, kind: "composition.update", canvas }); }}
           muted={muted} onMute={() => setMuted(value => !value)} expanded={expanded} onExpand={() => setPreviewExpanded(value => !value)}
           preference={previewPreference} effective={previewTier} onPreference={changePreviewPreference}
           transport={previewTransport} onTransport={changePreviewTransport}
@@ -2887,29 +2882,20 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
         onTrim={(items, edge, position) => place({ ...operationContext, kind: "timeline.trim", items, edge, at: editTime(position) })}
         onSplit={split}
         onRemove={removeSelection}
-        onItemEnabled={(id, enabled) => transact([{ kind: "item.update", id, enabled }])}
-        onTrackEnabled={(track, enabled) => {
-          const kind = scene.tracks.find(candidate => candidate.id === track)?.kind === "audio"
-            ? "audio-track.update"
-            : "picture-track.update";
-          transact([{ kind, id: track, enabled }]);
-        }}
+        onItemEnabled={(id, enabled) => place({ ...operationContext, kind: "item.setEnabled", item: id, enabled })}
+        onTrackEnabled={(track, enabled) => place({ ...operationContext, kind: "track.update", track, enabled })}
         onTrackLocked={(track, locked) => place({ ...operationContext, kind: "track-lock.set", track, locked })}
         onTrackLayoutLinked={(track, linked) => place({ ...operationContext, kind: "track-layout-link.set", track, linked })}
         canvasDragging={canvasDragging}
         onCompositionCreate={(name, canvas) => void perform(async () => {
-          const id = `composition-${crypto.randomUUID()}`;
-          const { receipt } = await sendCommand({ kind: "project.transact", expectedProjectRevision: session.status.projectRevision,
-            commands: [{
-              kind: "composition.add",
-              composition: { id, name, picture: { canvas, tracks: [], transitions: [] }, audio: { tracks: [], buses: [], crossfades: [] }, groups: [] },
-            }] });
-          await openCreatedComposition(id, receipt);
+          const result = await operate({ ...operationContext, kind: "composition.create", name, width: canvas.width, height: canvas.height });
+          const id = result.result?.composition;
+          if (typeof id !== "string") throw new Error(nleT("studio.copyMissing"));
+          await openCreatedComposition(id, result);
         })}
-        onCompositionMove={(id, before) => commitTimelineEdit(current => sendCommand({
-          kind: "project.transact", expectedProjectRevision: current.status.projectRevision,
-          commands: [{ kind: "composition.move", id, ...(before === undefined ? {} : { before }) }],
-        }))}
+        onCompositionMove={(id, before) => commitTimelineGesture({
+          ...operationContext, kind: "composition.move", target: id, ...(before === undefined ? {} : { before }),
+        })}
         onCompositionInsert={source => place({ ...operationContext, kind: "composition.materialize", source, at: editTime(frameRef.current) })}
         onCompositionCopy={source => void perform(async () => {
           const result = await operate({ ...operationContext, kind: "composition.duplicate", source });
@@ -2917,19 +2903,22 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
           if (typeof copy !== "string") throw new Error(nleT("studio.copyMissing"));
           await openCreatedComposition(copy, result);
         })}
-        onCompositionRoot={id => transact([{ kind: "project.update", rootComposition: id }])}
+        onCompositionRoot={id => place({ ...operationContext, kind: "project.update", rootComposition: id })}
         onCompositionRemove={id => {
-          const commands = [{ kind: "composition.remove", id }] satisfies readonly NleCommand[];
           if (id !== scene.composition) {
-            transact(commands);
+            place({ ...operationContext, kind: "composition.remove", target: id });
             return;
           }
           void perform(async () => {
             const result = await operate({ ...operationContext, kind: "composition.select", target: session.project.rootComposition });
             await acceptReceipt(result);
-            const { receipt } = await sendCommand({ kind: "project.transact",
-              expectedProjectRevision: result.status.projectRevision, commands });
-            await acceptReceipt(receipt);
+            const removed = await operate({
+              composition: session.project.rootComposition,
+              expectedProjectRevision: result.status.projectRevision,
+              kind: "composition.remove",
+              target: id,
+            });
+            await acceptReceipt(removed);
             selectItems([]); setFrame(0);
           });
         }}

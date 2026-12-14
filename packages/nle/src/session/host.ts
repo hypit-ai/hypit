@@ -2458,6 +2458,14 @@ export class NleStudioProductSession {
         });
         return commit(plan.commands, { item: operation.item });
       }
+      case "item.setEnabled": {
+        const located = indexNleComposition(composition).item(operation.item);
+        if (located === undefined) throw new Error(`Unknown NLE Item ${operation.item} in Composition ${composition.id}.`);
+        if (lockedTracks.has(located.track.id)) {
+          throw new Error(`NLE Track ${located.track.name ?? located.track.id} is locked.`);
+        }
+        return commit([{ kind: "item.update", id: located.item.id, enabled: operation.enabled }], { count: 1 });
+      }
       // CLI-only: Studio UI creates Tracks implicitly on drop-insert and never exposes manual track.create.
       case "track.create": {
         const id = operation.id ?? identity(operation.trackKind === "audio" ? "audio" : "track");
@@ -2556,6 +2564,43 @@ export class NleStudioProductSession {
           composition: nextComp,
           ...(operation.before === undefined ? {} : { before: operation.before }),
         }], { composition: id });
+      }
+      case "composition.update": {
+        const targetId = operation.target ?? composition.id;
+        const targetComp = project.compositions.find(entry => entry.id === targetId);
+        if (targetComp === undefined) throw new Error(`Unknown NLE Composition ${targetId}.`);
+        const name = operation.name === undefined ? undefined : operation.name.trim();
+        if (name !== undefined && name.length === 0) throw new Error("NLE Composition name cannot be empty.");
+        return commit([{
+          kind: "composition.update",
+          id: targetComp.id,
+          ...(name === undefined ? {} : { name }),
+          ...(operation.canvas === undefined ? {} : { canvas: operation.canvas }),
+        }], { composition: targetComp.id });
+      }
+      case "composition.move": {
+        const targetComp = project.compositions.find(entry => entry.id === operation.target);
+        if (targetComp === undefined) throw new Error(`Unknown NLE Composition ${operation.target}.`);
+        return commit([{
+          kind: "composition.move",
+          id: targetComp.id,
+          ...(operation.before === undefined ? {} : { before: operation.before }),
+        }], { composition: targetComp.id });
+      }
+      case "composition.remove": {
+        const targetComp = project.compositions.find(entry => entry.id === operation.target);
+        if (targetComp === undefined) throw new Error(`Unknown NLE Composition ${operation.target}.`);
+        return commit([{ kind: "composition.remove", id: targetComp.id }], { composition: targetComp.id });
+      }
+      case "project.update": {
+        const name = operation.name === undefined ? undefined : operation.name.trim();
+        if (name !== undefined && name.length === 0) throw new Error("NLE Project name cannot be empty.");
+        return commit([{
+          kind: "project.update",
+          ...(name === undefined ? {} : { name }),
+          ...(operation.rootComposition === undefined ? {} : { rootComposition: operation.rootComposition }),
+          ...(operation.editRate === undefined ? {} : { editRate: operation.editRate }),
+        }]);
       }
       case "group.link": {
         const id = operation.id ?? identity("group");
