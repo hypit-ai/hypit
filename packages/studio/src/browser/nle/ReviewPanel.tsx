@@ -1,28 +1,33 @@
-import type { FeedbackComment, FeedbackEdit, FeedbackMark } from "@hypit/project/comments";
+import { Menu } from "@base-ui/react/menu";
+import type { FeedbackComment, FeedbackMark } from "@hypit/project/comments";
 import {
   ArrowUp,
   ArrowUpRight,
   Brush,
   Check,
+  ChevronDown,
   CircleCheck,
   Clock3,
   Copy,
+  List,
   LocateFixed,
   Lock,
   MessageSquareText,
   Pencil,
   RefreshCw,
+  Sparkles,
   SquareDashed,
   Trash2,
   Type,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { request } from "./api.js";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import type { ProjectCommentsState } from "../shared/comments.js";
 import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import {
   commentPreviewText,
+  formatAgentReviewPrompt,
   formatCommentsForCopy,
   resolveMarkColor,
   reviewTimecode,
@@ -37,8 +42,6 @@ const filters = [
   { id: "open", labelKey: "review.filter.open" },
   { id: "done", labelKey: "review.filter.done" },
 ] as const;
-
-const empty: readonly FeedbackComment[] = [];
 
 function MarkKindIcon({ kind, size = 12 }: { readonly kind: FeedbackMark["kind"]; readonly size?: number }) {
   if (kind === "path") return <Brush size={size} aria-hidden="true"/>;
@@ -130,98 +133,11 @@ function InteractiveMarkChips({
   );
 }
 
-export function useReviewComments(composition: string | undefined) {
-  const [result, setResult] = useState<{ composition: string; comments: readonly FeedbackComment[] }>();
-  const [failure, setFailure] = useState("");
-  const [busy, setBusy] = useState(false);
-  const sequence = useRef(0);
-  const pendingWrites = useRef(0);
-  const deferredRefresh = useRef(false);
-  const writeQueue = useRef<Promise<void>>(Promise.resolve());
-  const activeResource = useRef<string | undefined>(undefined);
-  const resource = composition === undefined ? undefined : `api/feedback?composition=${encodeURIComponent(composition)}`;
-  activeResource.current = resource;
-
-  const refresh = useCallback(async () => {
-    if (composition === undefined || resource === undefined) return;
-    if (pendingWrites.current > 0) {
-      deferredRefresh.current = true;
-      return;
-    }
-    const key = ++sequence.current;
-    try {
-      const comments = await request<readonly FeedbackComment[]>(resource);
-      if (key === sequence.current && activeResource.current === resource) {
-        setResult({ composition, comments });
-        setFailure("");
-      }
-    } catch (error) {
-      if (key === sequence.current && activeResource.current === resource) {
-        setFailure(error instanceof Error ? error.message : String(error));
-      }
-    }
-  }, [composition, resource]);
-
-  useEffect(() => {
-    setFailure("");
-    void refresh();
-    window.addEventListener("focus", refresh);
-    return () => { sequence.current++; window.removeEventListener("focus", refresh); };
-  }, [refresh]);
-
-  const edit = (operation: FeedbackEdit): Promise<boolean> => {
-    if (composition === undefined || resource === undefined) return Promise.resolve(false);
-    const targetComposition = composition;
-    const targetResource = resource;
-    pendingWrites.current += 1;
-    setBusy(true);
-
-    let settle!: (ok: boolean) => void;
-    const outcome = new Promise<boolean>(resolve => { settle = resolve; });
-
-    writeQueue.current = writeQueue.current.then(async () => {
-      const key = ++sequence.current;
-      if (activeResource.current === targetResource) setFailure("");
-      try {
-        const comments = await request<readonly FeedbackComment[]>(targetResource, operation);
-        if (activeResource.current === targetResource && key === sequence.current) {
-          setResult({ composition: targetComposition, comments });
-        }
-        settle(true);
-      } catch (error) {
-        if (activeResource.current === targetResource && key === sequence.current) {
-          setFailure(error instanceof Error ? error.message : String(error));
-        }
-        settle(false);
-      } finally {
-        pendingWrites.current -= 1;
-        if (pendingWrites.current === 0) {
-          setBusy(false);
-          if (deferredRefresh.current) {
-            deferredRefresh.current = false;
-            void latestRefresh.current();
-          }
-        }
-      }
-    });
-
-    return outcome;
-  };
-  const latestRefresh = useRef(refresh);
-  useEffect(() => { latestRefresh.current = refresh; }, [refresh]);
-
-  return {
-    comments: result?.composition === composition ? result?.comments ?? empty : empty,
-    loaded: result !== undefined && result.composition === composition,
-    failure,
-    busy,
-    refresh,
-    edit,
-  };
-}
-
 export function ReviewPanel({
   review,
+  projectName,
+  document,
+  composition,
   indexedComments,
   visibleComments,
   currentFrame,
@@ -251,7 +167,10 @@ export function ReviewPanel({
   onSaveEdit,
   onCancelEdit,
 }: {
-  readonly review: ReturnType<typeof useReviewComments>;
+  readonly review: ProjectCommentsState;
+  readonly projectName: string;
+  readonly document: string;
+  readonly composition: string;
   readonly indexedComments: readonly IndexedReviewComment[];
   readonly visibleComments: readonly IndexedReviewComment[];
   readonly currentFrame: number;
@@ -296,7 +215,8 @@ export function ReviewPanel({
   const composeDrifted = state.kind === "compose" && state.anchorFrame !== currentFrame;
   const editDrifted = state.kind === "edit" && state.targetFrame !== currentFrame;
 
-  const openCount = indexedComments.filter(entry => !entry.comment.resolved).length;
+  const openComments = indexedComments.filter(entry => !entry.comment.resolved);
+  const openCount = openComments.length;
   const doneCount = indexedComments.length - openCount;
   const filterCounts: Record<ReviewFilter, number> = {
     all: indexedComments.length,
@@ -334,14 +254,24 @@ export function ReviewPanel({
     textarea.style.height = `${Math.min(128, Math.max(44, textarea.scrollHeight))}px`;
   }, [composeText, composerRef]);
 
-  const handleCopyVisible = () => {
-    if (visibleComments.length === 0) return;
-    const text = formatCommentsForCopy(visibleComments, fps, endFrame);
+  const writeClipboard = (text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
       setCopied(true);
       if (copyTimerRef.current !== undefined) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopied(false), 1600);
     }).catch(() => undefined);
+  };
+
+  const handleCopyPrompt = () => {
+    if (openComments.length === 0) return;
+    const header = t("review.agentPrompt", { project: projectName, document, composition });
+    const text = formatAgentReviewPrompt({ header, openComments, fps, totalFrames: endFrame });
+    writeClipboard(text);
+  };
+
+  const handleCopyList = () => {
+    if (visibleComments.length === 0) return;
+    writeClipboard(formatCommentsForCopy(visibleComments, fps, endFrame));
   };
 
   const canSubmitCompose = loaded && hasProgramme && state.kind === "compose"
@@ -360,13 +290,52 @@ export function ReviewPanel({
           <small>{indexedComments.length}</small>
         )}
         <div className="nle-review-header-actions">
-          <IconButton
-            label={copied ? t("review.copied") : t("review.copyList")}
-            disabled={visibleComments.length === 0}
-            onClick={handleCopyVisible}
-          >
-            {copied ? <Check size={14} className="nle-review-copied-icon"/> : <Copy size={14}/>}
-          </IconButton>
+          <div className="nle-review-copy-split">
+            <button
+              type="button"
+              className="nle-review-copy-prompt"
+              disabled={openCount === 0}
+              onClick={handleCopyPrompt}
+              title={copied ? t("review.copied") : t("review.copyPrompt")}
+            >
+              {copied ? <Check size={13} className="nle-review-copied-icon" aria-hidden="true"/> : <Copy size={13} aria-hidden="true"/>}
+              <span>{copied ? t("review.copied") : t("review.copyPrompt")}</span>
+            </button>
+            <Menu.Root modal={false}>
+              <Menu.Trigger
+                className="nle-review-copy-more"
+                disabled={openCount === 0 && visibleComments.length === 0}
+                aria-label={t("review.copyMenu")}
+                title={t("review.copyMenu")}
+              >
+                <ChevronDown size={12} aria-hidden="true"/>
+              </Menu.Trigger>
+              <Menu.Portal>
+                <Menu.Positioner className="dropdown-positioner" align="end" sideOffset={6} collisionPadding={10}>
+                  <Menu.Popup className="dropdown-content dropdown-menu nle-review-copy-menu" aria-label={t("review.copyMenu")}>
+                    <Menu.Item
+                      className="dropdown-item"
+                      disabled={openCount === 0}
+                      onClick={handleCopyPrompt}
+                      closeOnClick
+                    >
+                      <Sparkles size={14} aria-hidden="true"/>
+                      <span>{t("review.copyPrompt")}</span>
+                    </Menu.Item>
+                    <Menu.Item
+                      className="dropdown-item"
+                      disabled={visibleComments.length === 0}
+                      onClick={handleCopyList}
+                      closeOnClick
+                    >
+                      <List size={14} aria-hidden="true"/>
+                      <span>{t("review.copyList")}</span>
+                    </Menu.Item>
+                  </Menu.Popup>
+                </Menu.Positioner>
+              </Menu.Portal>
+            </Menu.Root>
+          </div>
           <IconButton label={t("review.refresh")} disabled={busy} onClick={() => void refresh()}>
             <RefreshCw size={14} className={busy ? "nle-spin" : undefined}/>
           </IconButton>

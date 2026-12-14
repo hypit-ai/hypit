@@ -12,6 +12,11 @@ export function ModelPicker({ value, options, disabled, side = "top", onChange }
   const search = useRef<HTMLInputElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const selected = options.find(item => item.value === value) ?? null;
+  if (options.length <= 1) {
+    return <span className="generation-parameter-trigger is-single" aria-label={t("modelPicker.model") + " / " + (selected?.label ?? value)}>
+      <span>{selected?.label ?? value}</span>
+    </span>;
+  }
   return <Combobox.Root items={options} itemToStringLabel={(item: ModelOption) => item.label}
     isItemEqualToValue={(a: ModelOption, b: ModelOption) => a.value === b.value}
     value={selected} onValueChange={item => { if (item && item.value !== value) onChange(item.value); }}

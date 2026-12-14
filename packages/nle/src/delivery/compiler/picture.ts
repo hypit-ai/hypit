@@ -31,13 +31,12 @@ function assertRange(value: TemporalRange, domain: LocalTemporalDomain, label: s
 export function pictureInputs(node: PictureNode): readonly string[] {
   switch (node.kind) {
     case "transparent": case "use": case "composition": case "path-mask": return [];
-    case "restrict": case "crop": case "remap": case "composite": case "rgb-transfer": case "spatial": case "temporal":
+    case "restrict": case "crop": case "remap": case "composite": case "rgb-transfer": case "color-space-convert": case "spatial": case "temporal":
     case "blur": case "border": case "shadow": return [node.input];
     case "dissolve": return [node.outgoing, node.incoming];
     case "over": return node.inputs;
-    case "alpha-mask": return [node.content, node.matte];
-    case "alpha-mix": return [node.input, node.effect, node.matte];
-    case "shader": case "canvas": return Object.values(node.inputs);
+    case "alpha-mix": return node.input === undefined ? [node.effect, node.matte] : [node.input, node.effect, node.matte];
+    case "shader": case "canvas": case "space-3d": return Object.values(node.inputs);
   }
 }
 
@@ -53,12 +52,12 @@ function assertNode(id: string, node: PictureNode, value: PictureGraph, program:
       return;
     }
     case "restrict": assertRange(node.range, program.domain, `Picture restrict ${id}`); return;
-    case "alpha-mix": node.ranges.forEach(range => assertRange(range, program.domain, `Picture alpha mix ${id}`)); return;
+    case "alpha-mix": node.ranges?.forEach(range => assertRange(range, program.domain, `Picture alpha mix ${id}`)); return;
     case "crop": assertSpatialRegion(node.region, `Picture crop ${id}`); return;
     case "remap": assertSpatialMap(node.mapping); return;
 
     case "over": assert(node.inputs.length > 0, `Picture over ${id} has no inputs.`); return;
-    case "alpha-mask": case "composite": case "rgb-transfer": case "spatial": case "temporal":
+    case "composite": case "rgb-transfer": case "color-space-convert": case "spatial": case "temporal":
     case "blur": case "border": case "shadow": case "dissolve": return;
     case "shader":
       assert(node.spatialDomain !== undefined || Object.keys(node.inputs).length > 0, `Picture shader ${id} has no inputs or spatial domain.`);
@@ -73,6 +72,9 @@ function assertNode(id: string, node: PictureNode, value: PictureGraph, program:
         assert(value.occurrences[node.sourceOccurrence] !== undefined,
           `Picture canvas ${id} requires a PictureOccurrence ${node.sourceOccurrence}.`);
       }
+      return;
+    case "space-3d":
+      assertSpatialRegion(node.spatialDomain.region, `Picture space-3d ${id} domain`);
       return;
   }
 }
@@ -108,19 +110,20 @@ export function pictureNodeSpatialDomains(
       case "path-mask": domain = node.spatialDomain; break;
       case "composition": domain = node.child.pictureDomain!; break;
       case "use": domain = value.occurrences[node.occurrence]!.picture.spatialDomain; break;
-      case "restrict": case "composite": case "rgb-transfer": case "spatial": case "temporal":
+      case "restrict": case "composite": case "rgb-transfer": case "color-space-convert": case "spatial": case "temporal":
       case "blur": case "border": case "shadow": domain = domainOf(node.input); break;
       case "dissolve": domain = commonDomain([domainOf(node.outgoing), domainOf(node.incoming)], `Picture dissolve ${id}`); break;
       case "crop":
         domain = domainOf(node.input);
-        assert(regionInside(node.region, domain), `Picture crop ${id} lies outside spatial domain ${domain.id}.`);
+        if (!node.unclamped) {
+          assert(regionInside(node.region, domain), `Picture crop ${id} lies outside spatial domain ${domain.id}.`);
+        }
         break;
       case "remap":
         assert(sameSpatialDomain(domainOf(node.input), node.mapping.source), `Picture remap ${id} reads the wrong source domain.`);
         domain = node.mapping.target;
         break;
       case "over": domain = commonDomain(node.inputs.map(domainOf), `Picture over ${id}`); break;
-      case "alpha-mask": domain = commonDomain([domainOf(node.content), domainOf(node.matte)], `Picture alpha mask ${id}`); break;
       case "alpha-mix": domain = commonDomain(pictureInputs(node).map(domainOf), `Picture alpha mix ${id}`); break;
       case "shader": {
         const inputDomains = Object.values(node.inputs).map(domainOf);
@@ -136,6 +139,10 @@ export function pictureNodeSpatialDomains(
           : commonDomain(inputDomains, `Picture canvas ${id}`);
         break;
       }
+      case "space-3d":
+        Object.values(node.inputs).forEach(domainOf);
+        domain = node.spatialDomain;
+        break;
     }
     domains.set(id, domain);
     return domain;

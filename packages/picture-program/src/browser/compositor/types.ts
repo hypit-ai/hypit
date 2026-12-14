@@ -1,0 +1,311 @@
+import type { PictureInterpretation, VideoPackedAlpha } from "@hypit/media";
+import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import type {
+  HtmlPictureAnimatedTrack,
+  HtmlPictureBlendMode,
+  HtmlPictureOutset,
+  HtmlPictureSpatialEvaluation,
+  HtmlPictureUniformValue,
+  PictureCompositorNode,
+} from "../../gpu-compositor.js";
+import type { HtmlPictureRect } from "../../picture-space.js";
+import type { HtmlProgramState, HtmlProgramVideoSourceState } from "../../program.js";
+import type { HtmlLinearRgbTransfer, HtmlPictureDetail, HtmlRgbCorrection } from "../../rgb-transfer.js";
+import type { PictureTemporalSemantics } from "../../types.js";
+import type { PictureCompositorHandle } from "../display-surface.js";
+import type { TimeMapEvaluator } from "../time-map-eval.js";
+import type { GpuTexture, GpuTextureFormat, GpuTextureView } from "../webgpu-types.js";
+
+/** Shared types for the modular WebGPU browser compositor. */
+
+export const OFFSCREEN_FORMAT = "rgba8unorm" as const;
+export const FLOAT16_FORMAT = "rgba16float" as const;
+export type OffscreenSurfaceFormat = typeof OFFSCREEN_FORMAT | typeof FLOAT16_FORMAT;
+
+export type DeviceLostError = Error & { code: string };
+
+export function createDeviceLostError(stage?: string): DeviceLostError {
+  const err = new Error("WebGPU device lost" + (stage ? " (" + stage + ")" : "") + ".") as DeviceLostError;
+  err.code = "GPU_DEVICE_LOST";
+  return err;
+}
+
+export type VideoSourceLike =
+  | VideoFrame
+  | OffscreenCanvas
+  | ImageBitmap;
+
+export type VideoFrameSlot = {
+  readonly source: VideoSourceLike | null;
+  readonly secondarySource?: VideoSourceLike | null;
+  readonly blendAlpha?: number;
+  readonly origin: "coded" | "normalized";
+  readonly interpretation?: HtmlProgramVideoSourceState["interpretation"];
+  readonly packedAlpha?: VideoPackedAlpha | undefined;
+};
+
+export type RuntimeVideoEntry = {
+  readonly id: string;
+  readonly url: string;
+  readonly transport: HtmlProgramVideoSourceState["transport"];
+  readonly streamIndex: number;
+  readonly presentationStart: ExactTemporalValue;
+  readonly interpretation: HtmlProgramVideoSourceState["interpretation"];
+  readonly frames: HtmlProgramVideoSourceState["frames"];
+  readonly reconstruction?: "sided" | "nearest" | "frame-blend";
+  readonly packedAlpha?: VideoPackedAlpha | undefined;
+  currentFrameSource: VideoSourceLike | null;
+  currentSecondarySource: VideoSourceLike | null;
+  currentBlendAlpha: number;
+  currentFrameOrigin: "coded" | "normalized";
+  activeInterpretation: HtmlProgramVideoSourceState["interpretation"] | undefined;
+  activePackedAlpha: VideoPackedAlpha | undefined;
+  frameSources: Map<number, VideoFrameSlot> | null;
+};
+
+export type SpriteTransformSpec = {
+  readonly tx?: number;
+  readonly ty?: number;
+  readonly sx?: number;
+  readonly sy?: number;
+  readonly rotateDeg?: number;
+  readonly skewXDeg?: number;
+  readonly skewYDeg?: number;
+  readonly originX?: number;
+  readonly originY?: number;
+};
+
+export type SpriteCommand = SpriteTransformSpec & {
+  readonly id: string;
+  readonly opacity?: number;
+  readonly clipInset?: readonly [number, number, number, number];
+};
+
+export type SpriteDrawResult =
+  | readonly SpriteCommand[]
+  | {
+      readonly sprites?: readonly SpriteCommand[];
+      readonly opacity?: number;
+      readonly transform?: SpriteTransformSpec;
+    };
+
+export type SpriteAtlasItem = {
+  readonly id: string;
+  readonly rect: HtmlPictureRect;
+  readonly pad?: Partial<HtmlPictureOutset>;
+  readonly paint: (ctx: OffscreenCanvasRenderingContext2D, density: number) => void;
+};
+
+export type SpriteAtlasPlan = {
+  readonly key: string;
+  readonly items: readonly SpriteAtlasItem[];
+};
+
+export type RuntimeVisualEntry = {
+  readonly id: string;
+  readonly sourceTime?: number;
+  readonly controls?: Readonly<Record<string, number>>;
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+  readonly temporal?: PictureTemporalSemantics;
+  readonly outset?: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number };
+  readonly canvas?: OffscreenCanvas;
+  ready: boolean;
+  state?: "preparing" | "ready" | "failed";
+  error?: unknown;
+  readyPromise?: Promise<void>;
+  currentFrame?: number;
+  currentInputs?: Map<string, CanvasImageSource> | null;
+  lastTimeSec?: number;
+  atlas?: () => SpriteAtlasPlan | null;
+  draw?: (time: ExactTemporalValue, ctx: CanvasLeafRenderContext) => SpriteDrawResult | null;
+  render?: (time: ExactTemporalValue, density: number, ctx: CanvasLeafRenderContext) => boolean | void;
+  seek?: (time: ExactTemporalValue) => void;
+  captureState?: () => unknown;
+  restoreState?: (snapshot: unknown) => void;
+};
+
+export type CanvasLeafRenderContext = {
+  readonly frame: number;
+  readonly density: number;
+  readonly outset: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number };
+  readonly input: (name: string) => CanvasImageSource | null;
+  readonly param: <T = unknown>(name: string, fallback?: T) => T;
+  readonly paramTangent: (name: string) => readonly number[] | null;
+};
+
+export type LutTableEntry = {
+  readonly size: number;
+  readonly minimum: readonly [number, number, number];
+  readonly maximum: readonly [number, number, number];
+  rgb: string | Float32Array;
+};
+
+export type RgbTransferEntry = HtmlProgramState["document"]["transfers"][number];
+
+export type RgbTransferOverride = {
+  readonly linear?: HtmlLinearRgbTransfer | null;
+  readonly correction?: HtmlRgbCorrection | null;
+  readonly detail?: HtmlPictureDetail | null;
+  readonly lutAmount?: number;
+};
+
+export type UploadTextureEntry = {
+  readonly tex: GpuTexture;
+  readonly view: GpuTextureView;
+  readonly width: number;
+  readonly height: number;
+  format?: OffscreenSurfaceFormat;
+  key?: string | null;
+};
+
+export type CompositorSurface = {
+  readonly tex: GpuTexture | null;
+  readonly view?: GpuTextureView | null;
+  readonly externalSource?: VideoFrame | null;
+  readonly uvRot?: number;
+  readonly width: number;
+  readonly height: number;
+  readonly format?: OffscreenSurfaceFormat;
+  readonly bytes?: number;
+  region: HtmlPictureRect;
+  readonly pooled: boolean;
+  __consumeDag?: () => void;
+};
+
+export type RenderTarget = {
+  readonly tex: GpuTexture | null;
+  readonly view: GpuTextureView;
+  readonly format: GpuTextureFormat;
+  readonly isScreen: boolean;
+};
+
+export type CompositorNodeOverride =
+  | { readonly node: string; readonly kind: "remap"; readonly matrix?: readonly number[]; readonly opacity?: number }
+  | { readonly node: string; readonly kind: "crop"; readonly rect: HtmlPictureRect }
+  | {
+      readonly node: string;
+      readonly kind: "spatial";
+      readonly transform?: readonly number[];
+      readonly opacity?: number;
+      readonly clip?: HtmlPictureRect | "reference" | null;
+      readonly clipRadius?: number;
+    }
+  | { readonly node: string; readonly kind: "box"; readonly opacity?: number; readonly blendMode?: HtmlPictureBlendMode }
+  | {
+      readonly node: string;
+      readonly kind: "rgb-transfer";
+      readonly linear?: HtmlLinearRgbTransfer | null;
+      readonly correction?: HtmlRgbCorrection | null;
+      readonly detail?: HtmlPictureDetail | null;
+      readonly lutAmount?: number;
+    }
+  | { readonly node: string; readonly kind: "blur"; readonly radius: number }
+  | { readonly node: string; readonly kind: "border"; readonly color?: readonly [number, number, number]; readonly width?: number }
+  | {
+      readonly node: string;
+      readonly kind: "shadow";
+      readonly color?: readonly [number, number, number];
+      readonly opacity?: number;
+      readonly offset?: readonly [number, number];
+      readonly blur?: number;
+      readonly outset?: HtmlPictureOutset;
+    }
+  | { readonly node: string; readonly kind: "shader"; readonly uniforms?: Readonly<Record<string, HtmlPictureUniformValue>> };
+
+export type CompositorPolicy = {
+  readonly motionBlurSamplesCap?: number;
+  readonly holdOnProvisional?: boolean;
+  readonly nodeOverrides?: readonly CompositorNodeOverride[];
+};
+
+export type PackOutputRequest = {
+  readonly alpha: "opaque" | "straight";
+  readonly background?: string;
+  readonly readbackSlot: 0 | 1;
+};
+
+export type RenderFrameResult = {
+  readonly hit: "miss" | "hold";
+  readonly provisional: boolean;
+  readonly cached: boolean;
+  readonly presented: boolean;
+};
+
+export type GpuInfo = {
+  readonly backend: "webgpu";
+  readonly vendor: string;
+  readonly renderer: string;
+  readonly hardwareAccelerated: boolean;
+  readonly brokenCanvasSwapchain: boolean;
+  readonly brokenCopyExternalImage: boolean;
+};
+
+export type CompositorRenderStats = {
+  readonly leafRasterizations: number;
+  readonly float16Surfaces: number;
+  readonly canvasInputCpuReadbacks: number;
+  readonly temporalShutterFastDraws: number;
+  readonly temporalShutterBypassed: number;
+  readonly temporalInvariantHits: number;
+  readonly space3dFastDraws: number;
+  readonly space3dBspDraws: number;
+  readonly fusedColorTransferPasses: number;
+  readonly fusedClearPasses: number;
+  readonly directSurfaceHandoffs: number;
+  readonly builtinEvaluatorCalls: number;
+};
+
+export type RuntimeCompositorNode = PictureCompositorNode & {
+  __currentFrame?: number;
+  readonly opacity?: number;
+  readonly stateOverride?: Partial<HtmlPictureSpatialEvaluation>;
+  readonly transferOverride?: RgbTransferOverride;
+  readonly uniformsOverride?: Readonly<Record<string, HtmlPictureUniformValue>>;
+};
+
+export type CompositorHostDeps = {
+  readonly getState: () => HtmlProgramState;
+  readonly getOutputFrames: () => readonly number[] | null;
+  readonly getRgbTransfers: () => readonly RgbTransferEntry[];
+  readonly getLutTables: () => LutTableEntry[];
+  readonly getVideosById: () => Map<string, RuntimeVideoEntry>;
+  readonly getRendersById: () => Map<string, RuntimeVisualEntry>;
+  readonly getImageBitmap: (nodeId: string, node: { readonly url: string; readonly picture?: PictureInterpretation }) => { readonly bitmap: ImageBitmap; readonly url: string } | null;
+  readonly getFontCatalogKey: () => string;
+  readonly waitForFrame: <T>(promise: Promise<T>, signal?: AbortSignal) => Promise<T>;
+  readonly programmeFrameAt: (index: number) => number;
+  readonly nearestSlot: (programmeFrame: number) => number;
+  readonly grainFrameAt: (index: number) => number;
+  readonly timeEval: TimeMapEvaluator;
+  readonly readTime: (value: ExactTemporalValue) => ExactTemporalValue;
+  readonly seconds: (value: ExactTemporalValue) => number;
+  readonly formatComponentError: (
+    entry: { readonly id?: string } | undefined,
+    stage: "setup" | "prepare" | "render",
+    error: unknown,
+    frame?: number,
+  ) => unknown;
+};
+
+export type PictureCompositor = Omit<
+  PictureCompositorHandle,
+  "getGpuInfo" | "renderFrame" | "readPackedSlot" | "discardPackedSlot" | "getRenderStats"
+> & {
+  readonly epoch: number;
+  getGpuInfo(): GpuInfo;
+  clearSurfacePool(): void;
+  renderFrame(
+    frame: number,
+    signal: AbortSignal | undefined,
+    outputDensity?: number,
+    policy?: CompositorPolicy | null,
+    presentToScreen?: boolean,
+    overrideTargetSurf?: CompositorSurface | null,
+    overrideBgRgba?: readonly [number, number, number, number] | null,
+    packOutput?: PackOutputRequest | null,
+    presentPackedAlpha?: "vertical-stack" | null,
+  ): Promise<RenderFrameResult>;
+  readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
+  discardPackedSlot(slotIndex: 0 | 1): void;
+  getRenderStats(): CompositorRenderStats;
+};

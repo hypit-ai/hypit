@@ -1,7 +1,9 @@
-import type { NleCanvas } from "@hypit/nle";
+import { compileNleAnimatedTrack, evaluateCompiledNleAnimatedTrack, type NleAnimatedValue, type NleAnimationLoop, type NleCanvas, type NlePictureColorSpace } from "@hypit/nle";
+import type { NleStudioValueChannelProjection } from "@hypit/nle/session/protocol";
 import type { TemporalRate } from "@hypit/temporal/algebra";
-import { ArrowLeftRight, Link2, Unlink2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ArrowLeftRight, Link2, Trash2, Unlink2 } from "lucide-react";
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { IconButton } from "./common.js";
 import {
   CANVAS_ASPECT_PRESETS,
   CANVAS_MAX_SIDE,
@@ -17,8 +19,10 @@ import {
   swapCanvasOrientation,
 } from "./canvas-presets.js";
 import { NumberField, Row, Section, SelectField, TextField } from "./controls.js";
+import { FieldDriverContext } from "./FieldDriverBadge.js";
 import { FrameRateField } from "./FrameRateField.js";
-import { useNleT } from "./i18n.js";
+import { useNleT, type NleMessageKey } from "./i18n.js";
+import { inspectorNumberFormat } from "./number-format.js";
 import { timecode } from "./timecode.js";
 
 export function CanvasSizeFields({
@@ -215,15 +219,117 @@ export function CanvasSizeFields({
   </>;
 }
 
-export function TimelineSettings({ name, canvas, endFrame, editRate, disabled, onName, onCanvas, onEditRate }: {
+const noopSubscribe = () => () => {};
+const readZero = () => 0;
+
+function valLoopKey(loop: NleAnimationLoop): NleMessageKey {
+  switch (loop) {
+    case "cycle": return "driver.loop.cycle";
+    case "pingpong": return "driver.loop.pingpong";
+    case "offset": return "driver.loop.offset";
+    case "continue": return "driver.loop.continue";
+  }
+}
+
+function formatValLive(value: NleAnimatedValue | undefined): string {
+  if (value === undefined) return "—";
+  const fmt = inspectorNumberFormat();
+  if (typeof value === "number") return fmt.display(value, 2);
+  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "string") return value.length > 18 ? `${value.slice(0, 15)}…` : value;
+  if (Array.isArray(value)) return `[${value.map(v => fmt.display(v, 1)).join(", ")}]`;
+  return "path";
+}
+
+function SharedValueChannelRow({
+  channel,
+  disabled,
+  onUpdate,
+  onRemove,
+}: {
+  readonly channel: NleStudioValueChannelProjection;
+  readonly disabled: boolean;
+  readonly onUpdate: (name: string | null) => void;
+  readonly onRemove: () => void;
+}) {
+  const t = useNleT();
+  const driverCtx = useContext(FieldDriverContext);
+  const compiled = useMemo(() => {
+    try {
+      const compSec = Math.max(1e-6, driverCtx?.compositionDurationSeconds ?? 1);
+      const duration = { ticks: String(Math.max(1, Math.round(compSec * 1_000_000))), timeBase: { numerator: 1, denominator: 1_000_000 } };
+      return compileNleAnimatedTrack(channel.track, duration, 0);
+    } catch {
+      return undefined;
+    }
+  }, [channel.track, driverCtx?.compositionDurationSeconds]);
+  const frame = useSyncExternalStore(
+    driverCtx !== undefined ? driverCtx.playheadClock.subscribe : noopSubscribe,
+    driverCtx !== undefined ? driverCtx.playheadClock.read : readZero,
+  );
+  const fps = driverCtx?.fps ?? 30;
+  const liveValue = useMemo(() => {
+    if (compiled === undefined) return undefined;
+    try {
+      return evaluateCompiledNleAnimatedTrack(compiled, fps > 0 ? Math.max(0, frame / fps) : 0);
+    } catch {
+      return undefined;
+    }
+  }, [compiled, frame, fps]);
+  const refCount = channel.referencedBy.length;
+  const refLabels = channel.referencedBy.map(entry => entry.label).join(", ");
+  const summaryParts = [
+    channel.type,
+    t("val.keyframeCount", { count: channel.keyframeCount }),
+    ...(channel.loop === undefined ? [] : [t(valLoopKey(channel.loop))]),
+    refCount > 0 ? t("val.refCount", { count: refCount }) : t("val.unused"),
+  ];
+  return (
+    <div className="nle-val-item">
+      <div className="nle-val-head">
+        <TextField
+          label={t("val.nameAria", { id: channel.id })}
+          value={channel.name ?? ""}
+          placeholder={channel.id}
+          disabled={disabled}
+          onCommit={value => {
+            const trimmed = value.trim();
+            const current = channel.name ?? "";
+            if (trimmed !== current) onUpdate(trimmed.length === 0 ? null : trimmed);
+          }}
+        />
+        <IconButton
+          label={refCount > 0
+            ? t("val.cannotDeleteInUse", { refs: refLabels })
+            : t("val.delete", { name: channel.name ?? channel.id })}
+          disabled={disabled || refCount > 0}
+          onClick={onRemove}
+        >
+          <Trash2 size={14}/>
+        </IconButton>
+      </div>
+      <div className="nle-val-meta">
+        <span title={refCount > 0 ? refLabels : undefined}>{summaryParts.join(" · ")}</span>
+        <span className="nle-val-live">{formatValLive(liveValue)}</span>
+      </div>
+    </div>
+  );
+}
+
+export function TimelineSettings({ name, canvas, colorSpace, endFrame, editRate, values, disabled, onName, onCanvas, onColorSpace, onEditRate, onUpdateVal, onRemoveVal }: {
   readonly name: string;
   readonly canvas: NleCanvas;
+  readonly colorSpace: NlePictureColorSpace;
   readonly disabled: boolean;
   readonly endFrame: number;
   readonly editRate: TemporalRate;
+  readonly values?: readonly NleStudioValueChannelProjection[] | undefined;
   readonly onName: (name: string) => void;
   readonly onCanvas: (canvas: NleCanvas) => Promise<void> | undefined;
+  readonly onColorSpace: (colorSpace: NlePictureColorSpace) => void;
   readonly onEditRate: (rate: TemporalRate) => void;
+  readonly onUpdateVal?: (val: string, name: string | null) => void;
+  readonly onRemoveVal?: (val: string) => void;
 }) {
   const t = useNleT();
   const fps = editRate.numerator / editRate.denominator;
@@ -233,8 +339,37 @@ export function TimelineSettings({ name, canvas, endFrame, editRate, disabled, o
         onCommit={value => { const trimmed = value.trim(); if (trimmed && trimmed !== name) onName(trimmed); }}/>
       </Row>
       <CanvasSizeFields canvas={canvas} disabled={disabled} onCommit={onCanvas}/>
+      <Row label={t("settings.colorSpace")}>
+        <SelectField
+          label={t("settings.colorSpace")}
+          value={colorSpace}
+          disabled={disabled}
+          options={[
+            { value: "srgb", label: t("settings.colorSpace.srgb") },
+            { value: "linear-srgb", label: t("settings.colorSpace.linearSrgb") },
+          ]}
+          onChange={value => {
+            if ((value === "srgb" || value === "linear-srgb") && value !== colorSpace) onColorSpace(value);
+          }}
+        />
+      </Row>
       <Row label={t("settings.duration")}><output>{timecode(endFrame, fps)}</output></Row>
     </Section>
+    {values !== undefined && values.length > 0 && (
+      <Section title={t("val.section")}>
+        <div className="nle-val-list">
+          {values.map(channel => (
+            <SharedValueChannelRow
+              key={channel.id}
+              channel={channel}
+              disabled={disabled}
+              onUpdate={nextName => onUpdateVal?.(channel.id, nextName)}
+              onRemove={() => onRemoveVal?.(channel.id)}
+            />
+          ))}
+        </div>
+      </Section>
+    )}
     <Section title={t("settings.document")}>
       <Row label={t("settings.editFrameRate")}>
         <FrameRateField label={t("settings.editFrameRate")} value={editRate} disabled={disabled} onChange={onEditRate}/>

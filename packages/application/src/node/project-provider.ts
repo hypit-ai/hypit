@@ -249,6 +249,7 @@ export function createNodeApplicationProjectProvider(
       return await openNodeProjectHost({
         ...shared,
         root: selected.root,
+        ...(projectId === undefined ? {} : { cacheScope: projectId }),
         ...(mediaRuntime === undefined ? {} : {
           mediaInspector: (path, mediaType, signal) => mediaRuntime.inspectMedia(path, mediaType, signal),
           mediaProxyExecutor: mediaRuntime.mediaProxyExecutor,

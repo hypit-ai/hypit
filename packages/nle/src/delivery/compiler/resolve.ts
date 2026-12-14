@@ -15,19 +15,19 @@ import {
   assertHtmlPictureSpatialProgram,
   assertHtmlPictureTemporalProgram,
   assertHtmlRgbTransfer,
+  assertPictureBuiltinEvaluatorId,
   assertHtmlShaderVisual,
-  assertHtmlVisual,
-  isHtmlCanvasVisual,
-  isHtmlShaderVisual,
   type HtmlLut3d,
 } from "@hypit/picture-program";
 import {
+  assertIdentity,
+  assertNlePictureMotionBlur,
   assertPackageSymbol,
   compileNleAnimatedTrack,
+  normalizeNlePictureFrame,
   type CompiledNleAnimatedTrack,
   type NleAudioProcess,
   type NleComponentItem,
-  type NleOperatorAdjustItem,
   type NlePictureProcess,
   type NlePictureReconstruction,
   type NlePictureTransition,
@@ -36,8 +36,9 @@ import {
 import {
   isNleComponentScene,
   type NleComponentPicture, type NleComponentPreparation, type NleComponentScene,
-  type NlePictureMediaInput, type NlePictureProcessEffect, type NlePictureReconstructionContext,
-  type NleProcessRenderContext, type NleRenderContribution, type NleTransitionRenderContext,
+  type NlePictureInputPortSpec, type NlePictureMediaInput, type NlePictureProcessEffect,
+  type NlePictureReconstructionContext, type NleProcessRenderContext, type NleRenderContribution,
+  type NleResolvedPictureInputInfo, type NleTransitionRenderContext,
   type ResolveNleAsset, type ResolveNleMedia, type SelectedNleRenderContribution,
 } from "../render-contribution.js";
 import type { ResolveNleTextFont } from "../text.js";
@@ -64,6 +65,27 @@ function select<T extends { readonly symbol: string }>(
       assertPackageSymbol(binding, `NLE ${role}`);
       if (typeof (implementation as Record<string, unknown>)[method] !== "function") {
         throw new Error(`NLE ${role} ${owner}#${binding.symbol} has no ${method} function.`);
+      }
+      const declaredPictureInputs = (implementation as { readonly pictureInputs?: readonly NlePictureInputPortSpec[] }).pictureInputs;
+      if (declaredPictureInputs !== undefined) {
+        if (!Array.isArray(declaredPictureInputs)) {
+          throw new Error(`NLE ${role} ${owner}#${binding.symbol} pictureInputs must be an array.`);
+        }
+        const seenPorts = new Set<string>();
+        const forbidden = role === "Transition" ? new Set(["signal", "outgoing", "incoming"]) : new Set(["signal"]);
+        for (const port of declaredPictureInputs) {
+          if (port === null || typeof port !== "object") {
+            throw new Error(`NLE ${role} ${owner}#${binding.symbol} has an invalid pictureInput port declaration.`);
+          }
+          assertIdentity(port.name, `NLE ${role} ${owner}#${binding.symbol} pictureInput`);
+          if (forbidden.has(port.name)) {
+            throw new Error(`NLE ${role} ${owner}#${binding.symbol} cannot declare reserved pictureInput "${port.name}".`);
+          }
+          if (seenPorts.has(port.name)) {
+            throw new Error(`NLE ${role} ${owner}#${binding.symbol} repeats pictureInput "${port.name}".`);
+          }
+          seenPorts.add(port.name);
+        }
       }
       if (index.has(key(binding))) {
         throw new Error(`NLE render contributions repeat ${role} ${owner}#${binding.symbol}.`);
@@ -115,6 +137,9 @@ export function createNleRenderResolver(
       }),
     };
     assertHtmlRgbTransfer(rgbTransfer);
+    if (effect.builtinEvaluator !== undefined) {
+      assertPictureBuiltinEvaluatorId(effect.builtinEvaluator, "Picture RGB transfer builtinEvaluator");
+    }
     if (effect.evaluate !== undefined && (typeof effect.evaluate !== "string" || effect.evaluate.trim().length === 0)) {
       throw new Error(`Picture RGB transfer evaluator must be a non-empty string.`);
     }
@@ -124,6 +149,7 @@ export function createNleRenderResolver(
     return {
       rgbTransfer,
       ...(effect.controls === undefined ? {} : { controls: effect.controls }),
+      ...(effect.builtinEvaluator === undefined ? {} : { builtinEvaluator: effect.builtinEvaluator }),
       ...(effect.evaluate === undefined ? {} : { evaluate: effect.evaluate }),
       ...(effect.data === undefined ? {} : { data: effect.data }),
       ...(effect.animatedParams === undefined ? {} : { animatedParams: effect.animatedParams }),
@@ -175,6 +201,9 @@ export function createNleRenderResolver(
     if ("mediaMatte" in effect) {
       assertHtmlPictureMediaMatteProgram(effect.mediaMatte, `${label} mediaMatte`);
       assertMediaInputs(effect.mediaInputs, label);
+      if (effect.pictureInput !== undefined && (typeof effect.pictureInput !== "string" || effect.pictureInput.length === 0)) {
+        throw new Error(`${label} mediaMatte pictureInput must be a non-empty string.`);
+      }
       return effect;
     }
     if ("blur" in effect) {
@@ -198,19 +227,38 @@ export function createNleRenderResolver(
     const assertLayerInputs = (
       layerInputs: Readonly<Record<string, string>> | undefined,
       mediaInputs: Readonly<Record<string, NlePictureMediaInput>> | undefined,
+      pictureInputs: Readonly<Record<string, string>> | undefined,
       label: string,
     ): void => {
-      if (layerInputs === undefined) return;
-      if (layerInputs === null || typeof layerInputs !== "object" || Array.isArray(layerInputs)) {
-        throw new Error(`${label} layerInputs must be a record of layer ids.`);
-      }
-      for (const [name, targetId] of Object.entries(layerInputs)) {
-        if (name.length === 0) throw new Error(`${label} layerInputs requires non-empty input names.`);
-        if (mediaInputs !== undefined && Object.prototype.hasOwnProperty.call(mediaInputs, name)) {
-          throw new Error(`${label} input "${name}" cannot be declared in both mediaInputs and layerInputs.`);
+      if (layerInputs !== undefined) {
+        if (layerInputs === null || typeof layerInputs !== "object" || Array.isArray(layerInputs)) {
+          throw new Error(`${label} layerInputs must be a record of layer ids.`);
         }
-        if (typeof targetId !== "string" || targetId.length === 0 || !available.has(targetId)) {
-          throw new Error(`${label} layerInput "${name}" references unknown or non-preceding scene layer "${String(targetId)}".`);
+        for (const [name, targetId] of Object.entries(layerInputs)) {
+          if (name.length === 0) throw new Error(`${label} layerInputs requires non-empty input names.`);
+          if (mediaInputs !== undefined && Object.prototype.hasOwnProperty.call(mediaInputs, name)) {
+            throw new Error(`${label} input "${name}" cannot be declared in both mediaInputs and layerInputs.`);
+          }
+          if (typeof targetId !== "string" || targetId.length === 0 || !available.has(targetId)) {
+            throw new Error(`${label} layerInput "${name}" references unknown or non-preceding scene layer "${String(targetId)}".`);
+          }
+        }
+      }
+      if (pictureInputs !== undefined) {
+        if (pictureInputs === null || typeof pictureInputs !== "object" || Array.isArray(pictureInputs)) {
+          throw new Error(`${label} pictureInputs must be a record of picture input port names.`);
+        }
+        for (const [name, portName] of Object.entries(pictureInputs)) {
+          if (name.length === 0) throw new Error(`${label} pictureInputs requires non-empty input names.`);
+          if (mediaInputs !== undefined && Object.prototype.hasOwnProperty.call(mediaInputs, name)) {
+            throw new Error(`${label} input "${name}" cannot be declared in both mediaInputs and pictureInputs.`);
+          }
+          if (layerInputs !== undefined && Object.prototype.hasOwnProperty.call(layerInputs, name)) {
+            throw new Error(`${label} input "${name}" cannot be declared in both layerInputs and pictureInputs.`);
+          }
+          if (typeof portName !== "string" || portName.length === 0) {
+            throw new Error(`${label} pictureInput "${name}" must name a non-empty picture input port.`);
+          }
         }
       }
     };
@@ -225,17 +273,23 @@ export function createNleRenderResolver(
           throw new Error(`${label} offscreen must be a boolean.`);
         }
         let resolvedContent = layer.content;
-        if (layer.content.kind === "html") assertHtmlVisual(layer.content.visual);
-        else if (layer.content.kind === "canvas") {
+        if (layer.content.kind === "canvas") {
           assertHtmlCanvasVisual(layer.content.visual);
           assertMediaInputs(layer.content.mediaInputs, label);
-          assertLayerInputs(layer.content.layerInputs, layer.content.mediaInputs, label);
+          assertLayerInputs(layer.content.layerInputs, layer.content.mediaInputs, layer.content.pictureInputs, label);
         } else if (layer.content.kind === "shader") {
           assertHtmlShaderVisual(layer.content.visual);
           assertMediaInputs(layer.content.mediaInputs, label);
-          assertLayerInputs(layer.content.layerInputs, layer.content.mediaInputs, label);
+          assertLayerInputs(layer.content.layerInputs, layer.content.mediaInputs, layer.content.pictureInputs, label);
         } else if (layer.content.kind === "media") {
           assertMediaInputs({ media: layer.content.input }, label);
+        } else if (layer.content.kind === "picture-input") {
+          if (typeof layer.content.input !== "string" || layer.content.input.length === 0) {
+            throw new Error(`${label} picture-input requires a non-empty port name.`);
+          }
+          if (layer.content.fit !== undefined && layer.content.fit !== "fill" && layer.content.fit !== "contain" && layer.content.fit !== "cover") {
+            throw new Error(`${label} picture-input has invalid fit "${String(layer.content.fit)}".`);
+          }
         } else if (layer.content.kind === "group") {
           if (!Array.isArray(layer.content.layers)) throw new Error(`${label} group requires layers.`);
           if (layer.content.isolate !== undefined && typeof layer.content.isolate !== "boolean") {
@@ -247,6 +301,7 @@ export function createNleRenderResolver(
           throw new Error(`${label} has an unsupported content kind.`);
         }
         if (layer.spatial !== undefined) assertHtmlPictureSpatialProgram(layer.spatial);
+        if (layer.motionBlur !== undefined) assertNlePictureMotionBlur(layer.motionBlur, `${label} motionBlur`);
         const processes = layer.processes?.map((proc: NlePictureProcessEffect, pIdx: number) =>
           validatePictureEffect(proc, ownerPackage, `${label} process ${pIdx}`),
         );
@@ -262,31 +317,73 @@ export function createNleRenderResolver(
     return { kind: "scene", layers: resolveLayers(scene.layers) };
   };
 
+  const assertPictureInputBindings = (
+    declared: readonly NlePictureInputPortSpec[] | undefined,
+    provided: Readonly<Record<string, NleResolvedPictureInputInfo>> | undefined,
+    label: string,
+  ): void => {
+    if (declared === undefined) return;
+    const allowed = new Set(declared.map(port => port.name));
+    for (const [name, info] of Object.entries(provided ?? {})) {
+      if (info.bound && !allowed.has(name)) {
+        throw new Error(`${label} does not declare picture input "${name}".`);
+      }
+    }
+    for (const port of declared) {
+      if (port.required === true && provided?.[port.name]?.bound !== true) {
+        throw new Error(`${label} requires <picture-input name="${port.name}" />.`);
+      }
+    }
+  };
+
   return {
     componentDefinitions,
     resolveMedia,
     resolveAsset,
+    pictureInputPorts(
+      kind: "component" | "pictureProcess" | "transition",
+      symbol: PackageSymbol,
+      subject?: string,
+    ): readonly NlePictureInputPortSpec[] | undefined {
+      if (kind === "component") return component(symbol, subject ?? `${symbol.package}#${symbol.symbol}`).pictureInputs;
+      if (kind === "pictureProcess") return pictureProcess(symbol, subject ?? `${symbol.package}#${symbol.symbol}`).pictureInputs;
+      return transition(symbol, subject ?? `${symbol.package}#${symbol.symbol}`).pictureInputs;
+    },
     resolveComponent(item: NleComponentItem, context: {
       readonly media: NleComponentPreparation["resources"]["media"];
       readonly assets?: NleComponentPreparation["resources"]["assets"];
+      readonly pictureInputs?: Readonly<Record<string, NleResolvedPictureInputInfo>>;
+      readonly compiledAnimations?: Readonly<Record<string, CompiledNleAnimatedTrack>>;
     }) {
       const cached = rendered.get(item.id);
       if (cached !== undefined) return cached;
       const implementation = component(item.component, `Item ${item.id}`);
-      const compiledAnimations = item.animations === undefined
-        ? undefined
-        : Object.fromEntries(
-            Object.entries(item.animations)
-              .filter((entry): entry is [string, NonNullable<typeof entry[1]>] => entry[1] !== undefined)
-              .map(([path, track]) => [path, compileNleAnimatedTrack(track, item.duration)]),
-          ) as Readonly<Record<string, CompiledNleAnimatedTrack>>;
+      assertPictureInputBindings(
+        implementation.pictureInputs,
+        context.pictureInputs,
+        `NLE Item ${item.id} (${item.component.package}#${item.component.symbol})`,
+      );
+      const compiledAnimations = context.compiledAnimations !== undefined
+        ? context.compiledAnimations
+        : item.animations === undefined
+          ? undefined
+          : Object.fromEntries(
+              Object.entries(item.animations)
+                .filter((entry): entry is [string, NonNullable<typeof entry[1]>] => entry[1] !== undefined)
+                .map(([path, track]) => [path, compileNleAnimatedTrack(track, item.duration)]),
+            ) as Readonly<Record<string, CompiledNleAnimatedTrack>>;
+      const frame = normalizeNlePictureFrame(item.picture.frame);
       const inputs = {
         id: item.id, parameters: structuredClone(item.parameters),
+        frame,
         ...(compiledAnimations === undefined || Object.keys(compiledAnimations).length === 0 ? {} : {
           compiledAnimations,
         }),
         ...(item.sourceSize === undefined ? {} : { sourceSize: structuredClone(item.sourceSize) }),
         ...(item.sourceDuration === undefined ? {} : { sourceDuration: structuredClone(item.sourceDuration) }),
+        ...(context.pictureInputs === undefined || Object.keys(context.pictureInputs).length === 0 ? {} : {
+          pictureInputs: structuredClone(context.pictureInputs),
+        }),
         resources: {
           media: structuredClone(context.media),
           ...(context.assets === undefined ? {} : { assets: structuredClone(context.assets) }),
@@ -321,17 +418,24 @@ export function createNleRenderResolver(
           }),
         },
       }));
-      if (Object.keys(picture).some(key => key !== "region" && key !== "visual" && key !== "mediaInputs" && key !== "animatedParams")) {
+      if (Object.keys(picture).some(key => key !== "region" && key !== "visual" && key !== "mediaInputs" && key !== "animatedParams" && key !== "motionBlur")) {
         throw new Error(`NLE Item ${item.id} Component Picture has unknown fields.`);
+      }
+      if (picture.motionBlur !== undefined) {
+        assertNlePictureMotionBlur(picture.motionBlur, `NLE Item ${item.id} motionBlur`);
       }
       if (picture.animatedParams !== undefined) {
         assertHtmlPictureAnimatedParams(picture.animatedParams, `NLE Item ${item.id} animatedParams`);
       }
       assertMediaInputs(picture.mediaInputs, `NLE Item ${item.id}`);
+      if (
+        picture.region === null || typeof picture.region !== "object"
+        || ![picture.region.x, picture.region.y, picture.region.width, picture.region.height].every(Number.isFinite)
+        || picture.region.width <= 0 || picture.region.height <= 0
+      ) {
+        throw new Error(`NLE Item ${item.id} Component Picture requires a finite positive region.`);
+      }
       if (isNleComponentScene(picture.visual)) {
-        if (picture.region === "intrinsic") {
-          throw new Error(`NLE Item ${item.id} scene Component requires an explicit region.`);
-        }
         const resolvedPicture: NleComponentPicture = {
           ...picture,
           visual: resolveScene(picture.visual, item.component.package, item.id),
@@ -340,25 +444,24 @@ export function createNleRenderResolver(
         return resolvedPicture;
       }
       assertHtmlContentVisual(picture.visual);
-      if (picture.region === "intrinsic" && (isHtmlCanvasVisual(picture.visual) || isHtmlShaderVisual(picture.visual))) {
-        throw new Error(`NLE Item ${item.id} ${picture.visual.kind} Component requires an explicit region.`);
-      }
       rendered.set(item.id, picture);
       return picture;
     },
-    closeComponentRegion(item: string, extent: { readonly width: number; readonly height: number }) {
-      const picture = rendered.get(item);
-      if (picture?.region !== "intrinsic") throw new Error(`NLE Item ${item} has no intrinsic Picture to close.`);
-      rendered.set(item, { ...picture, region: { x: 0, y: 0, ...extent } });
-    },
-    resolvePictureOperator(process: NlePictureProcess | NleOperatorAdjustItem, context: NleProcessRenderContext, scopeId = "") {
+    resolvePictureOperator(process: NlePictureProcess, context: NleProcessRenderContext, scopeId = "") {
       const implementation = pictureProcess(process.operator, `Process ${process.id}`);
       try {
+        assertPictureInputBindings(
+          implementation.pictureInputs,
+          context.pictureInputs,
+          `Process ${process.id}`,
+        );
         const effect = evaluate(`picture:${scopeId}:${process.id}`, implementation.render, [
           process.operator,
           process.parameters,
           context.controlDuration,
           context.resources,
+          ...(context.pictureInputs === undefined || Object.keys(context.pictureInputs).length === 0 ? [] : [context.pictureInputs]),
+          ...(context.compiledAnimations === undefined ? [] : [context.compiledAnimations]),
           ...(context.animations === undefined ? [] : [context.animations, context.scopeDuration]),
         ], () => {
           const rendered = implementation.render(
@@ -368,6 +471,8 @@ export function createNleRenderResolver(
               controlDuration: structuredClone(context.controlDuration),
               ...(context.scopeDuration === undefined ? {} : { scopeDuration: structuredClone(context.scopeDuration) }),
               ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
+              ...(context.compiledAnimations === undefined ? {} : { compiledAnimations: structuredClone(context.compiledAnimations) }),
+              ...(context.pictureInputs === undefined ? {} : { pictureInputs: structuredClone(context.pictureInputs) }),
               resources: {
                 media: structuredClone(context.resources?.media ?? {}),
                 ...(context.resources?.assets === undefined ? {} : { assets: structuredClone(context.resources.assets) }),
@@ -406,6 +511,9 @@ export function createNleRenderResolver(
           if ("mediaMatte" in rendered) {
             assertHtmlPictureMediaMatteProgram(rendered.mediaMatte, `Process ${process.id} mediaMatte`);
             assertMediaInputs(rendered.mediaInputs, `Process ${process.id}`);
+            if (rendered.pictureInput !== undefined && (typeof rendered.pictureInput !== "string" || rendered.pictureInput.length === 0)) {
+              throw new Error(`Process ${process.id} mediaMatte pictureInput must be a non-empty string.`);
+            }
             return rendered;
           }
           if ("blur" in rendered) {
@@ -437,6 +545,7 @@ export function createNleRenderResolver(
         process.parameters,
         context.controlDuration,
         context.resources,
+        ...(context.compiledAnimations === undefined ? [] : [context.compiledAnimations]),
         ...(context.animations === undefined ? [] : [context.animations, context.scopeDuration]),
       ], () => implementation.render(
         { id: process.id, parameters: structuredClone(process.parameters) },
@@ -445,6 +554,7 @@ export function createNleRenderResolver(
           controlDuration: structuredClone(context.controlDuration),
           ...(context.scopeDuration === undefined ? {} : { scopeDuration: structuredClone(context.scopeDuration) }),
           ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
+          ...(context.compiledAnimations === undefined ? {} : { compiledAnimations: structuredClone(context.compiledAnimations) }),
           ...(context.resources === undefined && resolvePackageResource === undefined ? {} : {
             resources: {
               media: structuredClone(context.resources?.media ?? {}),
@@ -464,10 +574,17 @@ export function createNleRenderResolver(
     },
     resolveTransition(value: NlePictureTransition, context: NleTransitionRenderContext) {
       const implementation = transition(value.operator, `Transition ${value.id}`);
+      assertPictureInputBindings(
+        implementation.pictureInputs,
+        context.pictureInputs,
+        `NLE Transition ${value.id} (${value.operator.package}#${value.operator.symbol})`,
+      );
       return evaluate(`transition:${value.id}`, implementation.render, [value.operator, value.parameters, context], () => {
         const effect = implementation.render({ id: value.id, parameters: structuredClone(value.parameters) }, {
           domain: structuredClone(context.domain),
           ...(context.animations === undefined ? {} : { animations: structuredClone(context.animations) }),
+          ...(context.compiledAnimations === undefined ? {} : { compiledAnimations: structuredClone(context.compiledAnimations) }),
+          ...(context.pictureInputs === undefined ? {} : { pictureInputs: structuredClone(context.pictureInputs) }),
           ...(context.resources === undefined && resolvePackageResource === undefined ? {} : {
             resources: {
               media: structuredClone(context.resources?.media ?? {}),

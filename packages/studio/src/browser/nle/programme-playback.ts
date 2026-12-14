@@ -1,9 +1,8 @@
 import { evaluateAudioAutomationTrack, type AudioAutomationTrack } from "@hypit/picture-program/audio";
 import { programmeAudioFrames } from "@hypit/nle/session/shared";
-import { resolveStudioUrl } from "./api.js";
 import { nleT } from "./i18n.js";
 
-/** Realtime keeps the media clock; render-locked advances it one presented frame at a time. */
+/** Realtime keeps the media clock with audio; render-locked presents every frame in order (muted). */
 export type ProgrammePlaybackMode = "realtime" | "render-locked";
 
 type ProgrammePlaybackInput = {
@@ -53,22 +52,159 @@ export function playProgramme(input: ProgrammePlaybackInput): () => void {
   return input.mode === "render-locked" ? playLocked(input) : playRealtime(input);
 }
 
+function clearAudioNodes(sources: Set<AudioBufferSourceNode>, nodes: Set<AudioNode>): void {
+  for (const source of sources) {
+    source.onended = null;
+    try { source.stop(); } catch { /* ignore */ }
+    source.disconnect();
+  }
+  for (const node of nodes) node.disconnect();
+  sources.clear();
+  nodes.clear();
+}
+
+function scheduleWebAudioMixNodes(input: {
+  readonly context: AudioContext;
+  readonly output: GainNode;
+  readonly documentUrl: URL;
+  readonly cues: readonly WebAudioCue[];
+  readonly buffers: ReadonlyMap<string, AudioBuffer>;
+  readonly startSec: number;
+  readonly endSec: number;
+  readonly anchorTime: number;
+  readonly sources: Set<AudioBufferSourceNode>;
+  readonly nodes: Set<AudioNode>;
+}): void {
+  const { context, output, documentUrl, cues, buffers, startSec, endSec, anchorTime, sources, nodes } = input;
+  for (const cue of cues) {
+    if (cue.endSec <= startSec || cue.startSec >= endSec) continue;
+    const resolvedUrl = new URL(cue.url, documentUrl).href;
+    const buffer = buffers.get(resolvedUrl);
+    if (buffer === undefined) continue;
+    const clipStart = Math.max(startSec, cue.startSec);
+    const clipEnd = Math.min(endSec, cue.endSec);
+    if (clipEnd <= clipStart) continue;
+    const sourceOffset = cue.sourceOffsetSec + (clipStart - cue.startSec) * cue.playbackRate;
+    if (sourceOffset >= buffer.duration) continue;
+    const timelineDuration = clipEnd - clipStart;
+    const maxPlayableSourceDur = Math.max(0, buffer.duration - sourceOffset);
+    const requestedSourceDur = timelineDuration * cue.playbackRate;
+    const actualSourceDur = Math.min(maxPlayableSourceDur, requestedSourceDur);
+    if (actualSourceDur <= 0.001) continue;
+
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.playbackRate.value = cue.playbackRate;
+    const gainNode = context.createGain();
+    const when = anchorTime + (clipStart - startSec);
+    const actualTimelineDur = actualSourceDur / cue.playbackRate;
+    if (cue.gainTracks !== undefined && cue.gainTracks.length > 0 && actualTimelineDur > 1e-4) {
+      const curve = sampleAutomationCurve(clipStart, actualTimelineDur, t => {
+        let value = cue.gain;
+        for (const track of cue.gainTracks!) {
+          value *= Math.max(0, evaluateAudioAutomationTrack(track, t));
+        }
+        return value;
+      });
+      gainNode.gain.setValueAtTime(curve[0]!, when);
+      gainNode.gain.setValueCurveAtTime(curve, when, actualTimelineDur);
+    } else {
+      gainNode.gain.value = cue.gain;
+    }
+    source.connect(gainNode);
+    let panNode: StereoPannerNode | undefined;
+    if (cue.panTrack !== undefined || (cue.pan !== undefined && cue.pan !== 0)) {
+      panNode = context.createStereoPanner();
+      if (cue.panTrack !== undefined && actualTimelineDur > 1e-4) {
+        const panCurve = sampleAutomationCurve(clipStart, actualTimelineDur, t =>
+          Math.max(-1, Math.min(1, evaluateAudioAutomationTrack(cue.panTrack!, t))),
+        );
+        panNode.pan.setValueAtTime(panCurve[0]!, when);
+        panNode.pan.setValueCurveAtTime(panCurve, when, actualTimelineDur);
+      } else {
+        panNode.pan.value = Math.max(-1, Math.min(1, cue.pan ?? 0));
+      }
+      gainNode.connect(panNode);
+      panNode.connect(output);
+      nodes.add(panNode);
+    } else {
+      gainNode.connect(output);
+    }
+    source.onended = () => {
+      sources.delete(source);
+      nodes.delete(gainNode);
+      source.disconnect();
+      gainNode.disconnect();
+      if (panNode !== undefined) {
+        nodes.delete(panNode);
+        panNode.disconnect();
+      }
+    };
+    source.start(when, sourceOffset, actualSourceDur);
+    sources.add(source);
+    nodes.add(gainNode);
+  }
+}
+
+function waitUntilClock(
+  targetTimeSec: number,
+  clockNow: () => number,
+  signal: AbortSignal,
+): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    if (signal.aborted) { resolve(); return; }
+    signal.addEventListener("abort", finish, { once: true });
+    const step = () => {
+      timer = undefined;
+      if (signal.aborted) { finish(); return; }
+      const remainingMs = (targetTimeSec - clockNow()) * 1000;
+      if (remainingMs <= 0.5) { finish(); return; }
+      timer = setTimeout(step, Math.max(1, Math.min(remainingMs - 1, 16)));
+    };
+    step();
+  });
+}
+
 /**
- * Render-locked presentation: media time advances only after the presented frame is acknowledged.
- * Audio is not queued because it cannot follow a picture that is slower than real time.
+ * Render-locked presentation (muted):
+ * - Presents every frame in order without dropping frames.
+ * - Caps presentation rate to never exceed the project FPS (`1 / fps` per frame).
+ * - Does not play audio because audio cannot stay continuous when rendering slower than real time.
  */
 function playLocked(input: ProgrammePlaybackInput): () => void {
+  const { start, end, fps } = input;
+  const frameDurationSec = fps > 0 ? 1 / fps : 0;
   const controller = new AbortController();
+  const clockNow = () => performance.now() / 1000;
+
   void (async () => {
-    for (let frame = input.start; frame < input.end; frame += 1) {
+    for (let frame = start; frame < end; frame += 1) {
       if (controller.signal.aborted) return;
+      const frameStart = clockNow();
       await input.present(frame, true);
       if (controller.signal.aborted) return;
+      if (frameDurationSec > 0 && frame + 1 < end) {
+        const deadline = frameStart + frameDurationSec;
+        if (clockNow() < deadline) {
+          await waitUntilClock(deadline, clockNow, controller.signal);
+          if (controller.signal.aborted) return;
+        }
+      }
     }
     input.finish();
   })().catch(error => {
     if (!controller.signal.aborted) input.fail(error);
   });
+
   return () => controller.abort();
 }
 
@@ -200,7 +336,7 @@ export async function prewarmProgrammeAudio(input: {
 }): Promise<void> {
   const { frame, end, fps, getAudioContext, signal } = input;
   if (!(fps > 0) || frame < 0 || frame >= end) return;
-  const documentUrl = new URL(resolveStudioUrl(input.document), location.href);
+  const documentUrl = new URL(input.document, location.href);
   const plan = await fetchAudioPlan(documentUrl, signal);
   if (signal?.aborted || plan.kind === "silent") return;
   const context = getAudioContext();
@@ -237,7 +373,7 @@ export async function prewarmProgrammeAudio(input: {
 function playRealtime(input: ProgrammePlaybackInput): () => void {
   const { audio, start, end, fps } = input;
   const interval = programmeAudioFrames(fps);
-  const documentUrl = new URL(resolveStudioUrl(input.document), location.href);
+  const documentUrl = new URL(input.document, location.href);
   const controller = new AbortController();
   const sources = new Set<AudioBufferSourceNode>();
   const nodes = new Set<AudioNode>();
@@ -247,14 +383,7 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
   const stop = () => {
     controller.abort();
     cancelAnimationFrame(animation);
-    for (const source of sources) {
-      source.onended = null;
-      try { source.stop(); } catch { /* ignore */ }
-      source.disconnect();
-    }
-    for (const node of nodes) node.disconnect();
-    sources.clear();
-    nodes.clear();
+    clearAudioNodes(sources, nodes);
   };
 
   const runSilentClock = () => {
@@ -388,73 +517,18 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
     const scheduleMix = (buffers: ReadonlyMap<string, AudioBuffer>) => {
       if (controller.signal.aborted) return;
       const anchorTime = context.currentTime + 0.005;
-      for (const cue of relevant) {
-        const resolvedUrl = new URL(cue.url, documentUrl).href;
-        const buffer = buffers.get(resolvedUrl);
-        if (buffer === undefined) continue;
-        const clipStart = Math.max(startSec, cue.startSec);
-        const clipEnd = Math.min(endSec, cue.endSec);
-        if (clipEnd <= clipStart) continue;
-        const sourceOffset = cue.sourceOffsetSec + (clipStart - cue.startSec) * cue.playbackRate;
-        if (sourceOffset >= buffer.duration) continue;
-        const timelineDuration = clipEnd - clipStart;
-        const maxPlayableSourceDur = Math.max(0, buffer.duration - sourceOffset);
-        const requestedSourceDur = timelineDuration * cue.playbackRate;
-        const actualSourceDur = Math.min(maxPlayableSourceDur, requestedSourceDur);
-        if (actualSourceDur <= 0.001) continue;
-
-        const source = context.createBufferSource();
-        source.buffer = buffer;
-        source.playbackRate.value = cue.playbackRate;
-        const gainNode = context.createGain();
-        const when = anchorTime + (clipStart - startSec);
-        const actualTimelineDur = actualSourceDur / cue.playbackRate;
-        if (cue.gainTracks !== undefined && cue.gainTracks.length > 0 && actualTimelineDur > 1e-4) {
-          const curve = sampleAutomationCurve(clipStart, actualTimelineDur, t => {
-            let value = cue.gain;
-            for (const track of cue.gainTracks!) {
-              value *= Math.max(0, evaluateAudioAutomationTrack(track, t));
-            }
-            return value;
-          });
-          gainNode.gain.setValueAtTime(curve[0]!, when);
-          gainNode.gain.setValueCurveAtTime(curve, when, actualTimelineDur);
-        } else {
-          gainNode.gain.value = cue.gain;
-        }
-        source.connect(gainNode);
-        let panNode: StereoPannerNode | undefined;
-        if (cue.panTrack !== undefined || (cue.pan !== undefined && cue.pan !== 0)) {
-          panNode = context.createStereoPanner();
-          if (cue.panTrack !== undefined && actualTimelineDur > 1e-4) {
-            const panCurve = sampleAutomationCurve(clipStart, actualTimelineDur, t =>
-              Math.max(-1, Math.min(1, evaluateAudioAutomationTrack(cue.panTrack!, t))),
-            );
-            panNode.pan.setValueAtTime(panCurve[0]!, when);
-            panNode.pan.setValueCurveAtTime(panCurve, when, actualTimelineDur);
-          } else {
-            panNode.pan.value = Math.max(-1, Math.min(1, cue.pan ?? 0));
-          }
-          gainNode.connect(panNode);
-          panNode.connect(output);
-          nodes.add(panNode);
-        } else {
-          gainNode.connect(output);
-        }
-        source.onended = () => {
-          sources.delete(source);
-          nodes.delete(gainNode);
-          source.disconnect();
-          gainNode.disconnect();
-          if (panNode !== undefined) {
-            nodes.delete(panNode);
-            panNode.disconnect();
-          }
-        };
-        source.start(when, sourceOffset, actualSourceDur);
-        sources.add(source);
-        nodes.add(gainNode);
-      }
+      scheduleWebAudioMixNodes({
+        context,
+        output,
+        documentUrl,
+        cues: relevant,
+        buffers,
+        startSec,
+        endSec,
+        anchorTime,
+        sources,
+        nodes,
+      });
 
       const tick = () => {
         if (controller.signal.aborted) return;

@@ -1,9 +1,33 @@
 import { createHash } from "node:crypto";
-import type { ProjectMediaCatalog } from "@hypit/media/asset/service";
-import { acceptsNleMediaTrackRole, isNleVisualComponentTrackRole, nleCompositionSourceMap, nleItemEnd, nleTimeMappingRequiredDuration, resolveNleCompositionSignals, selectNleCompositionOutputs,
-  type NleComposition, type NleItem, type NleParameterRecord, type NlePresentItem, type NleProject } from "../index.js";
-import { compareExactTemporalValues, type ExactTemporalValue, type TemporalMap } from "@hypit/temporal/algebra";
+import type { ProjectMediaCatalog, ProjectMediaCatalogEntry } from "@hypit/media/asset/service";
+import {
+  flattenNlePictureTracks,
+  isNlePictureSpace,
+  isNlePictureStack,
+  nleCompositionDuration,
+  nleCompositionSourceMap,
+  nleTimeMappingRequiredDuration,
+  resolveNleCompositionSignals,
+  selectNleCompositionOutputs,
+  type NleAssetReference,
+  type NleAudioItem,
+  type NleComponentItem,
+  type NleComposition,
+  type NleEffectMask,
+  type NleParameterRecord,
+  type NlePictureInput,
+  type NlePictureInputs,
+  type NlePictureItem,
+  type NlePictureLayer,
+  type NlePresentItem,
+  type NleProcess,
+  type NleProject,
+} from "../index.js";
+import type { NleComponentDefinitions } from "../surface/index.js";
+import { compareExactTemporalValues, exactTemporalZero, type ExactTemporalValue, type TemporalMap } from "@hypit/temporal/algebra";
 import type { NleStudioRenderedPictureTarget, NleStudioTimelinePreview } from "./protocol.js";
+
+export type RenderedPreviewMedium = "picture" | "audio";
 
 function sourceClock(item: NlePresentItem, duration: ExactTemporalValue): TemporalMap {
   if (item.source === "composition") return nleCompositionSourceMap(item, { id: item.composition, duration });
@@ -12,81 +36,275 @@ function sourceClock(item: NlePresentItem, duration: ExactTemporalValue): Tempor
     target: { id: "item", duration: item.duration },
     source: { id: "source", duration: compareExactTemporalValues(required, duration) > 0 ? required : duration },
     pieces: item.sourceTime.pieces,
+    ...(item.sourceTime.posterize === undefined ? {} : { posterize: item.sourceTime.posterize }),
   }] };
+}
+
+function collectAssetRefs(assets: Readonly<Record<string, NleAssetReference>> | undefined, into: Set<string>): void {
+  if (assets === undefined) return;
+  for (const ref of Object.values(assets)) into.add(ref.path);
+}
+
+function collectPictureInputDeps(
+  input: NlePictureInput | undefined,
+  assetPaths: Set<string>,
+  onComposition?: (id: string) => void,
+  onSignal?: (id: string) => void,
+): void {
+  if (input === undefined) return;
+  if (input.source === "media") {
+    assetPaths.add(input.asset.path);
+  } else if (input.source === "composition") {
+    onComposition?.(input.composition);
+  } else if (input.source === "signal") {
+    onSignal?.(input.signal);
+  }
+}
+
+function collectPictureInputsDeps(
+  inputs: NlePictureInputs | undefined,
+  assetPaths: Set<string>,
+  onComposition?: (id: string) => void,
+  onSignal?: (id: string) => void,
+): void {
+  if (inputs === undefined) return;
+  for (const input of Object.values(inputs)) collectPictureInputDeps(input, assetPaths, onComposition, onSignal);
+}
+
+function collectMaskAssetRef(
+  mask: NleEffectMask | undefined,
+  into: Set<string>,
+  onComposition?: (id: string) => void,
+  onSignal?: (id: string) => void,
+): void {
+  if (mask?.kind === "picture") collectPictureInputDeps(mask.input, into, onComposition, onSignal);
+}
+
+function collectProcessDeps(
+  processes: readonly NleProcess[] | undefined,
+  paramRefs: Set<string>,
+  assetPaths: Set<string>,
+  onComposition?: (id: string) => void,
+  onSignal?: (id: string) => void,
+): void {
+  if (processes === undefined) return;
+  for (const process of processes) {
+    if (process.parameterRefs !== undefined) {
+      for (const ref of process.parameterRefs) paramRefs.add(ref);
+    }
+    collectAssetRefs(process.assets, assetPaths);
+    if ("pictureInputs" in process) collectPictureInputsDeps(process.pictureInputs, assetPaths, onComposition, onSignal);
+    if ("mask" in process) collectMaskAssetRef(process.mask, assetPaths, onComposition, onSignal);
+  }
+}
+
+function collectPictureItemDeps(
+  item: NlePictureItem,
+  paramRefs: Set<string>,
+  assetPaths: Set<string>,
+  onComposition?: (id: string) => void,
+  onSignal?: (id: string) => void,
+): void {
+  if (item.kind === "adjust") {
+    collectProcessDeps(item.processes, paramRefs, assetPaths, onComposition, onSignal);
+    collectMaskAssetRef(item.mask, assetPaths, onComposition, onSignal);
+    return;
+  }
+  if (item.source === "media") {
+    assetPaths.add(item.asset.path);
+  } else if (item.source === "component") {
+    if (item.parameterRefs !== undefined) {
+      for (const ref of item.parameterRefs) paramRefs.add(ref);
+    }
+    collectAssetRefs(item.assets, assetPaths);
+    collectPictureInputsDeps(item.pictureInputs, assetPaths, onComposition, onSignal);
+  } else if (item.source === "composition") {
+    onComposition?.(item.composition);
+  }
+  collectProcessDeps(item.picture.processes, paramRefs, assetPaths, onComposition, onSignal);
+}
+
+function collectAudioItemDeps(item: NleAudioItem, paramRefs: Set<string>, assetPaths: Set<string>): void {
+  if (item.source === "media") assetPaths.add(item.asset.path);
+  collectProcessDeps(item.processes, paramRefs, assetPaths);
+}
+
+function catalogEntryFingerprint(entry: ProjectMediaCatalogEntry | undefined, medium: RenderedPreviewMedium): unknown {
+  if (entry === undefined) return null;
+  if (entry.state !== "available") return [entry.state];
+  if (entry.family === undefined) {
+    return [entry.state, entry.kind, entry.mediaType, entry.size ?? null, entry.version ?? null];
+  }
+  if (medium === "picture") {
+    return [
+      entry.state,
+      entry.kind,
+      entry.mediaType,
+      entry.duration ?? null,
+      entry.picture?.kind ?? null,
+      entry.picture?.version ?? null,
+      entry.picture?.displayAspectRatio ?? null,
+    ];
+  }
+  return [
+    entry.state,
+    entry.kind,
+    entry.mediaType,
+    entry.duration ?? null,
+    entry.audio,
+    entry.audioVersion ?? null,
+    entry.audioStreams ?? null,
+  ];
+}
+
+function referencedAssetVersions(
+  catalog: ProjectMediaCatalog,
+  paths: ReadonlySet<string>,
+  medium: RenderedPreviewMedium,
+): readonly unknown[] {
+  if (paths.size === 0) return [];
+  const entries = new Map(catalog.entries.map(entry => [entry.reference.path, entry] as const));
+  return [...paths].sort().map(path => [path, catalogEntryFingerprint(entries.get(path), medium)]);
 }
 
 function collectReferencedParameterRecords(
   project: NleProject,
   refs: ReadonlySet<string>,
-): readonly NleParameterRecord[] {
+): readonly Pick<NleParameterRecord, "id" | "parameters">[] {
   if (refs.size === 0 || project.parameterRecords === undefined || project.parameterRecords.length === 0) return [];
-  return project.parameterRecords.filter(record => refs.has(record.id));
+  return project.parameterRecords
+    .filter(record => refs.has(record.id))
+    .map(record => ({ id: record.id, parameters: record.parameters }));
 }
 
-function collectItemParameterRefs(item: NleItem, into: Set<string>): void {
-  if ("parameterRefs" in item && item.parameterRefs !== undefined) {
-    for (const ref of item.parameterRefs) into.add(ref);
-  }
-  const processes = "picture" in item ? item.picture.processes : "processes" in item ? item.processes : undefined;
-  if (processes !== undefined) {
-    for (const process of processes) {
-      if (process.parameterRefs !== undefined) {
-        for (const ref of process.parameterRefs) into.add(ref);
-      }
-    }
-  }
+function omitName<T extends { readonly name?: string }>(value: T): Omit<T, "name"> {
+  const { name: _name, ...rest } = value;
+  return rest;
 }
 
-function collectCompositionGraph(
+/**
+ * Exclude only parent-timeline placement and UI-label fields so component preview
+ * hashing stays automatically schema-safe across 2.5D, shutter, and future fields.
+ */
+function componentLocalContent(item: NleComponentItem) {
+  const { name: _name, start: _start, enabled: _enabled, picture: _picture, ...local } = item;
+  return local;
+}
+
+function collectScopedCompositionGraph(
   project: NleProject,
   rootId: string,
-): { readonly compositions: readonly NleComposition[]; readonly parameterRecords: readonly NleParameterRecord[] } {
+  medium: RenderedPreviewMedium,
+): {
+  readonly compositions: readonly unknown[];
+  readonly parameterRecords: readonly Pick<NleParameterRecord, "id" | "parameters">[];
+  readonly assetPaths: ReadonlySet<string>;
+} {
   const byId = new Map(project.compositions.map(comp => [comp.id, comp] as const));
   const visited = new Set<string>();
-  const ordered: NleComposition[] = [];
+  const ordered: unknown[] = [];
   const paramRefs = new Set<string>();
+  const assetPaths = new Set<string>();
+
   const visit = (id: string) => {
     if (visited.has(id)) return;
     visited.add(id);
     const comp = byId.get(id);
     if (comp === undefined) return;
-    ordered.push(comp);
-    for (const track of comp.picture.tracks) {
-      for (const item of track.items) {
-        collectItemParameterRefs(item, paramRefs);
-        if (item.kind === "present" && item.source === "composition") visit(item.composition);
-      }
-    }
-    for (const track of comp.audio.tracks) {
-      if (track.processes !== undefined) {
-        for (const process of track.processes) {
-          if (process.parameterRefs !== undefined) {
-            for (const ref of process.parameterRefs) paramRefs.add(ref);
+    const duration = nleCompositionDuration(project, comp);
+    if (medium === "picture") {
+      const stripLayerNames = (layer: NlePictureLayer): unknown => isNlePictureStack(layer)
+        ? { ...omitName(layer), tracks: layer.tracks.map(stripLayerNames) }
+        : isNlePictureSpace(layer)
+          ? {
+              ...omitName(layer),
+              ...(layer.camera === undefined ? {} : { camera: { ...omitName(layer.camera), items: layer.camera.items.map(omitName) } }),
+              tracks: layer.tracks.map(stripLayerNames),
+            }
+          : { ...omitName(layer), items: layer.items.map(omitName) };
+      ordered.push({
+        id: comp.id,
+        duration,
+        ...(comp.values === undefined ? {} : { values: comp.values.map(omitName) }),
+        picture: {
+          ...comp.picture,
+          tracks: comp.picture.tracks.map(stripLayerNames),
+          ...(comp.picture.signals === undefined ? {} : {
+            signals: comp.picture.signals.map(signal => ({ ...omitName(signal), items: signal.items.map(omitName) })),
+          }),
+          ...(comp.picture.rigs === undefined ? {} : {
+            rigs: comp.picture.rigs.map(rig => ({ ...omitName(rig), items: rig.items.map(omitName) })),
+          }),
+          transitions: comp.picture.transitions.map(omitName),
+        },
+      });
+      const walkLayerDeps = (layers: readonly NlePictureLayer[]) => {
+        for (const layer of layers) {
+          if (isNlePictureSpace(layer)) {
+            if (layer.mask?.kind === "picture") collectPictureInputsDeps({ mask: layer.mask.input }, assetPaths, visit);
+            walkLayerDeps(layer.tracks);
+            continue;
+          }
+          if (isNlePictureStack(layer)) {
+            if (layer.isolate) {
+              for (const proc of layer.processes ?? []) {
+                if (proc.parameterRefs !== undefined) for (const ref of proc.parameterRefs) paramRefs.add(ref);
+                collectAssetRefs(proc.assets, assetPaths);
+                collectPictureInputsDeps(proc.pictureInputs, assetPaths, visit);
+                if (proc.mask?.kind === "picture") collectPictureInputsDeps({ mask: proc.mask.input }, assetPaths, visit);
+              }
+              if (layer.mask?.kind === "picture") collectPictureInputsDeps({ mask: layer.mask.input }, assetPaths, visit);
+            }
+            walkLayerDeps(layer.tracks);
+            continue;
+          }
+          for (const item of layer.items) {
+            collectPictureItemDeps(item, paramRefs, assetPaths, visit);
           }
         }
-      }
-      for (const item of track.items) {
-        collectItemParameterRefs(item, paramRefs);
-        if (item.source === "composition") visit(item.composition);
-      }
-    }
-    for (const transition of comp.picture.transitions) {
-      if (transition.parameterRefs !== undefined) {
-        for (const ref of transition.parameterRefs) paramRefs.add(ref);
-      }
-    }
-    for (const bus of comp.audio.buses) {
-      if (bus.processes !== undefined) {
-        for (const process of bus.processes) {
-          if (process.parameterRefs !== undefined) {
-            for (const ref of process.parameterRefs) paramRefs.add(ref);
-          }
+      };
+      walkLayerDeps(comp.picture.tracks);
+      for (const signal of comp.picture.signals ?? []) {
+        for (const item of signal.items) {
+          collectPictureItemDeps(item, paramRefs, assetPaths, visit);
         }
+      }
+      for (const transition of comp.picture.transitions) {
+        if (transition.parameterRefs !== undefined) {
+          for (const ref of transition.parameterRefs) paramRefs.add(ref);
+        }
+        collectAssetRefs(transition.assets, assetPaths);
+        collectPictureInputsDeps(transition.pictureInputs, assetPaths, visit);
+      }
+    } else {
+      ordered.push({
+        id: comp.id,
+        duration,
+        ...(comp.values === undefined ? {} : { values: comp.values.map(omitName) }),
+        audio: {
+          ...comp.audio,
+          tracks: comp.audio.tracks.map(track => ({ ...omitName(track), items: track.items.map(omitName) })),
+          buses: comp.audio.buses.map(omitName),
+        },
+      });
+      for (const track of comp.audio.tracks) {
+        collectProcessDeps(track.processes, paramRefs, assetPaths);
+        for (const item of track.items) {
+          collectAudioItemDeps(item, paramRefs, assetPaths);
+          if (item.source === "composition") visit(item.composition);
+        }
+      }
+      for (const bus of comp.audio.buses) {
+        collectProcessDeps(bus.processes, paramRefs, assetPaths);
       }
     }
   };
   visit(rootId);
-  return { compositions: ordered, parameterRecords: collectReferencedParameterRecords(project, paramRefs) };
+  return {
+    compositions: ordered,
+    parameterRecords: collectReferencedParameterRecords(project, paramRefs),
+    assetPaths,
+  };
 }
 
 function canonicalJson(value: unknown): string {
@@ -103,40 +321,94 @@ function canonicalJson(value: unknown): string {
 /** Content-addressed freshness for rendered Timeline previews (component item or nested composition). */
 export function renderedPreviewVersion(
   project: NleProject,
-  generation: number,
+  catalog: ProjectMediaCatalog,
   files: number,
   target: NleStudioRenderedPictureTarget,
+  medium: RenderedPreviewMedium = "picture",
 ): string {
   if (target.kind === "component") {
     const composition = project.compositions.find(entry => entry.id === target.composition);
-    const track = composition?.picture.tracks.find(entry => entry.items.some(item => item.id === target.item));
-    const item = track?.items.find(entry => entry.id === target.item);
+    const track = composition === undefined
+      ? undefined
+      : flattenNlePictureTracks(composition.picture.tracks).find(entry => entry.items.some(item => item.id === target.item));
+    const signal = track === undefined
+      ? composition?.picture.signals?.find(entry => entry.items.some(item => item.id === target.item))
+      : undefined;
+    const item = track?.items.find(entry => entry.id === target.item)
+      ?? signal?.items.find(entry => entry.id === target.item);
+    const componentItem = item?.kind === "present" && item.source === "component" ? item : undefined;
     const paramRefs = new Set<string>();
-    if (item !== undefined) collectItemParameterRefs(item, paramRefs);
+    const assetPaths = new Set<string>();
+    const childComps: unknown[] = [];
+    const referencedSignals: unknown[] = [];
+    const seenSignals = new Set<string>();
+    const seenChildComps = new Set<string>();
+    const visitChildComp = (childId: string) => {
+      if (seenChildComps.has(childId)) return;
+      seenChildComps.add(childId);
+      const sub = collectScopedCompositionGraph(project, childId, "picture");
+      childComps.push(sub.compositions);
+      for (const path of sub.assetPaths) assetPaths.add(path);
+      for (const rec of sub.parameterRecords) paramRefs.add(rec.id);
+    };
+    const visitSignal = (signalId: string) => {
+      if (seenSignals.has(signalId) || composition === undefined) return;
+      seenSignals.add(signalId);
+      const signalTrack = composition.picture.signals?.find(entry => entry.id === signalId);
+      if (signalTrack === undefined) return;
+      const signalItemIds = new Set(signalTrack.items.map(entry => entry.id));
+      const signalTransitions = composition.picture.transitions.filter(relation =>
+        signalItemIds.has(relation.outgoing) && signalItemIds.has(relation.incoming));
+      referencedSignals.push({
+        signal: { ...omitName(signalTrack), items: signalTrack.items.map(omitName) },
+        transitions: signalTransitions.map(omitName),
+      });
+      for (const sigItem of signalTrack.items) {
+        collectPictureItemDeps(sigItem, paramRefs, assetPaths, visitChildComp, visitSignal);
+      }
+      for (const transition of signalTransitions) {
+        if (transition.parameterRefs !== undefined) {
+          for (const ref of transition.parameterRefs) paramRefs.add(ref);
+        }
+        collectAssetRefs(transition.assets, assetPaths);
+        collectPictureInputsDeps(transition.pictureInputs, assetPaths, visitChildComp, visitSignal);
+      }
+    };
+    if (componentItem !== undefined) {
+      if (componentItem.parameterRefs !== undefined) {
+        for (const ref of componentItem.parameterRefs) paramRefs.add(ref);
+      }
+      collectAssetRefs(componentItem.assets, assetPaths);
+      collectPictureInputsDeps(componentItem.pictureInputs, assetPaths, visitChildComp, visitSignal);
+    }
     return createHash("sha256").update(canonicalJson([
-      "component",
+      "component-v4",
       project.id,
       project.editRate,
-      generation,
       files,
       target,
       composition?.picture.canvas ?? null,
-      track?.id ?? null,
-      track?.role ?? null,
-      item ?? null,
+      composition?.picture.colorSpace ?? "srgb",
+      composition?.values?.map(omitName) ?? null,
+      track?.id ?? signal?.id ?? null,
+      track !== undefined ? "picture" : (signal === undefined ? null : "signal"),
+      componentItem === undefined ? null : componentLocalContent(componentItem),
+      referencedSignals,
+      childComps,
       collectReferencedParameterRecords(project, paramRefs),
+      referencedAssetVersions(catalog, assetPaths, "picture"),
     ])).digest("hex");
   }
-  const graph = collectCompositionGraph(project, target.composition);
+  const graph = collectScopedCompositionGraph(project, target.composition, medium);
   return createHash("sha256").update(canonicalJson([
-    "composition",
+    `composition-${medium}-v2`,
     project.id,
     project.editRate,
-    generation,
     files,
     target,
     graph.compositions,
     graph.parameterRecords,
+    referencedAssetVersions(catalog, graph.assetPaths, medium),
   ])).digest("hex");
 }
 
@@ -145,12 +417,17 @@ export function timelinePreviewSources(
   composition: NleComposition,
   catalog: ProjectMediaCatalog,
   options: {
-    readonly media: boolean; readonly renderedPicture: boolean; readonly renderedAudio: boolean; readonly fileGeneration: number;
+    readonly media: boolean;
+    readonly renderedPicture: boolean;
+    readonly renderedAudio: boolean;
+    readonly fileGeneration: number;
+    readonly componentDefinitions?: NleComponentDefinitions;
   },
 ): Readonly<Record<string, NleStudioTimelinePreview>> {
   const entries = new Map(catalog.entries.map(entry => [entry.reference.path, entry]));
   const children = new Map(project.compositions.map(child => [child.id, child]));
-  const versions = new Map<string, string>();
+  const pictureVersions = new Map<string, string>();
+  const audioVersions = new Map<string, string>();
   const audioOutputs = new Map<string, boolean>();
   const hasAudio = (child: NleComposition): boolean => {
     const cached = audioOutputs.get(child.id);
@@ -165,10 +442,7 @@ export function timelinePreviewSources(
     return audible;
   };
   const result: [string, NleStudioTimelinePreview][] = [];
-  for (const track of composition.picture.tracks) {
-    const pictureMediaRole = acceptsNleMediaTrackRole(track.role);
-    const visualComponentRole = isNleVisualComponentTrackRole(track.role);
-    if (!pictureMediaRole && !visualComponentRole) continue;
+  for (const track of flattenNlePictureTracks(composition.picture.tracks)) {
     for (const item of track.items) {
       if (item.kind !== "present") continue;
       if (item.source === "composition") {
@@ -177,8 +451,9 @@ export function timelinePreviewSources(
         const { programmeEnd, sourceEnd } = resolveNleCompositionSignals(project, child);
         if (programmeEnd.ticks === "0") continue;
         const target = { kind: "composition", composition: child.id } as const;
-        const version = versions.get(child.id) ?? renderedPreviewVersion(project, catalog.generation, options.fileGeneration, target);
-        versions.set(child.id, version);
+        const version = pictureVersions.get(child.id)
+          ?? renderedPreviewVersion(project, catalog, options.fileGeneration, target, "picture");
+        pictureVersions.set(child.id, version);
         const clock = { duration: sourceEnd, sourceTime: sourceClock(item, sourceEnd) };
         result.push([item.id, {
           start: item.start,
@@ -187,11 +462,13 @@ export function timelinePreviewSources(
         continue;
       }
       if (item.source === "component") {
-        if (!options.renderedPicture || !visualComponentRole) continue;
+        if (!options.renderedPicture) continue;
+        const appearance = options.componentDefinitions?.find(item.component)?.timeline;
+        if (appearance !== "card" && appearance !== "stamp") continue;
         const target = { kind: "component", composition: composition.id, item: item.id } as const;
         result.push([item.id, { start: item.start, picture: { target,
-          version: renderedPreviewVersion(project, catalog.generation, options.fileGeneration, target),
-          range: { start: item.start, end: nleItemEnd(item) } } }]);
+          version: renderedPreviewVersion(project, catalog, options.fileGeneration, target, "picture"),
+          range: { start: exactTemporalZero(), end: item.duration } } }]);
         continue;
       }
       if (!options.media) continue;
@@ -220,8 +497,9 @@ export function timelinePreviewSources(
         const { programmeEnd, sourceEnd } = resolveNleCompositionSignals(project, child);
         if (programmeEnd.ticks === "0" || !hasAudio(child)) continue;
         const target = { kind: "composition", composition: child.id } as const;
-        const version = versions.get(child.id) ?? renderedPreviewVersion(project, catalog.generation, options.fileGeneration, target);
-        versions.set(child.id, version);
+        const version = audioVersions.get(child.id)
+          ?? renderedPreviewVersion(project, catalog, options.fileGeneration, target, "audio");
+        audioVersions.set(child.id, version);
         const clock = { duration: sourceEnd, sourceTime: sourceClock(item, sourceEnd) };
         result.push([item.id, { start: item.start, audio: { target, version, ...clock } }]);
         continue;
@@ -236,7 +514,9 @@ export function timelinePreviewSources(
         result.push([item.id, {
           start: item.start,
           audio: {
-            media, ...clock, ...(entry.audioVersion === undefined ? {} : { version: entry.audioVersion }),
+            media, ...clock,
+            ...(entry.audioVersion === undefined ? {} : { version: entry.audioVersion }),
+            ...(item.audioStream === undefined ? {} : { audioStream: item.audioStream }),
           },
         }]);
       }

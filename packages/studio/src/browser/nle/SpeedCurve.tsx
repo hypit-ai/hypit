@@ -6,11 +6,12 @@ import {
   rational, subtractExactTemporalValues, subtractRational, type ExactTemporalValue, type TemporalRate,
 } from "@hypit/temporal/algebra";
 import type { NleStudioSpeedAvailability, NleStudioSpeedCurve, NleStudioSpeedEdit, NleStudioSpeedPoint } from "@hypit/nle/session/protocol";
+import type { NleInspectorEditValue, NleInspectorSection } from "@hypit/nle/surface";
 import { equalSpeed, materializeSpeedCurve, speedPointAt } from "@hypit/nle/session/shared";
 import { studioPositionTime } from "@hypit/nle/session/shared";
-import { readTimelineSpeed } from "./api.js";
+import { useNleClient } from "./api.js";
 import { IconButton } from "./common.js";
-import { NumberField, RangeField, Row, Section, Toggle } from "./controls.js";
+import { NumberField, RangeField, Row, Section, SelectField, Toggle } from "./controls.js";
 import { CurveGrid } from "./CurvePlot.js";
 import { useNleT } from "./i18n.js";
 import { decimalParts, inspectorNumberFormat } from "./number-format.js";
@@ -59,20 +60,21 @@ function SpeedProposal({ edit, duration, dragging, disabled, onEdit, onCancel }:
   readonly onCancel: () => void;
 }) {
   const t = useNleT();
+  const client = useNleClient();
   const [check, setCheck] = useState<{ edit: NleStudioSpeedEdit; result: NleStudioSpeedAvailability }>();
   const checked = !dragging && check !== undefined && check.edit === edit ? check.result : undefined;
   useEffect(() => {
     if (edit === undefined || dragging || disabled) return;
     let stale = false;
     const timer = setTimeout(() => {
-      void readTimelineSpeed(edit).then(result => {
+      void client.readTimelineSpeed(edit).then(result => {
         if (!stale) setCheck({ edit, result });
       }, error => {
         if (!stale) setCheck({ edit, result: { available: false, diagnostic: error instanceof Error ? error.message : String(error) } });
       });
     }, 120);
     return () => { stale = true; clearTimeout(timer); };
-  }, [disabled, dragging, edit]);
+  }, [client, disabled, dragging, edit]);
   const diagnostic = checked?.available === false ? checked.diagnostic : undefined;
   const shownDuration = checked?.available === true ? seconds(checked.duration) : duration;
   const durationLabel = edit === undefined && !dragging ? t("inspector.speed.currentDuration") : t("inspector.speed.proposedDuration");
@@ -94,7 +96,22 @@ function SpeedProposal({ edit, duration, dragging, disabled, onEdit, onCancel }:
   </div>;
 }
 
-export function SpeedInspector({ rate, curve, canReverse, frame, editRate, scope, duration, editVersion, disabled, onEdit }: {
+export function SpeedInspector({
+  rate,
+  curve,
+  canReverse,
+  frame,
+  editRate,
+  scope,
+  duration,
+  editVersion,
+  disabled,
+  onEdit,
+  timingSection,
+  canReconstruct = false,
+  timingDisabled = false,
+  onTimingEdit,
+}: {
   readonly rate: TemporalRate | undefined;
   readonly curve: NleStudioSpeedCurve | undefined;
   readonly canReverse: boolean;
@@ -105,6 +122,10 @@ export function SpeedInspector({ rate, curve, canReverse, frame, editRate, scope
   readonly editVersion: number;
   readonly disabled: boolean;
   readonly onEdit: EditSpeed;
+  readonly timingSection?: NleInspectorSection | undefined;
+  readonly canReconstruct?: boolean | undefined;
+  readonly timingDisabled?: boolean | undefined;
+  readonly onTimingEdit?: ((section: string, field: string, value: NleInspectorEditValue) => Promise<void> | undefined) | undefined;
 }) {
   const t = useNleT();
   const [draft, setDraft] = useState<SpeedDraft>();
@@ -134,7 +155,13 @@ export function SpeedInspector({ rate, curve, canReverse, frame, editRate, scope
         points: draftCurve.map(({ source, rate }) => ({ source, rate })) };
     }
   }, [composition, curve, draftCurve, draftRate, expectedProjectRevision, item, rate]);
-  if (rate === undefined && curve === undefined) return null;
+  const hasSpeed = rate !== undefined || curve !== undefined;
+  const posterizeField = timingSection?.fields.find(field => field.id === "posterize");
+  const reconstructionField = timingSection?.fields.find(field => field.id === "reconstruction");
+  const showPosterize = posterizeField?.control === "select" && (hasSpeed || String(posterizeField.value ?? "") !== "");
+  const showReconstruction = reconstructionField?.control === "select"
+    && (canReconstruct || String(reconstructionField.value ?? "") !== "");
+  if (!hasSpeed && !showPosterize && !showReconstruction) return null;
   const displayRate = previewRate ?? (value === undefined ? undefined : Math.abs(rateNumber(value)));
   const displayDuration = draftTime !== undefined ? seconds(draftTime.duration)
     : displayRate !== undefined && rate !== undefined ? duration * Math.abs(rateNumber(rate)) / displayRate : duration;
@@ -160,8 +187,26 @@ export function SpeedInspector({ rate, curve, canReverse, frame, editRate, scope
       </Row>}
     </>}
     {curveEditor !== undefined && (rate === undefined ? curveEditor : <Section title={t("inspector.speed.curve")} defaultOpen={!plain} nested>{curveEditor}</Section>)}
-    <SpeedProposal edit={edit} duration={displayDuration} dragging={draggingCurve || previewRate !== undefined}
-      disabled={disabled} onEdit={onEdit} onCancel={() => setDraft(undefined)}/>
+    {hasSpeed && <SpeedProposal edit={edit} duration={displayDuration} dragging={draggingCurve || previewRate !== undefined}
+      disabled={disabled} onEdit={onEdit} onCancel={() => setDraft(undefined)}/>}
+    {showPosterize && timingSection !== undefined && posterizeField.control === "select" && <Row label={posterizeField.label}>
+      <SelectField
+        label={posterizeField.label}
+        value={String(posterizeField.value ?? "")}
+        disabled={disabled || timingDisabled || posterizeField.editable !== true}
+        options={posterizeField.options ?? []}
+        onChange={next => { void onTimingEdit?.(timingSection.id, posterizeField.id, next); }}
+      />
+    </Row>}
+    {showReconstruction && timingSection !== undefined && reconstructionField.control === "select" && <Row label={reconstructionField.label}>
+      <SelectField
+        label={reconstructionField.label}
+        value={String(reconstructionField.value ?? "")}
+        disabled={disabled || timingDisabled || reconstructionField.editable !== true}
+        options={reconstructionField.options ?? []}
+        onChange={next => { void onTimingEdit?.(timingSection.id, reconstructionField.id, next); }}
+      />
+    </Row>}
   </Section>;
 }
 

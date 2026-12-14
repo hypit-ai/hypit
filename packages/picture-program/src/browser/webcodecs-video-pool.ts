@@ -1,3 +1,5 @@
+import { isOpfsUrl, parseOpfsKey, readOpfsFileRange } from "./opfs-cache.js";
+
 export type WebCodecsVideoSample = {
   readonly decodeIndex: number;
   readonly offset: number;
@@ -76,6 +78,10 @@ type SourceHandle = {
   windowSize: number;
   /** Frames strictly older than this PTS are discarded immediately on output in sequential mode. */
   minKeepPtsUs: number;
+  /** Optional historical PTS retention window (us) for multi-frame temporal effects (echo / frame-blend). */
+  retainBehindUs: number;
+  /** Optional Stage 2 planned decoded-frame ring floor for multi-frame temporal windows. */
+  ringCapOverride: number;
   /** Earliest PTS that may still be emitted or present in the ring without a decoder reset. */
   minRetainedPtsUs: number;
   /** Highest presentation timestamp already emitted by the current decoder instance. */
@@ -95,6 +101,10 @@ export type WebCodecsVideoPoolDeps = {
 
 export type WebCodecsAcquiredFrame = {
   readonly frame: VideoFrame;
+  /** Optional bracketing next VideoFrame for `frame-blend` reconstruction. */
+  readonly secondaryFrame?: VideoFrame;
+  /** Exact linear interpolation weight in `(0, 1)` from `frame` toward `secondaryFrame`. */
+  readonly blendAlpha?: number;
   readonly release: () => void;
 };
 
@@ -106,10 +116,12 @@ export type WebCodecsVideoPool = {
     url: string,
     targetSeconds: number,
     side: "before" | "after",
-    reconstruction: "sided" | "nearest",
+    reconstruction: "sided" | "nearest" | "frame-blend",
     signal?: AbortSignal,
     streamKey?: string,
     mode?: WebCodecsDecodeMode,
+    retainBehindUs?: number,
+    requiredRingFrames?: number,
   ): Promise<WebCodecsAcquiredFrame | null>;
   decodeAtIndex(
     url: string,
@@ -117,6 +129,8 @@ export type WebCodecsVideoPool = {
     signal?: AbortSignal,
     streamKey?: string,
     mode?: WebCodecsDecodeMode,
+    retainBehindUs?: number,
+    requiredRingFrames?: number,
   ): Promise<WebCodecsAcquiredFrame | null>;
   presentAtIndex(
     url: string,
@@ -131,10 +145,9 @@ export type WebCodecsVideoPool = {
 };
 
 /**
- * Unified self-contained browser ISO BMFF (classic MP4/MOV + fragmented fMP4) Range-streaming demuxer
+ * Unified browser ISO BMFF (classic MP4/MOV + fragmented fMP4) Range-streaming demuxer
  * and closed-loop surface-budget WebCodecs VideoDecoder pool.
  * Shared identically by Export (Headless Chromium), Segment Cache, and Interactive Preview (Studio).
- * Must remain free of outer module-level runtime captures so it can be embedded directly in programme documents.
  */
 export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodecsVideoPool {
   const MAX_ACTIVE_DECODERS = 6;
@@ -258,6 +271,20 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     endInclusive: number,
     signal?: AbortSignal,
   ): Promise<{ bytes: Uint8Array; totalSize: number; isFull: boolean }> {
+    if (isOpfsUrl(url)) {
+      signal?.throwIfAborted();
+      const key = parseOpfsKey(url);
+      const hit = await readOpfsFileRange(key, start, endInclusive + 1);
+      if (hit === null) {
+        throw new Error(`OPFS cached media not found for ${url}.`);
+      }
+      signal?.throwIfAborted();
+      return {
+        bytes: hit.bytes,
+        totalSize: hit.totalSize,
+        isFull: start === 0 && hit.bytes.byteLength === hit.totalSize,
+      };
+    }
     const res = await fetch(url, {
       headers: { Range: `bytes=${start}-${endInclusive}` },
       ...(signal === undefined ? {} : { signal }),
@@ -1168,7 +1195,14 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           }
         }
         if (matched || frame.timestamp >= handle.minKeepPtsUs) {
-          putRingFrame(handle, frame, ringHardCap);
+          const avgFrameUs = track.samples.length > 0 && track.durationUs > 0
+            ? Math.max(4_000, track.durationUs / track.samples.length)
+            : 33_333;
+          const dynamicNeed = handle.retainBehindUs > 0
+            ? Math.ceil(handle.retainBehindUs / avgFrameUs) + 12
+            : 0;
+          const cap = Math.min(96, Math.max(ringHardCap, handle.ringCapOverride, dynamicNeed));
+          putRingFrame(handle, frame, cap);
           for (const waiter of [...handle.waiters]) {
             if (Math.abs(frame.timestamp - waiter.targetPtsUs) <= waiter.toleranceUs) {
               handle.waiters.delete(waiter);
@@ -1325,9 +1359,12 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     if (handle.eofFlushed || dec.state !== "configured") return Promise.resolve();
     handle.eofFlushed = true;
     const p = dec.flush().catch(() => undefined).finally(() => {
-      if (handle.decoder === dec && handle.eofFlushed) {
-        handle.needsKey = true;
-        notifyProgress(handle);
+      if (handle.decoder === dec) {
+        if (handle.eofFlushPromise === p) handle.eofFlushPromise = null;
+        if (handle.eofFlushed) {
+          handle.needsKey = true;
+          notifyProgress(handle);
+        }
       }
     });
     handle.eofFlushPromise = p;
@@ -1398,23 +1435,62 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return lower;
   }
 
+  function findPresentPairForTime(
+    track: WebCodecsParsedTrack,
+    targetSeconds: number,
+  ): { readonly primaryIndex: number; readonly secondaryIndex?: number; readonly alpha: number; readonly spanUs: number } {
+    const order = track.presentOrder;
+    const targetUs = targetSeconds * 1e6;
+    let low = 0;
+    let high = order.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      const pts = track.samples[order[mid]!]!.ptsUs;
+      if (pts < targetUs) low = mid + 1;
+      else high = mid;
+    }
+    if (low < order.length && Math.abs(track.samples[order[low]!]!.ptsUs - targetUs) <= 100) {
+      return { primaryIndex: low, alpha: 0, spanUs: 0 };
+    }
+    const lower = Math.max(0, low - 1);
+    const upper = Math.min(order.length - 1, low);
+    if (lower === upper) {
+      return { primaryIndex: lower, alpha: 0, spanUs: 0 };
+    }
+    const ptsA = track.samples[order[lower]!]!.ptsUs;
+    const ptsB = track.samples[order[upper]!]!.ptsUs;
+    const spanUs = ptsB - ptsA;
+    if (spanUs <= 0) {
+      return { primaryIndex: lower, alpha: 0, spanUs: 0 };
+    }
+    const alpha = Math.max(0, Math.min(1, (targetUs - ptsA) / spanUs));
+    if (alpha <= 1e-4) return { primaryIndex: lower, alpha: 0, spanUs: 0 };
+    if (alpha >= 1 - 1e-4) return { primaryIndex: upper, alpha: 0, spanUs: 0 };
+    return { primaryIndex: lower, secondaryIndex: upper, alpha, spanUs };
+  }
+
   async function decodeDecodeIndex(
     handle: SourceHandle,
     track: WebCodecsParsedTrack,
     targetDecodeIndex: number,
     mode: WebCodecsDecodeMode,
     signal?: AbortSignal,
+    retainBehindUs = 0,
   ): Promise<VideoFrame> {
     signal?.throwIfAborted();
     const target = track.samples[targetDecodeIndex]!;
     const toleranceUs = Math.max(1000, Math.floor(target.durationUs * 0.4));
+    const effectiveRetainUs = Math.max(0, retainBehindUs);
+    if (effectiveRetainUs > handle.retainBehindUs) {
+      handle.retainBehindUs = effectiveRetainUs;
+    }
+    const keepCutoff = target.ptsUs - toleranceUs - effectiveRetainUs;
     const minWin = minWindowFor(track);
     const maxWin = maxWindowFor(track);
     if (handle.windowSize < minWin) handle.windowSize = minWin;
 
     // In sequential mode, release strictly older surfaces immediately so D3D11/DXVA pools stay lean.
     if (mode === "sequential") {
-      const keepCutoff = target.ptsUs - toleranceUs;
       handle.minKeepPtsUs = keepCutoff;
       pruneRingBefore(handle, keepCutoff);
     } else {
@@ -1439,8 +1515,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     const stillInReorderPipeline = targetDecodeIndex <= handle.lastFedDecodeIndex
       && target.ptsUs >= handle.minRetainedPtsUs
       && target.ptsUs > handle.maxEmittedPtsUs;
+    // An in-flight EOF flush (`eofFlushPromise !== null`) is still draining remaining frames into `ring`;
+    // once `flush()` settles, `triggerEofFlush` clears `eofFlushPromise` and sets `needsKey = true`.
     const canContinue = !handle.needsKey
-      && !handle.eofFlushed
+      && (!handle.eofFlushed || handle.eofFlushPromise !== null)
       && handle.streamStartIndex >= 0
       && targetDecodeIndex >= handle.streamStartIndex
       && (inCurrentGopOrAhead || stillInReorderPipeline);
@@ -1466,7 +1544,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       handle.eofFlushPromise = null;
       handle.minRetainedPtsUs = -Infinity;
       handle.maxEmittedPtsUs = -Infinity;
-      handle.minKeepPtsUs = mode === "sequential" ? target.ptsUs - toleranceUs : -Infinity;
+      handle.minKeepPtsUs = mode === "sequential" ? keepCutoff : -Infinity;
     }
 
     const activeDec = ensureDecoder(handle, track);
@@ -1593,15 +1671,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
               return;
             }
             let futureRingCount = 0;
+            let retainedRingCount = 0;
             for (const pts of handle.ring.keys()) {
               if (pts >= target.ptsUs - toleranceUs) futureRingCount++;
+              if (pts >= keepCutoff) retainedRingCount++;
             }
-            // In scrub mode, trim past frames if total pinned surfaces reach the window budget
-            // so hardware surface count stays bounded without blocking forward decoding.
-            while (handle.ring.size + activeDec.decodeQueueSize >= handle.windowSize && futureRingCount < handle.ring.size) {
+            const ringBudget = effectiveRetainUs > 0 ? Math.max(handle.windowSize, 48) : handle.windowSize;
+            // In scrub mode (or with echo retention), trim only frames strictly older than keepCutoff
+            // so hardware surface count stays bounded without evicting retained temporal samples.
+            while (handle.ring.size + activeDec.decodeQueueSize >= ringBudget && retainedRingCount < handle.ring.size) {
               let oldestPast: number | undefined;
               for (const pts of handle.ring.keys()) {
-                if (pts < target.ptsUs - toleranceUs && (oldestPast === undefined || pts < oldestPast)) {
+                if (pts < keepCutoff && (oldestPast === undefined || pts < oldestPast)) {
                   oldestPast = pts;
                 }
               }
@@ -1673,7 +1754,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         handle.windowSize += 1;
       }
       if (mode === "sequential") {
-        pruneRingBefore(handle, target.ptsUs - toleranceUs);
+        pruneRingBefore(handle, keepCutoff);
         feedSyncTopUp(handle, track);
       }
       return frame;
@@ -1731,6 +1812,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       serial: Promise.resolve(),
       windowSize: 0,
       minKeepPtsUs: -Infinity,
+      retainBehindUs: 0,
+      ringCapOverride: 0,
       minRetainedPtsUs: -Infinity,
       maxEmittedPtsUs: -Infinity,
       ewmaDecodeMs: 0,
@@ -1749,9 +1832,15 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     signal?: AbortSignal,
     streamKey?: string,
     mode: WebCodecsDecodeMode = "scrub",
+    retainBehindUs = 0,
+    requiredRingFrames = 0,
   ): Promise<WebCodecsAcquiredFrame | null> {
     if (!supported || !url) return null;
     const handle = getOrCreateSource(url, streamKey);
+    if (requiredRingFrames > 0) {
+      const clampedRing = Math.min(96, Math.ceil(requiredRingFrames));
+      if (clampedRing > handle.ringCapOverride) handle.ringCapOverride = clampedRing;
+    }
     if (handle.trackCache.unsupported) return null;
     const track = await deps.waitForFrame(handle.trackCache.trackPromise, signal);
     signal?.throwIfAborted();
@@ -1760,7 +1849,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     const op = handle.serial.then(async () => {
       let ringFrame: VideoFrame;
       try {
-        ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal);
+        ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
       } catch (error) {
         if (signal?.aborted) throw error;
         const minWin = minWindowFor(track);
@@ -1769,7 +1858,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         if (error instanceof Error && error.name === "WebCodecsDecoderMissError") {
           closeDecoderOnly(handle);
           try {
-            ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal);
+            ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
             return ringFrame.clone();
           } catch (retryError) {
             if (signal?.aborted || track.hardwareAcceleration !== "prefer-hardware") throw retryError;
@@ -1781,7 +1870,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           handle.windowSize = Math.max(minWin, Math.floor(handle.windowSize / 2));
           closeDecoderOnly(handle);
           try {
-            ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal);
+            ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
             return ringFrame.clone();
           } catch (retryError) {
             if (signal?.aborted || track.hardwareAcceleration !== "prefer-hardware") throw retryError;
@@ -1803,7 +1892,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         track.hardwareAcceleration = "prefer-software";
         handle.windowSize = minWin;
         closeDecoderOnly(handle);
-        ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal);
+        ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
       }
       // Clone for caller ownership so ring eviction/pruning never invalidates an in-flight GPU upload.
       return ringFrame.clone();
@@ -1834,7 +1923,47 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       if (!supported || !url) return;
       getOrCreateTrack(url);
     },
-    decodeAtTime(url, targetSeconds, side, reconstruction, signal, streamKey, mode = "scrub") {
+    async decodeAtTime(url, targetSeconds, side, reconstruction, signal, streamKey, mode = "scrub", retainBehindUs = 0, requiredRingFrames = 0) {
+      if (reconstruction === "frame-blend") {
+        if (!supported || !url) return null;
+        const tc = getOrCreateTrack(url);
+        if (tc.unsupported) return null;
+        const track = await deps.waitForFrame(tc.trackPromise, signal);
+        signal?.throwIfAborted();
+        if (!track) return null;
+        const pair = findPresentPairForTime(track, targetSeconds);
+        const primaryDecodeIdx = track.presentOrder[pair.primaryIndex]!;
+        if (pair.secondaryIndex === undefined || pair.alpha <= 1e-4) {
+          return acquireFromDecodeIndex(url, () => primaryDecodeIdx, signal, streamKey, mode, retainBehindUs, requiredRingFrames);
+        }
+        const secondaryDecodeIdx = track.presentOrder[pair.secondaryIndex]!;
+        const pairRetain = Math.max(retainBehindUs, Math.ceil(pair.spanUs) + 150_000);
+        const acqA = await acquireFromDecodeIndex(url, () => primaryDecodeIdx, signal, streamKey, mode, pairRetain, requiredRingFrames);
+        if (!acqA) return null;
+        let acqB: WebCodecsAcquiredFrame | null;
+        try {
+          acqB = await acquireFromDecodeIndex(url, () => secondaryDecodeIdx, signal, streamKey, mode, pairRetain, requiredRingFrames);
+        } catch (err) {
+          acqA.release();
+          throw err;
+        }
+        if (!acqB) {
+          acqA.release();
+          return null;
+        }
+        let released = false;
+        return {
+          frame: acqA.frame,
+          secondaryFrame: acqB.frame,
+          blendAlpha: pair.alpha,
+          release() {
+            if (released) return;
+            released = true;
+            acqA.release();
+            acqB.release();
+          },
+        };
+      }
       return acquireFromDecodeIndex(
         url,
         (track) => {
@@ -1844,9 +1973,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         signal,
         streamKey,
         mode,
+        retainBehindUs,
+        requiredRingFrames,
       );
     },
-    decodeAtIndex(url, presentIndex, signal, streamKey, mode = "scrub") {
+    decodeAtIndex(url, presentIndex, signal, streamKey, mode = "scrub", retainBehindUs = 0, requiredRingFrames = 0) {
       return acquireFromDecodeIndex(
         url,
         (track) => {
@@ -1856,6 +1987,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         signal,
         streamKey,
         mode,
+        retainBehindUs,
+        requiredRingFrames,
       );
     },
     async presentAtIndex(url, presentIndex, density, signal) {

@@ -1,7 +1,11 @@
 import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { resolveDefaultChromiumPath } from "../hardware.js";
-import { htmlPictureMeasurementScript, type HtmlCaptureBackend } from "../index.js";
+import {
+  localRenderClientProfile,
+  resolveDefaultChromiumPath,
+  type GpuRendererInfo,
+} from "../hardware.js";
+import type { PictureWorkerBackend } from "../types.js";
 import { ChromiumHtmlPage, SharedChromiumBrowser } from "./page.js";
 
 export { SharedChromiumBrowser };
@@ -23,6 +27,8 @@ function wrapChromiumPage(page: ChromiumHtmlPage, signal?: AbortSignal) {
     capture: (frame: number, transparent: boolean, callSignal?: AbortSignal) => page.capture(frame, transparent, callSignal),
     exportVisualRange: (exportReq: import("../types.js").WorkerVisualExportRequest, callSignal?: AbortSignal) =>
       page.exportVisualRange(exportReq, callSignal),
+    exportStills: (stillReq: import("../types.js").WorkerStillExportRequest, callSignal?: AbortSignal) =>
+      page.exportStills(stillReq, callSignal),
     openSibling: async (siblingInput: {
       readonly url: string;
       readonly width: number;
@@ -34,7 +40,6 @@ function wrapChromiumPage(page: ChromiumHtmlPage, signal?: AbortSignal) {
       return wrapChromiumPage(sibling, siblingInput.signal);
     },
     ...(page.gpuInfo === undefined ? {} : { gpuInfo: page.gpuInfo }),
-    measure: (elements: readonly string[]) => page.measure(htmlPictureMeasurementScript(elements)),
     close: () => {
       signal?.removeEventListener("abort", abort);
       return close();
@@ -42,32 +47,72 @@ function wrapChromiumPage(page: ChromiumHtmlPage, signal?: AbortSignal) {
   };
 }
 
-/** Chromium contributes only a frame-capture worker; shared execution owns staging, ordering and encoding. */
-export function chromiumHtmlBackend(chromePath?: string, sharedBrowser?: SharedChromiumBrowser): HtmlCaptureBackend {
+export type LocalChromiumPictureBackendOptions = {
+  readonly chromePath?: string;
+  readonly sharedBrowser?: SharedChromiumBrowser;
+  readonly idleTimeoutMs?: number;
+};
+
+/**
+ * Loopback headless Chromium `PictureWorkerBackend` over native `--remote-debugging-pipe`.
+ * Lazily owns one persistent `SharedChromiumBrowser` when not externally supplied so
+ * `LocalRenderRuntime` carries zero hardcoded browser process ownership.
+ */
+export function localChromiumPictureBackend(
+  options: LocalChromiumPictureBackendOptions = {},
+): PictureWorkerBackend {
+  let ownedBrowser: SharedChromiumBrowser | undefined;
+  let observedGpu: GpuRendererInfo | undefined;
+  const resolveBrowser = (): SharedChromiumBrowser => {
+    if (options.sharedBrowser !== undefined) return options.sharedBrowser;
+    ownedBrowser ??= new SharedChromiumBrowser(
+      options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs },
+    );
+    return ownedBrowser;
+  };
   return {
-    id: "hypit.html.chromium",
-    mode: "frame-buffer",
-    async createWorker(request, staged, options) {
-      options.signal?.throwIfAborted();
-      const executable = await resolveDefaultChromiumPath(chromePath);
+    id: "hypit.picture.chromium-local",
+    locality: "loopback",
+    async observeAvailability() {
+      try {
+        await inspectChromiumExecutable(options.chromePath);
+        return { available: true };
+      } catch (error) {
+        return {
+          available: false,
+          diagnostic: error instanceof Error ? error.message : String(error),
+        };
+      }
+    },
+    clientProfile() {
+      const gpu = options.sharedBrowser?.gpuInfo ?? ownedBrowser?.gpuInfo ?? observedGpu;
+      return localRenderClientProfile(gpu, "local");
+    },
+    async createWorker(request, staged, renderOptions) {
+      renderOptions.signal?.throwIfAborted();
+      const executable = await resolveDefaultChromiumPath(options.chromePath);
       const openInput = {
         executable,
         url: staged.url,
         width: request.program.canvas.width,
         height: request.program.canvas.height,
-        ...(options.signal === undefined ? {} : { signal: options.signal }),
+        ...(renderOptions.signal === undefined ? {} : { signal: renderOptions.signal }),
         selection: "frames" in request
           ? request.frames.map((frame) => ({ startFrame: frame, endFrameExclusive: frame + 1 }))
           : [request.range ?? { startFrame: 0, endFrameExclusive: request.program.frameCount }],
       };
-      const page = sharedBrowser !== undefined
-        ? await sharedBrowser.openPage(openInput)
-        : await ChromiumHtmlPage.open(openInput);
-      if (options.signal?.aborted === true) {
+      const page = await resolveBrowser().openPage(openInput);
+      if (page.gpuInfo !== undefined) observedGpu = page.gpuInfo;
+      if (renderOptions.signal?.aborted === true) {
         await page.close();
-        options.signal.throwIfAborted();
+        renderOptions.signal.throwIfAborted();
       }
-      return wrapChromiumPage(page, options.signal);
+      return wrapChromiumPage(page, renderOptions.signal);
+    },
+    async close() {
+      const current = ownedBrowser;
+      ownedBrowser = undefined;
+      await current?.close();
     },
   };
 }

@@ -1,5 +1,21 @@
-import type { NleTrackRole } from "@hypit/nle";
-import { AudioLines, Blend, Blocks, Captions, Clapperboard, createLucideIcon, Film, Group, Layers, Link, Paintbrush, Palette, Spline, Type, type LucideIcon } from "lucide-react";
+import {
+  AudioLines,
+  Blend,
+  Blocks,
+  Clapperboard,
+  createLucideIcon,
+  Film,
+  Group,
+  Layers,
+  Move3d,
+  Palette,
+  Radio,
+  SlidersHorizontal,
+  Spline,
+  Type,
+  Video,
+  type LucideIcon,
+} from "lucide-react";
 
 export const studioIcons = {
   assets: Clapperboard,
@@ -7,18 +23,11 @@ export const studioIcons = {
   picture: Film,
   audio: AudioLines,
   text: Type,
-  subtitle: Captions,
   sticker: createLucideIcon("StickerStack", [
     ["path", { d: "M3.5 15.1v-9a2.6 2.6 0 0 1 2.6-2.6h9.1", key: "back" }],
     ["path", { d: "M8.5 7h9.9a2.2 2.2 0 0 1 2.3 2.3v5.5l-6.1 6.1H8.5a2.2 2.2 0 0 1-2.3-2.3V9.3A2.2 2.2 0 0 1 8.5 7Z", key: "front" }],
     ["path", { d: "M14.6 20.9v-3.6a2.4 2.4 0 0 1 2.5-2.5h3.6", key: "peel" }],
   ]),
-  shape: createLucideIcon("Geometry", [
-    ["path", { d: "m12 3.1 4.6 7.4H7.4Z", key: "triangle" }],
-    ["rect", { x: "3.4", y: "14.1", width: "7.1", height: "7.1", key: "square" }],
-    ["circle", { cx: "17.2", cy: "17.7", r: "3.8", key: "circle" }],
-  ]),
-  style: Paintbrush,
   animation: Spline,
   transition: Blend,
   filter: Palette,
@@ -26,24 +35,34 @@ export const studioIcons = {
     ["path", { d: "M4 20c2 0 2.6-1.3 3-3.5L9 7c.4-2 1.6-3 3.5-3H14M5.5 10.5h7", key: "f" }],
     ["path", { d: "m14 12 6 8m0-8-6 8", key: "x" }],
   ]),
-} as const satisfies Record<NleTrackRole, LucideIcon> & Record<string, LucideIcon>;
-
-// Use the diagonal Link's round end and stop the two arms before the center gap.
-const layoutLinkEnd = "M17.82 13.26 20.54 10.54a5 5 0 0 0-7.07-7.07l-2.72 2.72";
-
-export const trackLayoutLinkIcons = {
-  available: Link,
-  unavailable: createLucideIcon("TrackLayoutLinkSeparated", [
-    ["path", { d: layoutLinkEnd, key: "upper" }],
-    ["path", { d: layoutLinkEnd, transform: "rotate(180 12 12)", key: "lower" }],
+  stackOpen: createLucideIcon("StackOpen", [
+    ["path", { d: "M6 20V8.5A3.5 3.5 0 0 1 9.5 5H19", key: "bracket" }],
+    ["path", { d: "M10.5 11.5h6", key: "bar" }],
   ]),
-} as const;
+  stackClose: createLucideIcon("StackClose", [
+    ["path", { d: "M6 4v11.5A3.5 3.5 0 0 0 9.5 19H19", key: "bracket" }],
+    ["path", { d: "M10.5 12.5h6", key: "bar" }],
+  ]),
+  spaceOpen: createLucideIcon("SpaceOpen", [
+    ["path", { d: "M6 20V8.5A3.5 3.5 0 0 1 9.5 5H19", key: "bracket" }],
+    ["path", { d: "m14.5 9.2 3.8 2.1v4.4l-3.8 2.1-3.8-2.1v-4.4l3.8-2.1Z", key: "cube" }],
+  ]),
+  spaceClose: createLucideIcon("SpaceClose", [
+    ["path", { d: "M6 4v11.5A3.5 3.5 0 0 0 9.5 19H19", key: "bracket" }],
+    ["path", { d: "m14.5 6.2 3.8 2.1v4.4l-3.8 2.1-3.8-2.1V8.3l3.8-2.1Z", key: "cube" }],
+  ]),
+  camera: Video,
+  signal: Radio,
+  rig: Move3d,
+} as const satisfies Record<string, LucideIcon>;
 
 export const trackAudioSettingsIcon = createLucideIcon("AudioKnob", [
   ["circle", { cx: "12", cy: "12", r: "7.5", key: "dial" }],
   ["path", { d: "M12 12l3.8-3.8", key: "pointer" }],
   ["circle", { cx: "12", cy: "12", r: "1", fill: "currentColor", stroke: "none", key: "center" }],
 ]);
+
+export const trackSettingsIcon = SlidersHorizontal;
 
 export const timelineToolbarIcons = {
   frameSnap: createLucideIcon("FrameSnap", [

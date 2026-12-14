@@ -6,7 +6,9 @@ import { copyFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import {
+  isIdentityMat4,
   programTemporalMode,
+  rectContains,
   type HtmlFrameSpan,
   type HtmlProgram,
   type HtmlRasterRequest,
@@ -80,6 +82,8 @@ export type PlanDeliveryExecutionInput = {
   readonly smartRender?: boolean;
   readonly segmentStore?: HtmlRenderSegmentStore;
   readonly cache?: HtmlVideoDeliveryCacheHint;
+  /** Materialize `client-opfs` cached segments onto host disk via on-demand upload (defaults to true for Host delivery; false for client-side local muxing). */
+  readonly materializeClientOpfs?: boolean;
   readonly indexVideoFrames?: HtmlSourceFrameIndexReader;
   readonly ffprobePath?: string;
   readonly signal?: AbortSignal;
@@ -111,20 +115,16 @@ function spansCoverRange(spans: readonly HtmlFrameSpan[] | undefined, startFrame
   return false;
 }
 
-function isIdentityMat4(m: readonly number[]): boolean {
-  if (m.length !== 16) return false;
-  return Math.abs(m[0]! - 1) < 1e-6 && Math.abs(m[1]!) < 1e-6 && Math.abs(m[2]!) < 1e-6 && Math.abs(m[3]!) < 1e-6
-    && Math.abs(m[4]!) < 1e-6 && Math.abs(m[5]! - 1) < 1e-6 && Math.abs(m[6]!) < 1e-6 && Math.abs(m[7]!) < 1e-6
-    && Math.abs(m[8]!) < 1e-6 && Math.abs(m[9]!) < 1e-6 && Math.abs(m[10]! - 1) < 1e-6 && Math.abs(m[11]!) < 1e-6
-    && Math.abs(m[12]!) < 1e-6 && Math.abs(m[13]!) < 1e-6 && Math.abs(m[14]!) < 1e-6 && Math.abs(m[15]! - 1) < 1e-6;
-}
-
 function findSoleUnmodifiedVideoSource(
   program: HtmlProgram,
   startFrame: number,
   endFrameExclusive: number,
 ): HtmlVideoSource | undefined {
   const { compositor, spans } = program.document;
+  if ((program.document.workingSpace?.colorSpace ?? compositor.workingSpace?.colorSpace) === "linear-srgb") {
+    return undefined;
+  }
+  const canvasRect = { x: 0, y: 0, width: program.canvas.width, height: program.canvas.height };
   const videoById = new Map(program.videoSources.map(src => [src.id, src] as const));
   let curId: string | undefined = compositor.root;
   const seen = new Set<string>();
@@ -137,7 +137,7 @@ function findSoleUnmodifiedVideoSource(
     if (node.kind === "box") {
       if (node.opacity !== undefined && Math.abs(node.opacity - 1) >= 1e-6) return undefined;
       if (node.blendMode !== undefined && node.blendMode !== "normal") return undefined;
-      if (node.clip === true) return undefined;
+      if (node.clip === true && !rectContains(node.reference, canvasRect)) return undefined;
       if (node.matrix !== undefined && !isIdentityMat4(node.matrix)) return undefined;
       if (node.scale !== undefined && Math.abs(node.scale - 1) >= 1e-6) return undefined;
       if (node.offset !== undefined && (Math.abs(node.offset[0]) >= 1e-6 || Math.abs(node.offset[1]) >= 1e-6)) return undefined;
@@ -146,6 +146,16 @@ function findSoleUnmodifiedVideoSource(
       );
       if (activeChildren.length !== 1) return undefined;
       curId = activeChildren[0];
+      continue;
+    }
+    if (node.kind === "remap") {
+      if (!isIdentityMat4(node.matrix)) return undefined;
+      curId = node.input;
+      continue;
+    }
+    if (node.kind === "crop") {
+      if (!rectContains(node.rect, canvasRect)) return undefined;
+      curId = node.input;
       continue;
     }
     if (node.kind !== "video") return undefined;
@@ -324,6 +334,7 @@ async function tryPlanFullPassthrough(input: {
   readonly signal?: AbortSignal;
 }): Promise<readonly Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>[] | undefined> {
   const { program, range, ffprobePath, signal } = input;
+  if (program.document.workingSpace?.colorSpace === "linear-srgb") return undefined;
   const boundaries = new Set<number>([range.startFrame, range.endFrameExclusive]);
   for (const nodeSpans of Object.values(program.document.spans)) {
     for (const span of nodeSpans) {
@@ -392,6 +403,9 @@ async function tryPlanFullPassthrough(input: {
       || index.keyframes.length === 0
     ) {
       return undefined;
+    }
+    if (source.reconstruction?.kind === "frame-blend") {
+      return undefined; // Frame-blend interpolation always executes on the GPU compositor.
     }
     const ordinals: number[] = [];
     for (let f = startFrame; f < endFrameExclusive; f += 1) {
@@ -769,7 +783,7 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
     for (const candidate of candidates) {
       signal?.throwIfAborted();
       if (candidate.startFrame < cursor) continue;
-      const artifact = await segmentStore.lookup(cache.scope, candidate.signature);
+      let artifact = await segmentStore.lookup(cache.scope, candidate.signature);
       if (artifact === undefined) continue;
       const expectedFrames = candidate.endFrameExclusive - candidate.startFrame;
       const matchesSpec = artifact.width === program.canvas.width
@@ -788,6 +802,11 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
         || colorimetryKey(artifact.colorimetry) !== colorimetryKey(expectedColorimetry)
       ) {
         continue;
+      }
+      if (artifact.location?.kind === "client-opfs" && input.materializeClientOpfs !== false) {
+        const materialized = await segmentStore.materializeToHostDisk?.(cache.scope, candidate.signature, signal);
+        if (materialized === undefined) continue;
+        artifact = materialized;
       }
       hits.push({
         kind: "cached-segment",

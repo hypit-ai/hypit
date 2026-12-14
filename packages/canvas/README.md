@@ -1,15 +1,14 @@
-# Hypit Canvas
+# `@hypit/canvas`
 
-A Project Canvas owns media generation recipes, input links, card placement, Invocation attachments, and selected Publication outputs. It persists one `*.canvas.json` document.
+Internal workspace package owning the canonical Project Canvas recipe document (`canvas.json`), typed input links, Execution Capability parameter projection, Invocation/Publication tracking, explicit asset adoption, and interactive Canvas Product Session.
 
-- `@hypit/canvas` exports the document reader, serializer, revision transaction and Service.
-- `@hypit/canvas/node` exports `createNodeCanvas` and `openNodeCanvas` for an open ProjectHost. Each open handle exposes board, node, catalog and history observations, revision transactions, quote, invoke, cancel, preview and adoption.
+Run `hypit canvas quote <node> --json` to inspect the target, billing and any remaining input or pricing
+issues. An unavailable signed-out account quote can include an explicit public reference estimate in
+`quote.reference` (`provider`, `origin`, `scope`, `updatedAt`, `freshness`, `fetchedAt`) for CLI and SDK callers.
+A complete quote includes a `quoteId`. To require that quote, pass its ID and revision to
+`hypit canvas invoke <node> --if-revision <revision> --if-quote <quoteId>`. Repeat any explicitly
+selected `--environment` and `--endpoint`. Canvas checks the recipe dependencies and revalidates the
+quote before reserving an Invocation. The service settles actual usage.
 
-Card and input changes are atomic. Send `{ expectedRevision, commands }` using the revision from a board observation. Input values are literals, Project Media references, links to selected upstream outputs, or a list of these values for a list port. A recipe names its model by Capability Catalog id, such as `bytedance/seedance-2.5`; the model's descriptor owns its fields, and its protocol owns output types and request validation.
-
-Invoking a card saves an attachment as the current run and starts one request in an explicitly selected Execution Environment. Passing the same Invocation ID again queries the attached address. Choose a completed output for downstream use with `result.select`. Explicit adoption creates a Project Media reference.
-
-Models, their Canvas presentation and the Endpoints able to run them come from the Capability Catalogs of the Project's attached Execution Environments, which also supply execution capacity. The catalog observation lists them, and a node observation narrows its fields to the selected Endpoint's stated limits.
-
-The owner resolves the current run to its first matching published file and saves that choice. Reopening performs the same check.
-The history observation projects the individual files and run statuses across all attached invocations.
+- **Exports**: `.` (document reader/serializer, transactions, service), `./node` (`createNodeCanvas`, `openNodeCanvas`), `./board` (DOM-free headless Canvas board engine: geometry, Bézier math, placement, snapping, wiring, deterministic scene snapshot, hit-testing, pointer/wheel FSM, 3D perspective projection), `./session` (`CanvasStudioProductSession`), `./session/protocol` (browser-safe protocol), `./session/node` (HTTP/SSE adapter).
+- **Authority**: `design/canvas.md` and `src/` types.

@@ -7,14 +7,15 @@ import {
   StepForward, Type, Undo2, Volume2, VolumeX, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
+import type { NleStudioMediaEntry, NleStudioPlayableMediaProjection } from "@hypit/nle/session/protocol";
 import { nleStudioPreviewPreferences, type NleStudioPreviewPreference, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
 import type { ProgrammePlaybackMode } from "./programme-playback.js";
 import { SourceWaveform } from "./SourceWaveform.js";
 import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import { libraryMediaType } from "./library-media.js";
-import { resolveStudioUrl } from "./api.js";
+import { isNleShortcutBlocked } from "./shortcuts.js";
+import { useNleClient } from "./api.js";
 import { usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import { ReviewColorButton } from "./ReviewColorButton.js";
 import { ReviewScrubber } from "./ReviewScrubber.js";
@@ -59,16 +60,72 @@ function initialPlayback(key: string | undefined): SourcePlayback {
   return { key, attempt: 0, failed: false, playing: false, time: 0, duration: 0 };
 }
 
-function useSourcePlayback(source: NleStudioMediaEntry | undefined, mediaDuration: number | undefined) {
-  const key = source === undefined ? undefined : JSON.stringify([source.id, source.resource]);
+function usePlayableVideo(
+  source: NleStudioMediaEntry | undefined,
+  isVideo: boolean,
+): NleStudioPlayableMediaProjection | undefined {
+  const client = useNleClient();
+  const [resolved, setResolved] = useState<{
+    readonly source: NleStudioMediaEntry;
+    readonly value: NleStudioPlayableMediaProjection;
+  }>();
+  const active = source !== undefined && isVideo && source.state === "available" && source.resource !== undefined;
+  useEffect(() => {
+    if (!active || source === undefined || source.resource === undefined) return;
+    let stale = false;
+    void client.readPlayableMedia(source.id).then(value => {
+      if (!stale) setResolved({ source, value });
+    }, () => {
+      if (!stale && source.resource !== undefined) {
+        setResolved({ source, value: { resource: source.resource, origin: "source" } });
+      }
+    });
+    return () => { stale = true; };
+  }, [active, client, source]);
+  if (!active || source === undefined) return undefined;
+  return resolved?.source === source ? resolved.value : undefined;
+}
+
+function useSourcePlayback(
+  source: NleStudioMediaEntry | undefined,
+  mediaDuration: number | undefined,
+  playable: NleStudioPlayableMediaProjection | undefined,
+) {
+  const videoSrc = playable?.resource ?? source?.resource;
+  const companionAudioSrc = playable !== undefined && playable.origin !== "source" ? playable.audioResource : undefined;
+  const key = source === undefined ? undefined : JSON.stringify([source.id, videoSrc, companionAudioSrc ?? null]);
   const [state, setState] = useState(() => initialPlayback(key));
   if (state.key !== key) setState(initialPlayback(key));
 
   const media = useRef<HTMLMediaElement | null>(null);
+  const companionAudio = useRef<HTMLAudioElement | null>(null);
   const attach = useCallback((element: HTMLMediaElement | null) => {
     media.current = element;
     if (element === null) return;
     return () => { media.current = null; element.pause(); };
+  }, []);
+  const attachAudio = useCallback((element: HTMLAudioElement | null) => {
+    companionAudio.current = element;
+    if (element === null) return;
+    return () => { companionAudio.current = null; element.pause(); };
+  }, []);
+
+  const syncCompanionAudio = useCallback((element: HTMLMediaElement, forceSeek = false) => {
+    const audio = companionAudio.current;
+    if (audio === null) return;
+    if (element.paused || element.ended) {
+      if (!audio.paused) audio.pause();
+      if (forceSeek && audio.readyState >= 1) {
+        audio.currentTime = Math.min(element.currentTime, Number.isFinite(audio.duration) ? audio.duration : element.currentTime);
+      }
+      return;
+    }
+    if (audio.readyState >= 1 && (forceSeek || Math.abs(audio.currentTime - element.currentTime) > 0.12)) {
+      audio.currentTime = Math.min(element.currentTime, Number.isFinite(audio.duration) ? audio.duration : element.currentTime);
+    }
+    if (audio.paused) {
+      void audio.play().catch(() => { /* Companion audio codec may be unsupported; keep video playing. */ });
+    }
   }, []);
 
   const playableEnd = useCallback((element: HTMLMediaElement) => Math.min(element.duration, mediaDuration ?? Infinity), [mediaDuration]);
@@ -76,31 +133,41 @@ function useSourcePlayback(source: NleStudioMediaEntry | undefined, mediaDuratio
     if (media.current !== element) return;
     const time = Math.min(element.currentTime, mediaDuration ?? Infinity);
     if (mediaDuration !== undefined && time >= mediaDuration && !element.paused) element.pause();
+    syncCompanionAudio(element);
     const duration = Number.isFinite(element.duration) ? element.duration : 0;
     const playing = !element.paused && !element.ended;
     setState(previous => previous.time === time && previous.duration === duration && previous.playing === playing
       ? previous : { ...previous, playing, time, duration });
-  }, [mediaDuration]);
+  }, [mediaDuration, syncCompanionAudio]);
   const readEvent = (event: { readonly currentTarget: HTMLMediaElement }) => read(event.currentTarget);
-  const fail = useCallback(() => setState(previous => ({ ...previous, failed: true, playing: false })), []);
+  const fail = useCallback(() => {
+    companionAudio.current?.pause();
+    setState(previous => ({ ...previous, failed: true, playing: false }));
+  }, []);
   const seek = useCallback((position: number) => {
     const element = media.current;
     if (element === null || element.readyState < 1) return;
     const end = playableEnd(element);
     if (!Number.isFinite(end) || end <= 0) return;
     element.currentTime = Math.max(0, Math.min(end, position));
+    syncCompanionAudio(element, true);
     read(element);
-  }, [playableEnd, read]);
+  }, [playableEnd, read, syncCompanionAudio]);
   const step = useCallback((seconds: number) => seek((media.current?.currentTime ?? 0) + seconds), [seek]);
   const toggle = useCallback(() => {
     const element = media.current;
     if (element === null) return;
-    if (!element.paused) { element.pause(); return; }
+    if (!element.paused) {
+      element.pause();
+      companionAudio.current?.pause();
+      return;
+    }
     if (element.ended || element.currentTime >= playableEnd(element)) seek(0);
+    syncCompanionAudio(element, true);
     void element.play().catch((error: unknown) => {
       if (media.current === element && !(error instanceof DOMException && error.name === "AbortError")) fail();
     });
-  }, [fail, playableEnd, seek]);
+  }, [fail, playableEnd, seek, syncCompanionAudio]);
 
   useEffect(() => {
     if (!state.playing) return;
@@ -116,13 +183,15 @@ function useSourcePlayback(source: NleStudioMediaEntry | undefined, mediaDuratio
   const timed = source !== undefined && (source.kind === "audio" || source.pictureKind === "signal");
   useEffect(() => {
     if (!timed) return;
-    const pause = () => { if (document.hidden) media.current?.pause(); };
+    const pause = () => {
+      if (document.hidden) {
+        media.current?.pause();
+        companionAudio.current?.pause();
+      }
+    };
     const keydown = (event: KeyboardEvent) => {
-      const target = event.target instanceof Element ? event.target : undefined;
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || state.failed
-        || target?.closest("input,textarea,select,[role=combobox],[contenteditable=true]")
-        || document.querySelector("[role=dialog],[role=menu],[role=listbox]")) return;
-      if (event.code === "Space" && (!target?.closest("button") || target.closest(".library-card-main"))) {
+      if (isNleShortcutBlocked(event) || event.metaKey || event.ctrlKey || event.altKey || state.failed) return;
+      if (event.code === "Space") {
         event.preventDefault();
         if (!event.repeat) toggle();
       } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -140,7 +209,7 @@ function useSourcePlayback(source: NleStudioMediaEntry | undefined, mediaDuratio
   }, [seek, state.failed, step, timed, toggle]);
 
   return {
-    ...state, timed, seek, step, toggle, fail, attach,
+    ...state, timed, videoSrc, companionAudioSrc, seek, step, toggle, fail, attach, attachAudio,
     retry: () => setState(previous => ({ ...initialPlayback(previous.key), attempt: previous.attempt + 1 })),
     events: { onLoadedMetadata: readEvent, onDurationChange: readEvent, onTimeUpdate: readEvent,
       onPlay: readEvent, onPause: readEvent, onEnded: readEvent, onError: fail },
@@ -153,10 +222,16 @@ function ProgrammeTransportReadout({ playheadClock, end, fps, frameGrid, canSeek
   readonly fps: number;
   readonly frameGrid: boolean;
   readonly canSeek: boolean;
-  readonly onSeek: (frame: number) => void;
+  readonly onSeek: (frame: number, phase?: "scrub" | "commit") => void;
 }) {
   const t = useNleT();
   const frame = usePlayheadFrame(playheadClock);
+  const dragging = useRef(false);
+  const finishDrag = () => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    onSeek(playheadClock.read(), "commit");
+  };
   const seekPosition = Math.min(frame, end);
   const fraction = end > 0 ? seekPosition / end : 0;
   const currentLabel = timecode(Math.floor(frame), fps);
@@ -167,7 +242,11 @@ function ProgrammeTransportReadout({ playheadClock, end, fps, frameGrid, canSeek
       style={{ "--monitor-progress": `${fraction * 100}%` } as CSSProperties}
       aria-label={t("monitor.timelinePlayhead")}
       aria-valuetext={currentLabel}
-      onChange={event => onSeek(event.currentTarget.valueAsNumber)}/>
+      onPointerDown={() => { dragging.current = true; }}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      onBlur={finishDrag}
+      onChange={event => onSeek(event.currentTarget.valueAsNumber, dragging.current ? "scrub" : "commit")}/>
     <span className="nle-transport-time">
       <span className="current" title={`${(frame / fps).toFixed(6)} s`}>{currentLabel}</span>
       <span className="separator">/</span><span className="total">{endLabel}</span></span>
@@ -226,7 +305,7 @@ const reviewDrawTools = [
   { id: "text", labelKey: "review.tool.text", shortcut: "T", Icon: Type },
 ] as const;
 
-export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, canvasDisabled, onCanvas, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, onPrerenderSegments, onClearSegmentCache, progress, review, children }: {
+export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, canvasDisabled, onCanvas, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, prerenderEnabled, onPrerenderEnabled, onClearSegmentCache, progress, review, children }: {
   readonly projectName: string;
   readonly source: NleStudioMediaEntry | undefined;
   readonly mediaGeneration: number | undefined;
@@ -241,7 +320,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
     readonly playing: boolean;
     readonly canPlay: boolean;
     readonly toggle: () => void;
-    readonly seek: (frame: number) => void;
+    readonly seek: (frame: number, phase?: "scrub" | "commit") => void;
     readonly step: (delta: number) => void;
   };
   readonly muted: boolean;
@@ -253,17 +332,20 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
   readonly onPreference: (preference: NleStudioPreviewPreference) => void;
   readonly transport: ProgrammePlaybackMode;
   readonly onTransport: (mode: ProgrammePlaybackMode) => void;
-  readonly onPrerenderSegments?: () => void;
+  readonly prerenderEnabled?: boolean;
+  readonly onPrerenderEnabled?: (enabled: boolean) => void;
   readonly onClearSegmentCache?: () => void;
   readonly progress?: { readonly sent: number; readonly shown: number } | undefined;
   readonly review?: PreviewMonitorReviewProps;
   readonly children: ReactNode;
 }) {
   const t = useNleT();
+  const client = useNleClient();
   const duration = source?.duration;
   const mediaDuration = duration === undefined ? undefined : Number(duration.ticks) * duration.timeBase.numerator / duration.timeBase.denominator;
-  const playback = useSourcePlayback(source, mediaDuration);
   const sourceType = source === undefined ? undefined : libraryMediaType(source);
+  const playable = usePlayableVideo(source, sourceType === "video");
+  const playback = useSourcePlayback(source, mediaDuration, playable);
   const title = source === undefined ? projectName : mediaFileLabel(source);
   const tierLabels: Readonly<Record<NleStudioPreviewPreference, string>> = {
     auto: t("monitor.quality.auto"), full: t("monitor.quality.full"), half: "1/2", quarter: "1/4",
@@ -278,7 +360,7 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
   };
   const transportLabel = t("monitor.transport");
   const settingsLabel = t("monitor.settings");
-  const settingsPinned = preference !== "auto" || transport !== "realtime";
+  const settingsPinned = preference !== "auto" || transport !== "realtime" || prerenderEnabled === false;
   const settingsSummary = `${tierSummary}, ${transportLabels[transport]}`;
   const dropped = progress === undefined ? 0 : Math.max(0, progress.sent - progress.shown);
   const playing = source === undefined ? programme.playing : playback.playing;
@@ -482,13 +564,20 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
                     </Menu.RadioItem>)}
                 </Menu.RadioGroup>
               </Menu.Group>
-              {(onPrerenderSegments !== undefined || onClearSegmentCache !== undefined) && <>
+              {(onPrerenderEnabled !== undefined || onClearSegmentCache !== undefined) && <>
                 <Menu.Separator className="dropdown-separator"/>
                 <Menu.Group>
                   <Menu.GroupLabel className="dropdown-group-label">{t("monitor.cache")}</Menu.GroupLabel>
-                  {onPrerenderSegments !== undefined && <Menu.Item className="dropdown-item" onClick={onPrerenderSegments} closeOnClick>
+                  {onPrerenderEnabled !== undefined && <Menu.CheckboxItem
+                    className="dropdown-item"
+                    checked={prerenderEnabled !== false}
+                    onCheckedChange={checked => onPrerenderEnabled(checked === true)}
+                    closeOnClick>
                     <span className="dropdown-item-label">{t("monitor.prerender")}</span>
-                  </Menu.Item>}
+                    <span className="dropdown-item-check-slot" aria-hidden="true">
+                      <Menu.CheckboxItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.CheckboxItemIndicator>
+                    </span>
+                  </Menu.CheckboxItem>}
                   {onClearSegmentCache !== undefined && <Menu.Item className="dropdown-item" onClick={onClearSegmentCache} closeOnClick>
                     <span className="dropdown-item-label">{t("monitor.clearCache")}</span>
                   </Menu.Item>}
@@ -506,12 +595,19 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
         {playback.failed || source.resource === undefined || sourceType === undefined
           ? <div className="nle-source-error" role="alert"><p>{source.diagnostic ?? t("monitor.cannotPreview", { title })}</p>
             {playback.failed && <button type="button" className="button" onClick={playback.retry}>{t("common.retry")}</button>}</div>
-          : sourceType === "image" ? <img src={resolveStudioUrl(source.resource)} alt={title} key={elementKey} onError={playback.fail}/>
-          : sourceType === "video" ? <video key={elementKey} src={resolveStudioUrl(source.resource)} ref={playback.attach} muted={muted} preload="auto" playsInline
-            onClick={playback.toggle} {...playback.events}/>
+          : sourceType === "image" ? <img src={client.resolveUrl(source.resource)} alt={title} key={elementKey} onError={playback.fail}/>
+          : sourceType === "video" ? (playable !== undefined && playback.videoSrc !== undefined && <>
+            <video key={elementKey} src={client.resolveUrl(playback.videoSrc)} ref={playback.attach}
+              muted={playback.companionAudioSrc !== undefined ? true : muted} preload="auto" playsInline
+              onClick={playback.toggle} {...playback.events}/>
+            {playback.companionAudioSrc !== undefined && (
+              <audio key={`${elementKey}:audio`} src={client.resolveUrl(playback.companionAudioSrc)}
+                ref={playback.attachAudio} muted={muted} preload="auto"/>
+            )}
+          </>)
           : <div className="nle-monitor-waveform">
-            <audio key={elementKey} src={resolveStudioUrl(source.resource)} ref={playback.attach} muted={muted} preload="metadata" {...playback.events}/>
-            <SourceWaveform source={{ media: source.id, generation: mediaGeneration, version: source.audioVersion }}
+            <audio key={elementKey} src={client.resolveUrl(source.resource)} ref={playback.attach} muted={muted} preload="metadata" {...playback.events}/>
+            <SourceWaveform source={{ projectId: client.projectId, media: source.id, generation: mediaGeneration, version: source.audioVersion }}
               duration={sourceEnd} centered placeholder={<AudioLines size={30} aria-hidden="true"/>}/>
             {canSeek && <span className="nle-waveform-playhead" style={{ left: `${fraction * 100}%` }} aria-hidden="true"/>}
             {scrubber(true)}

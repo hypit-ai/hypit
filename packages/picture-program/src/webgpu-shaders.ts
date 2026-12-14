@@ -1,6 +1,6 @@
 import { VIDEO_CST_WGSL_HELPERS } from "@hypit/media";
 import { PICTURE_GAUSSIAN_BLUR } from "./gpu-compositor.js";
-import { rgbCorrectionWgsl } from "./rgb-correction-runtime.js";
+import { rgbCorrectionWgsl } from "./rgb-correction-wgsl.js";
 
 export const wgslFullscreenVertex = `
 struct FullOut {
@@ -86,6 +86,39 @@ export const wgslBlit2dSource = `${wgslBlitCommon}
 }
 `;
 
+export const wgslPoly3dSource = `
+struct Poly3dUniforms {
+  viewProj: mat4x4<f32>,
+  params: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: Poly3dUniforms;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var tex: texture_2d<f32>;
+
+struct Poly3dIn {
+  @location(0) pos: vec3<f32>,
+  @location(1) uv: vec2<f32>,
+};
+
+struct Poly3dOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex fn vs_poly3d(in: Poly3dIn) -> Poly3dOut {
+  let clip = u.viewProj * vec4<f32>(in.pos, 1.0);
+  var out: Poly3dOut;
+  // View-space near/far clipping guarantees clip.w >= near > 0; hardware divides pos.xy and interpolates uv perspective-correctly.
+  out.pos = vec4<f32>(clip.x, clip.y, clip.w * 0.5, clip.w);
+  out.uv = in.uv;
+  return out;
+}
+
+@fragment fn fs_poly3d(in: Poly3dOut) -> @location(0) vec4<f32> {
+  return textureSampleLevel(tex, samp, clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0) * u.params.x;
+}
+`;
+
 export const wgslBlitExternalSource = `${wgslBlitCommon}
 @group(0) @binding(2) var tex: texture_external;
 
@@ -133,11 +166,15 @@ fn rotateNormUv(v_uv: vec2<f32>, rotDeg: i32) -> vec2<f32> {
   return v_uv;
 }
 
-fn finishVideoNorm(pxIn: vec4<f32>) -> vec4<f32> {
+fn undoBt709AppleRgb(rgb: vec3<f32>) -> vec3<f32> {
+  let lin = srgbToLinearNorm(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+  return pow(max(lin, vec3<f32>(0.0)), vec3<f32>(1.0 / 1.9609375));
+}
+
+fn finishVideoNorm(pxIn: vec4<f32>, alreadyPremulPacked: bool, alreadyStraightPacked: bool) -> vec4<f32> {
   var px = pxIn;
-  if (u.extra.x > 0.5) {
-    let lin = srgbToLinearNorm(clamp(px.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
-    px = vec4<f32>(pow(max(lin, vec3<f32>(0.0)), vec3<f32>(1.0 / 1.9609375)), px.a);
+  if (!alreadyPremulPacked && !alreadyStraightPacked && u.extra.x > 0.5) {
+    px = vec4<f32>(undoBt709AppleRgb(px.rgb), px.a);
   }
   let colMat = mat3x3<f32>(u.colMat0.xyz, u.colMat1.xyz, u.colMat2.xyz);
   let cstMat = mat3x3<f32>(u.cstMat0.xyz, u.cstMat1.xyz, u.cstMat2.xyz);
@@ -145,6 +182,7 @@ fn finishVideoNorm(pxIn: vec4<f32>) -> vec4<f32> {
   let useCst = u.flags.y > 0.5;
   let cstTransfer = i32(round(u.flags.z));
   let forceOpaque = u.flags.w > 0.5;
+  let outputLinear = u.extra.y > 0.5;
   if (forceOpaque) {
     var rgb = px.rgb;
     if (useColorRemap) {
@@ -153,15 +191,29 @@ fn finishVideoNorm(pxIn: vec4<f32>) -> vec4<f32> {
     if (useCst) {
       rgb = cstApply(rgb, cstTransfer, cstMat);
     }
+    if (outputLinear) {
+      rgb = srgbToLinearNorm(max(rgb, vec3<f32>(0.0)));
+    }
     return vec4<f32>(rgb, 1.0);
   }
-  let a = px.a;
-  var straight = select(vec3<f32>(0.0), clamp(px.rgb / max(a, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0)), a > 1e-6);
+  let a = clamp(px.a, 0.0, 1.0);
+  if (alreadyPremulPacked && !useColorRemap && !useCst && !outputLinear) {
+    return vec4<f32>(clamp(px.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), a);
+  }
+  var straight: vec3<f32>;
+  if (alreadyStraightPacked) {
+    straight = clamp(px.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+  } else {
+    straight = select(vec3<f32>(0.0), clamp(px.rgb / max(a, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0)), a > 1e-6);
+  }
   if (useColorRemap) {
     straight = clamp(colMat * straight + u.colOffset.xyz, vec3<f32>(0.0), vec3<f32>(1.0));
   }
   if (useCst) {
     straight = cstApply(straight, cstTransfer, cstMat);
+  }
+  if (outputLinear) {
+    straight = srgbToLinearNorm(max(straight, vec3<f32>(0.0)));
   }
   return vec4<f32>(straight * a, a);
 }
@@ -172,8 +224,21 @@ export const wgslVideoNorm2dSource = `${wgslVideoNormCommon}
 
 @fragment fn fs_video_norm(in: FullOut) -> @location(0) vec4<f32> {
   let uv = rotateNormUv(in.uv, i32(round(u.flags.x)));
+  let packedMode = i32(round(u.extra.z));
+  if (packedMode > 0) {
+    let inset = u.extra.w;
+    let uvTop = vec2<f32>(uv.x, clamp(uv.y * 0.5, inset, 0.5 - inset));
+    let uvBot = vec2<f32>(uv.x, clamp(0.5 + uv.y * 0.5, 0.5 + inset, 1.0 - inset));
+    var rgb = textureSampleLevel(u_tex, samp, uvTop, 0.0).rgb;
+    var aPx = textureSampleLevel(u_tex, samp, uvBot, 0.0).rgb;
+    if (u.extra.x > 0.5) {
+      rgb = undoBt709AppleRgb(rgb);
+      aPx = undoBt709AppleRgb(aPx);
+    }
+    return finishVideoNorm(vec4<f32>(rgb, aPx.g), packedMode == 2, packedMode == 1);
+  }
   let px = textureSampleLevel(u_tex, samp, uv, 0.0);
-  return finishVideoNorm(px);
+  return finishVideoNorm(px, false, false);
 }
 `;
 
@@ -182,8 +247,21 @@ export const wgslVideoNormExternalSource = `${wgslVideoNormCommon}
 
 @fragment fn fs_video_norm(in: FullOut) -> @location(0) vec4<f32> {
   let uv = rotateNormUv(in.uv, i32(round(u.flags.x)));
+  let packedMode = i32(round(u.extra.z));
+  if (packedMode > 0) {
+    let inset = u.extra.w;
+    let uvTop = vec2<f32>(uv.x, clamp(uv.y * 0.5, inset, 0.5 - inset));
+    let uvBot = vec2<f32>(uv.x, clamp(0.5 + uv.y * 0.5, 0.5 + inset, 1.0 - inset));
+    var rgb = textureSampleBaseClampToEdge(u_tex, samp, uvTop).rgb;
+    var aPx = textureSampleBaseClampToEdge(u_tex, samp, uvBot).rgb;
+    if (u.extra.x > 0.5) {
+      rgb = undoBt709AppleRgb(rgb);
+      aPx = undoBt709AppleRgb(aPx);
+    }
+    return finishVideoNorm(vec4<f32>(rgb, aPx.g), packedMode == 2, packedMode == 1);
+  }
   let px = textureSampleBaseClampToEdge(u_tex, samp, uv);
-  return finishVideoNorm(px);
+  return finishVideoNorm(px, false, false);
 }
 `;
 
@@ -195,16 +273,80 @@ struct PackUniforms {
 @group(0) @binding(0) var<uniform> u: PackUniforms;
 @group(0) @binding(1) var u_tex: texture_2d<f32>;
 
+fn linearToSrgbPack(c: vec3<f32>) -> vec3<f32> {
+  let p = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(1.055 * pow(p, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), p * 12.92, p <= vec3<f32>(0.0031308));
+}
+
 @fragment fn fs_pack(in: FullOut) -> @location(0) vec4<f32> {
+  let alphaMode = i32(round(u.params.x));
+  let encodeSrgb = u.params.y > 0.5;
+  if (alphaMode == 3) {
+    // Vertical-stack Color+Alpha packing for hardware WebCodecs H.264 alpha subtree caching:
+    // top half [0, srcH): straight RGB (sRGB-encoded when root is linear) with opaque alpha=1;
+    // bottom half [srcH, 2*srcH): straight alpha grayscale (A, A, A, 1).
+    let srcH = max(1, i32(round(u.params.z)));
+    let px = i32(in.pos.x);
+    let py = i32(in.pos.y);
+    let isAlphaHalf = py >= srcH;
+    let srcY = clamp(select(py, py - srcH, isAlphaHalf), 0, srcH - 1);
+    let fg = textureLoad(u_tex, vec2<i32>(px, srcY), 0);
+    let a = clamp(fg.a, 0.0, 1.0);
+    if (isAlphaHalf) {
+      return vec4<f32>(a, a, a, 1.0);
+    }
+    var straight = select(vec3<f32>(0.0), clamp(fg.rgb / max(a, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0)), a > 1e-6);
+    if (encodeSrgb) { straight = linearToSrgbPack(straight); }
+    return vec4<f32>(straight, 1.0);
+  }
   let p = vec2<i32>(in.pos.xy);
   let fg = textureLoad(u_tex, p, 0);
   let comp = fg + u.bgRgba * (1.0 - fg.a);
-  if (u.params.x <= 0.5) {
-    return vec4<f32>(clamp(comp.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+  if (alphaMode <= 0) {
+    var rgb = clamp(comp.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    if (encodeSrgb) { rgb = linearToSrgbPack(rgb); }
+    return vec4<f32>(rgb, 1.0);
   }
   let a = clamp(comp.a, 0.0, 1.0);
-  let straight = select(vec3<f32>(0.0), clamp(comp.rgb / max(a, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0)), a > 1e-6);
+  var straight = select(vec3<f32>(0.0), clamp(comp.rgb / max(a, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0)), a > 1e-6);
+  if (encodeSrgb) { straight = linearToSrgbPack(straight); }
+  if (alphaMode == 2) {
+    return vec4<f32>(straight * a, a);
+  }
   return vec4<f32>(straight, a);
+}
+`;
+
+export const wgslColorSpaceConvertSource = `${wgslFullscreenVertex}
+struct CsConvertUniforms {
+  params: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: CsConvertUniforms;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var u_src: texture_2d<f32>;
+
+fn srgbToLinearCs(c: vec3<f32>) -> vec3<f32> {
+  let p = max(c, vec3<f32>(0.0));
+  return select(pow((p + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), p / 12.92, p <= vec3<f32>(0.04045));
+}
+
+fn linearToSrgbCs(c: vec3<f32>) -> vec3<f32> {
+  let p = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(1.055 * pow(p, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), p * 12.92, p <= vec3<f32>(0.0031308));
+}
+
+@fragment fn fs_cs_convert(in: FullOut) -> @location(0) vec4<f32> {
+  let px = textureSampleLevel(u_src, samp, in.uv, 0.0);
+  let a = clamp(px.a, 0.0, 1.0);
+  if (a <= 1e-6) { return vec4<f32>(0.0); }
+  let straight = px.rgb / a;
+  var outRgb: vec3<f32>;
+  if (u.params.x < 0.5) {
+    outRgb = srgbToLinearCs(straight);
+  } else {
+    outRgb = linearToSrgbCs(straight);
+  }
+  return vec4<f32>(outRgb * a, a);
 }
 `;
 
@@ -251,34 +393,43 @@ fn hslSetSat(c: vec3<f32>, s: f32) -> vec3<f32> {
   let p = vec2<i32>(in.pos.xy);
   let dst = textureLoad(u_dst, p, 0);
   let src = textureLoad(u_src, p, 0) * u.params.y;
-  let sa = src.a;
-  let da = dst.a;
+  let sa = clamp(src.a, 0.0, 1.0);
+  let da = clamp(dst.a, 0.0, 1.0);
   let mode = i32(round(u.params.x));
+  let unclamped = u.params.z > 0.5;
 
   if (mode == 14) {
-    return clamp(src * da + dst * (1.0 - sa), vec4<f32>(0.0), vec4<f32>(1.0));
+    let r = src * da + dst * (1.0 - sa);
+    return vec4<f32>(select(clamp(r.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(r.rgb, vec3<f32>(0.0)), unclamped), clamp(r.a, 0.0, 1.0));
   }
   if (mode == 15) {
-    return clamp(dst * sa, vec4<f32>(0.0), vec4<f32>(1.0));
+    let r = dst * sa;
+    return vec4<f32>(select(clamp(r.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(r.rgb, vec3<f32>(0.0)), unclamped), clamp(r.a, 0.0, 1.0));
   }
   if (mode == 16) {
-    return clamp(dst * (1.0 - sa), vec4<f32>(0.0), vec4<f32>(1.0));
+    let r = dst * (1.0 - sa);
+    return vec4<f32>(select(clamp(r.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(r.rgb, vec3<f32>(0.0)), unclamped), clamp(r.a, 0.0, 1.0));
   }
   if (mode == 17) {
     let m = clamp(dot(src.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    return clamp(dst * m, vec4<f32>(0.0), vec4<f32>(1.0));
+    let r = dst * m;
+    return vec4<f32>(select(clamp(r.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(r.rgb, vec3<f32>(0.0)), unclamped), clamp(r.a, 0.0, 1.0));
   }
   if (mode == 18) {
     let m = clamp(dot(src.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    return clamp(dst * (1.0 - m), vec4<f32>(0.0), vec4<f32>(1.0));
+    let r = dst * (1.0 - m);
+    return vec4<f32>(select(clamp(r.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(r.rgb, vec3<f32>(0.0)), unclamped), clamp(r.a, 0.0, 1.0));
   }
 
   if (sa <= 0.0) { return dst; }
   if (mode == 6) {
-    return vec4<f32>(clamp(dst.rgb + src.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(da + sa - da * sa, 0.0, 1.0));
+    let added = dst.rgb + src.rgb;
+    return vec4<f32>(select(clamp(added, vec3<f32>(0.0), vec3<f32>(1.0)), max(added, vec3<f32>(0.0)), unclamped), clamp(da + sa - da * sa, 0.0, 1.0));
   }
-  let sRgb = clamp(src.rgb / max(sa, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0));
-  let dRgb = select(vec3<f32>(0.0), clamp(dst.rgb / max(da, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0)), da > 0.0);
+  let rawS = src.rgb / max(sa, 1e-6);
+  let rawD = select(vec3<f32>(0.0), dst.rgb / max(da, 1e-6), da > 0.0);
+  let sRgb = select(clamp(rawS, vec3<f32>(0.0), vec3<f32>(1.0)), max(rawS, vec3<f32>(0.0)), unclamped && (mode == 1 || mode == 4 || mode == 5 || mode == 7));
+  let dRgb = select(clamp(rawD, vec3<f32>(0.0), vec3<f32>(1.0)), max(rawD, vec3<f32>(0.0)), unclamped && (mode == 1 || mode == 4 || mode == 5 || mode == 7));
   var b = sRgb;
   if (mode == 1) { b = dRgb * sRgb; }
   else if (mode == 2) { b = dRgb + sRgb - dRgb * sRgb; }
@@ -294,30 +445,7 @@ fn hslSetSat(c: vec3<f32>, s: f32) -> vec3<f32> {
   else if (mode == 13) { b = hslSetLum(dRgb, hslLum(sRgb)); }
   let outA = sa + da * (1.0 - sa);
   let outRgb = (1.0 - da) * src.rgb + (1.0 - sa) * dst.rgb + sa * da * b;
-  return vec4<f32>(clamp(outRgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(outA, 0.0, 1.0));
-}
-`;
-
-export const wgslMatteSource = `${wgslFullscreenVertex}
-struct MatteUniforms {
-  params: vec4<f32>,
-};
-@group(0) @binding(0) var<uniform> u: MatteUniforms;
-@group(0) @binding(1) var samp: sampler;
-@group(0) @binding(2) var u_content: texture_2d<f32>;
-@group(0) @binding(3) var u_matte: texture_2d<f32>;
-
-@fragment fn fs_matte(in: FullOut) -> @location(0) vec4<f32> {
-  let content = textureSampleLevel(u_content, samp, in.uv, 0.0);
-  let matte = textureSampleLevel(u_matte, samp, in.uv, 0.0);
-  var m = matte.a;
-  if (u.params.x > 0.5) {
-    let rgb = select(vec3<f32>(0.0), matte.rgb / max(matte.a, 1e-6), matte.a > 1e-6);
-    m = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)) * matte.a;
-  }
-  m = clamp(m * u.params.z, 0.0, 1.0);
-  if (u.params.y > 0.5) { m = 1.0 - m; }
-  return content * m;
+  return vec4<f32>(select(clamp(outRgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(outRgb, vec3<f32>(0.0)), unclamped), clamp(outA, 0.0, 1.0));
 }
 `;
 
@@ -332,7 +460,6 @@ struct MatteUniforms {
 @group(0) @binding(4) var u_matte: texture_2d<f32>;
 
 @fragment fn fs_alpha_mix(in: FullOut) -> @location(0) vec4<f32> {
-  let content = textureSampleLevel(u_content, samp, in.uv, 0.0);
   let effect = textureSampleLevel(u_effect, samp, in.uv, 0.0);
   let matte = textureSampleLevel(u_matte, samp, in.uv, 0.0);
   var m = matte.a;
@@ -342,7 +469,11 @@ struct MatteUniforms {
   }
   m = clamp(m * u.params.z, 0.0, 1.0);
   if (u.params.y > 0.5) { m = 1.0 - m; }
-  return mix(content, effect, m);
+  if (u.params.w > 0.5) {
+    let content = textureSampleLevel(u_content, samp, in.uv, 0.0);
+    return mix(content, effect, m);
+  }
+  return effect * m;
 }
 `;
 
@@ -563,29 +694,53 @@ fn hashGrainInline(x: u32, seed: u32) -> f32 {
   return (f32(h) / 4294967295.0) * 2.0 - 1.0;
 }
 
-fn transferLinear(rgbIn: vec3<f32>) -> vec3<f32> {
+fn srgbToLinearTr(c: vec3<f32>) -> vec3<f32> {
+  let p = max(c, vec3<f32>(0.0));
+  return select(pow((p + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), p / 12.92, p <= vec3<f32>(0.04045));
+}
+
+fn linearToSrgbTr(c: vec3<f32>) -> vec3<f32> {
+  let p = max(c, vec3<f32>(0.0));
+  return select(1.055 * pow(p, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), p * 12.92, p <= vec3<f32>(0.0031308));
+}
+
+fn transferLinear(rgbIn: vec3<f32>, inIsLinear: bool, outIsLinear: bool, allowHdrOut: bool) -> vec3<f32> {
   let posIn = max(rgbIn, vec3<f32>(0.0));
-  var rgb = select(pow((posIn + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), posIn / 12.92, posIn <= vec3<f32>(0.04045));
+  var rgb = select(srgbToLinearTr(posIn), posIn, inIsLinear);
   rgb = vec3<f32>(u.pivot) + (rgb * u.gains - vec3<f32>(u.pivot)) * u.contrast;
   let luminance = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
   let satRgb = vec3<f32>(luminance) + (rgb - vec3<f32>(luminance)) * u.saturation;
-  rgb = select(clamp(satRgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(satRgb, vec3<f32>(0.0)), u.hdrOutput != 0u);
-  return select(1.055 * pow(rgb, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), rgb * 12.92, rgb <= vec3<f32>(0.0031308));
+  rgb = select(clamp(satRgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(satRgb, vec3<f32>(0.0)), allowHdrOut);
+  return select(linearToSrgbTr(rgb), rgb, outIsLinear);
 }
 
 @fragment fn fs_rgb_transfer(in: FullOut) -> @location(0) vec4<f32> {
   let pos = vec2<i32>(in.pos.xy);
   let px = textureLoad(picture, pos, 0);
   if (px.a <= 1e-6) { return vec4<f32>(0.0); }
+  let allowHdrIn = (u.hdrInput & 1u) != 0u;
+  let inIsLinear = (u.hdrInput & 2u) != 0u;
+  let allowHdrOut = (u.hdrOutput & 1u) != 0u;
+  let outIsLinear = (u.hdrOutput & 2u) != 0u;
   let rawStraight = px.rgb / px.a;
-  let straight = select(clamp(rawStraight, vec3<f32>(0.0), vec3<f32>(1.0)), max(rawStraight, vec3<f32>(0.0)), u.hdrInput != 0u);
-  var rgb = select(
-    select(straight, transferLinear(straight), u.useLinear != 0),
-    correctSrgb(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0))),
-    u.useCorrection != 0,
-  );
+  let straight = select(clamp(rawStraight, vec3<f32>(0.0), vec3<f32>(1.0)), max(rawStraight, vec3<f32>(0.0)), allowHdrIn);
+  var rgb = straight;
+  if (u.useCorrection != 0) {
+    let corrIn = select(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0)), linearToSrgbTr(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0))), inIsLinear);
+    let corrOut = correctSrgb(corrIn);
+    rgb = select(corrOut, srgbToLinearTr(corrOut), outIsLinear);
+  } else if (u.useLinear != 0) {
+    rgb = transferLinear(straight, inIsLinear, outIsLinear, allowHdrOut);
+  } else if (inIsLinear != outIsLinear) {
+    rgb = select(linearToSrgbTr(rgb), srgbToLinearTr(rgb), outIsLinear);
+  }
   if (u.amount > 0.0) {
-    rgb = mix(rgb, sampleLut(rgb), u.amount);
+    if (outIsLinear) {
+      let srgb = linearToSrgbTr(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+      rgb = mix(rgb, srgbToLinearTr(sampleLut(srgb)), u.amount);
+    } else {
+      rgb = mix(rgb, sampleLut(rgb), u.amount);
+    }
   }
   if (u.useInlineDetail != 0) {
     let texSize = vec2<f32>(textureDimensions(picture));
@@ -602,7 +757,7 @@ fn transferLinear(rgbIn: vec3<f32>) -> vec3<f32> {
       rgb = rgb + vec3<f32>(noise);
     }
   }
-  let outRgb = select(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(rgb, vec3<f32>(0.0)), u.hdrOutput != 0u);
+  let outRgb = select(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(rgb, vec3<f32>(0.0)), allowHdrOut);
   return vec4<f32>(outRgb * px.a, px.a);
 }
 `;

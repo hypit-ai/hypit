@@ -4,7 +4,6 @@ import {
   msg,
   p,
   type NleAnimatedPath,
-  type NlePictureMediaInput,
 } from "@hypit/nle/sdk";
 
 const defaultRectPath: NleAnimatedPath = {
@@ -157,6 +156,10 @@ export const mediaMatteProcess = defineProcess({
   title: msg("mediaMatte.title", "Media Matte"),
   processTiming: false,
   props: {
+    matte: p.picture({
+      label: msg("mediaMatte.matte", "Matte"),
+      defaultFit: "fill",
+    }),
     channel: p.select({
       label: msg("mediaMatte.channel", "Channel"),
       default: "alpha",
@@ -190,60 +193,13 @@ export const mediaMatteProcess = defineProcess({
       slider: true,
       animatable: true,
     }),
-    fit: p.select({
-      label: msg("mediaMatte.fit", "Fit"),
-      default: "fill",
-      display: "segments",
-      options: [
-        { value: "fill", label: msg("mediaMatte.fit.fill", "Fill") },
-        { value: "contain", label: msg("mediaMatte.fit.contain", "Contain") },
-        { value: "cover", label: msg("mediaMatte.fit.cover", "Cover") },
-      ],
-    }),
-    timing: p.group({
-      label: msg("mediaMatte.timing", "Timing"),
-      collapsed: true,
-      fields: {
-        mode: p.select({
-          label: msg("mediaMatte.timing.mode", "Playback"),
-          default: "sync",
-          display: "segments",
-          options: [
-            { value: "sync", label: msg("mediaMatte.timing.sync", "Sync") },
-            { value: "loop", label: msg("mediaMatte.timing.loop", "Loop") },
-            { value: "hold", label: msg("mediaMatte.timing.hold", "Hold") },
-          ],
-        }),
-        speed: p.number({
-          label: msg("mediaMatte.timing.speed", "Speed"),
-          default: 1,
-          min: 0.1,
-          max: 10,
-          step: 0.05,
-        }),
-      },
-    }),
   },
-  render: ({ props, animated, resources }) => {
-    const matteMedia = resources?.media.matte;
-    if (matteMedia === undefined) {
+  render: ({ props, pictures, animated }) => {
+    if (!pictures.matte.bound) {
       return { rgbTransfer: {} };
     }
-    if (matteMedia.interpretation.picture === undefined) {
-      throw new Error(`Process media-matte requires a video or image asset bound to asset-input "matte".`);
-    }
-    const matteInput: NlePictureMediaInput = {
-      media: matteMedia,
-      ...(resources?.assets?.matte === undefined ? {} : { assetPath: resources.assets.matte.reference.path }),
-      fit: props.fit,
-      timing: {
-        mode: props.timing.mode,
-        speed: props.timing.speed,
-      },
-    };
     return {
       ...(animated.any ? { controls: ["time"] } : {}),
-      mediaInputs: { matte: matteInput },
       mediaMatte: {
         mode: props.channel,
         ...(props.invert ? { invert: true } : {}),

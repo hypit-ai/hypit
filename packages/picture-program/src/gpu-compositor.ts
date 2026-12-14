@@ -1,11 +1,11 @@
-import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   assertHtmlPictureSpatialState,
   type HtmlPictureRect,
   type HtmlPictureSpatialEffect,
   type HtmlPictureSpatialState,
 } from "./picture-space.js";
-import type { PictureTemporalSemantics } from "./types.js";
+import type { PictureTemporalSemantics, PictureWorkingSpace } from "./types.js";
+import type { HtmlLinearRgbTransfer, HtmlPictureDetail, HtmlRgbCorrection } from "./rgb-transfer.js";
 import { parseWgslParamsLayout, wgslShaderUsesTimeUniforms, type WgslParamsLayout } from "./wgsl-params.js";
 
 /** Authoritative execution-time classification for any Picture compositor node or segment. */
@@ -154,7 +154,7 @@ export type HtmlPicturePathMaskProgram = {
   readonly opacity?: number;
   readonly opacityParam?: string;
   readonly opacityScale?: number;
-  /** When true, the enclosing alpha-mask/alpha-mix inverts the composed mask (preserving unbounded exterior). */
+  /** When true, the enclosing alpha-mix inverts the composed mask (preserving unbounded exterior). */
   readonly invert?: boolean;
   readonly outset?: HtmlPictureOutset;
   readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
@@ -180,12 +180,46 @@ export type HtmlPictureAnimatedKeyframe = {
   readonly rv?: true;
 };
 
+export type HtmlPicturePointProjection3d = {
+  readonly canvasW: number;
+  readonly canvasH: number;
+  readonly canvasCx: number;
+  readonly canvasCy: number;
+  readonly compDuration: number;
+  readonly defaultPersp: number;
+  readonly defaultFov: number;
+  readonly defaultNear: number;
+  readonly defaultFar: number;
+  readonly cameraShots: readonly Record<string, unknown>[];
+  readonly target:
+    | { readonly kind: "surface"; readonly spec: Record<string, unknown> }
+    | { readonly kind: "rig"; readonly rig: string };
+  readonly point: readonly [number, number, number];
+  readonly rigs?: Readonly<Record<string, readonly Record<string, unknown>[]>>;
+  readonly outerStacks?: readonly Record<string, unknown>[];
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+};
+
 export type HtmlPictureAnimatedTrack = {
   readonly type: "number" | "vec2" | "vec3" | "color" | "boolean" | "string" | "path";
   readonly loop?: "cycle" | "pingpong" | "offset" | "continue";
-  /** Control clock name in `controlPositions` used to sample `t` (defaults to "time"). */
+  /** Control clock name in `controls` used to sample `t` (defaults to "time"). */
   readonly control?: string;
   readonly keyframes: readonly HtmlPictureAnimatedKeyframe[];
+  /** Optional source keyframe value type when extracting a scalar component from vec2/vec3. */
+  readonly sourceType?: "vec2" | "vec3";
+  /** Optional vector component index (`0`=x, `1`=y, `2`=z) extracted before affine remap. */
+  readonly component?: 0 | 1 | 2;
+  /** Optional affine scale factor(s) applied after interpolation/extraction. */
+  readonly scale?: number | readonly number[];
+  /** Optional affine offset(s) applied after scale. */
+  readonly offset?: number | readonly number[];
+  /** Optional clamp lower bound applied to numeric/vector output. */
+  readonly min?: number;
+  /** Optional clamp upper bound applied to numeric/vector output. */
+  readonly max?: number;
+  /** Optional deterministic 3D->2D point projection program (evaluates on Composition clock; keyframes empty). */
+  readonly project3d?: HtmlPicturePointProjection3d;
 };
 
 export type HtmlPictureUniformBinding =
@@ -209,8 +243,28 @@ export type HtmlPictureSpatialEvaluation = HtmlPictureSpatialState & {
   readonly clipInset?: readonly [number, number, number, number];
 };
 
+export const PICTURE_BUILTIN_EVALUATORS = [
+  "nle-opacity",
+  "nle-framing",
+  "nle-spatial",
+  "nle-stack-transform",
+  "nle-world-transform",
+  "nle-space-3d",
+  "color-grade",
+] as const;
+
+export type PictureBuiltinEvaluatorId = (typeof PICTURE_BUILTIN_EVALUATORS)[number];
+
+export function assertPictureBuiltinEvaluatorId(value: unknown, label: string): asserts value is PictureBuiltinEvaluatorId {
+  if (typeof value !== "string" || !(PICTURE_BUILTIN_EVALUATORS as readonly string[]).includes(value)) {
+    throw new Error(`${label} must be one of ${PICTURE_BUILTIN_EVALUATORS.join(", ")}.`);
+  }
+}
+
 export type HtmlPictureSpatialProgram = {
   readonly state?: HtmlPictureSpatialEvaluation;
+  /** Built-in native TypeScript evaluator ID (zero `new Function` overhead). */
+  readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
   /** Synchronous JS function body `(data, context) => (frame) => HtmlPictureSpatialEvaluation`. */
   readonly evaluate?: string;
   readonly data?: unknown;
@@ -252,6 +306,7 @@ export type HtmlPictureShaderProgram = {
 export type HtmlPictureBlurProgram = {
   readonly radius: number;
   readonly radiusParam?: string;
+  readonly outset?: HtmlPictureOutset;
   readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
 };
 
@@ -260,6 +315,7 @@ export type HtmlPictureBorderProgram = {
   readonly colorParam?: string;
   readonly width: number;
   readonly widthParam?: string;
+  readonly fitToInput?: boolean;
   readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
 };
 
@@ -294,15 +350,56 @@ export type HtmlPictureDissolveEasing = "linear" | "ease-in" | "ease-out" | "eas
 
 export type HtmlPictureDissolveProgram = {
   readonly easing?: HtmlPictureDissolveEasing;
-  readonly durationSeconds: number;
+  readonly durationSeconds?: number;
   readonly progressControl?: string;
+  /** Optional constant mix weight in [0, 1] (used instead of time-based progress when provided). */
+  readonly progress?: number;
+  /** Optional animated parameter name overriding `progress` from `animatedParams`. */
+  readonly progressParam?: string;
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
 };
+
+export type HtmlPictureSpace3dSurface = {
+  readonly id: string;
+  readonly blendMode?: HtmlPictureBlendMode;
+  readonly backfaceVisible?: boolean;
+};
+
+export type HtmlPictureSpace3dProgram = {
+  readonly surfaces: readonly HtmlPictureSpace3dSurface[];
+  readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
+  readonly evaluate?: string;
+  readonly data?: unknown;
+  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+};
+
+export type HtmlPictureTemporalSemantics = "shutter" | "echo";
+
+/** Deterministic physical shutter sample counts keyed strictly by delivery/preview quality tier. */
+export const PICTURE_MOTION_BLUR_SAMPLES = {
+  draft: 5,
+  standard: 11,
+  high: 17,
+} as const;
+
+export function motionBlurSamplesForQuality(quality: "draft" | "standard" | "high" = "standard"): number {
+  return PICTURE_MOTION_BLUR_SAMPLES[quality];
+}
+
+/** Signed midpoint in units of 1/(2 * count) of an exposure. Also embedded in the browser. */
+export function shutterMidpoint(index: number, count: number, anchor: "centered" | "leading" | "trailing"): number {
+  return 2 * index + 1 - (anchor === "leading" ? 0 : anchor === "trailing" ? 2 * count : count);
+}
 
 export type HtmlPictureTemporalProgram = {
   /** Number of temporal samples to accumulate per output frame (2..32). */
   readonly samples: number;
   /** Shutter span in output frames (e.g. 0.5 = 180-degree shutter, >1 for multi-frame echo/trails). */
   readonly shutter: number;
+  /** Optional exact rational shutter span in output frames (preserves non-binary fractions like 120° = 1/3). */
+  readonly shutterRatio?: { readonly numerator: number; readonly denominator: number };
+  /** Semantic execution mode: "shutter" (physical rotary shutter in (0, 1] frames) or "echo" (creative multi-frame trails). */
+  readonly semantics?: HtmlPictureTemporalSemantics;
   /** How the temporal window is anchored around the current frame: "centered" (default), "trailing", or "leading". */
   readonly anchor?: "centered" | "trailing" | "leading";
   /** Optional explicit positive weights (length === samples); normalized automatically. */
@@ -336,45 +433,27 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
   | { readonly kind: "image"; readonly url: string; readonly picture?: import("@hypit/media").PictureInterpretation }
   | { readonly kind: "video"; readonly sourceId: string }
   | {
-      readonly kind: "html-leaf";
-      readonly hasSetup: boolean;
-      readonly outset?: HtmlPictureOutset;
-      readonly temporal?: PictureTemporalSemantics;
-      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
-    }
-  | {
       readonly kind: "canvas-leaf";
       readonly inputs?: Readonly<Record<string, string>>;
       readonly controls?: Readonly<Record<string, number>>;
       readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+      readonly outset?: HtmlPictureOutset;
       readonly temporal?: PictureTemporalSemantics;
     }
   | {
       readonly kind: "rgb-transfer";
       readonly input: string;
       readonly transfer: number;
+      readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
       readonly evaluate?: number;
       readonly data?: unknown;
       readonly controls?: Readonly<Record<string, number>>;
       readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     }
   | {
-      readonly kind: "alpha-mask";
-      readonly content: string;
-      readonly matte: string;
-      readonly mode?: "alpha" | "luma";
-      readonly invert?: boolean;
-      readonly feather?: number;
-      readonly featherParam?: string;
-      readonly opacity?: number;
-      readonly opacityParam?: string;
-      readonly opacityScale?: number;
-      readonly controls?: Readonly<Record<string, number>>;
-      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
-    }
-  | {
       readonly kind: "alpha-mix";
-      readonly content: string;
+      /** Optional background/unmasked picture; when omitted, mixes against transparent. */
+      readonly content?: string;
       readonly effect: string;
       readonly matte: string;
       readonly mode?: "alpha" | "luma";
@@ -392,6 +471,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly input: string;
       readonly radius: number;
       readonly radiusParam?: string;
+      readonly outset?: HtmlPictureOutset;
       readonly controls?: Readonly<Record<string, number>>;
       readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     }
@@ -402,6 +482,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly colorParam?: string;
       readonly width: number;
       readonly widthParam?: string;
+      readonly fitToInput?: boolean;
       readonly controls?: Readonly<Record<string, number>>;
       readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     }
@@ -428,9 +509,12 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly outgoing: string;
       readonly incoming: string;
       readonly easing?: HtmlPictureDissolveEasing;
-      readonly durationSeconds: number;
+      readonly durationSeconds?: number;
       readonly progressControl?: string;
+      readonly progress?: number;
+      readonly progressParam?: string;
       readonly controls?: Readonly<Record<string, number>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
     }
   | {
       readonly kind: "path-mask";
@@ -450,6 +534,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly kind: "spatial";
       readonly input: string;
       readonly state?: HtmlPictureSpatialEvaluation;
+      readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
       readonly evaluate?: number;
       readonly data?: unknown;
       readonly controls?: Readonly<Record<string, number>>;
@@ -472,22 +557,48 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly evaluate?: number;
       readonly data?: unknown;
       readonly controls?: Readonly<Record<string, number>>;
-      readonly sourceTimes?: Readonly<Record<number, ExactTemporalValue>>;
+      readonly sourceTime?: number;
       readonly resources?: Readonly<Record<string, string>>;
       readonly spatial?: HtmlPictureSpatialEffect;
       readonly precision?: HtmlPictureSurfacePrecision;
+    }
+  | {
+      readonly kind: "space-3d";
+      readonly inputs: Readonly<Record<string, string>>;
+      readonly surfaces: readonly HtmlPictureSpace3dSurface[];
+      readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
+      readonly evaluate?: number;
+      readonly data?: unknown;
+      readonly controls?: Readonly<Record<string, number>>;
+      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+    }
+  | {
+      readonly kind: "color-space-convert";
+      readonly input: string;
+      readonly direction: "srgb-to-linear" | "linear-to-srgb";
     }
   | {
       readonly kind: "temporal";
       readonly input: string;
       readonly samples: number;
       readonly shutter: number;
+      readonly shutterRatio?: { readonly numerator: number; readonly denominator: number };
+      readonly semantics?: HtmlPictureTemporalSemantics;
       readonly anchor?: "centered" | "trailing" | "leading";
       readonly weights?: readonly number[];
       readonly decay?: number;
       readonly mode?: "average" | "max";
     }
 );
+
+export type PictureVideoTemporalBudget = {
+  /** Worst-case programme-frame spread across nested temporal operators & frame-blend reconstruction. */
+  readonly maxSampleSpanFrames: number;
+  /** Recommended source PTS retention window in microseconds for zero-reset WebCodecs decoding. */
+  readonly maxRetainBehindUs: number;
+  /** Recommended decoded VideoFrame ring capacity for this source (bounded to safe VRAM limits). */
+  readonly requiredRingFrames: number;
+};
 
 export type PictureCompositorDocument = {
   readonly root: string;
@@ -498,10 +609,20 @@ export type PictureCompositorDocument = {
   readonly evaluators: readonly string[];
   /** Highest temporal execution dependency across the compiled compositor DAG. */
   readonly temporal: PictureNodeTemporalMode;
+  /** Optional explicit working color space & surface precision (defaults to sRGB uint8). */
+  readonly workingSpace?: PictureWorkingSpace;
   /** True when any reachable node requires reading the destination backdrop (non-normal blendMode). */
   readonly usesBackdropBlend?: boolean;
   /** True when the compositor DAG can render directly to the swapchain canvas without an offscreen root surface blit. */
   readonly canRenderDirectToScreen?: boolean;
+  /** Pre-computed working color space per reachable node (eliminates runtime graph walks). */
+  readonly nodeColorSpaces?: Readonly<Record<string, "srgb" | "linear-srgb">>;
+  /** Pre-computed offscreen surface precision per reachable node (`"rgba8"` or `"rgba16f"`). */
+  readonly nodeSurfaceFormats?: Readonly<Record<string, HtmlPictureSurfacePrecision>>;
+  /** Sorted list of reachable node IDs with static fan-out > 1 (shared across multiple DAG consumers). */
+  readonly sharedNodes?: readonly string[];
+  /** Sparse per-video-source temporal support budgets driving Stage 3/4 WebCodecs ring sizing (omitted when empty). */
+  readonly videoTemporalBudgets?: Readonly<Record<string, PictureVideoTemporalBudget>>;
   /** Deterministic content-addressed structural signatures per reachable node (for subtree caching & checkpoints). */
   readonly subtreeSignatures?: Readonly<Record<string, string>>;
 };
@@ -661,6 +782,47 @@ export function assertHtmlPictureAnimatedParams(
     if (track.control !== undefined && (typeof track.control !== "string" || track.control.length === 0)) {
       throw new Error(`${label}.${name}.control must be a non-empty string.`);
     }
+    if (track.sourceType !== undefined && track.sourceType !== "vec2" && track.sourceType !== "vec3") {
+      throw new Error(`${label}.${name}.sourceType must be vec2 or vec3.`);
+    }
+    if (track.component !== undefined && track.component !== 0 && track.component !== 1 && track.component !== 2) {
+      throw new Error(`${label}.${name}.component must be 0, 1, or 2.`);
+    }
+    const checkScaleOrOffset = (field: "scale" | "offset", val: unknown): void => {
+      if (val === undefined) return;
+      if (typeof val === "number") {
+        if (!Number.isFinite(val)) throw new Error(`${label}.${name}.${field} must be finite.`);
+        return;
+      }
+      if (!Array.isArray(val) || (val.length !== 2 && val.length !== 3) || !val.every((n: unknown) => typeof n === "number" && Number.isFinite(n))) {
+        throw new Error(`${label}.${name}.${field} must be a finite number or vec2/vec3.`);
+      }
+    };
+    checkScaleOrOffset("scale", track.scale);
+    checkScaleOrOffset("offset", track.offset);
+    if (track.min !== undefined && (typeof track.min !== "number" || !Number.isFinite(track.min))) {
+      throw new Error(`${label}.${name}.min must be finite.`);
+    }
+    if (track.max !== undefined && (typeof track.max !== "number" || !Number.isFinite(track.max))) {
+      throw new Error(`${label}.${name}.max must be finite.`);
+    }
+    if (track.min !== undefined && track.max !== undefined && track.min > track.max) {
+      throw new Error(`${label}.${name}.min cannot exceed max.`);
+    }
+    if (track.project3d !== undefined) {
+      const p = track.project3d;
+      if (p === null || typeof p !== "object" || Array.isArray(p)
+        || !Array.isArray(p.point) || p.point.length !== 3 || !p.point.every((n: unknown) => typeof n === "number" && Number.isFinite(n))
+        || !Array.isArray(p.cameraShots)) {
+        throw new Error(`${label}.${name}.project3d is invalid.`);
+      }
+      if (track.type !== "vec2" && track.type !== "number") {
+        throw new Error(`${label}.${name}.project3d requires type vec2 or number.`);
+      }
+      assertHtmlPictureAnimatedParams(p.animatedParams, `${label}.${name}.project3d.animatedParams`);
+      continue;
+    }
+    const kfType = track.sourceType ?? track.type;
     if (!Array.isArray(track.keyframes) || track.keyframes.length === 0) {
       throw new Error(`${label}.${name}.keyframes must be non-empty.`);
     }
@@ -668,20 +830,20 @@ export function assertHtmlPictureAnimatedParams(
       if (kf === null || typeof kf !== "object" || typeof kf.t !== "number" || !Number.isFinite(kf.t)) {
         throw new Error(`${label}.${name} keyframe time must be finite.`);
       }
-      if (track.type === "number") {
+      if (kfType === "number") {
         if (typeof kf.v !== "number" || !Number.isFinite(kf.v)) throw new Error(`${label}.${name} keyframe value must be finite.`);
-      } else if (track.type === "vec2" || track.type === "vec3") {
-        const len = track.type === "vec2" ? 2 : 3;
+      } else if (kfType === "vec2" || kfType === "vec3") {
+        const len = kfType === "vec2" ? 2 : 3;
         if (!Array.isArray(kf.v) || kf.v.length !== len || !kf.v.every((n: unknown) => typeof n === "number" && Number.isFinite(n))) {
-          throw new Error(`${label}.${name} keyframe value must be a finite ${track.type}.`);
+          throw new Error(`${label}.${name} keyframe value must be a finite ${kfType}.`);
         }
-      } else if (track.type === "color") {
+      } else if (kfType === "color") {
         if (typeof kf.v !== "string" || !/^#(?:[\da-f]{6}|[\da-f]{8})$/iu.test(kf.v)) {
           throw new Error(`${label}.${name} keyframe value must be a hex color.`);
         }
-      } else if (track.type === "boolean") {
+      } else if (kfType === "boolean") {
         if (typeof kf.v !== "boolean") throw new Error(`${label}.${name} keyframe value must be boolean.`);
-      } else if (track.type === "path") {
+      } else if (kfType === "path") {
         assertHtmlPicturePath(kf.v, `${label}.${name} keyframe value`);
       } else if (typeof kf.v !== "string") {
         throw new Error(`${label}.${name} keyframe value must be string.`);
@@ -694,7 +856,7 @@ export function assertHtmlPictureAnimatedParams(
           throw new Error(`${label}.${name} keyframe cubicBezier easing is invalid.`);
         }
       }
-      const isSpatial = track.type === "vec2" || track.type === "vec3";
+      const isSpatial = kfType === "vec2" || kfType === "vec3";
       if (kf.rv !== undefined && (!isSpatial || kf.rv !== true)) {
         throw new Error(`${label}.${name} keyframe roving flag is only supported on vec2/vec3 tracks.`);
       }
@@ -702,9 +864,9 @@ export function assertHtmlPictureAnimatedParams(
         const tan = kf[tangentKey];
         if (tan === undefined) continue;
         if (!isSpatial) throw new Error(`${label}.${name} keyframe spatial tangent is only supported on vec2/vec3 tracks.`);
-        const expectedLen = track.type === "vec2" ? 2 : 3;
+        const expectedLen = kfType === "vec2" ? 2 : 3;
         if (!Array.isArray(tan) || tan.length !== expectedLen || !tan.every((n: unknown) => typeof n === "number" && Number.isFinite(n))) {
-          throw new Error(`${label}.${name} keyframe ${tangentKey} must be a finite ${track.type}.`);
+          throw new Error(`${label}.${name} keyframe ${tangentKey} must be a finite ${kfType}.`);
         }
       }
     }
@@ -748,12 +910,13 @@ export function assertHtmlPictureSpatialProgram(value: HtmlPictureSpatialProgram
     throw new Error("Picture spatial program must be an object.");
   }
   if (value.state !== undefined) assertHtmlPictureSpatialEvaluation(value.state);
+  if (value.builtinEvaluator !== undefined) assertPictureBuiltinEvaluatorId(value.builtinEvaluator, "Picture spatial builtinEvaluator");
   if (value.evaluate !== undefined && (typeof value.evaluate !== "string" || value.evaluate.trim().length === 0)) {
     throw new Error("Picture spatial evaluator must be a non-empty string.");
   }
   assertHtmlPictureAnimatedParams(value.animatedParams, "Picture spatial animatedParams");
-  if (value.state === undefined && value.evaluate === undefined) {
-    throw new Error("Picture spatial program requires state or evaluate.");
+  if (value.state === undefined && value.evaluate === undefined && value.builtinEvaluator === undefined) {
+    throw new Error("Picture spatial program requires state, builtinEvaluator, or evaluate.");
   }
 }
 
@@ -810,6 +973,18 @@ export function assertHtmlPictureTemporalProgram(value: HtmlPictureTemporalProgr
   }
   if (typeof value.shutter !== "number" || !Number.isFinite(value.shutter) || value.shutter <= 0 || value.shutter > 60) {
     throw new Error("Picture temporal shutter must be a finite number in (0, 60].");
+  }
+  if (value.shutterRatio !== undefined) {
+    if (!Number.isSafeInteger(value.shutterRatio.numerator) || value.shutterRatio.numerator <= 0
+      || !Number.isSafeInteger(value.shutterRatio.denominator) || value.shutterRatio.denominator <= 0) {
+      throw new Error("Picture temporal shutterRatio must be a positive rational.");
+    }
+  }
+  if (value.semantics !== undefined && value.semantics !== "shutter" && value.semantics !== "echo") {
+    throw new Error("Picture temporal semantics must be 'shutter' or 'echo'.");
+  }
+  if (value.semantics === "shutter" && value.shutter > 1) {
+    throw new Error("Physical shutter temporal program requires shutter in (0, 1].");
   }
   if (value.anchor !== undefined && !["centered", "trailing", "leading"].includes(value.anchor)) {
     throw new Error("Picture temporal anchor must be 'centered', 'trailing', or 'leading'.");
@@ -933,10 +1108,126 @@ export function assertHtmlPictureDissolveProgram(value: HtmlPictureDissolveProgr
   if (value.easing !== undefined && !["linear", "ease-in", "ease-out", "ease-in-out"].includes(value.easing)) {
     throw new Error(`${label}.easing is invalid.`);
   }
-  if (typeof value.durationSeconds !== "number" || !Number.isFinite(value.durationSeconds) || value.durationSeconds <= 0) {
-    throw new Error(`${label}.durationSeconds must be finite and positive.`);
+  const hasExplicitProgress = value.progress !== undefined || value.progressParam !== undefined;
+  if (value.durationSeconds !== undefined) {
+    if (typeof value.durationSeconds !== "number" || !Number.isFinite(value.durationSeconds) || value.durationSeconds <= 0) {
+      throw new Error(`${label}.durationSeconds must be finite and positive.`);
+    }
+  } else if (!hasExplicitProgress) {
+    throw new Error(`${label} requires durationSeconds, progress, or progressParam.`);
+  }
+  if (value.progress !== undefined && (typeof value.progress !== "number" || !Number.isFinite(value.progress) || value.progress < 0 || value.progress > 1)) {
+    throw new Error(`${label}.progress must be finite in [0, 1].`);
+  }
+  if (value.progressParam !== undefined && (typeof value.progressParam !== "string" || value.progressParam.length === 0)) {
+    throw new Error(`${label}.progressParam must be a non-empty string.`);
   }
   if (value.progressControl !== undefined && (typeof value.progressControl !== "string" || value.progressControl.length === 0)) {
     throw new Error(`${label}.progressControl must be a non-empty string.`);
   }
+  assertHtmlPictureAnimatedParams(value.animatedParams, `${label}.animatedParams`);
 }
+
+export function assertHtmlPictureSpace3dProgram(value: HtmlPictureSpace3dProgram, label = "Picture space-3d"): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${label} must be an object.`);
+  }
+  if (!Array.isArray(value.surfaces)) {
+    throw new Error(`${label}.surfaces must be an array.`);
+  }
+  const seen = new Set<string>();
+  for (let i = 0; i < value.surfaces.length; i += 1) {
+    const surface = value.surfaces[i];
+    if (surface === null || typeof surface !== "object" || Array.isArray(surface)) {
+      throw new Error(`${label}.surfaces[${i}] must be an object.`);
+    }
+    if (typeof surface.id !== "string" || surface.id.length === 0) {
+      throw new Error(`${label}.surfaces[${i}].id must be a non-empty string.`);
+    }
+    if (seen.has(surface.id)) {
+      throw new Error(`${label}.surfaces contains duplicate id ${surface.id}.`);
+    }
+    seen.add(surface.id);
+    if (surface.blendMode !== undefined && !(htmlPictureBlendModes as readonly string[]).includes(surface.blendMode)) {
+      throw new Error(`${label}.surfaces[${i}].blendMode is invalid.`);
+    }
+    if (surface.backfaceVisible !== undefined && typeof surface.backfaceVisible !== "boolean") {
+      throw new Error(`${label}.surfaces[${i}].backfaceVisible must be boolean.`);
+    }
+  }
+  if (value.builtinEvaluator !== undefined) {
+    assertPictureBuiltinEvaluatorId(value.builtinEvaluator, `${label}.builtinEvaluator`);
+  }
+  if (value.evaluate !== undefined && (typeof value.evaluate !== "string" || value.evaluate.trim().length === 0)) {
+    throw new Error(`${label}.evaluate must be a non-empty script.`);
+  }
+  if (value.builtinEvaluator === undefined && value.evaluate === undefined) {
+    throw new Error(`${label} requires builtinEvaluator or evaluate.`);
+  }
+  assertHtmlPictureAnimatedParams(value.animatedParams, `${label}.animatedParams`);
+}
+
+/**
+ * Single-frame non-destructive IR node override applied via shallow prototype layering
+ * (`Object.create(installed.nodes)`) without altering graph topology, surface formats,
+ * or video/image decode sources.
+ */
+export type PictureNodeOverride =
+  | {
+    readonly node: string;
+    readonly kind: "remap";
+    readonly matrix?: readonly number[];
+    readonly opacity?: number;
+  }
+  | {
+    readonly node: string;
+    readonly kind: "crop";
+    readonly rect: HtmlPictureRect;
+  }
+  | {
+    readonly node: string;
+    readonly kind: "spatial";
+    readonly transform?: readonly number[];
+    readonly opacity?: number;
+    readonly clip?: "reference";
+    readonly clipRadius?: number;
+  }
+  | {
+    readonly node: string;
+    readonly kind: "box";
+    readonly opacity?: number;
+    readonly blendMode?: HtmlPictureBlendMode;
+  }
+  | {
+    readonly node: string;
+    readonly kind: "rgb-transfer";
+    readonly linear?: HtmlLinearRgbTransfer | null;
+    readonly correction?: HtmlRgbCorrection | null;
+    readonly detail?: HtmlPictureDetail | null;
+    readonly lutAmount?: number;
+  }
+  | {
+    readonly node: string;
+    readonly kind: "blur";
+    readonly radius: number;
+  }
+  | {
+    readonly node: string;
+    readonly kind: "border";
+    readonly color?: readonly [number, number, number];
+    readonly width?: number;
+  }
+  | {
+    readonly node: string;
+    readonly kind: "shadow";
+    readonly color?: readonly [number, number, number];
+    readonly opacity?: number;
+    readonly offset?: readonly [number, number];
+    readonly blur?: number;
+    readonly outset?: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number };
+  }
+  | {
+    readonly node: string;
+    readonly kind: "shader";
+    readonly uniforms?: Readonly<Record<string, HtmlPictureUniformValue>>;
+  };

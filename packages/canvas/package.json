@@ -16,6 +16,11 @@
       "types": "./dist/node.d.ts",
       "import": "./dist/node.js"
     },
+    "./board": {
+      "hypit-source": "./src/board/mod.ts",
+      "types": "./dist/board/mod.d.ts",
+      "import": "./dist/board/mod.js"
+    },
     "./session": {
       "hypit-source": "./src/session/host.ts",
       "types": "./dist/session/host.d.ts",

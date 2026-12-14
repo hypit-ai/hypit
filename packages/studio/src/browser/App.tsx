@@ -15,6 +15,9 @@ import { ProjectWorkspace } from "./ProjectWorkspace.js";
 import { SettingsPage } from "./SettingsPage.js";
 import { I18nProvider, useI18n } from "./shared/i18n.js";
 import { applyStudioTheme, type ResolvedStudioTheme } from "./shared/theme.js";
+import { startStudioRenderWorkerHost } from "./render-worker-host.js";
+import { useDisableBrowserZoom } from "./useDisableBrowserZoom.js";
+import { useForegroundActivityLease } from "./useForegroundActivityLease.js";
 
 type ParsedRoute =
   | { readonly kind: "home" }
@@ -49,6 +52,7 @@ function AppContent({
   onNavigate,
   onRefresh,
   onSetTheme,
+  onSetPrerender,
 }: {
   readonly app: ApplicationProjection | undefined;
   readonly loadError: string | undefined;
@@ -57,6 +61,7 @@ function AppContent({
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
+  readonly onSetPrerender: (enabled: boolean) => void;
 }) {
   const { t } = useI18n();
 
@@ -112,6 +117,7 @@ function AppContent({
         onNavigate={onNavigate}
         onRefresh={onRefresh}
         onSetTheme={onSetTheme}
+        onSetPrerender={onSetPrerender}
       />
     );
   }
@@ -128,6 +134,8 @@ function AppContent({
 }
 
 export function App() {
+  useDisableBrowserZoom();
+  useForegroundActivityLease();
   const [pathname, setPathname] = useState(() => location.pathname);
   const [app, setApp] = useState<ApplicationProjection>();
   const [loadError, setLoadError] = useState<string>();
@@ -159,7 +167,12 @@ export function App() {
 
   useEffect(() => {
     if (!app) return;
-    return subscribeApplicationEvents(() => { void reload(); });
+    const unsub = subscribeApplicationEvents(() => { void reload(); });
+    const workerHost = startStudioRenderWorkerHost();
+    return () => {
+      unsub();
+      workerHost.dispose();
+    };
   }, [app !== undefined, reload]);
 
   useEffect(() => {
@@ -203,6 +216,11 @@ export function App() {
     void updateSettings({ locale: nextLocale }).catch(() => reload());
   }, [reload]);
 
+  const setPrerender = useCallback((enabled: boolean) => {
+    setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, prerender: enabled } } : prev);
+    void updateSettings({ prerender: enabled }).catch(() => reload());
+  }, [reload]);
+
   return (
     <I18nProvider preference={localePreference} onPreferenceChange={setLocale}>
       <AppContent
@@ -213,6 +231,7 @@ export function App() {
         onNavigate={navigate}
         onRefresh={reload}
         onSetTheme={setTheme}
+        onSetPrerender={setPrerender}
       />
     </I18nProvider>
   );

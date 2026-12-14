@@ -26,6 +26,7 @@ export type MediaAudioPeaks = {
 };
 
 export const mediaPreviewSampleRate = 48_000;
+export const filmstripSamplesPerBlock = 8;
 export const waveformPeaksPerBlock = 512;
 export const picturePreviewRates = [2, 4, 8, 16, 32, 64] as const;
 export type PicturePreviewRate = typeof picturePreviewRates[number];
@@ -47,7 +48,7 @@ export function isWaveformPreviewResolution(value: unknown): value is number {
 /** Source-clock samples for reusable Media previews. Blocks start at zero at every waveform resolution. */
 export type MediaSourcePreviewRequest = { readonly kind: "media.source-preview" } & (
   | { readonly preset: "filmstrip"; readonly positions: readonly ExactTemporalValue[]; readonly samplesPerSecond?: PicturePreviewRate }
-  | { readonly preset: "waveform"; readonly samplesPerPeak: number; readonly blocks: readonly number[] }
+  | { readonly preset: "waveform"; readonly samplesPerPeak: number; readonly blocks: readonly number[]; readonly audioStream?: number }
 );
 
 export type MediaSourcePreviewBlock = {

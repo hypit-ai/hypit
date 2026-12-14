@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { applySettingsPatch, readAgentModelPreferences } from "../settings.js";
 import { parseLocalePreference, parseProjectManifest } from "@hypit/project";
 import { projectManifestFile, readNodeProjectManifest } from "@hypit/project/node";
 import { defaultApplicationPort } from "../host.js";
@@ -89,15 +90,19 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     ? raw.theme
     : defaults.theme;
   const locale = parseLocalePreference(raw?.locale) ?? defaults.locale;
+  const prerender = typeof raw?.prerender === "boolean" ? raw.prerender : defaults.prerender;
   const registryUrl = typeof raw?.registryUrl === "string" && raw.registryUrl.trim().length > 0
     ? raw.registryUrl.trim()
     : undefined;
+  const defaultModels = readAgentModelPreferences(raw?.defaultModels);
   return {
     defaultProjectsDir: dir,
     preferredPort: port,
     theme,
     locale,
+    prerender,
     ...(registryUrl === undefined ? {} : { registryUrl }),
+    ...(Object.keys(defaultModels).length > 0 ? { defaultModels } : {}),
   };
 }
 
@@ -129,6 +134,7 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
     preferredPort: options.preferredPort ?? defaultApplicationPort,
     theme: "system",
     locale: "system",
+    prerender: true,
   };
 
   const rawSettings = readJsonSync<SettingsFile>(settingsPath);
@@ -183,10 +189,10 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
     } satisfies ProjectsFile);
   }
 
-  async function saveSettings(): Promise<void> {
+  async function saveSettings(settings: ApplicationSettings): Promise<void> {
     await writeJsonAtomic(settingsPath, {
       format: settingsFormat,
-      settings: currentSettings,
+      settings,
     } satisfies SettingsFile);
   }
 
@@ -217,12 +223,13 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
   }
 
   return {
-    settings: () => ({ ...currentSettings }),
+    settings: () => structuredClone(currentSettings),
     async updateSettings(patch) {
       return await enqueue(async () => {
-        currentSettings = normalizeSettings({ ...currentSettings, ...patch }, defaults);
-        await saveSettings();
-        return { ...currentSettings };
+        const next = normalizeSettings(applySettingsPatch(currentSettings, patch), defaults);
+        await saveSettings(next);
+        currentSettings = next;
+        return structuredClone(next);
       });
     },
     listProjects() {

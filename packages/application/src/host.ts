@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
+import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execution/model";
+import { applySettingsPatch, InvalidDefaultModel } from "./settings.js";
 import {
   createProjectManifest,
   defaultProjectWorkspaceMode,
@@ -19,16 +21,17 @@ import type {
   AgentHandoffEntry,
   AgentHandoffInput,
   AgentHandoffStatus,
+  AgentModelCatalog,
+  AgentModelOption,
+  AgentModelPreferences,
   ApplicationAccountAvatar,
   ApplicationAccountController,
   ApplicationAccountPendingLogin,
   ApplicationAccountProjection,
-  ApplicationByokOverride,
-  ApplicationByokStore,
-  ApplicationByokUpsertInput,
   ApplicationCapabilities,
   ApplicationEvent,
   ApplicationEventListener,
+  ApplicationExecutionDefaults,
   ApplicationProductProvider,
   ApplicationProductSession,
   ApplicationProductSessionHandle,
@@ -39,8 +42,10 @@ import type {
   ApplicationProjectProvider,
   ApplicationProjection,
   ApplicationSettings,
+  ApplicationSettingsPatch,
   ApplicationStateStore,
   CreateApplicationProjectInput,
+  EffectiveDefaultModel,
   IdentifiedApplicationProject,
   ListedApplicationProject,
   PersistedApplicationProject,
@@ -53,6 +58,7 @@ type ProjectEntry = {
   readonly id: ApplicationProjectId;
   readonly key: string;
   readonly host: ProjectHost;
+  readonly unsubscribe: () => void;
   readonly leases: Set<ApplicationProjectLeaseHandle>;
   readonly sessions: Set<ApplicationProductSessionHandle>;
 };
@@ -95,8 +101,11 @@ export type OpenApplicationHostOptions = {
   readonly closeRuntime?: boolean;
   readonly jobs?: ApplicationJobTracker;
   readonly state?: ApplicationStateStore;
+  /** Fallback local model options when no live Execution Environment is connected. */
+  readonly agentModelOptions?: () => Promise<readonly AgentModelOption[]>;
+  /** Fallback local model catalog (active options + official defaults) when no Execution Environment is connected. */
+  readonly agentModelCatalog?: () => Promise<AgentModelCatalog>;
   readonly account?: ApplicationAccountController;
-  readonly byok?: ApplicationByokStore;
   readonly capabilities?: ApplicationCapabilities;
   /** Optional lazy initializer invoked before launching a Product Session over a canonical document. */
   readonly ensureDocument?: (project: ProjectHost, product: string, document: string) => Promise<void>;
@@ -157,6 +166,7 @@ function createMemoryStateStore(): ApplicationStateStore {
     preferredPort: defaultApplicationPort,
     theme: "system",
     locale: "system",
+    prerender: true,
   };
   const projects = new Map<string, PersistedApplicationProject>();
   const names = new Map<string, string>();
@@ -178,11 +188,11 @@ function createMemoryStateStore(): ApplicationStateStore {
   }
 
   return {
-    settings: () => ({ ...currentSettings }),
+    settings: () => structuredClone(currentSettings),
     async updateSettings(patch) {
       const nextLocale = patch.locale === undefined ? currentSettings.locale : (parseLocalePreference(patch.locale) ?? currentSettings.locale);
-      currentSettings = { ...currentSettings, ...patch, locale: nextLocale };
-      return { ...currentSettings };
+      currentSettings = applySettingsPatch(currentSettings, { ...patch, locale: nextLocale });
+      return structuredClone(currentSettings);
     },
     listProjects: () => [...projects.values()].map(listed),
     projectById: (id) => {
@@ -278,39 +288,6 @@ function semanticSessionKey(
     : `surface:${surfaceId}\u0000${projectId}\u0000${product}\u0000${document}`;
 }
 
-function createMemoryByokStore(): ApplicationByokStore {
-  const rules = new Map<string, ApplicationByokOverride>();
-  return {
-    list: () => [...rules.values()],
-    async upsert(input) {
-      const label = input.label.trim();
-      if (label.length === 0) throw new Error("BYOK rule label must be non-empty.");
-      const id = input.id?.trim() || `byok-${randomUUID().slice(0, 8)}`;
-      const prev = rules.get(id);
-      const hasApiKey = input.clearApiKey === true
-        ? false
-        : typeof input.apiKey === "string" && input.apiKey.trim().length > 0
-          ? true
-          : (prev?.hasApiKey ?? false);
-      const entry: ApplicationByokOverride = {
-        id,
-        label,
-        provider: input.provider,
-        baseUrl: input.baseUrl.trim(),
-        enabled: input.enabled ?? prev?.enabled ?? true,
-        models: input.models ?? prev?.models ?? [],
-        hasApiKey,
-        updatedAt: new Date().toISOString(),
-      };
-      rules.set(id, entry);
-      return entry;
-    },
-    async remove(id) {
-      rules.delete(id);
-    },
-  };
-}
-
 function createSignedOutAccountController(): ApplicationAccountController {
   const projection: ApplicationAccountProjection = {
     status: "signed-out",
@@ -341,8 +318,9 @@ export class ApplicationHost {
   readonly jobs: ApplicationJobTracker;
   readonly #projectProvider: ApplicationProjectProvider;
   readonly #state: ApplicationStateStore;
+  readonly #agentModelOptions: OpenApplicationHostOptions["agentModelOptions"];
+  readonly #agentModelCatalog: OpenApplicationHostOptions["agentModelCatalog"];
   readonly #account: ApplicationAccountController;
-  readonly #byok: ApplicationByokStore;
   readonly #capabilities: ApplicationCapabilities;
   readonly #ensureDocument: ((project: ProjectHost, product: string, document: string) => Promise<void>) | undefined;
   readonly #products = new Map<string, ApplicationProductProvider>();
@@ -369,8 +347,9 @@ export class ApplicationHost {
   constructor(options: OpenApplicationHostOptions) {
     this.#projectProvider = options.projects;
     this.#state = options.state ?? createMemoryStateStore();
+    this.#agentModelOptions = options.agentModelOptions;
+    this.#agentModelCatalog = options.agentModelCatalog;
     this.#account = options.account ?? createSignedOutAccountController();
-    this.#byok = options.byok ?? createMemoryByokStore();
     this.#capabilities = options.capabilities ?? { deployment: "local", localFilesystem: true };
     this.#ensureDocument = options.ensureDocument;
     this.execution = options.execution ?? openApplicationExecutionDirectory();
@@ -460,10 +439,101 @@ export class ApplicationHost {
     };
   }
 
-  async updateSettings(patch: Partial<ApplicationSettings>): Promise<ApplicationSettings> {
+  async #activeModelCatalog(signal?: AbortSignal): Promise<AgentModelCatalog> {
+    const live = await this.execution.catalog(signal);
+    if (live !== undefined) return live;
+    if (this.#agentModelCatalog !== undefined) return await this.#agentModelCatalog();
+    return { models: await this.#agentModelOptions?.() ?? [], officialDefaults: {} };
+  }
+
+  async agentModelOptions(signal?: AbortSignal): Promise<readonly AgentModelOption[]> {
     this.#assertOpen();
+    return (await this.#activeModelCatalog(signal)).models;
+  }
+
+  async executionDefaults(options?: {
+    readonly protocol?: CapabilityProtocolId;
+    readonly includeModels?: boolean;
+    readonly signal?: AbortSignal;
+  }): Promise<ApplicationExecutionDefaults> {
+    this.#assertOpen();
+    const protocolFilter = options?.protocol;
+    const savedAll = this.#state.settings().defaultModels ?? {};
+    const { models, officialDefaults: officialAll } = await this.#activeModelCatalog(options?.signal);
+
+    const protocols = new Set<CapabilityProtocolId>();
+    if (protocolFilter !== undefined) {
+      protocols.add(protocolFilter);
+    } else {
+      for (const key of Object.keys(savedAll)) if (isCapabilityProtocolId(key)) protocols.add(key);
+      for (const key of Object.keys(officialAll)) if (isCapabilityProtocolId(key)) protocols.add(key);
+      for (const model of models) if (isCapabilityProtocolId(model.protocol)) protocols.add(model.protocol);
+    }
+
+    const defaultModels: Partial<Record<CapabilityProtocolId, string>> = {};
+    const officialDefaults: Partial<Record<CapabilityProtocolId, string>> = {};
+    const effectiveDefaults: Partial<Record<CapabilityProtocolId, EffectiveDefaultModel>> = {};
+
+    for (const protocol of protocols) {
+      const saved = savedAll[protocol];
+      const official = officialAll[protocol];
+      if (saved !== undefined) defaultModels[protocol] = saved;
+      if (official !== undefined) officialDefaults[protocol] = official;
+
+      const activeForProtocol = models.filter(model => model.protocol === protocol);
+      const savedValid = saved !== undefined && (models.length === 0 || activeForProtocol.some(model => model.id === saved));
+      const officialValid = official !== undefined && (models.length === 0 || activeForProtocol.some(model => model.id === official));
+
+      if (savedValid) {
+        effectiveDefaults[protocol] = {
+          model: saved,
+          source: "preference",
+          saved,
+          ...(officialValid ? { official } : {}),
+        };
+      } else if (officialValid) {
+        effectiveDefaults[protocol] = {
+          model: official,
+          source: "official",
+          official,
+          ...(saved !== undefined ? { saved, invalidPreference: true } : {}),
+        };
+      } else {
+        effectiveDefaults[protocol] = {
+          source: "none",
+          ...(saved !== undefined ? { saved, invalidPreference: true } : {}),
+        };
+      }
+    }
+
+    return {
+      defaultModels,
+      officialDefaults,
+      effectiveDefaults,
+      ...(options?.includeModels ? {
+        models: protocolFilter === undefined ? models : models.filter(model => model.protocol === protocolFilter),
+      } : {}),
+    };
+  }
+
+  async updateSettings(patch: ApplicationSettingsPatch): Promise<ApplicationSettings> {
+    this.#assertOpen();
+    const updates = Object.entries(patch.defaultModels ?? {}).filter(([, id]) => id !== null);
+    if (updates.length) {
+      const options = await this.agentModelOptions();
+      if (options.length > 0 || this.#agentModelCatalog !== undefined || this.#agentModelOptions !== undefined) {
+        for (const [protocol, id] of updates) {
+          if (typeof id !== "string" || !options.some(model => model.protocol === protocol && model.id === id.trim())) {
+            throw new InvalidDefaultModel(`Choose an active model for ${protocol}. Received "${id}".`);
+          }
+        }
+      }
+    }
     const updated = await this.#state.updateSettings(patch);
-    this.#emit({ kind: "settings.changed", invalidated: ["application"] });
+    // Only shared settings affect the application projection and open workspaces.
+    if (Object.keys(patch).some(key => key !== "defaultModels")) {
+      this.#emit({ kind: "settings.changed", invalidated: ["application"] });
+    }
     return updated;
   }
 
@@ -692,10 +762,20 @@ export class ApplicationHost {
           await host.close();
           throw new Error("ApplicationHost closed while opening a Project Boundary.");
         }
+        const unsubscribe = host.subscribe((event) => {
+          if (event.kind === "feedback.changed") {
+            this.#emit({
+              kind: "project.feedback.changed",
+              project: persisted.id,
+              invalidated: ["application"],
+            });
+          }
+        });
         const entry: ProjectEntry = {
           id: persisted.id,
           key: identified.key,
           host,
+          unsubscribe,
           leases: new Set(),
           sessions: new Set(),
         };
@@ -769,6 +849,7 @@ export class ApplicationHost {
     if (entry.leases.size > 0 || entry.sessions.size > 0 || !this.#projects.has(entry.key)) return;
     this.#projects.delete(entry.key);
     this.#projectsById.delete(entry.id);
+    entry.unsubscribe();
     const closing = entry.host.close().finally(() => {
       if (this.#closingProjects.get(entry.key) === closing) this.#closingProjects.delete(entry.key);
     });
@@ -1095,6 +1176,20 @@ export class ApplicationHost {
     };
   }
 
+  /** Find an already-open Product Session for a registered Project (preferring the focused surface). */
+  activeProductSession<Session extends ApplicationProductSession = ApplicationProductSession>(
+    projectId: ApplicationProjectId,
+    product: string,
+  ): { readonly handle: ApplicationProductSessionHandle; readonly session: Session } | undefined {
+    let fallback: SessionEntry | undefined;
+    for (const entry of this.#sessions.values()) {
+      if (entry.project.id !== projectId || entry.product !== product) continue;
+      if (entry.focused) return { handle: entry.handle, session: entry.session as Session };
+      fallback ??= entry;
+    }
+    return fallback === undefined ? undefined : { handle: fallback.handle, session: fallback.session as Session };
+  }
+
   closeProduct(handle: ApplicationProductSessionHandle): Promise<void> {
     const entry = this.#sessions.get(handle);
     if (entry === undefined) return this.#closingSessions.get(handle) ?? Promise.resolve();
@@ -1165,11 +1260,11 @@ export class ApplicationHost {
       const time = (right.lastOpenedAt ?? "").localeCompare(left.lastOpenedAt ?? "");
       return time !== 0 ? time : left.name.localeCompare(right.name);
     });
+    const { defaultModels: _preferences, ...settings } = this.#state.settings();
     return {
       capabilities: this.#capabilities,
-      settings: this.#state.settings(),
+      settings,
       account: this.#account.observe(),
-      byok: this.#byok.list(),
       products: [...this.#products.values()].map((provider) => ({
         product: provider.product,
         routeSegment: productRouteSegment(provider),
@@ -1223,23 +1318,6 @@ export class ApplicationHost {
   async logoutAccount(): Promise<ApplicationAccountProjection> {
     this.#assertOpen();
     return await this.#account.logout();
-  }
-
-  listByokOverrides(): readonly ApplicationByokOverride[] {
-    return this.#byok.list();
-  }
-
-  async upsertByokOverride(input: ApplicationByokUpsertInput): Promise<ApplicationByokOverride> {
-    this.#assertOpen();
-    const updated = await this.#byok.upsert(input);
-    this.#emit({ kind: "byok.changed", invalidated: ["application"] });
-    return updated;
-  }
-
-  async removeByokOverride(id: string): Promise<void> {
-    this.#assertOpen();
-    await this.#byok.remove(id);
-    this.#emit({ kind: "byok.changed", invalidated: ["application"] });
   }
 
   async refreshExecution(signal?: AbortSignal) {

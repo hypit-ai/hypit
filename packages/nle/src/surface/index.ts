@@ -1,3 +1,5 @@
+export type * from "./parameter-description.js";
+export type { NleAnimationAuthoring, NleAnimationProperty } from "./animation-authoring.js";
 export type * from "./types.js";
 export type * from "./draft-types.js";
 export { evaluateShapePreservingCurve } from "./curve.js";
@@ -8,10 +10,13 @@ export {
   type NleEditingSurfaceOptions,
 } from "./surface.js";
 export {
+  collectNleLockableTrackIds,
   mergeNleTimelineItemObservations,
-  orderNleTimelineTracks,
+  orderNleTimelineRows,
   projectNleTimeline,
-  type NleOrderedTimelineTrack,
+  resolveEffectiveLockedTracks,
+  resolveNleItemAppearance,
+  type NleOrderedTimelineRow,
 } from "./projection.js";
 export {
   createNleAuthoringContribution,
@@ -19,12 +24,9 @@ export {
   nleAuthoringContributionKind,
   type NleAuthoringContribution,
   type NleAuthoringHost,
-  acceptsNleComponentMedia,
   createNleComponentAuthoringContext,
-  planNleComponentMediaEdit,
   type NleComponentAuthoring,
   type NleComponentAuthoringContext,
-  type NleComponentMediaInput,
   type NleOperatorParameterAuthoring,
   type NleProcessAuthoringContext,
   type NleProcessAddress,
@@ -53,7 +55,9 @@ export {
   createNleInspectorPresentationContribution,
   createNleInspectorPresentationHost,
   nleInspectorPresentationContributionKind,
+  type NleAnimatablePathDeclaration,
   type NleInspectorBusInputDeclaration,
+  type NleInspectorPictureInputDeclaration,
   type NleInspectorComponentPresentation,
   type NleInspectorOperatorPresentation,
   type NleInspectorTransitionPresentation,
@@ -62,4 +66,11 @@ export {
   type NleInspectorText,
 } from "./inspector.js";
 export type * from "./projection-types.js";
-export { nlePictureInspectorSections } from "./projection-types.js";
+export {
+  isTimelineBracketRowKind,
+  nleAudioInspectorSections,
+  nlePictureInspectorSections,
+  nlePictureProcessMaskSection,
+  nlePictureProcessMaskSectionPrefix,
+  timelineBracketCloseId,
+} from "./projection-types.js";

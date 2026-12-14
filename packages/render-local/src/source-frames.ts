@@ -1,27 +1,51 @@
-import { execFile, spawn, type ChildProcessByStdio } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { mkdir, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { extname, join } from "node:path";
-import { Readable } from "node:stream";
+import { mkdir, readdir, rename, stat, unlink } from "node:fs/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
-import { isRemuxableVideoContainer, type MediaResource } from "@hypit/media";
-import type { HtmlFrameSpan, HtmlProgram, HtmlVideoSource } from "@hypit/picture-program";
-import { indexLocalVideoFrames, localPictureDecodeFilters, localPictureDecoderInputArgs, localVideoFrameOrdinal, planLocalVideoFrameSeek, type LocalVideoFrameIndex } from "./media/index.js";
-import { SourceFrameStore } from "./source-frame-store.js";
-import type { DecodedSourceFrame, SourceFrameWindow } from "./source-frame-store.js";
+import {
+  isIsoBmffVideoContainer,
+  isRemuxableVideoContainer,
+  pictureRequiresHostDecode,
+  type MediaResource,
+  type VideoPackedAlpha,
+  type VideoPictureInterpretation,
+} from "@hypit/media";
+import type { ProjectMediaRemuxResult } from "@hypit/media/asset/service";
+import { buildLocalH264EncoderArgs, probeLocalVideoEncoder } from "./hardware.js";
+import {
+  indexLocalVideoFrames,
+  localPictureDecodeFilters,
+  localPictureDecoderInputArgs,
+  localPictureProxyFilters,
+  type LocalVideoFrameIndex,
+} from "./media/index.js";
 import type { HtmlSourceFrameIndexReader } from "./types.js";
 
-const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const preferredSourceFramesPng = 15;
-const preferredSourceFramesRgba = 45;
-const preferredOutputSearch = 96;
 const maximumCachedVideos = 16;
 const maximumCachedTimestamps = 1_000_000;
+const maximumCachedStreamProbes = 256;
+const DEFAULT_REMUX_CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 
-function assert(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(message);
-}
+const WEBCODECS_MP4_CODECS = new Set(["h264", "hevc", "vp9", "av1"]);
+const WEBCODECS_8BIT_PIX_FMTS = new Set(["yuv420p", "yuvj420p", "nv12"]);
+
+const execFileAsync = promisify(execFile);
+
+type VideoStreamProbeInfo = {
+  readonly codec?: string;
+  readonly pixFmt?: string;
+};
+
+const streamProbeCache = new Map<string, VideoStreamProbeInfo>();
+const inFlightTierAPreparations = new Map<string, Promise<TierAVideoPrepared | undefined>>();
+
+export type TierAVideoPrepared = {
+  readonly path: string;
+  readonly origin: "remux" | "transcode";
+  readonly interpretation?: VideoPictureInterpretation;
+  readonly packedAlpha?: VideoPackedAlpha;
+};
 
 export async function localVideoSourceVersion(address: string): Promise<string | undefined> {
   const file = await stat(address, { bigint: true }).catch(() => undefined);
@@ -57,166 +81,56 @@ export function createHtmlSourceFrameIndexReader(): HtmlSourceFrameIndexReader {
   };
 }
 
-type PreparedDecoder = {
-  readonly id: string;
-  readonly source: HtmlVideoSource;
-  readonly path: string;
-  readonly metadata: LocalVideoFrameIndex;
-};
-
-type PreparedSource = {
-  readonly decoder: PreparedDecoder;
-  readonly outputOrdinals: ReadonlyMap<number, number>;
-};
-
-class PngFrameParser {
-  readonly #chunks: Buffer[] = [];
-  #totalLength = 0;
-
-  #byteAt(offset: number): number {
-    let remaining = offset;
-    for (const chunk of this.#chunks) {
-      if (remaining < chunk.length) return chunk[remaining]!;
-      remaining -= chunk.length;
+async function probeVideoStreamInfo(input: {
+  readonly sourcePath: string;
+  readonly streamIndex: number;
+  readonly sourceVersion?: string;
+  readonly ffprobePath: string;
+  readonly signal?: AbortSignal;
+}): Promise<VideoStreamProbeInfo> {
+  const cacheKey = input.sourceVersion === undefined
+    ? undefined
+    : `${input.ffprobePath}\u0000${input.sourceVersion}\u0000${input.streamIndex}`;
+  if (cacheKey !== undefined) {
+    const hit = streamProbeCache.get(cacheKey);
+    if (hit !== undefined) {
+      streamProbeCache.delete(cacheKey);
+      streamProbeCache.set(cacheKey, hit);
+      return hit;
     }
-    return 0;
   }
-
-  #readUInt32BE(offset: number): number {
-    return ((this.#byteAt(offset) << 24) | (this.#byteAt(offset + 1) << 16)
-      | (this.#byteAt(offset + 2) << 8) | this.#byteAt(offset + 3)) >>> 0;
-  }
-
-  #matchesBytes(offset: number, expected: Uint8Array): boolean {
-    for (let i = 0; i < expected.length; i += 1) {
-      if (this.#byteAt(offset + i) !== expected[i]) return false;
-    }
-    return true;
-  }
-
-  #consume(count: number): Buffer {
-    const out = Buffer.allocUnsafe(count);
-    let written = 0;
-    while (written < count && this.#chunks.length > 0) {
-      const head = this.#chunks[0]!;
-      const take = Math.min(head.length, count - written);
-      head.copy(out, written, 0, take);
-      written += take;
-      if (take === head.length) this.#chunks.shift();
-      else this.#chunks[0] = head.subarray(take);
-    }
-    this.#totalLength -= count;
-    return out;
-  }
-
-  push(chunk: Uint8Array): Buffer[] {
-    if (chunk.byteLength > 0) {
-      this.#chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
-      this.#totalLength += chunk.byteLength;
-    }
-    const frames: Buffer[] = [];
-    while (this.#totalLength >= pngSignature.length) {
-      assert(this.#matchesBytes(0, pngSignature),
-        "Prepared Source decoder emitted invalid PNG data.");
-      let cursor = pngSignature.length;
-      let complete = false;
-      while (this.#totalLength - cursor >= 12) {
-        const length = this.#readUInt32BE(cursor);
-        const end = cursor + 12 + length;
-        if (this.#totalLength < end) break;
-        const isEnd = this.#byteAt(cursor + 4) === 0x49 && this.#byteAt(cursor + 5) === 0x45
-          && this.#byteAt(cursor + 6) === 0x4e && this.#byteAt(cursor + 7) === 0x44;
-        cursor = end;
-        if (!isEnd) continue;
-        frames.push(this.#consume(cursor));
-        complete = true;
-        break;
+  try {
+    const { stdout } = await execFileAsync(input.ffprobePath, [
+      "-v", "error",
+      "-select_streams", String(input.streamIndex),
+      "-show_entries", "stream=codec_name,pix_fmt",
+      "-of", "json",
+      input.sourcePath,
+    ], {
+      timeout: 15_000,
+      windowsHide: true,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    });
+    const parsed = JSON.parse(stdout) as { readonly streams?: readonly { readonly codec_name?: unknown; readonly pix_fmt?: unknown }[] };
+    const stream = parsed.streams?.[0];
+    const info: VideoStreamProbeInfo = {
+      ...(typeof stream?.codec_name === "string" && stream.codec_name.length > 0 ? { codec: stream.codec_name.toLowerCase() } : {}),
+      ...(typeof stream?.pix_fmt === "string" && stream.pix_fmt.length > 0 ? { pixFmt: stream.pix_fmt.toLowerCase() } : {}),
+    };
+    if (cacheKey !== undefined) {
+      streamProbeCache.set(cacheKey, info);
+      while (streamProbeCache.size > maximumCachedStreamProbes) {
+        const oldest = streamProbeCache.keys().next().value;
+        if (oldest === undefined) break;
+        streamProbeCache.delete(oldest);
       }
-      if (!complete) break;
     }
-    return frames;
-  }
-
-  finish(): void {
-    assert(this.#totalLength === 0, "Prepared Source decoder ended inside a PNG frame.");
+    return info;
+  } catch (error) {
+    if (input.signal?.aborted) throw error;
+    return {};
   }
 }
-
-class RawRgbaFrameParser {
-  readonly #frameBytes: number;
-  readonly #chunks: Buffer[] = [];
-  #totalLength = 0;
-
-  constructor(frameBytes: number) {
-    assert(Number.isSafeInteger(frameBytes) && frameBytes > 0, "Raw RGBA frame byte size must be positive.");
-    this.#frameBytes = frameBytes;
-  }
-
-  #consume(count: number): Buffer {
-    if (this.#chunks.length > 0 && this.#chunks[0]!.length === count) {
-      this.#totalLength -= count;
-      return this.#chunks.shift()!;
-    }
-    const out = Buffer.allocUnsafe(count);
-    let written = 0;
-    while (written < count && this.#chunks.length > 0) {
-      const head = this.#chunks[0]!;
-      const take = Math.min(head.length, count - written);
-      head.copy(out, written, 0, take);
-      written += take;
-      if (take === head.length) this.#chunks.shift();
-      else this.#chunks[0] = head.subarray(take);
-    }
-    this.#totalLength -= count;
-    return out;
-  }
-
-  push(chunk: Uint8Array): Buffer[] {
-    if (chunk.byteLength > 0) {
-      this.#chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
-      this.#totalLength += chunk.byteLength;
-    }
-    const frames: Buffer[] = [];
-    while (this.#totalLength >= this.#frameBytes) {
-      frames.push(this.#consume(this.#frameBytes));
-    }
-    return frames;
-  }
-
-  finish(): void {
-    assert(this.#totalLength === 0, "Prepared raw RGBA decoder ended inside a frame.");
-  }
-}
-
-function decodedDimensions(source: HtmlVideoSource): { readonly width: number; readonly height: number } {
-  const { codedWidth, codedHeight } = source.interpretation;
-  return source.interpretation.rotationDegrees === 90 || source.interpretation.rotationDegrees === 270
-    ? { width: codedHeight, height: codedWidth }
-    : { width: codedWidth, height: codedHeight };
-}
-
-function selected(selection: readonly HtmlFrameSpan[], frame: number): boolean {
-  return selection.some((span) => frame >= span.startFrame && frame < span.endFrameExclusive);
-}
-
-function decodeFilters(source: HtmlVideoSource, format: "png" | "rgba"): string {
-  const picture = source.interpretation.picture;
-  const rotation = source.interpretation.rotationDegrees === 0 ? ""
-    : source.interpretation.rotationDegrees === 90 ? "transpose=clock,"
-      : source.interpretation.rotationDegrees === 180 ? "hflip,vflip,"
-        : "transpose=cclock,";
-  return rotation + localPictureDecodeFilters(
-    picture,
-    undefined,
-    format === "rgba" ? "rgba" : undefined,
-    { alphaOutput: format === "png" ? "straight" : "preserve" },
-  ).join(",");
-}
-
-const execFileAsync = promisify(execFile);
-
-const DEFAULT_REMUX_CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
-const inFlightRemuxes = new Map<string, Promise<string | undefined>>();
 
 async function enforceRemuxCacheQuota(cacheDir: string, maxBytes = DEFAULT_REMUX_CACHE_MAX_BYTES): Promise<void> {
   try {
@@ -244,12 +158,39 @@ async function enforceRemuxCacheQuota(cacheDir: string, maxBytes = DEFAULT_REMUX
   }
 }
 
+function normalizedDisplayExtent(interpretation: VideoPictureInterpretation): { readonly width: number; readonly height: number } {
+  const sar = interpretation.sampleAspectRatio;
+  const sarRatio = sar.numerator > 0 && sar.denominator > 0 ? sar.numerator / sar.denominator : 1;
+  const rotated = interpretation.rotationDegrees === 90 || interpretation.rotationDegrees === 270;
+  const rawW = rotated ? interpretation.codedHeight : interpretation.codedWidth * sarRatio;
+  const rawH = rotated ? interpretation.codedWidth * sarRatio : interpretation.codedHeight;
+  const even = (value: number) => Math.max(2, Math.round(value / 2) * 2);
+  return { width: even(rawW), height: even(rawH) };
+}
+
+function normalizedTierAInterpretation(
+  extent: { readonly width: number; readonly height: number },
+  alphaMode: VideoPictureInterpretation["picture"]["alphaMode"],
+): VideoPictureInterpretation {
+  return {
+    codedWidth: extent.width,
+    codedHeight: extent.height,
+    sampleAspectRatio: { numerator: 1, denominator: 1 },
+    rotationDegrees: 0,
+    picture: {
+      colorPrimaries: "bt709",
+      colorTransfer: "bt709",
+      colorMatrix: "bt709",
+      colorRange: "limited",
+      bitDepth: 8,
+      alphaMode,
+    },
+  };
+}
+
 /**
- * Tier B lossless container remux: when a source video is in a non-MP4 container (e.g. MKV/TS/FLV)
- * carrying a WebCodecs-compatible H.264/HEVC stream, remux `-c:v copy` into a faststart MP4 in ~30ms
- * so Chromium can decode it zero-copy via Tier A WebCodecs instead of falling back to Tier C RGBA.
- * When `cacheDir` is provided (ApplicationHost / LocalRenderRuntime), results are shared across
- * preview, segment cache, and export (including component-private videos) with LRU eviction.
+ * Tier B lossless container remux: when a source video is in a non-MP4 container (e.g. MKV/TS/FLV/WebM)
+ * carrying a WebCodecs-compatible stream, remux `-c:v copy` into a faststart MP4 in ~30ms.
  */
 export async function maybeRemuxVideoSourceToMp4(input: {
   readonly sourcePath: string;
@@ -272,12 +213,12 @@ export async function maybeRemuxVideoSourceToMp4(input: {
       if (existing !== undefined && existing.isFile() && existing.size > 0) {
         return finalPath;
       }
-      const pending = inFlightRemuxes.get(finalPath);
-      if (pending !== undefined) return await pending;
+      const pending = inFlightTierAPreparations.get(finalPath);
+      if (pending !== undefined) return (await pending)?.path;
     }
   }
 
-  const runRemux = async (): Promise<string | undefined> => {
+  const runRemux = async (): Promise<TierAVideoPrepared | undefined> => {
     const targetDir = finalPath === input.destinationPath ? undefined : input.cacheDir!;
     if (targetDir !== undefined) await mkdir(targetDir, { recursive: true });
     const tempPath = targetDir === undefined
@@ -300,7 +241,12 @@ export async function maybeRemuxVideoSourceToMp4(input: {
         await rename(tempPath, finalPath);
         void enforceRemuxCacheQuota(targetDir!);
       }
-      return finalPath;
+      const info = await stat(finalPath).catch(() => undefined);
+      if (info === undefined || !info.isFile() || info.size <= 0) {
+        await unlink(finalPath).catch(() => undefined);
+        return undefined;
+      }
+      return { path: finalPath, origin: "remux" };
     } catch {
       await unlink(tempPath).catch(() => undefined);
       return undefined;
@@ -309,571 +255,274 @@ export async function maybeRemuxVideoSourceToMp4(input: {
 
   if (finalPath !== input.destinationPath) {
     const task = runRemux().finally(() => {
-      if (inFlightRemuxes.get(finalPath) === task) inFlightRemuxes.delete(finalPath);
+      if (inFlightTierAPreparations.get(finalPath) === task) inFlightTierAPreparations.delete(finalPath);
     });
-    inFlightRemuxes.set(finalPath, task);
-    return await task;
+    inFlightTierAPreparations.set(finalPath, task);
+    return (await task)?.path;
   }
-  return await runRemux();
+  return (await runRemux())?.path;
 }
 
-/** Resolve one cached lossless faststart MP4 remux for ProjectAssetService renditions. */
+/**
+ * Guarantee every video source entering Stage 3 is a WebCodecs-decodable ISO-BMFF MP4:
+ * 1. Native 8-bit 4:2:0 H.264/HEVC/VP9/AV1 in MP4/MOV -> returns `undefined` (zero work, direct Tier A).
+ * 2. Native 8-bit 4:2:0 H.264/HEVC/VP9/AV1 in MKV/TS/FLV/WebM -> instant lossless `-c:v copy` remux (Tier B).
+ * 3. Any other codec (MPEG-4, ProRes, DNxHR, MJPEG, FFV1, VP8), 10-bit/HDR (HLG/PQ), or alpha-channel video ->
+ *    cached BT.709 8-bit closed-GOP H.264 MP4 transcode (applying 16-bit 33^3 .cube CST; packing straight/premul
+ *    alpha as vertical-stack Color+Alpha when `alphaMode !== "opaque"`).
+ */
+export async function ensureTierAVideoMp4(input: {
+  readonly sourcePath: string;
+  readonly mediaType?: string;
+  readonly streamIndex: number;
+  readonly interpretation?: VideoPictureInterpretation;
+  readonly destinationPath: string;
+  readonly cacheDir?: string;
+  readonly ffmpegPath: string;
+  readonly ffprobePath?: string;
+  readonly signal?: AbortSignal;
+}): Promise<TierAVideoPrepared | undefined> {
+  input.signal?.throwIfAborted();
+  const ffprobePath = input.ffprobePath ?? "ffprobe";
+  const version = await localVideoSourceVersion(input.sourcePath);
+  const interpretation = input.interpretation;
+  const hasAlpha = interpretation !== undefined && interpretation.picture.alphaMode !== "opaque";
+  const hostDecode = interpretation !== undefined && pictureRequiresHostDecode(interpretation.picture);
+
+  const probe = await probeVideoStreamInfo({
+    sourcePath: input.sourcePath,
+    streamIndex: input.streamIndex,
+    ...(version === undefined ? {} : { sourceVersion: version }),
+    ffprobePath,
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+  });
+
+  const codecOk = probe.codec !== undefined && WEBCODECS_MP4_CODECS.has(probe.codec);
+  const pixFmtOk = probe.pixFmt === undefined || WEBCODECS_8BIT_PIX_FMTS.has(probe.pixFmt);
+  const canDirect = !hostDecode && !hasAlpha && codecOk && pixFmtOk;
+
+  if (canDirect && isIsoBmffVideoContainer(input.sourcePath, input.mediaType)) {
+    return undefined;
+  }
+
+  if (canDirect && isRemuxableVideoContainer(input.sourcePath, input.mediaType)) {
+    const remuxed = await maybeRemuxVideoSourceToMp4({
+      sourcePath: input.sourcePath,
+      ...(input.mediaType === undefined ? {} : { mediaType: input.mediaType }),
+      streamIndex: input.streamIndex,
+      destinationPath: input.destinationPath,
+      ...(input.cacheDir === undefined ? {} : { cacheDir: input.cacheDir }),
+      ffmpegPath: input.ffmpegPath,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    });
+    if (remuxed !== undefined) {
+      return { path: remuxed, origin: "remux" };
+    }
+  }
+
+  // Transcode to a deterministic, cached BT.709 8-bit closed-GOP H.264 Tier A MP4.
+  const alphaMode = interpretation?.picture.alphaMode ?? "opaque";
+  const packedAlpha: VideoPackedAlpha | undefined = hasAlpha ? "vertical-stack" : undefined;
+  const extent = interpretation === undefined ? undefined : normalizedDisplayExtent(interpretation);
+  const outInterp = extent === undefined ? undefined : normalizedTierAInterpretation(extent, alphaMode);
+
+  let finalPath = input.destinationPath;
+  const useCacheDir = input.cacheDir !== undefined && input.cacheDir.trim().length > 0 && version !== undefined;
+  if (useCacheDir) {
+    const key = createHash("sha256").update(JSON.stringify([
+      "tier-a-v1",
+      version,
+      input.streamIndex,
+      interpretation ?? null,
+    ])).digest("hex").slice(0, 32);
+    finalPath = join(input.cacheDir!, `${key}.tier-a.mp4`);
+    const existing = await stat(finalPath).catch(() => undefined);
+    if (existing !== undefined && existing.isFile() && existing.size > 0) {
+      return {
+        path: finalPath,
+        origin: "transcode",
+        ...(outInterp === undefined ? {} : { interpretation: outInterp }),
+        ...(packedAlpha === undefined ? {} : { packedAlpha }),
+      };
+    }
+    const pending = inFlightTierAPreparations.get(finalPath);
+    if (pending !== undefined) return await pending;
+  }
+
+  const runTranscode = async (): Promise<TierAVideoPrepared> => {
+    const targetDir = useCacheDir ? input.cacheDir! : undefined;
+    if (targetDir !== undefined) await mkdir(targetDir, { recursive: true });
+    const tempPath = targetDir === undefined
+      ? finalPath
+      : join(targetDir, `.${randomUUID()}.tier-a.tmp.mp4`);
+
+    const decoderInputArgs = interpretation === undefined
+      ? []
+      : localPictureDecoderInputArgs(interpretation.picture, probe.codec, input.streamIndex);
+
+    const buildEncodeArgs = async (): Promise<string[]> => {
+      if (hasAlpha && interpretation !== undefined && extent !== undefined) {
+        const rotation = interpretation.rotationDegrees === 0 ? ""
+          : interpretation.rotationDegrees === 90 ? "transpose=clock,"
+            : interpretation.rotationDegrees === 180 ? "hflip,vflip,"
+              : "transpose=cclock,";
+        const decodeChain = rotation + localPictureDecodeFilters(
+          interpretation.picture,
+          extent,
+          "rgba",
+          { alphaOutput: "preserve" },
+        ).join(",");
+        const filterComplex = [
+          `[0:${input.streamIndex}]${decodeChain},split[c][a]`,
+          `[c]format=rgb24,scale=in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p[top]`,
+          `[a]alphaextract,scale=in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p[bot]`,
+          `[top][bot]vstack=inputs=2,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1[out]`,
+        ].join(";");
+        return [
+          "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+          ...decoderInputArgs,
+          "-noautorotate",
+          "-i", input.sourcePath,
+          "-filter_complex", filterComplex,
+          "-map", "[out]",
+          "-fps_mode", "passthrough",
+          "-c:v", "libx264", "-preset", "veryfast", "-crf", "10",
+          "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
+          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+          "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
+          "-an", "-sn", "-dn", "-map_metadata", "-1",
+          "-movflags", "+faststart",
+          tempPath,
+        ];
+      }
+
+      const vf = interpretation !== undefined && extent !== undefined
+        ? localPictureProxyFilters(interpretation.picture, extent, interpretation.rotationDegrees).join(",")
+        : "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1";
+      return [
+        "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        ...decoderInputArgs,
+        "-noautorotate",
+        "-i", input.sourcePath,
+        "-map", `0:${input.streamIndex}`,
+        "-vf", vf,
+        "-fps_mode", "passthrough",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
+        "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
+        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+        "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
+        "-an", "-sn", "-dn", "-map_metadata", "-1",
+        "-movflags", "+faststart",
+        tempPath,
+      ];
+    };
+
+    const runFfmpeg = async (argv: readonly string[]): Promise<void> => {
+      await execFileAsync(input.ffmpegPath, [...argv], {
+        timeout: 10 * 60_000,
+        windowsHide: true,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      });
+    };
+
+    try {
+      const primaryArgs = await buildEncodeArgs();
+      try {
+        await runFfmpeg(primaryArgs);
+      } catch (primaryErr) {
+        if (input.signal?.aborted) throw primaryErr;
+        // Fallback when host FFmpeg lacks libx264 (e.g. hardware-only build).
+        await unlink(tempPath).catch(() => undefined);
+        const probed = await probeLocalVideoEncoder(input.ffmpegPath);
+        if (probed.encoder === "libx264") throw primaryErr;
+        const w = extent?.width ?? 1280;
+        const h = (extent?.height ?? 720) * (hasAlpha ? 2 : 1);
+        const built = buildLocalH264EncoderArgs({
+          encoder: probed.encoder,
+          quality: "high",
+          width: w,
+          height: h,
+          fps: 30,
+          gopFrames: 15,
+          ...(hasAlpha ? {} : {
+            vfPrefix: interpretation !== undefined && extent !== undefined
+              ? localPictureProxyFilters(interpretation.picture, extent, interpretation.rotationDegrees).join(",")
+              : "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1",
+          }),
+        });
+        if (hasAlpha) throw primaryErr;
+        await runFfmpeg([
+          "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+          ...built.inputArgs,
+          ...decoderInputArgs,
+          "-noautorotate",
+          "-i", input.sourcePath,
+          "-map", `0:${input.streamIndex}`,
+          "-fps_mode", "passthrough",
+          ...built.outputArgs,
+          "-an", "-sn", "-dn", "-map_metadata", "-1",
+          tempPath,
+        ]);
+      }
+      if (tempPath !== finalPath) {
+        await rename(tempPath, finalPath);
+        void enforceRemuxCacheQuota(targetDir!);
+      }
+      const info = await stat(finalPath);
+      if (!info.isFile() || info.size <= 0) {
+        throw new Error(`Tier A transcode produced an empty MP4 for ${input.sourcePath}.`);
+      }
+      return {
+        path: finalPath,
+        origin: "transcode",
+        ...(outInterp === undefined ? {} : { interpretation: outInterp }),
+        ...(packedAlpha === undefined ? {} : { packedAlpha }),
+      };
+    } catch (error) {
+      await unlink(tempPath).catch(() => undefined);
+      throw error;
+    }
+  };
+
+  if (useCacheDir) {
+    const task = runTranscode().finally(() => {
+      if (inFlightTierAPreparations.get(finalPath) === task) inFlightTierAPreparations.delete(finalPath);
+    });
+    inFlightTierAPreparations.set(finalPath, task);
+    return await task;
+  }
+  return await runTranscode();
+}
+
+/** Resolve one cached Tier A MP4 (lossless remux or normalized transcode) for ProjectAssetService renditions. */
 export async function remuxVideoResourceToMp4(input: {
   readonly source: MediaResource;
   readonly streamIndex: number;
+  readonly interpretation?: VideoPictureInterpretation;
   readonly cacheDir: string;
   readonly ffmpegPath: string;
+  readonly ffprobePath?: string;
   readonly signal?: AbortSignal;
-}): Promise<MediaResource | undefined> {
-  if (!isRemuxableVideoContainer(input.source.address, input.source.mediaType)) return undefined;
-  const fallbackTarget = join(input.cacheDir, `.${randomUUID()}.remux.mp4`);
-  const remuxedPath = await maybeRemuxVideoSourceToMp4({
+}): Promise<ProjectMediaRemuxResult | undefined> {
+  const fallbackTarget = join(input.cacheDir, `.${randomUUID()}.tier-a.mp4`);
+  const prepared = await ensureTierAVideoMp4({
     sourcePath: input.source.address,
     mediaType: input.source.mediaType,
     streamIndex: input.streamIndex,
+    ...(input.interpretation === undefined ? {} : { interpretation: input.interpretation }),
     destinationPath: fallbackTarget,
     cacheDir: input.cacheDir,
     ffmpegPath: input.ffmpegPath,
+    ...(input.ffprobePath === undefined ? {} : { ffprobePath: input.ffprobePath }),
     ...(input.signal === undefined ? {} : { signal: input.signal }),
   });
-  if (remuxedPath === undefined) return undefined;
-  const info = await stat(remuxedPath).catch(() => undefined);
+  if (prepared === undefined) return undefined;
+  const info = await stat(prepared.path).catch(() => undefined);
   if (info === undefined || !info.isFile() || info.size <= 0) return undefined;
-  return { address: remuxedPath, mediaType: "video/mp4", size: info.size };
-}
-
-type FrameDecodeInput = {
-  readonly decoder: PreparedDecoder;
-  readonly window: Omit<SourceFrameWindow, "source">;
-  readonly directory: string;
-  readonly prefix: string;
-  readonly format: "png" | "rgba";
-  readonly ffmpegPath: string;
-  readonly signal: AbortSignal;
-};
-
-async function* runFrameDecoder(input: FrameDecodeInput,
-  seek?: NonNullable<ReturnType<typeof planLocalVideoFrameSeek>>): AsyncIterable<DecodedSourceFrame> {
-  input.signal.throwIfAborted();
-  const count = input.window.endFrameExclusive - input.window.startFrame;
-  const selection = seek === undefined
-    ? `between(n\\,${input.window.startFrame}\\,${input.window.endFrameExclusive - 1})`
-    : seek.selection;
-  const filters = [`select=${selection}`, ...(seek === undefined ? [] : ["showinfo"]), decodeFilters(input.decoder.source, input.format)];
-  const outputArgs = input.format === "rgba"
-    ? ["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]
-    : ["-q:v", "0", "-compression_level", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"];
-  const child = spawn(input.ffmpegPath, [
-    "-v", seek === undefined ? "error" : "info", ...(seek?.inputArgs ?? []),
-    ...localPictureDecoderInputArgs(input.decoder.source.interpretation.picture, input.decoder.metadata.codec, input.decoder.source.streamIndex),
-    "-noautorotate", "-i", input.decoder.path,
-    "-map", `0:${input.decoder.source.streamIndex}`,
-    "-vf", filters.join(","),
-    "-fps_mode", "passthrough", "-frames:v", String(count),
-    ...outputArgs,
-  ], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-  const abort = () => child.kill("SIGKILL");
-  input.signal.addEventListener("abort", abort, { once: true });
-  if (input.signal.aborted) abort();
-  let diagnostic = "";
-  let pendingLine = "";
-  child.stderr.on("data", (chunk: Buffer) => {
-    const text = chunk.toString("utf8");
-    diagnostic = `${diagnostic}${text}`.slice(-32_000);
-    if (seek === undefined) return;
-    const lines = `${pendingLine}${text}`.split(/\r?\n/u);
-    pendingLine = lines.pop()!;
-    for (const line of lines) seek.observe(line);
-  });
-  const completion = new Promise<{ readonly code: number | null; readonly error?: Error }>((resolve) => {
-    child.once("error", (error) => resolve({ code: null, error }));
-    child.once("close", (code) => resolve({ code }));
-  });
-  const dims = input.format === "rgba" ? decodedDimensions(input.decoder.source) : undefined;
-  const parser = input.format === "rgba"
-    ? new RawRgbaFrameParser(dims!.width * dims!.height * 4)
-    : new PngFrameParser();
-  let ordinal = input.window.startFrame;
-  const staged: DecodedSourceFrame[] = [];
-  let published = 0;
-  try {
-    for await (const chunk of child.stdout) for (const bytes of parser.push(chunk)) {
-      assert(ordinal < input.window.endFrameExclusive,
-        `Prepared Source decoder emitted too many frames for ${input.decoder.source.id}.`);
-      let frame: DecodedSourceFrame;
-      if (input.format === "rgba") {
-        frame = { frame: ordinal, buffer: bytes, width: dims!.width, height: dims!.height, bytes: bytes.byteLength };
-      } else {
-        const path = join(input.directory, `${input.decoder.id}-${input.prefix}-${ordinal}.png`);
-        frame = { frame: ordinal, path, bytes: bytes.byteLength };
-        await writeFile(path, bytes);
-      }
-      if (seek !== undefined) staged.push(frame);
-      ordinal += 1;
-      if (seek === undefined) yield frame;
-    }
-    parser.finish();
-    const result = await completion;
-    input.signal.throwIfAborted();
-    if (result.error !== undefined) throw result.error;
-    assert(result.code === 0, `Prepared Source decoder failed (${result.code ?? "signal"}): ${diagnostic.trim()}`);
-    assert(ordinal === input.window.endFrameExclusive,
-      `Prepared Source decoder produced ${ordinal - input.window.startFrame} of ${count} frames for ${input.decoder.source.id}.`);
-    if (seek !== undefined) {
-      assert(seek.verified(), "Seek decoder did not reproduce the indexed Source timestamps.");
-      for (const frame of staged) {
-        published += 1;
-        yield frame;
-      }
-    }
-  } finally {
-    input.signal.removeEventListener("abort", abort);
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    await completion;
-    await Promise.all(staged.slice(published).map(frame => frame.path === undefined ? Promise.resolve() : unlink(frame.path).catch(() => undefined)));
-  }
-}
-
-async function* decodeSourceFrameWindow(input: FrameDecodeInput): AsyncIterable<DecodedSourceFrame> {
-  const { startFrame, endFrameExclusive } = input.window;
-  const seek = planLocalVideoFrameSeek(input.decoder.metadata,
-    Array.from({ length: endFrameExclusive - startFrame }, (_, offset) => startFrame + offset));
-  if (seek !== undefined) {
-    try {
-      yield* runFrameDecoder({ ...input, prefix: `${input.prefix}-seek` }, seek);
-      return;
-    } catch {
-      input.signal.throwIfAborted();
-    }
-  }
-  yield* runFrameDecoder(input);
-}
-
-function preferredWindows(source: PreparedSource, outputFrame: number, preferredCount: number): SourceFrameWindow[] {
-  const frames = new Set<number>();
-  for (let frame = outputFrame + 1; frame <= outputFrame + preferredOutputSearch
-    && frames.size < preferredCount; frame += 1) {
-    const ordinal = source.outputOrdinals.get(frame);
-    if (ordinal !== undefined) frames.add(ordinal);
-  }
-  return [...frames].map((frame) => ({ source: source.decoder.id, startFrame: frame, endFrameExclusive: frame + 1 }));
-}
-
-function planStreamSeek(
-  index: LocalVideoFrameIndex,
-  startOrdinal: number,
-): { readonly inputArgs: readonly string[]; readonly selectFilter: string } | undefined {
-  if (!Number.isSafeInteger(startOrdinal) || startOrdinal < 48 || startOrdinal >= index.timestamps.length) return undefined;
-  let low = 0;
-  let high = index.keyframes.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (index.keyframes[middle]! <= startOrdinal) low = middle + 1;
-    else high = middle;
-  }
-  const anchor = index.keyframes[low - 2];
-  if (anchor === undefined || anchor < 48) return undefined;
-  const targetPts = index.timestamps[startOrdinal]!;
-  if (
-    targetPts < -BigInt(Number.MAX_SAFE_INTEGER)
-    || targetPts > BigInt(Number.MAX_SAFE_INTEGER)
-    || index.timestamps[startOrdinal - 1] === targetPts
-    || index.timestamps[startOrdinal + 1] === targetPts
-  ) {
-    return undefined;
-  }
-  const micros = index.timestamps[anchor]! * index.timeBase.numerator * 1_000_000n / index.timeBase.denominator;
-  if (micros <= 0n) return undefined;
-  const seek = `${micros / 1_000_000n}.${String(micros % 1_000_000n).padStart(6, "0")}`;
   return {
-    inputArgs: ["-copyts", "-seek_timestamp", "1", "-ss", seek, "-noaccurate_seek", "-xerror", "-err_detect", "explode"],
-    selectFilter: `select=gte(pts\\,${targetPts})`,
-  };
-}
-
-type LiveRgbaStream = {
-  readonly child: ChildProcessByStdio<null, Readable, Readable>;
-  readonly iterator: AsyncIterator<Buffer>;
-  readonly parser: RawRgbaFrameParser;
-  readonly pending: Buffer[];
-  nextOrdinal: number;
-  readonly diagnostic: () => string;
-  readonly completion: Promise<{ readonly code: number | null; readonly error?: Error }>;
-  close(): Promise<void>;
-};
-
-/**
- * Persistent single-process sequential RGBA decoder for Tier C tracks during export/playback.
- * Keeps at most one live FFmpeg process per track (streaming with native OS pipe backpressure)
- * so 60fps->30fps frame skips or speed ramps never degenerate into per-frame FFmpeg spawns.
- */
-class PersistentSequentialRgbaDecoder {
-  readonly #decoder: PreparedDecoder;
-  readonly #ffmpegPath: string;
-  readonly #lifecycleSignal: AbortSignal;
-  readonly #onSpawn: () => void;
-  readonly #width: number;
-  readonly #height: number;
-  readonly #frameBytes: number;
-  #active: LiveRgbaStream | undefined;
-  #lastFrame: { readonly ordinal: number; readonly buffer: Buffer } | undefined;
-  #serial: Promise<void> = Promise.resolve();
-  #closed = false;
-
-  constructor(
-    decoder: PreparedDecoder,
-    ffmpegPath: string,
-    lifecycleSignal: AbortSignal,
-    onSpawn: () => void,
-  ) {
-    this.#decoder = decoder;
-    this.#ffmpegPath = ffmpegPath;
-    this.#lifecycleSignal = lifecycleSignal;
-    this.#onSpawn = onSpawn;
-    const dims = decodedDimensions(decoder.source);
-    this.#width = dims.width;
-    this.#height = dims.height;
-    this.#frameBytes = dims.width * dims.height * 4;
-  }
-
-  get width(): number { return this.#width; }
-  get height(): number { return this.#height; }
-
-  #spawnStream(startOrdinal: number, seek?: ReturnType<typeof planStreamSeek>): LiveRgbaStream {
-    this.#onSpawn();
-    const baseFilter = decodeFilters(this.#decoder.source, "rgba");
-    const vf = seek === undefined ? baseFilter : `${seek.selectFilter},${baseFilter}`;
-    const child = spawn(this.#ffmpegPath, [
-      "-v", "error",
-      ...(seek?.inputArgs ?? []),
-      ...localPictureDecoderInputArgs(
-        this.#decoder.source.interpretation.picture,
-        this.#decoder.metadata.codec,
-        this.#decoder.source.streamIndex,
-      ),
-      "-noautorotate", "-i", this.#decoder.path,
-      "-map", `0:${this.#decoder.source.streamIndex}`,
-      "-vf", vf,
-      "-fps_mode", "passthrough",
-      "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
-    ], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-
-    let diag = "";
-    child.stderr.on("data", (chunk: Buffer) => {
-      diag = `${diag}${chunk.toString("utf8")}`.slice(-16_000);
-    });
-    const completion = new Promise<{ readonly code: number | null; readonly error?: Error }>((resolve) => {
-      child.once("error", (error) => resolve({ code: null, error }));
-      child.once("close", (code) => resolve({ code }));
-    });
-    const parser = new RawRgbaFrameParser(this.#frameBytes);
-    const iterator = child.stdout[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
-    let closed = false;
-    const close = async () => {
-      if (closed) return;
-      closed = true;
-      child.stdout.destroy();
-      child.stderr.destroy();
-      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-      await completion;
-    };
-    return {
-      child,
-      iterator,
-      parser,
-      pending: [],
-      nextOrdinal: seek === undefined ? 0 : startOrdinal,
-      diagnostic: () => diag.trim(),
-      completion,
-      close,
-    };
-  }
-
-  async #pullNext(stream: LiveRgbaStream, signal: AbortSignal): Promise<{ readonly ordinal: number; readonly buffer: Buffer }> {
-    while (stream.pending.length === 0) {
-      signal.throwIfAborted();
-      const nextChunk = await new Promise<IteratorResult<Buffer>>((resolve, reject) => {
-        const onAbort = () => reject(signal.reason);
-        if (signal.aborted) {
-          onAbort();
-          return;
-        }
-        signal.addEventListener("abort", onAbort, { once: true });
-        stream.iterator.next().then(
-          (res) => { signal.removeEventListener("abort", onAbort); resolve(res); },
-          (err) => { signal.removeEventListener("abort", onAbort); reject(err); },
-        );
-      });
-      signal.throwIfAborted();
-      if (nextChunk.done) {
-        stream.parser.finish();
-        const result = await stream.completion;
-        if (result.error !== undefined) throw result.error;
-        throw new Error(
-          `Prepared Source sequential decoder ended early at frame ${stream.nextOrdinal} for ${this.#decoder.source.id}`
-          + (stream.diagnostic().length > 0 ? `: ${stream.diagnostic()}` : "."),
-        );
-      }
-      for (const frame of stream.parser.push(nextChunk.value)) {
-        stream.pending.push(frame);
-      }
-    }
-    const buffer = stream.pending.shift()!;
-    const ordinal = stream.nextOrdinal;
-    stream.nextOrdinal += 1;
-    return { ordinal, buffer };
-  }
-
-  async #advanceTo(ordinal: number, signal: AbortSignal): Promise<Buffer> {
-    if (this.#lastFrame !== undefined && this.#lastFrame.ordinal === ordinal) {
-      return this.#lastFrame.buffer;
-    }
-    const canContinue = this.#active !== undefined
-      && ordinal >= this.#active.nextOrdinal
-      && ordinal - this.#active.nextOrdinal <= 120;
-    if (!canContinue) {
-      await this.#active?.close();
-      this.#active = undefined;
-      const seek = planStreamSeek(this.#decoder.metadata, ordinal);
-      if (seek !== undefined) {
-        const seekStream = this.#spawnStream(ordinal, seek);
-        this.#active = seekStream;
-        try {
-          const frame = await this.#pullNext(seekStream, signal);
-          if (frame.ordinal === ordinal) {
-            this.#lastFrame = frame;
-            return frame.buffer;
-          }
-        } catch {
-          signal.throwIfAborted();
-          await seekStream.close();
-          if (this.#active === seekStream) this.#active = undefined;
-        }
-      }
-      if (this.#active === undefined) {
-        this.#active = this.#spawnStream(0);
-      }
-    }
-    const stream = this.#active!;
-    try {
-      while (true) {
-        const frame = await this.#pullNext(stream, signal);
-        this.#lastFrame = frame;
-        if (frame.ordinal === ordinal) return frame.buffer;
-      }
-    } catch (error) {
-      await stream.close();
-      if (this.#active === stream) this.#active = undefined;
-      throw error;
-    }
-  }
-
-  read(ordinal: number, requestSignal?: AbortSignal): Promise<Buffer> {
-    const combined = requestSignal === undefined
-      ? this.#lifecycleSignal
-      : AbortSignal.any([this.#lifecycleSignal, requestSignal]);
-    const op = this.#serial.then(async () => {
-      if (this.#closed) throw new Error("Prepared Source sequential decoder is closed.");
-      combined.throwIfAborted();
-      return await this.#advanceTo(ordinal, combined);
-    });
-    this.#serial = op.then(() => undefined, () => undefined);
-    return op;
-  }
-
-  async close(): Promise<void> {
-    this.#closed = true;
-    await this.#serial;
-    const old = this.#active;
-    this.#active = undefined;
-    this.#lastFrame = undefined;
-    await old?.close();
-  }
-}
-
-/** Request-private exact Source-frame preparation shared by every local HTML capture backend. */
-export async function createPreparedSourceFrames(input: {
-  readonly program: HtmlProgram;
-  readonly selection: readonly HtmlFrameSpan[];
-  readonly artifactPaths: ReadonlyMap<string, string>;
-  readonly videoVersions?: ReadonlyMap<string, string>;
-  readonly indexVideoFrames?: HtmlSourceFrameIndexReader;
-  readonly lazy?: boolean;
-  readonly format?: "png" | "rgba";
-  readonly directory: string;
-  readonly ffmpegPath: string;
-  readonly ffprobePath: string;
-  readonly maxBytes: number;
-  readonly signal?: AbortSignal;
-}): Promise<{
-  readonly read: (source: string, outputFrame: number, requestSignal?: AbortSignal) => Promise<{
-    readonly stream: Readable;
-    readonly size: number;
-    readonly contentType: string;
-    readonly width?: number;
-    readonly height?: number;
-    readonly release: () => Promise<void>;
-  }>;
-  readonly stats: () => { readonly spawns: number };
-  readonly close: () => Promise<void>;
-}> {
-  const format = input.format ?? "png";
-  const preferredCount = format === "rgba" ? preferredSourceFramesRgba : preferredSourceFramesPng;
-  const maxDecodeFrames = format === "rgba" ? 60 : 16;
-  const prepared = new Map<string, Promise<PreparedSource | undefined>>();
-  const decodersByKey = new Map<string, PreparedDecoder>();
-  const decodersById = new Map<string, PreparedDecoder>();
-  const sequentialDecoders = new Map<string, PersistentSequentialRgbaDecoder>();
-  const metadata = new Map<string, Promise<LocalVideoFrameIndex>>();
-  const indexVideoFrames = input.indexVideoFrames ?? indexLocalVideoFrames;
-  const controller = new AbortController();
-  const signal = input.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, input.signal]);
-  let spawns = 0;
-  await mkdir(input.directory, { recursive: true });
-  const sources = new Map(input.program.videoSources.map(source => [source.id, source]));
-  const prepare = async (source: HtmlVideoSource): Promise<PreparedSource | undefined> => {
-    signal.throwIfAborted();
-    if (!source.sourceFrames.some((sample, frame) => sample !== null && selected(input.selection, frame))) return;
-    const path = input.artifactPaths.get(source.resource.address);
-    assert(path !== undefined, `HTML Video Source ${source.id} has no staged resource.`);
-    const metadataKey = `${path}\u0000${source.streamIndex}`;
-    let metadataRequest = metadata.get(metadataKey);
-    if (metadataRequest === undefined) {
-      const readIndex = async () => indexVideoFrames({
-        ffprobePath: input.ffprobePath, address: path, stream: source.streamIndex,
-        signal,
-      }, input.videoVersions?.get(source.resource.address) ?? (input.lazy ? await localVideoSourceVersion(path) : undefined));
-      metadataRequest = readIndex();
-      metadata.set(metadataKey, metadataRequest);
-    }
-    const sourceMetadata = await metadataRequest;
-    assert(sourceMetadata.width === source.interpretation.codedWidth
-      && sourceMetadata.height === source.interpretation.codedHeight,
-    `HTML Video Source ${source.id} coded extent differs from its closed interpretation.`);
-    const outputOrdinals = new Map<number, number>();
-    for (const [frame, sample] of source.sourceFrames.entries()) {
-      if (sample === null || !selected(input.selection, frame)) continue;
-      outputOrdinals.set(frame, localVideoFrameOrdinal(
-        sourceMetadata, sample.position, sample.side, source.reconstruction?.kind, source.presentationStart,
-      ));
-    }
-    if (outputOrdinals.size === 0) return;
-    const decoderKey = `${metadataKey}\u0000${JSON.stringify(source.interpretation)}`;
-    let decoder = decodersByKey.get(decoderKey);
-    if (decoder === undefined) {
-      decoder = { id: `decoded-${decodersByKey.size + 1}`, source, path, metadata: sourceMetadata };
-      decodersByKey.set(decoderKey, decoder);
-      decodersById.set(decoder.id, decoder);
-    }
-    return { decoder, outputOrdinals };
-  };
-  const readPrepared = (source: HtmlVideoSource) => {
-    let pending = prepared.get(source.id);
-    if (pending === undefined) {
-      pending = prepare(source);
-      prepared.set(source.id, pending);
-    }
-    return pending;
-  };
-  if (input.lazy !== true) {
-    for (const source of sources.values()) await readPrepared(source);
-  }
-
-  let extraction = 0;
-  const store = new SourceFrameStore({
-    maxBytes: input.maxBytes,
-    maxDecodeFrames,
-    signal,
-    decode: (source, window) => {
-      const decoder = decodersById.get(source);
-      assert(decoder !== undefined, `Prepared Source decoder ${source} is outside this render request.`);
-      spawns += 1;
-      return decodeSourceFrameWindow({ decoder, window, directory: input.directory,
-        prefix: String(extraction++), format, ffmpegPath: input.ffmpegPath, signal });
-    },
-    remove: async (path) => { await unlink(path).catch(() => {}); },
-  });
-
-  return {
-    async read(sourceId, outputFrame, requestSignal) {
-      signal.throwIfAborted();
-      requestSignal?.throwIfAborted();
-      const requested = sources.get(sourceId);
-      const source = requested === undefined ? undefined : await readPrepared(requested);
-      assert(source !== undefined, `Prepared Source ${sourceId} is outside this render request.`);
-      const ordinal = source.outputOrdinals.get(outputFrame);
-      assert(ordinal !== undefined, `Prepared Source ${sourceId} does not contribute at frame ${outputFrame}.`);
-
-      if (format === "rgba") {
-        let seq = sequentialDecoders.get(source.decoder.id);
-        if (seq === undefined) {
-          seq = new PersistentSequentialRgbaDecoder(
-            source.decoder,
-            input.ffmpegPath,
-            signal,
-            () => { spawns += 1; },
-          );
-          sequentialDecoders.set(source.decoder.id, seq);
-        }
-        const buffer = await seq.read(ordinal, requestSignal);
-        return {
-          stream: Readable.from([buffer]),
-          size: buffer.byteLength,
-          contentType: "application/octet-stream",
-          width: seq.width,
-          height: seq.height,
-          release: async () => {},
-        };
-      }
-
-      const lease = await store.acquire(
-        [{ source: source.decoder.id, startFrame: ordinal, endFrameExclusive: ordinal + 1 }],
-        preferredWindows(source, outputFrame, preferredCount),
-        requestSignal,
-      );
-      try {
-        const entry = store.entry(source.decoder.id, ordinal);
-        assert(entry !== undefined, `Prepared Source ${sourceId} did not retain frame ${ordinal}.`);
-        let released = false;
-        const release = async () => {
-          if (released) return;
-          released = true;
-          lease.release();
-        };
-        if (entry.buffer !== undefined) {
-          return {
-            stream: Readable.from([entry.buffer]),
-            size: entry.buffer.byteLength,
-            contentType: "application/octet-stream",
-            ...(entry.width === undefined ? {} : { width: entry.width }),
-            ...(entry.height === undefined ? {} : { height: entry.height }),
-            release,
-          };
-        }
-        assert(entry.path !== undefined, `Prepared Source ${sourceId} frame ${ordinal} has neither buffer nor file.`);
-        const information = await stat(entry.path);
-        return {
-          stream: createReadStream(entry.path),
-          size: information.size,
-          contentType: "image/png",
-          release,
-        };
-      } catch (error) {
-        lease.release();
-        throw error;
-      }
-    },
-    stats() {
-      return { spawns };
-    },
-    async close() {
-      controller.abort(new Error("Prepared Source Frame service is closed."));
-      await Promise.all([
-        store.close(),
-        ...[...sequentialDecoders.values()].map(seq => seq.close()),
-        Promise.allSettled(prepared.values()),
-      ]);
-      sequentialDecoders.clear();
-    },
+    resource: { address: prepared.path, mediaType: "video/mp4", size: info.size },
+    origin: prepared.origin,
+    ...(prepared.interpretation === undefined ? {} : { interpretation: prepared.interpretation }),
+    ...(prepared.packedAlpha === undefined ? {} : { packedAlpha: prepared.packedAlpha }),
   };
 }

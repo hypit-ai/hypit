@@ -1,27 +1,33 @@
+import type { DescribeNleParameters, NleParameterSchema } from "./parameter-description.js";
+import type { NleAnimationAuthoring } from "./animation-authoring.js";
 import { assertImplementationBinding, type PackageSymbol } from "../implementation.js";
 import { indexNleProject } from "../indexing.js";
-import { planNleComponentParameters, planNleProcessParameters, resolveNleComponentItem, resolveNleProcess, resolveNleTransition } from "../managed-parameters.js";
-import type {
-  NleAdjustItem,
-  NleAudioBus,
-  NleAudioBusProcess,
-  NleAudioItem,
-  NleAudioItemProcess,
-  NleAudioTrack,
-  NleAudioTrackProcess,
-  NleOperatorAdjustItem,
-  NleComponentItem,
-  NleComposition,
-  NleMediaInterpretation,
-  NleMediaReference,
-  NlePicturePresentItem,
-  NlePictureProcess,
-  NlePictureTrack,
-  NlePictureTransition,
-  NleProcess,
-  NlePresentItem,
-  NleProject,
-  NleTrack,
+import { assertNleParameterGroups, planNleComponentParameters, planNleProcessParameters, resolveNleComponentItem, resolveNleProcess, resolveNleTransition } from "../managed-parameters.js";
+import type { NleComponentDefinitions } from "./component-definition.js";
+import {
+  flattenNlePictureTracks,
+  isNlePictureStack,
+  type NleAdjustItem,
+  type NleAudioBus,
+  type NleAudioBusProcess,
+  type NleAudioItem,
+  type NleAudioItemProcess,
+  type NleAudioTrack,
+  type NleAudioTrackProcess,
+  type NleComponentItem,
+  type NleComposition,
+  type NleParameterGroup,
+  type NleParameterRecord,
+  type NlePictureItem,
+  type NlePicturePresentItem,
+  type NlePictureProcess,
+  type NlePictureStack,
+  type NlePictureTrack,
+  type NlePictureTransition,
+  type NleProcess,
+  type NlePresentItem,
+  type NleProject,
+  type NleTrack,
 } from "../types.js";
 import { applyNleTransaction, type NleCommand, type NleTransaction } from "../transaction.js";
 import { assertContributionOwner, packageSymbolKey } from "./symbol.js";
@@ -35,25 +41,11 @@ export type NleComponentAuthoringContext = {
   readonly item: NleComponentItem;
 };
 
-/** One package-owned Media role in the current Component occurrence. */
-export type NleComponentMediaInput = {
-  readonly slot: string;
-  readonly label: string;
-  readonly required: boolean;
-  readonly picture?: "any" | "constant" | "signal";
-  readonly audio?: true;
-};
-
-export function acceptsNleComponentMedia(input: NleComponentMediaInput, interpretation: NleMediaInterpretation): boolean {
-  return (input.picture === undefined
-    || (interpretation.picture !== undefined && (input.picture === "any" || input.picture === interpretation.picture.kind)))
-    && (input.audio !== true || interpretation.audio !== undefined);
-}
-
 export type NleProcessAuthoringContext = {
   readonly project: NleProject;
   readonly composition: NleComposition;
   readonly track?: NleTrack;
+  readonly stack?: NlePictureStack;
   readonly item?: NlePresentItem | NleAdjustItem;
   readonly bus?: NleAudioBus;
   readonly process: NleProcess;
@@ -61,6 +53,7 @@ export type NleProcessAuthoringContext = {
   readonly scope:
     | { readonly kind: "adjust" }
     | { readonly kind: "occurrence"; readonly medium: "picture" | "audio" }
+    | { readonly kind: "stack" }
     | { readonly kind: "track" }
     | { readonly kind: "bus" };
 };
@@ -73,22 +66,30 @@ export type NleTransitionAuthoringContext = {
 };
 
 export type NleTransitionAuthoring = {
+  readonly describeParameters?: DescribeNleParameters;
   readonly operator: PackageSymbol;
+  readonly parameterGroups?: readonly NleParameterGroup[];
   readonly editParameters: (operation: unknown, context: NleTransitionAuthoringContext) => Readonly<Record<string, unknown>>;
 };
 
 export type NleComponentAuthoring = {
+  readonly describeParameters?: DescribeNleParameters;
+  readonly animation?: NleAnimationAuthoring;
   readonly component: PackageSymbol;
   /** Package-owned parameter operation. The returned closed parameters replace this occurrence's parameters. */
   readonly editParameters?: (
     operation: unknown,
     context: NleComponentAuthoringContext,
   ) => Readonly<Record<string, unknown>>;
-  readonly mediaInputs?: (context: NleComponentAuthoringContext) => readonly NleComponentMediaInput[];
+  /** Optional list of currently active `<asset-input>` slot names so removed list/variant rows prune orphaned asset bindings. */
+  readonly assetSlots?: (context: NleComponentAuthoringContext) => readonly string[];
 };
 
 export type NleOperatorParameterAuthoring = {
+  readonly describeParameters?: DescribeNleParameters;
+  readonly animation?: NleAnimationAuthoring;
   readonly operator: PackageSymbol;
+  readonly parameterGroups?: readonly NleParameterGroup[];
   readonly editParameters: (
     operation: unknown,
     context: NleProcessAuthoringContext,
@@ -96,11 +97,15 @@ export type NleOperatorParameterAuthoring = {
 };
 
 export type NleProcessAddress =
-  | { readonly kind: "adjust"; readonly item: string }
   | {
       readonly kind: "occurrence";
       readonly item: string;
       readonly medium: "picture" | "audio";
+      readonly process: string;
+    }
+  | {
+      readonly kind: "stack";
+      readonly stack: string;
       readonly process: string;
     }
   | {
@@ -124,11 +129,19 @@ export type NleAuthoringContribution = {
   readonly transitions?: readonly NleTransitionAuthoring[];
 };
 
+type AnimatedInstance = NleComponentItem | NleProcess;
 export type NleAuthoringHost = {
-  readonly componentMediaInputs: (context: NleComponentAuthoringContext) => readonly NleComponentMediaInput[];
+  readonly describeParameters: (kind: "component" | "operator" | "transition", symbol: PackageSymbol,
+    parameters: Readonly<Record<string, unknown>>) => NleParameterSchema;
+  readonly animationAuthoring: (instance: AnimatedInstance) => NleAnimationAuthoring | undefined;
+  readonly parameterGroups: (kind: "component" | "operator" | "transition", symbol: PackageSymbol) => readonly NleParameterGroup[];
+  readonly componentAssetSlots: (context: NleComponentAuthoringContext) => readonly string[];
   readonly hasComponentParameterAuthoring: (component: PackageSymbol) => boolean;
   readonly hasOperatorParameterAuthoring: (operator: PackageSymbol) => boolean;
   readonly hasTransitionParameterAuthoring: (operator: PackageSymbol) => boolean;
+  readonly operatorParameterGroups: (operator: PackageSymbol) => readonly NleParameterGroup[];
+  readonly transitionParameterGroups: (operator: PackageSymbol) => readonly NleParameterGroup[];
+  readonly assertOperatorParameterRecords: (project: NleProject) => void;
   readonly planTransitionParameterEdit: (context: NleTransitionAuthoringContext, operation: unknown) => NleTransaction;
   readonly planComponentParameterEdit: (
     context: NleComponentAuthoringContext,
@@ -152,26 +165,6 @@ export function createNleComponentAuthoringContext(
   return { project, composition: located.composition, track: located.track, item: located.item };
 }
 
-export function planNleComponentMediaEdit(
-  authoring: NleAuthoringHost,
-  context: NleComponentAuthoringContext,
-  slot: string,
-  binding?: { readonly asset: NleMediaReference; readonly interpretation: NleMediaInterpretation },
-): NleTransaction {
-  const { item } = context;
-  const input = authoring.componentMediaInputs(context).find(entry => entry.slot === slot);
-  if (input === undefined) throw new Error(`NLE Component ${item.id} does not declare Media input ${slot}.`);
-  if (binding !== undefined && !acceptsNleComponentMedia(input, binding.interpretation)) {
-    throw new Error(`NLE Media ${binding.asset.path} does not satisfy Component ${item.id} input ${slot}.`);
-  }
-  if (item.assets?.[slot]?.path === binding?.asset.path) return { commands: [] };
-  const { assets: existing, ...occurrence } = structuredClone(item);
-  const assets = { ...existing };
-  if (binding === undefined) delete assets[slot];
-  else assets[slot] = structuredClone(binding.asset);
-  return { commands: [{ kind: "picture-item.replace", item: { ...occurrence, ...(Object.keys(assets).length === 0 ? {} : { assets }) } }] };
-}
-
 function assertContribution(value: NleAuthoringContribution): void {
   if (value === null || typeof value !== "object") {
     throw new Error("NLE authoring contribution must be an object.");
@@ -190,10 +183,20 @@ function assertContribution(value: NleAuthoringContribution): void {
     ...value.operators.map((entry) => entry.operator),
     ...(value.transitions ?? []).map(entry => entry.operator),
   ], "NLE authoring contribution");
+  for (const entry of [...value.components, ...value.operators, ...(value.transitions ?? [])]) {
+    if (entry.describeParameters !== undefined && typeof entry.describeParameters !== "function") {
+      throw new Error("NLE parameter description must be callable.");
+    }
+  }
+  for (const entry of [...value.components, ...value.operators]) {
+    if (entry.animation !== undefined && (typeof entry.animation?.properties !== "function" || typeof entry.animation?.validate !== "function")) {
+      throw new Error("NLE animation authoring requires properties and validate functions.");
+    }
+  }
   const keys = new Set<string>();
   for (const entry of value.components) {
     const key = `component:${packageSymbolKey(entry.component)}`;
-    if (Object.keys(entry).some(field => !["component", "editParameters", "mediaInputs"].includes(field))) {
+    if (Object.keys(entry).some(field => !["component", "editParameters", "assetSlots", "animation", "describeParameters"].includes(field))) {
       throw new Error(`NLE authoring contribution ${key} has invalid fields.`);
     }
     if (keys.has(key)) throw new Error(`NLE authoring contribution repeats ${key}.`);
@@ -201,25 +204,30 @@ function assertContribution(value: NleAuthoringContribution): void {
     if (entry.editParameters !== undefined && typeof entry.editParameters !== "function") {
       throw new Error(`NLE authoring contribution ${key} editParameters is not callable.`);
     }
-    if (entry.mediaInputs !== undefined && typeof entry.mediaInputs !== "function") {
-      throw new Error(`NLE authoring contribution ${key} mediaInputs is not callable.`);
+    if (entry.assetSlots !== undefined && typeof entry.assetSlots !== "function") {
+      throw new Error(`NLE authoring contribution ${key} assetSlots is not callable.`);
     }
   }
   for (const entry of value.operators) {
     const key = `operator:${packageSymbolKey(entry.operator)}`;
-    if (Object.keys(entry).some(field => !["operator", "editParameters"].includes(field))) {
+    if (Object.keys(entry).some(field => !["operator", "parameterGroups", "editParameters", "animation", "describeParameters"].includes(field))) {
       throw new Error(`NLE authoring contribution ${key} has invalid fields.`);
     }
     if (keys.has(key)) throw new Error(`NLE authoring contribution repeats ${key}.`);
     keys.add(key);
+    assertNleParameterGroups(entry.parameterGroups, `NLE Operator ${key}`);
     if (typeof entry.editParameters !== "function") {
       throw new Error(`NLE authoring contribution ${key} editParameters is not callable.`);
     }
   }
   for (const entry of value.transitions ?? []) {
     const key = `transition:${packageSymbolKey(entry.operator)}`;
+    if (Object.keys(entry).some(field => !["operator", "parameterGroups", "editParameters", "describeParameters"].includes(field))) {
+      throw new Error(`NLE authoring contribution ${key} has invalid fields.`);
+    }
     if (keys.has(key)) throw new Error(`NLE authoring contribution repeats ${key}.`);
     keys.add(key);
+    assertNleParameterGroups(entry.parameterGroups, `NLE Transition ${key}`);
     if (typeof entry.editParameters !== "function") throw new Error(`NLE authoring contribution ${key} editParameters is not callable.`);
   }
 
@@ -245,6 +253,7 @@ export function createNleAuthoringContribution(value: {
 /** Assemble only caller-selected installed contributions; missing and duplicate symbols stay observable. */
 export function createNleAuthoringHost(
   contributions: readonly NleAuthoringContribution[],
+  componentDefinitions?: NleComponentDefinitions,
 ): NleAuthoringHost {
   const components = new Map<string, NleComponentAuthoring>();
   const operators = new Map<string, NleOperatorParameterAuthoring>();
@@ -268,26 +277,40 @@ export function createNleAuthoringHost(
     }
   }
   const host: NleAuthoringHost = {
-    componentMediaInputs(context) {
-      const { item } = context;
-      const declare = components.get(packageSymbolKey(item.component))?.mediaInputs;
-      if (declare === undefined) return [];
-      const inputs = declare({ ...context, item: resolveNleComponentItem(context.project, item) });
-      if (!Array.isArray(inputs)) throw new Error(`NLE Component ${item.id} Media inputs must be an array.`);
-      const slots = new Set<string>();
-      for (const input of inputs as readonly NleComponentMediaInput[]) {
-        if (input === null || typeof input !== "object" || Array.isArray(input)
-          || !Object.keys(input).every(key => ["slot", "label", "required", "picture", "audio"].includes(key))
-          || typeof input.slot !== "string" || !/^[A-Za-z][A-Za-z0-9_.:#-]{0,191}$/u.test(input.slot)
-          || typeof input.label !== "string" || input.label.trim().length === 0 || typeof input.required !== "boolean"
-          || (input.picture !== undefined && !["any", "constant", "signal"].includes(input.picture))
-          || (input.audio !== undefined && input.audio !== true) || (input.picture === undefined && input.audio !== true)) {
-          throw new Error(`NLE Component ${item.id} has an invalid Media input declaration.`);
-        }
-        if (slots.has(input.slot)) throw new Error(`NLE Component ${item.id} repeats Media input ${input.slot}.`);
-        slots.add(input.slot);
+    describeParameters(kind, symbol, parameters) {
+      const key = packageSymbolKey(symbol);
+      const entry = kind === "component" ? components.get(key) : kind === "operator" ? operators.get(key) : transitions.get(key);
+      const groups = host.parameterGroups(kind, symbol);
+      if (!entry?.describeParameters) return { status: "undeclared", symbol, groups };
+      try {
+        return { ...entry.describeParameters(parameters), status: "described", symbol, groups };
+      } catch (error) {
+        return { status: "unavailable", symbol, groups, diagnostic: error instanceof Error ? error.message : String(error) };
       }
-      return structuredClone(inputs);
+    },
+    animationAuthoring(instance) {
+      return "component" in instance ? components.get(packageSymbolKey(instance.component))?.animation
+        : operators.get(packageSymbolKey(instance.operator))?.animation;
+    },
+    parameterGroups(kind, symbol) {
+      if (kind === "component") return componentDefinitions?.definition(symbol).parameterGroups ?? [];
+      return kind === "operator" ? host.operatorParameterGroups(symbol) : host.transitionParameterGroups(symbol);
+    },
+    componentAssetSlots(context) {
+      const { item } = context;
+      const declare = components.get(packageSymbolKey(item.component))?.assetSlots;
+      if (declare === undefined) return [];
+      const slots = declare({ ...context, item: resolveNleComponentItem(context.project, item) });
+      if (!Array.isArray(slots)) throw new Error(`NLE Component ${item.id} assetSlots must be an array.`);
+      const seen = new Set<string>();
+      for (const slot of slots) {
+        if (typeof slot !== "string" || !/^[A-Za-z][A-Za-z0-9_.:#-]{0,191}$/u.test(slot)) {
+          throw new Error(`NLE Component ${item.id} has an invalid asset slot declaration.`);
+        }
+        if (seen.has(slot)) throw new Error(`NLE Component ${item.id} repeats asset slot ${slot}.`);
+        seen.add(slot);
+      }
+      return [...slots];
     },
     hasComponentParameterAuthoring(component) {
       return components.get(packageSymbolKey(component))?.editParameters !== undefined;
@@ -297,6 +320,100 @@ export function createNleAuthoringHost(
     },
     hasTransitionParameterAuthoring(operator) {
       return transitions.has(packageSymbolKey(operator));
+    },
+    operatorParameterGroups(operator) {
+      return operators.get(packageSymbolKey(operator))?.parameterGroups ?? [];
+    },
+    transitionParameterGroups(operator) {
+      return transitions.get(packageSymbolKey(operator))?.parameterGroups ?? [];
+    },
+    assertOperatorParameterRecords(project) {
+      const records = new Map<string, NleParameterRecord>((project.parameterRecords ?? []).map(record => [record.id, record]));
+      const groupsFor = (symbol: PackageSymbol, kind: "operator" | "transition") =>
+        kind === "transition"
+          ? transitions.get(packageSymbolKey(symbol))?.parameterGroups
+          : operators.get(packageSymbolKey(symbol))?.parameterGroups;
+      for (const record of project.parameterRecords ?? []) {
+        if (record.target !== "operator") continue;
+        const symbolKey = packageSymbolKey(record.component);
+        const declared = operators.get(symbolKey)?.parameterGroups ?? transitions.get(symbolKey)?.parameterGroups;
+        if (declared === undefined) continue;
+        const group = declared.find(candidate => candidate.id === record.group);
+        if (group === undefined || !Object.keys(record.parameters).every(key => group.keys.includes(key))) {
+          throw new Error(`NLE parameter record ${record.id} does not match declared operator group ${record.group}.`);
+        }
+      }
+      const checkHost = (
+        label: string,
+        kind: "operator" | "transition",
+        target: Pick<NleProcess, "operator" | "parameters" | "parameterRefs" | "animations">,
+      ) => {
+        if (target.parameterRefs === undefined) return;
+        const declared = groupsFor(target.operator, kind);
+        if (declared === undefined) return;
+        for (const ref of target.parameterRefs) {
+          const record = records.get(ref);
+          const group = record === undefined ? undefined : declared.find(candidate => candidate.id === record.group);
+          if (group === undefined) continue;
+          for (const key of group.keys) {
+            if (Object.hasOwn(target.parameters, key)) {
+              throw new Error(`${label} has multiple parameter sources for ${key}.`);
+            }
+          }
+          for (const path of Object.keys(target.animations ?? {})) {
+            if (target.animations?.[path] === undefined) continue;
+            const topKey = path.split(".")[0]!;
+            if (group.keys.includes(topKey)) {
+              throw new Error(`${label} cannot animate "${path}" because "${topKey}" is owned by referenced parameter group "${group.id}".`);
+            }
+          }
+        }
+      };
+      for (const composition of project.compositions) {
+        for (const track of flattenNlePictureTracks(composition.picture.tracks)) {
+          for (const item of track.items) {
+            if (item.kind === "adjust") {
+              for (const process of item.processes) {
+                checkHost(`NLE Adjust ${item.id} Process ${process.id}`, "operator", process);
+              }
+              continue;
+            }
+            for (const process of item.picture.processes ?? []) {
+              checkHost(`NLE Process ${process.id}`, "operator", process);
+            }
+          }
+        }
+        const checkStacks = (layers: readonly import("../types.js").NlePictureLayer[]): void => {
+          for (const layer of layers) {
+            if (!isNlePictureStack(layer)) continue;
+            if (layer.isolate) {
+              for (const process of layer.processes ?? []) {
+                checkHost(`NLE Stack ${layer.id} Process ${process.id}`, "operator", process);
+              }
+            }
+            checkStacks(layer.tracks);
+          }
+        };
+        checkStacks(composition.picture.tracks);
+        for (const transition of composition.picture.transitions) {
+          checkHost(`NLE Transition ${transition.id}`, "transition", transition);
+        }
+        for (const track of composition.audio.tracks) {
+          for (const process of track.processes ?? []) {
+            checkHost(`NLE Audio Track ${track.id} Process ${process.id}`, "operator", process);
+          }
+          for (const item of track.items) {
+            for (const process of item.processes ?? []) {
+              checkHost(`NLE Audio Process ${process.id}`, "operator", process);
+            }
+          }
+        }
+        for (const bus of composition.audio.buses) {
+          for (const process of bus.processes ?? []) {
+            checkHost(`NLE Audio Bus ${bus.id} Process ${process.id}`, "operator", process);
+          }
+        }
+      }
     },
     planTransitionParameterEdit(context, operation) {
       const { transition } = context;
@@ -312,7 +429,7 @@ export function createNleAuthoringHost(
       return planNleProcessParameters(context.project, authored, structuredClone(parameters), local => ({
         kind: "picture-transition.replace",
         transition: { ...structuredClone(authored), parameters: local },
-      }));
+      }), contribution.parameterGroups);
     },
     planComponentParameterEdit(context, operation) {
       const key = packageSymbolKey(context.item.component);
@@ -325,8 +442,9 @@ export function createNleAuthoringHost(
       });
       assertImplementationBinding({ implementation: context.item.component, parameters },
         `NLE Component ${key} edited parameters`);
-      const plan = planNleComponentParameters(context.project, context.item, parameters);
-      if (components.get(key)?.mediaInputs === undefined || plan.commands.length === 0) return plan;
+      const componentGroups = componentDefinitions?.definition(context.item.component).parameterGroups;
+      const plan = planNleComponentParameters(context.project, context.item, parameters, componentGroups);
+      if (components.get(key)?.assetSlots === undefined || plan.commands.length === 0) return plan;
       const records = new Set(plan.commands.flatMap(command => command.kind === "parameter-record.update" ? [command.id] : []));
       const candidates = records.size === 0 ? [context] : indexNleProject(context.project).componentUsers(context.item.component)
         .filter(({ item }) => item.kind === "present" && item.source === "component"
@@ -338,8 +456,8 @@ export function createNleAuthoringHost(
       for (const { item } of bound) {
         const previous = createNleComponentAuthoringContext(context.project, item.id);
         const updated = createNleComponentAuthoringContext(draft, item.id);
-        const nextSlots = new Set(host.componentMediaInputs(updated).map(input => input.slot));
-        const removed = new Set(host.componentMediaInputs(previous).filter(input => !nextSlots.has(input.slot)).map(input => input.slot));
+        const nextSlots = new Set(host.componentAssetSlots(updated));
+        const removed = new Set(host.componentAssetSlots(previous).filter(slot => !nextSlots.has(slot)));
         const { assets, ...occurrence } = updated.item;
         const remaining = Object.entries(assets ?? {}).filter(([slot]) => !removed.has(slot));
         if (remaining.length !== Object.keys(assets ?? {}).length) {
@@ -352,20 +470,24 @@ export function createNleAuthoringHost(
     },
     planProcessParameterEdit(context, address, operation) {
       const key = packageSymbolKey(context.process.operator);
-      const edit = operators.get(key)?.editParameters;
+      const contribution = operators.get(key);
+      const edit = contribution?.editParameters;
       if (edit === undefined) throw new Error(`NLE Operator parameter authoring ${key} is not installed.`);
+      const groups = contribution?.parameterGroups;
       assertImplementationBinding({ implementation: context.process.operator, parameters: { operation } },
         `NLE Operator ${key} parameter operation`);
       const resolved = resolveNleProcess(context.project, context.process);
       const parameters = edit(structuredClone(operation), { ...context, process: resolved, parameters: resolved.parameters });
       assertImplementationBinding({ implementation: context.process.operator, parameters },
         `NLE Operator ${key} edited parameters`);
-      if (address.kind === "adjust") {
-        const adjustItem = context.item as NleOperatorAdjustItem;
-        return planNleProcessParameters(context.project, adjustItem, structuredClone(parameters), local => ({
-          kind: "picture-item.replace",
-          item: { ...structuredClone(adjustItem), parameters: local },
-        }));
+      if (address.kind === "stack") {
+        const stackProcesses = context.stack?.isolate ? context.stack.processes : undefined;
+        const authoredProcess = (stackProcesses?.find(candidate => candidate.id === address.process) ?? context.process) as NlePictureProcess;
+        return planNleProcessParameters(context.project, authoredProcess, structuredClone(parameters), local => ({
+          kind: "picture-stack-process.replace",
+          stack: address.stack,
+          process: { ...structuredClone(authoredProcess), parameters: local },
+        }), groups);
       }
       if (address.kind === "track") {
         const audioTrack = context.track as NleAudioTrack | undefined;
@@ -374,7 +496,7 @@ export function createNleAuthoringHost(
           kind: "audio-track-process.replace",
           track: address.track,
           process: { ...structuredClone(authoredProcess), parameters: local },
-        }));
+        }), groups);
       }
       if (address.kind === "bus") {
         const bus = context.bus ?? context.composition.audio.buses.find(candidate => candidate.id === address.bus);
@@ -390,16 +512,17 @@ export function createNleAuthoringHost(
                 ? { ...structuredClone(authoredProcess), parameters: local }
                 : structuredClone(candidate)),
           },
-        }));
+        }), groups);
       }
       if (address.medium === "picture") {
-        const pictureItem = context.item as NlePicturePresentItem | undefined;
-        const authoredProcess = (pictureItem?.picture.processes?.find(candidate => candidate.id === address.process) ?? context.process) as NlePictureProcess;
+        const pictureItem = context.item as NlePictureItem | undefined;
+        const processes = pictureItem?.kind === "adjust" ? pictureItem.processes : pictureItem?.picture.processes;
+        const authoredProcess = (processes?.find(candidate => candidate.id === address.process) ?? context.process) as NlePictureProcess;
         return planNleProcessParameters(context.project, authoredProcess, structuredClone(parameters), local => ({
           kind: "picture-process.replace",
           item: address.item,
           process: { ...structuredClone(authoredProcess), parameters: local },
-        }));
+        }), groups);
       }
       const audioItem = context.item as NleAudioItem | undefined;
       const authoredProcess = (audioItem?.processes?.find(candidate => candidate.id === address.process) ?? context.process) as NleAudioItemProcess;
@@ -407,7 +530,7 @@ export function createNleAuthoringHost(
         kind: "audio-item-process.replace",
         item: address.item,
         process: { ...structuredClone(authoredProcess), parameters: local },
-      }));
+      }), groups);
     },
   };
   return host;

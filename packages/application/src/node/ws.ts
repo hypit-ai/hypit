@@ -4,7 +4,8 @@ import type { Duplex } from "node:stream";
 import type { ApplicationHost } from "../host.js";
 
 const wsMagicGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const maxClientFrameBytes = 64 * 1024;
+const defaultMaxMessageBytes = 64 * 1024;
+const defaultHeartbeatMs = 30_000;
 
 function encodeFrame(opcode: number, payload: Buffer): Buffer {
   const len = payload.length;
@@ -27,35 +28,47 @@ function encodeFrame(opcode: number, payload: Buffer): Buffer {
   return Buffer.concat([header, payload]);
 }
 
-function sendText(socket: Duplex, value: unknown): void {
-  if (socket.destroyed || !socket.writable) return;
-  socket.write(encodeFrame(0x1, Buffer.from(JSON.stringify(value), "utf8")));
-}
-
 function rejectUpgrade(socket: Duplex, status: number, text: string): void {
   if (!socket.destroyed) {
     socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   }
 }
 
-export function upgradeApplicationWebSocket(options: {
+export type JsonWebSocketConnection = {
+  readonly isOpen: boolean;
+  send(value: unknown): void;
+  onMessage(listener: (message: unknown) => void): () => void;
+  onClose(listener: () => void): () => void;
+  close(code?: number): void;
+};
+
+/**
+ * Zero-dependency RFC 6455 JSON WebSocket connection supporting fragmented frames,
+ * configurable payload ceilings, ping/pong keepalive, and clean abort shutdown.
+ */
+export function upgradeJsonWebSocket(options: {
   readonly request: IncomingMessage;
   readonly socket: Duplex;
   readonly head: Buffer;
-  readonly application: ApplicationHost;
-  readonly instance: string;
-  readonly release: string;
-  readonly protocolVersion: number;
-  readonly since?: number;
+  readonly maxMessageBytes?: number;
+  readonly heartbeatIntervalMs?: number;
   readonly signal: AbortSignal;
   readonly onDisconnect?: () => void;
-}): boolean {
-  const { request, socket, head, application, instance, release, protocolVersion, since, signal, onDisconnect } = options;
+}): JsonWebSocketConnection | undefined {
+  const {
+    request,
+    socket,
+    head,
+    maxMessageBytes = defaultMaxMessageBytes,
+    heartbeatIntervalMs = defaultHeartbeatMs,
+    signal,
+    onDisconnect,
+  } = options;
   const key = request.headers["sec-websocket-key"];
   const upgrade = request.headers.upgrade?.toLowerCase();
   if (upgrade !== "websocket" || typeof key !== "string" || key.trim().length === 0) {
     rejectUpgrade(socket, 400, "Bad Request");
-    return false;
+    return undefined;
   }
 
   const accept = createHash("sha1").update(key.trim() + wsMagicGuid).digest("base64");
@@ -67,12 +80,19 @@ export function upgradeApplicationWebSocket(options: {
   );
 
   let closed = false;
+  const messageListeners = new Set<(message: unknown) => void>();
+  const closeListeners = new Set<() => void>();
+
   const cleanup = () => {
     if (closed) return;
     closed = true;
     clearInterval(heartbeat);
-    unsubscribe();
     signal.removeEventListener("abort", onAbort);
+    for (const listener of [...closeListeners]) {
+      try { listener(); } catch { /* ignore listener errors */ }
+    }
+    closeListeners.clear();
+    messageListeners.clear();
     onDisconnect?.();
   };
 
@@ -88,35 +108,36 @@ export function upgradeApplicationWebSocket(options: {
   const onAbort = () => closeConnection(1001);
   signal.addEventListener("abort", onAbort, { once: true });
 
-  const unsubscribe = application.subscribe((event) => {
-    sendText(socket, { type: "change", generation: application.generation(), event });
-  });
-
   const heartbeat = setInterval(() => {
     if (socket.destroyed || !socket.writable) {
       cleanup();
       return;
     }
     socket.write(encodeFrame(0x9, Buffer.alloc(0)));
-  }, 30_000);
+  }, heartbeatIntervalMs);
   heartbeat.unref();
 
-  const currentGeneration = application.generation();
-  sendText(socket, {
-    type: "ready",
-    instance,
-    release,
-    protocolVersion,
-    generation: currentGeneration,
-    resync: since !== undefined && since < currentGeneration,
-  });
-
-  // Minimal RFC 6455 frame reader for client ping/close/json messages.
   let buffer: Buffer = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+  let fragmentedOpcode: number | undefined;
+  let fragmentedChunks: Buffer[] = [];
+  let fragmentedBytes = 0;
+
+  const dispatchText = (payload: Buffer) => {
+    try {
+      const parsed = JSON.parse(payload.toString("utf8")) as unknown;
+      for (const listener of [...messageListeners]) {
+        try { listener(parsed); } catch { /* ignore listener errors */ }
+      }
+    } catch {
+      // Ignore malformed client text frames.
+    }
+  };
+
   const consumeFrames = () => {
-    while (buffer.length >= 2) {
+    while (!closed && buffer.length >= 2) {
       const byte0 = buffer[0]!;
       const byte1 = buffer[1]!;
+      const fin = (byte0 & 0x80) !== 0;
       const opcode = byte0 & 0x0f;
       const masked = (byte1 & 0x80) !== 0;
       let payloadLen = byte1 & 0x7f;
@@ -128,11 +149,11 @@ export function upgradeApplicationWebSocket(options: {
       } else if (payloadLen === 127) {
         if (buffer.length < 10) return;
         const bigLen = buffer.readBigUInt64BE(2);
-        if (bigLen > BigInt(maxClientFrameBytes)) { closeConnection(1009); return; }
+        if (bigLen > BigInt(maxMessageBytes)) { closeConnection(1009); return; }
         payloadLen = Number(bigLen);
         offset = 10;
       }
-      if (payloadLen > maxClientFrameBytes) { closeConnection(1009); return; }
+      if (payloadLen > maxMessageBytes) { closeConnection(1009); return; }
       const maskSize = masked ? 4 : 0;
       if (buffer.length < offset + maskSize + payloadLen) return;
       const mask = masked ? buffer.subarray(offset, offset + 4) : undefined;
@@ -150,14 +171,34 @@ export function upgradeApplicationWebSocket(options: {
         if (!socket.destroyed && socket.writable) socket.write(encodeFrame(0xa, payload));
         continue;
       }
+      if (opcode === 0xa) {
+        continue;
+      }
+
       if (opcode === 0x1) {
-        try {
-          const parsed = JSON.parse(payload.toString("utf8")) as { readonly type?: unknown };
-          if (parsed?.type === "ping") {
-            sendText(socket, { type: "pong", generation: application.generation() });
-          }
-        } catch {
-          // Ignore malformed client text messages.
+        if (fin) {
+          fragmentedOpcode = undefined;
+          fragmentedChunks = [];
+          fragmentedBytes = 0;
+          dispatchText(payload);
+        } else {
+          fragmentedOpcode = 0x1;
+          fragmentedChunks = [payload];
+          fragmentedBytes = payload.byteLength;
+        }
+        continue;
+      }
+
+      if (opcode === 0x0 && fragmentedOpcode === 0x1) {
+        fragmentedBytes += payload.byteLength;
+        if (fragmentedBytes > maxMessageBytes) { closeConnection(1009); return; }
+        fragmentedChunks.push(payload);
+        if (fin) {
+          const full = Buffer.concat(fragmentedChunks, fragmentedBytes);
+          fragmentedOpcode = undefined;
+          fragmentedChunks = [];
+          fragmentedBytes = 0;
+          dispatchText(full);
         }
       }
     }
@@ -169,6 +210,77 @@ export function upgradeApplicationWebSocket(options: {
   });
   socket.once("close", cleanup);
   socket.once("error", cleanup);
-  if (buffer.length > 0) consumeFrames();
+
+  // Defer initial buffered head consumption until caller attaches listeners in the same turn.
+  if (buffer.length > 0) queueMicrotask(consumeFrames);
+
+  return {
+    get isOpen(): boolean {
+      return !closed && !socket.destroyed && socket.writable;
+    },
+    send(value: unknown): void {
+      if (closed || socket.destroyed || !socket.writable) return;
+      socket.write(encodeFrame(0x1, Buffer.from(JSON.stringify(value), "utf8")));
+    },
+    onMessage(listener: (message: unknown) => void): () => void {
+      if (closed) return () => {};
+      messageListeners.add(listener);
+      return () => { messageListeners.delete(listener); };
+    },
+    onClose(listener: () => void): () => void {
+      if (closed) {
+        listener();
+        return () => {};
+      }
+      closeListeners.add(listener);
+      return () => { closeListeners.delete(listener); };
+    },
+    close: closeConnection,
+  };
+}
+
+export function upgradeApplicationWebSocket(options: {
+  readonly request: IncomingMessage;
+  readonly socket: Duplex;
+  readonly head: Buffer;
+  readonly application: ApplicationHost;
+  readonly instance: string;
+  readonly release: string;
+  readonly protocolVersion: number;
+  readonly since?: number;
+  readonly signal: AbortSignal;
+  readonly onDisconnect?: () => void;
+}): boolean {
+  const { request, socket, head, application, instance, release, protocolVersion, since, signal, onDisconnect } = options;
+  const connection = upgradeJsonWebSocket({
+    request,
+    socket,
+    head,
+    maxMessageBytes: defaultMaxMessageBytes,
+    heartbeatIntervalMs: defaultHeartbeatMs,
+    signal,
+    ...(onDisconnect === undefined ? {} : { onDisconnect }),
+  });
+  if (connection === undefined) return false;
+
+  const unsubscribe = application.subscribe((event) => {
+    connection.send({ type: "change", generation: application.generation(), event });
+  });
+  connection.onClose(unsubscribe);
+  connection.onMessage((parsed) => {
+    if (parsed !== null && typeof parsed === "object" && (parsed as { type?: unknown }).type === "ping") {
+      connection.send({ type: "pong", generation: application.generation() });
+    }
+  });
+
+  const currentGeneration = application.generation();
+  connection.send({
+    type: "ready",
+    instance,
+    release,
+    protocolVersion,
+    generation: currentGeneration,
+    resync: since !== undefined && since < currentGeneration,
+  });
   return true;
 }

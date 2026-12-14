@@ -1,28 +1,54 @@
-import { statSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import type { AudioAutomationTrack, AudioProgram } from "@hypit/picture-program/audio";
-import { DEFAULT_PICTURE_OUTPUT_BACKGROUND, HtmlProgramMaterializer, htmlProgramDocument, diffHtmlProgramState, type HtmlProgramState, type HtmlProgram } from "@hypit/picture-program";
-import type { HtmlFrameExecutor, HtmlRenderSegmentStore, HtmlSourceFrames, HtmlPictureMeasurements } from "@hypit/picture-program/video";
-import { classifyVideoContainerTransport, type MediaProxyProfile, type MediaResource } from "@hypit/media";
+import {
+  DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+  HtmlProgramMaterializer,
+  htmlPictureElementId,
+  diffHtmlProgramState,
+  substituteCachedSubtrees,
+  type CachedSubtreeReplacement,
+  type HtmlProgramState,
+  type HtmlProgram,
+  type PictureNodeOverride,
+} from "@hypit/picture-program";
+import type { HtmlFrameExecutor, HtmlRenderSegmentStore } from "@hypit/picture-program/video";
+import type { MediaProxyProfile, MediaResource } from "@hypit/media";
 import { assertLocalAudioProgramExecutable, openLocalAudioProgramBuffer, type LocalAudioProgramBuffer,
   type LocalMediaToolchainOptions } from "@hypit/render-local/media";
-import { indexNleProject, nleCompositionDuration, type NleProject } from "../index.js";
+import {
+  flattenNlePictureTracks,
+  indexNleProject,
+  nleCompositionDuration,
+  normalizeNlePictureFrame,
+  resolveNleProcess,
+  type NlePictureFrame,
+  type NlePictureItem,
+  type NlePictureProcess,
+  type NleProject,
+} from "../index.js";
+import type { NleDraftEdit } from "../surface/index.js";
 import {
   NleCompilationCache,
   prepareNleCompilation,
   prepareNleCompositionAudio,
   type NlePicturePlacementPart,
+  type NleResolvedPictureProcessEffect,
   type NleTransitionPictureEdgeRoom,
   type PreparedNleCompilation,
 } from "../delivery/index.js";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import { compareExactTemporalValues, exactTemporalFrameCount, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
 import { nleStudioPreviewTierScale, programmeAudioFrames, programmeAudioSampleRate, programmePictureFrames, programmePictureWindowLimit, type NleStudioPreviewTier, type ProgrammePictureSample } from "./programme-transport.js";
-import { sharedProjectSegmentCoordinator, type ProjectSegmentCoordinator } from "./segment-coordinator.js";
-import { renderProgrammeDriverScript } from "./programme-driver.js";
+import {
+  sharedProjectSegmentCoordinator,
+  type ProjectSegmentCoordinator,
+  type SegmentPrerenderPreference,
+} from "./segment-coordinator.js";
 import type {
   NleStudioProgrammeProjection,
+  NleStudioPlacementBinding,
   NleStudioProgrammeSourceRendition,
+  NleStudioProgrammeStateResponse,
   NleStudioTransitionPictureEdgeRoom,
   NleStudioTransitionPictureRoom,
 } from "./protocol.js";
@@ -42,6 +68,7 @@ function sharedCompilationCache(host: ProjectHost): NleCompilationCache {
 export type NleStudioProgrammeSegmentOptions = {
   readonly store?: HtmlRenderSegmentStore;
   readonly scope?: string;
+  readonly prerender?: SegmentPrerenderPreference;
 };
 
 export type ProgrammeWebAudioCue = {
@@ -189,13 +216,14 @@ type PictureWindow = {
   readonly controller: AbortController;
   readonly placementElements: Map<string, (NlePicturePlacementPart & { readonly element: string })[]>;
   program?: Promise<HtmlProgram>;
+  compiledProgram?: HtmlProgram;
+  prepared?: PreparedNleCompilation;
   state?: Promise<HtmlProgramState>;
-  sources?: Promise<HtmlSourceFrames>;
 };
 
 type Programme = {
   readonly key: string;
-  readonly revision: number;
+  revision: number;
   projection: NleStudioProgrammeProjection;
   readonly controller: AbortController;
   readonly snapshot: NleProject;
@@ -210,7 +238,6 @@ type Programme = {
 };
 
 type SharedAudio = {
-  readonly signature: string;
   readonly files: ProjectFileReads;
   readonly controller: AbortController;
   readonly audio: ReturnType<typeof prepareNleCompositionAudio>;
@@ -218,6 +245,7 @@ type SharedAudio = {
 };
 
 const programmeRecentLimit = 8;
+const programmeAudioCacheLimit = 4;
 
 function audioSignature(project: NleProject, compositionId: string, rate: TemporalRate): string {
   const seen = new Set<string>();
@@ -257,7 +285,15 @@ function audioSignature(project: NleProject, compositionId: string, rate: Tempor
       track.enabled ? track.items.filter(item => item.enabled).map(item => item.id) : []));
     const audioCrossfades = composition.audio.crossfades.filter(c =>
       activeAudioItems.has(c.outgoing) && activeAudioItems.has(c.incoming) && c.enabled !== false);
-    return { id, duration: nleCompositionDuration(project, composition), tracks, audioBuses: composition.audio.buses, audioCrossfades };
+    const values = composition.values?.map(({ name: _name, ...rest }) => rest);
+    return {
+      id,
+      duration: nleCompositionDuration(project, composition),
+      ...(values === undefined ? {} : { values }),
+      tracks,
+      audioBuses: composition.audio.buses,
+      audioCrossfades,
+    };
   };
   const operatorRecords = (project.parameterRecords ?? []).filter(r => r.target === "operator");
   return JSON.stringify([rate, operatorRecords, visit(compositionId)]);
@@ -300,47 +336,233 @@ type ResolvedRenditions = {
   readonly sourceRenditions: Readonly<Record<string, NleStudioProgrammeSourceRendition>>;
 };
 
+function reachesNodeThroughPixelOps(
+  nodes: HtmlProgram["document"]["compositor"]["nodes"],
+  startId: string,
+  targetId: string,
+): boolean {
+  let cursor: string | undefined = startId;
+  for (let steps = 0; steps < 32 && cursor !== undefined; steps += 1) {
+    if (cursor === targetId) return true;
+    const node: HtmlProgram["document"]["compositor"]["nodes"][string] | undefined = nodes[cursor];
+    if (node === undefined) return false;
+    if (node.kind === "remap" || node.kind === "crop" || node.kind === "rgb-transfer") {
+      cursor = node.input;
+    } else {
+      return false;
+    }
+  }
+  return false;
+}
+
 function programmePresentation(
+  value: Programme,
   program: HtmlProgram,
   window: PictureWindow,
   tier: NleStudioPreviewTier,
   renditions: ResolvedRenditions,
   draft: boolean,
 ) {
-  const placements = window.placementElements;
+  const placements: NleStudioPlacementBinding[] = [];
   const { width, height } = program.canvas;
   const lookAhead = Math.max(1, Math.ceil(2 * program.frameRate.numerator / program.frameRate.denominator));
   const samples: ProgrammePictureSample[] = [];
-  for (const [item, parts] of placements) {
-    const fit = parts.find(part => part.kind === "fit");
-    if (fit?.kind === "fit") samples.push([item, { width: fit.sample.width, height: fit.sample.height }]);
+  const activeComp = value.snapshot.compositions.find(entry => entry.id === value.projection.composition);
+  const itemFrames = new Map<string, NlePictureFrame>();
+  if (activeComp !== undefined) {
+    for (const track of flattenNlePictureTracks(activeComp.picture.tracks)) {
+      for (const item of track.items) {
+        if (item.kind === "present") itemFrames.set(item.id, normalizeNlePictureFrame(item.picture.frame));
+      }
+    }
+  }
+  const nodes = program.document.compositor.nodes;
+  for (const [item, parts] of window.placementElements) {
+    const fits = parts.filter((part): part is Extract<typeof part, { readonly kind: "fit" }> => part.kind === "fit");
+    const fit = fits[0];
+    if (fit === undefined) continue;
+    samples.push([item, { width: fit.sample.width, height: fit.sample.height }]);
+    if (draft || fits.length !== 1) continue;
+    const positions = parts.filter(part => part.kind === "position");
+    const crops = parts.filter(part => part.kind === "crop");
+    const composites = parts.filter(part => part.kind === "composite");
+    const opacities = parts.filter(part => part.kind === "opacity");
+    const processes = parts.filter(part => part.kind === "process");
+    if (positions.length !== 1 || crops.length > 1 || composites.length > 1 || opacities.length > 1) continue;
+    const placed = htmlPictureElementId(positions[0]!.element);
+    const fitted = htmlPictureElementId(fit.element);
+    const clip = crops[0] === undefined ? undefined : htmlPictureElementId(crops[0]!.element);
+    const compositeId = composites[0] === undefined ? undefined : htmlPictureElementId(composites[0]!.element);
+    const opacityAnimId = opacities[0] === undefined ? undefined : htmlPictureElementId(opacities[0]!.element);
+    const pose = nodes[placed];
+    if (nodes[fitted]?.kind !== "remap" || (pose?.kind !== "remap" && pose?.kind !== "spatial")) continue;
+    if (clip !== undefined) {
+      const cropNode = nodes[clip];
+      if (cropNode?.kind !== "crop" || cropNode.input !== fitted) continue;
+    }
+    const allPixelWise = processes.every(proc => nodes[htmlPictureElementId(proc.element)]?.kind === "rgb-transfer");
+    const fitEditable = allPixelWise && reachesNodeThroughPixelOps(nodes, pose.input, clip ?? fitted);
+    let opacityNode: string;
+    let opacityKind: NleStudioPlacementBinding["opacityKind"];
+    if (opacityAnimId !== undefined && nodes[opacityAnimId]?.kind === "spatial") {
+      opacityNode = opacityAnimId;
+      opacityKind = "spatial";
+    } else if (pose.kind === "spatial") {
+      opacityNode = placed;
+      opacityKind = "spatial";
+    } else if (compositeId !== undefined && nodes[compositeId]?.kind === "box") {
+      opacityNode = compositeId;
+      opacityKind = "box";
+    } else {
+      opacityNode = placed;
+      opacityKind = "remap";
+    }
+    const frame = itemFrames.get(item);
+    placements.push({
+      item,
+      position: placed,
+      positionKind: pose.kind,
+      fit: fitted,
+      fitEditable,
+      baseWidth: frame?.width ?? fit.sample.width,
+      baseHeight: frame?.height ?? fit.sample.height,
+      ...(clip === undefined ? {} : { clip }),
+      opacityNode,
+      opacityKind,
+      sample: fit.sample,
+    });
   }
   return {
     width, height,
+    background: program.canvas.background,
     fps: program.frameRate.numerator / program.frameRate.denominator,
     density: nleStudioPreviewTierScale[tier],
     draft,
     sourceRenditions: renditions.sourceRenditions,
-    lookAhead, samples, window: window.key, start: window.start, end: window.end, frameCount: window.frameCount,
+    lookAhead, samples, placements, window: window.key, start: window.start, end: window.end, frameCount: window.frameCount,
   };
 }
 
-function programmeDriver(
-  generation: string,
-  program: HtmlProgram,
-  window: PictureWindow,
-  tier: NleStudioPreviewTier,
-  renditions: ResolvedRenditions,
-  draft: boolean,
-) {
-  return renderProgrammeDriverScript({
-    generation,
-    background: program.canvas.background,
-    presentation: programmePresentation(program, window, tier, renditions, draft),
-  });
+function findPictureItemInComposition(project: NleProject, compositionId: string, itemId: string): NlePictureItem | undefined {
+  const composition = project.compositions.find(entry => entry.id === compositionId);
+  if (composition === undefined) return undefined;
+  for (const track of flattenNlePictureTracks(composition.picture.tracks)) {
+    for (const item of track.items) {
+      if (item.id === itemId) return item;
+    }
+  }
+  return undefined;
 }
 
-/** One Studio session's Picture documents and their handoff to the browser. */
+function stripProcessParameters(process: NlePictureProcess): Record<string, unknown> {
+  const { parameters: _p, parameterRefs: _r, ...rest } = process;
+  return rest;
+}
+
+function stripItemProcesses(item: NlePictureItem): Record<string, unknown> {
+  if (item.kind === "adjust") {
+    const { processes: _p, ...rest } = item;
+    return rest;
+  }
+  const { processes: _p, ...pictureRest } = item.picture;
+  return { ...item, picture: pictureRest };
+}
+
+function effectToNodeOverride(
+  program: HtmlProgram,
+  nodeId: string,
+  installedNode: HtmlProgram["document"]["compositor"]["nodes"][string] | undefined,
+  beforeEffect: NleResolvedPictureProcessEffect,
+  afterEffect: NleResolvedPictureProcessEffect,
+): PictureNodeOverride | undefined {
+  if (installedNode === undefined) return undefined;
+  if (installedNode.kind === "rgb-transfer" && "rgbTransfer" in beforeEffect && "rgbTransfer" in afterEffect) {
+    const baseTransfer = program.document.transfers[installedNode.transfer];
+    const beforeT = beforeEffect.rgbTransfer;
+    const afterT = afterEffect.rgbTransfer;
+    if ((baseTransfer?.lut !== undefined) !== (afterT.lut !== undefined)) return undefined;
+    if (beforeT.lut?.table !== afterT.lut?.table) return undefined;
+    if (installedNode.evaluate !== undefined) {
+      const patch: {
+        linear?: typeof afterT.linear | null;
+        correction?: typeof afterT.correction | null;
+        detail?: typeof afterT.detail | null;
+        lutAmount?: number;
+      } = {};
+      if (JSON.stringify(afterT.linear ?? null) !== JSON.stringify(beforeT.linear ?? null)) patch.linear = afterT.linear ?? null;
+      if (JSON.stringify(afterT.correction ?? null) !== JSON.stringify(beforeT.correction ?? null)) patch.correction = afterT.correction ?? null;
+      if (JSON.stringify(afterT.detail ?? null) !== JSON.stringify(beforeT.detail ?? null)) patch.detail = afterT.detail ?? null;
+      if (afterT.lut !== undefined && afterT.lut.amount !== beforeT.lut?.amount) patch.lutAmount = afterT.lut.amount;
+      return { node: nodeId, kind: "rgb-transfer", ...patch };
+    }
+    return {
+      node: nodeId,
+      kind: "rgb-transfer",
+      linear: afterT.linear ?? null,
+      correction: afterT.correction ?? null,
+      detail: afterT.detail ?? null,
+      ...(afterT.lut === undefined ? {} : { lutAmount: afterT.lut.amount }),
+    };
+  }
+  if (installedNode.kind === "blur" && "blur" in afterEffect) {
+    return { node: nodeId, kind: "blur", radius: afterEffect.blur.radius };
+  }
+  if (installedNode.kind === "border" && "border" in afterEffect) {
+    return { node: nodeId, kind: "border", color: afterEffect.border.color, width: afterEffect.border.width };
+  }
+  if (installedNode.kind === "shadow" && "shadow" in afterEffect) {
+    return {
+      node: nodeId,
+      kind: "shadow",
+      color: afterEffect.shadow.color,
+      opacity: afterEffect.shadow.opacity,
+      offset: afterEffect.shadow.offset,
+      blur: afterEffect.shadow.blur,
+      ...(afterEffect.shadow.outset === undefined ? {} : { outset: afterEffect.shadow.outset }),
+    };
+  }
+  if (installedNode.kind === "spatial" && "spatial" in afterEffect && afterEffect.spatial.state !== undefined) {
+    if (installedNode.evaluate !== undefined) return undefined;
+    const state = afterEffect.spatial.state;
+    return {
+      node: nodeId,
+      kind: "spatial",
+      ...(state.transform === undefined ? {} : { transform: state.transform }),
+      ...(state.opacity === undefined ? {} : { opacity: state.opacity }),
+      ...(state.clip === "reference" ? { clip: "reference" } : {}),
+      clipRadius: state.clipRadius ?? 0,
+    };
+  }
+  if (installedNode.kind === "shader" && "shader" in beforeEffect && "shader" in afterEffect) {
+    const beforeS = beforeEffect.shader;
+    const afterS = afterEffect.shader;
+    if (afterS.uniforms === undefined) return undefined;
+    if (beforeS.evaluate !== afterS.evaluate || JSON.stringify(beforeS.data ?? null) !== JSON.stringify(afterS.data ?? null)) return undefined;
+    if (JSON.stringify(beforeEffect.mediaInputs ?? null) !== JSON.stringify(afterEffect.mediaInputs ?? null)) return undefined;
+    if (installedNode.passes.length !== afterS.passes.length) return undefined;
+    const shaders = program.document.compositor.shaders;
+    for (let i = 0; i < afterS.passes.length; i += 1) {
+      const installedPass = installedNode.passes[i]!;
+      const nextPass = afterS.passes[i]!;
+      if (shaders[installedPass.shader] !== nextPass.fragment) return undefined;
+      if (JSON.stringify(installedPass.inputs) !== JSON.stringify(nextPass.inputs)) return undefined;
+      if ((installedPass.scale ?? 1) !== (nextPass.scale ?? 1)) return undefined;
+      if (installedPass.precision !== nextPass.precision) return undefined;
+      if (JSON.stringify(installedPass.outset ?? null) !== JSON.stringify(nextPass.outset ?? null)) return undefined;
+    }
+    if (installedNode.evaluate !== undefined || installedNode.uniformBindings !== undefined) {
+      const changed: Record<string, (typeof afterS.uniforms)[string]> = {};
+      for (const [key, val] of Object.entries(afterS.uniforms)) {
+        if (JSON.stringify(val) !== JSON.stringify(beforeS.uniforms?.[key])) changed[key] = val;
+      }
+      return { node: nodeId, kind: "shader", uniforms: changed };
+    }
+    return { node: nodeId, kind: "shader", uniforms: afterS.uniforms };
+  }
+  return undefined;
+}
+
+/** One Studio session's Picture state and Dedicated Web Worker handoff to the browser. */
 export class NleStudioProgramme {
   #current: Programme | undefined;
   readonly #recent = new Map<string, Programme>();
@@ -350,13 +572,12 @@ export class NleStudioProgramme {
   #installedWindow: PictureWindow | undefined;
   #installingWindow: PictureWindow | undefined;
   readonly #pendingInstallations = new Map<PictureWindow, Programme>();
-  #sharedAudio: SharedAudio | undefined;
+  readonly #sharedAudios = new Map<string, SharedAudio>();
   readonly #resources = new Map<string, { resource: MediaResource; owners: Set<PictureWindow> }>();
   #revision = 0;
   readonly #compilationCache: NleCompilationCache;
   readonly segments: ProjectSegmentCoordinator;
   #materializer = new HtmlProgramMaterializer();
-  #measurements: Promise<HtmlPictureMeasurements> | undefined;
   #fileCheck: ReturnType<typeof setTimeout> | undefined;
   readonly #retiring = new Set<Promise<unknown>>();
 
@@ -369,6 +590,7 @@ export class NleStudioProgramme {
       this.#compilationCache,
       segmentOptions?.store,
       segmentOptions?.scope,
+      segmentOptions?.prerender,
     );
     this.#unsubscribeProxies = host.assets.proxies?.subscribe(change => {
       this.#scheduleProxyRefresh(change.reference, change.profile);
@@ -377,10 +599,6 @@ export class NleStudioProgramme {
 
   get compilationCache(): NleCompilationCache {
     return this.#compilationCache;
-  }
-
-  get measurePictures(): NonNullable<HtmlFrameExecutor["measurePictures"]> {
-    return this.#measurePictures;
   }
 
   #proxyRefresh: ReturnType<typeof setTimeout> | undefined;
@@ -437,8 +655,10 @@ export class NleStudioProgramme {
   }
 
   #leaseResource(window: PictureWindow, resource: MediaResource): string {
-    const info = statSync(resource.address);
-    const key = createHash("sha256").update(JSON.stringify([resource, info.dev, info.ino, info.mtimeMs, info.ctimeMs])).digest("hex");
+    if (resource.address.startsWith("hypit-opfs://")) return resource.address;
+    const version = this.host.files.resourceVersion(resource.address);
+    if (version === undefined) throw new Error(`Preview resource is unavailable: ${resource.address}.`);
+    const key = createHash("sha256").update(JSON.stringify([resource, version])).digest("hex");
     const entry = this.#resources.get(key) ?? { resource, owners: new Set<PictureWindow>() };
     entry.owners.add(window);
     this.#resources.set(key, entry);
@@ -453,6 +673,24 @@ export class NleStudioProgramme {
     const signal = AbortSignal.any([value.controller.signal, window.controller.signal]);
     for (const source of program.videoSources) {
       if (source.assetPath !== undefined) value.usedMedia.add(source.assetPath);
+      if (source.resource.address.startsWith("hypit-opfs://")) {
+        sourceRenditions[source.id] = {
+          url: source.resource.address,
+          transport: "container-stream",
+          interpretation: source.interpretation,
+          ...(source.packedAlpha === undefined ? {} : { packedAlpha: source.packedAlpha }),
+        };
+        continue;
+      }
+      if (source.packedAlpha !== undefined) {
+        sourceRenditions[source.id] = {
+          url: this.#leaseResource(window, source.resource),
+          transport: "container-stream",
+          interpretation: source.interpretation,
+          packedAlpha: source.packedAlpha,
+        };
+        continue;
+      }
       if (renditions !== undefined) {
         const resolved = source.assetPath !== undefined
           ? await renditions.resolveVideo({
@@ -475,17 +713,12 @@ export class NleStudioProgramme {
           url: this.#leaseResource(window, resolved.resource),
           transport: resolved.transport,
           interpretation: resolved.interpretation,
+          ...(resolved.packedAlpha === undefined ? {} : { packedAlpha: resolved.packedAlpha }),
         };
       } else {
         sourceRenditions[source.id] = {
           url: this.#leaseResource(window, source.resource),
-          transport: classifyVideoContainerTransport({
-            mediaType: source.resource.mediaType,
-            address: source.resource.address,
-            alphaMode: source.interpretation.picture.alphaMode,
-            bitDepth: source.interpretation.picture.bitDepth,
-            colorTransfer: source.interpretation.picture.colorTransfer,
-          }),
+          transport: "container-stream",
           interpretation: source.interpretation,
         };
       }
@@ -495,6 +728,10 @@ export class NleStudioProgramme {
 
   #remember(value: Programme | undefined): void {
     if (value === undefined) return;
+    if (value.projection.draft !== undefined) {
+      this.#retire(value);
+      return;
+    }
     const id = value.projection.generation;
     this.#recent.delete(id);
     this.#recent.set(id, value);
@@ -525,8 +762,8 @@ export class NleStudioProgramme {
   }
 
   invalidateAudio(): void {
-    this.#retireAudio(this.#sharedAudio);
-    this.#sharedAudio = undefined;
+    for (const shared of this.#sharedAudios.values()) this.#retireAudio(shared);
+    this.#sharedAudios.clear();
   }
 
   #retireAudio(value: SharedAudio | undefined): void {
@@ -542,39 +779,8 @@ export class NleStudioProgramme {
 
   select(key: string, composition: string, snapshot: NleProject, rate: TemporalRate, projectRevision: number,
     draft?: import("@hypit/nle/surface").NleDraftProjection, tier: NleStudioPreviewTier = "full"): NleStudioProgrammeProjection {
-    if (this.#current?.key === key && !this.#current.inputsChanged) {
-      if (this.#current.files.isCurrent()) {
-        if (this.#current.tier !== tier
-          || this.#current.projection.proxyGeneration !== this.#proxyGeneration) {
-          this.#current.tier = tier;
-          this.#current.projection = {
-            ...this.#current.projection,
-            tier,
-            proxyGeneration: this.#proxyGeneration,
-            contentRevision: ++this.#revision,
-          };
-        }
-        return this.#current.projection;
-      }
-      this.#current.inputsChanged = true;
-      this.onInputsChanged?.();
-    }
-    this.#stopFileCheck();
-    const previous = this.#current;
-    if (previous !== undefined) this.#remember(previous);
-    const generation = randomUUID();
-    const projection: NleStudioProgrammeProjection = {
-      generation, composition, projectRevision, contentRevision: ++this.#revision, tier,
-      proxyGeneration: this.#proxyGeneration,
-      ...(draft === undefined ? {} : { draft }), document: `api/programme/${generation}/index.html`,
-    };
-    const nextProgramme: Programme = {
-      key, revision: this.#revision, projection, snapshot, rate, tier,
-      controller: new AbortController(), files: new ProjectFileReads(this.host.files), windows: new Map(),
-      usedMedia: new Set(indexNleProject(snapshot).assetPaths()), resolvedMedia: new Map(),
-    };
-    this.#current = nextProgramme;
-    if (draft === undefined) {
+    const syncSegments = () => {
+      if (draft !== undefined) return;
       const comp = snapshot.compositions.find(entry => entry.id === composition);
       const canvas = comp === undefined ? { width: 1920, height: 1080 } : previewCanvas(comp.picture.canvas, "full");
       this.segments.syncComposition({
@@ -583,9 +789,58 @@ export class NleStudioProgramme {
         snapshot,
         rate,
         canvas: { width: canvas.width, height: canvas.height },
-        measurePictures: this.#measurePictures,
       });
+    };
+    const refreshMetadata = (entry: Programme, bumpRevision: boolean): NleStudioProgrammeProjection => {
+      if (bumpRevision) entry.revision = ++this.#revision;
+      if (bumpRevision || entry.tier !== tier || entry.projection.proxyGeneration !== this.#proxyGeneration
+        || entry.projection.projectRevision !== projectRevision) {
+        entry.tier = tier;
+        entry.projection = {
+          ...entry.projection,
+          projectRevision,
+          tier,
+          proxyGeneration: this.#proxyGeneration,
+          contentRevision: bumpRevision ? entry.revision : ++this.#revision,
+        };
+      }
+      return entry.projection;
+    };
+    if (this.#current?.key === key && !this.#current.inputsChanged) {
+      if (this.#current.files.isCurrent()) {
+        return refreshMetadata(this.#current, false);
+      }
+      this.#current.inputsChanged = true;
+      this.onInputsChanged?.();
     }
+    this.#stopFileCheck();
+    const cached = draft === undefined ? [...this.#recent.values()].find(candidate =>
+      candidate.key === key && candidate.projection.draft === undefined
+      && !candidate.inputsChanged
+      && !candidate.controller.signal.aborted
+      && candidate.files.isCurrent()) : undefined;
+    if (cached !== undefined) this.#recent.delete(cached.projection.generation);
+    this.#remember(this.#current);
+    if (cached !== undefined) {
+      this.#current = cached;
+      const projection = refreshMetadata(cached, true);
+      syncSegments();
+      this.#watchInputs(cached);
+      return projection;
+    }
+    const generation = randomUUID();
+    const projection: NleStudioProgrammeProjection = {
+      generation, composition, projectRevision, contentRevision: ++this.#revision, tier,
+      proxyGeneration: this.#proxyGeneration,
+      ...(draft === undefined ? {} : { draft }), document: `api/programme/${generation}/state.json`,
+    };
+    const nextProgramme: Programme = {
+      key, revision: this.#revision, projection, snapshot, rate, tier,
+      controller: new AbortController(), files: new ProjectFileReads(this.host.files), windows: new Map(),
+      usedMedia: new Set(indexNleProject(snapshot).assetPaths()), resolvedMedia: new Map(),
+    };
+    this.#current = nextProgramme;
+    syncSegments();
     return projection;
   }
 
@@ -593,22 +848,16 @@ export class NleStudioProgramme {
     this.#stopFileCheck();
     this.#materializer = new HtmlProgramMaterializer();
     this.invalidateAudio();
-    const measurements = this.#measurements; this.#measurements = undefined;
-    if (measurements !== undefined) {
-      const closed = measurements.then(session => session.close());
-      this.#retiring.add(closed);
-      void closed.finally(() => this.#retiring.delete(closed)).catch(() => undefined);
-    }
     const retiring = new Set([this.#current, ...this.#recent.values(), this.#active, this.#installed, this.#installing,
       ...this.#pendingInstallations.values()]);
     this.#installed = undefined; this.#installing = undefined;
     this.#installedWindow = undefined; this.#installingWindow = undefined;
     this.#pendingInstallations.clear();
     this.#recent.clear();
-    for (const value of retiring) this.#retire(value);
-    this.#resources.clear();
     this.#current = undefined;
     this.#active = undefined;
+    for (const value of retiring) this.#retire(value);
+    this.#resources.clear();
   }
 
   async close(): Promise<void> {
@@ -640,9 +889,8 @@ export class NleStudioProgramme {
     if (next === undefined || next.revision <= (this.#active?.revision ?? 0)) return;
     const previousActive = this.#active;
     this.#active = next;
-    if (previousActive !== next) this.#retire(previousActive);
-    for (const candidate of [...this.#recent.values()]) {
-      if (candidate.revision < next.revision) this.#retire(candidate);
+    if (previousActive !== undefined && previousActive !== next) {
+      this.#remember(previousActive);
     }
   }
 
@@ -676,25 +924,11 @@ export class NleStudioProgramme {
     this.#fileCheck.unref();
   }
 
-  readonly #measurePictures: NonNullable<HtmlFrameExecutor["measurePictures"]> = async (pictures, signal) => {
-    signal?.throwIfAborted();
-    if (this.executor.openMeasurements === undefined) {
-      if (this.executor.measurePictures === undefined) throw new Error("Studio Picture measurement is unavailable.");
-      return this.executor.measurePictures(pictures, signal);
-    }
-    const opening = this.#measurements ??= this.executor.openMeasurements();
-    const session = await opening.catch(error => {
-      if (this.#measurements === opening) this.#measurements = undefined;
-      throw error;
-    });
-    return session.measure(pictures, signal);
-  };
-
   #compile(value: Programme): Promise<PreparedNleCompilation> {
     if (value.compilation !== undefined) return value.compilation;
     const { snapshot, projection: { composition }, controller: { signal }, files } = value;
     const selected = snapshot.compositions.find(entry => entry.id === composition)!;
-    const items = new Map(selected.picture.tracks.flatMap(track => track.items.map(item => [item.id, { item, track }] as const)));
+    const items = new Map(flattenNlePictureTracks(selected.picture.tracks).flatMap(track => track.items.map(item => [item.id, { item, track }] as const)));
     const frames = [...new Set(selected.picture.transitions
       .filter(transition => {
         const out = items.get(transition.outgoing);
@@ -707,7 +941,6 @@ export class NleStudioProgramme {
     const pending = prepareNleCompilation({
       host: this.host, document: this.documentPath, snapshot, composition, signal, fileReads: files, pictureOnly: true, cache: this.#compilationCache,
       pictureDemand: { frameRate: value.rate, frames },
-      measurePictures: this.#measurePictures,
     }).catch(error => {
       if (value.compilation === pending) delete value.compilation;
       throw error;
@@ -719,9 +952,10 @@ export class NleStudioProgramme {
   #window(value: Programme, frame: number): PictureWindow {
     const composition = value.snapshot.compositions.find(c => c.id === value.projection.composition)!;
     const frameCount = exactTemporalFrameCount(nleCompositionDuration(value.snapshot, composition), value.rate);
-    if (!Number.isSafeInteger(frame) || frame < 0 || frame > frameCount) throw new Error("Invalid Programme frame demand.");
+    if (!Number.isSafeInteger(frame) || frame < 0) throw new Error("Invalid Programme frame demand.");
+    const clampedFrame = Math.min(frame, Math.max(0, frameCount - 1));
     const size = programmePictureFrames(value.rate.numerator / value.rate.denominator);
-    const start = Math.floor(Math.min(frame, frameCount - 1) / size) * size;
+    const start = Math.floor(clampedFrame / size) * size;
     const end = Math.min(frameCount, start + size), key = `${start}-${end}`;
     let window = value.windows.get(key);
     if (window === undefined) {
@@ -746,7 +980,6 @@ export class NleStudioProgramme {
     this.#pendingInstallations.delete(window);
     window.controller.abort();
     await Promise.allSettled([window.program, window.state]);
-    await (await window.sources?.catch(() => undefined))?.close();
     for (const [key, entry] of this.#resources) {
       entry.owners.delete(window); if (entry.owners.size === 0) this.#resources.delete(key);
     }
@@ -765,14 +998,46 @@ export class NleStudioProgramme {
     const pending = prepareNleCompilation({
       host: this.host, document: this.documentPath, snapshot, composition, signal, fileReads: value.files,
       pictureOnly: true, pictureDemand: { frameRate: rate, frames }, cache: this.#compilationCache,
-      measurePictures: this.#measurePictures,
-    }).then(compilation => {
+    }).then(async compilation => {
       signal.throwIfAborted();
+      window.prepared = compilation;
+      window.placementElements.clear();
       const compiled = compilation.compilePicture({ frameRate: rate, frames, canvas, onItemPlacement(part, element) {
         const elements = window.placementElements.get(part.item) ?? [];
         elements.push({ ...part, element }); window.placementElements.set(part.item, elements);
       } });
-      return compiled;
+      let finalProgram = compiled;
+      const lookupSubtree = value.projection.draft === undefined ? this.segments.store?.lookupSubtree : undefined;
+      if (lookupSubtree !== undefined) {
+        const comp = compiled.document.compositor;
+        const sigs = comp.subtreeSignatures;
+        if (sigs !== undefined) {
+          const uniqueSigs = new Set<string>();
+          for (const [nodeId, sig] of Object.entries(sigs)) {
+            if (nodeId === comp.root) continue;
+            const node = comp.nodes[nodeId];
+            if (node === undefined || node.kind === "video" || node.kind === "image") continue;
+            uniqueSigs.add(sig);
+          }
+          if (uniqueSigs.size > 0) {
+            const scope = this.segments.scope;
+            const replacements = new Map<string, CachedSubtreeReplacement>();
+            await Promise.all([...uniqueSigs].map(async sig => {
+              const hit = await this.segments.store!.lookupSubtree!(scope, sig);
+              if (hit !== undefined) replacements.set(sig, hit);
+            }));
+            signal.throwIfAborted();
+            if (replacements.size > 0) {
+              const substituted = substituteCachedSubtrees(compiled, replacements);
+              if (substituted.substitutedNodeIds.length > 0) {
+                finalProgram = substituted.program;
+              }
+            }
+          }
+        }
+      }
+      window.compiledProgram = finalProgram;
+      return finalProgram;
     }).catch(error => {
       if (window.program === pending) delete window.program;
       throw error;
@@ -789,7 +1054,7 @@ export class NleStudioProgramme {
   async transitionPictures(generation: string): Promise<NleStudioTransitionPictureRoom> {
     const value = this.#find(generation);
     const active = value.snapshot.compositions.find(entry => entry.id === value.projection.composition)!;
-    const activePictureItems = new Set(active.picture.tracks.flatMap(track =>
+    const activePictureItems = new Set(flattenNlePictureTracks(active.picture.tracks).flatMap(track =>
       track.enabled ? track.items.filter(item => item.enabled).map(item => item.id) : []));
     if (!active.picture.transitions.some(t => activePictureItems.has(t.outgoing) && activePictureItems.has(t.incoming) && t.enabled !== false)) return {};
     const { transitionPictureRoom } = await this.#compile(value);
@@ -805,7 +1070,7 @@ export class NleStudioProgramme {
     }]));
   }
 
-  async document(generation: string, frame = 0): Promise<string> {
+  async state(generation: string, frame = 0): Promise<NleStudioProgrammeStateResponse> {
     const value = this.#find(generation), window = this.#window(value, frame);
     this.#installing = value; this.#installingWindow = window;
     this.#trackPendingInstallation(value, window);
@@ -813,9 +1078,11 @@ export class NleStudioProgramme {
     value.controller.signal.throwIfAborted();
     const [state, renditions] = await Promise.all([this.#state(value, window), this.#resolveRenditions(value, program, window)]);
     value.controller.signal.throwIfAborted();
-    const html = htmlProgramDocument(state);
-    const bodyEnd = html.lastIndexOf("</body>");
-    return html.slice(0, bodyEnd) + programmeDriver(generation, program, window, value.tier, renditions, value.projection.draft !== undefined) + html.slice(bodyEnd);
+    return {
+      generation,
+      state,
+      presentation: programmePresentation(value, program, window, value.tier, renditions, value.projection.draft !== undefined),
+    };
   }
 
   async renditions(generation: string, key: string): Promise<ResolvedRenditions> {
@@ -845,7 +1112,7 @@ export class NleStudioProgramme {
     if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("Invalid installed preview revision.");
     const abandoned = this.#installing;
     this.#installing = value;
-    if (abandoned !== value && abandoned !== this.#active && abandoned !== this.#current) this.#retire(abandoned);
+    if (abandoned !== value && abandoned !== this.#active && abandoned !== this.#current) this.#remember(abandoned);
     const beforeWindow = previous.windows.get(baseWindow);
     if (beforeWindow === undefined) throw new Error("Installed preview window is no longer available.");
     this.#installedWindow = beforeWindow;
@@ -855,7 +1122,72 @@ export class NleStudioProgramme {
     const [before, after, program] = await Promise.all([this.#state(previous, beforeWindow), this.#state(value, window), this.#prepare(value, window)]);
     const renditions = await this.#resolveRenditions(value, program, window);
     return { generation, update: diffHtmlProgramState(before, after, revision, revision + 1),
-      presentation: programmePresentation(program, window, value.tier, renditions, value.projection.draft !== undefined) };
+      presentation: programmePresentation(value, program, window, value.tier, renditions, value.projection.draft !== undefined) };
+  }
+
+  installedGeneration(): string | undefined {
+    return this.#installed?.projection.generation;
+  }
+
+  installedProjection(): NleStudioProgrammeProjection | undefined {
+    return this.#installed?.projection;
+  }
+
+  /**
+   * Synchronously evaluate single-operator Inspector edits into pure WebGPU `PictureNodeOverride[]`
+   * against the currently installed window without allocating a new Programme generation or recompiling.
+   */
+  tryLiveOverrides(
+    candidateProject: NleProject,
+    compositionId: string,
+    edits: readonly NleDraftEdit[],
+  ): { readonly generation: string; readonly overrides: readonly PictureNodeOverride[] } | undefined {
+    const installed = this.#installed;
+    const window = this.#installedWindow;
+    if (installed === undefined || window === undefined) return undefined;
+    if (installed.projection.composition !== compositionId) return undefined;
+    const program = window.compiledProgram;
+    const prepared = window.prepared;
+    if (program === undefined || prepared === undefined) return undefined;
+    if (edits.length !== 1) return undefined;
+    const edit = edits[0]!;
+    if (edit.kind !== "inspector.edit" && edit.kind !== "inspector.curve" && edit.kind !== "inspector.wheel") return undefined;
+    const beforeItem = findPictureItemInComposition(installed.snapshot, compositionId, edit.item);
+    const afterItem = findPictureItemInComposition(candidateProject, compositionId, edit.item);
+    if (beforeItem === undefined || afterItem === undefined || beforeItem.kind !== afterItem.kind) return undefined;
+    const nodes = program.document.compositor.nodes;
+    const parts = window.placementElements.get(afterItem.id) ?? [];
+
+    if (JSON.stringify(stripItemProcesses(beforeItem)) !== JSON.stringify(stripItemProcesses(afterItem))) return undefined;
+    const beforeProcs = beforeItem.kind === "adjust" ? beforeItem.processes : (beforeItem.picture.processes ?? []);
+    const afterProcs = afterItem.kind === "adjust" ? afterItem.processes : (afterItem.picture.processes ?? []);
+    if (beforeProcs.length !== afterProcs.length) return undefined;
+    const overrides: PictureNodeOverride[] = [];
+    for (let i = 0; i < afterProcs.length; i += 1) {
+      const beforeProc = beforeProcs[i]!;
+      const afterProc = afterProcs[i]!;
+      if (beforeProc.id !== afterProc.id || beforeProc.enabled !== afterProc.enabled) return undefined;
+      if (JSON.stringify(stripProcessParameters(beforeProc)) !== JSON.stringify(stripProcessParameters(afterProc))) return undefined;
+      const beforeResolved = resolveNleProcess(installed.snapshot, beforeProc);
+      const afterResolved = resolveNleProcess(candidateProject, afterProc);
+      if (JSON.stringify(beforeResolved.parameters) === JSON.stringify(afterResolved.parameters)) continue;
+      if (!afterProc.enabled) continue;
+      const procParts = parts.filter(part => part.kind === "process" && part.process === afterProc.id);
+      const nodeIds = [...new Set(procParts.map(part => htmlPictureElementId(part.element)))];
+      if (nodeIds.length === 0) return undefined;
+      try {
+        const beforeEffect = prepared.evaluatePictureOperator(installed.snapshot, beforeItem, beforeProc);
+        const afterEffect = prepared.evaluatePictureOperator(candidateProject, afterItem, afterProc);
+        for (const nodeId of nodeIds) {
+          const override = effectToNodeOverride(program, nodeId, nodes[nodeId], beforeEffect, afterEffect);
+          if (override === undefined) return undefined;
+          overrides.push(override);
+        }
+      } catch {
+        return undefined;
+      }
+    }
+    return { generation: installed.projection.generation, overrides };
   }
 
   installed(generation: string, key: string): void {
@@ -872,7 +1204,9 @@ export class NleStudioProgramme {
     if (matchesInstalling) {
       this.#installing = undefined; this.#installingWindow = undefined;
     }
-    if (previous !== next && previous !== this.#active && previous !== this.#current) this.#retire(previous);
+    if (previous !== undefined && previous !== next && previous !== this.#active && previous !== this.#current) {
+      this.#remember(previous);
+    }
   }
 
   resourceByKey(key: string): MediaResource {
@@ -882,8 +1216,9 @@ export class NleStudioProgramme {
   }
 
   #leaseAudioResource(resource: MediaResource): string {
-    const info = statSync(resource.address);
-    const key = createHash("sha256").update(JSON.stringify([resource, info.dev, info.ino, info.mtimeMs, info.ctimeMs])).digest("hex");
+    const version = this.host.files.resourceVersion(resource.address);
+    if (version === undefined) throw new Error(`Preview audio resource is unavailable: ${resource.address}.`);
+    const key = createHash("sha256").update(JSON.stringify([resource, version])).digest("hex");
     if (!this.#resources.has(key)) {
       this.#resources.set(key, { resource, owners: new Set<PictureWindow>() });
     }
@@ -892,30 +1227,40 @@ export class NleStudioProgramme {
 
   #ensureSharedAudio(value: Programme): SharedAudio {
     const signature = audioSignature(value.snapshot, value.projection.composition, value.rate);
-    let shared = this.#sharedAudio;
-    if (shared === undefined || shared.signature !== signature || !shared.files.isCurrent() || shared.controller.signal.aborted) {
-      this.#retireAudio(shared);
-      const files = new ProjectFileReads(this.host.files);
-      const controller = new AbortController();
-      const nextShared: SharedAudio = {
-        signature,
-        files,
-        controller,
-        audio: prepareNleCompositionAudio({
-          host: this.host, document: this.documentPath, snapshot: value.snapshot, composition: value.projection.composition,
-          fileReads: files, signal: controller.signal, profile: { sampleRate: programmeAudioSampleRate, channels: 2 },
-        }).then(program => {
-          if (program !== undefined && this.mediaTools !== undefined) assertLocalAudioProgramExecutable(program);
-          return program;
-        }).catch(error => {
-          if (this.#sharedAudio === nextShared) this.#sharedAudio = undefined;
-          throw error;
-        }),
-      };
-      shared = nextShared;
-      this.#sharedAudio = shared;
+    const existing = this.#sharedAudios.get(signature);
+    if (existing !== undefined && existing.files.isCurrent() && !existing.controller.signal.aborted) {
+      this.#sharedAudios.delete(signature);
+      this.#sharedAudios.set(signature, existing);
+      return existing;
     }
-    return shared;
+    if (existing !== undefined) {
+      this.#sharedAudios.delete(signature);
+      this.#retireAudio(existing);
+    }
+    const files = new ProjectFileReads(this.host.files);
+    const controller = new AbortController();
+    const nextShared: SharedAudio = {
+      files,
+      controller,
+      audio: prepareNleCompositionAudio({
+        host: this.host, document: this.documentPath, snapshot: value.snapshot, composition: value.projection.composition,
+        fileReads: files, signal: controller.signal, profile: { sampleRate: programmeAudioSampleRate, channels: 2 },
+      }).then(program => {
+        if (program !== undefined && this.mediaTools !== undefined) assertLocalAudioProgramExecutable(program);
+        return program;
+      }).catch(error => {
+        if (this.#sharedAudios.get(signature) === nextShared) this.#sharedAudios.delete(signature);
+        throw error;
+      }),
+    };
+    this.#sharedAudios.set(signature, nextShared);
+    while (this.#sharedAudios.size > programmeAudioCacheLimit) {
+      const oldestKey = this.#sharedAudios.keys().next().value!;
+      const oldest = this.#sharedAudios.get(oldestKey);
+      this.#sharedAudios.delete(oldestKey);
+      this.#retireAudio(oldest);
+    }
+    return nextShared;
   }
 
   async audioPlan(generation: string, requestSignal: AbortSignal): Promise<ProgrammeAudioPlan> {
@@ -947,30 +1292,5 @@ export class NleStudioProgramme {
     const end = compareExactTemporalValues(desired, duration) > 0 ? duration : desired;
     const buffer = shared.buffer ??= openLocalAudioProgramBuffer(audio, this.mediaTools);
     return await buffer.read({ start, end }, signal);
-  }
-
-  async sourceFrame(generation: string, key: string, source: string, frame: number, signal: AbortSignal): Promise<Uint8Array> {
-    const value = this.#find(generation);
-    const window = value.windows.get(key);
-    if (window === undefined) throw new Error("Requested preview window is no longer available.");
-    signal = AbortSignal.any([signal, value.controller.signal, window.controller.signal]);
-    const program = await this.#prepare(value, window);
-    value.controller.signal.throwIfAborted();
-    if (program.videoSources.find(entry => entry.id === source)?.sourceFrames[frame] == null) {
-      throw new Error("Studio Programme source has no sample at this frame.");
-    }
-    const open = this.executor.openSourceFrames;
-    if (open === undefined) throw new Error("Studio Programme exact source frames are unavailable.");
-    let pendingSources = window.sources;
-    if (pendingSources === undefined) {
-      pendingSources = open.call(this.executor, program, AbortSignal.any([value.controller.signal, window.controller.signal]))
-        .catch(error => {
-          if (window.sources === pendingSources) delete window.sources;
-          throw error;
-        });
-      window.sources = pendingSources;
-    }
-    const reader = await pendingSources;
-    return await reader.read(source, frame, signal);
   }
 }

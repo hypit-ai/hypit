@@ -144,9 +144,11 @@ export function commentPreviewText(
   if (comment.text.trim().length > 0) {
     return { text: comment.text, fromCanvas: false };
   }
-  const textMarks = comment.marks?.filter((mark): mark is Extract<FeedbackMark, { kind: "text" }> => mark.kind === "text") ?? [];
-  if (textMarks.length > 0) {
-    return { text: textMarks.map(mark => mark.text).join(" · "), fromCanvas: true };
+  const firstTextMark = comment.marks?.find(
+    (mark): mark is Extract<FeedbackMark, { kind: "text" }> => mark.kind === "text" && mark.text.trim().length > 0,
+  );
+  if (firstTextMark !== undefined) {
+    return { text: firstTextMark.text, fromCanvas: true };
   }
   return { text: fallback, fromCanvas: true };
 }
@@ -330,7 +332,7 @@ export function clusterReviewMarkers(
   });
 }
 
-function formatMarkCoordinate(mark: FeedbackMark): string {
+export function formatMarkCoordinate(mark: FeedbackMark): string {
   const f = (value: number) => value.toFixed(2);
   const color = mark.color === undefined ? "" : `@${mark.color}`;
   if (mark.kind === "path") {
@@ -343,7 +345,11 @@ function formatMarkCoordinate(mark: FeedbackMark): string {
   return `text(${f(mark.x)},${f(mark.y)} ${JSON.stringify(mark.text)})${color}`;
 }
 
-/** Format comments into concise plain text suitable for pasting to collaborators or an AI agent. */
+function formatCommentBody(text: string): string {
+  return text.length > 0 ? ` ${text.replace(/\r?\n/g, "\n  ")}` : "";
+}
+
+/** Format visible comments into concise plain text suitable for sharing with teammates, docs, or chat. */
 export function formatCommentsForCopy(
   comments: readonly IndexedReviewComment[],
   fps: number,
@@ -352,7 +358,24 @@ export function formatCommentsForCopy(
   return comments.map(({ comment, number, frame }) => {
     const tc = reviewTimecode(frame, fps, totalFrames);
     const marks = comment.marks?.length ? ` [${comment.marks.map(formatMarkCoordinate).join(" ")}]` : "";
-    const body = comment.text.length > 0 ? ` ${comment.text}` : "";
-    return `#${number} [${tc}]${marks}${body}`;
+    return `#${number} [${tc}]${marks}${formatCommentBody(comment.text)}`;
   }).join("\n");
+}
+
+/**
+ * Format a self-contained AI Agent prompt combining inline open comments (with stable IDs, timecodes,
+ * and normalized canvas marks) with single-writer CLI resolution instructions (`hypit comments resolve <id>`).
+ */
+export function formatAgentReviewPrompt(input: {
+  readonly header: string;
+  readonly openComments: readonly IndexedReviewComment[];
+  readonly fps: number;
+  readonly totalFrames: number;
+}): string {
+  const lines = input.openComments.map(({ comment, number, frame }) => {
+    const tc = reviewTimecode(frame, input.fps, input.totalFrames);
+    const marks = comment.marks?.length ? ` [${comment.marks.map(formatMarkCoordinate).join(" ")}]` : "";
+    return `- [${comment.id}] #${number} [${tc}]${marks}${formatCommentBody(comment.text)}`;
+  });
+  return lines.length === 0 ? input.header : `${input.header}\n\n${lines.join("\n")}`;
 }

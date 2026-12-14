@@ -1,5 +1,6 @@
 import type { ExecutionEnvironment } from "@hypit/execution";
 import type { ProjectBoundary, ProjectExecutionClient, ProjectExecutionClientLease, ProjectExecutionDiscovery } from "@hypit/project";
+import type { AgentModelCatalog } from "./types.js";
 
 export type ApplicationExecutionAuthStatus = "connected" | "disconnected" | "needs-refresh" | "reconnect" | "unavailable";
 
@@ -17,6 +18,8 @@ export type ApplicationExecutionFinding = {
 export type ApplicationExecutionObserver = {
   observe(signal?: AbortSignal): Promise<readonly ApplicationExecutionEnvironmentProjection[]>;
   doctor?(environment: string, signal?: AbortSignal): Promise<readonly ApplicationExecutionFinding[]>;
+  catalog?(signal?: AbortSignal): Promise<AgentModelCatalog | undefined>;
+  checkUpdates?(): void;
 };
 
 /** Selected AIGC Provider/model deployment available to project-scoped Capability Invocation clients. */
@@ -112,8 +115,23 @@ export class ApplicationExecutionDirectory {
     return [...merged.values()];
   }
 
+  notifyChanged(): void {
+    if (this.#closePromise !== undefined) return;
+    this.#emit();
+  }
+
+  async catalog(signal?: AbortSignal): Promise<AgentModelCatalog | undefined> {
+    if (this.#closePromise !== undefined || this.#observer?.catalog === undefined) return undefined;
+    try {
+      return await this.#observer.catalog(signal);
+    } catch {
+      return undefined;
+    }
+  }
+
   async refresh(signal?: AbortSignal): Promise<readonly ApplicationExecutionEnvironmentProjection[]> {
     if (this.#closePromise !== undefined || this.#observer === undefined) return this.observe();
+    this.#observer.checkUpdates?.();
     const running = this.#refreshing ??= (async () => {
       const next = await this.#observer!.observe(signal).catch(() => [] as readonly ApplicationExecutionEnvironmentProjection[]);
       const signature = JSON.stringify(next);

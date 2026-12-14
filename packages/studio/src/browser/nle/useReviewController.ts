@@ -1,0 +1,530 @@
+import type { FeedbackComment, FeedbackMark } from "@hypit/project/comments";
+import type { TemporalRate } from "@hypit/temporal";
+import { studioFramePosition, studioFrameTime } from "@hypit/nle/session/shared";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useProjectComments, type ProjectCommentsState } from "../shared/comments.js";
+import {
+  DEFAULT_REVIEW_MARK_COLOR,
+  indexReviewComments,
+  initialReviewState,
+  resolveMarkColor,
+  withOptionalMarkColor,
+  type IndexedReviewComment,
+  type ReviewAnnotationTool,
+  type ReviewFilter,
+  type ReviewInteractionState,
+} from "./review-model.js";
+
+const reviewColorKey = "hypit:nle:review-color";
+
+function readReviewColor(): string {
+  try {
+    const saved = localStorage.getItem(reviewColorKey);
+    if (saved !== null && /^#[0-9a-f]{6}$/i.test(saved)) return saved.toLowerCase();
+  } catch { /* Preference can remain session-local. */ }
+  return DEFAULT_REVIEW_MARK_COLOR;
+}
+
+export type ReviewControllerOptions = {
+  readonly reviewing: boolean;
+  readonly projectId: string;
+  readonly document: string | undefined;
+  readonly composition: string | undefined;
+  readonly editRate: TemporalRate | undefined;
+  readonly playbackEnd: number;
+  readonly frame: number;
+  readonly frameRef: RefObject<number>;
+  readonly seekProgramme: (value: number, reveal?: boolean, phase?: "scrub" | "commit") => void;
+  readonly setPlaying: (playing: boolean) => void;
+  readonly stopPlayback: () => void;
+  readonly onExitReview: () => void;
+};
+
+export type ReviewController = {
+  readonly comments: ProjectCommentsState;
+  readonly filter: ReviewFilter;
+  readonly setFilter: (filter: ReviewFilter) => void;
+  readonly state: ReviewInteractionState;
+  readonly composerRef: RefObject<HTMLTextAreaElement | null>;
+  readonly indexedComments: readonly IndexedReviewComment[];
+  readonly visibleComments: readonly IndexedReviewComment[];
+  readonly activeTool: ReviewAnnotationTool;
+  readonly activeColor: string;
+  readonly activeSelectedId: string | undefined;
+  readonly activeHoveredId: string | undefined;
+  readonly activeMarksCount: number;
+  readonly activeDraftAnchorFrame: number | undefined;
+  readonly effectiveIndex: number;
+  readonly previousEntry: IndexedReviewComment | undefined;
+  readonly nextEntry: IndexedReviewComment | undefined;
+  readonly editingNumber: number | undefined;
+  readonly seekPlayhead: (targetFrame: number, phase?: "scrub" | "commit") => void;
+  readonly selectComment: (entry: IndexedReviewComment) => void;
+  readonly hoverComment: (id: string | undefined) => void;
+  readonly selectColor: (nextColor: string) => void;
+  readonly selectTool: (next: ReviewAnnotationTool) => void;
+  readonly changeDraftText: (text: string) => void;
+  readonly createMark: (mark: FeedbackMark) => void;
+  readonly updateMark: (index: number, mark: FeedbackMark) => void;
+  readonly deleteMark: (index: number) => void;
+  readonly undoMark: () => void;
+  readonly clearMarks: () => void;
+  readonly selectMark: (index: number | undefined) => void;
+  readonly hoverMark: (index: number | undefined) => void;
+  readonly jumpToAnchor: () => void;
+  readonly moveAnchorToCurrentFrame: () => void;
+  readonly submitCompose: () => void;
+  readonly cancelCompose: () => void;
+  readonly startEdit: (entry: IndexedReviewComment) => void;
+  readonly changeEditText: (text: string) => void;
+  readonly saveEdit: () => void;
+  readonly cancelEdit: () => void;
+  readonly toggleResolved: (comment: FeedbackComment) => void;
+  readonly deleteComment: (comment: FeedbackComment) => void;
+  readonly locateInTimeline: (entry: IndexedReviewComment) => void;
+  readonly resetSelection: () => void;
+};
+
+/**
+ * Self-contained review/feedback interaction controller built directly over `useProjectComments`
+ * (`GET/POST /api/projects/:id/comments` + ApplicationHost WS). Decoupled from NLE editing state
+ * so the same controller can power both embedded Comments mode and future standalone review shells.
+ */
+export function useReviewController({
+  reviewing,
+  projectId,
+  document,
+  composition,
+  editRate,
+  playbackEnd,
+  frame,
+  frameRef,
+  seekProgramme,
+  setPlaying,
+  stopPlayback,
+  onExitReview,
+}: ReviewControllerOptions): ReviewController {
+  const subject = useMemo(
+    () => (reviewing && document !== undefined && composition !== undefined
+      ? { document, composition }
+      : undefined),
+    [reviewing, document, composition],
+  );
+  const comments = useProjectComments(subject === undefined ? undefined : projectId, subject);
+  const [filter, setFilter] = useState<ReviewFilter>("all");
+  const [state, setState] = useState<ReviewInteractionState>(initialReviewState);
+  const [color, setColor] = useState<string>(readReviewColor);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    setFilter("all");
+    setState(initialReviewState);
+  }, [composition, reviewing]);
+
+  const reviewFrame = (at: Parameters<typeof studioFramePosition>[0]) => editRate === undefined
+    ? 0
+    : Math.max(0, Math.min(Math.max(0, playbackEnd - 1), Math.round(studioFramePosition(at, editRate))));
+  const commentAnchor = (at: number) => studioFrameTime(
+    Math.max(0, Math.min(Math.round(at), Math.max(0, playbackEnd - 1))),
+    editRate ?? { numerator: 30, denominator: 1 },
+  );
+
+  const indexedComments = indexReviewComments(comments.comments, reviewFrame);
+  const visibleComments = indexedComments.filter(
+    ({ comment }) => filter === "all" || comment.resolved === (filter === "done"),
+  );
+
+  const activeTool: ReviewAnnotationTool = state.kind === "review" ? "select" : state.tool;
+  const activeColor = state.kind !== "review"
+    && state.selectedMark !== undefined
+    && state.marks[state.selectedMark] !== undefined
+    ? resolveMarkColor(state.marks[state.selectedMark]!)
+    : color;
+  const activeSelectedId = state.kind === "review"
+    ? state.selectedId
+    : state.kind === "edit"
+      ? state.target.id
+      : undefined;
+  const activeHoveredId = state.kind === "review" ? state.hoveredId : undefined;
+  const activeMarksCount = state.kind === "review" ? 0 : state.marks.length;
+  const activeDraftAnchorFrame = state.kind === "compose"
+    ? state.anchorFrame
+    : state.kind === "edit"
+      ? state.targetFrame
+      : undefined;
+
+  const roundedPlayheadFrame = Math.round(frame);
+  const selectedVisibleIndex = activeSelectedId === undefined
+    ? -1
+    : visibleComments.findIndex(entry => entry.comment.id === activeSelectedId);
+  const effectiveIndex = selectedVisibleIndex >= 0
+    && visibleComments[selectedVisibleIndex]!.frame === roundedPlayheadFrame
+    ? selectedVisibleIndex
+    : visibleComments.findIndex(entry => entry.frame === roundedPlayheadFrame);
+
+  const previousEntry = (() => {
+    if (visibleComments.length === 0) return undefined;
+    if (effectiveIndex >= 0) {
+      return effectiveIndex > 0 ? visibleComments[effectiveIndex - 1] : undefined;
+    }
+    return visibleComments.findLast(entry => entry.frame < roundedPlayheadFrame);
+  })();
+  const nextEntry = (() => {
+    if (visibleComments.length === 0) return undefined;
+    if (effectiveIndex >= 0) {
+      return effectiveIndex < visibleComments.length - 1
+        ? visibleComments[effectiveIndex + 1]
+        : undefined;
+    }
+    return visibleComments.find(entry => entry.frame > roundedPlayheadFrame);
+  })();
+
+  const editingNumber = state.kind === "edit"
+    ? indexedComments.find(entry => entry.comment.id === state.target.id)?.number
+    : undefined;
+
+  const seekPlayhead = (targetFrame: number, phase: "scrub" | "commit" = "commit") => {
+    seekProgramme(targetFrame, phase === "commit", phase);
+    if (phase === "scrub") return;
+    const roundedTarget = Math.round(Math.max(0, Math.min(playbackEnd, targetFrame)));
+    setState(current => {
+      if (current.kind !== "review" || current.selectedId === undefined) return current;
+      const selected = indexedComments.find(entry => entry.comment.id === current.selectedId);
+      if (selected !== undefined && selected.frame === roundedTarget) return current;
+      return { ...current, selectedId: undefined };
+    });
+  };
+
+  const selectComment = (entry: IndexedReviewComment) => {
+    seekProgramme(entry.frame);
+    setState(current => {
+      if (current.kind === "edit") return current;
+      if (current.kind === "compose" && (current.text.length > 0 || current.marks.length > 0)) {
+        return current;
+      }
+      return { kind: "review", selectedId: entry.comment.id, hoveredId: undefined };
+    });
+  };
+
+  const hoverComment = (id: string | undefined) => {
+    setState(current => (current.kind === "review" && current.hoveredId !== id
+      ? { ...current, hoveredId: id }
+      : current));
+  };
+
+  const selectColor = (nextColor: string) => {
+    const normalized = nextColor.trim().toLowerCase();
+    setColor(normalized);
+    try { localStorage.setItem(reviewColorKey, normalized); } catch { /* Preference can remain session-local. */ }
+    setState(current => {
+      if (current.kind === "review" || current.selectedMark === undefined) return current;
+      const targetMark = current.marks[current.selectedMark];
+      if (targetMark === undefined) return current;
+      const updated = withOptionalMarkColor(targetMark, normalized);
+      return {
+        ...current,
+        marks: current.marks.map((entry, i) => (i === current.selectedMark ? updated : entry)),
+      };
+    });
+  };
+
+  const selectTool = (next: ReviewAnnotationTool) => {
+    if (next !== "select") {
+      setPlaying(false);
+      if (state.kind === "edit") seekProgramme(state.targetFrame);
+    }
+    setState(current => {
+      if (current.kind === "edit") return { ...current, tool: next };
+      if (current.kind === "compose") {
+        if (next === "select" && current.text.length === 0 && current.marks.length === 0) {
+          return initialReviewState;
+        }
+        return { ...current, tool: next };
+      }
+      if (next === "select") return current;
+      const anchor = commentAnchor(frameRef.current);
+      return {
+        kind: "compose",
+        anchor,
+        anchorFrame: reviewFrame(anchor),
+        tool: next,
+        marks: [],
+        selectedMark: undefined,
+        hoveredMark: undefined,
+        text: "",
+      };
+    });
+  };
+
+  const changeDraftText = (text: string) => {
+    if (state.kind === "review" && text.length > 0) stopPlayback();
+    setState(current => {
+      if (current.kind === "edit") return current;
+      if (current.kind === "review") {
+        if (text.length === 0) return current;
+        const anchor = commentAnchor(frameRef.current);
+        return {
+          kind: "compose",
+          anchor,
+          anchorFrame: reviewFrame(anchor),
+          tool: "select",
+          marks: [],
+          selectedMark: undefined,
+          hoveredMark: undefined,
+          text,
+        };
+      }
+      if (text.length === 0 && current.marks.length === 0 && current.tool === "select") {
+        return initialReviewState;
+      }
+      return { ...current, text };
+    });
+  };
+
+  const createMark = (mark: FeedbackMark) => {
+    setPlaying(false);
+    setState(current => {
+      if (current.kind === "edit") {
+        const marks = [...current.marks, mark];
+        return { ...current, marks, selectedMark: marks.length - 1 };
+      }
+      if (current.kind === "compose") {
+        const anchor = current.marks.length === 0 ? commentAnchor(frameRef.current) : current.anchor;
+        const anchorFrame = current.marks.length === 0 ? reviewFrame(anchor) : current.anchorFrame;
+        const marks = [...current.marks, mark];
+        return { ...current, anchor, anchorFrame, marks, selectedMark: marks.length - 1 };
+      }
+      const anchor = commentAnchor(frameRef.current);
+      return {
+        kind: "compose",
+        anchor,
+        anchorFrame: reviewFrame(anchor),
+        tool: "select",
+        marks: [mark],
+        selectedMark: 0,
+        hoveredMark: undefined,
+        text: "",
+      };
+    });
+  };
+
+  const updateMark = (index: number, mark: FeedbackMark) => {
+    setState(current => {
+      if (current.kind === "review") return current;
+      return { ...current, marks: current.marks.map((entry, i) => (i === index ? mark : entry)) };
+    });
+  };
+
+  const deleteMark = (index: number) => {
+    setState(current => {
+      if (current.kind === "review") return current;
+      const marks = current.marks.filter((_, i) => i !== index);
+      const selectedMark = current.selectedMark === undefined
+        ? undefined
+        : current.selectedMark === index
+          ? undefined
+          : current.selectedMark > index
+            ? current.selectedMark - 1
+            : current.selectedMark;
+      const hoveredMark = current.hoveredMark === undefined
+        ? undefined
+        : current.hoveredMark === index
+          ? undefined
+          : current.hoveredMark > index
+            ? current.hoveredMark - 1
+            : current.hoveredMark;
+      if (current.kind === "compose" && marks.length === 0 && current.text.length === 0 && current.tool === "select") {
+        return initialReviewState;
+      }
+      return { ...current, marks, selectedMark, hoveredMark };
+    });
+  };
+
+  const undoMark = () => {
+    setState(current => {
+      if (current.kind === "review" || current.marks.length === 0) return current;
+      const marks = current.marks.slice(0, -1);
+      const selectedMark = current.selectedMark !== undefined && current.selectedMark >= marks.length
+        ? (marks.length > 0 ? marks.length - 1 : undefined)
+        : current.selectedMark;
+      if (current.kind === "compose" && marks.length === 0 && current.text.length === 0 && current.tool === "select") {
+        return initialReviewState;
+      }
+      return { ...current, marks, selectedMark, hoveredMark: undefined };
+    });
+  };
+
+  const clearMarks = () => {
+    setState(current => {
+      if (current.kind === "review") return current;
+      if (current.kind === "compose" && current.text.length === 0 && current.tool === "select") {
+        return initialReviewState;
+      }
+      return { ...current, marks: [], selectedMark: undefined, hoveredMark: undefined };
+    });
+  };
+
+  const selectMark = (index: number | undefined) => {
+    setState(current => (current.kind === "review" ? current : { ...current, selectedMark: index }));
+  };
+
+  const hoverMark = (index: number | undefined) => {
+    setState(current => (current.kind === "review" || current.hoveredMark === index
+      ? current
+      : { ...current, hoveredMark: index }));
+  };
+
+  const jumpToAnchor = () => {
+    if (state.kind === "compose") seekProgramme(state.anchorFrame);
+    else if (state.kind === "edit") seekProgramme(state.targetFrame);
+  };
+
+  const moveAnchorToCurrentFrame = () => {
+    setState(current => {
+      if (current.kind !== "compose") return current;
+      const anchor = commentAnchor(frameRef.current);
+      const anchorFrame = reviewFrame(anchor);
+      const marks = anchorFrame === current.anchorFrame ? current.marks : [];
+      return { ...current, anchor, anchorFrame, marks, selectedMark: undefined, hoveredMark: undefined };
+    });
+  };
+
+  const submitCompose = () => {
+    if (state.kind !== "compose" || !comments.loaded || playbackEnd <= 0) return;
+    if (state.text.trim().length === 0 && state.marks.length === 0) return;
+    const submitted = state;
+    setState(initialReviewState);
+    void comments.edit({
+      kind: "add",
+      at: submitted.anchor,
+      text: submitted.text,
+      ...(submitted.marks.length > 0 ? { marks: submitted.marks } : {}),
+    }).then(ok => {
+      if (!ok) {
+        setState(current => (current.kind === "review" ? submitted : current));
+      }
+    });
+  };
+
+  const cancelCompose = () => {
+    setState(initialReviewState);
+  };
+
+  const startEdit = (entry: IndexedReviewComment) => {
+    setPlaying(false);
+    seekProgramme(entry.frame);
+    setState({
+      kind: "edit",
+      target: entry.comment,
+      targetFrame: entry.frame,
+      tool: "select",
+      marks: entry.comment.marks ?? [],
+      selectedMark: undefined,
+      hoveredMark: undefined,
+      text: entry.comment.text,
+    });
+  };
+
+  const changeEditText = (text: string) => {
+    setState(current => (current.kind === "edit" ? { ...current, text } : current));
+  };
+
+  const saveEdit = () => {
+    if (state.kind !== "edit" || comments.busy) return;
+    if (state.text.trim().length === 0 && state.marks.length === 0) return;
+    const { target, text, marks } = state;
+    void comments.edit({
+      kind: "update",
+      before: target,
+      text,
+      resolved: target.resolved,
+      marks,
+    }).then(ok => {
+      if (ok) setState({ kind: "review", selectedId: target.id, hoveredId: undefined });
+    });
+  };
+
+  const cancelEdit = () => {
+    setState(current => (current.kind === "edit"
+      ? { kind: "review", selectedId: current.target.id, hoveredId: undefined }
+      : initialReviewState));
+  };
+
+  const toggleResolved = (comment: FeedbackComment) => {
+    void comments.edit({
+      kind: "update",
+      before: comment,
+      text: comment.text,
+      resolved: !comment.resolved,
+    });
+  };
+
+  const deleteComment = (comment: FeedbackComment) => {
+    void comments.edit({ kind: "remove", before: comment }).then(ok => {
+      if (!ok) return;
+      setState(current => {
+        if (current.kind === "review" && current.selectedId === comment.id) {
+          return { ...current, selectedId: undefined };
+        }
+        if (current.kind === "edit" && current.target.id === comment.id) {
+          return initialReviewState;
+        }
+        return current;
+      });
+    });
+  };
+
+  const locateInTimeline = (entry: IndexedReviewComment) => {
+    seekProgramme(entry.frame, true);
+    onExitReview();
+  };
+
+  const resetSelection = () => {
+    setState(initialReviewState);
+  };
+
+  return {
+    comments,
+    filter,
+    setFilter,
+    state,
+    composerRef,
+    indexedComments,
+    visibleComments,
+    activeTool,
+    activeColor,
+    activeSelectedId,
+    activeHoveredId,
+    activeMarksCount,
+    activeDraftAnchorFrame,
+    effectiveIndex,
+    previousEntry,
+    nextEntry,
+    editingNumber,
+    seekPlayhead,
+    selectComment,
+    hoverComment,
+    selectColor,
+    selectTool,
+    changeDraftText,
+    createMark,
+    updateMark,
+    deleteMark,
+    undoMark,
+    clearMarks,
+    selectMark,
+    hoverMark,
+    jumpToAnchor,
+    moveAnchorToCurrentFrame,
+    submitCompose,
+    cancelCompose,
+    startEdit,
+    changeEditText,
+    saveEdit,
+    cancelEdit,
+    toggleResolved,
+    deleteComment,
+    locateInTimeline,
+    resetSelection,
+  };
+}

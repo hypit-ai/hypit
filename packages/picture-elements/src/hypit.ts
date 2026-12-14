@@ -1,12 +1,9 @@
 import {
   defineComponent,
   definePack,
-  h,
   msg,
   p,
-  rawHtml,
   type NleAnimatedPath,
-  type NlePathPoint,
 } from "@hypit/nle/sdk";
 import { pictureElementsLocalization } from "./localization.js";
 
@@ -14,21 +11,57 @@ const packageName = "@hypit/picture-elements";
 
 const hypitSymbolPath = "M303.78 277.82c-5.98-8.63-15.83-13.77-26.32-13.77h-93.41c-12.28 0-24.92 7.44-29.6 18.8l-28.26 75.82c-4.6 11.25-4.54 24.05 2.22 34.16 6.79 10.15 19.36 16.15 31.57 16.15h85.98c14.12 0 26.9-8.88 31.84-22.1l29.69-79.57c3.67-9.84 2.29-20.86-3.69-29.48Zm-51.76 99.43c-.94 2.52-3.39 4.22-6.08 4.22h-83.45c-4.34 0-6.68-2.8-7.49-3.99s-2.5-4.43-.84-8.44l23.85-66.24c2.29-6.35 8.08-10.87 14.82-11.22.33-.02.67-.02 1.02-.02h75.41s12.51 1.42 9.29 14.61l-26.53 71.09ZM106.85 361.73s-22.36-11.59-17.66-32.66l29.67-82.23c4.78-13.25 17.36-22.09 31.45-22.09h95.02c6.25 0 12.1 3.03 15.71 8.14l13.89 19.68H161.96c-8.7 0-16.49 5.41-19.52 13.57l-35.59 95.6Zm-33.55-38.46s-22.37-11.59-17.66-32.66l29.67-82.23c4.79-13.25 17.37-22.09 31.45-22.09h89.91c6.25 0 12.1 3.03 15.71 8.14l13.89 19.68H128.43c-8.7 0-16.49 5.41-19.52 13.57l-35.59 95.6Z";
 
-const hypitWordmarkMarkup = `<g>
-  <rect x="692.47" y="276.19" width="19.22" height="90.09" rx="4.12"/>
-  <path d="M462.31 293.32c-4.51-11.11-12.93-15.68-28.26-17.66-15.52-2-31.17 1.58-36.41 2.96V240.2c0-2.22-1.8-4.02-4.02-4.02h-11.19c-2.22 0-4.02 1.8-4.02 4.02v123.26c0 2.22 1.8 4.02 4.02 4.02h11.19c2.22 0 4.02-1.8 4.02-4.02v-66.25c3.68-1.46 16.84-6.13 30.89-4.57 12.12 1.35 15.81 10.13 16.92 14.75.32 1.33.47 2.68.47 4.03v53.36c0 1.49 1.2 2.68 2.68 2.68h13.65c1.49 0 2.68-1.2 2.68-2.68V307.4c0-4.82-.82-9.63-2.63-14.09Z"/>
-  <path d="M568.55 346.34v-67.42c0-1.57-1.27-2.85-2.85-2.85h-14.66c-1.57 0-2.85 1.27-2.85 2.85v64.51c0 .58-.19 1.16-.58 1.6-1.62 1.88-7.33 6.23-25.19 5.92-2.22.05-6.37-.58-8.51-1.13-14.03-3.61-12.62-17.41-12.62-33.16v-37.73c0-1.57-1.27-2.85-2.85-2.85h-13.68c-1.57 0-2.85 1.27-2.85 2.85v57.63s-2.72 24.49 25.91 30.92c0 0 3.11.67 7.45 1.01 3.13.16 8.78.27 14.27-.42 6.97-.77 13.42-2.51 17.37-5.02 0 0-1.77 20.45-18.82 23.73-9.86 1.13-24.24-.46-31.62-1.65-2.22-.36-4.33 1.06-4.84 3.24l-2.55 10.92c-.49 2.08.99 4.09 3.1 4.28 7.44.63 23.6 1.84 34.54 1.37 14.62-.61 26.8-6.24 34.06-21.17 7.26-14.93 5.93-37.54 5.93-37.54Z"/>
-  <path d="M674.19 297.63c-8.46-21.2-28.09-21.76-37.64-22.58-7.78-.66-37.08.93-47.69 1.54-2.17.13-3.86 1.92-3.86 4.1v119.88c0 1.74 1.41 3.14 3.14 3.14h14.17c1.74 0 3.14-1.41 3.14-3.14v-34.16c45.01 4.23 52.91-1.5 60.82-8.86 8.8-8.2 15.13-37.91 7.91-59.92Zm-17.73 33.19c-.27 4.64-1.91 18-19.5 19.22-17.59 1.23-31.5-2.32-31.5-2.32v-54.21c4.62-.18 16.65-.61 25.09-.61 10.64 0 15.27 1.5 21.82 8.32s4.37 24.96 4.09 29.59Z"/>
-  <path d="M784.34 292.92c1.41 0 2.56-1.15 2.56-2.56v-11.6c0-1.41-1.15-2.56-2.56-2.56h-27.3v-19.11c0-1.32-1.07-2.38-2.38-2.38h-14.87c-1.32 0-2.38 1.07-2.38 2.38v19.11h-10.74c-1.41 0-2.56 1.15-2.56 2.56v11.6c0 1.41 1.15 2.56 2.56 2.56h10.74v48.61c0 14.46 11.72 26.19 26.19 26.19h19.46c2.13 0 3.86-1.73 3.86-3.86v-9.69c0-2.13-1.73-3.86-3.86-3.86h-13.53c-6.9 0-12.48-5.59-12.48-12.48v-44.92h27.3Z"/>
-</g>`;
+const hypitWordmarkPaths = [
+  "M462.31 293.32c-4.51-11.11-12.93-15.68-28.26-17.66-15.52-2-31.17 1.58-36.41 2.96V240.2c0-2.22-1.8-4.02-4.02-4.02h-11.19c-2.22 0-4.02 1.8-4.02 4.02v123.26c0 2.22 1.8 4.02 4.02 4.02h11.19c2.22 0 4.02-1.8 4.02-4.02v-66.25c3.68-1.46 16.84-6.13 30.89-4.57 12.12 1.35 15.81 10.13 16.92 14.75.32 1.33.47 2.68.47 4.03v53.36c0 1.49 1.2 2.68 2.68 2.68h13.65c1.49 0 2.68-1.2 2.68-2.68V307.4c0-4.82-.82-9.63-2.63-14.09Z",
+  "M568.55 346.34v-67.42c0-1.57-1.27-2.85-2.85-2.85h-14.66c-1.57 0-2.85 1.27-2.85 2.85v64.51c0 .58-.19 1.16-.58 1.6-1.62 1.88-7.33 6.23-25.19 5.92-2.22.05-6.37-.58-8.51-1.13-14.03-3.61-12.62-17.41-12.62-33.16v-37.73c0-1.57-1.27-2.85-2.85-2.85h-13.68c-1.57 0-2.85 1.27-2.85 2.85v57.63s-2.72 24.49 25.91 30.92c0 0 3.11.67 7.45 1.01 3.13.16 8.78.27 14.27-.42 6.97-.77 13.42-2.51 17.37-5.02 0 0-1.77 20.45-18.82 23.73-9.86 1.13-24.24-.46-31.62-1.65-2.22-.36-4.33 1.06-4.84 3.24l-2.55 10.92c-.49 2.08.99 4.09 3.1 4.28 7.44.63 23.6 1.84 34.54 1.37 14.62-.61 26.8-6.24 34.06-21.17 7.26-14.93 5.93-37.54 5.93-37.54Z",
+  "M674.19 297.63c-8.46-21.2-28.09-21.76-37.64-22.58-7.78-.66-37.08.93-47.69 1.54-2.17.13-3.86 1.92-3.86 4.1v119.88c0 1.74 1.41 3.14 3.14 3.14h14.17c1.74 0 3.14-1.41 3.14-3.14v-34.16c45.01 4.23 52.91-1.5 60.82-8.86 8.8-8.2 15.13-37.91 7.91-59.92Zm-17.73 33.19c-.27 4.64-1.91 18-19.5 19.22-17.59 1.23-31.5-2.32-31.5-2.32v-54.21c4.62-.18 16.65-.61 25.09-.61 10.64 0 15.27 1.5 21.82 8.32s4.37 24.96 4.09 29.59Z",
+  "M784.34 292.92c1.41 0 2.56-1.15 2.56-2.56v-11.6c0-1.41-1.15-2.56-2.56-2.56h-27.3v-19.11c0-1.32-1.07-2.38-2.38-2.38h-14.87c-1.32 0-2.38 1.07-2.38 2.38v19.11h-10.74c-1.41 0-2.56 1.15-2.56 2.56v11.6c0 1.41 1.15 2.56 2.56 2.56h10.74v48.61c0 14.46 11.72 26.19 26.19 26.19h19.46c2.13 0 3.86-1.73 3.86-3.86v-9.69c0-2.13-1.73-3.86-3.86-3.86h-13.53c-6.9 0-12.48-5.59-12.48-12.48v-44.92h27.3Z",
+] as const;
 
-const svgFillCss = ":scope > svg { position:absolute; inset:0; width:100%; height:100%; display:block }";
+const hypitLogoCanvasSetup = `
+const symbolPath = new Path2D(data.symbolPath);
+const wordmarkPaths = (data.wordmarkPaths || []).map(d => new Path2D(d));
+const ctx = canvas.getContext('2d');
+return (_time, density) => {
+  const [vx, vy, vw, vh] = data.viewBox;
+  const rw = data.width, rh = data.height;
+  const scale = Math.min(rw / vw, rh / vh);
+  const ox = (rw - vw * scale) * 0.5 - vx * scale;
+  const oy = (rh - vh * scale) * 0.5 - vy * scale;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.scale(density, density);
+  ctx.translate(ox, oy);
+  ctx.scale(scale, scale);
+  ctx.fillStyle = data.color;
+  ctx.fill(symbolPath);
+  if (data.variant === 'lockup') {
+    ctx.beginPath();
+    ctx.roundRect(692.47, 276.19, 19.22, 90.09, 4.12);
+    ctx.fill();
+    for (let i = 0; i < wordmarkPaths.length; i++) ctx.fill(wordmarkPaths[i]);
+    ctx.fillStyle = data.accent;
+    ctx.beginPath();
+    ctx.arc(703.1, 250.37, 14.18, 0, Math.PI * 2);
+    ctx.fill();
+  }
+};
+`;
+
+function centeredSquarePlacement(canvas: { readonly width: number; readonly height: number }) {
+  const edge = Math.min(canvas.width, canvas.height) * 0.24;
+  return {
+    frame: { width: edge, height: edge, fit: "fill" as const },
+    transform: { x: (canvas.width - edge) / 2, y: (canvas.height - edge) / 2 },
+  };
+}
 
 const hypitLogoSticker = defineComponent({
   id: "hypit-logo",
   title: msg("logo.title", "Hypit Logo"),
-  role: "sticker",
+  timeline: "stamp",
   duration: 5,
+  placement: centeredSquarePlacement,
   props: {
     variant: p.select({
       label: msg("logo.variant", "Style"),
@@ -55,37 +88,26 @@ const hypitLogoSticker = defineComponent({
     { id: "hypit-lockup", title: msg("logo.preset.lockup", "Hypit Logo"), props: { variant: "lockup", color: "#ffffff", accent: "#e4434d" } },
   ],
   render: ({ props }) => {
-    if (props.variant === "lockup") {
-      return {
-        region: { x: 0, y: 0, width: 760, height: 240 },
-        html: h(
-          "svg",
-          {
-            viewBox: "45 178 755 240",
-            preserveAspectRatio: "xMidYMid meet",
-            fill: props.color,
-            "aria-hidden": "true",
-          },
-          rawHtml(
-            `<path d="${hypitSymbolPath}"/>${hypitWordmarkMarkup}<circle fill="${props.accent}" cx="703.1" cy="250.37" r="14.18"/>`,
-          ),
-        ),
-        css: svgFillCss,
-      };
-    }
+    const isLockup = props.variant === "lockup";
+    const width = isLockup ? 760 : 262;
+    const height = isLockup ? 240 : 234;
     return {
-      region: { x: 0, y: 0, width: 262, height: 234 },
-      html: h(
-        "svg",
-        {
-          viewBox: "50 180 262 234",
-          preserveAspectRatio: "xMidYMid meet",
-          fill: props.color,
-          "aria-hidden": "true",
+      region: { x: 0, y: 0, width, height },
+      visual: {
+        kind: "canvas",
+        setup: hypitLogoCanvasSetup,
+        data: {
+          variant: props.variant,
+          width,
+          height,
+          viewBox: isLockup ? [45, 178, 755, 240] : [50, 180, 262, 234],
+          color: props.color,
+          accent: props.accent,
+          symbolPath: hypitSymbolPath,
+          ...(isLockup ? { wordmarkPaths: hypitWordmarkPaths } : {}),
         },
-        rawHtml(`<path d="${hypitSymbolPath}"/>`),
-      ),
-      css: svgFillCss,
+        temporal: { mode: "static" },
+      },
     };
   },
 });
@@ -110,244 +132,12 @@ const defaultDiamondPath: NleAnimatedPath = {
   ],
 };
 
-type CubicSeg = readonly [
-  readonly [number, number],
-  readonly [number, number],
-  readonly [number, number],
-  readonly [number, number],
-];
-
 const KAPPA = (4 * (Math.SQRT2 - 1)) / 3;
 const STAR_INNER_RADIUS_RATIO = 0.42;
 const ARC_LENGTH_LUT_STEPS = 64;
 
-function buildPixelPath(
-  kind: string,
-  customPath: NleAnimatedPath,
-  width: number,
-  height: number,
-  strokeWidth: number,
-): NleAnimatedPath {
-  const inset = strokeWidth / 2;
-  const iw = Math.max(1, width - strokeWidth);
-  const ih = Math.max(1, height - strokeWidth);
-  const cx = width / 2;
-  const cy = height / 2;
-  if (kind === "path") {
-    return {
-      closed: customPath.closed,
-      points: customPath.points.map((pt): NlePathPoint => ({
-        p: [pt.p[0] * width, pt.p[1] * height],
-        ...(pt.in === undefined ? {} : { in: [pt.in[0] * width, pt.in[1] * height] }),
-        ...(pt.out === undefined ? {} : { out: [pt.out[0] * width, pt.out[1] * height] }),
-      })),
-    };
-  }
-  if (kind === "circle") {
-    const rx = iw / 2, ry = ih / 2;
-    const kx = rx * KAPPA, ky = ry * KAPPA;
-    return {
-      closed: true,
-      points: [
-        { p: [cx, cy - ry], in: [-kx, 0], out: [kx, 0] },
-        { p: [cx + rx, cy], in: [0, -ky], out: [0, ky] },
-        { p: [cx, cy + ry], in: [kx, 0], out: [-kx, 0] },
-        { p: [cx - rx, cy], in: [0, ky], out: [0, -ky] },
-      ],
-    };
-  }
-  if (kind === "triangle") {
-    return {
-      closed: true,
-      points: [
-        { p: [cx, inset] },
-        { p: [width - inset, height - inset] },
-        { p: [inset, height - inset] },
-      ],
-    };
-  }
-  if (kind === "star") {
-    const outerRx = iw / 2, outerRy = ih / 2;
-    const innerRx = outerRx * STAR_INNER_RADIUS_RATIO, innerRy = outerRy * STAR_INNER_RADIUS_RATIO;
-    const points: NlePathPoint[] = [];
-    for (let i = 0; i < 10; i += 1) {
-      const angle = -Math.PI / 2 + (i * Math.PI) / 5;
-      const rx = i % 2 === 0 ? outerRx : innerRx;
-      const ry = i % 2 === 0 ? outerRy : innerRy;
-      points.push({ p: [cx + Math.cos(angle) * rx, cy + Math.sin(angle) * ry] });
-    }
-    return { closed: true, points };
-  }
-  if (kind === "capsule") {
-    const r = Math.min(iw, ih) / 2;
-    const kr = r * KAPPA;
-    const x0 = inset, y0 = inset, x1 = width - inset, y1 = height - inset;
-    return {
-      closed: true,
-      points: [
-        { p: [x0 + r, y0], in: [-kr, 0] },
-        { p: [x1 - r, y0], out: [kr, 0] },
-        { p: [x1, y0 + r], in: [0, -kr] },
-        { p: [x1, y1 - r], out: [0, kr] },
-        { p: [x1 - r, y1], in: [kr, 0] },
-        { p: [x0 + r, y1], out: [-kr, 0] },
-        { p: [x0, y1 - r], in: [0, kr] },
-        { p: [x0, y0 + r], out: [0, -kr] },
-      ],
-    };
-  }
-  return {
-    closed: true,
-    points: [
-      { p: [inset, inset] },
-      { p: [width - inset, inset] },
-      { p: [width - inset, height - inset] },
-      { p: [inset, height - inset] },
-    ],
-  };
-}
-
-function pathToCubics(path: NleAnimatedPath): CubicSeg[] {
-  const pts = path.points;
-  if (pts.length < 2) return [];
-  const segCount = path.closed ? pts.length : pts.length - 1;
-  const segs: CubicSeg[] = [];
-  for (let i = 0; i < segCount; i += 1) {
-    const a = pts[i]!;
-    const b = pts[(i + 1) % pts.length]!;
-    const c1: readonly [number, number] = [a.p[0] + (a.out?.[0] ?? 0), a.p[1] + (a.out?.[1] ?? 0)];
-    const c2: readonly [number, number] = [b.p[0] + (b.in?.[0] ?? 0), b.p[1] + (b.in?.[1] ?? 0)];
-    segs.push([a.p, c1, c2, b.p]);
-  }
-  return segs;
-}
-
-function evalCubicPt(seg: CubicSeg, u: number): readonly [number, number] {
-  const inv = 1 - u;
-  const w0 = inv * inv * inv, w1 = 3 * inv * inv * u, w2 = 3 * inv * u * u, w3 = u * u * u;
-  return [
-    w0 * seg[0][0] + w1 * seg[1][0] + w2 * seg[2][0] + w3 * seg[3][0],
-    w0 * seg[0][1] + w1 * seg[1][1] + w2 * seg[2][1] + w3 * seg[3][1],
-  ];
-}
-
-function splitCubicAt(seg: CubicSeg, u: number): readonly [CubicSeg, CubicSeg] {
-  const lerp = (a: readonly [number, number], b: readonly [number, number]): readonly [number, number] => [
-    a[0] + (b[0] - a[0]) * u,
-    a[1] + (b[1] - a[1]) * u,
-  ];
-  const p01 = lerp(seg[0], seg[1]);
-  const p12 = lerp(seg[1], seg[2]);
-  const p23 = lerp(seg[2], seg[3]);
-  const p012 = lerp(p01, p12);
-  const p123 = lerp(p12, p23);
-  const mid = lerp(p012, p123);
-  return [[seg[0], p01, p012, mid], [mid, p123, p23, seg[3]]];
-}
-
-function sliceCubic(seg: CubicSeg, u0: number, u1: number): CubicSeg {
-  if (u0 <= 1e-6 && u1 >= 1 - 1e-6) return seg;
-  let cur = seg;
-  let end = u1;
-  if (u0 > 1e-6) {
-    cur = splitCubicAt(cur, u0)[1];
-    end = (u1 - u0) / Math.max(1 - u0, 1e-9);
-  }
-  if (end < 1 - 1e-6) {
-    cur = splitCubicAt(cur, end)[0];
-  }
-  return cur;
-}
-
-function trimCubics(segs: readonly CubicSeg[], closed: boolean, startPct: number, endPct: number, offsetDeg: number): readonly (readonly CubicSeg[])[] {
-  if (segs.length === 0) return [];
-  const s0 = Math.max(0, Math.min(1, Math.min(startPct, endPct) / 100));
-  const s1 = Math.max(0, Math.min(1, Math.max(startPct, endPct) / 100));
-  const span = s1 - s0;
-  if (span <= 1e-6) return [];
-  if (span >= 1 - 1e-6) return [segs];
-
-  const luts: Float64Array[] = [];
-  const cumStarts: number[] = [];
-  let total = 0;
-  for (const seg of segs) {
-    cumStarts.push(total);
-    const lut = new Float64Array(ARC_LENGTH_LUT_STEPS + 1);
-    let prev = seg[0];
-    let len = 0;
-    for (let i = 1; i <= ARC_LENGTH_LUT_STEPS; i += 1) {
-      const pt = evalCubicPt(seg, i / ARC_LENGTH_LUT_STEPS);
-      len += Math.hypot(pt[0] - prev[0], pt[1] - prev[1]);
-      lut[i] = len;
-      prev = pt;
-    }
-    luts.push(lut);
-    total += len;
-  }
-  if (total <= 1e-6) return [];
-
-  const invertLut = (lut: Float64Array, dist: number): number => {
-    const segLen = lut[ARC_LENGTH_LUT_STEPS]!;
-    if (segLen <= 1e-9 || dist <= 0) return 0;
-    if (dist >= segLen) return 1;
-    let lo = 0, hi = ARC_LENGTH_LUT_STEPS;
-    while (lo + 1 < hi) {
-      const mid = (lo + hi) >> 1;
-      if (lut[mid]! <= dist) lo = mid; else hi = mid;
-    }
-    const d0 = lut[lo]!, d1 = lut[hi]!;
-    return (lo + (d1 > d0 ? (dist - d0) / (d1 - d0) : 0)) / ARC_LENGTH_LUT_STEPS;
-  };
-
-  const extractRange = (aDist: number, bDist: number): CubicSeg[] => {
-    const out: CubicSeg[] = [];
-    for (let i = 0; i < segs.length; i += 1) {
-      const lut = luts[i]!;
-      const segStart = cumStarts[i]!;
-      const segEnd = segStart + lut[ARC_LENGTH_LUT_STEPS]!;
-      if (segEnd <= aDist + 1e-9 || segStart >= bDist - 1e-9) continue;
-      const u0 = invertLut(lut, Math.max(0, aDist - segStart));
-      const u1 = invertLut(lut, Math.min(lut[ARC_LENGTH_LUT_STEPS]!, bDist - segStart));
-      if (u1 > u0 + 1e-6) out.push(sliceCubic(segs[i]!, u0, u1));
-    }
-    return out;
-  };
-
-  const shift = (((offsetDeg / 360) % 1) + 1) % 1;
-  const aFrac = (s0 + shift) % 1;
-  const bFrac = aFrac + span;
-  if (bFrac <= 1 + 1e-6) {
-    const piece = extractRange(aFrac * total, Math.min(1, bFrac) * total);
-    return piece.length > 0 ? [piece] : [];
-  }
-  const part1 = extractRange(aFrac * total, total);
-  const part2 = extractRange(0, (bFrac - 1) * total);
-  if (closed) {
-    const merged = [...part1, ...part2];
-    return merged.length > 0 ? [merged] : [];
-  }
-  const res: CubicSeg[][] = [];
-  if (part1.length > 0) res.push(part1);
-  if (part2.length > 0) res.push(part2);
-  return res;
-}
-
-function cubicsToSvgD(subpaths: readonly (readonly CubicSeg[])[], closeFull: boolean): string {
-  const fmt = (n: number) => Number(n.toFixed(3));
-  let d = "";
-  for (const segs of subpaths) {
-    if (segs.length === 0) continue;
-    d += `M${fmt(segs[0]![0][0])} ${fmt(segs[0]![0][1])}`;
-    for (const seg of segs) {
-      d += `C${fmt(seg[1][0])} ${fmt(seg[1][1])} ${fmt(seg[2][0])} ${fmt(seg[2][1])} ${fmt(seg[3][0])} ${fmt(seg[3][1])}`;
-    }
-    if (closeFull) d += "Z";
-  }
-  return d;
-}
-
-// Runtime Canvas 2D setup for animated shapes (Path Morphing + Trim Paths + Repeater).
-const animatedShapeCanvasSetup = `
+// Worker-native OffscreenCanvas 2D setup for static & animated shapes (Path Morphing + Trim Paths + Repeater).
+const shapeCanvasSetup = `
 const KAPPA = ${KAPPA};
 const STAR_INNER_RATIO = ${STAR_INNER_RADIUS_RATIO};
 const LUT_STEPS = ${ARC_LENGTH_LUT_STEPS};
@@ -548,8 +338,9 @@ return (_time, density, renderCtx) => {
 const shape = defineComponent({
   id: "shape",
   title: msg("shape.title", "Shape"),
-  role: "shape",
+  timeline: "stamp",
   duration: 5,
+  placement: centeredSquarePlacement,
   props: {
     kind: p.select({
       label: msg("shape.kind", "Type"),
@@ -628,89 +419,24 @@ const shape = defineComponent({
   render: ({ props, animated, sourceSize }) => {
     const width = sourceSize?.width ?? 200;
     const height = sourceSize?.height ?? 200;
-    const region = { x: 0, y: 0, width, height };
-
-    if (animated.any) {
-      return {
-        region,
-        visual: {
-          kind: "canvas",
-          setup: animatedShapeCanvasSetup,
-          data: {
-            width,
-            height,
-            kind: props.kind,
-            path: props.path,
-            fill: props.fill,
-            stroke: props.stroke,
-            trim: props.trim,
-            repeater: props.repeater,
-          },
-          temporal: { mode: "pure" },
-        },
-        animatedParams: animated.compilePictureParams(),
-      };
-    }
-
-    const sw = props.stroke.width;
-    const pixelPath = buildPixelPath(props.kind, props.path, width, height, sw);
-    const fullSegs = pathToCubics(pixelPath);
-    const trimmed = trimCubics(fullSegs, pixelPath.closed, props.trim.start, props.trim.end, props.trim.offset);
-    const isTrimmed = Math.abs(Math.max(props.trim.start, props.trim.end) - Math.min(props.trim.start, props.trim.end)) < 99.999;
-    const d = cubicsToSvgD(trimmed, pixelPath.closed && !isTrimmed);
-    const cx = width / 2;
-    const cy = height / 2;
-    const copies = Math.max(1, Math.min(64, Math.round(props.repeater.copies)));
-    const startOp = props.repeater.startOpacity / 100;
-    const endOp = props.repeater.endOpacity / 100;
-    const [repPosX, repPosY] = props.repeater.position;
-    const [repScaleX, repScaleY] = props.repeater.scale;
-
-    const layers: string[] = [];
-    if (d.length > 0) {
-      for (let i = 0; i < copies; i += 1) {
-        const k = i + props.repeater.offset;
-        const t = copies <= 1 ? 0 : i / (copies - 1);
-        const copyOp = startOp + (endOp - startOp) * t;
-        if (copyOp <= 1e-5) continue;
-        const transforms: string[] = [];
-        const tx = repPosX * k, ty = repPosY * k;
-        const rot = props.repeater.rotation * k;
-        const sx = repScaleX ** k, sy = repScaleY ** k;
-        const needsTransform = Math.abs(tx) > 1e-6 || Math.abs(ty) > 1e-6 || Math.abs(rot) > 1e-6
-          || Math.abs(sx - 1) > 1e-6 || Math.abs(sy - 1) > 1e-6;
-        if (needsTransform) {
-          transforms.push(`translate(${(cx + tx).toFixed(3)} ${(cy + ty).toFixed(3)})`);
-          if (Math.abs(rot) > 1e-6) transforms.push(`rotate(${rot.toFixed(3)})`);
-          if (Math.abs(sx - 1) > 1e-6 || Math.abs(sy - 1) > 1e-6) transforms.push(`scale(${sx.toFixed(5)} ${sy.toFixed(5)})`);
-          transforms.push(`translate(${(-cx).toFixed(3)} ${(-cy).toFixed(3)})`);
-        }
-        layers.push(h("path", {
-          d,
-          ...(transforms.length > 0 ? { transform: transforms.join(" ") } : {}),
-          ...(copyOp < 1 - 1e-5 ? { opacity: Number(copyOp.toFixed(4)) } : {}),
-        }));
-      }
-    }
-
     return {
-      region,
-      html: h(
-        "svg",
-        {
-          viewBox: `0 0 ${width} ${height}`,
-          preserveAspectRatio: "none",
-          fill: props.fill.opacity > 0 ? props.fill.color : "none",
-          fillOpacity: props.fill.opacity,
-          stroke: sw > 0 ? props.stroke.color : "none",
-          strokeWidth: sw,
-          strokeLinecap: props.stroke.lineCap,
-          strokeLinejoin: "round",
-          "aria-hidden": "true",
+      region: { x: 0, y: 0, width, height },
+      visual: {
+        kind: "canvas",
+        setup: shapeCanvasSetup,
+        data: {
+          width,
+          height,
+          kind: props.kind,
+          path: props.path,
+          fill: props.fill,
+          stroke: props.stroke,
+          trim: props.trim,
+          repeater: props.repeater,
         },
-        rawHtml(layers.join("")),
-      ),
-      css: svgFillCss,
+        temporal: { mode: animated.any ? "pure" : "static" },
+      },
+      ...(animated.any ? { animatedParams: animated.compilePictureParams() } : {}),
     };
   },
 });

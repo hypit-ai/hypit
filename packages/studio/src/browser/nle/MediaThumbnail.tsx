@@ -1,15 +1,13 @@
-import { exactTemporalZero } from "@hypit/temporal/algebra";
 import { AudioLines, Box, FileCode, Film, Images, Palette, Sparkles, Type } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import { SourceWaveform } from "./SourceWaveform.js";
 import { SourceFilmstrip } from "./SourceFilmstrip.js";
-import { resolveStudioUrl } from "./api.js";
-import { mediaSeconds, sampleTime } from "./source-preview.js";
-
-const firstFrameAt = () => exactTemporalZero();
+import { useNleClient } from "./api.js";
+import { mediaSeconds } from "../shared/source-preview.js";
 
 function FittedMediaPicture({ resource, video }: { readonly resource: string; readonly video: boolean }) {
+  const client = useNleClient();
   const [aspect, setAspect] = useState<number>();
   const ready = (width: number, height: number) => {
     if (width > 0 && height > 0) setAspect(width / height);
@@ -18,7 +16,7 @@ function FittedMediaPicture({ resource, video }: { readonly resource: string; re
     className: "studio-thumbnail-picture",
     style: { "--studio-thumbnail-aspect": aspect } as CSSProperties,
   };
-  const resolved = resolveStudioUrl(resource);
+  const resolved = client.resolveUrl(resource);
   return video ? <video {...frame} src={resolved} muted playsInline preload="metadata"
     onLoadedData={({ currentTarget }) => ready(currentTarget.videoWidth, currentTarget.videoHeight)}/>
     : <img {...frame} src={resolved} alt="" draggable={false}
@@ -31,6 +29,7 @@ export function MediaThumbnail({ entry, mediaGeneration, strip = false, children
   readonly strip?: boolean;
   readonly children?: ReactNode;
 }) {
+  const { projectId } = useNleClient();
   const host = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [everVisible, setEverVisible] = useState(false);
@@ -47,17 +46,18 @@ export function MediaThumbnail({ entry, mediaGeneration, strip = false, children
   const audio = entry.pictureKind === undefined && entry.kind === "audio";
   const { id, state, duration, pictureKind } = entry;
   const seconds = duration === undefined ? 0 : mediaSeconds(duration);
-  const sourceAt = useCallback((pixels: number, width: number) => sampleTime(seconds * pixels / width), [seconds]);
   const pictureSource = useMemo(() => ({
+    projectId,
     media: state === "available" ? id : undefined,
     generation: mediaGeneration,
     version: entry.pictureVersion,
-  }), [entry.pictureVersion, id, mediaGeneration, state]);
+  }), [entry.pictureVersion, id, mediaGeneration, projectId, state]);
   const audioSource = useMemo(() => ({
+    projectId,
     media: state === "available" && duration !== undefined ? id : undefined,
     generation: mediaGeneration,
     version: entry.audioVersion,
-  }), [duration, entry.audioVersion, id, mediaGeneration, state]);
+  }), [duration, entry.audioVersion, id, mediaGeneration, projectId, state]);
   const fallbackPictureResource = everVisible && pictureKind !== undefined ? entry.resource : undefined;
   const fallback = audio ? <AudioLines size={24}/>
     : entry.kind === "lut" ? <Palette size={24}/>
@@ -69,12 +69,8 @@ export function MediaThumbnail({ entry, mediaGeneration, strip = false, children
   return <span ref={host} className="library-thumbnail studio-library-thumbnail">
     {audio ? <SourceWaveform source={audioSource} duration={seconds} active={visible} placeholder={fallback}/>
       : pictureKind !== undefined && mediaGeneration !== undefined
-        ? (strip
-          ? <SourceFilmstrip source={pictureSource} active={visible} sourceAt={sourceAt} timed={pictureKind === "signal"}
-              firstPicture={visible ? "visible" : "nearby"} className="library-filmstrip" tileRatio={3 / 4} placeholder={fallback}/>
-          : <SourceFilmstrip source={pictureSource} active={visible} sourceAt={firstFrameAt} timed={false}
-              fit="contain" backdrop="checker" firstPicture={visible ? "visible" : "nearby"}
-              className="library-filmstrip" tileRatio="fill" placeholder={fallback}/>)
+        ? <SourceFilmstrip source={pictureSource} active={visible} strip={strip}
+            duration={pictureKind === "signal" ? seconds : 0} placeholder={fallback}/>
       : fallbackPictureResource && (entry.mediaType?.startsWith("image/") || entry.mediaType?.startsWith("video/"))
         ? <FittedMediaPicture key={fallbackPictureResource} resource={fallbackPictureResource} video={entry.mediaType.startsWith("video/")}/>
       : fallback}

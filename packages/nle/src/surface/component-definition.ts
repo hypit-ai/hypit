@@ -1,11 +1,11 @@
 import type { ProjectPackageEnvironment } from "@hypit/project";
 import { assertExactTemporalValue, assertTemporalMapPieces, compareExactTemporalValues, exactTemporalZero,
   sealLocalTemporalDomain } from "@hypit/temporal/algebra";
-import { assertIdentity, type PackageSymbol } from "../implementation.js";
-import { resolveNleComponentItem } from "../managed-parameters.js";
+import { type PackageSymbol } from "../implementation.js";
+import { assertNleParameterGroups, resolveNleComponentItem } from "../managed-parameters.js";
 import type { NleSourceTimeBounds } from "../source-time.js";
-import { isNleComponentTrackRole, type NleComponentItem, type NleComponentTrackRole,
-  type NleComposition, type NleParameterGroup, type NleParameterRecord, type NlePictureTrack, type NleProject } from "../types.js";
+import { flattenNlePictureTracks, isNleComponentTimelineAppearance, type NleComponentItem, type NleComponentTimelineAppearance,
+  type NleComposition, type NleParameterGroup, type NleParameterRecord, type NleProject } from "../types.js";
 import type { NleTimelineItemObservation } from "./projection-types.js";
 import { assertContributionOwner, packageSymbolKey } from "./symbol.js";
 
@@ -17,9 +17,9 @@ export type NleComponentDefinition = {
   readonly sourceTime: (parameters: NleComponentItem["parameters"]) => NleSourceTimeBounds;
   readonly parameterGroups?: readonly NleParameterGroup[];
 } & (
-  | { readonly role: Exclude<NleComponentTrackRole, "text" | "subtitle">; readonly readText?: never }
+  | { readonly timeline: Exclude<NleComponentTimelineAppearance, "text">; readonly readText?: never }
   | {
-      readonly role: "text" | "subtitle";
+      readonly timeline: "text";
       readonly readText: (parameters: NleComponentItem["parameters"]) => string;
     }
 );
@@ -31,10 +31,11 @@ export type NleComponentDefinitionContribution = {
 };
 
 export type NleComponentDefinitions = {
+  readonly find: (symbol: PackageSymbol) => NleComponentDefinition | undefined;
   readonly definition: (symbol: PackageSymbol) => NleComponentDefinition;
   readonly assertProject: (project: NleProject) => void;
   readonly assertParameterRecord: (record: NleParameterRecord) => void;
-  readonly resolve: (project: NleProject, item: NleComponentItem, track: NlePictureTrack) => NleSourceTimeBounds;
+  readonly resolve: (project: NleProject, item: NleComponentItem) => NleSourceTimeBounds;
   readonly sourceTime: (project: NleProject, item: NleComponentItem) => NleSourceTimeBounds;
   readonly text: (project: NleProject, composition: NleComposition) => readonly NleTimelineItemObservation[];
 };
@@ -53,38 +54,21 @@ export function createNleComponentDefinitions(
       if (entry === null || typeof entry !== "object") throw new Error("NLE Component definition must be an object.");
       assertContributionOwner(contribution.package, [entry.component], "NLE Component definition");
       const key = packageSymbolKey(entry.component);
-      const textual = entry.role === "text" || entry.role === "subtitle";
+      const textual = entry.timeline === "text";
       if (typeof entry.sourceTime !== "function") {
         throw new Error(`NLE Component definition ${key} must declare readable source time.`);
       }
-      if (Object.keys(entry).some(field => !["component", "role", "sourceTime", "parameterGroups"].includes(field)
+      if (Object.keys(entry).some(field => !["component", "timeline", "sourceTime", "parameterGroups"].includes(field)
         && !(textual && field === "readText"))
-        || !isNleComponentTrackRole(entry.role) || (textual && typeof entry.readText !== "function")) {
-        throw new Error(`NLE Component definition ${key} has invalid fields for its Track role.`);
+        || !isNleComponentTimelineAppearance(entry.timeline) || (textual && typeof entry.readText !== "function")) {
+        throw new Error(`NLE Component definition ${key} has invalid fields for its timeline appearance.`);
       }
-      const groups = new Set<string>();
-      const keys = new Set<string>();
-      if (entry.parameterGroups !== undefined && !Array.isArray(entry.parameterGroups)) {
-        throw new Error(`NLE Component ${key} parameterGroups must be an array.`);
-      }
-      for (const group of entry.parameterGroups ?? []) {
-        if (group === null || typeof group !== "object" || Object.keys(group).length !== 2
-          || typeof group.id !== "string" || !Array.isArray(group.keys) || group.keys.length === 0 || groups.has(group.id)) {
-          throw new Error(`NLE Component ${key} has an invalid parameter group.`);
-        }
-        assertIdentity(group.id, `NLE Component ${key} parameter group`);
-        groups.add(group.id);
-        for (const member of group.keys) {
-          if (typeof member !== "string" || member === "" || keys.has(member)) {
-            throw new Error(`NLE Component ${key} parameter group keys must be distinct nonempty strings.`);
-          }
-          keys.add(member);
-        }
-      }
+      assertNleParameterGroups(entry.parameterGroups, `NLE Component ${key}`);
       if (entries.has(key)) throw new Error(`NLE repeats Component definition ${key}.`);
       entries.set(key, entry);
     }
   }
+  const find = (symbol: PackageSymbol) => entries.get(packageSymbolKey(symbol));
   const definition = (symbol: PackageSymbol, item?: string) => {
     const key = packageSymbolKey(symbol);
     const entry = entries.get(key);
@@ -93,19 +77,29 @@ export function createNleComponentDefinitions(
     }
     return entry;
   };
-  const placedDefinition = (item: NleComponentItem, track: NlePictureTrack) => {
-    const entry = definition(item.component, item.id);
-    if (entry.role !== track.role) {
-      throw new Error(`NLE Item ${item.id} Component ${packageSymbolKey(item.component)} requires a ${entry.role} Track.`);
-    }
-    return entry;
-  };
   const sourceTime = (project: NleProject, item: NleComponentItem) => {
     const entry = definition(item.component, item.id);
-    const { parameters } = resolveNleComponentItem(project, item);
-    for (const group of entry.parameterGroups ?? []) for (const key of group.keys) {
-      if (!Object.hasOwn(parameters, key)) throw new Error(`NLE Item ${item.id} requires parameter ${key} for group ${group.id}.`);
+    if (item.parameterRefs !== undefined && entry.parameterGroups !== undefined) {
+      const records = new Map((project.parameterRecords ?? []).map(record => [record.id, record]));
+      for (const ref of item.parameterRefs) {
+        const record = records.get(ref);
+        const group = record === undefined ? undefined : entry.parameterGroups.find(candidate => candidate.id === record.group);
+        if (group === undefined) continue;
+        for (const key of group.keys) {
+          if (Object.hasOwn(item.parameters, key)) {
+            throw new Error(`NLE Item ${item.id} has multiple parameter sources for ${key}.`);
+          }
+        }
+        for (const path of Object.keys(item.animations ?? {})) {
+          if (item.animations?.[path] === undefined) continue;
+          const topKey = path.split(".")[0]!;
+          if (group.keys.includes(topKey)) {
+            throw new Error(`NLE Item ${item.id} cannot animate "${path}" because "${topKey}" is owned by referenced parameter group "${group.id}".`);
+          }
+        }
+      }
     }
+    const { parameters } = resolveNleComponentItem(project, item);
     const bounds = entry.sourceTime(parameters);
     const label = `NLE Component ${packageSymbolKey(item.component)} on Item ${item.id} source time`;
     if (bounds === null || typeof bounds !== "object" || Array.isArray(bounds)
@@ -121,8 +115,8 @@ export function createNleComponentDefinitions(
     }
     return bounds;
   };
-  const resolve = (project: NleProject, item: NleComponentItem, track: NlePictureTrack) => {
-    placedDefinition(item, track);
+  const resolve = (project: NleProject, item: NleComponentItem) => {
+    definition(item.component, item.id);
     const bounds = sourceTime(project, item);
     if (bounds.kind === "timed" && bounds.duration !== undefined) {
       assertTemporalMapPieces(item.sourceTime.pieces,
@@ -134,38 +128,59 @@ export function createNleComponentDefinitions(
   const assertParameterRecord = (record: NleParameterRecord) => {
     if (record.target === "operator") return;
     const group = definition(record.component).parameterGroups?.find(group => group.id === record.group);
-    if (group === undefined || group.keys.length !== Object.keys(record.parameters).length
-      || !group.keys.every(key => Object.hasOwn(record.parameters, key))) {
+    if (group === undefined || !Object.keys(record.parameters).every(key => group.keys.includes(key))) {
       throw new Error(`NLE parameter record ${record.id} does not match declared group ${record.group}.`);
     }
   };
   return {
+    find,
     definition,
     resolve,
     sourceTime,
     assertParameterRecord,
     assertProject(project) {
       for (const record of project.parameterRecords ?? []) assertParameterRecord(record);
-      for (const composition of project.compositions) for (const track of composition.picture.tracks) {
-        for (const item of track.items) {
-          if (item.kind === "present" && item.source === "component") {
-            try { resolve(project, item, track); }
-            catch (cause) {
-              throw new Error(`NLE Item ${item.id}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+      for (const composition of project.compositions) {
+        for (const track of flattenNlePictureTracks(composition.picture.tracks)) {
+          for (const item of track.items) {
+            if (item.kind === "present" && item.source === "component") {
+              try { resolve(project, item); }
+              catch (cause) {
+                throw new Error(`NLE Item ${item.id}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+              }
+            }
+          }
+        }
+        for (const signal of composition.picture.signals ?? []) {
+          for (const item of signal.items) {
+            if (item.source === "component") {
+              try { resolve(project, item); }
+              catch (cause) {
+                throw new Error(`NLE Item ${item.id}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+              }
             }
           }
         }
       }
     },
     text(project, composition) {
-      return composition.picture.tracks.flatMap(track => track.items.flatMap(item => {
+      const mainText = flattenNlePictureTracks(composition.picture.tracks).flatMap(track => track.items.flatMap(item => {
         if (item.kind !== "present" || item.source !== "component") return [];
-        const entry = placedDefinition(item, track);
+        const entry = definition(item.component, item.id);
         if (entry.readText === undefined) return [];
         const text = entry.readText(resolveNleComponentItem(project, item).parameters);
         if (typeof text !== "string") throw new Error(`NLE Component ${packageSymbolKey(item.component)} on Item ${item.id} must return text.`);
         return [{ item: item.id, text }];
       }));
+      const signalText = (composition.picture.signals ?? []).flatMap(signal => signal.items.flatMap(item => {
+        if (item.source !== "component") return [];
+        const entry = definition(item.component, item.id);
+        if (entry.readText === undefined) return [];
+        const text = entry.readText(resolveNleComponentItem(project, item).parameters);
+        if (typeof text !== "string") throw new Error(`NLE Component ${packageSymbolKey(item.component)} on Item ${item.id} must return text.`);
+        return [{ item: item.id, text }];
+      }));
+      return [...mainText, ...signalText];
     },
   };
 }

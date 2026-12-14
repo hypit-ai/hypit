@@ -4,18 +4,18 @@ SVML is the XML-like persistent spelling of one `NleProject`. The TypeScript `Nl
 schema; the SVML Reader, serializer, Project validator and delivery compiler must agree on every persisted fact.
 
 SVML is data, not an evaluator. It contains no imports, variables, functions, conditions, loops, package code,
-renderer program, execution request or editor state. A TypeScript/TSX author program may materialize ordinary NLE
-facts, but reopening, editing and lowering the accepted SVML never reruns that program.
+renderer program, execution request or editor state. Explicit callers (Studio, CLI, Agents, or project scripts)
+mutate accepted SVML through `NleProjectService`, and reopening, editing and lowering SVML never reruns any external script.
 
 ## Closed project structure, open package values
 
-NLE owns the finite structure that every direct edit needs: Compositions, separated Picture and Audio domains,
-Tracks, Items, exact time, Picture layout, Processes, Adjusts, Picture Transitions, Audio Buses, Audio Crossfades,
-Groups and explicit references. Installed packages own Component and Operator behavior. SVML stores package-owned
-behavior as an unversioned package symbol plus a closed JSON object.
+NLE owns the finite structure that every direct edit needs: Compositions, shared time-varying Value Channels (`<val>`), separated Picture and Audio domains,
+Tracks, Stacks, 3D Spaces, Null Rig Tracks, Camera Tracks, Items, exact time, Picture Stage-1 framing & Stage-3 transforms, Processes, multi-process
+Adjusts, Picture Transitions, Audio Buses, Audio Crossfades, Groups and explicit references. Installed packages own
+Component and Operator behavior. SVML stores package-owned behavior as an unversioned package symbol plus a closed JSON object.
 
-SVML expresses only document structure and runtime capability facts (Picture vs Audio domain, attachment kind, Picture
-track role, scope and exact time). Product shelf categories, subcategories, catalog cards and visual copy live strictly
+SVML expresses only document structure and runtime capability facts (Picture vs Audio domain, attachment kind,
+scope and exact time). Product shelf categories, subcategories, catalog cards and visual copy live strictly
 downstream in Catalog/Studio layers and never appear in SVML.
 
 “Closed JSON” means JSON-compatible data with an object at its root. Nested objects, arrays, strings, finite numbers,
@@ -64,10 +64,16 @@ name current Project objects directly. There are no query, expression or fallbac
 | --- | --- | --- | --- |
 | `svml` | `id`, `name`, `root` | `edit-rate` | `parameter-record`, `composition` |
 | `parameter-record` | `id`, `name`, `package`, `symbol`, `group` | `target` (`component` \| `operator`) | one `parameters` |
-| `composition` | `id`, `name` | none | one `picture`, zero or one `audio`, zero or more `group` |
-| `picture` | `width`, `height` | none | `track`, `transition` |
+| `composition` | `id`, `name` | none | zero or more `val`, one `picture`, zero or one `audio`, zero or more `group` |
+| `val` | `id` | `name`, `type`, `loop` | one or more `keyframe` |
+| `picture` | `width`, `height` | `color-space` (`srgb` \| `linear-srgb`) | `track`, `stack`, `space`, `signal`, `rig`, `transition` |
 | `audio` | none | none | `track`, `bus`, `crossfade` |
-| `picture > track` | `id`, `role`, `enabled` | `name` | `present`, `adjust` |
+| `picture > track` | `id`, `enabled` | `name` | `present`, `adjust` |
+| `picture > stack` | `id`, `enabled`, `isolate` | `name`, `opacity` (`isolate="true"`), `blend-mode` (`isolate="true"`) | optional `transform`, `clip`, `motion-blur`, `animate`, `mask`, `process`, nested `track` / `stack` / `space` |
+| `picture > space` | `id`, `enabled` | `name`, `opacity`, `blend-mode` | optional `camera`, `motion-blur`, `animate`, `mask`, child `track` |
+| `space > camera` | `id`, `enabled` | `name` | `shot` |
+| `picture > signal` | `id`, `enabled` | `name` | `present` |
+| `picture > rig` | `id`, `enabled` | `name` | `xform` |
 | `audio > track` | `id`, `enabled` | `name`, `bus`, `gain`, `pan` | `animate`, `send`, `process`, `present` |
 | `bus` | `id`, `name`, `enabled` | `gain`, `pan`, `to` | `animate`, `send`, `process` |
 | `send` | `to` | `gain` | `animate` |
@@ -78,8 +84,20 @@ Root selection and nested Composition references resolve by ID. `edit-rate` is a
 
 Picture and Audio live in separate domain blocks inside each `<composition>`:
 
-- `<picture width="..." height="...">` defines the positive, unit-neutral Picture canvas and owns Picture `<track>`
-  elements (ordered bottom-to-top to define paint order) and Picture `<transition>` relations.
+- `<val id="..." name?="..." type?="..." loop?="...">` declares optional Composition-local shared time-varying value
+  channels evaluated on the Composition clock and consumable by both Picture and Audio `<animate ref="...">` bindings.
+- `<picture width="..." height="..." color-space?="srgb|linear-srgb">` defines the positive, unit-neutral Picture canvas
+  and owns Z-ordered Picture layers (`<track>`, recursive coaxial `<stack isolate="false|true">`, and shared 3D `<space>`
+  containers ordered bottom-to-top to define paint order), optional offscreen Picture `<signal>` tracks (Composition-local
+  auxiliary Picture buses that never enter main Z-order compositing or extend programme duration), optional Null `<rig>`
+  transform carrier tracks (Composition-local 4×4 transform timelines that emit no pixels and never extend programme
+  duration), and Picture `<transition>` relations (on both main Tracks outside `<space>` and `<signal>` tracks). Optional
+  `color-space` defaults to `srgb` (omitted on canonical serialization, `uint8` compositing); setting
+  `color-space="linear-srgb"` opts the Composition into full-pipeline `rgba16float` linear-light compositing (retaining
+  `> 1.0` HDR energy through blurs, shutters, glow, and additive blends before encoding back to BT.709/sRGB at delivery).
+  When a nested `<composition>` differs in `color-space` from its parent (via `<present source="composition">` or
+  `<picture-input source="composition">`), delivery lowering inserts a transparent boundary conversion automatically
+  with no additional SVML syntax.
 - `<audio>` is optional (omitted on canonical serialization when it has no Tracks, Buses or Crossfades) and owns Audio
   `<track>` elements (which mix independently of order), Composition-local `<bus>` nodes and `<crossfade>` relations.
 - `<group>` lives at the `<composition>` level because an Edit Group may link Picture and Audio Items across both domains.
@@ -93,25 +111,25 @@ The active programme ends at the latest enabled Present (on an enabled Track) wi
 Adjust windows apply inside the active programme. The edit range reaches the end of the last authored Item (including
 disabled Tracks, disabled Items and Adjusts).
 
-Picture Tracks declare a `role`: `picture`, `component`, `sticker`, `shape`, `text`, `subtitle`, `filter` or `effect`.
-`component`, `sticker`, `shape`, `text` and `subtitle` Tracks contain Component Presents; `picture` Tracks carry Media,
-Media Frame and Composition Presents. Components use the Track role their definition declares. `filter` and `effect`
-Tracks contain Adjust Items. The authored Picture Track order determines paint order and the signal available to each
-Adjust. Audio Tracks carry no `role` attribute. A Track `name` is an optional user label; an unnamed Track is presented
-by its Picture role (or Audio Track label) in the reader's locale.
+Picture Tracks are universal ordered layers (`<track id="..." name?="..." enabled="true">`) with no `role` attribute.
+Any Picture Track outside `<space>` holds either disjoint Picture `<present>` items (Media, Media Frame, Composition,
+or Component) or disjoint `<adjust>` items — never both on the same Track. The authored Picture Track order determines
+paint order and the signal available to each `<adjust>`. Audio Tracks also carry no `role` attribute. A Track `name` is
+an optional user label; an unnamed Track is presented by its derived Track kind (Picture / Adjustment / Audio
+Track label) in the reader's locale.
 
 ## Picture Present Items
 
 Every Picture `<present>` lives directly inside `<picture><track>`, owns exact Programme placement, one source child,
-one `<source-time>`, one `<layout>`, and optional compositing attributes, `<crop>`, `<animate>` tracks and ordered
-Picture `<process>` children:
+one `<source-time>`, one Stage-1 `<frame>`, optional Stage-3 `<transform>`, and optional compositing attributes,
+`<motion-blur />`, `<animate>` tracks and ordered Picture `<process>` children:
 
 ```xml
 <present id="take-v" name="Take" source="media"
          start="0/1" duration="10/1" enabled="true"
          opacity="0.85" blend-mode="screen">
   <media path="media/take.media.json">
-    <reconstruction package="@project/picture" symbol="nearest">
+    <reconstruction package="@hypit/motion-fine" symbol="frame-blend">
       <parameters>{}</parameters>
     </reconstruction>
   </media>
@@ -119,9 +137,10 @@ Picture `<process>` children:
     <linear target-start="0/1" target-end="10/1"
             source-start="0/1" rate="1/1" />
   </source-time>
-  <crop left="0.25" />
-  <layout x="0" y="0" width="1920" height="1080"
-          fit="cover" content-x="0.5" content-y="0.5" anchor-x="0.5" anchor-y="0.5" rotation-z="15" />
+  <frame width="1920" height="1080" fit="cover"
+         content-x="0.5" content-y="0.5" crop-left="0.25" />
+  <transform x="0" y="0" anchor-x="0.5" anchor-y="0.5" rotation-z="15" />
+  <motion-blur shutter-angle="180" />
   <animate property="opacity">
     <keyframe at="0/1" value="0" easing="ease-out" />
     <keyframe at="1/2" value="1" />
@@ -134,27 +153,29 @@ Picture `<process>` children:
 
 | Element | Required attributes | Optional attributes | Children |
 | --- | --- | --- | --- |
-| `picture > track > present` | `id`, `source`, `start`, `duration`, `enabled` | `name`, `opacity`, `blend-mode` | one source child, `source-time`, optional `crop`, `layout`, `animate`, `process` |
+| `picture > track > present` | `id`, `source`, `start`, `duration`, `enabled` | `name`, `opacity`, `blend-mode` | one source child, `source-time`, `frame`, optional `transform`, `motion-blur`, `animate`, `process` |
+| `frame` | `width`, `height`, `fit` | `content-x`, `content-y`, `crop-left`, `crop-top`, `crop-right`, `crop-bottom` | none |
+| `transform` (`present`) | none | `x`, `y`, `z`, `scale-x`, `scale-y`, `rotation-x`, `rotation-y`, `rotation-z`, `perspective`, `backface-visible`, `mirrored`, `anchor-x`, `anchor-y`, `parent` | none |
+| `transform` (`stack`) | none | `x`, `y`, `z`, `scale-x`, `scale-y`, `scale-z`, `rotation-x`, `rotation-y`, `rotation-z`, `anchor-x`, `anchor-y`, `perspective`, `parent` | none |
+| `motion-blur` | none | `shutter-angle`, `anchor` | none |
 | `media` (Picture) | `path` | none | optional `reconstruction` |
-| `component` | `package`, `symbol` | `source-width`, `source-height`, `source-duration` | `parameters`, `parameter-ref`, `asset-input`, `animate` |
+| `component` | `package`, `symbol` | `source-width`, `source-height`, `source-duration` | `parameters`, `parameter-ref`, `asset-input`, `picture-input`, `animate` |
 | `composition` inside a Present | `ref` | none | none |
 
 The `source` attribute on a Picture `<present>` selects exactly one shape:
 
-- `media`: one `<media>` child (with optional `<reconstruction>`) on a `picture` role Track;
-- `media-frame`: one `<media>` child (with optional `<reconstruction>`) on a `picture` role Track. The `<source-time>`
-  consists of one unwrapped `<linear>` with `rate="0/1"` spanning the Item. `source-start` identifies a readable video
-  sample on the accepted Media clock;
-- `component`: one `<component>` child (carrying `<parameters>`, plus zero or more `<parameter-ref>`, `<asset-input>`
-  and open-parameter `<animate>` children) on the Component's declared role Track;
-- `composition`: one `<composition ref="..." />` child on a `picture` role Track, reading only the child Composition's
+- `media`: one `<media>` child (with optional `<reconstruction>`) on a Picture Track (or `<signal>` track). Freeze-frames use the same
+  `source="media"` shape with a single unwrapped `rate="0/1"` `<linear>` `<source-time>` piece holding the target video sample;
+- `component`: one `<component>` child (carrying `<parameters>`, plus zero or more `<parameter-ref>`, `<asset-input>`,
+  `<picture-input>` and open-parameter `<animate>` children) on a Picture Track (or any `<signal>` track);
+- `composition`: one `<composition ref="..." />` child on a Picture Track (or `<signal>` track), reading only the child Composition's
   Picture output. Audiovisual Media and Compositions are placed as a Picture Present and an Audio Present linked by an
   ordinary `<group>`.
 
 Media paths are portable project-root-relative paths. Opening SVML does not inspect the target Media Asset.
 A Composition occurrence references a sibling definition by id; definitions are reusable and cycles are invalid.
 
-### Picture compositing, crop and layout
+### Picture compositing, Stage-1 framing (`<frame>`) and Stage-3 placement (`<transform>`)
 
 Picture `<present>` supports optional first-class compositing attributes: `opacity` (a finite number in `[0, 1]`,
 default `1`) and `blend-mode` (`normal`, `multiply`, `screen`, `overlay`, `darken`, `lighten`, `add`, `difference`,
@@ -163,25 +184,54 @@ default `1`) and `blend-mode` (`normal`, `multiply`, `screen`, `overlay`, `darke
 their internal compositing group so non-normal blend modes inside a child Composition never leak onto tracks in the
 parent Composition. Default values are omitted on canonical serialization.
 
-An optional `<crop>` selects a rectangle from the original displayed Source before `<layout>` fits it to the frame.
-The `left`, `top`, `right` and `bottom` insets are fractions of the Source width or height. Each defaults to zero,
-and opposing insets must sum to less than one. For Media the Source uses its display interpretation. For a Component
-or a nested Composition it uses the extent of the published Picture. The crop belongs to the Item and remains
-independent of frame placement.
+Picture Present evaluation cleanly separates **Stage 1 (source framing before local `processes[]`)** from **Stage 3
+(parent-space placement after local `processes[]`)**:
 
-`<layout>` stores one base frame with explicit positive `width` and `height` defining the Item's local source-fitting
-and texture-processing frame, plus optional transform attributes `scale-x` and `scale-y` (positive finite scale factors
-about the anchor, default `1`), `anchor-x` and `anchor-y` (finite normalized frame coordinates, default `0.5`),
-`mirrored="true"` (reversing the local X axis), three-axis rotations `rotation-x` (signed pitch degrees around the local
-horizontal axis, default `0`), `rotation-y` (signed yaw degrees around the local vertical axis, default `0`), and
-`rotation-z` (clockwise roll degrees about the anchor in parent Composition space, normalized to `[0°, 360)`), optional
-anchor-centered `perspective` (positive logical pixels, default `1200`), and `backface-visible` (`true` default; when
-`false`, hides the layer whenever its 2.5D plane faces away from the viewer). When `rotation-x` and `rotation-y` are zero
-and `backface-visible` is `true`, placement reduces identically to 2D affine projection with zero overhead. `fit` is
-`fill`, `contain` or `cover`, with optional normalized focal coordinates `content-x` and `content-y`. `cover` clips its
-fitted Picture at the frame edges before local Processes. Defaults are omitted on canonical serialization. New Media and
-nested Composition Picture materialization use a centered frame with the selected Source aspect and `fit="fill"` when no
-layout is supplied.
+- **`<frame>` (Stage 1 — pre-process local framing)**: declares explicit positive `width` and `height` defining the
+  Item's local `[0, width] × [0, height]` texture-processing frame, `fit` (`fill`, `contain`, or `cover`), optional
+  normalized focal coordinates `content-x` and `content-y` (default `0.5`), and optional source crop insets
+  `crop-left`, `crop-top`, `crop-right`, and `crop-bottom` (fractions in `[0, 1)` of the original displayed Source;
+  opposing insets must sum to less than one, default `0`). Crop selects a sub-rectangle of the original Source
+  (display interpretation for Media, published Picture extent for a Component or nested Composition) before `fit` fits
+  it into `[0, width] × [0, height]`; `cover` clips the fitted Picture at the frame edges before local `processes[]`.
+  Source Space-Time (`source-width`, `source-height`, `source-duration`, Media resolution, and nested Composition
+  canvas size) remains strictly static, while external Stage-1 framing (`width`/`height`/`size`,
+  `contentX`/`contentY`/`content`, `cropLeft`/`cropTop`/`cropRight`/`cropBottom`) and Stage-3 pivot
+  (`anchorX`/`anchorY`/`anchor`) may be animated on Picture `<present>` purely on the GPU.
+- **`<transform>` (Stage 3 — post-process parent placement, optional)**: maps the local `[0, width] × [0, height]`
+  frame (after all Item `processes[]`) into parent Composition coordinates. Every attribute is optional and omitted
+  when default — and the entire `<transform>` element is omitted on canonical serialization when all attributes are at
+  their identity defaults: translation `x`, `y`, and depth `z` (finite logical pixels, default `0`), scale `scale-x`
+  and `scale-y` (positive finite scale factors about the anchor, default `1`), normalized frame pivot `anchor-x` and
+  `anchor-y` (default `0.5`), `mirrored="true"` (reversing the local X axis), three-axis rotations `rotation-x` (signed
+  pitch degrees, default `0`), `rotation-y` (signed yaw degrees, default `0`), and `rotation-z` (clockwise roll degrees
+  normalized to `[0°, 360)`), anchor-centered `perspective` (positive logical pixels, default `1200`),
+  `backface-visible` (`true` default; when `false`, hides the layer whenever its 2.5D/3D plane faces away from the
+  viewer), and optional `parent` (static acyclic reference to a `<rig>` track ID in the same Composition, composing
+  $M_{\text{world}}(t) = M_{\text{parent}}(t) \cdot M_{\text{local}}(t)$). When `z`, `rotation-x`, and `rotation-y` are
+  zero, `parent` is unset, and `backface-visible` is `true`, placement reduces identically to 2D affine projection with
+  zero overhead. New Media and nested Composition Picture materialization use a centered frame with the selected Source
+  aspect and `fit="fill"` (plus optional centering `<transform>` when offset from `(0, 0)`) when no explicit frame is
+  supplied.
+
+An optional `<motion-blur />` child declares physical rotary shutter motion blur for the Present, integrating its
+spatial transforms, 2.5D pose, item Processes and Component motion across each output frame's exposure window before
+compositing with `blend-mode`. Optional `shutter-angle` is a finite number in `(0, 360]` degrees (default `180`,
+omitted on canonical serialization — representing a `shutter-angle / 360` fraction of one output frame interval,
+invariant across delivery frame rates); optional `anchor` is `centered` (default, omitted canonically), `trailing`,
+or `leading`. Omitting `<motion-blur />` disables physical shutter blur. Numerical integration sample count is a
+compilation/delivery quality parameter and never appears in SVML.
+
+Within an exposure, animation controls and timed Component visuals follow the source-time mapping through
+each enclosing Composition. Two holds separated by a jump contribute only the sampled poses. A continuous
+move between the same two frame centres can also contribute intermediate poses. Reverse playback and loops
+retain the selected side of a time boundary. Previewing an isolated frame uses the same exposure interval
+as rendering that frame in sequence. Preview quality can reduce the number of samples.
+
+The frame centre selects active items, decoded video frames and sequential Component state. A moving video
+plane can blur from its animated placement. Motion recorded inside that video requires its own reconstruction
+data. A shutter on a Composition reference integrates its layers together, with one outer shutter schedule for
+the group. Separate shutters on sibling items integrate each item before the siblings are composited.
 
 ### Component parameters and Asset inputs
 
@@ -194,7 +244,8 @@ layout is supplied.
   <source-time>
     <linear target-start="0/1" target-end="6/1" source-start="0/1" rate="1/1" />
   </source-time>
-  <layout x="120" y="80" width="1680" height="920" fit="contain" />
+  <frame width="1680" height="920" fit="contain" />
+  <transform x="120" y="80" />
 </present>
 ```
 
@@ -206,15 +257,15 @@ Typography font stacks inside a Component may reference a bound font `asset-inpu
 
 Optional source-side envelope attributes on `<component>`—`source-width` with `source-height` (positive logical source
 dimensions, supplied together) and `source-duration` (positive exact seconds rational)—declare the Component's own
-source canvas and source clock before NLE applies `crop`, `layout` fitting, or `source-time` retiming. They never leak
-retimed Item duration or cropped layout dimensions into the Component.
+source canvas and source clock before NLE applies Stage-1 `<frame>` cropping/fitting or `<source-time>` retiming. They
+never leak retimed Item duration or cropped frame dimensions into the Component.
 
 | Element | Required attributes | Optional attributes | Content |
 | --- | --- | --- | --- |
 | `asset-input` | `name`, `path` | none | empty |
 | `parameter-ref` | `ref` | none | empty |
 
-A component definition may declare disjoint groups of top-level parameter keys. A root-level `<parameter-record>` stores
+A component definition or operator authoring declaration may declare disjoint groups of top-level parameter keys. A root-level `<parameter-record>` stores
 either one component group (`target="component"`, the default) or a shared operator parameter preset (`target="operator"`).
 Each `parameter-ref` names a matching record for the same component or operator symbol. For components, processes,
 adjusts and transitions alike, each referenced group has one source for an occurrence, referenced parameter keys
@@ -271,9 +322,11 @@ non-overlapping pieces within its target domain. An uncovered region, including 
 | `linear` | `target-start`, `target-end`, `source-start`, `rate` | both `wrap-start` and `wrap-end` |
 | `cubic` | `target-start`, `target-end`, `source-start`, `source-control-1`, `source-control-2`, `source-end` | none |
 
-A zero linear rate is a hold. A negative rate is reverse. Wrap bounds must be supplied together. `source-time` maps
-Item-local visible time to Media, Component or child-Composition time. `control-time` maps Item-local visible time to
-one package Operator's stable Control domain.
+A zero linear rate is a hold. A negative rate is reverse. Wrap bounds must be supplied together. Both `<source-time>`
+and `<control-time>` accept an optional `posterize="num/den"` positive rational attribute (steps per second, e.g. `12/1`)
+that stair-step quantizes the mapped clock in exact rational arithmetic. `source-time` maps Item-local visible time to
+Media, Component or child-Composition time. `control-time` maps Item-local visible time to one package Operator's stable
+Control domain.
 
 A Composition Present can give `source-time` both `window-start` and `window-duration`. They store the visible
 read offset and the full target extent of the authored mapping, respectively. The visible read has the Present's
@@ -282,26 +335,50 @@ For example, a two-second Item with `window-start="1/1" window-duration="5/1"` r
 An extended clock may also include `window-boundaries`, an ordered comma-separated list of joins between the original
 pieces and their outward continuations. These joins keep each read's audio processing phase independent.
 
-## Unified Keyframe Animation (`<animate>`)
+## Unified Keyframe Animation (`<animate>`) and Shared Value Channels (`<val>`)
 
-Optional `<animate property="..." type?="..." loop?="..." auto-orient?="...">` elements define keyframed automation
-curves directly on any property-owning host:
+Optional `<animate property="..." ...>` elements define time-varying automation directly on any property-owning host
+using one of three forms: **local keyframes** (`<keyframe>` children), **shared `<val>` channel reference** (`ref`),
+or **deterministic 3D→2D point projection** (`project-space`):
 
 - **Finite-duration hosts** (`edge="start"` default or `edge="end"` relative to host window duration):
-  - Picture `<present>`: built-in scalar properties `x`, `y`, `scaleX`, `scaleY`, `rotationX`, `rotationY`, `rotationZ`, `perspective` (`>= 1`), `opacity`, plus coupled `vec2` properties `position` (mutually exclusive with `x`/`y`, optionally carrying `auto-orient="true"` to add the path tangent angle `atan2(dy, dx)` onto `rotationZ`) and `scale` (`>= 0`, mutually exclusive with `scaleX`/`scaleY`).
+  - Picture `<present>`: built-in scalar properties `x`, `y`, `z`, `width` (`> 0`), `height` (`> 0`), `scaleX`, `scaleY`, `anchorX`, `anchorY`, `contentX`, `contentY`, `cropLeft`, `cropTop`, `cropRight`, `cropBottom`, `rotationX`, `rotationY`, `rotationZ`, `perspective` (`>= 1`), `opacity`, plus coupled `vec2`/`vec3` `position` (mutually exclusive with `x`/`y`/`z`, optionally carrying `auto-orient="true"` to add the path tangent angle `atan2(dy, dx)` onto `rotationZ`), `vec2` `size` (`> 0`, mutually exclusive with `width`/`height`), `vec2` `scale` (`>= 0`, mutually exclusive with `scaleX`/`scaleY`), `vec2` `anchor` (mutually exclusive with `anchorX`/`anchorY`), and `vec2` `content` (mutually exclusive with `contentX`/`contentY`).
+  - Picture `<adjust>`: built-in scalar property `opacity` (`[0, 1]`).
+  - Null `<rig>` `<xform>`: built-in scalar properties `x`, `y`, `z`, `scaleX`, `scaleY`, `scaleZ`, `rotationX`, `rotationY`, `rotationZ`, plus coupled `vec2`/`vec3` `position` and `vec2`/`vec3` `scale`.
+  - 3D `<space>` `<camera>` `<shot>`: built-in scalar properties `x`, `y`, `z`, `targetX`, `targetY`, `targetZ`, `fov` (`(0, 180)`), `roll`, `rotationX`, `rotationY`, `rotationZ`, plus coupled `vec3` `position` and `vec3` `target`.
   - Audio `<present>`: built-in scalar properties `gain` (`>= 0`, default `1`) and `pan` (`[-1, 1]`, default `0`).
-  - `<component>`, `<process>` (item-scoped, or track/bus-scoped with explicit `active-start`/`active-end`), `<adjust>`, `<transition>`: open dot-separated parameter paths validated by the owning package's schema (e.g. `radius`, `color`, `offset` or `offset.0`/`offset.1`, `hsl.range-1.hue`, `entries.wife.scale`).
+  - `<component>`, `<process>` (item-scoped, adjust-scoped, or track/stack/bus-scoped with explicit `active-start`/`active-end`), `<transition>`: open dot-separated parameter paths validated by the owning package's schema (e.g. `radius`, `color`, `offset` or `offset.0`/`offset.1`, `hsl.range-1.hue`, `entries.wife.scale`).
   - `<mask>`: built-in effect mask properties (`paths.<id>.path`, `paths.<id>.opacity`, `feather`, `expansion`, `opacity`).
 - **Composition-clock hosts** (`edge="start"` only, `at >= 0`):
+  - `<composition>` `<val>`: shared named time-varying value channel (`type`: `number`, `vec2`, `vec3`, `color`, `boolean`, `string`, `path`; optional `loop`).
+  - Picture `<stack>`: `x`, `y`, `z`, `position`, `scaleX`, `scaleY`, `scaleZ`, `scale`, `rotationX`, `rotationY`, `rotationZ` (plus `opacity` on `isolate="true"` stacks).
+  - Picture `<space>`: `opacity`.
   - Audio `<track>` and `<bus>`: `gain`, `pan`.
   - `<send>`: `gain`.
-  - Track-scoped and Bus-scoped `<process>` without `active-start`/`active-end`: open package parameter paths.
+  - Track-scoped, Stack-scoped and Bus-scoped `<process>` without `active-start`/`active-end`: open package parameter paths.
 
 Each `<animate>` carries:
 - `property`: dot-separated property path (segments `[A-Za-z0-9_-]+`); prefix conflicts (e.g. animating both `offset` and `offset.0` on the same host) are rejected structurally.
-- `type`: optional value kind — `number` (default, omitted in canonical XML), `vec2` (`"x,y"`), `vec3` (`"x,y,z"`), `color` (`"#rrggbb"` or `"#rrggbbaa"`, interpolated perceptually in OKLab), `boolean` (`"true" | "false"`, discrete `hold`-only), `string` (discrete `hold`-only), or `path` (`"x,y[(ix,iy|ox,oy)];...;Z"`, normalized cubic Bezier vertices with optional relative handles and trailing `;Z` when closed; interpolated vertex-wise with deterministic De Casteljau subdivision when point counts differ on matching `closed` paths).
-- `loop`: optional post-last-keyframe extrapolation — `cycle`, `pingpong`, `offset`, or `continue` (`offset` and `continue` apply only to numeric / vector types).
-- `auto-orient`: optional boolean (`"true"`, default `"false"` omitted canonically), allowed only on Picture `<present>` `<animate property="position" type="vec2">`.
+- **Form 1 — Local keyframes**: optional `type` (`number` default, `vec2`, `vec3`, `color` interpolated in OKLab, `boolean`/`string` discrete `hold`-only, or `path`), optional `loop` (`cycle`, `pingpong`, `offset`, `continue`), optional `auto-orient="true"` (only on Picture `<present>` `position`), and one or more `<keyframe>` children.
+- **Form 2 — Shared `<val>` reference (`ref`)**: `<animate property="..." ref="<val-id>" type?="..." component?="x|y|z" scale?="..." offset?="..." min?="..." max?="..." auto-orient?="..." />` (no `<keyframe>` children). Samples the Composition-level `<val>` on the Composition clock, optionally extracts a scalar axis (`component="x|y|z"` from `vec2`/`vec3`), and applies a pure affine remap `clamp(v * scale + offset, min, max)`. Works identically across Picture and Audio hosts; `<val>` deletion is guarded while referenced.
+- **Form 3 — 3D→2D point projection (`project-space`)**: `<animate property="..." project-space="<space-id>" project-target?="<item-id>" project-rig?="<rig-id>" project-point?="x,y,z" type?="vec2|number" component?="x|y" scale?="..." offset?="..." min?="..." max?="..." auto-orient?="..." />` (no `<keyframe>` children). Deterministically projects a local 3D point (default `0,0,0`) on a `<present>` inside `<space>` (`project-target`) or a Composition `<rig>` (`project-rig`) through `<space>`'s active `<camera>` onto 2D Composition canvas coordinates, driving `vec2` (`position`, operator `vec2` params) or scalar (`x`, `y`, operator `number` params via `component="x|y"`). When a projected `position`/`x`/`y` lies behind the camera near plane, the driven Picture `<present>` is deterministically hidden (`opacity: 0`). Self-references and projection cycles are rejected statically.
+
+```xml
+<val id="beat" name="Beat Pulse" type="number" loop="cycle">
+  <keyframe at="0/1" value="0" easing="ease-out" />
+  <keyframe at="1/2" value="1" easing="ease-in" />
+  <keyframe at="1/1" value="0" />
+</val>
+
+<!-- Shared Picture + Audio binding -->
+<animate property="opacity" ref="beat" scale="0.5" offset="0.5" min="0" max="1" />
+<animate property="gain" ref="beat" scale="-0.5" offset="1" min="0" />
+
+<!-- 3D-to-2D callout tracking -->
+<animate property="position" type="vec2"
+         project-space="stage-3d" project-target="card-a"
+         project-point="120,0,0" offset="12,-16" />
+```
 
 Each `<keyframe>` carries exact rational `at`, typed `value`, optional `edge` (`start` default, or `end` on finite-duration hosts), and optional `easing` (`linear` default, `hold`, `ease`, `ease-in`, `ease-out`, `ease-in-out`, or `cubic-bezier(x1,y1,x2,y2)`). On `vec2` and `vec3` tracks, `<keyframe>` also supports:
 - **Spatial Bezier handles**: optional relative `in-tangent` and `out-tangent` offsets (all-zero handles omitted on canonical serialization). Curved spans are reparameterized by cumulative arc length so temporal `easing` controls speed along the curve uniformly.
@@ -331,8 +408,9 @@ A Process is ordered, occurrence-local use of one package Operator:
 ```
 
 Its closed local parameters are stored in the `<parameters>` child. Optional `<parameter-ref>` children reference
-`target="operator"` parameter records, and optional `<asset-input>` children bind explicit Project Asset references
-tracked by `indexNleProject`. Optional `active-start` and `active-end` attributes (supplied together, inside
+`target="operator"` parameter records, optional `<asset-input>` children bind explicit Project Asset references
+tracked by `indexNleProject`, and optional `<picture-input>` children bind live Picture signal inputs on Picture
+Processes, Adjusts, Components, and Transitions. Optional `active-start` and `active-end` attributes (supplied together, inside
 `[0, duration]` for Item Processes or `0 <= active-start < active-end` for Track/Bus Processes) define the Process's
 active clock window: outside that interval the upstream signal passes through unchanged, while inside it both
 `<animate>` (`at`, `edge="start"|"end"`) and `<control-time>` evaluate on `[0, active-end - active-start]`, and
@@ -352,22 +430,78 @@ also specify `control-duration` to retain the complete domain when a split prese
 The explicit map may extend past the current Item end. Evaluation uses its visible portion, and retime preserves the
 authored map.
 
-An Adjust processes the Picture accumulated below its Track position using one package Operator (including color grading
-via `@hypit/color-fine` or GPU effects via `@hypit/motion-fine`), and accepts the same optional `parameter-ref`,
-`asset-input`, `mask`, `animate`, and optional `control-time` (explicit map or edge alignment) as a Picture Process:
+An Adjust Item branches the Picture accumulated below its Track position ($B$), applies an ordered stack of one or
+more Picture `<process>` children sequentially ($B \to P_1 \to \dots \to P_k$), and composites the final processed
+result back over $B$ once using the Adjust's optional `blend-mode` (default `normal`), `opacity` (`[0, 1]`, default `1`,
+animatable via `<animate property="opacity">`), and optional whole-Adjust `<mask>` ($\text{mix}(B, \text{blend}(B, P_k), \alpha \cdot M)$):
 
 ```xml
-<adjust id="look" name="Color Grading"
-        package="@hypit/color-fine" symbol="grade"
-        start="0/1" duration="10/1" enabled="true">
-  <parameters>{"exposure":0.2,"saturation":-0.05}</parameters>
+<adjust id="orton-look" name="Orton Glow"
+        start="0/1" duration="10/1" enabled="true"
+        opacity="0.35" blend-mode="screen">
+  <animate property="opacity">
+    <keyframe at="0/1" value="0" />
+    <keyframe at="2/1" value="0.35" />
+  </animate>
+  <process id="p-blur" package="@hypit/motion-fine" symbol="blur" enabled="true">
+    <parameters>{"radius":18}</parameters>
+  </process>
+  <process id="p-grade" package="@hypit/color-fine" symbol="grade" enabled="true">
+    <parameters>{"exposure":1.2,"saturation":-0.05}</parameters>
+  </process>
 </adjust>
 ```
 
-An Adjust lives on a Picture `filter` or `effect` Track. Its active window is the intersection of the Adjust interval
-and the programme. An Operator reads its authored control clock (`<control-time>`) and optional `<animate>` parameter
-tracks (evaluated on the host's own clock) through that window. Static parameter values live in `<parameters>` JSON
-while time-varying parameter keyframes live in sibling `<animate>` elements.
+An Adjust lives on any Picture Track outside `<space>`. Its active window is the intersection of
+the Adjust interval and the programme. Each child `<process>` carries its own `parameters`, optional `parameter-ref`,
+`asset-input`, `picture-input`, `mask`, `animate`, `active-start`/`active-end`, and `control-time` evaluated on the
+Adjust's clock; splitting an Adjust slices its `opacity` animation, whole-Adjust `<mask>`, and every child `<process>`
+together.
+
+### Offscreen Picture Signal Tracks (`<signal>`) and `<picture-input>`
+
+A `<picture>` block may declare zero or more Composition-local offscreen `<signal id="..." enabled="true">` tracks
+(analogous to `<audio><bus>`). Each `<signal>` holds disjoint Picture `<present>` items (`media`,
+`component`, or `composition`) and may participate in in-track `<transition>` relations on the same
+Composition clock. Offscreen `<signal>` tracks never enter main Z-order compositing and never extend `programmeEnd` or
+`sourceEnd`; they are evaluated strictly on demand and form a static acyclic DAG inside the Composition (cycles between
+`<signal>` tracks are rejected by `assertNleProject`).
+
+Any Picture `<process>`, `<adjust>`, `<component>`, or `<transition>` may carry named `<picture-input name="..." source="...">`
+children (declared in SDK via `p.picture({ label, required?, defaultFit?, space? })`). Port names cannot be `"signal"`
+(nor `"outgoing"` / `"incoming"` on `<transition>`) and cannot collide with `<asset-input>` on the same host. Every
+`<picture-input>` selects one of three unified sources:
+
+- `source="signal"` (`signal="<id>"`): reads a sibling `<signal>` track in the same Composition on the shared clock
+  (no `<source-time>` child; optional `crop-left`/`crop-top`/`crop-right`/`crop-bottom` and `fit`).
+- `source="media"` (`path="<asset>"`): reads a Project Media Asset (including fixed `rate="0/1"` freeze-frames) with an
+  explicit exact rational `<source-time>` child (plus optional `<reconstruction>`, `crop-left`/`crop-top`/`crop-right`/`crop-bottom`, and `fit`).
+- `source="composition"` (`ref="<comp-id>"`): reads another Composition's Picture output with an explicit exact rational
+  `<source-time>` child (plus optional `<source-window>`, `crop-left`/`crop-top`/`crop-right`/`crop-bottom`, and `fit`; cross-Composition cycles are rejected).
+
+```xml
+<signal id="matte-sig" name="Track Matte" enabled="true">
+  <present id="matte-clip" source="media" start="0/1" duration="5/1" enabled="true">
+    <media path="assets/matte.media.json" />
+    <source-time><linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" /></source-time>
+    <frame width="1920" height="1080" fit="fill" />
+  </present>
+</signal>
+```
+
+```xml
+<process id="clip-matte" package="@hypit/motion-fine" symbol="media-matte" enabled="true">
+  <parameters>{"channel":"luma","invert":false,"feather":4,"opacity":100}</parameters>
+  <picture-input name="matte" source="signal" signal="matte-sig" fit="fill" />
+</process>
+```
+
+| Element | Required attributes | Optional attributes | Children |
+| --- | --- | --- | --- |
+| `picture > signal` | `id`, `enabled` | `name` | `present` |
+| `picture-input` (`source="signal"`) | `name`, `source`, `signal` | `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | none |
+| `picture-input` (`source="media"`) | `name`, `source`, `path` | `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | `source-time`, optional `reconstruction` |
+| `picture-input` (`source="composition"`) | `name`, `source`, `ref` | `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | `source-time`, optional `source-window` |
 
 ### Effect selection masks (`<mask>`)
 
@@ -384,9 +518,7 @@ through the mask weight. Audio Processes cannot carry `<mask>`.
   automatically by `trim` and `split`:
 
 ```xml
-<adjust id="grade-window" package="@hypit/color-fine" symbol="grade"
-        start="0/1" duration="5/1" enabled="true">
-  <parameters>{"exposure":1.2,"saturation":-0.5}</parameters>
+<adjust id="grade-window" start="0/1" duration="5/1" enabled="true">
   <mask kind="path" feather="12" expansion="4">
     <path id="outer" value="0.1,0.1;0.9,0.1;0.9,0.9;0.1,0.9;Z" />
     <path id="hole" mode="subtract" value="0.35,0.35;0.65,0.35;0.65,0.65;0.35,0.65;Z" />
@@ -395,23 +527,106 @@ through the mask weight. Audio Processes cannot carry `<mask>`.
       <keyframe at="5/1" value="0.1,0.1;0.9,0.1;0.9,0.9;0.1,0.9;Z" />
     </animate>
   </mask>
+  <process id="p-grade" package="@hypit/color-fine" symbol="grade" enabled="true">
+    <parameters>{"exposure":1.2,"saturation":-0.5}</parameters>
+  </process>
 </adjust>
 ```
 
-- **Media channel mask (`kind="media"`)**: reads a Project Media Asset (`path` ending in `.media.json`, tracked by
-  `indexNleProject`) using `channel` (`alpha` default, or `luma`), `feather` (`>= 0`, default `0`), `opacity` (`[0, 1]`,
-  default `1`), `invert` (`false` default), `fit` (`fill` default, `contain`, `cover`), `timing-mode` (`sync` default,
-  `loop`, `hold`), and `speed` (`> 0`, default `1`), with optional child `<animate>` tracks for `feather` and `opacity`:
+- **Picture channel mask (`kind="picture"`)**: shares the exact same unified `NlePictureInput` source grammar
+  (`source="signal" | "media" | "composition"`) using `channel` (`alpha` default, or `luma`), `feather`
+  (`>= 0`, default `0`), `opacity` (`[0, 1]`, default `1`), and `invert` (`false` default), with optional child `<animate>`
+  tracks for `feather` and `opacity`:
 
 ```xml
-<mask kind="media" path="assets/luma-mask.media.json" channel="luma" feather="4" fit="cover" />
+<mask kind="picture" source="media" path="assets/luma-mask.media.json" channel="luma" feather="4" fit="cover">
+  <source-time><linear target-start="0/1" target-end="5/1" source-start="0/1" rate="1/1" /></source-time>
+</mask>
 ```
 
 | Element | Required attributes | Optional attributes | Children |
 | --- | --- | --- | --- |
 | `mask` (`kind="path"`) | `kind` | `feather`, `expansion`, `opacity`, `invert` | one or more `path`, zero or more `animate` |
 | `path` | `id`, `value` | `mode`, `opacity`, `invert` | none |
-| `mask` (`kind="media"`) | `kind`, `path` | `channel`, `feather`, `opacity`, `invert`, `fit`, `timing-mode`, `speed` | zero or more `animate` |
+| `mask` (`kind="picture"`, `source="signal"`) | `kind`, `source`, `signal` | `channel`, `feather`, `opacity`, `invert`, `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | zero or more `animate` |
+| `mask` (`kind="picture"`, `source="media"`) | `kind`, `source`, `path` | `channel`, `feather`, `opacity`, `invert`, `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | `source-time`, optional `reconstruction`, zero or more `animate` |
+| `mask` (`kind="picture"`, `source="composition"`) | `kind`, `source`, `ref` | `channel`, `feather`, `opacity`, `invert`, `crop-left`, `crop-top`, `crop-right`, `crop-bottom`, `fit` | `source-time`, optional `source-window`, zero or more `animate` |
+
+## Null Rig Tracks (`<rig>`), Coaxial Stacks (`<stack>`) and 3D Spaces (`<space>`)
+
+### Null Rig Tracks (`<rig>` / `<xform>`)
+
+A `<picture>` block may declare zero or more Composition-local `<rig id="..." enabled="true">` transform-carrier tracks
+holding disjoint `<xform>` items (required `id`, `start`, `duration`, `enabled`, `x`, `y`; optional `name`, `z`,
+`scale-x`, `scale-y`, `scale-z`, `rotation-x`, `rotation-y`, `rotation-z`, pixel pivot `anchor-x`/`anchor-y`, and
+`parent`). A `<rig>` emits no pixels and never extends `programmeEnd`; outside an active
+`<xform>` (or when disabled), it evaluates to the 4×4 identity matrix $I_4$. Any Picture `<present>` `<transform>`,
+`<xform>`, `<stack>` `<transform>`, or `<camera>` `<shot>` in the same Composition may set `parent="<rig-id>"` to compose
+its parent chain forward ($M_{\text{world}}(t) = M_{\text{parent}}(t) \cdot M_{\text{local}}(t)$) with zero deferred
+evaluation; rig parent cycles are rejected statically by `assertNleProject`.
+
+```xml
+<rig id="rig-root" name="Camera Shake" enabled="true">
+  <xform id="xf-shake" start="0/1" duration="4/1" enabled="true" x="0" y="0" z="0" rotation-z="0">
+    <animate property="x">
+      <keyframe at="0/1" value="0" />
+      <keyframe at="4/1" value="120" />
+    </animate>
+  </xform>
+</rig>
+```
+
+### Coaxial Picture Track Stacks (`<stack isolate="false|true">`)
+
+A `<stack>` lives in `<picture>`'s Z-ordered layer list and recursively groups child `<track>`, `<stack>`, and `<space>`
+layers on the same Composition clock:
+
+- **`isolate="false"` (non-isolated coaxial group)**: shares an optional `<transform>` (including `parent` and
+  Composition-clock `<animate>` tracks) across its descendants while keeping the enclosing backdrop $B$ live for child
+  blend modes and `<adjust>` items. `opacity`, `blend-mode`, `<clip>`, `<motion-blur />`, `<mask>`, and `<process>` are
+  statically rejected on `isolate="false"`.
+- **`isolate="true"` (isolated coaxial group)**: evaluates its child layers against transparent empty canvas $\varnothing$
+  without clipping overhangs at the Composition frame, then applies optional explicit `<clip x y width height />`, group
+  `<transform>` (with Composition-clock `<animate>`, omitted on canonical serialization when identity), group `<motion-blur />`, post-transform `<process>` stack
+  (with unbounded blur outset), `opacity` (or `<animate property="opacity">`), `blend-mode`, and `<mask>` before
+  compositing once over the enclosing backdrop.
+
+```xml
+<stack id="card-group" name="Card Group" enabled="true" isolate="true" opacity="0.85">
+  <transform x="60" />
+  <clip x="0" y="0" width="640" height="360" />
+  <motion-blur shutter-angle="180" />
+  <process id="grp-blur" package="@hypit/motion-fine" symbol="blur" enabled="true">
+    <parameters>{"radius":8}</parameters>
+  </process>
+  <track id="card-bg" enabled="true">...</track>
+  <track id="card-fg" enabled="true">...</track>
+</stack>
+```
+
+### Shared 3D Projection Spaces (`<space>`) & Camera Tracks (`<camera>` / `<shot>`)
+
+A `<space>` lives in `<picture>`'s Z-ordered layer list (or inside a `<stack>`) and projects all child `<track>` Picture
+`<present>` items into one shared 3D world coordinate system with analytical plane-intersection depth sorting (BSP),
+true camera perspective, alpha transparency through intersecting seams, and all 19 blend modes, outputting one closed
+2D Picture back into the main Z-order (with optional outer `opacity`, `<animate property="opacity">`, `blend-mode`,
+`<motion-blur />`, and `<mask>`). `<adjust>` items and `<transition>` relations are statically rejected inside `<space>`.
+
+An optional `<camera id="..." enabled="true">` child holds disjoint `<shot>` items on the Composition clock (supporting
+Look-At mode via `target-x`/`target-y`/`target-z` or Free-Euler mode via `rotation-x`/`rotation-y`/`rotation-z`, plus
+`fov`, `near`, `far`, `roll`, `parent="<rig-id>"`, and `<animate>` tracks; outside any active `<shot>`, `<space>` falls
+back to the default straight-on camera at `(canvasWidth / 2, canvasHeight / 2, 1200)`).
+
+```xml
+<space id="stage-3d" name="3D Stage" enabled="true">
+  <camera id="cam-main" name="Main Camera" enabled="true">
+    <shot id="shot-1" start="0/1" duration="2/1" enabled="true"
+          x="160" y="90" z="1200" target-x="160" target-y="90" target-z="0" fov="35" />
+  </camera>
+  <track id="card-a" enabled="true">...</track>
+  <track id="card-b" enabled="true">...</track>
+</space>
+```
 
 ## Picture Transitions
 
@@ -424,12 +639,14 @@ through the mask weight. Audio Processes cannot carry `<mask>`.
 </transition>
 ```
 
-A Picture `<transition>` lives inside `<picture>` and joins two adjacent Picture Presents on the same Picture Track.
+A Picture `<transition>` lives inside `<picture>` and joins two adjacent Picture Presents on the same Picture Track
+(outside `<space>`) or offscreen `<signal>` track.
 Optional `enabled` defaults to `true` (omitted on canonical serialization when `true`); a disabled Transition, or one
 whose Track or endpoint Item is disabled, reserves its cut while bypassing evaluation. Its positive exact duration
 centers on their common cut. Each half fits within its endpoint and may touch the nearest Transition window. Its
 package Controls use that authored duration. Optional `parameter-ref` children reference `target="operator"` parameter
-records, optional `asset-input` children bind explicit Project Asset references tracked by `indexNleProject`, and
+records, optional `asset-input` children bind explicit Project Asset references tracked by `indexNleProject`, optional
+`<picture-input>` children bind live Picture inputs (cannot use reserved `"signal"`, `"outgoing"`, or `"incoming"`), and
 optional `<animate>` children animate package-declared parameters across the Transition duration. The optional `name`
 labels this relation in the editor.
 

@@ -1,9 +1,13 @@
 import { randomUUID } from "node:crypto";
 import {
-  applyNleTransaction, createCompositionMaterialization, indexNleComposition, nleCompositionDuration, nleCompositionSourceMap,
-  defaultNleAudioBusId, nleItemEnd, nleVisibleCompositionTime, resolveNleCompositionSignals,
-  type NleAudioBus, type NleAudioTrack, type NleCommand, type NleComposition, type NleCompositionItem, type NleItem,
-  type NlePictureItem, type NlePictureTrack, type NleProject, type NleTrack,
+  applyNleTransaction, createCompositionMaterialization, enumerateNleCompositionDependencies, findNlePictureTrack, flattenNlePictureTracks,
+  indexNleComposition, isNlePictureSpace, isNlePictureStack,
+  nleCompositionDuration, nleCompositionSourceMap, defaultNleAudioBusId, nleItemEnd, nleVisibleCompositionTime,
+  projectCompositionParents, resolveNleCompositionSignals, rewriteNlePictureInputs, rewriteNlePictureItemReferences,
+  rewriteNlePictureLayerReferences, rewriteNleRigTrackReferences, sliceNleAnimatedTrack, sliceNlePictureInput, sliceNleTimeMapping, sliceNleCompositionTime,
+  type NleAnimatedTrack, type NleAudioBus, type NleAudioTrack, type NleCommand, type NleComposition, type NleCompositionItem, type NleItem,
+  type NlePictureInput, type NlePictureInputs, type NlePictureItem, type NlePictureLayer, type NlePicturePresentItem, type NlePictureRigItem,
+  type NlePictureRigTrack, type NlePictureSignalTrack, type NlePictureTrack, type NlePictureTransition, type NleProject, type NleTrack,
 } from "../index.js";
 import {
   addExactTemporalValues, compareExactTemporalValues, createRationalTemporalMapEvaluator, exactTemporalRational,
@@ -12,17 +16,7 @@ import {
 import { nleSessionMessage, type NleSessionMessageKey } from "./messages.js";
 
 export function projectCompositionTabs(project: NleProject, active: string) {
-  const parents = new Map<string, Set<string>>();
-  for (const composition of project.compositions) {
-    for (const track of [...composition.picture.tracks, ...composition.audio.tracks]) {
-      for (const item of track.items) {
-        if (item.kind !== "present" || item.source !== "composition") continue;
-        const sources = parents.get(item.composition) ?? new Set<string>();
-        sources.add(composition.id);
-        parents.set(item.composition, sources);
-      }
-    }
-  }
+  const parents = projectCompositionParents(project);
   // Inserting an ancestor into the active Composition would close a reference cycle.
   const blocked = new Set<string>();
   const visit = (id: string) => {
@@ -32,33 +26,94 @@ export function projectCompositionTabs(project: NleProject, active: string) {
   };
   visit(active);
   return project.compositions.map(composition => ({
-    id: composition.id, name: composition.name, canvas: composition.picture.canvas, referenced: parents.has(composition.id),
+    id: composition.id,
+    name: composition.name,
+    canvas: composition.picture.canvas,
+    colorSpace: composition.picture.colorSpace ?? "srgb",
+    referenced: parents.has(composition.id),
     canInsert: !blocked.has(composition.id)
       && compareExactTemporalValues(nleCompositionDuration(project, composition), exactTemporalZero()) > 0,
   }));
 }
 
 function copyDefinition(source: NleComposition, id: string, definitions?: ReadonlyMap<string, string>): NleComposition {
+  const flatPictureTracks = flattenNlePictureTracks(source.picture.tracks);
   const ids = new Map([
-    ...source.picture.tracks.flatMap(track => track.items.map(item => [item.id, `item-${randomUUID()}`] as const)),
+    ...flatPictureTracks.flatMap(track => track.items.map(item => [item.id, `item-${randomUUID()}`] as const)),
+    ...(source.picture.signals ?? []).flatMap(signal => signal.items.map(item => [item.id, `item-${randomUUID()}`] as const)),
+    ...(source.picture.rigs ?? []).flatMap(rig => rig.items.map(item => [item.id, `item-${randomUUID()}`] as const)),
     ...source.audio.tracks.flatMap(track => track.items.map(item => [item.id, `item-${randomUUID()}`] as const)),
   ]);
+  const signalIds = new Map((source.picture.signals ?? []).map(signal => [signal.id, `signal-${randomUUID()}`] as const));
+  const rigIds = new Map((source.picture.rigs ?? []).map(rig => [rig.id, `rig-${randomUUID()}`] as const));
+  const remapRef = {
+    ...(definitions === undefined ? {} : { compositions: definitions }),
+    ...(signalIds.size === 0 ? {} : { signals: signalIds }),
+    ...(rigIds.size === 0 ? {} : { rigs: rigIds }),
+  };
+  const copyLayer = (layer: NlePictureLayer): NlePictureLayer => {
+    const rewritten = rewriteNlePictureLayerReferences(structuredClone(layer), remapRef);
+    if (isNlePictureStack(rewritten)) {
+      return { ...rewritten, id: `stack-${randomUUID()}`, tracks: rewritten.tracks.map(copyLayer) };
+    }
+    if (isNlePictureSpace(rewritten)) {
+      return {
+        ...rewritten,
+        id: `space-${randomUUID()}`,
+        ...(rewritten.camera === undefined ? {} : {
+          camera: {
+            ...rewritten.camera,
+            id: `camera-${randomUUID()}`,
+            items: rewritten.camera.items.map(shot => ({ ...shot, id: `shot-${randomUUID()}` })),
+          },
+        }),
+        tracks: rewritten.tracks.map(track => ({
+          ...track,
+          id: `track-${randomUUID()}`,
+          items: track.items.map(item => ({ ...item, id: ids.get(item.id)! })),
+        })),
+      };
+    }
+    return {
+      ...rewritten,
+      id: `track-${randomUUID()}`,
+      items: rewritten.items.map(item => ({ ...item, id: ids.get(item.id)! })),
+    };
+  };
+  const copySignals = source.picture.signals === undefined ? undefined : source.picture.signals.map(signal => ({
+    ...structuredClone(signal),
+    id: signalIds.get(signal.id)!,
+    items: signal.items.map(item => ({
+      ...rewriteNlePictureItemReferences(structuredClone(item), remapRef) as NlePicturePresentItem,
+      id: ids.get(item.id)!,
+    })),
+  }));
+  const copyRigs = source.picture.rigs === undefined ? undefined : source.picture.rigs.map(rig => {
+    const rewritten = rewriteNleRigTrackReferences(structuredClone(rig), rigIds);
+    return {
+      ...rewritten,
+      id: rigIds.get(rig.id)!,
+      items: rewritten.items.map(item => ({ ...item, id: ids.get(item.id)! })),
+    };
+  });
   return {
     ...structuredClone(source), id,
     picture: {
       canvas: structuredClone(source.picture.canvas),
-      tracks: source.picture.tracks.map(track => ({
-        ...structuredClone(track), id: `track-${randomUUID()}`, items: track.items.map(item => ({
-          ...structuredClone(item),
-          id: ids.get(item.id)!,
-          ...(definitions !== undefined && item.kind === "present" && item.source === "composition"
-            ? { composition: definitions.get(item.composition)! } : {}),
-        })),
-      })),
-      transitions: source.picture.transitions.map(relation => ({
-        ...structuredClone(relation), id: `transition-${randomUUID()}`,
-        outgoing: ids.get(relation.outgoing)!, incoming: ids.get(relation.incoming)!,
-      })),
+      tracks: source.picture.tracks.map(copyLayer),
+      ...(copySignals === undefined ? {} : { signals: copySignals }),
+      ...(copyRigs === undefined ? {} : { rigs: copyRigs }),
+      transitions: source.picture.transitions.map(relation => {
+        const cloned = structuredClone(relation);
+        const remappedInputs = rewriteNlePictureInputs(cloned.pictureInputs, remapRef);
+        return {
+          ...cloned,
+          id: `transition-${randomUUID()}`,
+          outgoing: ids.get(relation.outgoing)!,
+          incoming: ids.get(relation.incoming)!,
+          ...(remappedInputs === undefined ? {} : { pictureInputs: remappedInputs }),
+        };
+      }),
     },
     audio: {
       tracks: source.audio.tracks.map(track => ({
@@ -84,7 +139,7 @@ function copyDefinition(source: NleComposition, id: string, definitions?: Readon
 const compare = compareExactTemporalValues;
 const label = (item: NleItem) => item.name ?? item.id;
 
-function assertWritable(track: NleTrack, locks: ReadonlySet<string>, locale?: string) {
+function assertWritable(track: NleTrack | NlePictureSignalTrack, locks: ReadonlySet<string>, locale?: string) {
   if (locks.has(track.id)) throw new Error(nleSessionMessage(locale, "trackLocked", { name: track.name ?? track.id }));
 }
 
@@ -93,7 +148,8 @@ type ReplacementSlot =
   | { readonly kind: "tracks"; readonly beforeTrack: string | undefined };
 
 function replacementSlot(parent: NleComposition, replaced: ReadonlySet<string>, preferredTrack: NlePictureTrack, reuse: boolean, locale?: string): ReplacementSlot {
-  const entries = parent.picture.tracks.flatMap(track => track.items.map(item => ({ track, item })));
+  const flatParentTracks = flattenNlePictureTracks(parent.picture.tracks);
+  const entries = flatParentTracks.flatMap(track => track.items.map(item => ({ track, item })));
   const selected = entries.flatMap((entry, order) => replaced.has(entry.item.id) ? [{ ...entry, order }] : []);
   let minimum = 0, maximum = entries.length;
   let lower: NlePictureItem | undefined, upper: NlePictureItem | undefined;
@@ -121,16 +177,20 @@ function replacementSlot(parent: NleComposition, replaced: ReadonlySet<string>, 
       best === undefined || Math.abs(choice.position - anchor) < Math.abs(best.position - anchor) ? choice : best, undefined);
   let offset = 0;
   const gaps: { position: number; before?: string }[] = [];
-  for (const track of parent.picture.tracks) {
-    gaps.push({ position: offset, before: track.id });
-    if (reuse && track.id === preferredTrack.id) {
-      const slots = Array.from({ length: track.items.length + 1 }, (_, index) => ({ position: offset + index, index }));
-      const slot = closest(slots);
-      if (slot !== undefined) {
-        return { kind: "item", track: track.id, before: track.items.slice(slot.index).find(item => !replaced.has(item.id))?.id };
+  for (const layer of parent.picture.tracks) {
+    gaps.push({ position: offset, before: layer.id });
+    if (!isNlePictureStack(layer) && !isNlePictureSpace(layer)) {
+      if (reuse && layer.id === preferredTrack.id) {
+        const slots = Array.from({ length: layer.items.length + 1 }, (_, index) => ({ position: offset + index, index }));
+        const slot = closest(slots);
+        if (slot !== undefined) {
+          return { kind: "item", track: layer.id, before: layer.items.slice(slot.index).find(item => !replaced.has(item.id))?.id };
+        }
       }
+      offset += layer.items.length;
+    } else {
+      offset += flattenNlePictureTracks(layer.tracks).reduce((sum, track) => sum + track.items.length, 0);
     }
-    offset += track.items.length;
   }
   gaps.push({ position: offset });
   const gap = closest(gaps);
@@ -169,9 +229,213 @@ function collectReferencedBuses(parent: NleComposition, tracks: readonly NleAudi
   return parent.audio.buses.filter(bus => needed.has(bus.id)).map(bus => structuredClone(bus));
 }
 
-export function planCompound(project: NleProject, parent: NleComposition, ids: readonly string[], name: string, locks: ReadonlySet<string>, locale?: string) {
+function collectReferencedRigs(
+  parent: NleComposition,
+  tracks: readonly NlePictureTrack[],
+  signals: readonly NlePictureSignalTrack[],
+  start: ExactTemporalValue,
+): readonly NlePictureRigTrack[] {
+  const declared = new Map((parent.picture.rigs ?? []).map(rig => [rig.id, rig] as const));
+  if (declared.size === 0) return [];
+  const needed = new Set<string>();
+  const add = (rigId: string | undefined) => {
+    if (rigId === undefined || needed.has(rigId)) return;
+    const rig = declared.get(rigId);
+    if (rig === undefined) return;
+    needed.add(rigId);
+    for (const item of rig.items) add(item.transform.parent);
+  };
+  for (const track of tracks) {
+    for (const item of track.items) {
+      if (item.kind === "present") add(item.picture.transform?.parent);
+    }
+  }
+  for (const signal of signals) {
+    for (const item of signal.items) add(item.picture.transform?.parent);
+  }
+  if (needed.size === 0) return [];
+  const copied: NlePictureRigTrack[] = [];
+  for (const rig of parent.picture.rigs ?? []) {
+    if (!needed.has(rig.id)) continue;
+    const shiftedItems: NlePictureRigItem[] = [];
+    for (const item of rig.items) {
+      const itemEnd = nleItemEnd(item);
+      if (compare(itemEnd, start) <= 0) continue;
+      const newId = `item-${randomUUID()}`;
+      if (compare(item.start, start) >= 0) {
+        shiftedItems.push({
+          ...structuredClone(item),
+          id: newId,
+          start: subtractExactTemporalValues(item.start, start),
+        });
+      } else {
+        const cutOffset = subtractExactTemporalValues(start, item.start);
+        const newDuration = subtractExactTemporalValues(item.duration, cutOffset);
+        const sliceRange = { start: cutOffset, end: item.duration };
+        const sliced = structuredClone(item);
+        const nextAnims = sliced.animations === undefined ? undefined : Object.fromEntries(
+          Object.entries(sliced.animations).flatMap(([prop, track]) =>
+            track === undefined ? [] : [[prop, sliceNleAnimatedTrack(track as NleAnimatedTrack, item.duration, sliceRange)]]),
+        );
+        shiftedItems.push({
+          ...sliced,
+          id: newId,
+          start: exactTemporalZero(),
+          duration: newDuration,
+          ...(nextAnims === undefined ? {} : { animations: nextAnims }),
+        });
+      }
+    }
+    copied.push({ ...structuredClone(rig), items: shiftedItems });
+  }
+  return copied;
+}
+
+function collectReferencedSignals(
+  parent: NleComposition,
+  tracks: readonly NlePictureTrack[],
+  transitions: readonly NlePictureTransition[],
+  start: ExactTemporalValue,
+): { readonly signals: readonly NlePictureSignalTrack[]; readonly transitions: readonly NlePictureTransition[] } {
+  const declared = new Map((parent.picture.signals ?? []).map(signal => [signal.id, signal] as const));
+  if (declared.size === 0) return { signals: [], transitions: [] };
+  const needed = new Set<string>();
+  const addInput = (input: NlePictureInput | undefined) => {
+    if (input?.source === "signal") add(input.signal);
+  };
+  const addInputs = (inputs: NlePictureInputs | undefined) => {
+    if (inputs === undefined) return;
+    for (const input of Object.values(inputs)) addInput(input);
+  };
+  const addItem = (item: NlePictureItem) => {
+    if (item.kind === "adjust") {
+      for (const process of item.processes) {
+        addInputs(process.pictureInputs);
+        if (process.mask?.kind === "picture") addInput(process.mask.input);
+      }
+      if (item.mask?.kind === "picture") addInput(item.mask.input);
+      return;
+    }
+    if (item.source === "component") addInputs(item.pictureInputs);
+    for (const process of item.picture.processes ?? []) {
+      addInputs(process.pictureInputs);
+      if (process.mask?.kind === "picture") addInput(process.mask.input);
+    }
+  };
+  const add = (signalId: string) => {
+    if (needed.has(signalId)) return;
+    const signal = declared.get(signalId);
+    if (signal === undefined) return;
+    needed.add(signalId);
+    const sigItemIds = new Set(signal.items.map(item => item.id));
+    for (const item of signal.items) addItem(item);
+    for (const transition of parent.picture.transitions) {
+      if (sigItemIds.has(transition.outgoing) && sigItemIds.has(transition.incoming)) {
+        addInputs(transition.pictureInputs);
+      }
+    }
+  };
+  for (const track of tracks) for (const item of track.items) addItem(item);
+  for (const transition of transitions) addInputs(transition.pictureInputs);
+  if (needed.size === 0) return { signals: [], transitions: [] };
+
+  const itemIdMap = new Map<string, string>();
+  const copiedSignals: NlePictureSignalTrack[] = [];
+  for (const signal of parent.picture.signals ?? []) {
+    if (!needed.has(signal.id)) continue;
+    const shiftedItems: NlePicturePresentItem[] = [];
+    for (const item of signal.items) {
+      const itemEnd = nleItemEnd(item);
+      if (compare(itemEnd, start) <= 0) continue;
+      const newId = `item-${randomUUID()}`;
+      itemIdMap.set(item.id, newId);
+      if (compare(item.start, start) >= 0) {
+        shiftedItems.push({
+          ...structuredClone(item),
+          id: newId,
+          start: subtractExactTemporalValues(item.start, start),
+        });
+      } else {
+        const cutOffset = subtractExactTemporalValues(start, item.start);
+        const newDuration = subtractExactTemporalValues(item.duration, cutOffset);
+        const sliceRange = { start: cutOffset, end: item.duration };
+        const slicedBase = structuredClone(item);
+        const nextProcesses = slicedBase.picture.processes?.map(proc => {
+          const procInputs = proc.pictureInputs === undefined ? undefined : Object.fromEntries(
+            Object.entries(proc.pictureInputs).map(([port, val]) => [port, sliceNlePictureInput(val, item.duration, sliceRange)]),
+          );
+          const procMask = proc.mask?.kind === "picture"
+            ? { ...proc.mask, input: sliceNlePictureInput(proc.mask.input, item.duration, sliceRange) }
+            : proc.mask;
+          return {
+            ...proc,
+            ...(procInputs === undefined ? {} : { pictureInputs: procInputs }),
+            ...(procMask === undefined ? {} : { mask: procMask }),
+          };
+        });
+        if (slicedBase.source === "composition") {
+          const slicedComp = sliceNleCompositionTime(slicedBase, sliceRange);
+          shiftedItems.push({
+            ...slicedBase,
+            id: newId,
+            start: exactTemporalZero(),
+            duration: newDuration,
+            sourceTime: slicedComp.sourceTime,
+            sourceWindow: slicedComp.sourceWindow,
+            picture: { ...slicedBase.picture, ...(nextProcesses === undefined ? {} : { processes: nextProcesses }) },
+          });
+        } else if (slicedBase.source === "component") {
+          const compInputs = slicedBase.pictureInputs === undefined ? undefined : Object.fromEntries(
+            Object.entries(slicedBase.pictureInputs).map(([port, val]) => [port, sliceNlePictureInput(val, item.duration, sliceRange)]),
+          );
+          shiftedItems.push({
+            ...slicedBase,
+            id: newId,
+            start: exactTemporalZero(),
+            duration: newDuration,
+            sourceTime: sliceNleTimeMapping(slicedBase.sourceTime, item.duration, sliceRange),
+            ...(compInputs === undefined ? {} : { pictureInputs: compInputs }),
+            picture: { ...slicedBase.picture, ...(nextProcesses === undefined ? {} : { processes: nextProcesses }) },
+          });
+        } else {
+          shiftedItems.push({
+            ...slicedBase,
+            id: newId,
+            start: exactTemporalZero(),
+            duration: newDuration,
+            sourceTime: sliceNleTimeMapping(slicedBase.sourceTime, item.duration, sliceRange),
+            picture: { ...slicedBase.picture, ...(nextProcesses === undefined ? {} : { processes: nextProcesses }) },
+          });
+        }
+      }
+    }
+    copiedSignals.push({
+      ...structuredClone(signal),
+      items: shiftedItems,
+    });
+  }
+  const signalTransitions: NlePictureTransition[] = parent.picture.transitions
+    .filter(relation => itemIdMap.has(relation.outgoing) && itemIdMap.has(relation.incoming))
+    .map(relation => ({
+      ...structuredClone(relation),
+      id: `transition-${randomUUID()}`,
+      outgoing: itemIdMap.get(relation.outgoing)!,
+      incoming: itemIdMap.get(relation.incoming)!,
+    }));
+  return { signals: copiedSignals, transitions: signalTransitions };
+}
+
+export function planCompound(
+  project: NleProject,
+  parent: NleComposition,
+  ids: readonly string[],
+  name: string,
+  locks: ReadonlySet<string>,
+  locale?: string,
+  options?: { readonly id?: string; readonly itemId?: string; readonly audioItemId?: string; readonly groupId?: string },
+) {
   const selected = new Set(ids);
-  const pictureTracks: readonly NlePictureTrack[] = parent.picture.tracks
+  const pictureTracks: readonly NlePictureTrack[] = flattenNlePictureTracks(parent.picture.tracks)
     .map(track => ({ ...track, items: track.items.filter(item => selected.has(item.id)) }))
     .filter(track => track.items.length > 0);
   const audioTracks: readonly NleAudioTrack[] = parent.audio.tracks
@@ -203,8 +467,10 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
   const start = items.reduce((earliest, item) =>
     compareExactTemporalValues(item.start, earliest) < 0 ? item.start : earliest, items[0]!.start);
   const audioBuses = collectReferencedBuses(parent, audioTracks);
+  const referencedSignals = collectReferencedSignals(parent, pictureTracks, transitions, start);
+  const referencedRigs = collectReferencedRigs(parent, pictureTracks, referencedSignals.signals, start);
   const child: NleComposition = {
-    id: `composition-${randomUUID()}`, name,
+    id: options?.id ?? `composition-${randomUUID()}`, name,
     picture: {
       canvas: structuredClone(parent.picture.canvas),
       tracks: pictureTracks.map(track => ({
@@ -212,7 +478,9 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
           ...structuredClone(item), start: subtractExactTemporalValues(item.start, start),
         })),
       })),
-      transitions: structuredClone(transitions),
+      ...(referencedSignals.signals.length === 0 ? {} : { signals: [...referencedSignals.signals] }),
+      ...(referencedRigs.length === 0 ? {} : { rigs: [...referencedRigs] }),
+      transitions: [...structuredClone(transitions), ...referencedSignals.transitions],
     },
     audio: {
       tracks: audioTracks.map(track => ({
@@ -235,13 +503,13 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
   let outerPictureTrack: NlePictureTrack | undefined;
   if (pictureTracks.length > 0) {
     const preferredPicture = pictureTracks[0]!;
-    const fullPicture = parent.picture.tracks.find(track => track.id === preferredPicture.id)!;
-    const reusePicture = pictureTracks.length === 1 && preferredPicture.role === "picture"
+    const fullPicture = findNlePictureTrack(parent.picture.tracks, preferredPicture.id)!;
+    const reusePicture = pictureTracks.length === 1
       && preferredPicture.enabled && hasFreeSpan(fullPicture);
     const pictureIds = new Set(pictureTracks.flatMap(track => track.items.map(item => item.id)));
     pictureSlot = replacementSlot(parent, pictureIds, preferredPicture, reusePicture, locale);
     if (pictureSlot.kind === "tracks") {
-      outerPictureTrack = { id: `track-${randomUUID()}`, name, role: "picture", enabled: true, items: [] };
+      outerPictureTrack = { kind: "picture", id: `track-${randomUUID()}`, name, enabled: true, items: [] };
       placement.push(...addPictureTrackBlock(parent, [outerPictureTrack], pictureSlot.beforeTrack));
     }
   }
@@ -257,7 +525,7 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
       audioTargetTrackId = preferredAudio.id;
       audioBefore = fullAudio.items.find(item => !selected.has(item.id) && compare(item.start, start) >= 0)?.id;
     } else {
-      const outerAudioTrack: NleAudioTrack = { id: `track-${randomUUID()}`, name, enabled: true, items: [] };
+      const outerAudioTrack: NleAudioTrack = { kind: "audio", id: `track-${randomUUID()}`, name, enabled: true, items: [] };
       placement.push({ kind: "audio-track.add", composition: parent.id, track: outerAudioTrack });
       audioTargetTrackId = outerAudioTrack.id;
     }
@@ -273,7 +541,7 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
   let pictureItemId: string | undefined;
   let audioItemId: string | undefined;
   if (pictureSlot !== undefined) {
-    pictureItemId = `compound-${randomUUID()}`;
+    pictureItemId = options?.itemId ?? `compound-${randomUUID()}`;
     const trackId = pictureSlot.kind === "item" ? pictureSlot.track : outerPictureTrack!.id;
     const before = pictureSlot.kind === "item" ? pictureSlot.before : undefined;
     const materialized = createCompositionMaterialization(prepared, {
@@ -286,7 +554,7 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
     }
   }
   if (audioTargetTrackId !== undefined) {
-    audioItemId = `compound-${randomUUID()}`;
+    audioItemId = options?.audioItemId ?? (pictureSlot === undefined ? options?.itemId : undefined) ?? `compound-${randomUUID()}`;
     const materialized = createCompositionMaterialization(prepared, {
       id: audioItemId, track: audioTargetTrackId, composition: child, at: start,
     });
@@ -300,10 +568,11 @@ export function planCompound(project: NleProject, parent: NleComposition, ids: r
     commands.push({
       kind: "group.add",
       composition: parent.id,
-      group: { id: `group-${randomUUID()}`, items: [pictureItemId, audioItemId] },
+      group: { id: options?.groupId ?? `group-${randomUUID()}`, items: [pictureItemId, audioItemId] },
     });
   }
-  return { commands, item: (pictureItemId ?? audioItemId)!, composition: child.id };
+  return { commands, item: (pictureItemId ?? audioItemId)!, composition: child.id,
+    ...(pictureItemId !== undefined && audioItemId !== undefined ? { audioItem: audioItemId } : {}) };
 }
 
 function nestedItem(parent: NleComposition, id: string) {
@@ -316,19 +585,15 @@ function nestedItem(parent: NleComposition, id: string) {
     | { readonly medium: "audio"; readonly composition: NleComposition; readonly track: NleAudioTrack; readonly item: Exclude<NleCompositionItem, { readonly picture: unknown }> };
 }
 
-export function planCopyComposition(project: NleProject, id: string) {
+export function planCopyComposition(project: NleProject, id: string, copyId?: string) {
   const sources = new Map(project.compositions.map(composition => [composition.id, composition] as const));
   if (!sources.has(id)) throw new Error(`Unknown NLE Composition ${id}.`);
   const ids = new Map<string, string>();
   const collect = (source: string) => {
     if (ids.has(source)) return;
-    ids.set(source, `composition-${randomUUID()}`);
+    ids.set(source, source === id && copyId !== undefined ? copyId : `composition-${randomUUID()}`);
     const comp = sources.get(source)!;
-    for (const track of [...comp.picture.tracks, ...comp.audio.tracks]) {
-      for (const member of track.items) {
-        if (member.kind === "present" && member.source === "composition") collect(member.composition);
-      }
-    }
+    for (const dep of enumerateNleCompositionDependencies(comp)) collect(dep.target);
   };
   collect(id);
   const composition = ids.get(id)!;
@@ -385,13 +650,18 @@ function identityPlacement(project: NleProject, item: NleCompositionItem, parent
     return false;
   }
   if (!("picture" in item)) return true;
-  const { crop, layout } = item.picture;
-  return !Object.values(crop ?? {}).some(inset => (inset ?? 0) > 0)
-    && layout.x === 0 && layout.y === 0
-    && (layout.rotationX ?? 0) === 0 && (layout.rotationY ?? 0) === 0
-    && (layout.rotationZ ?? 0) % 360 === 0 && layout.backfaceVisible !== false && layout.mirrored !== true
-    && layout.width === parent.picture.canvas.width && layout.height === parent.picture.canvas.height
-    && layout.width === source.picture.canvas.width && layout.height === source.picture.canvas.height;
+  const { frame, transform } = item.picture;
+  return (frame.cropLeft ?? 0) === 0 && (frame.cropTop ?? 0) === 0
+    && (frame.cropRight ?? 0) === 0 && (frame.cropBottom ?? 0) === 0
+    && (frame.contentX ?? 0.5) === 0.5 && (frame.contentY ?? 0.5) === 0.5
+    && (transform?.x ?? 0) === 0 && (transform?.y ?? 0) === 0 && (transform?.z ?? 0) === 0
+    && (transform?.scaleX ?? 1) === 1 && (transform?.scaleY ?? 1) === 1
+    && (transform?.rotationX ?? 0) === 0 && (transform?.rotationY ?? 0) === 0
+    && (transform?.rotationZ ?? 0) % 360 === 0
+    && transform?.backfaceVisible !== false && transform?.mirrored !== true
+    && transform?.parent === undefined
+    && frame.width === parent.picture.canvas.width && frame.height === parent.picture.canvas.height
+    && frame.width === source.picture.canvas.width && frame.height === source.picture.canvas.height;
 }
 
 export function planExplodeComposition(project: NleProject, parent: NleComposition, id: string, locks: ReadonlySet<string>, locale?: string) {
@@ -431,7 +701,7 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
       throw new Error(nleSessionMessage(locale, "explodeRemoveTransition"));
     }
   }
-  const childPictureTracks = pictureTarget === undefined ? [] : source.picture.tracks.filter(t => t.items.length > 0);
+  const childPictureTracks = pictureTarget === undefined ? [] : flattenNlePictureTracks(source.picture.tracks).filter(t => t.items.length > 0);
   const childAudioTracks = audioTarget === undefined ? [] : source.audio.tracks.filter(t => t.items.length > 0);
   const childItems: readonly NleItem[] = [
     ...childPictureTracks.flatMap(t => t.items),
@@ -448,7 +718,7 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
     for (const member of group.items) assertWritable(index.item(member)!.track, locks, locale);
   }
   const copy = copyDefinition(source, source.id);
-  const expandedPicture: readonly NlePictureTrack[] = pictureTarget === undefined ? [] : copy.picture.tracks
+  const expandedPicture: readonly NlePictureTrack[] = pictureTarget === undefined ? [] : flattenNlePictureTracks(copy.picture.tracks)
     .filter(childTrack => childTrack.items.length > 0)
     .map(childTrack => ({
       ...childTrack,
@@ -463,14 +733,31 @@ export function planExplodeComposition(project: NleProject, parent: NleCompositi
       ...(audioTarget.track.audioBus === undefined ? {} : { audioBus: audioTarget.track.audioBus }),
       items: childTrack.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, item.start) })),
     }));
+  const expandedSignals: readonly NlePictureSignalTrack[] = pictureTarget === undefined ? [] : (copy.picture.signals ?? []).map(signal => ({
+    ...signal,
+    enabled: pictureTarget.track.enabled && signal.enabled,
+    items: signal.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, item.start) })),
+  }));
+  const expandedRigs: readonly NlePictureRigTrack[] = pictureTarget === undefined ? [] : (copy.picture.rigs ?? []).map(rig => ({
+    ...rig,
+    enabled: pictureTarget.track.enabled && rig.enabled,
+    items: rig.items.map(member => ({ ...member, start: addExactTemporalValues(member.start, item.start) })),
+  }));
   const keptIds = new Set([
     ...expandedPicture.flatMap(childTrack => childTrack.items.map(member => member.id)),
+    ...expandedSignals.flatMap(signal => signal.items.map(member => member.id)),
     ...expandedAudio.flatMap(childTrack => childTrack.items.map(member => member.id)),
   ]);
   const commands: NleCommand[] = [];
+  for (const rig of expandedRigs) {
+    commands.push({ kind: "picture-rig.add", composition: parent.id, rig });
+  }
+  for (const signal of expandedSignals) {
+    commands.push({ kind: "picture-signal.add", composition: parent.id, signal });
+  }
   if (pictureTarget !== undefined && expandedPicture.length > 0) {
     const [first] = expandedPicture;
-    const reuse = expandedPicture.length === 1 && first !== undefined && first.role === pictureTarget.track.role
+    const reuse = expandedPicture.length === 1 && first !== undefined
       && first.enabled === pictureTarget.track.enabled;
     const slot = replacementSlot(parent, new Set([pictureTarget.item.id]), pictureTarget.track, reuse, locale);
     commands.push(...(slot.kind === "item"

@@ -1,4 +1,4 @@
-import type { NleProject } from "./types.js";
+import { isNlePictureSpace, isNlePictureStack, type NlePictureLayer, type NleProject } from "./types.js";
 
 export type NleProjectPath = readonly string[];
 type Version = { readonly parent?: WeakRef<Version>; readonly paths: readonly NleProjectPath[] };
@@ -51,8 +51,26 @@ function index(project: NleProject): Addresses {
   if (existing !== undefined) return existing;
   const items = new Map<string, NleProjectPath>();
   project.compositions.forEach((composition, c) => {
-    composition.picture.tracks.forEach((track, t) =>
-      track.items.forEach((item, i) => items.set(item.id, ["compositions", String(c), "picture", "tracks", String(t), "items", String(i)])));
+    const walkPicture = (layers: readonly NlePictureLayer[], prefix: readonly string[]) => {
+      layers.forEach((layer, idx) => {
+        const layerPath = [...prefix, String(idx)];
+        if (isNlePictureStack(layer)) {
+          walkPicture(layer.tracks, [...layerPath, "tracks"]);
+        } else if (isNlePictureSpace(layer)) {
+          if (layer.camera !== undefined) {
+            layer.camera.items.forEach((item, i) => items.set(item.id, [...layerPath, "camera", "items", String(i)]));
+          }
+          walkPicture(layer.tracks, [...layerPath, "tracks"]);
+        } else {
+          layer.items.forEach((item, i) => items.set(item.id, [...layerPath, "items", String(i)]));
+        }
+      });
+    };
+    walkPicture(composition.picture.tracks, ["compositions", String(c), "picture", "tracks"]);
+    (composition.picture.signals ?? []).forEach((signal, s) =>
+      signal.items.forEach((item, i) => items.set(item.id, ["compositions", String(c), "picture", "signals", String(s), "items", String(i)])));
+    (composition.picture.rigs ?? []).forEach((rig, r) =>
+      rig.items.forEach((item, i) => items.set(item.id, ["compositions", String(c), "picture", "rigs", String(r), "items", String(i)])));
     composition.audio.tracks.forEach((track, t) =>
       track.items.forEach((item, i) => items.set(item.id, ["compositions", String(c), "audio", "tracks", String(t), "items", String(i)])));
   });
@@ -74,6 +92,7 @@ export function recordNleProjectTransaction(before: NleProject, after: NleProjec
   };
   for (const command of commands) switch (command.kind) {
     case "picture-item.replace":
+    case "rig-item.replace":
     case "audio-item.replace":
       changedItem(command.item.id); break;
     case "item.update": case "item.trim": case "item.slip": case "item.retime":

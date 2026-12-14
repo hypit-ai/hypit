@@ -1,10 +1,11 @@
 import type {
-  Capability, ImageGenerationRequest, ModelReference, VideoGenerationRequest, VideoMattingRequest,
+  Capability, ImageGenerationRequest, ModelReference, MusicGenerationRequest, VideoGenerationRequest, VideoMattingRequest,
 } from "@hypit/execution/model";
 import type { QuoteInputs } from "@hypit/execution";
 import type { ProviderEndpoint } from "@hypit/execution/provider";
 import { bindHypiHubJob } from "./jobs.js";
-import type { HypiHubCard, Selection } from "./catalog.js";
+import type { HypiHubCard, ResolvedOffering } from "./catalog.js";
+import { imageSelection, videoImageCount, videoSelection } from "./visual.js";
 import type { HypiHubInputs } from "./client.js";
 import type { HypiHubUsage } from "./pricing.js";
 import type { HypiHubProviderContext } from "./provider.js";
@@ -13,13 +14,23 @@ function defined(fields: Readonly<Record<string, unknown>>): Readonly<Record<str
   return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
 }
 
+function videoOperationOf(mode: VideoGenerationRequest["mode"]): string {
+  switch (mode) {
+    case "edit": return "edit";
+    case "extend": return "extend";
+    default: return "generate";
+  }
+}
+
 function videoUsage(request: VideoGenerationRequest, inputs: QuoteInputs): HypiHubUsage {
   return {
     selectors: defined({ resolution: request.resolution, aspect_ratio: request.aspectRatio, generate_audio: request.generateAudio,
-      seconds: request.duration, duration: request.duration }),
+      output_format: request.outputFormat, seconds: request.duration, duration: request.duration }),
+    videoOperation: videoOperationOf(request.mode),
+    inputImages: videoImageCount(request),
     ...(request.duration === undefined ? {} : { seconds: request.duration }),
     referenceVideos: (request.referenceVideos ?? []).map(reference => inputs[reference.resource]?.durationSeconds),
-    depends: ["duration", "resolution", "generateAudio", "referenceVideos"],
+    depends: ["duration", "resolution", "generateAudio", "firstFrame", "lastFrame", "referenceImages", "referenceVideos"],
   };
 }
 
@@ -27,8 +38,8 @@ function imageUsage(request: ImageGenerationRequest): HypiHubUsage {
   return {
     selectors: defined({ resolution: request.resolution, quality: request.quality, aspect_ratio: request.aspectRatio,
       output_format: request.outputFormat, background: request.background }),
-    images: request.n ?? 1, inputImages: request.images?.length ?? 0,
-    depends: ["n", "resolution", "quality", "images"],
+    images: request.n ?? 1, inputImages: (request.images?.length ?? 0) + Number(!!request.mask),
+    depends: ["n", "resolution", "quality", "images", "mask"],
   };
 }
 
@@ -39,59 +50,28 @@ async function urls(input: HypiHubInputs, refs: readonly ModelReference[] | unde
   return result;
 }
 
-function videoSelection(model: string, request: VideoGenerationRequest): Selection {
-  const video = request.referenceVideos?.length ?? 0;
-  const audio = request.referenceAudios?.length ?? 0;
-  const images = request.referenceImages?.length ?? (request.lastFrame ? 2 : request.firstFrame ? 1 : 0);
-  return { model, operation: "videos", variant: {
-    operation: request.mode === "text" ? "text-to-video" : request.mode === "frames" ? "image-to-video" : "reference-to-video",
-    roles: request.mode === "text" ? ["none"] : request.mode === "frames"
-      ? [images === 2 ? "first_last_images" : "first_image"]
-      : video || audio ? ["multimodal"] : ["multimodal", "reference_image"],
-    images, videos: video, audios: audio,
-    ...(request.resolution === undefined ? {} : { resolution: request.resolution }),
-    ...(request.aspectRatio === undefined ? {} : { aspectRatio: request.aspectRatio }),
-    ...(request.duration === undefined ? {} : { duration: request.duration }),
-    ...(request.generateAudio === undefined ? {} : { generateAudio: request.generateAudio }),
-    ...(request.seed === undefined ? {} : { seed: request.seed }),
-  } };
-}
-
-/**
- * Mark visual references as possible person references when the model card declares `uploads.person_reference: true`,
- * falling back to the Seedance family prefix until every card publishes the upload policy.
- */
-function personReferences(card: HypiHubCard): true | undefined {
-  if (card.uploads?.person_reference === true) return true;
-  return [...card.names].some(name => name.startsWith("bytedance/seedance-")) ? true : undefined;
-}
-
-async function videoBody(request: VideoGenerationRequest, input: HypiHubInputs, card: HypiHubCard): Promise<object> {
-  const person = personReferences(card);
+async function videoBody(request: VideoGenerationRequest, input: HypiHubInputs, card: HypiHubCard,
+  offering: ResolvedOffering): Promise<object> {
+  const person = card.uploads?.person_reference === true ? true : undefined;
+  const first = request.firstFrame === undefined ? undefined : await input.url(request.firstFrame, person);
+  const taskType = request.mode === "edit" ? "edit" : request.mode === "extend" ? "extend" : undefined;
   return {
-    prompt: request.prompt, seconds: request.duration, resolution: request.resolution, aspect_ratio: request.aspectRatio,
-    generate_audio: request.generateAudio, web_search: request.webSearch, seed: request.seed,
-    first_frame: request.firstFrame === undefined ? undefined : await input.url(request.firstFrame, person),
+    prompt: request.prompt,
+    task_type: taskType,
+    seconds: request.mode === "edit" ? undefined : request.duration,
+    resolution: request.resolution,
+    aspect_ratio: request.aspectRatio,
+    output_format: request.outputFormat,
+    generate_audio: request.generateAudio,
+    watermark: request.watermark,
+    web_search: request.webSearch,
+    seed: request.seed,
+    first_frame: offering.frameAsReference ? undefined : first,
     last_frame: request.lastFrame === undefined ? undefined : await input.url(request.lastFrame, person),
-    reference_image_urls: await urls(input, request.referenceImages, person),
+    reference_image_urls: offering.frameAsReference ? [first] : await urls(input, request.referenceImages, person),
     reference_videos: await urls(input, request.referenceVideos, person),
     reference_audios: await urls(input, request.referenceAudios),
   };
-}
-
-function imageSelection(model: string, request: ImageGenerationRequest): Selection {
-  const edit = request.mode === "edit";
-  return { model, operation: edit ? "image_edits" : "images", variant: {
-    operation: edit ? "image-to-image" : "text-to-image",
-    roles: [edit ? "reference_images" : "none"], images: request.images?.length ?? 0, videos: 0, audios: 0,
-    mask: request.mask !== undefined,
-    ...(request.aspectRatio === undefined ? {} : { aspectRatio: request.aspectRatio }),
-    ...(request.resolution === undefined ? {} : { resolution: request.resolution }),
-    ...(request.background === undefined ? {} : { background: request.background }),
-    ...(request.quality === undefined ? {} : { quality: request.quality }),
-    ...(request.outputFormat === undefined ? {} : { outputFormat: request.outputFormat }),
-    ...(request.n === undefined ? {} : { n: request.n }),
-  } };
 }
 
 async function imageBody(request: ImageGenerationRequest, input: HypiHubInputs): Promise<object> {
@@ -108,31 +88,85 @@ function mattingMime(format: string | undefined): string {
   return format === "MOV" ? "video/quicktime" : `video/${(format ?? "webm").toLowerCase()}`;
 }
 
+function musicMime(format: string | undefined): string {
+  switch (format?.toLowerCase()) {
+    case "wav": return "audio/wav";
+    case "flac": return "audio/flac";
+    case "opus":
+    case "ogg": return "audio/ogg";
+    case "aac": return "audio/aac";
+    default: return "audio/mpeg";
+  }
+}
+
+async function musicBody(request: MusicGenerationRequest, input: HypiHubInputs): Promise<object> {
+  const referenceAudio = await urls(input, request.referenceAudios);
+  return defined({
+    prompt: request.prompt,
+    lyrics: request.lyrics,
+    instrumental: request.instrumental,
+    duration_seconds: request.duration !== undefined && request.duration > 0 ? request.duration : undefined,
+    n: request.n,
+    title: request.title,
+    language: request.language,
+    response_format: request.format,
+    seed: request.seed,
+    reference_audio: referenceAudio,
+  });
+}
+
+function musicUsage(request: MusicGenerationRequest, inputs: QuoteInputs): HypiHubUsage {
+  const sourceAudioDuration = (request.referenceAudios ?? [])
+    .map(ref => inputs[ref.resource]?.durationSeconds)
+    .find(value => typeof value === "number" && value > 0);
+  const trackCount = request.n ?? 1;
+  const requestedDuration = request.duration !== undefined && request.duration > 0 ? request.duration : undefined;
+  const audioSeconds = requestedDuration !== undefined
+    ? requestedDuration * trackCount
+    : sourceAudioDuration !== undefined
+      ? sourceAudioDuration * trackCount
+      : undefined;
+  return {
+    selectors: defined({ response_format: request.format, instrumental: request.instrumental }),
+    requests: trackCount,
+    ...(audioSeconds === undefined ? {} : { audioSeconds }),
+    depends: ["duration", "n"],
+  };
+}
+
 /** HypiHub job Endpoints for each Catalog model whose protocol HypiHub's job API translates. */
 export function hypiHubJobs(provider: HypiHubProviderContext, capabilities: readonly Capability[]): ProviderEndpoint[] {
   return capabilities.flatMap((capability): ProviderEndpoint[] => {
     switch (capability.protocol.id) {
       case "video-generation.v1": return [bindHypiHubJob(provider, {
         capability: capability as Capability<VideoGenerationRequest>, output: "video",
-        operation: () => "videos",
-        select: (request, model) => videoSelection(model, request),
+        mode: request => request.mode,
+        select: videoSelection,
         body: videoBody,
-        mime: () => "video/mp4",
+        mime: request => request.outputFormat?.toLowerCase() === "mov" ? "video/quicktime" : "video/mp4",
         usage: videoUsage,
       })];
       case "image-generation.v1": return [bindHypiHubJob(provider, {
         capability: capability as Capability<ImageGenerationRequest>, output: "image",
-        operation: request => request.mode === "edit" ? "image_edits" : "images",
-        select: (request, model) => imageSelection(model, request),
+        mode: request => request.mode,
+        select: imageSelection,
         body: imageBody,
         usage: imageUsage,
         mime: request => request.outputFormat === "jpeg" || request.outputFormat === "jpg" ? "image/jpeg" : `image/${request.outputFormat ?? "png"}`,
       })];
+      case "music-generation.v1": return [bindHypiHubJob(provider, {
+        capability: capability as Capability<MusicGenerationRequest>, output: "audio",
+        tool: { format: "response_format" },
+        mode: request => request.mode,
+        select: () => ({ endpoint: "audio_music" }),
+        body: (request, input) => musicBody(request, input),
+        mime: request => musicMime(request.format),
+        usage: musicUsage,
+      })];
       case "video-matting.v1": return [bindHypiHubJob(provider, {
         capability: capability as Capability<VideoMattingRequest>, output: "video",
         tool: { format: "format", backgroundColor: "background_color" },
-        operation: () => "videos",
-        select: (_request, model) => ({ model, operation: "videos" }),
+        select: () => ({ endpoint: "videos" }),
         usage: (request, inputs) => ({
           selectors: {}, sourceSeconds: inputs[request.source.resource]?.durationSeconds, depends: ["source"],
         }),

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { defaultNleAudioBusId, nleItemEnd, type NleAudioBus, type NleAudioCrossfade, type NleAudioTrack, type NleCommand, type NleComposition, type NleEditGroup, type NleItem, type NleParameterRecord, type NlePictureTrack, type NlePictureTransition, type NleProject } from "../index.js";
+import { defaultNleAudioBusId, flattenNlePictureTracks, nleItemEnd, type NleAudioBus, type NleAudioCrossfade, type NleAudioTrack, type NleCommand, type NleComposition, type NleEditGroup, type NleItem, type NleParameterRecord, type NlePictureTrack, type NlePictureTransition, type NleProject } from "../index.js";
 import { addExactTemporalValues, compareExactTemporalValues, subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
 
 export type StudioClipboard = {
@@ -16,7 +16,7 @@ export type StudioClipboard = {
 
 export function captureStudioClipboard(project: NleProject, composition: NleComposition, items: readonly string[]): StudioClipboard {
   const ids = new Set(items);
-  const pictureTracks = composition.picture.tracks.flatMap(track => {
+  const pictureTracks = flattenNlePictureTracks(composition.picture.tracks).flatMap(track => {
     const selected = track.items.filter(item => ids.has(item.id));
     return selected.length === 0 ? [] : [{ ...track, items: selected }];
   });
@@ -56,7 +56,7 @@ export function captureStudioClipboard(project: NleProject, composition: NleComp
     ...audioTracks.flatMap(track => (track.processes ?? []).flatMap(p => p.parameterRefs ?? [])),
     ...audioBuses.flatMap(bus => (bus.processes ?? []).flatMap(p => p.parameterRefs ?? [])),
     ...pictureTracks.flatMap(track => track.items.flatMap(item => {
-      if (item.kind === "adjust") return item.parameterRefs ?? [];
+      if (item.kind === "adjust") return item.processes.flatMap(p => p.parameterRefs ?? []);
       return [
         ...(item.source === "component" ? item.parameterRefs ?? [] : []),
         ...(item.picture.processes ?? []).flatMap(p => p.parameterRefs ?? []),
@@ -101,7 +101,9 @@ export function planStudioPaste(clipboard: StudioClipboard, project: NleProject,
     items: track.items.map(item => {
       let copy = { ...structuredClone(item), id: ids.get(item.id)!, start: addExactTemporalValues(item.start, delta) };
       if (copy.kind === "adjust") {
-        copy = inlineMissing(copy);
+        if (copy.processes.length > 0) {
+          copy = { ...copy, processes: copy.processes.map(inlineMissing) };
+        }
       } else {
         if (copy.source === "component") copy = inlineMissing(copy);
         if (copy.picture.processes?.length) {
@@ -121,12 +123,11 @@ export function planStudioPaste(clipboard: StudioClipboard, project: NleProject,
         : copy;
     }),
   }));
-  const originalPicture = new Map(destination.picture.tracks.map((track, index) => [track.id, { track, index }] as const));
+  const originalPicture = new Map(flattenNlePictureTracks(destination.picture.tracks).map((track, index) => [track.id, { track, index }] as const));
   const matchedPicture = shiftedPicture.map(source => originalPicture.get(source.id));
   const reusablePicture = shiftedPicture.every((source, index) => {
     const current = matchedPicture[index];
-    if (current === undefined || current.track.role !== source.role
-      || current.track.enabled !== source.enabled || lockedTracks.has(current.track.id)) return false;
+    if (current === undefined || current.track.enabled !== source.enabled || lockedTracks.has(current.track.id)) return false;
     if (index > 0 && (matchedPicture[index - 1]?.index ?? Infinity) >= current.index) return false;
     if (source.items.some(item => item.kind === "adjust") || current.track.items.some(item => item.kind === "adjust")) return false;
     return source.items.every(item => current.track.items.every(other => !overlaps(item, other)));

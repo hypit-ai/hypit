@@ -6,10 +6,13 @@ import {
 import {
   formatNleEasing,
   formatNlePathString,
+  isNlePointProjection3dTrack,
+  isNleValueChannelRefTrack,
   isNleZeroSpatialTangent,
   nleAnimatedTrackType,
   nleAnimatedValueTypes,
   nleAnimationLoops,
+  nleValueComponents,
   parseNleEasing,
   parseNlePathString,
   type NleAnimatedPath,
@@ -21,22 +24,39 @@ import {
   type NleAnimationLoop,
   type NleAnimationMap,
   type NleKeyframe,
+  type NleKeyframeAnimatedTrack,
   type NleNumberAnimatedTrack,
   type NleSpatialKeyframe,
+  type NleValueComponent,
 } from "./animated.js";
-import { normalizeNlePictureLayout } from "./picture.js";
+import {
+  normalizeNleCameraTransform,
+  normalizeNlePictureCropInsets,
+  normalizeNlePictureFrame,
+  normalizeNlePictureTransform,
+  normalizeNleRigTransform,
+  normalizeNleStackTransform,
+} from "./picture.js";
 import {
   defaultNleAudioBusId,
   defaultNleEditRate,
+  DEFAULT_NLE_MOTION_BLUR_SHUTTER_ANGLE,
+  isNlePictureSpace,
+  isNlePictureStack,
+  nleAdjustAnimatedProperties,
   nleAudioAnimatedProperties,
   nleAudioCrossfadeCurves,
   nleAudioSendAnimatedProperties,
+  nleCameraAnimatedProperties,
   nleEffectMaskChannels,
-  nleEffectMaskTimingModes,
   nlePathEffectMaskModes,
   nlePictureAnimatedProperties,
+  nlePictureBlendModes,
+  nlePictureMotionBlurAnchors,
   nleProjectFormat,
-  isNleComponentTrackRole,
+  nleRigAnimatedProperties,
+  nleStackAnimatedProperties,
+  type NleAdjustAnimations,
   type NleAdjustItem,
   type NleAudioAnimations,
   type NleAudioBus,
@@ -50,28 +70,47 @@ import {
   type NleAudioSendAnimations,
   type NleAudioTrack,
   type NleAudioTrackProcess,
+  type NleCameraAnimations,
   type NleComposition,
   type NleCompositionSourceWindow,
   type NleEffectMask,
   type NleEffectMaskChannel,
-  type NleEffectMaskFit,
-  type NleEffectMaskTimingMode,
   type NlePathEffectMaskEntry,
   type NlePathEffectMaskMode,
   type NlePictureAnimations,
   type NlePictureAppearance,
+  type NlePictureBlendMode,
+  type NlePictureCameraItem,
+  type NlePictureCameraTrack,
+  type NlePictureCameraTransform,
+  type NlePictureClipRect,
   type NlePictureComposition,
-  type NlePictureCrop,
-  type NlePictureLayout,
+  type NlePictureCropInsets,
+  type NlePictureFit,
+  type NlePictureFrame,
+  type NlePictureInput,
+  type NlePictureInputs,
+  type NlePictureLayer,
+  type NlePictureMotionBlur,
+  type NlePictureMotionBlurAnchor,
   type NlePicturePresentItem,
   type NlePictureProcess,
   type NlePictureReconstruction,
+  type NlePictureRigItem,
+  type NlePictureRigTrack,
+  type NlePictureSignalTrack,
+  type NlePictureSpace,
+  type NlePictureStack,
+  type NlePictureStackTransform,
   type NlePictureTrack,
-  type NlePictureTrackRole,
+  type NlePictureTransform,
   type NlePictureTransition,
   type NleProcessControlTime,
   type NleProject,
+  type NleRigAnimations,
+  type NleStackAnimations,
   type NleTimeMapping,
+  type NleValueChannel,
 } from "./types.js";
 
 type XmlElement = {
@@ -437,10 +476,19 @@ function packageSymbol(value: XmlElement): { readonly package: string; readonly 
 }
 
 
+function positiveRate(value: string, label: string): { readonly numerator: number; readonly denominator: number } {
+  const parsed = rate(value, label);
+  if (parsed.numerator <= 0) fail(`${label} must be a positive rational rate.`);
+  return parsed;
+}
+
 function readTimeMapping(value: XmlElement, optional: readonly string[] = []): NleTimeMapping {
-  attributes(value, [], optional);
+  attributes(value, [], [...optional, "posterize"]);
   assertChildren(value, ["linear", "cubic"]);
-  return { pieces: value.children.map((piece, index): TemporalMapPiece => {
+  const posterizeAttr = optionalAttr(value, "posterize");
+  return {
+    ...(posterizeAttr === undefined ? {} : { posterize: positiveRate(posterizeAttr, "time posterize") }),
+    pieces: value.children.map((piece, index): TemporalMapPiece => {
     if (piece.name === "linear") {
       attributes(piece, ["target-start", "target-end", "source-start", "rate"], ["wrap-start", "wrap-end"]);
       assertChildren(piece, []);
@@ -477,22 +525,42 @@ function readTimeMapping(value: XmlElement, optional: readonly string[] = []): N
   }) };
 }
 
-function readLayout(value: XmlElement): NlePictureLayout {
-  attributes(value, ["x", "y", "width", "height", "fit"], [
-    "scale-x", "scale-y", "content-x", "content-y", "anchor-x", "anchor-y",
-    "rotation-x", "rotation-y", "rotation-z", "perspective", "backface-visible", "mirrored",
-  ]);
+const cropAttrNames = ["crop-left", "crop-top", "crop-right", "crop-bottom"] as const;
+
+function readCropInsetAttrs(value: XmlElement): NlePictureCropInsets {
+  return normalizeNlePictureCropInsets({
+    ...(optionalAttr(value, "crop-left") === undefined ? {} : { cropLeft: numberAttr(value, "crop-left") }),
+    ...(optionalAttr(value, "crop-top") === undefined ? {} : { cropTop: numberAttr(value, "crop-top") }),
+    ...(optionalAttr(value, "crop-right") === undefined ? {} : { cropRight: numberAttr(value, "crop-right") }),
+    ...(optionalAttr(value, "crop-bottom") === undefined ? {} : { cropBottom: numberAttr(value, "crop-bottom") }),
+  });
+}
+
+function readFrame(value: XmlElement): NlePictureFrame {
+  attributes(value, ["width", "height", "fit"], ["content-x", "content-y", ...cropAttrNames]);
   assertChildren(value, []);
-  return normalizeNlePictureLayout({
-    x: numberAttr(value, "x"),
-    y: numberAttr(value, "y"),
+  return normalizeNlePictureFrame({
     width: numberAttr(value, "width"),
     height: numberAttr(value, "height"),
-    fit: attr(value, "fit") as NlePictureLayout["fit"],
-    ...(optionalAttr(value, "scale-x") === undefined ? {} : { scaleX: numberAttr(value, "scale-x") }),
-    ...(optionalAttr(value, "scale-y") === undefined ? {} : { scaleY: numberAttr(value, "scale-y") }),
+    fit: attr(value, "fit") as NlePictureFit,
     ...(optionalAttr(value, "content-x") === undefined ? {} : { contentX: numberAttr(value, "content-x") }),
     ...(optionalAttr(value, "content-y") === undefined ? {} : { contentY: numberAttr(value, "content-y") }),
+    ...readCropInsetAttrs(value),
+  });
+}
+
+function readTransform(value: XmlElement): NlePictureTransform | undefined {
+  attributes(value, [], [
+    "x", "y", "z", "scale-x", "scale-y", "anchor-x", "anchor-y",
+    "rotation-x", "rotation-y", "rotation-z", "perspective", "backface-visible", "mirrored", "parent",
+  ]);
+  assertChildren(value, []);
+  return normalizeNlePictureTransform({
+    ...(optionalAttr(value, "x") === undefined ? {} : { x: numberAttr(value, "x") }),
+    ...(optionalAttr(value, "y") === undefined ? {} : { y: numberAttr(value, "y") }),
+    ...(optionalAttr(value, "z") === undefined ? {} : { z: numberAttr(value, "z") }),
+    ...(optionalAttr(value, "scale-x") === undefined ? {} : { scaleX: numberAttr(value, "scale-x") }),
+    ...(optionalAttr(value, "scale-y") === undefined ? {} : { scaleY: numberAttr(value, "scale-y") }),
     ...(optionalAttr(value, "anchor-x") === undefined ? {} : { anchorX: numberAttr(value, "anchor-x") }),
     ...(optionalAttr(value, "anchor-y") === undefined ? {} : { anchorY: numberAttr(value, "anchor-y") }),
     ...(optionalAttr(value, "rotation-x") === undefined ? {} : { rotationX: numberAttr(value, "rotation-x") }),
@@ -501,6 +569,7 @@ function readLayout(value: XmlElement): NlePictureLayout {
     ...(optionalAttr(value, "perspective") === undefined ? {} : { perspective: numberAttr(value, "perspective") }),
     ...(optionalAttr(value, "backface-visible") === undefined ? {} : { backfaceVisible: booleanAttr(value, "backface-visible") }),
     ...(optionalAttr(value, "mirrored") === undefined ? {} : { mirrored: booleanAttr(value, "mirrored") }),
+    ...(optionalAttr(value, "parent") === undefined ? {} : { parent: attr(value, "parent") }),
   });
 }
 
@@ -552,10 +621,24 @@ function formatAnimatedValue(value: NleAnimatedValue, type: NleAnimatedValueType
   return String(value);
 }
 
-const pictureAnimateTypes: Readonly<Record<string, NleAnimatedValueType>> = {
-  position: "vec2",
+const pictureAnimateTypes: Readonly<Record<string, NleAnimatedValueType | readonly NleAnimatedValueType[]>> = {
+  position: ["vec2", "vec3"],
   x: "number",
   y: "number",
+  z: "number",
+  size: "vec2",
+  width: "number",
+  height: "number",
+  content: "vec2",
+  contentX: "number",
+  contentY: "number",
+  cropLeft: "number",
+  cropTop: "number",
+  cropRight: "number",
+  cropBottom: "number",
+  anchor: "vec2",
+  anchorX: "number",
+  anchorY: "number",
   scale: "vec2",
   scaleX: "number",
   scaleY: "number",
@@ -566,57 +649,72 @@ const pictureAnimateTypes: Readonly<Record<string, NleAnimatedValueType>> = {
   opacity: "number",
 };
 
-function readAnimateElement(
+const rigAnimateTypes: Readonly<Record<string, NleAnimatedValueType | readonly NleAnimatedValueType[]>> = {
+  position: ["vec2", "vec3"],
+  x: "number",
+  y: "number",
+  z: "number",
+  scale: ["vec2", "vec3"],
+  scaleX: "number",
+  scaleY: "number",
+  scaleZ: "number",
+  rotationX: "number",
+  rotationY: "number",
+  rotationZ: "number",
+};
+
+const stackAnimateTypes: Readonly<Record<string, NleAnimatedValueType | readonly NleAnimatedValueType[]>> = {
+  ...rigAnimateTypes,
+  perspective: "number",
+  opacity: "number",
+};
+
+const cameraAnimateTypes: Readonly<Record<string, NleAnimatedValueType | readonly NleAnimatedValueType[]>> = {
+  position: ["vec2", "vec3"],
+  x: "number",
+  y: "number",
+  z: "number",
+  target: ["vec2", "vec3"],
+  targetX: "number",
+  targetY: "number",
+  targetZ: "number",
+  fov: "number",
+  roll: "number",
+  rotationX: "number",
+  rotationY: "number",
+  rotationZ: "number",
+};
+
+function parseScaleOrOffsetAttr(raw: string, label: string): number | NleAnimatedVec2 | NleAnimatedVec3 {
+  if (!raw.includes(",")) {
+    const n = Number(raw.trim());
+    if (!Number.isFinite(n)) fail(`${label} must be a finite number.`);
+    return n;
+  }
+  const parts = raw.split(",").map(s => Number(s.trim()));
+  if ((parts.length !== 2 && parts.length !== 3) || !parts.every(Number.isFinite)) {
+    fail(`${label} must be a finite number or vec2/vec3 tuple.`);
+  }
+  return parts.length === 2 ? [parts[0]!, parts[1]!] : [parts[0]!, parts[1]!, parts[2]!];
+}
+
+function formatScaleOrOffsetAttr(value: number | readonly number[] | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return Array.isArray(value) ? value.join(",") : String(value);
+}
+
+function readKeyframes(
   value: XmlElement,
-  options?: {
-    readonly builtInTypes?: Readonly<Record<string, NleAnimatedValueType>>;
-    readonly allowAutoOrientProperty?: string;
-  },
-): readonly [string, NleAnimatedTrack] {
-  attributes(value, ["property"], ["type", "loop", "auto-orient"]);
-  assertChildren(value, ["keyframe"]);
-  const property = attr(value, "property");
-  if (options?.builtInTypes !== undefined && !Object.hasOwn(options.builtInTypes, property)) {
-    fail(`<animate> property ${property} is invalid.`);
-  }
-  const rawType = optionalAttr(value, "type");
-  let type: NleAnimatedValueType = "number";
-  if (rawType !== undefined) {
-    if (!nleAnimatedValueTypes.some(entry => entry === rawType)) {
-      fail(`<animate> type ${rawType} is invalid.`);
-    }
-    type = rawType as NleAnimatedValueType;
-  }
-  if (options?.builtInTypes !== undefined) {
-    const expectedType = options.builtInTypes[property]!;
-    if (type !== expectedType) {
-      fail(`<animate property="${property}"> requires type="${expectedType}".`);
-    }
-  }
-  const rawAutoOrient = optionalAttr(value, "auto-orient");
-  let autoOrient: true | undefined;
-  if (rawAutoOrient !== undefined) {
-    if (property !== options?.allowAutoOrientProperty || type !== "vec2") {
-      fail(`<animate property="${property}"> does not support auto-orient.`);
-    }
-    if (rawAutoOrient === "true") autoOrient = true;
-    else if (rawAutoOrient !== "false") fail(`<animate> auto-orient must be true or false.`);
-  }
-  const rawLoop = optionalAttr(value, "loop");
-  let loop: NleAnimationLoop | undefined;
-  if (rawLoop !== undefined && rawLoop !== "none") {
-    if (!nleAnimationLoops.some(entry => entry === rawLoop)) {
-      fail(`<animate> loop ${rawLoop} is invalid.`);
-    }
-    loop = rawLoop as NleAnimationLoop;
-  }
+  type: NleAnimatedValueType,
+  label: string,
+): (NleKeyframe<NleAnimatedValue> | NleSpatialKeyframe<NleAnimatedVec2 | NleAnimatedVec3>)[] {
   const discrete = type === "boolean" || type === "string";
   const spatial = type === "vec2" || type === "vec3";
-  const keyframes: (NleKeyframe<NleAnimatedValue> | NleSpatialKeyframe<NleAnimatedVec2 | NleAnimatedVec3>)[] = value.children.map((kf, index) => {
+  return value.children.map((kf, index) => {
     const rawRoving = optionalAttr(kf, "roving");
     let roving = false;
     if (rawRoving !== undefined) {
-      if (!spatial) fail(`<keyframe> roving is only supported on vec2 and vec3 animate.`);
+      if (!spatial) fail(`<keyframe> roving is only supported on vec2 and vec3 tracks.`);
       if (rawRoving === "true") roving = true;
       else if (rawRoving !== "false") fail(`<keyframe> roving must be true or false.`);
     }
@@ -625,11 +723,11 @@ function readAnimateElement(
       assertChildren(kf, []);
       const inRaw = optionalAttr(kf, "in-tangent");
       const outRaw = optionalAttr(kf, "out-tangent");
-      const inTangent = inRaw === undefined ? undefined : parseAnimatedValue(inRaw, type, `animate ${property} keyframe ${index} in-tangent`) as NleAnimatedVec2 | NleAnimatedVec3;
-      const outTangent = outRaw === undefined ? undefined : parseAnimatedValue(outRaw, type, `animate ${property} keyframe ${index} out-tangent`) as NleAnimatedVec2 | NleAnimatedVec3;
+      const inTangent = inRaw === undefined ? undefined : parseAnimatedValue(inRaw, type, `${label} keyframe ${index} in-tangent`) as NleAnimatedVec2 | NleAnimatedVec3;
+      const outTangent = outRaw === undefined ? undefined : parseAnimatedValue(outRaw, type, `${label} keyframe ${index} out-tangent`) as NleAnimatedVec2 | NleAnimatedVec3;
       return {
         roving: true as const,
-        value: parseAnimatedValue(attr(kf, "value"), type, `animate ${property} keyframe ${index} value`) as NleAnimatedVec2 | NleAnimatedVec3,
+        value: parseAnimatedValue(attr(kf, "value"), type, `${label} keyframe ${index} value`) as NleAnimatedVec2 | NleAnimatedVec3,
         ...(inTangent === undefined || isNleZeroSpatialTangent(inTangent) ? {} : { inTangent }),
         ...(outTangent === undefined || isNleZeroSpatialTangent(outTangent) ? {} : { outTangent }),
       };
@@ -645,24 +743,225 @@ function readAnimateElement(
     if (easingRaw !== undefined) {
       const parsed = parseNleEasing(easingRaw, `<keyframe> easing`);
       if (discrete) {
-        if (parsed !== "hold") fail(`<keyframe> easing on ${type} animate must be hold.`);
+        if (parsed !== "hold") fail(`<keyframe> easing on ${type} track must be hold.`);
       } else if (parsed !== "linear") {
         easing = parsed;
       }
     }
     const inRaw = spatial ? optionalAttr(kf, "in-tangent") : undefined;
     const outRaw = spatial ? optionalAttr(kf, "out-tangent") : undefined;
-    const inTangent = inRaw === undefined ? undefined : parseAnimatedValue(inRaw, type, `animate ${property} keyframe ${index} in-tangent`) as NleAnimatedVec2 | NleAnimatedVec3;
-    const outTangent = outRaw === undefined ? undefined : parseAnimatedValue(outRaw, type, `animate ${property} keyframe ${index} out-tangent`) as NleAnimatedVec2 | NleAnimatedVec3;
+    const inTangent = inRaw === undefined ? undefined : parseAnimatedValue(inRaw, type, `${label} keyframe ${index} in-tangent`) as NleAnimatedVec2 | NleAnimatedVec3;
+    const outTangent = outRaw === undefined ? undefined : parseAnimatedValue(outRaw, type, `${label} keyframe ${index} out-tangent`) as NleAnimatedVec2 | NleAnimatedVec3;
     return {
-      at: time(attr(kf, "at"), `animate ${property} keyframe ${index} at`),
-      value: parseAnimatedValue(attr(kf, "value"), type, `animate ${property} keyframe ${index} value`),
+      at: time(attr(kf, "at"), `${label} keyframe ${index} at`),
+      value: parseAnimatedValue(attr(kf, "value"), type, `${label} keyframe ${index} value`),
       ...(edge === undefined || edge === "start" ? {} : { edge }),
       ...(easing === undefined ? {} : { easing }),
       ...(inTangent === undefined || isNleZeroSpatialTangent(inTangent) ? {} : { inTangent }),
       ...(outTangent === undefined || isNleZeroSpatialTangent(outTangent) ? {} : { outTangent }),
     };
   });
+}
+
+function readValueChannel(value: XmlElement): NleValueChannel {
+  attributes(value, ["id"], ["name", "type", "loop"]);
+  assertChildren(value, ["keyframe"]);
+  const id = attr(value, "id");
+  const name = optionalAttr(value, "name");
+  const rawType = optionalAttr(value, "type");
+  let type: NleAnimatedValueType = "number";
+  if (rawType !== undefined) {
+    if (!nleAnimatedValueTypes.some(entry => entry === rawType)) {
+      fail(`<val> type ${rawType} is invalid.`);
+    }
+    type = rawType as NleAnimatedValueType;
+  }
+  const rawLoop = optionalAttr(value, "loop");
+  let loop: NleAnimationLoop | undefined;
+  if (rawLoop !== undefined && rawLoop !== "none") {
+    if (!nleAnimationLoops.some(entry => entry === rawLoop)) {
+      fail(`<val> loop ${rawLoop} is invalid.`);
+    }
+    loop = rawLoop as NleAnimationLoop;
+  }
+  const keyframes = readKeyframes(value, type, `val ${id}`);
+  const track = {
+    ...(type === "number" ? {} : { type }),
+    ...(loop === undefined ? {} : { loop }),
+    keyframes,
+  } as NleKeyframeAnimatedTrack;
+  return {
+    id,
+    ...(name === undefined ? {} : { name }),
+    track,
+  };
+}
+
+function readAnimateElement(
+  value: XmlElement,
+  options?: {
+    readonly builtInTypes?: Readonly<Record<string, NleAnimatedValueType | readonly NleAnimatedValueType[]>>;
+    readonly allowAutoOrientProperty?: string;
+  },
+): readonly [string, NleAnimatedTrack] {
+  const property = attr(value, "property");
+  if (options?.builtInTypes !== undefined && !Object.hasOwn(options.builtInTypes, property)) {
+    fail(`<animate> property ${property} is invalid.`);
+  }
+  const ref = optionalAttr(value, "ref");
+  const projectSpace = optionalAttr(value, "project-space");
+  if (ref !== undefined && projectSpace !== undefined) {
+    fail(`<animate property="${property}"> cannot specify both ref and project-space.`);
+  }
+
+  if (ref !== undefined) {
+    attributes(value, ["property", "ref"], ["type", "component", "scale", "offset", "min", "max", "auto-orient"]);
+    assertChildren(value, []);
+    const rawType = optionalAttr(value, "type");
+    let explicitType: NleAnimatedValueType | undefined;
+    if (rawType !== undefined) {
+      if (!nleAnimatedValueTypes.some(entry => entry === rawType)) {
+        fail(`<animate> type ${rawType} is invalid.`);
+      }
+      explicitType = rawType as NleAnimatedValueType;
+    }
+    const rawComponent = optionalAttr(value, "component");
+    let component: NleValueComponent | undefined;
+    if (rawComponent !== undefined) {
+      if (!nleValueComponents.some(entry => entry === rawComponent)) {
+        fail(`<animate> component must be x, y, or z.`);
+      }
+      component = rawComponent as NleValueComponent;
+      if (explicitType !== undefined && explicitType !== "number") {
+        fail(`<animate property="${property}"> component requires type="number".`);
+      }
+      explicitType = "number";
+    }
+    if (explicitType !== undefined && options?.builtInTypes !== undefined) {
+      const expected = options.builtInTypes[property]!;
+      const allowed = Array.isArray(expected) ? expected : [expected];
+      if (!allowed.includes(explicitType)) {
+        fail(`<animate property="${property}"> requires type="${allowed.join('" or "')}".`);
+      }
+    }
+    const rawAutoOrient = optionalAttr(value, "auto-orient");
+    let autoOrient: true | undefined;
+    if (rawAutoOrient !== undefined) {
+      if (property !== options?.allowAutoOrientProperty) {
+        fail(`<animate property="${property}"> does not support auto-orient.`);
+      }
+      if (rawAutoOrient === "true") autoOrient = true;
+      else if (rawAutoOrient !== "false") fail(`<animate> auto-orient must be true or false.`);
+    }
+    const scaleRaw = optionalAttr(value, "scale");
+    const offsetRaw = optionalAttr(value, "offset");
+    const minRaw = optionalAttr(value, "min");
+    const maxRaw = optionalAttr(value, "max");
+    return [property, {
+      ref,
+      ...(rawType === undefined ? {} : { type: rawType as NleAnimatedValueType }),
+      ...(component === undefined ? {} : { component }),
+      ...(scaleRaw === undefined ? {} : { scale: parseScaleOrOffsetAttr(scaleRaw, `<animate property="${property}"> scale`) }),
+      ...(offsetRaw === undefined ? {} : { offset: parseScaleOrOffsetAttr(offsetRaw, `<animate property="${property}"> offset`) }),
+      ...(minRaw === undefined ? {} : { min: numberAttr(value, "min") }),
+      ...(maxRaw === undefined ? {} : { max: numberAttr(value, "max") }),
+      ...(autoOrient === undefined ? {} : { autoOrient }),
+    } as NleAnimatedTrack];
+  }
+
+  if (projectSpace !== undefined) {
+    attributes(value, ["property", "project-space"], [
+      "project-target", "project-rig", "project-point", "type", "component", "scale", "offset", "min", "max", "auto-orient",
+    ]);
+    assertChildren(value, []);
+    const projectTarget = optionalAttr(value, "project-target");
+    const projectRig = optionalAttr(value, "project-rig");
+    if ((projectTarget !== undefined) === (projectRig !== undefined)) {
+      fail(`<animate property="${property}"> project-space requires exactly one of project-target or project-rig.`);
+    }
+    const rawPoint = optionalAttr(value, "project-point");
+    const projectPoint = rawPoint === undefined
+      ? undefined
+      : parseAnimatedValue(rawPoint, "vec3", `<animate property="${property}"> project-point`) as NleAnimatedVec3;
+    const rawComponent = optionalAttr(value, "component");
+    if (rawComponent !== undefined && rawComponent !== "x" && rawComponent !== "y") {
+      fail(`<animate property="${property}"> component on project-space must be x or y.`);
+    }
+    const component = rawComponent as "x" | "y" | undefined;
+    const inferredType: "number" | "vec2" = component !== undefined ? "number" : "vec2";
+    const rawType = optionalAttr(value, "type");
+    if (rawType !== undefined && rawType !== inferredType) {
+      fail(`<animate property="${property}"> project-space requires type="${inferredType}".`);
+    }
+    if (options?.builtInTypes !== undefined) {
+      const expected = options.builtInTypes[property]!;
+      const allowed = Array.isArray(expected) ? expected : [expected];
+      if (!allowed.includes(inferredType)) {
+        fail(`<animate property="${property}"> requires type="${allowed.join('" or "')}".`);
+      }
+    }
+    const rawAutoOrient = optionalAttr(value, "auto-orient");
+    let autoOrient: true | undefined;
+    if (rawAutoOrient !== undefined) {
+      if (property !== options?.allowAutoOrientProperty || inferredType !== "vec2") {
+        fail(`<animate property="${property}"> does not support auto-orient.`);
+      }
+      if (rawAutoOrient === "true") autoOrient = true;
+      else if (rawAutoOrient !== "false") fail(`<animate> auto-orient must be true or false.`);
+    }
+    const scaleRaw = optionalAttr(value, "scale");
+    const offsetRaw = optionalAttr(value, "offset");
+    const minRaw = optionalAttr(value, "min");
+    const maxRaw = optionalAttr(value, "max");
+    return [property, {
+      projectSpace,
+      ...(projectTarget === undefined ? {} : { projectTarget }),
+      ...(projectRig === undefined ? {} : { projectRig }),
+      ...(projectPoint === undefined ? {} : { projectPoint }),
+      ...(component === undefined ? {} : { component }),
+      ...(scaleRaw === undefined ? {} : { scale: parseScaleOrOffsetAttr(scaleRaw, `<animate property="${property}"> scale`) }),
+      ...(offsetRaw === undefined ? {} : { offset: parseScaleOrOffsetAttr(offsetRaw, `<animate property="${property}"> offset`) }),
+      ...(minRaw === undefined ? {} : { min: numberAttr(value, "min") }),
+      ...(maxRaw === undefined ? {} : { max: numberAttr(value, "max") }),
+      ...(autoOrient === undefined ? {} : { autoOrient }),
+    } as NleAnimatedTrack];
+  }
+
+  attributes(value, ["property"], ["type", "loop", "auto-orient"]);
+  assertChildren(value, ["keyframe"]);
+  const rawType = optionalAttr(value, "type");
+  let type: NleAnimatedValueType = "number";
+  if (rawType !== undefined) {
+    if (!nleAnimatedValueTypes.some(entry => entry === rawType)) {
+      fail(`<animate> type ${rawType} is invalid.`);
+    }
+    type = rawType as NleAnimatedValueType;
+  }
+  if (options?.builtInTypes !== undefined) {
+    const expected = options.builtInTypes[property]!;
+    const allowed = Array.isArray(expected) ? expected : [expected];
+    if (!allowed.includes(type)) {
+      fail(`<animate property="${property}"> requires type="${allowed.join('" or "')}".`);
+    }
+  }
+  const rawAutoOrient = optionalAttr(value, "auto-orient");
+  let autoOrient: true | undefined;
+  if (rawAutoOrient !== undefined) {
+    if (property !== options?.allowAutoOrientProperty || (type !== "vec2" && type !== "vec3")) {
+      fail(`<animate property="${property}"> does not support auto-orient.`);
+    }
+    if (rawAutoOrient === "true") autoOrient = true;
+    else if (rawAutoOrient !== "false") fail(`<animate> auto-orient must be true or false.`);
+  }
+  const rawLoop = optionalAttr(value, "loop");
+  let loop: NleAnimationLoop | undefined;
+  if (rawLoop !== undefined && rawLoop !== "none") {
+    if (!nleAnimationLoops.some(entry => entry === rawLoop)) {
+      fail(`<animate> loop ${rawLoop} is invalid.`);
+    }
+    loop = rawLoop as NleAnimationLoop;
+  }
+  const keyframes = readKeyframes(value, type, `animate ${property}`);
   return [property, {
     ...(type === "number" ? {} : { type }),
     ...(loop === undefined ? {} : { loop }),
@@ -684,6 +983,70 @@ function readPictureAnimations(value: XmlElement): NlePictureAnimations | undefi
     entries[property] = track;
   }
   return entries as NlePictureAnimations;
+}
+
+function readRigAnimations(value: XmlElement): NleRigAnimations | undefined {
+  const elements = value.children.filter(child => child.name === "animate");
+  if (elements.length === 0) return undefined;
+  const entries: Record<string, NleAnimatedTrack> = {};
+  for (const element of elements) {
+    const [property, track] = readAnimateElement(element, {
+      builtInTypes: rigAnimateTypes,
+      allowAutoOrientProperty: "position",
+    });
+    if (entries[property] !== undefined) fail(`<${value.name}> repeats <animate property="${property}">.`);
+    entries[property] = track;
+  }
+  return entries as NleRigAnimations;
+}
+
+function readStackAnimations(value: XmlElement, isolate: boolean): NleStackAnimations | NleRigAnimations | undefined {
+  const elements = value.children.filter(child => child.name === "animate");
+  if (elements.length === 0) return undefined;
+  const entries: Record<string, NleAnimatedTrack> = {};
+  for (const element of elements) {
+    const [property, track] = readAnimateElement(element, {
+      builtInTypes: isolate ? stackAnimateTypes : rigAnimateTypes,
+      allowAutoOrientProperty: "position",
+    });
+    if (entries[property] !== undefined) fail(`<${value.name}> repeats <animate property="${property}">.`);
+    entries[property] = track;
+  }
+  return entries as NleStackAnimations;
+}
+
+function readStackTransform(value: XmlElement): NlePictureStackTransform | undefined {
+  attributes(value, [], [
+    "x", "y", "z", "scale-x", "scale-y", "scale-z",
+    "rotation-x", "rotation-y", "rotation-z", "anchor-x", "anchor-y", "perspective", "parent",
+  ]);
+  assertChildren(value, []);
+  return normalizeNleStackTransform({
+    ...(optionalAttr(value, "x") === undefined ? {} : { x: numberAttr(value, "x") }),
+    ...(optionalAttr(value, "y") === undefined ? {} : { y: numberAttr(value, "y") }),
+    ...(optionalAttr(value, "z") === undefined ? {} : { z: numberAttr(value, "z") }),
+    ...(optionalAttr(value, "scale-x") === undefined ? {} : { scaleX: numberAttr(value, "scale-x") }),
+    ...(optionalAttr(value, "scale-y") === undefined ? {} : { scaleY: numberAttr(value, "scale-y") }),
+    ...(optionalAttr(value, "scale-z") === undefined ? {} : { scaleZ: numberAttr(value, "scale-z") }),
+    ...(optionalAttr(value, "rotation-x") === undefined ? {} : { rotationX: numberAttr(value, "rotation-x") }),
+    ...(optionalAttr(value, "rotation-y") === undefined ? {} : { rotationY: numberAttr(value, "rotation-y") }),
+    ...(optionalAttr(value, "rotation-z") === undefined ? {} : { rotationZ: numberAttr(value, "rotation-z") }),
+    ...(optionalAttr(value, "anchor-x") === undefined ? {} : { anchorX: numberAttr(value, "anchor-x") }),
+    ...(optionalAttr(value, "anchor-y") === undefined ? {} : { anchorY: numberAttr(value, "anchor-y") }),
+    ...(optionalAttr(value, "perspective") === undefined ? {} : { perspective: numberAttr(value, "perspective") }),
+    ...(optionalAttr(value, "parent") === undefined ? {} : { parent: attr(value, "parent") }),
+  });
+}
+
+function readClipRect(value: XmlElement): NlePictureClipRect {
+  attributes(value, ["x", "y", "width", "height"]);
+  assertChildren(value, []);
+  return {
+    x: numberAttr(value, "x"),
+    y: numberAttr(value, "y"),
+    width: numberAttr(value, "width"),
+    height: numberAttr(value, "height"),
+  };
 }
 
 function readBuiltInAnimations<Property extends string>(
@@ -744,6 +1107,74 @@ function readParameterRefs(value: XmlElement): readonly string[] | undefined {
   return refs.length === 0 ? undefined : refs;
 }
 
+function readPictureInputBody(value: XmlElement, extraAllowedChildren: readonly string[] = []): NlePictureInput {
+  const source = attr(value, "source");
+  if (source !== "signal" && source !== "media" && source !== "composition") {
+    fail(`<${value.name}> source must be signal, media or composition.`);
+  }
+  const rawFit = optionalAttr(value, "fit");
+  if (rawFit !== undefined && rawFit !== "fill" && rawFit !== "contain" && rawFit !== "cover") {
+    fail(`<${value.name}> fit must be fill, contain or cover.`);
+  }
+  const fit = rawFit as NlePictureFit | undefined;
+  const crop = readCropInsetAttrs(value);
+  if (source === "signal") {
+    assertChildren(value, [...extraAllowedChildren]);
+    return {
+      source: "signal",
+      signal: attr(value, "signal"),
+      ...crop,
+      ...(fit === undefined ? {} : { fit }),
+    };
+  }
+  if (optionalAttr(value, "signal") !== undefined) {
+    fail(`<${value.name}> signal attribute is only valid when source="signal".`);
+  }
+  const sourceChild = source === "composition" ? "composition" : "media";
+  assertChildren(value, [sourceChild, "source-time", ...extraAllowedChildren]);
+  const sourceTimeEl = onlyChild(value, "source-time");
+  const sourceTime = readTimeMapping(sourceTimeEl, source === "composition" ? ["window-start", "window-duration", "window-boundaries"] : []);
+  if (source === "media") {
+    const media = onlyChild(value, "media");
+    attributes(media, ["path"]);
+    assertChildren(media, ["reconstruction"]);
+    const sampling = optionalChild(media, "reconstruction");
+    return {
+      source,
+      asset: { path: attr(media, "path") },
+      sourceTime,
+      ...(sampling === undefined ? {} : { reconstruction: readReconstruction(sampling) }),
+      ...crop,
+      ...(fit === undefined ? {} : { fit }),
+    };
+  }
+  const composition = onlyChild(value, "composition");
+  attributes(composition, ["ref"]);
+  assertChildren(composition, []);
+  const sourceWindow = readSourceWindow(sourceTimeEl);
+  return {
+    source: "composition",
+    composition: attr(composition, "ref"),
+    sourceTime,
+    ...(sourceWindow === undefined ? {} : { sourceWindow }),
+    ...crop,
+    ...(fit === undefined ? {} : { fit }),
+  };
+}
+
+function readPictureInputs(value: XmlElement, ownerTag: string): NlePictureInputs | undefined {
+  const entries = value.children.filter(child => child.name === "picture-input");
+  if (entries.length === 0) return undefined;
+  const result: Record<string, NlePictureInput> = {};
+  for (const child of entries) {
+    attributes(child, ["name", "source"], ["signal", "fit", ...cropAttrNames]);
+    const name = attr(child, "name");
+    if (Object.hasOwn(result, name)) fail(`${ownerTag} repeats picture-input ${name}.`);
+    result[name] = readPictureInputBody(child);
+  }
+  return result;
+}
+
 function readEffectMask(value: XmlElement): NleEffectMask {
   const kind = attr(value, "kind");
   if (kind === "path") {
@@ -790,49 +1221,28 @@ function readEffectMask(value: XmlElement): NleEffectMask {
       ...(animations === undefined ? {} : { animations }),
     };
   }
-  if (kind === "media") {
-    attributes(value, ["kind", "path"], ["channel", "feather", "opacity", "invert", "fit", "timing-mode", "speed"]);
-    assertChildren(value, ["animate"]);
+  if (kind === "picture") {
+    attributes(value, ["kind", "source"], ["signal", "fit", ...cropAttrNames, "channel", "feather", "opacity", "invert"]);
+    const input = readPictureInputBody(value, ["animate"]);
     const rawChannel = optionalAttr(value, "channel");
     if (rawChannel !== undefined && !nleEffectMaskChannels.includes(rawChannel as NleEffectMaskChannel)) {
       fail(`<mask> channel must be alpha or luma.`);
     }
-    const rawFit = optionalAttr(value, "fit");
-    if (rawFit !== undefined && rawFit !== "fill" && rawFit !== "contain" && rawFit !== "cover") {
-      fail(`<mask> fit must be fill, contain or cover.`);
-    }
-    const rawTimingMode = optionalAttr(value, "timing-mode");
-    if (rawTimingMode !== undefined && !nleEffectMaskTimingModes.includes(rawTimingMode as NleEffectMaskTimingMode)) {
-      fail(`<mask> timing-mode must be sync, loop or hold.`);
-    }
     const feather = optionalAttr(value, "feather") === undefined ? undefined : numberAttr(value, "feather");
     const opacity = optionalAttr(value, "opacity") === undefined ? undefined : numberAttr(value, "opacity");
     const invert = optionalAttr(value, "invert") === undefined ? undefined : booleanAttr(value, "invert");
-    const speed = optionalAttr(value, "speed") === undefined ? undefined : numberAttr(value, "speed");
-    const timingMode = rawTimingMode !== undefined && rawTimingMode !== "sync"
-      ? (rawTimingMode as NleEffectMaskTimingMode)
-      : undefined;
-    const timingSpeed = speed !== undefined && speed !== 1 ? speed : undefined;
-    const timing = timingMode !== undefined || timingSpeed !== undefined
-      ? {
-          ...(timingMode === undefined ? {} : { mode: timingMode }),
-          ...(timingSpeed === undefined ? {} : { speed: timingSpeed }),
-        }
-      : undefined;
     const animations = readOpenAnimations(value);
     return {
-      kind: "media",
-      asset: { path: attr(value, "path") },
+      kind: "picture",
+      input,
       ...(rawChannel === undefined || rawChannel === "alpha" ? {} : { channel: rawChannel as NleEffectMaskChannel }),
       ...(feather === undefined || feather === 0 ? {} : { feather }),
       ...(opacity === undefined || opacity === 1 ? {} : { opacity }),
       ...(invert === true ? { invert: true } : {}),
-      ...(rawFit === undefined || rawFit === "fill" ? {} : { fit: rawFit as NleEffectMaskFit }),
-      ...(timing === undefined ? {} : { timing }),
       ...(animations === undefined ? {} : { animations }),
     };
   }
-  return fail(`<mask> kind must be path or media.`);
+  return fail(`<mask> kind must be path or picture.`);
 }
 
 function readProcessCore(value: XmlElement) {
@@ -865,10 +1275,12 @@ function readProcessCore(value: XmlElement) {
 
 function readPictureProcess(value: XmlElement): NlePictureProcess {
   attributes(value, ["id", "package", "symbol", "enabled"], ["active-start", "active-end"]);
-  assertChildren(value, ["parameters", "parameter-ref", "asset-input", "animate", "mask", "control-time"]);
+  assertChildren(value, ["parameters", "parameter-ref", "asset-input", "picture-input", "animate", "mask", "control-time"]);
+  const pictureInputs = readPictureInputs(value, "<process>");
   const mask = optionalChild(value, "mask");
   return {
     ...readProcessCore(value),
+    ...(pictureInputs === undefined ? {} : { pictureInputs }),
     ...(mask === undefined ? {} : { mask: readEffectMask(mask) }),
   };
 }
@@ -901,25 +1313,20 @@ function readAudioBusProcess(value: XmlElement): NleAudioBusProcess {
 function readProcessTime(value: XmlElement): NleProcessControlTime {
   const edge = optionalAttr(value, "edge");
   if (edge !== undefined) {
-    attributes(value, ["edge", "duration", "control-duration"]);
+    attributes(value, ["edge", "duration", "control-duration"], ["posterize"]);
     assertChildren(value, []);
     if (edge !== "start" && edge !== "end") fail("<control-time> edge must be start or end.");
+    const posterizeAttr = optionalAttr(value, "posterize");
     return {
       edge,
       duration: time(attr(value, "duration"), "Control placement duration"),
       controlDuration: time(attr(value, "control-duration"), "Control duration"),
+      ...(posterizeAttr === undefined ? {} : { posterize: positiveRate(posterizeAttr, "Control time posterize") }),
     };
   }
   const mapping = readTimeMapping(value, ["control-duration"]);
   const duration = optionalAttr(value, "control-duration");
   return duration === undefined ? mapping : { ...mapping, controlDuration: time(duration, "Control duration") };
-}
-
-function readCrop(value: XmlElement): NlePictureCrop {
-  const sides = ["left", "top", "right", "bottom"] as const;
-  attributes(value, [], sides);
-  assertChildren(value, []);
-  return Object.fromEntries(sides.flatMap(side => optionalAttr(value, side) === undefined ? [] : [[side, numberAttr(value, side)]]));
 }
 
 function readSourceWindow(sourceTime: XmlElement): NleCompositionSourceWindow | undefined {
@@ -937,17 +1344,35 @@ function readSourceWindow(sourceTime: XmlElement): NleCompositionSourceWindow | 
   };
 }
 
+function readMotionBlur(value: XmlElement): NlePictureMotionBlur {
+  attributes(value, [], ["shutter-angle", "anchor"]);
+  assertChildren(value, []);
+  const angleAttr = optionalAttr(value, "shutter-angle");
+  const anchorAttr = optionalAttr(value, "anchor");
+  const shutterAngle = angleAttr === undefined ? undefined : numberAttr(value, "shutter-angle");
+  if (anchorAttr !== undefined && !nlePictureMotionBlurAnchors.includes(anchorAttr as NlePictureMotionBlurAnchor)) {
+    fail(`<motion-blur> anchor ${anchorAttr} is invalid.`);
+  }
+  return {
+    ...(shutterAngle === undefined || shutterAngle === DEFAULT_NLE_MOTION_BLUR_SHUTTER_ANGLE ? {} : { shutterAngle }),
+    ...(anchorAttr === undefined || anchorAttr === "centered" ? {} : { anchor: anchorAttr as NlePictureMotionBlurAnchor }),
+  };
+}
+
 function readPictureAppearance(value: XmlElement): NlePictureAppearance {
-  const crop = optionalChild(value, "crop");
+  const transformEl = optionalChild(value, "transform");
+  const transform = transformEl === undefined ? undefined : readTransform(transformEl);
+  const motionBlur = optionalChild(value, "motion-blur");
   const opacity = optionalAttr(value, "opacity");
   const blendMode = optionalAttr(value, "blend-mode");
   const animations = readPictureAnimations(value);
   const processes = value.children.filter(child => child.name === "process").map(readPictureProcess);
   return {
-    layout: readLayout(onlyChild(value, "layout")),
+    frame: readFrame(onlyChild(value, "frame")),
+    ...(transform === undefined ? {} : { transform }),
+    ...(motionBlur === undefined ? {} : { motionBlur: readMotionBlur(motionBlur) }),
     ...(opacity === undefined ? {} : { opacity: numberAttr(value, "opacity") }),
     ...(blendMode === undefined ? {} : { blendMode: blendMode as NonNullable<NlePictureAppearance["blendMode"]> }),
-    ...(crop === undefined ? {} : { crop: readCrop(crop) }),
     ...(animations === undefined ? {} : { animations }),
     ...(processes.length === 0 ? {} : { processes }),
   };
@@ -956,11 +1381,10 @@ function readPictureAppearance(value: XmlElement): NlePictureAppearance {
 function readPicturePresent(value: XmlElement): NlePicturePresentItem {
   attributes(value, ["id", "source", "start", "duration", "enabled"], ["name", "opacity", "blend-mode"]);
   const source = attr(value, "source");
-  if (source !== "media" && source !== "media-frame" && source !== "component" && source !== "composition") {
+  if (source !== "media" && source !== "component" && source !== "composition") {
     fail(`<present> source ${source} is invalid.`);
   }
-  const sourceChild = source === "media" || source === "media-frame" ? "media" : source;
-  assertChildren(value, [sourceChild, "source-time", "crop", "layout", "animate", "process"]);
+  assertChildren(value, [source, "source-time", "frame", "transform", "motion-blur", "animate", "process"]);
   const sourceTimeEl = onlyChild(value, "source-time");
   const base = {
     id: attr(value, "id"),
@@ -972,7 +1396,7 @@ function readPicturePresent(value: XmlElement): NlePicturePresentItem {
     sourceTime: readTimeMapping(sourceTimeEl, source === "composition" ? ["window-start", "window-duration", "window-boundaries"] : []),
     picture: readPictureAppearance(value),
   };
-  if (source === "media" || source === "media-frame") {
+  if (source === "media") {
     const media = onlyChild(value, "media");
     attributes(media, ["path"]);
     assertChildren(media, ["reconstruction"]);
@@ -987,7 +1411,7 @@ function readPicturePresent(value: XmlElement): NlePicturePresentItem {
   if (source === "component") {
     const component = onlyChild(value, "component");
     attributes(component, ["package", "symbol"], ["source-width", "source-height", "source-duration"]);
-    assertChildren(component, ["parameters", "parameter-ref", "asset-input", "animate"]);
+    assertChildren(component, ["parameters", "parameter-ref", "asset-input", "picture-input", "animate"]);
     const sourceWidth = optionalAttr(component, "source-width");
     const sourceHeight = optionalAttr(component, "source-height");
     if ((sourceWidth === undefined) !== (sourceHeight === undefined)) {
@@ -995,6 +1419,7 @@ function readPicturePresent(value: XmlElement): NlePicturePresentItem {
     }
     const sourceDuration = optionalAttr(component, "source-duration");
     const assets = readAssetInputs(component, "<component>");
+    const pictureInputs = readPictureInputs(component, "<component>");
     const refs = readParameterRefs(component);
     const animations = readOpenAnimations(component);
     return {
@@ -1004,6 +1429,7 @@ function readPicturePresent(value: XmlElement): NlePicturePresentItem {
       parameters: jsonObject(onlyChild(component, "parameters")),
       ...(refs === undefined ? {} : { parameterRefs: refs }),
       ...(assets === undefined ? {} : { assets }),
+      ...(pictureInputs === undefined ? {} : { pictureInputs }),
       ...(animations === undefined ? {} : { animations }),
       ...(sourceWidth === undefined ? {} : {
         sourceSize: { width: numberAttr(component, "source-width"), height: numberAttr(component, "source-height") },
@@ -1026,41 +1452,92 @@ function readPicturePresent(value: XmlElement): NlePicturePresentItem {
 }
 
 function readAdjust(value: XmlElement): NleAdjustItem {
-  attributes(value, ["id", "package", "symbol", "start", "duration", "enabled"], ["name"]);
-  assertChildren(value, ["parameters", "parameter-ref", "asset-input", "animate", "mask", "control-time"]);
-  const controlTime = optionalChild(value, "control-time");
+  attributes(value, ["id", "start", "duration", "enabled"], ["name", "opacity", "blend-mode"]);
+  assertChildren(value, ["animate", "mask", "process"]);
+  const opacity = optionalAttr(value, "opacity") === undefined ? undefined : numberAttr(value, "opacity");
+  const blendModeAttr = optionalAttr(value, "blend-mode");
+  if (blendModeAttr !== undefined && !nlePictureBlendModes.includes(blendModeAttr as NlePictureBlendMode)) {
+    fail(`<adjust> blend-mode ${blendModeAttr} is invalid.`);
+  }
   const mask = optionalChild(value, "mask");
-  const parameterRefs = readParameterRefs(value);
-  const assets = readAssetInputs(value, "<adjust>");
-  const animations = readOpenAnimations(value);
+  const animations = readBuiltInAnimations(value, nleAdjustAnimatedProperties) as NleAdjustAnimations | undefined;
+  const processes = value.children.filter(child => child.name === "process").map(readPictureProcess);
   return {
     id: attr(value, "id"),
     ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
     kind: "adjust",
-    operator: packageSymbol(value),
     start: time(attr(value, "start"), `Adjust ${attr(value, "id")} start`),
     duration: time(attr(value, "duration"), `Adjust ${attr(value, "id")} duration`),
     enabled: booleanAttr(value, "enabled"),
-    parameters: jsonObject(onlyChild(value, "parameters")),
-    ...(parameterRefs === undefined ? {} : { parameterRefs }),
-    ...(assets === undefined ? {} : { assets }),
+    processes,
+    ...(opacity === undefined ? {} : { opacity }),
+    ...(blendModeAttr === undefined ? {} : { blendMode: blendModeAttr as NlePictureBlendMode }),
     ...(animations === undefined ? {} : { animations }),
     ...(mask === undefined ? {} : { mask: readEffectMask(mask) }),
-    ...(controlTime === undefined ? {} : { controlTime: readProcessTime(controlTime) }),
+  };
+}
+
+function readPictureRigItem(value: XmlElement): NlePictureRigItem {
+  attributes(value, ["id", "start", "duration", "enabled", "x", "y"], [
+    "name", "z", "scale-x", "scale-y", "scale-z",
+    "rotation-x", "rotation-y", "rotation-z", "anchor-x", "anchor-y", "parent",
+  ]);
+  assertChildren(value, ["animate"]);
+  const animations = readRigAnimations(value);
+  return {
+    id: attr(value, "id"),
+    ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
+    kind: "rig",
+    start: time(attr(value, "start"), `Rig xform ${attr(value, "id")} start`),
+    duration: time(attr(value, "duration"), `Rig xform ${attr(value, "id")} duration`),
+    enabled: booleanAttr(value, "enabled"),
+    transform: normalizeNleRigTransform({
+      x: numberAttr(value, "x"),
+      y: numberAttr(value, "y"),
+      ...(optionalAttr(value, "z") === undefined ? {} : { z: numberAttr(value, "z") }),
+      ...(optionalAttr(value, "scale-x") === undefined ? {} : { scaleX: numberAttr(value, "scale-x") }),
+      ...(optionalAttr(value, "scale-y") === undefined ? {} : { scaleY: numberAttr(value, "scale-y") }),
+      ...(optionalAttr(value, "scale-z") === undefined ? {} : { scaleZ: numberAttr(value, "scale-z") }),
+      ...(optionalAttr(value, "rotation-x") === undefined ? {} : { rotationX: numberAttr(value, "rotation-x") }),
+      ...(optionalAttr(value, "rotation-y") === undefined ? {} : { rotationY: numberAttr(value, "rotation-y") }),
+      ...(optionalAttr(value, "rotation-z") === undefined ? {} : { rotationZ: numberAttr(value, "rotation-z") }),
+      ...(optionalAttr(value, "anchor-x") === undefined ? {} : { anchorX: numberAttr(value, "anchor-x") }),
+      ...(optionalAttr(value, "anchor-y") === undefined ? {} : { anchorY: numberAttr(value, "anchor-y") }),
+      ...(optionalAttr(value, "parent") === undefined ? {} : { parent: attr(value, "parent") }),
+    }),
+    ...(animations === undefined ? {} : { animations }),
+  };
+}
+
+function readPictureRigTrack(value: XmlElement): NlePictureRigTrack {
+  attributes(value, ["id", "enabled"], ["name"]);
+  assertChildren(value, ["xform"]);
+  return {
+    id: attr(value, "id"),
+    ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
+    enabled: booleanAttr(value, "enabled"),
+    items: value.children.map(readPictureRigItem),
+  };
+}
+
+function readPictureSignalTrack(value: XmlElement): NlePictureSignalTrack {
+  attributes(value, ["id", "enabled"], ["name"]);
+  assertChildren(value, ["present"]);
+  return {
+    id: attr(value, "id"),
+    ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
+    enabled: booleanAttr(value, "enabled"),
+    items: value.children.map(readPicturePresent),
   };
 }
 
 function readPictureTrack(value: XmlElement): NlePictureTrack {
-  attributes(value, ["id", "role", "enabled"], ["name"]);
+  attributes(value, ["id", "enabled"], ["name"]);
   assertChildren(value, ["present", "adjust"]);
-  const role = attr(value, "role");
-  if (role !== "picture" && role !== "filter" && role !== "effect" && !isNleComponentTrackRole(role)) {
-    fail(`<track> role ${role} is invalid.`);
-  }
   return {
+    kind: "picture",
     id: attr(value, "id"),
     ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
-    role: role as NlePictureTrackRole,
     enabled: booleanAttr(value, "enabled"),
     items: value.children.map(child => child.name === "present" ? readPicturePresent(child) : readAdjust(child)),
   };
@@ -1068,11 +1545,12 @@ function readPictureTrack(value: XmlElement): NlePictureTrack {
 
 function readPictureTransition(value: XmlElement): NlePictureTransition {
   attributes(value, ["id", "outgoing", "incoming", "duration", "package", "symbol"], ["name", "enabled"]);
-  assertChildren(value, ["parameters", "parameter-ref", "asset-input", "animate"]);
+  assertChildren(value, ["parameters", "parameter-ref", "asset-input", "picture-input", "animate"]);
   const name = optionalAttr(value, "name");
   const enabled = optionalAttr(value, "enabled");
   const parameterRefs = readParameterRefs(value);
   const assets = readAssetInputs(value, "<transition>");
+  const pictureInputs = readPictureInputs(value, "<transition>");
   const animations = readOpenAnimations(value);
   return {
     id: attr(value, "id"),
@@ -1085,16 +1563,177 @@ function readPictureTransition(value: XmlElement): NlePictureTransition {
     parameters: jsonObject(onlyChild(value, "parameters")),
     ...(parameterRefs === undefined ? {} : { parameterRefs }),
     ...(assets === undefined ? {} : { assets }),
+    ...(pictureInputs === undefined ? {} : { pictureInputs }),
     ...(animations === undefined ? {} : { animations }),
   };
 }
 
+function readPictureStack(value: XmlElement): NlePictureStack {
+  const isolate = booleanAttr(value, "isolate");
+  if (!isolate) {
+    attributes(value, ["id", "enabled", "isolate"], ["name"]);
+    assertChildren(value, ["transform", "animate", "track", "stack", "space"]);
+    const stackTransformEl = optionalChild(value, "transform");
+    const stackTransform = stackTransformEl === undefined ? undefined : readStackTransform(stackTransformEl);
+    const animations = readStackAnimations(value, false) as NleRigAnimations | undefined;
+    const tracks = value.children
+      .filter(child => child.name === "track" || child.name === "stack" || child.name === "space")
+      .map(readPictureLayer);
+    return {
+      kind: "stack",
+      id: attr(value, "id"),
+      ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
+      enabled: booleanAttr(value, "enabled"),
+      isolate: false,
+      ...(stackTransform === undefined ? {} : { transform: stackTransform }),
+      ...(animations === undefined ? {} : { animations }),
+      tracks,
+    };
+  }
+  attributes(value, ["id", "enabled", "isolate"], ["name", "opacity", "blend-mode"]);
+  assertChildren(value, ["transform", "clip", "motion-blur", "animate", "mask", "process", "track", "stack", "space"]);
+  const stackTransformEl = optionalChild(value, "transform");
+  const stackTransform = stackTransformEl === undefined ? undefined : readStackTransform(stackTransformEl);
+  const clip = optionalChild(value, "clip");
+  const motionBlur = optionalChild(value, "motion-blur");
+  const opacity = optionalAttr(value, "opacity") === undefined ? undefined : numberAttr(value, "opacity");
+  const blendModeAttr = optionalAttr(value, "blend-mode");
+  if (blendModeAttr !== undefined && !nlePictureBlendModes.includes(blendModeAttr as NlePictureBlendMode)) {
+    fail(`<stack> blend-mode ${blendModeAttr} is invalid.`);
+  }
+  const animations = readStackAnimations(value, true) as NleStackAnimations | undefined;
+  const mask = optionalChild(value, "mask");
+  const processes = value.children.filter(child => child.name === "process").map(readPictureProcess);
+  const tracks = value.children
+    .filter(child => child.name === "track" || child.name === "stack" || child.name === "space")
+    .map(readPictureLayer);
+  return {
+    kind: "stack",
+    id: attr(value, "id"),
+    ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
+    enabled: booleanAttr(value, "enabled"),
+    isolate: true,
+    ...(stackTransform === undefined ? {} : { transform: stackTransform }),
+    ...(clip === undefined ? {} : { clip: readClipRect(clip) }),
+    ...(motionBlur === undefined ? {} : { motionBlur: readMotionBlur(motionBlur) }),
+    ...(opacity === undefined ? {} : { opacity }),
+    ...(blendModeAttr === undefined ? {} : { blendMode: blendModeAttr as NlePictureBlendMode }),
+    ...(animations === undefined ? {} : { animations }),
+    ...(processes.length === 0 ? {} : { processes }),
+    ...(mask === undefined ? {} : { mask: readEffectMask(mask) }),
+    tracks,
+  };
+}
+
+function readCameraAnimations(value: XmlElement): NleCameraAnimations | undefined {
+  const elements = value.children.filter(child => child.name === "animate");
+  if (elements.length === 0) return undefined;
+  const entries: Record<string, NleAnimatedTrack> = {};
+  for (const element of elements) {
+    const [property, track] = readAnimateElement(element, { builtInTypes: cameraAnimateTypes });
+    if (entries[property] !== undefined) fail(`<${value.name}> repeats <animate property="${property}">.`);
+    entries[property] = track;
+  }
+  return entries as NleCameraAnimations;
+}
+
+function readPictureCameraItem(value: XmlElement): NlePictureCameraItem {
+  attributes(
+    value,
+    ["id", "start", "duration", "enabled", "x", "y", "z"],
+    ["name", "target-x", "target-y", "target-z", "fov", "near", "far", "roll", "rotation-x", "rotation-y", "rotation-z", "parent"],
+  );
+  assertChildren(value, ["animate"]);
+  const animations = readCameraAnimations(value);
+  const camera: NlePictureCameraTransform = normalizeNleCameraTransform({
+    x: numberAttr(value, "x"),
+    y: numberAttr(value, "y"),
+    z: numberAttr(value, "z"),
+    ...(optionalAttr(value, "target-x") === undefined ? {} : { targetX: numberAttr(value, "target-x") }),
+    ...(optionalAttr(value, "target-y") === undefined ? {} : { targetY: numberAttr(value, "target-y") }),
+    ...(optionalAttr(value, "target-z") === undefined ? {} : { targetZ: numberAttr(value, "target-z") }),
+    ...(optionalAttr(value, "fov") === undefined ? {} : { fov: numberAttr(value, "fov") }),
+    ...(optionalAttr(value, "near") === undefined ? {} : { near: numberAttr(value, "near") }),
+    ...(optionalAttr(value, "far") === undefined ? {} : { far: numberAttr(value, "far") }),
+    ...(optionalAttr(value, "roll") === undefined ? {} : { roll: numberAttr(value, "roll") }),
+    ...(optionalAttr(value, "rotation-x") === undefined ? {} : { rotationX: numberAttr(value, "rotation-x") }),
+    ...(optionalAttr(value, "rotation-y") === undefined ? {} : { rotationY: numberAttr(value, "rotation-y") }),
+    ...(optionalAttr(value, "rotation-z") === undefined ? {} : { rotationZ: numberAttr(value, "rotation-z") }),
+    ...(optionalAttr(value, "parent") === undefined ? {} : { parent: attr(value, "parent") }),
+  });
+  return {
+    id: attr(value, "id"),
+    ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
+    kind: "camera",
+    start: time(attr(value, "start"), `Camera shot ${attr(value, "id")} start`),
+    duration: time(attr(value, "duration"), `Camera shot ${attr(value, "id")} duration`),
+    enabled: booleanAttr(value, "enabled"),
+    camera,
+    ...(animations === undefined ? {} : { animations }),
+  };
+}
+
+function readPictureCameraTrack(value: XmlElement): NlePictureCameraTrack {
+  attributes(value, ["id", "enabled"], ["name"]);
+  assertChildren(value, ["shot"]);
+  return {
+    id: attr(value, "id"),
+    ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
+    enabled: booleanAttr(value, "enabled"),
+    items: value.children.map(readPictureCameraItem),
+  };
+}
+
+function readPictureSpace(value: XmlElement): NlePictureSpace {
+  attributes(value, ["id", "enabled"], ["name", "opacity", "blend-mode"]);
+  assertChildren(value, ["camera", "motion-blur", "animate", "mask", "track"]);
+  const cameraEl = optionalChild(value, "camera");
+  const motionBlur = optionalChild(value, "motion-blur");
+  const opacity = optionalAttr(value, "opacity") === undefined ? undefined : numberAttr(value, "opacity");
+  const blendModeAttr = optionalAttr(value, "blend-mode");
+  if (blendModeAttr !== undefined && !nlePictureBlendModes.includes(blendModeAttr as NlePictureBlendMode)) {
+    fail(`<space> blend-mode ${blendModeAttr} is invalid.`);
+  }
+  const animations = readBuiltInAnimations(value, nleAdjustAnimatedProperties) as NleAdjustAnimations | undefined;
+  const mask = optionalChild(value, "mask");
+  const tracks = value.children.filter(child => child.name === "track").map(readPictureTrack);
+  return {
+    kind: "space",
+    id: attr(value, "id"),
+    ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
+    enabled: booleanAttr(value, "enabled"),
+    ...(cameraEl === undefined ? {} : { camera: readPictureCameraTrack(cameraEl) }),
+    ...(motionBlur === undefined ? {} : { motionBlur: readMotionBlur(motionBlur) }),
+    ...(opacity === undefined ? {} : { opacity }),
+    ...(blendModeAttr === undefined ? {} : { blendMode: blendModeAttr as NlePictureBlendMode }),
+    ...(animations === undefined ? {} : { animations }),
+    ...(mask === undefined ? {} : { mask: readEffectMask(mask) }),
+    tracks,
+  };
+}
+
+function readPictureLayer(value: XmlElement): NlePictureLayer {
+  if (value.name === "stack") return readPictureStack(value);
+  if (value.name === "space") return readPictureSpace(value);
+  return readPictureTrack(value);
+}
+
 function readPictureDomain(value: XmlElement): NlePictureComposition {
-  attributes(value, ["width", "height"]);
-  assertChildren(value, ["track", "transition"]);
+  attributes(value, ["width", "height"], ["color-space"]);
+  assertChildren(value, ["rig", "signal", "track", "stack", "space", "transition"]);
+  const colorSpaceAttr = optionalAttr(value, "color-space");
+  if (colorSpaceAttr !== undefined && colorSpaceAttr !== "srgb" && colorSpaceAttr !== "linear-srgb") {
+    fail(`<picture> color-space must be srgb or linear-srgb.`);
+  }
+  const rigs = value.children.filter(child => child.name === "rig").map(readPictureRigTrack);
+  const signals = value.children.filter(child => child.name === "signal").map(readPictureSignalTrack);
+  const layers = value.children.filter(child => child.name === "track" || child.name === "stack" || child.name === "space").map(readPictureLayer);
   return {
     canvas: { width: numberAttr(value, "width"), height: numberAttr(value, "height") },
-    tracks: value.children.filter(child => child.name === "track").map(readPictureTrack),
+    ...(colorSpaceAttr === undefined || colorSpaceAttr === "srgb" ? {} : { colorSpace: colorSpaceAttr }),
+    tracks: layers,
+    ...(signals.length === 0 ? {} : { signals }),
+    ...(rigs.length === 0 ? {} : { rigs }),
     transitions: value.children.filter(child => child.name === "transition").map(readPictureTransition),
   };
 }
@@ -1181,6 +1820,7 @@ function readAudioTrack(value: XmlElement): NleAudioTrack {
   const processes = value.children.filter(child => child.name === "process").map(readAudioProcess);
   const items = value.children.filter(child => child.name === "present").map(readAudioPresent);
   return {
+    kind: "audio",
     id: attr(value, "id"),
     ...(optionalAttr(value, "name") === undefined ? {} : { name: attr(value, "name") }),
     enabled: booleanAttr(value, "enabled"),
@@ -1247,11 +1887,13 @@ function readAudioDomain(value: XmlElement): NleAudioComposition {
 
 function readComposition(value: XmlElement): NleComposition {
   attributes(value, ["id", "name"]);
-  assertChildren(value, ["picture", "audio", "group"]);
+  assertChildren(value, ["val", "picture", "audio", "group"]);
+  const values = value.children.filter(child => child.name === "val").map(readValueChannel);
   const audioEl = optionalChild(value, "audio");
   return {
     id: attr(value, "id"),
     name: attr(value, "name"),
+    ...(values.length === 0 ? {} : { values }),
     picture: readPictureDomain(onlyChild(value, "picture")),
     audio: audioEl === undefined ? { tracks: [], buses: [], crossfades: [] } : readAudioDomain(audioEl),
     groups: value.children.filter((child) => child.name === "group").map(group => {
@@ -1325,6 +1967,7 @@ function timeMapping(value: NleTimeMapping, depth: number, name: string, control
   window?: NleCompositionSourceWindow): string {
   const indent = "  ".repeat(depth);
   let result = `${indent}<${name}${a("control-duration", controlDuration === undefined ? undefined : exact(controlDuration))}`
+    + `${a("posterize", value.posterize === undefined ? undefined : `${value.posterize.numerator}/${value.posterize.denominator}`)}`
     + `${a("window-start", window === undefined ? undefined : exact(window.start))}`
     + `${a("window-duration", window === undefined ? undefined : exact(window.duration))}`
     + `${a("window-boundaries", window?.boundaries?.map(exact).join(","))}>\n`;
@@ -1343,29 +1986,42 @@ function timeMapping(value: NleTimeMapping, depth: number, name: string, control
   return `${result}${indent}</${name}>\n`;
 }
 
-function layout(value: NlePictureAppearance["layout"], depth: number): string {
-  const indent = "  ".repeat(depth);
-  const {
-    x, y, width, height, fit, scaleX, scaleY, contentX, contentY, anchorX, anchorY,
-    rotationX, rotationY, rotationZ, perspective, backfaceVisible, mirrored,
-  } = normalizeNlePictureLayout(value);
-  return `${indent}<layout${a("x", x)}${a("y", y)}${a("width", width)}`
-    + `${a("height", height)}${a("fit", fit)}${a("scale-x", scaleX)}${a("scale-y", scaleY)}${a("content-x", contentX)}`
-    + `${a("content-y", contentY)}${a("anchor-x", anchorX)}${a("anchor-y", anchorY)}`
-    + `${a("rotation-x", rotationX)}${a("rotation-y", rotationY)}${a("rotation-z", rotationZ)}`
-    + `${a("perspective", perspective)}${a("backface-visible", backfaceVisible)}${a("mirrored", mirrored)} />\n`;
+function printCropInsetAttrs(value: NlePictureCropInsets): string {
+  const { cropLeft, cropTop, cropRight, cropBottom } = normalizeNlePictureCropInsets(value);
+  return `${a("crop-left", cropLeft)}${a("crop-top", cropTop)}${a("crop-right", cropRight)}${a("crop-bottom", cropBottom)}`;
 }
 
-function printAnimateTrack(property: string, track: NleAnimatedTrack, depth: number): string {
+function printFrame(value: NlePictureFrame, depth: number): string {
   const indent = "  ".repeat(depth);
-  const type = nleAnimatedTrackType(track);
-  const typeAttr = type === "number" ? undefined : type;
-  const loopAttr = track.loop;
-  const autoOrientAttr = "autoOrient" in track && (track as { readonly autoOrient?: boolean }).autoOrient === true ? true : undefined;
+  const { width, height, fit, contentX, contentY, cropLeft, cropTop, cropRight, cropBottom } = normalizeNlePictureFrame(value);
+  return `${indent}<frame${a("width", width)}${a("height", height)}${a("fit", fit)}`
+    + `${a("content-x", contentX)}${a("content-y", contentY)}`
+    + `${a("crop-left", cropLeft)}${a("crop-top", cropTop)}${a("crop-right", cropRight)}${a("crop-bottom", cropBottom)} />\n`;
+}
+
+function printTransform(value: NlePictureTransform | undefined, depth: number): string {
+  const normalized = normalizeNlePictureTransform(value);
+  if (normalized === undefined) return "";
+  const indent = "  ".repeat(depth);
+  const {
+    x, y, z, scaleX, scaleY, anchorX, anchorY,
+    rotationX, rotationY, rotationZ, perspective, backfaceVisible, mirrored, parent,
+  } = normalized;
+  return `${indent}<transform${a("x", x)}${a("y", y)}${a("z", z)}`
+    + `${a("scale-x", scaleX)}${a("scale-y", scaleY)}${a("anchor-x", anchorX)}${a("anchor-y", anchorY)}`
+    + `${a("rotation-x", rotationX)}${a("rotation-y", rotationY)}${a("rotation-z", rotationZ)}`
+    + `${a("perspective", perspective)}${a("backface-visible", backfaceVisible)}${a("mirrored", mirrored)}${a("parent", parent)} />\n`;
+}
+
+function printKeyframes(
+  keyframes: readonly (NleKeyframe<NleAnimatedValue> | NleSpatialKeyframe<NleAnimatedVec2 | NleAnimatedVec3>)[],
+  type: NleAnimatedValueType,
+  indent: string,
+): string {
   const discrete = type === "boolean" || type === "string";
   const spatial = type === "vec2" || type === "vec3";
-  let result = `${indent}<animate${a("property", property)}${a("type", typeAttr)}${a("loop", loopAttr)}${a("auto-orient", autoOrientAttr)}>\n`;
-  for (const kf of track.keyframes as readonly (NleKeyframe<NleAnimatedValue> | NleSpatialKeyframe<NleAnimatedVec2 | NleAnimatedVec3>)[]) {
+  let result = "";
+  for (const kf of keyframes) {
     const inTangent = spatial && "inTangent" in kf && !isNleZeroSpatialTangent(kf.inTangent)
       ? formatAnimatedValue(kf.inTangent!, type) : undefined;
     const outTangent = spatial && "outTangent" in kf && !isNleZeroSpatialTangent(kf.outTangent)
@@ -1381,6 +2037,49 @@ function printAnimateTrack(property: string, track: NleAnimatedTrack, depth: num
       : (anchor.easing !== undefined && anchor.easing !== "linear" ? formatNleEasing(anchor.easing) : undefined);
     result += `${indent}  <keyframe${a("edge", edge)}${a("at", exact(anchor.at))}${a("value", formatAnimatedValue(anchor.value, type))}${a("easing", easing)}${a("in-tangent", inTangent)}${a("out-tangent", outTangent)} />\n`;
   }
+  return result;
+}
+
+function printValueChannel(value: NleValueChannel, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const type = nleAnimatedTrackType(value.track);
+  const typeAttr = type === "number" ? undefined : type;
+  const loopAttr = value.track.loop;
+  let result = `${indent}<val${a("id", value.id)}${a("name", value.name)}${a("type", typeAttr)}${a("loop", loopAttr)}>\n`;
+  result += printKeyframes(
+    value.track.keyframes as readonly (NleKeyframe<NleAnimatedValue> | NleSpatialKeyframe<NleAnimatedVec2 | NleAnimatedVec3>)[],
+    type,
+    indent,
+  );
+  return `${result}${indent}</val>\n`;
+}
+
+function printAnimateTrack(property: string, track: NleAnimatedTrack, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const autoOrientAttr = "autoOrient" in track && (track as { readonly autoOrient?: boolean }).autoOrient === true ? true : undefined;
+  if (isNleValueChannelRefTrack(track)) {
+    const typeAttr = track.type !== undefined && track.type !== "number" ? track.type : undefined;
+    return `${indent}<animate${a("property", property)}${a("type", typeAttr)}${a("ref", track.ref)}`
+      + `${a("component", track.component)}${a("scale", formatScaleOrOffsetAttr(track.scale))}`
+      + `${a("offset", formatScaleOrOffsetAttr(track.offset))}${a("min", track.min)}${a("max", track.max)}${a("auto-orient", autoOrientAttr)} />\n`;
+  }
+  if (isNlePointProjection3dTrack(track)) {
+    const pointAttr = track.projectPoint !== undefined ? formatAnimatedValue(track.projectPoint, "vec3") : undefined;
+    return `${indent}<animate${a("property", property)}${a("project-space", track.projectSpace)}`
+      + `${a("project-target", track.projectTarget)}${a("project-rig", track.projectRig)}`
+      + `${a("project-point", pointAttr)}${a("component", track.component)}`
+      + `${a("scale", formatScaleOrOffsetAttr(track.scale))}${a("offset", formatScaleOrOffsetAttr(track.offset))}`
+      + `${a("min", track.min)}${a("max", track.max)}${a("auto-orient", autoOrientAttr)} />\n`;
+  }
+  const type = nleAnimatedTrackType(track);
+  const typeAttr = type === "number" ? undefined : type;
+  const loopAttr = track.loop;
+  let result = `${indent}<animate${a("property", property)}${a("type", typeAttr)}${a("loop", loopAttr)}${a("auto-orient", autoOrientAttr)}>\n`;
+  result += printKeyframes(
+    track.keyframes as readonly (NleKeyframe<NleAnimatedValue> | NleSpatialKeyframe<NleAnimatedVec2 | NleAnimatedVec3>)[],
+    type,
+    indent,
+  );
   return `${result}${indent}</animate>\n`;
 }
 
@@ -1417,6 +2116,39 @@ function reconstruction(value: NlePictureReconstruction, depth: number): string 
     + `${indent}</reconstruction>\n`;
 }
 
+function printPictureInputChildren(input: NlePictureInput, depth: number): string {
+  const indent = "  ".repeat(depth);
+  let body = "";
+  if (input.source === "media") {
+    if (input.reconstruction === undefined) {
+      body += `${indent}<media${a("path", input.asset.path)} />\n`;
+    } else {
+      body += `${indent}<media${a("path", input.asset.path)}>\n`
+        + reconstruction(input.reconstruction, depth + 1)
+        + `${indent}</media>\n`;
+    }
+    body += timeMapping(input.sourceTime, depth, "source-time");
+  } else if (input.source === "composition") {
+    body += `${indent}<composition${a("ref", input.composition)} />\n`;
+    body += timeMapping(input.sourceTime, depth, "source-time", undefined, input.sourceWindow);
+  }
+  return body;
+}
+
+function printPictureInputs(inputs: NlePictureInputs | undefined, depth: number): string {
+  if (inputs === undefined) return "";
+  const indent = "  ".repeat(depth);
+  let result = "";
+  for (const [name, input] of Object.entries(inputs)) {
+    const attrs = `${a("name", name)}${a("source", input.source)}${a("signal", input.source === "signal" ? input.signal : undefined)}`
+      + `${a("fit", input.fit)}${printCropInsetAttrs(input)}`;
+    const body = printPictureInputChildren(input, depth + 1);
+    if (body.length === 0) result += `${indent}<picture-input${attrs} />\n`;
+    else result += `${indent}<picture-input${attrs}>\n${body}${indent}</picture-input>\n`;
+  }
+  return result;
+}
+
 function printEffectMask(value: NleEffectMask, depth: number): string {
   const indent = "  ".repeat(depth);
   if (value.kind === "path") {
@@ -1434,18 +2166,17 @@ function printEffectMask(value: NleEffectMask, depth: number): string {
     result += printOpenAnimations(value.animations, depth + 1);
     return `${result}${indent}</mask>\n`;
   }
+  const input = value.input;
   const channel = value.channel !== undefined && value.channel !== "alpha" ? value.channel : undefined;
   const feather = value.feather !== undefined && value.feather !== 0 ? value.feather : undefined;
   const opacity = value.opacity !== undefined && value.opacity !== 1 ? value.opacity : undefined;
   const invert = value.invert === true ? true : undefined;
-  const fit = value.fit !== undefined && value.fit !== "fill" ? value.fit : undefined;
-  const timingMode = value.timing?.mode !== undefined && value.timing.mode !== "sync" ? value.timing.mode : undefined;
-  const speed = value.timing?.speed !== undefined && value.timing.speed !== 1 ? value.timing.speed : undefined;
-  const animated = printOpenAnimations(value.animations, depth + 1);
-  const attrs = ` kind="media"${a("path", value.asset.path)}${a("channel", channel)}${a("feather", feather)}`
-    + `${a("opacity", opacity)}${a("invert", invert)}${a("fit", fit)}${a("timing-mode", timingMode)}${a("speed", speed)}`;
-  if (animated.length === 0) return `${indent}<mask${attrs} />\n`;
-  return `${indent}<mask${attrs}>\n${animated}${indent}</mask>\n`;
+  const fit = input.fit !== undefined && input.fit !== "fill" ? input.fit : undefined;
+  const body = printPictureInputChildren(input, depth + 1) + printOpenAnimations(value.animations, depth + 1);
+  const attrs = ` kind="picture"${a("source", input.source)}${a("signal", input.source === "signal" ? input.signal : undefined)}`
+    + `${a("channel", channel)}${a("feather", feather)}${a("opacity", opacity)}${a("invert", invert)}${a("fit", fit)}${printCropInsetAttrs(input)}`;
+  if (body.length === 0) return `${indent}<mask${attrs} />\n`;
+  return `${indent}<mask${attrs}>\n${body}${indent}</mask>\n`;
 }
 
 function printPictureProcess(value: NlePictureProcess, depth: number): string {
@@ -1459,6 +2190,7 @@ function printPictureProcess(value: NlePictureProcess, depth: number): string {
   for (const [name, asset] of Object.entries(value.assets ?? {})) {
     result += `${indent}  <asset-input${a("name", name)}${a("path", asset.path)} />\n`;
   }
+  result += printPictureInputs(value.pictureInputs, depth + 1);
   result += printOpenAnimations(value.animations, depth + 1);
   if (value.mask !== undefined) result += printEffectMask(value.mask, depth + 1);
   if (value.controlTime !== undefined) result += printProcessTime(value.controlTime, depth + 1);
@@ -1503,7 +2235,8 @@ function printAudioBusProcess(value: NleAudioBusProcess, depth: number): string 
 function printProcessTime(value: NleProcessControlTime, depth: number): string {
   if ("pieces" in value) return timeMapping(value, depth, "control-time", value.controlDuration);
   return `${"  ".repeat(depth)}<control-time${a("edge", value.edge)}${a("duration", exact(value.duration))}`
-    + `${a("control-duration", exact(value.controlDuration))} />\n`;
+    + `${a("control-duration", exact(value.controlDuration))}`
+    + `${a("posterize", value.posterize === undefined ? undefined : `${value.posterize.numerator}/${value.posterize.denominator}`)} />\n`;
 }
 
 function printAudioSend(value: NleAudioSend, depth: number): string {
@@ -1521,7 +2254,7 @@ function printPicturePresent(value: NlePicturePresentItem, depth: number): strin
   let result = `${indent}<present${a("id", value.id)}${a("name", value.name)}${a("source", value.source)}`
     + `${a("start", exact(value.start))}${a("duration", exact(value.duration))}${a("enabled", value.enabled)}`
     + `${a("opacity", opacity)}${a("blend-mode", blendMode)}>\n`;
-  if (value.source === "media" || value.source === "media-frame") {
+  if (value.source === "media") {
     if (value.reconstruction === undefined) {
       result += `${indent}  <media${a("path", value.asset.path)} />\n`;
     } else {
@@ -1538,6 +2271,7 @@ function printPicturePresent(value: NlePicturePresentItem, depth: number): strin
     for (const [name, asset] of Object.entries(value.assets ?? {})) {
       result += `${indent}    <asset-input${a("name", name)}${a("path", asset.path)} />\n`;
     }
+    result += printPictureInputs(value.pictureInputs, depth + 2);
     result += printOpenAnimations(value.animations, depth + 2);
     result += `${indent}  </component>\n`;
   } else {
@@ -1545,11 +2279,18 @@ function printPicturePresent(value: NlePicturePresentItem, depth: number): strin
   }
   result += timeMapping(value.sourceTime, depth + 1, "source-time", undefined,
     value.source === "composition" ? value.sourceWindow : undefined);
-  const crop = value.picture.crop;
-  if (crop !== undefined) {
-    result += `${indent}  <crop${a("left", crop.left)}${a("top", crop.top)}${a("right", crop.right)}${a("bottom", crop.bottom)} />\n`;
+  result += printFrame(value.picture.frame, depth + 1);
+  result += printTransform(value.picture.transform, depth + 1);
+  const motionBlur = value.picture.motionBlur;
+  if (motionBlur !== undefined) {
+    const shutterAngle = motionBlur.shutterAngle !== undefined && motionBlur.shutterAngle !== DEFAULT_NLE_MOTION_BLUR_SHUTTER_ANGLE
+      ? motionBlur.shutterAngle
+      : undefined;
+    const anchor = motionBlur.anchor !== undefined && motionBlur.anchor !== "centered"
+      ? motionBlur.anchor
+      : undefined;
+    result += `${indent}  <motion-blur${a("shutter-angle", shutterAngle)}${a("anchor", anchor)} />\n`;
   }
-  result += layout(value.picture.layout, depth + 1);
   result += printBuiltInAnimations(value.picture.animations, nlePictureAnimatedProperties, depth + 1);
   for (const proc of value.picture.processes ?? []) result += printPictureProcess(proc, depth + 1);
   return `${result}${indent}</present>\n`;
@@ -1557,27 +2298,150 @@ function printPicturePresent(value: NlePicturePresentItem, depth: number): strin
 
 function printAdjust(value: NleAdjustItem, depth: number): string {
   const indent = "  ".repeat(depth);
-  let result = `${indent}<adjust${a("id", value.id)}${a("name", value.name)}${a("package", value.operator.package)}`
-    + `${a("symbol", value.operator.symbol)}${a("start", exact(value.start))}${a("duration", exact(value.duration))}`
-    + `${a("enabled", value.enabled)}>\n`
-    + json(value.parameters, depth + 1);
-  for (const ref of value.parameterRefs ?? []) result += `${indent}  <parameter-ref${a("ref", ref)} />\n`;
-  for (const [name, asset] of Object.entries(value.assets ?? {})) {
-    result += `${indent}  <asset-input${a("name", name)}${a("path", asset.path)} />\n`;
+  const attrs = `${a("id", value.id)}${a("name", value.name)}${a("start", exact(value.start))}${a("duration", exact(value.duration))}`
+    + `${a("enabled", value.enabled)}${a("opacity", value.opacity === 1 ? undefined : value.opacity)}`
+    + `${a("blend-mode", value.blendMode === "normal" ? undefined : value.blendMode)}`;
+  const body = printBuiltInAnimations(value.animations, nleAdjustAnimatedProperties, depth + 1)
+    + (value.mask !== undefined ? printEffectMask(value.mask, depth + 1) : "")
+    + value.processes.map(proc => printPictureProcess(proc, depth + 1)).join("");
+  if (body.length === 0) return `${indent}<adjust${attrs} />\n`;
+  return `${indent}<adjust${attrs}>\n${body}${indent}</adjust>\n`;
+}
+
+function printPictureRigItem(value: NlePictureRigItem, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const {
+    x, y, z, scaleX, scaleY, scaleZ, rotationX, rotationY, rotationZ, anchorX, anchorY, parent,
+  } = normalizeNleRigTransform(value.transform);
+  const attrs = `${a("id", value.id)}${a("name", value.name)}${a("start", exact(value.start))}${a("duration", exact(value.duration))}`
+    + `${a("enabled", value.enabled)}${a("x", x)}${a("y", y)}${a("z", z)}`
+    + `${a("scale-x", scaleX)}${a("scale-y", scaleY)}${a("scale-z", scaleZ)}`
+    + `${a("rotation-x", rotationX)}${a("rotation-y", rotationY)}${a("rotation-z", rotationZ)}`
+    + `${a("anchor-x", anchorX)}${a("anchor-y", anchorY)}${a("parent", parent)}`;
+  const body = printBuiltInAnimations(value.animations, nleRigAnimatedProperties, depth + 1);
+  if (body.length === 0) return `${indent}<xform${attrs} />\n`;
+  return `${indent}<xform${attrs}>\n${body}${indent}</xform>\n`;
+}
+
+function printPictureRigTrack(value: NlePictureRigTrack, depth: number): string {
+  const indent = "  ".repeat(depth);
+  if (value.items.length === 0) {
+    return `${indent}<rig${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)} />\n`;
   }
-  result += printOpenAnimations(value.animations, depth + 1);
-  if (value.mask !== undefined) result += printEffectMask(value.mask, depth + 1);
-  if (value.controlTime !== undefined) result += printProcessTime(value.controlTime, depth + 1);
-  return `${result}${indent}</adjust>\n`;
+  let result = `${indent}<rig${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}>\n`;
+  for (const item of value.items) result += printPictureRigItem(item, depth + 1);
+  return `${result}${indent}</rig>\n`;
+}
+
+function printPictureSignalTrack(value: NlePictureSignalTrack, depth: number): string {
+  const indent = "  ".repeat(depth);
+  if (value.items.length === 0) {
+    return `${indent}<signal${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)} />\n`;
+  }
+  let result = `${indent}<signal${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}>\n`;
+  for (const item of value.items) result += printPicturePresent(item, depth + 1);
+  return `${result}${indent}</signal>\n`;
 }
 
 function printPictureTrack(value: NlePictureTrack, depth: number): string {
   const indent = "  ".repeat(depth);
-  let result = `${indent}<track${a("id", value.id)}${a("name", value.name)}${a("role", value.role)}${a("enabled", value.enabled)}>\n`;
+  let result = `${indent}<track${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}>\n`;
   for (const item of value.items) {
     result += item.kind === "present" ? printPicturePresent(item, depth + 1) : printAdjust(item, depth + 1);
   }
   return `${result}${indent}</track>\n`;
+}
+
+function printStackTransform(value: NlePictureStackTransform | undefined, depth: number): string {
+  const normalized = normalizeNleStackTransform(value);
+  if (normalized === undefined) return "";
+  const indent = "  ".repeat(depth);
+  const {
+    x, y, z, scaleX, scaleY, scaleZ, rotationX, rotationY, rotationZ, anchorX, anchorY, perspective, parent,
+  } = normalized;
+  return `${indent}<transform${a("x", x)}${a("y", y)}${a("z", z)}`
+    + `${a("scale-x", scaleX)}${a("scale-y", scaleY)}${a("scale-z", scaleZ)}`
+    + `${a("rotation-x", rotationX)}${a("rotation-y", rotationY)}${a("rotation-z", rotationZ)}`
+    + `${a("anchor-x", anchorX)}${a("anchor-y", anchorY)}${a("perspective", perspective)}${a("parent", parent)} />\n`;
+}
+
+function printPictureStack(value: NlePictureStack, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const opacity = value.isolate && value.opacity !== undefined && value.opacity !== 1 ? value.opacity : undefined;
+  const blendMode = value.isolate && value.blendMode !== undefined && value.blendMode !== "normal" ? value.blendMode : undefined;
+  const attrs = `${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}${a("isolate", value.isolate)}`
+    + `${a("opacity", opacity)}${a("blend-mode", blendMode)}`;
+  let body = "";
+  if (value.transform !== undefined) body += printStackTransform(value.transform, depth + 1);
+  if (value.isolate) {
+    if (value.clip !== undefined) {
+      body += `${indent}  <clip${a("x", value.clip.x)}${a("y", value.clip.y)}${a("width", value.clip.width)}${a("height", value.clip.height)} />\n`;
+    }
+    if (value.motionBlur !== undefined) {
+      const shutterAngle = value.motionBlur.shutterAngle !== undefined && value.motionBlur.shutterAngle !== DEFAULT_NLE_MOTION_BLUR_SHUTTER_ANGLE
+        ? value.motionBlur.shutterAngle : undefined;
+      const anchor = value.motionBlur.anchor !== undefined && value.motionBlur.anchor !== "centered"
+        ? value.motionBlur.anchor : undefined;
+      body += `${indent}  <motion-blur${a("shutter-angle", shutterAngle)}${a("anchor", anchor)} />\n`;
+    }
+    body += printBuiltInAnimations(value.animations, nleStackAnimatedProperties, depth + 1);
+    if (value.mask !== undefined) body += printEffectMask(value.mask, depth + 1);
+    for (const proc of value.processes ?? []) body += printPictureProcess(proc, depth + 1);
+  } else {
+    body += printBuiltInAnimations(value.animations, nleRigAnimatedProperties, depth + 1);
+  }
+  for (const child of value.tracks) body += printPictureLayer(child, depth + 1);
+  if (body.length === 0) return `${indent}<stack${attrs} />\n`;
+  return `${indent}<stack${attrs}>\n${body}${indent}</stack>\n`;
+}
+
+function printPictureCameraItem(value: NlePictureCameraItem, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const c = normalizeNleCameraTransform(value.camera);
+  const attrs = `${a("id", value.id)}${a("name", value.name)}${a("start", exact(value.start))}${a("duration", exact(value.duration))}${a("enabled", value.enabled)}`
+    + `${a("x", c.x)}${a("y", c.y)}${a("z", c.z)}`
+    + `${a("target-x", c.targetX)}${a("target-y", c.targetY)}${a("target-z", c.targetZ)}`
+    + `${a("fov", c.fov)}${a("near", c.near)}${a("far", c.far)}${a("roll", c.roll)}`
+    + `${a("rotation-x", c.rotationX)}${a("rotation-y", c.rotationY)}${a("rotation-z", c.rotationZ)}${a("parent", c.parent)}`;
+  const body = printBuiltInAnimations(value.animations, nleCameraAnimatedProperties, depth + 1);
+  if (body.length === 0) return `${indent}<shot${attrs} />\n`;
+  return `${indent}<shot${attrs}>\n${body}${indent}</shot>\n`;
+}
+
+function printPictureCameraTrack(value: NlePictureCameraTrack, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const attrs = `${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}`;
+  if (value.items.length === 0) return `${indent}<camera${attrs} />\n`;
+  let result = `${indent}<camera${attrs}>\n`;
+  for (const item of value.items) result += printPictureCameraItem(item, depth + 1);
+  return `${result}${indent}</camera>\n`;
+}
+
+function printPictureSpace(value: NlePictureSpace, depth: number): string {
+  const indent = "  ".repeat(depth);
+  const opacity = value.opacity !== undefined && value.opacity !== 1 ? value.opacity : undefined;
+  const blendMode = value.blendMode !== undefined && value.blendMode !== "normal" ? value.blendMode : undefined;
+  const attrs = `${a("id", value.id)}${a("name", value.name)}${a("enabled", value.enabled)}${a("opacity", opacity)}${a("blend-mode", blendMode)}`;
+  let body = "";
+  if (value.camera !== undefined) body += printPictureCameraTrack(value.camera, depth + 1);
+  if (value.motionBlur !== undefined) {
+    const shutterAngle = value.motionBlur.shutterAngle !== undefined && value.motionBlur.shutterAngle !== DEFAULT_NLE_MOTION_BLUR_SHUTTER_ANGLE
+      ? value.motionBlur.shutterAngle : undefined;
+    const anchor = value.motionBlur.anchor !== undefined && value.motionBlur.anchor !== "centered"
+      ? value.motionBlur.anchor : undefined;
+    body += `${indent}  <motion-blur${a("shutter-angle", shutterAngle)}${a("anchor", anchor)} />\n`;
+  }
+  body += printBuiltInAnimations(value.animations, nleAdjustAnimatedProperties, depth + 1);
+  if (value.mask !== undefined) body += printEffectMask(value.mask, depth + 1);
+  for (const track of value.tracks) body += printPictureTrack(track, depth + 1);
+  if (body.length === 0) return `${indent}<space${attrs} />\n`;
+  return `${indent}<space${attrs}>\n${body}${indent}</space>\n`;
+}
+
+function printPictureLayer(value: NlePictureLayer, depth: number): string {
+  if (isNlePictureStack(value)) return printPictureStack(value, depth);
+  if (isNlePictureSpace(value)) return printPictureSpace(value, depth);
+  return printPictureTrack(value, depth);
 }
 
 function printPictureTransition(value: NlePictureTransition, depth: number): string {
@@ -1590,17 +2454,23 @@ function printPictureTransition(value: NlePictureTransition, depth: number): str
   for (const [name, asset] of Object.entries(value.assets ?? {})) {
     result += `${indent}  <asset-input${a("name", name)}${a("path", asset.path)} />\n`;
   }
+  result += printPictureInputs(value.pictureInputs, depth + 1);
   result += printOpenAnimations(value.animations, depth + 1);
   return `${result}${indent}</transition>\n`;
 }
 
 function printPictureDomain(value: NlePictureComposition, depth: number): string {
   const indent = "  ".repeat(depth);
-  if (value.tracks.length === 0 && value.transitions.length === 0) {
-    return `${indent}<picture${a("width", value.canvas.width)}${a("height", value.canvas.height)} />\n`;
+  const rigs = value.rigs ?? [];
+  const signals = value.signals ?? [];
+  const csAttr = value.colorSpace === "linear-srgb" ? a("color-space", value.colorSpace) : "";
+  if (rigs.length === 0 && signals.length === 0 && value.tracks.length === 0 && value.transitions.length === 0) {
+    return `${indent}<picture${a("width", value.canvas.width)}${a("height", value.canvas.height)}${csAttr} />\n`;
   }
-  let result = `${indent}<picture${a("width", value.canvas.width)}${a("height", value.canvas.height)}>\n`;
-  for (const valueTrack of value.tracks) result += printPictureTrack(valueTrack, depth + 1);
+  let result = `${indent}<picture${a("width", value.canvas.width)}${a("height", value.canvas.height)}${csAttr}>\n`;
+  for (const rigTrack of rigs) result += printPictureRigTrack(rigTrack, depth + 1);
+  for (const signalTrack of signals) result += printPictureSignalTrack(signalTrack, depth + 1);
+  for (const valueTrack of value.tracks) result += printPictureLayer(valueTrack, depth + 1);
   for (const entry of value.transitions) result += printPictureTransition(entry, depth + 1);
   return `${result}${indent}</picture>\n`;
 }
@@ -1675,6 +2545,7 @@ function printAudioDomain(value: NleAudioComposition, depth: number): string {
 function composition(value: NleComposition, depth: number): string {
   const indent = "  ".repeat(depth);
   let result = `${indent}<composition${a("id", value.id)}${a("name", value.name)}>\n`;
+  for (const val of value.values ?? []) result += printValueChannel(val, depth + 1);
   result += printPictureDomain(value.picture, depth + 1);
   result += printAudioDomain(value.audio, depth + 1);
   for (const group of value.groups) {

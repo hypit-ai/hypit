@@ -1,6 +1,5 @@
-import { htmlTextDecorationLines, type HtmlTextDecoration } from "@hypit/picture-program";
-import { assertNleTextFragment } from "@hypit/nle/delivery";
-import type { TextFineParameters, TextFinePathCommand, TextFinePlacement, TextFineSequence, TextFineSequenceState } from "./types.js";
+import { assertTextDocument } from "./text-tree.js";
+import { textDecorationLines, type TextDecoration, type TextFineParameters, type TextFinePathCommand, type TextFinePlacement, type TextFineSequence, type TextFineSequenceState } from "./types.js";
 
 export function textFineHasMotion(parameters: Pick<TextFineParameters, "placement" | "sequences">): boolean {
   return (parameters.sequences?.length ?? 0) > 0
@@ -315,7 +314,7 @@ export function assertTextFineParameters(value: unknown): asserts value is TextF
     record(decoration, decorationLabel);
     exactFields(decoration, ["line", "color", "thicknessPx",
       ...(decoration.offsetPx === undefined ? [] : ["offsetPx"]), ...(decoration.style === undefined ? [] : ["style"])], decorationLabel);
-    if (!htmlTextDecorationLines.includes(decoration.line as HtmlTextDecoration["line"])) {
+    if (!textDecorationLines.includes(decoration.line as TextDecoration["line"])) {
       throw new Error(`${decorationLabel}.line is invalid.`);
     }
     if (decoration.style !== undefined && !["solid", "double", "dotted", "dashed", "wavy"].some(style => decoration.style === style)) {
@@ -334,7 +333,7 @@ export function assertTextFineParameters(value: unknown): asserts value is TextF
       }
     }
   }
-  assertNleTextFragment({
+  assertTextDocument({
     id: "text-fine-validation",
     typography: value.typography as TextFineParameters["typography"],
     paints: value.paints as TextFineParameters["paints"],

@@ -1,13 +1,24 @@
 import { resolveNleItemTitle } from "./item-title.js";
 import { findNleComposition } from "../project.js";
 import type { NleEditingContext } from "./types.js";
-import { cropNlePictureSource, fitNlePictureContent } from "../picture.js";
-import { resolveNlePictureLayout } from "../project.js";
-import type { NleItem, NleProject } from "../types.js";
+import { isNlePointProjection3dTrack } from "../animated.js";
+import { cropNlePictureSource, fitNlePictureContent, normalizeNlePictureFrame, normalizeNlePictureTransform } from "../picture.js";
+import {
+  isNlePictureSpace,
+  isNlePictureStack,
+  type NleItem,
+  type NlePictureAnimations,
+  type NlePictureLayer,
+  type NlePicturePresentItem,
+  type NlePictureTrack,
+  type NleProject,
+  type NleStackAnimations,
+} from "../types.js";
 import type { NleSpatialEdit } from "../spatial-authoring.js";
-import { mergeNleTimelineItemObservations } from "./projection.js";
+import { mergeNleTimelineItemObservations, resolveEffectiveLockedTracks } from "./projection.js";
 import type {
   NleCanvasAffordancePolicy,
+  NleCanvasNonLocalReason,
   NleCanvasScene,
   NleCanvasSceneLayer,
   NleSpatialItemCapabilities,
@@ -15,13 +26,125 @@ import type {
 } from "./projection-types.js";
 
 export const allNleCanvasAffordances: NleCanvasAffordancePolicy = {
-  translateFrame: true,
-  resizeFrame: true,
-  rotateFrame: true,
+  translatePose: true,
+  resizePose: true,
+  rotatePose: true,
 };
 
 function source(item: NleItem): NleCanvasSceneLayer["source"] {
   return item.kind === "adjust" ? "adjust" : item.source;
+}
+
+type CanvasTrackContext = {
+  readonly track: NlePictureTrack;
+  readonly effectiveEnabled: boolean;
+  readonly inSpace: boolean;
+  readonly hasAncestorStackTransform: boolean;
+};
+
+function hasStackSpatialTransform(animations: NleStackAnimations | undefined): boolean {
+  if (animations === undefined) return false;
+  return Object.keys(animations).some(key => key !== "opacity");
+}
+
+function walkCanvasTracks(
+  layers: readonly NlePictureLayer[],
+  parentEnabled = true,
+  inSpace = false,
+  hasAncestorStackTransform = false,
+  out: CanvasTrackContext[] = [],
+): readonly CanvasTrackContext[] {
+  for (const layer of layers) {
+    if (isNlePictureStack(layer)) {
+      const nextStackTransform = hasAncestorStackTransform
+        || layer.transform !== undefined
+        || hasStackSpatialTransform(layer.animations);
+      walkCanvasTracks(layer.tracks, parentEnabled && layer.enabled, inSpace, nextStackTransform, out);
+    } else if (isNlePictureSpace(layer)) {
+      walkCanvasTracks(layer.tracks, parentEnabled && layer.enabled, true, hasAncestorStackTransform, out);
+    } else {
+      out.push({
+        track: layer,
+        effectiveEnabled: parentEnabled && layer.enabled,
+        inSpace,
+        hasAncestorStackTransform,
+      });
+    }
+  }
+  return out;
+}
+
+const CANVAS_SPATIAL_ANIM_KEYS = [
+  "position", "x", "y", "z",
+  "size", "width", "height",
+  "scale", "scaleX", "scaleY",
+  "anchor", "anchorX", "anchorY",
+  "rotationX", "rotationY", "rotationZ", "perspective",
+] as const;
+
+function extractSpatialAnimations(animations: NlePictureAnimations | undefined): NlePictureAnimations | undefined {
+  if (animations === undefined) return undefined;
+  const out: Record<string, unknown> = {};
+  let count = 0;
+  for (const key of CANVAS_SPATIAL_ANIM_KEYS) {
+    const track = animations[key];
+    if (track !== undefined) {
+      out[key] = structuredClone(track);
+      count += 1;
+    }
+  }
+  return count > 0 ? (out as NlePictureAnimations) : undefined;
+}
+
+function resolveSpatialOverlayState(
+  item: NlePicturePresentItem,
+  trackCtx: Pick<CanvasTrackContext, "inSpace" | "hasAncestorStackTransform">,
+): {
+  readonly nonLocalReason: NleCanvasNonLocalReason | undefined;
+  readonly spatialAnimations: NlePictureAnimations | undefined;
+  readonly canTranslate: boolean;
+  readonly canResize: boolean;
+  readonly canRotate: boolean;
+} {
+  const anims = item.picture.animations;
+  const spatialAnimations = extractSpatialAnimations(anims);
+  const hasProjectSpace = spatialAnimations !== undefined
+    && Object.values(spatialAnimations).some(track => track !== undefined && isNlePointProjection3dTrack(track));
+  const nonLocalReason: NleCanvasNonLocalReason | undefined = trackCtx.inSpace
+    ? "space"
+    : item.picture.transform?.parent !== undefined
+      ? "parent-rig"
+      : trackCtx.hasAncestorStackTransform
+        ? "stack-transform"
+        : hasProjectSpace
+          ? "project-space"
+          : undefined;
+  if (nonLocalReason !== undefined) {
+    return {
+      nonLocalReason,
+      spatialAnimations: undefined,
+      canTranslate: false,
+      canResize: false,
+      canRotate: false,
+    };
+  }
+  const positionAnimated = anims?.position !== undefined || anims?.x !== undefined || anims?.y !== undefined;
+  const sizeAnimated = anims?.size !== undefined || anims?.width !== undefined || anims?.height !== undefined
+    || anims?.scale !== undefined || anims?.scaleX !== undefined || anims?.scaleY !== undefined
+    || anims?.anchor !== undefined || anims?.anchorX !== undefined || anims?.anchorY !== undefined;
+  const rotateAnimated = anims?.rotationZ !== undefined || anims?.position?.autoOrient === true;
+  const is25dAnimated = anims?.z !== undefined || anims?.rotationX !== undefined || anims?.rotationY !== undefined;
+  return {
+    nonLocalReason: undefined,
+    spatialAnimations,
+    canTranslate: !positionAnimated,
+    canResize: !positionAnimated && !sizeAnimated && !is25dAnimated,
+    canRotate: !rotateAnimated && !is25dAnimated,
+  };
+}
+
+function exactSeconds(value: { readonly ticks: string; readonly timeBase: { readonly numerator: number; readonly denominator: number } }): number {
+  return Number(BigInt(value.ticks)) * value.timeBase.numerator / value.timeBase.denominator;
 }
 
 export function resolveNleSpatialItemCapabilities(
@@ -29,18 +152,27 @@ export function resolveNleSpatialItemCapabilities(
   editing: NleEditingContext,
 ): readonly NleSpatialItemCapabilities[] {
   const composition = findNleComposition(project, editing.activeComposition);
-  return composition.picture.tracks.flatMap((track) => track.items.flatMap((item) => {
+  const { effective: locked } = resolveEffectiveLockedTracks(composition, editing.lockedTracks);
+  const mainTracks = walkCanvasTracks(composition.picture.tracks);
+  const signalTracks: readonly CanvasTrackContext[] = (composition.picture.signals ?? []).map(signal => ({
+    track: { kind: "picture", id: signal.id, ...(signal.name === undefined ? {} : { name: signal.name }), enabled: signal.enabled, items: signal.items },
+    effectiveEnabled: signal.enabled,
+    inSpace: false,
+    hasAncestorStackTransform: false,
+  }));
+  return [...mainTracks, ...signalTracks].flatMap((trackCtx) => trackCtx.track.items.flatMap((item) => {
     if (item.kind !== "present") return [];
-    const writable = !editing.lockedTracks.has(track.id);
+    const writable = !locked.has(trackCtx.track.id);
+    const state = resolveSpatialOverlayState(item, trackCtx);
     return [{
       item: item.id,
-      replaceLayout: writable,
-      translateFrame: writable,
-      resizeFrame: writable,
-      rotateFrame: writable,
+      editFrame: writable,
+      editTransform: writable,
+      translatePose: writable && state.canTranslate,
+      resizePose: writable && state.canResize,
+      rotatePose: writable && state.canRotate,
       setFit: writable,
       setFocus: writable,
-      setCrop: writable,
     }];
   }));
 }
@@ -53,9 +185,11 @@ export function assertNleSpatialEditAllowed(
   const capability = capabilities.find((candidate) => candidate.item === item);
   if (capability === undefined) throw new Error(`NLE Item ${item} has no spatial authoring capability.`);
   const field = {
-    "layout.replace": "replaceLayout", "layout.update": "replaceLayout", "frame.transform": "replaceLayout",
-    "frame.translate": "translateFrame", "frame.resize": "resizeFrame",
-    "frame.rotate": "rotateFrame", "fit.set": "setFit", "focus.set": "setFocus", "crop.set": "setCrop",
+    "frame.replace": "editFrame", "frame.update": "editFrame",
+    "transform.replace": "editTransform", "transform.update": "editTransform",
+    "pose.transform": "editTransform",
+    "pose.translate": "translatePose", "pose.resize": "resizePose",
+    "pose.rotate": "rotatePose", "fit.set": "setFit", "focus.set": "setFocus",
   } as const;
   const allowed = capability[field[edit.kind]];
   if (!allowed) throw new Error(`NLE Item ${item} does not allow spatial edit ${edit.kind}.`);
@@ -67,11 +201,13 @@ export function projectNleCanvas(
   editing: NleEditingContext,
   observations: readonly NleTimelineItemObservation[] = [],
   capabilities: readonly NleSpatialItemCapabilities[] = [],
-  policy: NleCanvasAffordancePolicy = { translateFrame: false, resizeFrame: false, rotateFrame: false },
+  policy: NleCanvasAffordancePolicy = { translatePose: false, resizePose: false, rotatePose: false },
 ): NleCanvasScene {
   const composition = findNleComposition(project, editing.activeComposition);
+  const pictureTracks = walkCanvasTracks(composition.picture.tracks);
   const itemIds = new Set([
-    ...composition.picture.tracks.flatMap((track) => track.items.map((item) => item.id)),
+    ...pictureTracks.flatMap(({ track }) => track.items.map((item) => item.id)),
+    ...(composition.picture.signals ?? []).flatMap((signal) => signal.items.map((item) => item.id)),
     ...composition.audio.tracks.flatMap((track) => track.items.map((item) => item.id)),
   ]);
   const byItem = new Map<string, NleTimelineItemObservation>();
@@ -96,17 +232,18 @@ export function projectNleCanvas(
     byCapability.set(capability.item, capability);
   }
   const layers: NleCanvasSceneLayer[] = [];
-  for (const track of composition.picture.tracks) {
+  for (const trackCtx of pictureTracks) {
+    const { track, effectiveEnabled } = trackCtx;
     for (const item of track.items) {
       const observation = byItem.get(item.id);
       const common = {
         id: item.id,
         track: track.id,
         title: resolveNleItemTitle(project, item, observation?.title),
-        role: item.kind,
+        kind: item.kind,
         source: source(item),
         enabled: item.enabled,
-        trackEnabled: track.enabled,
+        trackEnabled: effectiveEnabled,
       } as const;
       if (item.kind === "adjust") {
         layers.push({
@@ -115,24 +252,35 @@ export function projectNleCanvas(
         });
         continue;
       }
-      const layout = resolveNlePictureLayout(item.picture.layout);
-      const crop = item.picture.crop;
+      const frame = normalizeNlePictureFrame(item.picture.frame);
+      const transform = normalizeNlePictureTransform(item.picture.transform);
       const extent = observation?.picture?.sourceExtent;
       const capability = byCapability.get(item.id);
+      const overlay = resolveSpatialOverlayState(item, trackCtx);
       layers.push({
         ...common,
-        layout,
-        ...(crop === undefined ? {} : { crop }),
-        ...(extent === undefined ? {} : { content: fitNlePictureContent(layout, cropNlePictureSource({ x: 0, y: 0, ...extent }, crop)) }),
+        frame,
+        ...(transform === undefined ? {} : { transform }),
+        ...(extent === undefined ? {} : { content: fitNlePictureContent(frame, cropNlePictureSource({ x: 0, y: 0, ...extent }, frame)) }),
+        ...(overlay.nonLocalReason === undefined
+          ? {}
+          : { overlayMode: "non-local" as const, nonLocalReason: overlay.nonLocalReason }),
+        ...(overlay.spatialAnimations === undefined
+          ? {}
+          : {
+              startSeconds: exactSeconds(item.start),
+              durationSeconds: exactSeconds(item.duration),
+              spatialAnimations: overlay.spatialAnimations,
+            }),
         affordances: {
           select: true,
-          translate: capability?.translateFrame === true && policy.translateFrame,
-          rotate: capability?.rotateFrame === true && policy.rotateFrame,
-          resize: capability?.resizeFrame === true && policy.resizeFrame ? {
+          translate: overlay.nonLocalReason === undefined && overlay.canTranslate && capability?.translatePose === true && policy.translatePose,
+          rotate: overlay.nonLocalReason === undefined && overlay.canRotate && capability?.rotatePose === true && policy.rotatePose,
+          resize: overlay.nonLocalReason === undefined && overlay.canResize && capability?.resizePose === true && policy.resizePose ? {
             handles: ["n", "e", "s", "w", "nw", "ne", "se", "sw"],
             minimumWidth: 1,
             minimumHeight: 1,
-            aspectRatio: layout.width / layout.height,
+            aspectRatio: frame.width / frame.height,
           } : false,
         },
       });
@@ -142,5 +290,8 @@ export function projectNleCanvas(
     composition: composition.id,
     canvas: structuredClone(composition.picture.canvas),
     layers,
+    ...(composition.values !== undefined && composition.values.length > 0
+      ? { values: structuredClone(composition.values) }
+      : {}),
   };
 }

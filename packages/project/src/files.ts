@@ -9,6 +9,8 @@ export type ProjectFile = {
 export interface ProjectFiles {
   resolve(path: string): ProjectFile;
   read(path: string, maximumBytes?: number): ProjectFile & { readonly bytes: Uint8Array };
+  /** Deterministic opaque version fingerprint for any Host-resolved resource address, or undefined if missing. */
+  resourceVersion(address: string): string | undefined;
 }
 
 /** Records the files actually read or resolved during one preparation. */
@@ -48,6 +50,10 @@ export class ProjectFileReads implements ProjectFiles {
     const file = this.files.read(path, maximumBytes);
     this.#record(path, file);
     return file;
+  }
+
+  resourceVersion(address: string): string | undefined {
+    return this.files.resourceVersion(address);
   }
 
   isCurrent(): boolean {

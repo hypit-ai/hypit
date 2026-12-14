@@ -1,3 +1,4 @@
+import type { HtmlPicturePointProjection3d } from "@hypit/picture-program";
 import {
   addExactTemporalValues,
   assertExactTemporalValue,
@@ -75,56 +76,129 @@ export type NleSpatialKeyframe<V extends NleAnimatedVec2 | NleAnimatedVec3> =
   | NleSpatialAnchorKeyframe<V>
   | NleSpatialRovingKeyframe<V>;
 
-export type NleNumberAnimatedTrack = {
+export const nleValueComponents = ["x", "y", "z"] as const;
+export type NleValueComponent = typeof nleValueComponents[number];
+
+export function nleValueComponentIndex(component: NleValueComponent): 0 | 1 | 2 {
+  return component === "x" ? 0 : component === "y" ? 1 : 2;
+}
+
+export type NleNumberKeyframeTrack = {
   readonly type?: "number";
   readonly loop?: NleAnimationLoop;
   readonly keyframes: readonly NleKeyframe<number>[];
 };
 
-export type NleVec2AnimatedTrack = {
+export type NleVec2KeyframeTrack = {
   readonly type: "vec2";
   readonly loop?: NleAnimationLoop;
   readonly keyframes: readonly NleSpatialKeyframe<NleAnimatedVec2>[];
 };
 
-export type NleVec3AnimatedTrack = {
+export type NleVec3KeyframeTrack = {
   readonly type: "vec3";
   readonly loop?: NleAnimationLoop;
   readonly keyframes: readonly NleSpatialKeyframe<NleAnimatedVec3>[];
 };
 
-export type NleColorAnimatedTrack = {
+export type NleColorKeyframeTrack = {
   readonly type: "color";
   readonly loop?: NleDiscreteAnimationLoop;
   readonly keyframes: readonly NleKeyframe<string>[];
 };
 
-export type NleBooleanAnimatedTrack = {
+export type NleBooleanKeyframeTrack = {
   readonly type: "boolean";
   readonly loop?: NleDiscreteAnimationLoop;
   readonly keyframes: readonly NleKeyframe<boolean>[];
 };
 
-export type NleStringAnimatedTrack = {
+export type NleStringKeyframeTrack = {
   readonly type: "string";
   readonly loop?: NleDiscreteAnimationLoop;
   readonly keyframes: readonly NleKeyframe<string>[];
 };
 
-export type NlePathAnimatedTrack = {
+export type NlePathKeyframeTrack = {
   readonly type: "path";
   readonly loop?: NleDiscreteAnimationLoop;
   readonly keyframes: readonly NleKeyframe<NleAnimatedPath>[];
 };
 
+export type NleKeyframeAnimatedTrack =
+  | NleNumberKeyframeTrack
+  | NleVec2KeyframeTrack
+  | NleVec3KeyframeTrack
+  | NleColorKeyframeTrack
+  | NleBooleanKeyframeTrack
+  | NleStringKeyframeTrack
+  | NlePathKeyframeTrack;
+
+type NleAffineRemapValue<T extends NleAnimatedValueType> =
+  T extends "number" ? number
+    : T extends "vec2" ? number | NleAnimatedVec2
+    : T extends "vec3" ? number | NleAnimatedVec3
+    : number | NleAnimatedVec2 | NleAnimatedVec3;
+
+/** Reference to a Composition-level `<val>` channel on the Composition clock, with optional component extraction & affine remap. */
+export type NleValueChannelRefTrack<T extends NleAnimatedValueType = NleAnimatedValueType> = {
+  readonly ref: string;
+  readonly type?: T;
+  readonly component?: NleValueComponent;
+  readonly scale?: NleAffineRemapValue<T>;
+  readonly offset?: NleAffineRemapValue<T>;
+  readonly min?: number;
+  readonly max?: number;
+};
+
+/** Deterministic 3D->2D point projection from a `<space>` surface item or `<rig>` onto the Composition canvas. */
+export type NlePointProjection3dTrack<T extends "vec2" | "number" = "vec2" | "number"> = {
+  readonly projectSpace: string;
+  readonly projectTarget?: string;
+  readonly projectRig?: string;
+  readonly projectPoint?: NleAnimatedVec3;
+  readonly type?: T;
+  readonly component?: "x" | "y";
+  readonly scale?: T extends "number" ? number : number | NleAnimatedVec2;
+  readonly offset?: T extends "number" ? number : number | NleAnimatedVec2;
+  readonly min?: number;
+  readonly max?: number;
+};
+
+export type NleNumberAnimatedTrack =
+  | NleNumberKeyframeTrack
+  | NleValueChannelRefTrack<"number">
+  | NlePointProjection3dTrack<"number">;
+
+export type NleVec2AnimatedTrack =
+  | NleVec2KeyframeTrack
+  | NleValueChannelRefTrack<"vec2">
+  | NlePointProjection3dTrack<"vec2">;
+
+export type NleVec3AnimatedTrack =
+  | NleVec3KeyframeTrack
+  | NleValueChannelRefTrack<"vec3">;
+
+export type NleColorAnimatedTrack =
+  | NleColorKeyframeTrack
+  | NleValueChannelRefTrack<"color">;
+
+export type NleBooleanAnimatedTrack =
+  | NleBooleanKeyframeTrack
+  | NleValueChannelRefTrack<"boolean">;
+
+export type NleStringAnimatedTrack =
+  | NleStringKeyframeTrack
+  | NleValueChannelRefTrack<"string">;
+
+export type NlePathAnimatedTrack =
+  | NlePathKeyframeTrack
+  | NleValueChannelRefTrack<"path">;
+
 export type NleAnimatedTrack =
-  | NleNumberAnimatedTrack
-  | NleVec2AnimatedTrack
-  | NleVec3AnimatedTrack
-  | NleColorAnimatedTrack
-  | NleBooleanAnimatedTrack
-  | NleStringAnimatedTrack
-  | NlePathAnimatedTrack;
+  | NleKeyframeAnimatedTrack
+  | NleValueChannelRefTrack
+  | NlePointProjection3dTrack;
 
 export type NleAnimationMap = Readonly<Record<string, NleAnimatedTrack>>;
 
@@ -134,13 +208,22 @@ export type NleAnimatedBounds = {
   readonly min?: number;
   readonly max?: number;
   readonly exclusiveMin?: number;
+  readonly exclusiveMax?: number;
 };
 
 export type NleAnimatedTrackAssertOptions = {
-  readonly expectedType?: NleAnimatedValueType;
+  readonly expectedType?: NleAnimatedValueType | readonly NleAnimatedValueType[];
   readonly allowEndEdge?: boolean;
   readonly allowAutoOrient?: boolean;
+  readonly allowRef?: boolean;
+  readonly allowProject3d?: boolean;
   readonly bounds?: NleAnimatedBounds;
+};
+
+export type NleAnimationCompileContext = {
+  readonly resolveVal?: (id: string) => NleKeyframeAnimatedTrack | undefined;
+  readonly resolveProject3d?: (track: NlePointProjection3dTrack) => HtmlPicturePointProjection3d;
+  readonly compDuration?: ExactTemporalValue;
 };
 
 const easingPresets: Readonly<Record<Exclude<NleEasingName, "linear" | "hold">, readonly [number, number, number, number]>> = {
@@ -157,13 +240,34 @@ function exactSeconds(value: ExactTemporalValue): number {
   return Number(BigInt(value.ticks)) * value.timeBase.numerator / value.timeBase.denominator;
 }
 
+export function isNleKeyframeAnimatedTrack(value: unknown): value is NleKeyframeAnimatedTrack {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    && Array.isArray((value as { keyframes?: unknown }).keyframes);
+}
+
+export function isNleValueChannelRefTrack(value: unknown): value is NleValueChannelRefTrack {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    && typeof (value as { ref?: unknown }).ref === "string";
+}
+
+export function isNlePointProjection3dTrack(value: unknown): value is NlePointProjection3dTrack {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    && typeof (value as { projectSpace?: unknown }).projectSpace === "string";
+}
+
 export function nleAnimatedTrackType(track: NleAnimatedTrack): NleAnimatedValueType {
+  if (isNlePointProjection3dTrack(track)) {
+    return track.component !== undefined ? "number" : "vec2";
+  }
+  if (isNleValueChannelRefTrack(track)) {
+    if (track.component !== undefined) return "number";
+    return track.type ?? "number";
+  }
   return track.type ?? "number";
 }
 
 export function isNleAnimatedTrack(value: unknown): value is NleAnimatedTrack {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    && Array.isArray((value as { keyframes?: unknown }).keyframes);
+  return isNleKeyframeAnimatedTrack(value) || isNleValueChannelRefTrack(value) || isNlePointProjection3dTrack(value);
 }
 
 export function assertNleAnimatedPropertyPath(path: unknown, label: string): asserts path is string {
@@ -227,6 +331,9 @@ function assertNumericBounds(value: number, label: string, bounds?: NleAnimatedB
   }
   if (bounds?.max !== undefined && value > bounds.max) {
     throw new Error(`${label} must be at most ${bounds.max}.`);
+  }
+  if (bounds?.exclusiveMax !== undefined && value >= bounds.exclusiveMax) {
+    throw new Error(`${label} must be less than ${bounds.exclusiveMax}.`);
   }
 }
 
@@ -482,6 +589,21 @@ export function isNleSpatialRovingKeyframe<V extends NleAnimatedVec2 | NleAnimat
   return kf.roving === true;
 }
 
+function assertScaleOrOffset(value: unknown, label: string, maxDims: 1 | 2 | 3 = 3): void {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error(`${label} must be a finite number.`);
+    return;
+  }
+  if (Array.isArray(value) && (value.length === 2 || (maxDims === 3 && value.length === 3))
+    && value.every(entry => typeof entry === "number" && Number.isFinite(entry))) {
+    if (maxDims === 1) throw new Error(`${label} must be a finite number.`);
+    return;
+  }
+  throw new Error(maxDims === 1
+    ? `${label} must be a finite number.`
+    : `${label} must be a finite number or vector tuple.`);
+}
+
 export function assertNleAnimatedTrack(
   value: unknown,
   label: string,
@@ -489,7 +611,8 @@ export function assertNleAnimatedTrack(
 ): asserts value is NleAnimatedTrack {
   const options: NleAnimatedTrackAssertOptions = boundsOrOptions === undefined
     ? {}
-    : ("expectedType" in boundsOrOptions || "allowEndEdge" in boundsOrOptions || "allowAutoOrient" in boundsOrOptions || "bounds" in boundsOrOptions)
+    : ("expectedType" in boundsOrOptions || "allowEndEdge" in boundsOrOptions || "allowAutoOrient" in boundsOrOptions
+        || "allowRef" in boundsOrOptions || "allowProject3d" in boundsOrOptions || "bounds" in boundsOrOptions)
       ? boundsOrOptions as NleAnimatedTrackAssertOptions
       : { bounds: boundsOrOptions as NleAnimatedBounds };
 
@@ -497,6 +620,151 @@ export function assertNleAnimatedTrack(
     throw new Error(`${label} must be an object.`);
   }
   const candidate = value as Record<string, unknown>;
+  const hasRef = candidate.ref !== undefined;
+  const hasProject = candidate.projectSpace !== undefined || candidate.projectTarget !== undefined || candidate.projectRig !== undefined || candidate.projectPoint !== undefined;
+  const hasKeyframes = candidate.keyframes !== undefined;
+  const formCount = Number(hasRef) + Number(hasProject) + Number(hasKeyframes);
+  if (formCount > 1) {
+    throw new Error(`${label} must specify exactly one of keyframes, ref, or projectSpace.`);
+  }
+
+  if (hasRef) {
+    if (options.allowRef === false) {
+      throw new Error(`${label} cannot reference a <val> channel here.`);
+    }
+    for (const key of Object.keys(candidate)) {
+      if (key !== "ref" && key !== "type" && key !== "component" && key !== "scale"
+        && key !== "offset" && key !== "min" && key !== "max" && key !== "autoOrient") {
+        throw new Error(`${label} contains unknown property ${key}.`);
+      }
+    }
+    if (typeof candidate.ref !== "string" || candidate.ref.trim().length === 0 || candidate.ref.length > 128) {
+      throw new Error(`${label}.ref must be a non-empty <val> channel ID.`);
+    }
+    let explicitType: NleAnimatedValueType | undefined;
+    if (candidate.type !== undefined) {
+      if (typeof candidate.type !== "string" || !nleAnimatedValueTypes.some(entry => entry === candidate.type)) {
+        throw new Error(`${label}.type is invalid.`);
+      }
+      explicitType = candidate.type as NleAnimatedValueType;
+    }
+    if (candidate.component !== undefined) {
+      if (candidate.component !== "x" && candidate.component !== "y" && candidate.component !== "z") {
+        throw new Error(`${label}.component must be "x", "y", or "z".`);
+      }
+      if (explicitType !== undefined && explicitType !== "number") {
+        throw new Error(`${label}.type must be "number" when component is specified.`);
+      }
+      explicitType = "number";
+    }
+    if (explicitType !== undefined && options.expectedType !== undefined) {
+      const allowed = Array.isArray(options.expectedType) ? options.expectedType : [options.expectedType];
+      if (!allowed.includes(explicitType)) {
+        throw new Error(`${label}.type must be ${allowed.join(" or ")}.`);
+      }
+    }
+    const isNonNumeric = explicitType === "color" || explicitType === "boolean" || explicitType === "string" || explicitType === "path";
+    if (candidate.scale !== undefined) {
+      if (isNonNumeric) throw new Error(`${label}.scale is only supported on numeric/vector tracks.`);
+      assertScaleOrOffset(candidate.scale, `${label}.scale`, explicitType === "number" ? 1 : explicitType === "vec2" ? 2 : 3);
+    }
+    if (candidate.offset !== undefined) {
+      if (isNonNumeric) throw new Error(`${label}.offset is only supported on numeric/vector tracks.`);
+      assertScaleOrOffset(candidate.offset, `${label}.offset`, explicitType === "number" ? 1 : explicitType === "vec2" ? 2 : 3);
+    }
+    if (candidate.min !== undefined) {
+      if (isNonNumeric) throw new Error(`${label}.min is only supported on numeric/vector tracks.`);
+      if (typeof candidate.min !== "number" || !Number.isFinite(candidate.min)) {
+        throw new Error(`${label}.min must be a finite number.`);
+      }
+    }
+    if (candidate.max !== undefined) {
+      if (isNonNumeric) throw new Error(`${label}.max is only supported on numeric/vector tracks.`);
+      if (typeof candidate.max !== "number" || !Number.isFinite(candidate.max)) {
+        throw new Error(`${label}.max must be a finite number.`);
+      }
+    }
+    if (typeof candidate.min === "number" && typeof candidate.max === "number" && candidate.min > candidate.max) {
+      throw new Error(`${label}.min cannot exceed max.`);
+    }
+    if (candidate.autoOrient !== undefined) {
+      if (!options.allowAutoOrient || (explicitType !== undefined && explicitType !== "vec2" && explicitType !== "vec3")) {
+        throw new Error(`${label}.autoOrient is only supported on position (vec2 or vec3) tracks.`);
+      }
+      if (typeof candidate.autoOrient !== "boolean") {
+        throw new Error(`${label}.autoOrient must be a boolean.`);
+      }
+    }
+    return;
+  }
+
+  if (hasProject) {
+    if (options.allowProject3d === false) {
+      throw new Error(`${label} cannot use 3D point projection here.`);
+    }
+    for (const key of Object.keys(candidate)) {
+      if (key !== "projectSpace" && key !== "projectTarget" && key !== "projectRig" && key !== "projectPoint"
+        && key !== "type" && key !== "component" && key !== "scale" && key !== "offset"
+        && key !== "min" && key !== "max" && key !== "autoOrient") {
+        throw new Error(`${label} contains unknown property ${key}.`);
+      }
+    }
+    if (typeof candidate.projectSpace !== "string" || candidate.projectSpace.trim().length === 0 || candidate.projectSpace.length > 128) {
+      throw new Error(`${label}.projectSpace must be a non-empty <space> ID.`);
+    }
+    const hasTarget = candidate.projectTarget !== undefined;
+    const hasRig = candidate.projectRig !== undefined;
+    if (hasTarget === hasRig) {
+      throw new Error(`${label} must specify exactly one of projectTarget or projectRig.`);
+    }
+    if (hasTarget && (typeof candidate.projectTarget !== "string" || candidate.projectTarget.trim().length === 0 || candidate.projectTarget.length > 128)) {
+      throw new Error(`${label}.projectTarget must be a non-empty item ID.`);
+    }
+    if (hasRig && (typeof candidate.projectRig !== "string" || candidate.projectRig.trim().length === 0 || candidate.projectRig.length > 128)) {
+      throw new Error(`${label}.projectRig must be a non-empty rig ID.`);
+    }
+    if (candidate.projectPoint !== undefined) {
+      assertKeyframeValue(candidate.projectPoint, "vec3", `${label}.projectPoint`);
+    }
+    if (candidate.component !== undefined && candidate.component !== "x" && candidate.component !== "y") {
+      throw new Error(`${label}.component on a 3D projection must be "x" or "y".`);
+    }
+    const inferredType: "number" | "vec2" = candidate.component !== undefined ? "number" : "vec2";
+    if (candidate.type !== undefined && candidate.type !== inferredType) {
+      throw new Error(`${label}.type must be "${inferredType}".`);
+    }
+    if (options.expectedType !== undefined) {
+      const allowed = Array.isArray(options.expectedType) ? options.expectedType : [options.expectedType];
+      if (!allowed.includes(inferredType)) {
+        throw new Error(`${label}.type must be ${allowed.join(" or ")}.`);
+      }
+    }
+    if (candidate.scale !== undefined) {
+      assertScaleOrOffset(candidate.scale, `${label}.scale`, inferredType === "number" ? 1 : 2);
+    }
+    if (candidate.offset !== undefined) {
+      assertScaleOrOffset(candidate.offset, `${label}.offset`, inferredType === "number" ? 1 : 2);
+    }
+    if (candidate.min !== undefined && (typeof candidate.min !== "number" || !Number.isFinite(candidate.min))) {
+      throw new Error(`${label}.min must be a finite number.`);
+    }
+    if (candidate.max !== undefined && (typeof candidate.max !== "number" || !Number.isFinite(candidate.max))) {
+      throw new Error(`${label}.max must be a finite number.`);
+    }
+    if (typeof candidate.min === "number" && typeof candidate.max === "number" && candidate.min > candidate.max) {
+      throw new Error(`${label}.min cannot exceed max.`);
+    }
+    if (candidate.autoOrient !== undefined) {
+      if (!options.allowAutoOrient || inferredType !== "vec2") {
+        throw new Error(`${label}.autoOrient is only supported on position (vec2) projection tracks.`);
+      }
+      if (typeof candidate.autoOrient !== "boolean") {
+        throw new Error(`${label}.autoOrient must be a boolean.`);
+      }
+    }
+    return;
+  }
+
   for (const key of Object.keys(candidate)) {
     if (key !== "type" && key !== "loop" && key !== "keyframes" && key !== "autoOrient") {
       throw new Error(`${label} contains unknown property ${key}.`);
@@ -510,12 +778,15 @@ export function assertNleAnimatedTrack(
     }
     type = rawType as NleAnimatedValueType;
   }
-  if (options.expectedType !== undefined && type !== options.expectedType) {
-    throw new Error(`${label}.type must be ${options.expectedType}.`);
+  if (options.expectedType !== undefined) {
+    const allowed = Array.isArray(options.expectedType) ? options.expectedType : [options.expectedType];
+    if (!allowed.includes(type)) {
+      throw new Error(`${label}.type must be ${allowed.join(" or ")}.`);
+    }
   }
   if (candidate.autoOrient !== undefined) {
-    if (!options.allowAutoOrient || type !== "vec2") {
-      throw new Error(`${label}.autoOrient is only supported on Picture position (vec2) tracks.`);
+    if (!options.allowAutoOrient || (type !== "vec2" && type !== "vec3")) {
+      throw new Error(`${label}.autoOrient is only supported on position (vec2 or vec3) tracks.`);
     }
     if (typeof candidate.autoOrient !== "boolean") {
       throw new Error(`${label}.autoOrient must be a boolean.`);
@@ -626,7 +897,7 @@ export function assertNleAnimatedTrack(
 export function assertNleAnimationMap(
   value: unknown,
   label: string,
-  options: { readonly allowEndEdge?: boolean } = {},
+  options: { readonly allowEndEdge?: boolean; readonly allowRef?: boolean; readonly allowProject3d?: boolean } = {},
 ): asserts value is NleAnimationMap {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error(`${label} must be an object.`);
@@ -639,6 +910,8 @@ export function assertNleAnimationMap(
     keys.push(property);
     assertNleAnimatedTrack(track, `${label}.${property}`, {
       ...(options.allowEndEdge === undefined ? {} : { allowEndEdge: options.allowEndEdge }),
+      ...(options.allowRef === undefined ? {} : { allowRef: options.allowRef }),
+      ...(options.allowProject3d === undefined ? {} : { allowProject3d: options.allowProject3d }),
     });
   }
   keys.sort();
@@ -837,7 +1110,15 @@ export type CompiledNleAnimatedKeyframe<V extends NleAnimatedValue = NleAnimated
 export type CompiledNleAnimatedTrack<V extends NleAnimatedValue = NleAnimatedValue> = {
   readonly type: NleAnimatedValueType;
   readonly loop?: NleAnimationLoop;
+  readonly control?: string;
   readonly keyframes: readonly CompiledNleAnimatedKeyframe<V>[];
+  readonly sourceType?: "vec2" | "vec3";
+  readonly component?: 0 | 1 | 2;
+  readonly scale?: number | readonly number[];
+  readonly offset?: number | readonly number[];
+  readonly min?: number;
+  readonly max?: number;
+  readonly project3d?: HtmlPicturePointProjection3d;
 };
 
 type VecTuple = readonly number[];
@@ -1152,12 +1433,54 @@ function evaluateSpatialPlanAt(
   return { value: last.v as VecTuple, tangent: plan.lastTangent };
 }
 
-/** Pre-resolve exact keyframe times (and roving arc-length timestamps) into seconds for zero-allocation per-frame evaluation. */
-export function compileNleAnimatedTrack<T extends NleAnimatedTrack>(
-  track: T,
+/** Pre-resolve exact keyframe times (and roving arc-length timestamps), `<val>` references, and 3D point projections for zero-allocation per-frame evaluation. */
+export function compileNleAnimatedTrack<V extends NleAnimatedValue = NleAnimatedValue>(
+  track: NleAnimatedTrack,
   itemDuration: ExactTemporalValue,
   timeOffsetSeconds = 0,
-): CompiledNleAnimatedTrack<T["keyframes"][number]["value"]> {
+  context?: NleAnimationCompileContext,
+): CompiledNleAnimatedTrack<V> {
+  if (isNleValueChannelRefTrack(track)) {
+    const valTrack = context?.resolveVal?.(track.ref);
+    if (valTrack === undefined) {
+      throw new Error(`Cannot compile <animate ref="${track.ref}"> without resolving Composition <val> channel "${track.ref}".`);
+    }
+    const valType = nleAnimatedTrackType(valTrack);
+    const compDur = context?.compDuration ?? exactTemporalZero();
+    const compiledVal = compileNleAnimatedTrack(valTrack, compDur, 0);
+    const outType: NleAnimatedValueType = track.component !== undefined ? "number" : valType;
+    const compIdx = track.component !== undefined ? nleValueComponentIndex(track.component) : undefined;
+    return {
+      type: outType,
+      control: "comp",
+      ...(compiledVal.loop === undefined ? {} : { loop: compiledVal.loop }),
+      keyframes: compiledVal.keyframes as readonly CompiledNleAnimatedKeyframe<V>[],
+      ...(compIdx === undefined ? {} : { sourceType: valType as "vec2" | "vec3", component: compIdx }),
+      ...(track.scale === undefined ? {} : { scale: structuredClone(track.scale) }),
+      ...(track.offset === undefined ? {} : { offset: structuredClone(track.offset) }),
+      ...(track.min === undefined ? {} : { min: track.min }),
+      ...(track.max === undefined ? {} : { max: track.max }),
+    };
+  }
+  if (isNlePointProjection3dTrack(track)) {
+    const project3d = context?.resolveProject3d?.(track);
+    if (project3d === undefined) {
+      throw new Error(`Cannot compile 3D projection for <space id="${track.projectSpace}"> without Composition projection context.`);
+    }
+    const outType: "number" | "vec2" = track.component !== undefined ? "number" : "vec2";
+    const compIdx = track.component !== undefined ? nleValueComponentIndex(track.component) : undefined;
+    return {
+      type: outType,
+      control: "comp",
+      keyframes: [],
+      ...(compIdx === undefined ? {} : { component: compIdx }),
+      ...(track.scale === undefined ? {} : { scale: structuredClone(track.scale) }),
+      ...(track.offset === undefined ? {} : { offset: structuredClone(track.offset) }),
+      ...(track.min === undefined ? {} : { min: track.min }),
+      ...(track.max === undefined ? {} : { max: track.max }),
+      project3d,
+    };
+  }
   const type = nleAnimatedTrackType(track);
   const discrete = type === "boolean" || type === "string";
   const spatial = type === "vec2" || type === "vec3";
@@ -1177,7 +1500,7 @@ export function compileNleAnimatedTrack<T extends NleAnimatedTrack>(
     return {
       type,
       ...(track.loop === undefined ? {} : { loop: track.loop }),
-      keyframes: keyframes as readonly CompiledNleAnimatedKeyframe<T["keyframes"][number]["value"]>[],
+      keyframes: keyframes as unknown as readonly CompiledNleAnimatedKeyframe<V>[],
     };
   }
 
@@ -1196,7 +1519,7 @@ export function compileNleAnimatedTrack<T extends NleAnimatedTrack>(
     return {
       type,
       ...(track.loop === undefined ? {} : { loop: track.loop }),
-      keyframes: keyframes as readonly CompiledNleAnimatedKeyframe<T["keyframes"][number]["value"]>[],
+      keyframes: keyframes as unknown as readonly CompiledNleAnimatedKeyframe<V>[],
     };
   }
 
@@ -1255,7 +1578,7 @@ export function compileNleAnimatedTrack<T extends NleAnimatedTrack>(
   return {
     type,
     ...(track.loop === undefined ? {} : { loop: track.loop }),
-    keyframes: mutable as readonly CompiledNleAnimatedKeyframe<T["keyframes"][number]["value"]>[],
+    keyframes: mutable as unknown as readonly CompiledNleAnimatedKeyframe<V>[],
   };
 }
 
@@ -1283,33 +1606,60 @@ function evaluateResolvedKeyframes(
   return last.v;
 }
 
-export function evaluateCompiledNleAnimatedTrackWithTangent<V extends NleAnimatedValue>(
-  compiled: CompiledNleAnimatedTrack<V>,
-  t: number,
-): { readonly value: V; readonly tangent: (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null } {
-  if (compiled.type !== "vec2" && compiled.type !== "vec3") {
-    return { value: evaluateCompiledNleAnimatedTrack(compiled, t), tangent: null };
+function applyCompiledModifiers(compiled: CompiledNleAnimatedTrack, raw: NleAnimatedValue): NleAnimatedValue {
+  let v: NleAnimatedValue = raw;
+  if (compiled.component !== undefined && Array.isArray(v)) {
+    v = (v[compiled.component] ?? 0) as number;
   }
+  const hasScale = compiled.scale !== undefined;
+  const hasOffset = compiled.offset !== undefined;
+  const hasMin = compiled.min !== undefined;
+  const hasMax = compiled.max !== undefined;
+  if (!hasScale && !hasOffset && !hasMin && !hasMax) return v;
+  const clampNum = (x: number): number => {
+    let n = x;
+    if (hasMin && n < compiled.min!) n = compiled.min!;
+    if (hasMax && n > compiled.max!) n = compiled.max!;
+    return n;
+  };
+  if (typeof v === "number") {
+    const s = Array.isArray(compiled.scale) ? (compiled.scale[0] ?? 1) : (compiled.scale ?? 1);
+    const o = Array.isArray(compiled.offset) ? (compiled.offset[0] ?? 0) : (compiled.offset ?? 0);
+    return clampNum(v * s + o);
+  }
+  if (Array.isArray(v)) {
+    return (v as readonly number[]).map((elem, i) => {
+      const s = Array.isArray(compiled.scale) ? (compiled.scale[i] ?? 1) : (compiled.scale ?? 1);
+      const o = Array.isArray(compiled.offset) ? (compiled.offset[i] ?? 0) : (compiled.offset ?? 0);
+      return clampNum(elem * s + o);
+    }) as unknown as NleAnimatedValue;
+  }
+  return v;
+}
+
+function evaluateCompiledRawSpatialWithTangent(
+  compiled: CompiledNleAnimatedTrack,
+  t: number,
+): { readonly value: VecTuple; readonly tangent: VecTuple | null } {
+  const rawType = compiled.sourceType ?? compiled.type;
   const kfs = compiled.keyframes;
   const first = kfs[0]!;
   const plan = getSpatialPlan(compiled);
   if (kfs.length === 1 || t <= first.t) {
-    return { value: first.v, tangent: plan.firstTangent as (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null };
+    return { value: first.v as VecTuple, tangent: plan.firstTangent };
   }
   const last = kfs[kfs.length - 1]!;
   if (t < last.t || compiled.loop === undefined) {
-    const res = evaluateSpatialPlanAt(compiled, plan, t);
-    return { value: res.value as V, tangent: res.tangent as (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null };
+    return evaluateSpatialPlanAt(compiled, plan, t);
   }
   const totalSpan = last.t - first.t;
   if (totalSpan <= 0) {
-    return { value: last.v, tangent: plan.lastTangent as (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null };
+    return { value: last.v as VecTuple, tangent: plan.lastTangent };
   }
   const elapsed = t - first.t;
   if (compiled.loop === "cycle") {
     const local = ((elapsed % totalSpan) + totalSpan) % totalSpan;
-    const res = evaluateSpatialPlanAt(compiled, plan, first.t + local);
-    return { value: res.value as V, tangent: res.tangent as (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null };
+    return evaluateSpatialPlanAt(compiled, plan, first.t + local);
   }
   if (compiled.loop === "pingpong") {
     const cycle = Math.floor(elapsed / totalSpan);
@@ -1317,14 +1667,14 @@ export function evaluateCompiledNleAnimatedTrackWithTangent<V extends NleAnimate
     const reverse = cycle % 2 === 1;
     const res = evaluateSpatialPlanAt(compiled, plan, reverse ? last.t - rem : first.t + rem);
     const tangent = reverse && res.tangent !== null ? vecNeg(res.tangent) : res.tangent;
-    return { value: res.value as V, tangent: tangent as (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null };
+    return { value: res.value, tangent };
   }
   if (compiled.loop === "offset") {
     const cycle = Math.floor(elapsed / totalSpan);
     const rem = elapsed - cycle * totalSpan;
     const res = evaluateSpatialPlanAt(compiled, plan, first.t + rem);
-    const value = addScaledDelta(compiled.type, res.value as NleAnimatedValue, first.v, last.v, cycle) as V;
-    return { value, tangent: res.tangent as (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null };
+    const value = addScaledDelta(rawType, res.value as NleAnimatedValue, first.v, last.v, cycle) as VecTuple;
+    return { value, tangent: res.tangent };
   }
   // continue
   for (let s = plan.spans.length - 1; s >= 0; s -= 1) {
@@ -1335,107 +1685,261 @@ export function evaluateCompiledNleAnimatedTrackWithTangent<V extends NleAnimate
       const lastSub = span.segments[span.segments.length - 1]!;
       const dir = vecUnit(evalSubSegmentTangent(lastSub, 1));
       if (slope === 0 || dir === null || span.totalLen <= 1e-9) {
-        return { value: last.v, tangent: dir as (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null };
+        return { value: last.v as VecTuple, tangent: dir };
       }
       const speed = slope * (span.totalLen / dt);
-      const value = vecAddScaled(last.v as VecTuple, dir, speed * (t - last.t)) as V;
-      return { value, tangent: dir as (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null };
+      const value = vecAddScaled(last.v as VecTuple, dir, speed * (t - last.t));
+      return { value, tangent: dir };
     }
   }
-  return { value: last.v, tangent: plan.lastTangent as (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null };
+  return { value: last.v as VecTuple, tangent: plan.lastTangent };
+}
+
+export function evaluateCompiledNleAnimatedTrackWithTangent<V extends NleAnimatedValue>(
+  compiled: CompiledNleAnimatedTrack<V>,
+  t: number,
+): { readonly value: V; readonly tangent: (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null } {
+  if (compiled.project3d !== undefined) {
+    throw new Error("3D point projection tracks evaluate inside the Picture runtime.");
+  }
+  if (compiled.type !== "vec2" && compiled.type !== "vec3") {
+    return { value: evaluateCompiledNleAnimatedTrack(compiled, t), tangent: null };
+  }
+  const raw = evaluateCompiledRawSpatialWithTangent(compiled, t);
+  const value = applyCompiledModifiers(compiled, raw.value as NleAnimatedValue) as V;
+  let tangent = raw.tangent;
+  if (tangent !== null && compiled.scale !== undefined) {
+    tangent = tangent.map((elem, i) => elem * (Array.isArray(compiled.scale) ? (compiled.scale[i] ?? 1) : compiled.scale!));
+  }
+  return { value, tangent: tangent as (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null };
 }
 
 export function evaluateCompiledNleAnimatedTrack<V extends NleAnimatedValue>(
   compiled: CompiledNleAnimatedTrack<V>,
   t: number,
 ): V {
-  if (compiled.type === "vec2" || compiled.type === "vec3") {
-    return evaluateCompiledNleAnimatedTrackWithTangent(compiled, t).value;
+  if (compiled.project3d !== undefined) {
+    throw new Error("3D point projection tracks evaluate inside the Picture runtime.");
+  }
+  const rawType = compiled.sourceType ?? compiled.type;
+  if (rawType === "vec2" || rawType === "vec3") {
+    const raw = evaluateCompiledRawSpatialWithTangent(compiled, t).value;
+    return applyCompiledModifiers(compiled, raw as NleAnimatedValue) as V;
   }
   const kfs = compiled.keyframes;
   const first = kfs[0]!;
-  if (kfs.length === 1 || t <= first.t) return first.v;
-  const last = kfs[kfs.length - 1]!;
-  if (t < last.t || compiled.loop === undefined) {
-    return evaluateResolvedKeyframes(compiled.type, kfs, t) as V;
-  }
-  const span = last.t - first.t;
-  if (span <= 0) return last.v;
-  const elapsed = t - first.t;
-  if (compiled.loop === "cycle") {
-    const local = ((elapsed % span) + span) % span;
-    return evaluateResolvedKeyframes(compiled.type, kfs, first.t + local) as V;
-  }
-  if (compiled.loop === "pingpong") {
-    const cycle = Math.floor(elapsed / span);
-    const rem = elapsed - cycle * span;
-    const local = cycle % 2 === 1 ? last.t - rem : first.t + rem;
-    return evaluateResolvedKeyframes(compiled.type, kfs, local) as V;
-  }
-  if (compiled.loop === "offset") {
-    const cycle = Math.floor(elapsed / span);
-    const rem = elapsed - cycle * span;
-    const base = evaluateResolvedKeyframes(compiled.type, kfs, first.t + rem);
-    return addScaledDelta(compiled.type, base, first.v, last.v, cycle) as V;
-  }
-  // continue
-  for (let i = kfs.length - 2; i >= 0; i -= 1) {
-    const left = kfs[i]!;
-    const segSpan = last.t - left.t;
-    if (segSpan > 0) {
-      const slope = easingEndSlope(left.e);
-      if (slope === 0) return last.v;
-      const factor = slope * ((t - last.t) / segSpan);
-      return addScaledDelta(compiled.type, last.v, left.v, last.v, factor) as V;
+  let raw: NleAnimatedValue;
+  if (kfs.length === 1 || t <= first.t) {
+    raw = first.v;
+  } else {
+    const last = kfs[kfs.length - 1]!;
+    if (t < last.t || compiled.loop === undefined) {
+      raw = evaluateResolvedKeyframes(rawType, kfs, t);
+    } else {
+      const span = last.t - first.t;
+      if (span <= 0) {
+        raw = last.v;
+      } else {
+        const elapsed = t - first.t;
+        if (compiled.loop === "cycle") {
+          const local = ((elapsed % span) + span) % span;
+          raw = evaluateResolvedKeyframes(rawType, kfs, first.t + local);
+        } else if (compiled.loop === "pingpong") {
+          const cycle = Math.floor(elapsed / span);
+          const rem = elapsed - cycle * span;
+          const local = cycle % 2 === 1 ? last.t - rem : first.t + rem;
+          raw = evaluateResolvedKeyframes(rawType, kfs, local);
+        } else if (compiled.loop === "offset") {
+          const cycle = Math.floor(elapsed / span);
+          const rem = elapsed - cycle * span;
+          const base = evaluateResolvedKeyframes(rawType, kfs, first.t + rem);
+          raw = addScaledDelta(rawType, base, first.v, last.v, cycle);
+        } else {
+          // continue
+          raw = last.v;
+          for (let i = kfs.length - 2; i >= 0; i -= 1) {
+            const left = kfs[i]!;
+            const segSpan = last.t - left.t;
+            if (segSpan > 0) {
+              const slope = easingEndSlope(left.e);
+              if (slope === 0) { raw = last.v; break; }
+              const factor = slope * ((t - last.t) / segSpan);
+              raw = addScaledDelta(rawType, last.v, left.v, last.v, factor);
+              break;
+            }
+          }
+        }
+      }
     }
   }
-  return last.v;
+  return applyCompiledModifiers(compiled, raw) as V;
 }
 
-export function evaluateNleAnimatedTrack<T extends NleAnimatedTrack>(
-  track: T,
+/** Bake a compiled numeric track (including `<val>` component extraction, affine scale/offset, clamp, and optional clock shift) into plain scalar keyframes for Audio evaluation. */
+export function bakeCompiledNleNumberTrack(
+  compiled: CompiledNleAnimatedTrack<number>,
+  timeShiftSeconds = 0,
+): CompiledNleAnimatedTrack<number> {
+  if (compiled.project3d !== undefined) {
+    throw new Error("3D point projection tracks cannot drive Audio parameters.");
+  }
+  const hasModifiers = compiled.component !== undefined || compiled.scale !== undefined || compiled.offset !== undefined
+    || compiled.min !== undefined || compiled.max !== undefined;
+  if (!hasModifiers && timeShiftSeconds === 0) return compiled;
+
+  const s = Array.isArray(compiled.scale) ? (compiled.scale[0] ?? 1) : (compiled.scale ?? 1);
+  const o = Array.isArray(compiled.offset) ? (compiled.offset[0] ?? 0) : (compiled.offset ?? 0);
+  const hasClamp = compiled.min !== undefined || compiled.max !== undefined;
+  const clampNum = (v: number): number => {
+    let n = v;
+    if (compiled.min !== undefined && n < compiled.min) n = compiled.min;
+    if (compiled.max !== undefined && n > compiled.max) n = compiled.max;
+    return n;
+  };
+  const extract = (v: NleAnimatedValue): number => {
+    const raw = compiled.component !== undefined && Array.isArray(v) ? (v[compiled.component] ?? 0) as number : (v as number);
+    return raw * s + o;
+  };
+
+  const kfs = compiled.keyframes;
+  const isSpatialSource = compiled.sourceType === "vec2" || compiled.sourceType === "vec3";
+  const isCurvedSpatial = isSpatialSource && kfs.some(kf => kf.rv === true || kf.it !== undefined || kf.ot !== undefined);
+
+  if (!isCurvedSpatial && !hasClamp) {
+    return {
+      type: "number",
+      ...(compiled.loop === undefined ? {} : { loop: compiled.loop }),
+      keyframes: kfs.map(kf => ({
+        t: kf.t + timeShiftSeconds,
+        v: extract(kf.v),
+        ...(kf.e === undefined ? {} : { e: kf.e }),
+      })),
+    };
+  }
+
+  // Piecewise sample segments that are curved spatial or touch min/max clamp bounds.
+  const out: CompiledNleAnimatedKeyframe<number>[] = [];
+  const push = (t: number, v: number, e?: NleEasing) => {
+    const prev = out[out.length - 1];
+    if (prev !== undefined && Math.abs(prev.t - t) <= 1e-9) {
+      out[out.length - 1] = e === undefined ? { t, v } : { t, v, e };
+      return;
+    }
+    out.push(e === undefined ? { t, v } : { t, v, e });
+  };
+  if (kfs.length === 1) {
+    push(kfs[0]!.t + timeShiftSeconds, clampNum(extract(kfs[0]!.v)));
+  } else {
+    const { loop: _loop, ...noLoop } = compiled;
+    for (let i = 0; i < kfs.length - 1; i += 1) {
+      const left = kfs[i]!;
+      const right = kfs[i + 1]!;
+      if (right.t <= left.t) continue;
+      if (left.e === "hold") {
+        push(left.t + timeShiftSeconds, clampNum(extract(left.v)), "hold");
+        if (i === kfs.length - 2) push(right.t + timeShiftSeconds, clampNum(extract(right.v)));
+        continue;
+      }
+      const v0 = extract(left.v);
+      const v1 = extract(right.v);
+      const needsSample = isCurvedSpatial
+        || (compiled.min !== undefined && (v0 < compiled.min || v1 < compiled.min || left.e !== undefined))
+        || (compiled.max !== undefined && (v0 > compiled.max || v1 > compiled.max || left.e !== undefined));
+      if (!needsSample) {
+        push(left.t + timeShiftSeconds, clampNum(v0), left.e);
+        if (i === kfs.length - 2) push(right.t + timeShiftSeconds, clampNum(v1));
+      } else {
+        const steps = 12;
+        for (let step = 0; step < steps; step += 1) {
+          const ts = left.t + ((right.t - left.t) * step) / steps;
+          push(ts + timeShiftSeconds, evaluateCompiledNleAnimatedTrack(noLoop, ts));
+        }
+        if (i === kfs.length - 2) {
+          push(right.t + timeShiftSeconds, evaluateCompiledNleAnimatedTrack(noLoop, right.t));
+        }
+      }
+    }
+  }
+  return {
+    type: "number",
+    ...(compiled.loop === undefined ? {} : { loop: compiled.loop }),
+    keyframes: out,
+  };
+}
+
+export function evaluateNleAnimatedTrack<V extends NleAnimatedValue = NleAnimatedValue>(
+  track: NleAnimatedTrack,
   itemTimeSeconds: number,
   itemDurationSeconds: number,
-): T["keyframes"][number]["value"] {
+  context?: NleAnimationCompileContext,
+): V {
   const duration: ExactTemporalValue = {
     ticks: String(Math.round(itemDurationSeconds * 1_000_000)),
     timeBase: { numerator: 1, denominator: 1_000_000 },
   };
-  return evaluateCompiledNleAnimatedTrack(compileNleAnimatedTrack(track, duration), itemTimeSeconds);
+  return evaluateCompiledNleAnimatedTrack(compileNleAnimatedTrack<V>(track, duration, 0, context), itemTimeSeconds);
 }
 
 export function evaluateNleAnimatedTrackTangent(
   track: NleVec2AnimatedTrack | NleVec3AnimatedTrack,
   itemTimeSeconds: number,
   itemDurationSeconds: number,
+  context?: NleAnimationCompileContext,
 ): NleAnimatedVec2 | NleAnimatedVec3 | null {
   const duration: ExactTemporalValue = {
     ticks: String(Math.round(itemDurationSeconds * 1_000_000)),
     timeBase: { numerator: 1, denominator: 1_000_000 },
   };
-  return evaluateCompiledNleAnimatedTrackWithTangent(compileNleAnimatedTrack(track, duration), itemTimeSeconds).tangent;
+  return evaluateCompiledNleAnimatedTrackWithTangent(compileNleAnimatedTrack<NleAnimatedVec2 | NleAnimatedVec3>(track, duration, 0, context), itemTimeSeconds).tangent;
 }
 
 export function evaluateNleAnimatedNumber(
   value: NleAnimatedNumber,
   itemTimeSeconds: number,
   itemDurationSeconds: number,
+  context?: NleAnimationCompileContext,
 ): number {
   if (typeof value === "number") return value;
-  return evaluateNleAnimatedTrack(value, itemTimeSeconds, itemDurationSeconds);
+  return evaluateNleAnimatedTrack<number>(value, itemTimeSeconds, itemDurationSeconds, context);
 }
 
-/** Compute conservative scalar [min, max] envelope of a pre-compiled numeric track (including cubic-bezier overshoot). */
+/** Compute conservative scalar [min, max] envelope of a pre-compiled numeric track (including component extraction, affine remap, clamp, and cubic-bezier overshoot). */
 export function computeCompiledNleNumberBounds(
   compiled: CompiledNleAnimatedTrack<number>,
   durationSeconds?: number,
 ): { readonly min: number; readonly max: number } {
+  if (compiled.project3d !== undefined || compiled.keyframes.length === 0) {
+    const lo = compiled.min ?? 0;
+    const hi = compiled.max ?? lo;
+    return { min: Math.min(lo, hi), max: Math.max(lo, hi) };
+  }
+  const applyScalar = (raw: number): number => {
+    const s = Array.isArray(compiled.scale) ? (compiled.scale[0] ?? 1) : (compiled.scale ?? 1);
+    const o = Array.isArray(compiled.offset) ? (compiled.offset[0] ?? 0) : (compiled.offset ?? 0);
+    let n = raw * s + o;
+    if (compiled.min !== undefined && n < compiled.min) n = compiled.min;
+    if (compiled.max !== undefined && n > compiled.max) n = compiled.max;
+    return n;
+  };
+  if (compiled.sourceType === "vec2" || compiled.sourceType === "vec3") {
+    const idx = compiled.component ?? 0;
+    const rawCompiled: CompiledNleAnimatedTrack<NleAnimatedVec2 | NleAnimatedVec3> = {
+      type: compiled.sourceType,
+      ...(compiled.loop === undefined ? {} : { loop: compiled.loop }),
+      keyframes: compiled.keyframes as unknown as readonly CompiledNleAnimatedKeyframe<NleAnimatedVec2 | NleAnimatedVec3>[],
+    };
+    const axis = computeCompiledNleSpatialBounds(rawCompiled, durationSeconds)[idx]!;
+    const a = applyScalar(axis.min);
+    const b = applyScalar(axis.max);
+    return { min: Math.min(a, b), max: Math.max(a, b) };
+  }
   const kfs = compiled.keyframes;
   let min = Number.POSITIVE_INFINITY;
   let max = Number.NEGATIVE_INFINITY;
   const include = (v: number) => {
-    if (v < min) min = v;
-    if (v > max) max = v;
+    const mapped = applyScalar(v);
+    if (mapped < min) min = mapped;
+    if (mapped > max) max = mapped;
   };
   for (const kf of kfs) include(kf.v);
   for (let i = 0; i < kfs.length - 1; i += 1) {
@@ -1449,7 +1953,9 @@ export function computeCompiledNleNumberBounds(
   }
   if (durationSeconds !== undefined && (compiled.loop === "offset" || compiled.loop === "continue")) {
     if (durationSeconds > kfs[kfs.length - 1]!.t) {
-      include(evaluateCompiledNleAnimatedTrack(compiled, durationSeconds));
+      const v = evaluateCompiledNleAnimatedTrack(compiled, durationSeconds);
+      if (v < min) min = v;
+      if (v > max) max = v;
     }
   }
   return { min, max };
@@ -1459,55 +1965,82 @@ export function computeCompiledNleNumberBounds(
 export function computeNleNumberTrackBounds(
   track: NleNumberAnimatedTrack,
   itemDuration: ExactTemporalValue,
+  context?: NleAnimationCompileContext,
 ): { readonly min: number; readonly max: number } {
-  return computeCompiledNleNumberBounds(compileNleAnimatedTrack(track, itemDuration), exactSeconds(itemDuration));
+  const compiled = compileNleAnimatedTrack<number>(track, itemDuration, 0, context);
+  const dur = compiled.control === "comp" && context?.compDuration !== undefined
+    ? exactSeconds(context.compDuration)
+    : exactSeconds(itemDuration);
+  return computeCompiledNleNumberBounds(compiled, dur);
 }
 
-/** Compute conservative per-axis [min, max] bounds of a pre-compiled spatial vec2/vec3 track (including Bezier handles & overshoot). */
+/** Compute conservative per-axis [min, max] bounds of a pre-compiled spatial vec2/vec3 track (including Bezier handles, affine remap, clamp, & overshoot). */
 export function computeCompiledNleSpatialBounds(
   compiled: CompiledNleAnimatedTrack<NleAnimatedVec2 | NleAnimatedVec3>,
   durationSeconds?: number,
 ): readonly { readonly min: number; readonly max: number }[] {
   const dims = compiled.type === "vec2" ? 2 : 3;
+  if (compiled.project3d !== undefined || compiled.keyframes.length === 0) {
+    const lo = compiled.min ?? 0;
+    const hi = compiled.max ?? lo;
+    return Array.from({ length: dims }, () => ({ min: Math.min(lo, hi), max: Math.max(lo, hi) }));
+  }
   const plan = getSpatialPlan(compiled);
   const mins = Array<number>(dims).fill(Number.POSITIVE_INFINITY);
   const maxs = Array<number>(dims).fill(Number.NEGATIVE_INFINITY);
-  const include = (vec: VecTuple) => {
+  const includeRaw = (vec: VecTuple) => {
     for (let d = 0; d < dims; d += 1) {
       if (vec[d]! < mins[d]!) mins[d] = vec[d]!;
       if (vec[d]! > maxs[d]!) maxs[d] = vec[d]!;
     }
   };
-  for (const kf of compiled.keyframes) include(kf.v as VecTuple);
+  for (const kf of compiled.keyframes) includeRaw(kf.v as VecTuple);
   for (const span of plan.spans) {
     for (const sub of span.segments) {
-      include(sub.p0);
-      include(sub.c1);
-      include(sub.c2);
-      include(sub.p3);
+      includeRaw(sub.p0);
+      includeRaw(sub.c1);
+      includeRaw(sub.c2);
+      includeRaw(sub.p3);
     }
     if (span.easing !== undefined && span.easing !== "linear" && span.easing !== "hold" && span.t1 > span.t0) {
       for (let s = 1; s < 16; s += 1) {
         const p = evaluateNleEasing(span.easing, s / 16);
-        if (p < 0 || p > 1) include(evalSpatialSpanAtProgress(span, p).value);
+        if (p < 0 || p > 1) includeRaw(evalSpatialSpanAtProgress(span, p).value);
       }
     }
   }
   if (durationSeconds !== undefined && (compiled.loop === "offset" || compiled.loop === "continue")) {
     const lastT = compiled.keyframes[compiled.keyframes.length - 1]!.t;
     if (durationSeconds > lastT) {
-      include(evaluateCompiledNleAnimatedTrack(compiled, durationSeconds) as VecTuple);
+      includeRaw(evaluateCompiledRawSpatialWithTangent(compiled, durationSeconds).value);
     }
   }
-  return mins.map((min, i) => ({ min, max: maxs[i]! }));
+  return mins.map((rawMin, d) => {
+    const s = Array.isArray(compiled.scale) ? (compiled.scale[d] ?? 1) : (compiled.scale ?? 1);
+    const o = Array.isArray(compiled.offset) ? (compiled.offset[d] ?? 0) : (compiled.offset ?? 0);
+    const apply = (x: number): number => {
+      let n = x * s + o;
+      if (compiled.min !== undefined && n < compiled.min) n = compiled.min;
+      if (compiled.max !== undefined && n > compiled.max) n = compiled.max;
+      return n;
+    };
+    const a = apply(rawMin);
+    const b = apply(maxs[d]!);
+    return { min: Math.min(a, b), max: Math.max(a, b) };
+  });
 }
 
 /** Compute conservative per-axis [min, max] bounds of a spatial vec2/vec3 track (including Bezier handles & overshoot). */
 export function computeNleSpatialTrackBounds(
   track: NleVec2AnimatedTrack | NleVec3AnimatedTrack,
   itemDuration: ExactTemporalValue,
+  context?: NleAnimationCompileContext,
 ): readonly { readonly min: number; readonly max: number }[] {
-  return computeCompiledNleSpatialBounds(compileNleAnimatedTrack(track, itemDuration), exactSeconds(itemDuration));
+  const compiled = compileNleAnimatedTrack<NleAnimatedVec2 | NleAnimatedVec3>(track, itemDuration, 0, context);
+  const dur = compiled.control === "comp" && context?.compDuration !== undefined
+    ? exactSeconds(context.compDuration)
+    : exactSeconds(itemDuration);
+  return computeCompiledNleSpatialBounds(compiled, dur);
 }
 
 function subdivideSpatialCubic(
@@ -1538,7 +2071,7 @@ function subdivideSpatialCubic(
   };
 }
 
-function sliceSpatialTrack<T extends NleVec2AnimatedTrack | NleVec3AnimatedTrack>(
+function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack>(
   track: T,
   oldDuration: ExactTemporalValue,
   range: TemporalRange,
@@ -1818,13 +2351,16 @@ function sliceSpatialTrack<T extends NleVec2AnimatedTrack | NleVec3AnimatedTrack
   } as unknown as T;
 }
 
-/** Trim or split an NleAnimatedTrack across an Item-local range edit, preserving edge anchoring, type, spatial tangents, roving, autoOrient, loop and split continuity. */
+/** Trim or split an NleAnimatedTrack across an Item-local range edit, preserving edge anchoring, type, spatial tangents, roving, autoOrient, loop, `<val>` refs, 3D projections and split continuity. */
 export function sliceNleAnimatedTrack<T extends NleAnimatedTrack>(
   track: T,
   oldDuration: ExactTemporalValue,
   range: TemporalRange,
   splitFragment?: "start" | "end",
 ): T {
+  if (!isNleKeyframeAnimatedTrack(track)) {
+    return structuredClone(track);
+  }
   const type = nleAnimatedTrackType(track);
   const discrete = type === "boolean" || type === "string";
   const autoOrient = "autoOrient" in track && (track as { readonly autoOrient?: boolean }).autoOrient === true;
@@ -1853,7 +2389,7 @@ export function sliceNleAnimatedTrack<T extends NleAnimatedTrack>(
   }
 
   if (type === "vec2" || type === "vec3") {
-    return sliceSpatialTrack(track as unknown as NleVec2AnimatedTrack | NleVec3AnimatedTrack, oldDuration, range, splitFragment) as unknown as T;
+    return sliceSpatialTrack(track as unknown as NleVec2KeyframeTrack | NleVec3KeyframeTrack, oldDuration, range, splitFragment) as unknown as T;
   }
 
   const resolved = (track.keyframes as readonly NleKeyframe<NleAnimatedValue>[]).map((kf, order) => ({

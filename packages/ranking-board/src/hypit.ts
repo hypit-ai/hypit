@@ -16,6 +16,76 @@ const popDuration = { ticks: "1", timeBase: { numerator: 1, denominator: 3 } } a
 const stageDuration = { ticks: "1", timeBase: { numerator: 1, denominator: 1 } } as const;
 const fadeDuration = { ticks: "1", timeBase: { numerator: 1, denominator: 4 } } as const;
 
+const tierBoardCanvasSetup = `
+const ctx = canvas.getContext('2d');
+return (_time, density) => {
+  const { width, boardTop, rowHeight, labelWidth, tiers } = data;
+  const fontSize = Math.round(rowHeight * 0.34);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.scale(density, density);
+  ctx.font = '700 ' + fontSize + 'px Inter,system-ui,sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < tiers.length; i++) {
+    const tier = tiers[i];
+    const y = boardTop + i * rowHeight;
+    const isLast = i === tiers.length - 1;
+    const innerTop = y + 3;
+    const innerH = Math.max(0, rowHeight - 3 - (isLast ? 3 : 0));
+    const innerLeft = 3;
+    const innerRight = Math.max(innerLeft, width - 3);
+    const badgeW = Math.max(0, Math.min(labelWidth, innerRight - innerLeft));
+    ctx.fillStyle = tier.color;
+    ctx.fillRect(innerLeft, innerTop, badgeW, innerH);
+    ctx.fillStyle = '#24252a';
+    ctx.fillRect(innerLeft + badgeW, innerTop, Math.max(0, innerRight - (innerLeft + badgeW)), innerH);
+    ctx.fillStyle = '#202226';
+    ctx.fillText(tier.label, innerLeft + badgeW * 0.5, innerTop + innerH * 0.5);
+    ctx.fillStyle = '#111315';
+    ctx.fillRect(0, y, width, 3);
+    ctx.fillRect(0, y, 3, rowHeight);
+    ctx.fillRect(width - 3, y, 3, rowHeight);
+    if (isLast) ctx.fillRect(0, y + rowHeight - 3, width, 3);
+  }
+};
+`;
+
+const placeholderCardCanvasSetup = `
+function parseHex(hex) {
+  const s = String(hex || '#ffffff').replace('#', '');
+  const v = s.length === 3 ? s[0]+s[0]+s[1]+s[1]+s[2]+s[2] : s;
+  const n = parseInt(v, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+const ctx = canvas.getContext('2d');
+return (_time, density) => {
+  const { size, color, label } = data;
+  const [r, g, b] = parseHex(color);
+  const mix = (c, base, w) => Math.round(c * w + base * (1 - w));
+  const topLeft = 'rgb(' + mix(r, 31, 0.42) + ',' + mix(g, 32, 0.42) + ',' + mix(b, 37, 0.42) + ')';
+  const borderColor = 'rgba(' + r + ',' + g + ',' + b + ',0.72)';
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.scale(density, density);
+  const grad = ctx.createLinearGradient(0, 0, size, size);
+  grad.addColorStop(0, topLeft);
+  grad.addColorStop(1, '#1a1b20');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(1, 1, Math.max(0, size - 2), Math.max(0, size - 2));
+  const fontSize = Math.max(14, Math.round(size * 0.28));
+  ctx.fillStyle = '#f5f6f8';
+  ctx.font = '700 ' + fontSize + 'px Inter,system-ui,sans-serif';
+  if ('letterSpacing' in ctx) ctx.letterSpacing = (fontSize * 0.04) + 'px';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, size * 0.5, size * 0.5);
+};
+`;
+
 const cardMotionEvaluator = `
 const seconds = v => v === undefined ? 0 : Number(v.ticks) * v.timeBase.numerator / v.timeBase.denominator;
 const clamp = x => Math.max(0, Math.min(1, x));
@@ -68,7 +138,7 @@ return frame => {
 const tierBoard = defineComponent({
   id: "tier-board",
   title: msg("board.title", "Tier List"),
-  role: "component",
+  timeline: "card",
   duration: 8,
   sourceTime: () => ({ kind: "timed" }),
   props: {
@@ -97,7 +167,7 @@ const tierBoard = defineComponent({
         { tier: "b", entrance: { kind: "pop", at: { ticks: "2", timeBase: { numerator: 1, denominator: 1 } }, duration: popDuration }, exit: { kind: "none" } },
       ],
       item: {
-        media: p.asset({ label: msg("entry.media", "Media"), mediaSlot: true, picture: "any" }),
+        media: p.asset({ label: msg("entry.media", "Media"), kinds: ["image", "video"] }),
         tier: p.select({ label: msg("entry.tier", "Tier"), default: "s", display: "segments", options: tierOptions }),
         entrance: p.variant({
           label: msg("entry.entrance", "Entrance"),
@@ -162,25 +232,22 @@ const tierBoard = defineComponent({
     const cardSize = Math.max(8, Math.min(rowHeight - gap * 2, (available - (maxColumns + 1) * gap) / maxColumns));
     const cardRadius = Math.round(cardSize * (props.board.cornerRadius / 100));
 
-    const boardHtml = tiers
-      .map((tier, index) => `<div data-ranking-tier style="--tier:${tier.color};top:${index * rowHeight}px"><strong>${tier.label}</strong><span></span></div>`)
-      .join("");
-
     const layers: NleComponentSceneLayer[] = [
       {
         id: "board",
         content: {
-          kind: "html",
+          kind: "canvas",
           visual: {
-            html: `<div data-ranking><div data-ranking-board>${boardHtml}</div></div>`,
-            css: `
-:scope > [data-ranking]{position:absolute;inset:0;overflow:hidden;pointer-events:none}
-:scope [data-ranking-board]{position:absolute;inset:${boardTop}px 0 0}
-:scope [data-ranking-tier]{position:absolute;left:0;right:0;box-sizing:border-box;height:${rowHeight}px;border-top:3px solid #111315;border-inline:3px solid #111315}
-:scope [data-ranking-tier]:last-child{border-bottom:3px solid #111315}
-:scope [data-ranking-tier] strong{position:absolute;inset:0 auto 0 0;width:${labelWidth}px;display:grid;place-items:center;background:var(--tier);color:#202226;font:700 ${Math.round(rowHeight * 0.34)}px Inter,system-ui,sans-serif}
-:scope [data-ranking-tier] span{position:absolute;inset:0 0 0 ${labelWidth}px;background:#24252a}
-`,
+            kind: "canvas",
+            setup: tierBoardCanvasSetup,
+            data: {
+              width,
+              boardTop,
+              rowHeight,
+              labelWidth,
+              tiers: tiers.map(({ label, color }) => ({ label, color })),
+            },
+            temporal: { mode: "static" },
           },
         },
       },
@@ -219,17 +286,21 @@ const tierBoard = defineComponent({
               },
             }
           : {
-              kind: "html",
+              kind: "canvas",
               visual: {
-                html: `<div data-ranking-placeholder style="--tier:${tierMeta.color}"><span>#${index + 1}</span></div>`,
-                css: `
-:scope > [data-ranking-placeholder]{position:absolute;inset:0;display:grid;place-items:center;background:linear-gradient(135deg,color-mix(in srgb,var(--tier) 42%,#1f2025),#1a1b20);border:2px solid color-mix(in srgb,var(--tier) 72%,transparent);box-sizing:border-box}
-:scope [data-ranking-placeholder] span{color:#f5f6f8;font:700 ${Math.max(14, Math.round(cardSize * 0.28))}px Inter,system-ui,sans-serif;letter-spacing:0.04em}
-`,
+                kind: "canvas",
+                setup: placeholderCardCanvasSetup,
+                data: {
+                  size: cardSize,
+                  color: tierMeta.color,
+                  label: `#${index + 1}`,
+                },
+                temporal: { mode: "static" },
               },
             },
         ...(roundingProcess === undefined ? {} : { processes: roundingProcess }),
         controls: ["time"],
+        ...(entry.entrance.kind === "stage" || entry.entrance.kind === "pop" ? { motionBlur: {} } : {}),
         spatial: {
           evaluate: cardMotionEvaluator,
           data: {

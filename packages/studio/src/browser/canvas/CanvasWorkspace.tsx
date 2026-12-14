@@ -1,16 +1,18 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { MotionConfig } from "motion/react";
 import { LoaderCircle } from "lucide-react";
-import type { ApplicationAccountProjection, ApplicationByokOverride } from "../api.js";
+import type { ApplicationAccountProjection } from "../api.js";
 import { CanvasAppContext } from "./appContext.js";
 import { CanvasBoard } from "./board.js";
 import { syncActiveLocale, useLocale } from "../shared/i18n.js";
 import { ensureCanvasLocaleLoaded, useCanvasT } from "./i18n.js";
-import { configureCanvasSession, notify, refreshCatalog, startSession, useCanvasSession } from "./session.js";
+import { CanvasSessionContext, createCanvasSessionClient } from "./session.js";
 import { Notice } from "../shared/Notice.js";
 import "./style.css";
 
 export type CanvasWorkspaceProps = {
+  /** Project ID owned by the active Unified Studio workspace. */
+  readonly projectId: string;
   /** Base URL for the attached Canvas Product Session (e.g. `/sessions/<handle>/`). */
   readonly apiBase: string;
   /** Active resolved BCP-47 locale synchronized from the Studio I18nProvider. */
@@ -21,88 +23,88 @@ export type CanvasWorkspaceProps = {
   readonly active?: boolean;
   /** Current system Hypit Account projection from ApplicationHost. */
   readonly account?: ApplicationAccountProjection;
-  /** Configured BYOK explicit override rules from ApplicationHost. */
-  readonly byok?: readonly ApplicationByokOverride[];
   /** Trigger system Hypit Account sign-in directly from Canvas generation controls. */
   readonly onSignIn?: () => void;
 };
 
 export function CanvasWorkspace({
+  projectId,
   apiBase,
   locale: localeProp,
   manageDocumentTitle = false,
   active = true,
   account,
-  byok = [],
   onSignIn,
 }: CanvasWorkspaceProps) {
+  const client = useMemo(
+    () => createCanvasSessionClient({ projectId, apiBase, manageDocumentTitle }),
+    [projectId, apiBase, manageDocumentTitle],
+  );
   const contextLocale = useLocale();
   const locale = localeProp ?? contextLocale;
   const t = useCanvasT();
-  const { board, catalog, busy, notice } = useCanvasSession();
+  const { board, catalog, busy, notice } = useSyncExternalStore(client.subscribe, client.getSnapshot);
   const appliedLocale = useRef(locale);
-  const appliedAccountStatus = useRef(account?.status);
+  const accountKey = JSON.stringify([account?.status, account?.profile?.id, account?.expiresAt, account?.balance?.updatedAt]);
+  const appliedAccount = useRef(accountKey);
 
   useEffect(() => {
     if (locale !== undefined) {
       const resolved = syncActiveLocale(locale);
       ensureCanvasLocaleLoaded(resolved);
     }
-    configureCanvasSession({
-      apiBase,
-      manageDocumentTitle,
-    });
     appliedLocale.current = locale;
-    return startSession();
-  }, [apiBase, manageDocumentTitle]);
+    return client.start();
+  }, [client]);
 
   useEffect(() => {
     if (locale === undefined || locale === appliedLocale.current) return;
     appliedLocale.current = locale;
     const resolved = syncActiveLocale(locale);
     ensureCanvasLocaleLoaded(resolved);
-    void refreshCatalog().catch(() => undefined);
-  }, [locale]);
+    void client.refreshCatalog().catch(() => undefined);
+  }, [client, locale]);
 
   useEffect(() => {
-    if (account?.status === appliedAccountStatus.current) return;
-    appliedAccountStatus.current = account?.status;
-    void refreshCatalog().catch(() => undefined);
-  }, [account?.status]);
+    if (accountKey === appliedAccount.current) return;
+    appliedAccount.current = accountKey;
+    void client.refreshCatalog().catch(() => undefined);
+  }, [client, accountKey]);
 
   const appContext = useMemo(() => ({
     ...(account === undefined ? {} : { account }),
-    byok,
     ...(onSignIn === undefined ? {} : { onSignIn }),
-  }), [account, byok, onSignIn]);
+  }), [account, onSignIn]);
 
   return (
-    <CanvasAppContext.Provider value={appContext}>
-      <div className="canvas-workspace-host" data-locale={locale}>
-        <MotionConfig reducedMotion="user">
-          {board && catalog ? (
-            <CanvasBoard
-              key={`${apiBase}:${board.document.id}`}
-              board={board.document}
-              revision={board.revision}
-              catalog={catalog}
-              busy={busy}
-              active={active}
+    <CanvasSessionContext.Provider value={client}>
+      <CanvasAppContext.Provider value={appContext}>
+        <div className="canvas-workspace-host" data-locale={locale}>
+          <MotionConfig reducedMotion="user">
+            {board && catalog ? (
+              <CanvasBoard
+                key={`${apiBase}:${board.document.id}`}
+                board={board.document}
+                revision={board.revision}
+                catalog={catalog}
+                busy={busy}
+                active={active}
+              />
+            ) : !notice.problem && (
+              <div className="canvas-loading" role="status" aria-label={t("workspace.opening")}>
+                <LoaderCircle size={22} />
+              </div>
+            )}
+            <Notice
+              message={active ? notice.message : undefined}
+              kind={notice.problem ? "error" : "status"}
+              closeLabel={t("workspace.dismissNotice")}
+              onClose={() => client.notify("")}
             />
-          ) : !notice.problem && (
-            <div className="canvas-loading" role="status" aria-label={t("workspace.opening")}>
-              <LoaderCircle size={22} />
-            </div>
-          )}
-          <Notice
-            message={active ? notice.message : undefined}
-            kind={notice.problem ? "error" : "status"}
-            closeLabel={t("workspace.dismissNotice")}
-            onClose={() => notify("")}
-          />
-        </MotionConfig>
-      </div>
-    </CanvasAppContext.Provider>
+          </MotionConfig>
+        </div>
+      </CanvasAppContext.Provider>
+    </CanvasSessionContext.Provider>
   );
 }
 

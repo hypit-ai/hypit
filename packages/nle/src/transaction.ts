@@ -12,29 +12,42 @@ import {
 import { assertNleProject } from "./project.js";
 import { parameterRecordUseCounts } from "./managed-parameters.js";
 import { nleSplitTransitionBlocker } from "./transition-cut.js";
-import { resolveNleProcessTime, sliceNleActiveRange, sliceNleProcessTime } from "./process-time.js";
-import { nleVisibleCompositionTime, shiftNleTimeMapping, sliceNleCompositionTime, sliceNleTimeMapping } from "./source-time.js";
-import type {
-  NleAudioAnimations,
-  NleAudioBus,
-  NleAudioCrossfade,
-  NleAudioItem,
-  NleAudioItemProcess,
-  NleAudioSend,
-  NleAudioTrack,
-  NleAudioTrackProcess,
-  NleCanvas,
-  NleComposition,
-  NleEditGroup,
-  NleItem,
-  NleParameterRecord,
-  NlePictureItem,
-  NlePictureProcess,
-  NlePictureTrack,
-  NlePictureTransition,
-  NleProcessControlTime,
-  NleProject,
-  NleTimeMapping,
+import { resolveNleProcessTime, sliceNleProcessTime, sliceNleProcessWindow } from "./process-time.js";
+import { nleVisibleCompositionTime, shiftNleTimeMapping, sliceNleCompositionTime, sliceNlePictureInput, sliceNleTimeMapping } from "./source-time.js";
+import {
+  type NleAudioAnimations,
+  type NleAudioBus,
+  type NleAudioCrossfade,
+  type NleAudioItem,
+  type NleAudioItemProcess,
+  type NleAudioSend,
+  type NleAudioTrack,
+  type NleAudioTrackProcess,
+  type NleCanvas,
+  type NleComposition,
+  type NleEditGroup,
+  type NleEffectMask,
+  type NleItem,
+  type NleParameterRecord,
+  type NlePictureCameraItem,
+  type NlePictureCameraTrack,
+  type NlePictureInput,
+  type NlePictureItem,
+  type NlePictureLayer,
+  type NlePicturePresentItem,
+  type NlePictureProcess,
+  type NlePictureRigItem,
+  type NlePictureRigTrack,
+  type NlePictureSignalTrack,
+  type NlePictureSpace,
+  type NlePictureStack,
+  type NlePictureTrack,
+  type NlePictureTransition,
+  type NleProcessControlTime,
+  type NleProject,
+  type NleTimeMapping,
+  type NleTimelineItemBase,
+  type NleValueChannel,
 } from "./types.js";
 
 export type NleCommand =
@@ -45,12 +58,40 @@ export type NleCommand =
   | { readonly kind: "parameter-record.remove"; readonly id: string }
   | { readonly kind: "composition.add"; readonly composition: NleComposition; readonly before?: string }
   | { readonly kind: "composition.move"; readonly id: string; readonly before?: string }
-  | { readonly kind: "composition.update"; readonly id: string; readonly name?: string; readonly canvas?: NleCanvas }
+  | { readonly kind: "composition.update"; readonly id: string; readonly name?: string; readonly canvas?: NleCanvas; readonly colorSpace?: "srgb" | "linear-srgb" }
   | { readonly kind: "composition.remove"; readonly id: string }
-  | { readonly kind: "picture-track.add"; readonly composition: string; readonly track: NlePictureTrack; readonly before?: string }
+  | { readonly kind: "val.add"; readonly composition: string; readonly val: NleValueChannel; readonly before?: string }
+  | { readonly kind: "val.replace"; readonly composition: string; readonly val: NleValueChannel }
+  | { readonly kind: "val.remove"; readonly composition: string; readonly id: string }
+  | { readonly kind: "picture-track.add"; readonly composition: string; readonly parentStack?: string; readonly parentSpace?: string; readonly track: NlePictureTrack; readonly before?: string }
   | { readonly kind: "picture-track.move"; readonly id: string; readonly before?: string }
   | { readonly kind: "picture-track.update"; readonly id: string; readonly name?: string | null; readonly enabled?: boolean }
   | { readonly kind: "picture-track.remove"; readonly id: string }
+  | { readonly kind: "picture-stack.add"; readonly composition: string; readonly parentStack?: string; readonly stack: NlePictureStack; readonly before?: string }
+  | { readonly kind: "picture-stack.move"; readonly id: string; readonly before?: string }
+  | { readonly kind: "picture-stack.replace"; readonly stack: NlePictureStack }
+  | { readonly kind: "picture-stack.remove"; readonly id: string }
+  | { readonly kind: "picture-stack-process.add"; readonly stack: string; readonly process: NlePictureProcess; readonly before?: string }
+  | { readonly kind: "picture-stack-process.move"; readonly stack: string; readonly id: string; readonly before?: string }
+  | { readonly kind: "picture-stack-process.replace"; readonly stack: string; readonly process: NlePictureProcess }
+  | { readonly kind: "picture-stack-process.retime"; readonly stack: string; readonly id: string; readonly controlTime: NleProcessControlTime | undefined }
+  | { readonly kind: "picture-stack-process.remove"; readonly stack: string; readonly id: string }
+  | { readonly kind: "picture-space.add"; readonly composition: string; readonly parentStack?: string; readonly space: NlePictureSpace; readonly before?: string }
+  | { readonly kind: "picture-space.move"; readonly id: string; readonly before?: string }
+  | { readonly kind: "picture-space.replace"; readonly space: NlePictureSpace }
+  | { readonly kind: "picture-space.remove"; readonly id: string }
+  | { readonly kind: "camera-shot.add"; readonly space: string; readonly cameraTrackId?: string; readonly item: NlePictureCameraItem; readonly before?: string }
+  | { readonly kind: "camera-shot.replace"; readonly item: NlePictureCameraItem }
+  | { readonly kind: "picture-signal.add"; readonly composition: string; readonly signal: NlePictureSignalTrack; readonly before?: string }
+  | { readonly kind: "picture-signal.move"; readonly id: string; readonly before?: string }
+  | { readonly kind: "picture-signal.update"; readonly id: string; readonly name?: string | null; readonly enabled?: boolean }
+  | { readonly kind: "picture-signal.remove"; readonly id: string }
+  | { readonly kind: "picture-rig.add"; readonly composition: string; readonly rig: NlePictureRigTrack; readonly before?: string }
+  | { readonly kind: "picture-rig.move"; readonly id: string; readonly before?: string }
+  | { readonly kind: "picture-rig.update"; readonly id: string; readonly name?: string | null; readonly enabled?: boolean }
+  | { readonly kind: "picture-rig.remove"; readonly id: string }
+  | { readonly kind: "rig-item.add"; readonly rig: string; readonly item: NlePictureRigItem; readonly before?: string }
+  | { readonly kind: "rig-item.replace"; readonly item: NlePictureRigItem }
   | { readonly kind: "audio-track.add"; readonly composition: string; readonly track: NleAudioTrack; readonly before?: string }
   | { readonly kind: "audio-track.move"; readonly id: string; readonly before?: string }
   | {
@@ -150,6 +191,55 @@ type MutablePictureTrack = Omit<NlePictureTrack, "name" | "enabled" | "items"> &
   items: MutablePictureItem[];
 };
 
+type MutablePictureStack = Omit<NlePictureStack, "tracks"> & {
+  tracks: MutablePictureLayer[];
+  processes?: NlePictureProcess[];
+};
+
+type MutablePictureCameraItem = NlePictureCameraItem & {
+  name?: string;
+  start: ExactTemporalValue;
+  duration: ExactTemporalValue;
+  enabled: boolean;
+};
+
+type MutablePictureCameraTrack = Omit<NlePictureCameraTrack, "name" | "enabled" | "items"> & {
+  name?: string;
+  enabled: boolean;
+  items: MutablePictureCameraItem[];
+};
+
+type MutablePictureSpace = Omit<NlePictureSpace, "camera" | "tracks"> & {
+  camera?: MutablePictureCameraTrack;
+  tracks: MutablePictureTrack[];
+};
+
+type MutablePictureLayer = MutablePictureTrack | MutablePictureStack | MutablePictureSpace;
+
+type MutablePictureSignalTrack = Omit<NlePictureSignalTrack, "name" | "enabled" | "items"> & {
+  name?: string;
+  enabled: boolean;
+  items: (NlePicturePresentItem & {
+    name?: string;
+    start: ExactTemporalValue;
+    duration: ExactTemporalValue;
+    enabled: boolean;
+  })[];
+};
+
+type MutablePictureRigItem = NlePictureRigItem & {
+  name?: string;
+  start: ExactTemporalValue;
+  duration: ExactTemporalValue;
+  enabled: boolean;
+};
+
+type MutablePictureRigTrack = Omit<NlePictureRigTrack, "name" | "enabled" | "items"> & {
+  name?: string;
+  enabled: boolean;
+  items: MutablePictureRigItem[];
+};
+
 type MutableAudioTrack = Omit<NleAudioTrack, "name" | "enabled" | "audioBus" | "gain" | "pan" | "animations" | "sends" | "processes" | "items"> & {
   name?: string;
   enabled: boolean;
@@ -165,9 +255,13 @@ type MutableAudioTrack = Omit<NleAudioTrack, "name" | "enabled" | "audioBus" | "
 type MutableComposition = {
   readonly id: string;
   name: string;
+  values?: NleValueChannel[];
   picture: {
     canvas: NleCanvas;
-    tracks: MutablePictureTrack[];
+    colorSpace?: "srgb" | "linear-srgb";
+    tracks: MutablePictureLayer[];
+    signals?: MutablePictureSignalTrack[];
+    rigs?: MutablePictureRigTrack[];
     transitions: NlePictureTransition[];
   };
   audio: {
@@ -188,10 +282,16 @@ type MutableProject = Omit<NleProject, "name" | "rootComposition" | "editRate" |
 
 type MutableItemLocation =
   | { readonly medium: "picture"; readonly composition: MutableComposition; readonly track: MutablePictureTrack; readonly item: MutablePictureItem }
+  | { readonly medium: "signal"; readonly composition: MutableComposition; readonly track: MutablePictureSignalTrack; readonly item: MutablePictureSignalTrack["items"][number] }
+  | { readonly medium: "rig"; readonly composition: MutableComposition; readonly track: MutablePictureRigTrack; readonly item: MutablePictureRigItem }
+  | { readonly medium: "camera"; readonly composition: MutableComposition; readonly space: MutablePictureSpace; readonly track: MutablePictureCameraTrack; readonly item: MutablePictureCameraItem }
   | { readonly medium: "audio"; readonly composition: MutableComposition; readonly track: MutableAudioTrack; readonly item: MutableAudioItem };
 
 type MutableTrackLocation =
   | { readonly medium: "picture"; readonly composition: MutableComposition; readonly track: MutablePictureTrack }
+  | { readonly medium: "signal"; readonly composition: MutableComposition; readonly track: MutablePictureSignalTrack }
+  | { readonly medium: "rig"; readonly composition: MutableComposition; readonly track: MutablePictureRigTrack }
+  | { readonly medium: "camera"; readonly composition: MutableComposition; readonly space: MutablePictureSpace; readonly track: MutablePictureCameraTrack }
   | { readonly medium: "audio"; readonly composition: MutableComposition; readonly track: MutableAudioTrack };
 
 function mutableComposition(project: MutableProject, id: string): MutableComposition {
@@ -216,12 +316,139 @@ function removeGroupMembers(group: NleEditGroup, leaving: ReadonlySet<string>): 
   return items.length >= 2 ? [{ ...group, items }] : [];
 }
 
-function mutablePictureTrackLocation(project: MutableProject, id: string): { composition: MutableComposition; track: MutablePictureTrack } {
+function isMutablePictureStack(layer: MutablePictureLayer): layer is MutablePictureStack {
+  return "kind" in layer && layer.kind === "stack";
+}
+
+function isMutablePictureSpace(layer: MutablePictureLayer): layer is MutablePictureSpace {
+  return "kind" in layer && layer.kind === "space";
+}
+
+function allMutablePictureTracks(layers: readonly MutablePictureLayer[]): MutablePictureTrack[] {
+  const result: MutablePictureTrack[] = [];
+  const walk = (entries: readonly MutablePictureLayer[]) => {
+    for (const entry of entries) {
+      if (isMutablePictureStack(entry)) walk(entry.tracks);
+      else if (isMutablePictureSpace(entry)) result.push(...entry.tracks);
+      else result.push(entry);
+    }
+  };
+  walk(layers);
+  return result;
+}
+
+function allMutablePictureSpaces(layers: readonly MutablePictureLayer[]): MutablePictureSpace[] {
+  const result: MutablePictureSpace[] = [];
+  const walk = (entries: readonly MutablePictureLayer[]) => {
+    for (const entry of entries) {
+      if (isMutablePictureSpace(entry)) result.push(entry);
+      else if (isMutablePictureStack(entry)) walk(entry.tracks);
+    }
+  };
+  walk(layers);
+  return result;
+}
+
+function findMutablePictureTrackIn(
+  layers: MutablePictureLayer[],
+  id: string,
+): { container: MutablePictureLayer[]; track: MutablePictureTrack } | undefined {
+  for (const entry of layers) {
+    if (isMutablePictureStack(entry)) {
+      const found = findMutablePictureTrackIn(entry.tracks, id);
+      if (found !== undefined) return found;
+    } else if (isMutablePictureSpace(entry)) {
+      const found = entry.tracks.find(track => track.id === id);
+      if (found !== undefined) return { container: entry.tracks, track: found };
+    } else if (entry.id === id) {
+      return { container: layers, track: entry };
+    }
+  }
+  return undefined;
+}
+
+function findMutablePictureStackIn(
+  layers: MutablePictureLayer[],
+  id: string,
+): { container: MutablePictureLayer[]; stack: MutablePictureStack } | undefined {
+  for (const entry of layers) {
+    if (!isMutablePictureStack(entry)) continue;
+    if (entry.id === id) return { container: layers, stack: entry };
+    const found = findMutablePictureStackIn(entry.tracks, id);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+function findMutablePictureSpaceIn(
+  layers: MutablePictureLayer[],
+  id: string,
+): { container: MutablePictureLayer[]; space: MutablePictureSpace } | undefined {
+  for (const entry of layers) {
+    if (isMutablePictureSpace(entry)) {
+      if (entry.id === id) return { container: layers, space: entry };
+    } else if (isMutablePictureStack(entry)) {
+      const found = findMutablePictureSpaceIn(entry.tracks, id);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+function mutablePictureSpaceLocation(
+  project: MutableProject,
+  id: string,
+): { composition: MutableComposition; container: MutablePictureLayer[]; space: MutablePictureSpace } {
   for (const composition of project.compositions) {
-    const track = composition.picture.tracks.find((candidate) => candidate.id === id);
-    if (track !== undefined) return { composition, track };
+    const found = findMutablePictureSpaceIn(composition.picture.tracks, id);
+    if (found !== undefined) return { composition, ...found };
+  }
+  throw new Error(`Unknown NLE Picture Space: ${id}.`);
+}
+
+function mutablePictureTrackLocation(
+  project: MutableProject,
+  id: string,
+): { composition: MutableComposition; container: MutablePictureLayer[]; track: MutablePictureTrack } {
+  for (const composition of project.compositions) {
+    const found = findMutablePictureTrackIn(composition.picture.tracks, id);
+    if (found !== undefined) return { composition, ...found };
   }
   throw new Error(`Unknown NLE Picture Track: ${id}.`);
+}
+
+function mutablePictureStackLocation(
+  project: MutableProject,
+  id: string,
+): { composition: MutableComposition; container: MutablePictureLayer[]; stack: MutablePictureStack } {
+  for (const composition of project.compositions) {
+    const found = findMutablePictureStackIn(composition.picture.tracks, id);
+    if (found !== undefined) return { composition, ...found };
+  }
+  throw new Error(`Unknown NLE Picture Stack: ${id}.`);
+}
+
+function mutablePictureStackProcesses(project: MutableProject, stackId: string): NlePictureProcess[] {
+  const { stack } = mutablePictureStackLocation(project, stackId);
+  if (!stack.isolate) throw new Error(`NLE Picture Stack ${stackId} must have isolate=true to hold Processes.`);
+  stack.processes ??= [];
+  return stack.processes;
+}
+
+function mutablePictureSignalLocation(project: MutableProject, id: string): { composition: MutableComposition; signal: MutablePictureSignalTrack } {
+  for (const composition of project.compositions) {
+    const signal = (composition.picture.signals ?? []).find((candidate) => candidate.id === id);
+    if (signal !== undefined) return { composition, signal };
+  }
+  throw new Error(`Unknown NLE Picture Signal Track: ${id}.`);
+}
+
+function mutablePictureRigLocation(project: MutableProject, id: string): { composition: MutableComposition; rig: MutablePictureRigTrack } {
+  for (const composition of project.compositions) {
+    const rig = (composition.picture.rigs ?? []).find((candidate) => candidate.id === id);
+    if (rig !== undefined) return { composition, rig };
+  }
+  throw new Error(`Unknown NLE Picture Rig Track: ${id}.`);
 }
 
 function mutableAudioTrackLocation(project: MutableProject, id: string): { composition: MutableComposition; track: MutableAudioTrack } {
@@ -234,8 +461,15 @@ function mutableAudioTrackLocation(project: MutableProject, id: string): { compo
 
 function mutableTrackLocation(project: MutableProject, id: string): MutableTrackLocation {
   for (const composition of project.compositions) {
-    const pictureTrack = composition.picture.tracks.find(candidate => candidate.id === id);
+    const pictureTrack = findMutablePictureTrackIn(composition.picture.tracks, id)?.track;
     if (pictureTrack !== undefined) return { medium: "picture", composition, track: pictureTrack };
+    const signalTrack = (composition.picture.signals ?? []).find(candidate => candidate.id === id);
+    if (signalTrack !== undefined) return { medium: "signal", composition, track: signalTrack };
+    const rigTrack = (composition.picture.rigs ?? []).find(candidate => candidate.id === id);
+    if (rigTrack !== undefined) return { medium: "rig", composition, track: rigTrack };
+    for (const space of allMutablePictureSpaces(composition.picture.tracks)) {
+      if (space.camera?.id === id) return { medium: "camera", composition, space, track: space.camera };
+    }
     const audioTrack = composition.audio.tracks.find(candidate => candidate.id === id);
     if (audioTrack !== undefined) return { medium: "audio", composition, track: audioTrack };
   }
@@ -244,9 +478,23 @@ function mutableTrackLocation(project: MutableProject, id: string): MutableTrack
 
 function mutableItem(project: MutableProject, id: string): MutableItemLocation {
   for (const composition of project.compositions) {
-    for (const track of composition.picture.tracks) {
+    for (const track of allMutablePictureTracks(composition.picture.tracks)) {
       const item = track.items.find(candidate => candidate.id === id);
       if (item !== undefined) return { medium: "picture", composition, track, item };
+    }
+    for (const signal of composition.picture.signals ?? []) {
+      const item = signal.items.find(candidate => candidate.id === id);
+      if (item !== undefined) return { medium: "signal", composition, track: signal, item };
+    }
+    for (const rig of composition.picture.rigs ?? []) {
+      const item = rig.items.find(candidate => candidate.id === id);
+      if (item !== undefined) return { medium: "rig", composition, track: rig, item };
+    }
+    for (const space of allMutablePictureSpaces(composition.picture.tracks)) {
+      if (space.camera !== undefined) {
+        const item = space.camera.items.find(candidate => candidate.id === id);
+        if (item !== undefined) return { medium: "camera", composition, space, track: space.camera, item };
+      }
     }
     for (const track of composition.audio.tracks) {
       const item = track.items.find(candidate => candidate.id === id);
@@ -265,19 +513,27 @@ function insert<T extends { readonly id: string }>(values: readonly T[], value: 
 }
 
 function itemTime(item: NleItem): NleTimeMapping {
-  return item.kind === "adjust" ? resolveNleProcessTime(item.controlTime, item.duration) : item.sourceTime;
+  if (item.kind === "adjust") {
+    throw new Error(`NLE Adjust ${item.id} has no source time; retime its processes with picture-process.retime.`);
+  }
+  return item.sourceTime;
 }
 
 function setItemTime(item: MutablePictureItem | MutableAudioItem, time: NleTimeMapping): void {
-  if (item.kind === "adjust") (item as { controlTime?: NleProcessControlTime }).controlTime = time;
-  else (item as { sourceTime: NleTimeMapping }).sourceTime = time;
+  if (item.kind === "adjust") {
+    throw new Error(`NLE Adjust ${item.id} has no source time; retime its processes with picture-process.retime.`);
+  }
+  (item as { sourceTime: NleTimeMapping }).sourceTime = time;
   if (item.kind === "present" && item.source === "composition") delete (item as { sourceWindow?: unknown }).sourceWindow;
 }
 
 function mutablePictureItemProcesses(project: MutableProject, itemId: string): NlePictureProcess[] {
   const located = mutableItem(project, itemId);
-  if (located.medium !== "picture" || located.item.kind !== "present") {
-    throw new Error(`NLE Item ${itemId} is not a Picture Present.`);
+  if (located.medium !== "picture" && located.medium !== "signal") {
+    throw new Error(`NLE Item ${itemId} is not a Picture Item.`);
+  }
+  if (located.item.kind === "adjust") {
+    return (located.item as unknown as { processes: NlePictureProcess[] }).processes;
   }
   const picture = located.item.picture as unknown as { processes?: NlePictureProcess[] };
   picture.processes ??= [];
@@ -311,6 +567,36 @@ function sliceAnimations(
   }
 }
 
+function slicePictureInputs(
+  inputs: Record<string, NlePictureInput> | undefined,
+  oldDuration: ExactTemporalValue,
+  range: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue },
+  idPrefix: string,
+): void {
+  if (inputs === undefined) return;
+  for (const [port, input] of Object.entries(inputs)) {
+    inputs[port] = sliceNlePictureInput(input, oldDuration, range, `${idPrefix}:${port}`);
+  }
+}
+
+function sliceEffectMask(
+  mask: NleEffectMask | undefined,
+  oldDuration: ExactTemporalValue,
+  range: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue },
+  splitFragment: "start" | "end" | undefined,
+  idPrefix: string,
+): void {
+  if (mask === undefined) return;
+  const mutable = mask as {
+    input?: NlePictureInput;
+    animations?: Record<string, NleAnimatedTrack | undefined>;
+  };
+  if (mask.kind === "picture") {
+    mutable.input = sliceNlePictureInput(mask.input, oldDuration, range, `${idPrefix}:mask`);
+  }
+  sliceAnimations(mutable.animations, oldDuration, range, splitFragment);
+}
+
 function sliceProcessList<P extends NlePictureProcess | NleAudioItemProcess>(
   processes: readonly P[] | undefined,
   oldDuration: ExactTemporalValue,
@@ -324,34 +610,19 @@ function sliceProcessList<P extends NlePictureProcess | NleAudioItemProcess>(
       controlTime?: NleProcessControlTime;
       activeRange?: P["activeRange"];
       animations?: Record<string, NleAnimatedTrack | undefined>;
-      mask?: { animations?: Record<string, NleAnimatedTrack | undefined> };
+      pictureInputs?: Record<string, NlePictureInput>;
+      mask?: NleEffectMask;
     };
-    let procOldDuration = oldDuration;
-    let procRange = range;
-    let procSplitFragment = splitFragment;
-    if (process.activeRange !== undefined) {
-      const oldActive = process.activeRange;
-      const slicedRange = sliceNleActiveRange(oldActive, range);
-      if (slicedRange === undefined) continue;
-      const winStart = compareExactTemporalValues(oldActive.start, range.start) > 0 ? oldActive.start : range.start;
-      const winEnd = compareExactTemporalValues(oldActive.end, range.end) < 0 ? oldActive.end : range.end;
-      procOldDuration = subtractExactTemporalValues(oldActive.end, oldActive.start);
-      procRange = {
-        start: subtractExactTemporalValues(winStart, oldActive.start),
-        end: subtractExactTemporalValues(winEnd, oldActive.start),
-      };
-      if (splitFragment === "start" && compareExactTemporalValues(winEnd, oldActive.end) === 0) {
-        procSplitFragment = undefined;
-      } else if (splitFragment === "end" && compareExactTemporalValues(winStart, oldActive.start) === 0) {
-        procSplitFragment = undefined;
-      }
-      mutable.activeRange = slicedRange;
-    }
+    const slicedWindow = sliceNleProcessWindow(process.activeRange, oldDuration, range, splitFragment);
+    if (slicedWindow === undefined) continue;
+    if (slicedWindow.activeRange !== undefined) mutable.activeRange = slicedWindow.activeRange;
+    const { oldDuration: procOldDuration, range: procRange, splitFragment: procSplitFragment } = slicedWindow;
     const slicedTime = sliceNleProcessTime(process.controlTime, procOldDuration, procRange, procSplitFragment);
     if (slicedTime === undefined) delete mutable.controlTime;
     else mutable.controlTime = slicedTime;
+    slicePictureInputs(mutable.pictureInputs, procOldDuration, procRange, process.id);
     sliceAnimations(mutable.animations, procOldDuration, procRange, procSplitFragment);
-    sliceAnimations(mutable.mask?.animations, procOldDuration, procRange, procSplitFragment);
+    sliceEffectMask(mutable.mask, procOldDuration, procRange, procSplitFragment, process.id);
     retained.push(process);
   }
   return retained;
@@ -363,18 +634,17 @@ function sliceItemTime(
   range: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue },
   splitFragment?: "start" | "end",
 ): void {
-  if (located.medium === "picture") {
+  if (located.medium === "picture" || located.medium === "signal") {
     const item = located.item;
     if (item.kind === "adjust") {
-      const sliced = sliceNleProcessTime(item.controlTime, oldDuration, range, splitFragment);
-      if (sliced === undefined) delete (item as { controlTime?: unknown }).controlTime;
-      else (item as { controlTime?: NleProcessControlTime }).controlTime = sliced;
-      const adjust = item as {
+      const adjust = item as unknown as {
+        processes: NlePictureProcess[];
         animations?: Record<string, NleAnimatedTrack | undefined>;
-        mask?: { animations?: Record<string, NleAnimatedTrack | undefined> };
+        mask?: NleEffectMask;
       };
+      adjust.processes = sliceProcessList(adjust.processes, oldDuration, range, splitFragment) ?? [];
       sliceAnimations(adjust.animations, oldDuration, range, splitFragment);
-      sliceAnimations(adjust.mask?.animations, oldDuration, range, splitFragment);
+      sliceEffectMask(adjust.mask, oldDuration, range, splitFragment, item.id);
       return;
     }
     if (item.source === "composition") {
@@ -390,8 +660,21 @@ function sliceItemTime(
     if (nextProcesses !== undefined) picture.processes = nextProcesses;
     sliceAnimations(picture.animations, oldDuration, range, splitFragment);
     if (item.source === "component") {
-      sliceAnimations((item as { animations?: Record<string, NleAnimatedTrack | undefined> }).animations, oldDuration, range, splitFragment);
+      const componentMutable = item as {
+        pictureInputs?: Record<string, NlePictureInput>;
+        animations?: Record<string, NleAnimatedTrack | undefined>;
+      };
+      slicePictureInputs(componentMutable.pictureInputs, oldDuration, range, item.id);
+      sliceAnimations(componentMutable.animations, oldDuration, range, splitFragment);
     }
+    return;
+  }
+
+  if (located.medium === "rig" || located.medium === "camera") {
+    const timedMutable = located.item as unknown as {
+      animations?: Record<string, NleAnimatedTrack | undefined>;
+    };
+    sliceAnimations(timedMutable.animations, oldDuration, range, splitFragment);
     return;
   }
 
@@ -428,7 +711,7 @@ function trimItem(located: MutableItemLocation, edge: "start" | "end", at: Exact
   item.duration = duration;
 }
 
-function itemEnd(item: NleItem): ExactTemporalValue {
+function itemEnd(item: NleTimelineItemBase): ExactTemporalValue {
   return addExactTemporalValues(item.start, item.duration);
 }
 
@@ -439,7 +722,7 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
     throw new Error("NLE Transaction must contain at least one command.");
   }
   const next = structuredClone(project) as MutableProject;
-  const occupiedPictureTracks = new Set(next.compositions.flatMap(c => c.picture.tracks.filter(t => t.items.length > 0)));
+  const occupiedPictureTracks = new Set(next.compositions.flatMap(c => allMutablePictureTracks(c.picture.tracks).filter(t => t.items.length > 0)));
   const occupiedAudioTracks = new Set(next.compositions.flatMap(c => c.audio.tracks.filter(t => t.items.length > 0)));
 
   for (const command of transaction.commands) {
@@ -470,10 +753,6 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
           if (records.length === 0) delete next.parameterRecords;
           break;
         }
-        const keys = Object.keys(record.parameters);
-        if (Object.keys(command.parameters).length !== keys.length || keys.some(key => !Object.hasOwn(command.parameters, key))) {
-          throw new Error(`NLE parameter record ${command.id} requires its declared parameter keys.`);
-        }
         records[index] = { ...record, parameters: structuredClone(command.parameters) };
         break;
       }
@@ -491,6 +770,10 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         const composition = mutableComposition(next, command.id);
         if (command.name !== undefined) composition.name = command.name;
         if (command.canvas !== undefined) composition.picture.canvas = structuredClone(command.canvas);
+        if (command.colorSpace !== undefined) {
+          if (command.colorSpace === "srgb") delete composition.picture.colorSpace;
+          else composition.picture.colorSpace = command.colorSpace;
+        }
         break;
       }
       case "composition.remove": {
@@ -501,20 +784,60 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         next.compositions.splice(next.compositions.indexOf(composition), 1);
         break;
       }
+      case "val.add": {
+        const composition = mutableComposition(next, command.composition);
+        composition.values = insert(composition.values ?? [], structuredClone(command.val), command.before);
+        break;
+      }
+      case "val.replace": {
+        const composition = mutableComposition(next, command.composition);
+        const list = composition.values;
+        const index = list?.findIndex(candidate => candidate.id === command.val.id) ?? -1;
+        if (list === undefined || index < 0) {
+          throw new Error(`Unknown NLE <val> channel ${command.val.id} in Composition ${composition.id}.`);
+        }
+        list[index] = structuredClone(command.val);
+        break;
+      }
+      case "val.remove": {
+        const composition = mutableComposition(next, command.composition);
+        const list = composition.values;
+        const index = list?.findIndex(candidate => candidate.id === command.id) ?? -1;
+        if (list === undefined || index < 0) {
+          throw new Error(`Unknown NLE <val> channel ${command.id} in Composition ${composition.id}.`);
+        }
+        list.splice(index, 1);
+        if (list.length === 0) delete composition.values;
+        break;
+      }
       case "picture-track.add": {
         const composition = mutableComposition(next, command.composition);
-        composition.picture.tracks = insert(
-          composition.picture.tracks,
-          structuredClone(command.track) as MutablePictureTrack,
-          command.before,
-        );
+        if (command.parentStack !== undefined && command.parentSpace !== undefined) {
+          throw new Error("NLE Picture Track add cannot specify both parentStack and parentSpace.");
+        }
+        const container = command.parentSpace !== undefined
+          ? (() => {
+              const found = findMutablePictureSpaceIn(composition.picture.tracks, command.parentSpace);
+              if (found === undefined) throw new Error(`Unknown NLE Picture Space: ${command.parentSpace}.`);
+              return found.space.tracks;
+            })()
+          : command.parentStack === undefined
+            ? composition.picture.tracks
+            : (() => {
+                const found = findMutablePictureStackIn(composition.picture.tracks, command.parentStack);
+                if (found === undefined) throw new Error(`Unknown NLE Picture Stack: ${command.parentStack}.`);
+                return found.stack.tracks;
+              })();
+        const nextList = insert(container, structuredClone(command.track) as MutablePictureTrack, command.before);
+        container.splice(0, container.length, ...nextList);
         break;
       }
       case "picture-track.move": {
-        const { composition, track } = mutablePictureTrackLocation(next, command.id);
+        const { container, track } = mutablePictureTrackLocation(next, command.id);
         if (command.before === track.id) break;
-        const remaining = composition.picture.tracks.filter(candidate => candidate.id !== command.id);
-        composition.picture.tracks = insert(remaining, track, command.before);
+        const remaining = container.filter(candidate => candidate.id !== command.id);
+        const nextList = insert(remaining, track, command.before);
+        container.splice(0, container.length, ...nextList);
         break;
       }
       case "picture-track.update": {
@@ -527,9 +850,205 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         break;
       }
       case "picture-track.remove": {
-        const { composition, track } = mutablePictureTrackLocation(next, command.id);
+        const { container, track } = mutablePictureTrackLocation(next, command.id);
         if (track.items.length > 0) throw new Error(`NLE Picture Track ${track.id} still contains Items.`);
-        composition.picture.tracks.splice(composition.picture.tracks.indexOf(track), 1);
+        container.splice(container.indexOf(track), 1);
+        break;
+      }
+      case "picture-stack.add": {
+        const composition = mutableComposition(next, command.composition);
+        const container = command.parentStack === undefined
+          ? composition.picture.tracks
+          : (() => {
+              const found = findMutablePictureStackIn(composition.picture.tracks, command.parentStack);
+              if (found === undefined) throw new Error(`Unknown NLE Picture Stack: ${command.parentStack}.`);
+              return found.stack.tracks;
+            })();
+        const nextList = insert(container, structuredClone(command.stack) as MutablePictureStack, command.before);
+        container.splice(0, container.length, ...nextList);
+        break;
+      }
+      case "picture-stack.move": {
+        const { container, stack } = mutablePictureStackLocation(next, command.id);
+        if (command.before === stack.id) break;
+        const remaining = container.filter(candidate => candidate.id !== command.id);
+        const nextList = insert(remaining, stack, command.before);
+        container.splice(0, container.length, ...nextList);
+        break;
+      }
+      case "picture-stack.replace": {
+        const { container, stack } = mutablePictureStackLocation(next, command.stack.id);
+        container.splice(container.indexOf(stack), 1, structuredClone(command.stack) as MutablePictureStack);
+        break;
+      }
+      case "picture-stack.remove": {
+        const { container, stack } = mutablePictureStackLocation(next, command.id);
+        if (stack.tracks.length > 0) throw new Error(`NLE Picture Stack ${stack.id} still contains child tracks or stacks.`);
+        container.splice(container.indexOf(stack), 1);
+        break;
+      }
+      case "picture-space.add": {
+        const composition = mutableComposition(next, command.composition);
+        const container = command.parentStack === undefined
+          ? composition.picture.tracks
+          : (() => {
+              const found = findMutablePictureStackIn(composition.picture.tracks, command.parentStack);
+              if (found === undefined) throw new Error(`Unknown NLE Picture Stack: ${command.parentStack}.`);
+              return found.stack.tracks;
+            })();
+        const nextList = insert(container, structuredClone(command.space) as MutablePictureSpace, command.before);
+        container.splice(0, container.length, ...nextList);
+        break;
+      }
+      case "picture-space.move": {
+        const { container, space } = mutablePictureSpaceLocation(next, command.id);
+        if (command.before === space.id) break;
+        const remaining = container.filter(candidate => candidate.id !== command.id);
+        const nextList = insert(remaining, space, command.before);
+        container.splice(0, container.length, ...nextList);
+        break;
+      }
+      case "picture-space.replace": {
+        const { container, space } = mutablePictureSpaceLocation(next, command.space.id);
+        container.splice(container.indexOf(space), 1, structuredClone(command.space) as MutablePictureSpace);
+        break;
+      }
+      case "picture-space.remove": {
+        const { container, space } = mutablePictureSpaceLocation(next, command.id);
+        if (space.tracks.length > 0) throw new Error(`NLE Picture Space ${space.id} still contains child tracks.`);
+        if ((space.camera?.items.length ?? 0) > 0) throw new Error(`NLE Picture Space ${space.id} still contains camera shots.`);
+        container.splice(container.indexOf(space), 1);
+        break;
+      }
+      case "camera-shot.add": {
+        const { space } = mutablePictureSpaceLocation(next, command.space);
+        space.camera ??= { id: command.cameraTrackId ?? `${space.id}-camera`, enabled: true, items: [] };
+        space.camera.items = insert(space.camera.items, structuredClone(command.item) as MutablePictureCameraItem, command.before);
+        break;
+      }
+      case "camera-shot.replace": {
+        const located = mutableItem(next, command.item.id);
+        if (located.medium !== "camera") throw new Error(`NLE Item ${command.item.id} is not a Camera Shot.`);
+        located.track.items.splice(located.track.items.indexOf(located.item), 1, structuredClone(command.item) as MutablePictureCameraItem);
+        break;
+      }
+      case "picture-stack-process.add": {
+        const processes = mutablePictureStackProcesses(next, command.stack);
+        const added = insert(processes, structuredClone(command.process), command.before);
+        processes.splice(0, processes.length, ...added);
+        break;
+      }
+      case "picture-stack-process.move": {
+        const processes = mutablePictureStackProcesses(next, command.stack);
+        const process = processes.find(candidate => candidate.id === command.id);
+        if (process === undefined) throw new Error(`Unknown NLE Picture Stack Process: ${command.id}.`);
+        if (command.before === process.id) break;
+        const moved = insert(processes.filter(candidate => candidate.id !== command.id), process, command.before);
+        processes.splice(0, processes.length, ...moved);
+        break;
+      }
+      case "picture-stack-process.replace": {
+        const processes = mutablePictureStackProcesses(next, command.stack);
+        const index = processes.findIndex(candidate => candidate.id === command.process.id);
+        if (index < 0) throw new Error(`Unknown NLE Picture Stack Process: ${command.process.id}.`);
+        processes.splice(index, 1, structuredClone(command.process));
+        break;
+      }
+      case "picture-stack-process.retime": {
+        const processes = mutablePictureStackProcesses(next, command.stack);
+        const process = processes.find(candidate => candidate.id === command.id);
+        if (process === undefined) throw new Error(`Unknown NLE Picture Stack Process: ${command.id}.`);
+        if (command.controlTime === undefined) delete (process as { controlTime?: unknown }).controlTime;
+        else (process as { controlTime?: NleProcessControlTime }).controlTime = structuredClone(command.controlTime);
+        break;
+      }
+      case "picture-stack-process.remove": {
+        const { stack } = mutablePictureStackLocation(next, command.stack);
+        if (!stack.isolate) throw new Error(`NLE Picture Stack ${command.stack} is not isolated.`);
+        const processes = stack.processes ?? [];
+        const index = processes.findIndex(candidate => candidate.id === command.id);
+        if (index < 0) throw new Error(`Unknown NLE Picture Stack Process: ${command.id}.`);
+        processes.splice(index, 1);
+        if (processes.length === 0) delete stack.processes;
+        break;
+      }
+      case "picture-signal.add": {
+        const composition = mutableComposition(next, command.composition);
+        const existing = composition.picture.signals ?? [];
+        composition.picture.signals = insert(
+          existing,
+          structuredClone(command.signal) as MutablePictureSignalTrack,
+          command.before,
+        );
+        break;
+      }
+      case "picture-signal.move": {
+        const { composition, signal } = mutablePictureSignalLocation(next, command.id);
+        if (command.before === signal.id) break;
+        const remaining = (composition.picture.signals ?? []).filter(candidate => candidate.id !== command.id);
+        composition.picture.signals = insert(remaining, signal, command.before);
+        break;
+      }
+      case "picture-signal.update": {
+        const fields = Object.keys(command).filter(key => !["kind", "id", "name", "enabled"].includes(key));
+        if (fields.length > 0) throw new Error(`NLE Picture Signal Track update contains unknown fields: ${fields.join(", ")}.`);
+        const { signal } = mutablePictureSignalLocation(next, command.id);
+        if (command.name === null) delete signal.name;
+        else if (command.name !== undefined) signal.name = command.name;
+        if (command.enabled !== undefined) signal.enabled = command.enabled;
+        break;
+      }
+      case "picture-signal.remove": {
+        const { composition, signal } = mutablePictureSignalLocation(next, command.id);
+        if (signal.items.length > 0) throw new Error(`NLE Picture Signal Track ${signal.id} still contains Items.`);
+        const signals = composition.picture.signals ?? [];
+        signals.splice(signals.indexOf(signal), 1);
+        if (signals.length === 0) delete composition.picture.signals;
+        break;
+      }
+      case "picture-rig.add": {
+        const composition = mutableComposition(next, command.composition);
+        const existing = composition.picture.rigs ?? [];
+        composition.picture.rigs = insert(
+          existing,
+          structuredClone(command.rig) as MutablePictureRigTrack,
+          command.before,
+        );
+        break;
+      }
+      case "picture-rig.move": {
+        const { composition, rig } = mutablePictureRigLocation(next, command.id);
+        if (command.before === rig.id) break;
+        const remaining = (composition.picture.rigs ?? []).filter(candidate => candidate.id !== command.id);
+        composition.picture.rigs = insert(remaining, rig, command.before);
+        break;
+      }
+      case "picture-rig.update": {
+        const fields = Object.keys(command).filter(key => !["kind", "id", "name", "enabled"].includes(key));
+        if (fields.length > 0) throw new Error(`NLE Picture Rig Track update contains unknown fields: ${fields.join(", ")}.`);
+        const { rig } = mutablePictureRigLocation(next, command.id);
+        if (command.name === null) delete rig.name;
+        else if (command.name !== undefined) rig.name = command.name;
+        if (command.enabled !== undefined) rig.enabled = command.enabled;
+        break;
+      }
+      case "picture-rig.remove": {
+        const { composition, rig } = mutablePictureRigLocation(next, command.id);
+        if (rig.items.length > 0) throw new Error(`NLE Picture Rig Track ${rig.id} still contains Items.`);
+        const rigs = composition.picture.rigs ?? [];
+        rigs.splice(rigs.indexOf(rig), 1);
+        if (rigs.length === 0) delete composition.picture.rigs;
+        break;
+      }
+      case "rig-item.add": {
+        const { rig } = mutablePictureRigLocation(next, command.rig);
+        rig.items = insert(rig.items, structuredClone(command.item) as MutablePictureRigItem, command.before);
+        break;
+      }
+      case "rig-item.replace": {
+        const located = mutableItem(next, command.item.id);
+        if (located.medium !== "rig") throw new Error(`NLE Item ${command.item.id} is not a Picture Rig Item.`);
+        located.track.items.splice(located.track.items.indexOf(located.item), 1, structuredClone(command.item) as MutablePictureRigItem);
         break;
       }
       case "audio-track.add": {
@@ -635,14 +1154,31 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         break;
       }
       case "picture-item.add": {
-        const { track } = mutablePictureTrackLocation(next, command.track);
-        track.items = insert(track.items, structuredClone(command.item) as MutablePictureItem, command.before);
+        const target = mutableTrackLocation(next, command.track);
+        if (target.medium === "picture") {
+          target.track.items = insert(target.track.items, structuredClone(command.item) as MutablePictureItem, command.before);
+        } else if (target.medium === "signal") {
+          if (command.item.kind !== "present") {
+            throw new Error(`NLE Signal Track ${target.track.id} only accepts Picture Present Items.`);
+          }
+          target.track.items = insert(target.track.items, structuredClone(command.item) as MutablePictureSignalTrack["items"][number], command.before);
+        } else {
+          throw new Error(`Unknown NLE Picture Track: ${command.track}.`);
+        }
         break;
       }
       case "picture-item.replace": {
         const located = mutableItem(next, command.item.id);
-        if (located.medium !== "picture") throw new Error(`NLE Item ${command.item.id} is not a Picture Item.`);
-        located.track.items.splice(located.track.items.indexOf(located.item), 1, structuredClone(command.item) as MutablePictureItem);
+        if (located.medium === "picture") {
+          located.track.items.splice(located.track.items.indexOf(located.item), 1, structuredClone(command.item) as MutablePictureItem);
+        } else if (located.medium === "signal") {
+          if (command.item.kind !== "present") {
+            throw new Error(`NLE Signal Track ${located.track.id} only accepts Picture Present Items.`);
+          }
+          located.track.items.splice(located.track.items.indexOf(located.item), 1, structuredClone(command.item) as MutablePictureSignalTrack["items"][number]);
+        } else {
+          throw new Error(`NLE Item ${command.item.id} is not a Picture Item.`);
+        }
         break;
       }
       case "audio-item.add": {
@@ -688,8 +1224,34 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
               throw new Error(`NLE Item ${id} cannot move across Compositions.`);
             }
             if (located.medium === "picture") {
-              if (destination.medium !== "picture" || destination.track.role !== located.track.role) {
-                throw new Error(`NLE Picture Item ${id} requires a Picture Track with role ${located.track.role}.`);
+              if (destination.medium === "picture") {
+                located.track.items = located.track.items.filter(candidate => candidate.id !== id);
+                destination.track.items.push(located.item);
+              } else if (destination.medium === "signal" && located.item.kind === "present") {
+                located.track.items = located.track.items.filter(candidate => candidate.id !== id);
+                destination.track.items.push(located.item as MutablePictureSignalTrack["items"][number]);
+              } else {
+                throw new Error(`NLE Picture Item ${id} requires a compatible Picture Track.`);
+              }
+            } else if (located.medium === "signal") {
+              if (destination.medium === "signal") {
+                located.track.items = located.track.items.filter(candidate => candidate.id !== id);
+                destination.track.items.push(located.item);
+              } else if (destination.medium === "picture") {
+                located.track.items = located.track.items.filter(candidate => candidate.id !== id);
+                destination.track.items.push(located.item);
+              } else {
+                throw new Error(`NLE Signal Item ${id} requires a Picture or Signal Track.`);
+              }
+            } else if (located.medium === "rig") {
+              if (destination.medium !== "rig") {
+                throw new Error(`NLE Rig Item ${id} requires a Picture Rig Track.`);
+              }
+              located.track.items = located.track.items.filter(candidate => candidate.id !== id);
+              destination.track.items.push(located.item);
+            } else if (located.medium === "camera") {
+              if (destination.medium !== "camera") {
+                throw new Error(`NLE Camera Shot ${id} requires a Picture Camera Track.`);
               }
               located.track.items = located.track.items.filter(candidate => candidate.id !== id);
               destination.track.items.push(located.item);
@@ -711,20 +1273,22 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
       }
       case "item.slip": {
         assertExactTemporalValue(command.delta, "NLE Item slip delta");
-        const { item } = mutableItem(next, command.id);
-        if (item.kind === "present" && item.source === "media-frame") {
-          throw new Error(`NLE Item ${item.id} has a fixed source sample.`);
+        const located = mutableItem(next, command.id);
+        if (located.medium === "rig" || located.medium === "camera") {
+          throw new Error(`NLE ${located.medium === "rig" ? "Rig Item" : "Camera Shot"} ${located.item.id} has no source time.`);
         }
+        const { item } = located;
         if (compareExactTemporalValues(command.delta, exactTemporalZero()) === 0) break;
         const time = item.kind === "present" && item.source === "composition" ? nleVisibleCompositionTime(item) : itemTime(item);
         setItemTime(item, shiftNleTimeMapping(time, item.duration, command.delta));
         break;
       }
       case "item.retime": {
-        const { item } = mutableItem(next, command.id);
-        if (item.kind === "present" && item.source === "media-frame") {
-          throw new Error(`NLE Item ${item.id} has a fixed source sample.`);
+        const located = mutableItem(next, command.id);
+        if (located.medium === "rig" || located.medium === "camera") {
+          throw new Error(`NLE ${located.medium === "rig" ? "Rig Item" : "Camera Shot"} ${located.item.id} has no source time.`);
         }
+        const { item } = located;
         if (command.duration !== undefined) {
           assertExactTemporalValue(command.duration, "NLE Item retime duration");
           item.duration = structuredClone(command.duration);
@@ -796,8 +1360,10 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
           || compareExactTemporalValues(offset, oldDuration) >= 0) {
           throw new Error("NLE split must lie inside the Item.");
         }
-        const blocker = nleSplitTransitionBlocker(composition, item, command.at);
-        if (blocker !== undefined) throw new Error(`NLE split intersects ${located.medium === "picture" ? "Transition" : "Crossfade"} ${blocker.id} on Item ${item.id}.`);
+        if (located.medium !== "rig" && located.medium !== "camera") {
+          const blocker = nleSplitTransitionBlocker(composition, located.item, command.at);
+          if (blocker !== undefined) throw new Error(`NLE split intersects ${located.medium === "audio" ? "Crossfade" : "Transition"} ${blocker.id} on Item ${item.id}.`);
+        }
         if (located.medium === "picture") {
           const right = structuredClone(located.item) as MutablePictureItem;
           (right as { id: string }).id = command.rightId;
@@ -809,6 +1375,35 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
           located.track.items.splice(located.track.items.indexOf(located.item) + 1, 0, right);
           composition.picture.transitions = composition.picture.transitions.map(value =>
             value.outgoing === item.id ? { ...value, outgoing: right.id } : value);
+        } else if (located.medium === "signal") {
+          const right = structuredClone(located.item) as MutablePictureSignalTrack["items"][number];
+          (right as { id: string }).id = command.rightId;
+          right.start = structuredClone(command.at);
+          right.duration = subtractExactTemporalValues(oldDuration, offset);
+          sliceItemTime({ medium: "signal", composition, track: located.track, item: right }, oldDuration, { start: offset, end: oldDuration }, "end");
+          located.item.duration = offset;
+          sliceItemTime(located, oldDuration, { start: exactTemporalZero(), end: offset }, "start");
+          located.track.items.splice(located.track.items.indexOf(located.item) + 1, 0, right);
+          composition.picture.transitions = composition.picture.transitions.map(value =>
+            value.outgoing === item.id ? { ...value, outgoing: right.id } : value);
+        } else if (located.medium === "rig") {
+          const right = structuredClone(located.item) as MutablePictureRigItem;
+          (right as { id: string }).id = command.rightId;
+          right.start = structuredClone(command.at);
+          right.duration = subtractExactTemporalValues(oldDuration, offset);
+          sliceItemTime({ medium: "rig", composition, track: located.track, item: right }, oldDuration, { start: offset, end: oldDuration }, "end");
+          located.item.duration = offset;
+          sliceItemTime(located, oldDuration, { start: exactTemporalZero(), end: offset }, "start");
+          located.track.items.splice(located.track.items.indexOf(located.item) + 1, 0, right);
+        } else if (located.medium === "camera") {
+          const right = structuredClone(located.item) as MutablePictureCameraItem;
+          (right as { id: string }).id = command.rightId;
+          right.start = structuredClone(command.at);
+          right.duration = subtractExactTemporalValues(oldDuration, offset);
+          sliceItemTime({ medium: "camera", composition, space: located.space, track: located.track, item: right }, oldDuration, { start: offset, end: oldDuration }, "end");
+          located.item.duration = offset;
+          sliceItemTime(located, oldDuration, { start: exactTemporalZero(), end: offset }, "start");
+          located.track.items.splice(located.track.items.indexOf(located.item) + 1, 0, right);
         } else {
           const right = structuredClone(located.item) as MutableAudioItem;
           (right as { id: string }).id = command.rightId;
@@ -840,6 +1435,12 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
           const located = mutableItem(next, id);
           affected.add(located.composition);
           if (located.medium === "picture") {
+            located.track.items.splice(located.track.items.indexOf(located.item), 1);
+          } else if (located.medium === "signal") {
+            located.track.items.splice(located.track.items.indexOf(located.item), 1);
+          } else if (located.medium === "rig") {
+            located.track.items.splice(located.track.items.indexOf(located.item), 1);
+          } else if (located.medium === "camera") {
             located.track.items.splice(located.track.items.indexOf(located.item), 1);
           } else {
             located.track.items.splice(located.track.items.indexOf(located.item), 1);
@@ -887,7 +1488,7 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         processes.splice(index, 1);
         if (processes.length === 0) {
           const located = mutableItem(next, command.item);
-          if (located.medium === "picture" && located.item.kind === "present") {
+          if ((located.medium === "picture" || located.medium === "signal") && located.item.kind === "present") {
             delete (located.item.picture as { processes?: unknown }).processes;
           }
         }
@@ -1020,9 +1621,20 @@ export function applyNleTransaction(project: NleProject, transaction: NleTransac
         throw new Error(`Unknown NLE command: ${String((command as { readonly kind?: unknown }).kind)}.`);
     }
   }
+  const pruneEmptyPictureTracks = (layers: MutablePictureLayer[]): MutablePictureLayer[] =>
+    layers.flatMap((layer): MutablePictureLayer[] => {
+      if (isMutablePictureStack(layer)) {
+        layer.tracks = pruneEmptyPictureTracks(layer.tracks);
+        return [layer];
+      }
+      if (isMutablePictureSpace(layer)) {
+        layer.tracks = layer.tracks.filter(track => track.items.length > 0 || !occupiedPictureTracks.has(track));
+        return [layer];
+      }
+      return layer.items.length > 0 || !occupiedPictureTracks.has(layer) ? [layer] : [];
+    });
   for (const composition of next.compositions) {
-    const retainedPicture = composition.picture.tracks.filter(track => track.items.length > 0 || !occupiedPictureTracks.has(track));
-    if (retainedPicture.length !== composition.picture.tracks.length) composition.picture.tracks = retainedPicture;
+    composition.picture.tracks = pruneEmptyPictureTracks(composition.picture.tracks);
     const retainedAudio = composition.audio.tracks.filter(track => track.items.length > 0 || !occupiedAudioTracks.has(track));
     if (retainedAudio.length !== composition.audio.tracks.length) composition.audio.tracks = retainedAudio;
   }

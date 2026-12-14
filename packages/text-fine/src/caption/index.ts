@@ -213,23 +213,31 @@ export function editCaptionParameters(operation: unknown, context: NleComponentA
 }
 
 export function renderCaption(item: NleComponentPreparation): NleComponentPicture {
-  return {
-    region: "intrinsic",
-    visual: compileCaptionFine({ id: `${item.id}:source`, parameters: item.parameters }, item.resources.resolveTextFont),
-  };
+  return compileCaptionFine(
+    {
+      id: `${item.id}:source`,
+      parameters: item.parameters,
+      ...(item.frame === undefined ? {} : { frame: item.frame }),
+    },
+    item.resources.resolveTextFont,
+  );
 }
 
-function captionDefaultLayout({ width, height }: NleCanvas) {
+function captionDefaultPlacement({ width, height }: NleCanvas) {
   const boxWidth = width * 0.86;
   const boxHeight = Math.min(width, height) * 0.1;
   return {
-    x: (width - boxWidth) / 2,
-    y: height * 0.88 - boxHeight,
-    width: boxWidth,
-    height: boxHeight,
-    fit: "contain" as const,
-    contentX: 0.5,
-    contentY: 1,
+    frame: {
+      width: boxWidth,
+      height: boxHeight,
+      fit: "contain" as const,
+      contentX: 0.5,
+      contentY: 1,
+    },
+    transform: {
+      x: (width - boxWidth) / 2,
+      y: height * 0.88 - boxHeight,
+    },
   };
 }
 
@@ -247,12 +255,9 @@ function makeCaptionCatalogEntry(
     value: {
       component: captionComponent,
       duration: captionDuration,
-      layout: captionDefaultLayout,
+      placement: captionDefaultPlacement,
       parameters: {
         caption: {
-          cueId: id,
-          documentId: "inline",
-          role: "caption",
           parts: [{ text: "Subtitle", segment: "segment" }],
           timings: { segment: { start: { ...captionDuration, ticks: "0" }, end: captionDuration } },
         },

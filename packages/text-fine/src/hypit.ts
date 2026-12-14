@@ -1,4 +1,3 @@
-import { htmlTextDecorationLines } from "@hypit/picture-program";
 import type { NleCanvas, PackageSymbol } from "@hypit/nle";
 import { type NleRenderContribution, type NleTextTypography } from "@hypit/nle/delivery";
 import {
@@ -16,7 +15,7 @@ import { editTextFineDocument, plainText } from "./document.js";
 import { textFineLocalization } from "./localization.js";
 import { assertTextFineParameters, textFineHasMotion } from "./parameters.js";
 import { renderTextFine } from "./render.js";
-import type { TextFineParameters } from "./types.js";
+import { textDecorationLines, type TextFineParameters } from "./types.js";
 import {
   captionCatalogEntries,
   captionComponent,
@@ -32,6 +31,7 @@ export type * from "./types.js";
 
 const packageName = "@hypit/text-fine";
 const component = { package: packageName, symbol: "fine" } satisfies PackageSymbol;
+const textStyleGroup = { id: "style", keys: ["typography", "paints", "decoration", "backdrop"] } as const;
 
 const typographyFields = {
   fontSizePx: { key: "text.fontSize", fallback: "Font size", control: "number", minimum: 1 },
@@ -107,6 +107,9 @@ function inspector({ item }: NleComponentAuthoringContext, text: NleInspectorTex
     fields: [{
       id: "body", label: text("text.body", "Body"), control: "multiline", value: plainText(parameters.children),
       textOperation: edit => ({ kind: "text.replace", ...edit }),
+    }, {
+      id: "style-source", label: text("text.styleSource", "Style"), control: "managed-parameter", value: "",
+      parameterGroup: textStyleGroup,
     }, ...fields, ...paint.fillFields, ...spacing, ...backdrop.fields, ...paint.effectFields],
     groups: [
       { id: "spacing", label: text("text.spacing", "Spacing"), fields: spacing.map(field => field.id), collapsed: true },
@@ -197,7 +200,7 @@ function editParameters(operation: unknown, { item }: NleComponentAuthoringConte
       const lines = new Set(decoration?.line.split(" "));
       if (value) lines.add(line);
       else lines.delete(line);
-      const combined = htmlTextDecorationLines.find(candidate => {
+      const combined = textDecorationLines.find(candidate => {
         const parts = candidate.split(" ");
         return parts.length === lines.size && parts.every(part => lines.has(part));
       });
@@ -222,7 +225,8 @@ const authoring = createNleAuthoringContribution({ package: packageName, compone
 ] });
 const definition = { kind: nleComponentDefinitionKind, package: packageName, components: [
   {
-    component, role: "text",
+    component, timeline: "text",
+    parameterGroups: [textStyleGroup],
     sourceTime: parameters => {
       assertTextFineParameters(parameters);
       return { kind: textFineHasMotion(parameters) ? "timed" : "constant" };
@@ -233,7 +237,7 @@ const definition = { kind: nleComponentDefinitionKind, package: packageName, com
     },
   },
   {
-    component: captionComponent, role: "subtitle",
+    component: captionComponent, timeline: "text",
     parameterGroups: [captionStyleGroup],
     sourceTime: captionSourceTime,
     readText: readCaptionText,
@@ -272,10 +276,13 @@ export const hypitPackage = {
     {
       id: "text", kind: "hypit.nle-component", title: "Text", titleMessage: "text.title", value: {
         component, parameters: starter,
-        layout: ({ width, height }: NleCanvas) => {
+        placement: ({ width, height }: NleCanvas) => {
           const boxWidth = width * 0.8;
           const boxHeight = Math.min(width, height) * 0.1;
-          return { x: (width - boxWidth) / 2, y: (height - boxHeight) / 2, width: boxWidth, height: boxHeight, fit: "contain" as const };
+          return {
+            frame: { width: boxWidth, height: boxHeight, fit: "contain" as const },
+            transform: { x: (width - boxWidth) / 2, y: (height - boxHeight) / 2 },
+          };
         },
         duration: { ticks: "3", timeBase: { numerator: 1, denominator: 1 } },
       },

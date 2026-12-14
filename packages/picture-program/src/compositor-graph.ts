@@ -1,0 +1,946 @@
+import {
+  PICTURE_GAUSSIAN_BLUR,
+  type HtmlPictureSurfacePrecision,
+  type PictureCompositorDocument,
+  type PictureCompositorNode,
+  type PictureVideoTemporalBudget,
+} from "./gpu-compositor.js";
+import type { HtmlPictureRect } from "./picture-space.js";
+import type { HtmlFrameSpan, HtmlVideoSource } from "./types.js";
+import {
+  gaussianSupportMargin,
+  isAxisAligned2d,
+  mat4TranslateScale,
+  projectPicture,
+  rectEmpty,
+  rectExpand,
+  rectExpandUniform,
+  rectIntersect,
+  rectShift,
+  rectUnion,
+  unmapAxisAlignedRect,
+} from "./space-math.js";
+
+/**
+ * Canonical Stage 2 compositor DAG traversal, hashing, and static analysis passes
+ * (shared across optimize-graph, picture-program, subtree-substitution, and Stage 4 browser compositor).
+ */
+
+export type WorkingColorSpace = "srgb" | "linear-srgb";
+
+export type StaticBound =
+  | { readonly kind: "empty" }
+  | { readonly kind: "rect"; readonly rect: HtmlPictureRect }
+  | { readonly kind: "unbounded" };
+
+const BOUND_EMPTY: StaticBound = { kind: "empty" };
+const BOUND_UNBOUNDED: StaticBound = { kind: "unbounded" };
+
+export function isDestructiveStencilBlend(mode: string | undefined): boolean {
+  return mode === "stencil-alpha" || mode === "stencil-luma";
+}
+
+/** All direct child compositor node IDs referenced by `node`. */
+export function compositorChildIds(node: PictureCompositorNode | undefined): readonly string[] {
+  if (!node) return [];
+  switch (node.kind) {
+    case "box": return node.children;
+    case "crop":
+    case "remap":
+    case "rgb-transfer":
+    case "color-space-convert":
+    case "spatial":
+    case "temporal":
+    case "blur":
+    case "border":
+    case "shadow": return [node.input];
+    case "dissolve": return [node.outgoing, node.incoming];
+    case "alpha-mix": return node.content === undefined ? [node.effect, node.matte] : [node.content, node.effect, node.matte];
+    case "shader":
+    case "space-3d": return Object.values(node.inputs);
+    case "canvas-leaf": return node.inputs === undefined ? [] : Object.values(node.inputs);
+    default: return [];
+  }
+}
+
+/** Direct color/content child node IDs (excludes matte-only alpha/luma branches for precision propagation). */
+export function compositorContentChildIds(node: PictureCompositorNode | undefined): readonly string[] {
+  if (!node) return [];
+  switch (node.kind) {
+    case "box": return node.children;
+    case "crop":
+    case "remap":
+    case "spatial":
+    case "blur":
+    case "border":
+    case "shadow":
+    case "rgb-transfer":
+    case "color-space-convert":
+    case "temporal": return [node.input];
+    case "dissolve": return [node.outgoing, node.incoming];
+    case "alpha-mix": return node.content === undefined ? [node.effect] : [node.content, node.effect];
+    case "shader":
+    case "space-3d": return Object.values(node.inputs);
+    default: return [];
+  }
+}
+
+/** Deterministic 128-bit FNV-mixed structural fingerprint (browser- and Node-safe, zero crypto dep). */
+export function hash128(text: string): string {
+  const words = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35];
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text.charCodeAt(index);
+    words[0] = Math.imul(words[0]! ^ ch, 0x01000193);
+    words[1] = Math.imul(words[1]! ^ ch, 0x85ebca6b);
+    words[2] = Math.imul(words[2]! ^ ch, 0xc2b2ae35);
+    words[3] = Math.imul(words[3]! ^ ch, 0x27d4eb2d);
+  }
+  return words.map(value => (value >>> 0).toString(16).padStart(8, "0")).join("");
+}
+
+/** Deterministic sampled hash for a packed 3D LUT table. */
+export function hashLutTable(table: { readonly size: number; readonly rgb: string }): string {
+  const data = table.rgb;
+  const step = Math.max(1, Math.floor(data.length / 256));
+  let sample = `${table.size}:${data.length}:`;
+  for (let i = 0; i < data.length; i += step) sample += data[i];
+  return hash128(sample);
+}
+
+/** Reachable post-order traversal (children appear before parents). */
+export function compositorPostOrder(
+  root: string,
+  nodes: Readonly<Record<string, PictureCompositorNode>>,
+): readonly string[] {
+  const order: string[] = [];
+  const visited = new Set<string>();
+  const visit = (id: string): void => {
+    if (visited.has(id)) return;
+    const node = nodes[id];
+    if (node === undefined) return;
+    visited.add(id);
+    for (const cid of compositorChildIds(node)) visit(cid);
+    order.push(id);
+  };
+  visit(root);
+  return order;
+}
+
+/** Stage 2 static pass: propagate working color space (`"srgb"` | `"linear-srgb"`) to every reachable node. */
+export function analyzeCompositorColorSpaces(
+  compositor: Pick<PictureCompositorDocument, "root" | "nodes" | "workingSpace">,
+): Readonly<Record<string, WorkingColorSpace>> {
+  const rootSpace: WorkingColorSpace = compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
+  const spaces: Record<string, WorkingColorSpace> = Object.create(null);
+  const visit = (id: string, space: WorkingColorSpace): void => {
+    if (!id || spaces[id] !== undefined) return;
+    const node = compositor.nodes[id];
+    if (node === undefined) return;
+    if (node.kind === "color-space-convert") {
+      spaces[id] = node.direction === "srgb-to-linear" ? "linear-srgb" : "srgb";
+      visit(node.input, node.direction === "srgb-to-linear" ? "srgb" : "linear-srgb");
+      return;
+    }
+    spaces[id] = space;
+    for (const cid of compositorChildIds(node)) visit(cid, space);
+  };
+  visit(compositor.root, rootSpace);
+  return spaces;
+}
+
+/**
+ * Stage 2 static pass: infer minimal offscreen surface precision (`"rgba8"` | `"rgba16f"`) per reachable node.
+ * Preserves unclamped float16 precision wherever linear-srgb, temporal accumulation, rgb-transfer, or explicit
+ * float16 shader chains require it, while keeping pure 8-bit branches on `"rgba8"`.
+ */
+export function analyzeCompositorSurfaceFormats(
+  compositor: Pick<PictureCompositorDocument, "root" | "nodes">,
+  nodeSpaces: Readonly<Record<string, WorkingColorSpace>>,
+): Readonly<Record<string, HtmlPictureSurfacePrecision>> {
+  const nodes = compositor.nodes;
+  const hasF16SourceCache = new Map<string, boolean>();
+  const visiting = new Set<string>();
+
+  const hasF16Source = (id: string): boolean => {
+    const cached = hasF16SourceCache.get(id);
+    if (cached !== undefined) return cached;
+    if (visiting.has(id)) return false;
+    const node = nodes[id];
+    if (node === undefined) {
+      hasF16SourceCache.set(id, false);
+      return false;
+    }
+    visiting.add(id);
+    let res = false;
+    if (nodeSpaces[id] === "linear-srgb") {
+      res = true;
+    } else if (node.kind === "temporal" || node.kind === "rgb-transfer") {
+      res = true;
+    } else if (node.kind === "color-space-convert") {
+      res = node.direction === "srgb-to-linear";
+    } else if (node.kind === "shader") {
+      if (node.precision === "rgba16f") res = true;
+      else if (node.precision === "rgba8") res = false;
+      else res = Object.values(node.inputs).some(cid => hasF16Source(cid));
+    } else if (
+      node.kind === "image" || node.kind === "video"
+      || node.kind === "canvas-leaf" || node.kind === "path-mask"
+    ) {
+      res = false;
+    } else {
+      res = compositorContentChildIds(node).some(cid => hasF16Source(cid));
+    }
+    visiting.delete(id);
+    hasF16SourceCache.set(id, res);
+    return res;
+  };
+
+  const feedsF16Consumer = new Set<string>();
+  const queue: string[] = [];
+  const enqueue = (id: string): void => {
+    if (!id || feedsF16Consumer.has(id)) return;
+    feedsF16Consumer.add(id);
+    queue.push(id);
+  };
+  for (const node of Object.values(nodes)) {
+    if (node.kind === "rgb-transfer" || node.kind === "temporal") {
+      enqueue(node.input);
+    } else if (node.kind === "shader") {
+      for (const cid of Object.values(node.inputs)) enqueue(cid);
+    }
+  }
+  while (queue.length > 0) {
+    const id = queue.pop()!;
+    const node = nodes[id];
+    if (node === undefined) continue;
+    if (node.kind === "rgb-transfer" || node.kind === "temporal" || node.kind === "shader" || node.kind === "color-space-convert") {
+      continue;
+    }
+    for (const cid of compositorContentChildIds(node)) enqueue(cid);
+  }
+
+  const formats: Record<string, HtmlPictureSurfacePrecision> = Object.create(null);
+  for (const [id, node] of Object.entries(nodes)) {
+    if (nodeSpaces[id] === "linear-srgb") {
+      formats[id] = "rgba16f";
+    } else if (node.kind === "color-space-convert") {
+      formats[id] = node.direction === "srgb-to-linear" ? "rgba16f" : "rgba8";
+    } else if (node.kind === "temporal") {
+      formats[id] = "rgba16f";
+    } else if (node.kind === "shader" && node.precision === "rgba16f") {
+      formats[id] = "rgba16f";
+    } else if (node.kind === "shader" && node.precision === "rgba8") {
+      formats[id] = "rgba8";
+    } else if (hasF16Source(id) && feedsF16Consumer.has(id)) {
+      formats[id] = "rgba16f";
+    } else {
+      formats[id] = "rgba8";
+    }
+  }
+  return formats;
+}
+
+/** Stage 2 static pass: compute static DAG parent fan-out and sorted list of shared nodes (`fanOut > 1`). */
+export function analyzeCompositorFanOut(
+  compositor: Pick<PictureCompositorDocument, "root" | "nodes">,
+): { readonly fanOut: ReadonlyMap<string, number>; readonly sharedNodes: readonly string[] } {
+  const fanOut = new Map<string, number>();
+  const expanded = new Set<string>();
+  const visit = (id: string): void => {
+    const node = compositor.nodes[id];
+    if (node === undefined) return;
+    fanOut.set(id, (fanOut.get(id) ?? 0) + 1);
+    if (expanded.has(id)) return;
+    expanded.add(id);
+    for (const cid of compositorChildIds(node)) visit(cid);
+  };
+  visit(compositor.root);
+  const sharedNodes: string[] = [];
+  for (const [id, count] of fanOut) {
+    if (count > 1) sharedNodes.push(id);
+  }
+  sharedNodes.sort();
+  return { fanOut, sharedNodes };
+}
+
+function boundRect(rect: HtmlPictureRect): StaticBound {
+  return rect.width > 0 && rect.height > 0 ? { kind: "rect", rect } : BOUND_EMPTY;
+}
+
+function boundUnion(bounds: readonly StaticBound[]): StaticBound {
+  const rects: HtmlPictureRect[] = [];
+  for (let i = 0; i < bounds.length; i++) {
+    const b = bounds[i]!;
+    if (b.kind === "unbounded") return BOUND_UNBOUNDED;
+    if (b.kind === "rect") rects.push(b.rect);
+  }
+  return rects.length === 0 ? BOUND_EMPTY : boundRect(rectUnion(rects));
+}
+
+function boundIntersect(a: StaticBound, b: StaticBound): StaticBound {
+  if (a.kind === "empty" || b.kind === "empty") return BOUND_EMPTY;
+  if (a.kind === "unbounded") return b;
+  if (b.kind === "unbounded") return a;
+  return boundRect(rectIntersect(a.rect, b.rect));
+}
+
+function boundExpand(b: StaticBound, outset: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number } | undefined): StaticBound {
+  if (outset === undefined || b.kind !== "rect") return b;
+  return boundRect(rectExpand(b.rect, outset));
+}
+
+function boundExpandUniform(b: StaticBound, margin: number): StaticBound {
+  if (!(margin > 0) || b.kind !== "rect") return b;
+  return boundRect(rectExpandUniform(b.rect, margin));
+}
+
+function boundShift(b: StaticBound, dx: number, dy: number): StaticBound {
+  if ((dx === 0 && dy === 0) || b.kind !== "rect") return b;
+  return boundRect(rectShift(b.rect, dx, dy));
+}
+
+function boundProject(b: StaticBound, m: readonly number[]): StaticBound {
+  if (b.kind !== "rect") return b;
+  return boundRect(projectPicture(b.rect, m));
+}
+
+function boundUnmapAxisAligned(b: StaticBound, m: readonly number[]): StaticBound {
+  if (b.kind !== "rect") return b;
+  return isAxisAligned2d(m) ? boundRect(unmapAxisAlignedRect(b.rect, m)) : BOUND_UNBOUNDED;
+}
+
+function staticSpatialClipRect(
+  ref: HtmlPictureRect,
+  clip: HtmlPictureRect | "reference" | undefined,
+  clipInset: readonly [number, number, number, number] | undefined,
+): HtmlPictureRect | null {
+  let rect: HtmlPictureRect | null = clip === "reference"
+    ? ref
+    : (clip !== undefined ? { x: clip.x, y: clip.y, width: Math.max(0, clip.width), height: Math.max(0, clip.height) } : null);
+  if (clipInset !== undefined) {
+    const [t, r, b, l] = clipInset;
+    const insetRect: HtmlPictureRect = {
+      x: ref.x + ref.width * l,
+      y: ref.y + ref.height * t,
+      width: Math.max(0, ref.width * (1 - l - r)),
+      height: Math.max(0, ref.height * (1 - t - b)),
+    };
+    rect = rect !== null ? rectIntersect(rect, insetRect) : insetRect;
+  }
+  return rect;
+}
+
+/**
+ * Stage 2 Bidirectional DOD / ROI bounding-box analysis over a reachable compositor DAG:
+ * - Bottom-up DOD computes a conservative upper bound of each node's non-zero pixel domain.
+ * - Top-down ROI propagates the visible canvas region through crops, clips, axis-aligned remaps,
+ *   and finite-kernel filter margins (`blur`, `shadow`, `alpha-mix` feather), unioning across DAG fan-out.
+ * - Dynamic/animated/retained/shader-sampled nodes stay `"unbounded"`, guaranteeing zero false culls.
+ */
+export function analyzeCompositorStaticBounds(
+  compositor: Pick<PictureCompositorDocument, "root" | "nodes">,
+  canvas: { readonly width: number; readonly height: number },
+  retainedNodes?: ReadonlySet<string>,
+): {
+  readonly dod: ReadonlyMap<string, StaticBound>;
+  readonly roi: ReadonlyMap<string, StaticBound>;
+  readonly culledByRoi: ReadonlySet<string>;
+} {
+  const { root, nodes } = compositor;
+  const postOrder = compositorPostOrder(root, nodes);
+  const dod = new Map<string, StaticBound>();
+  const getDod = (id: string): StaticBound => dod.get(id) ?? BOUND_EMPTY;
+
+  // 1. Bottom-up DOD pass (children before parents)
+  for (let i = 0; i < postOrder.length; i++) {
+    const id = postOrder[i]!;
+    const node = nodes[id]!;
+    const retained = retainedNodes?.has(id) === true;
+    let b: StaticBound;
+    switch (node.kind) {
+      case "image":
+      case "video":
+      case "space-3d":
+        b = boundRect(node.reference);
+        break;
+      case "canvas-leaf":
+        b = boundRect(node.outset ? rectExpand(node.reference, node.outset) : node.reference);
+        break;
+      case "crop":
+        b = retained ? BOUND_UNBOUNDED : boundIntersect(getDod(node.input), boundRect(node.rect));
+        break;
+      case "remap":
+        b = retained ? BOUND_UNBOUNDED : boundProject(getDod(node.input), node.matrix);
+        break;
+      case "rgb-transfer":
+      case "color-space-convert":
+      case "temporal":
+        b = getDod(node.input);
+        break;
+      case "blur": {
+        const base = getDod(node.input);
+        if (retained) {
+          b = BOUND_UNBOUNDED;
+        } else {
+          b = node.outset !== undefined ? boundExpand(base, node.outset) : base;
+        }
+        break;
+      }
+      case "border":
+        b = node.fitToInput ? getDod(node.input) : boundUnion([getDod(node.input), boundRect(node.reference)]);
+        break;
+      case "shadow": {
+        const base = getDod(node.input);
+        const dynamicShadow = retained
+          || node.offsetParam !== undefined
+          || node.offsetXParam !== undefined
+          || node.offsetYParam !== undefined
+          || node.blurParam !== undefined;
+        if (dynamicShadow && node.outset === undefined) {
+          b = BOUND_UNBOUNDED;
+        } else if (dynamicShadow) {
+          b = boundExpand(base, node.outset);
+        } else {
+          const margin = gaussianSupportMargin(node.blur);
+          const shadowBound = boundExpandUniform(boundShift(base, node.offset[0], node.offset[1]), margin);
+          b = boundUnion([
+            base,
+            shadowBound,
+            node.outset !== undefined ? boundExpand(base, node.outset) : BOUND_EMPTY,
+          ]);
+        }
+        break;
+      }
+      case "dissolve":
+        b = boundUnion([getDod(node.outgoing), getDod(node.incoming)]);
+        break;
+      case "alpha-mix": {
+        if (node.content !== undefined) {
+          b = boundUnion([getDod(node.content), getDod(node.effect)]);
+        } else {
+          const hasFeather = (node.feather ?? 0) > PICTURE_GAUSSIAN_BLUR.zeroEpsilon || node.featherParam !== undefined;
+          b = (node.invert || hasFeather) ? getDod(node.effect) : boundIntersect(getDod(node.effect), getDod(node.matte));
+        }
+        break;
+      }
+      case "path-mask": {
+        const dynamicMask = retained
+          || node.expansionParam !== undefined
+          || node.featherParam !== undefined
+          || node.opacityParam !== undefined
+          || (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0);
+        if (dynamicMask) {
+          b = BOUND_UNBOUNDED;
+        } else if ((node.opacity !== undefined && node.opacity <= 0) || node.shapes.length === 0) {
+          b = BOUND_EMPTY;
+        } else {
+          const ref = node.reference;
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+          let hasInvertedShape = false;
+          for (const sh of node.shapes) {
+            if (sh.invert) hasInvertedShape = true;
+            for (const pt of sh.path.points) {
+              const px = ref.x + pt.p[0] * ref.width;
+              const py = ref.y + pt.p[1] * ref.height;
+              if (px < minX) minX = px;
+              if (py < minY) minY = py;
+              if (px > maxX) maxX = px;
+              if (py > maxY) maxY = py;
+              if (pt.in) {
+                const ix = px + pt.in[0] * ref.width, iy = py + pt.in[1] * ref.height;
+                if (ix < minX) minX = ix;
+                if (iy < minY) minY = iy;
+                if (ix > maxX) maxX = ix;
+                if (iy > maxY) maxY = iy;
+              }
+              if (pt.out) {
+                const ox = px + pt.out[0] * ref.width, oy = py + pt.out[1] * ref.height;
+                if (ox < minX) minX = ox;
+                if (oy < minY) minY = oy;
+                if (ox > maxX) maxX = ox;
+                if (oy > maxY) maxY = oy;
+              }
+            }
+          }
+          if (!Number.isFinite(minX)) {
+            b = BOUND_EMPTY;
+          } else {
+            let rect: HtmlPictureRect = { x: minX, y: minY, width: Math.max(0, maxX - minX), height: Math.max(0, maxY - minY) };
+            if (hasInvertedShape) rect = rectUnion([rect, ref]);
+            const pad = Math.max(0, node.expansion ?? 0) + gaussianSupportMargin(node.feather ?? 0) + 2;
+            rect = rectExpandUniform(rect, pad);
+            if (node.outset) rect = rectUnion([rect, rectExpand(ref, node.outset)]);
+            b = boundRect(rect);
+          }
+        }
+        break;
+      }
+      case "box": {
+        if (isDestructiveStencilBlend(node.blendMode)) {
+          b = BOUND_UNBOUNDED;
+        } else if (!retained && node.opacity !== undefined && node.opacity <= 0) {
+          b = BOUND_EMPTY;
+        } else {
+          let r = boundUnion(node.children.map(getDod));
+          if (node.clip) r = boundIntersect(r, boundRect(node.reference));
+          if (node.matrix) {
+            r = boundProject(r, node.matrix);
+          } else if (node.scale !== undefined || node.offset !== undefined) {
+            const s = node.scale ?? 1;
+            const [ox, oy] = node.offset ?? [0, 0];
+            r = boundProject(r, mat4TranslateScale(ox, oy, s, s));
+          }
+          b = r;
+        }
+        break;
+      }
+      case "spatial": {
+        if (!retained && node.builtinEvaluator === "nle-opacity" && node.evaluate === undefined && node.state === undefined) {
+          b = getDod(node.input);
+          break;
+        }
+        const dynamicSpatial = retained
+          || node.builtinEvaluator !== undefined
+          || node.evaluate !== undefined
+          || (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0);
+        if (dynamicSpatial) {
+          b = BOUND_UNBOUNDED;
+        } else {
+          const st = node.state ?? {};
+          if (st.opacity !== undefined && st.opacity <= 0) {
+            b = BOUND_EMPTY;
+          } else {
+            let r = getDod(node.input);
+            if (st.includeReference) r = boundUnion([r, boundRect(node.reference)]);
+            if (st.outset) r = boundExpand(r, st.outset);
+            const clipRect = staticSpatialClipRect(node.reference, st.clip, st.clipInset);
+            if (clipRect !== null) r = boundIntersect(r, boundRect(clipRect));
+            if (st.transform) r = boundProject(r, st.transform);
+            b = r;
+          }
+        }
+        break;
+      }
+      case "shader": {
+        const dynamicShader = retained
+          || node.evaluate !== undefined
+          || node.spatial === "render"
+          || (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0);
+        if (dynamicShader) {
+          b = BOUND_UNBOUNDED;
+        } else {
+          const sp = node.spatial ?? {};
+          const inputIds = Object.values(node.inputs);
+          let r = inputIds.length === 0 ? boundRect(node.reference) : boundUnion(inputIds.map(getDod));
+          if (sp.includeReference) r = boundUnion([r, boundRect(node.reference)]);
+          for (const pass of node.passes) if (pass.outset) r = boundExpand(r, pass.outset);
+          if (sp.outset) r = boundExpand(r, sp.outset);
+          const clipRect = staticSpatialClipRect(node.reference, sp.clip, undefined);
+          if (clipRect !== null) r = boundIntersect(r, boundRect(clipRect));
+          if (sp.transform) r = boundProject(r, sp.transform);
+          b = r;
+        }
+        break;
+      }
+    }
+    dod.set(id, b);
+  }
+
+  // 2. Top-down ROI pass (reverse post-order guarantees all parents push before children read)
+  const roi = new Map<string, StaticBound>();
+  const pushRoi = (id: string, incoming: StaticBound): void => {
+    const existing = roi.get(id);
+    roi.set(id, existing === undefined ? incoming : boundUnion([existing, incoming]));
+  };
+  pushRoi(root, boundRect({ x: 0, y: 0, width: canvas.width, height: canvas.height }));
+
+  const culledByRoi = new Set<string>();
+  for (let i = postOrder.length - 1; i >= 0; i--) {
+    const id = postOrder[i]!;
+    const node = nodes[id]!;
+    const retained = retainedNodes?.has(id) === true;
+    const nodeRoi = roi.get(id) ?? BOUND_EMPTY;
+    const nodeDod = getDod(id);
+    const visible = boundIntersect(nodeDod, nodeRoi);
+    const isDestructive = node.kind === "box" && isDestructiveStencilBlend(node.blendMode);
+
+    if (visible.kind === "empty" && !retained && !isDestructive) {
+      culledByRoi.add(id);
+      // Do not push any ROI downward from a provably culled node.
+      continue;
+    }
+
+    const effectiveRoi = retained ? BOUND_UNBOUNDED : (visible.kind === "unbounded" ? nodeRoi : visible);
+    switch (node.kind) {
+      case "box": {
+        let childRoi: StaticBound = isDestructive ? BOUND_UNBOUNDED : effectiveRoi;
+        if (childRoi.kind === "rect") {
+          if (node.matrix) {
+            childRoi = boundUnmapAxisAligned(childRoi, node.matrix);
+          } else if (node.scale !== undefined || node.offset !== undefined) {
+            const s = node.scale ?? 1;
+            const [ox, oy] = node.offset ?? [0, 0];
+            childRoi = s > 0 ? boundUnmapAxisAligned(childRoi, mat4TranslateScale(ox, oy, s, s)) : BOUND_UNBOUNDED;
+          }
+          if (node.clip) childRoi = boundIntersect(childRoi, boundRect(node.reference));
+        }
+        for (const cid of node.children) pushRoi(cid, childRoi);
+        break;
+      }
+      case "crop": {
+        const childRoi = retained ? BOUND_UNBOUNDED : boundIntersect(effectiveRoi, boundRect(node.rect));
+        pushRoi(node.input, childRoi);
+        break;
+      }
+      case "remap": {
+        const childRoi = retained ? BOUND_UNBOUNDED : boundUnmapAxisAligned(effectiveRoi, node.matrix);
+        pushRoi(node.input, childRoi);
+        break;
+      }
+      case "color-space-convert":
+        pushRoi(node.input, effectiveRoi);
+        break;
+      case "rgb-transfer":
+        // Clarity/sharpen can read a local neighborhood around visible pixels; stay conservative when dynamic or detail-active.
+        pushRoi(node.input, (retained || node.evaluate !== undefined || node.builtinEvaluator !== undefined) ? BOUND_UNBOUNDED : boundExpandUniform(effectiveRoi, 64));
+        break;
+      case "blur": {
+        const childRoi = (retained || node.radiusParam !== undefined)
+          ? BOUND_UNBOUNDED
+          : boundExpandUniform(effectiveRoi, gaussianSupportMargin(node.radius));
+        pushRoi(node.input, childRoi);
+        break;
+      }
+      case "border":
+        pushRoi(node.input, node.fitToInput ? BOUND_UNBOUNDED : effectiveRoi);
+        break;
+      case "shadow": {
+        const dynamicShadow = retained
+          || node.offsetParam !== undefined
+          || node.offsetXParam !== undefined
+          || node.offsetYParam !== undefined
+          || node.blurParam !== undefined;
+        if (dynamicShadow) {
+          pushRoi(node.input, BOUND_UNBOUNDED);
+        } else {
+          const margin = gaussianSupportMargin(node.blur);
+          const casterRoi = boundExpandUniform(boundShift(effectiveRoi, -node.offset[0], -node.offset[1]), margin);
+          pushRoi(node.input, boundUnion([effectiveRoi, casterRoi]));
+        }
+        break;
+      }
+      case "dissolve":
+        pushRoi(node.outgoing, effectiveRoi);
+        pushRoi(node.incoming, effectiveRoi);
+        break;
+      case "alpha-mix": {
+        if (node.content !== undefined) pushRoi(node.content, effectiveRoi);
+        pushRoi(node.effect, effectiveRoi);
+        const matteRoi = node.featherParam !== undefined
+          ? BOUND_UNBOUNDED
+          : boundExpandUniform(effectiveRoi, gaussianSupportMargin(node.feather ?? 0));
+        pushRoi(node.matte, matteRoi);
+        break;
+      }
+      case "spatial": {
+        if (!retained && node.builtinEvaluator === "nle-opacity" && node.evaluate === undefined && node.state === undefined) {
+          pushRoi(node.input, effectiveRoi);
+          break;
+        }
+        const dynamicSpatial = retained
+          || node.builtinEvaluator !== undefined
+          || node.evaluate !== undefined
+          || (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0);
+        if (dynamicSpatial) {
+          pushRoi(node.input, BOUND_UNBOUNDED);
+        } else {
+          const st = node.state ?? {};
+          let childRoi = st.transform ? boundUnmapAxisAligned(effectiveRoi, st.transform) : effectiveRoi;
+          const clipRect = staticSpatialClipRect(node.reference, st.clip, st.clipInset);
+          if (clipRect !== null) childRoi = boundIntersect(childRoi, boundRect(clipRect));
+          pushRoi(node.input, childRoi);
+        }
+        break;
+      }
+      case "temporal":
+        // Subframe motion inside `input` can sweep pixels into `effectiveRoi`; keep child ROI unbounded unless static.
+        pushRoi(node.input, node.contract.temporal === "static" ? effectiveRoi : BOUND_UNBOUNDED);
+        break;
+      case "shader":
+      case "space-3d":
+        // Arbitrary WGSL shaders and 3D camera spaces may sample any UV across their inputs.
+        for (const cid of Object.values(node.inputs)) pushRoi(cid, BOUND_UNBOUNDED);
+        break;
+      case "canvas-leaf":
+        if (node.inputs !== undefined) {
+          for (const cid of Object.values(node.inputs)) pushRoi(cid, BOUND_UNBOUNDED);
+        }
+        break;
+      case "image":
+      case "video":
+      case "path-mask":
+        break;
+    }
+  }
+
+  return { dod, roi, culledByRoi };
+}
+
+export { rectEmpty };
+
+/**
+ * Stage 2 static pass: compute per-video-source worst-case temporal window budgets across nested
+ * `echo` / `shutter` temporal operators and `frame-blend` reconstruction so Stage 3/4 sizes
+ * WebCodecs decoded-frame rings accurately with zero unnecessary VRAM bloat or decoder resets.
+ */
+export type CanonicalNodeEntryInfo = {
+  readonly setup?: number;
+  readonly prepare?: number;
+  readonly data?: unknown;
+  readonly resources: Readonly<Record<string, string>>;
+  readonly sourceTime?: number;
+};
+
+export type CanonicalNodeTransferInfo = {
+  readonly linear?: unknown;
+  readonly correction?: unknown;
+  readonly detail?: unknown;
+  readonly lut?: { readonly table: number; readonly amount: number } | undefined;
+};
+
+export type CanonicalNodePayloadContext = {
+  readonly includeNodeId?: boolean;
+  readonly spans?: readonly HtmlFrameSpan[];
+  readonly artifactByUrl: ReadonlyMap<string, unknown>;
+  readonly evaluators: readonly string[];
+  readonly shaders: readonly string[];
+  readonly transfers?: readonly CanonicalNodeTransferInfo[];
+  readonly lutHashes: readonly string[];
+  readonly setups?: readonly string[];
+  readonly entry?: CanonicalNodeEntryInfo;
+  readonly videoPayload: (node: Extract<PictureCompositorNode, { readonly kind: "video" }>) => unknown;
+  readonly temporalShutterValue?: (node: Extract<PictureCompositorNode, { readonly kind: "temporal" }>) => unknown;
+  readonly childRef?: (childId: string) => string;
+  readonly extraTiming?: unknown;
+};
+
+/**
+ * Single-source-of-truth canonical structural encoding for any `PictureCompositorNode`,
+ * shared across Stage 2 DAG CSE, `subtreeSignatures`, and frame-level segment signatures (`seg-...`).
+ */
+export function canonicalCompositorNodePayload(
+  id: string,
+  node: PictureCompositorNode,
+  ctx: CanonicalNodePayloadContext,
+): unknown {
+  const tag = ctx.includeNodeId ? id : null;
+  const spans = ctx.spans;
+  const childRef = ctx.childRef;
+  const timing = ctx.extraTiming;
+  switch (node.kind) {
+    case "box":
+      return [
+        "box", tag, node.reference, spans, node.clip, node.offset, node.scale, node.matrix, node.blendMode, node.opacity, node.isolate,
+        childRef ? node.children.map(childRef) : null,
+      ];
+    case "crop":
+      return ["crop", tag, node.reference, spans, node.rect, childRef ? childRef(node.input) : null];
+    case "remap":
+      return ["remap", tag, node.reference, spans, node.matrix, childRef ? childRef(node.input) : null];
+    case "image":
+      return ["image", tag, node.reference, spans, ctx.artifactByUrl.get(node.url) ?? node.url, node.picture ?? null];
+    case "video":
+      return ["video", tag, node.reference, spans, ctx.videoPayload(node)];
+    case "canvas-leaf": {
+      const entry = ctx.entry;
+      const resources = entry === undefined
+        ? null
+        : Object.entries(entry.resources)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, url]) => [k, ctx.artifactByUrl.get(url) ?? url]);
+      return [
+        "canvas-leaf", tag, node.reference, spans, node.outset, node.temporal, node.animatedParams,
+        entry?.prepare === undefined ? undefined : ctx.setups?.[entry.prepare],
+        entry?.setup === undefined ? undefined : ctx.setups?.[entry.setup],
+        entry?.data, resources, timing,
+        childRef && node.inputs !== undefined
+          ? Object.entries(node.inputs).sort(([a], [b]) => a.localeCompare(b)).map(([k, cid]) => [k, childRef(cid)])
+          : null,
+      ];
+    }
+    case "rgb-transfer": {
+      const transfer = ctx.transfers?.[node.transfer];
+      return [
+        "rgb-transfer", tag, node.reference, spans,
+        transfer === undefined
+          ? undefined
+          : {
+              ...transfer,
+              lut: transfer.lut === undefined ? undefined : { hash: ctx.lutHashes[transfer.lut.table], amount: transfer.lut.amount },
+            },
+        node.builtinEvaluator,
+        node.evaluate === undefined ? undefined : ctx.evaluators[node.evaluate],
+        node.data, node.animatedParams, timing,
+        childRef ? childRef(node.input) : null,
+      ];
+    }
+    case "color-space-convert":
+      return ["color-space-convert", tag, node.reference, spans, node.direction, childRef ? childRef(node.input) : null];
+    case "spatial":
+      return [
+        "spatial", tag, node.reference, spans, node.state,
+        node.builtinEvaluator,
+        node.evaluate === undefined ? undefined : ctx.evaluators[node.evaluate],
+        node.data, node.animatedParams, timing,
+        childRef ? childRef(node.input) : null,
+      ];
+    case "temporal":
+      return [
+        "temporal", tag, node.reference, spans, node.samples,
+        ctx.temporalShutterValue ? ctx.temporalShutterValue(node) : node.shutter,
+        node.shutterRatio, node.semantics, node.anchor, node.weights, node.decay, node.mode,
+        childRef ? childRef(node.input) : null,
+      ];
+    case "alpha-mix":
+      return [
+        "alpha-mix", tag, node.reference, spans, node.mode, node.invert,
+        node.feather, node.featherParam, node.opacity, node.opacityParam, node.opacityScale, node.animatedParams, timing,
+        childRef ? (node.content === undefined ? null : childRef(node.content)) : null,
+        childRef ? childRef(node.effect) : null,
+        childRef ? childRef(node.matte) : null,
+      ];
+    case "blur":
+      return ["blur", tag, node.reference, spans, node.radius, node.radiusParam, node.outset, node.animatedParams, timing, childRef ? childRef(node.input) : null];
+    case "border":
+      return ["border", tag, node.reference, spans, node.color, node.colorParam, node.width, node.widthParam, node.fitToInput === true, node.animatedParams, timing, childRef ? childRef(node.input) : null];
+    case "shadow":
+      return [
+        "shadow", tag, node.reference, spans,
+        node.color, node.colorParam, node.opacity, node.opacityParam, node.opacityScale,
+        node.offset, node.offsetParam, node.offsetXParam, node.offsetYParam,
+        node.blur, node.blurParam, node.outset, node.animatedParams, timing,
+        childRef ? childRef(node.input) : null,
+      ];
+    case "dissolve":
+      return [
+        "dissolve", tag, node.reference, spans, node.easing, node.durationSeconds, node.progressControl,
+        node.progress, node.progressParam, node.animatedParams, timing,
+        childRef ? childRef(node.outgoing) : null,
+        childRef ? childRef(node.incoming) : null,
+      ];
+    case "path-mask":
+      return [
+        "path-mask", tag, node.reference, spans, node.shapes,
+        node.expansion, node.expansionParam, node.feather, node.featherParam,
+        node.opacity, node.opacityParam, node.opacityScale, node.outset, node.animatedParams, timing,
+      ];
+    case "shader":
+      return [
+        "shader", tag, node.reference, spans, node.uniforms, node.uniformBindings, node.animatedParams, node.spatial, node.precision,
+        node.passes.map(pass => [pass.id, pass.inputs, pass.scale, pass.outset, pass.precision, ctx.shaders[pass.shader]]),
+        node.evaluate === undefined ? undefined : ctx.evaluators[node.evaluate],
+        node.data, timing,
+        childRef ? Object.entries(node.inputs).sort(([a], [b]) => a.localeCompare(b)).map(([k, cid]) => [k, childRef(cid)]) : null,
+      ];
+    case "space-3d":
+      return [
+        "space-3d", tag, node.reference, spans, node.surfaces, node.animatedParams,
+        node.builtinEvaluator,
+        node.evaluate === undefined ? undefined : ctx.evaluators[node.evaluate],
+        node.data, timing,
+        childRef ? Object.entries(node.inputs).sort(([a], [b]) => a.localeCompare(b)).map(([k, cid]) => [k, childRef(cid)]) : null,
+      ];
+  }
+}
+
+export function analyzeCompositorVideoTemporalBudgets(
+  compositor: Pick<PictureCompositorDocument, "root" | "nodes">,
+  videoSources: readonly HtmlVideoSource[] | undefined,
+  frameRate?: { readonly numerator: number; readonly denominator: number },
+): Readonly<Record<string, PictureVideoTemporalBudget>> | undefined {
+  if (videoSources === undefined || videoSources.length === 0) return undefined;
+  const maxSpanBySource = new Map<string, number>();
+  const visiting = new Set<string>();
+  const walk = (id: string, accSpan: number): void => {
+    const node = compositor.nodes[id];
+    if (node === undefined) return;
+    if (node.kind === "video") {
+      const prev = maxSpanBySource.get(node.sourceId) ?? 0;
+      if (accSpan > prev) maxSpanBySource.set(node.sourceId, accSpan);
+      return;
+    }
+    const visitKey = `${id}@${accSpan}`;
+    if (visiting.has(visitKey)) return;
+    visiting.add(visitKey);
+    let nextSpan = accSpan;
+    if (node.kind === "temporal" && node.semantics !== "shutter" && node.samples > 1) {
+      const shutter = node.shutterRatio
+        ? node.shutterRatio.numerator / Math.max(1, node.shutterRatio.denominator)
+        : node.shutter;
+      if (Number.isFinite(shutter) && shutter > 0) nextSpan += shutter;
+    }
+    for (const cid of compositorChildIds(node)) walk(cid, nextSpan);
+    visiting.delete(visitKey);
+  };
+  walk(compositor.root, 0);
+
+  const outputFps = frameRate && frameRate.denominator > 0
+    ? frameRate.numerator / frameRate.denominator
+    : 30;
+  const budgets: Record<string, PictureVideoTemporalBudget> = Object.create(null);
+  let count = 0;
+
+  for (const src of videoSources) {
+    const temporalSpan = maxSpanBySource.get(src.id) ?? 0;
+    const isFrameBlend = src.reconstruction?.kind === "frame-blend";
+    if (temporalSpan <= 0 && !isFrameBlend) continue;
+
+    const maxSampleSpanFrames = Math.ceil(temporalSpan) + (isFrameBlend ? 1 : 0);
+    const n = src.sourceFrames.length;
+    const frameSec = new Float64Array(n);
+    const active = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const sample = src.sourceFrames[i];
+      if (sample !== null && sample !== undefined) {
+        const pos = sample.position;
+        frameSec[i] = (Number(BigInt(pos.ticks)) * pos.timeBase.numerator) / pos.timeBase.denominator;
+        active[i] = 1;
+      }
+    }
+
+    // O(N) monotonic-deque sliding min/max over window [i - window, i] for exact worst-case PTS spread.
+    const window = Math.max(1, Math.min(n - 1, maxSampleSpanFrames));
+    const minQ: number[] = [];
+    const maxQ: number[] = [];
+    let minHead = 0;
+    let maxHead = 0;
+    let maxDeltaSec = 0;
+    for (let i = 0; i < n; i++) {
+      const left = i - window;
+      while (minHead < minQ.length && minQ[minHead]! < left) minHead += 1;
+      while (maxHead < maxQ.length && maxQ[maxHead]! < left) maxHead += 1;
+      if (active[i] === 1) {
+        const sec = frameSec[i]!;
+        while (minQ.length > minHead && frameSec[minQ[minQ.length - 1]!]! >= sec) minQ.pop();
+        minQ.push(i);
+        while (maxQ.length > maxHead && frameSec[maxQ[maxQ.length - 1]!]! <= sec) maxQ.pop();
+        maxQ.push(i);
+      }
+      if (minHead < minQ.length && maxHead < maxQ.length) {
+        const delta = frameSec[maxQ[maxHead]!]! - frameSec[minQ[minHead]!]!;
+        if (delta > maxDeltaSec) maxDeltaSec = delta;
+      }
+    }
+    if (isFrameBlend && maxDeltaSec <= 0) {
+      maxDeltaSec = 2 / Math.max(1, outputFps);
+    }
+
+    const maxRetainBehindUs = Math.min(8_000_000, Math.max(300_000, Math.ceil(maxDeltaSec * 1e6) + 300_000));
+    const estSourceFrames = Math.ceil(maxDeltaSec * Math.max(24, outputFps));
+    const requiredRingFrames = Math.min(96, Math.max(16, Math.max(maxSampleSpanFrames, estSourceFrames) + 12));
+    budgets[src.id] = { maxSampleSpanFrames, maxRetainBehindUs, requiredRingFrames };
+    count += 1;
+  }
+
+  return count > 0 ? budgets : undefined;
+}

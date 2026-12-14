@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,17 +27,14 @@ type CanvasTarget = { readonly environment: string; readonly endpoint: Execution
 type PrepareOptions = { readonly node: string; readonly environment?: string; readonly endpoint?: string };
 export type CanvasQuoteRequest = PrepareOptions;
 export type CanvasQuoteIssue = { readonly code: string; readonly message: string; readonly input?: string };
-/**
- * What quoting a card states: the price, in its two displayable forms, and separately what still prevents
- * submission. A request with no stated price leaves `quote` absent; its reason is a diagnostic.
- */
+/** A complete, executable quote carries an identifier for revalidation at admission. */
 export type CanvasQuoteReceipt = {
   readonly revision: string;
-  readonly target?: { readonly environment: string; readonly endpoint: string };
+  readonly quoteId?: string;
   readonly quote?: ExecutionQuote;
   readonly needs: readonly CanvasQuoteIssue[];
 };
-export type CanvasInvokeRequest = PrepareOptions & { readonly expectedRevision?: string; readonly invocation?: string };
+export type CanvasInvokeRequest = PrepareOptions & { readonly expectedQuote?: string; readonly expectedRevision?: string; readonly invocation?: string };
 export type CanvasAdoptionRequest = {
   readonly node: string;
   readonly selection: CanvasSelection;
@@ -63,17 +60,30 @@ type RegisteredModel = {
 /** Which Endpoints of one Execution Environment can run each Catalog model, in preference order. */
 export type CanvasEnvironmentCatalog = {
   readonly id: string;
-  readonly capabilities: readonly { readonly capability: string; readonly endpoints: readonly ExecutionEndpointProjection[] }[];
+  readonly capabilities: readonly { readonly capability: string; readonly defaultEndpoint?: string; readonly endpoints: readonly ExecutionEndpointProjection[] }[];
 };
 
 /** Protocols Canvas offers as generative recipe cards (processing/analysis tools like matting & transcription stay outside Canvas). */
 const canvasProtocols: ReadonlySet<string> = new Set([
   "image-generation.v1",
   "video-generation.v1",
-  "speech-synthesis.v1",
-  "voice-design.v1",
-  "voice-clone.v1",
+  "speech-generation.v1",
+  "music-generation.v1",
+  "sound-effect.v1",
 ]);
+
+/** Deterministic intra-media palette order so multi-protocol media buckets (like audio) stay cleanly ordered. */
+const protocolOrder: Readonly<Record<string, number>> = {
+  "image-generation.v1": 0,
+  "video-generation.v1": 1,
+  "speech-generation.v1": 2,
+  "music-generation.v1": 3,
+  "sound-effect.v1": 4,
+};
+
+function protocolRank(protocol: string): number {
+  return Object.hasOwn(protocolOrder, protocol) ? protocolOrder[protocol]! : 99;
+}
 
 /** Compile one Catalog descriptor as a Canvas model: it must use a generative protocol and publish one image, video or audio output. */
 function canvasModel(descriptor: CapabilityDescriptor): RegisteredModel | undefined {
@@ -97,8 +107,8 @@ function localMessage(messages: CapabilityDescriptor["messages"], locale: string
 }
 
 /** The Endpoint a request uses: the chosen one, or the first that does not state it cannot run the model. */
-function selectEndpoint(endpoints: readonly ExecutionEndpointProjection[], chosen?: string): ExecutionEndpointProjection | undefined {
-  return chosen === undefined ? endpoints.find(item => item.support.status !== "unavailable") : endpoints.find(item => item.id === chosen);
+function selectEndpoint(listing: { readonly endpoints: readonly ExecutionEndpointProjection[]; readonly defaultEndpoint?: string } | undefined, chosen?: string) {
+  return listing?.endpoints.find(endpoint => endpoint.id === (chosen ?? listing.defaultEndpoint));
 }
 
 function restrictionsOf(endpoint: ExecutionEndpointProjection | undefined): readonly FieldRestriction[] {
@@ -276,20 +286,32 @@ function attached(results: NodeResults | undefined, address: InvocationAddress):
 
 const quoteDraftRecoverable = new Set(["invalid-request", "missing-selection", "upstream-pending", "input-unavailable"]);
 
-/** A price is stated only in its amount or rate form; a reason for its absence stays a diagnostic. */
-function priced(quote: ExecutionQuote): Pick<CanvasQuoteReceipt, "quote" | "target"> {
-  return {
-    target: { environment: quote.environment, endpoint: quote.endpoint },
-    ...(quote.kind === "unavailable" ? {} : { quote }),
-  };
+function quoteId(quote: ExecutionQuote): string {
+  return createHash("sha256").update(JSON.stringify(quote)).digest("hex");
+}
+
+function quoted(revision: string, quote: ExecutionQuote, missing: readonly CanvasQuoteIssue[] = []): CanvasQuoteReceipt {
+  if (quote.kind === "unavailable") {
+    return { revision, quote, needs: [...missing, { code: "quote-unavailable", message: quote.reason }] };
+  }
+  return { revision, quote, needs: missing, ...(missing.length ? {} : { quoteId: quoteId(quote) }) };
 }
 
 /** A draft estimate stands only when no field it depends on was synthesized for the draft. */
 function sanitizeDraftQuote(quote: ExecutionQuote, synthesized: ReadonlySet<string>): ExecutionQuote {
+  if (quote.kind === "unavailable" && quote.reference?.kind === "estimate") {
+    const { reference, ...unavailable } = quote;
+    const depends = reference.depends.filter(field => synthesized.has(field));
+    if (!depends.length) return quote;
+    if (!reference.rates.length) return unavailable;
+    const { rates, notes, provider, origin, scope, updatedAt, freshness, fetchedAt } = reference;
+    return { ...unavailable, reference: { kind: "rates", rates, notes, provider, origin, scope, updatedAt, freshness, fetchedAt, depends } };
+  }
   if (quote.kind !== "estimate") return quote;
   const depends = quote.depends.filter(field => synthesized.has(field));
   if (depends.length === 0) return quote;
   return { kind: "rates", environment: quote.environment, capability: quote.capability, endpoint: quote.endpoint,
+    billing: quote.billing, binding: quote.binding,
     rates: quote.rates, depends, notes: quote.notes };
 }
 
@@ -304,7 +326,6 @@ export class CanvasOperations {
   #loading: Promise<void> | undefined;
   #loaded = false;
   readonly #ended = new Set<string>();
-  readonly #ran = new Map<string, string>();
 
   constructor(context: ProjectHostContext) {
     this.#context = context;
@@ -336,7 +357,7 @@ export class CanvasOperations {
           continue;
         }
         environments.push({ id: result.value.id, capabilities: result.value.capabilities
-          .map(({ descriptor, endpoints }) => ({ capability: descriptor.id, endpoints })) });
+          .map(({ descriptor, ...listing }) => ({ capability: descriptor.id, ...listing })) });
         for (const { descriptor } of result.value.capabilities) {
           if (models.has(descriptor.id)) continue;
           try {
@@ -374,11 +395,14 @@ export class CanvasOperations {
 
   /** The palette offers active models that some connected Endpoint can run or has not ruled out. */
   #offered(model: CanvasModel): boolean {
-    return model.status === "active" && this.#firstRunnable(model.id) !== undefined;
+    return model.status === "active" && this.#target(model.id) !== undefined;
   }
 
   #palette(): readonly CanvasModel[] {
-    return [...this.#models.values()].map(item => item.description).filter(item => this.#offered(item));
+    return [...this.#models.values()]
+      .map(item => item.description)
+      .filter(item => this.#offered(item))
+      .sort((first, second) => protocolRank(first.protocol) - protocolRank(second.protocol));
   }
 
   #localizeModel(registered: RegisteredModel, locale?: string): CanvasModel {
@@ -387,7 +411,7 @@ export class CanvasOperations {
     return {
       ...description,
       title: message("title", description.title),
-      authoring: localizeModelFields(description.authoring, description.media, message, locale),
+      authoring: localizeModelFields(description.authoring, description.media, message, locale, description.protocol),
     };
   }
 
@@ -397,54 +421,26 @@ export class CanvasOperations {
       .find(entry => entry.capability === model)?.endpoints ?? [];
   }
 
-  /** The first connected Environment, in Host order, with an Endpoint that can run the model or has not ruled it out. */
-  #firstRunnable(model: string): CanvasTarget | undefined {
-    for (const { id } of this.#environments) {
-      const endpoint = selectEndpoint(this.#listing(model, id));
-      if (endpoint !== undefined) return { environment: id, endpoint };
+  /** Execution publishes the deployment default. Explicit callers may name a specific target. */
+  #target(model: string, chosen: Pick<PrepareOptions, "environment" | "endpoint"> = {}): CanvasTarget | undefined {
+    for (const environment of this.#environments) {
+      if (chosen.environment !== undefined && environment.id !== chosen.environment) continue;
+      const listing = environment.capabilities.find(entry => entry.capability === model);
+      const endpoint = selectEndpoint(listing, chosen.endpoint);
+      if (endpoint) return { environment: environment.id, endpoint };
     }
     return undefined;
-  }
-
-  /** The Endpoint a recorded Invocation ran through. It never changes, so each answer is kept for the open session. */
-  async #ranThrough(address: InvocationAddress): Promise<string | undefined> {
-    const key = address.environment + "\n" + address.invocation;
-    if (this.#ran.has(key)) return this.#ran.get(key);
-    const observation = await client(this.#context, address.environment).then(execution => execution.get(address)).catch(() => undefined);
-    if (observation !== undefined) this.#ran.set(key, observation.endpoint);
-    return observation?.endpoint;
-  }
-
-  /**
-   * The one rule for where a recipe runs: the chosen Environment and Endpoint; otherwise those of its latest run while
-   * they can still run the model; otherwise the first connected Environment and Endpoint able to run it.
-   */
-  async #target(document: CanvasDocument, node: CanvasRecipeNode, chosen: { readonly environment?: string; readonly endpoint?: string }): Promise<CanvasTarget | undefined> {
-    const model = node.recipe.model;
-    if (chosen.environment !== undefined || chosen.endpoint !== undefined) {
-      for (const { id } of this.#environments) {
-        if (chosen.environment !== undefined && id !== chosen.environment) continue;
-        const endpoint = selectEndpoint(this.#listing(model, id), chosen.endpoint);
-        if (endpoint !== undefined) return { environment: id, endpoint };
-      }
-      return undefined;
-    }
-    const last = get(document.results, node.id)?.invocations.at(-1);
-    if (last !== undefined) {
-      const ran = await this.#ranThrough(last);
-      const endpoint = this.#listing(model, last.environment).find(item => item.id === ran);
-      if (endpoint !== undefined && endpoint.support.status !== "unavailable") return { environment: last.environment, endpoint };
-    }
-    return this.#firstRunnable(model);
   }
 
   async catalog(locale?: string) {
     await this.#refresh();
     // Each model carries the restrictions of its first runnable Endpoint; a node observation narrows them to its own target.
-    const models = [...this.#models.values()].map(item => ({
-      ...this.#localizeModel(item, locale),
-      restrictions: restrictionsOf(this.#firstRunnable(item.model.id)?.endpoint),
-    }));
+    const models = [...this.#models.values()]
+      .map(item => ({
+        ...this.#localizeModel(item, locale),
+        restrictions: restrictionsOf(this.#target(item.model.id)?.endpoint),
+      }))
+      .sort((first, second) => protocolRank(first.protocol) - protocolRank(second.protocol));
     return {
       palette: models.filter(item => this.#offered(item)), models,
       environments: this.#environments, issues: this.#issues,
@@ -462,7 +458,7 @@ export class CanvasOperations {
       return { node, outputs: [node.media], issues: [`Recipe ${id} needs model ${node.recipe.model}, which no connected Execution Environment describes.`] };
     }
     this.#model(node);
-    const target = await this.#target(document, node, options);
+    const target = this.#target(node.recipe.model, options);
     const endpoint = target?.endpoint;
     const localized = { ...this.#localizeModel(registered, options.locale), restrictions: restrictionsOf(endpoint) };
     const fields = evaluateModelFields(localized.authoring, literalInputs(node.recipe.inputs), localized.restrictions);
@@ -527,7 +523,7 @@ export class CanvasOperations {
     const resource = designated === undefined || designated === selection.output
       ? get(get(publication.outputs, selection.output)?.resources, selection.resource) : undefined;
     if (resource === undefined) throw new CanvasError("missing-resource", "Publication has no resource " + selection.resource + ".");
-    return { resource, execution };
+    return { publication, resource, execution };
   }
 
   #bindingIssue(document: CanvasDocument, field: ModelField, binding: CanvasBinding): string | undefined {
@@ -573,6 +569,13 @@ export class CanvasOperations {
     const priorReg = this.#models.get(previous.recipe.model);
     const prior = priorReg?.model;
     const switched = model.id !== prior?.id;
+    if (switched && priorReg !== undefined && priorReg.description.protocol !== targetReg.description.protocol) {
+      throw new CanvasError(
+        "incompatible-model",
+        `Cannot switch ${priorReg.description.protocol} node to ${targetReg.description.protocol} model ${targetReg.model.id}.`,
+        { node: node.id },
+      );
+    }
     const baseInputs = new Map(Object.entries(node.recipe.inputs));
     const droppedControls = new Set<string>();
 
@@ -795,7 +798,13 @@ export class CanvasOperations {
       const previous = previousNodes.get(node.id);
       return "recipe" in node && JSON.stringify(previous && "recipe" in previous ? previous.recipe : undefined) !== JSON.stringify(node.recipe);
     });
-    await this.#ready(changed.map(node => node.recipe.model));
+    const changedModels = changed.flatMap(node => {
+      const previous = previousNodes.get(node.id);
+      return previous && "recipe" in previous && previous.recipe.model !== node.recipe.model
+        ? [previous.recipe.model, node.recipe.model]
+        : [node.recipe.model];
+    });
+    await this.#ready(changedModels);
     const edited = new Set<string>();
     const explicit = new Map<string, Set<string>>();
     for (const command of commands) {
@@ -812,7 +821,7 @@ export class CanvasOperations {
       const previous = previousNodes.get(node.id);
       if (!("recipe" in node) || !previous || !("recipe" in previous) || !this.#models.has(node.recipe.model)) return node;
       const nodeExplicit = explicit.get(node.id) ?? new Set<string>();
-      const restrictions = restrictionsOf(this.#firstRunnable(node.recipe.model)?.endpoint);
+      const restrictions = restrictionsOf(this.#target(node.recipe.model)?.endpoint);
       let needsAdapt = edited.has(node.id);
       if (!needsAdapt && changed.some(item => item.id === node.id)) {
         const { model } = this.#model(node);
@@ -836,7 +845,18 @@ export class CanvasOperations {
       }
       // An unknown description keeps the card's inputs as written; choosing a model needs its description.
       if (!this.#models.has(node.recipe.model) && prior?.recipe.model === node.recipe.model) continue;
-      const { model } = this.#model(node);
+      const registered = this.#model(node);
+      if (prior && prior.recipe.model !== node.recipe.model) {
+        const priorRegistered = this.#models.get(prior.recipe.model);
+        if (priorRegistered !== undefined && priorRegistered.description.protocol !== registered.description.protocol) {
+          throw new CanvasError(
+            "incompatible-model",
+            `Cannot switch ${priorRegistered.description.protocol} node to ${registered.description.protocol} model ${registered.model.id}.`,
+            { node: node.id },
+          );
+        }
+      }
+      const { model } = registered;
       const fields = activeModelFields(model, node);
       for (const [name, binding] of Object.entries(node.recipe.inputs)) {
         const field = fields.find(item => item.name === name);
@@ -861,7 +881,7 @@ export class CanvasOperations {
   /** The Endpoint of this Environment a request for the model uses, as the Environment currently states it. */
   async #runnable(execution: ExecutionClient, model: Capability, chosen?: string): Promise<ExecutionEndpointProjection | undefined> {
     const listed = (await execution.capabilities()).find(entry => entry.descriptor.id === model.id);
-    return selectEndpoint(listed?.endpoints ?? [], chosen);
+    return selectEndpoint(listed, chosen);
   }
 
   async #prepare(snapshot: CanvasSnapshot, options: PrepareOptions, execution: ExecutionClient) {
@@ -1095,7 +1115,7 @@ export class CanvasOperations {
     const node = recipe(document, options.node);
     await this.#ready([node.recipe.model]);
     const { model } = this.#model(node);
-    const target = await this.#target(document, node, options);
+    const target = this.#target(node.recipe.model, options);
     if (target === undefined) {
       if (this.#environments.length === 0) throw new CanvasError("missing-environment", "No Execution Environment is connected to this Project.", { node: node.id });
       const through = options.endpoint === undefined ? "" : ` through Endpoint ${options.endpoint}`;
@@ -1115,13 +1135,13 @@ export class CanvasOperations {
       try {
         const prepared = await this.#prepare(snapshot, options, execution);
         const quote = await prepared.execution.quote(prepared.request, { inputs: prepared.metadata, ...(signal === undefined ? {} : { signal }) });
-        return { revision: snapshot.revision, ...priced(quote), needs: [] };
+        return quoted(snapshot.revision, quote);
       } catch (error) {
         if (!(error instanceof CanvasError) || !quoteDraftRecoverable.has(error.code)) throw error;
         const draft = await this.#prepareQuoteDraft(snapshot, options, execution, error);
         if (draft === undefined) throw error;
         const rawQuote = await execution.quote(draft.request, { inputs: draft.metadata, ...(signal === undefined ? {} : { signal }) });
-        return { revision: snapshot.revision, ...priced(sanitizeDraftQuote(rawQuote, draft.synthesized)), needs: draft.missing };
+        return quoted(snapshot.revision, sanitizeDraftQuote(rawQuote, draft.synthesized), draft.missing);
       }
     } catch (error) {
       if (!(error instanceof CanvasError) || callerErrors.has(error.code)) throw error;
@@ -1156,11 +1176,16 @@ export class CanvasOperations {
       if (attached(get(latest.document.results, options.node), address)) return status(latest.revision, observation);
       throw new CanvasError("invocation-conflict", "This Invocation ID already exists in the Environment.");
     }
+    const current = await execution.quote(prepared.request, { inputs: prepared.metadata, ...(signal ? { signal } : {}) });
+    if (current.kind === "unavailable") throw new CanvasError("unavailable-capability", current.reason, { node: options.node });
+    if (requested.expectedQuote !== undefined && requested.expectedQuote !== quoteId(current)) {
+      throw new CanvasError("unavailable-capability", "The execution target or price changed. Refresh the quote.", { node: options.node });
+    }
     signal?.throwIfAborted();
     const reservation = await service.reserve(options.node, address, snapshot.revision, dependencies);
     if (!reservation.reserved) return status(reservation.revision, await existing());
     try {
-      await execution.start(prepared.request, { invocation: address.invocation, inputs: prepared.inputs, ...(signal === undefined ? {} : { signal }) });
+      await execution.start({ ...prepared.request, expectedBinding: current.binding }, { invocation: address.invocation, inputs: prepared.inputs, ...(signal === undefined ? {} : { signal }) });
       return { revision: reservation.revision, address, admission: "accepted" as const };
     } catch (error) {
       const observed = await existing().catch(() => undefined);
@@ -1189,6 +1214,44 @@ export class CanvasOperations {
     }
   }
 
+  async executionClient(environment: string): Promise<ExecutionClient> {
+    return await client(this.#context, environment);
+  }
+
+  isEnded(address: InvocationAddress): boolean {
+    return this.#ended.has(addressKey(address));
+  }
+
+  /** Write back the first file of one followed run, returning whether the run has settled or should be retried later. */
+  async reconcileNode(
+    service: CanvasService,
+    nodeId: string,
+    address: InvocationAddress,
+    signal?: AbortSignal,
+  ): Promise<"settled" | "retry"> {
+    signal?.throwIfAborted();
+    const { document } = service.snapshot();
+    const node = document.nodes.find(item => item.id === nodeId);
+    const current = get(document.results, nodeId)?.current;
+    if (!node || !("recipe" in node) || current?.kind !== "invocation" || !sameAddress(current.address, address)) {
+      return "settled";
+    }
+    if (this.#ended.has(addressKey(address))) return "settled";
+    await this.#ready();
+    const state = await this.#observeRun(address, node.media);
+    if (state.phase === "failed" || state.phase === "cancelled" || state.phase === "empty") {
+      this.#ended.add(addressKey(address));
+      return "settled";
+    }
+    const selection = state.files[0]?.selection;
+    if (!selection || signal?.aborted) return "retry";
+    try { await (await client(this.#context, selection.address.environment)).openResource(selection.address, selection.output, selection.resource); }
+    catch { return "retry"; }
+    if (signal?.aborted) return "retry";
+    await service.reconcile(node.id, address, selection);
+    return "settled";
+  }
+
   /** Write back the first file of each followed run. Failed, cancelled and empty runs are not observed again. */
   async reconcile(service: CanvasService, signal?: AbortSignal) {
     signal?.throwIfAborted();
@@ -1199,15 +1262,8 @@ export class CanvasOperations {
       return current?.kind === "invocation" && !this.#ended.has(addressKey(current.address)) ? [{ node, address: current.address }] : [];
     });
     if (followed.length === 0) return;
-    await this.#ready();
     await Promise.all(followed.map(async ({ node, address }) => {
-      const state = await this.#observeRun(address, node.media);
-      if (state.phase === "failed" || state.phase === "cancelled" || state.phase === "empty") this.#ended.add(addressKey(address));
-      const selection = state.files[0]?.selection;
-      if (!selection || signal?.aborted) return;
-      try { await (await client(this.#context, selection.address.environment)).openResource(selection.address, selection.output, selection.resource); }
-      catch { return; }
-      if (!signal?.aborted) await service.reconcile(node.id, address, selection);
+      await this.reconcileNode(service, node.id, address, signal);
     }));
   }
 
@@ -1241,11 +1297,10 @@ export class CanvasOperations {
     return await (await client(this.#context, address.environment)).cancel(address);
   }
 
-  async openOutput(document: CanvasDocument, node: string, selection: CanvasSelection) {
+  async inspectOutput(document: CanvasDocument, node: string, selection: CanvasSelection) {
     await this.#ready();
     if (!attached(get(document.results, node), selection.address)) throw new CanvasError("missing-attachment", "Invocation is not attached to this recipe.");
-    const { execution } = await this.#output(selection);
-    return await execution.openResource(selection.address, selection.output, selection.resource);
+    return await this.#output(selection);
   }
 
   /** Accept a Publication resource as Project Media through the one Project Media adoption Action. */
@@ -1301,11 +1356,12 @@ function resourcesFor(publication: Publication, media: CanvasMedia, designated?:
 }
 
 function readPrepare(value: unknown, invoke = false) {
-  const fields = record(value, "Canvas action", ["node", "environment", "endpoint", ...(invoke ? ["expectedRevision", "invocation"] : [])]);
+  const fields = record(value, "Canvas action", ["node", "environment", "endpoint", ...(invoke ? ["expectedRevision", "expectedQuote", "invocation"] : [])]);
   return {
     node: identity(fields.node, "Node ID"),
     ...(fields.environment === undefined ? {} : { environment: identity(fields.environment, "Environment ID") }),
     ...(fields.expectedRevision === undefined ? {} : { expectedRevision: text(fields.expectedRevision, "Expected revision") }),
+    ...(fields.expectedQuote === undefined ? {} : { expectedQuote: text(fields.expectedQuote, "Expected quote") }),
     ...(fields.endpoint === undefined ? {} : { endpoint: text(fields.endpoint, "Endpoint") }),
     ...(fields.invocation === undefined ? {} : { invocation: text(fields.invocation, "Invocation ID") }),
   };

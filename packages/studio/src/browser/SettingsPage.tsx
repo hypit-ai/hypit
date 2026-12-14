@@ -1,24 +1,19 @@
+import type { CapabilityProtocolId } from "@hypit/execution/model";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Check,
   Coins,
   ExternalLink,
-  Eye,
-  EyeOff,
-  KeyRound,
+  Boxes,
   LogIn,
   LogOut,
   Monitor,
   Moon,
-  Pencil,
-  Plus,
   RefreshCw,
   SlidersHorizontal,
   Sun,
-  Trash2,
   User,
-  X,
 } from "lucide-react";
 import {
   cancelAccountLogin,
@@ -26,18 +21,15 @@ import {
   launchAccountLoginInNewTab,
   logoutAccount,
   refreshAccount,
-  removeByokOverride,
+  fetchAgentModelSettings,
   shouldInterceptLinkClick,
   updateSettings,
-  upsertByokOverride,
-  type ApplicationByokOverride,
-  type ApplicationByokProvider,
   type ApplicationProjection,
   type ApplicationTheme,
+  type AgentModelSettings,
 } from "./api.js";
 import { useI18n, type StudioMessageKey } from "./shared/i18n.js";
 import { LanguageMenu } from "./shared/LanguageMenu.js";
-import { StudioDialog } from "./shared/StudioDialog.js";
 import { Topbar } from "./Topbar.js";
 
 export type SettingsPageProps = {
@@ -67,47 +59,23 @@ function buildBillingUrl(origin: string | undefined): string {
   }
 }
 
-type ProviderOption = {
-  readonly id: ApplicationByokProvider;
-  readonly chipLabel?: string;
-  readonly chipLabelKey?: StudioMessageKey;
-  readonly defaultLabel?: string;
-  readonly defaultLabelKey?: StudioMessageKey;
-  readonly baseUrl: string;
+const PROTOCOL_LABEL_KEYS: Readonly<Record<CapabilityProtocolId, StudioMessageKey>> = {
+  "image-generation.v1": "settings.defaults.protocol.image",
+  "video-generation.v1": "settings.defaults.protocol.video",
+  "speech-generation.v1": "settings.defaults.protocol.speech",
+  "music-generation.v1": "settings.defaults.protocol.music",
+  "sound-effect.v1": "settings.defaults.protocol.soundEffect",
+  "video-matting.v1": "settings.defaults.protocol.matting",
+  "transcription.v1": "settings.defaults.protocol.transcription",
 };
 
-const PROVIDER_OPTIONS: readonly ProviderOption[] = [
-  { id: "hypihub", chipLabel: "Hypit", defaultLabel: "Hypit API Key", baseUrl: "https://hypit.ai" },
-  { id: "openai-compatible", chipLabel: "OpenAI Compatible", defaultLabel: "OpenAI Compatible", baseUrl: "https://api.openai.com/v1" },
-  { id: "fal", chipLabel: "fal.ai", defaultLabel: "fal.ai", baseUrl: "https://queue.fal.run" },
-  { id: "replicate", chipLabel: "Replicate", defaultLabel: "Replicate", baseUrl: "https://api.replicate.com/v1" },
-  {
-    id: "custom",
-    chipLabelKey: "settings.byok.providerCustom",
-    defaultLabelKey: "settings.byok.providerCustomEndpoint",
-    baseUrl: "https://api.example.com/v1",
-  },
-];
-
-function findProviderOption(provider: ApplicationByokProvider): ProviderOption {
-  return PROVIDER_OPTIONS.find((item) => item.id === provider) ?? PROVIDER_OPTIONS[0]!;
-}
-
-function parseModelList(text: string): string[] {
-  return text
-    .split(/[,\n]+/u)
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
 export function SettingsPage(props: SettingsPageProps) {
-  const { locale, t, plural } = useI18n();
-  const { settings, capabilities, account, byok } = props.app;
+  const { locale, t } = useI18n();
+  const { settings, capabilities, account } = props.app;
   const signedIn = account.status === "signed-in" || account.status === "needs-refresh";
   const creditsLabel = account.balance?.credits !== undefined
     ? new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(account.balance.credits)
     : undefined;
-  const activeByokCount = byok.filter((item) => item.enabled).length;
 
   const [activePane, setActivePane] = useState<SettingsPane>(() =>
     typeof window !== "undefined" ? parsePane(window.location.search) : "account",
@@ -156,123 +124,43 @@ export function SettingsPage(props: SettingsPageProps) {
   const [manualCode, setManualCode] = useState("");
   const [showManualCode, setShowManualCode] = useState(false);
 
-  const [byokOpen, setByokOpen] = useState(false);
-  const [editingRule, setEditingRule] = useState<ApplicationByokOverride>();
-  const [byokLabel, setByokLabel] = useState("");
-  const [byokProvider, setByokProvider] = useState<ApplicationByokProvider>("hypihub");
-  const [byokBaseUrl, setByokBaseUrl] = useState(findProviderOption("hypihub").baseUrl);
-  const [byokModelsText, setByokModelsText] = useState("");
-  const [byokApiKey, setByokApiKey] = useState("");
-  const [showApiKey, setShowApiKey] = useState(false);
-  const [byokBusy, setByokBusy] = useState(false);
-  const [byokError, setByokError] = useState("");
-  const [byokRowBusyId, setByokRowBusyId] = useState<string>();
-  const [byokListError, setByokListError] = useState("");
+  const [agentSettings, setAgentSettings] = useState<AgentModelSettings>();
+  const [savingPreference, setSavingPreference] = useState(false);
+  const [defaultsError, setDefaultsError] = useState("");
+  const preferenceRead = useRef(0);
 
-  const resolveProviderChipLabel = (option: ProviderOption): string =>
-    option.chipLabelKey !== undefined ? t(option.chipLabelKey) : (option.chipLabel ?? option.id);
-
-  const resolveProviderDefaultLabel = (option: ProviderOption): string =>
-    option.defaultLabelKey !== undefined ? t(option.defaultLabelKey) : (option.defaultLabel ?? option.id);
-
-  const resolveProviderName = (provider: ApplicationByokProvider): string =>
-    resolveProviderChipLabel(findProviderOption(provider));
-
-  const openNewByok = () => {
-    const initial = findProviderOption("hypihub");
-    setEditingRule(undefined);
-    setByokProvider("hypihub");
-    setByokLabel(resolveProviderDefaultLabel(initial));
-    setByokBaseUrl(initial.baseUrl);
-    setByokModelsText("");
-    setByokApiKey("");
-    setShowApiKey(false);
-    setByokError("");
-    setByokOpen(true);
-  };
-
-  const openEditByok = (rule: ApplicationByokOverride) => {
-    setEditingRule(rule);
-    setByokProvider(rule.provider);
-    setByokLabel(rule.label);
-    setByokBaseUrl(rule.baseUrl);
-    setByokModelsText(rule.models.join(", "));
-    setByokApiKey("");
-    setShowApiKey(false);
-    setByokError("");
-    setByokOpen(true);
-  };
-
-  const selectByokProvider = (next: ApplicationByokProvider) => {
-    const prevOpt = findProviderOption(byokProvider);
-    const nextOpt = findProviderOption(next);
-    setByokProvider(next);
-    if (!editingRule) {
-      if (byokLabel.trim() === "" || byokLabel.trim() === resolveProviderDefaultLabel(prevOpt)) {
-        setByokLabel(resolveProviderDefaultLabel(nextOpt));
-      }
-      if (byokBaseUrl.trim() === "" || byokBaseUrl.trim() === prevOpt.baseUrl) {
-        setByokBaseUrl(nextOpt.baseUrl);
-      }
-    }
-  };
-
-  const submitByok = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (byokBusy) return;
-    setByokBusy(true);
-    setByokError("");
-    try {
-      const models = parseModelList(byokModelsText);
-      await upsertByokOverride({
-        ...(editingRule ? { id: editingRule.id, enabled: editingRule.enabled } : { enabled: true }),
-        label: byokLabel.trim(),
-        provider: byokProvider,
-        baseUrl: byokBaseUrl.trim(),
-        models,
-        ...(byokApiKey.trim().length > 0 ? { apiKey: byokApiKey.trim() } : {}),
+  useEffect(() => {
+    if (activePane !== "models") return;
+    const refresh = () => {
+      const read = ++preferenceRead.current;
+      void fetchAgentModelSettings().then(next => {
+        if (read !== preferenceRead.current) return;
+        setAgentSettings(next);
+        setDefaultsError("");
+      }, error => {
+        if (read === preferenceRead.current) setDefaultsError(error instanceof Error ? error.message : String(error));
       });
-      setByokOpen(false);
-      props.onRefresh();
-    } catch (error) {
-      setByokError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setByokBusy(false);
-    }
-  };
+    };
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => {
+      ++preferenceRead.current;
+      window.removeEventListener("focus", refresh);
+    };
+  }, [activePane]);
 
-  const toggleByok = async (rule: ApplicationByokOverride) => {
-    if (byokRowBusyId !== undefined) return;
-    setByokRowBusyId(rule.id);
-    setByokListError("");
+  const changeDefaultModel = async (protocol: CapabilityProtocolId, model: string) => {
+    setSavingPreference(true);
+    setDefaultsError("");
     try {
-      await upsertByokOverride({
-        id: rule.id,
-        label: rule.label,
-        provider: rule.provider,
-        baseUrl: rule.baseUrl,
-        models: rule.models,
-        enabled: !rule.enabled,
-      });
-      props.onRefresh();
+      await updateSettings({ defaultModels: { [protocol]: model || null } });
+      const refreshed = await fetchAgentModelSettings();
+      ++preferenceRead.current;
+      setAgentSettings(refreshed);
     } catch (error) {
-      setByokListError(error instanceof Error ? error.message : String(error));
+      setDefaultsError(error instanceof Error ? error.message : String(error));
     } finally {
-      setByokRowBusyId(undefined);
-    }
-  };
-
-  const deleteByok = async (id: string) => {
-    if (byokRowBusyId !== undefined) return;
-    setByokRowBusyId(id);
-    setByokListError("");
-    try {
-      await removeByokOverride(id);
-      props.onRefresh();
-    } catch (error) {
-      setByokListError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setByokRowBusyId(undefined);
+      setSavingPreference(false);
     }
   };
 
@@ -358,15 +246,13 @@ export function SettingsPage(props: SettingsPageProps) {
     readonly id: SettingsPane;
     readonly label: string;
     readonly Icon: typeof User;
-    readonly badge?: number | undefined;
   }[] = [
     { id: "account", label: t("settings.nav.account"), Icon: User },
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontal },
-    { id: "models", label: t("settings.nav.models"), Icon: KeyRound, badge: activeByokCount > 0 ? activeByokCount : undefined },
+    { id: "models", label: t("settings.nav.models"), Icon: Boxes },
   ];
 
   const billingUrl = buildBillingUrl(account.origin);
-  const parsedModelsPreview = parseModelList(byokModelsText);
 
   return (
     <div className="settings-shell">
@@ -400,7 +286,7 @@ export function SettingsPage(props: SettingsPageProps) {
           </div>
 
           <nav className="settings-rail-nav" aria-label={t("settings.nav.aria")}>
-            {navItems.map(({ id, label, Icon, badge }) => (
+            {navItems.map(({ id, label, Icon }) => (
               <button
                 key={id}
                 type="button"
@@ -410,7 +296,6 @@ export function SettingsPage(props: SettingsPageProps) {
               >
                 <Icon size={15} strokeWidth={1.75} aria-hidden="true" />
                 <span className="settings-rail-label">{label}</span>
-                {badge !== undefined && <span className="settings-rail-badge">{badge}</span>}
               </button>
             ))}
           </nav>
@@ -724,251 +609,54 @@ export function SettingsPage(props: SettingsPageProps) {
               <>
                 <header className="settings-pane-head">
                   <h1>{t("settings.nav.models")}</h1>
-                  <button type="button" className="studio-btn-primary" onClick={openNewByok}>
-                    <Plus size={14} strokeWidth={2} />
-                    <span>{t("settings.byok.addOverride")}</span>
-                  </button>
                 </header>
 
-                <section className="settings-card">
-                  <div className="settings-card-row">
-                    <div className="settings-row-copy">
-                      <strong>{t("settings.byok.defaultOwnershipTitle")}</strong>
-                      <p>{t("settings.byok.defaultOwnershipDescription")}</p>
+                {agentSettings && (
+                  <section className="settings-card">
+                    <div className="settings-card-row">
+                      <div className="settings-row-copy">
+                        <strong>{t("settings.defaults.title")}</strong>
+                        <p>{t("settings.defaults.description")}</p>
+                      </div>
                     </div>
-                    <span className="settings-status-tag" data-accent={activeByokCount > 0 ? "true" : undefined}>
-                      {activeByokCount > 0
-                        ? plural(activeByokCount, {
-                            one: t("settings.byok.activeCountOne", { count: activeByokCount }),
-                            other: t("settings.byok.activeCount", { count: activeByokCount }),
-                          })
-                        : t("settings.byok.defaultChannel")}
-                    </span>
-                  </div>
-                </section>
-
-                <section className="settings-card">
-                  {byok.length === 0 ? (
-                    <div className="settings-empty-state">
-                      <span className="settings-empty-icon" aria-hidden="true">
-                        <KeyRound size={17} strokeWidth={1.7} />
-                      </span>
-                      <strong>{t("settings.byok.emptyTitle")}</strong>
-                      <p>{t("settings.byok.emptyDescription")}</p>
-                    </div>
-                  ) : (
-                    byok.map((rule) => {
-                      const busy = byokRowBusyId === rule.id;
+                    {(Object.keys(PROTOCOL_LABEL_KEYS) as CapabilityProtocolId[]).map(protocol => {
+                      const models = agentSettings.models.filter(model => model.protocol === protocol);
+                      const saved = agentSettings.defaultModels[protocol];
+                      const officialId = agentSettings.officialDefaults?.[protocol];
+                      const officialTitle = officialId ? models.find(model => model.id === officialId)?.title ?? officialId : undefined;
+                      const missing = saved && !models.some(model => model.id === saved);
+                      const label = t(PROTOCOL_LABEL_KEYS[protocol]);
                       return (
-                        <div
-                          className="settings-card-row settings-byok-rule"
-                          data-disabled={!rule.enabled ? "true" : undefined}
-                          key={rule.id}
-                        >
-                          <div className="settings-byok-meta">
-                            <div className="settings-byok-title">
-                              <strong>{rule.label}</strong>
-                              {rule.keyHint && <code className="settings-code-pill">{rule.keyHint}</code>}
-                            </div>
-                            <p className="settings-byok-endpoint">
-                              <span>{resolveProviderName(rule.provider)}</span>
-                              <code>{rule.baseUrl}</code>
-                            </p>
-                            <div className="settings-byok-models">
-                              {rule.models.length > 0 ? (
-                                rule.models.map((model) => (
-                                  <span className="settings-model-tag" key={model}>{model}</span>
-                                ))
-                              ) : (
-                                <span className="settings-model-tag settings-model-tag--all">
-                                  {t("settings.byok.allMatchingModels")}
-                                </span>
-                              )}
-                            </div>
+                        <div className="settings-card-row" key={protocol}>
+                          <div className="settings-row-copy">
+                            <strong>{label}</strong>
+                            {missing && <p className="settings-default-warning">{t("settings.defaults.missing")}</p>}
                           </div>
-
-                          <div className="settings-row-actions">
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={rule.enabled}
-                              aria-label={t("settings.byok.toggleRule", { label: rule.label })}
-                              title={rule.enabled ? t("settings.byok.enabled") : t("settings.byok.disabled")}
-                              className="settings-switch"
-                              disabled={busy}
-                              onClick={() => void toggleByok(rule)}
-                            >
-                              <span className="settings-switch-thumb" />
-                            </button>
-                            <button
-                              type="button"
-                              className="studio-chrome-btn"
-                              aria-label={t("common.edit")}
-                              title={t("common.edit")}
-                              disabled={busy}
-                              onClick={() => openEditByok(rule)}
-                            >
-                              <Pencil size={13} />
-                            </button>
-                            <button
-                              type="button"
-                              className="studio-chrome-btn settings-danger-btn"
-                              aria-label={t("settings.byok.deleteRule")}
-                              title={t("settings.byok.deleteRule")}
-                              disabled={busy}
-                              onClick={() => void deleteByok(rule.id)}
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
+                          <select
+                            className="settings-select"
+                            aria-label={label}
+                            value={saved ?? ""}
+                            disabled={savingPreference || (!saved && models.length === 0)}
+                            onChange={event => void changeDefaultModel(protocol, event.target.value)}
+                          >
+                            <option value="">
+                              {officialTitle ? `${t("settings.defaults.unset")} (${officialTitle})` : t("settings.defaults.unset")}
+                            </option>
+                            {missing && <option value={saved} disabled>{saved}</option>}
+                            {models.map(model => <option key={model.id} value={model.id}>{model.title}</option>)}
+                          </select>
                         </div>
                       );
-                    })
-                  )}
-                </section>
-
-                {byokListError && <p className="studio-field-error">{byokListError}</p>}
+                    })}
+                  </section>
+                )}
+                {defaultsError && <p role="alert" className="studio-field-error">{defaultsError}</p>}
               </>
             )}
           </div>
         </main>
         </div>
       </div>
-
-      <StudioDialog
-        open={byokOpen}
-        title={t("settings.byok.dialogTitle")}
-        className="byok-modal"
-        onOpenChange={(open) => { if (!byokBusy) setByokOpen(open); }}
-      >
-        <header className="byok-modal-header">
-          <div className="byok-modal-title-group">
-            <h3>{editingRule ? t("settings.byok.editTitle") : t("settings.byok.addTitle")}</h3>
-          </div>
-          <button
-            type="button"
-            className="studio-chrome-btn"
-            onClick={() => setByokOpen(false)}
-            aria-label={t("common.close")}
-          >
-            <X size={15} />
-          </button>
-        </header>
-
-        <form className="byok-form" onSubmit={(e) => void submitByok(e)}>
-          <div className="byok-modal-body">
-            <div className="byok-field">
-              <span className="byok-field-label">{t("settings.byok.providerLabel")}</span>
-              <div className="byok-provider-grid" role="radiogroup" aria-label={t("settings.byok.providerLabel")}>
-                {PROVIDER_OPTIONS.map((option) => {
-                  const selected = byokProvider === option.id;
-                  return (
-                    <button
-                      key={option.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className={`byok-provider-chip${selected ? " is-selected" : ""}`}
-                      disabled={byokBusy}
-                      onClick={() => selectByokProvider(option.id)}
-                    >
-                      <span>{resolveProviderChipLabel(option)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="byok-field-row">
-              <label className="byok-field">
-                <span className="byok-field-label">{t("settings.byok.labelField")}</span>
-                <input
-                  value={byokLabel}
-                  disabled={byokBusy}
-                  onChange={(e) => setByokLabel(e.target.value)}
-                  required
-                />
-              </label>
-              <label className="byok-field">
-                <span className="byok-field-label">{t("settings.byok.baseUrlField")}</span>
-                <input
-                  className="settings-mono-input"
-                  type="url"
-                  value={byokBaseUrl}
-                  disabled={byokBusy}
-                  onChange={(e) => setByokBaseUrl(e.target.value)}
-                  required
-                />
-              </label>
-            </div>
-
-            <label className="byok-field">
-              <span className="byok-field-label">{t("settings.byok.modelsField")}</span>
-              <input
-                className="settings-mono-input"
-                value={byokModelsText}
-                disabled={byokBusy}
-                onChange={(e) => setByokModelsText(e.target.value)}
-                placeholder="bytedance/seedance-2-fast, openai/gpt-image-2"
-              />
-              <span className="byok-field-hint">{t("settings.byok.modelsHint")}</span>
-              {parsedModelsPreview.length > 0 && (
-                <div className="byok-models-preview">
-                  {parsedModelsPreview.map((model, index) => (
-                    <span className="settings-model-tag" key={`${model}-${index}`}>{model}</span>
-                  ))}
-                </div>
-              )}
-            </label>
-
-            <label className="byok-field">
-              <span className="byok-field-head">
-                <span className="byok-field-label">{t("settings.byok.apiKeyLabel")}</span>
-                {editingRule?.keyHint && (
-                  <code className="settings-code-pill">{editingRule.keyHint}</code>
-                )}
-              </span>
-              <div className="byok-secret-wrap">
-                <input
-                  className="settings-mono-input byok-secret-input"
-                  type={showApiKey ? "text" : "password"}
-                  value={byokApiKey}
-                  disabled={byokBusy}
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(e) => setByokApiKey(e.target.value)}
-                  placeholder={editingRule?.hasApiKey ? t("settings.byok.apiKeyPlaceholderKeep") : "sk-..."}
-                />
-                <button
-                  type="button"
-                  className="byok-secret-toggle"
-                  aria-label={showApiKey ? t("settings.byok.hideKey") : t("settings.byok.showKey")}
-                  title={showApiKey ? t("settings.byok.hideKey") : t("settings.byok.showKey")}
-                  disabled={byokBusy}
-                  onClick={() => setShowApiKey((prev) => !prev)}
-                >
-                  {showApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
-                </button>
-              </div>
-            </label>
-
-            {byokError && <p className="studio-field-error">{byokError}</p>}
-          </div>
-
-          <footer className="byok-modal-footer">
-            <button type="button" className="studio-btn-secondary" disabled={byokBusy} onClick={() => setByokOpen(false)}>
-              {t("common.cancel")}
-            </button>
-            <button
-              type="submit"
-              className="studio-btn-primary"
-              disabled={byokBusy || !byokLabel.trim() || !byokBaseUrl.trim()}
-            >
-              {t("settings.byok.saveOverride")}
-            </button>
-          </footer>
-        </form>
-      </StudioDialog>
     </div>
   );
 }

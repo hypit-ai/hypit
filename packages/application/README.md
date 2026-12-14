@@ -1,43 +1,30 @@
 # `@hypit/application`
 
-`@hypit/application` supplies the long-lived ApplicationHost shared by Desktop, Agent, CLI and browser adapters.
-It keeps one ProjectHost per canonical Project Boundary, gives each caller an explicit project lease, registers Product
-Providers and owns Product Session lifetimes. Its AIGC Execution Directory opens project-scoped clients from the
-application's selected Provider/model Execution Environments. Audiovisual, Scene, analysis and media Executors are
-explicit dependencies of their owning Service or Product composition.
+Internal workspace package owning the single-engine `ApplicationHost`: shell-independent project registry (`projects.json`), UDS/HTTP/WS server and release handover, settings, Global Library distribution cache & project adopter (`ApplicationHost.library`), active background jobs, per-Surface Product Session orchestration, and embedded local Execution Environment binding.
 
-ApplicationHost owns runtime composition rather than author facts. Project Media remains owned by ProjectHost, owner
-documents remain owned by their Services, and recoverable Capability Invocations and Publications remain owned by
-their selected Execution Environments. Other Actions remain owned by their specialized Services or Executors.
+The HTTP event stream sends keepalive comments during idle periods. Reconnecting clients read the
+current state on the ready event. A closed session can be attached again using the same tab identity.
+Project-scoped HTTP endpoints serve immutable content-addressed previews (`GET /api/projects/:id/assets/preview`
+owned by `@hypit/media`, `GET /api/projects/:id/nle/preview` owned by `@hypit/nle`), standalone project feedback
+(`GET/POST /api/projects/:id/comments`, forwarding `ProjectHost` `feedback.changed` as `project.feedback.changed`
+over `WS /api/application/ws`), and capability-gated local file-manager reveal (`POST /api/projects/:id/reveal`,
+enforcing `capabilities.localFilesystem` and Project Boundary path validation).
 
-A Product Provider is registered once in an ApplicationHost because it is a session factory. For example, the
-`hypit.nle-studio` provider can open any number of sessions against different ProjectHosts. NLE Projects, Views,
-tracks and Items remain in those selected projects; the application registry retains only provider availability and
-open session identity.
+[Application Library](src/node/library/catalog-source.ts) syncs `https://cdn.hypit.ai/library/v1/latest.json`
+via the shared CDN Channel Syncer (ETag `304`, SHA-256 single-file snapshot verification, atomic disk cache and
+bundled fallback) and stores downloaded packages and assets under hash-keyed local cache paths. Use
+`HYPIT_LIBRARY_CATALOG_URL` to override the library source when `settings.registryUrl` is unset. Project
+services adopt selected resources into the project.
 
-The finite application projection lists each registered product's stable identity and title. A bootstrap caller can
-therefore present available products, lease a selected project and launch the chosen Product Session without importing
-that product's implementation.
+The Host stores per-protocol Agent model preferences in `application/settings.json` under `settings.defaultModels`.
+`GET /api/application/execution/defaults` queries the active Execution Environment's live catalog and official
+defaults (falling back to the local model catalog when disconnected) and returns `defaultModels`,
+`officialDefaults` and resolved `effectiveDefaults`, optionally filtered by `protocol`. The Models pane
+requests `models=1` to include active model options. `PATCH /api/application/settings` merges individual
+choices (`<vendor>/<model>` sets a preference and `null` clears it). Official catalog defaults and saved user
+preferences have independent lifetimes. Reading or clearing saved IDs works offline. [Execution](../execution/README.md)
+selects the Endpoint and reports which account pays for the request. The embedded HypiHub deployment uses the
+Host's Hypit account.
 
-`ApplicationHost.subscribe()` observes Project lease and Product Session changes. The loopback adapter exposes the
-same notifications at `GET /api/application/events`. A Project lease addresses its finite projection and event stream
-at `/api/application/project-leases/:lease` and `/api/application/project-leases/:lease/events`.
-
-Launch a visual Product with `browser: true`. Its HTTP connections keep the Session active. On disconnect it has
-one minute to reconnect. An unsaved document or active delivery can retain it until the work is resolved.
-An HTTP server borrows an injected ApplicationHost by default. Its creator can transfer shutdown with
-`closeApplication: true`.
-
-```ts
-import { openApplicationHost } from "@hypit/application";
-import { createNodeApplicationProjectProvider } from "@hypit/application/node";
-
-const application = openApplicationHost({
-  projects: createNodeApplicationProjectProvider(),
-  products: [],
-});
-
-const lease = await application.openProject({ root: "/work/documentary" });
-await lease.close();
-await application.close();
-```
+- **Exports**: `.` (`openApplicationHost`, host contracts), `./projection` (browser-safe application projection & protocol types), `./node` (Node project provider, UDS/HTTP/WS server, Global Library & runtime integration).
+- **Authority**: `design/application-and-api.md` and `src/` types.

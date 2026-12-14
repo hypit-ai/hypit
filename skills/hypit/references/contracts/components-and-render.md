@@ -1,0 +1,406 @@
+# Project Components & WebGPU Render Boundaries
+
+Writing a component, sticker, shape, filter, effect, or custom scene under `<project>/components/`
+is ordinary video production. `ProjectComponentService` discovers, bundles (via `esbuild`), bridges
+`@hypit/sdk` (and `@hypit/*`), and hot-reloads everything with **zero `node_modules/`**.
+
+---
+
+## 1. Reuse Baseline & Library First
+
+Before writing custom code, inspect what is already available. Under Hypit's copy-into-project rule,
+even the 5 bundled official baseline packages must be adopted into a fresh project
+(`hypit library install @hypit/audio-fine` or `hypit library install <card-id> --card`) before
+materializing their offerings in `hypit nle apply`:
+
+- **5 bundled official baseline packages**:
+  - `@hypit/text-fine` — flow/point/path text (`fine`, `timeline: "text"`) and timed highlighted captions
+    (`caption`, `timeline: "text"`, static GPU sprite atlas + shared `<parameter-record>` style)
+  - `@hypit/picture-elements` — Hypit Logo sticker and parametric shapes (`timeline: "stamp"`, `path` morphing,
+    `Trim Paths`, `Repeater`)
+  - `@hypit/color-fine` — 8-section GPU color grading (`grade`, `process` with `scopes: ["item", "adjust"]`) with `p.asset`
+    `.cube` LUT slot
+  - `@hypit/motion-fine` — spatial styles (`rounding`, `border`, `shadow`, vector `mask`,
+    `media-matte` via `p.picture()`), edge-driven enter/exit animations (`wipe`,
+    `perspective-flight`, etc.), Picture `process` effects supporting `scopes: ["item", "adjust"]` (`blur`, `chromatic`, `pixelate`, `echo`), and
+    Picture `transition` operators
+  - `@hypit/audio-fine` — audio DSP (`audio-gain`, `audio-highpass`/`lowpass`/`telephone`,
+    `audio-eq-*`, `audio-compressor-*`, `audio-limiter-*`, `audio-deesser-*`, `audio-reverb-*`,
+    `audio-delay-*`, `audio-pitch-*`, `audio-denoise-*`, `audio-loudness-*`, bus sidechain
+    `audio-duck`)
+- **Library catalog**: run `hypit library list` and adopt into the current project via
+  `hypit library install <id> --card` (or `hypit library install <package>`). Adopted packages land
+  as editable, hot-reloadable source in `components/library/<safePkg>/`.
+
+---
+
+## 2. Project Component Layout & SDK (`@hypit/sdk`)
+
+Two zero-`node_modules` forms under `<project>/components/`:
+1. **Single file**: `components/callout-badge.tsx` (or `.ts`) → addressed as `local/callout-badge`.
+2. **Folder bundle**: `components/globe/{index.ts, scene.ts}` → `index.ts` runs in Node preparation;
+   optional `scene.ts` (or `client.ts`) is bundled independently for the browser (`platform: "browser"`,
+   ESM) into `.hypit/cache/components/.../client.mjs` and exposed to `index.ts` via `clientModule()`
+   (supporting multi-file local TS imports and third-party libraries like `three` via an optional
+   project `package.json`, with full hot-reload on edits).
+
+Import from `@hypit/sdk` (bridged automatically by `ProjectComponentService`; `.tsx` JSX compiles
+automatically via injected `h`/`Fragment` from `@hypit/sdk`):
+- Builders: `defineComponent`, `defineProcess`, `defineTransition`, `definePack`,
+  plus JSX helpers `h`, `Fragment`, `rawHtml`, and localization `msg`.
+- `defineComponent` declares `timeline?: "card" | "text" | "stamp"` (default `"card"`, independent of canvas `placement`; `"bar"` is exclusive to `<adjust>`); `timeline: "text"` requires `readText: (props) => string`.
+- `defineProcess` declares `scopes`: Picture processes accept `("item" | "adjust")[]` (default `["item"]`, optional `duration` when `"adjust"` is included); Audio processes accept `("item" | "track" | "bus")[]`.
+- Orthogonal schema primitives `p.*` (generate types, defaults, validation, Inspector UI, asset
+  slots, and picture input ports):
+  - Scalars: `p.text`, `p.multiline`, `p.number` (`min`, `max`, `step`, `unit`, `slider`, `animatable`),
+    `p.boolean` (`animatable`), `p.select` (`display: "segments"`, `animatable`), `p.color` (`animatable`),
+    `p.time` (`unit: "frames"`, `positive`), `p.timeRange`
+  - Composites: `p.vec2` (`prefixes`, `animatable`), `p.path` (cubic Bezier, `animatable`)
+  - Assets, Pictures & Fonts:
+    - `p.asset({ label, default?, kinds? })` (`kinds`: `"video" | "image" | "audio" | "lut" | "font" | "lottie" | "model-3d" | "data"`) — wires SVML `<asset-input>` and resolves in `render({ resources })` (e.g. `resources.media.<slot>`).
+    - `p.picture({ label, required?, defaultFit?, space?: "frame" | "source" })` — declares a named
+      live timeline Picture input port (SVML `<picture-input>`), readable via `render({ pictures })`
+      as `{ bound, defaultFit, space, sourceSize? }`. Not allowed on audio processes; port names
+      cannot be `"signal"`, `"outgoing"`, `"incoming"`, or collide with asset slots.
+    - `p.font({ label, default? })`
+  - Containers: `p.group({ label, collapsed?, shared?, fields })`, `p.list({ label, item, default?, minItems? })`,
+    `p.variant({ label, default, options, display? })`
+
+Always validate and inspect declared offerings, placement `uses`, asset slots, and animatable
+parameter paths after editing:
+
+```sh
+hypit component check [<slug>]
+hypit component list --scope local --json
+hypit component inspect local/<slug>#<offering> --compact --json  # Uses, assetSlots, animatablePaths, shared groups
+hypit component inspect local/<slug>#<offering> --json            # Adds parameterSchema, default parameters & inspector
+```
+
+### Studio Editability & Cross-Project Sharing
+
+- **Expose real directorial choices, not implementation debris:** parameterize what an editor will
+  actually revise in Hypit Studio (copy, brand accent colors, media slots via `p.asset`, shared
+  styles via `shared: true`, and key motion intensity) rather than hardcoding text into HTML or
+  cluttering the Inspector with internal pixel offsets and debug flags.
+- **Name authored objects for humans:** give meaningful `name` labels to tracks, items, Canvas
+  nodes, `<bus>` lanes, and `<parameter-record>` presets (e.g. `"Opening Hook"`, `"Dialogue"`,
+  `"Main Captions"`) instead of leaving raw machine IDs.
+- **Reuse or share a local component across projects:** because `components/<slug>/` is pure
+  zero-`node_modules` source, copy the folder directly into another project's `components/` for
+  instant hot-reload. Keep small static non-AV files beside it via `packageAsset()`, bind AV media /
+  fonts / 3D assets through `p.asset` so each project supplies its own assets, and mirror any
+  optional `package.json` browser libraries (such as `three`) into the destination project.
+
+---
+
+## 3. Choosing the Right Visual Backend (WebGPU / WGSL)
+
+All preview, segment caching, and export run through one unified **WebGPU / WGSL** GPU pipeline
+where every frame is a pure function of exact rational time `t`:
+
+| Scenario | Backend | Contract & why |
+| --- | --- | --- |
+| Rich text, captions, lower thirds, badges, tables, static/light 2D cards, charts | **`canvas` (`OffscreenCanvas` 2D + `temporal: "static"` or GPU Sprite Atlas)** | Return `{ region, visual: { kind: "canvas", outset?, temporal: { mode: "static" }, data?, setup } }`. Worker-native `OffscreenCanvas` 2D / `Path2D` with `FontFace` font loading, quantized-density GPU caching, `render() === false` skip-upload, and `atlas()`/`draw(time, ctx)` GPU sprite quads. |
+| Card/board/layout combining static 2D UI with live video/image slots, rounding, shadows, 2.5D motion, nested isolation groups, or offscreen shader inputs | **`scene` (`NleComponentScene`)** | Return `{ kind: "scene", region, layers, motionBlur? }`. Layer content kinds: `media`, `canvas`, `shader`, or nested `group` (`isolate` defaults to `true`). Supports per-layer `rect`, `fit`, `clip`, `blendMode`, `opacity`, `offscreen`, `layerInputs` (downstream `canvas`/`shader` layers sample earlier layers' GPU textures), `spatial`, `motionBlur`, `processes`, and `controls`. Static `canvas` layers rasterize once; live video & 2.5D/3D run on GPU. |
+| Curved 3D video folding, 3D mockups, particles, Lottie, Canvas2D/WebGL procedural graphics | **`canvas` (`HtmlCanvasVisual` / `scene.ts`)** | Worker-native `OffscreenCanvas` uploaded zero-readback via `copyExternalImageToTexture`. Use `clientModule()` in `index.ts` to bind bundled `scene.ts` (`dependencies: [client.dependency]`, `prepare: client.prepare`, `setup: client.setup`) — or inline string `setup` for tiny Canvas2D leaves. `scene.ts` exports optional `async function prepare(data, context)` and default `(canvas, data, context) => renderFn \| { seek?, render?, atlas?, draw?, captureState?, restoreState?, dispose? }`. Read live media/upstream signals via `context.input(name)`, static images via `context.loadImage(id)` (`Promise<ImageBitmap>`), and static package files via `packageAsset()` + `context.resource(id)`. Declare `temporal`: `static` \| `pure` \| `seekable` \| `sequential`. Active WebGL/WebGPU contexts are governed under a strict budget with automatic eviction outside active windows. |
+| Color grading, 3D LUTs, blur, border, shadow, rounding, vector/channel masks, dissolves, custom GPU FX | **WebGPU Kernel Primitives & WGSL Shaders** | Prefer first-class renderer-neutral IR primitives (`rgbTransfer`, `spatial` with 4×4 2.5D pose & `clipRadius`, `blur`, `border`, `shadow`, `dissolve`, `pathMask`, `mediaMatte`, `temporal`) over hand-written shaders. Custom `shader` passes author **WGSL** with optional `precision: "rgba16f"` for unclamped float16 intermediate math. |
+
+---
+
+## 4. `canvas-leaf` Hard Rules & Worker-Native Contract
+
+Treat `canvas-leaf` as an **isolated, offline, deterministic Worker-native `OffscreenCanvas` surface**:
+
+### Four Mandatory Rules
+1. **Compute deterministic logical `region` and separate visual `outset`**: compute `region: { x, y, width, height }`
+   deterministically in Stage 1 `render()` (using `sourceSize` or `frame` when provided) so alignment,
+   selection, and `fit="contain"` stay stable. Declare `outset: { top, right, bottom, left }` whenever
+   shadows, strokes, glows, or overshoot extend past `region`, and offset drawing inside `setup` by
+   `ctx.outset.left` / `ctx.outset.top`.
+2. **Choose the narrowest `temporal` mode**: set `temporal: { mode: "static" }` for constant graphics
+   (cached once per quantized density), return `false` from `render()` when step-animated visuals have
+   not changed, use `atlas()` + `draw(time, ctx)` for word/card sprite motion (supports fractional shutter
+   subframes with zero re-rasterization), and reserve `sequential` (`preroll` + `checkpointable: true`)
+   for stateful simulations.
+3. **Declare all local fonts, images, and bundles explicitly**: bind project assets via `p.asset` / `p.font`
+   (`dependencies: [{ kind: "font", ... }]` loaded into `self.fonts`) or `packageAsset()` (loaded via
+   `context.loadImage(id)` → `ImageBitmap` or `context.resource(id)`). Never fetch external network URLs
+   at render time.
+4. **Stay strictly Worker-safe and frame-deterministic**: drive every frame purely from `(time, density, ctx)`
+   without `window`, `document`, `requestAnimationFrame`, `setInterval`, or `Date.now()`.
+
+---
+
+## 5. Pure-Code Asset & Picture Input Contract
+
+- **Never bundle audiovisual media inside a component package or hardcode remote URLs.**
+- Use **`p.asset({ label, kinds: ["video", "image"] })`** (or `lut` / `font` / `lottie` / `model-3d`
+  / `data`) for static project asset bindings (`<asset-input>`), and render a clean placeholder when
+  unbound.
+- Use **`p.picture({ label, defaultFit?, space? })`** when an operator or component consumes a live
+  timeline Picture input (`<picture-input>` routed from an offscreen `<signal>` track, `<media>`
+  including `rate="0/1"` freeze frames, or nested `<composition>`). Check `pictures.<port>.bound` before referencing the
+  port in `mediaMatte` or shader `inputs`.
+- Every declared `NlePictureMediaInput` (`{ media, timing?: { mode: "sync"|"loop"|"hold", offset?, speed? }, fit? }`)
+  lowers automatically to standard GPU `image`/`video` IR nodes — inheriting WebCodecs decoding,
+  color/rotation CST normalization, proxy substitution, and content-addressed cache fingerprints.
+- Components never receive external NLE timeline duration; NLE pre-compiles attached `<animate>`
+  tracks before preparation (`animated.compilePictureParams()`).
+
+---
+
+## 6. Custom WGSL Shader Contract (`shader` Passes)
+
+When built-in kernel primitives (`blur`, `border`, `shadow`, `dissolve`, `pathMask`, `mediaMatte`,
+`rgbTransfer`, `spatial`, `temporal`) are not enough, author a WGSL fragment pass:
+
+```wgsl
+struct Params {
+  u_intensity: f32,
+};
+
+@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
+  let px = textureSampleLevel(u_signal, samp, in.uv, 0.0);
+  // Built-in uniforms on `b`: b.u_region, b.u_reference, b.u_resolution, b.u_time, b.u_frame, b.u_source_time
+  // User uniforms on `u` (auto-packed from `struct Params`): u.u_intensity
+  // Declared texture inputs (via pass.inputs) sample with `samp` via textureSampleLevel(...)
+  return vec4<f32>(px.rgb * mix(1.0, 1.25, u.u_intensity), px.a);
+}
+```
+
+- Supported `struct Params` types: `f32`, `i32`, `u32`, `vec2f`/`vec2<f32>`, `vec3f`/`vec3<f32>`,
+  `vec4f`/`vec4<f32>`, `mat3x3f`/`mat3x3<f32>`, `mat4x4f`/`mat4x4<f32>`.
+- Set `precision: "rgba16f"` on a pass (or shader program) whenever multi-pass math needs unclamped
+  or >8-bit intermediate precision.
+
+---
+
+## 7. Working Minimal Examples
+
+### A. Static OffscreenCanvas Component (`components/callout-badge.ts`)
+
+```ts
+import { defineComponent, p } from "@hypit/sdk";
+
+export default defineComponent({
+  id: "callout-badge",
+  title: "Callout Badge",
+  timeline: "card",
+  duration: 3,
+  sourceTime: () => ({ kind: "constant" }),
+  props: {
+    label: p.text({ label: "Label", default: "KEY INSIGHT" }),
+    accent: p.color({ label: "Accent", default: "#78ff18" }),
+  },
+  render: ({ props, sourceSize }) => {
+    const width = sourceSize?.width ?? 420;
+    const height = sourceSize?.height ?? 84;
+    return {
+      region: { x: 0, y: 0, width, height },
+      visual: {
+        kind: "canvas",
+        temporal: { mode: "static" },
+        outset: { top: 16, right: 20, bottom: 24, left: 20 },
+        data: { label: props.label, accent: props.accent, width, height },
+        setup: `
+          const ctx = canvas.getContext("2d");
+          return (_time, density, rctx) => {
+            const padL = rctx.outset.left, padT = rctx.outset.top;
+            ctx.setTransform(density, 0, 0, density, 0, 0);
+            ctx.clearRect(0, 0, canvas.width / density, canvas.height / density);
+            ctx.save();
+            ctx.translate(padL, padT);
+            ctx.shadowColor = "rgba(0,0,0,0.45)";
+            ctx.shadowBlur = 24;
+            ctx.shadowOffsetY = 10;
+            ctx.beginPath();
+            ctx.roundRect(1, 1, data.width - 2, data.height - 2, data.height / 2);
+            ctx.fillStyle = "#111111";
+            ctx.fill();
+            ctx.shadowColor = "transparent";
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = data.accent;
+            ctx.stroke();
+            ctx.fillStyle = "#ffffff";
+            ctx.font = "700 28px sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(data.label, data.width / 2, data.height / 2);
+            ctx.restore();
+          };
+        `,
+      },
+    };
+  },
+});
+```
+
+### B. Hybrid Static Canvas + Live Video Slot Scene (`components/video-card.ts`)
+
+```ts
+import { defineComponent, p, type NleComponentSceneLayer } from "@hypit/sdk";
+
+export default defineComponent({
+  id: "video-card",
+  title: "Video Card",
+  timeline: "card",
+  duration: 5,
+  sourceTime: () => ({ kind: "timed" }),
+  props: {
+    caption: p.text({ label: "Caption", default: "LIVE DEMO" }),
+    clip: p.asset({ label: "Clip", kinds: ["image", "video"] }),
+  },
+  render: ({ props, resources, sourceSize }) => {
+    const width = sourceSize?.width ?? 640;
+    const height = sourceSize?.height ?? 420;
+    const media = resources.media.clip;
+    const layers: NleComponentSceneLayer[] = [
+      {
+        id: "frame",
+        content: {
+          kind: "canvas",
+          visual: {
+            kind: "canvas",
+            temporal: { mode: "static" },
+            data: { caption: props.caption, width, height },
+            setup: `
+              const ctx = canvas.getContext("2d");
+              return (_time, density) => {
+                ctx.setTransform(density, 0, 0, density, 0, 0);
+                ctx.clearRect(0, 0, data.width, data.height);
+                ctx.beginPath();
+                ctx.roundRect(0.5, 0.5, data.width - 1, data.height - 1, 20);
+                ctx.fillStyle = "#151518";
+                ctx.fill();
+                ctx.strokeStyle = "rgba(255,255,255,0.14)";
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.fillStyle = "#ffffff";
+                ctx.font = "600 22px sans-serif";
+                ctx.textBaseline = "bottom";
+                ctx.fillText(data.caption, 20, data.height - 16);
+              };
+            `,
+          },
+        },
+      },
+      ...(media?.interpretation?.picture !== undefined ? [{
+        id: "video-slot",
+        rect: { x: 16, y: 16, width: width - 32, height: height - 76 },
+        fit: "cover" as const,
+        content: { kind: "media" as const, input: { media, fit: "cover" as const, timing: { mode: "loop" as const } } },
+        processes: [{ spatial: { state: { clip: "reference" as const, clipRadius: 12 } } }],
+      }] : []),
+    ];
+    return { kind: "scene", region: { x: 0, y: 0, width, height }, layers };
+  },
+});
+```
+
+### C. Folder Canvas Component with `clientModule()` (`components/sweep-card/{index.ts, scene.ts, palette.json}`)
+
+```json
+// components/sweep-card/palette.json
+{ "accent": "#78ff18" }
+```
+
+```ts
+// components/sweep-card/index.ts
+import { defineComponent, p } from "@hypit/sdk";
+
+export default defineComponent({
+  id: "sweep-card",
+  title: "Sweep Card",
+  timeline: "card",
+  duration: 4,
+  sourceTime: () => ({ kind: "timed" }),
+  props: {
+    bg: p.color({ label: "Background", default: "#102040" }),
+  },
+  render: ({ props, clientModule, packageAsset }) => {
+    const client = clientModule();
+    // Package-local static JSON/WASM/GLB file (audiovisual media always uses p.asset):
+    const palette = packageAsset("palette.json", { id: "palette" });
+    return {
+      region: { x: 0, y: 0, width: 640, height: 360 },
+      visual: {
+        kind: "canvas",
+        temporal: { mode: "pure" }, // or { mode: "sequential", preroll: ..., checkpointable: true }
+        dependencies: [client.dependency, palette.dependency],
+        data: { bg: props.bg },
+        prepare: client.prepare,
+        setup: client.setup,
+      },
+    };
+  },
+});
+```
+
+```ts
+// components/sweep-card/scene.ts (bundled as browser ESM; may import ./helpers.js or npm packages like three)
+export async function prepare(_data: unknown, context: { resource(id: string): string }) {
+  const res = await fetch(context.resource("palette"));
+  return await res.json() as { accent: string };
+}
+
+export default function createScene(
+  canvas: OffscreenCanvas,
+  data: { bg: string },
+  context: { prepared?: { accent?: string }; input?(name: string): CanvasImageSource | null },
+) {
+  const ctx = canvas.getContext("2d")!;
+  const accent = context.prepared?.accent ?? "#78ff18";
+  // For `temporal.mode === "sequential"`, return `{ seek(time), render(time), captureState?(), restoreState?(s), dispose?() }`.
+  return (time: { ticks: string; timeBase: { numerator: number; denominator: number } }) => {
+    const sec = (Number(time.ticks) * time.timeBase.numerator) / time.timeBase.denominator;
+    ctx.fillStyle = data.bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = accent;
+    ctx.fillRect(Math.round(((sec * 240) % (canvas.width - 80))), 60, 80, canvas.height - 120);
+  };
+}
+```
+
+### D. Custom WGSL Picture Process Operator (`components/rgb-shift.ts`)
+
+```ts
+import { defineProcess, p } from "@hypit/sdk";
+
+const fragment = `
+struct Params {
+  u_offset: f32,
+  u_intensity: f32,
+};
+
+@fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
+  let base = textureSampleLevel(u_signal, samp, in.uv, 0.0);
+  let dx = vec2<f32>(u.u_offset / max(b.u_region.z, 1.0), 0.0);
+  let r = textureSampleLevel(u_signal, samp, clamp(in.uv + dx, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).r;
+  let bCh = textureSampleLevel(u_signal, samp, clamp(in.uv - dx, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).b;
+  return mix(base, vec4<f32>(r, base.g, bCh, base.a), clamp(u.u_intensity, 0.0, 1.0));
+}`;
+
+export default defineProcess({
+  id: "rgb-shift",
+  title: "RGB Shift",
+  medium: "picture",
+  props: {
+    offset: p.number({ label: "Offset", default: 10, min: 0, max: 60, unit: "px", slider: true, animatable: true }),
+    intensity: p.number({ label: "Intensity", default: 100, min: 0, max: 100, unit: "%", slider: true, animatable: true }),
+  },
+  render: ({ props, animated }) => ({
+    ...(animated.any ? { controls: ["time"] } : {}),
+    shader: {
+      passes: [{ id: "rgb-shift", fragment, inputs: { u_signal: "signal" } }],
+      uniforms: { u_offset: props.offset, u_intensity: props.intensity / 100 },
+      ...(animated.any ? {
+        animatedParams: animated.compilePictureParams(),
+        uniformBindings: {
+          ...(animated.has("offset") ? { u_offset: { param: "offset" } } : {}),
+          ...(animated.has("intensity") ? { u_intensity: { param: "intensity", scale: 0.01 } } : {}),
+        },
+      } : {}),
+    },
+  }),
+});
+```

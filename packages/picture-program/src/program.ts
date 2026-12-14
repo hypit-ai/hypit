@@ -1,10 +1,9 @@
 import { joinPictureTemporalMode, type PictureNodeTemporalMode } from "./gpu-compositor.js";
-import { htmlPictureRuntime } from "./picture-runtime.js";
 import type { HtmlPictureDocument } from "./picture-program.js";
 import {
-  classifyVideoContainerTransport,
   verifyPictureInterpretation,
   type MediaResource,
+  type VideoPackedAlpha,
   type VideoRenditionTransport,
 } from "@hypit/media";
 import { assertExactTemporalValue, type ExactTemporalValue } from "@hypit/temporal/algebra";
@@ -60,7 +59,9 @@ export function assertHtmlProgram(value: HtmlProgram): void {
     throw new Error("HTML Programme canvas is invalid.");
   }
   const document = value.document;
-  if (document === null || typeof document !== "object" || document.nodes[document.root] === undefined) {
+  if (document === null || typeof document !== "object"
+    || document.compositor === null || typeof document.compositor !== "object"
+    || document.compositor.nodes[document.compositor.root] === undefined) {
     throw new Error("HTML Programme document is invalid.");
   }
   if (!Number.isSafeInteger(document.outputFrameCount) || document.outputFrameCount <= 0
@@ -70,17 +71,17 @@ export function assertHtmlProgram(value: HtmlProgram): void {
           && frame < document.outputFrameCount && (index === 0 || frame > frames[index - 1]!)))) {
     throw new Error("HTML Programme logical output clock is invalid.");
   }
-  const seen = new Set<string>();
-  const visit = (id: string): void => {
-    const node = document.nodes[id];
-    if (node === undefined || seen.has(id) || typeof node.html !== "string" || !Array.isArray(node.children)) {
-      throw new Error(`HTML Programme node ${id} is missing or repeated.`);
+  if (!Array.isArray(document.fonts)) {
+    throw new Error("HTML Programme fonts table is invalid.");
+  }
+  for (const font of document.fonts) {
+    if (font === null || typeof font !== "object"
+      || typeof font.id !== "string" || font.id.length === 0
+      || typeof font.family !== "string" || font.family.length === 0
+      || typeof font.url !== "string" || font.url.length === 0) {
+      throw new Error("HTML Programme font descriptor is invalid.");
     }
-    seen.add(id);
-    node.children.forEach(visit);
-  };
-  visit(document.root);
-  if (seen.size !== Object.keys(document.nodes).length) throw new Error("HTML Programme contains unreachable nodes.");
+  }
   const artifactIds = new Set<string>();
   for (const artifact of value.artifacts) {
     if (!IDENTITY.test(artifact.id) || artifactIds.has(artifact.id)) throw new Error(`HTML Programme Artifact ${artifact.id} is invalid or repeated.`);
@@ -121,6 +122,9 @@ export function assertHtmlProgram(value: HtmlProgram): void {
     assertExactTemporalValue(source.presentationStart, `HTML Programme Video Source ${source.id} presentation start`);
     assertUsage(source.usage, value.frameCount, `HTML Programme Video Source ${source.id} usage`);
     if (source.reconstruction !== undefined) assertHtmlPictureReconstruction(source.reconstruction);
+    if (source.packedAlpha !== undefined && source.packedAlpha !== "vertical-stack") {
+      throw new Error(`HTML Programme Video Source ${source.id} packedAlpha is invalid.`);
+    }
     for (const [frame, sample] of source.sourceFrames.entries()) {
       if (sample !== null) {
         assertExactTemporalValue(sample.position, `HTML Programme Video Source ${source.id} frame ${frame}`);
@@ -171,7 +175,8 @@ export type HtmlProgramVideoSourceState = {
   readonly presentationStart: ExactTemporalValue;
   readonly interpretation: HtmlVideoSource["interpretation"];
   readonly frames: HtmlVideoSource["sourceFrames"];
-  readonly reconstruction?: "sided" | "nearest";
+  readonly reconstruction?: "sided" | "nearest" | "frame-blend";
+  readonly packedAlpha?: VideoPackedAlpha;
 };
 
 export type HtmlProgramVideoSourceOverride = {
@@ -180,6 +185,7 @@ export type HtmlProgramVideoSourceOverride = {
   readonly streamIndex?: number;
   readonly presentationStart?: ExactTemporalValue;
   readonly interpretation?: HtmlVideoSource["interpretation"];
+  readonly packedAlpha?: VideoPackedAlpha;
 };
 
 export type HtmlProgramState = {
@@ -194,7 +200,7 @@ export type HtmlProgramUpdate = {
   readonly baseRevision: number;
   readonly revision: number;
   readonly state: Partial<Omit<HtmlProgramState, "document">>;
-  readonly document: Partial<Omit<HtmlPictureDocument, "nodes" | "spans" | "styles" | "transfers" | "transforms">>;
+  readonly document: Partial<Omit<HtmlPictureDocument, "spans" | "transfers">>;
   readonly transfers: {
     readonly length: number;
     readonly changes: readonly {
@@ -204,9 +210,6 @@ export type HtmlProgramUpdate = {
     }[];
   };
   readonly spans: { readonly upsert: Readonly<Record<string, readonly HtmlFrameSpan[]>>; readonly remove: readonly string[] };
-  readonly transforms: { readonly upsert: Readonly<Record<string, string>>; readonly remove: readonly string[] };
-  readonly styles: { readonly upsert: Readonly<Record<string, string>>; readonly remove: readonly string[] };
-  readonly nodes: { readonly upsert: HtmlPictureDocument["nodes"]; readonly remove: readonly string[] };
 };
 
 const incrementalPrograms = new WeakMap<HtmlProgram, WeakRef<HtmlProgram>>();
@@ -231,12 +234,11 @@ export function diffHtmlProgramState(previous: HtmlProgramState, next: HtmlProgr
     throw new Error("HTML Programme update revisions are invalid.");
   }
   const changed = (left: unknown, right: unknown) => !equalValue(left, right);
-  const upsert = Object.fromEntries(Object.entries(next.document.nodes).filter(([id, node]) => changed(previous.document.nodes[id], node)));
   return {
     baseRevision, revision,
     state: Object.fromEntries(Object.entries(next).filter(([key, value]) => key !== "document"
       && changed(previous[key as keyof HtmlProgramState], value))),
-    document: Object.fromEntries(Object.entries(next.document).filter(([key, value]) => key !== "nodes" && key !== "spans" && key !== "styles" && key !== "transfers" && key !== "transforms"
+    document: Object.fromEntries(Object.entries(next.document).filter(([key, value]) => key !== "spans" && key !== "transfers"
       && changed(previous.document[key as keyof HtmlPictureDocument], value))),
     transfers: {
       length: next.document.transfers.length,
@@ -253,15 +255,6 @@ export function diffHtmlProgramState(previous: HtmlProgramState, next: HtmlProgr
       upsert: Object.fromEntries(Object.entries(next.document.spans).filter(([id, value]) => changed(previous.document.spans[id], value))),
       remove: Object.keys(previous.document.spans).filter(id => next.document.spans[id] === undefined),
     },
-    transforms: {
-      upsert: Object.fromEntries(Object.entries(next.document.transforms).filter(([id, value]) => previous.document.transforms[id] !== value)),
-      remove: Object.keys(previous.document.transforms).filter(id => next.document.transforms[id] === undefined),
-    },
-    styles: {
-      upsert: Object.fromEntries(Object.entries(next.document.styles).filter(([id, value]) => previous.document.styles[id] !== value)),
-      remove: Object.keys(previous.document.styles).filter(id => next.document.styles[id] === undefined),
-    },
-    nodes: { upsert, remove: Object.keys(previous.document.nodes).filter(id => next.document.nodes[id] === undefined) },
   };
 }
 
@@ -296,21 +289,24 @@ export class HtmlProgramMaterializer {
     } else {
       for (const [id, address] of addresses) this.#addresses.set(id, address);
     }
-    const replace = (value: unknown, markup = false): unknown => {
+    const replace = (value: unknown): unknown => {
       if (typeof value === "string") return value.replace(ARTIFACT_URI, (_value, id: string) => {
         const address = addresses.get(id);
         if (address === undefined) throw new Error(`HTML Programme Artifact ${id} is undeclared.`);
-        return markup ? address.replaceAll("&", "&amp;") : address;
+        return address;
       });
       if (value !== null && typeof value === "object") {
         const held = this.#records.get(value);
         if (held !== undefined) return held;
         const converted = Array.isArray(value) ? value.map(child => replace(child))
-          : Object.fromEntries(Object.entries(value).map(([key, child]) => [key, replace(child, key === "html")]));
+          : Object.fromEntries(Object.entries(value).map(([key, child]) => [key, replace(child)]));
         this.#records.set(value, converted);
         return converted;
       }
       return value;
+    };
+    const replaceDocument = (doc: HtmlPictureDocument): HtmlPictureDocument => {
+      return replace(doc) as HtmlPictureDocument;
     };
     let sources = resolveVideoSource === undefined ? this.#sources.get(program.videoSources) : undefined;
     if (sources === undefined) {
@@ -320,13 +316,8 @@ export class HtmlProgramMaterializer {
         const override = resolveVideoSource?.(source, baseUrl);
         const url = override?.url === undefined ? baseUrl : encodeUrl(override.url);
         const interpretation = override?.interpretation ?? source.interpretation;
-        const transport = override?.transport ?? classifyVideoContainerTransport({
-          mediaType: source.resource.mediaType,
-          address: source.resource.address,
-          alphaMode: interpretation.picture.alphaMode,
-          bitDepth: interpretation.picture.bitDepth,
-          colorTransfer: interpretation.picture.colorTransfer,
-        });
+        const transport: VideoRenditionTransport = override?.transport ?? "container-stream";
+        const packedAlpha = override?.packedAlpha ?? source.packedAlpha;
         return {
           id: source.id,
           url,
@@ -336,13 +327,14 @@ export class HtmlProgramMaterializer {
           interpretation,
           frames: source.sourceFrames,
           ...(source.reconstruction === undefined ? {} : { reconstruction: source.reconstruction.kind }),
+          ...(packedAlpha === undefined ? {} : { packedAlpha }),
         };
       });
       if (resolveVideoSource === undefined) this.#sources.set(program.videoSources, sources);
     }
     return {
       frameRate: program.frameRate, frameCount: program.frameCount, canvas: program.canvas,
-      document: replace(program.document) as HtmlPictureDocument,
+      document: replaceDocument(program.document),
       sources,
     };
   }
@@ -354,16 +346,6 @@ export function materializeHtmlProgramState(
   resolveVideoSource?: (source: HtmlVideoSource, baseUrl: string) => HtmlProgramVideoSourceOverride | undefined,
 ): HtmlProgramState {
   return new HtmlProgramMaterializer().materialize(program, resolve, resolveVideoSource);
-}
-
-export function htmlProgramDocument(state: HtmlProgramState): string {
-  const expand = (id: string): string => state.document.nodes[id]!.html.replace(
-    /<template data-hypit-child="([^"]+)"><\/template>/gu, (_match, child: string) => expand(child));
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light dark"><style id="hypit-program-style"></style></head><body><div id="hypit-program"><canvas id="hypit-presentation" width="${state.canvas.width}" height="${state.canvas.height}"></canvas><div id="hypit-scene" aria-hidden="true">${expand(state.document.root)}</div></div><script>let state=${JSON.stringify(state).replaceAll("<", "\\u003c")};${htmlPictureRuntime}</script></body></html>`;
-}
-
-export function materializeHtmlProgram(program: HtmlProgram, resolve: (resource: MediaResource, id: string) => string): string {
-  return htmlProgramDocument(materializeHtmlProgramState(program, resolve));
 }
 
 export function sealHtmlProgram(value: HtmlProgram): HtmlProgram {

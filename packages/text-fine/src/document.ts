@@ -1,21 +1,20 @@
-import type { NleTextNode } from "@hypit/nle/delivery";
 import type { NleInspectorTextReplacement } from "@hypit/nle/surface";
-import type { TextFineParameters } from "./types.js";
+import type { TextFineParameters, TextNode } from "./types.js";
 
-type TextRun = Extract<NleTextNode, { kind: "text" }>;
-type Leaf = { readonly node: Exclude<NleTextNode, { kind: "group" }>; readonly start: number; readonly end: number };
+type TextRun = Extract<TextNode, { kind: "text" }>;
+type Leaf = { readonly node: Exclude<TextNode, { kind: "group" }>; readonly start: number; readonly end: number };
 
 const normalized = (text: string) => text.replace(/\r\n?/gu, "\n");
 
-export function plainText(nodes: readonly NleTextNode[]): string {
+export function plainText(nodes: readonly TextNode[]): string {
   return nodes.map(node => node.kind === "text" ? normalized(node.text)
     : node.kind === "break" ? "\n" : plainText(node.children)).join("");
 }
 
-function textLeaves(nodes: readonly NleTextNode[], ids?: Set<string>): Leaf[] {
+function textLeaves(nodes: readonly TextNode[], ids?: Set<string>): Leaf[] {
   const leaves: Leaf[] = [];
   let offset = 0;
-  const visit = (node: NleTextNode) => {
+  const visit = (node: TextNode) => {
     ids?.add(node.id);
     if (node.kind === "group") { node.children.forEach(visit); return; }
     const length = node.kind === "break" ? 1 : normalized(node.text).length;
@@ -26,8 +25,8 @@ function textLeaves(nodes: readonly NleTextNode[], ids?: Set<string>): Leaf[] {
   return leaves;
 }
 
-function replacementNodes(text: string, makeId: () => string, original?: TextRun): NleTextNode[] {
-  const nodes: NleTextNode[] = [];
+function replacementNodes(text: string, makeId: () => string, original?: TextRun): TextNode[] {
+  const nodes: TextNode[] = [];
   let id = original?.id;
   for (const [index, line] of text.split("\n").entries()) {
     if (index > 0) nodes.push({ kind: "break", id: makeId() });
@@ -49,7 +48,7 @@ function replace(parameters: TextFineParameters, leaves: readonly Leaf[], edit: 
     : left?.node.kind === "text" && left.end === start ? left : right;
   const byId = new Map(leaves.map(leaf => [leaf.node.id, leaf] as const));
   const revised = new Map<string, string[]>();
-  const rewrite = (node: NleTextNode): NleTextNode[] => {
+  const rewrite = (node: TextNode): TextNode[] => {
     if (node.kind === "group") {
       const children = node.children.flatMap(rewrite);
       return children.length === 0 ? [] : [{ ...node, children }];

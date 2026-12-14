@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { ProjectMediaProxyExecutor, ProjectMediaRemuxExecutor, ProjectMediaViewExecutor } from "@hypit/media/asset/service";
@@ -38,6 +39,8 @@ export async function observeNodeCanonicalFiles(root: string): Promise<ProjectCa
 
 export type OpenNodeProjectHostOptions = {
   readonly root: string;
+  /** Host-assigned cache scope identifier (e.g. ApplicationProjectId) shared across render caches and eviction. */
+  readonly cacheScope?: string;
   readonly mediaViewExecutor?: (cacheDirectory: string) => ProjectMediaViewExecutor;
   /** Directory this project's derived preview proxies are cached in, outside the Project Boundary. */
   readonly mediaProxyDirectory?: string;
@@ -81,6 +84,15 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
     ...(options.mediaInspector === undefined ? {} : { inspect: options.mediaInspector }) });
   const packageFilesCache = new Map<string, ProjectFiles>();
   const resources = openProjectResourceGateway(assets, (packageName, path) => {
+    const normalizedPath = path.startsWith("./") ? path.slice(2) : path;
+    if (normalizedPath === "client.mjs") {
+      const bundlePath = components.clientBundle?.(packageName);
+      if (bundlePath !== undefined) {
+        const info = statSync(bundlePath);
+        if (!info.isFile()) throw new Error(`Component client bundle for ${packageName} is not a regular file.`);
+        return { address: bundlePath, size: info.size };
+      }
+    }
     const directory = components.packageDirectory(packageName);
     if (directory === undefined) throw new Error(`Project package ${packageName} is not active.`);
     let installed = packageFilesCache.get(directory);
@@ -93,6 +105,7 @@ export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): 
   });
   return openProjectHost({
     boundary: { root, manifest },
+    ...(options.cacheScope === undefined ? {} : { cacheScope: options.cacheScope }),
     packages: components.environment,
     components,
     assets,

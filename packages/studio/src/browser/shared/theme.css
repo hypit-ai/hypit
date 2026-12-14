@@ -215,32 +215,29 @@
   /* 2F. NLE Timeline Semantic Palette (Content-Invariance Abstraction)
      Shell chrome flips polarity (light paper <-> warm charcoal); timeline clip objects stay
      visually invariant: rich mid-lightness solid fills + crisp white ink in BOTH light & dark.
-     - Media cards (picture / component / audio): neutral --nle-media-bg + dark-scrim white chip
+     - Card clips (media / composition / card component / audio): neutral --nle-media-bg + dark-scrim white chip
      - Audio waveform (bin / timeline / monitor / canvas): #398d9c (light) / #4fa6b5 (dark)
-     - 6 Borderless Solid Bars in 3 OKLCH quadrants (cherry-rose 355°–30° reserved for #E83F5F playhead):
-       · Words    : Warm Orange ( 58° ± 12° -> text 46°, subtitle 70°)
-       · Graphics : Emerald     (148° ± 12° -> sticker 136°, shape 160°)
-       · Post-FX  : Violet      (304° ± 12° -> effect 292°, filter 316°) */
+     - 3 Borderless Solid Bar Archetypes in 3 OKLCH quadrants (cherry-rose 355°–30° reserved for #E83F5F playhead):
+       · text  : Warm Orange ( 58°)
+       · stamp : Emerald     (148°)
+       · bar   : Violet      (304°) */
   --nle-fam-words-h: 58;
   --nle-fam-graphics-h: 148;
   --nle-fam-post-h: 304;
-  --nle-fam-spread-h: 12;
 
   /* Light mode uses soft pastel fills while label chips stay invariant dark-scrim + white ink
-     (matching picture / component / audio cards across both themes). */
+     (matching card clips across both themes). */
   --nle-bar-l-light: 0.87;
   --nle-bar-c-light: 0.082;
-  --nle-bar-dl-light: -0.03;
   --nle-bar-l-dark: 0.50;
   --nle-bar-c-dark: 0.125;
-  --nle-bar-dl-dark: 0.04;
 
   /* Unified NLE Overlay Chip System (Timeline Cards + Bars + Media Bin Duration/Added/Status)
      - Geometry & type are 100% shared: 14px height, 0 4px inset, 3px radius, 10px/500 tabular-nums.
      - Ink polarity is 100% shared: deep charcoal on light, pearl-white on dark.
      - Two glass densities (swap --nle-chip-bar-bg to var(--nle-chip-media-bg) to force 100% identical fills):
-       · Media overlay (bin thumbnails, video/component/audio cards, transitions): high-opacity frosted glass.
-       · Solid bar label (6 OKLCH bars): light frosted glass on light pastels, subtle lifted white tint on dark bars. */
+       · Media overlay (bin thumbnails, card clips, transitions): high-opacity frosted glass.
+       · Solid bar label (3 OKLCH bars): light frosted glass on light pastels, subtle lifted white tint on dark bars. */
   --nle-chip-height: 14px;
   --nle-chip-pad-x: 4px;
   --nle-chip-radius: 3px;
@@ -270,41 +267,45 @@
     var(--nle-audio-wave-light),
     var(--nle-audio-wave-on-dark) var(--studio-theme-weight)
   );
-  --nle-text-clip: color-mix(
+  --nle-text-bar: color-mix(
     in oklch,
-    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) calc(var(--nle-fam-words-h) - var(--nle-fam-spread-h))),
-    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) calc(var(--nle-fam-words-h) - var(--nle-fam-spread-h))) var(--studio-theme-weight)
+    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) var(--nle-fam-words-h)),
+    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) var(--nle-fam-words-h)) var(--studio-theme-weight)
   );
-  --nle-subtitle-clip: color-mix(
+  --nle-stamp-bar: color-mix(
     in oklch,
-    oklch(calc(var(--nle-bar-l-light) + var(--nle-bar-dl-light)) var(--nle-bar-c-light) calc(var(--nle-fam-words-h) + var(--nle-fam-spread-h))),
-    oklch(calc(var(--nle-bar-l-dark) + var(--nle-bar-dl-dark)) calc(var(--nle-bar-c-dark) * 0.92) calc(var(--nle-fam-words-h) + var(--nle-fam-spread-h))) var(--studio-theme-weight)
+    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) var(--nle-fam-graphics-h)),
+    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) var(--nle-fam-graphics-h)) var(--studio-theme-weight)
   );
-  --nle-sticker-clip: color-mix(
+  --nle-plain-bar: color-mix(
     in oklch,
-    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) calc(var(--nle-fam-graphics-h) - var(--nle-fam-spread-h))),
-    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) calc(var(--nle-fam-graphics-h) - var(--nle-fam-spread-h))) var(--studio-theme-weight)
+    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) var(--nle-fam-post-h)),
+    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) var(--nle-fam-post-h)) var(--studio-theme-weight)
   );
-  --nle-shape-clip: color-mix(
+  --nle-camera-bar: color-mix(
     in oklch,
-    oklch(calc(var(--nle-bar-l-light) + var(--nle-bar-dl-light)) var(--nle-bar-c-light) calc(var(--nle-fam-graphics-h) + var(--nle-fam-spread-h))),
-    oklch(calc(var(--nle-bar-l-dark) + var(--nle-bar-dl-dark)) calc(var(--nle-bar-c-dark) * 0.92) calc(var(--nle-fam-graphics-h) + var(--nle-fam-spread-h))) var(--studio-theme-weight)
+    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) 222),
+    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) 222) var(--studio-theme-weight)
   );
-  --nle-effect-clip: color-mix(
+  --nle-rig-bar: color-mix(
     in oklch,
-    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) calc(var(--nle-fam-post-h) - var(--nle-fam-spread-h))),
-    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) calc(var(--nle-fam-post-h) - var(--nle-fam-spread-h))) var(--studio-theme-weight)
+    oklch(var(--nle-bar-l-light) var(--nle-bar-c-light) 82),
+    oklch(var(--nle-bar-l-dark) var(--nle-bar-c-dark) 82) var(--studio-theme-weight)
   );
-  --nle-filter-clip: color-mix(
-    in oklch,
-    oklch(calc(var(--nle-bar-l-light) + var(--nle-bar-dl-light)) var(--nle-bar-c-light) calc(var(--nle-fam-post-h) + var(--nle-fam-spread-h))),
-    oklch(calc(var(--nle-bar-l-dark) + var(--nle-bar-dl-dark)) calc(var(--nle-bar-c-dark) * 0.92) calc(var(--nle-fam-post-h) + var(--nle-fam-spread-h))) var(--studio-theme-weight)
-  );
+  --nle-bracket-row-bg: color-mix(in srgb, var(--text) 2.5%, var(--surface));
+  --nle-bracket-wash: color-mix(in srgb, var(--pink) 7%, transparent);
 }
 
 :root[data-theme="dark"] {
   --studio-theme-weight: 100%;
   color-scheme: dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --studio-theme-weight: 100%;
+    color-scheme: dark;
+  }
 }
 
 :root[data-theme-switching],

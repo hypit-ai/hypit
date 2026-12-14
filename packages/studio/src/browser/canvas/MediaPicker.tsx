@@ -12,9 +12,9 @@ import {
 } from "./libraryMedia.js";
 import { LibraryMediaThumbnail, MediaCardName } from "./mediaViews.js";
 import type { Category } from "./presentation.js";
-import { editMediaAsset, editMediaLibrary, refreshCatalog, report } from "./session.js";
+import { useCanvasSessionClient } from "./session.js";
 import { Dialog, IconButton } from "./ui.js";
-import type { Catalog } from "./wiring.js";
+import type { CanvasBoardCatalog as Catalog } from "@hypit/canvas/board";
 
 export type MediaChoice = AvailableMediaEntry;
 
@@ -129,6 +129,7 @@ function NamePromptDialog({ title, initialName, confirmText, close, onSubmit }: 
   readonly onSubmit: (name: string) => Promise<void>;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const [name, setName] = useState(initialName);
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -141,7 +142,7 @@ function NamePromptDialog({ title, initialName, confirmText, close, onSubmit }: 
     if (!trimmed || saving) return;
     setSaving(true);
     try { await onSubmit(trimmed); close(); }
-    catch (error) { report(error); }
+    catch (error) { session.report(error); }
     finally { setSaving(false); }
   };
   return <Dialog title={title} close={close}>
@@ -176,6 +177,7 @@ export function MediaPicker({
   onImportFiles?: (files: readonly File[], folder: string | null) => Promise<void>;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const [query, setQuery] = useState("");
   const [folderId, setFolderId] = useState<string | null>(null);
   const [listView, setListView] = useState(false);
@@ -194,10 +196,10 @@ export function MediaPicker({
 
   useEffect(() => {
     let live = true;
-    void refreshCatalog().catch(failure => { if (live) setError(String(failure)); })
+    void session.refreshCatalog().catch(failure => { if (live) setError(String(failure)); })
       .finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, []);
+  }, [session]);
 
   const effectiveFilter: LibraryFilter = media ?? filter;
   const mediaLibrary = catalog.mediaLibrary;
@@ -282,22 +284,22 @@ export function MediaPicker({
     if (mediaLibrary.state !== "available" || saving) return;
     if (assetPath) {
       try {
-        await editMediaLibrary({
+        await session.editMediaLibrary({
           kind: "asset.move",
           expectedRevision: mediaLibrary.revision,
           asset: { path: assetPath },
           folder: folderTarget,
         });
-      } catch (err) { report(err); }
+      } catch (err) { session.report(err); }
     } else if (draggedFolderId && draggedFolderId !== folderTarget) {
       try {
-        await editMediaLibrary({
+        await session.editMediaLibrary({
           kind: "folder.move",
           expectedRevision: mediaLibrary.revision,
           folder: draggedFolderId,
           parent: folderTarget,
         });
-      } catch (err) { report(err); }
+      } catch (err) { session.report(err); }
     }
   };
 
@@ -528,7 +530,7 @@ export function MediaPicker({
       title={t("library.newFolder")} initialName={dialog.initialName} confirmText={t("common.create")}
       close={() => setDialog(undefined)}
       onSubmit={async name => {
-        await editMediaLibrary({ kind: "folder.create", expectedRevision: mediaLibrary.revision, parent: dialog.parent, name });
+        await session.editMediaLibrary({ kind: "folder.create", expectedRevision: mediaLibrary.revision, parent: dialog.parent, name });
         setQuery("");
         setFilter("all");
       }}/>}
@@ -541,10 +543,10 @@ export function MediaPicker({
       onSubmit={async name => {
         if (dialog.target.kind === "folder") {
           if (mediaLibrary.state !== "available" || name === dialog.target.value.name) return;
-          await editMediaLibrary({ kind: "folder.rename", expectedRevision: mediaLibrary.revision, folder: dialog.target.value.id, name });
+          await session.editMediaLibrary({ kind: "folder.rename", expectedRevision: mediaLibrary.revision, folder: dialog.target.value.id, name });
         } else {
           if (name === dialog.target.value.displayName) return;
-          await editMediaAsset({ kind: "asset.rename", expectedGeneration: catalog.media.generation, asset: dialog.target.value.reference, displayName: name });
+          await session.editMediaAsset({ kind: "asset.rename", expectedGeneration: catalog.media.generation, asset: dialog.target.value.reference, displayName: name });
         }
       }}/>}
 
@@ -566,12 +568,12 @@ export function MediaPicker({
               try {
                 if (target.kind === "folder") {
                   if (mediaLibrary.state !== "available") return;
-                  await editMediaLibrary({ kind: "folder.remove", expectedRevision: mediaLibrary.revision, folder: target.value.id });
+                  await session.editMediaLibrary({ kind: "folder.remove", expectedRevision: mediaLibrary.revision, folder: target.value.id });
                   if (folderId === target.value.id) setFolderId(null);
                 } else {
-                  await editMediaAsset({ kind: "asset.remove", expectedGeneration: catalog.media.generation, asset: target.value.reference });
+                  await session.editMediaAsset({ kind: "asset.remove", expectedGeneration: catalog.media.generation, asset: target.value.reference });
                 }
-              } catch (err) { report(err); }
+              } catch (err) { session.report(err); }
             })();
           }}>{t("common.delete")}</button>
         </div>

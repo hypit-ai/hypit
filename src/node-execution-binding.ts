@@ -1,6 +1,8 @@
 import {
   bindApplicationExecutionEnvironment,
   openApplicationExecutionDirectory,
+  type AgentModelCatalog,
+  type AgentModelOption,
   type ApplicationAccountController,
   type ApplicationExecutionAuthStatus,
   type ApplicationExecutionDirectory,
@@ -8,6 +10,8 @@ import {
   type ApplicationExecutionObserver,
 } from "@hypit/application";
 import type { NodeApplicationExecutionAdapter } from "@hypit/application/node";
+import type { ExecutionEnvironment } from "@hypit/execution";
+import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execution/model";
 import {
   createNodeExecutionRouter,
   NodeExecutionHostClient,
@@ -25,7 +29,45 @@ function parseAuthStatus(value: unknown): ApplicationExecutionAuthStatus {
   return "unavailable";
 }
 
-function createEmbeddedExecutionObserver(deployments: readonly NodeExecutionDeployment[]): ApplicationExecutionObserver {
+async function readCatalogFromEnvironments(
+  environments: readonly ExecutionEnvironment[],
+  signal?: AbortSignal,
+): Promise<AgentModelCatalog> {
+  const modelsById = new Map<string, AgentModelOption>();
+  const officialDefaults: Partial<Record<CapabilityProtocolId, string>> = {};
+  for (const environment of environments) {
+    const lease = environment.connect();
+    try {
+      const capabilities = await lease.client.capabilities(signal === undefined ? {} : { signal });
+      for (const item of capabilities) {
+        if (item.descriptor.status !== "active") continue;
+        if (!modelsById.has(item.descriptor.id)) {
+          modelsById.set(item.descriptor.id, {
+            id: item.descriptor.id,
+            title: item.descriptor.title,
+            protocol: item.descriptor.protocol,
+          });
+        }
+      }
+      const defaults = await lease.client.defaults?.(signal === undefined ? {} : { signal });
+      if (defaults !== undefined) {
+        for (const [protocol, modelId] of Object.entries(defaults)) {
+          if (isCapabilityProtocolId(protocol) && typeof modelId === "string" && !Object.hasOwn(officialDefaults, protocol)) {
+            officialDefaults[protocol] = modelId;
+          }
+        }
+      }
+    } finally {
+      await lease.close();
+    }
+  }
+  return { models: [...modelsById.values()], officialDefaults };
+}
+
+function createEmbeddedExecutionObserver(
+  deployments: readonly NodeExecutionDeployment[],
+  checkUpdates?: () => void,
+): ApplicationExecutionObserver {
   return {
     async observe(signal) {
       signal?.throwIfAborted();
@@ -50,6 +92,8 @@ function createEmbeddedExecutionObserver(deployments: readonly NodeExecutionDepl
       if (deployment.environment.doctor === undefined) return [];
       return await deployment.environment.doctor(undefined, signal ?? AbortSignal.timeout(8_000));
     },
+    catalog: signal => readCatalogFromEnvironments(deployments.map(entry => entry.environment), signal),
+    ...(checkUpdates === undefined ? {} : { checkUpdates }),
   };
 }
 
@@ -90,6 +134,21 @@ function createExternalExecutionObserver(options: LocalServiceEndpointOptions): 
         return await env.doctor(undefined, signal ?? AbortSignal.timeout(8_000));
       } finally {
         await env.close();
+      }
+    },
+    async catalog(signal) {
+      const client = await liveClient(signal);
+      if (client === undefined) return undefined;
+      const list = await client.environments(signal);
+      if (list.length === 0) return undefined;
+      const opened: ExecutionEnvironment[] = [];
+      try {
+        for (const item of list) {
+          opened.push(await client.environment(item.id, signal));
+        }
+        return await readCatalogFromEnvironments(opened, signal);
+      } finally {
+        await Promise.allSettled(opened.map(env => env.close()));
       }
     },
   };
@@ -140,17 +199,20 @@ export async function openLocalExecutionBinding(options: {
       // Refreshing account emits `account.changed`, which ApplicationHost forwards to `execution.refresh()`.
       void account.refresh().catch(() => undefined);
     };
+    let execution: ApplicationExecutionDirectory | undefined;
     const embedded = await openLocalHypiHubDeployment({
       credential: systemCredential,
+      hostAccount: true,
       onAuthorizationChanged,
+      onCatalogUpdated: () => execution?.notifyChanged(),
     });
     invalidateModels = embedded.invalidateModels;
     executionRouter = createNodeExecutionRouter({
       environments: [embedded],
       onAuthorizationChanged,
     });
-    const observer = createEmbeddedExecutionObserver([embedded]);
-    const execution = openApplicationExecutionDirectory(
+    const observer = createEmbeddedExecutionObserver([embedded], () => embedded.checkCatalog());
+    execution = openApplicationExecutionDirectory(
       [bindApplicationExecutionEnvironment(embedded.environment)],
       undefined,
       observer,

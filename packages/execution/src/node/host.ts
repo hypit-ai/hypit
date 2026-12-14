@@ -114,7 +114,15 @@ export function createNodeExecutionRouter(options: NodeExecutionRouterOptions): 
     try {
       const { client } = lease;
       if (operation === undefined && method === "GET") {
-        return { status: 200, value: { projection: environment.projection, capabilities: await client.capabilities({ signal }) } };
+        const defaults = client.defaults === undefined ? undefined : await client.defaults({ signal });
+        return {
+          status: 200,
+          value: {
+            projection: environment.projection,
+            capabilities: await client.capabilities({ signal }),
+            ...(defaults === undefined ? {} : { defaults }),
+          },
+        };
       }
       if (operation === "quote" && detail === undefined && method === "POST") {
         const payload = object(await body(), "Execution quote", ["request", "inputs"]);
@@ -134,6 +142,53 @@ export function createNodeExecutionRouter(options: NodeExecutionRouterOptions): 
       if (operation === "invocations" && detail !== undefined) {
         const address = { environment: id, invocation: decodeURIComponent(detail) };
         if (action === "cancel" && method === "POST") return { status: 200, value: await client.cancel(address) };
+        if (action === "events" && method === "GET") {
+          const initial = await client.get(address);
+          if (initial === undefined) {
+            return reply(404, "not-found", "invocation-unavailable", "Requested Invocation is unavailable.");
+          }
+          response.writeHead(200, {
+            "content-type": "text/event-stream; charset=utf-8",
+            "cache-control": "no-cache, no-store",
+            "x-accel-buffering": "no",
+            "x-content-type-options": "nosniff",
+          });
+          response.flushHeaders();
+          const keepalive = setInterval(() => {
+            if (!response.destroyed && !response.writableEnded) response.write(": keepalive\n\n");
+          }, 25_000);
+          keepalive.unref();
+          try {
+            for await (const observation of client.observe(address, { signal })) {
+              if (response.destroyed || response.writableEnded) break;
+              if (!response.write(`event: observation\ndata: ${JSON.stringify(observation)}\n\n`)) {
+                await new Promise<void>((resolveDrain, rejectDrain) => {
+                  const done = () => {
+                    signal.removeEventListener("abort", onAbort);
+                    response.off("drain", onDrain);
+                    response.off("close", onClose);
+                  };
+                  const onDrain = () => { done(); resolveDrain(); };
+                  const onClose = () => { done(); resolveDrain(); };
+                  const onAbort = () => { done(); rejectDrain(signal.reason); };
+                  response.once("drain", onDrain);
+                  response.once("close", onClose);
+                  signal.addEventListener("abort", onAbort, { once: true });
+                });
+              }
+            }
+            if (!response.destroyed && !response.writableEnded) response.end();
+          } catch (error) {
+            if (!signal.aborted && !response.destroyed && !response.writableEnded) {
+              const message = error instanceof Error ? error.message : String(error);
+              response.write(`event: fault\ndata: ${JSON.stringify({ message })}\n\n`);
+              response.end();
+            }
+          } finally {
+            clearInterval(keepalive);
+          }
+          return undefined;
+        }
         if ((action === "publication" || action === undefined) && method === "GET") {
           const result = action === "publication" ? await client.publication(address) : await client.get(address);
           return result === undefined ? reply(404, "not-found", "invocation-unavailable", "Requested Invocation or Publication is unavailable.")

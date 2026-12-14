@@ -1,3 +1,5 @@
+import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
+
 type Cancellation = "escape" | "pointercancel" | "interrupted" | "scope";
 
 const activeGestures = new WeakMap<Window, () => void>();
@@ -50,7 +52,7 @@ export function trackPointerGesture(target: Element, pointerId: number, {
     if (event.pointerId === pointerId) finish(() => cancel("pointercancel"));
   }, options);
   window.addEventListener("keydown", event => {
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || event.isComposing) return;
     event.preventDefault();
     event.stopPropagation();
     finish(() => cancel("escape"));
@@ -68,4 +70,32 @@ export function trackPointerGesture(target: Element, pointerId: number, {
   }
   target.setAttribute("data-pointer-dragging", "");
   return stop;
+}
+
+type Handlers = Parameters<typeof trackPointerGesture>[2];
+type Scrolling = Omit<Parameters<typeof startEdgeAutoScroll>[0], "pointer">;
+
+/** Sample moves at display cadence. Release always uses the actual final event, even between paints. */
+export function trackScrollingGesture(target: Element, pointerId: number, handlers: Handlers, scroll: Scrolling) {
+  let pointer: PointerEvent | undefined, animation: number | undefined;
+  const stopScrolling = startEdgeAutoScroll({
+    ...scroll,
+    pointer: () => ({ x: pointer!.clientX, y: pointer!.clientY }),
+    active: () => pointer !== undefined && (scroll.active?.() ?? true),
+  });
+  function finish() {
+    if (animation !== undefined) cancelAnimationFrame(animation);
+    stopScrolling();
+  }
+  return trackPointerGesture(target, pointerId, {
+    move(event) {
+      pointer = event;
+      animation ??= requestAnimationFrame(() => {
+        animation = undefined;
+        handlers.move(pointer!);
+      });
+    },
+    release(event) { finish(); handlers.release(event); },
+    cancel(reason) { finish(); handlers.cancel(reason); },
+  });
 }

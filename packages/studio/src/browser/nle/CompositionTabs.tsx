@@ -1,4 +1,5 @@
 import { trackPointerGesture } from "./pointer-gesture.js";
+import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
 import type { NleCanvas } from "@hypit/nle";
 import { House } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -61,7 +62,8 @@ export function CompositionTabs({ tabs, active, root, canvas, busy, editVersion,
     const grabOffset = startX - tab.getBoundingClientRect().left;
     const original = ordered.findIndex(candidate => candidate.id === id);
     const lastTab = elements.get(ordered.at(-1)!.id)!;
-    let x = startX, y = startY, target = original, dragging = false, animation = 0;
+    let x = startX, y = startY, target = original, dragging = false;
+    let stopAutoScroll = () => {};
     const position = (left: number) => tab.style.setProperty("--nle-tab-drag-offset", `${left - tab.offsetLeft}px`);
     const edge = () => neighbors[target]?.offsetLeft ?? (neighbors.at(-1)!.offsetLeft + neighbors.at(-1)!.offsetWidth);
     const insideDrop = () => {
@@ -94,22 +96,19 @@ export function CompositionTabs({ tabs, active, root, canvas, busy, editVersion,
       line.style.left = `${Math.min(end - 1, Math.max(1, edge()))}px`;
       line.hidden = target === original;
     };
-    const scroll = () => {
-      const rect = viewport.getBoundingClientRect();
-      if (insideDrop()) {
-        const delta = x < rect.left + 28 ? -Math.min(12, (rect.left + 28 - x) / 3)
-          : x > rect.right - 28 ? Math.min(12, (x - rect.right + 28) / 3) : 0;
-        if (delta !== 0) viewport.scrollLeft += delta;
-      }
-      animation = requestAnimationFrame(scroll);
-    };
     const move = (next: globalThis.PointerEvent) => {
       x = next.clientX; y = next.clientY;
       if (!dragging && Math.abs(x - startX) > 5) {
         dragging = true;
         suppressClick.current = id;
         tab.dataset.dragging = "";
-        animation = requestAnimationFrame(scroll);
+        stopAutoScroll = startEdgeAutoScroll({
+          viewport: () => viewport,
+          pointer: () => ({ x, y }),
+          active: insideDrop,
+          horizontal: { zonePx: 36, maxSpeedPxPerSec: 720 },
+          vertical: false,
+        });
       }
       locate();
     };
@@ -117,7 +116,7 @@ export function CompositionTabs({ tabs, active, root, canvas, busy, editVersion,
       delete tab.dataset.dragging;
       tab.style.removeProperty("--nle-tab-drag-offset");
       cancel.current = undefined;
-      cancelAnimationFrame(animation);
+      stopAutoScroll();
       line.hidden = true;
       viewport.removeEventListener("scroll", locate);
     };

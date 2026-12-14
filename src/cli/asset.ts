@@ -180,7 +180,7 @@ export async function assetCommand(
   options: AssetOptions,
   signal: AbortSignal,
 ): Promise<CliResult> {
-  if ((action === "inspect" || action === "import" || action === "reinterpret") && !subject) {
+  if (["inspect", "import", "reinterpret", "remove"].includes(action) && !subject) {
     throw new CliUsageError(`asset ${action} requires a path argument.`);
   }
 
@@ -228,6 +228,20 @@ export async function assetCommand(
       signal,
     });
     return { value: response, text: formatInspectLines(response) };
+  }
+
+  if (action === "remove") {
+    const response = await host.request<{
+      readonly id: string;
+      readonly root: string;
+      readonly removed: string;
+      readonly generation: number;
+    }>(`/api/projects/${encodedId}/assets/remove`, {
+      method: "POST",
+      body: { path: subject! },
+      signal,
+    });
+    return { value: response, text: `Removed ${response.removed}` };
   }
 
   // import

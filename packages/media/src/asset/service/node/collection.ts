@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { link, lstat, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, posix, relative, resolve, sep } from "node:path";
 import {
@@ -126,7 +127,9 @@ async function mediaCatalogEntry(
     const available = source !== undefined;
     const picture = document.media.interpretation.picture;
     const audio = document.media.interpretation.audio;
-    const version = source === undefined ? undefined : JSON.stringify([manifestVersion, source]);
+    const version = source === undefined
+      ? undefined
+      : createHash("sha256").update(JSON.stringify([manifestVersion, source])).digest("hex").slice(0, 32);
     const family = picture === undefined ? "audio" as const : picture.kind === "constant" ? "image" as const : "video" as const;
     const extent = picture === undefined ? undefined : mediaPictureExtent(picture);
     const fileExtension = extname(document.media.file.path);

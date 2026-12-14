@@ -1,5 +1,6 @@
 import {
   applyNleTransaction,
+  flattenNlePictureTracks,
   indexNleComposition,
   nleCompositionDuration,
   nleCompositionSourceMap,
@@ -8,12 +9,15 @@ import {
   nleTransitionWindow,
   sliceNleCompositionTime,
   sliceNleProcessTime,
+  sliceNleProcessWindow,
   sliceNleTimeMapping,
   type NleCommand,
   type NleComposition,
   type NleItem,
+  type NlePictureSignalTrack,
   type NleProject,
   type NleSourceTimeBounds,
+  type NleTimelineItemBase,
   type NleTrack,
 } from "../index.js";
 import {
@@ -23,28 +27,53 @@ import {
   exactTemporalValue,
   exactTemporalZero,
   exactTemporalRational,
+  isAffineTemporalMapPiece,
+  scaleExactTemporalValue,
   sealLocalTemporalDomain,
   subtractExactTemporalValues,
   type ExactTemporalValue,
   type Rational,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
-import { studioFrameTime, studioPointerTimeBase } from "./timeline-time.js";
-import type { NleStudioTimeRange } from "./protocol.js";
+import { studioFramePosition, studioFrameTime, studioPointerTimeBase } from "./timeline-time.js";
+import type { NleStudioCrossfadeAudioRoom, NleStudioTimeRange } from "./protocol.js";
 
 type TrimEdge = "start" | "end";
 const compare = compareExactTemporalValues;
 
-function cutRelations(composition: NleComposition) {
+type CutRelation = NleComposition["picture"]["transitions"][number] | NleComposition["audio"]["crossfades"][number];
+
+export type CutRelationIndex = {
+  readonly byOutgoing: ReadonlyMap<string, CutRelation>;
+  readonly byIncoming: ReadonlyMap<string, CutRelation>;
+};
+
+function cutRelations(composition: NleComposition): readonly CutRelation[] {
   return [...composition.picture.transitions, ...composition.audio.crossfades];
 }
 
-function transitionOwnsEdge(composition: NleComposition, item: NleItem, edge: TrimEdge): boolean {
+/** O(T) index of transition and crossfade endpoints for O(1) trim and roll bound checks. */
+export function indexCutRelations(composition: NleComposition): CutRelationIndex {
+  const byOutgoing = new Map<string, CutRelation>();
+  const byIncoming = new Map<string, CutRelation>();
+  for (const relation of cutRelations(composition)) {
+    byOutgoing.set(relation.outgoing, relation);
+    byIncoming.set(relation.incoming, relation);
+  }
+  return { byOutgoing, byIncoming };
+}
+
+function transitionOwnsEdge(
+  composition: NleComposition, item: NleItem, edge: TrimEdge, relations?: CutRelationIndex,
+): boolean {
+  if (relations !== undefined) {
+    return edge === "start" ? relations.byIncoming.has(item.id) : relations.byOutgoing.has(item.id);
+  }
   return cutRelations(composition).some(value => (edge === "start" ? value.incoming : value.outgoing) === item.id);
 }
 
 /** First occupied time outward from each edge, using exact half-open Item windows. */
-export function trimTrackNeighborLimits(track: NleTrack) {
+export function trimTrackNeighborLimits(track: { readonly items: readonly NleTimelineItemBase[] }) {
   const windows = track.items.map(item => ({
     id: item.id, start: item.start, end: nleItemEnd(item), limits: {} as Partial<Record<TrimEdge, ExactTemporalValue>>,
   }));
@@ -72,7 +101,7 @@ export function trimTrackNeighborLimits(track: NleTrack) {
   return new Map(windows.map(({ id, limits }) => [id, limits]));
 }
 
-export function assertOrdinaryTrim(composition: NleComposition, track: NleTrack, item: NleItem, edge: TrimEdge,
+export function assertOrdinaryTrim(composition: NleComposition, track: NleTrack | NlePictureSignalTrack, item: NleItem, edge: TrimEdge,
   at: ExactTemporalValue, neighbor: ExactTemporalValue | undefined): void {
   if (transitionOwnsEdge(composition, item, edge)) {
     const label = composition.audio.crossfades.some(value => (edge === "start" ? value.incoming : value.outgoing) === item.id)
@@ -93,7 +122,28 @@ export function prepareOrdinaryTrims(
   const index = indexNleComposition(composition);
   const neighborsByTrack = new Map<string, ReturnType<typeof trimTrackNeighborLimits>>();
   return trims.flatMap(({ id, edge, at }) => {
-    const { item, track } = index.item(id)!;
+    const standard = index.item(id);
+    if (standard === undefined) {
+      const control = index.cameraItem(id) ?? index.rigItem(id);
+      if (control === undefined) throw new Error(`Unknown NLE Item ${id} in Composition ${composition.id}.`);
+      const track = control.medium === "camera" ? control.camera : control.rig;
+      if (lockedTracks.has(track.id)) throw new Error(`NLE Studio Track ${track.name ?? track.id} is locked.`);
+      const neighbors = neighborsByTrack.get(track.id) ?? trimTrackNeighborLimits(track);
+      neighborsByTrack.set(track.id, neighbors);
+      const neighbor = neighbors.get(id)?.[edge];
+      if (neighbor !== undefined && (edge === "start" ? compare(at, neighbor) < 0 : compare(at, neighbor) > 0)) {
+        throw new Error(`NLE Item ${id} ${edge} edge reaches another Item on Track ${track.id}.`);
+      }
+      const zero = exactTemporalZero();
+      const end = nleItemEnd(control.item);
+      const nextStart = edge === "start" ? at : control.item.start;
+      const nextEnd = edge === "end" ? at : end;
+      if (compare(nextStart, zero) < 0 || compare(nextEnd, nextStart) <= 0) {
+        throw new Error(`NLE Item ${id} trim must keep a positive duration inside Programme time.`);
+      }
+      return [];
+    }
+    const { item, track } = standard;
     if (lockedTracks.has(track.id)) throw new Error(`NLE Studio Track ${track.name ?? track.id} is locked.`);
     const neighbors = neighborsByTrack.get(track.id) ?? trimTrackNeighborLimits(track);
     neighborsByTrack.set(track.id, neighbors);
@@ -116,12 +166,14 @@ export function planTrimEdge(
   }
   const expands = compare(range.start, zero) < 0 || compare(range.end, item.duration) > 0;
   if (item.kind === "adjust") {
-    if (item.controlTime !== undefined && "pieces" in item.controlTime) {
-      sliceNleTimeMapping(item.controlTime, item.duration, range);
+    for (const process of item.processes) {
+      const window = sliceNleProcessWindow(process.activeRange, item.duration, range);
+      if (window !== undefined) sliceNleProcessTime(process.controlTime, window.oldDuration, window.range);
     }
     return;
   }
-  if (item.kind === "present" && item.source === "media-frame") {
+  if (item.kind === "present" && item.source === "media" && item.sourceTime.pieces.length > 0
+      && item.sourceTime.pieces.every(p => isAffineTemporalMapPiece(p) && p.rate.numerator === 0 && p.wrap === undefined)) {
     sliceNleTimeMapping(item.sourceTime, item.duration, range);
     return;
   }
@@ -143,7 +195,8 @@ export function planTrimEdge(
   }
   const itemProcesses = "picture" in item ? (item.picture.processes ?? []) : (item.processes ?? []);
   for (const process of itemProcesses) {
-    sliceNleProcessTime(process.controlTime, item.duration, range);
+    const window = sliceNleProcessWindow(process.activeRange, item.duration, range);
+    if (window !== undefined) sliceNleProcessTime(process.controlTime, window.oldDuration, window.range);
   }
   if (constantTime !== undefined) return { kind: "item.retime", id: item.id, time: constantTime };
 }
@@ -180,7 +233,7 @@ function rationalToExact(rational: Rational, direction: "floor" | "ceil"): Exact
 function analyticalSourceLimit(
   item: NleItem, edge: TrimEdge, source: NleSourceTimeBounds | undefined,
 ): ExactTemporalValue | undefined {
-  if (item.kind === "adjust" || item.source === "media-frame") return undefined;
+  if (item.kind === "adjust") return undefined;
   const current = edge === "start" ? item.start : nleItemEnd(item);
   if (source === undefined) return current;
   if (source.kind === "constant" || source.duration === undefined) return undefined;
@@ -232,16 +285,31 @@ function halfDuration(duration: ExactTemporalValue): ExactTemporalValue {
 function tightenRelationBounds(
   composition: NleComposition, item: NleItem, edge: TrimEdge,
   minimum: ExactTemporalValue, maximum: ExactTemporalValue,
+  relations?: CutRelationIndex,
 ): { minimum: ExactTemporalValue; maximum: ExactTemporalValue } {
-  const relations = cutRelations(composition);
+  if (relations !== undefined) {
+    if (edge === "start") {
+      const outgoing = relations.byOutgoing.get(item.id);
+      if (outgoing !== undefined) {
+        maximum = minTime(maximum, nleTransitionWindow(nleItemEnd(item), outgoing.duration).start);
+      }
+    } else {
+      const incoming = relations.byIncoming.get(item.id);
+      if (incoming !== undefined) {
+        minimum = maxTime(minimum, nleTransitionWindow(item.start, incoming.duration).end);
+      }
+    }
+    return { minimum, maximum };
+  }
+  const all = cutRelations(composition);
   if (edge === "start") {
-    for (const outgoing of relations) {
+    for (const outgoing of all) {
       if (outgoing.outgoing === item.id) {
         maximum = minTime(maximum, nleTransitionWindow(nleItemEnd(item), outgoing.duration).start);
       }
     }
   } else {
-    for (const incoming of relations) {
+    for (const incoming of all) {
       if (incoming.incoming === item.id) {
         minimum = maxTime(minimum, nleTransitionWindow(item.start, incoming.duration).end);
       }
@@ -294,41 +362,56 @@ export function prepareRoll(
 export function projectRollRange(
   project: NleProject, left: NleItem, right: NleItem,
   sourceForItem: (item: NleItem) => NleSourceTimeBounds | undefined,
+  context?: { readonly composition: NleComposition; readonly relations?: CutRelationIndex },
 ): NleStudioTimeRange | undefined {
-  let minimum = addExactTemporalValues(left.start, minimumDuration(left));
-  let maximum = subtractExactTemporalValues(nleItemEnd(right), minimumDuration(right));
   const current = right.start;
-  const composition = project.compositions.find(comp =>
-    [...comp.picture.tracks, ...comp.audio.tracks].some(track => track.items.some(candidate => candidate.id === left.id)));
+  if (left.id === right.id || compare(nleItemEnd(left), current) !== 0) return;
+  const rightEnd = nleItemEnd(right);
+  let minimum = addExactTemporalValues(left.start, minimumDuration(left));
+  let maximum = subtractExactTemporalValues(rightEnd, minimumDuration(right));
+  const composition = context?.composition ?? project.compositions.find(comp =>
+    [...flattenNlePictureTracks(comp.picture.tracks), ...comp.audio.tracks].some(track => track.items.some(candidate => candidate.id === left.id)));
+  const relations = context?.relations ?? (composition === undefined ? undefined : indexCutRelations(composition));
+  const outgoingLeft = relations?.byOutgoing.get(left.id);
+  const cutTransition = outgoingLeft !== undefined && outgoingLeft.incoming === right.id ? outgoingLeft : undefined;
+  const beforeLeft = relations?.byIncoming.get(left.id);
+  const afterRight = relations?.byOutgoing.get(right.id);
+  const beforeEnd = beforeLeft === undefined ? undefined : nleTransitionWindow(left.start, beforeLeft.duration).end;
+  const afterStart = afterRight === undefined ? undefined : nleTransitionWindow(rightEnd, afterRight.duration).start;
   if (composition !== undefined) {
-    const relations = cutRelations(composition);
-    const cutTransition = relations.find(t => t.outgoing === left.id && t.incoming === right.id);
     const half = cutTransition === undefined ? exactTemporalZero() : halfDuration(cutTransition.duration);
     if (cutTransition !== undefined) {
       minimum = maxTime(minimum, addExactTemporalValues(left.start, half));
-      maximum = minTime(maximum, subtractExactTemporalValues(nleItemEnd(right), half));
+      maximum = minTime(maximum, subtractExactTemporalValues(rightEnd, half));
     }
-    const beforeLeft = relations.find(t => t.incoming === left.id);
-    if (beforeLeft !== undefined) {
-      minimum = maxTime(minimum, addExactTemporalValues(nleTransitionWindow(left.start, beforeLeft.duration).end, half));
+    if (beforeEnd !== undefined) {
+      minimum = maxTime(minimum, addExactTemporalValues(beforeEnd, half));
     }
-    const afterRight = relations.find(t => t.outgoing === right.id);
-    if (afterRight !== undefined) {
-      maximum = minTime(maximum, subtractExactTemporalValues(nleTransitionWindow(nleItemEnd(right), afterRight.duration).start, half));
+    if (afterStart !== undefined) {
+      maximum = minTime(maximum, subtractExactTemporalValues(afterStart, half));
     }
-    const leftRel = tightenRelationBounds(composition, left, "end", minimum, maximum);
-    const rightRel = tightenRelationBounds(composition, right, "start", leftRel.minimum, leftRel.maximum);
-    minimum = rightRel.minimum;
-    maximum = rightRel.maximum;
   }
-  const leftSourceMax = analyticalSourceLimit(left, "end", sourceForItem(left));
+  const leftSource = sourceForItem(left);
+  const rightSource = sourceForItem(right);
+  const leftSourceMax = analyticalSourceLimit(left, "end", leftSource);
   if (leftSourceMax !== undefined) maximum = minTime(maximum, leftSourceMax);
-  const rightSourceMin = analyticalSourceLimit(right, "start", sourceForItem(right));
+  const rightSourceMin = analyticalSourceLimit(right, "start", rightSource);
   if (rightSourceMin !== undefined) minimum = maxTime(minimum, rightSourceMin);
   return projectEdgeRange(current, minimum, maximum, at => {
     if (compare(at, current) === 0) return true;
+    if (compare(at, left.start) <= 0 || compare(at, rightEnd) >= 0) return false;
+    if (cutTransition !== undefined) {
+      const cutWindow = nleTransitionWindow(at, cutTransition.duration);
+      if (compare(cutWindow.start, left.start) < 0 || compare(cutWindow.end, rightEnd) > 0) return false;
+      if (beforeEnd !== undefined && compare(beforeEnd, cutWindow.start) > 0) return false;
+      if (afterStart !== undefined && compare(cutWindow.end, afterStart) > 0) return false;
+    } else {
+      if (beforeEnd !== undefined && compare(beforeEnd, at) > 0) return false;
+      if (afterStart !== undefined && compare(at, afterStart) > 0) return false;
+    }
     try {
-      applyNleTransaction(project, { commands: prepareRoll(left, right, at, sourceForItem) });
+      planTrimEdge(left, "end", at, leftSource);
+      planTrimEdge(right, "start", at, rightSource);
       return true;
     } catch {
       return false;
@@ -336,20 +419,73 @@ export function projectRollRange(
   });
 }
 
+/** Project independent outgoing tail and incoming lead audio headroom (in edit frames), matching extendAudioSourceWindow. */
+export function projectCrossfadeAudioRoom(
+  left: NleItem,
+  right: NleItem,
+  leftSource: NleSourceTimeBounds | undefined,
+  rightSource: NleSourceTimeBounds | undefined,
+  rate: TemporalRate,
+): NleStudioCrossfadeAudioRoom {
+  const zero = exactTemporalZero();
+  let outgoingTailFrames = 0;
+  if (left.kind === "present" && left.source === "media" && leftSource?.kind === "timed" && leftSource.duration !== undefined) {
+    const last = left.sourceTime.pieces.at(-1);
+    if (last !== undefined && "rate" in last && last.rate.numerator > 0 && last.wrap === undefined) {
+      const lastSpan = subtractExactTemporalValues(last.target.end, last.target.start);
+      const sourceAtEnd = addExactTemporalValues(last.sourceAtStart, scaleExactTemporalValue(lastSpan, last.rate));
+      if (compare(leftSource.duration, sourceAtEnd) > 0) {
+        const maxTailSrc = subtractExactTemporalValues(leftSource.duration, sourceAtEnd);
+        const tailProgramme = scaleExactTemporalValue(maxTailSrc, { numerator: last.rate.denominator, denominator: last.rate.numerator });
+        outgoingTailFrames = studioFramePosition(tailProgramme, rate);
+      }
+    }
+  }
+  let incomingLeadFrames = 0;
+  if (right.kind === "present" && right.source === "media" && rightSource?.kind === "timed" && rightSource.duration !== undefined) {
+    const first = right.sourceTime.pieces[0];
+    if (first !== undefined && "rate" in first && first.rate.numerator > 0 && first.wrap === undefined) {
+      if (compare(first.sourceAtStart, zero) > 0) {
+        const leadProgramme = scaleExactTemporalValue(first.sourceAtStart, { numerator: first.rate.denominator, denominator: first.rate.numerator });
+        incomingLeadFrames = studioFramePosition(leadProgramme, rate);
+      }
+    }
+  }
+  return { outgoingTailFrames, incomingLeadFrames };
+}
+
+export function projectControlItemTrimRange(
+  item: NleTimelineItemBase,
+  edge: TrimEdge,
+  rate: TemporalRate,
+  neighbor: ExactTemporalValue | undefined,
+): NleStudioTimeRange | undefined {
+  const end = nleItemEnd(item);
+  const minDur = compare(item.duration, minimumPointerDuration) < 0 ? item.duration : minimumPointerDuration;
+  const minimum = edge === "start" ? neighbor ?? exactTemporalZero() : addExactTemporalValues(item.start, minDur);
+  const maximum = edge === "end" ? neighbor ?? studioFrameTime(Number.MAX_SAFE_INTEGER, rate) : subtractExactTemporalValues(end, minDur);
+  if (compare(minimum, maximum) > 0) return undefined;
+  return { minimum, maximum };
+}
+
 /** Project the connected legal range around the current edge independently of the editing grid. */
 export function projectTrimRange(
   project: NleProject, composition: NleComposition, item: NleItem, edge: TrimEdge, rate: TemporalRate,
   source: NleSourceTimeBounds | undefined, neighbor: ExactTemporalValue | undefined,
-  compositionMeta?: { readonly isNested: boolean; readonly duration?: ExactTemporalValue },
+  compositionMeta?: {
+    readonly isNested: boolean;
+    readonly duration?: ExactTemporalValue;
+    readonly relations?: CutRelationIndex;
+  },
 ): NleStudioTimeRange | undefined {
-  if (transitionOwnsEdge(composition, item, edge)) return;
+  if (transitionOwnsEdge(composition, item, edge, compositionMeta?.relations)) return;
   const end = nleItemEnd(item);
   let minimum = edge === "start" ? neighbor ?? exactTemporalZero()
     : addExactTemporalValues(item.start, minimumDuration(item));
   let maximum = edge === "end" ? neighbor ?? studioFrameTime(Number.MAX_SAFE_INTEGER, rate)
     : subtractExactTemporalValues(end, minimumDuration(item));
   const current = edge === "start" ? item.start : end;
-  const relationBounds = tightenRelationBounds(composition, item, edge, minimum, maximum);
+  const relationBounds = tightenRelationBounds(composition, item, edge, minimum, maximum, compositionMeta?.relations);
   minimum = relationBounds.minimum;
   maximum = relationBounds.maximum;
   const sourceLimit = analyticalSourceLimit(item, edge, source);
@@ -359,7 +495,7 @@ export function projectTrimRange(
   }
   const isNested = compositionMeta !== undefined
     ? compositionMeta.isNested
-    : project.compositions.some(value => [...value.picture.tracks, ...value.audio.tracks].some(track => track.items.some(candidate =>
+    : project.compositions.some(value => [...flattenNlePictureTracks(value.picture.tracks), ...value.audio.tracks].some(track => track.items.some(candidate =>
       candidate.kind === "present" && candidate.source === "composition" && candidate.composition === composition.id)));
   const nestedTail = edge === "end" && isNested
     && compare(end, compositionMeta?.duration ?? nleCompositionDuration(project, composition)) === 0;

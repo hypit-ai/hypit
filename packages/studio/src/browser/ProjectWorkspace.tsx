@@ -1,12 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import {
+  ApplicationApiError,
   attachProductSession,
   focusProductSession,
   getTabSurfaceId,
   launchAccountLoginInNewTab,
   type ApplicationAccountProjection,
-  type ApplicationByokOverride,
   type ApplicationProjection,
   type ApplicationTheme,
   type WorkspaceMode,
@@ -24,11 +24,13 @@ export type ProjectWorkspaceProps = {
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void | Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
+  readonly onSetPrerender: (enabled: boolean) => void;
 };
 
 type SessionSlot = {
   readonly projectId: string;
   readonly handle?: string;
+  readonly connection?: number;
   readonly error?: string;
 };
 
@@ -38,7 +40,9 @@ function KeepAliveWorkspaceStage({
   mode,
   locale,
   account,
-  byok,
+  localFilesystem,
+  prerenderEnabled,
+  onSetPrerender,
   onSignIn,
   onModeChange,
 }: {
@@ -47,7 +51,9 @@ function KeepAliveWorkspaceStage({
   readonly mode: WorkspaceMode;
   readonly locale: string;
   readonly account: ApplicationAccountProjection;
-  readonly byok: readonly ApplicationByokOverride[];
+  readonly localFilesystem: boolean;
+  readonly prerenderEnabled: boolean;
+  readonly onSetPrerender: (enabled: boolean) => void;
   readonly onSignIn: () => void;
   readonly onModeChange: (nextMode: "timeline" | "comments") => void;
 }) {
@@ -59,7 +65,11 @@ function KeepAliveWorkspaceStage({
   }));
   const [canvasSlot, setCanvasSlot] = useState<SessionSlot>({ projectId });
   const [nleSlot, setNleSlot] = useState<SessionSlot>({ projectId });
+  const [nleReconnect, setNleReconnect] = useState<{ readonly projectId: string; readonly count: number }>({ projectId, count: 0 });
   const [nleSubMode, setNleSubMode] = useState<"timeline" | "comments">(mode === "comments" ? "comments" : "timeline");
+  const reconnectNle = useCallback(() => {
+    setNleReconnect((prev) => ({ projectId, count: prev.projectId === projectId ? prev.count + 1 : 1 }));
+  }, [projectId]);
 
   useEffect(() => {
     if (mode === "timeline" || mode === "comments") setNleSubMode(mode);
@@ -95,21 +105,37 @@ function KeepAliveWorkspaceStage({
     return () => { alive = false; };
   }, [projectId, canvasMounted]);
 
+  const nleReconnectCount = nleReconnect.projectId === projectId ? nleReconnect.count : 0;
   useEffect(() => {
     if (!nleMounted) return;
     let alive = true;
-    setNleSlot({ projectId });
-    void attachProductSession({ projectId, product: "nle", document: "timeline.svml" })
-      .then((session) => {
-        if (!alive) return;
-        setNleSlot({ projectId, handle: session.handle });
-      })
-      .catch((cause) => {
-        if (!alive) return;
-        setNleSlot({ projectId, error: cause instanceof Error ? cause.message : String(cause) });
-      });
-    return () => { alive = false; };
-  }, [projectId, nleMounted]);
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const isReconnect = nleReconnectCount > 0;
+    if (!isReconnect) setNleSlot({ projectId });
+    const attemptAttach = (delayMs: number) => {
+      void attachProductSession({ projectId, product: "nle", document: "timeline.svml" })
+        .then((session) => {
+          if (!alive) return;
+          setNleSlot({ projectId, handle: session.handle, connection: nleReconnectCount });
+        })
+        .catch((cause) => {
+          if (!alive) return;
+          if (isReconnect && (!(cause instanceof ApplicationApiError) || cause.status >= 500 || cause.status === 429)) {
+            retryTimer = setTimeout(() => {
+              retryTimer = undefined;
+              if (alive) attemptAttach(Math.min(4_000, delayMs * 2));
+            }, delayMs);
+            return;
+          }
+          setNleSlot({ projectId, error: cause instanceof Error ? cause.message : String(cause) });
+        });
+    };
+    attemptAttach(500);
+    return () => {
+      alive = false;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+    };
+  }, [projectId, nleMounted, nleReconnectCount]);
 
   const activeHandle = activeProduct === "canvas"
     ? (canvasSlot.projectId === projectId ? canvasSlot.handle : undefined)
@@ -154,21 +180,27 @@ function KeepAliveWorkspaceStage({
         {product === "canvas" ? (
           <LazyCanvasWorkspace
             key={`canvas:${projectId}:${slot.handle}`}
+            projectId={projectId}
             apiBase={apiBase}
             locale={locale}
             manageDocumentTitle={false}
             active={isActive}
             account={account}
-            byok={byok}
             onSignIn={onSignIn}
           />
         ) : (
           <LazyNleWorkspace
             key={`nle:${projectId}:${slot.handle}`}
+            connection={slot.connection ?? 0}
+            projectId={projectId}
+            localFilesystem={localFilesystem}
+            prerenderEnabled={prerenderEnabled}
+            onSetPrerender={onSetPrerender}
             apiBase={apiBase}
             surfaceId={surfaceId}
             mode={nleSubMode}
             onModeChange={onModeChange}
+            onSessionExpired={reconnectNle}
             locale={locale}
             active={isActive}
           />
@@ -316,7 +348,9 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
           mode={props.mode}
           locale={locale}
           account={props.app.account}
-          byok={props.app.byok}
+          localFilesystem={props.app.capabilities.localFilesystem}
+          prerenderEnabled={props.app.settings.prerender}
+          onSetPrerender={props.onSetPrerender}
           onSignIn={handleSignIn}
           onModeChange={handleModeChange}
         />

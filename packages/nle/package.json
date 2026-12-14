@@ -21,11 +21,6 @@
       "types": "./dist/surface/index.d.ts",
       "import": "./dist/surface/index.js"
     },
-    "./authoring": {
-      "hypit-source": "./src/authoring.ts",
-      "types": "./dist/authoring.d.ts",
-      "import": "./dist/authoring.js"
-    },
     "./sdk": {
       "hypit-source": "./src/sdk/index.ts",
       "types": "./dist/sdk/index.d.ts",
@@ -41,6 +36,11 @@
       "types": "./dist/session/host.d.ts",
       "import": "./dist/session/host.js"
     },
+    "./session/operations": {
+      "hypit-source": "./src/session/operations.ts",
+      "types": "./dist/session/operations.d.ts",
+      "import": "./dist/session/operations.js"
+    },
     "./session/protocol": {
       "hypit-source": "./src/session/protocol.ts",
       "types": "./dist/session/protocol.d.ts",
@@ -55,6 +55,11 @@
       "hypit-source": "./src/session/node-adapter.ts",
       "types": "./dist/session/node-adapter.d.ts",
       "import": "./dist/session/node-adapter.js"
+    },
+    "./timeline": {
+      "hypit-source": "./src/timeline/mod.ts",
+      "types": "./dist/timeline/mod.d.ts",
+      "import": "./dist/timeline/mod.js"
     }
   },
   "files": [
@@ -72,6 +77,7 @@
     "@hypit/picture-program": "workspace:^0.1.0",
     "@hypit/project": "workspace:^0.1.0",
     "@hypit/render-local": "workspace:^0.1.0",
-    "@hypit/temporal": "workspace:^0.1.0"
+    "@hypit/temporal": "workspace:^0.1.0",
+    "typebox": "1.4.9"
   }
 }

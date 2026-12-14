@@ -108,11 +108,12 @@ function textReplacement(previous: string, next: string, selection: TextSelectio
   return { start, end: start + before.slice(prefix, end).join("").length, text: after.slice(prefix, nextEnd).join("") };
 }
 
-export function MultilineField({ label, value, disabled, compact, onPreview, onCommit }: {
+export function MultilineField({ label, value, disabled, compact, labelAction, onPreview, onCommit }: {
   readonly label: string;
   readonly value: string;
   readonly disabled: boolean;
   readonly compact?: boolean;
+  readonly labelAction?: ReactNode;
   readonly onPreview?: ((edit: NleInspectorTextEdit | undefined) => void) | undefined;
   readonly onCommit?: ((edit: NleInspectorTextEdit) => void) | undefined;
 }) {
@@ -133,7 +134,7 @@ export function MultilineField({ label, value, disabled, compact, onPreview, onC
     selection.current = undefined;
     setDraft(undefined);
   };
-  return <label className="nle-multiline-field" data-compact={compact || undefined}>{!compact && <span>{label}</span>}
+  return <label className="nle-multiline-field" data-compact={compact || undefined}>{!compact && <span className="nle-multiline-header"><span>{label}</span>{labelAction}</span>}
     <textarea className="nle-multiline-input" ref={input} rows={compact ? 1 : 3} aria-label={label} value={draft ?? value} disabled={disabled} readOnly={onCommit === undefined}
       onChange={event => {
         const next = event.currentTarget.value;
@@ -215,12 +216,13 @@ type NumberFieldProps = {
   readonly prefix?: string;
   readonly label: string;
   readonly commitEqualInput?: boolean | undefined;
+  readonly suffix?: ReactNode;
   readonly onPreview?: ((value: number | undefined) => void) | undefined;
   readonly onCommit?: ((value: number, source: "input" | "step") => void) | undefined;
 };
 
 export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, whole = false, disabled, unit, prefix, label,
-  commitEqualInput = false, onPreview, onCommit }: NumberFieldProps) {
+  commitEqualInput = false, suffix, onPreview, onCommit }: NumberFieldProps) {
   const [draft, setDraft] = useState<string>();
   const [focused, setFocused] = useState(false);
   const pointerFocus = useRef(false);
@@ -246,7 +248,8 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
     commit(clamp(next), "step");
   };
   return <span className={`nle-number${disabled ? " disabled" : ""}`} data-prefix={prefix || undefined}
-    data-wide-prefix={prefix !== undefined && prefix.length > 1 || undefined}>
+    data-wide-prefix={prefix !== undefined && prefix.length > 1 || undefined}
+    data-driven={suffix !== undefined || undefined}>
     {prefix && <span className="nle-field-prefix" title={label} aria-hidden="true">{prefix}</span>}
     <span className="nle-number-value" data-unit={unit || undefined}>
       <input aria-label={label} aria-describedby={unit ? unitId : undefined} inputMode={whole ? "numeric" : "decimal"}
@@ -290,17 +293,17 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
         }}/>
       {unit && <span className="nle-field-unit" id={unitId} title={unit}>{unit}</span>}
     </span>
-    {onCommit && <span className="nle-stepper">
+    {onCommit ? <span className="nle-stepper">
       <button type="button" tabIndex={-1} aria-label={`${label} +`} disabled={disabled || base >= max}
         onMouseDown={event => event.preventDefault()} onClick={() => nudge(1)}><ChevronUp size={10}/></button>
       <button type="button" tabIndex={-1} aria-label={`${label} -`} disabled={disabled || base <= min}
         onMouseDown={event => event.preventDefault()} onClick={() => nudge(-1)}><ChevronDown size={10}/></button>
-    </span>}
+    </span> : suffix}
   </span>;
 }
 
 export function RangeField({ label, valueLabel = label, value, range, step = 1, whole = false, unit, slider, disabled,
-  logarithmic = false, commitEqualInput = false, onPreview, onCommit }: {
+  logarithmic = false, commitEqualInput = false, suffix, onPreview, onCommit }: {
   readonly label: string;
   readonly valueLabel?: string;
   readonly value: number;
@@ -312,6 +315,7 @@ export function RangeField({ label, valueLabel = label, value, range, step = 1, 
   readonly logarithmic?: boolean;
   readonly disabled: boolean;
   readonly commitEqualInput?: boolean | undefined;
+  readonly suffix?: ReactNode;
   readonly onPreview?: (value: number | undefined) => void;
   readonly onCommit?: ((value: number) => void | Promise<void>) | undefined;
 }) {
@@ -338,7 +342,7 @@ export function RangeField({ label, valueLabel = label, value, range, step = 1, 
           step={step} unit={unit} origin={slider?.origin ?? range.minimum} rail={slider?.rail}
           logarithmic={logarithmic} disabled={disabled || commit === undefined} onPreview={preview} onCommit={commit}/>}
       <NumberField label={valueLabel} value={display} whole={whole} step={step} unit={unit} disabled={disabled}
-        commitEqualInput={commitEqualInput} onPreview={onPreview}
+        commitEqualInput={commitEqualInput} suffix={suffix} onPreview={onPreview}
         {...(range === undefined ? {} : { min: range.minimum, max: range.maximum, onCommit: commit })}/>
     </div>
   </Row>;
@@ -389,6 +393,11 @@ export function SliderField({ label, value, min, max, step, unit, origin, rail, 
     event.preventDefault();
     event.stopPropagation();
     blurPointerEditFocus(control);
+    if (origin > min && origin < max && event.detail >= 2 && callbacks.current.onCommit !== undefined) {
+      callbacks.current.onPreview(undefined);
+      callbacks.current.onCommit(origin);
+      return;
+    }
     cancelDrag.current = trackPointerGesture(control, event.pointerId, {
       move: next => callbacks.current.onPreview(valueAt(next.clientX)),
       release: next => {

@@ -1,4 +1,4 @@
-import type { MediaResource, PictureInterpretation } from "@hypit/media";
+import type { MediaResource, PictureInterpretation, VideoPackedAlpha } from "@hypit/media";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type { HtmlPictureReconstruction } from "./reconstruction.js";
 
@@ -97,6 +97,8 @@ export type HtmlVideoSource = {
     readonly side: "before" | "after";
   } | null)[];
   readonly reconstruction?: HtmlPictureReconstruction;
+  /** Optional packed-alpha video layout (e.g. "vertical-stack" Color+Alpha MP4). */
+  readonly packedAlpha?: VideoPackedAlpha;
 };
 
 export type HtmlVisualDependency =
@@ -118,42 +120,26 @@ export type HtmlVisualDependency =
     };
 
 export type PictureTemporalSemantics =
+  | { readonly mode: "static" }
   | { readonly mode: "pure" }
   | { readonly mode: "seekable"; readonly seekCost: "constant" | "linear" }
   | { readonly mode: "sequential"; readonly preroll: ExactTemporalValue; readonly checkpointable?: boolean };
 
-export type HtmlVisual = {
-  /** Static/discrete HTML fragment placed inside one compiler-owned root. */
-  readonly html: string;
-  /** Rules scoped to the compiler-owned root. `:scope` addresses that root. */
-  readonly css?: string;
-  /** Optional function body receiving `(root, data, context)` and returning a synchronous render function.
-   *  Source elements return `render(sourceTime: ExactTemporalValue)` for discrete cue updates;
-   *  new animated components should prefer `scene` layers or `canvas` leaves instead of per-frame DOM mutation.
-   *  `context` exposes `resource(id)`, `signal`, `onDispose(callback)`, `reference`, and `frameRate`. */
-  readonly setup?: string;
-  readonly data?: unknown;
-  /** Package-owned static bytes, fonts, and stills. Timed media arrives through declared `inputs`. */
-  readonly dependencies?: readonly HtmlVisualDependency[];
-  /** Optional visual bleed outside the logical reference box (word boxes, strokes, shadows, overshoot animations). */
-  readonly outset?: import("./gpu-compositor.js").HtmlPictureOutset;
-  readonly temporal?: PictureTemporalSemantics;
-};
-
-/** Canvas-backed component or operator leaf (2D canvas, WebGL, three.js, Lottie) uploaded directly as a GPU texture. */
+/** Worker-first Canvas-backed component or operator leaf (2D OffscreenCanvas, WebGL, WebGPU, GPU Sprite Atlas). */
 export type HtmlCanvasVisual = {
   readonly kind: "canvas";
-  /** Optional HTML fragment containing a `<canvas>` element. If omitted, the runtime creates a `<canvas>` root. */
-  readonly html?: string;
   /** Optional async function body `(data, context) => Promise<unknown>` executed once per leaf before first render.
-   *  Receives closed `context.resource(id)`, `context.signal`, and `context.onDispose(callback)`. */
+   *  Receives closed `context.resource(id)`, `context.loadImage(id)` (`Promise<ImageBitmap>`), `context.signal`, and `context.onDispose(callback)`. */
   readonly prepare?: string;
-  /** Synchronous function body `(canvas, data, context) => renderFn | { render(sourceTime, density?, ctx?), seek?(sourceTime), dispose?() }`.
-   *  `context` exposes `resource(id)`, `input(name)` (live `CanvasImageSource | null` for declared image/video/signal inputs),
+  /** Synchronous function body `(canvas, data, context) => renderFn | { render?(sourceTime, density?, ctx?), atlas?(), draw?(sourceTime, ctx?), seek?(sourceTime), captureState?(), restoreState?(snapshot), dispose?() }`.
+   *  `canvas` is an `OffscreenCanvas`. `context` exposes `resource(id)`, `loadImage(id)` (`Promise<ImageBitmap>`),
+   *  `input(name)` (live `CanvasImageSource | null` for declared image/video/signal inputs), `outset`,
    *  `controlPosition(name, frame)`, `signal`, `onDispose(callback)`, `reference`, `frameRate`, and `prepared` (from `prepare`). */
   readonly setup: string;
   readonly data?: unknown;
   readonly dependencies?: readonly HtmlVisualDependency[];
+  /** Optional visual bleed outside the logical reference box (word boxes, strokes, shadows, overshoot animations). */
+  readonly outset?: import("./gpu-compositor.js").HtmlPictureOutset;
   readonly temporal?: PictureTemporalSemantics;
 };
 
@@ -165,8 +151,8 @@ export type HtmlShaderVisual = {
   readonly temporal?: PictureTemporalSemantics;
 };
 
-/** Unified Picture content visual backends: HTML DOM leaf, direct Canvas leaf, or procedural GPU Shader leaf. */
-export type HtmlContentVisual = HtmlVisual | HtmlCanvasVisual | HtmlShaderVisual;
+/** Unified Picture content visual backends: Worker Canvas leaf or procedural GPU Shader leaf. */
+export type HtmlContentVisual = HtmlCanvasVisual | HtmlShaderVisual;
 
 /** Portable, frame-addressed HTML Picture terminal program. */
 export type HtmlProgram = {

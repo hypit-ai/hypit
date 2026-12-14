@@ -374,6 +374,182 @@ const sharedTerms: Readonly<Record<string, LocaleMap>> = {
     de: "Stimm-ID",
     pt: "ID da voz",
   },
+  referenceImage: {
+    "zh-CN": "参考图",
+    "zh-TW": "參考圖",
+    en: "Reference image",
+    ja: "参照画像",
+    ko: "참조 이미지",
+    es: "Imagen de referencia",
+    fr: "Image de référence",
+    de: "Referenzbild",
+    pt: "Imagem de referência",
+  },
+  lyrics: {
+    "zh-CN": "歌词",
+    "zh-TW": "歌詞",
+    en: "Lyrics",
+    ja: "歌詞",
+    ko: "가사",
+    es: "Letra",
+    fr: "Paroles",
+    de: "Liedtext",
+    pt: "Letra",
+  },
+  instrumental: {
+    "zh-CN": "纯音乐",
+    "zh-TW": "純音樂",
+    en: "Instrumental",
+    ja: "インストゥルメンタル",
+    ko: "연주곡",
+    es: "Instrumental",
+    fr: "Instrumental",
+    de: "Instrumental",
+    pt: "Instrumental",
+  },
+  loop: {
+    "zh-CN": "无缝循环",
+    "zh-TW": "無縫循環",
+    en: "Loop",
+    ja: "ループ",
+    ko: "루프",
+    es: "Bucle",
+    fr: "Boucle",
+    de: "Schleife",
+    pt: "Loop",
+  },
+  promptInfluence: {
+    "zh-CN": "提示词权重",
+    "zh-TW": "提示詞權重",
+    en: "Prompt influence",
+    ja: "プロンプト強度",
+    ko: "프롬프트 영향도",
+    es: "Influencia del prompt",
+    fr: "Influence du prompt",
+    de: "Prompt-Einfluss",
+    pt: "Influência do prompt",
+  },
+  speed: {
+    "zh-CN": "语速",
+    "zh-TW": "語速",
+    en: "Speed",
+    ja: "速度",
+    ko: "속도",
+    es: "Velocidad",
+    fr: "Vitesse",
+    de: "Geschwindigkeit",
+    pt: "Velocidade",
+  },
+  sampleRate: {
+    "zh-CN": "采样率",
+    "zh-TW": "取樣率",
+    en: "Sample rate",
+    ja: "サンプルレート",
+    ko: "샘플레이트",
+    es: "Frecuencia de muestreo",
+    fr: "Fréquence d'échantillonnage",
+    de: "Abtastrate",
+    pt: "Taxa de amostragem",
+  },
+  bitrate: {
+    "zh-CN": "比特率",
+    "zh-TW": "位元率",
+    en: "Bitrate",
+    ja: "ビットレート",
+    ko: "비트레이트",
+    es: "Tasa de bits",
+    fr: "Débit binaire",
+    de: "Bitrate",
+    pt: "Taxa de bits",
+  },
+  volume: {
+    "zh-CN": "音量增益",
+    "zh-TW": "音量增益",
+    en: "Volume",
+    ja: "音量",
+    ko: "음량",
+    es: "Volumen",
+    fr: "Volume",
+    de: "Lautstärke",
+    pt: "Volume",
+  },
+  enhanceAudio: {
+    "zh-CN": "音质增强",
+    "zh-TW": "音質增強",
+    en: "Enhance audio",
+    ja: "音質強化",
+    ko: "음질 향상",
+    es: "Mejorar audio",
+    fr: "Améliorer l'audio",
+    de: "Audio verbessern",
+    pt: "Melhorar áudio",
+  },
+  guidanceScale: {
+    "zh-CN": "引导强度",
+    "zh-TW": "引導強度",
+    en: "Guidance scale",
+    ja: "ガイダンス強度",
+    ko: "가이던스 강도",
+    es: "Escala de guía",
+    fr: "Force de guidage",
+    de: "Führungsstärke",
+    pt: "Escala de guia",
+  },
+  temperature: {
+    "zh-CN": "温度",
+    "zh-TW": "溫度",
+    en: "Temperature",
+    ja: "温度",
+    ko: "온도",
+    es: "Temperatura",
+    fr: "Température",
+    de: "Temperatur",
+    pt: "Temperatura",
+  },
+  diarization: {
+    "zh-CN": "说话人分离",
+    "zh-TW": "說話人分離",
+    en: "Speaker diarization",
+    ja: "話者分離",
+    ko: "화자 분리",
+    es: "Diarización de hablantes",
+    fr: "Diarisation des locuteurs",
+    de: "Sprechertrennung",
+    pt: "Diarização de falantes",
+  },
+  minSpeakers: {
+    "zh-CN": "最少说话人数",
+    "zh-TW": "最少說話人數",
+    en: "Min speakers",
+    ja: "最小話者数",
+    ko: "최소 화자 수",
+    es: "Mín. hablantes",
+    fr: "Locuteurs min.",
+    de: "Min. Sprecher",
+    pt: "Mín. falantes",
+  },
+  maxSpeakers: {
+    "zh-CN": "最多说话人数",
+    "zh-TW": "最多說話人數",
+    en: "Max speakers",
+    ja: "最大話者数",
+    ko: "최대 화자 수",
+    es: "Máx. hablantes",
+    fr: "Locuteurs max.",
+    de: "Max. Sprecher",
+    pt: "Máx. falantes",
+  },
+  nAudio: {
+    "zh-CN": "生成条数",
+    "zh-TW": "生成條數",
+    en: "Variations",
+    ja: "生成数",
+    ko: "생성 수",
+    es: "Variaciones",
+    fr: "Variations",
+    de: "Varianten",
+    pt: "Variações",
+  },
   backgroundColor: {
     "zh-CN": "背景色",
     "zh-TW": "背景色",
@@ -410,6 +586,28 @@ const sharedOptions: Readonly<Record<string, LocaleMap>> = {
     de: "Bearbeiten",
     pt: "Edição",
   },
+  editVideo: {
+    "zh-CN": "视频编辑",
+    "zh-TW": "視頻編輯",
+    en: "Video edit",
+    ja: "動画編集",
+    ko: "영상 편집",
+    es: "Edición de video",
+    fr: "Montage vidéo",
+    de: "Videobearbeitung",
+    pt: "Edição de vídeo",
+  },
+  extend: {
+    "zh-CN": "视频续写",
+    "zh-TW": "視頻續寫",
+    en: "Extend",
+    ja: "動画延長",
+    ko: "영상 연장",
+    es: "Extender",
+    fr: "Prolonger",
+    de: "Verlängern",
+    pt: "Estender",
+  },
   frames: {
     "zh-CN": "首尾帧",
     "zh-TW": "首尾幀",
@@ -431,6 +629,50 @@ const sharedOptions: Readonly<Record<string, LocaleMap>> = {
     fr: "Références",
     de: "Referenzen",
     pt: "Referências",
+  },
+  voice: {
+    "zh-CN": "音色朗读",
+    "zh-TW": "音色朗讀",
+    en: "Voice",
+    ja: "音声合成",
+    ko: "음성 합성",
+    es: "Voz",
+    fr: "Voix",
+    de: "Stimme",
+    pt: "Voz",
+  },
+  design: {
+    "zh-CN": "音色设计",
+    "zh-TW": "音色設計",
+    en: "Design",
+    ja: "ボイスデザイン",
+    ko: "음색 디자인",
+    es: "Diseño",
+    fr: "Création",
+    de: "Design",
+    pt: "Design",
+  },
+  clone: {
+    "zh-CN": "音色克隆",
+    "zh-TW": "音色複製",
+    en: "Clone",
+    ja: "ボイスクローン",
+    ko: "음색 복제",
+    es: "Clonar",
+    fr: "Clonage",
+    de: "Klonen",
+    pt: "Clonar",
+  },
+  cover: {
+    "zh-CN": "翻唱",
+    "zh-TW": "翻唱",
+    en: "Cover",
+    ja: "カバー",
+    ko: "커버",
+    es: "Versión",
+    fr: "Reprise",
+    de: "Cover",
+    pt: "Cover",
   },
   auto: {
     "zh-CN": "自动",
@@ -589,6 +831,50 @@ const sharedPlaceholders = {
     de: "Kamerabewegung, Szene und Stimmung beschreiben",
     pt: "Descreva o movimento e a cena do vídeo",
   },
+  promptMusic: {
+    "zh-CN": "描述音乐风格、情绪、乐器编排与节奏",
+    "zh-TW": "描述音樂風格、情緒、樂器編排與節奏",
+    en: "Describe music genre, mood, instruments, and tempo",
+    ja: "音楽のジャンル・雰囲気・楽器構成・テンポを入力",
+    ko: "음악 장르, 분위기, 악기 구성, 템포를 설명하세요",
+    es: "Describe el género musical, el ambiente, los instrumentos y el ritmo",
+    fr: "Décrivez le genre musical, l'ambiance, les instruments et le rythme",
+    de: "Musikgenre, Stimmung, Instrumente und Tempo beschreiben",
+    pt: "Descreva o gênero musical, clima, instrumentos e ritmo",
+  },
+  promptSoundEffect: {
+    "zh-CN": "描述声音事件、材质细节与环境氛围",
+    "zh-TW": "描述聲音事件、材質細節與環境氛圍",
+    en: "Describe the sound event, texture, and environment",
+    ja: "効果音の内容・質感・環境の雰囲気を入力",
+    ko: "효과음 내용, 질감, 환경 분위기를 설명하세요",
+    es: "Describe el sonido, la textura y el entorno",
+    fr: "Décrivez le son, la texture et l'environnement",
+    de: "Soundereignis, Textur und Umgebung beschreiben",
+    pt: "Descreva o som, a textura e o ambiente",
+  },
+  promptAudio: {
+    "zh-CN": "描述音乐风格、情绪乐器，或音效细节与质感",
+    "zh-TW": "描述音樂風格、情緒樂器，或音效細節與質感",
+    en: "Describe music style, mood, or sound effect details",
+    ja: "音楽のスタイル・雰囲気、または効果音の詳細を入力",
+    ko: "음악 스타일, 분위기 또는 효과음 세부 사항을 설명하세요",
+    es: "Describe el estilo musical, ambiente o detalles del efecto de sonido",
+    fr: "Décrivez le style musical, l'ambiance ou les détails de l'effet sonore",
+    de: "Musikstil, Stimmung oder Soundeffekt-Details beschreiben",
+    pt: "Descreva o estilo musical, clima ou detalhes do efeito sonoro",
+  },
+  lyrics: {
+    "zh-CN": "输入歌词（可使用 [Verse] / [Chorus] 等段落标记）",
+    "zh-TW": "輸入歌詞（可使用 [Verse] / [Chorus] 等段落標記）",
+    en: "Enter lyrics (supports [Verse] / [Chorus] section tags)",
+    ja: "歌詞を入力（[Verse] / [Chorus] などのタグ対応）",
+    ko: "가사를 입력하세요 ([Verse] / [Chorus] 태그 지원)",
+    es: "Introduce la letra (admite etiquetas [Verse] / [Chorus])",
+    fr: "Saisissez les paroles (balises [Verse] / [Chorus] acceptées)",
+    de: "Liedtext eingeben ([Verse] / [Chorus]-Tags unterstützt)",
+    pt: "Digite a letra (aceita tags [Verse] / [Chorus])",
+  },
   promptDefault: {
     "zh-CN": "描述你想生成的内容",
     "zh-TW": "描述你想生成的內容",
@@ -646,16 +932,23 @@ const sharedPlaceholders = {
   },
 } satisfies Readonly<Record<string, LocaleMap>>;
 
-function sharedPlaceholder(field: string, media: CanvasMedia, locale?: string): string | undefined {
+function sharedPlaceholder(field: string, media: CanvasMedia, locale?: string, protocol?: string): string | undefined {
   let map: LocaleMap | undefined;
   if (field === "description") map = sharedPlaceholders.description;
   else if (field === "text") map = sharedPlaceholders.text;
+  else if (field === "lyrics") map = sharedPlaceholders.lyrics;
   else if (field === "prompt") {
-    map = media === "image"
-      ? sharedPlaceholders.promptImage
-      : media === "video"
-        ? sharedPlaceholders.promptVideo
-        : sharedPlaceholders.promptDefault;
+    map = protocol === "music-generation.v1"
+      ? sharedPlaceholders.promptMusic
+      : protocol === "sound-effect.v1"
+        ? sharedPlaceholders.promptSoundEffect
+        : media === "image"
+          ? sharedPlaceholders.promptImage
+          : media === "video"
+            ? sharedPlaceholders.promptVideo
+            : media === "audio"
+              ? sharedPlaceholders.promptAudio
+              : sharedPlaceholders.promptDefault;
   } else if (field === "seed") map = sharedPlaceholders.seed;
   else if (field === "language") map = sharedPlaceholders.language;
   else if (field === "voice") map = sharedPlaceholders.voice;
@@ -677,13 +970,17 @@ export function localizeModelFields(
   media: CanvasMedia,
   message: (key: string, fallback?: string) => string,
   locale?: string,
+  protocol?: string,
 ): readonly CanvasField[] {
   const term = (name: string) => {
-    const shared = get(sharedTerms, name);
+    const shared = name === "n" && media !== "image" ? sharedTerms.nAudio : get(sharedTerms, name);
     return message(`field.${name}`, shared ? resolveLocalizedText(shared, locale, "en") : humanize(name));
   };
   const optionTerm = (fieldName: string, value: string, explicit?: string) => {
-    const shared = get(sharedOptions, explicit ?? value);
+    const optionKey = fieldName === "mode" && value === "edit" && media === "video" && explicit === undefined
+      ? "editVideo"
+      : (explicit ?? value);
+    const shared = get(sharedOptions, optionKey);
     const fallback = explicit !== undefined && !get(sharedOptions, explicit)
       ? explicit
       : (shared ? resolveLocalizedText(shared, locale, "en") : undefined);
@@ -692,7 +989,7 @@ export function localizeModelFields(
 
   return authoring.map(field => {
     const label = term(field.name);
-    const placeholder = message(`field.${field.name}.placeholder`, sharedPlaceholder(field.name, media, locale) ?? "");
+    const placeholder = message(`field.${field.name}.placeholder`, sharedPlaceholder(field.name, media, locale, protocol) ?? "");
     const choiceSet = new Set<string>([
       ...(field.choices ?? []),
       ...(field.numberChoices ?? []).map(String),

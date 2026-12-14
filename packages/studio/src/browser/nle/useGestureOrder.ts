@@ -7,20 +7,30 @@ type Move = { readonly id: string; readonly before: string | undefined };
 export function useGestureOrder<T extends { readonly id: string }>(
   entries: readonly T[],
   onMove: (id: string, before?: string) => Promise<void>,
+  scope?: string,
+  sliceEnd?: (list: readonly T[], index: number) => number,
 ) {
   const [moves, setMoves] = useState<readonly Move[]>([]);
+  const [owner, setOwner] = useState(scope);
+  if (owner !== scope) {
+    setOwner(scope);
+    setMoves([]);
+  }
   const ordered = useMemo(() => {
     if (moves.length === 0) return entries;
     const next = [...entries];
     for (const { id, before } of moves) {
       const from = next.findIndex(entry => entry.id === id);
+      if (from < 0) continue;
+      const end = sliceEnd ? Math.max(from, sliceEnd(next, from)) : from;
+      const count = end - from + 1;
       const to = before === undefined ? next.length : next.findIndex(entry => entry.id === before);
-      if (from < 0 || to < 0 || from === to) continue;
-      const [entry] = next.splice(from, 1);
-      next.splice(to > from ? to - 1 : to, 0, entry!);
+      if (to < 0 || (to >= from && to <= end + 1)) continue;
+      const block = next.splice(from, count);
+      next.splice(to > from ? to - count : to, 0, ...block);
     }
     return next;
-  }, [entries, moves]);
+  }, [entries, moves, sliceEnd]);
 
   const submit = (id: string, before: string | undefined) => {
     const move = { id, before };

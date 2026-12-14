@@ -1,6 +1,10 @@
-import { htmlLineUnionRuntime, htmlTextBackdropCss, type HtmlPictureOutset, type HtmlTextDecoration, type HtmlTextPaintLayer, type HtmlVisual } from "@hypit/picture-program";
-import { assertNleTextTypography, nleTextFragment, type NleTextNode, type NleTextTypography, type ResolveNleTextFont } from "@hypit/nle/delivery";
-import { captionFineHtmlRuntime } from "./runtime.js";
+import type { HtmlCanvasVisual, HtmlPictureOutset } from "@hypit/picture-program";
+import type { NlePictureFrame } from "@hypit/nle";
+import { assertNleTextTypography, type NleTextTypography, type ResolveNleTextFont } from "@hypit/nle/delivery";
+import { textFineCanvasEngineRuntime } from "../canvas-engine.js";
+import { resolveTextTree } from "../text-tree.js";
+import type { TextDecoration, TextNode, TextPaintLayer } from "../types.js";
+import { captionFineCanvasRuntime } from "./runtime.js";
 import { readCaptionContent, type CaptionPart, type CaptionSegment } from "./content.js";
 import { captionSegmentsInPlaybackOrder } from "./timing.js";
 
@@ -121,40 +125,11 @@ function underline(value: unknown, active: boolean, fallbackColor: string): Capt
   };
 }
 
-type AttributeFace = {
-  readonly attribute: string;
-  readonly value: string | number | boolean;
-  readonly typography: NleTextTypography;
-};
-
-function attributes(value: unknown): readonly AttributeFace[] {
-  if (value === undefined) return [];
-  assert(Array.isArray(value), "Fine Caption attributeFaces must be an array.");
-  return value.map((item, index) => {
-    const input = record(item, `Fine Caption attributeFaces.${index}`);
-    exactKeys(input, ["attribute", "value", "typography"], `Fine Caption attributeFaces.${index}`);
-    assert(typeof input.attribute === "string" && input.attribute.trim().length > 0, `Fine Caption attributeFaces.${index}.attribute is invalid.`);
-    assert(typeof input.value === "string" || typeof input.value === "number" || typeof input.value === "boolean", `Fine Caption attributeFaces.${index}.value is invalid.`);
-    assertNleTextTypography(input.typography);
-    return { attribute: input.attribute, value: input.value, typography: input.typography };
-  });
-}
-
-function wordTypography(word: CaptionPart, faces: readonly AttributeFace[]): NleTextTypography | undefined {
-  let typography: NleTextTypography = {};
-  for (const face of faces) {
-    if (!(word.attributes ?? []).some(attribute => attribute.name === face.attribute && attribute.value === face.value)) continue;
-    typography = { ...typography, ...face.typography };
-  }
-  return Object.keys(typography).length === 0 ? undefined : typography;
-}
-
 function captionTextNodes(
   parts: readonly CaptionPart[],
-  faces: readonly AttributeFace[],
   segments: readonly CaptionSegment[] = [],
 ) {
-  const nodes: NleTextNode[] = [];
+  const nodes: TextNode[] = [];
   const paintRuns = new Map<string, { readonly id: string; readonly text: string }[]>();
   const underlineSpaces = new Map<string, string[]>();
   let lineCount = 1;
@@ -171,7 +146,6 @@ function captionTextNodes(
   };
   for (const [partIndex, part] of parts.entries()) {
     const { segment, text } = part;
-    const typography = wordTypography(part, faces);
     if (segment === undefined) {
       const ownerSegment = segmentForIntraSpace(partIndex);
       for (const space of text.split(/(\r\n|[\r\n\v\f\u0085\u2028\u2029])/u).filter(Boolean)) {
@@ -180,7 +154,7 @@ function captionTextNodes(
           const id = `caption-space-${nodes.length}`;
           nodes.push({
             kind: "text", id, text: space,
-            style: { paints: [], ...(typography === undefined ? {} : { typography }) },
+            style: { paints: [] },
           });
           if (ownerSegment !== undefined) {
             let owned = underlineSpaces.get(ownerSegment);
@@ -195,7 +169,7 @@ function captionTextNodes(
       continue;
     }
     const id = `caption-run-${nodes.length}`;
-    nodes.push({ kind: "text", id, text, ...(typography === undefined ? {} : { style: { typography } }) });
+    nodes.push({ kind: "text", id, text });
     let runs = paintRuns.get(segment);
     if (runs === undefined) {
       runs = [];
@@ -214,7 +188,7 @@ function assertCaptionLineCount(lineCount: number, maxLines?: number): void {
 export function validateCaptionLineLimit(parts: readonly CaptionPart[], style: Record<string, unknown>): void {
   if (style.maxLines !== undefined) {
     const maxLines = typeof style.maxLines === "number" ? style.maxLines : undefined;
-    assertCaptionLineCount(captionTextNodes(parts, []).lineCount, maxLines);
+    assertCaptionLineCount(captionTextNodes(parts).lineCount, maxLines);
   }
 }
 
@@ -245,9 +219,9 @@ type PaintInput = {
 };
 
 export function compileCaptionFine(
-  source: { readonly id: string; readonly parameters: unknown },
+  source: { readonly id: string; readonly parameters: unknown; readonly frame?: NlePictureFrame },
   resolveTextFont: ResolveNleTextFont,
-): HtmlVisual {
+): { readonly region: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly visual: HtmlCanvasVisual } {
   const parameters = record(source.parameters, `Fine Caption ${source.id} parameters`);
   exactKeys(parameters, ["caption", "style"], `Fine Caption ${source.id} parameters`);
   const { parts, segments } = readCaptionContent(parameters.caption, `Fine Caption ${source.id}`);
@@ -260,7 +234,7 @@ export function compileCaptionFine(
     "shadowColor", "shadowBlur", "shadowOffsetX",
     "shadowOffsetY", "shadowSpread", "glow", "longShadow", "gradient", "opacity",
     "cueBox", "activeBox", "karaoke", "activePaint", "motionRate", "atom", "activeResponse", "loop",
-    "slideDistance", "attributeFaces",
+    "slideDistance",
     "underline", "activeUnderline", "strikethrough",
   ], `NLE Fine Caption ${item.id} style`);
   assert(style.strikethrough === undefined || typeof style.strikethrough === "boolean",
@@ -386,11 +360,10 @@ export function compileCaptionFine(
     intensity: optionalNumber(loopInput.intensity, 1, "Fine Caption loop.intensity", 0, 100),
   };
   const slideDistance = optionalNumber(style.slideDistance, 24, "Fine Caption slideDistance", 0, 1000);
-  const attributeFaces = attributes(style.attributeFaces);
   const baseUnderline = underline(style.underline, false, color);
   const activeUnderline = underline(style.activeUnderline, true, karaoke.activeColor);
 
-  const paintLayers = (value: PaintInput): HtmlTextPaintLayer[] => [
+  const paintLayers = (value: PaintInput): TextPaintLayer[] => [
     ...(value.longShadow.opacity > 0 && value.longShadow.distance > 0 ? [{
       kind: "long-shadow" as const,
       color: alphaHex(value.longShadow.color, value.longShadow.opacity),
@@ -449,49 +422,31 @@ export function compileCaptionFine(
     glow: activeGlow, longShadow: activeLongShadow,
   });
 
-  const { nodes: textNodes, paintRuns, underlineSpaces, lineCount } = captionTextNodes(parts, attributeFaces, segments);
+  const { nodes: textNodes, paintRuns, underlineSpaces, lineCount } = captionTextNodes(parts, segments);
   assertCaptionLineCount(lineCount, maxLines);
 
-  const decoration = (value: CaptionUnderlineStyle): HtmlTextDecoration | undefined => value.mode === "off"
+  const decoration = (value: CaptionUnderlineStyle): TextDecoration | undefined => value.mode === "off"
     ? undefined
     : { line: "underline", color: value.color, thicknessPx: value.thickness, offsetPx: value.offset, style: value.style };
   const underlineDecoration = decoration(baseUnderline);
-  const baseDecoration: HtmlTextDecoration | undefined = style.strikethrough !== true ? underlineDecoration
+  const baseDecoration: TextDecoration | undefined = style.strikethrough !== true ? underlineDecoration
     : underlineDecoration === undefined ? { line: "line-through", color, thicknessPx: 2 }
     : { ...underlineDecoration, line: "underline line-through" };
 
-  const text = nleTextFragment({
-    id: `${item.id}-text-base`, typography, paints: basePaints,
+  const activeUnderlineDecoration = decoration(activeUnderline);
+  const tree = resolveTextTree({
+    id: `${item.id}-text-base`,
+    typography,
+    paints: basePaints,
     ...(baseDecoration === undefined ? {} : { decoration: baseDecoration }),
     children: textNodes,
   }, resolveTextFont);
-  const activeText = karaoke.mode === "off" ? undefined : nleTextFragment({
-    id: `${item.id}-text-active`, typography, paints: activePaints, children: textNodes,
-  }, resolveTextFont);
-  const activeUnderlineDecoration = decoration(activeUnderline);
-  const activeUnderlineText = activeUnderline.mode === "off" ? undefined : nleTextFragment({
-    id: `${item.id}-text-active-underline`, typography,
-    paints: [{ kind: "fill", paint: { kind: "solid", color: "#00000000" } }],
-    ...(activeUnderlineDecoration === undefined ? {} : { decoration: activeUnderlineDecoration }),
-    children: textNodes,
-  }, resolveTextFont);
 
-  const layer = (name: string, fragment: { readonly html: string } | undefined, layerOpacity = 1) => fragment === undefined ? ""
-    : `<div data-caption-text-layer="${name}" style="opacity:${layerOpacity}">${fragment.html}</div>`;
-  const { paddingX, paddingY, borderWidth, borderColor, borderRadius, background, shadow: cueShadow } = cueBox;
-  const cueBackdrop = cueBox.continuity === "isolated" ? `
-:scope>[data-caption-cue]::before{content:"";z-index:0;${htmlTextBackdropCss({
-    fill: { kind: "solid", color: background },
-    paddingPx: { top: paddingY, right: paddingX, bottom: paddingY, left: paddingX },
-    border: { widthPx: borderWidth, color: borderColor },
-    radiusPx: borderRadius,
-    shadows: cueShadow.opacity <= 0 ? [] : [{
-      color: alphaHex(cueShadow.color, cueShadow.opacity), offsetX: cueShadow.offsetX, offsetY: cueShadow.offsetY,
-      blurPx: cueShadow.blur, spreadPx: cueShadow.spread,
-    }],
-  })}}` : "";
-  const trailingLine = textNodes.at(-1)?.kind === "break"
-    ? ':scope [data-hypit-text-fragment]::after{content:"\\200b"}' : "";
+  const { borderWidth, background, shadow: cueShadow } = cueBox;
+  const targetFrame: NlePictureFrame = source.frame ?? { width: 1100, height: 144, fit: "contain", contentX: 0.5, contentY: 1 };
+  const fontSizePx = typography.fontSizePx ?? captionTypographyDefaults.fontSizePx;
+  const lineHeight = typography.lineHeight ?? captionTypographyDefaults.lineHeight;
+  const outsetScale = Math.max(1, Math.min(8, targetFrame.height / Math.max(1, lineCount * fontSizePx * lineHeight)));
 
   let outLeft = 0, outRight = 0, outTop = 0, outBottom = 0;
   const expand = (left: number, right: number, top: number, bottom: number) => {
@@ -512,7 +467,6 @@ export function compileCaptionFine(
     expand(b.paddingX + bw + sxL + overshootPx, b.paddingX + bw + sxR + overshootPx,
       b.paddingY + bw + syT + overshootPx, b.paddingY + bw + syB + overshootPx);
   };
-  const fontSizePx = typography.fontSizePx ?? captionTypographyDefaults.fontSizePx;
   const cueVisible = background.slice(7, 9) !== "00" || borderWidth > 0 || cueShadow.opacity > 0;
   expandBox(cueBox, cueVisible);
   const motionOvershoot = (kind: CaptionOneShotMotion) => {
@@ -562,17 +516,6 @@ export function compileCaptionFine(
     expand(0, 0, 0, underlinePad);
     expandPaint(0, 0, 0, underlinePad + 2);
   }
-  const computeBoxPad = (b: typeof cueBox) => {
-    const s = b.shadow.opacity > 0 ? b.shadow : undefined;
-    const sb = s ? s.blur * 2 + s.spread : 0;
-    const bw = b.borderWidth / 2 + 2;
-    return {
-      left: Math.ceil(b.paddingX + bw + (s ? Math.max(0, sb - s.offsetX) : 0)),
-      right: Math.ceil(b.paddingX + bw + (s ? Math.max(0, sb + s.offsetX) : 0)),
-      top: Math.ceil(b.paddingY + bw + (s ? Math.max(0, sb - s.offsetY) : 0)),
-      bottom: Math.ceil(b.paddingY + bw + (s ? Math.max(0, sb + s.offsetY) : 0)),
-    };
-  };
   const atomBleed = Math.max(motionOvershoot(atom.enter), motionOvershoot(atom.exit));
   const responseBleed = activeResponse.kind === "none" ? 0
     : Math.max(motionOvershoot(activeResponse.kind), Math.max(0, activeResponse.scale - 1) * fontSizePx);
@@ -582,49 +525,49 @@ export function compileCaptionFine(
   const extraBleed = Math.max(atomBleed, responseBleed, loopBleed);
   if (extraBleed > 0) expand(extraBleed, extraBleed, extraBleed, extraBleed);
   const outset: HtmlPictureOutset | undefined = (outLeft > 0 || outRight > 0 || outTop > 0 || outBottom > 0)
-    ? { top: Math.ceil(outTop), right: Math.ceil(outRight), bottom: Math.ceil(outBottom), left: Math.ceil(outLeft) }
+    ? {
+        top: Math.ceil(outTop * outsetScale),
+        right: Math.ceil(outRight * outsetScale),
+        bottom: Math.ceil(outBottom * outsetScale),
+        left: Math.ceil(outLeft * outsetScale),
+      }
     : undefined;
 
   return {
-    dependencies: text.dependencies,
-    ...(outset === undefined ? {} : { outset }),
-    data: {
-      timed: timed.map(({ id, timing }) => ({
-        timing,
-        runs: paintRuns.get(id) ?? [],
-        underlineSpaces: underlineSpaces.get(id) ?? [],
-      })),
-      language: typography.language ?? "und",
-      karaoke, cueBox, activeBox, motionRate, atom,
-      activeResponse, loop, slideDistance, direction,
-      loopPaint: {
-        base: { fill: color, glow: { color: glow.color, opacity: glow.opacity, blur: glow.blur } },
-        active: { fill: activeColor, glow: { color: activeGlow.color, opacity: activeGlow.opacity, blur: activeGlow.blur } },
+    region: { x: 0, y: 0, width: targetFrame.width, height: targetFrame.height },
+    visual: {
+      kind: "canvas",
+      dependencies: tree.dependencies,
+      ...(outset === undefined ? {} : { outset }),
+      temporal: { mode: "pure" },
+      data: {
+        typography: tree.typography,
+        runs: tree.runs,
+        textAlign,
+        frame: targetFrame,
+        basePaints,
+        activePaints,
+        baseOpacity: opacity,
+        activeOpacity,
+        ...(baseDecoration === undefined ? {} : { baseDecoration }),
+        ...(activeUnderlineDecoration === undefined ? {} : { activeUnderlineDecoration }),
+        timed: timed.map(({ id, timing }) => ({
+          timing,
+          runs: paintRuns.get(id) ?? [],
+          underlineSpaces: underlineSpaces.get(id) ?? [],
+        })),
+        language: typography.language ?? "und",
+        karaoke, cueBox, activeBox, motionRate, atom,
+        activeResponse, loop, slideDistance, direction,
+        loopPaint: {
+          base: { fill: color, glow: { color: glow.color, opacity: glow.opacity, blur: glow.blur } },
+          active: { fill: activeColor, glow: { color: activeGlow.color, opacity: activeGlow.opacity, blur: activeGlow.blur } },
+        },
+        underline: baseUnderline, activeUnderline,
+        cueVisible,
+        paintPad: { left: Math.ceil(paintL), top: Math.ceil(paintT), right: Math.ceil(paintR), bottom: Math.ceil(paintB) },
       },
-      underline: baseUnderline, activeUnderline,
-      cueVisible,
-      paintPad: { left: Math.ceil(paintL), top: Math.ceil(paintT), right: Math.ceil(paintR), bottom: Math.ceil(paintB) },
-      cueBoxPad: computeBoxPad(cueBox),
-      activeBoxPad: computeBoxPad(activeBox),
+      setup: `${textFineCanvasEngineRuntime}\n${captionFineCanvasRuntime}`,
     },
-    html: `<div data-hypit-caption-fine data-caption-cue><svg data-caption-cue-union aria-hidden="true"><path></path></svg><svg data-caption-active-union aria-hidden="true"><path></path></svg><svg data-caption-isolated-boxes aria-hidden="true"></svg><div data-caption-text-stack>${layer("base", text, opacity)}${layer("active", activeText, activeOpacity)}${layer("active-underline", activeUnderlineText)}</div></div>`,
-    css: `
-:scope>[data-caption-cue]{position:relative;width:max-content;white-space:pre-wrap;text-align:${textAlign}}
-:scope>[data-caption-cue][data-hypit-hide-cue-backdrop]::before{display:none!important}
-${cueBackdrop}
-:scope [data-hypit-text-fragment]{display:block}
-${trailingLine}
-:scope [data-caption-cue-union],:scope [data-caption-active-union],:scope [data-caption-isolated-boxes]{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
-:scope [data-caption-cue-union]{z-index:0}
-:scope [data-caption-active-union],:scope [data-caption-isolated-boxes]{z-index:1}
-:scope [data-caption-isolated-boxes] path{transform-box:fill-box}
-:scope [data-caption-text-stack]{position:relative;z-index:2}
-:scope [data-caption-text-layer="base"]{position:relative;z-index:2}
-:scope [data-caption-text-layer="active"],:scope [data-caption-text-layer="active-underline"]{position:absolute;inset:0;z-index:3;pointer-events:none}
-:scope [data-caption-text-layer="active-underline"]{z-index:4}
-:scope [data-hypit-text-node^="caption-space-"]{display:inline!important}
-:scope [data-caption-text-layer="active"] [data-hypit-text-kind="text"],:scope [data-caption-text-layer="active-underline"] [data-hypit-text-kind="text"]{opacity:0}
-`,
-    setup: `${htmlLineUnionRuntime}\n${captionFineHtmlRuntime}`,
   };
 }

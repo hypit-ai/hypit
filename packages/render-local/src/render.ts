@@ -6,15 +6,12 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
+  computeContactSheetGeometry,
   DEFAULT_PICTURE_OUTPUT_COLORIMETRY,
-  diffHtmlProgramState,
-  compileHtmlPictureProgram,
   programTemporalMode,
   substituteCachedSubtrees,
   type CachedSubtreeReplacement,
   type HtmlFrameSpan,
-  type HtmlPictureElement,
-  type HtmlVisual,
   type HtmlFrameRequest,
   type HtmlRasterRequest,
   type PictureOutputColorimetry,
@@ -22,6 +19,8 @@ import {
 } from "@hypit/picture-program";
 import {
   videoDeliveryFormatSpec,
+  type HtmlStillFrameMetadata,
+  type HtmlVideoContactSheetSpec,
   type HtmlVideoEncoder,
   type HtmlVideoExecutionTimings,
   type HtmlVideoFormat,
@@ -45,17 +44,16 @@ import {
   probeLocalVideoEncoder,
   type GpuRendererInfo,
 } from "./hardware.js";
-import { openLiveStage } from "./live-stage.js";
-import { PreviewSourceCache } from "./preview-sources.js";
 import { serveHtmlProgram } from "./server.js";
-import { createPreparedSourceFrames } from "./source-frames.js";
 import { stageHtmlProgram } from "./stage.js";
-import type {
-  HtmlCaptureBackend,
-  HtmlFrameCaptureWorker,
-  HtmlVisualExecutionTelemetry,
-  LocalHtmlRenderOptions,
-  StagedHtmlProgram,
+import {
+  NoRenderClientError,
+  RemoteRawRgbaDisallowedError,
+  type HtmlFrameCaptureWorker,
+  type HtmlVisualExecutionTelemetry,
+  type LocalHtmlRenderOptions,
+  type PictureWorkerBackend,
+  type StagedHtmlProgram,
 } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -137,28 +135,15 @@ export async function openStaged(
   program: HtmlRasterRequest["program"],
   selection: readonly { startFrame: number; endFrameExclusive: number }[],
   options: LocalHtmlRenderOptions,
-  sourceCache?: PreviewSourceCache,
 ) {
   const directory = await mkdtemp(join(tmpdir(), "hypit-html-render-"));
   const controller = new AbortController();
   const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
   let server: Awaited<ReturnType<typeof serveHtmlProgram>> | undefined;
-  let sourceFramesPromise: Promise<Awaited<ReturnType<typeof createPreparedSourceFrames>>> | undefined;
-  let preparedSources: Awaited<ReturnType<typeof createPreparedSourceFrames>> | undefined;
-  let boundRead: Awaited<ReturnType<PreviewSourceCache["bind"]>> | undefined;
-  let sourceFailure: { readonly error: unknown } | undefined;
-  const diagnostic = (error: unknown) => sourceFailure === undefined ? error : sourceFailure.error;
-  const closeSources = async () => {
-    if (sourceFramesPromise !== undefined) {
-      const prepared = await sourceFramesPromise.catch(() => undefined);
-      await prepared?.close();
-    }
-  };
   const close = async () => {
     controller.abort();
     try {
-      if (server === undefined) await closeSources();
-      else await server.close();
+      await server?.close();
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -169,62 +154,33 @@ export async function openStaged(
       directory,
       selection,
       "reference",
-      true,
       undefined,
       {
         ffmpegPath: options.ffmpegPath ?? "ffmpeg",
+        ...(options.ffprobePath === undefined ? {} : { ffprobePath: options.ffprobePath }),
         ...(options.remuxCacheRoot === undefined ? {} : { cacheDir: options.remuxCacheRoot }),
         signal,
       },
     );
     signal.throwIfAborted();
 
-    // Tier C source decoding is initialized strictly lazily — Tier A/B MP4/MOV sources decode directly
-    // via browser WebCodecs from HTTP Range endpoints with ZERO ffprobe/ffmpeg spawn overhead.
-    const readTierC = async (source: string, frame: number, requestSignal?: AbortSignal) => {
-      if (boundRead !== undefined) return await boundRead(source, frame, requestSignal);
-      if (sourceFramesPromise === undefined) {
-        sourceFramesPromise = createPreparedSourceFrames({
-          program,
-          selection,
-          lazy: true,
-          format: "rgba",
-          artifactPaths: files.artifactPaths,
-          directory: join(directory, "decoded"),
-          ffmpegPath: options.ffmpegPath ?? "ffmpeg",
-          ffprobePath: options.ffprobePath ?? "ffprobe",
-          maxBytes: options.maxDecodedSourceBytes ?? 256 * 1024 * 1024,
-          ...(files.videoVersions === undefined ? {} : { videoVersions: files.videoVersions }),
-          ...(options.indexVideoFrames === undefined ? {} : { indexVideoFrames: options.indexVideoFrames }),
-          signal,
-        });
-        void sourceFramesPromise.catch(error => { sourceFailure = { error }; });
-      }
-      const prepared = await sourceFramesPromise;
-      preparedSources = prepared;
-      boundRead = sourceCache === undefined
-        ? prepared.read.bind(prepared)
-        : await sourceCache.bind(program, prepared.read.bind(prepared));
-      return await boundRead(source, frame, requestSignal);
-    };
-
-    server = await serveHtmlProgram(
-      directory,
-      program.videoSources.length === 0 ? undefined : { read: readTierC, close: closeSources },
-      files.referencedArtifacts,
-    );
+    server = await serveHtmlProgram(directory, {
+      getState: () => files.state,
+      ...(files.referencedArtifacts === undefined ? {} : { referencedArtifacts: files.referencedArtifacts }),
+      ...(options.stageRegistry === undefined ? {} : { stageRegistry: options.stageRegistry }),
+    });
     signal.throwIfAborted();
     return {
       ...files,
       url: server.url,
       registerExportStream: server.registerExportStream,
-      tierCSpawns: () => preparedSources?.stats().spawns ?? 0,
+      registerStillStream: server.registerStillStream,
       close,
-      diagnostic,
+      diagnostic: (error: unknown) => error,
     };
   } catch (error) {
     await close();
-    throw diagnostic(error);
+    throw error;
   }
 }
 
@@ -291,22 +247,38 @@ function mergeExecutionTimings(
   let decodeWeighted = 0;
   let renderWeighted = 0;
   let encodeWeighted = 0;
-  let tierCFrames = 0;
   let staticReuseFrames = 0;
   let decoderResets = 0;
   let hasResets = false;
   let decoderMode: HtmlVideoExecutionTimings["decoderMode"];
   let peakSurfaces = 0;
   let hasPeak = false;
-  let tierCSpawns = 0;
-  let htmlLeafRasterizations = 0;
-  let hasHtmlRast = false;
+  let leafRasterizations = 0;
+  let hasLeafRast = false;
   let float16Surfaces = 0;
   let hasFloat16 = false;
   let canvasInputCpuReadbacks = 0;
   let hasCanvasInputReadbacks = false;
   let peakWebGlCanvasContexts = 0;
   let hasPeakWebGl = false;
+  let temporalShutterFastDraws = 0;
+  let hasTemporalFastDraws = false;
+  let temporalShutterBypassed = 0;
+  let hasTemporalBypassed = false;
+  let temporalInvariantHits = 0;
+  let hasTemporalInvariantHits = false;
+  let space3dFastDraws = 0;
+  let hasSpace3dFastDraws = false;
+  let space3dBspDraws = 0;
+  let hasSpace3dBspDraws = false;
+  let fusedColorTransferPasses = 0;
+  let hasFusedColorTransferPasses = false;
+  let fusedClearPasses = 0;
+  let hasFusedClearPasses = false;
+  let directSurfaceHandoffs = 0;
+  let hasDirectSurfaceHandoffs = false;
+  let builtinEvaluatorCalls = 0;
+  let hasBuiltinEvaluatorCalls = false;
 
   for (const { frames, timings } of chunks) {
     if (timings === undefined || frames <= 0) continue;
@@ -314,7 +286,6 @@ function mergeExecutionTimings(
     decodeWeighted += timings.decodeMs * frames;
     renderWeighted += timings.renderMs * frames;
     encodeWeighted += timings.encodeMs * frames;
-    tierCFrames += timings.tierCFrames;
     staticReuseFrames += timings.staticReuseFrames;
     if (timings.decoderResets !== undefined) {
       decoderResets += timings.decoderResets;
@@ -325,10 +296,9 @@ function mergeExecutionTimings(
       peakSurfaces = Math.max(peakSurfaces, timings.peakSurfaces);
       hasPeak = true;
     }
-    if (timings.tierCSpawns !== undefined) tierCSpawns += timings.tierCSpawns;
-    if (timings.htmlLeafRasterizations !== undefined) {
-      htmlLeafRasterizations += timings.htmlLeafRasterizations;
-      hasHtmlRast = true;
+    if (timings.leafRasterizations !== undefined) {
+      leafRasterizations += timings.leafRasterizations;
+      hasLeafRast = true;
     }
     if (timings.float16Surfaces !== undefined) {
       float16Surfaces += timings.float16Surfaces;
@@ -342,22 +312,65 @@ function mergeExecutionTimings(
       peakWebGlCanvasContexts = Math.max(peakWebGlCanvasContexts, timings.peakWebGlCanvasContexts);
       hasPeakWebGl = true;
     }
+    if (timings.temporalShutterFastDraws !== undefined) {
+      temporalShutterFastDraws += timings.temporalShutterFastDraws;
+      hasTemporalFastDraws = true;
+    }
+    if (timings.temporalShutterBypassed !== undefined) {
+      temporalShutterBypassed += timings.temporalShutterBypassed;
+      hasTemporalBypassed = true;
+    }
+    if (timings.temporalInvariantHits !== undefined) {
+      temporalInvariantHits += timings.temporalInvariantHits;
+      hasTemporalInvariantHits = true;
+    }
+    if (timings.space3dFastDraws !== undefined) {
+      space3dFastDraws += timings.space3dFastDraws;
+      hasSpace3dFastDraws = true;
+    }
+    if (timings.space3dBspDraws !== undefined) {
+      space3dBspDraws += timings.space3dBspDraws;
+      hasSpace3dBspDraws = true;
+    }
+    if (timings.fusedColorTransferPasses !== undefined) {
+      fusedColorTransferPasses += timings.fusedColorTransferPasses;
+      hasFusedColorTransferPasses = true;
+    }
+    if (timings.fusedClearPasses !== undefined) {
+      fusedClearPasses += timings.fusedClearPasses;
+      hasFusedClearPasses = true;
+    }
+    if (timings.directSurfaceHandoffs !== undefined) {
+      directSurfaceHandoffs += timings.directSurfaceHandoffs;
+      hasDirectSurfaceHandoffs = true;
+    }
+    if (timings.builtinEvaluatorCalls !== undefined) {
+      builtinEvaluatorCalls += timings.builtinEvaluatorCalls;
+      hasBuiltinEvaluatorCalls = true;
+    }
   }
   const denom = Math.max(1, totalFrames);
   return {
     decodeMs: Number((decodeWeighted / denom).toFixed(2)),
     renderMs: Number((renderWeighted / denom).toFixed(2)),
     encodeMs: Number((encodeWeighted / denom).toFixed(2)),
-    tierCFrames,
     staticReuseFrames,
     ...(hasResets ? { decoderResets } : {}),
     ...(decoderMode === undefined ? {} : { decoderMode }),
     ...(hasPeak ? { peakSurfaces } : {}),
-    ...(tierCSpawns > 0 ? { tierCSpawns } : {}),
-    ...(hasHtmlRast ? { htmlLeafRasterizations } : {}),
+    ...(hasLeafRast ? { leafRasterizations } : {}),
     ...(hasFloat16 ? { float16Surfaces } : {}),
     ...(hasCanvasInputReadbacks ? { canvasInputCpuReadbacks } : {}),
     ...(hasPeakWebGl ? { peakWebGlCanvasContexts } : {}),
+    ...(hasTemporalFastDraws ? { temporalShutterFastDraws } : {}),
+    ...(hasTemporalBypassed ? { temporalShutterBypassed } : {}),
+    ...(hasTemporalInvariantHits ? { temporalInvariantHits } : {}),
+    ...(hasSpace3dFastDraws ? { space3dFastDraws } : {}),
+    ...(hasSpace3dBspDraws ? { space3dBspDraws } : {}),
+    ...(hasFusedColorTransferPasses ? { fusedColorTransferPasses } : {}),
+    ...(hasFusedClearPasses ? { fusedClearPasses } : {}),
+    ...(hasDirectSurfaceHandoffs ? { directSurfaceHandoffs } : {}),
+    ...(hasBuiltinEvaluatorCalls ? { builtinEvaluatorCalls } : {}),
     ...(extras.cachedSegmentFrames !== undefined && extras.cachedSegmentFrames > 0
       ? { cachedSegmentFrames: extras.cachedSegmentFrames } : {}),
     ...(extras.subtreeCacheHits !== undefined && extras.subtreeCacheHits > 0
@@ -393,7 +406,6 @@ async function runEncodedH264ExportChunk(input: {
   const keepRawH264 = input.rawH264Destination !== undefined;
   const h264Path = input.rawH264Destination ?? join(input.staged.directory, `export-${token}.h264`);
   const stream = input.staged.registerExportStream(token, { kind: "file", path: h264Path }, input.options.onProgress);
-  const tierCSpawnsBefore = input.staged.tierCSpawns?.() ?? 0;
 
   try {
     const summary = await input.worker.exportVisualRange({
@@ -431,18 +443,13 @@ async function runEncodedH264ExportChunk(input: {
     }
 
     const gpuInfo = input.worker.gpuInfo;
-    const tierCSpawns = Math.max(0, (input.staged.tierCSpawns?.() ?? 0) - tierCSpawnsBefore);
-    const timings = summary.timings === undefined
-      ? undefined
-      : {
-          ...summary.timings,
-          ...(tierCSpawns > 0 || summary.timings.tierCFrames > 0 ? { tierCSpawns } : {}),
-        };
+    const timings = summary.timings;
     const detail: HtmlVisualExecutionTelemetry = {
       capture: "webcodecs",
       encoder: "webcodecs",
       ...(summary.codec === undefined ? {} : { codec: summary.codec }),
       hardwareEncoder: summary.hardwareEncoder,
+      ...(summary.latencyMode === undefined ? {} : { latencyMode: summary.latencyMode }),
       ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
       ...(timings === undefined ? {} : { timings }),
       ...(summary.encoderFallback === undefined ? {} : { fallbackReason: summary.encoderFallback }),
@@ -480,7 +487,7 @@ async function runEncodedH264ExportChunk(input: {
 /**
  * Stage 4 Sink B (`raw-rgba`): GPU straight-alpha pack pass -> double-buffered WebGPU staging readback ->
  * streaming raw RGBA frames (with zero-body static repeats) piped directly into FFmpeg `rawvideo`.
- * Shared identically by ProRes 4444, VP9 Alpha, heavy subtree caching, and FFmpeg H.264 fallback.
+ * Shared identically by ProRes 4444, VP9 Alpha, HEVC, GIF/WebP, and FFmpeg H.264 fallback.
  */
 export async function runRawRgbaExportChunk(input: {
   readonly worker: HtmlFrameCaptureWorker;
@@ -544,6 +551,7 @@ export async function runRawRgbaExportChunk(input: {
     "-frames:v", String(frameCount),
     "-an",
     ...encoderArgs.outputArgs,
+    ...(frameCount === 1 && (input.format === "png" || input.format === "jpg") ? ["-update", "1"] : []),
     input.destination,
   ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
 
@@ -561,7 +569,6 @@ export async function runRawRgbaExportChunk(input: {
     { kind: "pipe", writable: ffmpeg.stdin, frameBytes },
     input.options.onProgress,
   );
-  const tierCSpawnsBefore = input.staged.tierCSpawns?.() ?? 0;
 
   try {
     const summary = await input.worker.exportVisualRange({
@@ -584,13 +591,7 @@ export async function runRawRgbaExportChunk(input: {
     }
 
     const gpuInfo: GpuRendererInfo | undefined = input.worker.gpuInfo;
-    const tierCSpawns = Math.max(0, (input.staged.tierCSpawns?.() ?? 0) - tierCSpawnsBefore);
-    const timings = summary.timings === undefined
-      ? undefined
-      : {
-          ...summary.timings,
-          ...(tierCSpawns > 0 || summary.timings.tierCFrames > 0 ? { tierCSpawns } : {}),
-        };
+    const timings = summary.timings;
     const detail: HtmlVisualExecutionTelemetry = {
       capture: "frame-buffer",
       encoder: resolvedEncoder,
@@ -641,6 +642,7 @@ export async function runRawRgbaExportChunk(input: {
 async function applyCachedSubtreeSubstitutions(
   request: HtmlRasterRequest,
   options: LocalHtmlRenderOptions,
+  targetClientId?: string,
 ): Promise<{ readonly request: HtmlRasterRequest; readonly hits: number }> {
   const store = options.segmentStore;
   const scope = options.cache?.scope;
@@ -660,7 +662,9 @@ async function applyCachedSubtreeSubstitutions(
   const replacements = new Map<string, CachedSubtreeReplacement>();
   await Promise.all([...candidateSigs].map(async (sig) => {
     options.signal?.throwIfAborted();
-    const hit = await store.lookupSubtree!(scope, sig);
+    const hit = await store.lookupSubtree!(scope, sig, {
+      ...(targetClientId === undefined ? { requireHostDisk: true } : { targetClientId }),
+    });
     if (hit !== undefined) replacements.set(sig, hit);
   }));
   if (replacements.size === 0) return { request, hits: 0 };
@@ -695,7 +699,7 @@ type DeliveryPlanOutcome =
  * (`encoded-h264` or `raw-rgba`).
  */
 async function executeDeliveryPlan(input: {
-  readonly backend: HtmlCaptureBackend;
+  readonly backend?: PictureWorkerBackend;
   readonly request: HtmlRasterRequest;
   readonly plan: DeliveryExecutionPlan;
   readonly format: HtmlVideoFormat;
@@ -837,6 +841,9 @@ async function executeDeliveryPlan(input: {
 
   // Unified GPU execution: schedule all gpu-sequential-run and gpu-parallel-chunk segments
   // over one work-stealing lane pool reusing the warm worker + isolated BrowserContext siblings.
+  if (backend === undefined) {
+    throw new NoRenderClientError();
+  }
   type GpuTask = {
     readonly taskId: number;
     readonly segIdx: number;
@@ -868,12 +875,18 @@ async function executeDeliveryPlan(input: {
     (sum, item) => sum + (item.span.endFrameExclusive - item.span.startFrame),
     0,
   );
-  const observedGpuRenderer = options.warmWorker?.gpuInfo?.renderer;
-  const requestedBudget = parallelExportBudget({
-    ...(options.parallelExportWorkers === undefined ? {} : { requested: options.parallelExportWorkers }),
-    ...(observedGpuRenderer === undefined ? {} : { gpuRenderer: observedGpuRenderer }),
-    canvasPixels: request.program.canvas.width * request.program.canvas.height,
-  });
+  const canvasPixels = request.program.canvas.width * request.program.canvas.height;
+  const backendClient = backend.clientProfile();
+  const requestedBudget = options.warmWorker !== undefined
+    ? options.warmWorker.parallelBudget({
+        ...(options.parallelExportWorkers === undefined ? {} : { requested: options.parallelExportWorkers }),
+        canvasPixels,
+      })
+    : parallelExportBudget({
+        ...(options.parallelExportWorkers === undefined ? {} : { requested: options.parallelExportWorkers }),
+        ...(backendClient === undefined ? {} : { client: backendClient }),
+        canvasPixels,
+      });
   // Parallelize whenever the span covers at least 3 closed GOPs so sibling BrowserContext
   // cold-start is amortized and FSS work-stealing has tail slack (or >= 4 frames on explicit override).
   const minParallelFrames = typeof options.parallelExportWorkers === "number" ? 4 : Math.max(3 * gopFrames, 144);
@@ -983,13 +996,16 @@ async function executeDeliveryPlan(input: {
       }
       return frames;
     };
+    const retryQueue: GpuTask[] = [];
     const hasRemainingParallel = (): boolean => {
+      if (retryQueue.length > 0) return true;
       for (let w = 0; w < activeWorkerCount; w += 1) {
         if (laneHead[w]! < laneTail[w]!) return true;
       }
       return false;
     };
     const claimNextParallel = (lane: number): GpuTask | undefined => {
+      if (retryQueue.length > 0) return retryQueue.shift();
       if (laneHead[lane]! < laneTail[lane]!) {
         const idx = laneHead[lane]!;
         laneHead[lane] = idx + 1;
@@ -1056,6 +1072,9 @@ async function executeDeliveryPlan(input: {
       taskOutputs[task.taskId] = { task, res };
     };
 
+    let survivingLanes = activeWorkerCount;
+    let retiredAny = false;
+
     const runLane = async (
       lane: number,
       laneWorker: HtmlFrameCaptureWorker,
@@ -1070,7 +1089,23 @@ async function executeDeliveryPlan(input: {
         signal.throwIfAborted();
         const task = claimNextParallel(lane);
         if (task === undefined) break;
-        await executeGpuTask(task, laneWorker, laneStage);
+        try {
+          await executeGpuTask(task, laneWorker, laneStage);
+        } catch (error) {
+          const isTransportCrash = error instanceof Error
+            && (error.message.includes("DevTools connection closed") || error.message.includes("Remote render client disconnected"));
+          if (lane === 0 || signal.aborted || isTransportCrash) {
+            throw error;
+          }
+          // Gracefully retire auxiliary lane (e.g. hardware encoder session ceiling exceeded):
+          // return its unfinished task to the shared deque for surviving lanes to finish cleanly,
+          // and rethrow so the enclosing warm slot resets cleanly and records the retirement once.
+          perTaskCompleted[task.taskId] = 0;
+          reportProgress();
+          await rm(task.path, { force: true }).catch(() => undefined);
+          retryQueue.push(task);
+          throw error;
+        }
       }
     };
 
@@ -1082,62 +1117,101 @@ async function executeDeliveryPlan(input: {
     const runAcrossWorkers = async (
       primaryWorker: HtmlFrameCaptureWorker,
       primaryStage: StagedHtmlProgram,
+      useWarmPool: boolean,
     ): Promise<void> => {
       if (primaryWorker.gpuInfo !== undefined) options.onGpuObserved?.(primaryWorker.gpuInfo);
-      if (activeWorkerCount === 1) {
+      const softwareGpuDowngrade = activeWorkerCount > 1
+        && primaryWorker.gpuInfo?.hardwareAccelerated === false
+        && typeof options.parallelExportWorkers !== "number";
+      if (activeWorkerCount === 1 || softwareGpuDowngrade) {
+        if (softwareGpuDowngrade) {
+          options.warmWorker?.recordParallelCeiling(1);
+          for (const seqTask of sequentialTasks) {
+            await executeGpuTask(seqTask, primaryWorker, primaryStage);
+          }
+          for (const task of parallelTasks) {
+            await executeGpuTask(task, primaryWorker, primaryStage);
+          }
+          return;
+        }
         await runLane(0, primaryWorker, primaryStage);
         return;
       }
-      if (primaryWorker.openSibling !== undefined) {
-        await primaryStage.syncDocument?.();
-      }
-      // Wait for every lane (including lane 0 primaryWorker unwind and sibling tab close) to settle
-      // before propagating cancellation or failure so the warm worker is never left mid-frame or leaking tabs.
+      // Wait for every lane (including lane 0 primaryWorker unwind and auxiliary pool slots / sibling tabs)
+      // to settle before propagating cancellation or failure so warm workers are never left mid-frame or leaking tabs.
       const settled = await Promise.allSettled(Array.from({ length: activeWorkerCount }, async (_, lane) => {
         if (lane === 0) {
           await runLane(0, primaryWorker, primaryStage);
           return;
         }
         if (!hasRemainingParallel()) return;
-        if (primaryWorker.openSibling !== undefined) {
-          const sibling = await primaryWorker.openSibling({
-            url: primaryStage.url,
-            width: request.program.canvas.width,
-            height: request.program.canvas.height,
-            selection: gpuSelections,
-            signal,
-          });
-          try {
-            await runLane(lane, sibling, primaryStage);
-          } finally {
-            await sibling.close().catch(() => undefined);
-          }
-        } else {
-          await staged(request.program, gpuSelections, options, async (files) => {
-            const extraWorker = await backend.createWorker({ ...request, range: plan.range }, files, { ...options, signal });
+        try {
+          if (useWarmPool) {
+            await options.warmWorker!.runOnSlot(lane, request.program, signal, async ({ worker: laneWorker, stage: laneStage }) => {
+              await runLane(lane, laneWorker, laneStage);
+            });
+          } else if (primaryWorker.openSibling !== undefined) {
+            const sibling = await primaryWorker.openSibling({
+              url: primaryStage.url,
+              width: request.program.canvas.width,
+              height: request.program.canvas.height,
+              selection: gpuSelections,
+              signal,
+            });
             try {
-              await runLane(lane, extraWorker, files);
+              await runLane(lane, sibling, primaryStage);
             } finally {
-              await extraWorker.close().catch(() => undefined);
+              await sibling.close().catch(() => undefined);
             }
-          });
+          } else {
+            await staged(request.program, gpuSelections, options, async (files) => {
+              const extraWorker = await backend.createWorker({ ...request, range: plan.range }, files, { ...options, signal });
+              try {
+                await runLane(lane, extraWorker, files);
+              } finally {
+                await extraWorker.close().catch(() => undefined);
+              }
+            });
+          }
+        } catch (error) {
+          const isTransportCrash = error instanceof Error
+            && (error.message.includes("DevTools connection closed") || error.message.includes("Remote render client disconnected"));
+          if (signal.aborted || isTransportCrash) {
+            throw error;
+          }
+          survivingLanes = Math.max(1, survivingLanes - 1);
+          retiredAny = true;
         }
       }));
       const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected");
       if (rejected.length > 0) {
-        const transportCrash = rejected.find(r => r.reason instanceof Error && r.reason.message.includes("DevTools connection closed"));
+        const transportCrash = rejected.find(r =>
+          r.reason instanceof Error
+          && (r.reason.message.includes("DevTools connection closed") || r.reason.message.includes("Remote render client disconnected")),
+        );
         if (transportCrash !== undefined) throw transportCrash.reason;
         if (signal.aborted) signal.throwIfAborted();
         throw rejected[0]!.reason;
       }
+      // Drain any tasks returned by a retired auxiliary lane after lane 0 exited its initial loop.
+      while (hasRemainingParallel()) {
+        signal.throwIfAborted();
+        const task = claimNextParallel(0);
+        if (task === undefined) break;
+        await executeGpuTask(task, primaryWorker, primaryStage);
+      }
+      if (retiredAny && !signal.aborted) {
+        options.warmWorker?.recordParallelCeiling(survivingLanes);
+      }
     };
 
-    const canUseWarmWorker = options.warmWorker !== undefined && backend.id === options.warmWorker.backend.id;
+    const canUseWarmWorker = options.warmWorker !== undefined
+      && (backend === options.warmWorker.backend || backend.id === options.warmWorker.backend.id);
     let webcodecsUnavailableReason: string | undefined;
     if (canUseWarmWorker) {
-      await options.warmWorker!.run(request.program, signal, async ({ worker, stage }) => {
+      await options.warmWorker!.runOnSlot(0, request.program, signal, async ({ worker, stage }) => {
         try {
-          await runAcrossWorkers(worker, stage);
+          await runAcrossWorkers(worker, stage, true);
         } catch (error) {
           if (sink.kind === "encoded-h264" && !signal.aborted && isWebCodecsOnlyError(error)) {
             // Preserve the healthy warm Chromium/WebGPU tab for immediate raw-rgba fallback.
@@ -1151,7 +1225,7 @@ async function executeDeliveryPlan(input: {
       await staged(request.program, gpuSelections, options, async (files) => {
         const primaryWorker = await backend.createWorker({ ...request, range: plan.range }, files, { ...options, signal });
         try {
-          await runAcrossWorkers(primaryWorker, files);
+          await runAcrossWorkers(primaryWorker, files, false);
         } catch (error) {
           if (sink.kind === "encoded-h264" && !signal.aborted && isWebCodecsOnlyError(error)) {
             webcodecsUnavailableReason = error instanceof Error ? error.message : String(error);
@@ -1201,14 +1275,18 @@ async function executeDeliveryPlan(input: {
     const firstOut = outputs[0]!.res;
 
     if (sink.kind === "encoded-h264") {
-      // Enforce strict codec & colorimetry homogeneity before any Annex-B or MP4 lossless splice.
+      // Enforce strict codec, hardware tier, latency mode, and colorimetry homogeneity before any Annex-B or MP4 lossless splice.
       const requiredCodec = plan.expectedCodec ?? firstOut.detail.codec;
+      const requiredHardware = firstOut.detail.hardwareEncoder;
+      const requiredLatencyMode = firstOut.detail.latencyMode;
       const requiredColor = plan.expectedColorimetry !== undefined
         ? colorimetrySignature(plan.expectedColorimetry)
         : colorimetrySignature(firstOut.colorimetry);
       for (const out of outputs) {
         if (
           (requiredCodec !== undefined && out.res.detail.codec !== requiredCodec)
+          || out.res.detail.hardwareEncoder !== requiredHardware
+          || (requiredLatencyMode !== undefined && out.res.detail.latencyMode !== requiredLatencyMode)
           || colorimetrySignature(out.res.colorimetry) !== requiredColor
         ) {
           return { status: "homogeneity-mismatch" };
@@ -1288,6 +1366,7 @@ async function executeDeliveryPlan(input: {
         encoder: "webcodecs",
         ...(requiredCodec === undefined ? {} : { codec: requiredCodec }),
         hardwareEncoder: firstOut.detail.hardwareEncoder,
+        ...(firstOut.detail.latencyMode === undefined ? {} : { latencyMode: firstOut.detail.latencyMode }),
         ...(firstOut.detail.gpuRenderer === undefined ? {} : { gpuRenderer: firstOut.detail.gpuRenderer }),
         ...(firstOut.detail.hardwareGpu === undefined ? {} : { hardwareGpu: firstOut.detail.hardwareGpu }),
         ...(firstOut.detail.fallbackReason === undefined ? {} : { fallbackReason: firstOut.detail.fallbackReason }),
@@ -1369,8 +1448,183 @@ function buildFullGpuPlan(program: HtmlRasterRequest["program"], range: HtmlFram
   };
 }
 
+export type RenderedStillOutput = {
+  readonly path: string;
+  readonly mediaType: string;
+  readonly size: number;
+  readonly width: number;
+  readonly height: number;
+  readonly frame?: number;
+  readonly seconds?: number;
+  readonly page?: number;
+  readonly pages?: number;
+  readonly frames?: readonly HtmlStillFrameMetadata[];
+};
+
+/**
+ * In-Worker PNG/JPEG still-image delivery: renders single/multi-frame discrete stills
+ * or paginated labeled contact sheets directly inside the Dedicated Web Worker via
+ * `OffscreenCanvas.convertToBlob` and writes finished image files over the staged sink.
+ */
+export async function renderHtmlStillDeliveryLocally(input: {
+  readonly backend: PictureWorkerBackend;
+  readonly request: HtmlRasterRequest;
+  readonly format: "png" | "jpg";
+  readonly tempDir: string;
+  readonly stillFrames?: readonly HtmlStillFrameMetadata[];
+  readonly sheet?: HtmlVideoContactSheetSpec;
+  readonly options?: LocalHtmlRenderOptions;
+}): Promise<readonly RenderedStillOutput[]> {
+  const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
+  const totalFrames = range.endFrameExclusive - range.startFrame;
+  if (totalFrames <= 0) throw new Error("Still-image delivery frame range is empty.");
+  const baseOptions: LocalHtmlRenderOptions = { ...input.options };
+  const controller = new AbortController();
+  const signal = baseOptions.signal === undefined
+    ? controller.signal
+    : AbortSignal.any([controller.signal, baseOptions.signal]);
+  signal.throwIfAborted();
+
+  const { request: effectiveRequest, hits: subtreeCacheHits } = await applyCachedSubtreeSubstitutions(
+    input.request,
+    baseOptions,
+  );
+  signal.throwIfAborted();
+
+  const { width, height, background } = effectiveRequest.program.canvas;
+  const ext = extensionForFormat(input.format);
+  const mediaType = mediaTypeForFormat(input.format);
+  const formatEncoder: HtmlVideoEncoder = input.format === "png" ? "png" : "mjpeg";
+  const quality = effectiveRequest.quality === "draft" ? 0.78 : effectiveRequest.quality === "high" ? 0.95 : 0.90;
+  const sheet = input.sheet;
+  const geometry = sheet === undefined
+    ? undefined
+    : computeContactSheetGeometry({
+        columns: sheet.columns,
+        rows: sheet.rows,
+        cellWidth: width,
+        cellHeight: height,
+        labels: sheet.labels !== false,
+      });
+  const perPage = sheet === undefined ? 1 : sheet.columns * sheet.rows;
+  const outputCount = sheet === undefined ? totalFrames : Math.ceil(totalFrames / perPage);
+  const outputWidth = geometry?.sheetWidth ?? width;
+  const outputHeight = geometry?.sheetHeight ?? height;
+
+  const runOnWorker = async (worker: HtmlFrameCaptureWorker, stage: StagedHtmlProgram) => {
+    if (worker.gpuInfo !== undefined) baseOptions.onGpuObserved?.(worker.gpuInfo);
+    const token = randomUUID();
+    const stream = stage.registerStillStream(
+      token,
+      { dir: input.tempDir, ext, singleFile: outputCount === 1 },
+      baseOptions.onProgress,
+    );
+    try {
+      const summary = await worker.exportStills({
+        format: input.format,
+        quality,
+        startFrame: range.startFrame,
+        endFrameExclusive: range.endFrameExclusive,
+        width,
+        height,
+        alpha: effectiveRequest.picture.alpha,
+        ...(background === undefined ? {} : { background }),
+        uploadStillUrl: stream.uploadStillUrl,
+        progressUrl: stream.progressUrl,
+        ...(input.stillFrames === undefined ? {} : { stillFrames: input.stillFrames }),
+        ...(sheet === undefined ? {} : { sheet }),
+      }, signal);
+      await stream.close();
+      signal.throwIfAborted();
+      if (summary.encodedOutputs !== outputCount) {
+        throw new Error(`Still-image Worker produced ${summary.encodedOutputs} of ${outputCount} expected output(s).`);
+      }
+      const gpuInfo = worker.gpuInfo;
+      const timings = summary.timings === undefined
+        ? (subtreeCacheHits > 0 ? mergeExecutionTimings([], { subtreeCacheHits }) : undefined)
+        : {
+            ...summary.timings,
+            ...(subtreeCacheHits > 0 ? { subtreeCacheHits } : {}),
+          };
+      baseOptions.onExecutionDetail?.({
+        capture: "frame-buffer",
+        encoder: formatEncoder,
+        codec: input.format === "png" ? "png" : "mjpeg",
+        hardwareEncoder: false,
+        ...(timings === undefined ? {} : { timings }),
+        ...(gpuInfo === undefined ? {} : {
+          gpuRenderer: gpuInfo.renderer,
+          hardwareGpu: gpuInfo.hardwareAccelerated,
+        }),
+      });
+    } catch (error) {
+      stream.abort();
+      if (signal.aborted) {
+        if (!(error instanceof Error && error.message.includes("DevTools connection closed"))) {
+          signal.throwIfAborted();
+        }
+        throw error;
+      }
+      throw error;
+    }
+  };
+
+  if (input.backend.clientProfile() === undefined) {
+    throw new NoRenderClientError();
+  }
+  const canUseWarmWorker = baseOptions.warmWorker !== undefined
+    && (input.backend === baseOptions.warmWorker.backend || input.backend.id === baseOptions.warmWorker.backend.id);
+  if (canUseWarmWorker) {
+    await baseOptions.warmWorker!.run(effectiveRequest.program, signal, async ({ worker, stage }) => {
+      await runOnWorker(worker, stage);
+    });
+  } else {
+    await staged(effectiveRequest.program, [range], baseOptions, async (files) => {
+      const worker = await input.backend.createWorker({ ...effectiveRequest, range }, files, { ...baseOptions, signal });
+      try {
+        await runOnWorker(worker, files);
+      } finally {
+        await worker.close().catch(() => undefined);
+      }
+    });
+  }
+
+  const outputs: RenderedStillOutput[] = [];
+  for (let i = 0; i < outputCount; i += 1) {
+    const tempPath = outputCount === 1
+      ? join(input.tempDir, `out${ext}`)
+      : join(input.tempDir, `out-${String(i + 1).padStart(6, "0")}${ext}`);
+    const info = await stat(tempPath);
+    if (sheet !== undefined) {
+      const startIdx = i * perPage;
+      const pageFrames = input.stillFrames?.slice(startIdx, Math.min(totalFrames, startIdx + perPage));
+      outputs.push({
+        path: tempPath,
+        mediaType,
+        size: info.size,
+        width: outputWidth,
+        height: outputHeight,
+        page: i + 1,
+        pages: outputCount,
+        ...(pageFrames === undefined ? {} : { frames: pageFrames }),
+      });
+    } else {
+      const meta = input.stillFrames?.[i];
+      outputs.push({
+        path: tempPath,
+        mediaType,
+        size: info.size,
+        width: outputWidth,
+        height: outputHeight,
+        ...(meta === undefined ? {} : { frame: meta.frame, seconds: meta.seconds }),
+      });
+    }
+  }
+  return outputs;
+}
+
 export async function renderHtmlVisualLocally(input: {
-  readonly backend: HtmlCaptureBackend;
+  readonly backend?: PictureWorkerBackend;
   readonly request: HtmlRasterRequest;
   readonly destination: string;
   readonly options?: LocalHtmlRenderOptions;
@@ -1407,7 +1661,7 @@ export async function renderHtmlVisualLocally(input: {
   if (plan.gpuFrames === 0 && (plan.passthroughFrames > 0 || plan.cachedFrames > 0)) {
     try {
       const outcome = await executeDeliveryPlan({
-        backend: input.backend,
+        ...(input.backend === undefined ? {} : { backend: input.backend }),
         request: input.request,
         plan,
         format,
@@ -1425,10 +1679,16 @@ export async function renderHtmlVisualLocally(input: {
     plan = buildFullGpuPlan(input.request.program, range);
   }
 
+  if (input.backend === undefined || input.backend.clientProfile() === undefined) {
+    throw new NoRenderClientError();
+  }
+  const backend = input.backend;
+
   // Stage 3b: Apply straight-alpha heavy subtree cache substitutions before launching GPU work.
   const { request: effectiveRequest, hits: subtreeCacheHits } = await applyCachedSubtreeSubstitutions(
     input.request,
     baseOptions,
+    backend.clientProfile()?.clientId,
   );
   if (subtreeCacheHits > 0 && plan.cachedFrames === 0) {
     // Re-evaluate temporal mode after subtree substitution (e.g. cached sequential canvas -> pure video leaf).
@@ -1440,7 +1700,7 @@ export async function renderHtmlVisualLocally(input: {
   if (preferWebCodecs) {
     try {
       const outcome = await executeDeliveryPlan({
-        backend: input.backend,
+        backend,
         request: effectiveRequest,
         plan,
         format,
@@ -1455,7 +1715,7 @@ export async function renderHtmlVisualLocally(input: {
         await rm(input.destination, { force: true }).catch(() => undefined);
         const fullGpu = buildFullGpuPlan(effectiveRequest.program, range);
         const retry = await executeDeliveryPlan({
-          backend: input.backend,
+          backend,
           request: effectiveRequest,
           plan: fullGpu,
           format,
@@ -1478,6 +1738,12 @@ export async function renderHtmlVisualLocally(input: {
   }
 
   // Stage 4 Sink B (`raw-rgba`): all non-H.264 formats (HEVC, ProRes 422 HQ / 4444, VP9, GIF, WebP, PNG, JPG) + H.264 fallback.
+  if (backend.locality === "remote") {
+    const detail = format === "mp4" && webcodecsFallbackReason !== undefined
+      ? `REMOTE_RAW_RGBA_DISALLOWED: Remote browser WebCodecs H.264 encoding failed (${webcodecsFallbackReason}); raw-rgba fallback over network is disabled.`
+      : `REMOTE_RAW_RGBA_DISALLOWED: Delivery format "${format}"${alpha === "straight" ? " (straight alpha)" : ""} requires uncompressed raw-rgba streaming, which is disabled on remote render clients. Use opaque "mp4", "png", "jpg", contact sheets, pure audio, or Smart Render passthrough.`;
+    throw new RemoteRawRgbaDisallowedError(detail);
+  }
   const rawPlan = plan.cachedFrames > 0 ? buildFullGpuPlan(effectiveRequest.program, range) : plan;
   const ffmpegPath = baseOptions.ffmpegPath ?? "ffmpeg";
   if (format !== "mp4") {
@@ -1488,7 +1754,7 @@ export async function renderHtmlVisualLocally(input: {
       }
       try {
         const outcome = await executeDeliveryPlan({
-          backend: input.backend,
+          backend,
           request: effectiveRequest,
           plan: rawPlan,
           format,
@@ -1512,7 +1778,7 @@ export async function renderHtmlVisualLocally(input: {
         const reason = error instanceof Error ? error.message : String(error);
         await rm(input.destination, { force: true }).catch(() => undefined);
         const retry = await executeDeliveryPlan({
-          backend: input.backend,
+          backend,
           request: effectiveRequest,
           plan: rawPlan,
           format,
@@ -1547,7 +1813,7 @@ export async function renderHtmlVisualLocally(input: {
               ? "png"
               : "mjpeg";
     const outcome = await executeDeliveryPlan({
-      backend: input.backend,
+      backend,
       request: effectiveRequest,
       plan: rawPlan,
       format,
@@ -1571,7 +1837,7 @@ export async function renderHtmlVisualLocally(input: {
     : await probeLocalVideoEncoder(ffmpegPath);
   try {
     const outcome = await executeDeliveryPlan({
-      backend: input.backend,
+      backend,
       request: effectiveRequest,
       plan: rawPlan,
       format: "mp4",
@@ -1596,7 +1862,7 @@ export async function renderHtmlVisualLocally(input: {
     const combinedReason = [webcodecsFallbackReason, `${probed.encoder} failed, fell back to libx264: ${reason}`]
       .filter(Boolean).join(" | ");
     const retry = await executeDeliveryPlan({
-      backend: input.backend,
+      backend,
       request: effectiveRequest,
       plan: rawPlan,
       format: "mp4",
@@ -1618,7 +1884,7 @@ export async function renderHtmlVisualLocally(input: {
 }
 
 export async function captureHtmlFrameLocally(input: {
-  readonly backend: HtmlCaptureBackend;
+  readonly backend: PictureWorkerBackend;
   readonly request: HtmlFrameRequest;
   readonly options?: LocalHtmlRenderOptions;
 }): Promise<Uint8Array> {
@@ -1627,83 +1893,8 @@ export async function captureHtmlFrameLocally(input: {
   return frame!;
 }
 
-/** Reusable isolated measurement page, with serialized requests and explicit ownership. */
-export function openHtmlPictureMeasurementsLocally(backend: HtmlCaptureBackend) {
-  const lifetime = new AbortController(), cache = new PreviewSourceCache(0);
-  let files: Awaited<ReturnType<typeof openLiveStage>> | undefined;
-  let worker: HtmlFrameCaptureWorker | undefined;
-  let state: import("@hypit/picture-program").HtmlProgramState | undefined;
-  let revision = 0;
-  let pending = Promise.resolve();
-  const reset = async () => {
-    const previousWorker = worker, previousFiles = files;
-    worker = undefined; files = undefined; state = undefined; revision = 0;
-    try { await previousWorker?.close(); } finally { await previousFiles?.close(); }
-  };
-  const measure = async (pictures: readonly HtmlVisual[], signal?: AbortSignal): Promise<readonly { width: number; height: number }[]> => {
-    signal?.throwIfAborted(); lifetime.signal.throwIfAborted();
-    if (pictures.length === 0) return [];
-    const spans = [{ startFrame: 0, endFrameExclusive: 1 }];
-    const children: HtmlPictureElement[] = pictures.map(({ setup: _setup, ...program }, index) => ({
-      id: `measure-${index}`, kind: "program", spans, program, style: [
-        { name: "display", value: "flow-root" }, { name: "width", value: "max-content" },
-        { name: "height", value: "max-content" }, { name: "min-width", value: "1px" }, { name: "min-height", value: "1px" },
-      ],
-    }));
-    const program = compileHtmlPictureProgram({ id: "picture-measurement", frameCount: 1, frameRate: { numerator: 1, denominator: 1 },
-      canvas: { width: 256, height: 256, background: "transparent" },
-      root: { id: "measure-root", kind: "box", spans, style: [], children } });
-    const elements = children.map(child => child.id);
-    try {
-      if (worker === undefined) {
-        files = await openLiveStage(program, { signal: lifetime.signal }, cache);
-        worker = await backend.createWorker({ program, frames: [0], picture: { alpha: "straight" } }, files, { signal: lifetime.signal });
-        state = files.state;
-      } else {
-        const next = await files!.update(program);
-        await worker.update(diffHtmlProgramState(state!, next.state, revision, revision + 1));
-        revision++; state = next.state;
-      }
-      if (worker.measure === undefined) throw new Error(`HTML backend ${backend.id} cannot measure pictures.`);
-      const extents = await worker.measure(elements);
-      signal?.throwIfAborted();
-      if (!Array.isArray(extents) || extents.length !== elements.length || !extents.every(value =>
-        value !== null && typeof value === "object" && [value.width, value.height].every(size => Number.isFinite(size) && size > 0))) {
-        throw new Error("HTML backend returned invalid picture dimensions.");
-      }
-      return extents;
-    } catch (error) { await reset(); throw error; }
-  };
-  return {
-    measure(pictures: readonly HtmlVisual[], signal?: AbortSignal) {
-      const result = pending.then(() => measure(pictures, signal));
-      pending = result.then(() => {}, () => {});
-      return result;
-    },
-    async close() { lifetime.abort(); await pending; try { await reset(); } finally { cache.close(); } },
-  };
-}
-
-export async function measureHtmlPicturesLocally(backend: HtmlCaptureBackend, pictures: readonly HtmlVisual[], signal?: AbortSignal) {
-  const session = openHtmlPictureMeasurementsLocally(backend);
-  try { return await session.measure(pictures, signal); } finally { await session.close(); }
-}
-
-export function htmlPictureMeasurementScript(elements: readonly string[]): string {
-  return `(async () => {
-    await window.__hypitFrameProgram.prepare([{startFrame:0,endFrameExclusive:1}]);
-    const byId = new Map(Array.from(document.querySelectorAll('[data-hypit-element-id]'), element => [element.dataset.hypitElementId, element]));
-    return ${JSON.stringify(elements)}.map(id => {
-      const element = byId.get(id);
-      if (!element) throw new Error('Cannot measure HTML picture ' + id);
-      const { width, height } = element.getBoundingClientRect();
-      return { width, height };
-    });
-  })()`;
-}
-
 export async function captureHtmlFramesLocally(input: {
-  readonly backend: HtmlCaptureBackend;
+  readonly backend: PictureWorkerBackend;
   readonly request: HtmlFrameRequest;
   readonly options?: LocalHtmlRenderOptions;
 }): Promise<readonly Uint8Array[]> {
@@ -1713,6 +1904,7 @@ export async function captureHtmlFramesLocally(input: {
     throw new Error("HTML capture requires frames inside the Programme.");
   }
   options.signal?.throwIfAborted();
+  if (backend.clientProfile() === undefined) throw new NoRenderClientError();
   const selection = request.frames.map(frame => ({ startFrame: frame, endFrameExclusive: frame + 1 }));
   return await staged(request.program, selection, options, async (files) => {
     options.signal?.throwIfAborted();
@@ -1733,11 +1925,12 @@ export async function captureHtmlFramesLocally(input: {
 
 /** Keep a prepared HTML page open for repeated, serialized frame reads. */
 export async function openHtmlFrameCaptureLocally(input: {
-  readonly backend: HtmlCaptureBackend;
+  readonly backend: PictureWorkerBackend;
   readonly request: Pick<HtmlRasterRequest, "program" | "picture">;
   readonly options?: LocalHtmlRenderOptions;
 }) {
   const { backend, request, options = {} } = input;
+  if (backend.clientProfile() === undefined) throw new NoRenderClientError();
   const lifetime = new AbortController();
   const signal = options.signal === undefined ? lifetime.signal : AbortSignal.any([options.signal, lifetime.signal]);
   const files = await openStaged(request.program, [{ startFrame: 0, endFrameExclusive: request.program.frameCount }],
@@ -1790,7 +1983,7 @@ export async function openHtmlFrameCaptureLocally(input: {
 }
 
 export async function renderHtmlFramesLocally(input: {
-  readonly backend: HtmlCaptureBackend;
+  readonly backend: PictureWorkerBackend;
   readonly request: HtmlFrameRequest;
   readonly destination: string;
   readonly options?: LocalHtmlRenderOptions;

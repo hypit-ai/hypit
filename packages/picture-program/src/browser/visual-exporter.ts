@@ -1,71 +1,32 @@
+import { computeContactSheetGeometry, ContactSheetPageBuffer } from "../contact-sheet.js";
+import { Mp4Muxer } from "../mp4-muxer.js";
 import type { PictureOutputColorimetry } from "../types.js";
+import type {
+  PictureWorkerExportRequest,
+  PictureWorkerExportResult,
+  PictureWorkerStillExportRequest,
+  PictureWorkerStillExportResult,
+  PictureWorkerTimings,
+} from "../worker-protocol.js";
+import { writeOpfsFile } from "./opfs-cache.js";
 
 export type BrowserVisualExportSink = "encoded-h264" | "raw-rgba";
-
-export type BrowserVisualExportRequest =
-  | {
-      readonly sink: "encoded-h264";
-      readonly startFrame: number;
-      readonly endFrameExclusive: number;
-      readonly width: number;
-      readonly height: number;
-      readonly fps: number;
-      readonly bitrate: number;
-      readonly gopFrames: number;
-      readonly uploadChunkUrl: string;
-      readonly progressUrl?: string;
-    }
-  | {
-      readonly sink: "raw-rgba";
-      readonly startFrame: number;
-      readonly endFrameExclusive: number;
-      readonly width: number;
-      readonly height: number;
-      readonly fps: number;
-      readonly alpha: "opaque" | "straight";
-      readonly background?: string;
-      readonly uploadChunkUrl: string;
-      readonly progressUrl?: string;
-    };
-
-export type BrowserVisualExportTimings = {
-  readonly decodeMs: number;
-  readonly renderMs: number;
-  readonly encodeMs: number;
-  readonly tierCFrames: number;
-  readonly staticReuseFrames: number;
-  readonly decoderResets?: number;
-  readonly decoderMode?: "hw" | "sw" | "mixed" | "none";
-  readonly peakSurfaces?: number;
-  readonly tierCSpawns?: number;
-  readonly htmlLeafRasterizations?: number;
-  readonly float16Surfaces?: number;
-  readonly canvasInputCpuReadbacks?: number;
-  readonly peakWebGlCanvasContexts?: number;
-};
-
-export type BrowserVisualExportResult = {
-  readonly sink: BrowserVisualExportSink;
-  readonly encodedFrames: number;
-  readonly codec?: string;
-  readonly hardwareEncoder: boolean;
-  readonly bytesWritten: number;
-  readonly timings: BrowserVisualExportTimings;
-  readonly colorimetry?: PictureOutputColorimetry;
-  readonly encoderFallback?: string;
-};
+export type BrowserVisualExportRequest = PictureWorkerExportRequest;
+export type BrowserVisualExportTimings = PictureWorkerTimings;
+export type BrowserVisualExportResult = PictureWorkerExportResult;
+export type BrowserStillExportRequest = PictureWorkerStillExportRequest;
+export type BrowserStillExportResult = PictureWorkerStillExportResult;
 
 export type BrowserCanvasRenderResult = {
-  readonly canvas: HTMLCanvasElement;
+  readonly canvas: OffscreenCanvas;
+  readonly isReadback2d?: boolean;
   readonly decodeMs: number;
   readonly renderMs: number;
-  readonly tierCUsed: boolean;
 };
 
 export type BrowserPackRenderResult = {
   readonly decodeMs: number;
   readonly renderMs: number;
-  readonly tierCUsed: boolean;
 };
 
 export type BrowserVisualExportDeps = {
@@ -73,6 +34,7 @@ export type BrowserVisualExportDeps = {
     frame: number,
     signal: AbortSignal,
     nextPrefetchFrame?: number,
+    packedAlpha?: "vertical-stack",
   ) => Promise<BrowserCanvasRenderResult>;
   readonly renderFrameToPackSlot: (
     frame: number,
@@ -99,20 +61,28 @@ export type BrowserVisualExportDeps = {
   };
   readonly resetRenderStats?: () => void;
   readonly getRenderStats?: () => {
-    readonly htmlLeafRasterizations: number;
+    readonly leafRasterizations: number;
     readonly float16Surfaces?: number;
     readonly canvasInputCpuReadbacks?: number;
     readonly peakWebGlCanvasContexts?: number;
+    readonly temporalShutterFastDraws?: number;
+    readonly temporalShutterBypassed?: number;
+    readonly temporalInvariantHits?: number;
+    readonly space3dFastDraws?: number;
+    readonly space3dBspDraws?: number;
+    readonly fusedColorTransferPasses?: number;
+    readonly fusedClearPasses?: number;
+    readonly directSurfaceHandoffs?: number;
+    readonly builtinEvaluatorCalls?: number;
   };
 };
 
 /**
- * Self-contained browser visual export driver supporting two orthogonal output sinks over the
+ * Browser visual export driver supporting two orthogonal output sinks over the
  * unified frame preparation, 1-frame decode prefetch, and static-frame reuse loop:
  * - `encoded-h264`: zero-copy `new VideoFrame(canvas)` -> WebCodecs VideoEncoder Annex-B stream
  * - `raw-rgba`: GPU unpremultiply pack pass -> double-buffered WebGPU staging readback ->
  *   streaming raw RGBA frames (with zero-body static-frame repeat signals) straight to FFmpeg.
- * Must remain free of outer module-level runtime captures so it can be embedded directly in programme documents.
  */
 export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
   const MAX_ENCODE_QUEUE = 6;
@@ -130,7 +100,9 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
   type EncoderCandidate = {
     readonly config: VideoEncoderConfig;
     readonly hardware: boolean;
+    readonly strategyKey: string;
     readonly label: string;
+    readonly quantizer?: number;
   };
 
   function buildTimings(
@@ -138,16 +110,15 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     totalDecodeMs: number,
     totalRenderMs: number,
     totalEncodeMs: number,
-    tierCFrames: number,
     staticReuseFrames: number,
   ): BrowserVisualExportTimings {
     const decodeStats = deps.getDecodeStats?.();
     const renderStats = deps.getRenderStats?.();
+    const denom = Math.max(1, totalFrames);
     return {
-      decodeMs: Number((totalDecodeMs / totalFrames).toFixed(2)),
-      renderMs: Number((totalRenderMs / totalFrames).toFixed(2)),
-      encodeMs: Number((totalEncodeMs / totalFrames).toFixed(2)),
-      tierCFrames,
+      decodeMs: Number((totalDecodeMs / denom).toFixed(2)),
+      renderMs: Number((totalRenderMs / denom).toFixed(2)),
+      encodeMs: Number((totalEncodeMs / denom).toFixed(2)),
       staticReuseFrames,
       ...(decodeStats === undefined ? {} : {
         decoderResets: decodeStats.decoderResets,
@@ -155,10 +126,19 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         peakSurfaces: decodeStats.peakInFlightSurfaces,
       }),
       ...(renderStats === undefined ? {} : {
-        htmlLeafRasterizations: renderStats.htmlLeafRasterizations,
+        leafRasterizations: renderStats.leafRasterizations,
         ...(renderStats.float16Surfaces === undefined ? {} : { float16Surfaces: renderStats.float16Surfaces }),
         ...(renderStats.canvasInputCpuReadbacks === undefined ? {} : { canvasInputCpuReadbacks: renderStats.canvasInputCpuReadbacks }),
         ...(renderStats.peakWebGlCanvasContexts === undefined ? {} : { peakWebGlCanvasContexts: renderStats.peakWebGlCanvasContexts }),
+        ...(renderStats.temporalShutterFastDraws === undefined ? {} : { temporalShutterFastDraws: renderStats.temporalShutterFastDraws }),
+        ...(renderStats.temporalShutterBypassed === undefined ? {} : { temporalShutterBypassed: renderStats.temporalShutterBypassed }),
+        ...(renderStats.temporalInvariantHits === undefined ? {} : { temporalInvariantHits: renderStats.temporalInvariantHits }),
+        ...(renderStats.space3dFastDraws === undefined ? {} : { space3dFastDraws: renderStats.space3dFastDraws }),
+        ...(renderStats.space3dBspDraws === undefined ? {} : { space3dBspDraws: renderStats.space3dBspDraws }),
+        ...(renderStats.fusedColorTransferPasses === undefined ? {} : { fusedColorTransferPasses: renderStats.fusedColorTransferPasses }),
+        ...(renderStats.fusedClearPasses === undefined ? {} : { fusedClearPasses: renderStats.fusedClearPasses }),
+        ...(renderStats.directSurfaceHandoffs === undefined ? {} : { directSurfaceHandoffs: renderStats.directSurfaceHandoffs }),
+        ...(renderStats.builtinEvaluatorCalls === undefined ? {} : { builtinEvaluatorCalls: renderStats.builtinEvaluatorCalls }),
       }),
     };
   }
@@ -178,13 +158,44 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     };
   }
 
-  async function collectEncoderCandidates(input: EncodedH264Request): Promise<EncoderCandidate[]> {
+  // Strategy-scoped circuit breaker (`"${tier}:cqp"` / `"${tier}:vbr"`) so a runtime CQP failure on a
+  // Windows driver falls back cleanly to `"hw:vbr"` without poisoning the entire hardware quality tier.
+  const rejectedStrategies = new Set<string>();
+
+  function encodeDims(input: EncodedH264Request): { readonly width: number; readonly height: number } {
+    return {
+      width: input.width,
+      height: input.packedAlpha === "vertical-stack" ? input.height * 2 : input.height,
+    };
+  }
+
+  function computeQuantizer(bitrate: number, width: number, height: number, fps: number): number {
+    const pixelsPerSecond = Math.max(1, width * height * Math.max(1, fps));
+    const bpp = Math.max(0.01, bitrate / pixelsPerSecond);
+    // H.264 ~6-QP-per-bitrate-doubling law anchored at standard tier (0.2251 bpp -> QP 20):
+    // draft (6 Mbps @ 1080p30) -> QP 27, standard (14 Mbps @ 1080p30) -> QP 20, high (26 Mbps @ 1080p30) -> QP 15.
+    return Math.max(12, Math.min(34, Math.round(20 - 6 * Math.log2(bpp / 0.2251))));
+  }
+
+  function isWindowsExecutionClient(): boolean {
+    if (typeof navigator === "undefined") return false;
+    const ua = typeof navigator.userAgent === "string" ? navigator.userAgent : "";
+    const plat = typeof navigator.platform === "string" ? navigator.platform : "";
+    return /\bWindows\b/i.test(ua) || /^Win/i.test(plat);
+  }
+
+  async function collectEncoderCandidates(
+    input: EncodedH264Request,
+    signal?: AbortSignal,
+  ): Promise<EncoderCandidate[]> {
+    signal?.throwIfAborted();
     if (typeof VideoEncoder !== "function" || typeof VideoFrame !== "function") return [];
+    const { width: encWidth, height: encHeight } = encodeDims(input);
     // H.264 4:2:0 requires even dimensions.
-    if (input.width < 2 || input.height < 2 || (input.width & 1) !== 0 || (input.height & 1) !== 0) {
+    if (encWidth < 2 || encHeight < 2 || (encWidth & 1) !== 0 || (encHeight & 1) !== 0) {
       return [];
     }
-    const pixels = input.width * input.height;
+    const pixels = encWidth * encHeight;
     // Main profile first for broader Windows MediaFoundation / Intel QSV / AMD AMF reliability,
     // followed by High and Constrained Baseline profiles.
     const codecCandidates = pixels <= 1920 * 1080
@@ -193,6 +204,9 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         : ["avc1.4d402a", "avc1.64002a", "avc1.42e02a", "avc1.640032", "avc1.640034"])
       : ["avc1.4d4033", "avc1.640033", "avc1.640034", "avc1.42e033"];
 
+    const preferWindowsHwCqp = isWindowsExecutionClient();
+    const targetQuantizer = computeQuantizer(input.bitrate, encWidth, encHeight, input.fps);
+
     const accelOrder: readonly { readonly accel: HardwareAcceleration; readonly hardware: boolean; readonly tag: string }[] = [
       { accel: "prefer-hardware", hardware: true, tag: "hw" },
       { accel: "prefer-software", hardware: false, tag: "sw" },
@@ -200,28 +214,112 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     ];
     const supported: EncoderCandidate[] = [];
     for (const tier of accelOrder) {
+      let tierQualityCount = 0;
+      let tierRealtimeFallback: EncoderCandidate | undefined;
+      const cqpStrategyKey = `${tier.tag}:cqp`;
+      const vbrStrategyKey = `${tier.tag}:vbr`;
+      const realtimeStrategyKey = `${tier.tag}:realtime`;
+      const allowCqp = tier.hardware && preferWindowsHwCqp && !rejectedStrategies.has(cqpStrategyKey);
+      const allowVbr = !rejectedStrategies.has(vbrStrategyKey);
+      const allowAnyQuality = allowCqp || allowVbr;
       for (const codec of codecCandidates) {
-        const candidate: VideoEncoderConfig = {
-          codec,
-          width: input.width,
-          height: input.height,
-          bitrate: input.bitrate,
-          framerate: input.fps,
-          latencyMode: "realtime",
-          hardwareAcceleration: tier.accel,
-          avc: { format: "annexb" },
-        };
-        try {
-          const check = await VideoEncoder.isConfigSupported(candidate);
-          if (check.supported) {
-            supported.push({ config: candidate, hardware: tier.hardware, label: `${tier.tag}:${codec}` });
-            // Keep at most 2 hardware codecs + 1 software + 1 auto to bound retry time.
-            if (!tier.hardware) break;
-            if (supported.filter(item => item.hardware).length >= 2) break;
+        signal?.throwIfAborted();
+        let qualityAccepted = false;
+        // On Windows MediaFoundation (Intel QSV / Xe-LPG, etc.), bitrate-controlled VBR/CBR modes
+        // initialize every GOP at QP ~40 with a -1/frame ramp and clamp min QP, starving short
+        // prerender segments and exports to ~3-4 Mbps regardless of target bitrate. Hardware CQP
+        // (`bitrateMode: "quantizer"`) bypasses the broken MFT rate controller with exact per-frame QP.
+        if (allowCqp) {
+          const quantizerConfig: VideoEncoderConfig = {
+            codec,
+            width: encWidth,
+            height: encHeight,
+            bitrateMode: "quantizer",
+            framerate: input.fps,
+            latencyMode: "quality",
+            hardwareAcceleration: tier.accel,
+            avc: { format: "annexb" },
+          };
+          try {
+            const check = await VideoEncoder.isConfigSupported(quantizerConfig);
+            if (check.supported) {
+              supported.push({
+                config: quantizerConfig,
+                hardware: true,
+                strategyKey: cqpStrategyKey,
+                label: `${tier.tag}:${codec}:cqp${targetQuantizer}`,
+                quantizer: targetQuantizer,
+              });
+              qualityAccepted = true;
+            }
+          } catch {
+            // Fall through to VBR quality candidate.
           }
-        } catch {
-          // Try next codec candidate.
         }
+        if (allowVbr) {
+          // Prefer offline VBR quality mode over WebRTC-style realtime rate control, which uses a
+          // tight sliding VBV window that can starve frames (QP=51) after high-entropy/grain bursts.
+          const qualityConfig: VideoEncoderConfig = {
+            codec,
+            width: encWidth,
+            height: encHeight,
+            bitrate: input.bitrate,
+            bitrateMode: "variable",
+            framerate: input.fps,
+            latencyMode: "quality",
+            hardwareAcceleration: tier.accel,
+            avc: { format: "annexb" },
+          };
+          try {
+            const check = await VideoEncoder.isConfigSupported(qualityConfig);
+            if (check.supported) {
+              supported.push({
+                config: qualityConfig,
+                hardware: tier.hardware,
+                strategyKey: vbrStrategyKey,
+                label: `${tier.tag}:${codec}:quality`,
+              });
+              qualityAccepted = true;
+            }
+          } catch {
+            // Try realtime fallback / next codec candidate.
+          }
+        }
+        if (qualityAccepted) {
+          tierQualityCount += 1;
+        }
+        // Keep one realtime fallback per tier so drivers that reject quality mode or emit reordered
+        // B-frames under quality mode can fall back cleanly within the same acceleration tier.
+        if (tierRealtimeFallback === undefined) {
+          const realtimeConfig: VideoEncoderConfig = {
+            codec,
+            width: encWidth,
+            height: encHeight,
+            bitrate: input.bitrate,
+            framerate: input.fps,
+            latencyMode: "realtime",
+            hardwareAcceleration: tier.accel,
+            avc: { format: "annexb" },
+          };
+          try {
+            const check = await VideoEncoder.isConfigSupported(realtimeConfig);
+            if (check.supported) {
+              tierRealtimeFallback = {
+                config: realtimeConfig,
+                hardware: tier.hardware,
+                strategyKey: realtimeStrategyKey,
+                label: `${tier.tag}:${codec}:realtime`,
+              };
+            }
+          } catch {
+            // Try next codec candidate.
+          }
+        }
+        if (!tier.hardware && (tierQualityCount >= 1 || (!qualityAccepted && tierRealtimeFallback !== undefined))) break;
+        if (tier.hardware && (allowAnyQuality ? tierQualityCount >= 2 : tierRealtimeFallback !== undefined)) break;
+      }
+      if (tierRealtimeFallback !== undefined) {
+        supported.push(tierRealtimeFallback);
       }
     }
     return supported;
@@ -236,10 +334,17 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     const totalFrames = input.endFrameExclusive - input.startFrame;
     const timestampAt = (ordinal: number): number => Math.round((ordinal * 1e6) / input.fps);
     const gop = Math.max(1, Math.round(input.gopFrames));
+    const localMp4Mode = input.opfsKey !== undefined || input.returnInlineMp4 === true;
+    const { width: encWidth, height: encHeight } = encodeDims(input);
 
-    if (resetStream) {
-      const sep = input.uploadChunkUrl.includes("?") ? "&" : "?";
-      const resetRes = await fetch(`${input.uploadChunkUrl}${sep}reset=1`, {
+    if (!localMp4Mode && (input.uploadChunkUrl === undefined || input.uploadChunkUrl.length === 0)) {
+      throw new Error("encoded-h264 export requires uploadChunkUrl, opfsKey, or returnInlineMp4.");
+    }
+
+    if (resetStream && !localMp4Mode) {
+      const uploadUrl = input.uploadChunkUrl!;
+      const sep = uploadUrl.includes("?") ? "&" : "?";
+      const resetRes = await fetch(`${uploadUrl}${sep}reset=1`, {
         method: "POST",
         headers: { "content-type": "application/octet-stream" },
         body: new Uint8Array(0),
@@ -261,11 +366,13 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       waiters.clear();
     };
 
+    const collectedLocalFrames: { readonly data: Uint8Array; readonly isKey: boolean }[] = [];
     let pendingParts: Uint8Array[] = [];
     let pendingBytes = 0;
     let pendingFrames = 0;
 
     const scheduleUpload = (force = false): void => {
+      if (localMp4Mode) return;
       if (pendingParts.length === 0) return;
       if (!force && pendingBytes < CHUNK_BATCH_BYTES && pendingFrames < CHUNK_BATCH_FRAMES) return;
       const parts = pendingParts;
@@ -286,7 +393,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       uploadChain = uploadChain.then(async () => {
         if (failure !== null) return;
         signal.throwIfAborted();
-        const res = await fetch(input.uploadChunkUrl, {
+        const res = await fetch(input.uploadChunkUrl!, {
           method: "POST",
           headers: { "content-type": "application/octet-stream" },
           body: merged as unknown as BodyInit,
@@ -339,10 +446,14 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         encodedCount += 1;
         const buf = new Uint8Array(chunk.byteLength);
         chunk.copyTo(buf);
-        pendingParts.push(buf);
-        pendingBytes += buf.byteLength;
-        pendingFrames += 1;
-        scheduleUpload(false);
+        if (localMp4Mode) {
+          collectedLocalFrames.push({ data: buf, isKey: chunk.type === "key" });
+        } else {
+          pendingParts.push(buf);
+          pendingBytes += buf.byteLength;
+          pendingFrames += 1;
+          scheduleUpload(false);
+        }
         notify();
       },
       error(err) {
@@ -364,13 +475,14 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     };
     signal.addEventListener("abort", abortListener, { once: true });
 
+    const isRealtimeMode = selected.config.latencyMode === "realtime";
     const waitBackpressure = async (): Promise<void> => {
-      // Gate pipeline concurrency until the hardware/software encoder produces its first chunk.
-      // This prevents one-time OS media-service cold-start (VideoToolbox / MediaFoundation session
-      // creation) from overlapping with VideoDecoder requests on the same GPU media thread, and
-      // lets broken hardware encoders fail fast on frame 0 without wasting decoded frames.
+      // Under realtime latency mode, gate cold-start concurrency until frame 0 emits its first
+      // chunk so OS media-service creation does not contend with VideoDecoder and broken drivers
+      // fail fast. Quality mode encoders may buffer lookahead frames before emitting chunk 0, so
+      // allow up to MAX_ENCODE_QUEUE frames in flight to avoid deadlocking on lookahead.
       while (failure === null && !signal.aborted
-        && (encoder.encodeQueueSize >= (encodedCount === 0 ? 1 : MAX_ENCODE_QUEUE)
+        && (encoder.encodeQueueSize >= (isRealtimeMode && encodedCount === 0 ? 1 : MAX_ENCODE_QUEUE)
           || inFlightUploadBytes >= MAX_INFLIGHT_H264_BYTES)) {
         await new Promise<void>((resolve) => waiters.add(resolve));
       }
@@ -384,16 +496,16 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     let cachedStaticFrame: VideoFrame | null = null;
     let i420Scratch: Uint8Array | null = null;
     const createVideoFrameFromCanvas = (
-      canvas: HTMLCanvasElement,
+      canvas: OffscreenCanvas,
+      isReadback2d: boolean,
       timestamp: number,
       duration: number,
     ): VideoFrame => {
-      // On bare-headless Linux SwiftShader, rendered.canvas is the CPU 2D readback canvas
-      // (#hypit-readback-2d). Feeding a CPU 2D canvas directly to software OpenH264 encodes
-      // full-range (0..255) YUV, whereas remuxing emits standard limited-range BT.709 (tv).
-      // Packing the already-CPU RGBA pixels straight into limited-range BT.709 I420 yields
-      // exact broadcast colorimetry and avoids Chromium's extra RGB->YUV pass.
-      if (!selected.hardware && canvas.id === "hypit-readback-2d") {
+      // On bare-headless Linux SwiftShader, rendered.canvas is the CPU 2D readback OffscreenCanvas.
+      // Feeding a CPU 2D canvas directly to software OpenH264 encodes full-range (0..255) YUV,
+      // whereas remuxing emits standard limited-range BT.709 (tv). Packing the already-CPU RGBA
+      // pixels straight into limited-range BT.709 I420 yields exact broadcast colorimetry.
+      if (!selected.hardware && isReadback2d) {
         const ctx2d = canvas.getContext("2d", { willReadFrequently: true });
         if (ctx2d) {
           const w = canvas.width;
@@ -450,7 +562,6 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     let totalDecodeMs = 0;
     let totalRenderMs = 0;
     let totalEncodeMs = 0;
-    let tierCFrames = 0;
     let staticReuseFrames = 0;
     deps.resetDecodeStats?.();
     deps.resetRenderStats?.();
@@ -467,7 +578,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
 
     const waitProducerSlot = async (): Promise<void> => {
       while (failure === null && pumpError === null && !signal.aborted) {
-        const coldStartBlocked = encodedCount === 0
+        const coldStartBlocked = isRealtimeMode && encodedCount === 0
           && (pendingEncode.length > 0 || inFlightSubmit || encoder.encodeQueueSize >= 1);
         const bufferFull = pendingEncode.length >= MAX_DOUBLE_BUFFER;
         if (!coldStartBlocked && !bufferFull) break;
@@ -500,7 +611,11 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
           const encSubmitStart = performance.now();
           try {
             ensureEncoderConfigured();
-            encoder.encode(item.frame, { keyFrame: item.keyFrame });
+            const encodeOptions: VideoEncoderEncodeOptions & { readonly avc?: { readonly quantizer?: number } } =
+              selected.quantizer !== undefined
+                ? { keyFrame: item.keyFrame, avc: { quantizer: selected.quantizer } }
+                : { keyFrame: item.keyFrame };
+            encoder.encode(item.frame, encodeOptions);
           } finally {
             inFlightSubmit = false;
             item.frame.close();
@@ -540,16 +655,15 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         const prefetchTarget = nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
           ? nextFrame
           : undefined;
-        const rendered = await deps.renderFrameToCanvas(frame, signal, prefetchTarget);
+        const rendered = await deps.renderFrameToCanvas(frame, signal, prefetchTarget, input.packedAlpha);
         totalDecodeMs += rendered.decodeMs;
         totalRenderMs += rendered.renderMs;
-        if (rendered.tierCUsed) tierCFrames += 1;
         lastStaticKey = staticKey;
         if (failure !== null) throw failure;
         if (pumpError !== null) throw pumpError;
         signal.throwIfAborted();
 
-        const vf = createVideoFrameFromCanvas(rendered.canvas, timestamp, duration);
+        const vf = createVideoFrameFromCanvas(rendered.canvas, rendered.isReadback2d === true, timestamp, duration);
         if (staticKey !== null && nextStatic === staticKey) {
           cachedStaticFrame = vf;
           try {
@@ -584,14 +698,41 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       if (encodedCount !== totalFrames) {
         throw new Error(`WebCodecs encoder produced ${encodedCount} of ${totalFrames} frames.`);
       }
+      let inlineMp4: ArrayBuffer | undefined;
+      if (localMp4Mode) {
+        const frameRate = input.frameRate ?? { numerator: Math.round(input.fps * 1000), denominator: 1000 };
+        const muxer = new Mp4Muxer({
+          video: {
+            width: encWidth,
+            height: encHeight,
+            frameRate,
+            ...(observedColorimetry === undefined ? {} : { colorimetry: observedColorimetry }),
+          },
+          layout: "faststart",
+        });
+        for (const frameItem of collectedLocalFrames) {
+          await muxer.addAnnexBVideoFrame({ data: frameItem.data, isKey: frameItem.isKey });
+        }
+        const mp4Bytes = (await muxer.finalize())!;
+        bytesWritten = mp4Bytes.byteLength;
+        if (input.opfsKey !== undefined) {
+          await writeOpfsFile(input.opfsKey, mp4Bytes);
+        }
+        if (input.returnInlineMp4 === true) {
+          inlineMp4 = mp4Bytes.buffer.slice(mp4Bytes.byteOffset, mp4Bytes.byteOffset + mp4Bytes.byteLength) as ArrayBuffer;
+        }
+      }
       return {
         sink: "encoded-h264",
         encodedFrames: encodedCount,
         codec: selected.config.codec,
         hardwareEncoder: selected.hardware,
+        latencyMode: selected.config.latencyMode === "realtime" ? "realtime" : "quality",
         bytesWritten,
         ...(observedColorimetry === undefined ? {} : { colorimetry: observedColorimetry }),
-        timings: buildTimings(totalFrames, totalDecodeMs, totalRenderMs, totalEncodeMs, tierCFrames, staticReuseFrames),
+        ...(input.opfsKey === undefined ? {} : { opfsKey: input.opfsKey }),
+        ...(inlineMp4 === undefined ? {} : { inlineMp4 }),
+        timings: buildTimings(totalFrames, totalDecodeMs, totalRenderMs, totalEncodeMs, staticReuseFrames),
       };
     } finally {
       producerDone = true;
@@ -712,7 +853,6 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     let totalDecodeMs = 0;
     let totalRenderMs = 0;
     let totalEncodeMs = 0;
-    let tierCFrames = 0;
     let staticReuseFrames = 0;
     deps.resetDecodeStats?.();
     deps.resetRenderStats?.();
@@ -790,7 +930,6 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         );
         totalDecodeMs += rendered.decodeMs;
         totalRenderMs += rendered.renderMs;
-        if (rendered.tierCUsed) tierCFrames += 1;
         if (failure !== null) throw failure;
         signal.throwIfAborted();
 
@@ -822,7 +961,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         encodedFrames: uploadedFrames,
         hardwareEncoder: false,
         bytesWritten,
-        timings: buildTimings(totalFrames, totalDecodeMs, totalRenderMs, totalEncodeMs, tierCFrames, staticReuseFrames),
+        timings: buildTimings(totalFrames, totalDecodeMs, totalRenderMs, totalEncodeMs, staticReuseFrames),
       };
     } finally {
       pendingSlot = null;
@@ -834,7 +973,180 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     }
   }
 
+  let stillCanvas: OffscreenCanvas | null = null;
+  let stillCtx: OffscreenCanvasRenderingContext2D | null = null;
+  let stillImageData: ImageData | null = null;
+
+  async function encodeRgbaBufferToBlob(
+    rgba: Uint8Array | Uint8ClampedArray,
+    width: number,
+    height: number,
+    format: "png" | "jpg",
+    quality: number,
+  ): Promise<Blob> {
+    if (!stillCanvas || stillCanvas.width !== width || stillCanvas.height !== height) {
+      stillCanvas = new OffscreenCanvas(width, height);
+      stillCtx = stillCanvas.getContext("2d");
+      stillImageData = null;
+    }
+    if (!stillCtx) throw new Error("Unable to acquire 2D context on OffscreenCanvas for still encoding.");
+    if (!stillImageData || stillImageData.width !== width || stillImageData.height !== height) {
+      stillImageData = stillCtx.createImageData(width, height);
+    }
+    stillImageData.data.set(rgba);
+    stillCtx.putImageData(stillImageData, 0, 0);
+    return await stillCanvas.convertToBlob({
+      type: format === "jpg" ? "image/jpeg" : "image/png",
+      ...(format === "jpg" ? { quality } : {}),
+    });
+  }
+
+  async function exportStills(
+    input: BrowserStillExportRequest,
+    signal: AbortSignal,
+  ): Promise<BrowserStillExportResult> {
+    signal.throwIfAborted();
+    const totalFrames = input.endFrameExclusive - input.startFrame;
+    if (totalFrames <= 0) throw new Error("Still export frame range is empty.");
+    const frameBytes = input.width * input.height * 4;
+    if (!Number.isSafeInteger(frameBytes) || frameBytes <= 0) {
+      throw new Error("Still export dimensions are invalid.");
+    }
+
+    const reportProgress = createProgressReporter(input.progressUrl, totalFrames);
+    const frameScratch = new Uint8Array(frameBytes);
+    const sheet = input.sheet;
+    const geometry = sheet === undefined
+      ? undefined
+      : computeContactSheetGeometry({
+          columns: sheet.columns,
+          rows: sheet.rows,
+          cellWidth: input.width,
+          cellHeight: input.height,
+          labels: sheet.labels !== false,
+        });
+    const perPage = sheet === undefined ? 1 : sheet.columns * sheet.rows;
+    const composer = geometry === undefined ? undefined : new ContactSheetPageBuffer(geometry, input.alpha);
+
+    let totalDecodeMs = 0;
+    let totalRenderMs = 0;
+    let totalEncodeMs = 0;
+    let staticReuseFrames = 0;
+    let bytesWritten = 0;
+    let encodedOutputs = 0;
+    let slotInPage = 0;
+    let pageIndex = 0;
+    let lastStaticKey: string | null = null;
+    let hasLastFrame = false;
+    let cachedStillBlob: Uint8Array | null = null;
+
+    deps.resetDecodeStats?.();
+    deps.resetRenderStats?.();
+
+    const uploadStill = async (index: number, bytes: Uint8Array): Promise<void> => {
+      signal.throwIfAborted();
+      const sep = input.uploadStillUrl.includes("?") ? "&" : "?";
+      const contentType = input.format === "jpg" ? "image/jpeg" : "image/png";
+      const res = await fetch(`${input.uploadStillUrl}${sep}index=${index}`, {
+        method: "POST",
+        headers: { "content-type": contentType },
+        body: bytes as unknown as BodyInit,
+        signal,
+      });
+      if (!res.ok) throw new Error(`Still image upload failed (${res.status}).`);
+      bytesWritten += bytes.byteLength;
+      encodedOutputs += 1;
+    };
+
+    try {
+      for (let ordinal = 0; ordinal < totalFrames; ordinal += 1) {
+        signal.throwIfAborted();
+        const frame = input.startFrame + ordinal;
+        const staticKey = deps.getStaticSignature(frame);
+        const reuseStatic = staticKey !== null && staticKey === lastStaticKey && hasLastFrame;
+        if (reuseStatic) {
+          staticReuseFrames += 1;
+        } else {
+          const nextFrame = ordinal + 1 < totalFrames ? frame + 1 : undefined;
+          const nextStatic = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
+          const prefetchTarget = nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
+            ? nextFrame
+            : undefined;
+          const rendered = await deps.renderFrameToPackSlot(
+            frame,
+            0,
+            input.alpha,
+            input.background,
+            true,
+            signal,
+            prefetchTarget,
+          );
+          totalDecodeMs += rendered.decodeMs;
+          totalRenderMs += rendered.renderMs;
+          signal.throwIfAborted();
+          const readStart = performance.now();
+          await deps.readPackedSlot(0, frameScratch, signal);
+          totalEncodeMs += performance.now() - readStart;
+          hasLastFrame = true;
+          lastStaticKey = staticKey;
+          cachedStillBlob = null;
+        }
+
+        if (composer !== undefined && geometry !== undefined) {
+          const encodeStart = performance.now();
+          composer.placeFrame(slotInPage, frameScratch, input.stillFrames?.[ordinal]);
+          slotInPage += 1;
+          if (slotInPage === perPage || ordinal === totalFrames - 1) {
+            const blob = await encodeRgbaBufferToBlob(
+              composer.pixels,
+              geometry.sheetWidth,
+              geometry.sheetHeight,
+              input.format,
+              input.quality,
+            );
+            const encoded = new Uint8Array(await blob.arrayBuffer());
+            totalEncodeMs += performance.now() - encodeStart;
+            await uploadStill(pageIndex, encoded);
+            pageIndex += 1;
+            slotInPage = 0;
+            composer.reset();
+          } else {
+            totalEncodeMs += performance.now() - encodeStart;
+          }
+        } else {
+          let encoded: Uint8Array | null = cachedStillBlob;
+          if (encoded === null) {
+            const encodeStart = performance.now();
+            const blob = await encodeRgbaBufferToBlob(
+              frameScratch,
+              input.width,
+              input.height,
+              input.format,
+              input.quality,
+            );
+            encoded = new Uint8Array(await blob.arrayBuffer());
+            totalEncodeMs += performance.now() - encodeStart;
+            if (staticKey !== null) cachedStillBlob = encoded;
+          }
+          await uploadStill(ordinal, encoded);
+        }
+        reportProgress(ordinal + 1, ordinal + 1 === totalFrames);
+      }
+
+      return {
+        encodedOutputs,
+        bytesWritten,
+        timings: buildTimings(totalFrames, totalDecodeMs, totalRenderMs, totalEncodeMs, staticReuseFrames),
+      };
+    } finally {
+      deps.discardPackedSlot(0);
+      deps.clearPrefetch?.();
+    }
+  }
+
   return {
+    encodeRgbaBufferToBlob,
+    exportStills,
     async exportRange(
       input: BrowserVisualExportRequest,
       signal: AbortSignal,
@@ -847,7 +1159,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         return await runRawRgbaAttempt(input, signal);
       }
 
-      const candidates = await collectEncoderCandidates(input);
+      const candidates = await collectEncoderCandidates(input, signal);
       if (candidates.length === 0) {
         const err = new Error("WebCodecs H.264 encoder is unavailable for the requested configuration.");
         err.name = "WebCodecsUnavailableError";
@@ -856,17 +1168,27 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
 
       const priorFailures: string[] = [];
       let lastError: unknown;
+      let attempts = 0;
       for (let index = 0; index < candidates.length; index++) {
         signal.throwIfAborted();
         const candidate = candidates[index]!;
+        if (candidate.config.latencyMode === "quality" && rejectedStrategies.has(candidate.strategyKey)) {
+          continue;
+        }
+        const resetStream = attempts > 0;
+        attempts += 1;
         try {
-          const result = await runEncodedH264Attempt(input, candidate, index > 0, signal);
+          const result = await runEncodedH264Attempt(input, candidate, resetStream, signal);
           if (priorFailures.length > 0) {
             return { ...result, encoderFallback: priorFailures.join("; ") };
           }
           return result;
         } catch (error) {
           if (signal.aborted) throw error;
+          if (candidate.config.latencyMode === "quality"
+            && error instanceof Error && error.name === "WebCodecsUnavailableError") {
+            rejectedStrategies.add(candidate.strategyKey);
+          }
           lastError = error;
           const message = error instanceof Error ? error.message : String(error);
           priorFailures.push(`${candidate.label}: ${message}`);

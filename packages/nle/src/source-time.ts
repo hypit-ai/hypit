@@ -25,7 +25,7 @@ import {
   type TemporalRange,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
-import type { NleCompositionItem, NleTimeMapping } from "./types.js";
+import type { NleCompositionItem, NleCompositionPictureInput, NlePictureInput, NleTimeMapping } from "./types.js";
 
 /** Readable time of a resolved Source. Timed Sources start at zero. */
 export type NleSourceTimeBounds =
@@ -64,13 +64,24 @@ function domain(duration: ExactTemporalValue) {
   return sealLocalTemporalDomain({ id: "nle-source-time", duration: structuredClone(duration) });
 }
 
+function assertPosterizeRate(rate: TemporalRate, label: string): void {
+  assert(rate !== null && typeof rate === "object" && !Array.isArray(rate), `${label}.posterize must be an object.`);
+  assert(Number.isSafeInteger(rate.numerator) && rate.numerator > 0, `${label}.posterize.numerator must be a positive integer.`);
+  assert(Number.isSafeInteger(rate.denominator) && rate.denominator > 0, `${label}.posterize.denominator must be a positive integer.`);
+}
+
 export function assertNleTimeMapping(
   value: NleTimeMapping,
   duration: ExactTemporalValue,
   label = "NLE source time",
 ): void {
   assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} must be an object.`);
-  assert(Object.keys(value).length === 1 && Array.isArray(value.pieces), `${label} must contain only pieces.`);
+  const keys = Object.keys(value);
+  assert(
+    Array.isArray(value.pieces) && keys.every(key => key === "pieces" || key === "posterize"),
+    `${label} must contain only pieces and optional posterize.`,
+  );
+  if (value.posterize !== undefined) assertPosterizeRate(value.posterize, label);
   assertTemporalMapPieces(value.pieces, domain(duration));
 }
 
@@ -118,11 +129,17 @@ export function sliceNleCompositionTime(item: CompositionClock, range: TemporalR
   pieces.push(...item.sourceTime.pieces.map(piece => ({ ...piece,
     target: { start: rebase(piece.target.start), end: rebase(piece.target.end) } })));
   if (extendsEnd) pieces.push(extension(boundaryPiece(item.sourceTime.pieces, duration, "end"), duration, to, from));
-  return { sourceTime: { pieces }, sourceWindow: {
-    start: rebase(first), duration: rebase(to),
-    boundaries: [...(extendsStart ? [rebase(zero)] : []), ...(window.boundaries ?? []).map(rebase),
-      ...(extendsEnd ? [rebase(duration)] : [])],
-  } };
+  return {
+    sourceTime: {
+      pieces,
+      ...(item.sourceTime.posterize === undefined ? {} : { posterize: structuredClone(item.sourceTime.posterize) }),
+    },
+    sourceWindow: {
+      start: rebase(first), duration: rebase(to),
+      boundaries: [...(extendsStart ? [rebase(zero)] : []), ...(window.boundaries ?? []).map(rebase),
+        ...(extendsEnd ? [rebase(duration)] : [])],
+    },
+  };
 }
 
 /** Materialize the visible map when explicitly authoring new motion. */
@@ -141,7 +158,12 @@ export function nleCompositionSourceMap(item: CompositionClock, source: LocalTem
   const motion = sealLocalTemporalDomain({ id: `${item.id}:source-clock`, duration: window.duration });
   const required = nleTimeMappingRequiredDuration(item.sourceTime);
   const available = compareExactTemporalValues(required, source.duration) > 0 ? { ...source, duration: required } : source;
-  const basis = { target: motion, source: available, pieces: item.sourceTime.pieces };
+  const basis = {
+    target: motion,
+    source: available,
+    pieces: item.sourceTime.pieces,
+    ...(item.sourceTime.posterize === undefined ? {} : { posterize: item.sourceTime.posterize }),
+  };
   const limit = exactTemporalRational(source.duration);
   for (const piece of basis.pieces) {
     const first = compareExactTemporalValues(piece.target.start, window.start) > 0 ? piece.target.start : window.start;
@@ -211,7 +233,10 @@ export function shiftNleTimeMapping(
   duration: ExactTemporalValue,
   delta: ExactTemporalValue,
 ): NleTimeMapping {
-  const shifted = { pieces: value.pieces.map((piece) => shiftPiece(piece, delta)) };
+  const shifted: NleTimeMapping = {
+    pieces: value.pieces.map((piece) => shiftPiece(piece, delta)),
+    ...(value.posterize === undefined ? {} : { posterize: structuredClone(value.posterize) }),
+  };
   assertNleTimeMapping(shifted, duration);
   return shifted;
 }
@@ -268,7 +293,10 @@ export function sliceNleTimeMapping(
         ? range.end : piece.target.end;
       return compareExactTemporalValues(start, end) < 0 ? [extension(piece, start, end, range.start)] : [];
     });
-    const sliced = { pieces };
+    const sliced: NleTimeMapping = {
+      pieces,
+      ...(value.posterize === undefined ? {} : { posterize: structuredClone(value.posterize) }),
+    };
     assertNleTimeMapping(sliced, duration);
     return sliced;
   }
@@ -293,7 +321,130 @@ export function sliceNleTimeMapping(
       pieces.push(...(previous === undefined ? [tail] : coalesceTemporalMapPieces([previous, tail])));
     }
   }
-  const sliced = { pieces };
+  const sliced: NleTimeMapping = {
+    pieces,
+    ...(value.posterize === undefined ? {} : { posterize: structuredClone(value.posterize) }),
+  };
   assertNleTimeMapping(sliced, duration);
   return sliced;
+}
+
+function canExtendAuxiliaryPiece(piece: TemporalMapPiece | undefined): piece is TemporalMapPiece {
+  return piece !== undefined && isAffineTemporalMapPiece(piece)
+    && (piece.wrap !== undefined || piece.rate.numerator === 0);
+}
+
+/**
+ * Slice an auxiliary `NleTimeMapping` (for `<picture-input>` or `<mask kind="picture">`).
+ * Inward slices preserve exact piece boundaries; outward extensions extrapolate only looping (`wrap`)
+ * or held (`rate === 0`) boundary pieces and leave non-looping moving ends as transparent gaps.
+ */
+export function sliceNleAuxiliaryTimeMapping(
+  value: NleTimeMapping,
+  oldDuration: ExactTemporalValue,
+  range: TemporalRange,
+): NleTimeMapping {
+  assert(compareExactTemporalValues(range.start, range.end) < 0, "NLE source-time slice must be positive.");
+  const zero = exactTemporalZero();
+  const duration = subtractExactTemporalValues(range.end, range.start);
+  const extendsStart = compareExactTemporalValues(range.start, zero) < 0;
+  const extendsEnd = compareExactTemporalValues(range.end, oldDuration) > 0;
+  const firstPiece = extendsStart
+    ? value.pieces.find(candidate => compareExactTemporalValues(candidate.target.start, zero) === 0)
+    : undefined;
+  const lastPiece = extendsEnd
+    ? value.pieces.findLast(candidate => compareExactTemporalValues(candidate.target.end, oldDuration) === 0)
+    : undefined;
+  const extendHead = extendsStart && canExtendAuxiliaryPiece(firstPiece);
+  const extendTail = extendsEnd && canExtendAuxiliaryPiece(lastPiece);
+
+  const pieces: TemporalMapPiece[] = [];
+  if (extendHead && firstPiece !== undefined) {
+    const until = compareExactTemporalValues(range.end, zero) < 0 ? range.end : zero;
+    if (compareExactTemporalValues(range.start, until) < 0) {
+      pieces.push(extension(firstPiece, range.start, until, range.start));
+    }
+  }
+  const retained = sliceTemporalMapPieces(value.pieces, range, projectNleTime);
+  if (pieces.length > 0 && retained.length > 0) {
+    pieces.push(...coalesceTemporalMapPieces([pieces.pop()!, retained[0]!]), ...retained.slice(1));
+  } else {
+    pieces.push(...retained);
+  }
+  if (extendTail && lastPiece !== undefined) {
+    const from = compareExactTemporalValues(range.start, oldDuration) > 0 ? range.start : oldDuration;
+    if (compareExactTemporalValues(from, range.end) < 0) {
+      const tail = extension(lastPiece, from, range.end, range.start);
+      const previous = pieces.pop();
+      pieces.push(...(previous === undefined ? [tail] : coalesceTemporalMapPieces([previous, tail])));
+    }
+  }
+  const sliced: NleTimeMapping = {
+    pieces,
+    ...(value.posterize === undefined ? {} : { posterize: structuredClone(value.posterize) }),
+  };
+  assertNleTimeMapping(sliced, duration);
+  return sliced;
+}
+
+/** Slice one `NlePictureInput` along its host scope's `(oldDuration, range)` trim/split edit. */
+export function sliceNlePictureInput(
+  input: NlePictureInput,
+  oldDuration: ExactTemporalValue,
+  range: TemporalRange,
+  idLabel = "picture-input",
+): NlePictureInput {
+  if (input.source === "signal") return structuredClone(input);
+  const zero = exactTemporalZero();
+  const extendsStart = compareExactTemporalValues(range.start, zero) < 0;
+  const extendsEnd = compareExactTemporalValues(range.end, oldDuration) > 0;
+  if (input.source === "composition") {
+    const clock: CompositionClock = {
+      id: idLabel,
+      duration: oldDuration,
+      sourceTime: input.sourceTime,
+      ...(input.sourceWindow === undefined ? {} : { sourceWindow: input.sourceWindow }),
+    };
+    if (!extendsStart && !extendsEnd) {
+      const sliced = sliceNleCompositionTime(clock, range);
+      return { ...structuredClone(input), sourceTime: sliced.sourceTime, sourceWindow: sliced.sourceWindow };
+    }
+    const window = nleCompositionTimeWindow(clock);
+    const first = addExactTemporalValues(window.start, range.start);
+    const last = addExactTemporalValues(window.start, range.end);
+    const needsHeadExt = compareExactTemporalValues(first, zero) < 0;
+    const needsTailExt = compareExactTemporalValues(last, window.duration) > 0;
+    const headPiece = needsHeadExt
+      ? input.sourceTime.pieces.find(candidate => compareExactTemporalValues(candidate.target.start, zero) === 0)
+      : undefined;
+    const tailPiece = needsTailExt
+      ? input.sourceTime.pieces.findLast(candidate => compareExactTemporalValues(candidate.target.end, window.duration) === 0)
+      : undefined;
+    if ((!needsHeadExt || canExtendAuxiliaryPiece(headPiece)) && (!needsTailExt || canExtendAuxiliaryPiece(tailPiece))) {
+      const sliced = sliceNleCompositionTime(clock, range);
+      return { ...structuredClone(input), sourceTime: sliced.sourceTime, sourceWindow: sliced.sourceWindow };
+    }
+    const visible = nleVisibleCompositionTime(clock);
+    const { sourceWindow: _oldWindow, ...rest } = structuredClone(input);
+    return { ...rest, sourceTime: sliceNleAuxiliaryTimeMapping(visible, oldDuration, range) };
+  }
+  return {
+    ...structuredClone(input),
+    sourceTime: sliceNleAuxiliaryTimeMapping(input.sourceTime, oldDuration, range),
+  };
+}
+
+/** Compose a Composition PictureInput's visible window with its source Composition clock. */
+export function nlePictureInputSourceMap(
+  input: NleCompositionPictureInput,
+  duration: ExactTemporalValue,
+  source: LocalTemporalDomain,
+  id: string,
+): TemporalMap {
+  return nleCompositionSourceMap({
+    id,
+    duration,
+    sourceTime: input.sourceTime,
+    ...(input.sourceWindow === undefined ? {} : { sourceWindow: input.sourceWindow }),
+  }, source);
 }

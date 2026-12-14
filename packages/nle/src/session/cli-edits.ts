@@ -1,3 +1,7 @@
+import { groupKeysForRecord, sharedParameterSource } from "../managed-parameters.js";
+import type { NleAuthoringHost } from "../surface/authoring.js";
+import { inputField, NleOperationError } from "./input-error.js";
+import type { DefinedOperation, DefinedResult } from "./operations.js";
 import { randomUUID } from "node:crypto";
 import {
   addExactTemporalValues,
@@ -11,14 +15,29 @@ import {
 } from "@hypit/temporal/algebra";
 import {
   applyNleTransaction,
-  assertNlePictureCrop,
-  assertNlePictureLayout,
+  assertNlePictureFrame,
+  assertNlePictureMotionBlur,
+  assertNlePictureTransform,
+  defaultNleAudioBusId,
+  DEFAULT_NLE_MOTION_BLUR_SHUTTER_ANGLE,
+  findNlePictureSpace,
+  findNlePictureStack,
   indexNleComposition,
   nleItemEnd,
   nleLinearTimeMapping,
+  normalizeNlePictureFrame,
+  normalizeNlePictureTransform,
+  type NleAdjustItem,
+  type NleComponentItem,
+  type NlePictureTransition,
+  type NleProcess,
+  type NleAnimatedTrack,
+  type NleAnimationMap,
   type NleAssetReference,
+  type NleAudioBus,
   type NleAudioItem,
   type NleAudioItemProcess,
+  type NleAudioSend,
   type NleMediaAudioItem,
   type NleCommand,
   type NleComposition,
@@ -27,14 +46,18 @@ import {
   type NleMediaInterpretation,
   type NleMediaReference,
   type NlePictureBlendMode,
-  type NlePictureCrop,
+  type NlePictureFrame,
+  type NlePictureInput,
+  type NlePictureInputs,
   type NlePictureItem,
-  type NlePictureLayout,
+  type NlePictureMotionBlur,
   type NlePictureProcess,
+  type NlePictureTransform,
   type NleProcessControlTime,
   type NleProject,
+  type PackageSymbol,
 } from "../index.js";
-import type { NleStudioAttributeField } from "./protocol.js";
+import type { NlePictureFramePatch, NlePictureTransformPatch, NleStudioAnimateTarget, NleStudioAttributeField } from "./protocol.js";
 import { nleRetimeWindow } from "./timeline-planning.js";
 import { prepareOrdinaryTrims } from "./trim-planning.js";
 
@@ -123,12 +146,7 @@ function groupMates(composition: NleComposition, itemId: string): readonly strin
 
 export function planTimelineRateStretch(
   context: ActiveTimeline,
-  input: {
-    readonly item: string;
-    readonly edge: "start" | "end";
-    readonly at: ExactTemporalValue;
-    readonly includeGroup?: boolean;
-  },
+  input: DefinedOperation<"timeline.rate-stretch">,
 ): { readonly commands: readonly NleCommand[]; readonly count: number; readonly rate: TemporalRate } {
   const { composition, lockedTracks } = context;
   const index = indexNleComposition(composition);
@@ -182,7 +200,7 @@ export function planTimelineRateStretch(
     if (item.id === anchorItem.id) primaryRate = rate;
     const nextTime = nleLinearTimeMapping(newDuration, piece.sourceAtStart, rate);
     if (input.edge === "start" && compareExactTemporalValues(newStart, item.start) !== 0) {
-      if (entry.medium === "picture") {
+      if (entry.medium !== "audio") {
         const updated = entry.item.kind === "present" && (entry.item.source === "media" || entry.item.source === "composition")
           ? { ...structuredClone(entry.item), start: structuredClone(newStart), duration: structuredClone(newDuration), sourceTime: nextTime }
           : { ...structuredClone(entry.item), start: structuredClone(newStart), duration: structuredClone(newDuration) };
@@ -200,7 +218,7 @@ export function planTimelineRateStretch(
 
 export function planTimelineSlide(
   context: ActiveTimeline,
-  input: { readonly item: string; readonly delta: ExactTemporalValue },
+  input: DefinedOperation<"timeline.slide">,
   trimSource: TrimSourceLookup,
 ): { readonly commands: readonly NleCommand[]; readonly count: number } {
   const { composition, lockedTracks } = context;
@@ -321,7 +339,7 @@ function buildReplacedPictureMedia(
   fit: "trim" | "stretch" | "error",
   sourceStartMode: "zero" | "preserve",
 ): NleMediaPictureItem {
-  if (item.kind !== "present" || (item.source !== "media" && item.source !== "media-frame")) {
+  if (item.kind !== "present" || item.source !== "media") {
     throw new Error(`NLE Item ${item.id} is not a Media Present and cannot replace media.`);
   }
   if (interpretation.picture === undefined) {
@@ -376,13 +394,9 @@ function buildReplacedAudioMedia(
 
 export function planMediaReplace(
   context: ActiveTimeline,
-  input: {
-    readonly item: string;
+  input: Omit<DefinedOperation<"media.replace">, "media"> & {
     readonly asset: NleMediaReference;
     readonly interpretation: NleMediaInterpretation;
-    readonly fit?: "trim" | "stretch" | "error";
-    readonly sourceStart?: "zero" | "preserve";
-    readonly includeGroup?: boolean;
   },
 ): { readonly commands: readonly NleCommand[]; readonly replaced: readonly string[] } {
   const { composition, lockedTracks } = context;
@@ -394,7 +408,7 @@ export function planMediaReplace(
   if (lockedTracks.has(located.track.id)) {
     throw new Error(`NLE Track ${located.track.name ?? located.track.id} is locked.`);
   }
-  if (located.item.kind !== "present" || (located.item.source !== "media" && located.item.source !== "media-frame")) {
+  if (located.item.kind !== "present" || located.item.source !== "media") {
     throw new Error(`NLE Item ${located.item.id} must be a Media Present for media.replace.`);
   }
   const fit = input.fit ?? "trim";
@@ -403,7 +417,7 @@ export function planMediaReplace(
   const commands: NleCommand[] = [];
   const replaced: string[] = [];
 
-  if (located.medium === "picture") {
+  if (located.medium !== "audio") {
     const primary = buildReplacedPictureMedia(located.item, input.asset, input.interpretation, fit, sourceStart);
     commands.push({ kind: "picture-item.replace", item: primary });
     replaced.push(primary.id);
@@ -418,9 +432,9 @@ export function planMediaReplace(
       if (mateId === located.item.id) continue;
       const mate = index.item(mateId);
       if (mate === undefined || lockedTracks.has(mate.track.id)) continue;
-      if (mate.item.kind !== "present" || (mate.item.source !== "media" && mate.item.source !== "media-frame")) continue;
+      if (mate.item.kind !== "present" || mate.item.source !== "media") continue;
       if (mate.item.asset.path !== oldAssetPath) continue;
-      if (mate.medium === "picture") {
+      if (mate.medium !== "audio") {
         if (input.interpretation.picture === undefined) continue;
         const nextMate = buildReplacedPictureMedia(mate.item, input.asset, input.interpretation, fit, sourceStart);
         commands.push({ kind: "picture-item.replace", item: nextMate });
@@ -465,12 +479,7 @@ function cloneProcessesForTarget<P extends NlePictureProcess | NleAudioItemProce
 
 export function planAttributesPaste(
   context: ActiveTimeline,
-  input: {
-    readonly source: string;
-    readonly targets: readonly string[];
-    readonly fields: readonly NleStudioAttributeField[];
-    readonly processMode?: "replace" | "append";
-  },
+  input: DefinedOperation<"attributes.paste">,
 ): { readonly commands: readonly NleCommand[]; readonly count: number } {
   const { composition, lockedTracks } = context;
   const index = indexNleComposition(composition);
@@ -488,8 +497,8 @@ export function planAttributesPaste(
     throw new Error(`Source NLE Item ${input.source} has no uniform affine retime rate to paste.`);
   }
   const commands: NleCommand[] = [];
-  const wantsPicture = fields.has("layout") || fields.has("crop") || fields.has("opacity")
-    || fields.has("blendMode") || fields.has("pictureProcesses");
+  const wantsPicture = fields.has("frame") || fields.has("transform") || fields.has("motionBlur")
+    || fields.has("opacity") || fields.has("blendMode") || fields.has("pictureProcesses");
   for (const targetId of targetIds) {
     const targetLoc = index.item(targetId);
     if (targetLoc === undefined) {
@@ -498,25 +507,32 @@ export function planAttributesPaste(
     if (lockedTracks.has(targetLoc.track.id)) {
       throw new Error(`Target Track ${targetLoc.track.name ?? targetLoc.track.id} is locked.`);
     }
-    if (targetLoc.medium === "picture") {
+    if (targetLoc.medium !== "audio") {
       if (fields.has("audioProcesses")) {
         throw new Error(`Target NLE Item ${targetId} is not an Audio Present.`);
       }
       const clone = structuredClone(targetLoc.item);
       if (wantsPicture) {
-        if (sourceLoc.medium !== "picture" || sourceLoc.item.kind !== "present") {
+        if (sourceLoc.medium === "audio" || sourceLoc.item.kind !== "present") {
           throw new Error(`Source NLE Item ${input.source} has no Picture attributes to paste.`);
         }
         if (clone.kind !== "present") {
           throw new Error(`Target NLE Item ${targetId} is not a Picture Present.`);
         }
         const nextPic = { ...clone.picture };
-        if (fields.has("layout")) nextPic.layout = structuredClone(sourceLoc.item.picture.layout);
-        if (fields.has("crop")) {
-          if (sourceLoc.item.picture.crop !== undefined) {
-            (nextPic as { crop?: NlePictureCrop }).crop = structuredClone(sourceLoc.item.picture.crop);
+        if (fields.has("frame")) nextPic.frame = structuredClone(sourceLoc.item.picture.frame);
+        if (fields.has("transform")) {
+          if (sourceLoc.item.picture.transform !== undefined) {
+            (nextPic as { transform?: NlePictureTransform }).transform = structuredClone(sourceLoc.item.picture.transform);
           } else {
-            delete (nextPic as { crop?: NlePictureCrop }).crop;
+            delete (nextPic as { transform?: NlePictureTransform }).transform;
+          }
+        }
+        if (fields.has("motionBlur")) {
+          if (sourceLoc.item.picture.motionBlur !== undefined) {
+            (nextPic as { motionBlur?: NlePictureMotionBlur }).motionBlur = structuredClone(sourceLoc.item.picture.motionBlur);
+          } else {
+            delete (nextPic as { motionBlur?: NlePictureMotionBlur }).motionBlur;
           }
         }
         if (fields.has("opacity")) {
@@ -594,24 +610,120 @@ export function planAttributesPaste(
   return { commands, count: commands.length };
 }
 
+export function mergePictureFramePatch(
+  base: NlePictureFrame,
+  patch: NlePictureFramePatch,
+  label = "NLE Picture frame",
+): NlePictureFrame {
+  const next: Record<string, unknown> = { ...structuredClone(base) };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    if (value === null) delete next[key];
+    else next[key] = value;
+  }
+  assertNlePictureFrame(next, label);
+  return normalizeNlePictureFrame(next);
+}
+
+export function mergePictureTransformPatch(
+  base: NlePictureTransform | undefined,
+  patch: NlePictureTransformPatch,
+  label = "NLE Picture transform",
+): NlePictureTransform | undefined {
+  const next: Record<string, unknown> = base === undefined ? {} : { ...structuredClone(base) };
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
+    if (value === null) delete next[key];
+    else next[key] = value;
+  }
+  assertNlePictureTransform(next, label);
+  return normalizeNlePictureTransform(next);
+}
+
+export function resolveParameterRefUpdate(options: {
+  readonly groups: ReturnType<NleAuthoringHost["parameterGroups"]>;
+  readonly project: NleProject;
+  readonly target: "component" | "operator";
+  readonly symbol: PackageSymbol;
+  readonly label: string;
+  readonly currentParameters: Readonly<Record<string, unknown>>;
+  readonly currentRefs?: readonly string[] | undefined;
+  readonly parametersPatch?: Readonly<Record<string, unknown>>;
+  readonly replaceParameters?: boolean;
+  readonly nextRefs?: readonly string[] | null;
+}): {
+  readonly parameters: Readonly<Record<string, unknown>>;
+  readonly parameterRefs?: readonly string[];
+} {
+  const { project, target, symbol, label, currentParameters, currentRefs, parametersPatch, replaceParameters, nextRefs } = options;
+  const byId = new Map((project.parameterRecords ?? []).map(rec => [rec.id, rec] as const));
+  const checkRecord = (id: string) => {
+    const rec = byId.get(id);
+    if (rec === undefined || (rec.target ?? "component") !== target
+      || rec.component.package !== symbol.package || rec.component.symbol !== symbol.symbol) {
+      throw new Error(`${label} requires ${target} parameter record ${id} for ${symbol.package}#${symbol.symbol}.`);
+    }
+    return rec;
+  };
+
+  let baseParams: Record<string, unknown> = replaceParameters === true
+    ? {}
+    : { ...structuredClone(currentParameters) };
+
+  const effectiveRefs = nextRefs === undefined
+    ? (currentRefs === undefined ? [] : [...currentRefs])
+    : nextRefs === null
+      ? []
+      : [...nextRefs];
+
+  if (nextRefs !== undefined && replaceParameters !== true) {
+    const kept = new Set(effectiveRefs);
+    for (const prevId of currentRefs ?? []) {
+      if (kept.has(prevId)) continue;
+      const prevRec = byId.get(prevId);
+      if (prevRec !== undefined) {
+        for (const [k, v] of Object.entries(prevRec.parameters)) {
+          if (!Object.hasOwn(baseParams, k)) baseParams[k] = structuredClone(v);
+        }
+      }
+    }
+  }
+
+  if (parametersPatch !== undefined) {
+    baseParams = replaceParameters === true
+      ? { ...structuredClone(parametersPatch) }
+      : { ...mergeParameterPatch(baseParams, parametersPatch) };
+  }
+
+  // A record owns its entire declared group even when it only stores non-default values.
+  for (const refId of effectiveRefs) {
+    const rec = checkRecord(refId);
+    for (const key of groupKeysForRecord(rec, options.groups)) {
+      if (parametersPatch && Object.hasOwn(parametersPatch, key)) {
+        throw new NleOperationError("invalid-request", "shared-parameter",
+          label + " reads " + key + " from parameter record " + rec.id + ". Edit that record or detach the group.",
+          { record: rec.id, group: rec.group, pointer: "/parameters" + inputField(key) });
+      }
+      delete baseParams[key];
+    }
+  }
+
+  return {
+    parameters: baseParams,
+    ...(effectiveRefs.length > 0 ? { parameterRefs: effectiveRefs } : {}),
+  };
+}
+
 export function planItemPatch(
   context: ActiveTimeline,
-  input: {
-    readonly item: string;
-    readonly name?: string | null;
-    readonly enabled?: boolean;
-    readonly layout?: NlePictureLayout;
-    readonly crop?: NlePictureCrop | null;
-    readonly opacity?: number | null;
-    readonly blendMode?: NlePictureBlendMode | null;
-    readonly gain?: number | null;
-    readonly pan?: number | null;
-    readonly parameters?: Readonly<Record<string, unknown>>;
+  authoring: NleAuthoringHost,
+  input: Omit<DefinedOperation<"item.patch">, "assets" | "pictureInputs" | "mask"> & {
     readonly resolvedAssets?: Readonly<Record<string, NleAssetReference | null>>;
-    readonly mask?: NleEffectMask | null;
+    readonly resolvedPictureInputs?: Readonly<Record<string, NlePictureInput | null>>;
+    readonly resolvedMask?: NleEffectMask | null;
   },
 ): { readonly commands: readonly NleCommand[] } {
-  const { composition, lockedTracks } = context;
+  const { project, composition, lockedTracks } = context;
   const located = indexNleComposition(composition).item(input.item);
   if (located === undefined) {
     throw new Error(`NLE Item ${input.item} was not found in Composition ${composition.id}.`);
@@ -619,15 +731,18 @@ export function planItemPatch(
   if (lockedTracks.has(located.track.id)) {
     throw new Error(`NLE Track ${located.track.name ?? located.track.id} is locked.`);
   }
-  const hasPictureEdit = input.layout !== undefined || input.crop !== undefined
+  const hasPictureEdit = input.frame !== undefined || input.transform !== undefined || input.motionBlur !== undefined
     || input.opacity !== undefined || input.blendMode !== undefined;
-  const hasAudioEdit = input.gain !== undefined || input.pan !== undefined;
+  const hasAudioEdit = input.gain !== undefined || input.pan !== undefined || input.audioStream !== undefined;
 
   if (located.medium === "audio") {
     if (hasPictureEdit) throw new Error(`NLE Audio Item ${input.item} has no Picture appearance to patch.`);
-    if (input.parameters !== undefined) throw new Error(`NLE Audio Item ${input.item} does not support parameters.`);
+    if (input.parameters !== undefined || input.parameterRefs !== undefined) {
+      throw new Error(`NLE Audio Item ${input.item} does not support parameters.`);
+    }
     if (input.resolvedAssets !== undefined) throw new Error(`NLE Audio Item ${input.item} does not support asset inputs.`);
-    if (input.mask !== undefined) throw new Error(`NLE Audio Item ${input.item} does not support an Item-level effect mask.`);
+    if (input.resolvedPictureInputs !== undefined) throw new Error(`NLE Audio Item ${input.item} does not support picture inputs.`);
+    if (input.resolvedMask !== undefined) throw new Error(`NLE Audio Item ${input.item} does not support an Item-level effect mask.`);
     const clone = structuredClone(located.item);
     if (input.name !== undefined) {
       if (input.name === null || input.name.trim().length === 0) delete (clone as { name?: string }).name;
@@ -642,10 +757,23 @@ export function planItemPatch(
       if (input.pan === null || input.pan === 0) delete (clone as { pan?: number }).pan;
       else (clone as { pan?: number }).pan = input.pan;
     }
+    if (input.audioStream !== undefined) {
+      if (clone.source !== "media") {
+        throw new Error(`NLE Audio Item ${input.item} must be a Media item to patch audioStream.`);
+      }
+      if (input.audioStream === null) {
+        delete (clone as { audioStream?: number }).audioStream;
+      } else {
+        if (!Number.isSafeInteger(input.audioStream) || input.audioStream < 0) {
+          throw new Error(`NLE Audio Item ${input.item} audioStream must be a non-negative integer.`);
+        }
+        (clone as { audioStream?: number }).audioStream = input.audioStream;
+      }
+    }
     return { commands: [{ kind: "audio-item.replace", item: clone }] };
   }
 
-  if (hasAudioEdit) throw new Error(`NLE Picture Item ${input.item} does not support Audio gain/pan.`);
+  if (hasAudioEdit) throw new Error(`NLE Picture Item ${input.item} does not support Audio gain, pan, or audioStream.`);
   const clone = structuredClone(located.item);
   if (input.name !== undefined) {
     if (input.name === null || input.name.trim().length === 0) delete (clone as { name?: string }).name;
@@ -654,43 +782,84 @@ export function planItemPatch(
   if (input.enabled !== undefined) (clone as { enabled: boolean }).enabled = input.enabled;
 
   if (hasPictureEdit) {
-    if (clone.kind !== "present") {
-      throw new Error(`NLE Item ${input.item} has no Picture appearance to patch.`);
-    }
-    const nextPic = { ...clone.picture };
-    if (input.layout !== undefined) {
-      assertNlePictureLayout(input.layout, `NLE Item ${input.item} layout`);
-      nextPic.layout = structuredClone(input.layout);
-    }
-    if (input.crop !== undefined) {
-      if (input.crop === null) {
-        delete (nextPic as { crop?: NlePictureCrop }).crop;
-      } else {
-        assertNlePictureCrop(input.crop, `NLE Item ${input.item} crop`);
-        (nextPic as { crop?: NlePictureCrop }).crop = structuredClone(input.crop);
+    if (clone.kind === "adjust") {
+      if (input.frame !== undefined || input.transform !== undefined || input.motionBlur !== undefined) {
+        throw new Error(`NLE Adjust Item ${input.item} does not support frame, transform, or motionBlur.`);
       }
+      if (input.opacity !== undefined) {
+        if (input.opacity === null || input.opacity === 1) delete (clone as { opacity?: number }).opacity;
+        else (clone as { opacity?: number }).opacity = input.opacity;
+      }
+      if (input.blendMode !== undefined) {
+        if (input.blendMode === null || input.blendMode === "normal") delete (clone as { blendMode?: NlePictureBlendMode }).blendMode;
+        else (clone as { blendMode?: NlePictureBlendMode }).blendMode = input.blendMode;
+      }
+    } else {
+      const nextPic = { ...clone.picture };
+      if (input.frame !== undefined) {
+        nextPic.frame = mergePictureFramePatch(clone.picture.frame, input.frame, `NLE Item ${input.item} frame`);
+      }
+      if (input.transform !== undefined) {
+        if (input.transform === null) {
+          delete (nextPic as { transform?: NlePictureTransform }).transform;
+        } else {
+          const merged = mergePictureTransformPatch(clone.picture.transform, input.transform, `NLE Item ${input.item} transform`);
+          if (merged === undefined) delete (nextPic as { transform?: NlePictureTransform }).transform;
+          else (nextPic as { transform?: NlePictureTransform }).transform = merged;
+        }
+      }
+      if (input.motionBlur !== undefined) {
+        if (input.motionBlur === null) {
+          delete (nextPic as { motionBlur?: NlePictureMotionBlur }).motionBlur;
+        } else {
+          assertNlePictureMotionBlur(input.motionBlur, `NLE Item ${input.item} motionBlur`);
+          const normalized: NlePictureMotionBlur = {
+            ...(input.motionBlur.shutterAngle === undefined || input.motionBlur.shutterAngle === DEFAULT_NLE_MOTION_BLUR_SHUTTER_ANGLE
+              ? {} : { shutterAngle: input.motionBlur.shutterAngle }),
+            ...(input.motionBlur.anchor === undefined || input.motionBlur.anchor === "centered"
+              ? {} : { anchor: input.motionBlur.anchor }),
+          };
+          (nextPic as { motionBlur?: NlePictureMotionBlur }).motionBlur = normalized;
+        }
+      }
+      if (input.opacity !== undefined) {
+        if (input.opacity === null || input.opacity === 1) delete (nextPic as { opacity?: number }).opacity;
+        else nextPic.opacity = input.opacity;
+      }
+      if (input.blendMode !== undefined) {
+        if (input.blendMode === null || input.blendMode === "normal") delete (nextPic as { blendMode?: NlePictureBlendMode }).blendMode;
+        else nextPic.blendMode = input.blendMode;
+      }
+      (clone as { picture: typeof nextPic }).picture = nextPic;
     }
-    if (input.opacity !== undefined) {
-      if (input.opacity === null || input.opacity === 1) delete (nextPic as { opacity?: number }).opacity;
-      else nextPic.opacity = input.opacity;
-    }
-    if (input.blendMode !== undefined) {
-      if (input.blendMode === null || input.blendMode === "normal") delete (nextPic as { blendMode?: NlePictureBlendMode }).blendMode;
-      else nextPic.blendMode = input.blendMode;
-    }
-    (clone as { picture: typeof nextPic }).picture = nextPic;
   }
 
-  if (input.parameters !== undefined) {
-    if (clone.kind === "adjust" || clone.source === "component") {
-      (clone as { parameters: Readonly<Record<string, unknown>> }).parameters = mergeParameterPatch(clone.parameters, input.parameters);
+  if (input.parameters !== undefined || input.parameterRefs !== undefined) {
+    if (clone.kind === "present" && clone.source === "component") {
+      const resolved = resolveParameterRefUpdate({
+        project,
+        groups: authoring.parameterGroups("component", clone.component),
+        target: "component",
+        symbol: clone.component,
+        label: `NLE Item ${input.item}`,
+        currentParameters: clone.parameters,
+        currentRefs: clone.parameterRefs,
+        ...(input.parameters === undefined ? {} : { parametersPatch: input.parameters }),
+        ...(input.parameterRefs === undefined ? {} : { nextRefs: input.parameterRefs }),
+      });
+      (clone as { parameters: Readonly<Record<string, unknown>> }).parameters = resolved.parameters;
+      if (resolved.parameterRefs !== undefined) {
+        (clone as { parameterRefs?: readonly string[] }).parameterRefs = resolved.parameterRefs;
+      } else {
+        delete (clone as { parameterRefs?: readonly string[] }).parameterRefs;
+      }
     } else {
-      throw new Error(`NLE Item ${input.item} does not support parameters.`);
+      throw new Error(`NLE Item ${input.item} does not support parameters or parameterRefs.`);
     }
   }
 
   if (input.resolvedAssets !== undefined) {
-    if (clone.kind === "adjust" || clone.source === "component") {
+    if (clone.kind === "present" && clone.source === "component") {
       const nextAssets: Record<string, NleAssetReference> = { ...(clone.assets ?? {}) };
       for (const [slot, ref] of Object.entries(input.resolvedAssets)) {
         if (ref === null) delete nextAssets[slot];
@@ -703,13 +872,550 @@ export function planItemPatch(
     }
   }
 
-  if (input.mask !== undefined) {
+  if (input.resolvedPictureInputs !== undefined) {
+    if (clone.kind === "present" && clone.source === "component") {
+      const nextInputs: Record<string, NlePictureInput> = { ...(clone.pictureInputs ?? {}) };
+      for (const [port, value] of Object.entries(input.resolvedPictureInputs)) {
+        if (value === null) delete nextInputs[port];
+        else nextInputs[port] = structuredClone(value);
+      }
+      if (Object.keys(nextInputs).length > 0) (clone as { pictureInputs?: NlePictureInputs }).pictureInputs = nextInputs;
+      else delete (clone as { pictureInputs?: NlePictureInputs }).pictureInputs;
+    } else {
+      throw new Error(`NLE Item ${input.item} does not support picture inputs.`);
+    }
+  }
+
+  if (input.resolvedMask !== undefined) {
     if (clone.kind !== "adjust") {
       throw new Error(`NLE Item ${input.item} does not support an Item-level effect mask.`);
     }
-    if (input.mask === null) delete (clone as { mask?: NleEffectMask }).mask;
-    else (clone as { mask?: NleEffectMask }).mask = structuredClone(input.mask);
+    if (input.resolvedMask === null) delete (clone as { mask?: NleEffectMask }).mask;
+    else (clone as { mask?: NleEffectMask }).mask = structuredClone(input.resolvedMask);
   }
 
   return { commands: [{ kind: "picture-item.replace", item: clone }] };
+}
+
+function mutateAnimationMap(
+  current: Readonly<Record<string, NleAnimatedTrack | undefined>> | undefined,
+  mode: { readonly kind: "set"; readonly property: string; readonly track: NleAnimatedTrack }
+    | { readonly kind: "remove"; readonly property?: string },
+): NleAnimationMap | undefined {
+  if (mode.kind === "remove" && mode.property === undefined) return undefined;
+  const next: Record<string, NleAnimatedTrack> = {};
+  for (const [k, v] of Object.entries(current ?? {})) {
+    if (v !== undefined) next[k] = structuredClone(v);
+  }
+  if (mode.kind === "set") {
+    next[mode.property] = structuredClone(mode.track);
+  } else if (mode.property !== undefined) {
+    delete next[mode.property];
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+function buildAnimatedTrack(input: DefinedOperation<"animate.set">): NleAnimatedTrack {
+  const { target, property } = input;
+  const hasRef = input.ref !== undefined;
+  const hasProject = input.projectSpace !== undefined;
+  const hasKeyframes = input.keyframes !== undefined;
+  const modes = Number(hasRef) + Number(hasProject) + Number(hasKeyframes);
+  if (modes !== 1) {
+    throw new NleOperationError("invalid-request", "invalid-animation",
+      "animate.set requires exactly one of keyframes, ref, or projectSpace.", { pointer: "/keyframes" });
+  }
+  if (hasRef) {
+    return {
+      ref: input.ref!,
+      ...(input.type === undefined ? {} : { type: input.type }),
+      ...(input.component === undefined ? {} : { component: input.component }),
+      ...(input.scale === undefined ? {} : { scale: structuredClone(input.scale) }),
+      ...(input.offset === undefined ? {} : { offset: structuredClone(input.offset) }),
+      ...(input.min === undefined ? {} : { min: input.min }),
+      ...(input.max === undefined ? {} : { max: input.max }),
+      ...(input.autoOrient === undefined ? {} : { autoOrient: input.autoOrient }),
+    } as NleAnimatedTrack;
+  }
+  if (hasProject) {
+    return {
+      projectSpace: input.projectSpace!,
+      ...(input.projectTarget === undefined ? {} : { projectTarget: input.projectTarget }),
+      ...(input.projectRig === undefined ? {} : { projectRig: input.projectRig }),
+      ...(input.projectPoint === undefined ? {} : { projectPoint: structuredClone(input.projectPoint) }),
+      ...(input.type === undefined ? {} : { type: input.type }),
+      ...(input.component === undefined ? {} : { component: input.component }),
+      ...(input.scale === undefined ? {} : { scale: structuredClone(input.scale) }),
+      ...(input.offset === undefined ? {} : { offset: structuredClone(input.offset) }),
+      ...(input.min === undefined ? {} : { min: input.min }),
+      ...(input.max === undefined ? {} : { max: input.max }),
+      ...(input.autoOrient === undefined ? {} : { autoOrient: input.autoOrient }),
+    } as NleAnimatedTrack;
+  }
+  let type = input.type;
+  if (type === undefined) {
+    if ((target.kind === "item" || target.kind === "stack")
+      && (property === "position" || property === "scale" || property === "target"
+        || property === "size" || property === "content" || property === "anchor")) {
+      const firstVal = input.keyframes![0]?.value;
+      type = Array.isArray(firstVal) && firstVal.length === 3 ? "vec3" : "vec2";
+    } else if (target.kind === "mask" && /^paths\.[^.]+\.path$/u.test(property)) {
+      type = "path";
+    }
+  }
+  const track: Record<string, unknown> = {
+    ...(type === undefined || type === "number" ? {} : { type }),
+    ...(input.loop === undefined ? {} : { loop: input.loop }),
+    ...(input.autoOrient === undefined ? {} : { autoOrient: input.autoOrient }),
+    keyframes: structuredClone(input.keyframes),
+  };
+  return track as NleAnimatedTrack;
+}
+
+function applyAnimateTargetEdit(
+  context: ActiveTimeline,
+  authoring: NleAuthoringHost,
+  target: NleStudioAnimateTarget,
+  mode: { readonly kind: "set"; readonly property: string; readonly track: NleAnimatedTrack }
+    | { readonly kind: "remove"; readonly property?: string },
+): { readonly commands: readonly NleCommand[]; readonly result: DefinedResult<"animate.set" | "animate.remove"> } {
+  const { composition, lockedTracks } = context;
+  const index = indexNleComposition(composition);
+
+  function editParameterAnimations(subject: NleComponentItem | NleProcess | NlePictureTransition) {
+    if (mode.kind === "set" && subject.parameterRefs?.length) {
+      const groups = "component" in subject ? authoring.parameterGroups("component", subject.component)
+        : authoring.parameterGroups(target.kind === "transition" ? "transition" : "operator", subject.operator);
+      const shared = sharedParameterSource(context.project, subject.parameterRefs, groups, mode.property);
+      if (shared) {
+        throw new NleOperationError("invalid-request", "shared-parameter",
+          "Detach parameter record " + shared.id + " before animating " + mode.property + ".",
+          { record: shared.id, group: shared.group, property: mode.property, pointer: "/property" });
+      }
+    }
+    return mutateAnimationMap(subject.animations, mode);
+  }
+
+  switch (target.kind) {
+    case "item": {
+      const located = index.item(target.item);
+      if (located === undefined) {
+        const rigLocated = index.rigItem(target.item);
+        if (rigLocated !== undefined) {
+          if (lockedTracks.has(rigLocated.rig.id)) throw new Error(`NLE Track ${rigLocated.rig.name ?? rigLocated.rig.id} is locked.`);
+          const clone = structuredClone(rigLocated.item);
+          const nextAnims = mutateAnimationMap(clone.animations, mode);
+          if (nextAnims !== undefined) (clone as { animations?: unknown }).animations = nextAnims;
+          else delete (clone as { animations?: unknown }).animations;
+          return {
+            commands: [{ kind: "rig-item.replace", item: clone }],
+            result: { target: "item", item: clone.id, ...(mode.property ? { property: mode.property } : {}) },
+          };
+        }
+        const camLocated = index.cameraItem(target.item);
+        if (camLocated !== undefined) {
+          if (lockedTracks.has(camLocated.camera.id)) throw new Error(`NLE Track ${camLocated.camera.name ?? camLocated.camera.id} is locked.`);
+          const clone = structuredClone(camLocated.item);
+          const nextAnims = mutateAnimationMap(clone.animations, mode);
+          if (nextAnims !== undefined) (clone as { animations?: unknown }).animations = nextAnims;
+          else delete (clone as { animations?: unknown }).animations;
+          return {
+            commands: [{ kind: "camera-shot.replace", item: clone }],
+            result: { target: "item", item: clone.id, ...(mode.property ? { property: mode.property } : {}) },
+          };
+        }
+        throw new Error(`NLE Item ${target.item} was not found in Composition ${composition.id}.`);
+      }
+      if (lockedTracks.has(located.track.id)) throw new Error(`NLE Track ${located.track.name ?? located.track.id} is locked.`);
+      if (located.medium === "audio") {
+        const clone = structuredClone(located.item);
+        const nextAnims = mutateAnimationMap(clone.animations, mode);
+        if (nextAnims !== undefined) (clone as { animations?: unknown }).animations = nextAnims;
+        else delete (clone as { animations?: unknown }).animations;
+        return {
+          commands: [{ kind: "audio-item.replace", item: clone }],
+          result: { target: "item", item: clone.id, ...(mode.property ? { property: mode.property } : {}) },
+        };
+      }
+      if (located.item.kind === "adjust") {
+        const clone = structuredClone(located.item);
+        const nextAnims = mutateAnimationMap(clone.animations, mode);
+        if (nextAnims !== undefined) (clone as { animations?: unknown }).animations = nextAnims;
+        else delete (clone as { animations?: unknown }).animations;
+        return {
+          commands: [{ kind: "picture-item.replace", item: clone }],
+          result: { target: "item", item: clone.id, ...(mode.property ? { property: mode.property } : {}) },
+        };
+      }
+      const clone = structuredClone(located.item);
+      const nextPic = { ...clone.picture };
+      const nextAnims = mutateAnimationMap(clone.picture.animations, mode);
+      if (nextAnims !== undefined) (nextPic as { animations?: unknown }).animations = nextAnims;
+      else delete (nextPic as { animations?: unknown }).animations;
+      (clone as { picture: typeof nextPic }).picture = nextPic;
+      return {
+        commands: [{ kind: "picture-item.replace", item: clone }],
+        result: { target: "item", item: clone.id, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "component": {
+      const located = index.item(target.item);
+      if (located === undefined || (located.medium !== "picture" && located.medium !== "signal") || located.item.kind !== "present" || located.item.source !== "component") {
+        throw new Error(`NLE Item ${target.item} is not a Picture Component in Composition ${composition.id}.`);
+      }
+      if (lockedTracks.has(located.track.id)) throw new Error(`NLE Track ${located.track.name ?? located.track.id} is locked.`);
+      const clone = structuredClone(located.item);
+      const nextAnims = editParameterAnimations(clone);
+      if (nextAnims !== undefined) (clone as { animations?: NleAnimationMap }).animations = nextAnims;
+      else delete (clone as { animations?: NleAnimationMap }).animations;
+      return {
+        commands: [{ kind: "picture-item.replace", item: clone }],
+        result: { target: "component", item: clone.id, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "process": {
+      const located = index.item(target.item);
+      if (located === undefined) throw new Error(`NLE Item ${target.item} was not found in Composition ${composition.id}.`);
+      if (lockedTracks.has(located.track.id)) throw new Error(`NLE Track ${located.track.name ?? located.track.id} is locked.`);
+      if (target.medium === "picture") {
+        if (located.medium !== "picture" && located.medium !== "signal") {
+          throw new Error(`NLE Item ${target.item} has no picture Process ${target.process}.`);
+        }
+        const processes = located.item.kind === "adjust" ? located.item.processes : located.item.picture.processes;
+        const proc = processes?.find(entry => entry.id === target.process);
+        if (proc === undefined) throw new Error(`NLE Item ${target.item} has no picture Process ${target.process}.`);
+        const nextProc = structuredClone(proc);
+        const nextAnims = editParameterAnimations(nextProc);
+        if (nextAnims !== undefined) (nextProc as { animations?: NleAnimationMap }).animations = nextAnims;
+        else delete (nextProc as { animations?: NleAnimationMap }).animations;
+        return {
+          commands: [{ kind: "picture-process.replace", item: target.item, process: nextProc }],
+          result: { target: "process", item: target.item, process: target.process, ...(mode.property ? { property: mode.property } : {}) },
+        };
+      }
+      if (located.medium !== "audio") {
+        throw new Error(`NLE Item ${target.item} has no audio Process ${target.process}.`);
+      }
+      const proc = located.item.processes?.find(entry => entry.id === target.process);
+      if (proc === undefined) throw new Error(`NLE Item ${target.item} has no audio Process ${target.process}.`);
+      const nextProc = structuredClone(proc);
+      const nextAnims = editParameterAnimations(nextProc);
+      if (nextAnims !== undefined) (nextProc as { animations?: NleAnimationMap }).animations = nextAnims;
+      else delete (nextProc as { animations?: NleAnimationMap }).animations;
+      return {
+        commands: [{ kind: "audio-item-process.replace", item: target.item, process: nextProc }],
+        result: { target: "process", item: target.item, process: target.process, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "mask": {
+      const located = index.item(target.item);
+      if (located === undefined || (located.medium !== "picture" && located.medium !== "signal")) {
+        throw new Error(`NLE Picture Item ${target.item} was not found in Composition ${composition.id}.`);
+      }
+      if (lockedTracks.has(located.track.id)) throw new Error(`NLE Track ${located.track.name ?? located.track.id} is locked.`);
+      if (target.process === undefined) {
+        if (located.item.kind !== "adjust" || located.item.mask === undefined) {
+          throw new Error(`NLE Adjust Item ${target.item} has no effect mask to animate.`);
+        }
+        const clone = structuredClone(located.item);
+        const nextMask = structuredClone(clone.mask!);
+        const nextAnims = mutateAnimationMap(nextMask.animations, mode);
+        if (nextAnims !== undefined) (nextMask as { animations?: NleAnimationMap }).animations = nextAnims;
+        else delete (nextMask as { animations?: NleAnimationMap }).animations;
+        (clone as { mask: NleEffectMask }).mask = nextMask;
+        return {
+          commands: [{ kind: "picture-item.replace", item: clone }],
+          result: { target: "mask", item: clone.id, ...(mode.property ? { property: mode.property } : {}) },
+        };
+      }
+      const processes = located.item.kind === "adjust" ? located.item.processes : located.item.picture.processes;
+      const proc = processes?.find(entry => entry.id === target.process);
+      if (proc === undefined || proc.mask === undefined) {
+        throw new Error(`NLE Picture Process ${target.item}/${target.process} has no effect mask to animate.`);
+      }
+      const nextProc = structuredClone(proc);
+      const nextMask = structuredClone(nextProc.mask!);
+      const nextAnims = mutateAnimationMap(nextMask.animations, mode);
+      if (nextAnims !== undefined) (nextMask as { animations?: NleAnimationMap }).animations = nextAnims;
+      else delete (nextMask as { animations?: NleAnimationMap }).animations;
+      (nextProc as { mask: NleEffectMask }).mask = nextMask;
+      return {
+        commands: [{ kind: "picture-process.replace", item: target.item, process: nextProc }],
+        result: { target: "mask", item: target.item, process: target.process, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "stack": {
+      const stack = findNlePictureStack(composition.picture.tracks, target.stack);
+      if (stack === undefined) {
+        throw new Error(`Unknown NLE Picture Stack ${target.stack} in Composition ${composition.id}.`);
+      }
+      if (lockedTracks.has(stack.id)) throw new Error(`NLE Picture Stack ${stack.name ?? stack.id} is locked.`);
+      const clone = structuredClone(stack);
+      const nextAnims = mutateAnimationMap(clone.animations, mode);
+      if (nextAnims !== undefined) (clone as { animations?: unknown }).animations = nextAnims;
+      else delete (clone as { animations?: unknown }).animations;
+      return {
+        commands: [{ kind: "picture-stack.replace", stack: clone }],
+        result: { target: "stack", stack: clone.id, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "stack-process": {
+      const stack = findNlePictureStack(composition.picture.tracks, target.stack);
+      if (stack === undefined) {
+        throw new Error(`Unknown NLE Picture Stack ${target.stack} in Composition ${composition.id}.`);
+      }
+      if (lockedTracks.has(stack.id)) throw new Error(`NLE Picture Stack ${stack.name ?? stack.id} is locked.`);
+      if (!stack.isolate) {
+        throw new Error(`Non-isolated NLE Picture Stack ${stack.id} does not support Processes.`);
+      }
+      const proc = stack.processes?.find(entry => entry.id === target.process);
+      if (proc === undefined) {
+        throw new Error(`NLE Picture Stack ${stack.id} has no Process ${target.process}.`);
+      }
+      const nextProc = structuredClone(proc);
+      const nextAnims = editParameterAnimations(nextProc);
+      if (nextAnims !== undefined) (nextProc as { animations?: NleAnimationMap }).animations = nextAnims;
+      else delete (nextProc as { animations?: NleAnimationMap }).animations;
+      return {
+        commands: [{ kind: "picture-stack-process.replace", stack: stack.id, process: nextProc }],
+        result: { target: "stack-process", stack: stack.id, process: proc.id, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "stack-mask": {
+      const stack = findNlePictureStack(composition.picture.tracks, target.stack);
+      if (stack === undefined) {
+        throw new Error(`Unknown NLE Picture Stack ${target.stack} in Composition ${composition.id}.`);
+      }
+      if (lockedTracks.has(stack.id)) throw new Error(`NLE Picture Stack ${stack.name ?? stack.id} is locked.`);
+      if (!stack.isolate) {
+        throw new Error(`Non-isolated NLE Picture Stack ${stack.id} does not support effect masks.`);
+      }
+      if (target.process === undefined) {
+        if (stack.mask === undefined) {
+          throw new Error(`NLE Picture Stack ${stack.id} has no effect mask to animate.`);
+        }
+        const clone = structuredClone(stack);
+        const nextMask = structuredClone(clone.mask!);
+        const nextAnims = mutateAnimationMap(nextMask.animations, mode);
+        if (nextAnims !== undefined) (nextMask as { animations?: NleAnimationMap }).animations = nextAnims;
+        else delete (nextMask as { animations?: NleAnimationMap }).animations;
+        (clone as { mask: NleEffectMask }).mask = nextMask;
+        return {
+          commands: [{ kind: "picture-stack.replace", stack: clone }],
+          result: { target: "stack-mask", stack: clone.id, ...(mode.property ? { property: mode.property } : {}) },
+        };
+      }
+      const proc = stack.processes?.find(entry => entry.id === target.process);
+      if (proc === undefined || proc.mask === undefined) {
+        throw new Error(`NLE Picture Stack Process ${stack.id}/${target.process} has no effect mask to animate.`);
+      }
+      const nextProc = structuredClone(proc);
+      const nextMask = structuredClone(nextProc.mask!);
+      const nextAnims = mutateAnimationMap(nextMask.animations, mode);
+      if (nextAnims !== undefined) (nextMask as { animations?: NleAnimationMap }).animations = nextAnims;
+      else delete (nextMask as { animations?: NleAnimationMap }).animations;
+      (nextProc as { mask: NleEffectMask }).mask = nextMask;
+      return {
+        commands: [{ kind: "picture-stack-process.replace", stack: stack.id, process: nextProc }],
+        result: { target: "stack-mask", stack: stack.id, process: proc.id, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "space": {
+      const space = findNlePictureSpace(composition.picture.tracks, target.space);
+      if (space === undefined) {
+        throw new Error(`Unknown NLE Picture Space ${target.space} in Composition ${composition.id}.`);
+      }
+      if (lockedTracks.has(space.id)) throw new Error(`NLE Picture Space ${space.name ?? space.id} is locked.`);
+      const clone = structuredClone(space);
+      const nextAnims = mutateAnimationMap(clone.animations, mode);
+      if (nextAnims !== undefined) (clone as { animations?: unknown }).animations = nextAnims;
+      else delete (clone as { animations?: unknown }).animations;
+      return {
+        commands: [{ kind: "picture-space.replace", space: clone }],
+        result: { target: "space", space: clone.id, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "space-mask": {
+      const space = findNlePictureSpace(composition.picture.tracks, target.space);
+      if (space === undefined) {
+        throw new Error(`Unknown NLE Picture Space ${target.space} in Composition ${composition.id}.`);
+      }
+      if (lockedTracks.has(space.id)) throw new Error(`NLE Picture Space ${space.name ?? space.id} is locked.`);
+      if (space.mask === undefined) {
+        throw new Error(`NLE Picture Space ${space.id} has no effect mask to animate.`);
+      }
+      const clone = structuredClone(space);
+      const nextMask = structuredClone(clone.mask!);
+      const nextAnims = mutateAnimationMap(nextMask.animations, mode);
+      if (nextAnims !== undefined) (nextMask as { animations?: NleAnimationMap }).animations = nextAnims;
+      else delete (nextMask as { animations?: NleAnimationMap }).animations;
+      (clone as { mask: NleEffectMask }).mask = nextMask;
+      return {
+        commands: [{ kind: "picture-space.replace", space: clone }],
+        result: { target: "space-mask", space: clone.id, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "transition": {
+      const transition = composition.picture.transitions.find(entry => entry.id === target.transition);
+      if (transition === undefined) {
+        throw new Error(`Unknown NLE Transition ${target.transition} in Composition ${composition.id}.`);
+      }
+      const clone = structuredClone(transition);
+      const nextAnims = editParameterAnimations(clone);
+      if (nextAnims !== undefined) (clone as { animations?: NleAnimationMap }).animations = nextAnims;
+      else delete (clone as { animations?: NleAnimationMap }).animations;
+      return {
+        commands: [{ kind: "picture-transition.replace", transition: clone }],
+        result: { target: "transition", transition: clone.id, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "track": {
+      const audioTrack = composition.audio.tracks.find(entry => entry.id === target.track);
+      if (audioTrack === undefined) {
+        throw new Error(`NLE Track ${target.track} is not an Audio Track in Composition ${composition.id}.`);
+      }
+      if (lockedTracks.has(audioTrack.id)) throw new Error(`NLE Track ${audioTrack.name ?? audioTrack.id} is locked.`);
+      const nextAnims = mutateAnimationMap(audioTrack.animations, mode);
+      return {
+        commands: [{ kind: "audio-track.update", id: audioTrack.id, animations: (nextAnims ?? null) as never }],
+        result: { target: "track", track: audioTrack.id, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "track-process": {
+      const audioTrack = composition.audio.tracks.find(entry => entry.id === target.track);
+      const proc = audioTrack?.processes?.find(entry => entry.id === target.process);
+      if (audioTrack === undefined || proc === undefined) {
+        throw new Error(`NLE Audio Track ${target.track} has no Process ${target.process}.`);
+      }
+      if (lockedTracks.has(audioTrack.id)) throw new Error(`NLE Track ${audioTrack.name ?? audioTrack.id} is locked.`);
+      const nextProc = structuredClone(proc);
+      const nextAnims = editParameterAnimations(nextProc);
+      if (nextAnims !== undefined) (nextProc as { animations?: NleAnimationMap }).animations = nextAnims;
+      else delete (nextProc as { animations?: NleAnimationMap }).animations;
+      return {
+        commands: [{ kind: "audio-track-process.replace", track: audioTrack.id, process: nextProc }],
+        result: { target: "track-process", track: audioTrack.id, process: proc.id, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "track-send": {
+      const audioTrack = composition.audio.tracks.find(entry => entry.id === target.track);
+      if (audioTrack === undefined) {
+        throw new Error(`NLE Track ${target.track} is not an Audio Track in Composition ${composition.id}.`);
+      }
+      if (lockedTracks.has(audioTrack.id)) throw new Error(`NLE Track ${audioTrack.name ?? audioTrack.id} is locked.`);
+      const sends = audioTrack.sends ?? [];
+      const sendIdx = sends.findIndex(entry => entry.to === target.to);
+      if (sendIdx < 0) throw new Error(`NLE Audio Track ${target.track} has no send to Bus ${target.to}.`);
+      const nextSends: NleAudioSend[] = sends.map((send, idx) => {
+        if (idx !== sendIdx) return structuredClone(send);
+        const clone = structuredClone(send);
+        const nextAnims = mutateAnimationMap(clone.animations, mode);
+        if (nextAnims !== undefined) (clone as { animations?: unknown }).animations = nextAnims;
+        else delete (clone as { animations?: unknown }).animations;
+        return clone;
+      });
+      return {
+        commands: [{ kind: "audio-track.update", id: audioTrack.id, sends: nextSends }],
+        result: { target: "track-send", track: audioTrack.id, to: target.to, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "bus": {
+      const existing = composition.audio.buses.find(entry => entry.id === target.bus);
+      if (existing === undefined && target.bus !== defaultNleAudioBusId) {
+        throw new Error(`Unknown NLE Audio Bus ${target.bus} in Composition ${composition.id}.`);
+      }
+      const base: NleAudioBus = existing ?? { id: defaultNleAudioBusId, name: "Master", enabled: true };
+      const clone = structuredClone(base);
+      const nextAnims = mutateAnimationMap(clone.animations, mode);
+      if (nextAnims !== undefined) (clone as { animations?: unknown }).animations = nextAnims;
+      else delete (clone as { animations?: unknown }).animations;
+      if (existing === undefined) {
+        if (mode.kind === "remove") return { commands: [], result: { target: "bus", bus: base.id } };
+        const first = composition.audio.buses[0]?.id;
+        return {
+          commands: [{ kind: "audio-bus.add", composition: composition.id, bus: clone, ...(first === undefined ? {} : { before: first }) }],
+          result: { target: "bus", bus: base.id, ...(mode.property ? { property: mode.property } : {}) },
+        };
+      }
+      return {
+        commands: [{ kind: "audio-bus.replace", composition: composition.id, bus: clone }],
+        result: { target: "bus", bus: base.id, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "bus-process": {
+      const bus = composition.audio.buses.find(entry => entry.id === target.bus);
+      const processes = bus?.processes ?? [];
+      const procIdx = processes.findIndex(entry => entry.id === target.process);
+      if (bus === undefined || procIdx < 0) {
+        throw new Error(`NLE Audio Bus ${target.bus} has no Process ${target.process}.`);
+      }
+      const nextProcesses = processes.map((proc, idx) => {
+        if (idx !== procIdx) return structuredClone(proc);
+        const clone = structuredClone(proc);
+        const nextAnims = editParameterAnimations(clone);
+        if (nextAnims !== undefined) (clone as { animations?: NleAnimationMap }).animations = nextAnims;
+        else delete (clone as { animations?: NleAnimationMap }).animations;
+        return clone;
+      });
+      return {
+        commands: [{ kind: "audio-bus.replace", composition: composition.id, bus: { ...structuredClone(bus), processes: nextProcesses } }],
+        result: { target: "bus-process", bus: bus.id, process: target.process, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+
+    case "bus-send": {
+      const bus = composition.audio.buses.find(entry => entry.id === target.bus);
+      const sends = bus?.sends ?? [];
+      const sendIdx = sends.findIndex(entry => entry.to === target.to);
+      if (bus === undefined || sendIdx < 0) {
+        throw new Error(`NLE Audio Bus ${target.bus} has no send to Bus ${target.to}.`);
+      }
+      const nextSends: NleAudioSend[] = sends.map((send, idx) => {
+        if (idx !== sendIdx) return structuredClone(send);
+        const clone = structuredClone(send);
+        const nextAnims = mutateAnimationMap(clone.animations, mode);
+        if (nextAnims !== undefined) (clone as { animations?: unknown }).animations = nextAnims;
+        else delete (clone as { animations?: unknown }).animations;
+        return clone;
+      });
+      return {
+        commands: [{ kind: "audio-bus.replace", composition: composition.id, bus: { ...structuredClone(bus), sends: nextSends } }],
+        result: { target: "bus-send", bus: bus.id, to: target.to, ...(mode.property ? { property: mode.property } : {}) },
+      };
+    }
+  }
+}
+
+export function planAnimateSet(
+  context: ActiveTimeline,
+  authoring: NleAuthoringHost,
+  input: DefinedOperation<"animate.set">,
+): { readonly commands: readonly NleCommand[]; readonly result: DefinedResult<"animate.set" | "animate.remove"> } {
+  const track = buildAnimatedTrack(input);
+  return applyAnimateTargetEdit(context, authoring, input.target, { kind: "set", property: input.property, track });
+}
+
+export function planAnimateRemove(
+  context: ActiveTimeline,
+  authoring: NleAuthoringHost,
+  input: DefinedOperation<"animate.remove">,
+): { readonly commands: readonly NleCommand[]; readonly result: DefinedResult<"animate.set" | "animate.remove"> } {
+  return applyAnimateTargetEdit(context, authoring, input.target, {
+    kind: "remove",
+    ...(input.property === undefined ? {} : { property: input.property }),
+  });
 }

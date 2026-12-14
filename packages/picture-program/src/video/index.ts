@@ -3,7 +3,6 @@ import type {
   CachedSubtreeReplacement,
   HtmlFrameRequest,
   HtmlRasterRequest,
-  HtmlVisual,
   PictureOutputColorimetry,
 } from "../index.js";
 import type { MediaResource } from "@hypit/media";
@@ -162,6 +161,24 @@ export function videoDeliveryFormatSpec(format: HtmlVideoFormat = "mp4"): VideoD
   return spec;
 }
 
+export type HtmlVideoContactSheetSpec = {
+  readonly columns: number;
+  readonly rows: number;
+  /** Optional rendered cell width in pixels (defaults to profile picture width). */
+  readonly cellWidth?: number;
+  /** Optional rendered cell height in pixels (defaults to profile picture height). */
+  readonly cellHeight?: number;
+  /** Render per-cell timestamp/frame labels below each cell (defaults to true). */
+  readonly labels?: boolean;
+};
+
+export type HtmlStillFrameMetadata = {
+  /** Zero-based frame index on the composition edit timeline. */
+  readonly frame: number;
+  /** Timestamp in seconds on the composition edit timeline. */
+  readonly seconds: number;
+};
+
 export type HtmlVideoDeliveryProfile = {
   readonly picture: {
     readonly width: number;
@@ -177,6 +194,13 @@ export type HtmlVideoDeliveryProfile = {
     readonly loop?: number;
     /** Allow lossless H.264 stream-copy pass-through on unmodified IDR-aligned spans (defaults to true for standard/high MP4). */
     readonly smartRender?: boolean;
+    /**
+     * Discrete 0-based frame indices inside the selected range (or whole composition when range is omitted)
+     * for still-image delivery ("png" | "jpg"). Must be strictly increasing non-negative integers.
+     */
+    readonly frames?: readonly number[];
+    /** Paginated contact-sheet grid layout for still-image delivery ("png" | "jpg"). */
+    readonly sheet?: HtmlVideoContactSheetSpec;
   };
   readonly audio?: { readonly sampleRate: number; readonly channels: 1 | 2 };
 };
@@ -222,6 +246,10 @@ export type HtmlVideoDeliveryPlan = {
   readonly cache?: HtmlVideoDeliveryCacheHint;
   /** Allow lossless H.264 stream-copy pass-through on unmodified IDR-aligned spans. */
   readonly smartRender?: boolean;
+  /** Timeline metadata for each frame in a still-image delivery (aligned 1:1 with visual.program frames). */
+  readonly stillFrames?: readonly HtmlStillFrameMetadata[];
+  /** Optional contact-sheet layout for still-image delivery. */
+  readonly sheet?: HtmlVideoContactSheetSpec;
 };
 
 export type HtmlAudioDeliveryPlan = {
@@ -244,32 +272,14 @@ export type HtmlAudioStemsDeliveryPlan = {
   readonly range?: TemporalRange;
 };
 
-/** Measure independent, untransformed visual markup and declared resources; setup/render is not executed. */
-export type MeasureHtmlPictures = (pictures: readonly HtmlVisual[], signal?: AbortSignal) =>
-  Promise<readonly { readonly width: number; readonly height: number }[]>;
-
-export interface HtmlPictureMeasurements {
-  readonly measure: MeasureHtmlPictures;
-  close(): Promise<void>;
-}
-
 export interface HtmlFrameExecutor {
-  readonly measurePictures?: MeasureHtmlPictures;
-  /** Keep measurement resources for an explicitly owned compilation/monitor lifetime. */
-  openMeasurements?(): Promise<HtmlPictureMeasurements>;
   capture(request: HtmlFrameRequest, signal?: AbortSignal): Promise<Uint8Array>;
   captureFrames?(request: HtmlFrameRequest, signal?: AbortSignal): Promise<readonly Uint8Array[]>;
   openCapture?(request: Pick<HtmlRasterRequest, "program" | "picture">, signal?: AbortSignal): Promise<HtmlFrameCapture>;
-  openSourceFrames?(program: HtmlFrameRequest["program"], signal: AbortSignal): Promise<HtmlSourceFrames>;
 }
 
 export interface HtmlFrameCapture {
   captureFrames(frames: readonly number[], signal?: AbortSignal): Promise<readonly Uint8Array[]>;
-  close(): Promise<void>;
-}
-
-export interface HtmlSourceFrames {
-  read(source: string, frame: number, signal?: AbortSignal): Promise<Uint8Array>;
   close(): Promise<void>;
 }
 
@@ -308,6 +318,27 @@ export type HtmlVideoHardwareProfile = {
   readonly hardwareEncoder: boolean;
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
+  readonly host?: {
+    readonly platform: string;
+    readonly arch: string;
+    readonly availableCores: number;
+    readonly totalMemoryBytes: number;
+    readonly videoEncoder: HtmlVideoEncoder;
+    readonly hardwareEncoder: boolean;
+  };
+  readonly client?: {
+    readonly clientId: string;
+    readonly locality: "loopback" | "remote";
+    readonly platform?: string;
+    readonly arch?: string;
+    readonly gpuVendor?: string;
+    readonly gpuRenderer?: string;
+    readonly hardwareGpu?: boolean;
+    readonly hardwareConcurrency?: number;
+    readonly deviceMemoryGiB?: number;
+    readonly supportedVideoEncoders?: readonly string[];
+    readonly opfsAvailable?: boolean;
+  };
 };
 
 export type HtmlVideoRendererAvailability = { readonly renderer: HtmlVideoRenderer } & (
@@ -325,16 +356,23 @@ export type HtmlVideoExecutionTimings = {
   readonly decodeMs: number;
   readonly renderMs: number;
   readonly encodeMs: number;
-  readonly tierCFrames: number;
   readonly staticReuseFrames: number;
   readonly decoderResets?: number;
   readonly decoderMode?: "hw" | "sw" | "mixed" | "none";
   readonly peakSurfaces?: number;
-  readonly tierCSpawns?: number;
-  readonly htmlLeafRasterizations?: number;
+  readonly leafRasterizations?: number;
   readonly float16Surfaces?: number;
   readonly canvasInputCpuReadbacks?: number;
   readonly peakWebGlCanvasContexts?: number;
+  readonly temporalShutterFastDraws?: number;
+  readonly temporalShutterBypassed?: number;
+  readonly temporalInvariantHits?: number;
+  readonly space3dFastDraws?: number;
+  readonly space3dBspDraws?: number;
+  readonly fusedColorTransferPasses?: number;
+  readonly fusedClearPasses?: number;
+  readonly directSurfaceHandoffs?: number;
+  readonly builtinEvaluatorCalls?: number;
   readonly cachedSegmentFrames?: number;
   readonly subtreeCacheHits?: number;
   readonly passthroughFrames?: number;
@@ -360,10 +398,22 @@ export type HtmlAudioStemResult = {
   readonly resource: MediaResource;
 };
 
+export type HtmlDeliveryOutputFile = {
+  readonly resource: MediaResource;
+  readonly width: number;
+  readonly height: number;
+  readonly frame?: number;
+  readonly seconds?: number;
+  readonly page?: number;
+  readonly pages?: number;
+  readonly frames?: readonly HtmlStillFrameMetadata[];
+};
+
 export type HtmlVideoExecutionResult = {
   readonly resource: MediaResource;
   readonly execution: HtmlVideoExecutionReport;
   readonly stems?: readonly HtmlAudioStemResult[];
+  readonly outputs?: readonly HtmlDeliveryOutputFile[];
 };
 
 export type HtmlVideoExecutionProgress =
@@ -374,17 +424,62 @@ export type HtmlVideoExecutionProgress =
 
 export type HtmlVideoExecutionOptions = {
   readonly destination: string;
+  readonly overwrite?: boolean;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: HtmlVideoExecutionProgress) => void;
 };
 
 export interface HtmlVideoExecution {
   readonly renderer: HtmlVideoRenderer;
-  readonly measurePictures?: MeasureHtmlPictures;
-  /** Keep measurement resources for an explicitly owned compilation/monitor lifetime. */
-  openMeasurements?(): Promise<HtmlPictureMeasurements>;
   execute(plan: HtmlVideoDeliveryPlan, options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult>;
 }
+
+export type HtmlClientDownloadSegment =
+  | {
+      readonly kind: "client-opfs";
+      readonly startFrame: number;
+      readonly endFrameExclusive: number;
+      readonly signature: string;
+      readonly clientId: string;
+      readonly opfsKey: string;
+    }
+  | {
+      readonly kind: "host-mp4";
+      readonly startFrame: number;
+      readonly endFrameExclusive: number;
+      /** Same-origin `/__render-stage/:stageId/...` URL serving a closed-GOP MP4 segment or passthrough clip. */
+      readonly url: string;
+    }
+  | {
+      readonly kind: "gpu-render";
+      readonly startFrame: number;
+      readonly endFrameExclusive: number;
+      readonly sequential: boolean;
+    };
+
+export type HtmlClientDownloadPlan = {
+  readonly sessionId: string;
+  /** Same-origin `/__render-stage/:stageId/` path (present whenever GPU rendering is required). */
+  readonly stagePath?: string;
+  /** Same-origin `/__render-stage/:stageId/...` URL to Host-rendered ADTS AAC audio stream (~1 MB/min). */
+  readonly audioUrl?: string;
+  readonly width: number;
+  readonly height: number;
+  readonly frameRate: { readonly numerator: number; readonly denominator: number };
+  readonly totalFrames: number;
+  readonly quality: HtmlRasterRequest["quality"];
+  readonly bitrate: number;
+  readonly gopFrames: number;
+  readonly segments: readonly HtmlClientDownloadSegment[];
+  readonly cachedOpfsFrames: number;
+  readonly passthroughFrames: number;
+  readonly gpuFrames: number;
+};
+
+export type HtmlClientDownloadSession = {
+  readonly plan: HtmlClientDownloadPlan;
+  close(): Promise<void>;
+};
 
 export interface HtmlVideoExecutor {
   observeCapabilities(): Promise<HtmlVideoCapabilities>;
@@ -392,11 +487,23 @@ export interface HtmlVideoExecutor {
   executeAudio?(plan: HtmlAudioDeliveryPlan, options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult>;
   executeAudioStems?(plan: HtmlAudioStemsDeliveryPlan, options: HtmlVideoExecutionOptions): Promise<HtmlVideoExecutionResult>;
   validateAudio?(program: AudioProgram, range?: TemporalRange): void;
+  /**
+   * Prepare a browser-local zero-video-upload MP4 download session sharing the identical Stage 3
+   * `ExecutionPlan` and Host `AudioExecutor` AAC stream over a same-origin mounted `RenderStage`.
+   */
+  prepareClientDownload?(
+    plan: HtmlVideoDeliveryPlan,
+    options?: { readonly clientId?: string; readonly signal?: AbortSignal },
+  ): Promise<HtmlClientDownloadSession>;
 }
 
 export type HtmlRenderSegmentPriority = "playhead" | "forward" | "backward";
 
 export type HtmlRenderSegmentStatus = "clean" | "dirty" | "queued" | "rendering" | "failed";
+
+export type HtmlRenderSegmentLocation =
+  | { readonly kind: "host-disk"; readonly path: string }
+  | { readonly kind: "client-opfs"; readonly clientId: string; readonly opfsKey: string };
 
 export type HtmlRenderSegmentArtifact = {
   readonly signature: string;
@@ -410,6 +517,8 @@ export type HtmlRenderSegmentArtifact = {
   readonly codec?: string;
   readonly colorimetry?: PictureOutputColorimetry;
   readonly hardwareEncoder?: boolean;
+  /** Explicit physical storage location (`host-disk` vs `client-opfs(clientId)`). */
+  readonly location?: HtmlRenderSegmentLocation;
 };
 
 export type HtmlRenderSegmentSlice = {
@@ -441,6 +550,18 @@ export type HtmlRenderSegmentJob = {
   readonly compileProgram: (signal: AbortSignal) => Promise<HtmlFrameRequest["program"]>;
 };
 
+export type HtmlRenderSubtreeJob = {
+  readonly scope: string;
+  readonly subtreeSignature: string;
+  readonly priority: HtmlRenderSegmentPriority;
+  readonly order: number;
+  /** Lazy program & node producer invoked only when the idle subtree job actually runs. */
+  readonly compileSubtree: (signal: AbortSignal) => Promise<{
+    readonly program: HtmlFrameRequest["program"];
+    readonly nodeId: string;
+  }>;
+};
+
 export type HtmlRenderSegmentEvent = {
   readonly scope: string;
   readonly signature: string;
@@ -453,10 +574,26 @@ export type HtmlRenderSegmentEvent = {
  * Host-owned content-addressed closed-GOP MP4 segment store and preemptible idle render queue.
  * Lives under ApplicationHost / LocalRenderRuntime (never inside ProjectHost or browser main thread).
  */
+export type HtmlRenderForegroundPressure = "interactive" | "sustained";
+
 export interface HtmlRenderSegmentStore {
   lookup(scope: string, signature: string): Promise<HtmlRenderSegmentArtifact | undefined>;
+  /**
+   * Ensure a cached segment stored in a connected browser's OPFS is materialized onto host disk
+   * (e.g. for Host/CLI FFmpeg delivery) without re-rendering on the GPU. Returns `undefined` if
+   * the segment is unavailable or the owning client is disconnected.
+   */
+  materializeToHostDisk?(
+    scope: string,
+    signature: string,
+    signal?: AbortSignal,
+  ): Promise<HtmlRenderSegmentArtifact | undefined>;
   /** Look up a cached straight-alpha heavy subtree artifact by content-addressed `subtreeSignature`. */
-  lookupSubtree?(scope: string, subtreeSignature: string): Promise<CachedSubtreeReplacement | undefined>;
+  lookupSubtree?(
+    scope: string,
+    subtreeSignature: string,
+    options?: { readonly targetClientId?: string; readonly requireHostDisk?: boolean },
+  ): Promise<CachedSubtreeReplacement | undefined>;
   /** Render and persist a straight-alpha heavy subtree artifact for graph-level reuse across preview and export. */
   cacheSubtree?(
     scope: string,
@@ -464,6 +601,10 @@ export interface HtmlRenderSegmentStore {
     nodeId: string,
     signal?: AbortSignal,
   ): Promise<CachedSubtreeReplacement>;
+  /** Enqueue a preemptible background idle render for a heavy closed subtree candidate. */
+  enqueueSubtree?(job: HtmlRenderSubtreeJob): Promise<CachedSubtreeReplacement>;
+  /** Cancel a queued or in-flight background subtree cache job. */
+  cancelSubtree?(scope: string, subtreeSignature: string): void;
   /** Acquire the shared top-priority export lock on the host hardware gate (preempts background work). */
   beginExport?(): () => void;
   /** Render immediately for delivery (bypasses idle gate, preempts background work, writes atomically to store). */
@@ -488,7 +629,12 @@ export interface HtmlRenderSegmentStore {
   cancelScope(scope: string): void;
   clearScope(scope: string): Promise<void>;
   /** Update a session's foreground busy lease so background caching yields to live playback/scrubbing/edits. */
-  setForegroundBusy(leaseId: string, busy: boolean, cooldownMs?: number): void;
+  setForegroundBusy(
+    leaseId: string,
+    busy: boolean,
+    cooldownMs?: number,
+    pressure?: HtmlRenderForegroundPressure,
+  ): void;
   releaseForegroundLease(leaseId: string): void;
   /** True when the host render worker has observed a software fallback GPU adapter (WARP / SwiftShader). */
   isSoftwareGpu?(): boolean;

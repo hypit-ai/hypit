@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState, type FocusEvent, type PointerEvent } from 'react';
 import { useNleT } from './i18n.js';
 import { trackPointerGesture } from './pointer-gesture.js';
+import {
+  defaultPanelWidths,
+  maximumPanelWidths,
+  minimumPanelWidths,
+  type PanelSide,
+} from './useWorkspaceLayout.js';
 
-export const defaultPanelWidths = { bin: 416, properties: 360 };
-// The Media bin fits the source column, import, search and three display controls.
-export const minimumPanelWidths = { bin: 328, properties: 180 };
-export const maximumPanelWidths = { bin: 704, properties: 900 };
-export type PanelSide = keyof typeof defaultPanelWidths;
+export { defaultPanelWidths, maximumPanelWidths, minimumPanelWidths, type PanelSide };
 
 function focusResizeHandle(element: HTMLDivElement) {
   element.dataset.resizePointerFocus = '';

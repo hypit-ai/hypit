@@ -3,15 +3,17 @@ import {
   type ExactTemporalValue,
 } from "@hypit/temporal/algebra";
 import { isNlePicturePresent, nleItemEnd } from "./project.js";
-import type {
-  NleAudioCrossfade,
-  NleAudioItem,
-  NleAudioTrack,
-  NleComposition,
-  NleItem,
-  NlePictureItem,
-  NlePictureTrack,
-  NlePictureTransition,
+import {
+  flattenNlePictureSpaces,
+  type NleAudioCrossfade,
+  type NleAudioItem,
+  type NleAudioTrack,
+  type NleComposition,
+  type NleItem,
+  type NlePictureItem,
+  type NlePictureSignalTrack,
+  type NlePictureTrack,
+  type NlePictureTransition,
 } from "./types.js";
 
 type CutRelation = Pick<NlePictureTransition | NleAudioCrossfade, "id" | "outgoing" | "incoming" | "duration">;
@@ -61,12 +63,15 @@ export function nleTransitionMaximumDuration(
 /** Direct cuts available for placing a Picture Transition on the given Picture Track. */
 export function nleDirectPictureTransitionCuts(
   composition: NleComposition,
-  track: NlePictureTrack,
+  track: NlePictureTrack | NlePictureSignalTrack,
 ): readonly {
   readonly at: ExactTemporalValue;
   readonly outgoing: string;
   readonly incoming: string;
 }[] {
+  if (flattenNlePictureSpaces(composition.picture.tracks).some(space => space.tracks.some(entry => entry.id === track.id))) {
+    return [];
+  }
   const outgoingUsed = new Set(composition.picture.transitions.map(relation => relation.outgoing));
   const incomingUsed = new Set(composition.picture.transitions.map(relation => relation.incoming));
   const items: readonly NlePictureItem[] = track.items.toSorted((left, right) => compareExactTemporalValues(left.start, right.start));

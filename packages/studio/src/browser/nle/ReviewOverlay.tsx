@@ -651,11 +651,9 @@ export function ReviewOverlay({
           {state.kind === "edit" ? (
             <>
               <span className="nle-review-stage-banner-text">
-                {t("review.editingBanner", {
-                  number: resolvedEditingNumber ?? "",
-                  time: anchorLabel,
-                })}
+                {t("review.editingBanner", { number: resolvedEditingNumber ?? "" })}
               </span>
+              <span className="nle-review-stage-banner-time">{anchorLabel}</span>
               {drifted && (
                 <button type="button" className="nle-review-banner-btn" onClick={onJumpToAnchor}>
                   {t("review.returnToFrame")}

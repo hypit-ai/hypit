@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { statSync } from "node:fs";
 import { isHtmlCanvasVisual, isHtmlShaderVisual, shaderUsesTimeUniforms, type HtmlCanvas, type HtmlRasterRequest } from "@hypit/picture-program";
 import {
   addExactTemporalValues,
@@ -16,7 +15,7 @@ import {
 import { occurrenceParentRange } from "./compiler/occurrence.js";
 import type { CompilationGraph, PictureNode, PictureNodeId, PictureOccurrence } from "./compiler/types.js";
 
-const SEGMENT_SIGNATURE_VERSION = 5;
+const SEGMENT_SIGNATURE_VERSION = 7;
 
 export type NleRenderSegmentKind = "still" | "light" | "heavy";
 
@@ -48,18 +47,9 @@ export type PlanNleRenderSegmentsOptions = {
   readonly frameRate: TemporalRate;
   readonly canvas: HtmlCanvas;
   readonly quality: HtmlRasterRequest["quality"];
-  /** Optional custom file fingerprint resolver (defaults to statSync size:mtimeMs). */
-  readonly fileFingerprint?: (address: string) => string;
+  /** Host-owned resource version resolver (e.g. `ProjectHost.files.resourceVersion`). */
+  readonly resourceVersion: (address: string) => string | undefined;
 };
-
-function defaultFileFingerprint(address: string): string {
-  try {
-    const info = statSync(address);
-    return `${info.size}:${Math.trunc(info.mtimeMs)}`;
-  } catch {
-    return "missing";
-  }
-}
 
 function frameRational(frame: number, rate: TemporalRate): Rational {
   return {
@@ -78,6 +68,18 @@ function relRationalKey(value: ExactTemporalValue, origin: Rational): string {
 
 function rangesOverlap(aStart: Rational, aEnd: Rational, bStart: Rational, bEnd: Rational): boolean {
   return compareRational(aStart, bEnd) < 0 && compareRational(bStart, aEnd) < 0;
+}
+
+function maxRational(a: Rational, b: Rational): Rational {
+  return compareRational(a, b) >= 0 ? a : b;
+}
+
+function minRational(a: Rational, b: Rational): Rational {
+  return compareRational(a, b) <= 0 ? a : b;
+}
+
+function digestNormalized(value: unknown): string {
+  return createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
 }
 
 function rationalToFrame(r: Rational, rate: TemporalRate): number {
@@ -137,6 +139,7 @@ function collectBoundaryFrames(
         case "border":
         case "shadow":
         case "rgb-transfer":
+        case "color-space-convert":
         case "spatial":
         case "temporal":
           visit(node.input);
@@ -145,16 +148,14 @@ function collectBoundaryFrames(
           visit(node.outgoing);
           visit(node.incoming);
           break;
-        case "alpha-mask":
-          visit(node.content);
-          visit(node.matte);
-          break;
         case "alpha-mix":
-          for (const range of node.ranges) {
-            addTime(range.start);
-            addTime(range.end);
+          if (node.ranges !== undefined) {
+            for (const range of node.ranges) {
+              addTime(range.start);
+              addTime(range.end);
+            }
           }
-          visit(node.input);
+          if (node.input !== undefined) visit(node.input);
           visit(node.effect);
           visit(node.matte);
           break;
@@ -168,6 +169,9 @@ function collectBoundaryFrames(
               addTime(parentRange.end);
             }
           }
+          for (const child of Object.values(node.inputs)) visit(child);
+          break;
+        case "space-3d":
           for (const child of Object.values(node.inputs)) visit(child);
           break;
         case "transparent":
@@ -256,6 +260,7 @@ function normalizeTemporalMap(map: TemporalMap): unknown {
   return map.stages.map(stage => ({
     duration: rationalKey(exactTemporalRational(stage.target.duration)),
     pieces: stage.pieces,
+    ...(stage.posterize === undefined ? {} : { posterize: stage.posterize }),
   }));
 }
 
@@ -290,13 +295,14 @@ function normalizeSegmentFromGraph(
     return fp;
   };
 
-  let videoCount = 0;
+  const videoOccurrences = new Set<string>();
+  const nodeMemo = new Map<string, { readonly digest: string | null; readonly animated: boolean }>();
   let hasDynamicVisual = false;
   let hasAnimatedNode = false;
   let hasHeavyDynamic = false;
   let hasSequential = false;
 
-  const normalizeOccurrence = (occ: PictureOccurrence, origin: Rational | undefined): unknown => {
+  const normalizeOccurrence = (graphId: string, occurrenceId: string, occ: PictureOccurrence, origin: Rational | undefined): unknown => {
     const relStart = origin === undefined
       ? rationalKey(exactTemporalRational(occ.placement.start))
       : relRationalKey(occ.placement.start, origin);
@@ -308,7 +314,7 @@ function normalizeSegmentFromGraph(
     if (occ.content.kind === "media") {
       const media = occ.content.media;
       const isSignal = occ.picture?.kind === "signal";
-      if (isSignal) videoCount += 1;
+      if (isSignal) videoOccurrences.add(`${graphId}\0${occurrenceId}`);
       const fp = trackResource(media.resource.address);
       return {
         kind: "media",
@@ -331,7 +337,7 @@ function normalizeSegmentFromGraph(
       };
     }
 
-    // Visual source: HTML / CSS / SVG / JS Canvas2D / Three.js / Lottie / Shader
+    // Visual source: Canvas2D / WebGL / Three.js / Lottie / Shader
     const visual = occ.content.visual;
     const deps = (visual.dependencies ?? []).map(dep => ({
       id: dep.id,
@@ -342,7 +348,7 @@ function normalizeSegmentFromGraph(
     }));
 
     if (isHtmlCanvasVisual(visual)) {
-      hasDynamicVisual = true;
+      if (visual.temporal?.mode !== "static") hasDynamicVisual = true;
       if (visual.temporal?.mode === "sequential") hasSequential = true;
       if (visual.prepare !== undefined || visual.temporal?.mode === "sequential") hasHeavyDynamic = true;
       return {
@@ -352,6 +358,7 @@ function normalizeSegmentFromGraph(
         setup: visual.setup,
         prepare: visual.prepare,
         data: visual.data,
+        outset: visual.outset,
         temporal: visual.temporal,
         deps,
         picture: occ.picture?.kind === "signal"
@@ -360,36 +367,19 @@ function normalizeSegmentFromGraph(
       };
     }
 
-    if (isHtmlShaderVisual(visual)) {
-      const shader = visual.shader;
-      if (shader.evaluate !== undefined
-        || (shader.uniformBindings !== undefined && Object.keys(shader.uniformBindings).length > 0)
-        || (shader.animatedParams !== undefined && Object.keys(shader.animatedParams).length > 0)
-        || shaderUsesTimeUniforms(shader.passes)) {
-        hasDynamicVisual = true;
-      }
-      if (shader.passes.length >= 3) hasHeavyDynamic = true;
-      return {
-        kind: "shader-visual",
-        relStart,
-        active: localActive,
-        shader,
-        deps,
-        picture: occ.picture?.kind === "signal"
-          ? { kind: "signal", mapping: normalizeTemporalMap(occ.picture.mapping) }
-          : { kind: "constant" },
-      };
+    const shader = visual.shader;
+    if (shader.evaluate !== undefined
+      || (shader.uniformBindings !== undefined && Object.keys(shader.uniformBindings).length > 0)
+      || (shader.animatedParams !== undefined && Object.keys(shader.animatedParams).length > 0)
+      || shaderUsesTimeUniforms(shader.passes)) {
+      hasDynamicVisual = true;
     }
-
-    if (visual.setup !== undefined) hasDynamicVisual = true;
+    if (shader.passes.length >= 3) hasHeavyDynamic = true;
     return {
-      kind: "html-visual",
+      kind: "shader-visual",
       relStart,
       active: localActive,
-      html: visual.html,
-      css: visual.css,
-      setup: visual.setup,
-      data: visual.data,
+      shader,
       deps,
       picture: occ.picture?.kind === "signal"
         ? { kind: "signal", mapping: normalizeTemporalMap(occ.picture.mapping) }
@@ -403,105 +393,106 @@ function normalizeSegmentFromGraph(
     origin: Rational | undefined,
     activeStart: Rational | undefined,
     activeEnd: Rational | undefined,
-  ): unknown => {
+  ): string | null => {
     const picture = currentGraph.picture;
     if (picture === undefined) return null;
     const node: PictureNode | undefined = picture.nodes[nodeId];
     if (node === undefined) return null;
 
+    const memoKey = `${currentGraph.id}\0${nodeId}\0${origin === undefined ? "" : rationalKey(origin)}\0${activeStart === undefined ? "" : rationalKey(activeStart)}\0${activeEnd === undefined ? "" : rationalKey(activeEnd)}`;
+    const cached = nodeMemo.get(memoKey);
+    if (cached !== undefined) {
+      if (cached.animated) hasAnimatedNode = true;
+      return cached.digest;
+    }
+
+    const outerAnimated = hasAnimatedNode;
+    hasAnimatedNode = false;
+    let result: string | null;
+
     switch (node.kind) {
       case "transparent":
-        return null;
+        result = null;
+        break;
       case "use": {
         const occ = picture.occurrences[node.occurrence];
-        if (occ === undefined) return null;
+        if (occ === undefined) { result = null; break; }
         if (activeStart !== undefined && activeEnd !== undefined) {
           const parentRange = occurrenceParentRange(occ);
           const oStart = exactTemporalRational(parentRange.start);
           const oEnd = exactTemporalRational(parentRange.end);
-          if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) return null;
+          if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) { result = null; break; }
         }
         if (node.animatedParams !== undefined) hasAnimatedNode = true;
-        return {
+        result = digestNormalized({
           kind: "use",
-          occurrence: normalizeOccurrence(occ, origin),
+          occurrence: normalizeOccurrence(currentGraph.id, node.occurrence, occ, origin),
           ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
           ...(node.controlMappings === undefined ? {} : { controls: normalizeControlMappings(node.controlMappings) }),
-        };
+        });
+        break;
       }
       case "restrict": {
+        const rStart = exactTemporalRational(node.range.start);
+        const rEnd = exactTemporalRational(node.range.end);
+        let childStart: Rational = rStart;
+        let childEnd: Rational = rEnd;
         if (activeStart !== undefined && activeEnd !== undefined) {
-          const rStart = exactTemporalRational(node.range.start);
-          const rEnd = exactTemporalRational(node.range.end);
-          if (!rangesOverlap(rStart, rEnd, activeStart, activeEnd)) return null;
+          if (!rangesOverlap(rStart, rEnd, activeStart, activeEnd)) { result = null; break; }
+          childStart = maxRational(activeStart, rStart);
+          childEnd = minRational(activeEnd, rEnd);
         }
-        const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
-        if (child === null) return null;
-        return {
+        const child = normalizeNode(currentGraph, node.input, origin, childStart, childEnd);
+        if (child === null) { result = null; break; }
+        result = digestNormalized({
           kind: "restrict",
           range: origin === undefined ? node.range : normalizeRangeRelative(node.range, origin),
           input: child,
-        };
+        });
+        break;
       }
       case "over": {
         const children = node.inputs
           .map(id => normalizeNode(currentGraph, id, origin, activeStart, activeEnd))
-          .filter(value => value !== null);
-        if (children.length === 0) return null;
-        return children.length === 1 && !node.isolate
-          ? children[0]
-          : { kind: "over", ...(node.isolate ? { isolate: true } : {}), inputs: children };
+          .filter((value): value is string => value !== null);
+        if (children.length === 0) { result = null; break; }
+        result = children.length === 1 && !node.isolate
+          ? children[0]!
+          : digestNormalized({ kind: "over", ...(node.isolate ? { isolate: true } : {}), inputs: children });
+        break;
       }
       case "crop": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
-        if (child === null) return null;
-        return { kind: "crop", region: node.region, input: child };
+        result = child === null ? null : digestNormalized({ kind: "crop", region: node.region, input: child });
+        break;
       }
       case "remap": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
-        if (child === null) return null;
-        return { kind: "remap", mapping: node.mapping, input: child };
+        result = child === null ? null : digestNormalized({ kind: "remap", mapping: node.mapping, input: child });
+        break;
       }
       case "composite": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
-        if (child === null) return null;
-        return { kind: "composite", opacity: node.opacity, blendMode: node.blendMode, input: child };
-      }
-      case "alpha-mask": {
-        const content = normalizeNode(currentGraph, node.content, origin, activeStart, activeEnd);
-        if (content === null) return null;
-        const matte = normalizeNode(currentGraph, node.matte, origin, activeStart, activeEnd);
-        if (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0) {
-          hasAnimatedNode = true;
-        }
-        return {
-          kind: "alpha-mask",
-          mode: node.mode,
-          invert: node.invert,
-          ...(node.feather === undefined ? {} : { feather: node.feather }),
-          ...(node.featherParam === undefined ? {} : { featherParam: node.featherParam }),
-          ...(node.opacity === undefined ? {} : { opacity: node.opacity }),
-          ...(node.opacityParam === undefined ? {} : { opacityParam: node.opacityParam }),
-          ...(node.opacityScale === undefined ? {} : { opacityScale: node.opacityScale }),
-          ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
-          ...(node.controlMappings === undefined ? {} : { controls: normalizeControlMappings(node.controlMappings) }),
-          content,
-          matte,
-        };
+        result = child === null ? null : digestNormalized({ kind: "composite", opacity: node.opacity, blendMode: node.blendMode, input: child });
+        break;
       }
       case "alpha-mix": {
-        if (activeStart !== undefined && activeEnd !== undefined) {
+        if (node.ranges !== undefined && activeStart !== undefined && activeEnd !== undefined) {
           const active = node.ranges.some(r =>
             rangesOverlap(exactTemporalRational(r.start), exactTemporalRational(r.end), activeStart, activeEnd),
           );
           if (!active) {
-            return normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
+            result = node.input === undefined ? null : normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
+            break;
           }
         }
+        const effect = normalizeNode(currentGraph, node.effect, origin, activeStart, activeEnd);
+        if (node.input === undefined && effect === null) { result = null; break; }
+        const input = node.input === undefined ? undefined : normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
         if (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0) {
           hasAnimatedNode = true;
         }
-        return {
+        result = digestNormalized({
           kind: "alpha-mix",
           mode: node.mode,
           invert: node.invert,
@@ -512,134 +503,160 @@ function normalizeSegmentFromGraph(
           ...(node.opacityScale === undefined ? {} : { opacityScale: node.opacityScale }),
           ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
           ...(node.controlMappings === undefined ? {} : { controls: normalizeControlMappings(node.controlMappings) }),
-          ranges: origin === undefined ? node.ranges : node.ranges.map(r => normalizeRangeRelative(r, origin)),
-          input: normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd),
-          effect: normalizeNode(currentGraph, node.effect, origin, activeStart, activeEnd),
+          ...(node.ranges === undefined ? {} : { ranges: origin === undefined ? node.ranges : node.ranges.map(r => normalizeRangeRelative(r, origin)) }),
+          ...(input === undefined ? {} : { input }),
+          effect,
           matte: normalizeNode(currentGraph, node.matte, origin, activeStart, activeEnd),
-        };
+        });
+        break;
       }
       case "blur": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
-        if (child === null) return null;
+        if (child === null) { result = null; break; }
         hasHeavyDynamic = true;
         if (node.blur.animatedParams !== undefined && Object.keys(node.blur.animatedParams).length > 0) {
           hasAnimatedNode = true;
         }
-        return {
+        result = digestNormalized({
           kind: "blur",
           blur: node.blur,
           ...(node.controlMappings === undefined ? {} : { controls: normalizeControlMappings(node.controlMappings) }),
           input: child,
-        };
+        });
+        break;
       }
       case "border": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
-        if (child === null) return null;
+        if (child === null) { result = null; break; }
         if (node.border.animatedParams !== undefined && Object.keys(node.border.animatedParams).length > 0) {
           hasAnimatedNode = true;
         }
-        return {
+        result = digestNormalized({
           kind: "border",
           border: node.border,
           ...(node.controlMappings === undefined ? {} : { controls: normalizeControlMappings(node.controlMappings) }),
           input: child,
-        };
+        });
+        break;
       }
       case "shadow": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
-        if (child === null) return null;
+        if (child === null) { result = null; break; }
         hasHeavyDynamic = true;
         if (node.shadow.animatedParams !== undefined && Object.keys(node.shadow.animatedParams).length > 0) {
           hasAnimatedNode = true;
         }
-        return {
+        result = digestNormalized({
           kind: "shadow",
           shadow: node.shadow,
           ...(node.controlMappings === undefined ? {} : { controls: normalizeControlMappings(node.controlMappings) }),
           input: child,
-        };
+        });
+        break;
       }
       case "dissolve": {
         const outgoing = normalizeNode(currentGraph, node.outgoing, origin, activeStart, activeEnd);
         const incoming = normalizeNode(currentGraph, node.incoming, origin, activeStart, activeEnd);
-        if (outgoing === null && incoming === null) return null;
+        if (outgoing === null && incoming === null) { result = null; break; }
         hasAnimatedNode = true;
-        return {
+        result = digestNormalized({
           kind: "dissolve",
           dissolve: node.dissolve,
           controls: normalizeControlMappings(node.controlMappings),
           outgoing,
           incoming,
-        };
+        });
+        break;
       }
       case "rgb-transfer": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
-        if (child === null) return null;
-        if (node.evaluate !== undefined
+        if (child === null) { result = null; break; }
+        if (node.builtinEvaluator !== undefined
+          || node.evaluate !== undefined
           || (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0)
           || (node.transfer.detail?.grain ?? 0) > 0) {
           hasAnimatedNode = true;
         }
-        return {
+        result = digestNormalized({
           kind: "rgb-transfer",
           transfer: node.transfer,
+          ...(node.builtinEvaluator === undefined ? {} : { builtinEvaluator: node.builtinEvaluator }),
           evaluate: node.evaluate,
           data: node.data,
           ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
           controls: normalizeControlMappings(node.controlMappings),
           input: child,
-        };
+        });
+        break;
+      }
+      case "color-space-convert": {
+        const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
+        result = child === null ? null : digestNormalized({
+          kind: "color-space-convert",
+          direction: node.direction,
+          input: child,
+        });
+        break;
       }
       case "spatial": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
-        if (child === null) return null;
-        if (node.spatial.evaluate !== undefined
+        if (child === null) { result = null; break; }
+        if (node.spatial.builtinEvaluator !== undefined
+          || node.spatial.evaluate !== undefined
           || (node.spatial.animatedParams !== undefined && Object.keys(node.spatial.animatedParams).length > 0)) {
           hasAnimatedNode = true;
         }
-        return {
+        result = digestNormalized({
           kind: "spatial",
           spatial: node.spatial,
           controls: normalizeControlMappings(node.controlMappings),
           input: child,
-        };
+        });
+        break;
       }
       case "temporal": {
         const child = normalizeNode(currentGraph, node.input, origin, activeStart, activeEnd);
-        if (child === null) return null;
-        hasHeavyDynamic = true;
-        hasAnimatedNode = true;
-        return {
+        const childDynamic = hasAnimatedNode;
+        if (child === null) { result = null; break; }
+        if (node.temporal.semantics === "shutter") {
+          if (childDynamic) hasHeavyDynamic = true;
+        } else {
+          hasHeavyDynamic = true;
+          hasAnimatedNode = true;
+        }
+        result = digestNormalized({
           kind: "temporal",
           temporal: node.temporal,
           input: child,
-        };
+        });
+        break;
       }
       case "path-mask": {
         if (node.pathMask.animatedParams !== undefined && Object.keys(node.pathMask.animatedParams).length > 0) {
           hasAnimatedNode = true;
         }
-        return {
+        result = digestNormalized({
           kind: "path-mask",
           pathMask: node.pathMask,
           controls: normalizeControlMappings(node.controlMappings),
-        };
+        });
+        break;
       }
       case "shader": {
-        const entries = Object.keys(node.inputs).sort().map(k => [
-          k,
-          normalizeNode(currentGraph, node.inputs[k]!, origin, activeStart, activeEnd),
-        ]);
-        if (entries.length > 0 && entries.every(([, v]) => v === null)) return null;
         if (node.sourceOccurrence !== undefined) {
           const occ = picture.occurrences[node.sourceOccurrence];
           if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined) {
             const parentRange = occurrenceParentRange(occ);
             const oStart = exactTemporalRational(parentRange.start);
             const oEnd = exactTemporalRational(parentRange.end);
-            if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) return null;
+            if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) { result = null; break; }
           }
         }
+        const entries = Object.keys(node.inputs).sort().map(k => [
+          k,
+          normalizeNode(currentGraph, node.inputs[k]!, origin, activeStart, activeEnd),
+        ]);
+        if (entries.length > 0 && entries.every(([, v]) => v === null)) { result = null; break; }
         if (node.shader.passes.length >= 3) hasHeavyDynamic = true;
         if (node.shader.evaluate !== undefined
           || (node.shader.uniformBindings !== undefined && Object.keys(node.shader.uniformBindings).length > 0)
@@ -654,29 +671,30 @@ function normalizeSegmentFromGraph(
           address: dep.resource.address,
           fingerprint: trackResource(dep.resource.address),
         }));
-        return {
+        result = digestNormalized({
           kind: "shader",
           shader: node.shader,
           controls: normalizeControlMappings(node.controlMappings),
           deps,
           inputs: entries,
-        };
+        });
+        break;
       }
       case "canvas": {
-        const entries = Object.keys(node.inputs).sort().map(k => [
-          k,
-          normalizeNode(currentGraph, node.inputs[k]!, origin, activeStart, activeEnd),
-        ]);
-        if (entries.length > 0 && entries.every(([, v]) => v === null)) return null;
         if (node.sourceOccurrence !== undefined) {
           const occ = picture.occurrences[node.sourceOccurrence];
           if (occ !== undefined && activeStart !== undefined && activeEnd !== undefined) {
             const parentRange = occurrenceParentRange(occ);
             const oStart = exactTemporalRational(parentRange.start);
             const oEnd = exactTemporalRational(parentRange.end);
-            if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) return null;
+            if (!rangesOverlap(oStart, oEnd, activeStart, activeEnd)) { result = null; break; }
           }
         }
+        const entries = Object.keys(node.inputs).sort().map(k => [
+          k,
+          normalizeNode(currentGraph, node.inputs[k]!, origin, activeStart, activeEnd),
+        ]);
+        if (entries.length > 0 && entries.every(([, v]) => v === null)) { result = null; break; }
         hasDynamicVisual = true;
         hasAnimatedNode = true;
         if (node.visual.temporal?.mode === "sequential") hasSequential = true;
@@ -688,38 +706,63 @@ function normalizeSegmentFromGraph(
           address: dep.resource.address,
           fingerprint: trackResource(dep.resource.address),
         }));
-        return {
+        result = digestNormalized({
           kind: "canvas",
           visual: { setup: node.visual.setup, prepare: node.visual.prepare, data: node.visual.data, temporal: node.visual.temporal, deps },
           ...(node.animatedParams === undefined ? {} : { animatedParams: node.animatedParams }),
           controls: normalizeControlMappings(node.controlMappings),
           inputs: entries,
-        };
+        });
+        break;
+      }
+      case "space-3d": {
+        hasAnimatedNode = true;
+        const entries = Object.entries(node.inputs)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([name, childId]) => [name, normalizeNode(currentGraph, childId, origin, activeStart, activeEnd)] as const);
+        result = digestNormalized({
+          kind: "space-3d",
+          surfaces: node.space3d.surfaces,
+          ...(node.space3d.builtinEvaluator === undefined ? {} : { builtinEvaluator: node.space3d.builtinEvaluator }),
+          evaluate: node.space3d.evaluate,
+          data: node.space3d.data,
+          ...(node.space3d.animatedParams === undefined ? {} : { animatedParams: node.space3d.animatedParams }),
+          controls: normalizeControlMappings(node.controlMappings),
+          inputs: entries,
+        });
+        break;
       }
       case "composition": {
         const stage0 = node.mapping.stages[0];
         if (activeStart !== undefined && activeEnd !== undefined && stage0 !== undefined) {
           const cStart = exactTemporalRational(node.start);
           const cEnd = exactTemporalRational(addExactTemporalValues(node.start, stage0.target.duration));
-          if (!rangesOverlap(cStart, cEnd, activeStart, activeEnd)) return null;
+          if (!rangesOverlap(cStart, cEnd, activeStart, activeEnd)) { result = null; break; }
         }
         hasAnimatedNode = true;
         const childGraph = node.child;
         const childTree = childGraph.picture === undefined
           ? null
           : normalizeNode(childGraph, childGraph.picture.root, undefined, undefined, undefined);
-        return {
+        result = digestNormalized({
           kind: "composition",
           relStart: origin === undefined ? rationalKey(exactTemporalRational(node.start)) : relRationalKey(node.start, origin),
           mapping: normalizeTemporalMap(node.mapping),
           child: childTree,
-        };
+        });
+        break;
       }
       default: {
         const _exhaustive: never = node;
-        return _exhaustive;
+        result = _exhaustive;
+        break;
       }
     }
+
+    const nodeAnimated = hasAnimatedNode;
+    hasAnimatedNode = outerAnimated || nodeAnimated;
+    nodeMemo.set(memoKey, { digest: result, animated: nodeAnimated });
+    return result;
   };
 
   const tree = graph.picture === undefined
@@ -732,10 +775,12 @@ function normalizeSegmentFromGraph(
     frameRate: rate,
     canvas,
     quality,
+    colorSpace: graph.picture?.colorSpace ?? "srgb",
     tree,
   };
   const signature = createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 32);
 
+  const videoCount = videoOccurrences.size;
   let kind: NleRenderSegmentKind;
   if (videoCount === 0 && !hasDynamicVisual && !hasAnimatedNode) {
     kind = "still";
@@ -750,7 +795,7 @@ function normalizeSegmentFromGraph(
 
 /**
  * Pure-function cut-aligned segment planner over Lowered IR (`CompilationGraph`).
- * Captures media, HTML/CSS/SVG, JS Canvas2D, Lottie, Three.js (`scene.ts`), WGSL shaders,
+ * Captures media, OffscreenCanvas 2D/WebGL/WebGPU leaves, Lottie, Three.js (`scene.ts`), WGSL shaders,
  * LUTs, fonts, and component private assets with zero manual path-diff invalidation tables.
  */
 export function planNleRenderSegments(
@@ -773,7 +818,7 @@ export function planNleRenderSegments(
       segments: [],
     };
   }
-  const fingerprint = options.fileFingerprint ?? defaultFileFingerprint;
+  const fingerprint = (address: string): string => options.resourceVersion(address) ?? "missing";
   const boundaries = collectBoundaryFrames(graph, options.frameRate, totalFrames);
   const naturalSpans = buildNaturalSpans(boundaries, options.frameRate);
   const fps = Math.max(1, options.frameRate.numerator / options.frameRate.denominator);

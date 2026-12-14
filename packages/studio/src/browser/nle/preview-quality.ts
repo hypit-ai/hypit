@@ -21,41 +21,12 @@ const upgradeWindows = 20;
 const cooldownMs = 5_000;
 const changeLimit = 6;
 const changeWindowMs = 60_000;
-const reporterKey = "hypit:nle:preview-reporter";
-const reporterLifetimeMs = 8_000;
-
-const reporterId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-
-/** One visible, playing window at a time measures the session's automatic tier. */
-function claimReporter(wallNow = Date.now(), force = false): boolean {
-  try {
-    if (!force) {
-      const raw = localStorage.getItem(reporterKey);
-      if (raw !== null) {
-        const value = JSON.parse(raw) as { readonly id?: unknown; readonly at?: unknown };
-        if (typeof value.id === "string" && typeof value.at === "number"
-          && wallNow - value.at >= 0 && wallNow - value.at < reporterLifetimeMs && value.id !== reporterId) {
-          return false;
-        }
-      }
-    }
-    localStorage.setItem(reporterKey, JSON.stringify({ id: reporterId, at: wallNow }));
-    return true;
-  } catch { return true; }
-}
-
-function releaseReporter(): void {
-  try {
-    const raw = localStorage.getItem(reporterKey);
-    if (raw === null) return;
-    const value = JSON.parse(raw) as { readonly id?: unknown };
-    if (value.id === reporterId) localStorage.removeItem(reporterKey);
-  } catch { /* The measurement has stopped either way. */ }
-}
 
 /**
- * Feeds confirmed presentation times into a bounded window and steps the effective tier.
- * The returned callback is the one the programme iframe reports each played frame through.
+ * Feeds confirmed presentation times into a bounded window and steps the effective tier
+ * for this Surface. Each NLE browser Surface owns its own preview tier on the Host, so
+ * visibility alone gates measurement with no cross-tab lock.
+ * The returned callback is the one the programme preview Worker reports each played frame through.
  */
 export function usePreviewQuality(options: PreviewQualityOptions) {
   const current = useRef(options);
@@ -76,7 +47,6 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
 
   useEffect(() => {
     if (!options.auto || !options.playing) {
-      releaseReporter();
       samples.current = [];
       misses.current = 0;
       steady.current = 0;
@@ -87,16 +57,13 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
     misses.current = 0;
     steady.current = 0;
     startedAt.current = performance.now();
-    if (document.visibilityState === "visible") claimReporter(Date.now(), true);
     const onVisibility = () => {
       if (document.visibilityState !== "visible") {
-        releaseReporter();
         samples.current = [];
         misses.current = 0;
         steady.current = 0;
         startedAt.current = performance.now();
       } else {
-        claimReporter(Date.now(), true);
         samples.current = [];
         startedAt.current = performance.now();
       }
@@ -107,17 +74,10 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
       const active = current.current;
       if (!active.auto || !active.playing || !(active.fps > 0)) return;
       if (document.visibilityState !== "visible") {
-        releaseReporter();
         samples.current = [];
         misses.current = 0;
         steady.current = 0;
         startedAt.current = now;
-        return;
-      }
-      if (!claimReporter(Date.now())) {
-        samples.current = [];
-        misses.current = 0;
-        steady.current = 0;
         return;
       }
       const started = startedAt.current ?? now;
@@ -157,7 +117,6 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(timer);
-      releaseReporter();
       samples.current = [];
       misses.current = 0;
       steady.current = 0;

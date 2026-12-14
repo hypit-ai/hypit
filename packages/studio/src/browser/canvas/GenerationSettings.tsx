@@ -4,7 +4,7 @@ import { canvasPlural, canvasT, useCanvasT } from "./i18n.js";
 import type { SettingControlKind } from "./modelLayout.js";
 import { fieldLabel } from "./presentation.js";
 import { DraftField, IconButton, Picker } from "./ui.js";
-import type { Field } from "./wiring.js";
+import type { CanvasModelField as Field } from "@hypit/canvas/board";
 
 export type SettingControlProps = {
   readonly field: Field;
@@ -24,7 +24,7 @@ export type SettingControlProps = {
   readonly onSave: (value: string, revision: string) => Promise<void>;
 };
 
-const upperFormatValues = new Set(["png", "jpg", "jpeg", "webp", "wav", "mp3", "opus", "flac", "pcm", "aac", "ogg"]);
+const upperFormatValues = new Set(["png", "jpg", "jpeg", "webp", "mp4", "mov", "webm", "wav", "mp3", "opus", "flac", "pcm", "aac", "ogg"]);
 
 export function optionLabel(
   setting: { readonly labels?: Readonly<Record<string, string>>; readonly unit?: string },
@@ -111,7 +111,9 @@ export function SettingControl({
       const isLocked = locked || singleOption;
       const matched = list.find(option => option.value === currentVal)?.label;
       const valueText = displayOverride ?? matched ?? (currentVal !== "" ? currentVal : t("setting.default"));
-      const displayValue = showLabel ? valueText : (valueText !== "" ? valueText : label);
+      const displayValue = showLabel
+        ? valueText
+        : (currentVal === "" && displayOverride === undefined ? label : (valueText !== "" ? valueText : label));
       const ariaLabel = `${label} / ${valueText}`;
       const tooltip = lockedHint ?? (isLocked ? t("setting.lockedInMode", { label, value: valueText }) : undefined);
       return <Picker
@@ -128,10 +130,12 @@ export function SettingControl({
       const randomSeed = Math.floor(low + Math.random() * Math.max(1, max - low));
       onChange(String(randomSeed));
     };
+    const placeholder = field.placeholder
+      ?? (field.range !== undefined ? `${field.range[0]}–${field.range[1]}` : label);
     return <div className={`setting-inline-input${randomizable ? " is-randomizable" : ""}${modified ? " is-modified" : ""}`}>
       {showLabel && <span className="setting-inline-label">{label}</span>}
       <DraftField label={label} value={value} revision={revision} numeric disabled={isDisabled}
-        placeholder={field.placeholder ?? label} onSave={onSave}/>
+        placeholder={placeholder} onSave={onSave}/>
       {field.unit && <span className="setting-inline-unit" aria-hidden="true">
         {field.unit === "seconds" ? t("setting.unit.secondsShort") : field.unit === "images" ? t("setting.unit.imagesShort") : field.unit}
       </span>}

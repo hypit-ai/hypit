@@ -3,9 +3,9 @@ import { Trash2 } from "lucide-react";
 import type { CanvasBinding, CanvasCommand, CanvasDocument, CanvasSource } from "@hypit/canvas";
 import { useCanvasT } from "./i18n.js";
 import { fieldLabel } from "./presentation.js";
-import { commit } from "./session.js";
+import { useCanvasSessionClient } from "./session.js";
 import { Dialog, Picker } from "./ui.js";
-import { activeFields, inputCommand, nodeTitle, outputsFor, supplies, values, wires, type Catalog, type Wire } from "./wiring.js";
+import { activeFields, inputCommand, nodeTitle, outputsFor, supplies, values, wires, type CanvasBoardCatalog as Catalog, type Wire } from "@hypit/canvas/board";
 
 const portKey = (source: CanvasSource) => JSON.stringify([source.node, source.output]);
 
@@ -43,6 +43,7 @@ export function RemoveObjectsDialog({ ids, board, catalog, revision, busy, close
   ids: string[]; board: CanvasDocument; catalog: Catalog; revision: string; busy: boolean; close: () => void; onRemoved: () => void;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const [chosen, setChosen] = useState<Readonly<Record<string, string>>>({});
   const removing = new Set(ids);
   const nodes = new Map(board.nodes.map(node => [node.id, node]));
@@ -95,16 +96,16 @@ export function RemoveObjectsDialog({ ids, board, catalog, revision, busy, close
       </section>)}
       {cyclic && <p role="alert" className="canvas-error-text">{t("removeDialog.circularError")}</p>}
       <div className="canvas-dialog-actions">
-        <button type="button" className="button danger" disabled={busy || !remove.length} onClick={() => void commit(remove, revision).then(onRemoved).catch(() => {})}>
+        <button type="button" className="button danger" disabled={busy || !remove.length} onClick={() => void session.commit(remove, revision).then(onRemoved).catch(() => {})}>
           <Trash2 size={15}/>{affected.length ? t("removeDialog.deleteAndDisconnect") : t("common.delete")}
         </button>
         {rows.length > 0 && <>
           <button type="button" className="button" disabled={busy || !ready}
-            onClick={() => void commit(replaceInputs(board, affected, replacements), revision).then(() => setChosen({})).catch(() => {})}>
+            onClick={() => void session.commit(replaceInputs(board, affected, replacements), revision).then(() => setChosen({})).catch(() => {})}>
             {t("removeDialog.replaceReferences")}
           </button>
           <button type="button" className="button primary" disabled={busy || !ready}
-            onClick={() => void commit([...replaceInputs(board, affected, replacements), ...remove], revision).then(onRemoved).catch(() => {})}>
+            onClick={() => void session.commit([...replaceInputs(board, affected, replacements), ...remove], revision).then(onRemoved).catch(() => {})}>
             {t("removeDialog.replaceAndDelete")}
           </button>
         </>}

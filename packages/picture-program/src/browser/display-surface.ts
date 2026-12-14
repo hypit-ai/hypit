@@ -24,7 +24,8 @@ export type PictureCompositorHandle = {
   staticSignatureAt(frame: number): string | null;
   presentExternalSource(source: CanvasImageSource, outputDensity?: number): boolean;
   waitSubmittedWorkDone?(): Promise<void>;
-  getOutputCanvas?(): HTMLCanvasElement;
+  getOutputCanvas?(): OffscreenCanvas;
+  isCpuReadbackOutput?(): boolean;
   renderFrame(
     frame: number,
     signal: AbortSignal,
@@ -39,16 +40,28 @@ export type PictureCompositorHandle = {
   discardPackedSlot?(slotIndex: 0 | 1): void;
   resetRenderStats?(): void;
   getRenderStats?(): {
-    readonly htmlLeafRasterizations: number;
+    readonly leafRasterizations: number;
     readonly float16Surfaces?: number;
     readonly canvasInputCpuReadbacks?: number;
+    readonly peakWebGlCanvasContexts?: number;
+    readonly temporalShutterFastDraws?: number;
+    readonly temporalShutterBypassed?: number;
+    readonly temporalInvariantHits?: number;
+    readonly space3dFastDraws?: number;
+    readonly space3dBspDraws?: number;
+    readonly fusedColorTransferPasses?: number;
+    readonly fusedClearPasses?: number;
+    readonly directSurfaceHandoffs?: number;
+    readonly builtinEvaluatorCalls?: number;
   };
 };
 
 export type DisplaySurfaceDeps = {
   readonly getCanvasSize: () => { readonly width: number; readonly height: number };
+  readonly externalCanvas?: OffscreenCanvas;
+  readonly initialMode?: DisplaySurfaceMode;
   readonly createCompositor: (
-    canvas: HTMLCanvasElement,
+    canvas: OffscreenCanvas,
     epoch: number,
     onDeviceLost: (reason: string) => void,
   ) => Promise<PictureCompositorHandle>;
@@ -62,35 +75,38 @@ export type DisplaySurface = {
   readonly getError: () => string | null;
   readonly setMode: (mode: DisplaySurfaceMode) => void;
   readonly getEffectiveDensity: (requestedDensity: number) => number;
+  readonly getPresentationCanvas: () => OffscreenCanvas;
   readonly getCurrentCompositor: () => PictureCompositorHandle | undefined;
   readonly ensureCompositor: () => PictureCompositorHandle;
   readonly ensureReady: (signal?: AbortSignal, timeoutMs?: number) => Promise<PictureCompositorHandle>;
-  readonly hideFallback2d: () => void;
   readonly presentExternalFrame: (source: CanvasImageSource, requestedDensity: number) => boolean;
   readonly markLost: (reason: string) => void;
   readonly recover: () => Promise<boolean>;
   readonly subscribe: (fn: (event: DisplaySurfaceEvent) => void) => () => void;
+  readonly dispose: () => void;
 };
 
 /**
- * Self-contained browser DisplaySurface factory managing async WebGPU device creation and recovery.
- * Must remain free of outer module-level runtime captures so it can be embedded directly in programme documents.
+ * Worker-native DisplaySurface managing async WebGPU device creation and recovery over an
+ * `OffscreenCanvas` (either transferred from a browser `<canvas>` or allocated headlessly).
  */
 export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
-  let presentation = document.getElementById("hypit-presentation") as HTMLCanvasElement | null;
-  let fallback2d: HTMLCanvasElement | null = null;
-  let fallback2dCtx: CanvasRenderingContext2D | null = null;
+  const isExternalCanvas = deps.externalCanvas !== undefined;
+  const initialSize = deps.getCanvasSize();
+  let presentation: OffscreenCanvas = deps.externalCanvas
+    ?? new OffscreenCanvas(Math.max(1, initialSize.width), Math.max(1, initialSize.height));
   let compositor: PictureCompositorHandle | undefined;
   let pendingBuild: Promise<PictureCompositorHandle | null> | null = null;
   let epoch = 0;
-  let mode: DisplaySurfaceMode = "interactive";
+  let mode: DisplaySurfaceMode = deps.initialMode ?? (isExternalCanvas ? "interactive" : "headless");
   let deviceState: DisplaySurfaceState = "idle";
   let lastError: string | null = null;
-  let recoveryTimer = 0;
-  let noticeTimer = 0;
+  let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  let noticeTimer: ReturnType<typeof setTimeout> | null = null;
   let recoveryTimestamps: number[] = [];
   let degradedScale = 1;
   let triedDegradedRescue = false;
+  let disposed = false;
   const listeners = new Set<(event: DisplaySurfaceEvent) => void>();
 
   const maxAutoRecoveries = 2;
@@ -105,69 +121,20 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   }
 
   function clearTimers(): void {
-    if (recoveryTimer) {
+    if (recoveryTimer !== null) {
       clearTimeout(recoveryTimer);
-      recoveryTimer = 0;
+      recoveryTimer = null;
     }
-    if (noticeTimer) {
+    if (noticeTimer !== null) {
       clearTimeout(noticeTimer);
-      noticeTimer = 0;
-    }
-  }
-
-  function hideFallback2d(): void {
-    if (fallback2d && fallback2d.style.display !== "none") {
-      fallback2d.style.display = "none";
-    }
-  }
-
-  function ensureFallback2d(): CanvasRenderingContext2D | null {
-    if (!fallback2d) {
-      const root = document.getElementById("hypit-program");
-      if (!root) return null;
-      const el = document.createElement("canvas");
-      el.id = "hypit-fallback-2d";
-      el.style.cssText = "position:absolute;inset:0;width:100%;height:100%;display:none;pointer-events:none;z-index:2;";
-      root.appendChild(el);
-      fallback2d = el;
-      fallback2dCtx = el.getContext("2d", { alpha: false });
-    }
-    return fallback2dCtx;
-  }
-
-  function drawFallback2d(source: CanvasImageSource, requestedDensity: number): boolean {
-    const ctx = ensureFallback2d();
-    if (!ctx || !fallback2d) return false;
-    const size = deps.getCanvasSize();
-    const scale = Math.max(0.25, Math.min(1, requestedDensity * degradedScale));
-    const pixelW = Math.max(1, Math.round(size.width * scale));
-    const pixelH = Math.max(1, Math.round(size.height * scale));
-    if (fallback2d.width !== pixelW || fallback2d.height !== pixelH) {
-      fallback2d.width = pixelW;
-      fallback2d.height = pixelH;
-    }
-    try {
-      ctx.drawImage(source, 0, 0, pixelW, pixelH);
-      fallback2d.style.display = "block";
-      return true;
-    } catch {
-      return false;
+      noticeTimer = null;
     }
   }
 
   function replacePresentationCanvas(): void {
-    const old = presentation;
+    if (isExternalCanvas) return;
     const size = deps.getCanvasSize();
-    const next = document.createElement("canvas");
-    next.id = old?.id || "hypit-presentation";
-    next.width = old?.width || size.width;
-    next.height = old?.height || size.height;
-    if (old) {
-      if (old.hasAttribute("content")) next.setAttribute("content", old.getAttribute("content")!);
-      while (old.firstChild) next.appendChild(old.firstChild);
-    }
-    if (old && old.parentNode) old.replaceWith(next);
-    presentation = next;
+    presentation = new OffscreenCanvas(Math.max(1, size.width), Math.max(1, size.height));
   }
 
   function invalidateEpoch(): void {
@@ -192,19 +159,20 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   }
 
   function tryRebuild(replaceCanvas: boolean, recovered: boolean): Promise<PictureCompositorHandle | null> {
+    if (disposed) return Promise.resolve(null);
     if (pendingBuild !== null) return pendingBuild;
     const run = (async (): Promise<PictureCompositorHandle | null> => {
       clearTimers();
       let shouldReplace = replaceCanvas;
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (disposed) return null;
         if (shouldReplace) replacePresentationCanvas();
-        if (!presentation) return null;
         const targetEpoch = epoch;
         try {
           const nextComp = await deps.createCompositor(presentation, targetEpoch, (reason) => {
             if (targetEpoch === epoch) markLost(reason);
           });
-          if (targetEpoch !== epoch || !nextComp.isAlive()) {
+          if (disposed || targetEpoch !== epoch || !nextComp.isAlive()) {
             try { nextComp.dispose(); } catch { /* ignore */ }
             throw deps.createDeviceLostError("rebuild-raced");
           }
@@ -214,7 +182,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
           notify({ state: "ready", recovered: Boolean(recovered), gpuBusy: false, epoch });
           return compositor;
         } catch (error) {
-          if (targetEpoch !== epoch) return null;
+          if (disposed || targetEpoch !== epoch) return null;
           if (!shouldReplace) {
             shouldReplace = true;
             continue;
@@ -246,7 +214,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   }
 
   function markLost(reason: string): void {
-    if (deviceState === "recovering" || deviceState === "failed") return;
+    if (disposed || deviceState === "recovering" || deviceState === "failed") return;
     invalidateEpoch();
     if (mode === "headless") {
       deviceState = "recovering";
@@ -277,15 +245,15 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
 
     const targetEpoch = epoch;
     clearTimers();
-    noticeTimer = window.setTimeout(() => {
-      noticeTimer = 0;
-      if (deviceState === "recovering" && epoch === targetEpoch) {
+    noticeTimer = setTimeout(() => {
+      noticeTimer = null;
+      if (!disposed && deviceState === "recovering" && epoch === targetEpoch) {
         notify({ state: "recovering", silent: false, gpuBusy: true, epoch, reason, message: "正在恢复预览画面…" });
       }
     }, silentNoticeDelayMs);
-    recoveryTimer = window.setTimeout(() => {
-      recoveryTimer = 0;
-      if (deviceState === "recovering" && epoch === targetEpoch) {
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = null;
+      if (!disposed && deviceState === "recovering" && epoch === targetEpoch) {
         void tryRebuild(true, true);
       }
     }, restoreTimeoutMs);
@@ -355,29 +323,26 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
           onAbort();
           return;
         }
-        const timer = window.setTimeout(() => finish(), Math.min(remaining, 80));
+        const timer = setTimeout(() => finish(), Math.min(remaining, 80));
       });
     }
   }
 
   function presentExternalFrame(source: CanvasImageSource, requestedDensity: number): boolean {
     if (deviceState === "recovering" || deviceState === "failed") {
-      return drawFallback2d(source, requestedDensity);
+      return false;
     }
     if (!compositor || !compositor.isAlive()) {
-      // Warm up WebGPU asynchronously while presenting immediately via 2D canvas.
       void tryRebuild(false, false);
-      return drawFallback2d(source, requestedDensity);
+      return false;
     }
     try {
-      const ok = compositor.presentExternalSource(source, Math.max(0.25, requestedDensity * degradedScale));
-      if (ok) hideFallback2d();
-      return ok;
+      return compositor.presentExternalSource(source, Math.max(0.25, requestedDensity * degradedScale));
     } catch (error) {
       const err = error as { code?: string; message?: string } | null;
       if (err?.code === "GPU_DEVICE_LOST") {
         markLost(err.message || "presentExternalFrame");
-        if (drawFallback2d(source, requestedDensity)) return true;
+        return false;
       }
       throw error;
     }
@@ -400,16 +365,22 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     getError: () => lastError,
     setMode,
     getEffectiveDensity: (requestedDensity: number) => Math.max(0.25, Math.min(4, requestedDensity * degradedScale)),
+    getPresentationCanvas: () => presentation,
     getCurrentCompositor: () => compositor,
     ensureCompositor,
     ensureReady,
-    hideFallback2d,
     presentExternalFrame,
     markLost,
     recover,
     subscribe(fn: (event: DisplaySurfaceEvent) => void): () => void {
       listeners.add(fn);
       return () => { listeners.delete(fn); };
+    },
+    dispose(): void {
+      disposed = true;
+      clearTimers();
+      invalidateEpoch();
+      listeners.clear();
     },
   };
 }

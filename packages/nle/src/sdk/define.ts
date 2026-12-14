@@ -1,8 +1,7 @@
 import {
   htmlVisualDependencyUrl,
   type HtmlPictureAnimatedTrack,
-  type HtmlPictureOutset,
-  type HtmlVisual,
+  type HtmlPictureReconstruction,
   type HtmlVisualDependency,
 } from "@hypit/picture-program";
 import type { AudioAutomationTrack } from "@hypit/picture-program/audio";
@@ -27,10 +26,6 @@ const sdkFallbackInfoLabels = {
     en: "Process", "zh-CN": "处理", "zh-TW": "處理", ja: "処理", ko: "처리",
     es: "Proceso", fr: "Traitement", de: "Verarbeitung", pt: "Processamento",
   },
-  adjust: {
-    en: "Adjust", "zh-CN": "调节", "zh-TW": "調整", ja: "調整", ko: "조정",
-    es: "Ajuste", fr: "Réglage", de: "Anpassung", pt: "Ajuste",
-  },
   transition: {
     en: "Transition", "zh-CN": "转场", "zh-TW": "轉場", ja: "トランジション", ko: "전환",
     es: "Transición", fr: "Transition", de: "Übergang", pt: "Transição",
@@ -38,6 +33,7 @@ const sdkFallbackInfoLabels = {
 } as const satisfies Record<string, Record<SupportedLocale, string>>;
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
+  bakeCompiledNleNumberTrack,
   compileNleAnimatedTrack,
   computeCompiledNleNumberBounds,
   computeCompiledNleSpatialBounds,
@@ -47,9 +43,13 @@ import {
   type NleAnimatedVec2,
   type NleAnimationMap,
   type NleAssetReference,
+  type NleAudioProcessScope,
   type NleCanvas,
-  type NleComponentTrackRole,
-  type NlePictureLayout,
+  type NleComponentTimelineAppearance,
+  type NlePictureFrame,
+  type NlePictureMotionBlur,
+  type NlePicturePlacement,
+  type NlePictureProcessScope,
   type NlePictureRect,
   type NleProcessControlTime,
   type NleProcessScope,
@@ -62,12 +62,14 @@ import type {
   NleComponentScene,
   NleComponentSceneLayer,
   NlePictureCanvasEffect,
+  NlePictureInputPortSpec,
   NlePictureMediaInput,
   NlePictureMediaInputTiming,
   NlePictureProcessEffect,
   NlePictureTransitionEffect,
   NleProcessRenderContext,
   NleRenderContribution,
+  NleResolvedPictureInputInfo,
   NleTransitionRenderContext,
 } from "../delivery/render-contribution.js";
 import { nleRenderContributionKind } from "../delivery/render-contribution.js";
@@ -83,6 +85,7 @@ import {
   type NleInspectorFormDraft,
   type NleInspectorOperatorDraft,
   type NleInspectorOperatorPresentation,
+  type NleInspectorPictureInputDeclaration,
   type NleInspectorPresentationContribution,
   type NleInspectorText,
   type NleInspectorTransitionPresentation,
@@ -92,12 +95,21 @@ import {
 import {
   applySchemaOperation,
   defaultSchemaValues,
-  extractSchemaMediaInputs,
+  extractSchemaAnimatablePaths,
+  extractSchemaPictureInputs,
+  schemaAnimationAuthoring,
+  schemaParameterDescription,
+  extractSchemaAssetSlots,
   projectSchemaForm,
   readSchemaValues,
+  resolveSchemaParameterGroups,
   validateSchemaAnimations,
+  type InferPicturePorts,
   type InferSchema,
+  type SdkDeclaredPictureInput,
+  type SdkPicturePortInfo,
   type SdkSchemaShape,
+  type SdkSpecShared,
 } from "./schema.js";
 
 export type SdkAnimatedContext = {
@@ -259,9 +271,10 @@ function createSdkAnimatedContextFromCompiled(
     if (compiled.type !== "number") {
       throw new Error(`Audio animation "${path}" requires a numeric track.`);
     }
+    const baked = bakeCompiledNleNumberTrack(compiled as CompiledNleAnimatedTrack<number>);
     return {
-      ...(compiled.loop === undefined ? {} : { loop: compiled.loop }),
-      keyframes: (compiled as CompiledNleAnimatedTrack<number>).keyframes.map(kf => ({
+      ...(baked.loop === undefined ? {} : { loop: baked.loop }),
+      keyframes: baked.keyframes.map(kf => ({
         time: kf.t,
         value: kf.v,
         ...(kf.e === undefined ? {} : {
@@ -280,8 +293,9 @@ function createSdkAnimatedContextFromCompiled(
     if (compiled.type !== "number") {
       throw new Error(`Audio animation "${path}" requires a numeric track.`);
     }
+    const baked = bakeCompiledNleNumberTrack(compiled as CompiledNleAnimatedTrack<number>);
     return compileNumberTrackToAudioExpression(
-      compiled as CompiledNleAnimatedTrack<number>,
+      baked,
       options?.control ?? "time",
       options?.target ?? "volume",
     );
@@ -314,10 +328,19 @@ export type SdkPackageAssetHandle = {
   readonly dependency: HtmlVisualDependency;
 };
 
+export type SdkClientModuleHandle = SdkPackageAssetHandle & {
+  /** Ready-to-use `HtmlCanvasVisual.prepare` body importing this component's bundled ESM `client.mjs` (and running optional `export async function prepare(data, context)`). */
+  readonly prepare: string;
+  /** Ready-to-use `HtmlCanvasVisual.setup` body calling the module's exported setup function (default `"default"`). */
+  readonly setup: string;
+};
+
 export type SdkComponentRenderContext<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly props: InferSchema<S>;
+  readonly pictures: InferPicturePorts<S>;
   readonly animated: SdkAnimatedContext;
+  readonly frame?: NlePictureFrame;
   readonly sourceSize?: NleCanvas;
   readonly sourceDuration?: ExactTemporalValue;
   readonly resources: NleComponentPreparation["resources"];
@@ -326,33 +349,27 @@ export type SdkComponentRenderContext<S extends SdkSchemaShape> = {
     path: string,
     options?: { readonly id?: string; readonly mediaType?: string },
   ) => SdkPackageAssetHandle;
-};
-
-export type SdkComponentHtmlResult = {
-  readonly region?: NlePictureRect | "intrinsic";
-  readonly html: string;
-  readonly css?: string;
-  readonly setup?: string;
-  readonly data?: unknown;
-  readonly dependencies?: readonly HtmlVisualDependency[];
-  readonly outset?: HtmlPictureOutset;
-  readonly temporal?: HtmlVisual["temporal"];
-  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+  /** Resolve this Component's bundled browser ESM entry (`scene.ts` / `client.ts` -> `client.mjs`) with ready-to-use `prepare` and `setup` hooks. */
+  readonly clientModule: (
+    options?: { readonly id?: string; readonly exportName?: string },
+  ) => SdkClientModuleHandle;
 };
 
 export type SdkComponentSceneResult = {
   readonly region: NlePictureRect;
   readonly kind: "scene";
   readonly layers: readonly NleComponentSceneLayer[];
+  readonly motionBlur?: NlePictureMotionBlur;
 };
 
-export type SdkComponentRenderResult = string | SdkComponentHtmlResult | SdkComponentSceneResult | NleComponentPicture;
+export type SdkComponentRenderResult = SdkComponentSceneResult | NleComponentPicture;
 export type {
   NleComponentScene,
   NleComponentSceneLayer,
   NlePictureCanvasEffect,
   NlePictureMediaInput,
   NlePictureMediaInputTiming,
+  NlePictureMotionBlur,
 };
 
 export type SdkComponentPreset<S extends SdkSchemaShape> = {
@@ -360,17 +377,17 @@ export type SdkComponentPreset<S extends SdkSchemaShape> = {
   readonly title: LocalizedLabel;
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
-  readonly layout?: NlePictureLayout | ((canvas: NleCanvas) => NlePictureLayout);
+  readonly placement?: NlePicturePlacement | ((canvas: NleCanvas) => NlePicturePlacement);
   readonly props?: Readonly<Record<string, unknown>> | Partial<InferSchema<S>>;
 };
 
-type ComponentRoleFields<S extends SdkSchemaShape> =
+type ComponentTimelineFields<S extends SdkSchemaShape> =
   | {
-      readonly role: Exclude<NleComponentTrackRole, "text" | "subtitle">;
+      readonly timeline?: Exclude<NleComponentTimelineAppearance, "text">;
       readonly readText?: never;
     }
   | {
-      readonly role: "text" | "subtitle";
+      readonly timeline: "text";
       readonly readText: (props: InferSchema<S>) => string;
     };
 
@@ -380,8 +397,9 @@ export type SdkComponentSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly sourceTime?: (props: InferSchema<S>) => NleSourceTimeBounds;
-  readonly layout?: NlePictureLayout | ((canvas: NleCanvas) => NlePictureLayout);
+  readonly placement?: NlePicturePlacement | ((canvas: NleCanvas) => NlePicturePlacement);
   readonly props?: S;
+  readonly shared?: SdkSpecShared<S>;
   readonly presets?: readonly SdkComponentPreset<S>[];
   readonly inspector?: (
     props: InferSchema<S>,
@@ -389,12 +407,13 @@ export type SdkComponentSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
     assets?: Readonly<Record<string, NleAssetReference>>,
   ) => NleInspectorFormDraft;
   readonly render: (ctx: SdkComponentRenderContext<S>) => SdkComponentRenderResult;
-} & ComponentRoleFields<S>;
+} & ComponentTimelineFields<S>;
 
 export type SdkProcessPreset<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly title: LocalizedLabel;
   readonly preview?: SdkPreview;
+  readonly duration?: SdkDuration;
   readonly timing?: Extract<NleProcessControlTime, { readonly edge: "start" | "end" }>;
   readonly props?: Readonly<Record<string, unknown>> | Partial<InferSchema<S>>;
 };
@@ -402,6 +421,7 @@ export type SdkProcessPreset<S extends SdkSchemaShape> = {
 export type SdkProcessRenderContext<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly props: InferSchema<S>;
+  readonly pictures: InferPicturePorts<S>;
   readonly animated: SdkAnimatedContext;
   readonly controlDuration: ExactTemporalValue;
   readonly resources?: NleProcessRenderContext["resources"];
@@ -414,6 +434,7 @@ export type SdkProcessSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly timing?: Extract<NleProcessControlTime, { readonly edge: "start" | "end" }>;
   readonly processTiming?: false;
   readonly props?: S;
+  readonly shared?: SdkSpecShared<S>;
   readonly presets?: readonly SdkProcessPreset<S>[];
   readonly inspector?: (
     props: InferSchema<S>,
@@ -423,46 +444,19 @@ export type SdkProcessSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
 } & (
   | {
       readonly medium?: "picture";
-      readonly scopes?: readonly ("item")[];
+      readonly scopes?: readonly NlePictureProcessScope[];
+      /** Default Adjust Item duration when `scopes` includes `"adjust"`. Defaults to 5 seconds. */
+      readonly duration?: SdkDuration;
       readonly render: (ctx: SdkProcessRenderContext<S>) => NlePictureProcessEffect;
     }
   | {
       readonly medium: "audio";
-      readonly scopes?: readonly NleProcessScope[];
+      readonly scopes?: readonly NleAudioProcessScope[];
       /** Optional auxiliary Audio Bus input ports consumed by this Bus Operator (e.g. `{ sidechain: { label } }`). */
       readonly busInputs?: Readonly<Record<string, { readonly label: LocalizedLabel }>>;
       readonly render: (ctx: SdkProcessRenderContext<S>) => NleAudioEffect;
     }
 );
-
-export type SdkAdjustRole = import("../index.js").NleAdjustTrackRole;
-
-export type SdkAdjustPreset<S extends SdkSchemaShape> = {
-  readonly id: string;
-  readonly title: LocalizedLabel;
-  readonly preview?: SdkPreview;
-  readonly duration?: SdkDuration;
-  readonly props?: Readonly<Record<string, unknown>> | Partial<InferSchema<S>>;
-};
-
-export type SdkAdjustSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
-  readonly id: string;
-  readonly title: LocalizedLabel;
-  readonly role: SdkAdjustRole;
-  readonly preview?: SdkPreview;
-  readonly duration?: SdkDuration;
-  readonly processTiming?: false;
-  /** When true (default), dropping onto a clip also attaches this operator directly to the clip's processes[]. */
-  readonly onItem?: boolean;
-  readonly props?: S;
-  readonly presets?: readonly SdkAdjustPreset<S>[];
-  readonly inspector?: (
-    props: InferSchema<S>,
-    text: NleInspectorText,
-    assets?: Readonly<Record<string, NleAssetReference>>,
-  ) => NleInspectorOperatorDraft;
-  readonly render: (ctx: SdkProcessRenderContext<S>) => NlePictureProcessEffect;
-};
 
 export type SdkTransitionPreset<S extends SdkSchemaShape> = {
   readonly id: string;
@@ -475,6 +469,7 @@ export type SdkTransitionPreset<S extends SdkSchemaShape> = {
 export type SdkTransitionRenderContext<S extends SdkSchemaShape> = {
   readonly id: string;
   readonly props: InferSchema<S>;
+  readonly pictures: InferPicturePorts<S>;
   readonly animated: SdkAnimatedContext;
   readonly domain: NleTransitionRenderContext["domain"];
   readonly resources?: NleTransitionRenderContext["resources"];
@@ -486,6 +481,7 @@ export type SdkTransitionSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
   readonly preview?: SdkPreview;
   readonly duration?: SdkDuration;
   readonly props?: S;
+  readonly shared?: SdkSpecShared<S>;
   readonly presets?: readonly SdkTransitionPreset<S>[];
   readonly inspector?: (
     props: InferSchema<S>,
@@ -496,7 +492,7 @@ export type SdkTransitionSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
 };
 
 export type HypitSdkDescriptor = {
-  readonly hypitSdkKind: "component" | "process" | "adjust" | "transition" | "pack";
+  readonly hypitSdkKind: "component" | "process" | "transition" | "reconstruction" | "pack";
   readonly toHypitPackage: (packageName: string) => HypitPackageModule;
 };
 
@@ -588,18 +584,8 @@ function normalizeDuration(value: SdkDuration | undefined, fallbackSeconds: numb
   return structuredClone(value);
 }
 
-function defaultComponentLayout(role: NleComponentTrackRole, canvas: NleCanvas): NlePictureLayout {
-  if (role === "component") {
-    return { x: 0, y: 0, width: canvas.width, height: canvas.height, fit: "fill" };
-  }
-  const edge = Math.min(canvas.width, canvas.height) * (role === "sticker" ? 0.24 : 0.42);
-  return {
-    x: (canvas.width - edge) / 2,
-    y: (canvas.height - edge) / 2,
-    width: edge,
-    height: edge,
-    fit: "fill",
-  };
+function defaultComponentPlacement(canvas: NleCanvas): NlePicturePlacement {
+  return { frame: { width: canvas.width, height: canvas.height, fit: "fill" } };
 }
 
 function sanitizeDependencyId(path: string, fallback: string): string {
@@ -608,33 +594,58 @@ function sanitizeDependencyId(path: string, fallback: string): string {
 }
 
 function normalizeComponentPicture(result: SdkComponentRenderResult): NleComponentPicture {
-  if (typeof result === "string") {
-    return {
-      region: { x: 0, y: 0, width: 100, height: 100 },
-      visual: { html: result },
-    };
-  }
   if ("visual" in result) return result;
-  if ("kind" in result) {
-    return {
-      region: result.region,
-      visual: { kind: "scene", layers: result.layers },
+  return {
+    region: result.region,
+    visual: { kind: "scene", layers: result.layers },
+    ...(result.motionBlur === undefined ? {} : { motionBlur: result.motionBlur }),
+  };
+}
+
+function buildSdkPicturePorts<S extends SdkSchemaShape>(
+  schema: S,
+  resolved: Readonly<Record<string, NleResolvedPictureInputInfo>> | undefined,
+): InferPicturePorts<S> {
+  const result: Record<string, SdkPicturePortInfo> = {};
+  for (const [key, field] of Object.entries(schema)) {
+    if (field.kind !== "picture") continue;
+    const info = resolved?.[key];
+    result[key] = {
+      bound: info?.bound ?? false,
+      defaultFit: field.defaultFit ?? "fill",
+      space: field.space ?? "frame",
+      ...(info?.sourceSize === undefined ? {} : { sourceSize: info.sourceSize }),
     };
   }
-  const visual: HtmlVisual = {
-    html: result.html,
-    ...(result.css === undefined ? {} : { css: result.css }),
-    ...(result.setup === undefined ? {} : { setup: result.setup }),
-    ...(result.data === undefined ? {} : { data: result.data }),
-    ...(result.dependencies === undefined ? {} : { dependencies: result.dependencies }),
-    ...(result.outset === undefined ? {} : { outset: result.outset }),
-    ...(result.temporal === undefined ? {} : { temporal: result.temporal }),
-  };
-  return {
-    region: result.region ?? { x: 0, y: 0, width: 100, height: 100 },
-    visual,
-    ...(result.animatedParams === undefined ? {} : { animatedParams: result.animatedParams }),
-  };
+  return result as InferPicturePorts<S>;
+}
+
+function toPictureInputPortSpecs(ports: readonly SdkDeclaredPictureInput[]): readonly NlePictureInputPortSpec[] {
+  return ports.map(port => ({
+    name: port.name,
+    ...(port.required === undefined ? {} : { required: port.required }),
+    ...(port.defaultFit === undefined ? {} : { defaultFit: port.defaultFit }),
+    ...(port.space === undefined ? {} : { space: port.space }),
+  }));
+}
+
+function toInspectorPictureInputs(
+  keyPrefix: string,
+  ports: readonly SdkDeclaredPictureInput[],
+  locBag: LocalizationBag,
+): readonly NleInspectorPictureInputDeclaration[] | undefined {
+  if (ports.length === 0) return undefined;
+  return ports.map(port => {
+    const binding = resolveTitleBinding(`${keyPrefix}.${port.name}`, port.label, locBag);
+    return {
+      name: port.name,
+      label: binding.title,
+      ...(binding.titleMessage === undefined ? {} : { labelMessage: binding.titleMessage }),
+      ...(port.required === undefined ? {} : { required: port.required }),
+      ...(port.defaultFit === undefined ? {} : { defaultFit: port.defaultFit }),
+      ...(port.space === undefined ? {} : { space: port.space }),
+    };
+  });
 }
 
 export function defineComponent<S extends SdkSchemaShape = Record<string, never>>(
@@ -642,6 +653,9 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
 ): HypitSdkDescriptor {
   const schema = (spec.props ?? {}) as S;
   const hasSchemaFields = Object.keys(schema).length > 0;
+  const declaredPictureInputs = extractSchemaPictureInputs(schema, `SDK Component ${spec.id}`);
+  const pictureInputSpecs = toPictureInputPortSpecs(declaredPictureInputs);
+  const sharedGroups = resolveSchemaParameterGroups(schema, spec.shared, `SDK Component ${spec.id}`);
   return {
     hypitSdkKind: "component",
     toHypitPackage(packageName: string): HypitPackageModule {
@@ -649,38 +663,47 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
       const defaults = defaultSchemaValues(schema) as Record<string, unknown>;
       const locBag: LocalizationBag = new Map();
       const specTitle = resolveTitleBinding(`sdk.component.${spec.id}.title`, spec.title, locBag);
-      const definition: NleComponentDefinition = spec.role === "text" || spec.role === "subtitle"
+      const pictureInputs = toInspectorPictureInputs(`sdk.component.${spec.id}.pictureInput`, declaredPictureInputs, locBag);
+      const parameterGroupsProp = sharedGroups.parameterGroups.length === 0 ? {} : { parameterGroups: sharedGroups.parameterGroups };
+      const definition: NleComponentDefinition = spec.timeline === "text"
         ? {
             component: symbol,
-            role: spec.role,
+            timeline: "text",
+            ...parameterGroupsProp,
             sourceTime: raw => spec.sourceTime?.(readSchemaValues(schema, raw)) ?? { kind: "constant" },
             readText: raw => spec.readText(readSchemaValues(schema, raw)),
           }
         : {
             component: symbol,
-            role: spec.role,
+            timeline: spec.timeline ?? "card",
+            ...parameterGroupsProp,
             sourceTime: raw => spec.sourceTime?.(readSchemaValues(schema, raw)) ?? { kind: "constant" },
           };
 
       const componentAuthoring: NleComponentAuthoring = {
         component: symbol,
+        describeParameters: schemaParameterDescription(schema),
+        animation: schemaAnimationAuthoring(schema, `Component ${packageName}#${spec.id}`),
         ...(hasSchemaFields ? {
           editParameters: (operation, { item }) => applySchemaOperation(schema, item.parameters, operation),
-          mediaInputs: ({ item }) => extractSchemaMediaInputs(schema, item.parameters),
+          assetSlots: ({ item }) => extractSchemaAssetSlots(schema, item.parameters),
         } : {}),
       };
 
+      const animatablePaths = extractSchemaAnimatablePaths(schema);
       const componentInspector: NleInspectorComponentPresentation = {
         component: symbol,
         title: specTitle.title,
         ...(specTitle.titleMessage === undefined ? {} : { titleMessage: specTitle.titleMessage }),
+        ...(pictureInputs === undefined ? {} : { pictureInputs }),
+        ...(animatablePaths.length === 0 ? {} : { animatablePaths }),
         ...(spec.inspector !== undefined
           ? { project: ({ item }, text) => spec.inspector!(readSchemaValues(schema, item.parameters), text, item.assets) }
           : hasSchemaFields
             ? {
                 project: ({ item }, text) => {
                   const resolveLabel = (label: LocalizedLabel) => resolveLocalizedLabel(label, text.locale, text);
-                  const form = projectSchemaForm(schema, item.parameters, resolveLabel);
+                  const form = projectSchemaForm(schema, item.parameters, resolveLabel, sharedGroups);
                   return form ?? { fields: [{ id: "_info", label: resolveLocalizedText(sdkFallbackInfoLabels.component, text.locale), control: "readout", value: resolveLabel(spec.title) }] };
                 },
               }
@@ -690,8 +713,10 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
       const render: NleRenderContribution = {
         components: [{
           symbol: spec.id,
+          pictureInputs: pictureInputSpecs,
           prepare(input) {
             const props = readSchemaValues(schema, input.parameters);
+            const pictures = buildSdkPicturePorts(schema, input.pictureInputs);
             validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, input.compiledAnimations, `Component ${packageName}#${spec.id}`);
             const animated = createSdkAnimatedContextFromCompiled(input.compiledAnimations);
             let assetCounter = 0;
@@ -709,14 +734,30 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
               };
               return { url: htmlVisualDependencyUrl(id), dependency };
             };
+            const clientModule: SdkComponentRenderContext<S>["clientModule"] = (options) => {
+              const asset = packageAsset("client.mjs", {
+                id: options?.id ?? "client",
+                mediaType: "text/javascript",
+              });
+              const depId = asset.dependency.id;
+              const exportName = options?.exportName ?? "default";
+              return {
+                ...asset,
+                prepare: `const mod = await import(context.resource(${JSON.stringify(depId)})); const prepared = typeof mod.prepare === "function" ? await mod.prepare(data, context) : undefined; return { mod, prepared };`,
+                setup: `const bundle = context.prepared ?? {}; const entry = bundle.mod?.[${JSON.stringify(exportName)}]; if (typeof entry !== "function") throw new Error(${JSON.stringify(`Component client module must export function "${exportName}".`)}); return entry(canvas, data, Object.freeze({ ...context, prepared: bundle.prepared }));`,
+              };
+            };
             const output = spec.render({
               id: input.id,
               props,
+              pictures,
               animated,
+              ...(input.frame === undefined ? {} : { frame: input.frame }),
               ...(input.sourceSize === undefined ? {} : { sourceSize: input.sourceSize }),
               ...(input.sourceDuration === undefined ? {} : { sourceDuration: input.sourceDuration }),
               resources: input.resources,
               packageAsset,
+              clientModule,
             });
             const normalized = normalizeComponentPicture(output);
             if (animated.any && normalized.animatedParams === undefined) {
@@ -733,7 +774,7 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
           ...defaults,
           ...(preset.props ?? {}),
         }) as Record<string, unknown>;
-        const layout = preset.layout ?? spec.layout ?? ((canvas: NleCanvas) => defaultComponentLayout(spec.role, canvas));
+        const placement = preset.placement ?? spec.placement ?? ((canvas: NleCanvas) => defaultComponentPlacement(canvas));
         const presetTitle = resolveTitleBinding(`sdk.catalog.${preset.id}.title`, preset.title, locBag);
         return {
           id: preset.id,
@@ -745,7 +786,7 @@ export function defineComponent<S extends SdkSchemaShape = Record<string, never>
             component: symbol,
             duration: normalizeDuration(preset.duration ?? spec.duration, 5),
             parameters: mergedParams,
-            layout,
+            placement,
           },
         };
       });
@@ -780,12 +821,24 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
 ): HypitSdkDescriptor {
   const schema = (spec.props ?? {}) as S;
   const hasSchemaFields = Object.keys(schema).length > 0;
+  const declaredPictureInputs = extractSchemaPictureInputs(schema, `SDK Process ${spec.id}`);
+  const sharedGroups = resolveSchemaParameterGroups(schema, spec.shared, `SDK Process ${spec.id}`);
   const medium = spec.medium ?? "picture";
-  const scopes: readonly NleProcessScope[] = spec.scopes === undefined ? ["item"] : [...spec.scopes];
-  if (scopes.length === 0 || new Set(scopes).size !== scopes.length
-    || !scopes.every(scope => scope === "item" || (medium === "audio" && (scope === "track" || scope === "bus")))) {
-    throw new Error(`SDK Process ${spec.id} scopes must be non-empty distinct values ("item", or "track"/"bus" for audio).`);
+  if (medium === "audio" && declaredPictureInputs.length > 0) {
+    throw new Error(`SDK Audio Process ${spec.id} cannot declare p.picture() props.`);
   }
+  const pictureInputSpecs = toPictureInputPortSpecs(declaredPictureInputs);
+  const scopes: readonly NleProcessScope[] = spec.scopes === undefined ? ["item"] : [...spec.scopes];
+  const validScope = (scope: NleProcessScope) => medium === "audio"
+    ? (scope === "item" || scope === "track" || scope === "bus")
+    : (scope === "item" || scope === "adjust");
+  if (scopes.length === 0 || new Set(scopes).size !== scopes.length || !scopes.every(validScope)) {
+    throw new Error(
+      `SDK Process ${spec.id} scopes must be non-empty distinct values (${medium === "audio" ? '"item", "track", or "bus"' : '"item" or "adjust"'}).`,
+    );
+  }
+  const allowsAdjust = medium === "picture" && scopes.includes("adjust");
+  const specDuration = spec.medium !== "audio" ? spec.duration : undefined;
   const busInputSpecs = spec.medium === "audio" ? spec.busInputs : undefined;
   if (busInputSpecs !== undefined && !scopes.includes("bus")) {
     throw new Error(`SDK Process ${spec.id} busInputs requires "bus" in scopes.`);
@@ -805,24 +858,31 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
           ...(binding.titleMessage === undefined ? {} : { labelMessage: binding.titleMessage }),
         };
       });
+      const pictureInputs = toInspectorPictureInputs(`sdk.process.${spec.id}.pictureInput`, declaredPictureInputs, locBag);
       const operatorAuthoring: NleOperatorParameterAuthoring = {
         operator,
+        describeParameters: schemaParameterDescription(schema),
+        animation: schemaAnimationAuthoring(schema, `Operator ${packageName}#${spec.id}`),
+        ...(sharedGroups.parameterGroups.length === 0 ? {} : { parameterGroups: sharedGroups.parameterGroups }),
         editParameters: (operation, { parameters }) =>
           hasSchemaFields ? applySchemaOperation(schema, parameters, operation) : parameters,
       };
+      const animatablePaths = extractSchemaAnimatablePaths(schema);
       const operatorInspector: NleInspectorOperatorPresentation = {
         operator,
         title: specTitle.title,
         ...(specTitle.titleMessage === undefined ? {} : { titleMessage: specTitle.titleMessage }),
         ...(spec.processTiming === false ? { processTiming: false as const } : {}),
         ...(busInputs === undefined || busInputs.length === 0 ? {} : { busInputs }),
+        ...(pictureInputs === undefined ? {} : { pictureInputs }),
+        ...(animatablePaths.length === 0 ? {} : { animatablePaths }),
         ...(spec.inspector !== undefined
           ? { project: ({ parameters, process }, text) => spec.inspector!(readSchemaValues(schema, parameters), text, process.assets) }
           : hasSchemaFields
             ? {
                 project: ({ parameters }, text) => {
                   const resolveLabel = (label: LocalizedLabel) => resolveLocalizedLabel(label, text.locale, text);
-                  const form = projectSchemaForm(schema, parameters, resolveLabel);
+                  const form = projectSchemaForm(schema, parameters, resolveLabel, sharedGroups);
                   return form ?? { fields: [{ id: "_info", label: resolveLocalizedText(sdkFallbackInfoLabels.process, text.locale), control: "readout", value: resolveLabel(spec.title) }] };
                 },
               }
@@ -834,11 +894,17 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
               symbol: spec.id,
               render(value, context) {
                 const props = readSchemaValues(schema, value.parameters);
-                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.animations, `Process ${packageName}#${spec.id}`);
-                const animated = createSdkAnimatedContext(context.animations, context.scopeDuration ?? context.controlDuration);
+                const pictures = buildSdkPicturePorts(schema, undefined);
+                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.compiledAnimations ?? context.animations, `Process ${packageName}#${spec.id}`);
+                const dur = context.scopeDuration ?? context.controlDuration;
+                const durSec = (Number(dur.ticks) * dur.timeBase.numerator) / dur.timeBase.denominator;
+                const animated = context.compiledAnimations !== undefined
+                  ? createSdkAnimatedContextFromCompiled(context.compiledAnimations, durSec)
+                  : createSdkAnimatedContext(context.animations, dur);
                 return (spec as Extract<SdkProcessSpec<S>, { readonly medium: "audio" }>).render({
                   id: value.id,
                   props,
+                  pictures,
                   animated,
                   controlDuration: context.controlDuration,
                   ...(context.resources === undefined ? {} : { resources: context.resources }),
@@ -849,13 +915,20 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
         : {
             pictureProcesses: [{
               symbol: spec.id,
+              pictureInputs: pictureInputSpecs,
               render(value, context) {
                 const props = readSchemaValues(schema, value.parameters);
-                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.animations, `Process ${packageName}#${spec.id}`);
-                const animated = createSdkAnimatedContext(context.animations, context.scopeDuration ?? context.controlDuration);
+                const pictures = buildSdkPicturePorts(schema, context.pictureInputs);
+                validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.compiledAnimations ?? context.animations, `Process ${packageName}#${spec.id}`);
+                const dur = context.scopeDuration ?? context.controlDuration;
+                const durSec = (Number(dur.ticks) * dur.timeBase.numerator) / dur.timeBase.denominator;
+                const animated = context.compiledAnimations !== undefined
+                  ? createSdkAnimatedContextFromCompiled(context.compiledAnimations, durSec)
+                  : createSdkAnimatedContext(context.animations, dur);
                 return (spec as Extract<SdkProcessSpec<S>, { readonly medium?: "picture" }>).render({
                   id: value.id,
                   props,
+                  pictures,
                   animated,
                   controlDuration: context.controlDuration,
                   ...(context.resources === undefined ? {} : { resources: context.resources }),
@@ -881,101 +954,8 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
             temporal,
             operator,
             parameters: readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>,
+            ...(allowsAdjust ? { duration: normalizeDuration(preset.duration ?? specDuration, 5) } : {}),
             ...(timing === undefined ? {} : { timing }),
-          },
-        };
-      });
-      const localization = finalizeLocalizationBag(locBag);
-
-      return {
-        package: packageName,
-        ...(localization === undefined ? {} : { localization }),
-        contributions: [
-          {
-            kind: nleAuthoringContributionKind,
-            value: { kind: nleAuthoringContributionKind, package: packageName, components: [], operators: [operatorAuthoring] } satisfies NleAuthoringContribution,
-          },
-          {
-            kind: nleInspectorPresentationContributionKind,
-            value: { kind: nleInspectorPresentationContributionKind, package: packageName, components: [], operators: [operatorInspector] } satisfies NleInspectorPresentationContribution,
-          },
-          { kind: nleRenderContributionKind, value: render },
-        ],
-        catalog,
-      };
-    },
-  };
-}
-
-export function defineAdjust<S extends SdkSchemaShape = Record<string, never>>(
-  spec: SdkAdjustSpec<S>,
-): HypitSdkDescriptor {
-  const schema = (spec.props ?? {}) as S;
-  const hasSchemaFields = Object.keys(schema).length > 0;
-  return {
-    hypitSdkKind: "adjust",
-    toHypitPackage(packageName: string): HypitPackageModule {
-      const operator = { package: packageName, symbol: spec.id };
-      const defaults = defaultSchemaValues(schema) as Record<string, unknown>;
-      const locBag: LocalizationBag = new Map();
-      const specTitle = resolveTitleBinding(`sdk.adjust.${spec.id}.title`, spec.title, locBag);
-      const operatorAuthoring: NleOperatorParameterAuthoring = {
-        operator,
-        editParameters: (operation, { parameters }) =>
-          hasSchemaFields ? applySchemaOperation(schema, parameters, operation) : parameters,
-      };
-      const operatorInspector: NleInspectorOperatorPresentation = {
-        operator,
-        title: specTitle.title,
-        ...(specTitle.titleMessage === undefined ? {} : { titleMessage: specTitle.titleMessage }),
-        ...(spec.processTiming === false ? { processTiming: false as const } : {}),
-        ...(spec.inspector !== undefined
-          ? { project: ({ parameters, process }, text) => spec.inspector!(readSchemaValues(schema, parameters), text, process.assets) }
-          : hasSchemaFields
-            ? {
-                project: ({ parameters }, text) => {
-                  const resolveLabel = (label: LocalizedLabel) => resolveLocalizedLabel(label, text.locale, text);
-                  const form = projectSchemaForm(schema, parameters, resolveLabel);
-                  return form ?? { fields: [{ id: "_info", label: resolveLocalizedText(sdkFallbackInfoLabels.adjust, text.locale), control: "readout", value: resolveLabel(spec.title) }] };
-                },
-              }
-            : {}),
-      };
-      const render: NleRenderContribution = {
-        pictureProcesses: [{
-          symbol: spec.id,
-          render(value, context) {
-            const props = readSchemaValues(schema, value.parameters);
-            validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.animations, `Adjust ${packageName}#${spec.id}`);
-            const animated = createSdkAnimatedContext(context.animations, context.scopeDuration ?? context.controlDuration);
-            return spec.render({
-              id: value.id,
-              props,
-              animated,
-              controlDuration: context.controlDuration,
-              ...(context.resources === undefined ? {} : { resources: context.resources }),
-            });
-          },
-        }],
-      };
-
-      const presets = spec.presets ?? [{ id: spec.id, title: spec.title }];
-      const attachOnItem = spec.onItem !== false;
-      const catalog: HypitPackageCatalogOffering[] = presets.map(preset => {
-        const parameters = readSchemaValues(schema, { ...defaults, ...(preset.props ?? {}) }) as Record<string, unknown>;
-        const presetTitle = resolveTitleBinding(`sdk.catalog.${preset.id}.title`, preset.title, locBag);
-        return {
-          id: preset.id,
-          kind: "hypit.nle-adjust",
-          title: presetTitle.title,
-          ...(presetTitle.titleMessage === undefined ? {} : { titleMessage: presetTitle.titleMessage }),
-          ...((preset.preview ?? spec.preview) === undefined ? {} : { preview: preset.preview ?? spec.preview }),
-          value: {
-            role: spec.role,
-            duration: normalizeDuration(preset.duration ?? spec.duration, 5),
-            operator,
-            parameters,
-            ...(attachOnItem ? { onItem: { medium: "picture" as const, operator, parameters } } : {}),
           },
         };
       });
@@ -1006,6 +986,11 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
 ): HypitSdkDescriptor {
   const schema = (spec.props ?? {}) as S;
   const hasSchemaFields = Object.keys(schema).length > 0;
+  const declaredPictureInputs = extractSchemaPictureInputs(schema, `SDK Transition ${spec.id}`, {
+    forbiddenPorts: ["outgoing", "incoming"],
+  });
+  const pictureInputSpecs = toPictureInputPortSpecs(declaredPictureInputs);
+  const sharedGroups = resolveSchemaParameterGroups(schema, spec.shared, `SDK Transition ${spec.id}`);
   return {
     hypitSdkKind: "transition",
     toHypitPackage(packageName: string): HypitPackageModule {
@@ -1013,22 +998,28 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
       const defaults = defaultSchemaValues(schema) as Record<string, unknown>;
       const locBag: LocalizationBag = new Map();
       const specTitle = resolveTitleBinding(`sdk.transition.${spec.id}.title`, spec.title, locBag);
+      const pictureInputs = toInspectorPictureInputs(`sdk.transition.${spec.id}.pictureInput`, declaredPictureInputs, locBag);
       const transitionAuthoring: NleTransitionAuthoring = {
         operator,
+        describeParameters: schemaParameterDescription(schema),
+        ...(sharedGroups.parameterGroups.length === 0 ? {} : { parameterGroups: sharedGroups.parameterGroups }),
         editParameters: (operation, { transition }) =>
           hasSchemaFields ? applySchemaOperation(schema, transition.parameters, operation) : transition.parameters,
       };
+      const animatablePaths = extractSchemaAnimatablePaths(schema);
       const transitionInspector: NleInspectorTransitionPresentation = {
         operator,
         title: specTitle.title,
         ...(specTitle.titleMessage === undefined ? {} : { titleMessage: specTitle.titleMessage }),
+        ...(pictureInputs === undefined ? {} : { pictureInputs }),
+        ...(animatablePaths.length === 0 ? {} : { animatablePaths }),
         ...(spec.inspector !== undefined
           ? { project: ({ transition }, text) => spec.inspector!(readSchemaValues(schema, transition.parameters), text, transition.assets) }
           : hasSchemaFields
             ? {
                 project: ({ transition }, text) => {
                   const resolveLabel = (label: LocalizedLabel) => resolveLocalizedLabel(label, text.locale, text);
-                  const form = projectSchemaForm(schema, transition.parameters, resolveLabel);
+                  const form = projectSchemaForm(schema, transition.parameters, resolveLabel, sharedGroups);
                   return {
                     fields: form?.fields ?? [{ id: "_info", label: resolveLocalizedText(sdkFallbackInfoLabels.transition, text.locale), control: "readout", value: resolveLabel(spec.title) }],
                     ...(form?.pairs === undefined ? {} : { pairs: form.pairs }),
@@ -1041,13 +1032,19 @@ export function defineTransition<S extends SdkSchemaShape = Record<string, never
       const render: NleRenderContribution = {
         transitions: [{
           symbol: spec.id,
+          pictureInputs: pictureInputSpecs,
           render(value, context) {
             const props = readSchemaValues(schema, value.parameters);
-            validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.animations, `Transition ${packageName}#${spec.id}`);
-            const animated = createSdkAnimatedContext(context.animations, context.domain.duration);
+            const pictures = buildSdkPicturePorts(schema, context.pictureInputs);
+            validateSchemaAnimations(schema, props as Readonly<Record<string, unknown>>, context.compiledAnimations ?? context.animations, `Transition ${packageName}#${spec.id}`);
+            const durSec = (Number(context.domain.duration.ticks) * context.domain.duration.timeBase.numerator) / context.domain.duration.timeBase.denominator;
+            const animated = context.compiledAnimations !== undefined
+              ? createSdkAnimatedContextFromCompiled(context.compiledAnimations, durSec)
+              : createSdkAnimatedContext(context.animations, context.domain.duration);
             return spec.render({
               id: value.id,
               props,
+              pictures,
               animated,
               domain: context.domain,
               ...(context.resources === undefined ? {} : { resources: context.resources }),
@@ -1191,6 +1188,30 @@ function mergeHypitPackages(
     ...(mergedLocalization === undefined ? {} : { localization: mergedLocalization }),
     contributions,
     catalog,
+  };
+}
+
+export function definePictureReconstruction(spec: {
+  readonly id: string;
+  readonly kind: HtmlPictureReconstruction["kind"];
+}): HypitSdkDescriptor {
+  return {
+    hypitSdkKind: "reconstruction",
+    toHypitPackage(packageName) {
+      return {
+        package: packageName,
+        contributions: [{
+          kind: nleRenderContributionKind,
+          value: {
+            pictureReconstructions: [{
+              symbol: spec.id,
+              render: () => ({ kind: spec.kind }),
+            }],
+          } satisfies NleRenderContribution,
+        }],
+        catalog: [],
+      };
+    },
   };
 }
 

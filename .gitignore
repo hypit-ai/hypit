@@ -1,11 +1,14 @@
 node_modules/
+.pnpm-store/
 dist/
 packages/*/dist/
 *.tsbuildinfo
 .DS_Store
 .env
 .env.*
-.claude/
+.claude/*
+!.claude/skills/
+!.claude/skills/**
 design/
 examples/
 

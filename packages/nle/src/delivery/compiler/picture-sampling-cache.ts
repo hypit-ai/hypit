@@ -1,7 +1,11 @@
-import type { HtmlPictureElement } from '@hypit/picture-program';
+import type { HtmlPictureGraphNode } from '@hypit/picture-program';
 import { compilationGraphChanges } from './graph-changes.js';
 import { pictureInputs } from './picture.js';
 import type { CompilationGraph } from './types.js';
+export type CachedPictureSubgraph = {
+  readonly root: string;
+  readonly nodes: Readonly<Record<string, HtmlPictureGraphNode>>;
+};
 type Index = {
   graph: CompilationGraph;
   parents: Map<string, Set<string>>;
@@ -10,8 +14,9 @@ type Index = {
 type RecordValue = {
   readonly graph: string;
   readonly node: string;
+  readonly clock: string;
   readonly context: string;
-  readonly element: HtmlPictureElement;
+  readonly subgraph: CachedPictureSubgraph;
 };
 /** Retained sampled subtrees. A changed node invalidates its consumers; child context closes density and clock dependencies. */
 export class NlePictureSamplingCache {
@@ -118,13 +123,23 @@ export class NlePictureSamplingCache {
       if (!ids.has(key))
         this.#records.delete(key);
   }
-  sample(graph: CompilationGraph, node: string, key: string, context: string, create: () => HtmlPictureElement): HtmlPictureElement {
+  sample(
+    graph: CompilationGraph,
+    node: string,
+    key: string,
+    clock: string,
+    context: string,
+    create: () => CachedPictureSubgraph,
+    isConsistent?: (value: CachedPictureSubgraph) => boolean,
+  ): { readonly value: CachedPictureSubgraph; readonly cached: boolean } {
     const old = this.#records.get(key);
-    if (old !== undefined && old.graph === graph.id && old.node === node && old.context === context && !this.#dirty.get(graph.id)?.has(node)) {
-      return old.element;
+    if (old !== undefined && old.graph === graph.id && old.node === node && old.clock === clock
+      && old.context === context && !this.#dirty.get(graph.id)?.has(node)
+      && (isConsistent === undefined || isConsistent(old.subgraph))) {
+      return { value: old.subgraph, cached: true };
     }
-    const element = create();
-    this.#records.set(key, { graph: graph.id, node, context, element });
-    return element;
+    const subgraph = create();
+    this.#records.set(key, { graph: graph.id, node, clock, context, subgraph });
+    return { value: subgraph, cached: false };
   }
 }

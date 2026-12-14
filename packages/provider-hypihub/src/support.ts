@@ -1,14 +1,9 @@
 import type { EndpointSupport, FieldRestriction } from "@hypit/execution";
 import type { Capability, ModelField } from "@hypit/execution/model";
-import type { HypiHubCard, Operation } from "./catalog.js";
+import type { HypiHubCard, ApiEndpoint } from "./catalog.js";
 
 type Variant = Readonly<Record<string, unknown>>;
 type Parameters = Readonly<Record<string, unknown>>;
-
-const videoModes: Readonly<Record<string, string>> = {
-  "text-to-video": "text", "image-to-video": "frames", "reference-to-video": "references",
-};
-const imageModes: Readonly<Record<string, string>> = { "text-to-image": "text", "image-to-image": "edit" };
 
 function object(value: unknown): Readonly<Record<string, unknown>> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -53,6 +48,7 @@ function durationRestriction(field: ModelField, items: readonly Variant[], when:
   const max = Math.max(...maxes as number[]);
   const special = new Set(params.flatMap(item => Array.isArray(item.seconds_special) ? item.seconds_special.filter(value => typeof value === "number") : []));
   const base = { field: "duration", ...(when === undefined ? {} : { when }) };
+  if (min === 0 && max === 0) return { ...base, unavailable: true };
   if (field.numberChoices !== undefined) {
     const allowed = new Set([...field.numberChoices, ...(field.overrides ?? []).flatMap(item => item.numberChoices ?? [])]);
     return { ...base, numberChoices: [...allowed].filter(value => value >= min && value <= max || special.has(value)) };
@@ -61,13 +57,10 @@ function durationRestriction(field: ModelField, items: readonly Variant[], when:
 }
 
 function videoRestrictions(capability: Capability, card: HypiHubCard): EndpointSupport {
-  const all = variants(card, "video_variants");
-  if (all === undefined) return { status: "available", restrictions: [] };
   const restrictions: FieldRestriction[] = [];
   const byMode = new Map<string, Variant[]>();
-  for (const item of all) {
-    const mode = typeof item.operation === "string" ? videoModes[item.operation] : undefined;
-    if (mode !== undefined) byMode.set(mode, [...byMode.get(mode) ?? [], item]);
+  for (const { mode, variant } of card.visual) {
+    byMode.set(mode, [...byMode.get(mode) ?? [], variant]);
   }
   if (byMode.size === 0) return { status: "unavailable", reason: `Hypit lists no video variants for ${capability.title}.` };
   restrictions.push({ field: "mode", choices: [...byMode.keys()] });
@@ -79,19 +72,30 @@ function videoRestrictions(capability: Capability, card: HypiHubCard): EndpointS
     if (resolutions !== undefined) restrictions.push({ field: "resolution", when, choices: resolutions });
     const ratios = listed(params, item => strings(item.aspect_ratios));
     if (ratios !== undefined) restrictions.push({ field: "aspectRatio", when, choices: ratios });
+    else if (optional("aspectRatio") && params.every(item => item.aspect_ratios === null)) {
+      restrictions.push({ field: "aspectRatio", when, unavailable: true });
+    }
+    if (optional("outputFormat")) {
+      const formats = listed(params, item => strings(item.output_formats));
+      if (formats !== undefined) restrictions.push({ field: "outputFormat", when, choices: formats });
+    }
     const duration = fieldOf(capability, "duration");
     const seconds = duration === undefined ? undefined : durationRestriction(duration, items, when);
     if (seconds !== undefined) restrictions.push(seconds);
     if (optional("generateAudio") && !params.some(item => item.generate_audio === true)) {
       restrictions.push({ field: "generateAudio", when, unavailable: true });
     }
+    if (optional("watermark") && !params.some(item => ["supported", "forwarded_unreviewed"].includes(String(object(item.controls).watermark)))) {
+      restrictions.push({ field: "watermark", when, unavailable: true });
+    }
     if (optional("seed") && !params.some(item => ["supported", "forwarded_unreviewed"].includes(String(object(item.controls).seed)))) {
       restrictions.push({ field: "seed", when, unavailable: true });
     }
-    if (mode === "frames" && optional("lastFrame") && !items.some(item => item.reference_role === "first_last_images")) {
+    if (mode === "frames" && optional("lastFrame")
+      && !items.some(item => item.reference_role === "first_last_images" || item.reference_role === "last_image")) {
       restrictions.push({ field: "lastFrame", when, unavailable: true });
     }
-    if (mode === "references") {
+    if (mode === "references" || mode === "edit" || mode === "extend") {
       for (const [field, key] of [["referenceImages", "images_max"], ["referenceVideos", "videos_max"], ["referenceAudios", "audios_max"]] as const) {
         if (!optional(field)) continue;
         restrictions.push({ field, when, maxItems: Math.max(0, ...items.map(item => finite(item[key]) ?? 0)) });
@@ -102,15 +106,11 @@ function videoRestrictions(capability: Capability, card: HypiHubCard): EndpointS
 }
 
 function imageRestrictions(capability: Capability, card: HypiHubCard): EndpointSupport {
-  const all = variants(card, "image_variants");
-  if (all === undefined) return { status: "available", restrictions: [] };
   const restrictions: FieldRestriction[] = [];
   const byMode = new Map<string, Variant[]>();
-  for (const item of all) {
-    const mode = typeof item.operation === "string" ? imageModes[item.operation] : undefined;
-    if (mode === undefined) continue;
-    const operation: Operation = mode === "text" ? "images" : "image_edits";
-    if (card.operations.has(operation)) byMode.set(mode, [...byMode.get(mode) ?? [], item]);
+  for (const { mode, variant } of card.visual) {
+    const endpoint: ApiEndpoint = mode === "text" ? "images" : "image_edits";
+    if (card.endpoints.has(endpoint)) byMode.set(mode, [...byMode.get(mode) ?? [], variant]);
   }
   if (byMode.size === 0) return { status: "unavailable", reason: `Hypit lists no image variants for ${capability.title}.` };
   restrictions.push({ field: "mode", choices: [...byMode.keys()] });
@@ -146,9 +146,14 @@ function imageRestrictions(capability: Capability, card: HypiHubCard): EndpointS
 }
 
 /** Restrict a tool model's choice fields to the values its HypiHub parameters enumerate. */
-function toolRestrictions(capability: Capability, card: HypiHubCard, parameters: Readonly<Record<string, string>>): EndpointSupport {
+function toolRestrictions(
+  capability: Capability,
+  card: HypiHubCard,
+  parameters: Readonly<Record<string, string>>,
+  when?: FieldRestriction["when"],
+): readonly FieldRestriction[] {
   const all = variants(card, "tool_variants");
-  if (all === undefined) return { status: "available", restrictions: [] };
+  if (all === undefined) return [];
   const restrictions: FieldRestriction[] = [];
   for (const [field, parameter] of Object.entries(parameters)) {
     if (fieldOf(capability, field)?.kind !== "choice") continue;
@@ -156,27 +161,66 @@ function toolRestrictions(capability: Capability, card: HypiHubCard, parameters:
       const entry = (Array.isArray(item.parameters) ? item.parameters : []).map(object).find(param => param.name === parameter);
       return entry === undefined ? undefined : strings(entry.enum);
     });
-    if (values !== undefined) restrictions.push({ field, choices: values });
+    if (values !== undefined) {
+      restrictions.push({ field, choices: values, ...(when === undefined ? {} : { when }) });
+    }
   }
-  return { status: "available", restrictions };
+  return restrictions;
 }
 
-export type ProtocolOperation = { readonly operation: Operation; readonly tool?: Readonly<Record<string, string>> };
+export type ProtocolRoute = {
+  readonly endpoint: ApiEndpoint;
+  /** Optional alternative endpoints accepted for this protocol (e.g. sync or async SFX). */
+  readonly fallbackEndpoints?: readonly ApiEndpoint[];
+  readonly tool?: Readonly<Record<string, string>>;
+};
 
 /** What HypiHub states, through its own catalogue card, about running one model. */
-export function hypiHubSupport(capability: Capability, card: HypiHubCard | undefined, route: ProtocolOperation): EndpointSupport {
+export function hypiHubSupport(capability: Capability, card: HypiHubCard | undefined, route: ProtocolRoute): EndpointSupport {
   if (card === undefined) return { status: "unavailable", reason: `The Hypit catalogue does not list ${capability.id}.` };
   if (capability.protocol.id === "image-generation.v1") {
-    if (!card.operations.has("images") && !card.operations.has("image_edits")) {
+    if (!card.endpoints.has("images") && !card.endpoints.has("image_edits")) {
       return { status: "unavailable", reason: `Hypit does not offer image generation for ${capability.id}.` };
     }
     return imageRestrictions(capability, card);
   }
-  if (!card.operations.has(route.operation)) {
-    return { status: "unavailable", reason: `Hypit does not offer ${route.operation} for ${capability.id}.` };
+  const acceptedEndpoints = [route.endpoint, ...(route.fallbackEndpoints ?? [])];
+  if (!acceptedEndpoints.some(op => card.endpoints.has(op))) {
+    return { status: "unavailable", reason: `Hypit does not offer ${acceptedEndpoints.join(" or ")} for ${capability.id}.` };
   }
   if (capability.protocol.id === "video-generation.v1") return videoRestrictions(capability, card);
-  return route.tool === undefined ? { status: "available", restrictions: [] } : toolRestrictions(capability, card, route.tool);
+  return { status: "available", restrictions: route.tool === undefined ? [] : toolRestrictions(capability, card, route.tool) };
+}
+
+/** Support projection for multi-mode Capability families backed by split upstream HypiHub cards. */
+export function hypiHubSplitModeSupport(
+  capability: Capability,
+  modeCards: ReadonlyMap<string, HypiHubCard>,
+  route: ProtocolRoute,
+): EndpointSupport {
+  const acceptedEndpoints = [route.endpoint, ...(route.fallbackEndpoints ?? [])];
+  const availableModes: string[] = [];
+  const restrictions: FieldRestriction[] = [];
+  for (const [mode, card] of modeCards) {
+    if (capability.protocol.id === "image-generation.v1" || capability.protocol.id === "video-generation.v1") {
+      const operation = capability.protocol.id === "video-generation.v1" ? "videos" : mode === "edit" ? "image_edits" : "images";
+      if (!card.endpoints.has(operation)) continue;
+      const support = hypiHubSupport(capability, card, route);
+      if (support.status !== "available") continue;
+      const choices = support.restrictions.find(item => item.field === "mode")?.choices;
+      if (choices && !choices.includes(mode)) continue;
+      restrictions.push(...support.restrictions.filter(item => item.when?.equals === mode));
+    } else if (!acceptedEndpoints.some(op => card.endpoints.has(op))) continue;
+    availableModes.push(mode);
+    if (route.tool !== undefined) {
+      restrictions.push(...toolRestrictions(capability, card, route.tool, { field: "mode", equals: mode }));
+    }
+  }
+  if (availableModes.length === 0) {
+    return { status: "unavailable", reason: `The Hypit catalogue does not list any available ${route.endpoint} mode for ${capability.id}.` };
+  }
+  restrictions.unshift({ field: "mode", choices: availableModes });
+  return { status: "available", restrictions };
 }
 
 /** Parameter names a tool card documents, used to send only the parameters HypiHub accepts for that model. */

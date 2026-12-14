@@ -1,40 +1,21 @@
+import {
+  analyzeCompositorColorSpaces,
+  analyzeCompositorFanOut,
+  analyzeCompositorStaticBounds,
+  analyzeCompositorSurfaceFormats,
+  analyzeCompositorVideoTemporalBudgets,
+  canonicalCompositorNodePayload,
+  compositorChildIds,
+  compositorPostOrder,
+  hash128,
+  hashLutTable,
+  isDestructiveStencilBlend,
+} from "./compositor-graph.js";
 import type { PictureCompositorDocument, PictureCompositorNode } from "./gpu-compositor.js";
 import type { HtmlPictureDocument } from "./picture-program.js";
 import { htmlArtifactUrl } from "./program.js";
+import { isIdentityMat4, mat4Multiply, rectContains } from "./space-math.js";
 import type { HtmlArtifact, HtmlFrameSpan, HtmlVideoSource } from "./types.js";
-
-function hash128(text: string): string {
-  const words = [0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35];
-  for (let index = 0; index < text.length; index += 1) {
-    const ch = text.charCodeAt(index);
-    words[0] = Math.imul(words[0]! ^ ch, 0x01000193);
-    words[1] = Math.imul(words[1]! ^ ch, 0x85ebca6b);
-    words[2] = Math.imul(words[2]! ^ ch, 0xc2b2ae35);
-    words[3] = Math.imul(words[3]! ^ ch, 0x27d4eb2d);
-  }
-  return words.map(value => (value >>> 0).toString(16).padStart(8, "0")).join("");
-}
-
-function isIdentityMat4(m: readonly number[]): boolean {
-  if (m.length !== 16) return false;
-  return Math.abs(m[0]! - 1) < 1e-9 && Math.abs(m[1]!) < 1e-9 && Math.abs(m[2]!) < 1e-9 && Math.abs(m[3]!) < 1e-9
-    && Math.abs(m[4]!) < 1e-9 && Math.abs(m[5]! - 1) < 1e-9 && Math.abs(m[6]!) < 1e-9 && Math.abs(m[7]!) < 1e-9
-    && Math.abs(m[8]!) < 1e-9 && Math.abs(m[9]!) < 1e-9 && Math.abs(m[10]! - 1) < 1e-9 && Math.abs(m[11]!) < 1e-9
-    && Math.abs(m[12]!) < 1e-9 && Math.abs(m[13]!) < 1e-9 && Math.abs(m[14]!) < 1e-9 && Math.abs(m[15]! - 1) < 1e-9;
-}
-
-function multiplyMat4(a: readonly number[], b: readonly number[]): readonly number[] {
-  const out = new Array<number>(16);
-  for (let col = 0; col < 4; col += 1) {
-    const c = col * 4;
-    const b0 = b[c]!, b1 = b[c + 1]!, b2 = b[c + 2]!, b3 = b[c + 3]!;
-    out[c] = a[0]! * b0 + a[4]! * b1 + a[8]! * b2 + a[12]! * b3;
-    out[c + 1] = a[1]! * b0 + a[5]! * b1 + a[9]! * b2 + a[13]! * b3;
-    out[c + 2] = a[2]! * b0 + a[6]! * b1 + a[10]! * b2 + a[14]! * b3;
-    out[c + 3] = a[3]! * b0 + a[7]! * b1 + a[11]! * b2 + a[15]! * b3;
-  }
-  return out;
-}
 
 /** True iff every frame covered by `inner` is also covered by `outer`. */
 function spansCover(outer: readonly HtmlFrameSpan[] | undefined, inner: readonly HtmlFrameSpan[] | undefined): boolean {
@@ -53,10 +34,6 @@ function spansCover(outer: readonly HtmlFrameSpan[] | undefined, inner: readonly
   return true;
 }
 
-function isDestructiveStencilBlend(mode: string | undefined): boolean {
-  return mode === "stencil-alpha" || mode === "stencil-luma";
-}
-
 function isPassThroughBox(node: Extract<PictureCompositorNode, { readonly kind: "box" }>): boolean {
   if (node.children.length !== 1) return false;
   if (node.opacity !== undefined && node.opacity < 1 - 1e-9) return false;
@@ -69,53 +46,105 @@ function isPassThroughBox(node: Extract<PictureCompositorNode, { readonly kind: 
   return true;
 }
 
-function compositorChildIds(node: PictureCompositorNode): readonly string[] {
+function rewriteNodeChildren(node: PictureCompositorNode, mapId: (id: string) => string): PictureCompositorNode {
   switch (node.kind) {
-    case "box": return node.children;
+    case "box": {
+      let changed = false;
+      const children = node.children.map(cid => {
+        const next = mapId(cid);
+        if (next !== cid) changed = true;
+        return next;
+      });
+      return changed ? { ...node, children } : node;
+    }
     case "crop":
     case "remap":
     case "rgb-transfer":
+    case "color-space-convert":
     case "spatial":
     case "temporal":
     case "blur":
     case "border":
-    case "shadow": return [node.input];
-    case "dissolve": return [node.outgoing, node.incoming];
-    case "alpha-mask": return [node.content, node.matte];
-    case "alpha-mix": return [node.content, node.effect, node.matte];
-    case "shader": return Object.values(node.inputs);
-    case "canvas-leaf": return node.inputs === undefined ? [] : Object.values(node.inputs);
-    default: return [];
+    case "shadow": {
+      const next = mapId(node.input);
+      return next === node.input ? node : { ...node, input: next };
+    }
+    case "dissolve": {
+      const outgoing = mapId(node.outgoing);
+      const incoming = mapId(node.incoming);
+      return outgoing === node.outgoing && incoming === node.incoming ? node : { ...node, outgoing, incoming };
+    }
+    case "alpha-mix": {
+      const content = node.content === undefined ? undefined : mapId(node.content);
+      const effect = mapId(node.effect);
+      const matte = mapId(node.matte);
+      if (content === node.content && effect === node.effect && matte === node.matte) return node;
+      return { ...node, ...(content === undefined ? {} : { content }), effect, matte };
+    }
+    case "shader":
+    case "space-3d": {
+      let changed = false;
+      const inputs: Record<string, string> = {};
+      for (const [name, cid] of Object.entries(node.inputs)) {
+        const next = mapId(cid);
+        if (next !== cid) changed = true;
+        inputs[name] = next;
+      }
+      return changed ? { ...node, inputs } : node;
+    }
+    case "canvas-leaf": {
+      if (node.inputs === undefined) return node;
+      let changed = false;
+      const inputs: Record<string, string> = {};
+      for (const [name, cid] of Object.entries(node.inputs)) {
+        const next = mapId(cid);
+        if (next !== cid) changed = true;
+        inputs[name] = next;
+      }
+      return changed ? { ...node, inputs } : node;
+    }
+    default:
+      return node;
   }
 }
 
 export type OptimizePictureGraphInput = {
+  /** Compositor nodes that must stay independently addressable for interactive `policy.nodeOverrides`. */
+  readonly retainedNodes?: ReadonlySet<string> | undefined;
+  /** Output canvas dimensions enabling compile-time bidirectional DOD/ROI culling. */
+  readonly canvas?: { readonly width: number; readonly height: number } | undefined;
+  /** Output programme frame rate enabling Stage 2 per-source temporal ring sizing. */
+  readonly frameRate?: { readonly numerator: number; readonly denominator: number } | undefined;
   readonly compositor: PictureCompositorDocument;
   readonly spans: Readonly<Record<string, readonly HtmlFrameSpan[]>>;
   readonly transfers?: readonly HtmlPictureDocument["transfers"][number][];
   readonly lutTables?: readonly HtmlPictureDocument["lutTables"][number][];
   readonly entries?: readonly HtmlPictureDocument["entries"][number][];
+  readonly timeMaps?: HtmlPictureDocument["timeMaps"];
   readonly setups?: readonly string[];
-  readonly htmlNodes?: Readonly<Record<string, { readonly html: string }>>;
-  readonly styles?: Readonly<Record<string, string>>;
   readonly artifacts?: readonly HtmlArtifact[];
   readonly videoSources?: readonly HtmlVideoSource[];
 };
 
 /**
  * Pure Stage 2 IR -> IR graph optimizer shared identically across preview, segment cache, and export:
- * - Folds identity `remap` nodes and redundant pass-through `box` wrappers when frame spans permit;
- * - Composes consecutive `remap` matrices into one 4x4 transform;
- * - Prunes dead (zero-opacity / empty-span) children and unreachable compositor nodes;
- * - Computes static execution metadata (`usesBackdropBlend`, `canRenderDirectToScreen`, per-node `subtreeSignatures`).
+ * 1. Algebraic simplification: folds identity `remap`, composes consecutive 4x4 `remap` matrices,
+ *    strips unnecessary `isolate` & pass-through `box` wrappers, folds subframe-invariant `shutter` nodes,
+ *    and prunes zero-opacity / empty-span dead branches.
+ * 2. Bottom-up DAG CSE (Common Subexpression Elimination): deduplicates structurally identical pure subgraphs
+ *    sharing the same working color space and frame spans into one canonical node.
+ * 3. Bidirectional DOD / ROI static culling: prunes provably off-screen or completely clipped static subgraphs.
+ * 4. Static execution metadata: precomputes `nodeColorSpaces`, `nodeSurfaceFormats`, `sharedNodes`,
+ *    `usesBackdropBlend`, `canRenderDirectToScreen`, and per-node `subtreeSignatures`.
  */
 export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureCompositorDocument {
-  const { compositor, spans } = input;
+  const { compositor, spans, retainedNodes } = input;
   const working: Record<string, PictureCompositorNode> = { ...compositor.nodes };
   const resolved = new Map<string, string>();
   const visiting = new Set<string>();
 
   const isDeadNode = (id: string): boolean => {
+    if (retainedNodes?.has(id)) return false;
     const nodeSpans = spans[id];
     if (nodeSpans === undefined || nodeSpans.length === 0) return true;
     const node = working[id];
@@ -138,7 +167,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     const node = working[id];
     if (node === undefined) return false;
     blendVisiting.add(id);
-    let found = node.kind === "box" && node.blendMode !== undefined && node.blendMode !== "normal";
+    let found = node.kind === "box" && (retainedNodes?.has(id) === true || (node.blendMode !== undefined && node.blendMode !== "normal"));
     if (!found) {
       for (const cid of compositorChildIds(node)) {
         if (hasBackdropBlendInSubtree(cid)) { found = true; break; }
@@ -149,6 +178,70 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     return found;
   };
 
+  // Memoized check: is a subgraph provably invariant across fractional subframes of a physical shutter (shutter <= 1)?
+  const subframeInvCache = new Map<string, boolean>();
+  const subframeInvVisiting = new Set<string>();
+  const isShutterSubframeInvariant = (id: string): boolean => {
+    const cached = subframeInvCache.get(id);
+    if (cached !== undefined) return cached;
+    if (subframeInvVisiting.has(id)) return false;
+    const node = working[id];
+    if (node === undefined) return true;
+    subframeInvVisiting.add(id);
+    let invariant = false;
+    switch (node.kind) {
+      case "image":
+      case "video":
+        invariant = true;
+        break;
+      case "canvas-leaf":
+        invariant = (node.contract.temporal === "static" || node.temporal?.mode === "sequential")
+          && (node.inputs === undefined || Object.values(node.inputs).every(isShutterSubframeInvariant));
+        break;
+      case "path-mask":
+        invariant = node.contract.temporal === "static";
+        break;
+      case "box":
+        invariant = node.children.every(isShutterSubframeInvariant);
+        break;
+      case "crop":
+      case "remap":
+        invariant = isShutterSubframeInvariant(node.input);
+        break;
+      case "temporal":
+        invariant = node.semantics === "shutter" && isShutterSubframeInvariant(node.input);
+        break;
+      case "spatial":
+      case "rgb-transfer":
+      case "color-space-convert":
+      case "blur":
+      case "border":
+      case "shadow":
+        invariant = node.contract.temporal === "static" && isShutterSubframeInvariant(node.input);
+        break;
+      case "dissolve":
+        invariant = node.contract.temporal === "static"
+          && isShutterSubframeInvariant(node.outgoing)
+          && isShutterSubframeInvariant(node.incoming);
+        break;
+      case "alpha-mix":
+        invariant = node.contract.temporal === "static"
+          && (node.content === undefined || isShutterSubframeInvariant(node.content))
+          && isShutterSubframeInvariant(node.effect)
+          && isShutterSubframeInvariant(node.matte);
+        break;
+      case "shader":
+      case "space-3d":
+        invariant = node.contract.temporal === "static"
+          && Object.values(node.inputs).every(isShutterSubframeInvariant);
+        break;
+    }
+    subframeInvVisiting.delete(id);
+    subframeInvCache.set(id, invariant);
+    return invariant;
+  };
+
+  // Pass 1: Algebraic simplification
   const simplify = (id: string): string => {
     const existing = resolved.get(id);
     if (existing !== undefined) return existing;
@@ -160,12 +253,13 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     }
     visiting.add(id);
 
+    const retained = retainedNodes?.has(id) === true;
     let next: PictureCompositorNode = raw;
     switch (raw.kind) {
       case "box": {
         const nodeSpans = spans[id];
-        if ((!isDestructiveStencilBlend(raw.blendMode) && raw.opacity !== undefined && raw.opacity <= 0)
-          || nodeSpans === undefined || nodeSpans.length === 0) {
+        if (!retained && ((!isDestructiveStencilBlend(raw.blendMode) && raw.opacity !== undefined && raw.opacity <= 0)
+          || nodeSpans === undefined || nodeSpans.length === 0)) {
           next = { ...raw, children: [] };
         } else {
           const nextChildren: string[] = [];
@@ -174,7 +268,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
             if (!isDeadNode(simplifiedChild)) nextChildren.push(simplifiedChild);
           }
           const needsIsolate = raw.isolate === true && nextChildren.some(cid => hasBackdropBlendInSubtree(cid));
-          if (raw.isolate === true && !needsIsolate) {
+          if (raw.isolate === true && !needsIsolate && !retained) {
             const { isolate: _stripped, ...rest } = raw;
             next = { ...rest, children: nextChildren };
           } else {
@@ -183,7 +277,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         }
         working[id] = next;
         subtreeUsesBlend.delete(id);
-        if (next.kind === "box" && isPassThroughBox(next)) {
+        if (!retained && next.kind === "box" && isPassThroughBox(next)) {
           const sole = next.children[0]!;
           if (spansCover(spans[id], spans[sole])) {
             visiting.delete(id);
@@ -202,18 +296,19 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
       case "remap": {
         const nextInput = simplify(raw.input);
         const childNode = working[nextInput];
-        if (isIdentityMat4(raw.matrix) && spansCover(spans[id], spans[nextInput])) {
+        if (!retained && isIdentityMat4(raw.matrix) && spansCover(spans[id], spans[nextInput])) {
           visiting.delete(id);
           resolved.set(id, nextInput);
           return nextInput;
         }
         if (
-          childNode !== undefined
+          !retained && !retainedNodes?.has(nextInput)
+          && childNode !== undefined
           && childNode.kind === "remap"
           && spansCover(spans[id], spans[nextInput])
           && spansCover(spans[nextInput], spans[childNode.input])
         ) {
-          const composed = multiplyMat4(raw.matrix, childNode.matrix);
+          const composed = mat4Multiply(raw.matrix, childNode.matrix);
           if (isIdentityMat4(composed)) {
             visiting.delete(id);
             resolved.set(id, childNode.input);
@@ -227,9 +322,28 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         }
         break;
       }
+      case "temporal": {
+        const nextInput = simplify(raw.input);
+        if (
+          !retained
+          && raw.semantics === "shutter"
+          && spansCover(spans[id], spans[nextInput])
+          && isShutterSubframeInvariant(nextInput)
+        ) {
+          visiting.delete(id);
+          resolved.set(id, nextInput);
+          return nextInput;
+        }
+        if (nextInput !== raw.input) {
+          next = { ...raw, input: nextInput };
+          working[id] = next;
+        }
+        subframeInvCache.delete(id);
+        break;
+      }
       case "rgb-transfer":
+      case "color-space-convert":
       case "spatial":
-      case "temporal":
       case "blur":
       case "border":
       case "shadow": {
@@ -249,26 +363,23 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         }
         break;
       }
-      case "alpha-mask": {
-        const nextContent = simplify(raw.content);
-        const nextMatte = simplify(raw.matte);
-        if (nextContent !== raw.content || nextMatte !== raw.matte) {
-          next = { ...raw, content: nextContent, matte: nextMatte };
-          working[id] = next;
-        }
-        break;
-      }
       case "alpha-mix": {
-        const nextContent = simplify(raw.content);
+        const nextContent = raw.content === undefined ? undefined : simplify(raw.content);
         const nextEffect = simplify(raw.effect);
         const nextMatte = simplify(raw.matte);
         if (nextContent !== raw.content || nextEffect !== raw.effect || nextMatte !== raw.matte) {
-          next = { ...raw, content: nextContent, effect: nextEffect, matte: nextMatte };
+          next = {
+            ...raw,
+            ...(nextContent === undefined ? {} : { content: nextContent }),
+            effect: nextEffect,
+            matte: nextMatte,
+          };
           working[id] = next;
         }
         break;
       }
-      case "shader": {
+      case "shader":
+      case "space-3d": {
         let changed = false;
         const nextInputs: Record<string, string> = {};
         for (const [name, cid] of Object.entries(raw.inputs)) {
@@ -307,208 +418,286 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     return id;
   };
 
-  const nextRoot = simplify(compositor.root);
+  let nextRoot = simplify(compositor.root);
 
-  // Reachability pruning + static execution flags
-  const prunedNodes: Record<string, PictureCompositorNode> = {};
-  let usesBackdropBlend = false;
-  let hasHtmlLeaf = false;
-  let hasCanvasLeaf = false;
-  const collect = (id: string): void => {
-    if (prunedNodes[id] !== undefined) return;
-    const node = working[id];
-    if (node === undefined) return;
-    prunedNodes[id] = node;
-    if (node.kind === "box" && node.blendMode !== undefined && node.blendMode !== "normal") {
-      usesBackdropBlend = true;
-    }
-    if (node.kind === "html-leaf") {
-      hasHtmlLeaf = true;
-    }
-    if (node.kind === "canvas-leaf") {
-      hasCanvasLeaf = true;
-    }
-    for (const cid of compositorChildIds(node)) collect(cid);
+  const pruneReachable = (rootId: string, sourceNodes: Readonly<Record<string, PictureCompositorNode>>): Record<string, PictureCompositorNode> => {
+    const out: Record<string, PictureCompositorNode> = Object.create(null);
+    const walk = (id: string): void => {
+      if (out[id] !== undefined) return;
+      const node = sourceNodes[id];
+      if (node === undefined) return;
+      out[id] = node;
+      for (const cid of compositorChildIds(node)) walk(cid);
+    };
+    walk(rootId);
+    return out;
   };
-  collect(nextRoot);
 
-  // Content-addressed subtree signatures (bottom-up memoized across DAG)
+  let liveNodes = pruneReachable(nextRoot, working);
+
+  // Shared lookup tables for structural fingerprinting (used by both DAG CSE and subtreeSignatures).
   const artifactByUrl = new Map((input.artifacts ?? []).map(artifact => [
     htmlArtifactUrl(artifact.id),
     { address: artifact.resource.address, mediaType: artifact.resource.mediaType, size: artifact.resource.size },
   ] as const));
   const videoById = new Map((input.videoSources ?? []).map(source => [source.id, source] as const));
+  const exactVideoSourceHash = new Map((input.videoSources ?? []).map(source => [
+    source.id,
+    hash128(JSON.stringify([
+      source.assetPath ?? source.resource.address,
+      source.streamIndex,
+      source.presentationStart,
+      source.interpretation,
+      source.reconstruction,
+      source.sourceFrames,
+    ])),
+  ] as const));
   const entryById = new Map((input.entries ?? []).map(entry => [entry.id, entry] as const));
-  const lutHashes = (input.lutTables ?? []).map(table => {
-    const data = table.rgb;
-    const step = Math.max(1, Math.floor(data.length / 256));
-    let sample = `${table.size}:${data.length}:`;
-    for (let i = 0; i < data.length; i += step) sample += data[i];
-    return hash128(sample);
-  });
+  const lutHashes = (input.lutTables ?? []).map(hashLutTable);
+  const timeMapSignatures = input.timeMaps?.map(map => hash128(JSON.stringify(map)));
 
+  const nodeTimingKeys = (id: string, node: PictureCompositorNode): [string, string][] => {
+    const entry = entryById.get(id);
+    const controls = "controls" in node ? node.controls : entry?.controls;
+    const timingKeys: [string, string][] = [];
+    if (controls !== undefined) {
+      for (const [name, index] of Object.entries(controls).sort(([a], [b]) => a.localeCompare(b))) {
+        const key = timeMapSignatures?.[index];
+        if (key !== undefined) timingKeys.push([name, key]);
+      }
+    }
+    const sourceTimeIndex = node.kind === "shader" ? node.sourceTime : entry?.sourceTime;
+    if (sourceTimeIndex !== undefined) {
+      const key = timeMapSignatures?.[sourceTimeIndex];
+      if (key !== undefined) timingKeys.push(["source", key]);
+    }
+    return timingKeys;
+  };
+
+  const buildNodeStructuralPayload = (
+    id: string,
+    node: PictureCompositorNode,
+    childRef: (cid: string) => string,
+    exactVideo: boolean,
+  ): unknown => {
+    const entry = entryById.get(id);
+    return canonicalCompositorNodePayload(id, node, {
+      includeNodeId: false,
+      ...(spans[id] === undefined ? {} : { spans: spans[id] }),
+      artifactByUrl,
+      evaluators: compositor.evaluators,
+      shaders: compositor.shaders,
+      ...(input.transfers === undefined ? {} : { transfers: input.transfers }),
+      lutHashes,
+      ...(input.setups === undefined ? {} : { setups: input.setups }),
+      ...(entry === undefined ? {} : { entry }),
+      videoPayload: vNode => {
+        if (exactVideo) {
+          return ["exact", exactVideoSourceHash.get(vNode.sourceId) ?? vNode.sourceId];
+        }
+        const src = videoById.get(vNode.sourceId);
+        return [
+          src?.assetPath ?? src?.resource.address, src?.streamIndex, src?.presentationStart,
+          src?.interpretation, src?.reconstruction,
+          src === undefined ? null : [src.sourceFrames.length, src.sourceFrames[0], src.sourceFrames[src.sourceFrames.length >> 1], src.sourceFrames.at(-1)],
+        ];
+      },
+      childRef,
+      ...(node.kind === "canvas-leaf" && entry?.sourceTime !== undefined
+        ? { extraTiming: timeMapSignatures?.[entry.sourceTime] ?? null }
+        : {}),
+    });
+  };
+
+  // Pass 2: Bottom-up DAG CSE (Common Subexpression Elimination)
+  // Merges structurally identical pure nodes operating in the same working color space and frame spans.
+  const preCseColorSpaces = analyzeCompositorColorSpaces({
+    root: nextRoot,
+    nodes: liveNodes,
+    ...(compositor.workingSpace === undefined ? {} : { workingSpace: compositor.workingSpace }),
+  });
+  const postOrder = compositorPostOrder(nextRoot, liveNodes);
+  const cseSurvivor = new Map<string, string>();
+  const cseTable = new Map<string, string>();
+  const cseNodes: Record<string, PictureCompositorNode> = Object.create(null);
+
+  for (let i = 0; i < postOrder.length; i++) {
+    const id = postOrder[i]!;
+    const rawNode = liveNodes[id]!;
+    const rewritten = rewriteNodeChildren(rawNode, cid => cseSurvivor.get(cid) ?? cid);
+    const cseEligible = !retainedNodes?.has(id)
+      && rewritten.contract.temporal !== "sequential"
+      && !(rewritten.kind === "canvas-leaf" && rewritten.temporal?.mode === "sequential");
+
+    if (cseEligible) {
+      const payload = buildNodeStructuralPayload(id, rewritten, cid => cid, true);
+      const timingKeys = nodeTimingKeys(id, rewritten);
+      const key = JSON.stringify([preCseColorSpaces[id] ?? "srgb", payload, timingKeys]);
+      const existing = cseTable.get(key);
+      if (existing !== undefined) {
+        cseSurvivor.set(id, existing);
+        continue;
+      }
+      cseTable.set(key, id);
+    }
+    cseSurvivor.set(id, id);
+    cseNodes[id] = rewritten;
+  }
+  nextRoot = cseSurvivor.get(nextRoot) ?? nextRoot;
+  liveNodes = pruneReachable(nextRoot, cseNodes);
+
+  // Pass 3: Bidirectional DOD / ROI static culling + DOD-proven redundant clip/crop folding
+  if (input.canvas !== undefined && input.canvas.width > 0 && input.canvas.height > 0) {
+    const { dod, culledByRoi } = analyzeCompositorStaticBounds({ root: nextRoot, nodes: liveNodes }, input.canvas, retainedNodes);
+    if (culledByRoi.size > 0) {
+      const roiNodes: Record<string, PictureCompositorNode> = Object.create(null);
+      for (const [id, node] of Object.entries(liveNodes)) {
+        if (culledByRoi.has(id)) {
+          // Replace culled root or still-referenced non-box slots with an empty static box so their dead subtrees prune cleanly.
+          roiNodes[id] = { kind: "box", children: [], reference: node.reference, contract: { temporal: "static" } };
+        } else if (node.kind === "box") {
+          const kept = node.children.filter(cid => !culledByRoi.has(cid));
+          roiNodes[id] = kept.length === node.children.length ? node : { ...node, children: kept };
+        } else {
+          roiNodes[id] = node;
+        }
+      }
+      liveNodes = pruneReachable(nextRoot, roiNodes);
+    }
+
+    // Fold provably redundant `crop` and `box.clip` boundaries whose input static DOD lies strictly inside the clip rect.
+    const foldOrder = compositorPostOrder(nextRoot, liveNodes);
+    const foldSurvivor = new Map<string, string>();
+    const foldedNodes: Record<string, PictureCompositorNode> = Object.create(null);
+    let anyClipFolded = false;
+    for (let i = 0; i < foldOrder.length; i++) {
+      const id = foldOrder[i]!;
+      const rawNode = liveNodes[id]!;
+      const rewritten = rewriteNodeChildren(rawNode, cid => foldSurvivor.get(cid) ?? cid);
+      const retained = retainedNodes?.has(id) === true;
+      if (!retained && rewritten.kind === "crop") {
+        const inDod = dod.get(rawNode.kind === "crop" ? rawNode.input : rewritten.input);
+        if (
+          inDod !== undefined
+          && (inDod.kind === "empty" || (inDod.kind === "rect" && rectContains(rewritten.rect, inDod.rect)))
+          && spansCover(spans[id], spans[rewritten.input])
+        ) {
+          foldSurvivor.set(id, rewritten.input);
+          anyClipFolded = true;
+          continue;
+        }
+      }
+      if (!retained && rewritten.kind === "box" && rewritten.clip === true && rawNode.kind === "box") {
+        const allInside = rawNode.children.every(cid => {
+          const b = dod.get(cid);
+          return b !== undefined && (b.kind === "empty" || (b.kind === "rect" && rectContains(rewritten.reference, b.rect)));
+        });
+        if (allInside) {
+          const { clip: _droppedClip, ...unclipped } = rewritten;
+          const nextBox: Extract<PictureCompositorNode, { readonly kind: "box" }> = unclipped;
+          anyClipFolded = true;
+          if (isPassThroughBox(nextBox) && spansCover(spans[id], spans[nextBox.children[0]!])) {
+            foldSurvivor.set(id, nextBox.children[0]!);
+            continue;
+          }
+          foldSurvivor.set(id, id);
+          foldedNodes[id] = nextBox;
+          continue;
+        }
+      }
+      foldSurvivor.set(id, id);
+      foldedNodes[id] = rewritten;
+    }
+    if (anyClipFolded) {
+      nextRoot = foldSurvivor.get(nextRoot) ?? nextRoot;
+      liveNodes = pruneReachable(nextRoot, foldedNodes);
+    }
+  }
+
+  // Pass 4: Static execution metadata on final pruned DAG
+  let usesBackdropBlend = false;
+  let hasCanvasLeaf = false;
+  let hasColorSpaceConvert = false;
+  for (const node of Object.values(liveNodes)) {
+    if (node.kind === "box" && node.blendMode !== undefined && node.blendMode !== "normal") usesBackdropBlend = true;
+    if (node.kind === "canvas-leaf") hasCanvasLeaf = true;
+    if (node.kind === "color-space-convert") hasColorSpaceConvert = true;
+  }
+
+  const nodeColorSpaces = analyzeCompositorColorSpaces({
+    root: nextRoot,
+    nodes: liveNodes,
+    ...(compositor.workingSpace === undefined ? {} : { workingSpace: compositor.workingSpace }),
+  });
+  const nodeSurfaceFormats = analyzeCompositorSurfaceFormats({ root: nextRoot, nodes: liveNodes }, nodeColorSpaces);
+  const { sharedNodes } = analyzeCompositorFanOut({ root: nextRoot, nodes: liveNodes });
+  const videoTemporalBudgets = analyzeCompositorVideoTemporalBudgets(
+    { root: nextRoot, nodes: liveNodes },
+    input.videoSources,
+    input.frameRate,
+  );
+
+  // Content-addressed subtree signatures (bottom-up memoized across final pruned DAG).
+  // Transparently canonicalize retained interactive-override wrappers (pass-through box, identity/chained remap)
+  // so preview (`retainedNodes` present) and export (`retainedNodes` absent) share identical subtree cache keys.
   const subtreeSignatures: Record<string, string> = {};
   const sigVisiting = new Set<string>();
   const computeSubtreeSig = (id: string): string => {
     const cached = subtreeSignatures[id];
     if (cached !== undefined) return cached;
     if (sigVisiting.has(id)) return `cycle:${id}`;
-    const node = prunedNodes[id];
+    const node = liveNodes[id];
     if (node === undefined) return "missing";
     sigVisiting.add(id);
-
-    let payload: unknown;
-    switch (node.kind) {
-      case "box":
-        payload = [
-          "box", node.reference, spans[id], node.clip, node.offset, node.scale, node.matrix, node.blendMode, node.opacity, node.isolate,
-          node.children.map(computeSubtreeSig),
-        ];
-        break;
-      case "crop":
-        payload = ["crop", node.reference, spans[id], node.rect, computeSubtreeSig(node.input)];
-        break;
-      case "remap":
-        payload = ["remap", node.reference, spans[id], node.matrix, computeSubtreeSig(node.input)];
-        break;
-      case "image":
-        payload = ["image", node.reference, spans[id], artifactByUrl.get(node.url) ?? node.url, node.picture ?? null];
-        break;
-      case "video": {
-        const src = videoById.get(node.sourceId);
-        payload = [
-          "video", node.reference, spans[id],
-          src?.assetPath ?? src?.resource.address, src?.streamIndex, src?.presentationStart,
-          src?.interpretation, src?.reconstruction,
-          src === undefined ? null : [src.sourceFrames.length, src.sourceFrames[0], src.sourceFrames[src.sourceFrames.length >> 1], src.sourceFrames.at(-1)],
-        ];
-        break;
+    let sig: string;
+    if (node.kind === "box" && isPassThroughBox(node) && spansCover(spans[id], spans[node.children[0]!])) {
+      sig = computeSubtreeSig(node.children[0]!);
+    } else if (node.kind === "remap") {
+      let matrix = node.matrix;
+      let innerId = node.input;
+      let outerSpanId = id;
+      const seenChain = new Set<string>([id]);
+      while (!seenChain.has(innerId)) {
+        const inner = liveNodes[innerId];
+        if (inner === undefined || inner.kind !== "remap" || !spansCover(spans[outerSpanId], spans[innerId])) break;
+        seenChain.add(innerId);
+        matrix = mat4Multiply(matrix, inner.matrix);
+        outerSpanId = innerId;
+        innerId = inner.input;
       }
-      case "html-leaf": {
-        const entry = entryById.get(id);
-        payload = [
-          "html-leaf", node.reference, spans[id], node.hasSetup, node.outset, node.temporal, node.animatedParams,
-          input.htmlNodes?.[id]?.html, input.styles?.[id],
-          entry?.setup === undefined ? undefined : input.setups?.[entry.setup],
-          entry?.data,
-          entry?.resources === undefined ? null : Object.entries(entry.resources).sort(([a], [b]) => a.localeCompare(b)).map(([k, url]) => [k, artifactByUrl.get(url) ?? url]),
-        ];
-        break;
+      if (isIdentityMat4(matrix) && spansCover(spans[id], spans[innerId])) {
+        sig = computeSubtreeSig(innerId);
+      } else {
+        const canonicalRemap: PictureCompositorNode = innerId === node.input && matrix === node.matrix
+          ? node
+          : { ...node, input: innerId, matrix };
+        const payload = buildNodeStructuralPayload(id, canonicalRemap, computeSubtreeSig, false);
+        const timingKeys = nodeTimingKeys(id, canonicalRemap);
+        sig = "sub-" + hash128(JSON.stringify(timingKeys.length ? [payload, timingKeys] : payload));
       }
-      case "canvas-leaf": {
-        const entry = entryById.get(id);
-        const firstFrame = spans[id]?.[0]?.startFrame;
-        const lastFrame = spans[id]?.at(-1)?.endFrameExclusive;
-        payload = [
-          "canvas-leaf", node.reference, spans[id], node.temporal, node.animatedParams,
-          entry?.prepare === undefined ? undefined : input.setups?.[entry.prepare],
-          entry?.setup === undefined ? undefined : input.setups?.[entry.setup],
-          entry?.data,
-          entry?.resources === undefined ? null : Object.entries(entry.resources).sort(([a], [b]) => a.localeCompare(b)).map(([k, url]) => [k, artifactByUrl.get(url) ?? url]),
-          entry?.sourceTimes === undefined ? null : [
-            Object.keys(entry.sourceTimes).length,
-            firstFrame === undefined ? undefined : entry.sourceTimes[firstFrame],
-            lastFrame === undefined ? undefined : entry.sourceTimes[lastFrame - 1],
-          ],
-          node.inputs === undefined ? null : Object.entries(node.inputs).sort(([a], [b]) => a.localeCompare(b)).map(([k, cid]) => [k, computeSubtreeSig(cid)]),
-        ];
-        break;
-      }
-      case "rgb-transfer": {
-        const transfer = input.transfers?.[node.transfer];
-        payload = [
-          "rgb-transfer", node.reference, spans[id],
-          transfer === undefined ? undefined : { ...transfer, lut: transfer.lut === undefined ? undefined : { hash: lutHashes[transfer.lut.table], amount: transfer.lut.amount } },
-          node.evaluate === undefined ? undefined : compositor.evaluators[node.evaluate],
-          node.data, node.animatedParams, computeSubtreeSig(node.input),
-        ];
-        break;
-      }
-      case "spatial":
-        payload = [
-          "spatial", node.reference, spans[id], node.state,
-          node.evaluate === undefined ? undefined : compositor.evaluators[node.evaluate],
-          node.data, node.animatedParams, computeSubtreeSig(node.input),
-        ];
-        break;
-      case "temporal":
-        payload = [
-          "temporal", node.reference, spans[id], node.samples, node.shutter, node.anchor, node.weights, node.decay, node.mode,
-          computeSubtreeSig(node.input),
-        ];
-        break;
-      case "alpha-mask":
-        payload = [
-          "alpha-mask", node.reference, spans[id], node.mode, node.invert,
-          node.feather, node.featherParam, node.opacity, node.opacityParam, node.opacityScale, node.animatedParams,
-          computeSubtreeSig(node.content), computeSubtreeSig(node.matte),
-        ];
-        break;
-      case "alpha-mix":
-        payload = [
-          "alpha-mix", node.reference, spans[id], node.mode, node.invert,
-          node.feather, node.featherParam, node.opacity, node.opacityParam, node.opacityScale, node.animatedParams,
-          computeSubtreeSig(node.content), computeSubtreeSig(node.effect), computeSubtreeSig(node.matte),
-        ];
-        break;
-      case "blur":
-        payload = [
-          "blur", node.reference, spans[id], node.radius, node.radiusParam, node.animatedParams,
-          computeSubtreeSig(node.input),
-        ];
-        break;
-      case "border":
-        payload = [
-          "border", node.reference, spans[id], node.color, node.colorParam, node.width, node.widthParam, node.animatedParams,
-          computeSubtreeSig(node.input),
-        ];
-        break;
-      case "shadow":
-        payload = [
-          "shadow", node.reference, spans[id],
-          node.color, node.colorParam, node.opacity, node.opacityParam, node.opacityScale,
-          node.offset, node.offsetParam, node.offsetXParam, node.offsetYParam,
-          node.blur, node.blurParam, node.outset, node.animatedParams,
-          computeSubtreeSig(node.input),
-        ];
-        break;
-      case "dissolve":
-        payload = [
-          "dissolve", node.reference, spans[id], node.easing, node.durationSeconds, node.progressControl,
-          computeSubtreeSig(node.outgoing), computeSubtreeSig(node.incoming),
-        ];
-        break;
-      case "path-mask":
-        payload = [
-          "path-mask", node.reference, spans[id], node.shapes,
-          node.expansion, node.expansionParam, node.feather, node.featherParam,
-          node.opacity, node.opacityParam, node.opacityScale, node.outset, node.animatedParams,
-        ];
-        break;
-      case "shader":
-        payload = [
-          "shader", node.reference, spans[id], node.uniforms, node.uniformBindings, node.animatedParams, node.spatial, node.precision,
-          node.passes.map(pass => [pass.id, pass.inputs, pass.scale, pass.outset, pass.precision, compositor.shaders[pass.shader]]),
-          node.evaluate === undefined ? undefined : compositor.evaluators[node.evaluate],
-          node.data,
-          Object.entries(node.inputs).sort(([a], [b]) => a.localeCompare(b)).map(([k, cid]) => [k, computeSubtreeSig(cid)]),
-        ];
-        break;
+    } else {
+      const payload = buildNodeStructuralPayload(id, node, computeSubtreeSig, false);
+      const timingKeys = nodeTimingKeys(id, node);
+      sig = "sub-" + hash128(JSON.stringify(timingKeys.length ? [payload, timingKeys] : payload));
     }
-
-    const sig = "sub-" + hash128(JSON.stringify(payload));
     subtreeSignatures[id] = sig;
     sigVisiting.delete(id);
     return sig;
   };
   computeSubtreeSig(nextRoot);
 
+  const rootIsLinear = compositor.workingSpace?.colorSpace === "linear-srgb";
+
   return {
     ...compositor,
     root: nextRoot,
-    nodes: prunedNodes,
+    nodes: liveNodes,
     usesBackdropBlend,
-    canRenderDirectToScreen: !usesBackdropBlend && !hasHtmlLeaf && !hasCanvasLeaf,
+    canRenderDirectToScreen: !usesBackdropBlend && !hasCanvasLeaf && !rootIsLinear && !hasColorSpaceConvert,
+    nodeColorSpaces,
+    nodeSurfaceFormats,
+    sharedNodes,
+    ...(videoTemporalBudgets === undefined ? {} : { videoTemporalBudgets }),
     subtreeSignatures,
   };
 }

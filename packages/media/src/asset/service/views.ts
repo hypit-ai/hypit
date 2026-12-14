@@ -1,46 +1,73 @@
-import type { MediaResource, MediaSourcePreviewBlock, MediaSourcePreviewRequest, MediaStoryboardAtlas, MediaViewRequest, ResolvedMedia } from "../../index.js";
+import type {
+  MediaSourcePreviewBlock,
+  MediaSourcePreviewRequest,
+  PicturePreviewRate,
+  PreviewWireBlock,
+  ResolvedMedia,
+} from "../../index.js";
 
-export type ProjectMediaViewRequest = (MediaViewRequest | MediaSourcePreviewRequest) & {
-  readonly media: string;
-  readonly expectedMediaGeneration: number;
+export type ProjectMediaSourcePreviewQuery =
+  | {
+      readonly preset: "filmstrip";
+      readonly media: string;
+      readonly version?: string;
+      readonly samplesPerSecond: PicturePreviewRate;
+      readonly block: number;
+    }
+  | {
+      readonly preset: "waveform";
+      readonly media: string;
+      readonly version?: string;
+      readonly samplesPerPeak: number;
+      readonly block: number;
+      readonly audioStream?: number;
+    };
+
+export type ProjectMediaSourcePreviewResult = {
+  readonly blocks: readonly PreviewWireBlock[];
+  readonly immutable: boolean;
 };
 
-export type ProjectMediaPreviewResource = MediaSourcePreviewBlock & { readonly resource?: string };
+export class ProjectMediaPreviewVersionMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProjectMediaPreviewVersionMismatchError";
+  }
+}
 
-export type ProjectMediaViewResult =
-  | { readonly resource: string; readonly mediaType: string; readonly atlas?: MediaStoryboardAtlas; readonly blocks?: never }
-  | { readonly blocks: readonly ProjectMediaPreviewResource[]; readonly resource?: never; readonly mediaType?: never; readonly atlas?: never };
+export type MediaPosterView = {
+  readonly bytes: Uint8Array;
+  readonly mediaType: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly durationSeconds?: number;
+  readonly etag: string;
+};
 
-export type ProjectMediaViewObservation = {
-  readonly handle: string;
-  readonly kind: ProjectMediaViewRequest["kind"];
-  readonly progress: number;
-} & (
-  | { readonly state: "queued" | "running" | "cancelled" }
-  | { readonly state: "failed"; readonly diagnostic: string }
-  | { readonly state: "complete"; readonly result: ProjectMediaViewResult }
-);
+export type MediaResourcePosterSource = {
+  readonly mediaType: string;
+  readonly size?: number;
+  readonly bytes: AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
+};
+
+export type MediaResourcePosterRequest = {
+  /** Canonical content-immutable identity used for content-addressed disk caching. */
+  readonly cacheIdentity: string;
+  readonly mediaType: string;
+  readonly open: () => Promise<MediaResourcePosterSource>;
+};
 
 export type ProjectMediaViewExecutor = {
-  render(media: ResolvedMedia, request: MediaViewRequest, signal: AbortSignal): Promise<{
-    readonly bytes: Uint8Array;
-    readonly mediaType: "image/png" | "audio/wav";
-    readonly atlas?: MediaStoryboardAtlas;
-  }>;
   sourcePreview(media: ResolvedMedia, request: MediaSourcePreviewRequest, signal: AbortSignal): Promise<
     readonly (MediaSourcePreviewBlock & { readonly bytes?: Uint8Array })[]>;
+  poster?(media: ResolvedMedia, signal: AbortSignal): Promise<MediaPosterView>;
+  resourcePoster?(request: MediaResourcePosterRequest, signal: AbortSignal): Promise<MediaPosterView>;
   close(): Promise<void>;
 };
 
-export type ProjectMediaViewLease = {
-  start(request: ProjectMediaViewRequest): Promise<ProjectMediaViewObservation>;
-  observe(handle: string): ProjectMediaViewObservation | undefined;
-  resource(token: string): MediaResource | undefined;
-  cancel(handle: string): ProjectMediaViewObservation | undefined;
-  close(): void;
-};
-
 export type ProjectMediaViews = {
-  lease(publish?: (state: ProjectMediaViewObservation) => void): ProjectMediaViewLease;
+  sourcePreview(query: ProjectMediaSourcePreviewQuery, signal: AbortSignal): Promise<ProjectMediaSourcePreviewResult>;
+  readPoster?(media: string, signal: AbortSignal): Promise<MediaPosterView>;
+  readResourcePoster?(request: MediaResourcePosterRequest, signal: AbortSignal): Promise<MediaPosterView>;
   close(): Promise<void>;
 };

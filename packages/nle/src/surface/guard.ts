@@ -1,37 +1,54 @@
 import type { NleEditingContext } from "./types.js";
 import type { NleCommand, NleTransaction } from "../transaction.js";
 import { applyNleTransaction } from "../transaction.js";
-import type { NleComposition, NleItem, NleProject, NleTrack } from "../types.js";
+import {
+  findNlePictureSpace,
+  findNlePictureStack,
+  findNlePictureTrack,
+  flattenNlePictureSpaces,
+  flattenNlePictureTracks,
+  type NleComposition,
+  type NleProject,
+} from "../types.js";
+import { collectNleLockableTrackIds, resolveEffectiveLockedTracks } from "./projection.js";
 import type { NleTimelineItemCapabilities } from "./projection-types.js";
 
 type LocatedTrack = {
   readonly composition: NleComposition;
-  readonly track: NleTrack;
-};
-
-type LocatedItem = LocatedTrack & {
-  readonly item: NleItem;
+  readonly trackId: string;
 };
 
 function findTrack(project: NleProject, id: string): LocatedTrack | undefined {
   for (const composition of project.compositions) {
-    const pictureTrack = composition.picture.tracks.find((candidate) => candidate.id === id);
-    if (pictureTrack !== undefined) return { composition, track: pictureTrack };
-    const audioTrack = composition.audio.tracks.find((candidate) => candidate.id === id);
-    if (audioTrack !== undefined) return { composition, track: audioTrack };
+    if (findNlePictureTrack(composition.picture.tracks, id) !== undefined) return { composition, trackId: id };
+    if (findNlePictureStack(composition.picture.tracks, id) !== undefined) return { composition, trackId: id };
+    if (findNlePictureSpace(composition.picture.tracks, id) !== undefined) return { composition, trackId: id };
+    for (const space of flattenNlePictureSpaces(composition.picture.tracks)) {
+      if (space.camera?.id === id) return { composition, trackId: id };
+    }
+    if ((composition.picture.signals ?? []).some(candidate => candidate.id === id)) return { composition, trackId: id };
+    if ((composition.picture.rigs ?? []).some(candidate => candidate.id === id)) return { composition, trackId: id };
+    if (composition.audio.tracks.some(candidate => candidate.id === id)) return { composition, trackId: id };
   }
   return undefined;
 }
 
-function findItem(project: NleProject, id: string): LocatedItem | undefined {
+function findItem(project: NleProject, id: string): LocatedTrack | undefined {
   for (const composition of project.compositions) {
-    for (const track of composition.picture.tracks) {
-      const item = track.items.find((candidate) => candidate.id === id);
-      if (item !== undefined) return { composition, track, item };
+    for (const track of flattenNlePictureTracks(composition.picture.tracks)) {
+      if (track.items.some((candidate) => candidate.id === id)) return { composition, trackId: track.id };
+    }
+    for (const space of flattenNlePictureSpaces(composition.picture.tracks)) {
+      if (space.camera?.items.some((candidate) => candidate.id === id)) return { composition, trackId: space.camera.id };
+    }
+    for (const signal of composition.picture.signals ?? []) {
+      if (signal.items.some((candidate) => candidate.id === id)) return { composition, trackId: signal.id };
+    }
+    for (const rig of composition.picture.rigs ?? []) {
+      if (rig.items.some((candidate) => candidate.id === id)) return { composition, trackId: rig.id };
     }
     for (const track of composition.audio.tracks) {
-      const item = track.items.find((candidate) => candidate.id === id);
-      if (item !== undefined) return { composition, track, item };
+      if (track.items.some((candidate) => candidate.id === id)) return { composition, trackId: track.id };
     }
   }
   return undefined;
@@ -40,19 +57,34 @@ function findItem(project: NleProject, id: string): LocatedItem | undefined {
 function parameterRecordTracks(project: NleProject, id: string): readonly LocatedTrack[] {
   const result: LocatedTrack[] = [];
   for (const composition of project.compositions) {
-    for (const track of composition.picture.tracks) {
+    for (const track of flattenNlePictureTracks(composition.picture.tracks)) {
       if (track.items.some(item => {
-        if (item.kind === "adjust") return item.parameterRefs?.includes(id) === true;
+        if (item.kind === "adjust") return item.processes.some(process => process.parameterRefs?.includes(id) === true);
         if (item.source === "component" && item.parameterRefs?.includes(id) === true) return true;
         return (item.picture.processes ?? []).some(process => process.parameterRefs?.includes(id) === true);
       })) {
-        result.push({ composition, track });
+        result.push({ composition, trackId: track.id });
+      }
+    }
+    for (const signal of composition.picture.signals ?? []) {
+      if (signal.items.some(item =>
+        (item.source === "component" && item.parameterRefs?.includes(id) === true)
+        || (item.picture.processes ?? []).some(process => process.parameterRefs?.includes(id) === true))) {
+        result.push({ composition, trackId: signal.id });
+      }
+    }
+    for (const transition of composition.picture.transitions) {
+      if (transition.parameterRefs?.includes(id) === true) {
+        for (const itemId of [transition.outgoing, transition.incoming]) {
+          const located = findItem(project, itemId);
+          if (located !== undefined) result.push(located);
+        }
       }
     }
     for (const track of composition.audio.tracks) {
       if ((track.processes ?? []).some(process => process.parameterRefs?.includes(id) === true)
         || track.items.some(item => (item.processes ?? []).some(process => process.parameterRefs?.includes(id) === true))) {
-        result.push({ composition, track });
+        result.push({ composition, trackId: track.id });
       }
     }
   }
@@ -95,17 +127,57 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
     case "composition.add":
     case "composition.move":
     case "composition.update":
-    case "picture-track.add":
+    case "val.add":
+    case "val.replace":
+    case "val.remove":
+    case "picture-signal.add":
+    case "picture-rig.add":
     case "audio-track.add":
     case "audio-bus.add":
     case "audio-bus.replace":
     case "audio-bus.remove":
       return [];
+    case "picture-track.add":
+      return tracks([
+        ...(command.parentStack === undefined ? [] : [command.parentStack]),
+        ...(command.parentSpace === undefined ? [] : [command.parentSpace]),
+      ]);
+    case "picture-stack.add":
+    case "picture-space.add":
+      return command.parentStack === undefined ? [] : tracks([command.parentStack]);
+    case "picture-stack.move":
+    case "picture-stack.remove":
+    case "picture-space.move":
+    case "picture-space.remove":
+    case "picture-signal.move":
+    case "picture-signal.update":
+    case "picture-signal.remove":
+    case "picture-rig.move":
+    case "picture-rig.update":
+    case "picture-rig.remove":
+      return tracks([command.id]);
+    case "picture-stack.replace":
+      return tracks([command.stack.id]);
+    case "picture-stack-process.add":
+    case "picture-stack-process.move":
+    case "picture-stack-process.replace":
+    case "picture-stack-process.retime":
+    case "picture-stack-process.remove":
+      return tracks([command.stack]);
+    case "picture-space.replace":
+      return tracks([command.space.id]);
+    case "camera-shot.add":
+      return tracks([command.space, ...(command.cameraTrackId === undefined ? [] : [command.cameraTrackId])]);
+    case "camera-shot.replace":
+    case "rig-item.replace":
+      return items([command.item.id]);
+    case "rig-item.add":
+      return tracks([command.rig]);
     case "composition.remove": {
       const composition = project.compositions.find((candidate) => candidate.id === command.id);
       return composition === undefined
         ? []
-        : [...composition.picture.tracks, ...composition.audio.tracks].map((track) => ({ composition, track }));
+        : collectNleLockableTrackIds(composition).map((trackId) => ({ composition, trackId }));
     }
     case "picture-track.move":
     case "picture-track.update":
@@ -185,8 +257,10 @@ function commandTracks(project: NleProject, command: NleCommand): readonly Locat
     }
     case "item.remove":
       return items(command.ids);
-    default:
-      throw new Error(`Unknown NLE command: ${String((command as { readonly kind?: unknown }).kind)}.`);
+    default: {
+      const exhaustive: never = command;
+      throw new Error(`Unknown NLE command: ${String((exhaustive as { readonly kind?: unknown }).kind)}.`);
+    }
   }
 }
 
@@ -216,7 +290,8 @@ export function assertNleProjectEditAllowed(
   };
   const completed = applyNleTransaction(project, transaction);
   for (const command of transaction.commands) {
-    if (command.kind === "picture-item.add" || command.kind === "audio-item.add") {
+    if (command.kind === "picture-item.add" || command.kind === "audio-item.add"
+      || command.kind === "camera-shot.add" || command.kind === "rig-item.add") {
       capabilityByItem?.set(command.item.id, { item: command.item.id, move: true, trimStart: true, trimEnd: true, split: true });
     } else if (command.kind === "item.move") requireCapability(command.ids, "move");
     else if (command.kind === "item.trim" || command.kind === "item.ripple-trim") {
@@ -234,14 +309,20 @@ export function assertNleProjectEditAllowed(
     for (const snapshot of [project, completed]) {
       touched.push(...commandTracks(snapshot, command));
     }
+    const effectiveByComp = new Map<NleComposition, ReadonlySet<string>>();
     const seen = new Set<string>();
-    for (const { composition, track } of touched) {
-      const key = `${composition.id}\0${track.id}`;
+    for (const { composition, trackId } of touched) {
+      const key = `${composition.id}\0${trackId}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      if (editing.lockedTracks.has(track.id)) {
+      let effective = effectiveByComp.get(composition);
+      if (effective === undefined) {
+        effective = resolveEffectiveLockedTracks(composition, editing.lockedTracks).effective;
+        effectiveByComp.set(composition, effective);
+      }
+      if (effective.has(trackId)) {
         throw new Error(
-          `NLE Track ${track.id} in Composition ${composition.id} is locked for ${command.kind}.`,
+          `NLE Track ${trackId} in Composition ${composition.id} is locked for ${command.kind}.`,
         );
       }
     }

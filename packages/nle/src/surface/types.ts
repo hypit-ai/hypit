@@ -113,7 +113,7 @@ export type NleEditingSurfaceCommand =
       readonly transition: string;
       readonly section: string;
       readonly field: string;
-      readonly value: NleInspectorValue;
+      readonly value: NleInspectorEditValue;
     })
   | (ProjectRevision & {
       readonly kind: "track-inspector.edit";

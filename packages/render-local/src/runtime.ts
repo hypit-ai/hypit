@@ -2,23 +2,49 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProjectMediaRemuxExecutor, ProjectMediaRemuxRequest } from "@hypit/media/asset/service";
 import type { HtmlRenderSegmentStore, HtmlVideoHardwareProfile } from "@hypit/picture-program/video";
-import { chromiumHtmlBackend, SharedChromiumBrowser } from "./chromium/index.js";
-import { probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
-import { HardwareGate } from "./hardware-gate.js";
+import { localChromiumPictureBackend } from "./chromium/index.js";
+import type { GpuRendererInfo, HostMediaProfile, RenderClientProfile } from "./hardware.js";
+import { HostCpuGate, RenderClientGpuGate } from "./hardware-gate.js";
+import type { generateLocalMediaProxy, LocalMediaToolchainOptions } from "./media/index.js";
 import {
-  LocalMediaSourcePreviews,
-  generateLocalMediaProxy,
-  inspectMediaFileForAdoption,
-  renderLocalMediaView,
-  resolveLocalMediaToolchain,
-  type LocalMediaToolchainOptions,
-} from "./media/index.js";
+  buildHardwareProfile,
+  createLocalAudioExecutor,
+  createLocalContainerMuxer,
+  createLocalMediaToolchain,
+  createLocalPictureExecutor,
+  type AudioExecutor,
+  type ContainerMuxer,
+  type MediaToolchain,
+  type MediaViewExecutor,
+  type PictureExecutor,
+} from "./ports.js";
+import {
+  createRemoteBrowserBridge,
+  createRoutingPictureBackend,
+  type RemoteBrowserBridge,
+} from "./remote-backend.js";
 import { LocalRenderSegmentStore } from "./segment-store.js";
-import { createHtmlSourceFrameIndexReader, remuxVideoResourceToMp4 } from "./source-frames.js";
-import { createLocalHtmlVideoExecutor, type LocalHtmlVideoExecutorHandle, type LocalHtmlVideoTools } from "./video/index.js";
+import { createRenderStageRegistry, type RenderStageRegistry } from "./server.js";
+import type { PictureWorkerBackend } from "./types.js";
+import { createLocalHtmlVideoExecutor, type LocalHtmlVideoExecutorHandle } from "./video/index.js";
 import { LocalWarmRenderWorker } from "./warm-worker.js";
 
-export type LocalRenderRuntimeOptions = LocalHtmlVideoTools & {
+export type LocalRenderRuntimeOptions = LocalMediaToolchainOptions & {
+  readonly chromePath?: string;
+  /** Explicit transport-agnostic GPU PictureWorkerBackend (overrides default routing backend). */
+  readonly backend?: PictureWorkerBackend;
+  /** Optional shared RemoteBrowserBridge for `/api/render-worker` browser connections. */
+  readonly remoteBridge?: RemoteBrowserBridge;
+  /** Prefer connected remote browsers over local headless Chromium fallback (defaults to true). */
+  readonly preferRemoteBrowser?: boolean;
+  /** Disable local headless Chromium fallback (e.g. cloud containers without GPU/Chrome). */
+  readonly disableLocalBrowser?: boolean;
+  /** Optional shared same-origin RenderStage registry mountable onto ApplicationHost. */
+  readonly stageRegistry?: RenderStageRegistry;
+  /** Optional host CPU gate governing background proxy encoding and priority host FFmpeg work. */
+  readonly cpuGate?: HostCpuGate;
+  /** Optional render-client GPU gate governing preview/prerender/export preemption. */
+  readonly gpuGate?: RenderClientGpuGate;
   /** Base host cache directory (`<cacheRoot>`) deriving render-segments, render-remux, and media-proxies roots. */
   readonly cacheRoot?: string;
   /** ApplicationHost-owned cache directory for content-addressed render segments (e.g. `<cacheRoot>/render-segments`). */
@@ -30,16 +56,26 @@ export type LocalRenderRuntimeOptions = LocalHtmlVideoTools & {
   readonly mediaProxyCacheRoot?: string;
   /** ApplicationHost-owned cache directory for rendered component/composition timeline thumbnails (e.g. `<cacheRoot>/picture-previews`). */
   readonly picturePreviewCacheRoot?: string;
+  readonly onGpuObserved?: (info: GpuRendererInfo) => void;
 };
 
 /**
- * Host-scoped audiovisual runtime coordinating hardware capability probing,
- * the single HardwareGate (Export > ForegroundBusy > Idle background),
- * host-level audiovisual caches, and shared media/render executors.
+ * Host-scoped audiovisual runtime composing four orthogonal Stage 4 ports
+ * (`MediaToolchain`, `AudioExecutor`, `ContainerMuxer`, `PictureExecutor`),
+ * decoupled `HostCpuGate` + `RenderClientGpuGate`, dual hardware profiles
+ * (`HostMediaProfile` + `RenderClientProfile`), same-origin `RenderStageRegistry`,
+ * and `RemoteBrowserBridge` (`/api/render-worker`) with dynamic local/remote routing.
  */
 export class LocalRenderRuntime {
-  readonly tools: LocalHtmlVideoTools;
-  readonly gate = new HardwareGate();
+  readonly tools: LocalRenderRuntimeOptions;
+  readonly cpuGate: HostCpuGate;
+  readonly gpuGate: RenderClientGpuGate;
+  readonly stageRegistry: RenderStageRegistry;
+  readonly remoteBridge: RemoteBrowserBridge;
+  readonly media: MediaToolchain;
+  readonly audio: AudioExecutor;
+  readonly muxer: ContainerMuxer;
+  readonly picture: PictureExecutor;
   readonly video: LocalHtmlVideoExecutorHandle;
   readonly segmentStore: HtmlRenderSegmentStore | undefined;
   readonly mediaProxyCacheRoot: string | undefined;
@@ -50,11 +86,18 @@ export class LocalRenderRuntime {
     close(): Promise<void>;
   };
   readonly mediaRemuxExecutor: ProjectMediaRemuxExecutor;
+
+  readonly #ownsCpuGate: boolean;
+  readonly #ownsGpuGate: boolean;
+  readonly #ownsStageRegistry: boolean;
+  readonly #ownsRemoteBridge: boolean;
+  readonly #ownsBackend: boolean;
+  readonly #backend: PictureWorkerBackend;
   readonly #segmentStoreImpl: LocalRenderSegmentStore | undefined;
-  readonly #sharedBrowser: SharedChromiumBrowser;
   readonly #warmWorker: LocalWarmRenderWorker;
-  readonly #exportReleases: Array<() => void> = [];
-  #observedGpu: GpuRendererInfo | undefined;
+  readonly #unsubLoopbackPreempt: () => void;
+  readonly #unsubLoopbackIdle: () => void;
+  readonly #unsubTopology: (() => void) | undefined;
 
   constructor(tools: LocalRenderRuntimeOptions = {}) {
     this.tools = { ...tools };
@@ -68,6 +111,56 @@ export class LocalRenderRuntime {
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "media-proxies"));
     this.picturePreviewCacheRoot = tools.picturePreviewCacheRoot?.trim()
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "picture-previews"));
+
+    this.#ownsCpuGate = tools.cpuGate === undefined;
+    this.cpuGate = tools.cpuGate ?? new HostCpuGate();
+    this.#ownsStageRegistry = tools.stageRegistry === undefined;
+    this.stageRegistry = tools.stageRegistry ?? createRenderStageRegistry();
+
+    const recordObservedGpu = (info: GpuRendererInfo) => {
+      this.#segmentStoreImpl?.setSoftwareGpu(!info.hardwareAccelerated);
+      tools.onGpuObserved?.(info);
+    };
+
+    const initialClientId = tools.backend?.clientProfile()?.clientId
+      ?? (tools.disableLocalBrowser === true ? "remote" : "local");
+    this.#ownsGpuGate = tools.gpuGate === undefined;
+    this.gpuGate = tools.gpuGate ?? new RenderClientGpuGate(initialClientId);
+
+    this.#ownsRemoteBridge = tools.remoteBridge === undefined;
+    this.remoteBridge = tools.remoteBridge ?? createRemoteBrowserBridge({
+      gpuGate: this.gpuGate,
+      onGpuObserved: recordObservedGpu,
+    });
+
+    if (tools.backend !== undefined) {
+      this.#ownsBackend = false;
+      this.#backend = tools.backend;
+    } else {
+      this.#ownsBackend = true;
+      const localBackend = tools.disableLocalBrowser === true
+        ? undefined
+        : localChromiumPictureBackend(
+            tools.chromePath === undefined ? {} : { chromePath: tools.chromePath },
+          );
+      this.#backend = createRoutingPictureBackend({
+        remote: this.remoteBridge,
+        ...(localBackend === undefined ? {} : { local: localBackend }),
+        ...(tools.preferRemoteBrowser === undefined ? {} : { preferRemote: tools.preferRemoteBrowser }),
+      });
+    }
+
+    // Port 1–3: pure Host CPU / FFmpeg ports (zero browser/GPU coupling).
+    this.media = createLocalMediaToolchain({
+      ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
+      ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
+      ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
+      ...(this.mediaProxyCacheRoot === undefined ? {} : { proxyCacheRoot: this.mediaProxyCacheRoot }),
+      cpuGate: this.cpuGate,
+    });
+    this.audio = createLocalAudioExecutor({ media: this.media, cpuGate: this.cpuGate });
+    this.muxer = createLocalContainerMuxer({ media: this.media });
+
     this.mediaProxyExecutor = {
       generate: (generation) => this.generateMediaProxy(generation),
       close: async () => {},
@@ -76,28 +169,42 @@ export class LocalRenderRuntime {
       remux: (request) => this.remuxVideo(request),
       close: async () => {},
     };
-    const recordObservedGpu = (info: GpuRendererInfo) => {
-      this.#observedGpu = info;
-      this.#segmentStoreImpl?.setSoftwareGpu(!info.hardwareAccelerated);
-    };
-    const sharedVideoIndexReader = createHtmlSourceFrameIndexReader();
-    this.#sharedBrowser = new SharedChromiumBrowser();
-    const sharedBackend = chromiumHtmlBackend(tools.chromePath, this.#sharedBrowser);
+
     this.#warmWorker = new LocalWarmRenderWorker({
-      backend: sharedBackend,
+      backend: this.#backend,
+      stageRegistry: this.stageRegistry,
       ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
       ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
       ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
       ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
-      indexVideoFrames: sharedVideoIndexReader,
+      indexVideoFrames: this.media.indexVideoFrames,
       onGpuObserved: recordObservedGpu,
     });
+
+    // Single-owner GPU preemption policy:
+    // 1. Sustained foreground consumers (live playback, local download, GPU recovery) shed auxiliary
+    //    warm slots to free VRAM/encoder sessions while transient UI interactions keep them warm.
+    // 2. Link GPU preemption to HostCpuGate only when the active backend runs loopback on this
+    //    physical machine; remote browser clients never stall host-side CPU proxies.
+    this.#unsubLoopbackPreempt = this.gpuGate.onPreempt((reason, detail) => {
+      if (detail?.sustained === true && !this.gpuGate.isExporting()) {
+        this.#warmWorker.releaseAuxiliarySlots();
+      }
+      if (this.#backend.locality === "loopback") {
+        this.cpuGate.setExternalBusy(true, reason);
+      }
+    });
+    this.#unsubLoopbackIdle = this.gpuGate.onIdle(() => {
+      this.cpuGate.setExternalBusy(false);
+    });
+
     if (segmentCacheRoot !== undefined) {
       this.#segmentStoreImpl = new LocalRenderSegmentStore({
         directory: segmentCacheRoot,
-        gate: this.gate,
+        gpuGate: this.gpuGate,
+        stageRegistry: this.stageRegistry,
         warmWorker: this.#warmWorker,
-        indexVideoFrames: sharedVideoIndexReader,
+        indexVideoFrames: this.media.indexVideoFrames,
         ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
         ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
         ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
@@ -107,97 +214,80 @@ export class LocalRenderRuntime {
       });
       this.segmentStore = this.#segmentStoreImpl;
     }
-    this.video = createLocalHtmlVideoExecutor({
-      ...this.tools,
-      sharedBrowser: this.#sharedBrowser,
+
+    this.#unsubTopology = this.#backend.onTopologyChanged?.(() => {
+      const profile = this.#backend.clientProfile();
+      this.#segmentStoreImpl?.setSoftwareGpu(profile?.hardwareGpu === false);
+    });
+
+    // Port 4: transport-agnostic GPU PictureExecutor over dynamic PictureWorkerBackend.
+    this.picture = createLocalPictureExecutor({
+      media: this.media,
+      audio: this.audio,
+      muxer: this.muxer,
+      cpuGate: this.cpuGate,
+      gpuGate: this.gpuGate,
+      stageRegistry: this.stageRegistry,
+      backend: this.#backend,
       warmWorker: this.#warmWorker,
       ...(this.segmentStore === undefined ? {} : { segmentStore: this.segmentStore }),
-      ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
-      onExportStart: () => {
-        this.#exportReleases.push(this.gate.beginExport());
-      },
-      onExportEnd: () => {
-        this.#exportReleases.pop()?.();
-      },
       onGpuObserved: recordObservedGpu,
+    });
+
+    this.video = createLocalHtmlVideoExecutor({
+      media: this.media,
+      audio: this.audio,
+      muxer: this.muxer,
+      picture: this.picture,
+      cpuGate: this.cpuGate,
+      gpuGate: this.gpuGate,
+      stageRegistry: this.stageRegistry,
     });
   }
 
-  warmWorkerStats(): { readonly launches: number; readonly reuses: number } {
+  warmWorkerStats(): {
+    readonly launches: number;
+    readonly reuses: number;
+    readonly auxiliaryLaunches: number;
+    readonly auxiliaryReuses: number;
+  } {
     return this.#warmWorker.stats();
   }
 
+  hostMediaProfile(): Promise<HostMediaProfile> {
+    return this.media.hostProfile();
+  }
+
+  renderClientProfile(): RenderClientProfile | undefined {
+    return this.picture.clientProfile();
+  }
+
   async hardwareProfile(): Promise<HtmlVideoHardwareProfile> {
-    const media = resolveLocalMediaToolchain(this.tools);
-    const probed = await probeLocalVideoEncoder(media.ffmpegPath);
-    return {
-      platform: process.platform,
-      videoEncoder: probed.encoder,
-      hardwareEncoder: probed.hardware,
-      ...(this.#observedGpu === undefined ? {} : {
-        gpuRenderer: this.#observedGpu.renderer,
-        hardwareGpu: this.#observedGpu.hardwareAccelerated,
-      }),
-    };
+    const host = await this.media.hostProfile();
+    return buildHardwareProfile(host, this.picture.clientProfile());
   }
 
   inspectMedia(path: string, mediaType: string, signal?: AbortSignal) {
-    const options: LocalMediaToolchainOptions & { readonly signal?: AbortSignal } = {
-      ...(this.tools.ffmpegPath === undefined ? {} : { ffmpegPath: this.tools.ffmpegPath }),
-      ...(this.tools.ffprobePath === undefined ? {} : { ffprobePath: this.tools.ffprobePath }),
-      ...(signal === undefined ? {} : { signal }),
-    };
-    return inspectMediaFileForAdoption(path, mediaType, options);
+    return this.media.inspectMedia(path, mediaType, signal);
   }
 
-  async remuxVideo(request: ProjectMediaRemuxRequest) {
-    if (this.remuxCacheRoot === undefined) return undefined;
-    const media = resolveLocalMediaToolchain(this.tools);
-    return await remuxVideoResourceToMp4({
-      source: request.source,
-      streamIndex: request.streamIndex,
-      cacheDir: this.remuxCacheRoot,
-      ffmpegPath: media.ffmpegPath,
-      ...(request.signal === undefined ? {} : { signal: request.signal }),
-    });
+  remuxVideo(request: ProjectMediaRemuxRequest) {
+    return this.media.remuxVideo(request);
   }
 
-  async generateMediaProxy(
+  generateMediaProxy(
     generation: Parameters<typeof generateLocalMediaProxy>[0],
     signal?: AbortSignal,
   ): ReturnType<typeof generateLocalMediaProxy> {
-    const effectiveSignal = signal ?? generation.signal;
-    return await this.gate.runBackgroundProxy(
-      (preemptSignal) => generateLocalMediaProxy(
-        { ...generation, signal: preemptSignal },
-        {
-          ...(this.tools.ffmpegPath === undefined ? {} : { ffmpegPath: this.tools.ffmpegPath }),
-          ...(this.tools.ffprobePath === undefined ? {} : { ffprobePath: this.tools.ffprobePath }),
-        },
-      ),
-      effectiveSignal,
-    );
+    return this.media.generateProxy(generation, signal);
   }
 
-  openMediaViewExecutor(directory: string) {
-    const source = new LocalMediaSourcePreviews(directory, this.tools);
-    return {
-      render: (
-        media: Parameters<typeof renderLocalMediaView>[0]["media"],
-        request: Parameters<typeof renderLocalMediaView>[0]["request"],
-        signal: AbortSignal,
-      ) => renderLocalMediaView({ media, request, tools: source.tools, signal }),
-      sourcePreview: (
-        media: Parameters<LocalMediaSourcePreviews["read"]>[0],
-        request: Parameters<LocalMediaSourcePreviews["read"]>[1],
-        signal: AbortSignal,
-      ) => source.read(media, request, signal),
-      close: () => source.close(),
-    };
+  openMediaViewExecutor(directory: string): MediaViewExecutor {
+    return this.media.openMediaViews(directory);
   }
 
   mediaProxyDirectory(projectId: string): string | undefined {
-    return this.mediaProxyCacheRoot === undefined ? undefined : join(this.mediaProxyCacheRoot, projectId);
+    return this.media.proxyDirectory(projectId);
   }
 
   picturePreviewDirectory(projectId: string): string | undefined {
@@ -217,14 +307,20 @@ export class LocalRenderRuntime {
   }
 
   async close(): Promise<void> {
-    while (this.#exportReleases.length > 0) this.#exportReleases.pop()?.();
-    this.gate.close();
+    this.#unsubTopology?.();
+    this.#unsubLoopbackPreempt();
+    this.#unsubLoopbackIdle();
+    if (this.#ownsGpuGate) this.gpuGate.close();
+    if (this.#ownsCpuGate) this.cpuGate.close();
     await Promise.all([
       this.#segmentStoreImpl?.close(),
       this.video.close(),
+      this.picture.close(),
     ]);
     await this.#warmWorker.close();
-    await this.#sharedBrowser.close();
+    if (this.#ownsStageRegistry) await this.stageRegistry.close();
+    if (this.#ownsBackend) await this.#backend.close?.();
+    if (this.#ownsRemoteBridge) await this.remoteBridge.close();
   }
 }
 

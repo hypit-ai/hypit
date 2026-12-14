@@ -1,5 +1,5 @@
 import { htmlRgbCurveSamples, type HtmlPictureAnimatedTrack, type HtmlRgbCurveName } from "@hypit/picture-program";
-import { compileNleAnimatedTrack, type NleAnimationMap } from "@hypit/nle";
+import { compileNleAnimatedTrack, type CompiledNleAnimatedTrack, type NleAnimationMap } from "@hypit/nle";
 import type { NlePictureProcessEffect, NleProcessRenderContext } from "@hypit/nle/delivery";
 import { evaluateShapePreservingCurve } from "@hypit/nle/surface";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
@@ -14,37 +14,6 @@ import {
 
 type RgbTransferEffect = Extract<NlePictureProcessEffect, { readonly rgbTransfer: unknown }>;
 type RgbTransfer = RgbTransferEffect["rgbTransfer"];
-
-const gradeAnimationEvaluator = `return (frame) => {
-  const b = data.base, anim = data.animated;
-  const val = (k, lo, hi) => Math.max(lo, Math.min(hi, context.param(k, frame, b[k])));
-  const out = {};
-  if (anim.linear) {
-    const exposure = val("exposure", -4, 4);
-    const contrast = val("contrast", -1, 1);
-    const temperature = val("temperature", -1, 1);
-    const tint = val("tint", -1, 1);
-    const saturation = val("saturation", -1, 1);
-    if (exposure === 0 && contrast === 0 && temperature === 0 && tint === 0 && saturation === 0) {
-      out.linear = undefined;
-    } else {
-      const red = Math.pow(2, temperature / 2);
-      const green = Math.pow(2, -tint / 2);
-      const blue = Math.pow(2, -temperature / 2);
-      const gain = Math.pow(2, exposure) / (0.2126 * red + 0.7152 * green + 0.0722 * blue);
-      out.linear = { gains: [red * gain, green * gain, blue * gain], contrast: Math.pow(2, contrast), pivot: 0.18, saturation: 1 + saturation };
-    }
-  }
-  if (anim.detail) {
-    const sharpen = val("sharpen", 0, 1);
-    const clarity = val("clarity", -1, 1);
-    const vignette = val("vignette", -1, 1);
-    const grain = val("grain", 0, 1);
-    out.detail = sharpen || clarity || vignette || grain ? { sharpen, clarity, vignette, ...(grain === 0 ? {} : { grain }) } : undefined;
-  }
-  if (anim.lutAmount) out.lutAmount = val("lut.amount", 0, 1);
-  return out;
-};`;
 
 function smoothstep(low: number, high: number, value: number): number {
   const t = Math.min(1, Math.max(0, (value - low) / (high - low)));
@@ -139,6 +108,7 @@ export function renderColorFine(
   duration: ExactTemporalValue,
   animations?: NleAnimationMap,
   resources?: NleProcessRenderContext["resources"],
+  compiledAnimations?: Readonly<Record<string, CompiledNleAnimatedTrack>>,
 ): RgbTransferEffect {
   assertColorFineParameters(parameters);
   const lutAsset = resources?.assets?.lut;
@@ -149,14 +119,21 @@ export function renderColorFine(
   assertColorFineAnimations(animations, lutPath !== undefined);
   const rgbTransfer = closeTransfer(parameters, lutPath);
   const animatedParams: Record<string, HtmlPictureAnimatedTrack> = {};
-  for (const [key, track] of Object.entries(animations ?? {})) {
-    if (track !== undefined) animatedParams[key] = compileNleAnimatedTrack(track, duration);
+  if (compiledAnimations !== undefined) {
+    for (const [key, track] of Object.entries(compiledAnimations)) {
+      if (track !== undefined) animatedParams[key] = track;
+    }
+  } else {
+    for (const [key, track] of Object.entries(animations ?? {})) {
+      if (track !== undefined) animatedParams[key] = compileNleAnimatedTrack(track, duration);
+    }
   }
   if (Object.keys(animatedParams).length === 0) return { rgbTransfer };
+  const controls = [...new Set(["time", ...Object.values(animatedParams).map(track => track.control ?? "time")])];
   return {
     rgbTransfer,
-    controls: ["time"],
-    evaluate: gradeAnimationEvaluator,
+    controls,
+    builtinEvaluator: "color-grade",
     animatedParams,
     data: {
       base: {

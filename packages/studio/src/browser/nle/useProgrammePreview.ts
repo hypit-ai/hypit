@@ -1,15 +1,28 @@
-import type { NlePictureExtent } from "@hypit/nle";
+import type { NleCanvas, NlePictureExtent, NlePicturePlacement, NlePictureRect } from "@hypit/nle";
+import type { PictureNodeOverride } from "@hypit/picture-program";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { nleStudioPreviewTierScale, programmeAudioSampleRate } from "@hypit/nle/session/shared";
+import {
+  nleStudioPreviewTierScale,
+  programmeAudioSampleRate,
+  programmePictureOpacity,
+  programmePictureTransform,
+} from "@hypit/nle/session/shared";
 import type {
   NleStudioProgrammeProjection,
+  NleStudioPictureTransform,
   NleStudioRenderSegmentsProjection,
   ParentToProgrammeMessage,
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
-import { resolveStudioUrl, updatePreviewLease } from "./api.js";
+import { useNleClient } from "./api.js";
 import { nleT } from "./i18n.js";
+import type { PlayheadClock } from "./playhead-clock.js";
 import { playProgramme, prewarmProgrammeAudio, type ProgrammePlaybackMode } from "./programme-playback.js";
+import type { ProgrammeWorkerHost } from "./programme-worker-host.js";
+
+function clampPreviewTarget(raw: number, playbackEnd: number): number {
+  return Math.max(0, Math.min(Math.floor(raw), Math.max(0, playbackEnd - 1)));
+}
 
 export type ProgrammeDeviceStatus = {
   readonly state: "recovering" | "failed";
@@ -17,17 +30,21 @@ export type ProgrammeDeviceStatus = {
 };
 
 type Mounted = {
-  readonly element: HTMLIFrameElement;
+  readonly host: ProgrammeWorkerHost;
   generation: string;
-  revision: number;
   samples?: ReadonlyMap<string, NlePictureExtent>;
+  editable?: ReadonlyMap<string, NlePictureRect>;
+  overridden?: boolean;
   sent?: { readonly frame: number; readonly sequence: number; readonly transport?: number };
 };
 
 export function useProgrammePreview(
   programme: NleStudioProgrammeProjection | undefined,
-  frame: number,
+  canvas: NleCanvas | undefined,
+  playheadClock: PlayheadClock,
+  playbackEnd: number,
   seeking: boolean,
+  scrubbing: boolean,
   renderSegments: NleStudioRenderSegmentsProjection | undefined,
   playback: {
     readonly from: number | undefined;
@@ -42,21 +59,38 @@ export function useProgrammePreview(
     readonly onError: (message: string) => void;
   },
 ) {
+  const client = useNleClient();
   const [surface, setSurface] = useState<NleStudioProgrammeProjection>();
   const [installation, setInstallation] = useState(0);
   const [mountRevision, setMountRevision] = useState(0);
   const updating = useRef<string | undefined>(undefined);
+  const installErrorRemounted = useRef<string | undefined>(undefined);
   const [active, setActive] = useState<NleStudioProgrammeProjection>();
   const [presented, setPresented] = useState<{ generation: string; target: number; frame: number; frameCount: number }>();
+  const presentedRef = useRef<{ generation: string; target: number; frame: number; frameCount: number }>(undefined);
   const [error, setError] = useState<{ generation: string; frame: number; message: string }>();
+  const errorRef = useRef<{ generation: string; frame: number; message: string }>(undefined);
+  errorRef.current = error;
   const [deviceStatus, setDeviceStatus] = useState<{ generation: string; state: "recovering" | "failed"; message: string }>();
   const [gpuBusyGeneration, setGpuBusyGeneration] = useState<string>();
-  const mounted = useRef(new Map<string, Mounted>());
+  const mounted = useRef<Mounted>(undefined);
   const sequence = useRef(0);
+  const interaction = useRef<{
+    composition: string;
+    frame: number;
+    transforms: readonly NleStudioPictureTransform[];
+  }>(undefined);
+  const nodeOverrideState = useRef<{
+    generation: string;
+    frame: number;
+    overrides: readonly PictureNodeOverride[];
+  }>(undefined);
   const waiters = useRef(new Map<number, { resolve: () => void; reject: (error: Error) => void }>());
   const progress = useRef({ sent: 0, shown: 0 });
   const lastProgressAt = useRef(0);
   const lastPlayheadLeaseAt = useRef(0);
+  const playheadLeaseTimer = useRef<number | undefined>(undefined);
+  const pendingSendRaf = useRef<number | undefined>(undefined);
   const latestSegmentsRef = useRef(renderSegments);
   latestSegmentsRef.current = renderSegments;
   const emitProgress = useCallback((force = false) => {
@@ -71,12 +105,15 @@ export function useProgrammePreview(
   callbacks.current = playback;
   const visible = active?.composition === programme?.composition ? active : undefined;
   const { from, fps, muted, mode } = playback;
-  const target = Math.max(0, Math.floor(from ?? frame));
-  const current = useRef({ programme, visible, target, seeking });
-  current.current = { programme, visible, target, seeking };
+  const isPlaying = from !== undefined;
+  const deviceUnavailable = programme !== undefined
+    && (deviceStatus?.generation === programme.generation || gpuBusyGeneration === programme.generation);
+  const target = from !== undefined ? Math.max(0, Math.floor(from)) : clampPreviewTarget(playheadClock.read(), playbackEnd);
+  const current = useRef({ programme, canvas, visible, target, seeking, scrubbing, playbackEnd, isPlaying, deviceUnavailable });
+  current.current = { programme, canvas, visible, target, seeking, scrubbing, playbackEnd, isPlaying, deviceUnavailable };
 
   const postToPage = useCallback((page: Mounted | undefined, message: ParentToProgrammeMessage) => {
-    page?.element.contentWindow?.postMessage(message, "*");
+    page?.host.send(message);
   }, []);
 
   const pushSegmentsToPage = useCallback((page: Mounted | undefined, generation: string) => {
@@ -90,40 +127,178 @@ export function useProgrammePreview(
     });
   }, [postToPage]);
 
+  const flushLiveOverrides = useCallback((page: Mounted | undefined, target: number, draft: boolean) => {
+    if (!page?.sent || page.sent.frame !== target || page.sent.transport !== undefined || updating.current !== undefined) return;
+    const transforms = !draft ? interaction.current?.transforms : undefined;
+    const nodeOverrides = nodeOverrideState.current?.generation === page.generation && nodeOverrideState.current.frame === target
+      ? nodeOverrideState.current.overrides : undefined;
+    const hasAny = (transforms?.length ?? 0) > 0 || (nodeOverrides?.length ?? 0) > 0;
+    if (!hasAny && !page.overridden) return;
+    page.overridden = hasAny;
+    postToPage(page, {
+      kind: "programme-override",
+      generation: page.generation,
+      sequence: page.sent.sequence,
+      frame: target,
+      ...(draft ? {} : { transforms: transforms ?? [] }),
+      nodeOverrides: nodeOverrides ?? [],
+    });
+  }, [postToPage]);
+
+  // Keep absolute values through a same-frame installation. The new window resolves
+  // its own node addresses and the first seek already includes outstanding gestures.
+  const previewPlacements = useCallback((placements: ReadonlyMap<string, NlePicturePlacement>) => {
+    const { visible, canvas: previewCanvasSize, target, programme, deviceUnavailable, isPlaying, scrubbing } = current.current;
+    const page = mounted.current;
+    const transforms: NleStudioPictureTransform[] = [];
+    if (placements.size > 0) {
+      if (!page || !visible || !programme || !page.editable || visible.composition !== programme.composition
+        || visible.draft || programme.draft || isPlaying || scrubbing || deviceUnavailable
+        || (presentedRef.current?.target !== target && interaction.current?.frame !== target)) return false;
+      for (const [item, placement] of placements) {
+        const sample = page.editable.get(item);
+        if (!sample) return false;
+        transforms.push(programmePictureTransform(item, placement.frame, placement.transform, sample, previewCanvasSize));
+      }
+      interaction.current = { composition: visible.composition, frame: target, transforms };
+    } else {
+      interaction.current = undefined;
+    }
+    flushLiveOverrides(page, target, Boolean(programme?.draft));
+    return true;
+  }, [flushLiveOverrides]);
+
+  const previewOpacity = useCallback((item: string | undefined, opacity: number | undefined) => {
+    const { visible, target, programme, deviceUnavailable, isPlaying, scrubbing } = current.current;
+    const page = mounted.current;
+    if (item !== undefined && opacity !== undefined) {
+      if (!page || !visible || !programme || !page.editable || visible.composition !== programme.composition
+        || visible.draft || programme.draft || isPlaying || scrubbing || deviceUnavailable
+        || (presentedRef.current?.target !== target && interaction.current?.frame !== target)) return false;
+      if (!page.editable.has(item)) return false;
+      interaction.current = {
+        composition: visible.composition,
+        frame: target,
+        transforms: [programmePictureOpacity(item, opacity)],
+      };
+    } else {
+      interaction.current = undefined;
+    }
+    flushLiveOverrides(page, target, Boolean(programme?.draft));
+    return true;
+  }, [flushLiveOverrides]);
+
+  const previewNodeOverrides = useCallback((gen: string, overrides: readonly PictureNodeOverride[]) => {
+    const { target, programme, deviceUnavailable, isPlaying, scrubbing } = current.current;
+    const page = mounted.current;
+    if (overrides.length > 0) {
+      if (!page || !programme || page.generation !== gen || programme.generation !== gen
+        || isPlaying || scrubbing || deviceUnavailable
+        || (presentedRef.current?.target !== target && nodeOverrideState.current?.frame !== target)) return false;
+      nodeOverrideState.current = { generation: gen, frame: target, overrides };
+    } else {
+      if (nodeOverrideState.current?.generation === gen) nodeOverrideState.current = undefined;
+    }
+    flushLiveOverrides(page, target, Boolean(programme?.draft));
+    return true;
+  }, [flushLiveOverrides]);
+
   const send = useCallback(() => {
     const { programme, target, seeking } = current.current;
     if (!programme || running.current?.generation === programme.generation) return;
     const { generation } = programme;
-    const page = mounted.current.get(generation);
-    if (!page || (!seeking && page.sent?.transport === undefined)
+    const page = mounted.current;
+    if (!page || page.generation !== generation || updating.current !== undefined || (!seeking && page.sent?.transport === undefined)
       || (page.sent?.frame === target && page.sent.transport === undefined)) return;
     const request = { frame: target, sequence: ++sequence.current };
     page.sent = request;
-    postToPage(page, { kind: "programme-seek", generation, ...request });
+    const live = interaction.current;
+    const transforms = live?.composition === programme.composition && live.frame === target && !programme.draft
+      ? live.transforms : undefined;
+    const liveNodes = nodeOverrideState.current;
+    const nodeOverrides = liveNodes?.generation === generation && liveNodes.frame === target
+      ? liveNodes.overrides : undefined;
+    page.overridden = (transforms?.length ?? 0) > 0 || (nodeOverrides?.length ?? 0) > 0;
+    postToPage(page, {
+      kind: "programme-seek",
+      generation,
+      ...request,
+      ...(transforms ? { transforms } : {}),
+      ...(nodeOverrides ? { nodeOverrides } : {}),
+    });
   }, [postToPage]);
 
-  useEffect(() => {
-    const receive = (event: MessageEvent) => {
-      if (event.origin !== "null") return;
+  const scheduleSend = useCallback(() => {
+    if (pendingSendRaf.current !== undefined) return;
+    pendingSendRaf.current = requestAnimationFrame(() => {
+      pendingSendRaf.current = undefined;
+      send();
+    });
+  }, [send]);
+
+  const schedulePlayheadLease = useCallback((playheadFrame: number) => {
+    const { programme: latest, isPlaying: playingNow, deviceUnavailable: unavailable, scrubbing: scrubbingNow } = current.current;
+    if (latest === undefined || playingNow || unavailable) return;
+    const now = performance.now();
+    const elapsed = now - lastPlayheadLeaseAt.current;
+    if (elapsed >= 500) {
+      if (playheadLeaseTimer.current !== undefined) {
+        clearTimeout(playheadLeaseTimer.current);
+        playheadLeaseTimer.current = undefined;
+      }
+      lastPlayheadLeaseAt.current = now;
+      client.updatePreviewLease(scrubbingNow
+        ? { busy: true, playheadFrame, pressure: "interactive" }
+        : { busy: false, playheadFrame });
+      return;
+    }
+    if (playheadLeaseTimer.current !== undefined) return;
+    playheadLeaseTimer.current = window.setTimeout(() => {
+      playheadLeaseTimer.current = undefined;
+      const latestState = current.current;
+      if (latestState.programme === undefined || latestState.isPlaying || latestState.deviceUnavailable) return;
+      lastPlayheadLeaseAt.current = performance.now();
+      client.updatePreviewLease(latestState.scrubbing
+        ? { busy: true, playheadFrame: latestState.target, pressure: "interactive" }
+        : { busy: false, playheadFrame: latestState.target });
+    }, 500 - elapsed);
+  }, [client]);
+
+  const receiveMessage = useCallback((sourceHost: ProgrammeWorkerHost, data: ProgrammeToParentMessage) => {
       const { programme, target, seeking } = current.current;
-      const data = event.data as ProgrammeToParentMessage | undefined;
       if (!data || typeof data !== "object" || typeof data.kind !== "string") return;
-      const shared = [...mounted.current.values()].find(page => page.element.contentWindow === event.source);
-      if (data.kind === "programme-slow-frame" && shared !== undefined
+      const shared = mounted.current;
+      if (shared === undefined || shared.host !== sourceHost) return;
+      if (data.kind === "programme-override-error") {
+        if (shared.generation === data.generation && shared.sent?.sequence === data.sequence) {
+          delete shared.editable;
+          shared.overridden = false;
+          interaction.current = undefined;
+          nodeOverrideState.current = undefined;
+          callbacks.current.onError(data.message);
+        }
+        return;
+      }
+      if (data.kind === "programme-slow-frame"
         && typeof data.frame === "number" && typeof data.durationMs === "number") {
-        updatePreviewLease({ slowFrame: data.frame, durationMs: data.durationMs });
+        client.updatePreviewLease({ slowFrame: data.frame, durationMs: data.durationMs });
         return;
       }
-      if (data.kind === "programme-installed" && shared !== undefined && data.generation === updating.current) {
-        shared.generation = data.generation; shared.revision = data.revision; delete shared.sent;
-        mounted.current.set(data.generation, shared);
+      if (data.kind === "programme-installed" && data.generation === updating.current) {
+        installErrorRemounted.current = undefined;
+        shared.generation = data.generation;
+        if (nodeOverrideState.current?.generation !== data.generation) nodeOverrideState.current = undefined;
+        shared.overridden = false;
+        delete shared.samples;
+        delete shared.sent;
+        updating.current = undefined;
+        setInstallation(value => value + 1);
+        if (programme?.generation !== data.generation) return;
         pushSegmentsToPage(shared, data.generation);
-        const request = { frame: current.current.target, sequence: ++sequence.current };
-        shared.sent = request;
-        postToPage(shared, { kind: "programme-seek", generation: data.generation, ...request });
+        send();
         return;
       }
-      if (data.kind === "programme-install-error" && shared !== undefined) {
+      if (data.kind === "programme-install-error") {
         const failed = typeof data.target === "string" ? data.target : data.generation;
         if (updating.current !== undefined && failed !== undefined && failed !== updating.current) return;
         updating.current = undefined;
@@ -132,10 +307,27 @@ export function useProgrammePreview(
           setInstallation(value => value + 1);
           return;
         }
-        mounted.current.clear(); setSurface(latest === undefined ? undefined : { ...latest, document: `${resolveStudioUrl(latest.document)}?frame=${current.current.target}` }); setMountRevision(value => value + 1); setInstallation(value => value + 1);
+        if (
+          latest !== undefined
+          && installErrorRemounted.current === latest.generation
+          && typeof data.message === "string"
+          && data.message.length > 0
+        ) {
+          setError({ generation: latest.generation, frame: current.current.target, message: data.message });
+          return;
+        }
+        installErrorRemounted.current = latest?.generation;
+        const safeFrame = clampPreviewTarget(current.current.target, current.current.playbackEnd);
+        mounted.current = undefined;
+        setActive(undefined);
+        presentedRef.current = undefined;
+        setPresented(undefined);
+        setSurface(latest === undefined ? undefined : { ...latest, document: `${client.resolveUrl(latest.document)}?frame=${safeFrame}` });
+        setMountRevision(value => value + 1);
+        setInstallation(value => value + 1);
         return;
       }
-      if (data.kind === "programme-device-state" && shared !== undefined && typeof data.generation === "string") {
+      if (data.kind === "programme-device-state" && typeof data.generation === "string") {
         if (data.state === "ready") {
           if (typeof data.hardwareGpu === "boolean") callbacks.current.onHardwareGpu?.(data.hardwareGpu);
           setGpuBusyGeneration(current => (current === data.generation ? undefined : current));
@@ -144,6 +336,9 @@ export function useProgrammePreview(
           return;
         }
         if (data.state === "recovering" || data.state === "failed") {
+          interaction.current = undefined;
+          nodeOverrideState.current = undefined;
+          shared.overridden = false;
           if (data.gpuBusy !== false) setGpuBusyGeneration(data.generation);
           const silentRecovery = data.state === "recovering" && data.silent === true;
           if (!silentRecovery) {
@@ -162,11 +357,8 @@ export function useProgrammePreview(
         }
       }
       if (data.kind !== "programme-presented" && data.kind !== "programme-error") return;
-      if (data.generation === updating.current && shared !== undefined) {
-        updating.current = undefined; setInstallation(value => value + 1);
-      }
-      const page = mounted.current.get(data.generation);
-      if (!page?.sent || page.element.contentWindow !== event.source) return;
+      const page = shared;
+      if (page.generation !== data.generation || !page.sent || updating.current !== undefined) return;
       if (data.kind === "programme-presented" && Array.isArray(data.samples)) {
         const samples = new Map<string, NlePictureExtent>();
         for (const entry of data.samples) {
@@ -202,38 +394,58 @@ export function useProgrammePreview(
       if (data.kind === "programme-error" && typeof data.message === "string") {
         setError({ generation: programme.generation, frame: target, message: data.message });
       } else if (data.kind === "programme-presented" && Number.isSafeInteger(data.frame) && Number.isSafeInteger(data.frameCount)) {
-        setError(undefined);
-        setPresented({ generation: programme.generation, target, frame: data.frame, frameCount: data.frameCount });
+        if (errorRef.current !== undefined) setError(undefined);
+        page.editable = new Map(data.editable);
+        const nextPresented = { generation: programme.generation, target, frame: data.frame, frameCount: data.frameCount };
+        presentedRef.current = nextPresented;
+        if (!current.current.scrubbing || current.current.visible?.generation !== programme.generation) {
+          setPresented(nextPresented);
+        }
       }
-    };
-    window.addEventListener("message", receive);
-    return () => window.removeEventListener("message", receive);
-  }, [emitProgress, postToPage, pushSegmentsToPage, send]);
+  }, [client, emitProgress, pushSegmentsToPage, send]);
 
+  useLayoutEffect(() => {
+    if (isPlaying || scrubbing || programme?.draft || interaction.current?.composition !== programme?.composition
+      || interaction.current?.frame !== target) interaction.current = undefined;
+    if (isPlaying || scrubbing || nodeOverrideState.current?.generation !== programme?.generation
+      || nodeOverrideState.current?.frame !== target) nodeOverrideState.current = undefined;
+  }, [isPlaying, scrubbing, programme?.draft, programme?.composition, programme?.generation, target]);
   const generation = programme?.generation;
   const visibleGeneration = visible?.generation;
-  const ready = generation !== undefined && presented?.generation === generation && presented.target === target;
+  const ready = generation !== undefined && updating.current === undefined && mounted.current?.generation === generation
+    && presented?.generation === generation && presented.target === target;
   useLayoutEffect(() => {
-    if (programme === undefined) { setSurface(undefined); setDeviceStatus(undefined); setGpuBusyGeneration(undefined); mounted.current.clear(); updating.current = undefined; }
-    else if (surface === undefined || surface.composition !== programme.composition) {
-      mounted.current.clear(); updating.current = undefined; setDeviceStatus(undefined); setGpuBusyGeneration(undefined); setSurface({ ...programme, document: `${resolveStudioUrl(programme.document)}?frame=${current.current.target}` });
+    if (presentedRef.current?.generation !== generation) {
+      presentedRef.current = undefined;
+      setPresented(undefined);
     }
-  }, [programme, surface]);
+    if (programme === undefined || surface === undefined) {
+      mounted.current = undefined;
+      updating.current = undefined;
+      setDeviceStatus(undefined);
+      setGpuBusyGeneration(undefined);
+      setSurface(programme === undefined ? undefined : {
+        ...programme, document: `${client.resolveUrl(programme.document)}?frame=${current.current.target}`,
+      });
+    }
+  }, [client, generation, programme, surface]);
   useEffect(() => {
-    if (programme === undefined || surface === undefined || programme.composition !== surface.composition || updating.current === programme.generation) return;
-    const page = [...mounted.current.values()].find(value => value.element.isConnected);
-    if (page === undefined || page.generation === programme.generation) return;
+    // Finish the in-flight installation before sending the latest requested composition.
+    // Returning to a cached generation can otherwise leave the iframe on an intermediate page.
+    if (programme === undefined || surface === undefined || updating.current !== undefined) return;
+    const page = mounted.current;
+    if (!page?.host.isConnected || page.generation === programme.generation) return;
     updating.current = programme.generation;
     postToPage(page, {
       kind: "programme-update",
       generation: programme.generation,
       frame: current.current.target,
-      base: new URL("./", new URL(resolveStudioUrl(programme.document), location.href)).href,
+      base: new URL("./", new URL(client.resolveUrl(programme.document), location.href)).href,
     });
-  }, [programme, surface, installation, postToPage]);
+  }, [client, programme, surface, installation, postToPage]);
   useEffect(() => {
     if (programme === undefined) return;
-    const page = mounted.current.get(programme.generation);
+    const page = mounted.current;
     if (page === undefined || page.generation !== programme.generation) return;
     postToPage(page, {
       kind: "programme-density",
@@ -243,7 +455,7 @@ export function useProgrammePreview(
   }, [programme?.generation, programme?.tier, postToPage]);
   useEffect(() => {
     if (programme === undefined || programme.proxyGeneration === undefined) return;
-    const page = mounted.current.get(programme.generation);
+    const page = mounted.current;
     if (page === undefined || page.generation !== programme.generation) return;
     postToPage(page, {
       kind: "programme-renditions",
@@ -252,68 +464,80 @@ export function useProgrammePreview(
   }, [programme?.generation, programme?.proxyGeneration, postToPage]);
   useEffect(() => {
     if (programme === undefined) return;
-    pushSegmentsToPage(mounted.current.get(programme.generation), programme.generation);
+    pushSegmentsToPage(mounted.current, programme.generation);
   }, [programme?.generation, renderSegments, pushSegmentsToPage]);
+  useLayoutEffect(() => {
+    if (!scrubbing && presentedRef.current !== undefined) {
+      setPresented(prev => prev === presentedRef.current ? prev : presentedRef.current);
+    }
+  }, [scrubbing]);
   useLayoutEffect(() => {
     if (ready) setActive(programme);
   }, [ready, programme]);
   useEffect(() => {
-    for (const key of mounted.current.keys()) {
-      const page = mounted.current.get(key)!;
-      if (key !== visibleGeneration && key !== generation && key !== page.generation) mounted.current.delete(key);
-    }
     if (generation === undefined) setActive(undefined);
-    const pending = requestAnimationFrame(send);
-    return () => cancelAnimationFrame(pending);
-  }, [generation, visibleGeneration, target, seeking, from, send]);
+    scheduleSend();
+  }, [generation, installation, target, seeking, from, scheduleSend]);
+
+  useEffect(() => {
+    return playheadClock.subscribe(() => {
+      const state = current.current;
+      if (state.isPlaying) return;
+      const nextTarget = clampPreviewTarget(playheadClock.read(), state.playbackEnd);
+      if (nextTarget === state.target) return;
+      state.target = nextTarget;
+      if (state.programme !== undefined && state.seeking) scheduleSend();
+      schedulePlayheadLease(nextTarget);
+    });
+  }, [playheadClock, scheduleSend, schedulePlayheadLease]);
+
+  useEffect(() => () => {
+    if (pendingSendRaf.current !== undefined) cancelAnimationFrame(pendingSendRaf.current);
+    if (playheadLeaseTimer.current !== undefined) clearTimeout(playheadLeaseTimer.current);
+  }, []);
 
   // Same-origin Foreground Busy Lease: preempts background segment caching & proxy transcoding while playing, scrubbing, or recovering GPU.
-  // State changes (play/pause/recovery) notify immediately; scrub playhead heartbeats are throttled (>= 500ms) to avoid 60Hz HTTP chatter.
-  const isPlaying = from !== undefined;
-  const deviceUnavailable = deviceStatus !== undefined || gpuBusyGeneration === generation;
+  // State changes (play/pause/scrub/recovery) notify immediately; scrub playhead heartbeats are throttled (>= 500ms) to avoid 60Hz HTTP chatter.
   useEffect(() => {
     if (programme === undefined) return;
-    if (isPlaying || deviceUnavailable) {
+    if (playheadLeaseTimer.current !== undefined) {
+      clearTimeout(playheadLeaseTimer.current);
+      playheadLeaseTimer.current = undefined;
+    }
+    if (isPlaying || scrubbing || deviceUnavailable) {
       lastPlayheadLeaseAt.current = performance.now();
-      updatePreviewLease({ busy: true, playheadFrame: current.current.target });
+      client.updatePreviewLease({
+        busy: true,
+        playheadFrame: current.current.target,
+        pressure: isPlaying || deviceUnavailable ? "sustained" : "interactive",
+      });
       return () => {
         lastPlayheadLeaseAt.current = performance.now();
-        updatePreviewLease({ busy: false, playheadFrame: current.current.target, cooldownMs: 1_200 });
+        client.updatePreviewLease({ busy: false, playheadFrame: current.current.target });
       };
     }
     lastPlayheadLeaseAt.current = performance.now();
-    updatePreviewLease({ busy: false, playheadFrame: current.current.target, cooldownMs: 1_200 });
-  }, [programme?.generation, isPlaying, deviceUnavailable]);
+    client.updatePreviewLease({ busy: false, playheadFrame: current.current.target });
+  }, [client, programme?.generation, isPlaying, scrubbing, deviceUnavailable]);
 
   useEffect(() => {
-    if (programme === undefined || isPlaying || deviceUnavailable) return;
-    const now = performance.now();
-    const elapsed = now - lastPlayheadLeaseAt.current;
-    if (elapsed >= 500) {
-      lastPlayheadLeaseAt.current = now;
-      updatePreviewLease({ busy: false, playheadFrame: target, cooldownMs: 1_200 });
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      lastPlayheadLeaseAt.current = performance.now();
-      updatePreviewLease({ busy: false, playheadFrame: current.current.target, cooldownMs: 1_200 });
-    }, 500 - elapsed);
-    return () => window.clearTimeout(timer);
-  }, [programme?.generation, isPlaying, deviceUnavailable, target]);
+    if (programme === undefined || isPlaying || scrubbing || deviceUnavailable) return;
+    schedulePlayheadLease(target);
+  }, [programme?.generation, isPlaying, scrubbing, deviceUnavailable, target, schedulePlayheadLease]);
 
   useEffect(() => () => {
-    updatePreviewLease({ busy: false, cooldownMs: 0 });
-  }, []);
+    client.updatePreviewLease({ busy: false, cooldownMs: 0 });
+  }, [client]);
 
   const sourceExtent = useCallback((item: string) => {
     const generation = current.current.visible?.generation;
-    return generation === undefined ? undefined : mounted.current.get(generation)?.samples?.get(item);
+    return mounted.current?.generation === generation ? mounted.current?.samples?.get(item) : undefined;
   }, []);
 
   useEffect(() => {
     if (visibleGeneration === undefined || visible === undefined) return;
-    void fetch(new URL("activate", new URL(resolveStudioUrl(visible.document), location.href)), { method: "POST" }).catch(() => undefined);
-  }, [visibleGeneration, visible]);
+    client.activateProgrammeDocument(visible.document);
+  }, [client, visibleGeneration, visible]);
 
   const ensureAudioContext = useCallback(() => {
     if (typeof AudioContext === "undefined") return undefined;
@@ -347,11 +571,11 @@ export function useProgrammePreview(
   const prewarmFrame = start ?? target;
   const prewarmEnd = end ?? Number.MAX_SAFE_INTEGER;
   useEffect(() => {
-    if (isPlaying || document === undefined || mode !== "realtime" || !(fps > 0)) return;
+    if (isPlaying || scrubbing || document === undefined || mode !== "realtime" || !(fps > 0)) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void prewarmProgrammeAudio({
-        document,
+        document: client.resolveUrl(document),
         frame: prewarmFrame,
         end: prewarmEnd,
         fps,
@@ -363,15 +587,15 @@ export function useProgrammePreview(
       clearTimeout(timer);
       controller.abort();
     };
-  }, [document, isPlaying, prewarmFrame, prewarmEnd, fps, mode, ensureAudioContext]);
+  }, [client, document, isPlaying, scrubbing, prewarmFrame, prewarmEnd, fps, mode, ensureAudioContext]);
   useEffect(() => {
     if (from === undefined || start === undefined || end === undefined || generation === undefined || document === undefined) return;
-    const page = mounted.current.get(generation);
-    if (page === undefined) return;
+    const page = mounted.current;
+    if (page?.generation !== generation) return;
     const transport = ++sequence.current;
     progress.current = { sent: 0, shown: 0 };
     emitProgress(true);
-    const stop = playProgramme({ document, start, end, fps, mode,
+    const stop = playProgramme({ document: client.resolveUrl(document), start, end, fps, mode,
       audio: mode === "realtime" ? audio.current : undefined,
       present(frame, advancing) {
         const request = { frame, sequence: ++sequence.current, transport };
@@ -384,7 +608,7 @@ export function useProgrammePreview(
         const now = performance.now();
         if (now - lastPlayheadLeaseAt.current >= 1_000) {
           lastPlayheadLeaseAt.current = now;
-          updatePreviewLease({ busy: true, playheadFrame: frame });
+          client.updatePreviewLease({ busy: true, playheadFrame: frame, pressure: "sustained" });
         }
         if (mode === "realtime") {
           callbacks.current.onFrame(frame);
@@ -411,20 +635,30 @@ export function useProgrammePreview(
       for (const waiter of waiters.current.values()) waiter.reject(new DOMException("Playback stopped.", "AbortError"));
       waiters.current.clear();
     };
-  }, [document, generation, from, start, end, fps, mode, emitProgress]);
+  }, [client, document, generation, from, start, end, fps, mode, emitProgress]);
 
-  const loaded = (entry: NleStudioProgrammeProjection, element: HTMLIFrameElement) => {
-    const page: Mounted = { element, generation: entry.generation, revision: 0 };
-    mounted.current.set(entry.generation, page);
+  const loaded = useCallback((entry: NleStudioProgrammeProjection, host: ProgrammeWorkerHost) => {
+    const page: Mounted = { host, generation: entry.generation };
+    mounted.current = page;
     pushSegmentsToPage(page, entry.generation);
     setInstallation(value => value + 1);
     send();
-  };
+  }, [pushSegmentsToPage, send]);
+
+  const workerUrl = client.resolveUrl("api/programme-runtime/picture-worker.js");
 
   const activeDeviceStatus: ProgrammeDeviceStatus | undefined = deviceStatus !== undefined && deviceStatus.generation === generation
     ? { state: deviceStatus.state, message: deviceStatus.message }
     : undefined;
-  const waiting = seeking && generation !== undefined && !ready && activeDeviceStatus === undefined;
+  const activeError = error?.generation === generation && error?.frame === target ? error : undefined;
+  const failure = activeError?.message;
+  const failureFrame = activeError?.frame;
+  const waiting = seeking
+    && !scrubbing
+    && generation !== undefined
+    && !ready
+    && activeDeviceStatus === undefined
+    && failure === undefined;
   useEffect(() => {
     if (!waiting || generation === undefined) return;
     const timer = window.setTimeout(() => setError({ generation, frame: target, message: nleT("error.previewPrepTimeout") }), 15_000);
@@ -433,24 +667,28 @@ export function useProgrammePreview(
 
   const recoverPreview = useCallback(() => {
     const latest = current.current.programme;
+    installErrorRemounted.current = undefined;
     setDeviceStatus(undefined);
     setGpuBusyGeneration(undefined);
     setError(undefined);
     if (latest === undefined) return;
-    mounted.current.clear();
+    const safeFrame = clampPreviewTarget(current.current.target, current.current.playbackEnd);
+    mounted.current = undefined;
     updating.current = undefined;
-    setSurface({ ...latest, document: `${resolveStudioUrl(latest.document)}?frame=${current.current.target}` });
+    setActive(undefined);
+    presentedRef.current = undefined;
+    setPresented(undefined);
+    setSurface({ ...latest, document: `${client.resolveUrl(latest.document)}?frame=${safeFrame}` });
     setMountRevision(value => value + 1);
     setInstallation(value => value + 1);
-  }, []);
+  }, [client]);
 
-  const prerenderHeavySegments = useCallback(() => updatePreviewLease({ action: "prerender" }), []);
-  const clearSegmentCache = useCallback(() => updatePreviewLease({ action: "clear" }), []);
+  const clearSegmentCache = useCallback(() => client.updatePreviewLease({ action: "clear" }), [client]);
 
-  const failure = error?.generation === generation && error?.frame === target ? error.message : undefined;
   return {
-    visible, loaded, unlockAudio, failure, deviceStatus: activeDeviceStatus, recoverPreview, sourceExtent,
-    prerenderHeavySegments, clearSegmentCache,
+    visible, loaded, receiveMessage, workerUrl, unlockAudio, failure, failureFrame, deviceStatus: activeDeviceStatus, recoverPreview, sourceExtent,
+    previewPlacements, previewOpacity, previewNodeOverrides,
+    clearSegmentCache,
     mountRevision,
     documents: surface === undefined ? [] : [surface],
   };

@@ -1,4 +1,4 @@
-import type { NleAssetReference } from "@hypit/nle";
+import type { NleAssetReference, NleParameterGroup } from "@hypit/nle";
 import type {
   NleInspectorFieldDraft,
   NleInspectorFormDraft,
@@ -179,6 +179,17 @@ function curvePlot(grade: ColorFineParameters, names: readonly ColorFineCurveNam
   } };
 }
 
+export const colorFineParameterGroup: NleParameterGroup = {
+  id: "grade",
+  keys: [
+    ...Object.keys(colorFineNumbers),
+    "lut",
+    "wheels",
+    "hsl",
+    "curves",
+  ],
+};
+
 export function projectColorFine(
   parameters: Readonly<Record<string, unknown>>,
   assets: Readonly<Record<string, NleAssetReference>> | undefined,
@@ -202,6 +213,16 @@ export function projectColorFine(
   });
   const wheelValues = colorFineWheelValues;
   return [
+    {
+      id: "preset",
+      fields: [{
+        id: "grade-source",
+        label: text("grade.preset", "Preset"),
+        control: "managed-parameter",
+        value: "",
+        parameterGroup: colorFineParameterGroup,
+      }],
+    },
     { id: "light", label: text("area.light", "Light"), ...numbers(grade, areaFields.light, text) },
     { id: "color", label: text("area.color", "Color"), ...numbers(grade, areaFields.color, text) },
     { id: "detail", label: text("area.detail", "Detail & texture"), ...numbers(grade, areaFields.detail, text) },

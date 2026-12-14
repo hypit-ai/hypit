@@ -1,20 +1,30 @@
 import {
   addExactTemporalValues, compareExactTemporalValues, exactTemporalZero,
 } from "@hypit/temporal/algebra";
-import type {
-  NleAudioItem,
-  NleAudioTrack,
-  NleComposition,
-  NlePictureItem,
-  NlePicturePresentItem,
-  NlePictureTrack,
-  NleProject,
+import {
+  isNlePictureSpace,
+  isNlePictureStack,
+  type NleAudioItem,
+  type NleAudioTrack,
+  type NleComposition,
+  type NlePictureItem,
+  type NlePictureLayer,
+  type NlePicturePresentItem,
+  type NlePictureSignalTrack,
+  type NlePictureTrack,
+  type NleProject,
 } from "./types.js";
 
 export type NlePictureSignalEntry = {
   readonly track: NlePictureTrack;
   readonly item: NlePictureItem;
   readonly signal: "present" | "adjust" | undefined;
+};
+
+export type NleOffscreenPictureSignalEntry = {
+  readonly track: NlePictureSignalTrack;
+  readonly item: NlePicturePresentItem;
+  readonly produces: boolean;
 };
 
 export type NleAudioSignalEntry = {
@@ -33,6 +43,12 @@ export function resolveNleCompositionSignals(project: NleProject, composition: N
   const visitingPicture = new Set<string>();
   const visitingAudio = new Set<string>();
 
+  const hasVisibleLayers = (layers: readonly NlePictureLayer[]): boolean => layers.some(layer => {
+    if (!layer.enabled) return false;
+    if (isNlePictureStack(layer) || isNlePictureSpace(layer)) return hasVisibleLayers(layer.tracks);
+    return layer.items.some(member => member.kind === "present" && member.enabled && placesPicture(member));
+  });
+
   function placesPicture(item: NlePicturePresentItem): boolean {
     if (item.source !== "composition" || (item.picture.processes?.length ?? 0) > 0) return true;
     const id = item.composition;
@@ -43,8 +59,7 @@ export function resolveNleCompositionSignals(project: NleProject, composition: N
       throw new Error(`NLE Item ${item.id} has an unresolved Picture source in Composition ${id}.`);
     }
     visitingPicture.add(id);
-    const visible = child.picture.tracks.some(track => track.enabled
-      && track.items.some(member => member.kind === "present" && member.enabled && placesPicture(member)));
+    const visible = hasVisibleLayers(child.picture.tracks);
     visitingPicture.delete(id);
     pictureByComposition.set(id, visible);
     return visible;
@@ -68,6 +83,7 @@ export function resolveNleCompositionSignals(project: NleProject, composition: N
   }
 
   const pictureItems = new Map<string, NlePictureSignalEntry>();
+  const signalItems = new Map<string, NleOffscreenPictureSignalEntry>();
   const audioItems = new Map<string, NleAudioSignalEntry>();
   let programmeEnd = exactTemporalZero();
   let sourceEnd = exactTemporalZero();
@@ -75,19 +91,37 @@ export function resolveNleCompositionSignals(project: NleProject, composition: N
   let hasPicture = false;
   let hasAudio = false;
 
-  for (const track of composition.picture.tracks) {
-    for (const item of track.items) {
-      const signal: "present" | "adjust" | undefined = item.kind === "adjust"
-        ? "adjust"
-        : (placesPicture(item) ? "present" : undefined);
-      const active = track.enabled && item.enabled;
-      pictureItems.set(item.id, { track, item, signal });
-      if (active && signal === "present") hasPicture = true;
+  const walkPictureLayers = (layers: readonly NlePictureLayer[], ancestorEnabled: boolean): void => {
+    for (const layer of layers) {
+      const layerEnabled = ancestorEnabled && layer.enabled;
+      if (isNlePictureStack(layer) || isNlePictureSpace(layer)) {
+        walkPictureLayers(layer.tracks, layerEnabled);
+        continue;
+      }
+      for (const item of layer.items) {
+        const signal: "present" | "adjust" | undefined = item.kind === "adjust"
+          ? "adjust"
+          : (placesPicture(item) ? "present" : undefined);
+        const active = layerEnabled && item.enabled;
+        pictureItems.set(item.id, { track: layer, item, signal });
+        if (active && signal === "present") hasPicture = true;
 
+        const end = addExactTemporalValues(item.start, item.duration);
+        if (compareExactTemporalValues(end, editEnd) > 0) editEnd = end;
+        if (item.kind === "present" && compareExactTemporalValues(end, sourceEnd) > 0) sourceEnd = end;
+        if (active && signal === "present" && compareExactTemporalValues(end, programmeEnd) > 0) programmeEnd = end;
+      }
+    }
+  };
+  walkPictureLayers(composition.picture.tracks, true);
+
+  // Offscreen Picture Signal Tracks never enter main Z-order and never extend programmeEnd or sourceEnd.
+  for (const signalTrack of composition.picture.signals ?? []) {
+    for (const item of signalTrack.items) {
+      const produces = placesPicture(item);
+      signalItems.set(item.id, { track: signalTrack, item, produces });
       const end = addExactTemporalValues(item.start, item.duration);
       if (compareExactTemporalValues(end, editEnd) > 0) editEnd = end;
-      if (item.kind === "present" && compareExactTemporalValues(end, sourceEnd) > 0) sourceEnd = end;
-      if (active && signal === "present" && compareExactTemporalValues(end, programmeEnd) > 0) programmeEnd = end;
     }
   }
 
@@ -105,15 +139,17 @@ export function resolveNleCompositionSignals(project: NleProject, composition: N
     }
   }
 
-  return { pictureItems, audioItems, programmeEnd, sourceEnd, editEnd, hasPicture, hasAudio };
+  return { pictureItems, signalItems, audioItems, programmeEnd, sourceEnd, editEnd, hasPicture, hasAudio };
 }
 
 /** Select the ordered, enabled Picture and Audio signals for one compilation. */
 export function selectNleCompositionOutputs(project: NleProject, composition: NleComposition, outputs: NleCompositionOutputs) {
-  const { pictureItems, audioItems, programmeEnd, sourceEnd } = resolveNleCompositionSignals(project, composition);
+  const { pictureItems, signalItems, audioItems, programmeEnd, sourceEnd } = resolveNleCompositionSignals(project, composition);
   const pictureOrder: string[] = [];
+  const signalOrder: string[] = [];
   const audioOrder: string[] = [];
   const requiredPicture = new Set<string>();
+  const requiredSignals = new Set<string>();
   const requiredAudio = new Set<string>();
 
   if (outputs.picture) {
@@ -123,6 +159,11 @@ export function selectNleCompositionOutputs(project: NleProject, composition: Nl
         pictureOrder.push(id);
         if (signal === "present") requiredPicture.add(id);
       }
+    }
+    for (const [id, { track, item, produces }] of signalItems) {
+      if (!track.enabled || !item.enabled || !produces || compareExactTemporalValues(item.start, programmeEnd) >= 0) continue;
+      signalOrder.push(id);
+      requiredSignals.add(id);
     }
   }
 
@@ -136,5 +177,5 @@ export function selectNleCompositionOutputs(project: NleProject, composition: Nl
     }
   }
 
-  return { programmeEnd, sourceEnd, pictureItems, audioItems, pictureOrder, audioOrder, requiredPicture, requiredAudio };
+  return { programmeEnd, sourceEnd, pictureItems, signalItems, audioItems, pictureOrder, signalOrder, audioOrder, requiredPicture, requiredSignals, requiredAudio };
 }

@@ -24,3 +24,17 @@ export {
 } from "./host.js";
 export { createNodeProjectFiles, prepareNodeProjectDirectory, prepareNodeProjectFile, resolveNodeProjectFile, type NodeProjectFile } from "./files.js";
 export { importNodeProjectFont, maximumProjectFontBytes, observeNodeProjectFonts } from "./fonts.js";
+export {
+  cdnPointerFormat,
+  createCdnChannelSyncer,
+  defaultOfficialCdnOrigin,
+  isLocalCdnUrl,
+  normalizeCdnChannelUrl,
+  parseCdnPointer,
+  type CdnChannelName,
+  type CdnChannelParseContext,
+  type CdnChannelPointer,
+  type CdnChannelSnapshot,
+  type CdnChannelSyncer,
+  type CreateCdnChannelSyncerOptions,
+} from "./cdn-channel.js";

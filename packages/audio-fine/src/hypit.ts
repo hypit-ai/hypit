@@ -181,6 +181,7 @@ const audioEq = defineProcess({
   medium: "audio",
   scopes: ["item", "track", "bus"],
   processTiming: false,
+  shared: true,
   props: {
     lowCutHz: p.number({ label: msg("audio.eq.lowCut", "Low cut"), default: 80, min: 20, max: 300, step: 5, unit: "Hz", slider: true }),
     lowGainDb: p.number({ label: msg("audio.eq.lowGain", "Low shelf"), default: 0, min: -18, max: 18, step: 0.5, unit: "dB", slider: true }),
@@ -213,6 +214,7 @@ const audioCompressor = defineProcess({
   medium: "audio",
   scopes: ["item", "track", "bus"],
   processTiming: false,
+  shared: true,
   props: {
     thresholdDb: p.number({ label: msg("audio.compressor.threshold", "Threshold"), default: -18, min: -60, max: 0, step: 0.5, unit: "dB", slider: true }),
     ratio: p.number({ label: msg("audio.compressor.ratio", "Ratio"), default: 4, min: 1, max: 20, step: 0.5, unit: ":1", slider: true }),

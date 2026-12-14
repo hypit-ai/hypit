@@ -1,11 +1,11 @@
-import type { NleCanvas, NlePictureFrame } from "@hypit/nle";
+import type { NleCanvas, NlePictureRect } from "@hypit/nle";
 import { Row } from "./controls.js";
 import { useNleT } from "./i18n.js";
 import { InspectorButtonGroup } from "./InspectorButtonGroup.js";
 
 export function PictureAlignment({ canvas, frame, disabled, onTranslate }: {
   readonly canvas: NleCanvas;
-  readonly frame: NlePictureFrame;
+  readonly frame: NlePictureRect;
   readonly disabled: boolean;
   readonly onTranslate: (x: number, y: number) => void;
 }) {

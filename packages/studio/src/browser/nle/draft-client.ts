@@ -1,13 +1,13 @@
 import type { NleDraftEdit, NleDraftRequest, NleEditingSurfaceCommand } from "@hypit/nle/surface";
+import type { PictureNodeOverride } from "@hypit/picture-program";
 import type { NleStudioDraftResponse, NleStudioOperationReceipt, NleStudioPreviewProjection } from "@hypit/nle/session/protocol";
-import { request, sendCommand } from "./api.js";
+import type { NleSessionClient } from "./api.js";
 
-const send = (value: NleDraftRequest) => request<NleStudioDraftResponse>("api/draft", value);
 const target = (edit: NleDraftEdit) => JSON.stringify([edit.kind, "item" in edit ? edit.item : undefined,
   "transition" in edit ? edit.transition : undefined, "section" in edit ? edit.section : undefined,
   "field" in edit ? edit.field : undefined, "curve" in edit ? edit.curve : undefined]);
 type Draft = { id: string; target: string; sequence: number; base: number; begin: Promise<void>;
-  pending?: NleDraftEdit; running?: Promise<void>; sealed: boolean };
+  pending?: NleDraftEdit; running?: Promise<void>; sealed: boolean; promoted: boolean };
 
 /** Transport-only coalescing. Candidate documents and validation live in NLE. */
 export class NleDraftClient {
@@ -15,8 +15,17 @@ export class NleDraftClient {
   #barrier: Promise<unknown> = Promise.resolve();
   #pendingCommit: Promise<{ readonly receipt: NleStudioOperationReceipt; readonly preview?: NleStudioPreviewProjection }> | undefined;
   readonly #owned = new Set<string>();
-  constructor(readonly revision: () => number, readonly present: (preview: NleStudioPreviewProjection) => void,
-    readonly error: (error: unknown) => void) {}
+  constructor(
+    private readonly client: NleSessionClient,
+    readonly revision: () => number,
+    readonly present: (preview: NleStudioPreviewProjection) => void,
+    readonly error: (error: unknown) => void,
+    readonly onLiveOverrides?: (generation: string, overrides: readonly PictureNodeOverride[]) => boolean,
+  ) {}
+
+  #send(value: NleDraftRequest): Promise<NleStudioDraftResponse> {
+    return this.client.request<NleStudioDraftResponse>("api/draft", value);
+  }
 
   #track(id: string): void {
     this.#owned.delete(id);
@@ -36,11 +45,11 @@ export class NleDraftClient {
     this.cancel();
     const id = crypto.randomUUID();
     this.#track(id);
-    const draft: Draft = { id, target: key, sequence: 0, base: -1, sealed: false,
+    const draft: Draft = { id, target: key, sequence: 0, base: -1, sealed: false, promoted: false,
       begin: Promise.resolve() };
     draft.begin = this.#barrier.then(async () => {
       draft.base = ownCommit === undefined ? requestedRevision : (await ownCommit).receipt.status.projectRevision;
-      await send({ kind: "begin", id: draft.id, expectedProjectRevision: draft.base });
+      await this.#send({ kind: "begin", id: draft.id, expectedProjectRevision: draft.base });
     });
     this.#draft = draft;
     return draft;
@@ -57,8 +66,17 @@ export class NleDraftClient {
           const edit = draft.pending; delete draft.pending;
           const sequence = ++draft.sequence;
           try {
-            const result = await send({ kind: "replace", id: draft.id, sequence, edits: [edit] });
-            if (this.#draft === draft && !draft.sealed && draft.pending === undefined) this.present(result.preview);
+            const result = await this.#send({ kind: "replace", id: draft.id, sequence, edits: [edit] });
+            if (this.#draft !== draft || draft.sealed) continue;
+            if (result.liveOverrides !== undefined
+              && this.onLiveOverrides?.(result.liveOverrides.generation, result.liveOverrides.overrides)) {
+              continue;
+            }
+            // Tier 1 structural/text drafts coalesce while input is still streaming (promote once on initial activation).
+            if (!draft.promoted || draft.pending === undefined) {
+              draft.promoted = true;
+              this.present(result.preview);
+            }
           } catch (error) {
             if (this.#draft === draft && !draft.sealed && draft.pending === undefined) this.error(error);
           }
@@ -68,7 +86,7 @@ export class NleDraftClient {
         if (this.#draft === draft && !draft.sealed) {
           draft.sealed = true;
           this.#draft = undefined;
-          this.#barrier = send({ kind: "cancel", id: draft.id }).catch(() => undefined);
+          this.#barrier = this.#send({ kind: "cancel", id: draft.id }).catch(() => undefined);
           this.error(error);
         }
       }).finally(() => {
@@ -83,8 +101,13 @@ export class NleDraftClient {
     const draft = this.#draft;
     if (draft === undefined || edit !== undefined && target(edit) !== draft.target) return;
     this.#draft = undefined; draft.sealed = true; delete draft.pending;
-    const cancel = draft.begin.then(() => send({ kind: "cancel", id: draft.id })).then(result => {
-      if (this.#draft === undefined) this.present(result.preview);
+    const cancel = draft.begin.then(() => this.#send({ kind: "cancel", id: draft.id })).then(result => {
+      if (this.#draft !== undefined) return;
+      if (result.liveOverrides !== undefined
+        && this.onLiveOverrides?.(result.liveOverrides.generation, result.liveOverrides.overrides)) {
+        return;
+      }
+      this.present(result.preview);
     });
     this.#barrier = cancel.catch(error => this.error(error));
   }
@@ -92,7 +115,7 @@ export class NleDraftClient {
   async discardUnclaimed(id: string): Promise<void> {
     if (this.#draft !== undefined) return;
     this.#track(id);
-    const operation = this.#barrier.then(() => send({ kind: "cancel", id }));
+    const operation = this.#barrier.then(() => this.#send({ kind: "cancel", id }));
     this.#barrier = operation.catch(error => this.error(error));
     const result = await operation;
     this.present(result.preview);
@@ -104,13 +127,13 @@ export class NleDraftClient {
   }> {
     if (command.kind === "project.undo" || command.kind === "project.redo") {
       this.cancel(); await this.#barrier;
-      return { receipt: await sendCommand(command) };
+      return { receipt: await this.client.sendCommand(command) };
     }
     const { expectedProjectRevision: _revision, ...edit } = command;
     const key = target(edit);
     if (this.#draft?.target !== key || this.#draft.sealed) {
       this.cancel(); await this.#barrier;
-      return { receipt: await sendCommand(command) };
+      return { receipt: await this.client.sendCommand(command) };
     }
     const draft = this.#draft;
     draft.sealed = true; delete draft.pending; this.#draft = undefined;
@@ -118,18 +141,24 @@ export class NleDraftClient {
       await draft.begin;
       const request: NleDraftRequest = { kind: "commit", id: draft.id, sequence: ++draft.sequence,
         edits: [edit], operationId: crypto.randomUUID() };
-      const result = await send(request).catch(error => {
+      const result = await this.#send(request).catch(error => {
         // A lost HTTP response may follow a successful commit. Retry the identical operation.
-        if (error instanceof TypeError) return send(request);
+        if (error instanceof TypeError) return this.#send(request);
         throw error;
       });
       if (result.receipt === undefined) throw new Error("NLE draft commit returned no receipt.");
-      if (this.#draft === undefined) this.present(result.preview);
+      if (this.#draft === undefined) {
+        if (!result.receipt.projectChanged && result.preview.state === "available"
+          && result.preview.programme !== undefined) {
+          this.onLiveOverrides?.(result.preview.programme.generation, []);
+        }
+        this.present(result.preview);
+      }
       return { receipt: result.receipt, preview: result.preview };
     })();
     this.#pendingCommit = operation;
     this.#barrier = operation.catch(async () => {
-      await send({ kind: "cancel", id: draft.id }).catch(() => undefined);
+      await this.#send({ kind: "cancel", id: draft.id }).catch(() => undefined);
     }).finally(() => { if (this.#pendingCommit === operation) this.#pendingCommit = undefined; });
     return await operation;
   }

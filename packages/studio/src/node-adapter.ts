@@ -3,16 +3,18 @@ import { readFile, stat } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import type { NodeApplicationHomeAdapter } from "@hypit/application/node";
 
-export const defaultStudioDiscoverUrl = "https://hypit.ai/app/discover";
-export const defaultStudioLibraryOrigin = "https://library.hypit.ai";
+export const defaultStudioDiscoverUrl = "https://cdn.hypit.ai/discover/";
+export const defaultStudioLibraryOrigin = "https://cdn.hypit.ai";
 
 const assetPattern = /^\/assets\/[\w.-]+\.(?:js|css|svg|woff2|woff|png|jpg|jpeg|webp)$/u;
 
 export type StudioAppNodeAdapterOptions = {
-  /** Override the Discover page URL embedded in `/new-tab` (defaults to `HYPIT_DISCOVER_URL` or `https://hypit.ai/app/discover`). */
+  /** Override the Discover page URL embedded in `/new-tab` (defaults to `HYPIT_DISCOVER_URL` or `https://cdn.hypit.ai/discover/`). */
   readonly discoverUrl?: string;
   /** Optional resolver returning additional Global Library HTTP(S) origins allowed in `img-src` / `media-src` CSP. */
   readonly libraryOrigins?: () => readonly (string | undefined)[];
+  /** Optional resolver returning the persisted application theme so `index.html` paints the right theme on byte 0. */
+  readonly theme?: () => "light" | "dark" | "system" | undefined;
 };
 
 function parseHttpUrl(raw: string | undefined): URL | undefined {
@@ -74,6 +76,7 @@ function buildStudioCsp(discoverOrigin?: string, libraryOrigins: readonly string
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self' data:",
     "connect-src 'self' ws: wss:",
+    "worker-src 'self'",
     `frame-src ${frameSrc}`,
     "object-src 'none'",
     "base-uri 'none'",
@@ -122,10 +125,14 @@ export function createStudioAppNodeAdapter(options: StudioAppNodeAdapterOptions 
         const discoverUrl = resolveDiscoverUrl(url, options.discoverUrl);
         const libraryOrigins = resolveLibraryOrigins(options.libraryOrigins);
         const rawHtml = await readFile(assetUrl, "utf8");
+        const configuredTheme = options.theme?.();
+        const themedHtml = (configuredTheme === "dark" || configuredTheme === "light")
+          ? rawHtml.replace("<html>", `<html data-theme="${configuredTheme}">`)
+          : rawHtml;
         const metaTag = `    <meta name="hypit-discover-url" content="${escapeHtmlAttr(discoverUrl.toString())}" />\n`;
-        const html = rawHtml.includes("</head>")
-          ? rawHtml.replace("</head>", `${metaTag}  </head>`)
-          : `${metaTag}${rawHtml}`;
+        const html = themedHtml.includes("</head>")
+          ? themedHtml.replace("</head>", `${metaTag}  </head>`)
+          : `${metaTag}${themedHtml}`;
         const body = Buffer.from(html, "utf8");
         response.writeHead(200, {
           "content-type": mediaTypeFor(file),

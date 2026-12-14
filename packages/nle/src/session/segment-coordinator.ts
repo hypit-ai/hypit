@@ -1,6 +1,6 @@
 import type { MediaResource } from "@hypit/media";
-import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
-import type { HtmlRenderSegmentArtifact, HtmlRenderSegmentEvent, HtmlRenderSegmentPriority, HtmlRenderSegmentStore, MeasureHtmlPictures } from "@hypit/picture-program/video";
+import { DEFAULT_PICTURE_OUTPUT_BACKGROUND, selectCacheableSubtreeCandidates, type HtmlProgram } from "@hypit/picture-program";
+import type { HtmlRenderForegroundPressure, HtmlRenderSegmentArtifact, HtmlRenderSegmentEvent, HtmlRenderSegmentPriority, HtmlRenderSegmentStore } from "@hypit/picture-program/video";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import {
@@ -25,11 +25,122 @@ export type SegmentCoordinatorListener = (
   projection: NleStudioRenderSegmentsProjection,
 ) => void;
 
+export type SegmentPrerenderPreference = {
+  readonly enabled: () => boolean;
+  readonly subscribe?: (listener: (enabled: boolean) => void) => () => void;
+};
+
+const segmentPlanDeferMs = 150;
+
+export type PlannedSegmentEnqueue =
+  | {
+    readonly kind: "sequential";
+    readonly group: readonly NleRenderSegmentDescriptor[];
+    readonly priority: HtmlRenderSegmentPriority;
+    readonly order: number;
+    readonly rank: number;
+  }
+  | {
+    readonly kind: "single";
+    readonly segment: NleRenderSegmentDescriptor;
+    readonly priority: HtmlRenderSegmentPriority;
+    readonly order: number;
+    readonly rank: number;
+  };
+
+/**
+ * Single-owner pure planner for idle prerender enqueue order and out-of-window cancellations.
+ * Returns eligible jobs sorted strictly by `(rank, order)`: playhead first, then forward ascending,
+ * then backward ascending so eager-pumping worker pools always claim playhead/forward slots first.
+ */
+export function planEligibleSegmentEnqueues(input: {
+  readonly segments: readonly NleRenderSegmentDescriptor[];
+  readonly playheadFrame: number;
+  readonly fps: number;
+  readonly cachedSignatures: { readonly has: (signature: string) => boolean };
+  readonly runtimeHeavySignatures: { readonly has: (signature: string) => boolean };
+}): {
+  readonly enqueues: readonly PlannedSegmentEnqueue[];
+  readonly cancelSignatures: readonly string[];
+} {
+  const { segments, playheadFrame, fps, cachedSignatures, runtimeHeavySignatures } = input;
+  if (segments.length === 0) return { enqueues: [], cancelSignatures: [] };
+
+  let playheadIdx = segments.findIndex(s => playheadFrame >= s.startFrame && playheadFrame < s.endFrameExclusive);
+  if (playheadIdx < 0) playheadIdx = 0;
+
+  // Bound automatic idle pre-rendering on very long timelines to a ±120s window around the playhead.
+  const windowRadiusFrames = Math.round(120 * Math.max(1, fps));
+
+  const priorityOf = (seg: NleRenderSegmentDescriptor): { readonly priority: HtmlRenderSegmentPriority; readonly order: number; readonly rank: number } => {
+    if (seg.index === playheadIdx) return { priority: "playhead", order: 0, rank: 0 };
+    if (seg.index > playheadIdx) return { priority: "forward", order: seg.index - playheadIdx, rank: 1 };
+    return { priority: "backward", order: playheadIdx - seg.index, rank: 2 };
+  };
+
+  const inWindow = (seg: NleRenderSegmentDescriptor): boolean => {
+    const distFrames = playheadFrame < seg.startFrame
+      ? seg.startFrame - playheadFrame
+      : playheadFrame >= seg.endFrameExclusive
+        ? playheadFrame - seg.endFrameExclusive
+        : 0;
+    return distFrames <= windowRadiusFrames;
+  };
+
+  const enqueues: PlannedSegmentEnqueue[] = [];
+  const cancelSignatures: string[] = [];
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!;
+    // Group consecutive sequential sub-segments sharing the same natural span into one
+    // unbroken rollout job so stateful simulations never cold-start at slice boundaries.
+    if (seg.hasSequential) {
+      const group: NleRenderSegmentDescriptor[] = [seg];
+      while (
+        i + 1 < segments.length
+        && segments[i + 1]!.hasSequential
+        && segments[i + 1]!.spanKey === seg.spanKey
+        && segments[i + 1]!.startFrame === group.at(-1)!.endFrameExclusive
+      ) {
+        i += 1;
+        group.push(segments[i]!);
+      }
+      if (group.length > 1) {
+        const hasUncached = group.some(entry => !cachedSignatures.has(entry.signature));
+        const anyInWindow = group.some(inWindow);
+        if (hasUncached && anyInWindow) {
+          let best = priorityOf(group[0]!);
+          for (const entry of group) {
+            const cand = priorityOf(entry);
+            if (cand.rank < best.rank || (cand.rank === best.rank && cand.order < best.order)) best = cand;
+          }
+          enqueues.push({ kind: "sequential", group, priority: best.priority, order: best.order, rank: best.rank });
+        } else if (hasUncached) {
+          cancelSignatures.push(group[0]!.signature);
+        }
+        continue;
+      }
+    }
+    if (cachedSignatures.has(seg.signature)) continue;
+    if (seg.kind !== "heavy" && !runtimeHeavySignatures.has(seg.signature)) continue;
+    if (!inWindow(seg)) {
+      cancelSignatures.push(seg.signature);
+      continue;
+    }
+    const { priority, order, rank } = priorityOf(seg);
+    enqueues.push({ kind: "single", segment: seg, priority, order, rank });
+  }
+
+  enqueues.sort((a, b) => a.rank - b.rank || a.order - b.order);
+  return { enqueues, cancelSignatures };
+}
+
 type ActiveCompositionState = {
   readonly documentPath: string;
   readonly composition: string;
   readonly snapshot: NleProject;
   readonly rate: TemporalRate;
+  readonly canvasKey: string;
   readonly compilation: PreparedNleCompilation;
   readonly plan: NleRenderSegmentPlan;
 };
@@ -45,13 +156,18 @@ export class ProjectSegmentCoordinator {
   readonly #store: HtmlRenderSegmentStore | undefined;
   readonly #scope: string;
   readonly #unsubscribeStore: (() => void) | undefined;
+  readonly #unsubscribePrerender: (() => void) | undefined;
   readonly #listeners = new Set<SegmentCoordinatorListener>();
 
   readonly #states = new Map<string, ActiveCompositionState>();
+  readonly #cachedStates = new WeakMap<NleProject, Map<string, ActiveCompositionState>>();
   readonly #artifacts = new Map<string, HtmlRenderSegmentArtifact>();
   readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
   readonly #runtimeHeavy = new Set<string>();
+  readonly #scheduledSubtrees = new Set<string>();
   readonly #planAbortByKey = new Map<string, AbortController>();
+  readonly #planTimerByKey = new Map<string, ReturnType<typeof setTimeout>>();
+  #prerenderEnabled = true;
   #playheadFrame = 0;
   #activeKey: string | undefined;
   #revision = 0;
@@ -63,12 +179,27 @@ export class ProjectSegmentCoordinator {
     compilationCache: NleCompilationCache,
     store: HtmlRenderSegmentStore | undefined,
     scope?: string,
+    prerender?: SegmentPrerenderPreference,
   ) {
     this.#host = host;
     this.#compilationCache = compilationCache;
     this.#store = store;
     this.#scope = scope ?? projectRenderCacheScope(host);
+    this.#prerenderEnabled = prerender?.enabled() ?? true;
     this.#unsubscribeStore = store?.subscribe(event => this.#onStoreEvent(event));
+    if (prerender?.subscribe !== undefined) {
+      const weak = new WeakRef(this);
+      let unsubscribe: (() => void) | undefined;
+      unsubscribe = prerender.subscribe((enabled) => {
+        const target = weak.deref();
+        if (target === undefined) {
+          unsubscribe?.();
+          return;
+        }
+        target.setPrerenderEnabled(enabled);
+      });
+      this.#unsubscribePrerender = unsubscribe;
+    }
   }
 
   get scope(): string {
@@ -79,16 +210,49 @@ export class ProjectSegmentCoordinator {
     return this.#store;
   }
 
+  get prerenderEnabled(): boolean {
+    return this.#prerenderEnabled;
+  }
+
+  setPrerenderEnabled(enabled: boolean): void {
+    if (this.#prerenderEnabled === enabled) return;
+    this.#prerenderEnabled = enabled;
+    if (!enabled) {
+      this.#store?.cancelScope(this.#scope);
+      this.#scheduledSubtrees.clear();
+      for (const [signature, status] of [...this.#statusBySignature]) {
+        if (status === "queued" || status === "rendering") {
+          this.#statusBySignature.delete(signature);
+        }
+      }
+      for (const state of this.#states.values()) {
+        this.#scheduleNotify(state.composition);
+      }
+      return;
+    }
+    const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
+    if (active !== undefined) {
+      this.#enqueueEligible(active);
+      this.#scheduleNotify(active.composition);
+    }
+  }
+
   subscribe(listener: SegmentCoordinatorListener): () => void {
     this.#listeners.add(listener);
     return () => { this.#listeners.delete(listener); };
   }
 
-  setForegroundBusy(leaseId: string, busy: boolean, playheadFrame?: number, cooldownMs?: number): void {
+  setForegroundBusy(
+    leaseId: string,
+    busy: boolean,
+    playheadFrame?: number,
+    cooldownMs?: number,
+    pressure?: HtmlRenderForegroundPressure,
+  ): void {
     if (playheadFrame !== undefined && Number.isFinite(playheadFrame)) {
       this.#playheadFrame = Math.max(0, Math.floor(playheadFrame));
     }
-    this.#store?.setForegroundBusy(leaseId, busy, cooldownMs);
+    this.#store?.setForegroundBusy(leaseId, busy, cooldownMs, pressure);
     if (!busy && this.#activeKey !== undefined) {
       const state = this.#states.get(this.#activeKey);
       if (state !== undefined) this.#reprioritizeQueue(state);
@@ -109,92 +273,148 @@ export class ProjectSegmentCoordinator {
     readonly snapshot: NleProject;
     readonly rate: TemporalRate;
     readonly canvas: { readonly width: number; readonly height: number };
-    readonly measurePictures?: MeasureHtmlPictures;
   }): void {
     const key = `${input.documentPath}\u0000${input.composition}`;
+    const canvasKey = `${input.canvas.width}x${input.canvas.height}:${input.rate.numerator}/${input.rate.denominator}:standard`;
     this.#activeKey = key;
+
+    const previous = this.#states.get(key);
+    if (previous !== undefined && previous.snapshot === input.snapshot && previous.canvasKey === canvasKey) {
+      return;
+    }
+
+    const existingTimer = this.#planTimerByKey.get(key);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      this.#planTimerByKey.delete(key);
+    }
     this.#planAbortByKey.get(key)?.abort();
-    const controller = new AbortController();
-    this.#planAbortByKey.set(key, controller);
+    this.#planAbortByKey.delete(key);
 
-    void (async () => {
-      try {
-        const compilation = await prepareNleCompilation({
-          host: this.#host,
-          document: input.documentPath,
-          snapshot: input.snapshot,
-          composition: input.composition,
-          signal: controller.signal,
-          fileReads: new ProjectFileReads(this.#host.files),
-          pictureOnly: true,
-          cache: this.#compilationCache,
-          measurePictures: input.measurePictures,
-        });
-        if (controller.signal.aborted) return;
+    const applyState = (nextState: ActiveCompositionState, signal?: AbortSignal) => {
+      const prior = this.#states.get(key);
+      this.#states.set(key, nextState);
 
-        const plan = compilation.planSegments({
-          composition: input.composition,
-          frameRate: input.rate,
-          canvas: { width: input.canvas.width, height: input.canvas.height, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
-          quality: "standard",
-        });
-
-        const previous = this.#states.get(key);
-        const nextState: ActiveCompositionState = {
-          documentPath: input.documentPath,
-          composition: input.composition,
-          snapshot: input.snapshot,
-          rate: input.rate,
-          compilation,
-          plan,
-        };
-        this.#states.set(key, nextState);
-
-        // Cancel obsolete queued/active jobs via pure Set difference.
-        if (this.#store !== undefined && previous !== undefined) {
-          const activeSigs = new Set<string>();
-          for (const st of this.#states.values()) {
-            for (const seg of st.plan.segments) activeSigs.add(seg.signature);
-          }
-          for (const oldSeg of previous.plan.segments) {
-            if (!activeSigs.has(oldSeg.signature)) {
-              this.#store.cancel(this.#scope, oldSeg.signature);
-            }
+      if (this.#store !== undefined && prior !== undefined) {
+        const activeSigs = new Set<string>();
+        for (const st of this.#states.values()) {
+          for (const seg of st.plan.segments) activeSigs.add(seg.signature);
+        }
+        for (const oldSeg of prior.plan.segments) {
+          if (!activeSigs.has(oldSeg.signature)) {
+            this.#store.cancel(this.#scope, oldSeg.signature);
           }
         }
+      }
 
-        // Probe disk store with bounded concurrency (16) and skip unpromoted `light` segments,
-        // so multi-hour plain videos incur 0 disk probes and multi-hour heavy timelines never hit EMFILE.
-        if (this.#store !== undefined) {
-          const candidates = plan.segments.filter(
-            seg => !this.#artifacts.has(seg.signature) && (seg.kind !== "light" || this.#runtimeHeavy.has(seg.signature)),
-          );
+      if (this.#store === undefined) {
+        this.#scheduleNotify(input.composition);
+        return;
+      }
+
+      const candidates = nextState.plan.segments.filter(
+        seg => !this.#artifacts.has(seg.signature) && (seg.kind !== "light" || this.#runtimeHeavy.has(seg.signature)),
+      );
+      if (candidates.length === 0) {
+        this.#enqueueEligible(nextState);
+        this.#scheduleNotify(input.composition);
+        return;
+      }
+
+      void (async () => {
+        try {
           const concurrency = Math.min(16, candidates.length);
           let cursor = 0;
           await Promise.all(Array.from({ length: concurrency }, async () => {
-            while (!controller.signal.aborted) {
+            while (!signal?.aborted) {
               const seg = candidates[cursor++];
               if (seg === undefined) break;
               const hit = await this.#store!.lookup(this.#scope, seg.signature);
-              if (hit !== undefined && !controller.signal.aborted) {
+              if (hit !== undefined && !signal?.aborted) {
                 this.#artifacts.set(seg.signature, hit);
                 this.#statusBySignature.set(seg.signature, "clean");
               }
             }
           }));
+          if (signal?.aborted || this.#states.get(key) !== nextState) return;
+          this.#enqueueEligible(nextState);
+          this.#scheduleNotify(input.composition);
+        } catch {
+          // Ignore aborted disk probes.
         }
-        if (controller.signal.aborted) return;
+      })();
+    };
 
-        this.#enqueueEligible(nextState, false);
-        this.#scheduleNotify(input.composition);
-      } catch {
-        // Ignore aborted or invalid intermediate snapshots during rapid edits.
-      } finally {
-        if (this.#planAbortByKey.get(key) === controller) {
-          this.#planAbortByKey.delete(key);
+    const cachedState = this.#cachedStates.get(input.snapshot)?.get(`${key}\u0000${canvasKey}`);
+    if (cachedState !== undefined) {
+      applyState(cachedState);
+      return;
+    }
+
+    if (previous !== undefined) {
+      // Never serve an obsolete segment plan from an earlier snapshot while replanning.
+      this.#states.delete(key);
+      this.#scheduleNotify(input.composition);
+    }
+
+    const controller = new AbortController();
+    this.#planAbortByKey.set(key, controller);
+
+    const runPlan = () => {
+      this.#planTimerByKey.delete(key);
+      if (controller.signal.aborted) return;
+      void (async () => {
+        try {
+          const compilation = await prepareNleCompilation({
+            host: this.#host,
+            document: input.documentPath,
+            snapshot: input.snapshot,
+            composition: input.composition,
+            signal: controller.signal,
+            fileReads: new ProjectFileReads(this.#host.files),
+            pictureOnly: true,
+            cache: this.#compilationCache,
+          });
+          if (controller.signal.aborted) return;
+
+          const plan = compilation.planSegments({
+            composition: input.composition,
+            frameRate: input.rate,
+            canvas: { width: input.canvas.width, height: input.canvas.height, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+            quality: "standard",
+          });
+
+          const nextState: ActiveCompositionState = {
+            documentPath: input.documentPath,
+            composition: input.composition,
+            snapshot: input.snapshot,
+            rate: input.rate,
+            canvasKey,
+            compilation,
+            plan,
+          };
+          let bySnapshot = this.#cachedStates.get(input.snapshot);
+          if (bySnapshot === undefined) {
+            bySnapshot = new Map();
+            this.#cachedStates.set(input.snapshot, bySnapshot);
+          }
+          bySnapshot.set(`${key}\u0000${canvasKey}`, nextState);
+          applyState(nextState, controller.signal);
+        } catch {
+          // Ignore aborted or invalid intermediate snapshots during rapid edits.
+        } finally {
+          if (this.#planAbortByKey.get(key) === controller) {
+            this.#planAbortByKey.delete(key);
+          }
         }
-      }
-    })();
+      })();
+    };
+
+    // Defer background segment planning briefly so foreground preview update.json renders first
+    // and rapid edits/undos coalesce intermediate plans automatically.
+    const timer = setTimeout(runPlan, segmentPlanDeferMs);
+    timer.unref();
+    this.#planTimerByKey.set(key, timer);
   }
 
   projection(documentPath: string, composition: string): NleStudioRenderSegmentsProjection {
@@ -205,6 +425,14 @@ export class ProjectSegmentCoordinator {
     const entries: NleStudioRenderSegmentEntry[] = state.plan.segments.map(seg => {
       const artifact = this.#artifacts.get(seg.signature);
       if (artifact !== undefined) {
+        const location: NleStudioRenderSegmentEntry["location"] =
+          artifact.location?.kind === "client-opfs"
+            ? {
+                kind: "client-opfs",
+                clientId: artifact.location.clientId,
+                opfsUrl: artifact.resource.address,
+              }
+            : { kind: "host-disk" };
         return {
           index: seg.index,
           startFrame: seg.startFrame,
@@ -213,6 +441,7 @@ export class ProjectSegmentCoordinator {
           kind: seg.kind,
           status: "clean",
           url: `api/programme-segments/${seg.signature}.mp4`,
+          location,
         };
       }
       const tracked = this.#statusBySignature.get(seg.signature);
@@ -238,10 +467,22 @@ export class ProjectSegmentCoordinator {
 
   async segmentResource(signature: string): Promise<MediaResource | undefined> {
     const cached = this.#artifacts.get(signature);
-    if (cached !== undefined) return cached.resource;
+    if (cached !== undefined) {
+      if (cached.location?.kind !== "client-opfs") return cached.resource;
+      const materialized = await this.#store?.materializeToHostDisk?.(this.#scope, signature);
+      if (materialized !== undefined) {
+        this.#artifacts.set(signature, materialized);
+        return materialized.resource;
+      }
+      return undefined;
+    }
     if (this.#store === undefined) return undefined;
-    const hit = await this.#store.lookup(this.#scope, signature);
+    let hit = await this.#store.lookup(this.#scope, signature);
     if (hit === undefined) return undefined;
+    if (hit.location?.kind === "client-opfs") {
+      hit = await this.#store.materializeToHostDisk?.(this.#scope, signature);
+      if (hit === undefined) return undefined;
+    }
     this.#artifacts.set(signature, hit);
     this.#statusBySignature.set(signature, "clean");
     return hit.resource;
@@ -260,23 +501,24 @@ export class ProjectSegmentCoordinator {
     if (seg.kind === "light" && seg.frameCount > maxPromotableFrames) return;
     if (!this.#runtimeHeavy.has(seg.signature)) {
       this.#runtimeHeavy.add(seg.signature);
-      this.#enqueueOne(state, seg, "playhead", 0);
+      if (this.#prerenderEnabled && this.#store?.isSoftwareGpu?.() !== true) {
+        this.#enqueueOne(state, seg, "playhead", 0);
+      }
       this.#scheduleNotify(composition);
     }
   }
 
-  prerenderHeavySegments(documentPath: string, composition: string): void {
-    const state = this.#states.get(`${documentPath}\u0000${composition}`);
-    if (state === undefined) return;
-    this.#enqueueEligible(state, true);
-    this.#scheduleNotify(composition);
-  }
-
-  async clearCache(): Promise<void> {
+  async clearCache(leaseId?: string, cooldownMs?: number): Promise<void> {
+    if (leaseId !== undefined) this.#store?.setForegroundBusy(leaseId, false, cooldownMs);
     this.#artifacts.clear();
     this.#statusBySignature.clear();
     this.#runtimeHeavy.clear();
+    this.#scheduledSubtrees.clear();
     await this.#store?.clearScope(this.#scope);
+    const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
+    if (active !== undefined) {
+      this.#enqueueEligible(active);
+    }
     for (const state of this.#states.values()) {
       this.#scheduleNotify(state.composition);
     }
@@ -287,75 +529,66 @@ export class ProjectSegmentCoordinator {
   }
 
   #reprioritizeQueue(state: ActiveCompositionState): void {
-    this.#enqueueEligible(state, false);
+    this.#enqueueEligible(state);
   }
 
-  #enqueueEligible(state: ActiveCompositionState, includeStill: boolean): void {
-    if (this.#store === undefined) return;
+  #enqueueEligible(state: ActiveCompositionState): void {
+    if (this.#store === undefined || !this.#prerenderEnabled) return;
     // On software-GPU hosts (WARP / SwiftShader), skip automatic idle background pre-rendering
-    // so live interactive editing is not starved; explicit user prerender requests still run.
-    if (!includeStill && this.#store.isSoftwareGpu?.() === true) return;
-    const segments = state.plan.segments;
-    if (segments.length === 0) return;
-    let playheadIdx = segments.findIndex(s => this.#playheadFrame >= s.startFrame && this.#playheadFrame < s.endFrameExclusive);
-    if (playheadIdx < 0) playheadIdx = 0;
-
-    // For automatic idle pre-rendering on very long timelines, bound caching to a ±120s window around the playhead
-    // (manual prerenderHeavySegments queues across the full timeline).
-    const fps = Math.max(1, state.rate.numerator / state.rate.denominator);
-    const windowRadiusFrames = Math.round(120 * fps);
-
-    const priorityOf = (seg: NleRenderSegmentDescriptor): { readonly priority: HtmlRenderSegmentPriority; readonly order: number; readonly rank: number } => {
-      if (seg.index === playheadIdx) return { priority: "playhead", order: 0, rank: 0 };
-      if (seg.index > playheadIdx) return { priority: "forward", order: seg.index - playheadIdx, rank: 1 };
-      return { priority: "backward", order: playheadIdx - seg.index, rank: 2 };
-    };
-
-    const inWindow = (seg: NleRenderSegmentDescriptor): boolean => {
-      if (includeStill) return true;
-      const distFrames = this.#playheadFrame < seg.startFrame
-        ? seg.startFrame - this.#playheadFrame
-        : this.#playheadFrame >= seg.endFrameExclusive
-          ? this.#playheadFrame - seg.endFrameExclusive
-          : 0;
-      return distFrames <= windowRadiusFrames;
-    };
-
-    for (let i = 0; i < segments.length; i += 1) {
-      const seg = segments[i]!;
-      // Group consecutive sequential sub-segments sharing the same natural span into one
-      // unbroken rollout job so stateful simulations never cold-start at slice boundaries.
-      if (seg.hasSequential) {
-        const group: NleRenderSegmentDescriptor[] = [seg];
-        while (
-          i + 1 < segments.length
-          && segments[i + 1]!.hasSequential
-          && segments[i + 1]!.spanKey === seg.spanKey
-          && segments[i + 1]!.startFrame === group.at(-1)!.endFrameExclusive
-        ) {
-          i += 1;
-          group.push(segments[i]!);
-        }
-        if (group.length > 1) {
-          const hasUncached = group.some(entry => !this.#artifacts.has(entry.signature));
-          const anyInWindow = group.some(inWindow);
-          if (hasUncached && anyInWindow) {
-            let best = priorityOf(group[0]!);
-            for (const entry of group) {
-              const cand = priorityOf(entry);
-              if (cand.rank < best.rank || (cand.rank === best.rank && cand.order < best.order)) best = cand;
-            }
-            this.#enqueueSequentialSpan(state, group, best.priority, best.order);
-          }
-          continue;
-        }
-      }
-      if (this.#artifacts.has(seg.signature)) continue;
-      if (!this.#needsBackgroundCache(seg) && !(includeStill && seg.kind === "still")) continue;
-      if (!inWindow(seg)) continue;
-      const { priority, order } = priorityOf(seg);
-      this.#enqueueOne(state, seg, priority, order);
+    // so live interactive editing is not starved.
+    if (this.#store.isSoftwareGpu?.() === true) return;
+    const { enqueues, cancelSignatures } = planEligibleSegmentEnqueues({
+      segments: state.plan.segments,
+      playheadFrame: this.#playheadFrame,
+      fps: state.rate.numerator / state.rate.denominator,
+      cachedSignatures: this.#artifacts,
+      runtimeHeavySignatures: this.#runtimeHeavy,
+    });
+    for (const signature of cancelSignatures) {
+      this.#store.cancel(this.#scope, signature);
     }
+    for (const item of enqueues) {
+      if (item.kind === "sequential") {
+        this.#enqueueSequentialSpan(state, item.group, item.priority, item.order);
+      } else {
+        this.#enqueueOne(state, item.segment, item.priority, item.order);
+      }
+    }
+  }
+
+  /**
+   * Schedule preemptible idle subtree pre-baking for high-value closed DAG boundaries
+   * (`shared-signal`, `space-3d`, `temporal`, `sequential`, `shader`, `heavy-stack`) in `program`.
+   * Returns the queued subtree signatures (bounded to 4 distinct subtrees per call).
+   */
+  enqueueSubtreeCandidates(
+    program: HtmlProgram,
+    priority: HtmlRenderSegmentPriority = "backward",
+    baseOrder = 0,
+  ): readonly string[] {
+    if (this.#store?.enqueueSubtree === undefined || !this.#prerenderEnabled) return [];
+    if (this.#store.isSoftwareGpu?.() === true) return [];
+    const candidates = selectCacheableSubtreeCandidates(program).slice(0, 4);
+    const queued: string[] = [];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const cand = candidates[i]!;
+      if (this.#scheduledSubtrees.has(cand.subtreeSignature)) continue;
+      this.#scheduledSubtrees.add(cand.subtreeSignature);
+      queued.push(cand.subtreeSignature);
+      void this.#store.enqueueSubtree({
+        scope: this.#scope,
+        subtreeSignature: cand.subtreeSignature,
+        priority,
+        order: baseOrder + i,
+        compileSubtree: async signal => {
+          signal.throwIfAborted();
+          return { program, nodeId: cand.nodeId };
+        },
+      }).catch(() => {
+        this.#scheduledSubtrees.delete(cand.subtreeSignature);
+      });
+    }
+    return queued;
   }
 
   #enqueueSequentialSpan(
@@ -390,11 +623,14 @@ export class ProjectSegmentCoordinator {
       slices,
       compileProgram: async signal => {
         signal.throwIfAborted();
-        return compilation.compilePicture({
+        const compiled = compilation.compilePicture({
           frameRate: plan.frameRate,
           frames,
           canvas: plan.canvas,
+          quality: plan.quality,
         });
+        this.enqueueSubtreeCandidates(compiled, priority, order);
+        return compiled;
       },
     }).catch(() => undefined);
   }
@@ -422,11 +658,16 @@ export class ProjectSegmentCoordinator {
       spanKey: seg.spanKey,
       compileProgram: async signal => {
         signal.throwIfAborted();
-        return compilation.compilePicture({
+        const compiled = compilation.compilePicture({
           frameRate: plan.frameRate,
           frames,
           canvas: plan.canvas,
+          quality: plan.quality,
         });
+        if (seg.kind === "heavy") {
+          this.enqueueSubtreeCandidates(compiled, priority, order);
+        }
+        return compiled;
       },
     }).catch(() => undefined);
   }
@@ -435,6 +676,8 @@ export class ProjectSegmentCoordinator {
     if (event.scope !== this.#scope) return;
     if (event.status === "clean" && event.artifact !== undefined) {
       this.#artifacts.set(event.signature, event.artifact);
+    } else if (event.status === "dirty" || event.status === "failed") {
+      this.#artifacts.delete(event.signature);
     }
     this.#statusBySignature.set(event.signature, event.status);
     for (const state of this.#states.values()) {
@@ -465,10 +708,13 @@ export class ProjectSegmentCoordinator {
 
   close(): void {
     this.#unsubscribeStore?.();
+    this.#unsubscribePrerender?.();
     if (this.#notifyTimer !== undefined) {
       clearTimeout(this.#notifyTimer);
       this.#notifyTimer = undefined;
     }
+    for (const timer of this.#planTimerByKey.values()) clearTimeout(timer);
+    this.#planTimerByKey.clear();
     for (const controller of this.#planAbortByKey.values()) controller.abort();
     this.#planAbortByKey.clear();
     this.#listeners.clear();
@@ -480,10 +726,12 @@ export function sharedProjectSegmentCoordinator(
   compilationCache: NleCompilationCache,
   store: HtmlRenderSegmentStore | undefined,
   scope?: string,
+  prerender?: SegmentPrerenderPreference,
 ): ProjectSegmentCoordinator {
   let coordinator = coordinatorByProject.get(host);
-  if (coordinator === undefined) {
-    coordinator = new ProjectSegmentCoordinator(host, compilationCache, store, scope);
+  if (coordinator === undefined || (coordinator.store === undefined && store !== undefined)) {
+    coordinator?.close();
+    coordinator = new ProjectSegmentCoordinator(host, compilationCache, store, scope, prerender);
     coordinatorByProject.set(host, coordinator);
   }
   return coordinator;

@@ -1,20 +1,104 @@
 import { assertProjectRelativePath, negotiateLocale, readProjectFontSource } from "@hypit/project";
 import { resolveNleItemTitle } from "./item-title.js";
-import { nleTransitionMaximumDuration } from "../transition-cut.js";
-import { findNleComposition } from "../project.js";
+import { nleTransitionMaximumDuration, nleTransitionWindow } from "../transition-cut.js";
+import { findNleComposition, nleCompositionDuration } from "../project.js";
 import type { NleEditingContext } from "./types.js";
 import type { PackageSymbol } from "../implementation.js";
-import { parameterRecordOptions, parameterRecordUseCounts, planNleParameterSource, resolveNleComponentItem, resolveNleProcess, resolveNleTransition } from "../managed-parameters.js";
-import { assertExactTemporalValue, compareExactTemporalValues, exactTemporalRational,
-  type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
-import { nleProcessControlDuration } from "../process-time.js";
-import { planNleSpatialEdit } from "../spatial-authoring.js";
-import { indexNleProject } from "../indexing.js";
-import { DEFAULT_NLE_PERSPECTIVE } from "../picture.js";
 import {
-  resolveNlePictureLayout,
-} from "../project.js";
-import { defaultNleAudioBusId, nlePictureBlendModes, type NleAssetReference, type NleAudioBus, type NleAudioBusProcess, type NleAudioItem, type NleAudioItemProcess, type NleAudioTrack, type NleAudioTrackProcess, type NleComponentItem, type NleComposition, type NleItem, type NleOperatorAdjustItem, type NleParameterGroup, type NlePictureBlendMode, type NlePictureItem, type NlePicturePresentItem, type NlePictureProcess, type NlePictureTrack, type NlePictureTransition, type NleProcess, type NleProject } from "../types.js";
+  parameterRecordOptions,
+  parameterRecordUseCounts,
+  planNleOperatorParameterSource,
+  planNleParameterSource,
+  resolveNleComponentItem,
+  resolveNleProcess,
+  resolveNleTransition,
+  type NleParameterSourceEdit,
+} from "../managed-parameters.js";
+import {
+  assertExactTemporalValue,
+  compareExactTemporalValues,
+  exactTemporalRational,
+  exactTemporalZero,
+  isAffineTemporalMapPiece,
+  subtractExactTemporalValues,
+  type ExactTemporalValue,
+  type TemporalRate,
+} from "@hypit/temporal/algebra";
+import { nleProcessControlDuration } from "../process-time.js";
+import { nleLinearTimeMapping } from "../source-time.js";
+import { planNleSpatialEdit } from "../spatial-authoring.js";
+import { indexNleComposition, indexNleProject } from "../indexing.js";
+import { enumerateNleCompositionRigRefs, enumerateNleCompositionSignalRefs, projectCompositionParents } from "../references.js";
+import {
+  DEFAULT_NLE_CAMERA_FAR,
+  DEFAULT_NLE_CAMERA_NEAR,
+  DEFAULT_NLE_PERSPECTIVE,
+  defaultNleCameraFov,
+  normalizeNleCameraTransform,
+  normalizeNlePictureCropInsets,
+  normalizeNlePictureFrame,
+  normalizeNlePictureTransform,
+  normalizeNleRigTransform,
+  normalizeNleStackTransform,
+} from "../picture.js";
+import {
+  defaultNleAudioBusId,
+  DEFAULT_NLE_MOTION_BLUR_SHUTTER_ANGLE,
+  findNlePictureSpace,
+  findNlePictureStack,
+  flattenNlePictureSpaces,
+  flattenNlePictureTracks,
+  isNlePictureSpace,
+  isNlePictureStack,
+  nleEffectMaskChannels,
+  nlePathEffectMaskModes,
+  nlePictureBlendModes,
+  nlePictureMotionBlurAnchors,
+  type NleAdjustItem,
+  type NleAssetReference,
+  type NleAudioBus,
+  type NleAudioBusProcess,
+  type NleAudioItem,
+  type NleAudioItemProcess,
+  type NleAudioTrack,
+  type NleAudioTrackProcess,
+  type NleComponentItem,
+  type NleComposition,
+  type NleEffectMask,
+  type NleEffectMaskChannel,
+  type NleIsolatedPictureStack,
+  type NleItem,
+  type NleParameterGroup,
+  type NlePathEffectMask,
+  type NlePathEffectMaskEntry,
+  type NlePathEffectMaskMode,
+  type NlePictureBlendMode,
+  type NlePictureCameraItem,
+  type NlePictureCameraTrack,
+  type NlePictureCameraTransform,
+  type NlePictureCropInsets,
+  type NlePictureEffectMask,
+  type NlePictureFit,
+  type NlePictureInput,
+  type NlePictureInputs,
+  type NlePictureItem,
+  type NlePictureLayer,
+  type NlePictureMotionBlur,
+  type NlePictureMotionBlurAnchor,
+  type NlePicturePresentItem,
+  type NlePictureProcess,
+  type NlePictureRigItem,
+  type NlePictureRigTrack,
+  type NlePictureRigTransform,
+  type NlePictureSpace,
+  type NlePictureTrack,
+  type NlePictureTransition,
+  type NleProcess,
+  type NleProject,
+  type NleTimeMapping,
+  type NleValueChannel,
+} from "../types.js";
+import { formatNlePathString, type NleAnimatedPath, type NleAnimatedTrack, type NleAnimatedValueType, type NleAnimationMap } from "../animated.js";
 import type { NleComponentDefinitions } from "./component-definition.js";
 import type { NleTransaction } from "../transaction.js";
 import type {
@@ -25,17 +109,29 @@ import type {
   NleTransitionAuthoringContext,
 } from "./authoring.js";
 import { assertContributionOwner, packageSymbolKey } from "./symbol.js";
-import { isNleInspectorButtonIcon, nlePictureInspectorSections } from "./projection-types.js";
+import { isNleInspectorButtonIcon, nleAudioInspectorSections, nlePictureInspectorSections, nlePictureProcessMaskSectionPrefix } from "./projection-types.js";
+import { resolveEffectiveLockedTracks } from "./projection.js";
 import type {
   NleAudioMixInspectorScene,
+  NleInspectorAnimateTarget,
   NleInspectorAudioBus,
   NleInspectorAudioBusInput,
   NleInspectorColorWheelEdit,
   NleInspectorCurve,
   NleInspectorCurveEdit,
   NleInspectorCurvePlot,
+  NleInspectorEffectMask,
+  NleInspectorEffectMaskEdit,
+  NleInspectorEffectMaskPath,
+  NleInspectorField,
+  NleInspectorFieldDisplayTransform,
   NleInspectorFieldDraft,
+  NleInspectorFieldDriver,
   NleInspectorListEdit,
+  NleInspectorPictureInput,
+  NleInspectorPictureInputEdit,
+  NleInspectorPictureInputOption,
+  NleInspectorPictureInputValue,
   NleInspectorProcess,
   NleInspectorScene,
   NleInspectorSection,
@@ -45,6 +141,7 @@ import type {
   NleInspectorEditValue,
   NleInspectorTimeRange,
   NleInspectorValue,
+  NleObservedAudioStream,
   NleTimelineItemObservation,
   NleTrackInspectorScene,
   NleTransitionInspectorScene,
@@ -55,10 +152,23 @@ export const nleInspectorPresentationContributionKind = "hypit.nle-inspector-pre
 export type NleInspectorText = ((key: string, fallback: string) => string) & { readonly locale?: string };
 export type NleInspectorPackageMessage = (packageName: string, locale: string | undefined, key: string, fallback: string) => string;
 
+export type NleAnimatablePathDeclaration = import("./animation-authoring.js").NleAnimationProperty;
+
+export type NleInspectorPictureInputDeclaration = {
+  readonly name: string;
+  readonly label: string;
+  readonly labelMessage?: string;
+  readonly required?: boolean;
+  readonly defaultFit?: import("../types.js").NlePictureFit;
+  readonly space?: "frame" | "source";
+};
+
 export type NleInspectorComponentPresentation = {
   readonly component: PackageSymbol;
   readonly title: string;
   readonly titleMessage?: string;
+  readonly pictureInputs?: readonly NleInspectorPictureInputDeclaration[];
+  readonly animatablePaths?: readonly NleAnimatablePathDeclaration[];
   readonly project?: (context: NleComponentAuthoringContext, text: NleInspectorText) => NleInspectorFormDraft;
 };
 
@@ -76,6 +186,9 @@ export type NleInspectorOperatorPresentation = {
   readonly processTiming?: false;
   /** Optional auxiliary Bus input ports consumed by this Audio Bus Operator (e.g. sidechain). */
   readonly busInputs?: readonly NleInspectorBusInputDeclaration[];
+  /** Optional typed Picture signal input ports consumed by this Picture Operator. */
+  readonly pictureInputs?: readonly NleInspectorPictureInputDeclaration[];
+  readonly animatablePaths?: readonly NleAnimatablePathDeclaration[];
   readonly processTitle?: (process: NleProcess, text: NleInspectorText) => string;
   readonly project?: (context: NleProcessAuthoringContext, text: NleInspectorText) => NleInspectorOperatorDraft;
 };
@@ -84,6 +197,8 @@ export type NleInspectorTransitionPresentation = {
   readonly operator: PackageSymbol;
   readonly title: string;
   readonly titleMessage?: string;
+  readonly pictureInputs?: readonly NleInspectorPictureInputDeclaration[];
+  readonly animatablePaths?: readonly NleAnimatablePathDeclaration[];
   readonly project?: (context: NleTransitionAuthoringContext, text: NleInspectorText) => Omit<NleInspectorFormDraft, "collections" | "curvePlot" | "colorWheels">;
 };
 
@@ -136,7 +251,7 @@ export type NleInspectorPresentationHost = {
   readonly transitionTitle: (transition: NlePictureTransition, locale?: string) => string;
   readonly transitionScene: (project: NleProject, editing: NleEditingContext, transition: string, locale?: string) => NleTransitionInspectorScene;
   readonly planTransitionEdit: (
-    project: NleProject, editing: NleEditingContext, transition: string, section: string, field: string, value: NleInspectorValue,
+    project: NleProject, editing: NleEditingContext, transition: string, section: string, field: string, value: NleInspectorEditValue,
   ) => NleTransaction;
   readonly trackScene: (project: NleProject, editing: NleEditingContext, track: string, locale?: string) => NleTrackInspectorScene;
   readonly planTrackProcessEdit: (
@@ -148,14 +263,14 @@ export type NleInspectorPresentationHost = {
   ) => NleTransaction;
 };
 
-const controls = new Set(["readout", "text", "multiline", "number", "boolean", "select", "color", "font-stack", "managed-parameter", "media-input", "asset-input", "exact-time", "exact-time-range"]);
+const controls = new Set(["readout", "text", "multiline", "number", "boolean", "select", "color", "font-stack", "managed-parameter", "asset-input", "picture-input", "exact-time", "exact-time-range"]);
 const assetKinds = new Set(["image", "video", "audio", "lut", "font", "lottie", "model-3d", "data"]);
 const curveInputs = new Set(["lightness", "red", "green", "blue", "hue", "saturation"]);
 const formKeys = new Set(["fields", "pairs", "toggleRows", "groups", "collections", "curvePlot", "colorWheels"]);
 const inspectorMessages = {
   "zh-CN": {
     "frame": "定格", "frame.asset": "素材", "frame.sample": "源取样时间",
-    "placement": "画面布局", "width": "宽度", "height": "高度", "scaleX": "缩放 X", "scaleY": "缩放 Y", "rotation": "旋转",
+    "placement": "画面布局", "width": "宽度", "height": "高度", "z": "深度 Z", "parent": "父级变换轨", "parent.none": "无", "scaleX": "缩放 X", "scaleY": "缩放 Y", "rotation": "旋转",
     "rotationX": "X 旋转", "rotationY": "Y 旋转", "perspective": "透视距离", "backfaceVisible": "显示背面", "anchorX": "锚点 X", "anchorY": "锚点 Y",
     "mirrored": "镜像", "fit": "适配方式", "fit.fill": "拉伸填满", "fit.contain": "等比适应",
     "fit.cover": "等比铺满", "contentX": "内容水平对齐", "contentY": "内容垂直对齐", "opacity": "不透明度", "blend": "混合模式",
@@ -165,10 +280,17 @@ const inspectorMessages = {
     "blend.source-atop": "剪贴蒙版 (保留底层透明)", "blend.stencil-alpha": "模板 Alpha", "blend.silhouette-alpha": "轮廓镂空 Alpha",
     "blend.stencil-luma": "模板亮度", "blend.silhouette-luma": "轮廓镂空亮度",
     "crop": "裁剪", "crop.left": "左侧", "crop.top": "上侧", "crop.right": "右侧", "crop.bottom": "下侧", "audioBus.master": "主输出",
+    "motionBlur": "运动模糊", "motionBlur.shutterAngle": "快门角度", "motionBlur.anchor": "快门对齐",
+    "motionBlur.anchor.centered": "居中", "motionBlur.anchor.trailing": "拖尾", "motionBlur.anchor.leading": "前导",
+    "audio": "声音", "audio.gain": "音量", "audio.pan": "声像", "audio.stream": "音轨流", "audio.stream.default": "默认", "audio.stream.track": "音轨",
+    "timing": "时间", "timing.posterize": "抽帧率", "timing.posterize.off": "关闭", "timing.reconstruction": "帧重建", "timing.reconstruction.default": "默认", "timing.reconstruction.frameBlend": "帧混合",
+    "scaleZ": "缩放 Z", "camera": "镜头参数", "camera.targeting": "朝向模式", "camera.targeting.free": "自由朝向", "camera.targeting.lookAt": "目标注视",
+    "camera.targetX": "目标 X", "camera.targetY": "目标 Y", "camera.targetZ": "目标 Z", "camera.roll": "滚转", "camera.fov": "视场角", "camera.near": "近裁面", "camera.far": "远裁面",
+    "rig": "变换节点",
   },
   "zh-TW": {
     "frame": "定格", "frame.asset": "素材", "frame.sample": "來源取樣時間",
-    "placement": "畫面版面", "width": "寬度", "height": "高度", "scaleX": "縮放 X", "scaleY": "縮放 Y", "rotation": "旋轉",
+    "placement": "畫面版面", "width": "寬度", "height": "高度", "z": "深度 Z", "parent": "父級變換軌", "parent.none": "無", "scaleX": "縮放 X", "scaleY": "縮放 Y", "rotation": "旋轉",
     "rotationX": "X 旋轉", "rotationY": "Y 旋轉", "perspective": "透視距離", "backfaceVisible": "顯示背面", "anchorX": "錨點 X", "anchorY": "錨點 Y",
     "mirrored": "鏡像", "fit": "適配方式", "fit.fill": "拉伸填滿", "fit.contain": "等比適應",
     "fit.cover": "等比鋪滿", "contentX": "內容水平對齊", "contentY": "內容垂直對齊", "opacity": "不透明度", "blend": "混合模式",
@@ -178,10 +300,17 @@ const inspectorMessages = {
     "blend.source-atop": "剪裁遮色片 (保留底層透明)", "blend.stencil-alpha": "模板 Alpha", "blend.silhouette-alpha": "輪廓鏤空 Alpha",
     "blend.stencil-luma": "模板亮度", "blend.silhouette-luma": "輪廓鏤空亮度",
     "crop": "裁切", "crop.left": "左側", "crop.top": "上側", "crop.right": "右側", "crop.bottom": "下側", "audioBus.master": "主輸出",
+    "motionBlur": "動態模糊", "motionBlur.shutterAngle": "快門角度", "motionBlur.anchor": "快門對齊",
+    "motionBlur.anchor.centered": "置中", "motionBlur.anchor.trailing": "拖尾", "motionBlur.anchor.leading": "前導",
+    "audio": "聲音", "audio.gain": "音量", "audio.pan": "聲像", "audio.stream": "音訊流", "audio.stream.default": "預設", "audio.stream.track": "音軌",
+    "timing": "時間", "timing.posterize": "抽幀率", "timing.posterize.off": "關閉", "timing.reconstruction": "幀重建", "timing.reconstruction.default": "預設", "timing.reconstruction.frameBlend": "幀混合",
+    "scaleZ": "縮放 Z", "camera": "鏡頭參數", "camera.targeting": "朝向模式", "camera.targeting.free": "自由朝向", "camera.targeting.lookAt": "目標注視",
+    "camera.targetX": "目標 X", "camera.targetY": "目標 Y", "camera.targetZ": "目標 Z", "camera.roll": "滾轉", "camera.fov": "視場角", "camera.near": "近裁面", "camera.far": "遠裁面",
+    "rig": "變換節點",
   },
   en: {
     "frame": "Freeze frame", "frame.asset": "Media", "frame.sample": "Source sample time",
-    "placement": "Placement", "width": "Width", "height": "Height", "scaleX": "Scale X", "scaleY": "Scale Y", "rotation": "Rotation",
+    "placement": "Placement", "width": "Width", "height": "Height", "z": "Depth Z", "parent": "Parent rig", "parent.none": "None", "scaleX": "Scale X", "scaleY": "Scale Y", "rotation": "Rotation",
     "rotationX": "Rotate X", "rotationY": "Rotate Y", "perspective": "Perspective", "backfaceVisible": "Backface visible", "anchorX": "Anchor X", "anchorY": "Anchor Y",
     "mirrored": "Mirror", "fit": "Fit", "fit.fill": "Stretch to fill", "fit.contain": "Fit inside",
     "fit.cover": "Fill and crop", "contentX": "Horizontal content alignment", "contentY": "Vertical content alignment",
@@ -192,10 +321,17 @@ const inspectorMessages = {
     "blend.source-atop": "Source atop (clipping)", "blend.stencil-alpha": "Stencil alpha", "blend.silhouette-alpha": "Silhouette alpha",
     "blend.stencil-luma": "Stencil luma", "blend.silhouette-luma": "Silhouette luma", "crop": "Crop",
     "crop.left": "Left", "crop.top": "Top", "crop.right": "Right", "crop.bottom": "Bottom", "audioBus.master": "Master",
+    "motionBlur": "Motion blur", "motionBlur.shutterAngle": "Shutter angle", "motionBlur.anchor": "Shutter alignment",
+    "motionBlur.anchor.centered": "Centered", "motionBlur.anchor.trailing": "Trailing", "motionBlur.anchor.leading": "Leading",
+    "audio": "Sound", "audio.gain": "Volume", "audio.pan": "Pan", "audio.stream": "Audio stream", "audio.stream.default": "Default", "audio.stream.track": "Track",
+    "timing": "Timing", "timing.posterize": "Posterize rate", "timing.posterize.off": "Off", "timing.reconstruction": "Frame blending", "timing.reconstruction.default": "Default", "timing.reconstruction.frameBlend": "Frame blend",
+    "scaleZ": "Scale Z", "camera": "Camera shot", "camera.targeting": "Targeting", "camera.targeting.free": "Free rotation", "camera.targeting.lookAt": "Look at target",
+    "camera.targetX": "Target X", "camera.targetY": "Target Y", "camera.targetZ": "Target Z", "camera.roll": "Roll", "camera.fov": "Field of view", "camera.near": "Near clip", "camera.far": "Far clip",
+    "rig": "Rig transform",
   },
   ja: {
     "frame": "フリーズフレーム", "frame.asset": "メディア", "frame.sample": "ソースサンプル時間",
-    "placement": "配置", "width": "幅", "height": "高さ", "scaleX": "スケール X", "scaleY": "スケール Y", "rotation": "回転",
+    "placement": "配置", "width": "幅", "height": "高さ", "z": "奥行き Z", "parent": "親リグ", "parent.none": "なし", "scaleX": "スケール X", "scaleY": "スケール Y", "rotation": "回転",
     "rotationX": "X 回転", "rotationY": "Y 回転", "perspective": "遠近感", "backfaceVisible": "背面を表示", "anchorX": "アンカー X", "anchorY": "アンカー Y",
     "mirrored": "反転", "fit": "フィット", "fit.fill": "引き伸ばして埋める", "fit.contain": "比率を維持して収める",
     "fit.cover": "比率を維持して埋める", "contentX": "コンテンツ水平位置", "contentY": "コンテンツ垂直位置",
@@ -206,10 +342,17 @@ const inspectorMessages = {
     "blend.source-atop": "クリッピング (下層透過保持)", "blend.stencil-alpha": "ステンシルアルファ", "blend.silhouette-alpha": "シルエットアルファ",
     "blend.stencil-luma": "ステンシルルミナンス", "blend.silhouette-luma": "シルエットルミナンス", "crop": "クロップ",
     "crop.left": "左", "crop.top": "上", "crop.right": "右", "crop.bottom": "下", "audioBus.master": "マスター",
+    "motionBlur": "モーションブラー", "motionBlur.shutterAngle": "シャッター角度", "motionBlur.anchor": "シャッター基準",
+    "motionBlur.anchor.centered": "中央", "motionBlur.anchor.trailing": "後方", "motionBlur.anchor.leading": "前方",
+    "audio": "サウンド", "audio.gain": "音量", "audio.pan": "パン", "audio.stream": "音声ストリーム", "audio.stream.default": "デフォルト", "audio.stream.track": "トラック",
+    "timing": "タイミング", "timing.posterize": "ポスタライズ", "timing.posterize.off": "オフ", "timing.reconstruction": "フレーム補間", "timing.reconstruction.default": "デフォルト", "timing.reconstruction.frameBlend": "フレームブレンド",
+    "scaleZ": "スケール Z", "camera": "カメラショット", "camera.targeting": "向きモード", "camera.targeting.free": "自由回転", "camera.targeting.lookAt": "ターゲット注視",
+    "camera.targetX": "ターゲット X", "camera.targetY": "ターゲット Y", "camera.targetZ": "ターゲット Z", "camera.roll": "ロール", "camera.fov": "視野角", "camera.near": "ニアクリップ", "camera.far": "ファークリップ",
+    "rig": "リグ変形",
   },
   ko: {
     "frame": "정지 프레임", "frame.asset": "미디어", "frame.sample": "소스 샘플 시간",
-    "placement": "배치", "width": "너비", "height": "높이", "scaleX": "크기 X", "scaleY": "크기 Y", "rotation": "회전",
+    "placement": "배치", "width": "너비", "height": "높이", "z": "깊이 Z", "parent": "상위 리그", "parent.none": "없음", "scaleX": "크기 X", "scaleY": "크기 Y", "rotation": "회전",
     "rotationX": "X 회전", "rotationY": "Y 회전", "perspective": "원근감", "backfaceVisible": "뒷면 표시", "anchorX": "앵커 X", "anchorY": "앵커 Y",
     "mirrored": "좌우 반전", "fit": "맞춤", "fit.fill": "늘려서 채우기", "fit.contain": "비율에 맞게 맞추기",
     "fit.cover": "채우고 자르기", "contentX": "콘텐츠 수평 정렬", "contentY": "콘텐츠 수직 정렬",
@@ -220,10 +363,17 @@ const inspectorMessages = {
     "blend.source-atop": "클리핑 (하단 투명도 유지)", "blend.stencil-alpha": "스텐실 알파", "blend.silhouette-alpha": "실루엣 알파",
     "blend.stencil-luma": "스텐실 루마", "blend.silhouette-luma": "실루엣 루마", "crop": "자르기",
     "crop.left": "왼쪽", "crop.top": "위쪽", "crop.right": "오른쪽", "crop.bottom": "아래쪽", "audioBus.master": "마스터",
+    "motionBlur": "모션 블러", "motionBlur.shutterAngle": "셔터 각도", "motionBlur.anchor": "셔터 기준",
+    "motionBlur.anchor.centered": "중앙", "motionBlur.anchor.trailing": "뒤쪽", "motionBlur.anchor.leading": "앞쪽",
+    "audio": "사운드", "audio.gain": "볼륨", "audio.pan": "팬", "audio.stream": "오디오 스트림", "audio.stream.default": "기본값", "audio.stream.track": "트랙",
+    "timing": "타이밍", "timing.posterize": "포스터라이즈", "timing.posterize.off": "끄기", "timing.reconstruction": "프레임 보간", "timing.reconstruction.default": "기본값", "timing.reconstruction.frameBlend": "프레임 블렌드",
+    "scaleZ": "크기 Z", "camera": "카메라 샷", "camera.targeting": "조준 모드", "camera.targeting.free": "자유 회전", "camera.targeting.lookAt": "대상 주시",
+    "camera.targetX": "대상 X", "camera.targetY": "대상 Y", "camera.targetZ": "대상 Z", "camera.roll": "롤", "camera.fov": "시야각", "camera.near": "근거리 클립", "camera.far": "원거리 클립",
+    "rig": "리그 변환",
   },
   es: {
     "frame": "Congelar fotograma", "frame.asset": "Medios", "frame.sample": "Tiempo de muestra",
-    "placement": "Posición", "width": "Ancho", "height": "Alto", "scaleX": "Escala X", "scaleY": "Escala Y", "rotation": "Rotación",
+    "placement": "Posición", "width": "Ancho", "height": "Alto", "z": "Profundidad Z", "parent": "Rig padre", "parent.none": "Ninguno", "scaleX": "Escala X", "scaleY": "Escala Y", "rotation": "Rotación",
     "rotationX": "Rotar X", "rotationY": "Rotar Y", "perspective": "Perspectiva", "backfaceVisible": "Cara posterior visible", "anchorX": "Ancla X", "anchorY": "Ancla Y",
     "mirrored": "Reflejar", "fit": "Ajuste", "fit.fill": "Estirar para rellenar", "fit.contain": "Ajustar dentro",
     "fit.cover": "Rellenar y recortar", "contentX": "Alineación horizontal", "contentY": "Alineación vertical",
@@ -234,10 +384,17 @@ const inspectorMessages = {
     "blend.source-atop": "Recorte (conservar transparencia)", "blend.stencil-alpha": "Esténcil alfa", "blend.silhouette-alpha": "Silueta alfa",
     "blend.stencil-luma": "Esténcil luma", "blend.silhouette-luma": "Silueta luma", "crop": "Recorte",
     "crop.left": "Izquierda", "crop.top": "Arriba", "crop.right": "Derecha", "crop.bottom": "Abajo", "audioBus.master": "Master",
+    "motionBlur": "Desenfoque de movimiento", "motionBlur.shutterAngle": "Ángulo de obturación", "motionBlur.anchor": "Alineación del obturador",
+    "motionBlur.anchor.centered": "Centrado", "motionBlur.anchor.trailing": "Estela", "motionBlur.anchor.leading": "Adelanto",
+    "audio": "Sonido", "audio.gain": "Volumen", "audio.pan": "Balance", "audio.stream": "Pista de audio", "audio.stream.default": "Predeterminado", "audio.stream.track": "Pista",
+    "timing": "Tiempo", "timing.posterize": "Posterizar", "timing.posterize.off": "Desactivado", "timing.reconstruction": "Mezcla de fotogramas", "timing.reconstruction.default": "Predeterminado", "timing.reconstruction.frameBlend": "Mezcla de fotogramas",
+    "scaleZ": "Escala Z", "camera": "Toma de cámara", "camera.targeting": "Enfoque", "camera.targeting.free": "Rotación libre", "camera.targeting.lookAt": "Mirar al objetivo",
+    "camera.targetX": "Objetivo X", "camera.targetY": "Objetivo Y", "camera.targetZ": "Objetivo Z", "camera.roll": "Alabeo", "camera.fov": "Campo de visión", "camera.near": "Plano cercano", "camera.far": "Plano lejano",
+    "rig": "Transformación de rig",
   },
   fr: {
     "frame": "Arrêt sur image", "frame.asset": "Média", "frame.sample": "Temps d’échantillonnage",
-    "placement": "Placement", "width": "Largeur", "height": "Hauteur", "scaleX": "Échelle X", "scaleY": "Échelle Y", "rotation": "Rotation",
+    "placement": "Placement", "width": "Largeur", "height": "Hauteur", "z": "Profondeur Z", "parent": "Rig parent", "parent.none": "Aucun", "scaleX": "Échelle X", "scaleY": "Échelle Y", "rotation": "Rotation",
     "rotationX": "Rotation X", "rotationY": "Rotation Y", "perspective": "Perspective", "backfaceVisible": "Face arrière visible", "anchorX": "Ancrage X", "anchorY": "Ancrage Y",
     "mirrored": "Miroir", "fit": "Ajustement", "fit.fill": "Étirer pour remplir", "fit.contain": "Adapter à l’intérieur",
     "fit.cover": "Remplir et recadrer", "contentX": "Alignement horizontal", "contentY": "Alignement vertical",
@@ -248,10 +405,17 @@ const inspectorMessages = {
     "blend.source-atop": "Masque d’écrêtage", "blend.stencil-alpha": "Pochoir alpha", "blend.silhouette-alpha": "Silhouette alpha",
     "blend.stencil-luma": "Pochoir luma", "blend.silhouette-luma": "Silhouette luma", "crop": "Recadrage",
     "crop.left": "Gauche", "crop.top": "Haut", "crop.right": "Droite", "crop.bottom": "Bas", "audioBus.master": "Master",
+    "motionBlur": "Flou de mouvement", "motionBlur.shutterAngle": "Angle d’obturateur", "motionBlur.anchor": "Alignement d’obturateur",
+    "motionBlur.anchor.centered": "Centré", "motionBlur.anchor.trailing": "Traînée", "motionBlur.anchor.leading": "Avant",
+    "audio": "Son", "audio.gain": "Volume", "audio.pan": "Panoramique", "audio.stream": "Flux audio", "audio.stream.default": "Par défaut", "audio.stream.track": "Piste",
+    "timing": "Temps", "timing.posterize": "Postériser", "timing.posterize.off": "Désactivé", "timing.reconstruction": "Fusion d’images", "timing.reconstruction.default": "Par défaut", "timing.reconstruction.frameBlend": "Fusion d’images",
+    "scaleZ": "Échelle Z", "camera": "Plan caméra", "camera.targeting": "Ciblage", "camera.targeting.free": "Rotation libre", "camera.targeting.lookAt": "Viser la cible",
+    "camera.targetX": "Cible X", "camera.targetY": "Cible Y", "camera.targetZ": "Cible Z", "camera.roll": "Roulis", "camera.fov": "Champ de vision", "camera.near": "Plan proche", "camera.far": "Plan lointain",
+    "rig": "Transformation du rig",
   },
   de: {
     "frame": "Standbild", "frame.asset": "Medien", "frame.sample": "Quell-Abtastzeit",
-    "placement": "Platzierung", "width": "Breite", "height": "Höhe", "scaleX": "Skalierung X", "scaleY": "Skalierung Y", "rotation": "Drehung",
+    "placement": "Platzierung", "width": "Breite", "height": "Höhe", "z": "Tiefe Z", "parent": "Übergeordnetes Rig", "parent.none": "Keines", "scaleX": "Skalierung X", "scaleY": "Skalierung Y", "rotation": "Drehung",
     "rotationX": "X-Drehung", "rotationY": "Y-Drehung", "perspective": "Perspektive", "backfaceVisible": "Rückseite sichtbar", "anchorX": "Anker X", "anchorY": "Anker Y",
     "mirrored": "Spiegeln", "fit": "Anpassung", "fit.fill": "Strecken", "fit.contain": "Einpassen",
     "fit.cover": "Ausfüllen & beschneiden", "contentX": "Horizontale Ausrichtung", "contentY": "Vertikale Ausrichtung",
@@ -262,10 +426,17 @@ const inspectorMessages = {
     "blend.source-atop": "Schnittmaske", "blend.stencil-alpha": "Schablone Alpha", "blend.silhouette-alpha": "Silhouette Alpha",
     "blend.stencil-luma": "Schablone Luminanz", "blend.silhouette-luma": "Silhouette Luminanz", "crop": "Zuschnitt",
     "crop.left": "Links", "crop.top": "Oben", "crop.right": "Rechts", "crop.bottom": "Unten", "audioBus.master": "Master",
+    "motionBlur": "Bewegungsunschärfe", "motionBlur.shutterAngle": "Verschlusswinkel", "motionBlur.anchor": "Verschlussausrichtung",
+    "motionBlur.anchor.centered": "Zentriert", "motionBlur.anchor.trailing": "Nachlauf", "motionBlur.anchor.leading": "Vorlauf",
+    "audio": "Ton", "audio.gain": "Lautstärke", "audio.pan": "Panorama", "audio.stream": "Audiostream", "audio.stream.default": "Standard", "audio.stream.track": "Spur",
+    "timing": "Timing", "timing.posterize": "Posterisieren", "timing.posterize.off": "Aus", "timing.reconstruction": "Frame-Blending", "timing.reconstruction.default": "Standard", "timing.reconstruction.frameBlend": "Frame-Blending",
+    "scaleZ": "Skalierung Z", "camera": "Kamera-Shot", "camera.targeting": "Ausrichtung", "camera.targeting.free": "Freie Drehung", "camera.targeting.lookAt": "Ziel verfolgen",
+    "camera.targetX": "Ziel X", "camera.targetY": "Ziel Y", "camera.targetZ": "Ziel Z", "camera.roll": "Rollen", "camera.fov": "Sichtfeld", "camera.near": "Nah-Clip", "camera.far": "Fern-Clip",
+    "rig": "Rig-Transformation",
   },
   pt: {
     "frame": "Congelar quadro", "frame.asset": "Mídia", "frame.sample": "Tempo de amostra",
-    "placement": "Posicionamento", "width": "Largura", "height": "Altura", "scaleX": "Escala X", "scaleY": "Escala Y", "rotation": "Rotação",
+    "placement": "Posicionamento", "width": "Largura", "height": "Altura", "z": "Profundidade Z", "parent": "Rig pai", "parent.none": "Nenhum", "scaleX": "Escala X", "scaleY": "Escala Y", "rotation": "Rotação",
     "rotationX": "Rotação X", "rotationY": "Rotação Y", "perspective": "Perspectiva", "backfaceVisible": "Verso visível", "anchorX": "Âncora X", "anchorY": "Âncora Y",
     "mirrored": "Espelhar", "fit": "Ajuste", "fit.fill": "Esticar para preencher", "fit.contain": "Ajustar dentro",
     "fit.cover": "Preencher e cortar", "contentX": "Alinhamento horizontal", "contentY": "Alinhamento vertical",
@@ -276,6 +447,13 @@ const inspectorMessages = {
     "blend.source-atop": "Máscara de corte", "blend.stencil-alpha": "Estêncil alfa", "blend.silhouette-alpha": "Silhueta alfa",
     "blend.stencil-luma": "Estêncil luma", "blend.silhouette-luma": "Silhueta luma", "crop": "Corte",
     "crop.left": "Esquerda", "crop.top": "Superior", "crop.right": "Direita", "crop.bottom": "Inferior", "audioBus.master": "Master",
+    "motionBlur": "Desfoque de movimento", "motionBlur.shutterAngle": "Ângulo do obturador", "motionBlur.anchor": "Alinhamento do obturador",
+    "motionBlur.anchor.centered": "Centralizado", "motionBlur.anchor.trailing": "Rastro", "motionBlur.anchor.leading": "Adiantado",
+    "audio": "Som", "audio.gain": "Volume", "audio.pan": "Balanço", "audio.stream": "Faixa de áudio", "audio.stream.default": "Padrão", "audio.stream.track": "Faixa",
+    "timing": "Tempo", "timing.posterize": "Posterizar", "timing.posterize.off": "Desativado", "timing.reconstruction": "Mesclagem de quadros", "timing.reconstruction.default": "Padrão", "timing.reconstruction.frameBlend": "Mesclagem de quadros",
+    "scaleZ": "Escala Z", "camera": "Plano de câmera", "camera.targeting": "Alvo", "camera.targeting.free": "Rotação livre", "camera.targeting.lookAt": "Mirar alvo",
+    "camera.targetX": "Alvo X", "camera.targetY": "Alvo Y", "camera.targetZ": "Alvo Z", "camera.roll": "Inclinação", "camera.fov": "Campo de visão", "camera.near": "Plano próximo", "camera.far": "Plano distante",
+    "rig": "Transformação do rig",
   },
 } as const;
 type InspectorMessage = keyof typeof inspectorMessages["zh-CN"];
@@ -287,6 +465,22 @@ function inspectorText(locale: string | undefined): (key: InspectorMessage) => s
   const matched = negotiateLocale(locale, inspectorMessageLocales, "zh-CN") as keyof typeof inspectorMessages | undefined;
   const dictionary = inspectorMessages[matched ?? "zh-CN"];
   return key => dictionary[key];
+}
+
+const minAudioGainDb = -60;
+const maxAudioGainDb = 12;
+
+function audioLinearToDb(gain: number): number {
+  if (!Number.isFinite(gain) || gain <= 0) return minAudioGainDb;
+  const db = 20 * Math.log10(gain);
+  if (db <= minAudioGainDb) return minAudioGainDb;
+  return Math.min(maxAudioGainDb, Math.round(db * 10) / 10);
+}
+
+function audioDbToLinear(db: number): number {
+  if (!Number.isFinite(db) || db <= minAudioGainDb) return 0;
+  if (Math.abs(db) < 1e-6) return 1;
+  return Number((10 ** (db / 20)).toFixed(6));
 }
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -390,15 +584,11 @@ function assertField(value: NleInspectorFieldDraft, label: string): void {
   assert(controls.has(value.control), `${label}.control is invalid.`);
   if (value.control === "managed-parameter") {
     const group = value.parameterGroup;
-    assert(group !== undefined && group !== null && typeof group.id === "string" && Array.isArray(group.keys)
+    assert(group !== undefined && group !== null && typeof group.id === "string" && group.id.length > 0
+      && Array.isArray(group.keys) && group.keys.length > 0 && group.keys.every(key => typeof key === "string" && key.length > 0)
       && value.value === "" && value.operation === undefined && value.fontOperation === undefined && value.textOperation === undefined,
-    `${label} requires a component parameter group.`);
+    `${label} requires a parameter group.`);
   } else assert(value.parameterGroup === undefined, `${label}.parameterGroup requires a managed-parameter control.`);
-  if (value.control === "media-input") {
-    assert(typeof value.mediaSlot === "string" && value.mediaSlot.length > 0 && value.value === ""
-      && value.operation === undefined && value.fontOperation === undefined && value.textOperation === undefined,
-    `${label} requires a declared media slot.`);
-  } else assert(value.mediaSlot === undefined, `${label}.mediaSlot requires a media-input control.`);
   if (value.control === "asset-input") {
     assert(typeof value.assetSlot === "string" && /^[A-Za-z][A-Za-z0-9_.:#-]{0,191}$/u.test(value.assetSlot)
       && typeof value.value === "string"
@@ -412,6 +602,16 @@ function assertField(value: NleInspectorFieldDraft, label: string): void {
   } else {
     assert(value.assetSlot === undefined, `${label}.assetSlot requires an asset-input control.`);
     assert(value.assetKinds === undefined, `${label}.assetKinds requires an asset-input control.`);
+  }
+  if (value.control === "picture-input") {
+    assert(typeof value.picturePort === "string" && /^[A-Za-z][A-Za-z0-9_.:#-]{0,191}$/u.test(value.picturePort)
+      && value.picturePort !== "signal"
+      && typeof value.value === "string"
+      && value.operation === undefined && value.fontOperation === undefined && value.textOperation === undefined
+      && value.timeOperation === undefined && value.timeRangeOperation === undefined,
+    `${label} requires a declared picturePort without parameter operations.`);
+  } else {
+    assert(value.picturePort === undefined, `${label}.picturePort requires a picture-input control.`);
   }
   if (value.control === "font-stack") assertFontStack(value.value);
   else if (value.control === "exact-time") assertTime(value.value, label, value.positiveTime);
@@ -644,6 +844,43 @@ function assertForm(value: NleInspectorFormDraft, label: string): void {
   }
 }
 
+const animatableValueTypes = new Set(["number", "boolean", "string", "color", "vec2", "vec3", "path"]);
+const pictureFitValues = new Set(["fill", "contain", "cover"]);
+function assertPictureInputDeclarations(
+  inputs: unknown,
+  key: string,
+  forbiddenPorts: readonly string[] = [],
+): void {
+  if (inputs === undefined) return;
+  const forbidden = new Set(["signal", ...forbiddenPorts]);
+  assert(
+    Array.isArray(inputs) && inputs.every((input) => {
+      if (input === null || typeof input !== "object") return false;
+      const decl = input as Partial<NleInspectorPictureInputDeclaration>;
+      return typeof decl.name === "string" && /^[A-Za-z][A-Za-z0-9_.:#-]{0,191}$/u.test(decl.name)
+        && !forbidden.has(decl.name)
+        && typeof decl.label === "string" && decl.label.trim().length > 0
+        && (decl.labelMessage === undefined || (typeof decl.labelMessage === "string" && decl.labelMessage.trim().length > 0))
+        && (decl.required === undefined || typeof decl.required === "boolean")
+        && (decl.defaultFit === undefined || pictureFitValues.has(decl.defaultFit))
+        && (decl.space === undefined || decl.space === "frame" || decl.space === "source");
+    }),
+    `NLE Inspector ${key} has invalid pictureInputs presentation.`,
+  );
+}
+function assertAnimatablePaths(paths: unknown, key: string): void {
+  if (paths === undefined) return;
+  assert(
+    Array.isArray(paths) && paths.every(item =>
+      item !== null && typeof item === "object"
+      && typeof (item as { path?: unknown }).path === "string"
+      && ((item as { path: string }).path.trim().length > 0)
+      && typeof (item as { type?: unknown }).type === "string"
+      && animatableValueTypes.has((item as { type: string }).type)),
+    `NLE Inspector ${key} has invalid animatablePaths presentation.`,
+  );
+}
+
 function assertContribution(value: NleInspectorPresentationContribution): void {
   assert(value !== null && typeof value === "object", "NLE Inspector contribution must be an object.");
   for (const key of Object.keys(value)) {
@@ -665,6 +902,8 @@ function assertContribution(value: NleInspectorPresentationContribution): void {
     keys.add(key);
     assert(typeof entry.title === "string" && entry.title.trim().length > 0,
       `NLE Inspector ${key} title must be nonempty text.`);
+    assertPictureInputDeclarations(entry.pictureInputs, key);
+    assertAnimatablePaths(entry.animatablePaths, key);
     assert(entry.project === undefined || typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
   }
   for (const entry of value.operators) {
@@ -680,6 +919,8 @@ function assertContribution(value: NleInspectorPresentationContribution): void {
       && typeof input.label === "string" && input.label.trim().length > 0
       && (input.labelMessage === undefined || (typeof input.labelMessage === "string" && input.labelMessage.trim().length > 0)))),
     `NLE Inspector ${key} has invalid busInputs presentation.`);
+    assertPictureInputDeclarations(entry.pictureInputs, key);
+    assertAnimatablePaths(entry.animatablePaths, key);
     assert(entry.processTitle === undefined || typeof entry.processTitle === "function", `NLE Inspector ${key} Process title is not callable.`);
     assert(entry.project === undefined || typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
   }
@@ -689,6 +930,8 @@ function assertContribution(value: NleInspectorPresentationContribution): void {
     keys.add(key);
     assert(typeof entry.title === "string" && entry.title.trim().length > 0,
       `NLE Inspector ${key} title must be nonempty text.`);
+    assertPictureInputDeclarations(entry.pictureInputs, key, ["outgoing", "incoming"]);
+    assertAnimatablePaths(entry.animatablePaths, key);
     assert(entry.project === undefined || typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
   }
 
@@ -717,21 +960,372 @@ function frames(value: NleItem["start"], project: NleProject): number {
     * project.editRate.numerator / project.editRate.denominator;
 }
 
+function isLockedTrack(composition: NleComposition, editing: NleEditingContext, trackId: string): boolean {
+  return resolveEffectiveLockedTracks(composition, editing.lockedTracks).effective.has(trackId);
+}
+
 type LocatedInspectorItem =
-  | { readonly medium: "picture"; readonly composition: NleComposition; readonly track: NlePictureTrack; readonly item: NlePictureItem }
+  | { readonly medium: "picture"; readonly composition: NleComposition; readonly track: NlePictureTrack; readonly item: NlePictureItem; readonly hostSignalId?: string }
+  | { readonly medium: "camera"; readonly composition: NleComposition; readonly space: NlePictureSpace; readonly track: NlePictureCameraTrack; readonly item: NlePictureCameraItem }
+  | { readonly medium: "rig"; readonly composition: NleComposition; readonly track: NlePictureRigTrack; readonly item: NlePictureRigItem }
   | { readonly medium: "audio"; readonly composition: NleComposition; readonly track: NleAudioTrack; readonly item: NleAudioItem };
 
 function locatedItem(project: NleProject, editing: NleEditingContext, id: string): LocatedInspectorItem {
   const composition = findNleComposition(project, editing.activeComposition);
-  for (const track of composition.picture.tracks) {
+  for (const track of flattenNlePictureTracks(composition.picture.tracks)) {
     const item = track.items.find((candidate) => candidate.id === id);
     if (item !== undefined) return { medium: "picture", composition, track, item };
+  }
+  for (const space of flattenNlePictureSpaces(composition.picture.tracks)) {
+    if (space.camera === undefined) continue;
+    const item = space.camera.items.find((candidate) => candidate.id === id);
+    if (item !== undefined) return { medium: "camera", composition, space, track: space.camera, item };
+  }
+  for (const signal of composition.picture.signals ?? []) {
+    const item = signal.items.find((candidate) => candidate.id === id);
+    if (item !== undefined) {
+      return {
+        medium: "picture",
+        composition,
+        track: { kind: "picture", id: signal.id, ...(signal.name === undefined ? {} : { name: signal.name }), enabled: signal.enabled, items: signal.items },
+        item,
+        hostSignalId: signal.id,
+      };
+    }
+  }
+  for (const rig of composition.picture.rigs ?? []) {
+    const item = rig.items.find((candidate) => candidate.id === id);
+    if (item !== undefined) return { medium: "rig", composition, track: rig, item };
   }
   for (const track of composition.audio.tracks) {
     const item = track.items.find((candidate) => candidate.id === id);
     if (item !== undefined) return { medium: "audio", composition, track, item };
   }
   throw new Error(`NLE Inspector Item ${id} is not in active Composition ${composition.id}.`);
+}
+
+function isRigParentAcyclic(
+  rigs: readonly NlePictureRigTrack[],
+  childRigId: string,
+  candidateParentId: string,
+): boolean {
+  if (candidateParentId === childRigId) return false;
+  const parents = new Map<string, Set<string>>();
+  for (const rig of rigs) {
+    const set = new Set<string>();
+    for (const item of rig.items) {
+      if (item.transform.parent !== undefined) set.add(item.transform.parent);
+    }
+    parents.set(rig.id, set);
+  }
+  const visited = new Set<string>();
+  const stack = [candidateParentId];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current === childRigId) return false;
+    if (visited.has(current)) continue;
+    visited.add(current);
+    for (const next of parents.get(current) ?? []) stack.push(next);
+  }
+  return true;
+}
+
+function isTrackInsideSpace(layers: readonly NlePictureLayer[], trackId: string, inSpace = false): boolean {
+  for (const layer of layers) {
+    if (isNlePictureStack(layer)) {
+      if (isTrackInsideSpace(layer.tracks, trackId, inSpace)) return true;
+    } else if (isNlePictureSpace(layer)) {
+      if (isTrackInsideSpace(layer.tracks, trackId, true)) return true;
+    } else if (layer.id === trackId) {
+      return inSpace;
+    }
+  }
+  return false;
+}
+
+function exactSeconds(value: ExactTemporalValue): number {
+  const exact = exactTemporalRational(value);
+  return Number(exact.numerator) / Number(exact.denominator);
+}
+
+function compositionValues(composition: NleComposition): { readonly values?: readonly NleValueChannel[] } {
+  return composition.values !== undefined && composition.values.length > 0
+    ? { values: structuredClone(composition.values) }
+    : {};
+}
+
+type DriverClock = {
+  readonly clock: "item" | "comp";
+  readonly startSeconds?: number;
+  readonly durationSeconds?: number;
+};
+
+type BuiltinFieldAnimationSpec = {
+  readonly scalar: string;
+  readonly compound?: { readonly property: string; readonly index: 0 | 1 | 2; readonly requiresVec3?: true };
+  readonly display?: NleInspectorFieldDisplayTransform;
+};
+
+function isVec3Track(track: NleAnimatedTrack, composition: NleComposition): boolean {
+  if (track.type === "vec3") return true;
+  if ("keyframes" in track) {
+    const sample = track.keyframes[0]?.value;
+    return Array.isArray(sample) && sample.length === 3;
+  }
+  if ("ref" in track) {
+    if (track.component !== undefined) return false;
+    const channel = composition.values?.find(candidate => candidate.id === track.ref);
+    return channel !== undefined && isVec3Track(channel.track, composition);
+  }
+  return false;
+}
+
+function buildFieldDriver(
+  project: NleProject,
+  composition: NleComposition,
+  target: NleInspectorAnimateTarget | undefined,
+  property: string,
+  track: NleAnimatedTrack,
+  clock: DriverClock,
+  options?: {
+    readonly compound?: { readonly index: 0 | 1 | 2 };
+    readonly display?: NleInspectorFieldDisplayTransform;
+  },
+): NleInspectorFieldDriver {
+  let kind: NleInspectorFieldDriver["kind"];
+  let valName: string | undefined;
+  let spaceName: string | undefined;
+  let targetLabel: string | undefined;
+  if ("ref" in track) {
+    kind = "val";
+    const channel = composition.values?.find(candidate => candidate.id === track.ref);
+    valName = channel?.name?.trim() || track.ref;
+  } else if ("projectSpace" in track) {
+    kind = "project-space";
+    const space = findNlePictureSpace(composition.picture.tracks, track.projectSpace);
+    spaceName = space?.name?.trim() || track.projectSpace;
+    if (track.projectTarget !== undefined) {
+      const found = indexNleComposition(composition).item(track.projectTarget);
+      targetLabel = found !== undefined ? (found.item.name?.trim() || resolveNleItemTitle(project, found.item)) : track.projectTarget;
+    } else if (track.projectRig !== undefined) {
+      const rig = composition.picture.rigs?.find(candidate => candidate.id === track.projectRig);
+      targetLabel = rig?.name?.trim() || track.projectRig;
+    }
+  } else {
+    kind = "keyframes";
+  }
+  return {
+    kind,
+    ...(target === undefined ? {} : { target }),
+    property,
+    ...(options?.compound === undefined ? {} : { compound: options.compound }),
+    ...(options?.display === undefined || options.display === "identity" ? {} : { display: options.display }),
+    clock: clock.clock,
+    ...(clock.startSeconds === undefined ? {} : { startSeconds: clock.startSeconds }),
+    ...(clock.durationSeconds === undefined ? {} : { durationSeconds: clock.durationSeconds }),
+    track: structuredClone(track),
+    ...(valName === undefined ? {} : { valName }),
+    ...(spaceName === undefined ? {} : { spaceName }),
+    ...(targetLabel === undefined ? {} : { targetLabel }),
+  };
+}
+
+function resolveBuiltinFieldDriver(
+  project: NleProject,
+  composition: NleComposition,
+  animations: Readonly<Record<string, NleAnimatedTrack | undefined>> | undefined,
+  spec: BuiltinFieldAnimationSpec | undefined,
+  target: NleInspectorAnimateTarget | undefined,
+  clock: DriverClock,
+): NleInspectorFieldDriver | undefined {
+  if (animations === undefined || spec === undefined) return undefined;
+  const direct = animations[spec.scalar];
+  if (direct !== undefined) {
+    return buildFieldDriver(project, composition, target, spec.scalar, direct, clock, {
+      ...(spec.display === undefined ? {} : { display: spec.display }),
+    });
+  }
+  if (spec.compound !== undefined) {
+    const compoundTrack = animations[spec.compound.property];
+    if (compoundTrack !== undefined && (!spec.compound.requiresVec3 || isVec3Track(compoundTrack, composition))) {
+      return buildFieldDriver(project, composition, target, spec.compound.property, compoundTrack, clock, {
+        compound: { index: spec.compound.index },
+        ...(spec.display === undefined ? {} : { display: spec.display }),
+      });
+    }
+  }
+  return undefined;
+}
+
+function collectBuiltinDrivers(
+  project: NleProject,
+  composition: NleComposition,
+  animations: Readonly<Record<string, NleAnimatedTrack | undefined>> | undefined,
+  specs: Readonly<Record<string, BuiltinFieldAnimationSpec>>,
+  target: NleInspectorAnimateTarget | undefined,
+  clock: DriverClock,
+): Record<string, NleInspectorFieldDriver> {
+  const result: Record<string, NleInspectorFieldDriver> = {};
+  if (animations === undefined) return result;
+  for (const [key, spec] of Object.entries(specs)) {
+    const driver = resolveBuiltinFieldDriver(project, composition, animations, spec, target, clock);
+    if (driver !== undefined) result[key] = driver;
+  }
+  return result;
+}
+
+const pictureFrameDriverSpecs: Readonly<Record<string, BuiltinFieldAnimationSpec>> = {
+  width: { scalar: "width", compound: { property: "size", index: 0 } },
+  height: { scalar: "height", compound: { property: "size", index: 1 } },
+  contentX: { scalar: "contentX", compound: { property: "content", index: 0 } },
+  contentY: { scalar: "contentY", compound: { property: "content", index: 1 } },
+  cropLeft: { scalar: "cropLeft", display: "percent" },
+  cropTop: { scalar: "cropTop", display: "percent" },
+  cropRight: { scalar: "cropRight", display: "percent" },
+  cropBottom: { scalar: "cropBottom", display: "percent" },
+};
+
+const pictureTransformDriverSpecs: Readonly<Record<string, BuiltinFieldAnimationSpec>> = {
+  x: { scalar: "x", compound: { property: "position", index: 0 } },
+  y: { scalar: "y", compound: { property: "position", index: 1 } },
+  z: { scalar: "z", compound: { property: "position", index: 2, requiresVec3: true } },
+  scaleX: { scalar: "scaleX", compound: { property: "scale", index: 0 }, display: "percent" },
+  scaleY: { scalar: "scaleY", compound: { property: "scale", index: 1 }, display: "percent" },
+  anchorX: { scalar: "anchorX", compound: { property: "anchor", index: 0 }, display: "percent" },
+  anchorY: { scalar: "anchorY", compound: { property: "anchor", index: 1 }, display: "percent" },
+  rotationX: { scalar: "rotationX" },
+  rotationY: { scalar: "rotationY" },
+  rotationZ: { scalar: "rotationZ" },
+  perspective: { scalar: "perspective" },
+  opacity: { scalar: "opacity", display: "percent" },
+};
+
+const adjustDriverSpecs: Readonly<Record<string, BuiltinFieldAnimationSpec>> = {
+  opacity: { scalar: "opacity", display: "percent" },
+};
+
+const audioScalarDriverSpecs: Readonly<Record<string, BuiltinFieldAnimationSpec>> = {
+  gain: { scalar: "gain", display: "audio-db" },
+  pan: { scalar: "pan", display: "audio-pan" },
+};
+
+const cameraDriverSpecs: Readonly<Record<string, BuiltinFieldAnimationSpec>> = {
+  x: { scalar: "x", compound: { property: "position", index: 0 } },
+  y: { scalar: "y", compound: { property: "position", index: 1 } },
+  z: { scalar: "z", compound: { property: "position", index: 2, requiresVec3: true } },
+  targetX: { scalar: "targetX", compound: { property: "target", index: 0 } },
+  targetY: { scalar: "targetY", compound: { property: "target", index: 1 } },
+  targetZ: { scalar: "targetZ", compound: { property: "target", index: 2, requiresVec3: true } },
+  roll: { scalar: "roll" },
+  rotationX: { scalar: "rotationX" },
+  rotationY: { scalar: "rotationY" },
+  rotationZ: { scalar: "rotationZ" },
+  fov: { scalar: "fov" },
+};
+
+const rigDriverSpecs: Readonly<Record<string, BuiltinFieldAnimationSpec>> = {
+  x: { scalar: "x", compound: { property: "position", index: 0 } },
+  y: { scalar: "y", compound: { property: "position", index: 1 } },
+  z: { scalar: "z", compound: { property: "position", index: 2, requiresVec3: true } },
+  scaleX: { scalar: "scaleX", compound: { property: "scale", index: 0 }, display: "percent" },
+  scaleY: { scalar: "scaleY", compound: { property: "scale", index: 1 }, display: "percent" },
+  scaleZ: { scalar: "scaleZ", compound: { property: "scale", index: 2, requiresVec3: true }, display: "percent" },
+  rotationX: { scalar: "rotationX" },
+  rotationY: { scalar: "rotationY" },
+  rotationZ: { scalar: "rotationZ" },
+};
+
+const stackDriverSpecs: Readonly<Record<string, BuiltinFieldAnimationSpec>> = {
+  ...rigDriverSpecs,
+  perspective: { scalar: "perspective" },
+  opacity: { scalar: "opacity", display: "percent" },
+};
+
+const spaceDriverSpecs: Readonly<Record<string, BuiltinFieldAnimationSpec>> = {
+  opacity: { scalar: "opacity", display: "percent" },
+};
+
+function itemClock(item: { readonly start: ExactTemporalValue; readonly duration: ExactTemporalValue }): DriverClock {
+  return { clock: "item", startSeconds: exactSeconds(item.start), durationSeconds: exactSeconds(item.duration) };
+}
+
+function itemProcessClock(
+  item: { readonly start: ExactTemporalValue; readonly duration: ExactTemporalValue },
+  process: { readonly activeRange?: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue } },
+): DriverClock {
+  if (process.activeRange === undefined) return itemClock(item);
+  const startSeconds = exactSeconds(item.start) + exactSeconds(process.activeRange.start);
+  const durationSeconds = exactSeconds(subtractExactTemporalValues(process.activeRange.end, process.activeRange.start));
+  return { clock: "item", startSeconds, durationSeconds };
+}
+
+function compClock(
+  project: NleProject,
+  composition: NleComposition,
+  process?: { readonly activeRange?: { readonly start: ExactTemporalValue; readonly end: ExactTemporalValue } },
+): DriverClock {
+  if (process?.activeRange !== undefined) {
+    return {
+      clock: "item",
+      startSeconds: exactSeconds(process.activeRange.start),
+      durationSeconds: exactSeconds(subtractExactTemporalValues(process.activeRange.end, process.activeRange.start)),
+    };
+  }
+  return {
+    clock: "comp",
+    startSeconds: 0,
+    durationSeconds: exactSeconds(compositionScopeDuration(project, composition)),
+  };
+}
+
+function withBuiltinDriver(field: NleInspectorField, driver: NleInspectorFieldDriver | undefined): NleInspectorField {
+  if (driver === undefined) return field;
+  const { editable: _editable, ...rest } = field;
+  return { ...rest, driver };
+}
+
+function projectMaskDrivers(
+  project: NleProject,
+  composition: NleComposition,
+  mask: NleEffectMask,
+  target: NleInspectorAnimateTarget | undefined,
+  clock: DriverClock,
+): Readonly<Record<string, NleInspectorFieldDriver>> | undefined {
+  const animations = mask.animations;
+  if (animations === undefined) return undefined;
+  const drivers: Record<string, NleInspectorFieldDriver> = {};
+  if (animations.feather !== undefined) {
+    drivers.feather = buildFieldDriver(project, composition, target, "feather", animations.feather, clock);
+  }
+  if (mask.kind === "path" && animations.expansion !== undefined) {
+    drivers.expansion = buildFieldDriver(project, composition, target, "expansion", animations.expansion, clock);
+  }
+  if (animations.opacity !== undefined) {
+    drivers.opacity = buildFieldDriver(project, composition, target, "opacity", animations.opacity, clock, { display: "percent" });
+  }
+  if (mask.kind === "path") {
+    for (const entry of mask.paths) {
+      const opacityKey = `paths.${entry.id}.opacity`;
+      const pathKey = `paths.${entry.id}.path`;
+      if (animations[opacityKey] !== undefined) {
+        drivers[opacityKey] = buildFieldDriver(project, composition, target, opacityKey, animations[opacityKey]!, clock, { display: "percent" });
+      }
+      if (animations[pathKey] !== undefined) {
+        drivers[pathKey] = buildFieldDriver(project, composition, target, pathKey, animations[pathKey]!, clock);
+      }
+    }
+  }
+  return Object.keys(drivers).length > 0 ? drivers : undefined;
+}
+
+function compositionScopeDuration(project: NleProject, composition: NleComposition, process?: NlePictureProcess): ExactTemporalValue {
+  if (process?.activeRange !== undefined) {
+    return subtractExactTemporalValues(process.activeRange.end, process.activeRange.start);
+  }
+  const duration = nleCompositionDuration(project, composition);
+  return compareExactTemporalValues(duration, exactTemporalZero()) > 0
+    ? duration
+    : { ticks: "1", timeBase: { numerator: 1, denominator: 1 } };
 }
 
 function validateEdit(field: NleInspectorFieldDraft, value: string | number | boolean): void {
@@ -787,9 +1381,560 @@ type ProjectedPackageSection = {
   readonly address?: NleProcessAddress;
   readonly editable: boolean;
   readonly writable?: boolean;
+  readonly pictureInput?: {
+    readonly hostSignalId?: string;
+    readonly declared?: readonly NleInspectorPictureInputDeclaration[];
+  };
   /** NLE-owned forms plan their own edits; package forms go through package authoring. */
   readonly plan?: (operation: unknown) => NleTransaction;
 };
+
+const DEFAULT_EFFECT_MASK_PATH: NleAnimatedPath = {
+  closed: true,
+  points: [
+    { p: [0.15, 0.15] },
+    { p: [0.85, 0.15] },
+    { p: [0.85, 0.85] },
+    { p: [0.15, 0.85] },
+  ],
+};
+
+function availablePictureCompositions(
+  project: NleProject,
+  compositionId: string,
+): readonly NleInspectorPictureInputOption[] {
+  const parents = projectCompositionParents(project);
+  const forbidden = new Set<string>([compositionId]);
+  const stack = [compositionId];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    for (const parent of parents.get(current) ?? []) {
+      if (forbidden.has(parent)) continue;
+      forbidden.add(parent);
+      stack.push(parent);
+    }
+  }
+  const options: NleInspectorPictureInputOption[] = [];
+  for (const candidate of project.compositions) {
+    if (forbidden.has(candidate.id)) continue;
+    if (exactTemporalRational(nleCompositionDuration(project, candidate)).numerator <= 0n) continue;
+    options.push({ id: candidate.id, label: candidate.name?.trim() || candidate.id });
+  }
+  return options;
+}
+
+function availablePictureSignals(
+  composition: NleComposition,
+  hostSignalId?: string,
+): readonly NleInspectorPictureInputOption[] {
+  const signals = composition.picture.signals ?? [];
+  if (signals.length === 0) return [];
+  if (hostSignalId === undefined) {
+    return signals.map(signal => ({ id: signal.id, label: signal.name?.trim() || signal.id }));
+  }
+  const deps = new Map<string, Set<string>>();
+  for (const ref of enumerateNleCompositionSignalRefs(composition)) {
+    if (ref.owner.container?.kind !== "signal") continue;
+    const consumer = ref.owner.container.signal.id;
+    let set = deps.get(consumer);
+    if (set === undefined) {
+      set = new Set();
+      deps.set(consumer, set);
+    }
+    set.add(ref.signal);
+  }
+  const reachesHost = (start: string): boolean => {
+    const visited = new Set<string>();
+    const stack = [start];
+    while (stack.length > 0) {
+      const current = stack.pop()!;
+      if (current === hostSignalId) return true;
+      if (visited.has(current)) continue;
+      visited.add(current);
+      for (const next of deps.get(current) ?? []) stack.push(next);
+    }
+    return false;
+  };
+  return signals
+    .filter(signal => !reachesHost(signal.id))
+    .map(signal => ({ id: signal.id, label: signal.name?.trim() || signal.id }));
+}
+
+function projectPictureInputValue(input: NlePictureInput | undefined): NleInspectorPictureInputValue | null {
+  if (input === undefined) return null;
+  const target = input.source === "signal"
+    ? input.signal
+    : input.source === "media"
+      ? input.asset.path
+      : input.composition;
+  return {
+    source: input.source,
+    target,
+    ...(input.fit === undefined ? {} : { fit: input.fit }),
+    ...(input.cropLeft === undefined ? {} : { cropLeft: input.cropLeft }),
+    ...(input.cropTop === undefined ? {} : { cropTop: input.cropTop }),
+    ...(input.cropRight === undefined ? {} : { cropRight: input.cropRight }),
+    ...(input.cropBottom === undefined ? {} : { cropBottom: input.cropBottom }),
+  };
+}
+
+function pictureInputTarget(input: NlePictureInput): string {
+  return input.source === "signal"
+    ? input.signal
+    : input.source === "media"
+      ? input.asset.path
+      : input.composition;
+}
+
+function buildLinearPictureInputTime(
+  scopeDuration: ExactTemporalValue,
+  sourceDuration?: ExactTemporalValue,
+): NleTimeMapping {
+  if (sourceDuration !== undefined
+    && compareExactTemporalValues(sourceDuration, exactTemporalZero()) > 0
+    && compareExactTemporalValues(scopeDuration, sourceDuration) > 0) {
+    return nleLinearTimeMapping(
+      scopeDuration,
+      exactTemporalZero(),
+      { numerator: 1, denominator: 1 },
+      { start: exactTemporalZero(), end: sourceDuration },
+    );
+  }
+  return nleLinearTimeMapping(scopeDuration);
+}
+
+function assertPictureInputEdit(value: unknown, label: string): asserts value is NleInspectorPictureInputEdit {
+  assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} requires a picture-input edit.`);
+  const edit = value as Readonly<Record<string, unknown>>;
+  if (edit.pictureAction === "clear") {
+    assert(Object.keys(edit).length === 1, `${label} clear edit is invalid.`);
+    return;
+  }
+  if (edit.pictureAction === "set") {
+    if (edit.source === "signal") {
+      assert(Object.keys(edit).every(key => key === "pictureAction" || key === "source" || key === "signal")
+        && typeof edit.signal === "string" && edit.signal.length > 0, `${label} signal set edit is invalid.`);
+      return;
+    }
+    if (edit.source === "media") {
+      assert(Object.keys(edit).every(key => key === "pictureAction" || key === "source" || key === "path" || key === "mediaDuration")
+        && typeof edit.path === "string" && edit.path.trim().length > 0, `${label} media set edit is invalid.`);
+      assertProjectRelativePath(edit.path.trim(), label);
+      if (edit.mediaDuration !== undefined) assertTime(edit.mediaDuration, `${label}.mediaDuration`, true);
+      return;
+    }
+    if (edit.source === "composition") {
+      assert(Object.keys(edit).every(key => key === "pictureAction" || key === "source" || key === "composition")
+        && typeof edit.composition === "string" && edit.composition.length > 0, `${label} composition set edit is invalid.`);
+      return;
+    }
+    throw new Error(`${label} set edit source is invalid.`);
+  }
+  if (edit.pictureAction === "update") {
+    const allowed = new Set(["pictureAction", "fit", "cropLeft", "cropTop", "cropRight", "cropBottom"]);
+    assert(Object.keys(edit).every(key => allowed.has(key)), `${label} update edit contains unknown fields.`);
+    if (edit.fit !== undefined && edit.fit !== null) {
+      assert(typeof edit.fit === "string" && pictureFitValues.has(edit.fit), `${label}.fit is invalid.`);
+    }
+    for (const key of ["cropLeft", "cropTop", "cropRight", "cropBottom"] as const) {
+      const inset = edit[key];
+      if (inset !== undefined) {
+        assert(typeof inset === "number" && Number.isFinite(inset) && inset >= 0 && inset < 1, `${label}.${key} must be in [0, 1).`);
+      }
+    }
+    return;
+  }
+  throw new Error(`${label} pictureAction is invalid.`);
+}
+
+function applyPictureInputEdit(
+  project: NleProject,
+  composition: NleComposition,
+  current: NlePictureInput | undefined,
+  edit: NleInspectorPictureInputEdit,
+  scopeDuration: ExactTemporalValue,
+  defaultFit: NlePictureFit,
+  label: string,
+  hostSignalId?: string,
+): NlePictureInput | undefined {
+  if (edit.pictureAction === "clear") return undefined;
+  if (edit.pictureAction === "set") {
+    const nextTarget = edit.source === "signal"
+      ? edit.signal
+      : edit.source === "media"
+        ? edit.path.trim()
+        : edit.composition;
+    if (current !== undefined && current.source === edit.source && pictureInputTarget(current) === nextTarget) {
+      return current;
+    }
+    const fitPatch = current?.fit !== undefined && current.fit !== defaultFit ? { fit: current.fit } : {};
+    if (edit.source === "signal") {
+      const valid = availablePictureSignals(composition, hostSignalId).some(signal => signal.id === edit.signal);
+      assert(valid, `${label} cannot reference signal "${edit.signal}".`);
+      return { source: "signal", signal: edit.signal, ...fitPatch };
+    }
+    if (edit.source === "media") {
+      assertProjectRelativePath(nextTarget, label);
+      return {
+        source: "media",
+        asset: { path: nextTarget },
+        sourceTime: buildLinearPictureInputTime(scopeDuration, edit.mediaDuration),
+        ...fitPatch,
+      };
+    }
+    const valid = availablePictureCompositions(project, composition.id).some(candidate => candidate.id === edit.composition);
+    assert(valid, `${label} cannot reference composition "${edit.composition}".`);
+    const targetComp = findNleComposition(project, edit.composition);
+    const compDuration = nleCompositionDuration(project, targetComp);
+    return {
+      source: "composition",
+      composition: edit.composition,
+      sourceTime: buildLinearPictureInputTime(scopeDuration, compDuration),
+      ...fitPatch,
+    };
+  }
+  assert(current !== undefined, `${label} cannot update fit or crop before selecting a picture source.`);
+  const nextFit: NlePictureFit | undefined = edit.fit === null
+    ? undefined
+    : edit.fit !== undefined
+      ? (edit.fit === defaultFit ? undefined : edit.fit)
+      : current.fit;
+  const mergedCrop: NlePictureCropInsets = {
+    ...(edit.cropLeft !== undefined ? { cropLeft: edit.cropLeft } : current.cropLeft !== undefined ? { cropLeft: current.cropLeft } : {}),
+    ...(edit.cropTop !== undefined ? { cropTop: edit.cropTop } : current.cropTop !== undefined ? { cropTop: current.cropTop } : {}),
+    ...(edit.cropRight !== undefined ? { cropRight: edit.cropRight } : current.cropRight !== undefined ? { cropRight: current.cropRight } : {}),
+    ...(edit.cropBottom !== undefined ? { cropBottom: edit.cropBottom } : current.cropBottom !== undefined ? { cropBottom: current.cropBottom } : {}),
+  };
+  assert((mergedCrop.cropLeft ?? 0) + (mergedCrop.cropRight ?? 0) < 1, `${label} horizontal crop must sum to less than 100%.`);
+  assert((mergedCrop.cropTop ?? 0) + (mergedCrop.cropBottom ?? 0) < 1, `${label} vertical crop must sum to less than 100%.`);
+  const normalizedCrop = normalizeNlePictureCropInsets(mergedCrop);
+  const { fit: _oldFit, cropLeft: _cl, cropTop: _ct, cropRight: _cr, cropBottom: _cb, ...rest } = structuredClone(current);
+  return {
+    ...rest,
+    ...normalizedCrop,
+    ...(nextFit === undefined ? {} : { fit: nextFit }),
+  } as NlePictureInput;
+}
+
+function withUpdatedPictureInputs<T extends { readonly pictureInputs?: NlePictureInputs }>(
+  host: T,
+  inputs: NlePictureInputs | undefined,
+): T {
+  const { pictureInputs: _previous, ...rest } = structuredClone(host);
+  return (inputs === undefined || Object.keys(inputs).length === 0 ? rest : { ...rest, pictureInputs: structuredClone(inputs) }) as T;
+}
+
+function processScopeDuration(item: NlePictureItem, process: NlePictureProcess): ExactTemporalValue {
+  return process.activeRange === undefined
+    ? item.duration
+    : subtractExactTemporalValues(process.activeRange.end, process.activeRange.start);
+}
+
+function projectEffectMask(
+  mask: NleEffectMask | undefined,
+  editable: boolean,
+  signals: readonly NleInspectorPictureInputOption[],
+  compositions: readonly NleInspectorPictureInputOption[],
+  driverContext?: {
+    readonly project: NleProject;
+    readonly composition: NleComposition;
+    readonly target?: NleInspectorAnimateTarget;
+    readonly clock: DriverClock;
+  },
+): NleInspectorEffectMask {
+  if (mask === undefined) {
+    return { kind: "none", editable, signals, compositions };
+  }
+  const drivers = driverContext === undefined
+    ? undefined
+    : projectMaskDrivers(driverContext.project, driverContext.composition, mask, driverContext.target, driverContext.clock);
+  if (mask.kind === "path") {
+    return {
+      kind: "path",
+      editable,
+      feather: mask.feather ?? 0,
+      expansion: mask.expansion ?? 0,
+      opacity: Math.round((mask.opacity ?? 1) * 100),
+      invert: mask.invert === true,
+      paths: mask.paths.map((entry): NleInspectorEffectMaskPath => ({
+        id: entry.id,
+        mode: entry.mode ?? "add",
+        opacity: Math.round((entry.opacity ?? 1) * 100),
+        invert: entry.invert === true,
+        pointCount: entry.path.points.length,
+        closed: entry.path.closed,
+        summary: formatNlePathString(entry.path),
+      })),
+      ...(drivers === undefined ? {} : { drivers }),
+      signals,
+      compositions,
+    };
+  }
+  return {
+    kind: "picture",
+    editable,
+    input: {
+      port: "mask",
+      required: true,
+      defaultFit: "fill",
+      current: projectPictureInputValue(mask.input),
+      signals,
+      compositions,
+    },
+    channel: mask.channel ?? "alpha",
+    feather: mask.feather ?? 0,
+    opacity: Math.round((mask.opacity ?? 1) * 100),
+    invert: mask.invert === true,
+    ...(drivers === undefined ? {} : { drivers }),
+    signals,
+    compositions,
+  };
+}
+
+function assertEffectMaskEdit(value: unknown, label: string): asserts value is NleInspectorEffectMaskEdit {
+  assert(value !== null && typeof value === "object" && !Array.isArray(value), `${label} requires a mask edit.`);
+  const edit = value as Readonly<Record<string, unknown>>;
+  if (edit.maskAction === "clear" || edit.maskAction === "set-path") {
+    assert(Object.keys(edit).length === 1, `${label} ${edit.maskAction} edit is invalid.`);
+    return;
+  }
+  if (edit.maskAction === "set-picture") {
+    assert(Object.keys(edit).every(key => key === "maskAction" || key === "input" || key === "channel"),
+      `${label} set-picture edit contains unknown fields.`);
+    assertPictureInputEdit(edit.input, `${label}.input`);
+    assert((edit.input as NleInspectorPictureInputEdit).pictureAction === "set", `${label}.input must be a set edit.`);
+    if (edit.channel !== undefined) {
+      assert(typeof edit.channel === "string" && nleEffectMaskChannels.includes(edit.channel as NleEffectMaskChannel),
+        `${label}.channel is invalid.`);
+    }
+    return;
+  }
+  if (edit.maskAction === "picture-input") {
+    assert(Object.keys(edit).length === 2 && "edit" in edit, `${label} picture-input edit is invalid.`);
+    assertPictureInputEdit(edit.edit, `${label}.edit`);
+    return;
+  }
+  if (edit.maskAction === "update") {
+    const allowed = new Set(["maskAction", "channel", "feather", "expansion", "opacity", "invert"]);
+    assert(Object.keys(edit).every(key => allowed.has(key)), `${label} update edit contains unknown fields.`);
+    if (edit.channel !== undefined) {
+      assert(typeof edit.channel === "string" && nleEffectMaskChannels.includes(edit.channel as NleEffectMaskChannel),
+        `${label}.channel is invalid.`);
+    }
+    if (edit.feather !== undefined) {
+      assert(typeof edit.feather === "number" && Number.isFinite(edit.feather) && edit.feather >= 0,
+        `${label}.feather must be a non-negative number.`);
+    }
+    if (edit.expansion !== undefined) {
+      assert(typeof edit.expansion === "number" && Number.isFinite(edit.expansion),
+        `${label}.expansion must be a finite number.`);
+    }
+    if (edit.opacity !== undefined) {
+      assert(typeof edit.opacity === "number" && Number.isFinite(edit.opacity) && edit.opacity >= 0 && edit.opacity <= 100,
+        `${label}.opacity must be a percentage in [0, 100].`);
+    }
+    if (edit.invert !== undefined) {
+      assert(typeof edit.invert === "boolean", `${label}.invert must be a boolean.`);
+    }
+    return;
+  }
+  if (edit.maskAction === "path-update") {
+    const allowed = new Set(["maskAction", "id", "mode", "opacity", "invert"]);
+    assert(Object.keys(edit).every(key => allowed.has(key)) && typeof edit.id === "string" && edit.id.length > 0,
+      `${label} path-update edit is invalid.`);
+    if (edit.mode !== undefined) {
+      assert(typeof edit.mode === "string" && nlePathEffectMaskModes.includes(edit.mode as NlePathEffectMaskMode),
+        `${label}.mode is invalid.`);
+    }
+    if (edit.opacity !== undefined) {
+      assert(typeof edit.opacity === "number" && Number.isFinite(edit.opacity) && edit.opacity >= 0 && edit.opacity <= 100,
+        `${label}.opacity must be a percentage in [0, 100].`);
+    }
+    if (edit.invert !== undefined) {
+      assert(typeof edit.invert === "boolean", `${label}.invert must be a boolean.`);
+    }
+    return;
+  }
+  if (edit.maskAction === "path-remove") {
+    assert(Object.keys(edit).length === 2 && typeof edit.id === "string" && edit.id.length > 0,
+      `${label} path-remove edit is invalid.`);
+    return;
+  }
+  throw new Error(`${label} maskAction is invalid.`);
+}
+
+function applyEffectMaskEdit(
+  project: NleProject,
+  composition: NleComposition,
+  current: NleEffectMask | undefined,
+  edit: NleInspectorEffectMaskEdit,
+  scopeDuration: ExactTemporalValue,
+  label: string,
+  hostSignalId?: string,
+): NleEffectMask | undefined {
+  if (edit.maskAction === "clear") return undefined;
+  if (edit.maskAction === "set-path") {
+    if (current?.kind === "path") return current;
+    const next: NlePathEffectMask = {
+      kind: "path",
+      paths: [{ id: "mask-1", path: structuredClone(DEFAULT_EFFECT_MASK_PATH) }],
+      ...(current?.feather === undefined ? {} : { feather: current.feather }),
+      ...(current?.opacity === undefined ? {} : { opacity: current.opacity }),
+      ...(current?.invert === true ? { invert: true } : {}),
+      ...(current?.animations === undefined ? {} : { animations: structuredClone(current.animations) }),
+    };
+    return next;
+  }
+  if (edit.maskAction === "set-picture") {
+    const nextInput = applyPictureInputEdit(
+      project, composition, current?.kind === "picture" ? current.input : undefined,
+      edit.input, scopeDuration, "fill", `${label}.input`, hostSignalId,
+    );
+    assert(nextInput !== undefined, `${label}.input is required.`);
+    const carriedChannel = edit.channel ?? (current?.kind === "picture" ? current.channel : undefined);
+    const keptAnimations = current?.animations === undefined ? undefined : Object.fromEntries(
+      Object.entries(current.animations).filter(([key]) => key === "feather" || key === "opacity"),
+    );
+    const next: NlePictureEffectMask = {
+      kind: "picture",
+      input: nextInput,
+      ...(carriedChannel === undefined || carriedChannel === "alpha" ? {} : { channel: carriedChannel }),
+      ...(current?.feather === undefined ? {} : { feather: current.feather }),
+      ...(current?.opacity === undefined ? {} : { opacity: current.opacity }),
+      ...(current?.invert === true ? { invert: true } : {}),
+      ...(keptAnimations === undefined || Object.keys(keptAnimations).length === 0 ? {} : { animations: structuredClone(keptAnimations) }),
+    };
+    return next;
+  }
+  if (edit.maskAction === "picture-input") {
+    assert(current?.kind === "picture", `${label} is not a picture mask.`);
+    if (edit.edit.pictureAction === "clear") return undefined;
+    const nextInput = applyPictureInputEdit(
+      project, composition, current.input, edit.edit, scopeDuration, "fill", `${label}.input`, hostSignalId,
+    );
+    if (nextInput === undefined) return undefined;
+    return { ...structuredClone(current), input: nextInput };
+  }
+  if (edit.maskAction === "update") {
+    assert(current !== undefined, `${label} has no mask to update.`);
+    assert(edit.feather === undefined || current.animations?.feather === undefined,
+      `${label}.feather is driven by animation; remove its animation before editing.`);
+    assert(edit.expansion === undefined || current.animations?.expansion === undefined,
+      `${label}.expansion is driven by animation; remove its animation before editing.`);
+    assert(edit.opacity === undefined || current.animations?.opacity === undefined,
+      `${label}.opacity is driven by animation; remove its animation before editing.`);
+    if (current.kind === "path") {
+      assert(edit.channel === undefined, `${label}.channel belongs only to picture masks.`);
+      const nextFeather = edit.feather ?? current.feather ?? 0;
+      const nextExpansion = edit.expansion ?? current.expansion ?? 0;
+      const nextOpacity = edit.opacity !== undefined ? edit.opacity / 100 : (current.opacity ?? 1);
+      const nextInvert = edit.invert ?? (current.invert === true);
+      const { feather: _f, expansion: _e, opacity: _o, invert: _i, ...rest } = structuredClone(current);
+      return {
+        ...rest,
+        ...(nextFeather === 0 ? {} : { feather: nextFeather }),
+        ...(nextExpansion === 0 ? {} : { expansion: nextExpansion }),
+        ...(nextOpacity === 1 ? {} : { opacity: nextOpacity }),
+        ...(nextInvert ? { invert: true } : {}),
+      };
+    }
+    assert(edit.expansion === undefined, `${label}.expansion belongs only to path masks.`);
+    const nextChannel = edit.channel ?? current.channel ?? "alpha";
+    const nextFeather = edit.feather ?? current.feather ?? 0;
+    const nextOpacity = edit.opacity !== undefined ? edit.opacity / 100 : (current.opacity ?? 1);
+    const nextInvert = edit.invert ?? (current.invert === true);
+    const { channel: _c, feather: _f, opacity: _o, invert: _i, ...rest } = structuredClone(current);
+    return {
+      ...rest,
+      ...(nextChannel === "alpha" ? {} : { channel: nextChannel }),
+      ...(nextFeather === 0 ? {} : { feather: nextFeather }),
+      ...(nextOpacity === 1 ? {} : { opacity: nextOpacity }),
+      ...(nextInvert ? { invert: true } : {}),
+    };
+  }
+  if (edit.maskAction === "path-update") {
+    assert(current?.kind === "path", `${label} is not a path mask.`);
+    const found = current.paths.some(entry => entry.id === edit.id);
+    assert(found, `${label} has no path "${edit.id}".`);
+    assert(edit.opacity === undefined || current.animations?.[`paths.${edit.id}.opacity`] === undefined,
+      `${label} path "${edit.id}" opacity is driven by animation; remove its animation before editing.`);
+    const nextPaths: NlePathEffectMaskEntry[] = current.paths.map((entry) => {
+      if (entry.id !== edit.id) return structuredClone(entry);
+      const nextMode = edit.mode ?? entry.mode ?? "add";
+      const nextOpacity = edit.opacity !== undefined ? edit.opacity / 100 : (entry.opacity ?? 1);
+      const nextInvert = edit.invert ?? (entry.invert === true);
+      return {
+        id: entry.id,
+        path: structuredClone(entry.path),
+        ...(nextMode === "add" ? {} : { mode: nextMode }),
+        ...(nextOpacity === 1 ? {} : { opacity: nextOpacity }),
+        ...(nextInvert ? { invert: true } : {}),
+      };
+    });
+    return { ...structuredClone(current), paths: nextPaths };
+  }
+  assert(current?.kind === "path", `${label} is not a path mask.`);
+  assert(current.paths.length > 1, `${label} must retain at least one path.`);
+  const nextPaths = current.paths.filter(entry => entry.id !== edit.id).map(entry => structuredClone(entry));
+  assert(nextPaths.length === current.paths.length - 1, `${label} has no path "${edit.id}".`);
+  const { animations, ...rest } = structuredClone(current);
+  const prunedAnimations = animations === undefined ? undefined : Object.fromEntries(
+    Object.entries(animations).filter(([key]) => key !== `paths.${edit.id}.path` && key !== `paths.${edit.id}.opacity`),
+  );
+  return {
+    ...rest,
+    paths: nextPaths,
+    ...(prunedAnimations === undefined || Object.keys(prunedAnimations).length === 0 ? {} : { animations: prunedAnimations }),
+  };
+}
+
+function withUpdatedMask<T extends { readonly mask?: NleEffectMask }>(
+  host: T,
+  mask: NleEffectMask | undefined,
+): T {
+  const { mask: _previous, ...rest } = structuredClone(host);
+  return (mask === undefined ? rest : { ...rest, mask: structuredClone(mask) }) as T;
+}
+
+function synthesizeMissingPictureInputFields(
+  existingDrafts: readonly NleInspectorFormDraft[],
+  declared: readonly NleInspectorPictureInputDeclaration[] | undefined,
+  bound: NlePictureInputs | undefined,
+  text: NleInspectorText,
+): readonly NleInspectorFieldDraft[] {
+  const present = new Set<string>();
+  for (const draft of existingDrafts) {
+    for (const field of draft.fields) {
+      if (field.control === "picture-input" && field.picturePort !== undefined) {
+        present.add(field.picturePort);
+      }
+    }
+  }
+  const missing: NleInspectorFieldDraft[] = [];
+  for (const decl of declared ?? []) {
+    if (present.has(decl.name)) continue;
+    present.add(decl.name);
+    missing.push({
+      id: decl.name,
+      label: decl.labelMessage === undefined ? decl.label : text(decl.labelMessage, decl.label),
+      control: "picture-input",
+      picturePort: decl.name,
+      value: "",
+    });
+  }
+  for (const port of Object.keys(bound ?? {})) {
+    if (present.has(port)) continue;
+    present.add(port);
+    missing.push({
+      id: port,
+      label: port,
+      control: "picture-input",
+      picturePort: port,
+      value: "",
+    });
+  }
+  return missing;
+}
 
 function updateAssetSlotMap(
   current: Readonly<Record<string, NleAssetReference>> | undefined,
@@ -817,22 +1962,59 @@ function withUpdatedAssets<T extends { readonly assets?: Readonly<Record<string,
   return (assets === undefined ? rest : { ...rest, assets: structuredClone(assets) }) as T;
 }
 
+function withParameterSource<T extends {
+  readonly parameters: Readonly<Record<string, unknown>>;
+  readonly parameterRefs?: readonly string[];
+}>(
+  host: T,
+  next: {
+    readonly parameters: Readonly<Record<string, unknown>>;
+    readonly parameterRefs?: readonly string[];
+  },
+): T {
+  const { parameterRefs: _previous, ...rest } = structuredClone(host);
+  return {
+    ...rest,
+    parameters: structuredClone(next.parameters),
+    ...(next.parameterRefs === undefined || next.parameterRefs.length === 0 ? {} : { parameterRefs: [...next.parameterRefs] }),
+  } as unknown as T;
+}
+
+function assertParameterSourceEdit(value: unknown): asserts value is NleParameterSourceEdit {
+  assert(value !== null && typeof value === "object" && !Array.isArray(value), "NLE parameter source edit is invalid.");
+  const edit = value as Readonly<Record<string, unknown>>;
+  assert(Object.keys(edit).length === (edit.kind === "rename" ? 3 : 2)
+    && (edit.kind === "select" && (edit.record === null || typeof edit.record === "string")
+      || edit.kind === "create" && typeof edit.name === "string"
+      || edit.kind === "rename" && typeof edit.record === "string" && typeof edit.name === "string"
+      || edit.kind === "remove" && typeof edit.record === "string"), "NLE parameter source edit is invalid.");
+}
+
 function processContexts(
   project: NleProject,
   located: LocatedInspectorItem,
-): readonly { context: NleProcessAuthoringContext; address: NleProcessAddress }[] {
+): readonly {
+  readonly context: NleProcessAuthoringContext;
+  readonly authored: NleProcess;
+  readonly address: NleProcessAddress;
+}[] {
   if (located.medium === "picture") {
     const { composition, track, item } = located;
     if (item.kind === "adjust") {
-      const resolved = resolveNleProcess(project, item);
-      return [{
-        context: {
-          project, composition, track, item, process: resolved,
-          parameters: resolved.parameters,
-          scope: { kind: "adjust" },
-        },
-        address: { kind: "adjust", item: item.id },
-      }];
+      return item.processes.map((process) => {
+        const resolved = resolveNleProcess(project, process);
+        return {
+          context: {
+            project, composition, track, item, process: resolved,
+            parameters: resolved.parameters,
+            scope: { kind: "adjust" as const },
+          },
+          authored: process,
+          address: {
+            kind: "occurrence" as const, item: item.id, medium: "picture" as const, process: process.id,
+          },
+        };
+      });
     }
     return (item.picture.processes ?? []).map((process) => {
       const resolved = resolveNleProcess(project, process);
@@ -842,12 +2024,14 @@ function processContexts(
           parameters: resolved.parameters,
           scope: { kind: "occurrence" as const, medium: "picture" as const },
         },
+        authored: process,
         address: {
           kind: "occurrence" as const, item: item.id, medium: "picture" as const, process: process.id,
         },
       };
     });
   }
+  if (located.medium === "camera" || located.medium === "rig") return [];
   const { composition, track, item } = located;
   return (item.processes ?? []).map((process) => {
     const resolved = resolveNleProcess(project, process);
@@ -857,6 +2041,7 @@ function processContexts(
         parameters: resolved.parameters,
         scope: { kind: "occurrence" as const, medium: "audio" as const },
       },
+      authored: process,
       address: {
         kind: "occurrence" as const, item: item.id, medium: "audio" as const, process: process.id,
       },
@@ -865,6 +2050,16 @@ function processContexts(
 }
 
 type InspectorFormChrome = { readonly subId?: string; readonly label?: string; readonly collapsed?: true };
+
+type ManagedParameterContext = {
+  readonly project: NleProject;
+  readonly target: "component" | "operator";
+  readonly symbol: PackageSymbol;
+  readonly parameterRefs?: readonly string[] | undefined;
+  readonly groups: readonly NleParameterGroup[];
+  readonly writable: boolean;
+  readonly selectedGroups?: Set<string>;
+};
 
 function formEntries(
   draft: NleInspectorOperatorDraft | undefined,
@@ -876,16 +2071,73 @@ function formEntries(
     assert(entry !== null && typeof entry === "object" && !Array.isArray(entry), `NLE Inspector sub-section ${index} must be an object.`);
     assert(typeof entry.id === "string" && entry.id.trim().length > 0 && !seen.has(entry.id),
       `NLE Inspector sub-section ${index} requires a distinct non-empty id.`);
-    assert(typeof entry.label === "string" && entry.label.trim().length > 0,
-      `NLE Inspector sub-section ${entry.id} requires a non-empty label.`);
-    assert(entry.collapsed === undefined || entry.collapsed === true,
-      `NLE Inspector sub-section ${entry.id}.collapsed must be true when present.`);
+    assert(entry.label === undefined || (typeof entry.label === "string" && entry.label.trim().length > 0),
+      `NLE Inspector sub-section ${entry.id} label must be non-empty when present.`);
+    assert(entry.collapsed === undefined || (entry.label !== undefined && entry.collapsed === true),
+      `NLE Inspector sub-section ${entry.id}.collapsed must be true and requires a label.`);
     seen.add(entry.id);
     const { id: subId, label, collapsed, ...form } = entry;
     return {
       form: form as NleInspectorFormDraft,
-      chrome: { subId, label, ...(collapsed === true ? { collapsed: true as const } : {}) },
+      chrome: {
+        subId,
+        ...(label === undefined ? {} : { label }),
+        ...(collapsed === true ? { collapsed: true as const } : {}),
+      },
     };
+  });
+}
+
+type SectionAnimationContext = {
+  readonly project: NleProject;
+  readonly composition: NleComposition;
+  readonly animations: NleAnimationMap | undefined;
+  readonly target?: NleInspectorAnimateTarget;
+  readonly clock: DriverClock;
+  readonly animatablePaths?: readonly NleAnimatablePathDeclaration[];
+};
+
+function resolvePackageFieldDriver(
+  field: Omit<NleInspectorFieldDraft, "operation" | "textOperation" | "fontOperation" | "timeOperation" | "timeRangeOperation" | "parameterGroup">,
+  chrome: InspectorFormChrome,
+  animationEdit: SectionAnimationContext | undefined,
+): NleInspectorFieldDriver | undefined {
+  const animations = animationEdit?.animations;
+  if (animations === undefined || animationEdit === undefined) return undefined;
+  const subPrefix = chrome.subId !== undefined ? `${chrome.subId}.` : undefined;
+  let property: string | undefined;
+  let track: NleAnimatedTrack | undefined;
+  let compound: { readonly index: 0 | 1 | 2 } | undefined;
+
+  if (animations[field.id] !== undefined) {
+    property = field.id;
+    track = animations[field.id];
+  } else if (subPrefix !== undefined && animations[`${subPrefix}${field.id}`] !== undefined) {
+    property = `${subPrefix}${field.id}`;
+    track = animations[property];
+  } else {
+    const vecMatch = /^(.*)\.([012])$/u.exec(field.id);
+    if (vecMatch !== null) {
+      const base = vecMatch[1]!;
+      const index = Number(vecMatch[2]) as 0 | 1 | 2;
+      if (animations[base] !== undefined) {
+        property = base;
+        track = animations[base];
+        compound = { index };
+      } else if (subPrefix !== undefined && animations[`${subPrefix}${base}`] !== undefined) {
+        property = `${subPrefix}${base}`;
+        track = animations[property];
+        compound = { index };
+      }
+    }
+  }
+  if (property === undefined || track === undefined) return undefined;
+  const decl = animationEdit.animatablePaths?.find(candidate => candidate.path === property);
+  const display: NleInspectorFieldDisplayTransform | undefined =
+    decl?.max === 1 && field.maximum === 100 && field.unit === "%" ? "percent" : undefined;
+  return buildFieldDriver(animationEdit.project, animationEdit.composition, animationEdit.target, property, track, animationEdit.clock, {
+    ...(compound === undefined ? {} : { compound }),
+    ...(display === undefined ? {} : { display }),
   });
 }
 
@@ -896,21 +2148,22 @@ function sceneSection(
   editable: boolean,
   editRate: TemporalRate,
   chrome: InspectorFormChrome = {},
-  managed?: { readonly project: NleProject; readonly item: NleComponentItem;
-    readonly groups: readonly NleParameterGroup[]; readonly writable: boolean;
-    readonly mediaSlots: () => ReadonlySet<string> },
+  managed?: ManagedParameterContext,
   assetEdit?: { readonly writable: boolean; readonly assets?: Readonly<Record<string, NleAssetReference>> | undefined },
+  pictureInputEdit?: {
+    readonly writable: boolean;
+    readonly pictureInputs?: NlePictureInputs | undefined;
+    readonly declared?: readonly NleInspectorPictureInputDeclaration[] | undefined;
+    readonly signals: readonly NleInspectorPictureInputOption[];
+    readonly compositions: readonly NleInspectorPictureInputOption[];
+  },
+  animationEdit?: SectionAnimationContext,
 ): NleInspectorSection {
   assertForm(draft, `NLE Inspector section ${id}`);
-  const selectedGroups = new Set<string>();
+  const selectedGroups = managed?.selectedGroups ?? new Set<string>();
   const projectActions = (actions: NonNullable<NonNullable<NleInspectorFormDraft["collections"]>[number]["actions"]>) =>
     actions.map(({ id, label, icon }) => ({ id, label, enabled: editable, ...(icon === undefined ? {} : { icon }) }));
-  let mediaSlots: ReadonlySet<string> | undefined;
   const projectField = ({ operation, textOperation, fontOperation, timeOperation, timeRangeOperation, parameterGroup, ...field }: NleInspectorFieldDraft) => {
-    if (field.mediaSlot !== undefined) {
-      mediaSlots ??= managed?.mediaSlots();
-      assert(mediaSlots?.has(field.mediaSlot), `NLE Inspector field ${field.id} references undeclared Media slot ${field.mediaSlot}.`);
-    }
     if (field.control === "asset-input" && field.assetSlot !== undefined) {
       const boundPath = assetEdit?.assets?.[field.assetSlot]?.path ?? field.value;
       return {
@@ -919,19 +2172,40 @@ function sceneSection(
         ...(assetEdit?.writable === true ? { editable: true as const } : {}),
       };
     }
-    if (parameterGroup === undefined) return {
-      ...structuredClone(field),
-      ...(field.timeUnit === "frames" ? { timeEditRate: editRate } : {}),
-      ...(editable && (operation !== undefined || textOperation !== undefined || fontOperation !== undefined
-        || timeOperation !== undefined || timeRangeOperation !== undefined) ? { editable: true as const } : {}),
-    };
+    if (field.control === "picture-input" && field.picturePort !== undefined) {
+      const decl = pictureInputEdit?.declared?.find(candidate => candidate.name === field.picturePort);
+      const current = projectPictureInputValue(pictureInputEdit?.pictureInputs?.[field.picturePort]);
+      return {
+        ...structuredClone(field),
+        value: current?.target ?? "",
+        pictureInput: {
+          port: field.picturePort,
+          ...(decl?.required === true ? { required: true } : {}),
+          defaultFit: decl?.defaultFit ?? "fill",
+          current,
+          signals: pictureInputEdit?.signals ?? [],
+          compositions: pictureInputEdit?.compositions ?? [],
+        },
+        ...(pictureInputEdit?.writable === true ? { editable: true as const } : {}),
+      };
+    }
+    if (parameterGroup === undefined) {
+      const driver = resolvePackageFieldDriver(field, chrome, animationEdit);
+      return {
+        ...structuredClone(field),
+        ...(field.timeUnit === "frames" ? { timeEditRate: editRate } : {}),
+        ...(driver === undefined ? {} : { driver }),
+        ...(driver === undefined && editable && (operation !== undefined || textOperation !== undefined || fontOperation !== undefined
+          || timeOperation !== undefined || timeRangeOperation !== undefined) ? { editable: true as const } : {}),
+      };
+    }
     const group = managed?.groups.find(group => group.id === parameterGroup.id);
     assert(managed !== undefined && group !== undefined && !selectedGroups.has(group.id)
       && group.keys.length === parameterGroup.keys.length && group.keys.every(key => parameterGroup.keys.includes(key)),
-    `NLE Inspector field ${field.id} requires a matching component parameter group.`);
+    `NLE Inspector field ${field.id} requires a matching declared parameter group.`);
     selectedGroups.add(group.id);
-    const records = parameterRecordOptions(managed.project, managed.item.component, group.id);
-    const record = records.find(record => managed.item.parameterRefs?.includes(record.id))?.id ?? null;
+    const records = parameterRecordOptions(managed.project, managed.symbol, group.id, managed.target);
+    const record = records.find(record => managed.parameterRefs?.includes(record.id))?.id ?? null;
     const uses = parameterRecordUseCounts(managed.project);
     return {
       ...structuredClone(field), value: record ?? "",
@@ -1029,46 +2303,142 @@ export function createNleInspectorPresentationHost(
     locale?: string,
   ): readonly ProjectedPackageSection[] => {
     const located = locatedItem(project, editing, itemId);
-    const writable = !editing.lockedTracks.has(located.track.id);
+    const writable = !isLockedTrack(located.composition, editing, located.track.id);
     const sections: ProjectedPackageSection[] = [];
+    const pictureSignals = located.medium === "picture"
+      ? availablePictureSignals(located.composition, located.hostSignalId)
+      : [];
+    const pictureCompositions = located.medium === "picture"
+      ? availablePictureCompositions(project, located.composition.id)
+      : [];
     if (located.medium === "picture" && located.item.kind === "present" && located.item.source === "component") {
       const { composition, track, item } = located;
       const presentation = components.get(packageSymbolKey(item.component));
       const context: NleComponentAuthoringContext = { project, composition, track, item };
-      const draft = presentation?.project?.({ ...context, item: resolveNleComponentItem(project, item) }, textFor(item.component, locale));
+      const text = textFor(item.component, locale);
+      const rawDraft = presentation?.project?.({ ...context, item: resolveNleComponentItem(project, item) }, text);
+      const missingPictureFields = synthesizeMissingPictureInputFields(
+        rawDraft === undefined ? [] : [rawDraft],
+        presentation?.pictureInputs,
+        item.pictureInputs,
+        text,
+      );
+      const draft: NleInspectorFormDraft | undefined = rawDraft !== undefined
+        ? (missingPictureFields.length === 0 ? rawDraft : { ...rawDraft, fields: [...missingPictureFields, ...rawDraft.fields] })
+        : (missingPictureFields.length === 0 ? undefined : { fields: missingPictureFields });
       const editable = writable && authoring?.hasComponentParameterAuthoring(item.component) === true;
       if (draft !== undefined) {
         sections.push({
           section: sceneSection("component:parameters", draft, { kind: "package", symbol: item.component }, editable, project.editRate, {}, {
-            project, item, writable, groups: componentDefinitions?.definition(item.component).parameterGroups ?? [],
-            mediaSlots: () => new Set(authoring?.componentMediaInputs(context).map(input => input.slot)),
-          }, { writable, assets: item.assets }),
+            project, target: "component", symbol: item.component, parameterRefs: item.parameterRefs, writable,
+            groups: componentDefinitions?.definition(item.component).parameterGroups ?? [],
+          }, { writable, assets: item.assets }, {
+            writable,
+            pictureInputs: item.pictureInputs,
+            declared: presentation?.pictureInputs,
+            signals: pictureSignals,
+            compositions: pictureCompositions,
+          }, {
+            project,
+            composition,
+            animations: item.animations,
+            target: { kind: "component", item: item.id },
+            clock: itemClock(item),
+            ...(presentation?.animatablePaths === undefined ? {} : { animatablePaths: presentation.animatablePaths }),
+          }),
           draft, context, editable, writable,
+          pictureInput: {
+            ...(located.hostSignalId === undefined ? {} : { hostSignalId: located.hostSignalId }),
+            ...(presentation?.pictureInputs === undefined ? {} : { declared: presentation.pictureInputs }),
+          },
         });
       }
     }
-    for (const { context, address } of processContexts(project, located)) {
-      const presentation = operators.get(packageSymbolKey(context.process.operator));
-      if (presentation?.project === undefined) continue;
+    for (const { context, authored, address } of processContexts(project, located)) {
       const symbol = context.process.operator;
-      for (const { form: draft, chrome } of formEntries(presentation.project(context, textFor(symbol, locale)))) {
-        const scope = address.kind === "adjust"
-          ? "adjust"
-          : address.kind === "occurrence"
-            ? `${address.medium}:${address.process}`
+      const presentation = operators.get(packageSymbolKey(symbol));
+      const text = textFor(symbol, locale);
+      const rawEntries = presentation?.project === undefined
+        ? []
+        : formEntries(presentation.project(context, text));
+      const isPictureProcess = located.medium === "picture";
+      const pictureProcess = isPictureProcess ? (authored as NlePictureProcess) : undefined;
+      const missingPictureFields = isPictureProcess
+        ? synthesizeMissingPictureInputFields(
+            rawEntries.map(entry => entry.form),
+            presentation?.pictureInputs,
+            pictureProcess?.pictureInputs,
+            text,
+          )
+        : [];
+      const entries = missingPictureFields.length === 0
+        ? rawEntries
+        : rawEntries.length > 0
+          ? [
+              { ...rawEntries[0]!, form: { ...rawEntries[0]!.form, fields: [...missingPictureFields, ...rawEntries[0]!.form.fields] } },
+              ...rawEntries.slice(1),
+            ]
+          : [{ form: { fields: missingPictureFields }, chrome: {} }];
+      if (entries.length === 0) continue;
+      const selectedGroups = new Set<string>();
+      const managed: ManagedParameterContext = {
+        project, target: "operator", symbol, parameterRefs: authored.parameterRefs, writable,
+        groups: authoring?.operatorParameterGroups(symbol) ?? [],
+        selectedGroups,
+      };
+      for (const { form: draft, chrome } of entries) {
+        const scope = address.kind === "occurrence"
+          ? `${address.medium}:${address.process}`
+          : address.kind === "stack"
+            ? `stack:${address.stack}:${address.process}`
             : address.kind === "track"
               ? `track:${address.process}`
               : `bus:${address.bus}:${address.process}`;
         const id = `operator:${scope}:${chrome.subId ?? "parameters"}`;
+        const procTarget: NleInspectorAnimateTarget | undefined = address.kind === "occurrence"
+          ? { kind: "process", item: address.item, medium: address.medium, process: address.process }
+          : address.kind === "track"
+            ? { kind: "track-process", track: address.track, process: address.process }
+            : address.kind === "bus"
+              ? { kind: "bus-process", bus: address.bus, process: address.process }
+              : undefined;
+        const procClock: DriverClock = located.medium === "picture" || located.medium === "audio"
+          ? itemProcessClock(located.item, authored)
+          : compClock(project, located.composition, authored);
         sections.push({
           section: sceneSection(id, draft, { kind: "package", symbol },
-            writable && authoring?.hasOperatorParameterAuthoring(symbol) === true, project.editRate, chrome, undefined,
-            { writable, assets: context.process.assets }),
+            writable && authoring?.hasOperatorParameterAuthoring(symbol) === true, project.editRate, chrome, managed,
+            { writable, assets: context.process.assets },
+            isPictureProcess
+              ? {
+                  writable,
+                  pictureInputs: pictureProcess?.pictureInputs,
+                  declared: presentation?.pictureInputs,
+                  signals: pictureSignals,
+                  compositions: pictureCompositions,
+                }
+              : undefined,
+            {
+              project,
+              composition: located.composition,
+              animations: authored.animations,
+              ...(procTarget === undefined ? {} : { target: procTarget }),
+              clock: procClock,
+              ...(presentation?.animatablePaths === undefined ? {} : { animatablePaths: presentation.animatablePaths }),
+            }),
           draft,
           context,
           address,
           editable: writable && authoring?.hasOperatorParameterAuthoring(symbol) === true,
           writable,
+          ...(isPictureProcess
+            ? {
+                pictureInput: {
+                  ...(located.hostSignalId === undefined ? {} : { hostSignalId: located.hostSignalId }),
+                  ...(presentation?.pictureInputs === undefined ? {} : { declared: presentation.pictureInputs }),
+                },
+              }
+            : {}),
         });
       }
     }
@@ -1104,11 +2474,18 @@ export function createNleInspectorPresentationHost(
     }
     const processContext = packageSection.context as NleProcessAuthoringContext;
     const address = packageSection.address;
-    if (address.kind === "adjust") {
-      const adjustItem = processContext.item as NleOperatorAdjustItem;
-      const update = updateAssetSlotMap(adjustItem.assets, slot, value);
+    if (address.kind === "stack") {
+      const stackProcesses = processContext.stack?.isolate ? processContext.stack.processes : undefined;
+      const authoredProcess = (stackProcesses?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
+      const update = updateAssetSlotMap(authoredProcess.assets, slot, value);
       if (!update.changed) return { commands: [] };
-      return { commands: [{ kind: "picture-item.replace", item: withUpdatedAssets(adjustItem, update.assets) }] };
+      return {
+        commands: [{
+          kind: "picture-stack-process.replace",
+          stack: address.stack,
+          process: withUpdatedAssets(authoredProcess, update.assets),
+        }],
+      };
     }
     if (address.kind === "track") {
       const audioTrack = processContext.track as NleAudioTrack | undefined;
@@ -1142,8 +2519,9 @@ export function createNleInspectorPresentationHost(
       };
     }
     if (address.medium === "picture") {
-      const pictureItem = processContext.item as NlePicturePresentItem | undefined;
-      const authoredProcess = (pictureItem?.picture.processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
+      const pictureItem = processContext.item as NlePictureItem | undefined;
+      const processes = pictureItem?.kind === "adjust" ? pictureItem.processes : pictureItem?.picture.processes;
+      const authoredProcess = (processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
       const update = updateAssetSlotMap(authoredProcess.assets, slot, value);
       if (!update.changed) return { commands: [] };
       return {
@@ -1167,6 +2545,157 @@ export function createNleInspectorPresentationHost(
     };
   };
 
+  const planSectionParameterSourceEdit = (
+    packageSection: ProjectedPackageSection,
+    group: NleParameterGroup,
+    value: unknown,
+  ): NleTransaction => {
+    assert(packageSection.writable === true && packageSection.context !== undefined,
+      `NLE Inspector parameter group ${group.id} is not editable in this session.`);
+    assertParameterSourceEdit(value);
+    if (packageSection.address === undefined) {
+      const componentContext = packageSection.context as NleComponentAuthoringContext;
+      return planNleParameterSource(componentContext.project, componentContext.item, group, value);
+    }
+    const processContext = packageSection.context as NleProcessAuthoringContext;
+    const address = packageSection.address;
+    if (address.kind === "stack") {
+      const stackProcesses = processContext.stack?.isolate ? processContext.stack.processes : undefined;
+      const authoredProcess = (stackProcesses?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
+      return planNleOperatorParameterSource(processContext.project, authoredProcess, group, value, next => ({
+        kind: "picture-stack-process.replace",
+        stack: address.stack,
+        process: withParameterSource(authoredProcess, next),
+      }));
+    }
+    if (address.kind === "track") {
+      const audioTrack = processContext.track as NleAudioTrack | undefined;
+      const authoredProcess = (audioTrack?.processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NleAudioTrackProcess;
+      return planNleOperatorParameterSource(processContext.project, authoredProcess, group, value, next => ({
+        kind: "audio-track-process.replace",
+        track: address.track,
+        process: withParameterSource(authoredProcess, next),
+      }));
+    }
+    if (address.kind === "bus") {
+      const bus = processContext.bus ?? processContext.composition.audio.buses.find(candidate => candidate.id === address.bus);
+      assert(bus !== undefined, `Unknown NLE Audio Bus ${address.bus}.`);
+      const authoredProcess: NleAudioBusProcess = bus.processes?.find(candidate => candidate.id === address.process) ?? processContext.process;
+      return planNleOperatorParameterSource(processContext.project, authoredProcess, group, value, next => ({
+        kind: "audio-bus.replace",
+        composition: address.composition,
+        bus: {
+          ...structuredClone(bus),
+          processes: (bus.processes ?? []).map(candidate =>
+            candidate.id === address.process ? withParameterSource(authoredProcess, next) : structuredClone(candidate)),
+        },
+      }));
+    }
+    if (address.medium === "picture") {
+      const pictureItem = processContext.item as NlePictureItem | undefined;
+      const processes = pictureItem?.kind === "adjust" ? pictureItem.processes : pictureItem?.picture.processes;
+      const authoredProcess = (processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
+      return planNleOperatorParameterSource(processContext.project, authoredProcess, group, value, next => ({
+        kind: "picture-process.replace",
+        item: address.item,
+        process: withParameterSource(authoredProcess, next),
+      }));
+    }
+    const audioItem = processContext.item as NleAudioItem | undefined;
+    const authoredProcess = (audioItem?.processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NleAudioItemProcess;
+    return planNleOperatorParameterSource(processContext.project, authoredProcess, group, value, next => ({
+      kind: "audio-item-process.replace",
+      item: address.item,
+      process: withParameterSource(authoredProcess, next),
+    }));
+  };
+
+  const planSectionPictureInputEdit = (
+    packageSection: ProjectedPackageSection,
+    port: string,
+    value: unknown,
+  ): NleTransaction => {
+    assert(packageSection.writable === true && packageSection.context !== undefined,
+      `NLE Inspector picture-input ${port} is not editable in this session.`);
+    assertPictureInputEdit(value, `NLE Inspector picture-input ${port}`);
+    const defaultFit = packageSection.pictureInput?.declared?.find(candidate => candidate.name === port)?.defaultFit ?? "fill";
+    const hostSignalId = packageSection.pictureInput?.hostSignalId;
+    if (packageSection.address === undefined) {
+      const componentContext = packageSection.context as NleComponentAuthoringContext;
+      const current = componentContext.item.pictureInputs?.[port];
+      const nextValue = applyPictureInputEdit(
+        componentContext.project,
+        componentContext.composition,
+        current,
+        value,
+        componentContext.item.duration,
+        defaultFit,
+        `NLE Inspector picture-input ${port}`,
+        hostSignalId,
+      );
+      const nextInputs: Record<string, NlePictureInput> = { ...(componentContext.item.pictureInputs ?? {}) };
+      if (nextValue === undefined) delete nextInputs[port];
+      else nextInputs[port] = nextValue;
+      return {
+        commands: [{
+          kind: "picture-item.replace",
+          item: withUpdatedPictureInputs(componentContext.item, Object.keys(nextInputs).length > 0 ? nextInputs : undefined),
+        }],
+      };
+    }
+    const processContext = packageSection.context as NleProcessAuthoringContext;
+    const address = packageSection.address;
+    if (address.kind === "stack") {
+      const stackProcesses = processContext.stack?.isolate ? processContext.stack.processes : undefined;
+      const authoredProcess = (stackProcesses?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
+      const nextValue = applyPictureInputEdit(
+        processContext.project,
+        processContext.composition,
+        authoredProcess.pictureInputs?.[port],
+        value,
+        compositionScopeDuration(processContext.project, processContext.composition, authoredProcess),
+        defaultFit,
+        `NLE Inspector picture-input ${port}`,
+      );
+      const nextInputs: Record<string, NlePictureInput> = { ...(authoredProcess.pictureInputs ?? {}) };
+      if (nextValue === undefined) delete nextInputs[port];
+      else nextInputs[port] = nextValue;
+      return {
+        commands: [{
+          kind: "picture-stack-process.replace",
+          stack: address.stack,
+          process: withUpdatedPictureInputs(authoredProcess, Object.keys(nextInputs).length > 0 ? nextInputs : undefined),
+        }],
+      };
+    }
+    assert(address.kind === "occurrence" && address.medium === "picture",
+      `NLE Inspector picture-input ${port} belongs only to Picture Processes.`);
+    const pictureItem = processContext.item as NlePictureItem | undefined;
+    assert(pictureItem !== undefined, `NLE Inspector picture-input ${port} requires a Picture Item.`);
+    const processes = pictureItem.kind === "adjust" ? pictureItem.processes : pictureItem.picture.processes;
+    const authoredProcess = (processes?.find(candidate => candidate.id === address.process) ?? processContext.process) as NlePictureProcess;
+    const nextValue = applyPictureInputEdit(
+      processContext.project,
+      processContext.composition,
+      authoredProcess.pictureInputs?.[port],
+      value,
+      processScopeDuration(pictureItem, authoredProcess),
+      defaultFit,
+      `NLE Inspector picture-input ${port}`,
+      hostSignalId,
+    );
+    const nextInputs: Record<string, NlePictureInput> = { ...(authoredProcess.pictureInputs ?? {}) };
+    if (nextValue === undefined) delete nextInputs[port];
+    else nextInputs[port] = nextValue;
+    return {
+      commands: [{
+        kind: "picture-process.replace",
+        item: address.item,
+        process: withUpdatedPictureInputs(authoredProcess, Object.keys(nextInputs).length > 0 ? nextInputs : undefined),
+      }],
+    };
+  };
+
   const planSectionFieldEdit = (
     packageSection: ProjectedPackageSection,
     sectionId: string,
@@ -1178,8 +2707,20 @@ export function createNleInspectorPresentationHost(
       ?? packageSection.draft.collections?.flatMap((collection) => collection.rows)
         .flatMap((row) => row.fields).find((candidate) => candidate.id === fieldId);
     assert(field !== undefined, `NLE Inspector field ${sectionId}.${fieldId} is unknown.`);
+    const projectedField = packageSection.section.fields.find((candidate) => candidate.id === fieldId)
+      ?? packageSection.section.collections?.flatMap((collection) => collection.rows)
+        .flatMap((row) => row.fields).find((candidate) => candidate.id === fieldId);
+    assert(projectedField?.driver === undefined,
+      `NLE Inspector field ${sectionId}.${fieldId} is driven by animation; remove its animation before editing.`);
+    if (field.control === "managed-parameter") {
+      assert(field.parameterGroup !== undefined, `NLE Inspector field ${sectionId}.${fieldId} has no parameter group.`);
+      return planSectionParameterSourceEdit(packageSection, field.parameterGroup, value);
+    }
     if (field.control === "asset-input" && field.assetSlot !== undefined) {
       return planSectionAssetSlotEdit(packageSection, field.assetSlot, value);
+    }
+    if (field.control === "picture-input" && field.picturePort !== undefined) {
+      return planSectionPictureInputEdit(packageSection, field.picturePort, value);
     }
     assert(packageSection.editable, `NLE Inspector section ${sectionId} is not editable in this session.`);
     if (field.control === "exact-time" || field.control === "exact-time-range") {
@@ -1253,6 +2794,7 @@ export function createNleInspectorPresentationHost(
   const projectAudioProcessSections = (
     project: NleProject,
     context: NleProcessAuthoringContext,
+    authored: NleProcess,
     address: NleProcessAddress,
     writable: boolean,
     locale?: string,
@@ -1263,10 +2805,114 @@ export function createNleInspectorPresentationHost(
     const editable = writable && authoring?.hasOperatorParameterAuthoring(symbol) === true;
     const scope = address.kind === "track" ? `track:${address.process}`
       : address.kind === "bus" ? `bus:${address.bus}:${address.process}` : address.kind;
+    const selectedGroups = new Set<string>();
+    const managed: ManagedParameterContext = {
+      project, target: "operator", symbol, parameterRefs: authored.parameterRefs, writable,
+      groups: authoring?.operatorParameterGroups(symbol) ?? [],
+      selectedGroups,
+    };
+    const animTarget: NleInspectorAnimateTarget | undefined = address.kind === "track"
+      ? { kind: "track-process", track: address.track, process: address.process }
+      : address.kind === "bus"
+        ? { kind: "bus-process", bus: address.bus, process: address.process }
+        : undefined;
+    const animClock = compClock(project, context.composition, authored);
     return formEntries(presentation.project(context, textFor(symbol, locale))).map(({ form: draft, chrome }) => ({
       section: sceneSection(`operator:${scope}:${chrome.subId ?? "parameters"}`, draft, { kind: "package", symbol }, editable, project.editRate, chrome,
-        undefined, { writable, assets: context.process.assets }),
+        managed, { writable, assets: context.process.assets }, undefined, {
+          project,
+          composition: context.composition,
+          animations: authored.animations,
+          ...(animTarget === undefined ? {} : { target: animTarget }),
+          clock: animClock,
+          ...(presentation.animatablePaths === undefined ? {} : { animatablePaths: presentation.animatablePaths }),
+        }),
       draft, context, address, editable, writable,
+    }));
+  };
+
+  const projectStackProcessSections = (
+    project: NleProject,
+    composition: NleComposition,
+    stack: NleIsolatedPictureStack,
+    authored: NlePictureProcess,
+    writable: boolean,
+    locale?: string,
+  ): readonly ProjectedPackageSection[] => {
+    const resolved = resolveNleProcess(project, authored);
+    const context: NleProcessAuthoringContext = {
+      project,
+      composition,
+      stack,
+      process: resolved,
+      parameters: resolved.parameters,
+      scope: { kind: "stack" },
+    };
+    const address: NleProcessAddress = { kind: "stack", stack: stack.id, process: authored.id };
+    const symbol = authored.operator;
+    const presentation = operators.get(packageSymbolKey(symbol));
+    const text = textFor(symbol, locale);
+    const rawEntries = presentation?.project === undefined
+      ? []
+      : formEntries(presentation.project(context, text));
+    const missingPictureFields = synthesizeMissingPictureInputFields(
+      rawEntries.map(entry => entry.form),
+      presentation?.pictureInputs,
+      authored.pictureInputs,
+      text,
+    );
+    const entries = missingPictureFields.length === 0
+      ? rawEntries
+      : rawEntries.length > 0
+        ? [
+            { ...rawEntries[0]!, form: { ...rawEntries[0]!.form, fields: [...missingPictureFields, ...rawEntries[0]!.form.fields] } },
+            ...rawEntries.slice(1),
+          ]
+        : [{ form: { fields: missingPictureFields }, chrome: {} }];
+    if (entries.length === 0) return [];
+    const editable = writable && authoring?.hasOperatorParameterAuthoring(symbol) === true;
+    const pictureSignals = availablePictureSignals(composition);
+    const pictureCompositions = availablePictureCompositions(project, composition.id);
+    const selectedGroups = new Set<string>();
+    const managed: ManagedParameterContext = {
+      project, target: "operator", symbol, parameterRefs: authored.parameterRefs, writable,
+      groups: authoring?.operatorParameterGroups(symbol) ?? [],
+      selectedGroups,
+    };
+    return entries.map(({ form: draft, chrome }) => ({
+      section: sceneSection(
+        `operator:stack:${stack.id}:${authored.id}:${chrome.subId ?? "parameters"}`,
+        draft,
+        { kind: "package", symbol },
+        editable,
+        project.editRate,
+        chrome,
+        managed,
+        { writable, assets: resolved.assets },
+        {
+          writable,
+          pictureInputs: authored.pictureInputs,
+          declared: presentation?.pictureInputs,
+          signals: pictureSignals,
+          compositions: pictureCompositions,
+        },
+        {
+          project,
+          composition,
+          animations: authored.animations,
+          target: { kind: "stack-process", stack: stack.id, process: authored.id },
+          clock: compClock(project, composition, authored),
+          ...(presentation?.animatablePaths === undefined ? {} : { animatablePaths: presentation.animatablePaths }),
+        },
+      ),
+      draft,
+      context,
+      address,
+      editable,
+      writable,
+      pictureInput: {
+        ...(presentation?.pictureInputs === undefined ? {} : { declared: presentation.pictureInputs }),
+      },
     }));
   };
 
@@ -1279,17 +2925,56 @@ export function createNleInspectorPresentationHost(
     assert(outgoingLoc.medium === "picture" && incomingLoc.medium === "picture", `NLE Transition ${id} requires Picture Items.`);
     const { track, item: outgoing } = outgoingLoc;
     const { item: incoming } = incomingLoc;
-    const editable = !editing.lockedTracks.has(track.id);
+    const editable = !isLockedTrack(composition, editing, track.id);
     const resolved = resolveNleTransition(project, transition);
     const context: NleTransitionAuthoringContext = { project, composition, track, transition: resolved };
-    const draft = transitions.get(packageSymbolKey(transition.operator))?.project?.(context, textFor(transition.operator, locale));
+    const presentation = transitions.get(packageSymbolKey(transition.operator));
+    const text = textFor(transition.operator, locale);
+    const rawDraft = presentation?.project?.(context, text);
+    const missingPictureFields = synthesizeMissingPictureInputFields(
+      rawDraft === undefined ? [] : [rawDraft],
+      presentation?.pictureInputs,
+      transition.pictureInputs,
+      text,
+    );
+    const draft = rawDraft !== undefined
+      ? (missingPictureFields.length === 0 ? rawDraft : { ...rawDraft, fields: [...missingPictureFields, ...rawDraft.fields] })
+      : (missingPictureFields.length === 0 ? undefined : { fields: missingPictureFields });
     const writeParameters = editable && authoring?.hasTransitionParameterAuthoring(transition.operator) === true;
+    const managed: ManagedParameterContext = {
+      project, target: "operator", symbol: transition.operator, parameterRefs: transition.parameterRefs, writable: editable,
+      groups: authoring?.transitionParameterGroups(transition.operator) ?? [],
+    };
+    const pictureSignals = availablePictureSignals(composition, incomingLoc.hostSignalId);
+    const pictureCompositions = availablePictureCompositions(project, composition.id);
+    const transWin = nleTransitionWindow(incoming.start, transition.duration);
+    const transClock: DriverClock = {
+      clock: "item",
+      startSeconds: exactSeconds(transWin.start),
+      durationSeconds: exactSeconds(transition.duration),
+    };
     const sections = draft === undefined ? []
       : [sceneSection("parameters", draft, { kind: "package", symbol: transition.operator }, writeParameters, project.editRate,
-        {}, undefined, { writable: editable, assets: transition.assets })];
+        {}, managed, { writable: editable, assets: transition.assets }, {
+          writable: editable,
+          pictureInputs: transition.pictureInputs,
+          declared: presentation?.pictureInputs,
+          signals: pictureSignals,
+          compositions: pictureCompositions,
+        }, {
+          project,
+          composition,
+          animations: transition.animations,
+          target: { kind: "transition", transition: transition.id },
+          clock: transClock,
+          ...(presentation?.animatablePaths === undefined ? {} : { animatablePaths: presentation.animatablePaths }),
+        })];
     const durationFrames = frames(transition.duration, project);
     const maximumDurationFrames = frames(nleTransitionMaximumDuration(composition, outgoing, incoming), project);
-    return { context, authoredTransition: transition, editable, sections, draft, writeParameters, durationFrames, maximumDurationFrames };
+    return {
+      context, authoredTransition: transition, presentation, hostSignalId: incomingLoc.hostSignalId,
+      editable, sections, draft, writeParameters, durationFrames, maximumDurationFrames,
+    };
   };
 
   const transitionTitle = (transition: NlePictureTransition, locale?: string): string =>
@@ -1298,7 +2983,8 @@ export function createNleInspectorPresentationHost(
   return {
     itemTitle(item, locale) {
       if (item.kind === "adjust") {
-        return titleFor(item.operator, operators.get(packageSymbolKey(item.operator)), locale);
+        const first = item.processes[0];
+        return first === undefined ? undefined : titleFor(first.operator, operators.get(packageSymbolKey(first.operator)), locale);
       }
       if (item.kind === "present" && item.source === "component") {
         return titleFor(item.component, components.get(packageSymbolKey(item.component)), locale);
@@ -1306,22 +2992,61 @@ export function createNleInspectorPresentationHost(
     },
     transitionTitle,
     transitionScene(project, editing, id, locale) {
-      const { context: { track, transition }, editable, sections, durationFrames, maximumDurationFrames } = transitionSections(project, editing, id, locale);
+      const { context: { composition, track, transition }, editable, sections, durationFrames, maximumDurationFrames } = transitionSections(project, editing, id, locale);
       const title = transitionTitle(transition, locale);
       return {
         id, enabled: transition.enabled !== false,
         title, track: track.id, editable, sections, durationFrames, maximumDurationFrames, operator: transition.operator,
         outgoing: transition.outgoing, incoming: transition.incoming,
+        ...compositionValues(composition),
       };
     },
     planTransitionEdit(project, editing, id, section, field, value) {
-      const { context, authoredTransition, editable, draft, writeParameters } = transitionSections(project, editing, id);
+      const { context, authoredTransition, presentation, hostSignalId, editable, sections, draft, writeParameters } = transitionSections(project, editing, id);
       const selected = section === "parameters" ? draft?.fields.find(candidate => candidate.id === field) : undefined;
+      const projectedField = sections.find(entry => entry.id === section)?.fields.find(candidate => candidate.id === field);
+      assert(projectedField?.driver === undefined,
+        `NLE Transition field ${section}.${field} is driven by animation; remove its animation before editing.`);
+      if (selected?.control === "managed-parameter") {
+        assert(editable && selected.parameterGroup !== undefined, `NLE Transition ${id} has no editable parameter selector for ${field}.`);
+        assertParameterSourceEdit(value);
+        return planNleOperatorParameterSource(project, authoredTransition, selected.parameterGroup, value, next => ({
+          kind: "picture-transition.replace",
+          transition: withParameterSource(authoredTransition, next),
+        }));
+      }
       if (selected?.control === "asset-input" && selected.assetSlot !== undefined) {
         assert(editable, `NLE Transition ${id} is not editable in this session.`);
         const update = updateAssetSlotMap(authoredTransition.assets, selected.assetSlot, value);
         if (!update.changed) return { commands: [] };
         return { commands: [{ kind: "picture-transition.replace", transition: withUpdatedAssets(authoredTransition, update.assets) }] };
+      }
+      if (selected?.control === "picture-input" && selected.picturePort !== undefined) {
+        assert(editable, `NLE Transition ${id} is not editable in this session.`);
+        const port = selected.picturePort;
+        assert(port !== "signal" && port !== "outgoing" && port !== "incoming",
+          `NLE Transition ${id} cannot bind reserved picture-input port "${port}".`);
+        assertPictureInputEdit(value, `NLE Transition ${id} picture-input ${port}`);
+        const defaultFit = presentation?.pictureInputs?.find(candidate => candidate.name === port)?.defaultFit ?? "fill";
+        const nextValue = applyPictureInputEdit(
+          project,
+          context.composition,
+          authoredTransition.pictureInputs?.[port],
+          value,
+          authoredTransition.duration,
+          defaultFit,
+          `NLE Transition ${id} picture-input ${port}`,
+          hostSignalId,
+        );
+        const nextInputs: Record<string, NlePictureInput> = { ...(authoredTransition.pictureInputs ?? {}) };
+        if (nextValue === undefined) delete nextInputs[port];
+        else nextInputs[port] = nextValue;
+        return {
+          commands: [{
+            kind: "picture-transition.replace",
+            transition: withUpdatedPictureInputs(authoredTransition, Object.keys(nextInputs).length > 0 ? nextInputs : undefined),
+          }],
+        };
       }
       assert(writeParameters && authoring !== undefined, `NLE Transition ${id} parameters are not editable in this session.`);
       if (selected?.control === "exact-time" || selected?.control === "exact-time-range") {
@@ -1334,59 +3059,337 @@ export function createNleInspectorPresentationHost(
     },
     trackScene(project, editing, trackId, locale) {
       const composition = findNleComposition(project, editing.activeComposition);
-      const track = composition.audio.tracks.find(candidate => candidate.id === trackId);
-      assert(track !== undefined, `NLE Audio Track ${trackId} is not in active Composition ${composition.id}.`);
-      const writable = !editing.lockedTracks.has(track.id);
-      const processes = (track.processes ?? []).map((process): NleInspectorProcess => {
-        const resolved = resolveNleProcess(project, process);
-        const context: NleProcessAuthoringContext = {
-          project, composition, track, process: resolved, parameters: resolved.parameters, scope: { kind: "track" },
-        };
-        const address: NleProcessAddress = { kind: "track", track: track.id, process: process.id };
-        const presentation = operators.get(packageSymbolKey(process.operator));
-        const sections = projectAudioProcessSections(project, context, address, writable, locale).map(entry => entry.section);
+      const audioTrack = composition.audio.tracks.find(candidate => candidate.id === trackId);
+      if (audioTrack !== undefined) {
+        const writable = !isLockedTrack(composition, editing, audioTrack.id);
+        const processes = (audioTrack.processes ?? []).map((process): NleInspectorProcess => {
+          const resolved = resolveNleProcess(project, process);
+          const context: NleProcessAuthoringContext = {
+            project, composition, track: audioTrack, process: resolved, parameters: resolved.parameters, scope: { kind: "track" },
+          };
+          const address: NleProcessAddress = { kind: "track", track: audioTrack.id, process: process.id };
+          const presentation = operators.get(packageSymbolKey(process.operator));
+          const sections = projectAudioProcessSections(project, context, process, address, writable, locale).map(entry => entry.section);
+          return {
+            medium: "audio",
+            id: process.id,
+            label: presentation?.processTitle?.(process, textFor(process.operator, locale))
+              ?? titleFor(process.operator, presentation, locale) ?? process.operator.symbol,
+            enabled: process.enabled,
+            editable: writable,
+            ...(process.activeRange === undefined ? {} : { activeRange: structuredClone(process.activeRange) }),
+            sections,
+          };
+        });
+        const trackClock = compClock(project, composition);
+        const trackDrivers = collectBuiltinDrivers(
+          project,
+          composition,
+          audioTrack.animations,
+          audioScalarDriverSpecs,
+          { kind: "track", track: audioTrack.id },
+          trackClock,
+        );
+        for (const send of audioTrack.sends ?? []) {
+          if (send.animations?.gain !== undefined) {
+            trackDrivers[`send:${send.to}:gain`] = buildFieldDriver(
+              project,
+              composition,
+              { kind: "track-send", track: audioTrack.id, to: send.to },
+              "gain",
+              send.animations.gain,
+              trackClock,
+              { display: "audio-db" },
+            );
+          }
+        }
         return {
-          medium: "audio",
-          id: process.id,
-          label: presentation?.processTitle?.(process, textFor(process.operator, locale))
-            ?? titleFor(process.operator, presentation, locale) ?? process.operator.symbol,
-          enabled: process.enabled,
+          id: audioTrack.id,
+          ...(audioTrack.name === undefined ? {} : { name: audioTrack.name }),
+          kind: "audio",
+          enabled: audioTrack.enabled,
           editable: writable,
-          sections,
+          gain: audioTrack.gain ?? 1,
+          pan: audioTrack.pan ?? 0,
+          ...(audioTrack.audioBus === undefined ? {} : { audioBus: audioTrack.audioBus }),
+          sends: (audioTrack.sends ?? []).map(send => ({
+            to: send.to,
+            gain: send.gain ?? 1,
+            ...(send.animations === undefined ? {} : { animations: send.animations }),
+          })),
+          ...(Object.keys(trackDrivers).length > 0 ? { drivers: trackDrivers } : {}),
+          processes,
+          ...compositionValues(composition),
         };
-      });
-      return {
-        id: track.id,
-        ...(track.name === undefined ? {} : { name: track.name }),
-        kind: "audio",
-        enabled: track.enabled,
-        editable: writable,
-        gain: track.gain ?? 1,
-        pan: track.pan ?? 0,
-        ...(track.audioBus === undefined ? {} : { audioBus: track.audioBus }),
-        sends: (track.sends ?? []).map(send => ({
-          to: send.to,
-          gain: send.gain ?? 1,
-          ...(send.animations === undefined ? {} : { animations: send.animations }),
-        })),
-        processes,
-      };
+      }
+      const pictureTrack = flattenNlePictureTracks(composition.picture.tracks).find(candidate => candidate.id === trackId);
+      if (pictureTrack !== undefined) {
+        const writable = !isLockedTrack(composition, editing, pictureTrack.id);
+        const layoutCount = pictureTrack.items.filter(item => item.kind === "present").length;
+        const inSpace = isTrackInsideSpace(composition.picture.tracks, pictureTrack.id);
+        return {
+          id: pictureTrack.id,
+          ...(pictureTrack.name === undefined ? {} : { name: pictureTrack.name }),
+          kind: "picture",
+          enabled: pictureTrack.enabled,
+          editable: writable,
+          ...(inSpace ? { inSpace: true } : {}),
+          layoutCount,
+          layoutLinked: layoutCount > 0 && editing.layoutLinkedTracks?.has(pictureTrack.id) === true,
+        };
+      }
+      const stack = findNlePictureStack(composition.picture.tracks, trackId);
+      if (stack !== undefined) {
+        const writable = !isLockedTrack(composition, editing, stack.id);
+        const rigs = (composition.picture.rigs ?? []).map(rig => ({ id: rig.id, label: rig.name?.trim() || rig.id }));
+        const signals = availablePictureSignals(composition);
+        const compositions = availablePictureCompositions(project, composition.id);
+        const stackClock = compClock(project, composition);
+        const processes: NleInspectorProcess[] = stack.isolate
+          ? (stack.processes ?? []).map((process): NleInspectorProcess => {
+              const presentation = operators.get(packageSymbolKey(process.operator));
+              const sections = projectStackProcessSections(project, composition, stack, process, writable, locale).map(entry => entry.section);
+              return {
+                medium: "picture",
+                id: process.id,
+                label: presentation?.processTitle?.(process, textFor(process.operator, locale))
+                  ?? titleFor(process.operator, presentation, locale) ?? process.operator.symbol,
+                enabled: process.enabled,
+                editable: writable,
+                ...(process.activeRange === undefined ? {} : { activeRange: structuredClone(process.activeRange) }),
+                mask: projectEffectMask(process.mask, writable, signals, compositions, {
+                  project,
+                  composition,
+                  target: { kind: "stack-mask", stack: stack.id, process: process.id },
+                  clock: compClock(project, composition, process),
+                }),
+                sections,
+              };
+            })
+          : [];
+        const normalizedTransform = normalizeNleStackTransform(stack.transform);
+        const stackDrivers = collectBuiltinDrivers(
+          project,
+          composition,
+          stack.animations,
+          stack.isolate ? stackDriverSpecs : rigDriverSpecs,
+          { kind: "stack", stack: stack.id },
+          stackClock,
+        );
+        return {
+          id: stack.id,
+          ...(stack.name === undefined ? {} : { name: stack.name }),
+          kind: "stack",
+          enabled: stack.enabled,
+          editable: writable,
+          canRemove: stack.tracks.length === 0,
+          isolate: stack.isolate,
+          ...(normalizedTransform === undefined ? {} : { transform: normalizedTransform }),
+          rigs,
+          ...(stack.isolate && stack.clip !== undefined ? { clip: structuredClone(stack.clip) } : {}),
+          opacity: stack.isolate ? (stack.opacity ?? 1) : 1,
+          blendMode: stack.isolate ? (stack.blendMode ?? "normal") : "normal",
+          ...(stack.isolate && stack.motionBlur !== undefined ? { motionBlur: structuredClone(stack.motionBlur) } : {}),
+          ...(stack.isolate ? {
+            mask: projectEffectMask(stack.mask, writable, signals, compositions, {
+              project,
+              composition,
+              target: { kind: "stack-mask", stack: stack.id },
+              clock: stackClock,
+            }),
+          } : {}),
+          ...(Object.keys(stackDrivers).length > 0 ? { drivers: stackDrivers } : {}),
+          processes,
+          ...compositionValues(composition),
+        };
+      }
+      const space = findNlePictureSpace(composition.picture.tracks, trackId);
+      if (space !== undefined) {
+        const writable = !isLockedTrack(composition, editing, space.id);
+        const signals = availablePictureSignals(composition);
+        const compositions = availablePictureCompositions(project, composition.id);
+        const spaceClock = compClock(project, composition);
+        const spaceDrivers = collectBuiltinDrivers(
+          project,
+          composition,
+          space.animations,
+          spaceDriverSpecs,
+          { kind: "space", space: space.id },
+          spaceClock,
+        );
+        const canRemoveSpace = space.tracks.length === 0
+          && (space.camera?.items.length ?? 0) === 0
+          && indexNleComposition(composition).projectionSpaceUsers(space.id).length === 0;
+        return {
+          id: space.id,
+          ...(space.name === undefined ? {} : { name: space.name }),
+          kind: "space",
+          enabled: space.enabled,
+          editable: writable,
+          canRemove: canRemoveSpace,
+          opacity: space.opacity ?? 1,
+          blendMode: space.blendMode ?? "normal",
+          ...(space.motionBlur !== undefined ? { motionBlur: structuredClone(space.motionBlur) } : {}),
+          mask: projectEffectMask(space.mask, writable, signals, compositions, {
+            project,
+            composition,
+            target: { kind: "space-mask", space: space.id },
+            clock: spaceClock,
+          }),
+          ...(Object.keys(spaceDrivers).length > 0 ? { drivers: spaceDrivers } : {}),
+          ...compositionValues(composition),
+        };
+      }
+      const cameraSpace = flattenNlePictureSpaces(composition.picture.tracks).find(candidate => candidate.camera?.id === trackId);
+      if (cameraSpace?.camera !== undefined) {
+        const camera = cameraSpace.camera;
+        const writable = !isLockedTrack(composition, editing, camera.id);
+        return {
+          id: camera.id,
+          spaceId: cameraSpace.id,
+          ...(camera.name === undefined ? {} : { name: camera.name }),
+          kind: "camera",
+          enabled: camera.enabled,
+          editable: writable,
+          shotCount: camera.items.length,
+        };
+      }
+      const signalTrack = composition.picture.signals?.find(candidate => candidate.id === trackId);
+      if (signalTrack !== undefined) {
+        const writable = !isLockedTrack(composition, editing, signalTrack.id);
+        const layoutCount = signalTrack.items.length;
+        const referencedBy = enumerateNleCompositionSignalRefs(composition)
+          .filter(entry => entry.signal === signalTrack.id)
+          .map(({ owner }) => {
+            switch (owner.kind) {
+              case "component":
+                return { label: `${resolveNleItemTitle(project, owner.item)} · ${owner.port}` };
+              case "process":
+                return { label: `${resolveNleItemTitle(project, owner.item)} · ${owner.process.operator.symbol} (${owner.slot === "mask" ? "mask" : owner.port})` };
+              case "adjust":
+                return { label: `${resolveNleItemTitle(project, owner.item)} (mask)` };
+              case "stack":
+                return { label: `${owner.stack.name ?? owner.stack.id}${owner.process ? ` · ${owner.process.operator.symbol}` : ""} (${owner.slot === "mask" ? "mask" : owner.port})` };
+              case "space":
+                return { label: `${owner.space.name ?? owner.space.id} (mask)` };
+              case "transition":
+                return { label: `${owner.transition.operator.symbol} · ${owner.port}` };
+            }
+          });
+        return {
+          id: signalTrack.id,
+          ...(signalTrack.name === undefined ? {} : { name: signalTrack.name }),
+          kind: "signal",
+          enabled: signalTrack.enabled,
+          editable: writable,
+          layoutCount,
+          layoutLinked: layoutCount > 0 && editing.layoutLinkedTracks?.has(signalTrack.id) === true,
+          referencedBy,
+        };
+      }
+      const rigTrack = composition.picture.rigs?.find(candidate => candidate.id === trackId);
+      if (rigTrack !== undefined) {
+        const writable = !isLockedTrack(composition, editing, rigTrack.id);
+        const referencedBy = enumerateNleCompositionRigRefs(composition)
+          .filter(entry => entry.rig === rigTrack.id)
+          .map(entry => {
+            switch (entry.kind) {
+              case "present":
+                return { label: `${resolveNleItemTitle(project, entry.item)}` };
+              case "stack":
+                return { label: `${entry.stack.name ?? entry.stack.id}` };
+              case "camera":
+                return { label: `${entry.item.name ?? entry.item.id} (${entry.space.name ?? entry.space.id})` };
+              case "rig":
+                return { label: `${entry.item.name ?? entry.item.id} (${entry.rigTrack.name ?? entry.rigTrack.id})` };
+            }
+          });
+        return {
+          id: rigTrack.id,
+          ...(rigTrack.name === undefined ? {} : { name: rigTrack.name }),
+          kind: "rig",
+          enabled: rigTrack.enabled,
+          editable: writable,
+          referencedBy,
+        };
+      }
+      throw new Error(`NLE Track or Container ${trackId} is not in active Composition ${composition.id}.`);
     },
     planTrackProcessEdit(project, editing, trackId, processId, sectionId, fieldId, value) {
       const composition = findNleComposition(project, editing.activeComposition);
-      const track = composition.audio.tracks.find(candidate => candidate.id === trackId);
-      assert(track !== undefined, `NLE Audio Track ${trackId} is not in active Composition ${composition.id}.`);
-      assert(!editing.lockedTracks.has(track.id), `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
-      const process = track.processes?.find(candidate => candidate.id === processId);
-      assert(process !== undefined, `Unknown NLE Track Process ${processId} on Track ${track.id}.`);
-      const resolved = resolveNleProcess(project, process);
-      const context: NleProcessAuthoringContext = {
-        project, composition, track, process: resolved, parameters: resolved.parameters, scope: { kind: "track" },
-      };
-      const address: NleProcessAddress = { kind: "track", track: track.id, process: process.id };
-      const section = projectAudioProcessSections(project, context, address, true).find(entry => entry.section.id === sectionId);
-      assert(section !== undefined, `Unknown NLE Track Inspector section: ${sectionId}.`);
-      return planSectionFieldEdit(section, sectionId, fieldId, value);
+      const audioTrack = composition.audio.tracks.find(candidate => candidate.id === trackId);
+      if (audioTrack !== undefined) {
+        assert(!isLockedTrack(composition, editing, audioTrack.id), `NLE Track ${audioTrack.id} in Composition ${composition.id} is locked.`);
+        const process = audioTrack.processes?.find(candidate => candidate.id === processId);
+        assert(process !== undefined, `Unknown NLE Track Process ${processId} on Track ${audioTrack.id}.`);
+        const resolved = resolveNleProcess(project, process);
+        const context: NleProcessAuthoringContext = {
+          project, composition, track: audioTrack, process: resolved, parameters: resolved.parameters, scope: { kind: "track" },
+        };
+        const address: NleProcessAddress = { kind: "track", track: audioTrack.id, process: process.id };
+        const section = projectAudioProcessSections(project, context, process, address, true).find(entry => entry.section.id === sectionId);
+        assert(section !== undefined, `Unknown NLE Track Inspector section: ${sectionId}.`);
+        return planSectionFieldEdit(section, sectionId, fieldId, value);
+      }
+      const stack = findNlePictureStack(composition.picture.tracks, trackId);
+      if (stack !== undefined) {
+        assert(!isLockedTrack(composition, editing, stack.id), `NLE Picture Stack ${stack.id} in Composition ${composition.id} is locked.`);
+        assert(stack.isolate, `Non-isolated NLE Picture Stack ${stack.id} does not support mask or process edits.`);
+        if (processId === "__mask__" && fieldId === "mask") {
+          assertEffectMaskEdit(value, `NLE Inspector stack ${stack.id} mask`);
+          const nextMask = applyEffectMaskEdit(
+            project,
+            composition,
+            stack.mask,
+            value,
+            compositionScopeDuration(project, composition),
+            `NLE Inspector stack ${stack.id} mask`,
+          );
+          return { commands: [{ kind: "picture-stack.replace", stack: withUpdatedMask(stack, nextMask) }] };
+        }
+        const process = stack.processes?.find(candidate => candidate.id === processId);
+        assert(process !== undefined, `Unknown NLE Stack Process ${processId} on Stack ${stack.id}.`);
+        if (sectionId.startsWith(nlePictureProcessMaskSectionPrefix) && fieldId === "mask") {
+          assertEffectMaskEdit(value, `NLE Inspector stack process ${processId} mask`);
+          const nextMask = applyEffectMaskEdit(
+            project,
+            composition,
+            process.mask,
+            value,
+            compositionScopeDuration(project, composition, process),
+            `NLE Inspector stack process ${processId} mask`,
+          );
+          return {
+            commands: [{
+              kind: "picture-stack-process.replace",
+              stack: stack.id,
+              process: withUpdatedMask(process, nextMask),
+            }],
+          };
+        }
+        const section = projectStackProcessSections(project, composition, stack, process, true)
+          .find(entry => entry.section.id === sectionId);
+        assert(section !== undefined, `Unknown NLE Stack Process Inspector section: ${sectionId}.`);
+        return planSectionFieldEdit(section, sectionId, fieldId, value);
+      }
+      const space = findNlePictureSpace(composition.picture.tracks, trackId);
+      if (space !== undefined) {
+        assert(!isLockedTrack(composition, editing, space.id), `NLE Picture Space ${space.id} in Composition ${composition.id} is locked.`);
+        if (processId === "__mask__" && fieldId === "mask") {
+          assertEffectMaskEdit(value, `NLE Inspector space ${space.id} mask`);
+          const nextMask = applyEffectMaskEdit(
+            project,
+            composition,
+            space.mask,
+            value,
+            compositionScopeDuration(project, composition),
+            `NLE Inspector space ${space.id} mask`,
+          );
+          return { commands: [{ kind: "picture-space.replace", space: withUpdatedMask(space, nextMask) }] };
+        }
+        throw new Error(`Unknown NLE Space Inspector edit: ${sectionId}.${fieldId}.`);
+      }
+      throw new Error(`NLE Track or Container ${trackId} does not support track-inspector.edit in Composition ${composition.id}.`);
     },
     audioMixScene(project, editing, locale) {
       const composition = findNleComposition(project, editing.activeComposition);
@@ -1407,7 +3410,7 @@ export function createNleInspectorPresentationHost(
           };
           const address: NleProcessAddress = { kind: "bus", composition: composition.id, bus: id, process: process.id };
           const presentation = operators.get(packageSymbolKey(process.operator));
-          const sections = projectAudioProcessSections(project, context, address, true, locale).map(entry => entry.section);
+          const sections = projectAudioProcessSections(project, context, process, address, true, locale).map(entry => entry.section);
           const declaredPorts = presentation?.busInputs ?? [];
           const portNames = new Set(declaredPorts.map(port => port.name));
           const extraPorts = Object.keys(process.busInputs ?? {}).filter(name => !portNames.has(name))
@@ -1437,6 +3440,7 @@ export function createNleInspectorPresentationHost(
               ?? titleFor(process.operator, presentation, locale) ?? process.operator.symbol,
             enabled: process.enabled,
             editable: true,
+            ...(process.activeRange === undefined ? {} : { activeRange: structuredClone(process.activeRange) }),
             ...(busInputs === undefined ? {} : { busInputs }),
             sections,
           };
@@ -1445,6 +3449,28 @@ export function createNleInspectorPresentationHost(
           isAudioBusEdgeAcyclic(declared, { consumer: candidate, producer: id }, { kind: "output", bus: id }));
         const validSendTargets = allBusIds.filter(candidate =>
           isAudioBusEdgeAcyclic(declared, { consumer: candidate, producer: id }, { kind: "send", bus: id, to: candidate }));
+        const busClock = compClock(project, composition);
+        const busDrivers = collectBuiltinDrivers(
+          project,
+          composition,
+          busObj.animations,
+          audioScalarDriverSpecs,
+          { kind: "bus", bus: id },
+          busClock,
+        );
+        for (const send of busObj.sends ?? []) {
+          if (send.animations?.gain !== undefined) {
+            busDrivers[`send:${send.to}:gain`] = buildFieldDriver(
+              project,
+              composition,
+              { kind: "bus-send", bus: id, to: send.to },
+              "gain",
+              send.animations.gain,
+              busClock,
+              { display: "audio-db" },
+            );
+          }
+        }
         return {
           id,
           name: busObj.name,
@@ -1459,6 +3485,7 @@ export function createNleInspectorPresentationHost(
             gain: send.gain ?? 1,
             ...(send.animations === undefined ? {} : { animations: send.animations }),
           })),
+          ...(Object.keys(busDrivers).length > 0 ? { drivers: busDrivers } : {}),
           validOutputs,
           validSendTargets,
           processes,
@@ -1470,6 +3497,7 @@ export function createNleInspectorPresentationHost(
           projectBus(masterDecl, defaultNleAudioBusId, true),
           ...declared.filter(bus => bus.id !== defaultNleAudioBusId).map(bus => projectBus(bus, bus.id, false)),
         ],
+        ...compositionValues(composition),
       };
     },
     planBusProcessEdit(project, editing, busId, processId, sectionId, fieldId, value) {
@@ -1483,91 +3511,405 @@ export function createNleInspectorPresentationHost(
         project, composition, bus, process: resolved, parameters: resolved.parameters, scope: { kind: "bus" },
       };
       const address: NleProcessAddress = { kind: "bus", composition: composition.id, bus: bus.id, process: process.id };
-      const section = projectAudioProcessSections(project, context, address, true).find(entry => entry.section.id === sectionId);
+      const section = projectAudioProcessSections(project, context, process, address, true).find(entry => entry.section.id === sectionId);
       assert(section !== undefined, `Unknown NLE Audio Mix Inspector section: ${sectionId}.`);
       return planSectionFieldEdit(section, sectionId, fieldId, value);
     },
     scene(project, editing, id, observations = [], locale) {
       const located = locatedItem(project, editing, id);
-      const { track, item } = located;
-      const writable = !editing.lockedTracks.has(track.id);
+      const { track } = located;
+      const writable = !isLockedTrack(located.composition, editing, track.id);
       const observedTitle = observations.find((observation) => observation.item === id)?.title;
-      const displayedTitle = resolveNleItemTitle(project, item, observedTitle);
+      const displayedTitle = located.medium === "camera" || located.medium === "rig"
+        ? (located.item.name?.trim() || located.item.id)
+        : resolveNleItemTitle(project, located.item, observedTitle);
       const sections: NleInspectorSection[] = [];
       const t = inspectorText(locale);
-      if (located.medium === "picture" && located.item.kind === "present" && located.item.source === "media-frame") {
-        const { numerator, denominator } = exactTemporalRational(located.item.sourceTime.pieces[0]!.sourceAtStart);
-        const time = denominator === 1n ? String(numerator) : `${numerator}/${denominator}`;
+      if (located.medium === "camera") {
+        const cam = normalizeNleCameraTransform(located.item.camera);
+        const camDrivers = collectBuiltinDrivers(
+          project,
+          located.composition,
+          located.item.animations,
+          cameraDriverSpecs,
+          { kind: "item", item: located.item.id },
+          itemClock(located.item),
+        );
+        const rigs = located.composition.picture.rigs ?? [];
+        const rigParent = cam.parent;
+        const rigOptions = [
+          { value: "", label: t("parent.none") },
+          ...rigs.map(rig => ({ value: rig.id, label: rig.name?.trim() || rig.id })),
+          ...(rigParent !== undefined && !rigs.some(rig => rig.id === rigParent)
+            ? [{ value: rigParent, label: rigParent }] : []),
+        ];
+        const lookAt = cam.targetX !== undefined || cam.targetY !== undefined || cam.targetZ !== undefined;
+        const defaultFov = Number(defaultNleCameraFov(located.composition.picture.canvas.height).toFixed(2));
+        const cameraFields: NleInspectorField[] = [
+          { id: "x", label: "X", control: "number", value: cam.x, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "y", label: "Y", control: "number", value: cam.y, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "z", label: t("z"), control: "number", value: cam.z, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+          ...(rigs.length > 0 || rigParent !== undefined ? [
+            { id: "parent", label: t("parent"), control: "select" as const, value: rigParent ?? "", options: rigOptions,
+              ...(writable ? { editable: true as const } : {}) },
+          ] : []),
+          {
+            id: "targeting",
+            label: t("camera.targeting"),
+            control: "select",
+            value: lookAt ? "look-at" : "free",
+            options: [
+              { value: "free", label: t("camera.targeting.free") },
+              { value: "look-at", label: t("camera.targeting.lookAt") },
+            ],
+            ...(writable ? { editable: true as const } : {}),
+          },
+          ...(lookAt ? [
+            { id: "targetX", label: t("camera.targetX"), control: "number" as const, value: cam.targetX ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+            { id: "targetY", label: t("camera.targetY"), control: "number" as const, value: cam.targetY ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+            { id: "targetZ", label: t("camera.targetZ"), control: "number" as const, value: cam.targetZ ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+            { id: "roll", label: t("camera.roll"), control: "number" as const, value: cam.roll ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
+          ] : [
+            { id: "rotationX", label: t("rotationX"), control: "number" as const, value: cam.rotationX ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
+            { id: "rotationY", label: t("rotationY"), control: "number" as const, value: cam.rotationY ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
+            { id: "rotationZ", label: t("rotation"), control: "number" as const, value: cam.rotationZ ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
+          ]),
+          { id: "fov", label: t("camera.fov"), control: "number", value: cam.fov ?? defaultFov, minimum: 1, maximum: 179, unit: "°", step: 0.5, ...(writable ? { editable: true as const } : {}) },
+          { id: "near", label: t("camera.near"), control: "number", value: cam.near ?? DEFAULT_NLE_CAMERA_NEAR, minimum: 0.01, step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "far", label: t("camera.far"), control: "number", value: cam.far ?? DEFAULT_NLE_CAMERA_FAR, minimum: 1, step: 100, ...(writable ? { editable: true as const } : {}) },
+        ];
         sections.push({
-          id: "nle-source-frame", label: t("frame"), domain: "when", owner: { kind: "nle" },
+          id: nlePictureInspectorSections.camera,
+          label: t("camera"),
+          domain: "where",
+          owner: { kind: "nle" },
+          fields: cameraFields.map(field => withBuiltinDriver(field, camDrivers[field.id])),
+        });
+        return { item: id, title: displayedTitle, sections, processes: [], ...compositionValues(located.composition) };
+      }
+      if (located.medium === "rig") {
+        const tf = normalizeNleRigTransform(located.item.transform);
+        const rigDrivers = collectBuiltinDrivers(
+          project,
+          located.composition,
+          located.item.animations,
+          rigDriverSpecs,
+          { kind: "item", item: located.item.id },
+          itemClock(located.item),
+        );
+        const rigs = located.composition.picture.rigs ?? [];
+        const validParents = rigs.filter(candidate => isRigParentAcyclic(rigs, located.track.id, candidate.id));
+        const rigParent = tf.parent;
+        const rigOptions = [
+          { value: "", label: t("parent.none") },
+          ...validParents.map(rig => ({ value: rig.id, label: rig.name?.trim() || rig.id })),
+          ...(rigParent !== undefined && !validParents.some(rig => rig.id === rigParent)
+            ? [{ value: rigParent, label: rigParent }] : []),
+        ];
+        const rigFields: NleInspectorField[] = [
+          { id: "x", label: "X", control: "number", value: tf.x, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "y", label: "Y", control: "number", value: tf.y, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "z", label: t("z"), control: "number", value: tf.z ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+          ...(validParents.length > 0 || rigParent !== undefined ? [
+            { id: "parent", label: t("parent"), control: "select" as const, value: rigParent ?? "", options: rigOptions,
+              ...(writable ? { editable: true as const } : {}) },
+          ] : []),
+          { id: "scaleX", label: t("scaleX"), control: "number", value: (tf.scaleX ?? 1) * 100, minimum: 0.01, unit: "%", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "scaleY", label: t("scaleY"), control: "number", value: (tf.scaleY ?? 1) * 100, minimum: 0.01, unit: "%", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "scaleZ", label: t("scaleZ"), control: "number", value: (tf.scaleZ ?? 1) * 100, minimum: 0.01, unit: "%", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "rotationX", label: t("rotationX"), control: "number", value: tf.rotationX ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "rotationY", label: t("rotationY"), control: "number", value: tf.rotationY ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "rotationZ", label: t("rotation"), control: "number", value: tf.rotationZ ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "anchorX", label: t("anchorX"), control: "number", value: tf.anchorX ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "anchorY", label: t("anchorY"), control: "number", value: tf.anchorY ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+        ];
+        sections.push({
+          id: nlePictureInspectorSections.rig,
+          label: t("rig"),
+          domain: "where",
+          owner: { kind: "nle" },
+          fields: rigFields.map(field => withBuiltinDriver(field, rigDrivers[field.id])),
+        });
+        return { item: id, title: displayedTitle, sections, processes: [], ...compositionValues(located.composition) };
+      }
+      if (located.medium === "picture" && located.item.kind === "present"
+          && located.item.source === "media" && located.item.sourceTime.pieces.length === 1) {
+        const frozenPiece = located.item.sourceTime.pieces[0]!;
+        if (isAffineTemporalMapPiece(frozenPiece)
+            && frozenPiece.rate.numerator === 0 && frozenPiece.wrap === undefined && frozenPiece.holdSide === undefined) {
+          const { numerator, denominator } = exactTemporalRational(frozenPiece.sourceAtStart);
+          const time = denominator === 1n ? String(numerator) : `${numerator}/${denominator}`;
+          sections.push({
+            id: "nle-source-frame", label: t("frame"), domain: "when", owner: { kind: "nle" },
+            fields: [
+              { id: "asset", label: t("frame.asset"), control: "readout", value: located.item.asset.path },
+              { id: "sample", label: t("frame.sample"), control: "readout", value: `${time} s` },
+            ],
+          });
+        }
+      }
+      if (located.medium === "picture" && located.item.kind === "adjust") {
+        const adjustDrivers = collectBuiltinDrivers(
+          project,
+          located.composition,
+          located.item.animations,
+          adjustDriverSpecs,
+          { kind: "item", item: located.item.id },
+          itemClock(located.item),
+        );
+        sections.push({
+          id: nlePictureInspectorSections.adjust,
+          label: t("blend"),
+          domain: "how",
+          owner: { kind: "nle" },
           fields: [
-            { id: "asset", label: t("frame.asset"), control: "readout", value: located.item.asset.path },
-            { id: "sample", label: t("frame.sample"), control: "readout", value: `${time} s` },
+            withBuiltinDriver({
+              id: "opacity", label: t("opacity"), control: "number", value: (located.item.opacity ?? 1) * 100,
+              minimum: 0, maximum: 100, step: 1, unit: "%", slider: {},
+              ...(writable ? { editable: true as const } : {}),
+            }, adjustDrivers.opacity),
+            { id: "blendMode", label: t("blend"), control: "select", value: located.item.blendMode ?? "normal",
+              options: nlePictureBlendModes.map(mode => ({ value: mode, label: t(`blend.${mode}`) })),
+              ...(writable ? { editable: true as const } : {}) },
           ],
         });
       }
       if (located.medium === "picture" && located.item.kind === "present") {
-        const layout = resolveNlePictureLayout(located.item.picture.layout);
+        const frame = normalizeNlePictureFrame(located.item.picture.frame);
+        const transform = normalizeNlePictureTransform(located.item.picture.transform);
+        const pictureClock = itemClock(located.item);
+        const pictureTarget: NleInspectorAnimateTarget = { kind: "item", item: located.item.id };
+        const frameDrivers = collectBuiltinDrivers(
+          project,
+          located.composition,
+          located.item.picture.animations,
+          pictureFrameDriverSpecs,
+          pictureTarget,
+          pictureClock,
+        );
+        const transformDrivers = collectBuiltinDrivers(
+          project,
+          located.composition,
+          located.item.picture.animations,
+          pictureTransformDriverSpecs,
+          pictureTarget,
+          pictureClock,
+        );
+        const rigs = located.composition.picture.rigs ?? [];
+        const rigParent = transform?.parent;
+        const rigOptions = [
+          { value: "", label: t("parent.none") },
+          ...rigs.map(rig => ({ value: rig.id, label: rig.name?.trim() || rig.id })),
+          ...(rigParent !== undefined && !rigs.some(rig => rig.id === rigParent)
+            ? [{ value: rigParent, label: rigParent }] : []),
+        ];
+        const frameFields: NleInspectorField[] = [
+          { id: "width", label: t("width"), control: "number", value: frame.width, minimum: 1, step: 1,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "height", label: t("height"), control: "number", value: frame.height, minimum: 1, step: 1,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "fit", label: t("fit"), control: "select", value: frame.fit, options: [
+            { value: "fill", label: t("fit.fill") }, { value: "contain", label: t("fit.contain") },
+            { value: "cover", label: t("fit.cover") },
+          ], ...(writable ? { editable: true as const } : {}) },
+          ...(frame.fit === "fill" ? [] : [
+            { id: "contentX", label: t("contentX"), control: "number" as const, value: frame.contentX ?? 0.5,
+              minimum: 0, maximum: 1, step: 0.01, ...(writable ? { editable: true as const } : {}) },
+            { id: "contentY", label: t("contentY"), control: "number" as const, value: frame.contentY ?? 0.5,
+              minimum: 0, maximum: 1, step: 0.01, ...(writable ? { editable: true as const } : {}) },
+          ]),
+          ...([
+            ["cropLeft", "crop.left", frame.cropLeft],
+            ["cropTop", "crop.top", frame.cropTop],
+            ["cropRight", "crop.right", frame.cropRight],
+            ["cropBottom", "crop.bottom", frame.cropBottom],
+          ] as const).map(([fieldId, labelKey, inset]) => ({
+            id: fieldId, label: t(labelKey), control: "number" as const,
+            value: (inset ?? 0) * 100, unit: "%", minimum: 0, maximum: 100, step: 0.1,
+            ...(writable ? { editable: true as const } : {}),
+          })),
+        ];
         sections.push({
-          id: nlePictureInspectorSections.placement,
+          id: nlePictureInspectorSections.frame,
+          label: t("crop"),
+          domain: "where",
+          owner: { kind: "nle" },
+          fields: frameFields.map(field => withBuiltinDriver(field, frameDrivers[field.id])),
+        });
+        const transformFields: NleInspectorField[] = [
+          { id: "x", label: "X", control: "number", value: transform?.x ?? 0, step: 1,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "y", label: "Y", control: "number", value: transform?.y ?? 0, step: 1,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "z", label: t("z"), control: "number", value: transform?.z ?? 0, unit: "px", step: 1,
+            ...(writable ? { editable: true as const } : {}) },
+          ...(rigs.length > 0 || rigParent !== undefined ? [
+            { id: "parent", label: t("parent"), control: "select" as const, value: rigParent ?? "", options: rigOptions,
+              ...(writable ? { editable: true as const } : {}) },
+          ] : []),
+          { id: "scaleX", label: t("scaleX"), control: "number", value: (transform?.scaleX ?? 1) * 100, minimum: 1, unit: "%", step: 1,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "scaleY", label: t("scaleY"), control: "number", value: (transform?.scaleY ?? 1) * 100, minimum: 1, unit: "%", step: 1,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "rotationZ", label: t("rotation"), control: "number", value: transform?.rotationZ ?? 0, unit: "°", step: 1,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "rotationX", label: t("rotationX"), control: "number", value: transform?.rotationX ?? 0, unit: "°", step: 1,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "rotationY", label: t("rotationY"), control: "number", value: transform?.rotationY ?? 0, unit: "°", step: 1,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "perspective", label: t("perspective"), control: "number", value: transform?.perspective ?? DEFAULT_NLE_PERSPECTIVE,
+            minimum: 100, maximum: 10000, unit: "px", step: 10,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "backfaceVisible", label: t("backfaceVisible"), control: "boolean", value: transform?.backfaceVisible !== false,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "anchorX", label: t("anchorX"), control: "number", value: (transform?.anchorX ?? 0.5) * 100, unit: "%", step: 1,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "anchorY", label: t("anchorY"), control: "number", value: (transform?.anchorY ?? 0.5) * 100, unit: "%", step: 1,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "mirrored", label: t("mirrored"), control: "boolean", value: transform?.mirrored === true,
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "opacity", label: t("opacity"), control: "number", value: (located.item.picture.opacity ?? 1) * 100,
+            minimum: 0, maximum: 100, step: 1, unit: "%", slider: {},
+            ...(writable ? { editable: true as const } : {}) },
+          { id: "blendMode", label: t("blend"), control: "select", value: located.item.picture.blendMode ?? "normal", options: nlePictureBlendModes
+            .map(mode => ({ value: mode, label: t(`blend.${mode}`) })), ...(writable ? { editable: true as const } : {}) },
+          { id: "motionBlur", label: t("motionBlur"), control: "boolean", value: located.item.picture.motionBlur !== undefined,
+            ...(writable ? { editable: true as const } : {}) },
+          ...(located.item.picture.motionBlur === undefined ? [] : [
+            { id: "shutterAngle", label: t("motionBlur.shutterAngle"), control: "number" as const,
+              value: located.item.picture.motionBlur.shutterAngle ?? DEFAULT_NLE_MOTION_BLUR_SHUTTER_ANGLE,
+              minimum: 15, maximum: 360, step: 15, unit: "°", slider: {},
+              ...(writable ? { editable: true as const } : {}) },
+            { id: "shutterAnchor", label: t("motionBlur.anchor"), control: "select" as const,
+              value: located.item.picture.motionBlur.anchor ?? "centered",
+              options: nlePictureMotionBlurAnchors.map(anchor => ({ value: anchor, label: t(`motionBlur.anchor.${anchor}`) })),
+              ...(writable ? { editable: true as const } : {}) },
+          ]),
+        ];
+        sections.push({
+          id: nlePictureInspectorSections.transform,
           label: t("placement"),
           domain: "where",
           owner: { kind: "nle" },
-          fields: [
-            { id: "x", label: "X", control: "number", value: layout.x, step: 1,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "y", label: "Y", control: "number", value: layout.y, step: 1,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "width", label: t("width"), control: "number", value: layout.width, minimum: 1, step: 1,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "height", label: t("height"), control: "number", value: layout.height, minimum: 1, step: 1,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "scaleX", label: t("scaleX"), control: "number", value: (layout.scaleX ?? 1) * 100, minimum: 1, unit: "%", step: 1,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "scaleY", label: t("scaleY"), control: "number", value: (layout.scaleY ?? 1) * 100, minimum: 1, unit: "%", step: 1,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "rotationZ", label: t("rotation"), control: "number", value: layout.rotationZ ?? 0, unit: "°", step: 1,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "rotationX", label: t("rotationX"), control: "number", value: layout.rotationX ?? 0, unit: "°", step: 1,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "rotationY", label: t("rotationY"), control: "number", value: layout.rotationY ?? 0, unit: "°", step: 1,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "perspective", label: t("perspective"), control: "number", value: layout.perspective ?? DEFAULT_NLE_PERSPECTIVE,
-              minimum: 100, maximum: 10000, unit: "px", step: 10,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "backfaceVisible", label: t("backfaceVisible"), control: "boolean", value: layout.backfaceVisible !== false,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "anchorX", label: t("anchorX"), control: "number", value: (layout.anchorX ?? 0.5) * 100, unit: "%", step: 1,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "anchorY", label: t("anchorY"), control: "number", value: (layout.anchorY ?? 0.5) * 100, unit: "%", step: 1,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "mirrored", label: t("mirrored"), control: "boolean", value: layout.mirrored === true,
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "fit", label: t("fit"), control: "select", value: layout.fit, options: [
-              { value: "fill", label: t("fit.fill") }, { value: "contain", label: t("fit.contain") },
-              { value: "cover", label: t("fit.cover") },
-            ], ...(writable ? { editable: true as const } : {}) },
-            ...(layout.fit === "fill" ? [] : [
-              { id: "contentX", label: t("contentX"), control: "number" as const, value: layout.contentX ?? 0.5,
-                minimum: 0, maximum: 1, step: 0.01, ...(writable ? { editable: true as const } : {}) },
-              { id: "contentY", label: t("contentY"), control: "number" as const, value: layout.contentY ?? 0.5,
-                minimum: 0, maximum: 1, step: 0.01, ...(writable ? { editable: true as const } : {}) },
-            ]),
-            { id: "opacity", label: t("opacity"), control: "number", value: (located.item.picture.opacity ?? 1) * 100,
-              minimum: 0, maximum: 100, step: 1, unit: "%", slider: {},
-              ...(writable ? { editable: true as const } : {}) },
-            { id: "blendMode", label: t("blend"), control: "select", value: located.item.picture.blendMode ?? "normal", options: nlePictureBlendModes
-              .map(mode => ({ value: mode, label: t(`blend.${mode}`) })), ...(writable ? { editable: true as const } : {}) },
-          ],
+          fields: transformFields.map(field => withBuiltinDriver(field, transformDrivers[field.id])),
         });
-        const crop = located.item.picture.crop;
-        sections.push({
-          id: nlePictureInspectorSections.crop, label: t("crop"), domain: "where", owner: { kind: "nle" },
-          fields: (["left", "top", "right", "bottom"] as const).map(edge => ({
-            id: edge, label: t(`crop.${edge}`), control: "number",
-            value: (crop?.[edge] ?? 0) * 100, unit: "%", minimum: 0, maximum: 100, step: 0.1,
+        const posterize = located.item.sourceTime.posterize;
+        const posterizeKey = posterize === undefined ? "" : `${posterize.numerator}/${posterize.denominator}`;
+        const posterizeOptions: { readonly value: string; readonly label: string }[] = [
+          { value: "", label: t("timing.posterize.off") },
+          { value: "12/1", label: "12 fps" },
+          { value: "8/1", label: "8 fps" },
+          { value: "6/1", label: "6 fps" },
+          { value: "4/1", label: "4 fps" },
+        ];
+        if (posterize !== undefined && !posterizeOptions.some(option => option.value === posterizeKey)) {
+          const hz = posterize.numerator / posterize.denominator;
+          posterizeOptions.push({
+            value: posterizeKey,
+            label: `${Number.isInteger(hz) ? hz : Number(hz.toFixed(2))} fps`,
+          });
+        }
+        const timingFields: NleInspectorField[] = [
+          {
+            id: "posterize",
+            label: t("timing.posterize"),
+            control: "select",
+            value: posterizeKey,
+            options: posterizeOptions,
             ...(writable ? { editable: true as const } : {}),
-          })),
+          },
+        ];
+        if (located.item.source === "media") {
+          const recon = located.item.reconstruction?.using;
+          const reconKey = recon === undefined ? "" : packageSymbolKey(recon);
+          const frameBlendKey = "@hypit/motion-fine#frame-blend";
+          const reconOptions: { readonly value: string; readonly label: string }[] = [
+            { value: "", label: t("timing.reconstruction.default") },
+            { value: frameBlendKey, label: t("timing.reconstruction.frameBlend") },
+          ];
+          if (reconKey !== "" && !reconOptions.some(option => option.value === reconKey)) {
+            reconOptions.push({ value: reconKey, label: recon!.symbol });
+          }
+          timingFields.push({
+            id: "reconstruction",
+            label: t("timing.reconstruction"),
+            control: "select",
+            value: reconKey,
+            options: reconOptions,
+            ...(writable ? { editable: true as const } : {}),
+          });
+        }
+        sections.push({
+          id: nlePictureInspectorSections.timing,
+          label: t("timing"),
+          domain: "when",
+          owner: { kind: "nle" },
+          fields: timingFields,
+        });
+      }
+      if (located.medium === "audio") {
+        const audioItem = located.item;
+        const audioDrivers = collectBuiltinDrivers(
+          project,
+          located.composition,
+          audioItem.animations,
+          audioScalarDriverSpecs,
+          { kind: "item", item: audioItem.id },
+          itemClock(audioItem),
+        );
+        const observedStreams = observations.find((observation) => observation.item === id)?.audioStreams;
+        const audioFields: NleInspectorField[] = [
+          withBuiltinDriver({
+            id: "gain", label: t("audio.gain"), control: "number",
+            value: audioLinearToDb(audioItem.gain ?? 1), unit: "dB",
+            minimum: minAudioGainDb, maximum: maxAudioGainDb, step: 0.5, slider: { origin: 0 },
+            ...(writable ? { editable: true as const } : {}),
+          }, audioDrivers.gain),
+          withBuiltinDriver({
+            id: "pan", label: t("audio.pan"), control: "number",
+            value: Math.round((audioItem.pan ?? 0) * 100),
+            minimum: -100, maximum: 100, step: 1, slider: { origin: 0 },
+            ...(writable ? { editable: true as const } : {}),
+          }, audioDrivers.pan),
+        ];
+        if (audioItem.source === "media" && observedStreams !== undefined && observedStreams.length > 1) {
+          const streamName = (stream: NleObservedAudioStream, idx: number) =>
+            stream.title?.trim() || `${t("audio.stream.track")} ${idx + 1}`;
+          const formatStream = (stream: NleObservedAudioStream, idx: number) => {
+            const base = streamName(stream, idx);
+            const details = [
+              stream.language?.trim(),
+              stream.channels !== undefined ? `${stream.channels}ch` : undefined,
+            ].filter((part): part is string => Boolean(part));
+            return details.length > 0 ? `${base} (${details.join(", ")})` : base;
+          };
+          const defaultStreamIndex = observedStreams.findIndex(stream => stream.selected);
+          const defaultLabel = defaultStreamIndex < 0
+            ? t("audio.stream.default")
+            : `${t("audio.stream.default")} (${streamName(observedStreams[defaultStreamIndex]!, defaultStreamIndex)})`;
+          const selectedValue = audioItem.audioStream === undefined ? "" : String(audioItem.audioStream);
+          const options: { readonly value: string; readonly label: string }[] = [
+            { value: "", label: defaultLabel },
+            ...observedStreams.map((stream, idx) => ({
+              value: String(stream.streamIndex),
+              label: formatStream(stream, idx),
+            })),
+          ];
+          if (selectedValue !== "" && !options.some(option => option.value === selectedValue)) {
+            options.push({ value: selectedValue, label: `${t("audio.stream.track")} #${selectedValue}` });
+          }
+          audioFields.push({
+            id: "audioStream", label: t("audio.stream"), control: "select",
+            value: selectedValue, options,
+            ...(writable ? { editable: true as const } : {}),
+          });
+        }
+        sections.push({
+          id: nleAudioInspectorSections.sound,
+          label: t("audio"),
+          domain: "how",
+          owner: { kind: "nle" },
+          fields: audioFields,
         });
       }
       const contributed = packageSections(project, editing, id, locale);
@@ -1576,14 +3918,33 @@ export function createNleInspectorPresentationHost(
         sections.push(section);
       }
       const itemProcesses = located.medium === "picture"
-        ? (located.item.kind === "present" ? (located.item.picture.processes ?? []) : [])
+        ? (located.item.kind === "adjust" ? located.item.processes : (located.item.picture.processes ?? []))
         : (located.item.processes ?? []);
+      const isAdjustItem = located.medium === "picture" && located.item.kind === "adjust";
+      const maskSignals = located.medium === "picture"
+        ? availablePictureSignals(located.composition, located.hostSignalId)
+        : [];
+      const maskCompositions = located.medium === "picture"
+        ? availablePictureCompositions(project, located.composition.id)
+        : [];
       const processes = itemProcesses.map((process): NleInspectorScene["processes"][number] => {
         const presentation = operators.get(packageSymbolKey(process.operator));
         return {
           medium: located.medium, id: process.id, label: presentation?.processTitle?.(process, textFor(process.operator, locale))
             ?? titleFor(process.operator, presentation, locale) ?? process.operator.symbol,
           enabled: process.enabled, editable: writable,
+          ...(process.activeRange === undefined ? {} : { activeRange: structuredClone(process.activeRange) }),
+          ...(isAdjustItem && itemProcesses.length <= 1 ? { removable: false } : {}),
+          ...(located.medium === "picture"
+            ? {
+                mask: projectEffectMask((process as NlePictureProcess).mask, writable, maskSignals, maskCompositions, {
+                  project,
+                  composition: located.composition,
+                  target: { kind: "mask", item: located.item.id, process: process.id },
+                  clock: itemProcessClock(located.item, process),
+                }),
+              }
+            : {}),
           sections: contributed.filter(({ address }) =>
             address?.kind === "occurrence" && address.medium === located.medium && address.process === process.id,
           ).map(entry => entry.section),
@@ -1592,72 +3953,350 @@ export function createNleInspectorPresentationHost(
             : { edge: "mapping", canAlign: exactTemporalRational(nleProcessControlDuration(process.controlTime)).numerator > 0n } }),
         };
       });
-      return { item: id, title: displayedTitle, sections, processes };
+      return {
+        item: id,
+        title: displayedTitle,
+        sections,
+        processes,
+        ...(isAdjustItem
+          ? {
+              adjustMask: projectEffectMask(located.item.mask, writable, maskSignals, maskCompositions, {
+                project,
+                composition: located.composition,
+                target: { kind: "mask", item: located.item.id },
+                clock: itemClock(located.item),
+              }),
+            }
+          : {}),
+        ...compositionValues(located.composition),
+      };
     },
     planEdit(project, editing, id, sectionId, fieldId, value) {
       const located = locatedItem(project, editing, id);
       const { composition, track } = located;
-      assert(!editing.lockedTracks.has(track.id),
+      assert(!isLockedTrack(composition, editing, track.id),
         `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
-      if (sectionId === nlePictureInspectorSections.crop) {
-        assert(located.medium === "picture" && located.item.kind === "present", `NLE Item ${id} has no Picture to crop.`);
-        assert(fieldId === "left" || fieldId === "top" || fieldId === "right" || fieldId === "bottom",
-          `Unknown NLE Inspector Crop edge: ${fieldId}.`);
-        assert(typeof value === "number", `NLE Inspector Crop ${fieldId} requires a percentage.`);
-        const crop = { ...located.item.picture.crop, [fieldId]: value / 100 };
-        return planNleSpatialEdit(project, id, { kind: "crop.set", crop: Object.values(crop).every(inset => inset === 0) ? null : crop });
+      if (sectionId === nlePictureInspectorSections.camera) {
+        assert(located.medium === "camera", `NLE Item ${id} is not a Camera Shot.`);
+        assert(resolveBuiltinFieldDriver(project, composition, located.item.animations, cameraDriverSpecs[fieldId], undefined, itemClock(located.item)) === undefined,
+          `NLE Inspector field ${sectionId}.${fieldId} is driven by animation; remove its animation before editing.`);
+        const nextCamera: Record<string, unknown> = { ...structuredClone(located.item.camera) };
+        if (fieldId === "targeting") {
+          assert(value === "free" || value === "look-at", "NLE Inspector camera targeting must be free or look-at.");
+          if (value === "look-at") {
+            delete nextCamera.rotationX;
+            delete nextCamera.rotationY;
+            delete nextCamera.rotationZ;
+            nextCamera.targetX ??= 0;
+            nextCamera.targetY ??= 0;
+            nextCamera.targetZ ??= 0;
+          } else {
+            delete nextCamera.targetX;
+            delete nextCamera.targetY;
+            delete nextCamera.targetZ;
+            delete nextCamera.roll;
+          }
+        } else if (fieldId === "parent") {
+          assert(typeof value === "string", "NLE Inspector camera parent requires a Rig Track ID string.");
+          if (value === "") {
+            delete nextCamera.parent;
+          } else {
+            assert((composition.picture.rigs ?? []).some(rig => rig.id === value),
+              `Unknown NLE Picture Rig Track ${value} in Composition ${composition.id}.`);
+            nextCamera.parent = value;
+          }
+        } else if (fieldId === "x" || fieldId === "y" || fieldId === "z"
+          || fieldId === "targetX" || fieldId === "targetY" || fieldId === "targetZ"
+          || fieldId === "roll" || fieldId === "rotationX" || fieldId === "rotationY" || fieldId === "rotationZ") {
+          assert(typeof value === "number" && Number.isFinite(value), `NLE Inspector camera ${fieldId} requires a finite number.`);
+          nextCamera[fieldId] = value;
+        } else if (fieldId === "fov") {
+          assert(typeof value === "number" && Number.isFinite(value) && value > 0 && value < 180,
+            "NLE Inspector camera fov must be in (0, 180).");
+          nextCamera.fov = value;
+        } else if (fieldId === "near") {
+          const far = typeof nextCamera.far === "number" ? nextCamera.far : DEFAULT_NLE_CAMERA_FAR;
+          assert(typeof value === "number" && Number.isFinite(value) && value > 0 && value < far,
+            "NLE Inspector camera near must be positive and less than far.");
+          nextCamera.near = value;
+        } else if (fieldId === "far") {
+          const near = typeof nextCamera.near === "number" ? nextCamera.near : DEFAULT_NLE_CAMERA_NEAR;
+          assert(typeof value === "number" && Number.isFinite(value) && value > near,
+            "NLE Inspector camera far must be greater than near.");
+          nextCamera.far = value;
+        } else {
+          throw new Error(`Unknown NLE Inspector Camera Shot field: ${fieldId}.`);
+        }
+        const nextItem: NlePictureCameraItem = {
+          ...structuredClone(located.item),
+          camera: normalizeNleCameraTransform(nextCamera as NlePictureCameraTransform),
+        };
+        return { commands: [{ kind: "camera-shot.replace", item: nextItem }] };
       }
-      if (sectionId === nlePictureInspectorSections.placement) {
-        assert(located.medium === "picture" && located.item.kind === "present",
-          `NLE Item ${id} has no Picture layout.`);
-        const pictureItem = located.item;
-        const scope = editing.layoutLinkedTracks?.has(track.id) ? "track" : "item";
-        if (fieldId === "x" || fieldId === "y" || fieldId === "width" || fieldId === "height"
+      if (sectionId === nlePictureInspectorSections.rig) {
+        assert(located.medium === "rig", `NLE Item ${id} is not a Picture Rig Item.`);
+        assert(resolveBuiltinFieldDriver(project, composition, located.item.animations, rigDriverSpecs[fieldId], undefined, itemClock(located.item)) === undefined,
+          `NLE Inspector field ${sectionId}.${fieldId} is driven by animation; remove its animation before editing.`);
+        const nextTransform: Record<string, unknown> = { ...structuredClone(located.item.transform) };
+        if (fieldId === "parent") {
+          assert(typeof value === "string", "NLE Inspector rig parent requires a Rig Track ID string.");
+          if (value === "") {
+            delete nextTransform.parent;
+          } else {
+            const rigs = composition.picture.rigs ?? [];
+            assert(rigs.some(rig => rig.id === value), `Unknown NLE Picture Rig Track ${value} in Composition ${composition.id}.`);
+            assert(isRigParentAcyclic(rigs, located.track.id, value),
+              `NLE Picture Rig Track ${located.track.id} cannot parent to ${value} without creating a cycle.`);
+            nextTransform.parent = value;
+          }
+        } else if (fieldId === "x" || fieldId === "y" || fieldId === "z"
           || fieldId === "rotationX" || fieldId === "rotationY" || fieldId === "rotationZ"
-          || fieldId === "contentX" || fieldId === "contentY") {
+          || fieldId === "anchorX" || fieldId === "anchorY") {
+          assert(typeof value === "number" && Number.isFinite(value), `NLE Inspector rig ${fieldId} requires a finite number.`);
+          nextTransform[fieldId] = value;
+        } else if (fieldId === "scaleX" || fieldId === "scaleY" || fieldId === "scaleZ") {
+          assert(typeof value === "number" && Number.isFinite(value) && value > 0,
+            `NLE Inspector rig ${fieldId} requires a positive percentage.`);
+          nextTransform[fieldId] = value / 100;
+        } else {
+          throw new Error(`Unknown NLE Inspector Rig Item field: ${fieldId}.`);
+        }
+        const nextItem: NlePictureRigItem = {
+          ...structuredClone(located.item),
+          transform: normalizeNleRigTransform(nextTransform as NlePictureRigTransform),
+        };
+        return { commands: [{ kind: "rig-item.replace", item: nextItem }] };
+      }
+      if (sectionId === nleAudioInspectorSections.sound) {
+        assert(located.medium === "audio", `NLE Item ${id} is not an Audio Item.`);
+        const audioItem = located.item;
+        assert(resolveBuiltinFieldDriver(project, composition, audioItem.animations, audioScalarDriverSpecs[fieldId], undefined, itemClock(audioItem)) === undefined,
+          `NLE Inspector field ${sectionId}.${fieldId} is driven by animation; remove its animation before editing.`);
+        if (fieldId === "gain") {
+          assert(typeof value === "number" && Number.isFinite(value), "NLE Inspector audio gain requires a finite dB number.");
+          const nextGain = audioDbToLinear(value);
+          const { gain: _old, ...rest } = audioItem;
+          const nextItem: NleAudioItem = nextGain === 1 ? rest : { ...rest, gain: nextGain };
+          return { commands: [{ kind: "audio-item.replace", item: nextItem }] };
+        }
+        if (fieldId === "pan") {
+          assert(typeof value === "number" && Number.isFinite(value) && value >= -100 && value <= 100,
+            "NLE Inspector audio pan requires a number in [-100, 100].");
+          const rounded = Math.round(value);
+          const nextPan = rounded === 0 ? 0 : Math.max(-1, Math.min(1, Number((rounded / 100).toFixed(4))));
+          const { pan: _old, ...rest } = audioItem;
+          const nextItem: NleAudioItem = nextPan === 0 ? rest : { ...rest, pan: nextPan };
+          return { commands: [{ kind: "audio-item.replace", item: nextItem }] };
+        }
+        if (fieldId === "audioStream") {
+          assert(audioItem.source === "media", `NLE Audio Item ${id} has no media audio streams.`);
+          assert(typeof value === "string", "NLE Inspector audioStream requires a stream index string.");
+          const { audioStream: _old, ...rest } = audioItem;
+          if (value === "") {
+            return { commands: [{ kind: "audio-item.replace", item: rest }] };
+          }
+          const streamIndex = Number(value);
+          assert(Number.isSafeInteger(streamIndex) && streamIndex >= 0,
+            "NLE Inspector audioStream must be a non-negative integer index.");
+          return { commands: [{ kind: "audio-item.replace", item: { ...rest, audioStream: streamIndex } }] };
+        }
+        throw new Error(`Unknown NLE Inspector Audio field: ${fieldId}.`);
+      }
+      if (sectionId === nlePictureInspectorSections.timing) {
+        assert(located.medium === "picture" && located.item.kind === "present",
+          `NLE Item ${id} has no Picture timing.`);
+        const pictureItem = located.item;
+        if (fieldId === "posterize") {
+          assert(typeof value === "string", "NLE Inspector posterize requires a rate string.");
+          let nextPosterize: TemporalRate | undefined;
+          if (value !== "") {
+            const match = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(value);
+            assert(match !== null, `Invalid NLE Inspector posterize rate: ${value}.`);
+            const numerator = Number(match[1]);
+            const denominator = Number(match[2]);
+            assert(Number.isSafeInteger(numerator) && Number.isSafeInteger(denominator),
+              `Invalid NLE Inspector posterize rate: ${value}.`);
+            nextPosterize = { numerator, denominator };
+          }
+          return {
+            commands: [{
+              kind: "item.retime",
+              id,
+              time: {
+                pieces: structuredClone(pictureItem.sourceTime.pieces),
+                ...(nextPosterize === undefined ? {} : { posterize: nextPosterize }),
+              },
+            }],
+          };
+        }
+        if (fieldId === "reconstruction") {
+          assert(pictureItem.source === "media", `NLE Item ${id} has no Media reconstruction.`);
+          assert(typeof value === "string", "NLE Inspector reconstruction requires a symbol string.");
+          const { reconstruction: _old, ...rest } = pictureItem;
+          if (value === "") {
+            return { commands: [{ kind: "picture-item.replace", item: rest }] };
+          }
+          if (value === "@hypit/motion-fine#frame-blend") {
+            return {
+              commands: [{
+                kind: "picture-item.replace",
+                item: {
+                  ...rest,
+                  reconstruction: {
+                    using: { package: "@hypit/motion-fine", symbol: "frame-blend" },
+                    parameters: {},
+                  },
+                },
+              }],
+            };
+          }
+          throw new Error(`Unsupported NLE Inspector reconstruction: ${value}.`);
+        }
+        throw new Error(`Unknown NLE Inspector Picture timing field: ${fieldId}.`);
+      }
+      if (sectionId === nlePictureInspectorSections.adjust) {
+        assert(located.medium === "picture" && located.item.kind === "adjust",
+          `NLE Item ${id} is not an Adjust Item.`);
+        const adjustItem = located.item;
+        assert(resolveBuiltinFieldDriver(project, composition, adjustItem.animations, adjustDriverSpecs[fieldId], undefined, itemClock(adjustItem)) === undefined,
+          `NLE Inspector field ${sectionId}.${fieldId} is driven by animation; remove its animation before editing.`);
+        if (fieldId === "opacity") {
+          assert(typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100,
+            "NLE Inspector adjust opacity requires a percentage in [0, 100].");
+          const nextOpacity = value / 100;
+          const { opacity: _old, ...rest } = adjustItem;
+          const nextItem: NleAdjustItem = nextOpacity === 1 ? rest : { ...rest, opacity: nextOpacity };
+          return { commands: [{ kind: "picture-item.replace", item: nextItem }] };
+        }
+        if (fieldId === "blendMode") {
+          assert(typeof value === "string" && nlePictureBlendModes.includes(value as NlePictureBlendMode),
+            "NLE Inspector adjust blendMode is invalid.");
+          const { blendMode: _old, ...rest } = adjustItem;
+          const nextItem: NleAdjustItem = value === "normal" ? rest : { ...rest, blendMode: value as NlePictureBlendMode };
+          return { commands: [{ kind: "picture-item.replace", item: nextItem }] };
+        }
+        if (fieldId === "mask") {
+          assertEffectMaskEdit(value, `NLE Inspector adjust ${id} mask`);
+          const nextMask = applyEffectMaskEdit(
+            project,
+            composition,
+            adjustItem.mask,
+            value,
+            adjustItem.duration,
+            `NLE Inspector adjust ${id} mask`,
+            located.hostSignalId,
+          );
+          return { commands: [{ kind: "picture-item.replace", item: withUpdatedMask(adjustItem, nextMask) }] };
+        }
+        throw new Error(`Unknown NLE Inspector Adjust field: ${fieldId}.`);
+      }
+      if (sectionId.startsWith(nlePictureProcessMaskSectionPrefix) && fieldId === "mask") {
+        assert(located.medium === "picture", `NLE Item ${id} is not a Picture Item.`);
+        const processId = sectionId.slice(nlePictureProcessMaskSectionPrefix.length);
+        const processes = located.item.kind === "adjust" ? located.item.processes : (located.item.picture.processes ?? []);
+        const process = processes.find(candidate => candidate.id === processId);
+        assert(process !== undefined, `Unknown NLE Picture Process ${processId} on Item ${id}.`);
+        assertEffectMaskEdit(value, `NLE Inspector process ${processId} mask`);
+        const nextMask = applyEffectMaskEdit(
+          project,
+          composition,
+          process.mask,
+          value,
+          processScopeDuration(located.item, process),
+          `NLE Inspector process ${processId} mask`,
+          located.hostSignalId,
+        );
+        return {
+          commands: [{
+            kind: "picture-process.replace",
+            item: id,
+            process: withUpdatedMask(process, nextMask),
+          }],
+        };
+      }
+      if (sectionId === nlePictureInspectorSections.frame) {
+        assert(located.medium === "picture" && located.item.kind === "present", `NLE Item ${id} has no Picture frame.`);
+        assert(resolveBuiltinFieldDriver(project, composition, located.item.picture.animations, pictureFrameDriverSpecs[fieldId], undefined, itemClock(located.item)) === undefined,
+          `NLE Inspector field ${sectionId}.${fieldId} is driven by animation; remove its animation before editing.`);
+        const scope = editing.layoutLinkedTracks?.has(track.id) ? "track" : "item";
+        if (fieldId === "width" || fieldId === "height" || fieldId === "contentX" || fieldId === "contentY") {
           assert(typeof value === "number" && Number.isFinite(value),
-            `NLE Inspector layout ${fieldId} requires a finite number.`);
+            `NLE Inspector frame ${fieldId} requires a finite number.`);
+          return planNleSpatialEdit(project, id, { kind: "frame.update", fields: { [fieldId]: value } }, scope);
+        }
+        if (fieldId === "fit") {
+          assert(value === "fill" || value === "contain" || value === "cover", "NLE Inspector fit is invalid.");
+          return planNleSpatialEdit(project, id, { kind: "fit.set", fit: value }, scope);
+        }
+        if (fieldId === "cropLeft" || fieldId === "cropTop" || fieldId === "cropRight" || fieldId === "cropBottom") {
+          assert(typeof value === "number" && Number.isFinite(value),
+            `NLE Inspector frame ${fieldId} requires a percentage.`);
+          return planNleSpatialEdit(project, id, { kind: "frame.update", fields: { [fieldId]: value / 100 } });
+        }
+        throw new Error(`Unknown NLE Inspector Picture frame field: ${fieldId}.`);
+      }
+      if (sectionId === nlePictureInspectorSections.transform) {
+        assert(located.medium === "picture" && located.item.kind === "present",
+          `NLE Item ${id} has no Picture transform.`);
+        const pictureItem = located.item;
+        assert(resolveBuiltinFieldDriver(project, composition, pictureItem.picture.animations, pictureTransformDriverSpecs[fieldId], undefined, itemClock(pictureItem)) === undefined,
+          `NLE Inspector field ${sectionId}.${fieldId} is driven by animation; remove its animation before editing.`);
+        const scope = editing.layoutLinkedTracks?.has(track.id) ? "track" : "item";
+        if (fieldId === "x" || fieldId === "y" || fieldId === "z"
+          || fieldId === "rotationX" || fieldId === "rotationY" || fieldId === "rotationZ") {
+          assert(typeof value === "number" && Number.isFinite(value),
+            `NLE Inspector transform ${fieldId} requires a finite number.`);
           return planNleSpatialEdit(project, id, {
-            kind: "layout.update", fields: { [fieldId]: value },
+            kind: "transform.update", fields: { [fieldId]: value },
           }, scope);
         }
         if (fieldId === "perspective") {
           assert(typeof value === "number" && Number.isFinite(value) && value > 0,
-            "NLE Inspector layout perspective requires a positive number.");
+            "NLE Inspector transform perspective requires a positive number.");
           return planNleSpatialEdit(project, id, {
-            kind: "layout.update", fields: { perspective: value },
+            kind: "transform.update", fields: { perspective: value },
           }, scope);
         }
         if (fieldId === "backfaceVisible") {
           assert(typeof value === "boolean", "NLE Inspector backfaceVisible requires a boolean.");
           return planNleSpatialEdit(project, id, {
-            kind: "layout.update", fields: { backfaceVisible: value },
+            kind: "transform.update", fields: { backfaceVisible: value },
           }, scope);
         }
         if (fieldId === "scaleX" || fieldId === "scaleY") {
           assert(typeof value === "number" && Number.isFinite(value) && value > 0,
-            `NLE Inspector layout ${fieldId} requires a positive percentage.`);
+            `NLE Inspector transform ${fieldId} requires a positive percentage.`);
           return planNleSpatialEdit(project, id, {
-            kind: "layout.update", fields: { [fieldId]: value / 100 },
+            kind: "transform.update", fields: { [fieldId]: value / 100 },
           }, scope);
         }
         if (fieldId === "anchorX" || fieldId === "anchorY") {
           assert(typeof value === "number" && Number.isFinite(value),
-            `NLE Inspector layout ${fieldId} requires a finite percentage.`);
+            `NLE Inspector transform ${fieldId} requires a finite percentage.`);
           return planNleSpatialEdit(project, id, {
-            kind: "layout.update", fields: { [fieldId]: value / 100 },
+            kind: "transform.update", fields: { [fieldId]: value / 100 },
           }, scope);
         }
         if (fieldId === "mirrored") {
           assert(typeof value === "boolean", "NLE Inspector mirrored requires a boolean.");
           return planNleSpatialEdit(project, id, {
-            kind: "layout.update", fields: { mirrored: value },
+            kind: "transform.update", fields: { mirrored: value },
           }, scope);
         }
-        if (fieldId === "fit") {
-          assert(value === "fill" || value === "contain" || value === "cover",
-            "NLE Inspector fit is invalid.");
-          return planNleSpatialEdit(project, id, { kind: "fit.set", fit: value }, scope);
+        if (fieldId === "parent") {
+          assert(typeof value === "string", "NLE Inspector transform parent requires a Rig Track ID string.");
+          if (value === "") {
+            const { parent: _old, ...restTransform } = pictureItem.picture.transform ?? {};
+            return planNleSpatialEdit(project, id, {
+              kind: "transform.replace",
+              transform: Object.keys(restTransform).length === 0 ? null : restTransform,
+            }, scope);
+          }
+          assert((composition.picture.rigs ?? []).some(rig => rig.id === value),
+            `Unknown NLE Picture Rig Track ${value} in Composition ${composition.id}.`);
+          return planNleSpatialEdit(project, id, {
+            kind: "transform.update", fields: { parent: value },
+          }, scope);
         }
         if (fieldId === "opacity") {
           assert(typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100,
@@ -1674,57 +4313,43 @@ export function createNleInspectorPresentationHost(
           const picture = value === "normal" ? rest : { ...rest, blendMode: value as NlePictureBlendMode };
           return { commands: [{ kind: "picture-item.replace", item: { ...pictureItem, picture } as NlePicturePresentItem }] };
         }
+        if (fieldId === "motionBlur") {
+          assert(typeof value === "boolean", "NLE Inspector motionBlur requires a boolean.");
+          const { motionBlur: _old, ...rest } = pictureItem.picture;
+          const picture = value ? { ...rest, motionBlur: pictureItem.picture.motionBlur ?? {} } : rest;
+          return { commands: [{ kind: "picture-item.replace", item: { ...pictureItem, picture } as NlePicturePresentItem }] };
+        }
+        if (fieldId === "shutterAngle") {
+          assert(typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 360,
+            "NLE Inspector shutterAngle must be in (0, 360].");
+          const current = pictureItem.picture.motionBlur ?? {};
+          const nextBlur: NlePictureMotionBlur = {
+            ...(value === DEFAULT_NLE_MOTION_BLUR_SHUTTER_ANGLE ? {} : { shutterAngle: value }),
+            ...(current.anchor === undefined || current.anchor === "centered" ? {} : { anchor: current.anchor }),
+          };
+          return { commands: [{ kind: "picture-item.replace", item: { ...pictureItem, picture: { ...pictureItem.picture, motionBlur: nextBlur } } as NlePicturePresentItem }] };
+        }
+        if (fieldId === "shutterAnchor") {
+          assert(typeof value === "string" && nlePictureMotionBlurAnchors.includes(value as NlePictureMotionBlurAnchor),
+            "NLE Inspector shutterAnchor is invalid.");
+          const current = pictureItem.picture.motionBlur ?? {};
+          const nextBlur: NlePictureMotionBlur = {
+            ...(current.shutterAngle === undefined || current.shutterAngle === DEFAULT_NLE_MOTION_BLUR_SHUTTER_ANGLE
+              ? {} : { shutterAngle: current.shutterAngle }),
+            ...(value === "centered" ? {} : { anchor: value as NlePictureMotionBlurAnchor }),
+          };
+          return { commands: [{ kind: "picture-item.replace", item: { ...pictureItem, picture: { ...pictureItem.picture, motionBlur: nextBlur } } as NlePicturePresentItem }] };
+        }
         throw new Error(`Unknown NLE Inspector Picture field: ${fieldId}.`);
       }
       const packageSection = packageSections(project, editing, id)
         .find((entry) => entry.section.id === sectionId);
       assert(packageSection !== undefined, `Unknown NLE Inspector section: ${sectionId}.`);
-      const sample = packageSection.draft.collections?.find((collection) => collection.sample?.id === fieldId)?.sample;
-      const field = sample ?? packageSection.draft.fields.find((candidate) => candidate.id === fieldId)
-        ?? packageSection.draft.collections?.flatMap((collection) => collection.rows)
-          .flatMap((row) => row.fields).find((candidate) => candidate.id === fieldId);
-      assert(field !== undefined, `NLE Inspector field ${sectionId}.${fieldId} is unknown.`);
-      if (field.control === "managed-parameter") {
-        assert(located.medium === "picture" && located.item.kind === "present" && located.item.source === "component" && field.parameterGroup !== undefined,
-          `NLE Item ${id} has no parameter selector for ${fieldId}.`);
-        assert(value !== null && typeof value === "object" && "kind" in value
-          && Object.keys(value).length === (value.kind === "rename" ? 3 : 2)
-          && (value.kind === "select" && (value.record === null || typeof value.record === "string")
-            || value.kind === "create" && typeof value.name === "string"
-            || value.kind === "rename" && typeof value.record === "string" && typeof value.name === "string"
-            || value.kind === "remove" && typeof value.record === "string"), "NLE parameter source edit is invalid.");
-        return planNleParameterSource(project, located.item, field.parameterGroup, value);
-      }
-      if (field.control === "asset-input" && field.assetSlot !== undefined) {
-        return planSectionAssetSlotEdit(packageSection, field.assetSlot, value);
-      }
-      assert(packageSection.editable, `NLE Inspector section ${sectionId} is not editable in this session.`);
-      if (field.control === "exact-time" || field.control === "exact-time-range") {
-        return planPackageEdit(packageSection, timeFieldOperation(field, value));
-      }
-      if (field.control === "font-stack") {
-        assert(field.fontOperation !== undefined, `NLE Inspector field ${sectionId}.${fieldId} requires an editable font stack.`);
-        assertFontStack(value);
-        return planPackageEdit(packageSection, field.fontOperation(value));
-      }
-      if (field.control === "multiline") {
-        assert(field.textOperation !== undefined && value !== null && typeof value === "object" && "before" in value,
-          `NLE Inspector field ${sectionId}.${fieldId} requires editable text replacements.`);
-        validateTextEdit(field, value);
-        return planPackageEdit(packageSection, field.textOperation(value));
-      }
-      assert(field.operation !== undefined && typeof value !== "object",
-        `NLE Inspector field ${sectionId}.${fieldId} requires an editable scalar value.`);
-      validateEdit(field, value);
-      if (sample !== undefined) {
-        assert(typeof value === "string" && /^#[\da-f]{6}$/iu.test(value),
-          `NLE Inspector field ${field.id} requires an sRGB hex color.`);
-      }
-      return planPackageEdit(packageSection, field.operation(value));
+      return planSectionFieldEdit(packageSection, sectionId, fieldId, value);
     },
     planRowAction(project, editing, id, address) {
       const { composition, track } = locatedItem(project, editing, id);
-      assert(!editing.lockedTracks.has(track.id),
+      assert(!isLockedTrack(composition, editing, track.id),
         `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
       const section = packageSections(project, editing, id).find(entry => entry.section.id === address.section);
       assert(section?.editable === true, `NLE Inspector section ${address.section} is not editable in this session.`);
@@ -1756,7 +4381,7 @@ export function createNleInspectorPresentationHost(
     },
     planCurveEdit(project, editing, id, { section: sectionId, curve: curveId, edit }) {
       const { composition, track } = locatedItem(project, editing, id);
-      assert(!editing.lockedTracks.has(track.id),
+      assert(!isLockedTrack(composition, editing, track.id),
         `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
       const section = packageSections(project, editing, id).find(entry => entry.section.id === sectionId);
       const plot = section?.draft.curvePlot;
@@ -1788,7 +4413,7 @@ export function createNleInspectorPresentationHost(
     },
     planWheelEdit(project, editing, id, sectionId, edit) {
       const { composition, track } = locatedItem(project, editing, id);
-      assert(!editing.lockedTracks.has(track.id),
+      assert(!isLockedTrack(composition, editing, track.id),
         `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
       const section = packageSections(project, editing, id).find(entry => entry.section.id === sectionId);
       const wheels = section?.draft.colorWheels;

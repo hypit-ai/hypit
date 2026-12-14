@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import { trackPointerGesture } from "./pointer-gesture.js";
+import { trackScrollingGesture } from "./pointer-gesture.js";
 
 type Point = { readonly x: number; readonly y: number };
 type Box = { readonly left: number; readonly top: number; readonly width: number; readonly height: number }
@@ -9,28 +9,23 @@ function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(maximum, Math.max(minimum, value));
 }
 
-function scrollStep(position: number, start: number, end: number, maximum: number): number {
-  const zone = 24;
-  const before = clamp((start + zone - position) / zone, 0, 1);
-  const after = clamp((position - end + zone) / zone, 0, 1);
-  return Math.round(maximum * (after - before));
-}
-
 export function useMarqueeSelection({
   selection, onSelect, targetAttribute, exclude, disabled, insetLeft = 0, insetTop = 0,
-  filterSelection, onBlankClick, resolveTargetsInRect,
+  filterSelection, onBlankClick, resolveTargetsInRect, capture = trackScrollingGesture,
 }: {
   readonly selection: readonly string[];
   readonly onSelect: (ids: readonly string[]) => void;
-  readonly targetAttribute: `data-${string}`;
   readonly exclude?: string;
+  readonly capture?: typeof trackScrollingGesture;
   readonly disabled: boolean;
   readonly insetLeft?: number;
   readonly insetTop?: number;
   readonly filterSelection?: (ids: readonly string[]) => readonly string[];
   readonly onBlankClick?: (origin: Point) => void;
-  readonly resolveTargetsInRect?: (rect: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number }) => readonly string[];
-}) {
+} & (
+  | { readonly targetAttribute: `data-${string}`; readonly resolveTargetsInRect?: never }
+  | { readonly targetAttribute?: never; readonly resolveTargetsInRect: (rect: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number }) => readonly string[] }
+)) {
   const [box, setBox] = useState<Box>();
   const cleanupGesture = useRef<(() => void) | undefined>(undefined);
   const cancel = useCallback(() => cleanupGesture.current?.(), []);
@@ -42,7 +37,7 @@ export function useMarqueeSelection({
     const candidates = `[${targetAttribute}]`;
     if (disabled || event.defaultPrevented || !event.isPrimary || event.button !== 0
       || !(target instanceof Element) || !element.contains(target)
-      || target.closest(candidates) || (exclude !== undefined && target.closest(exclude))) return;
+      || (targetAttribute && target.closest(candidates)) || (exclude !== undefined && target.closest(exclude))) return;
 
     const viewport = () => {
       const bounds = element.getBoundingClientRect();
@@ -61,7 +56,6 @@ export function useMarqueeSelection({
     const startPointer = { x: event.clientX, y: event.clientY };
     let pointer = startPointer;
     let active = false;
-    let animation = 0;
     let hitIds: string[] | undefined;
 
     const locate = () => {
@@ -107,7 +101,6 @@ export function useMarqueeSelection({
       locate();
     };
     const cleanup = () => {
-      cancelAnimationFrame(animation);
       element.removeEventListener("scroll", locate);
       setBox(undefined);
       cleanupGesture.current = undefined;
@@ -117,22 +110,16 @@ export function useMarqueeSelection({
       cleanup();
       if (!active && !additive) onBlankClick?.(origin);
     };
-    const scroll = () => {
-      if (active) {
-        const view = viewport();
-        const { scrollLeft, scrollTop } = element;
-        const nextLeft = clamp(scrollLeft + scrollStep(pointer.x, view.left, view.right, 10), 0, element.scrollWidth - element.clientWidth);
-        const nextTop = clamp(scrollTop + scrollStep(pointer.y, view.top, view.bottom, 8), 0, element.scrollHeight - element.clientHeight);
-        if (nextLeft !== scrollLeft || nextTop !== scrollTop) element.scrollTo(nextLeft, nextTop);
-      }
-      animation = requestAnimationFrame(scroll);
-    };
-    cleanupGesture.current = trackPointerGesture(element, event.pointerId, { move, release: up, cancel: reason => {
+    cleanupGesture.current = capture(element, event.pointerId, { move, release: up, cancel: reason => {
       cleanup();
       if (reason !== "scope") onSelect(selection);
-    } });
+    } }, {
+      viewport: () => element,
+      active: () => active,
+      horizontal: { insetStart: insetLeft },
+      vertical: { insetStart: insetTop },
+    });
     if (!additive) onSelect([]);
-    animation = requestAnimationFrame(scroll);
     element.addEventListener("scroll", locate, { passive: true });
     return true;
   };

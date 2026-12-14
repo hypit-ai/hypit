@@ -72,6 +72,7 @@ export interface ProjectComponentService {
   diagnostics(): readonly ProjectComponentDiagnostic[];
   localComponents(): readonly ProjectLocalComponentRecord[];
   packageDirectory(packageName: string): string | undefined;
+  clientBundle?(packageName: string): string | undefined;
   adoptLibraryPackage?(request: AdoptLibraryPackageRequest): Promise<AdoptLibraryPackageResult>;
   updateManifest?(manifest: ProjectManifest): Promise<void>;
   refresh(): Promise<void>;

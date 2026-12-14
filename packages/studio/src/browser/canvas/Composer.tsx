@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
-import { useReactFlow, useStoreApi } from "@xyflow/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { AudioLines, ChevronDown, FolderOpen, GitBranch, GripVertical, Maximize2, Minimize2, MousePointer2, Plus, Unlink, Upload, X } from "lucide-react";
 import type { CanvasCommand, CanvasDocument, CanvasValue } from "@hypit/canvas";
+import { activeFields, inputCommand, nodeTitle, values, type CanvasBoardCatalog as Catalog, type CanvasModelField as Field } from "@hypit/canvas/board";
 import type { JsonValue } from "@hypit/execution";
 import type { CanvasModel } from "@hypit/canvas/session/protocol";
+import { useCanvasCamera } from "./canvas-camera.js";
 import { NodePanel } from "./NodePanel.js";
 import { MediaPicker } from "./MediaPicker.js";
 import { ModelPicker } from "./ModelPicker.js";
@@ -14,10 +15,9 @@ import { GenerationSettings, SwitchControl } from "./GenerationSettings.js";
 import { canvasPlural, useCanvasT } from "./i18n.js";
 import { resolveModelLayout, type ResolvedSettingField } from "./modelLayout.js";
 import { expandMotion, heightExpandMotion, popupMotion } from "./motion.js";
-import { fieldLabel, mediaName, MediaPreview, MediaThumbnail, modelCategory, usePreview } from "./presentation.js";
-import { commit, currentSelection, importMedia, observe, refreshCatalog, report, useCanvasSession, type Recipe } from "./session.js";
+import { fieldLabel, mediaName, MediaPreview, MediaThumbnail, modelCategory, resolveNodePreview } from "./presentation.js";
+import { currentSelection, useCanvasSession, useCanvasSessionClient, type Recipe } from "./session.js";
 import { Dialog, DraftField, IconButton } from "./ui.js";
-import { activeFields, inputCommand, modelThrough, nodeTitle, values, type Catalog, type Field } from "./wiring.js";
 
 const labelFor = (field: Field) => field.label ?? fieldLabel(field.name);
 export type PickTarget = { node: string; field: string; index?: number };
@@ -34,12 +34,34 @@ export function referenceCommands(node: Recipe, field: Field, value: CanvasValue
 }
 
 function BindingTile({ source, label, board }: { source: CanvasValue; label: string; board: CanvasDocument }) {
+  const session = useCanvasSessionClient();
+  const { catalog } = useCanvasSession();
   const origin = "from" in source ? board.nodes.find(candidate => candidate.id === source.from.node) : undefined;
   const selection = "from" in source ? currentSelection(board.results[source.from.node]?.current) : undefined;
-  const { resource } = usePreview(origin?.id ?? "", selection, !!origin && (!("recipe" in origin) || selection !== undefined));
+  const resolved = origin ? resolveNodePreview(session.projectId, origin, catalog, selection) : undefined;
   if ("media" in source) return <MediaThumbnail path={source.media.path} title={label}/>;
-  return <span className="reference-thumbnail" aria-label={label}>{resource && !resource.mediaType.startsWith("audio/")
-    ? <MediaPreview resource={resource} title={label}/> : <GitBranch size={16}/>}</span>;
+  return <span className="reference-thumbnail" aria-label={label}>{resolved && !resolved.mediaType.startsWith("audio/")
+    ? <MediaPreview resource={{ url: resolved.posterUrl, mediaType: resolved.mediaType }} title={label}/> : <GitBranch size={16}/>}</span>;
+}
+
+function remainingCapacity(node: Recipe, field: Field, model: CanvasModel | undefined, replace = false): number {
+  if (replace) return 1;
+  const refs = values(node.recipe.inputs[field.name]);
+  if (field.kind !== "resources") return refs.length ? 0 : 1;
+  let limit = field.maxItems ?? Infinity;
+  for (const rule of model?.constraints?.maxSum ?? []) {
+    if (!rule.fields.includes(field.name)) continue;
+    let otherUsed = 0;
+    for (const other of rule.fields) {
+      if (other === field.name) continue;
+      const otherField = model?.authoring.find(item => item.name === other);
+      if (otherField?.kind === "resource" || otherField?.kind === "resources") {
+        otherUsed += values(node.recipe.inputs[other]).length;
+      }
+    }
+    limit = Math.min(limit, Math.max(0, rule.limit - otherUsed));
+  }
+  return Math.max(0, limit - refs.length);
 }
 
 function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, busy, replace = false, trigger, onError, onUploading }: {
@@ -48,13 +70,14 @@ function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, b
   trigger: React.ReactNode; onError: (message: string) => void; onUploading: (state: boolean) => void;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const [library, setLibrary] = useState(false);
   const [uploading, setUploading] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const locked = useRef(false);
   const refs = values(node.recipe.inputs[field.name]);
   const list = field.kind === "resources" && !replace;
-  const remaining = replace ? 1 : list ? (field.maxItems ?? Infinity) - refs.length : refs.length ? 0 : 1;
+  const remaining = remainingCapacity(node, field, model, replace);
 
   async function add(items: CanvasValue[]) {
     if (!items.length || items.length > remaining) throw new Error(t("composer.tooManyReferences"));
@@ -77,7 +100,7 @@ function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, b
         if (current > maxAllowed) commands.push(inputCommand(node.id, partnerName, { value: maxAllowed }));
       }
     }
-    await commit(commands, revision);
+    await session.commit(commands, revision);
   }
 
   async function upload(files: File[]) {
@@ -88,8 +111,8 @@ function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, b
     }
     locked.current = true; setUploading(true); onUploading(true); onError("");
     try {
-      const imported = await Promise.all(files.map(file => importMedia(file)));
-      await refreshCatalog();
+      const imported = await Promise.all(files.map(file => session.importMedia(file)));
+      await session.refreshCatalog();
       await add(imported.map(media => ({ media })));
     } catch (failure) { onError(failure instanceof Error ? failure.message : String(failure)); }
     finally { locked.current = false; setUploading(false); onUploading(false); }
@@ -133,6 +156,7 @@ function ReferenceFieldGroup({ node, field, model, board, catalog, revision, loc
   locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean; disabledHint?: string | undefined;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const label = labelFor(field);
   const [dragging, setDragging] = useState<number>();
   const [uploading, setUploading] = useState(false);
@@ -141,7 +165,7 @@ function ReferenceFieldGroup({ node, field, model, board, catalog, revision, loc
   const list = field.kind === "resources";
   const isAudioSlot = field.media === "audio";
   const slotDisabled = Boolean(disabledHint);
-  const remaining = list ? (field.maxItems ?? Infinity) - refs.length : refs.length ? 0 : 1;
+  const remaining = remainingCapacity(node, field, model);
   const bindingLabel = (source: CanvasValue) => "media" in source ? mediaName(source.media.path)
     : "from" in source ? (() => {
       const origin = board.nodes.find(candidate => candidate.id === source.from.node);
@@ -149,9 +173,9 @@ function ReferenceFieldGroup({ node, field, model, board, catalog, revision, loc
     })() : "";
 
   const writeList = (items: readonly CanvasValue[]) =>
-    void commit([inputCommand(node.id, field.name, items.length ? { items } : undefined)], revision).catch(() => {});
+    void session.commit([inputCommand(node.id, field.name, items.length ? { items } : undefined)], revision).catch(() => {});
   const remove = (index: number) => list ? writeList(refs.filter((_, item) => item !== index))
-    : void commit([inputCommand(node.id, field.name)], revision).catch(() => {});
+    : void session.commit([inputCommand(node.id, field.name)], revision).catch(() => {});
   const move = (from: number, to: number) => {
     if (from === to) return;
     const next = [...refs];
@@ -268,43 +292,40 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
   expanded: boolean; setExpanded: (next: boolean) => void;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const [extraOpen, setExtraOpen] = useState(false);
   const composerRef = useRef<HTMLElement>(null);
   const extraTrayRef = useRef<HTMLDivElement>(null);
-  const { getViewport, setViewport } = useReactFlow();
-  const store = useStoreApi();
+  const camera = useCanvasCamera();
   const [switching, setSwitching] = useState<{ model: CanvasModel; revision: string; links: string[] }>();
   const reduced = useReducedMotion();
   useLayoutEffect(() => {
     if (!extraOpen || expanded) return;
     const composer = composerRef.current;
     const tray = extraTrayRef.current;
-    const { domNode, nodeLookup } = store.getState();
-    const renderer = domNode?.querySelector(".react-flow__renderer");
-    if (!composer || !tray || !renderer) return;
+    const surfaceHost = camera.getSurfaceHost();
+    if (!composer || !tray || !surfaceHost) return;
     const panelRect = composer.getBoundingClientRect();
-    const viewRect = renderer.getBoundingClientRect();
+    const viewRect = surfaceHost.getBoundingClientRect();
     const trayHeight = tray.scrollHeight;
     if (trayHeight <= 0) return;
     const projectedBottom = panelRect.bottom + 6 + trayHeight;
     const overflow = projectedBottom - (viewRect.bottom - 16);
     if (overflow <= 0) return;
-    const viewport = getViewport();
-    const rfNode = nodeLookup.get(node.id);
+    const viewport = camera.getViewport();
+    const cardBox = camera.getCardBox(node.id);
     let clampSlack = 0;
-    if (rfNode) {
-      const nodeBottom = viewRect.top + (rfNode.internals.positionAbsolute.y + (rfNode.measured.height ?? rfNode.height ?? 0)) * viewport.zoom + viewport.y;
+    if (cardBox) {
+      const nodeBottom = viewRect.top + (cardBox.y + cardBox.height) * viewport.zoom + viewport.y;
       const desiredTop = nodeBottom + 16;
       if (panelRect.top < desiredTop && panelRect.top >= nodeBottom - 4) {
         clampSlack = desiredTop - panelRect.top;
       }
     }
     const shift = Math.ceil(overflow + clampSlack);
-    void setViewport({ x: viewport.x, y: viewport.y - shift, zoom: viewport.zoom }, { duration: reduced ? 0 : 200 });
-  }, [extraOpen, expanded, getViewport, node.id, reduced, setViewport, store]);
-  const { targets } = useCanvasSession();
-  const listed = catalog.models.find(item => item.id === node.recipe.model);
-  const model = listed && modelThrough(listed, catalog, targets[node.id]);
+    void camera.setViewport({ x: viewport.x, y: viewport.y - shift, zoom: viewport.zoom }, { duration: reduced ? 0 : 200 });
+  }, [camera, extraOpen, expanded, node.id, reduced]);
+  const model = catalog.models.find(item => item.id === node.recipe.model);
   const category = modelCategory(model)?.id;
   const fields = model ? activeFields(node, model) : [];
   const fieldsByName = new Map(fields.map(field => [field.name, field]));
@@ -332,8 +353,10 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
       return String(binding.value);
     }
     if (field.default !== undefined) return String(field.default);
-    if (field.kind === "choice" && field.choices?.[0] !== undefined) return field.choices[0];
-    if (field.kind === "number" && field.numberChoices?.[0] !== undefined) return String(field.numberChoices[0]);
+    if (field.required) {
+      if (field.kind === "choice" && field.choices?.[0] !== undefined) return field.choices[0];
+      if (field.kind === "number" && field.numberChoices?.[0] !== undefined) return String(field.numberChoices[0]);
+    }
     return "";
   };
   const boolValue = (field: Field) => {
@@ -348,9 +371,17 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     return JSON.stringify(value ?? fallback) !== JSON.stringify(fallback);
   };
 
-  const models = catalog.palette.filter(item => item.media === node.media && item.id !== node.recipe.model);
+  const models = catalog.palette.filter(item =>
+    (model ? item.protocol === model.protocol : item.media === node.media)
+    && item.id !== node.recipe.model,
+  );
   if (model) models.unshift(model);
-  const tip = category === "image" ? t("composer.imageGeneration") : category === "audio" ? t("composer.audioGeneration") : t("composer.videoGeneration");
+  const tip = model?.protocol === "speech-generation.v1" ? t("composer.speechGeneration")
+    : model?.protocol === "music-generation.v1" ? t("composer.musicGeneration")
+    : model?.protocol === "sound-effect.v1" ? t("composer.soundEffectGeneration")
+    : category === "image" ? t("composer.imageGeneration")
+    : category === "audio" ? t("composer.audioGeneration")
+    : t("composer.videoGeneration");
 
   function write(field: Field, raw: string, at: string) {
     const trimmed = raw.trim();
@@ -366,23 +397,23 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     const command: CanvasCommand = value === undefined
       ? { kind: "input.clear", node: node.id, input: field.name }
       : { kind: "input.set", node: node.id, input: field.name, binding: { value } };
-    return commit([command], at).then(() => undefined);
+    return session.commit([command], at).then(() => undefined);
   }
 
   async function chooseModel(id: string) {
     const chosen = models.find(item => item.id === id);
     if (!chosen || chosen.id === node.recipe.model) return;
     try {
-      const preview = await observe({ kind: "model-change", node: node.id, model: chosen.id });
+      const preview = await session.observe({ kind: "model-change", node: node.id, model: chosen.id });
       if (preview.kind !== "model-change") return;
       if (preview.dropped.length) setSwitching({ model: chosen, revision: preview.revision, links: [...preview.dropped] });
       else await switchModel(chosen, preview.revision);
-    } catch (failure) { report(failure); }
+    } catch (failure) { session.report(failure); }
   }
 
   async function switchModel(chosen: CanvasModel, at: string) {
     setSwitching(undefined);
-    await commit([{ kind: "node.set-model", node: node.id, model: chosen.id }], at);
+    await session.commit([{ kind: "node.set-model", node: node.id, model: chosen.id }], at);
   }
 
   const renderLinked = (field: Field) => {
@@ -393,7 +424,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     return <span className="graph-linked-field">
       <button type="button" onClick={() => locate(binding.from.node)}><GitBranch size={13}/><span>{name}</span></button>
       <IconButton label={t("common.disconnect")} disabled={busy}
-        onClick={() => void commit([{ kind: "input.clear", node: node.id, input: field.name }], revision).catch(() => {})}><Unlink size={13}/></IconButton>
+        onClick={() => void session.commit([{ kind: "input.clear", node: node.id, input: field.name }], revision).catch(() => {})}><Unlink size={13}/></IconButton>
     </span>;
   };
 
@@ -461,7 +492,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
       if (!expanded || event.defaultPrevented || event.key !== "Escape") return;
       event.stopPropagation(); setExpanded(false);
     }}
-    style={{ transformOrigin: "var(--node-panel-origin)" }} {...popupMotion(reduced, .94)}>
+    {...popupMotion(reduced, .94)}>
     <div className="generation-composer-corner-actions">
       {layout.content.length > 0 && <IconButton label={expanded ? t("composer.collapseEditor") : t("composer.expandEditor")}
         aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={14}/> : <Maximize2 size={14}/>}</IconButton>}
@@ -484,7 +515,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
                 <span className="generation-prompt-heading">
                   <span>{heading}</span>
                   {collapsedByToggle
-                    ? <small className="generation-prompt-auto-hint">{t("composer.autoGenerated")}</small>
+                    ? toggleField?.name === "autoGenerateText" && <small className="generation-prompt-auto-hint">{t("composer.autoGenerated")}</small>
                     : !field.required && <small className="generation-prompt-optional">{t("composer.optional")}</small>}
                 </span>
                 {toggleField && <span className="generation-inline-toggle">
@@ -541,7 +572,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
         <div className="canvas-dialog-actions">
           <button type="button" className="button" disabled={busy} onClick={() => setSwitching(undefined)}>{t("common.cancel")}</button>
           <button type="button" className="button primary" disabled={busy} onClick={() => {
-            void switchModel(switching.model, switching.revision).then(() => setSwitching(undefined)).catch(report);
+            void switchModel(switching.model, switching.revision).then(() => setSwitching(undefined)).catch(session.report);
           }}>{t("composer.switchConfirm")}</button>
         </div>
       </div>

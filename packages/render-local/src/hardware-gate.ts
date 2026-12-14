@@ -1,103 +1,72 @@
-export type HardwareGatePreemptListener = (reason: string) => void;
-export type HardwareGateIdleListener = () => void;
+export type RenderClientForegroundPressure = "interactive" | "sustained";
+export type GatePreemptDetail = { readonly sustained?: boolean };
+export type GatePreemptListener = (reason: string, detail?: GatePreemptDetail) => void;
+export type GateIdleListener = () => void;
 
 type ForegroundLease = {
   busy: boolean;
   cooldownUntil: number;
 };
 
-const DEFAULT_FOREGROUND_COOLDOWN_MS = 1_200;
+export const DEFAULT_FOREGROUND_COOLDOWN_MS = 2_000;
 
 /**
- * ApplicationHost-scoped single gate for scarce, non-OS-preemptible local GPU & video encoder resources.
- * Priority: EXPORTING > FOREGROUND_BUSY > IDLE_BACKGROUND (serial concurrency = 1).
- *
- * Ordinary short CPU/IO operations (ffprobe, waveforms, thumbnails, file reads) bypass this gate
- * and remain governed directly by the OS scheduler and AbortSignal.
+ * Host-scoped CPU/RAM gate governing background FFmpeg proxy transcoding on the host machine.
+ * Prevents multi-file imports from saturating host CPU/RAM (e.g. a 2 vCPU / 4 GB cloud container),
+ * preempts background proxies during host-side high-priority CPU work (audio/FFmpeg export or mux),
+ * and optionally yields when a co-located loopback GPU client is busy.
  */
-export class HardwareGate {
+export class HostCpuGate {
   #closed = false;
-  #activeExports = 0;
-  readonly #foregroundLeases = new Map<string, ForegroundLease>();
-  #cooldownTimer: ReturnType<typeof setTimeout> | undefined;
-  readonly #preemptListeners = new Set<HardwareGatePreemptListener>();
-  readonly #idleListeners = new Set<HardwareGateIdleListener>();
+  #priorityWork = 0;
+  #externalBusy = false;
+  readonly #preemptListeners = new Set<GatePreemptListener>();
   readonly #idleWaiters = new Set<() => void>();
 
-  // 1-slot FIFO lock for background media proxy encoding so multi-file imports never storm CPU/GPU.
+  // 1-slot FIFO lock for background media proxy encoding so multi-file imports never storm host CPU/RAM.
   #proxyActive = false;
   readonly #proxyQueue: Array<() => void> = [];
 
-  isExporting(): boolean {
-    return this.#activeExports > 0;
-  }
-
-  isForegroundBusy(): boolean {
-    const now = Date.now();
-    for (const lease of this.#foregroundLeases.values()) {
-      if (lease.busy || lease.cooldownUntil > now) return true;
-    }
-    return false;
+  isPriorityBusy(): boolean {
+    return this.#priorityWork > 0;
   }
 
   canRunBackground(): boolean {
-    return !this.#closed && this.#activeExports === 0 && !this.isForegroundBusy();
+    return !this.#closed && this.#priorityWork === 0 && !this.#externalBusy;
   }
 
-  onPreempt(listener: HardwareGatePreemptListener): () => void {
-    this.#preemptListeners.add(listener);
-    return () => { this.#preemptListeners.delete(listener); };
-  }
-
-  onIdle(listener: HardwareGateIdleListener): () => void {
-    this.#idleListeners.add(listener);
-    return () => { this.#idleListeners.delete(listener); };
-  }
-
-  /** Acquire the top-priority export lock. Immediately preempts background work. */
-  beginExport(reason = "Preempted by active video export."): () => void {
+  /** Acquire host priority CPU work (audio export, FFmpeg encoding/muxing). Immediately preempts background proxies. */
+  beginPriorityWork(reason = "Preempted by host priority media work."): () => void {
     if (this.#closed) return () => {};
-    this.#activeExports += 1;
+    this.#priorityWork += 1;
     this.#notifyPreempt(reason);
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      this.#activeExports = Math.max(0, this.#activeExports - 1);
-      if (this.canRunBackground()) this.#notifyIdle();
+      this.#priorityWork = Math.max(0, this.#priorityWork - 1);
+      if (this.canRunBackground()) this.#wakeIdle();
     };
   }
 
-  /** Update a foreground interactive lease (playback, scrubbing, edit cooldown, or GPU device recovery). */
-  setForegroundBusy(leaseId: string, busy: boolean, cooldownMs?: number): void {
-    if (this.#closed) return;
-    const now = Date.now();
-    const cooldown = busy
-      ? now + Math.max(DEFAULT_FOREGROUND_COOLDOWN_MS, cooldownMs ?? DEFAULT_FOREGROUND_COOLDOWN_MS)
-      : (cooldownMs !== undefined && cooldownMs > 0 ? now + cooldownMs : 0);
-    const existing = this.#foregroundLeases.get(leaseId);
-    if (existing !== undefined) {
-      existing.busy = busy;
-      existing.cooldownUntil = Math.max(existing.cooldownUntil, cooldown);
-      if (!busy && cooldownMs !== undefined) existing.cooldownUntil = now + Math.max(0, cooldownMs);
-    } else {
-      this.#foregroundLeases.set(leaseId, { busy, cooldownUntil: cooldown });
+  /**
+   * Optional loopback co-location hint: when Host FFmpeg and the GPU renderer share one physical machine,
+   * yield background proxy transcoding while the local GPU client is actively playing/scrubbing.
+   * Disabled for remote browser clients so remote scrubbing never stalls host-side proxy generation.
+   */
+  setExternalBusy(busy: boolean, reason = "Preempted by co-located preview activity."): void {
+    if (this.#closed || this.#externalBusy === busy) return;
+    this.#externalBusy = busy;
+    if (busy) {
+      this.#notifyPreempt(reason);
+    } else if (this.canRunBackground()) {
+      this.#wakeIdle();
     }
-    if (busy || cooldown > now) {
-      this.#notifyPreempt("Preempted by foreground preview activity.");
-    }
-    this.#scheduleCooldownCheck();
   }
 
-  releaseForegroundLease(leaseId: string): void {
-    if (!this.#foregroundLeases.delete(leaseId)) return;
-    this.#scheduleCooldownCheck();
-  }
-
-  /** Wait until neither export nor foreground interactive activity is holding the gate. */
   async waitForBackgroundWindow(signal?: AbortSignal): Promise<void> {
     while (!this.canRunBackground()) {
-      if (this.#closed) throw new DOMException("Hardware gate closed.", "AbortError");
+      if (this.#closed) throw new DOMException("Host CPU gate closed.", "AbortError");
       signal?.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
         const wake = () => {
@@ -115,9 +84,8 @@ export class HardwareGate {
   }
 
   /**
-   * Run a background proxy transcode serially when the gate is idle.
-   * Immediately preempts active work when foreground playback or export begins,
-   * and automatically resumes once the hardware gate returns to idle.
+   * Run a background proxy transcode serially when host CPU is idle.
+   * Immediately preempts active proxy work on priority host work and automatically resumes once idle.
    */
   async runBackgroundProxy<T>(
     operation: (preemptSignal: AbortSignal) => Promise<T>,
@@ -146,10 +114,11 @@ export class HardwareGate {
         signal?.throwIfAborted();
         const preemptController = new AbortController();
         let preempted = false;
-        const unsubscribe = this.onPreempt((reason) => {
+        const onPreempt: GatePreemptListener = (reason) => {
           preempted = true;
           preemptController.abort(new DOMException(reason, "AbortError"));
-        });
+        };
+        this.#preemptListeners.add(onPreempt);
         const combinedSignal = signal === undefined
           ? preemptController.signal
           : AbortSignal.any([signal, preemptController.signal]);
@@ -161,13 +130,162 @@ export class HardwareGate {
           }
           throw error;
         } finally {
-          unsubscribe();
+          this.#preemptListeners.delete(onPreempt);
         }
       }
     } finally {
       this.#proxyActive = false;
       const next = this.#proxyQueue.shift();
       if (next !== undefined) next();
+    }
+  }
+
+  close(): void {
+    this.#closed = true;
+    for (const wake of this.#idleWaiters) wake();
+    this.#idleWaiters.clear();
+    while (this.#proxyQueue.length > 0) this.#proxyQueue.shift()?.();
+    this.#preemptListeners.clear();
+  }
+
+  #notifyPreempt(reason: string, detail?: GatePreemptDetail): void {
+    for (const listener of this.#preemptListeners) {
+      try { listener(reason, detail); } catch { /* Ignore listener errors. */ }
+    }
+  }
+
+  #wakeIdle(): void {
+    for (const wake of this.#idleWaiters) wake();
+    this.#idleWaiters.clear();
+  }
+}
+
+/**
+ * Per-render-client GPU & video-encoder gate isolated by `clientId`.
+ * Priority: EXPORTING > FOREGROUND_BUSY > IDLE_BACKGROUND.
+ * Coordinates interactive preview playback/scrubbing, background segment pre-rendering,
+ * and visual exports without coupling to host CPU/FFmpeg proxy work.
+ */
+export class RenderClientGpuGate {
+  readonly clientId: string;
+  #closed = false;
+  #activeExports = 0;
+  readonly #foregroundLeases = new Map<string, ForegroundLease>();
+  #cooldownTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly #preemptListeners = new Set<GatePreemptListener>();
+  readonly #idleListeners = new Set<GateIdleListener>();
+  readonly #idleWaiters = new Set<() => void>();
+
+  constructor(clientId = "local") {
+    this.clientId = clientId;
+  }
+
+  isExporting(): boolean {
+    return this.#activeExports > 0;
+  }
+
+  isForegroundBusy(): boolean {
+    const now = Date.now();
+    for (const lease of this.#foregroundLeases.values()) {
+      if (lease.busy || lease.cooldownUntil > now) return true;
+    }
+    return false;
+  }
+
+  canRunBackground(): boolean {
+    return !this.#closed && this.#activeExports === 0 && !this.isForegroundBusy();
+  }
+
+  onPreempt(listener: GatePreemptListener): () => void {
+    this.#preemptListeners.add(listener);
+    return () => { this.#preemptListeners.delete(listener); };
+  }
+
+  onIdle(listener: GateIdleListener): () => void {
+    this.#idleListeners.add(listener);
+    return () => { this.#idleListeners.delete(listener); };
+  }
+
+  /** Acquire the top-priority GPU export lock. Immediately preempts idle background GPU work. */
+  beginExport(reason = "Preempted by active video export."): () => void {
+    if (this.#closed) return () => {};
+    this.#activeExports += 1;
+    this.#notifyPreempt(reason);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.#activeExports = Math.max(0, this.#activeExports - 1);
+      if (this.canRunBackground()) this.#notifyIdle();
+    };
+  }
+
+  /**
+   * Update a foreground interactive lease (UI interaction, live playback, scrubbing, edit cooldown,
+   * local browser download, or GPU device recovery).
+   *
+   * Passing `busy: false` without `cooldownMs` applies the gate's single-authority default cooldown
+   * (`DEFAULT_FOREGROUND_COOLDOWN_MS`); pass `cooldownMs: 0` or call `releaseForegroundLease` to
+   * release immediately. `pressure: "sustained"` signals continuous foreground GPU consumers so
+   * the runtime can shed auxiliary warm worker slots while `pressure: "interactive"` preserves them.
+   */
+  setForegroundBusy(
+    leaseId: string,
+    busy: boolean,
+    cooldownMs?: number,
+    pressure: RenderClientForegroundPressure = "interactive",
+  ): void {
+    if (this.#closed) return;
+    const now = Date.now();
+    const resolvedCooldownMs = cooldownMs === undefined
+      ? DEFAULT_FOREGROUND_COOLDOWN_MS
+      : Math.max(0, cooldownMs);
+    const cooldown = busy
+      ? now + Math.max(DEFAULT_FOREGROUND_COOLDOWN_MS, resolvedCooldownMs)
+      : (resolvedCooldownMs > 0 ? now + resolvedCooldownMs : 0);
+    const existing = this.#foregroundLeases.get(leaseId);
+    if (existing !== undefined) {
+      existing.busy = busy;
+      existing.cooldownUntil = busy
+        ? Math.max(existing.cooldownUntil, cooldown)
+        : cooldown;
+    } else {
+      this.#foregroundLeases.set(leaseId, { busy, cooldownUntil: cooldown });
+    }
+    if (busy || cooldown > now) {
+      const sustained = busy && pressure === "sustained";
+      this.#notifyPreempt(
+        sustained
+          ? "Preempted by sustained foreground media activity."
+          : "Preempted by foreground interactive activity.",
+        sustained ? { sustained: true } : undefined,
+      );
+    }
+    this.#scheduleCooldownCheck();
+  }
+
+  releaseForegroundLease(leaseId: string): void {
+    if (!this.#foregroundLeases.delete(leaseId)) return;
+    this.#scheduleCooldownCheck();
+  }
+
+  /** Wait until neither export nor foreground interactive activity is holding this GPU client. */
+  async waitForBackgroundWindow(signal?: AbortSignal): Promise<void> {
+    while (!this.canRunBackground()) {
+      if (this.#closed) throw new DOMException("Render client GPU gate closed.", "AbortError");
+      signal?.throwIfAborted();
+      await new Promise<void>((resolve, reject) => {
+        const wake = () => {
+          signal?.removeEventListener("abort", abort);
+          resolve();
+        };
+        const abort = () => {
+          this.#idleWaiters.delete(wake);
+          reject(signal?.reason);
+        };
+        this.#idleWaiters.add(wake);
+        signal?.addEventListener("abort", abort, { once: true });
+      });
     }
   }
 
@@ -180,14 +298,13 @@ export class HardwareGate {
     this.#foregroundLeases.clear();
     for (const wake of this.#idleWaiters) wake();
     this.#idleWaiters.clear();
-    while (this.#proxyQueue.length > 0) this.#proxyQueue.shift()?.();
     this.#preemptListeners.clear();
     this.#idleListeners.clear();
   }
 
-  #notifyPreempt(reason: string): void {
+  #notifyPreempt(reason: string, detail?: GatePreemptDetail): void {
     for (const listener of this.#preemptListeners) {
-      try { listener(reason); } catch { /* Ignore listener errors. */ }
+      try { listener(reason, detail); } catch { /* Ignore listener errors. */ }
     }
   }
 

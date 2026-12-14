@@ -1,22 +1,19 @@
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { FeedbackComment, FeedbackMark, FeedbackPointTuple } from "@hypit/project/comments";
+import type { NleDocumentObservation } from "@hypit/nle/session/protocol";
+import { projectTimelineFile } from "@hypit/project";
+import type { FeedbackComment, FeedbackMark } from "@hypit/project/comments";
 import type { LocalHostClient } from "./client.js";
-import { CliUsageError, type CliResult } from "./io.js";
+import { CliUsageError, readJsonInput, type CliResult } from "./io.js";
 import { projectRoot } from "./nle.js";
 
 type CommentsOptions = {
   readonly project?: string;
   readonly status?: string;
-  readonly document?: string;
   readonly composition?: string;
   readonly at?: string;
   readonly text?: string;
-  readonly path?: string;
-  readonly box?: string;
-  readonly arrow?: string;
-  readonly note?: string;
-  readonly color?: string;
+  readonly marks?: string;
 };
 
 function formatSeconds(at: FeedbackComment["at"]): string {
@@ -44,69 +41,22 @@ function formatComment(comment: FeedbackComment): string {
   return `${comment.id}  [${status}] ${formatSeconds(comment.at).padStart(7)}  (${comment.document}#${comment.composition})${marks}${body}`;
 }
 
-function parseTuple(raw: string, count: number, flag: string): number[] {
-  const values = raw.split(",").map(part => Number(part.trim()));
-  if (values.length !== count || values.some(value => !Number.isFinite(value))) {
-    throw new CliUsageError(`Invalid ${flag} value "${raw}". Expected ${count} comma-separated normalized numbers (0..1).`);
-  }
-  return values;
-}
-
-function parsePathPoints(raw: string): readonly FeedbackPointTuple[] {
-  const segments = raw.split(";").map(part => part.trim()).filter(part => part.length > 0);
-  if (segments.length < 2) {
-    throw new CliUsageError(`Invalid --path value "${raw}". Expected semicolon-separated x,y pairs (e.g. "0.1,0.2;0.3,0.4").`);
-  }
-  return segments.map(segment => {
-    const [x, y] = parseTuple(segment, 2, "--path");
-    return [x!, y!] as const;
-  });
-}
-
-function parseNoteMark(raw: string): { readonly x: number; readonly y: number; readonly text: string } {
-  const firstComma = raw.indexOf(",");
-  const secondComma = firstComma < 0 ? -1 : raw.indexOf(",", firstComma + 1);
-  if (firstComma < 0 || secondComma < 0) {
-    throw new CliUsageError(`Invalid --note value "${raw}". Expected "x,y,text" (e.g. "0.4,0.3,Brighten here").`);
-  }
-  const x = Number(raw.slice(0, firstComma).trim());
-  const y = Number(raw.slice(firstComma + 1, secondComma).trim());
-  const text = raw.slice(secondComma + 1).trim();
-  if (!Number.isFinite(x) || !Number.isFinite(y) || text.length === 0) {
-    throw new CliUsageError(`Invalid --note value "${raw}". Expected normalized x,y and non-empty text.`);
-  }
-  return { x, y, text };
-}
-
-function parseOptionColor(raw: string | undefined): string | undefined {
+async function readMarksOption(raw: string | undefined): Promise<readonly FeedbackMark[] | undefined> {
   if (raw === undefined) return undefined;
   const trimmed = raw.trim();
-  if (!/^#[0-9a-f]{6}$/i.test(trimmed)) {
-    throw new CliUsageError(`Invalid --color value "${raw}". Expected a 6-digit hex color like #e83f5f.`);
+  let parsed: unknown;
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    try {
+      parsed = JSON.parse(trimmed) as unknown;
+    } catch {
+      throw new CliUsageError("Invalid JSON passed to --marks.");
+    }
+  } else {
+    parsed = await readJsonInput(trimmed);
   }
-  return trimmed.toLowerCase();
-}
-
-function parseOptionMarks(options: CommentsOptions): readonly FeedbackMark[] | undefined {
-  const color = parseOptionColor(options.color);
-  const colorField = color === undefined ? {} : { color };
-  const marks: FeedbackMark[] = [];
-  if (options.path !== undefined) {
-    marks.push({ kind: "path", points: parsePathPoints(options.path), ...colorField });
-  }
-  if (options.box !== undefined) {
-    const [x, y, width, height] = parseTuple(options.box, 4, "--box");
-    marks.push({ kind: "box", x: x!, y: y!, width: width!, height: height!, ...colorField });
-  }
-  if (options.arrow !== undefined) {
-    const [x1, y1, x2, y2] = parseTuple(options.arrow, 4, "--arrow");
-    marks.push({ kind: "arrow", x1: x1!, y1: y1!, x2: x2!, y2: y2!, ...colorField });
-  }
-  if (options.note !== undefined) {
-    const note = parseNoteMark(options.note);
-    marks.push({ kind: "text", x: note.x, y: note.y, text: note.text, ...colorField });
-  }
-  return marks.length > 0 ? marks : undefined;
+  const list = Array.isArray(parsed) ? parsed : [parsed];
+  if (list.length === 0) return undefined;
+  return list as readonly FeedbackMark[];
 }
 
 function secondsToExact(raw: string): FeedbackComment["at"] {
@@ -120,12 +70,48 @@ function secondsToExact(raw: string): FeedbackComment["at"] {
   };
 }
 
-async function resolveProjectId(host: LocalHostClient, projectOption: string | undefined, signal: AbortSignal): Promise<string> {
+async function resolveProject(
+  host: LocalHostClient,
+  projectOption: string | undefined,
+  signal: AbortSignal,
+): Promise<{ readonly id: string; readonly root: string }> {
   const root = projectOption === undefined
     ? await projectRoot(process.cwd())
     : await projectRoot(await realpath(resolve(projectOption)));
   const registered = await host.registerProject(root, signal);
-  return registered.id;
+  return { id: registered.id, root };
+}
+
+async function resolveDefaultComposition(
+  host: LocalHostClient,
+  root: string,
+  signal: AbortSignal,
+): Promise<string> {
+  const project = await host.openProject(root, signal);
+  const { nleStudioProduct } = await import("@hypit/nle/session");
+  let session: { readonly handle: string; readonly url: string } | undefined;
+  try {
+    session = await host.request("/api/application/sessions", {
+      method: "POST",
+      body: { project: project.handle, product: nleStudioProduct, input: { document: projectTimelineFile }, browser: false },
+      signal,
+    });
+    const routes = new URL("api/", session!.url).pathname;
+    const doc = await host.request<NleDocumentObservation>(routes + "inspect", {
+      method: "POST",
+      body: { mode: "document" },
+      signal,
+    });
+    return doc.composition;
+  } finally {
+    try {
+      if (session !== undefined) {
+        await host.request(`/api/application/sessions/${encodeURIComponent(session.handle)}`, { method: "DELETE" });
+      }
+    } finally {
+      await host.closeProject(project.handle);
+    }
+  }
 }
 
 export async function commentsCommand(
@@ -135,8 +121,8 @@ export async function commentsCommand(
   options: CommentsOptions,
   signal: AbortSignal,
 ): Promise<CliResult> {
-  const projectId = await resolveProjectId(host, options.project, signal);
-  const encodedId = encodeURIComponent(projectId);
+  const project = await resolveProject(host, options.project, signal);
+  const encodedId = encodeURIComponent(project.id);
 
   if (action === "list") {
     const status = options.status ?? "open";
@@ -144,11 +130,10 @@ export async function commentsCommand(
       throw new CliUsageError("comments list --status must be open, resolved, or all.");
     }
     const params = new URLSearchParams({ status });
-    if (options.document) params.set("document", options.document);
     if (options.composition) params.set("composition", options.composition);
     const response = await host.request<{
       readonly id: string;
-      readonly root: string;
+      readonly root?: string;
       readonly comments: readonly FeedbackComment[];
     }>(`/api/projects/${encodedId}/comments?${params.toString()}`, { signal });
     const text = response.comments.length === 0
@@ -159,14 +144,14 @@ export async function commentsCommand(
 
   if (action === "add") {
     if (options.at === undefined) {
-      throw new CliUsageError("comments add requires --at <seconds> and either --text <message> or a frame mark.");
+      throw new CliUsageError("comments add requires --at <seconds> and either --text <message> or --marks <json|file|->.");
     }
-    const document = options.document ?? "timeline.svml";
-    const composition = options.composition ?? "main";
-    const marks = parseOptionMarks(options);
+    const document = projectTimelineFile;
+    const composition = options.composition ?? await resolveDefaultComposition(host, project.root, signal);
+    const marks = await readMarksOption(options.marks);
     const message = (options.text ?? "").trim();
     if (message.length === 0 && (marks === undefined || marks.length === 0)) {
-      throw new CliUsageError("comments add requires --text <message> or at least one mark (--path, --box, --arrow, --note).");
+      throw new CliUsageError("comments add requires --text <message> or --marks <json|file|->.");
     }
     const response = await host.request<{
       readonly id: string;

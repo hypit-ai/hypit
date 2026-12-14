@@ -1,0 +1,924 @@
+import type { NleStudioRenderSegmentsProjection, NleStudioTimelineProjection } from "@hypit/nle/session/protocol";
+import { isTimelineBracketRowKind } from "@hypit/nle/surface";
+import {
+  clipBadges,
+  cutCoverage,
+  TIMELINE_LABEL_WIDTH,
+  TIMELINE_MIN_CLIP_WIDTH,
+  TIMELINE_RULER_HEIGHT,
+  TIMELINE_START_PADDING,
+  timelineItemLabel,
+  timelineRowHeight,
+  type TimelineBadge,
+  type TimelineEdits,
+  type TimelineFloatingClip,
+  type TimelineFocus,
+  type TimelineLayout,
+  type TimelinePendingSlot,
+  type TransitionRoom,
+} from "@hypit/nle/timeline";
+import type { PreviewDemandSpec } from "../shared/source-preview.js";
+import { timecode } from "./timecode.js";
+import { drawCardPreview, drawStampPreview, type WaveformFrame } from "./timeline-media-paint.js";
+import type { TimelineCanvasTheme } from "./timeline-theme.js";
+
+type Row = TimelineLayout[number];
+
+export type MarqueeBox = {
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+  readonly hideTop?: boolean;
+  readonly hideRight?: boolean;
+  readonly hideBottom?: boolean;
+  readonly hideLeft?: boolean;
+};
+
+export type TimelinePaint = {
+  readonly projectId: string;
+  readonly layout: TimelineLayout;
+  readonly edits: TimelineEdits;
+  readonly projection: NleStudioTimelineProjection;
+  readonly pictureRoom: ReadonlyMap<string, TransitionRoom> | undefined;
+  readonly generation: number;
+  readonly moving: ReadonlySet<string>;
+  readonly pixels: number;
+  readonly fps: number;
+  readonly endFrame: number;
+  readonly transitionLabel: string;
+  readonly crossfadeLabel: string;
+  readonly highlightedTrack: string | undefined;
+  readonly highlightedRows: ReadonlySet<string>;
+  readonly zoneStarts: ReadonlySet<string>;
+  readonly bracketCaptions: ReadonlyMap<string, string>;
+  readonly dropItem: string | undefined;
+  readonly dropTransition: string | undefined;
+  readonly reorder: { readonly trackIds: ReadonlySet<string>; readonly offset: number } | undefined;
+};
+
+export type TimelineOverlay = {
+  readonly focus: TimelineFocus | undefined;
+  readonly hoverHandle: string | undefined;
+  readonly guide: number | undefined;
+  readonly snapped: boolean;
+  readonly cutCursor: { readonly track: string; readonly frame: number } | undefined;
+  readonly marquee: MarqueeBox | undefined;
+  readonly insertionTop: number | undefined;
+  readonly floatingClips: readonly TimelineFloatingClip[];
+  readonly pendingSlots: readonly TimelinePendingSlot[];
+};
+
+export type PaintViewport = {
+  readonly origin: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+  readonly dpr: number;
+};
+
+export type VisibleRow = { readonly row: Row; readonly top: number; readonly opacity: number };
+
+const chipHeight = 14;
+const chipPadX = 4;
+const chipRadius = 3;
+const chipGap = 4;
+
+function traceRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  tl: number,
+  tr = tl,
+  br = tl,
+  bl = tl,
+): void {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, [tl, tr, br, bl]);
+}
+
+function drawBadgeIcon(ctx: CanvasRenderingContext2D, badge: TimelineBadge, cx: number, cy: number, color: string): void {
+  ctx.save();
+  ctx.translate(cx - 6, cy - 6);
+  ctx.scale(0.5, 0.5); // 24x24 Lucide viewBox -> 12x12 CSS px
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  if (badge === "composition") {
+    ctx.beginPath();
+    ctx.moveTo(12, 2);
+    ctx.lineTo(2, 7);
+    ctx.lineTo(12, 12);
+    ctx.lineTo(22, 7);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(2, 12);
+    ctx.lineTo(12, 17);
+    ctx.lineTo(22, 12);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(2, 17);
+    ctx.lineTo(12, 22);
+    ctx.lineTo(22, 17);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(3, 7); ctx.lineTo(3, 5); ctx.quadraticCurveTo(3, 3, 5, 3); ctx.lineTo(7, 3);
+    ctx.moveTo(17, 3); ctx.lineTo(19, 3); ctx.quadraticCurveTo(21, 3, 21, 5); ctx.lineTo(21, 7);
+    ctx.moveTo(21, 17); ctx.lineTo(21, 19); ctx.quadraticCurveTo(21, 21, 19, 21); ctx.lineTo(17, 21);
+    ctx.moveTo(7, 21); ctx.lineTo(5, 21); ctx.quadraticCurveTo(3, 21, 3, 19); ctx.lineTo(3, 17);
+    ctx.stroke();
+    ctx.strokeRect(7, 7, 5, 5);
+    ctx.strokeRect(12, 12, 5, 5);
+  }
+  ctx.restore();
+}
+
+function drawTrimPill(
+  ctx: CanvasRenderingContext2D,
+  theme: TimelineCanvasTheme,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  align: "start" | "end" | "center",
+  hovered: boolean,
+): void {
+  const p = hovered ? 1 : 0;
+  const pillW = align === "center"
+    ? 4
+    : Math.min(4 + 1.5 * p, Math.max(1, w - 1));
+  const pillH = Math.min(18 + 4 * p, h * (0.48 + 0.12 * p));
+  if (pillW <= 0 || pillH <= 0) return;
+  const pillY = y + (h - pillH) / 2;
+  const pillX = align === "start"
+    ? x
+    : align === "end"
+      ? x + w - pillW
+      : x + (w - pillW) / 2;
+
+  ctx.save();
+  ctx.shadowColor = theme.trimShadow;
+  ctx.shadowBlur = 3;
+  ctx.shadowOffsetY = 1;
+  if (align === "start") {
+    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 0, 3, 3, 0);
+  } else if (align === "end") {
+    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 3, 0, 0, 3);
+  } else {
+    traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 2);
+  }
+  ctx.fillStyle = theme.trimFill;
+  ctx.fill();
+  ctx.shadowColor = "transparent";
+  ctx.strokeStyle = theme.trimRing;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawLabels(
+  ctx: CanvasRenderingContext2D,
+  theme: TimelineCanvasTheme,
+  x: number,
+  y: number,
+  width: number,
+  title: string,
+  duration: string,
+  media: boolean,
+  badges: readonly TimelineBadge[] = [],
+): void {
+  if (width <= 2) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, width, chipHeight);
+  ctx.clip();
+  ctx.font = `500 10px ${theme.fontFamily}`;
+  ctx.textBaseline = "middle";
+  const end = x + width;
+  const chip = (w: number) => {
+    traceRoundedRect(ctx, x, y, w, chipHeight, chipRadius);
+    ctx.fillStyle = media ? theme.chipMediaBg : theme.chipBarBg;
+    ctx.fill();
+  };
+  for (const badge of badges) {
+    chip(16);
+    drawBadgeIcon(ctx, badge, x + 8, y + chipHeight / 2, theme.chipInk);
+    x += 16 + chipGap;
+  }
+  for (const text of [title, duration]) {
+    if (x >= end || !text) break;
+    const w = Math.ceil(ctx.measureText(text).width) + chipPadX * 2;
+    chip(w);
+    ctx.fillStyle = theme.chipInk;
+    ctx.fillText(text, x + chipPadX, y + chipHeight / 2 + 0.5);
+    x += w + chipGap;
+  }
+  ctx.restore();
+}
+
+function stripes(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  h: number,
+  spacing: number,
+  color: string,
+  viewportWidth: number,
+): void {
+  if (width <= 0 || x >= viewportWidth || x + width <= 0) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, width, h);
+  ctx.clip();
+  ctx.beginPath();
+  const start = x + Math.max(0, Math.floor(-x / spacing)) * spacing;
+  for (let i = start; i < Math.min(x + width, viewportWidth) + h; i += spacing) {
+    ctx.moveTo(i, y);
+    ctx.lineTo(i - h, y + h);
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function paintCut(
+  ctx: CanvasRenderingContext2D,
+  theme: TimelineCanvasTheme,
+  view: PaintViewport,
+  paint: TimelinePaint,
+  cut: Row["cuts"][number],
+  y: number,
+  h: number,
+): void {
+  const { window, width, selected } = cut;
+  const x = view.origin + cut.left;
+  if (x >= view.width || x + width <= 0 || width <= 0) return;
+  const audio = window.kind === "crossfade";
+  const { leftHold, rightHold, outEndRatio, inStartRatio } =
+    cutCoverage(window, paint.edits.index, paint.projection.crossfadeAudioRoom, paint.pictureRoom);
+  ctx.save();
+  if (!window.enabled) ctx.globalAlpha *= 0.42;
+  traceRoundedRect(ctx, x, y, width, h, 3);
+  ctx.clip();
+  ctx.fillStyle = audio ? "rgb(255 255 255 / 14%)" : "rgb(255 255 255 / 18%)";
+  ctx.fill();
+  if (!audio) {
+    const stripe = "rgb(255 255 255 / 34%)";
+    stripes(ctx, x, y, leftHold * paint.pixels, h, 6, stripe, view.width);
+    stripes(ctx, x + width - rightHold * paint.pixels, y, rightHold * paint.pixels, h, 6, stripe, view.width);
+    if (paint.dropTransition === window.id) {
+      ctx.fillStyle = theme.dropFill;
+      ctx.fillRect(x, y, width, h);
+    }
+  } else if (width >= 12) {
+    const top = y + 2 + 0.02 * (h - 4);
+    const bottom = y + h - (top - y);
+    const outEnd = x + width * outEndRatio;
+    const inStart = x + width * inStartRatio;
+    ctx.beginPath();
+    ctx.moveTo(x, top);
+    if (window.curve === "linear") ctx.lineTo(outEnd, bottom);
+    else ctx.quadraticCurveTo((x + outEnd) / 2, top, outEnd, bottom);
+    ctx.moveTo(inStart, bottom);
+    if (window.curve === "linear") ctx.lineTo(x + width, top);
+    else ctx.quadraticCurveTo((inStart + x + width) / 2, top, x + width, top);
+    ctx.strokeStyle = selected ? "rgb(255 255 255 / 85%)" : "rgb(255 255 255 / 54%)";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  }
+  if (width >= 8) {
+    ctx.fillStyle = "rgb(255 255 255 / 80%)";
+    ctx.fillRect(x + width / 2 - 0.5, y, 1, h);
+  }
+  const title = audio ? paint.crossfadeLabel : paint.projection.transitionTitles[window.id] ?? paint.transitionLabel;
+  drawLabels(ctx, theme, x + 5, y + 4, width - 6, title, timecode(window.frames, paint.fps), true);
+  traceRoundedRect(ctx, x, y, width, h, 3);
+  ctx.strokeStyle = selected ? theme.clipSelection : "rgb(255 255 255 / 50%)";
+  ctx.lineWidth = selected ? 3 : 2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function paintRow(
+  ctx: CanvasRenderingContext2D,
+  canvas: HTMLCanvasElement,
+  theme: TimelineCanvasTheme,
+  view: PaintViewport,
+  paint: TimelinePaint,
+  row: Row,
+  top: number,
+  opacity: number,
+  waveform?: WaveformFrame,
+): PreviewDemandSpec[] {
+  const demands: PreviewDemandSpec[] = [];
+  const { track, stripHeight: h } = row;
+  const rowHeight = row.bottom - row.top;
+  const y = top + row.contentTop - row.top + 1;
+  const isBracket = isTimelineBracketRowKind(track.kind);
+  const reordering = paint.reorder?.trackIds.has(track.id) === true;
+  const inHighlightedContainer = paint.highlightedRows.has(track.id);
+  ctx.save();
+  ctx.globalAlpha = opacity;
+  if (isBracket) {
+    ctx.fillStyle = theme.bracketRowBg;
+    ctx.fillRect(0, top, view.width, rowHeight);
+  }
+  if (inHighlightedContainer) {
+    ctx.fillStyle = theme.bracketWash;
+    ctx.fillRect(0, top, view.width, rowHeight);
+  }
+  if (reordering || paint.highlightedTrack === track.id) {
+    ctx.fillStyle = theme.trackDropFill;
+    ctx.fillRect(Math.max(0, view.origin), y - 1, view.width, h + 2);
+  }
+  if (paint.zoneStarts.has(track.id)) {
+    ctx.fillStyle = theme.border;
+    ctx.fillRect(0, top, view.width, 1);
+  } else {
+    ctx.fillStyle = theme.borderFaint;
+    if (row.contentTop - row.top === 4) ctx.fillRect(0, top, view.width, 1);
+  }
+  ctx.fillStyle = theme.borderFaint;
+  ctx.fillRect(0, top + rowHeight - 1, view.width, 1);
+  if (isBracket) {
+    const caption = paint.bracketCaptions.get(track.id);
+    if (caption !== undefined && caption.length > 0 && view.width > 24) {
+      ctx.save();
+      ctx.font = `500 11px ${theme.fontFamily}`;
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = theme.muted;
+      ctx.globalAlpha *= inHighlightedContainer ? 0.92 : 0.65;
+      ctx.fillText(caption, 12, top + rowHeight / 2 + 0.5, Math.max(0, view.width - 24));
+      ctx.restore();
+    }
+  }
+  for (const clip of row.clips) {
+    const { item, span } = clip;
+    const x = view.origin + clip.left + 1;
+    const w = clip.width - 2;
+    if (x + w < 0 || x > view.width) continue;
+    ctx.save();
+    if (track.locked) ctx.globalAlpha *= 0.55;
+    if (track.disabledByAncestor === true) ctx.globalAlpha *= 0.52;
+    if (paint.moving.has(item.id)) ctx.globalAlpha *= 0.25;
+    ctx.save();
+    if (!item.enabled) ctx.globalAlpha *= 0.45;
+    traceRoundedRect(ctx, x, y, w, h, 3);
+    ctx.clip();
+    const leading = Math.max(0, (clip.leading ?? 0) - 1);
+    const trailing = Math.max(0, (clip.trailing ?? 0) - 1);
+    ctx.beginPath();
+    ctx.rect(x + leading, y, Math.max(0, w - leading - trailing), h);
+    ctx.clip();
+    const appearance = item.appearance;
+    ctx.fillStyle = item.kind === "camera"
+      ? theme.cameraBar
+      : item.kind === "rig"
+        ? theme.rigBar
+        : theme.clipBg[appearance];
+    ctx.fillRect(x, y, w, h);
+    const previewSource = paint.projection.previewSources[item.id];
+    if (previewSource && appearance === "stamp" && x + 27 > 0) {
+      drawStampPreview(ctx, theme, x, y, h, paint.projectId, previewSource, paint.generation, demands);
+    } else if (previewSource && appearance === "card") {
+      drawCardPreview(ctx, theme, span, x, y, h, {
+        projectId: paint.projectId,
+        canvas,
+        canvasWidthCss: view.width,
+        dpr: view.dpr,
+        pixelsPerSecond: paint.pixels * paint.fps,
+        editRate: paint.projection.scene.editRate,
+        previewSource,
+        waveform: waveform && { frame: waveform, item: item.id },
+        edits: paint.edits.trims.get(item.id),
+        generation: paint.generation,
+        demands,
+      });
+    }
+    if (paint.dropItem === item.id) {
+      ctx.fillStyle = theme.dropFill;
+      ctx.fillRect(x, y, w, h);
+    }
+    const header = appearance === "card";
+    const start = (clip.titleStart ?? 0) + (appearance === "stamp" ? 32 : 5);
+    drawLabels(
+      ctx,
+      theme,
+      x - 1 + start,
+      y + (header ? 4 : (h - chipHeight) / 2),
+      clip.width - start - (clip.titleEnd ?? 0) - 1,
+      timelineItemLabel(item),
+      timecode(clip.current.duration, paint.fps),
+      header,
+      clipBadges(item),
+    );
+    ctx.restore();
+    ctx.restore();
+  }
+  if (track.locked) {
+    ctx.save();
+    ctx.globalAlpha *= 0.12;
+    stripes(ctx, view.origin, y, view.width - view.origin, h, 8, theme.line, view.width);
+    ctx.restore();
+  }
+  for (const cut of row.cuts) paintCut(ctx, theme, view, paint, cut, y, h);
+  ctx.restore();
+  return demands;
+}
+
+const frameIntervals = [1, 2, 5, 10, 15];
+const secondIntervals = [1, 2, 5, 10, 30, 60, 120, 300, 600];
+const segmentBarHeight = 3;
+const segmentPulsePeriodMs = 1_100;
+
+export type CoalescedRenderSegmentRun = {
+  readonly startFrame: number;
+  readonly endFrameExclusive: number;
+  readonly color: string;
+  readonly pulsing: boolean;
+};
+
+type SnappedRenderSegmentBar = CoalescedRenderSegmentRun & {
+  readonly left: number;
+  readonly right: number;
+};
+
+/**
+ * Coalesce contiguous segments sharing the same visual fill & pulse behavior (e.g. adjacent
+ * `clean` segments or `queued` + `dirty` segments) into single solid runs so subpixel DPR edges
+ * and semi-transparent alpha blending can never create hairline seams between segments.
+ */
+export function coalesceRenderSegmentRuns(
+  segments: NleStudioRenderSegmentsProjection["segments"],
+  segmentStatus: TimelineCanvasTheme["segmentStatus"],
+): CoalescedRenderSegmentRun[] {
+  const runs: CoalescedRenderSegmentRun[] = [];
+  for (const seg of segments) {
+    if (seg.status === "light" || seg.endFrameExclusive <= seg.startFrame) continue;
+    const color = segmentStatus[seg.status];
+    const pulsing = seg.status === "rendering";
+    const prev = runs.at(-1);
+    if (
+      prev !== undefined
+      && prev.color === color
+      && prev.pulsing === pulsing
+      && seg.startFrame <= prev.endFrameExclusive
+    ) {
+      runs[runs.length - 1] = {
+        startFrame: prev.startFrame,
+        endFrameExclusive: Math.max(prev.endFrameExclusive, seg.endFrameExclusive),
+        color,
+        pulsing,
+      };
+    } else {
+      runs.push({
+        startFrame: seg.startFrame,
+        endFrameExclusive: seg.endFrameExclusive,
+        color,
+        pulsing,
+      });
+    }
+  }
+  return runs;
+}
+
+/**
+ * Snap coalesced prerender runs onto exact physical device pixels so fractional HiDPI scaling
+ * (e.g. 1.25x / 1.5x) produces seamless edge-to-edge bars across both the cached ruler backing
+ * buffer (`paintRuler`) and the foreground pulsing pass (`paintRenderingSegments`).
+ */
+function snapRenderSegmentBars(
+  segments: NleStudioRenderSegmentsProjection["segments"],
+  segmentStatus: TimelineCanvasTheme["segmentStatus"],
+  view: PaintViewport,
+  pixels: number,
+): SnappedRenderSegmentBar[] {
+  const safeDpr = Math.max(1, view.dpr);
+  const minPixelStep = 1 / safeDpr;
+  const snapPhysical = (cssX: number) => Math.round(cssX * safeDpr) / safeDpr;
+  const runs = coalesceRenderSegmentRuns(segments, segmentStatus);
+  const bars: SnappedRenderSegmentBar[] = [];
+  let prevRight = -Infinity;
+  let prevEndFrame = -1;
+  for (const run of runs) {
+    const rawLeft = snapPhysical(view.origin + run.startFrame * pixels);
+    const left = run.startFrame === prevEndFrame && Number.isFinite(prevRight)
+      ? prevRight
+      : Math.max(rawLeft, prevRight);
+    const rawRight = snapPhysical(view.origin + run.endFrameExclusive * pixels);
+    const right = Math.max(left + minPixelStep, rawRight);
+    prevRight = right;
+    prevEndFrame = run.endFrameExclusive;
+    bars.push({ ...run, left, right });
+  }
+  return bars;
+}
+
+export function hasVisibleRenderingSegments(
+  renderSegments: NleStudioRenderSegmentsProjection | undefined,
+  view: PaintViewport,
+  pixels: number,
+): boolean {
+  if (!renderSegments || renderSegments.segments.length === 0) return false;
+  const safeDpr = Math.max(1, view.dpr);
+  const minPixelStep = 1 / safeDpr;
+  const snapPhysical = (cssX: number) => Math.round(cssX * safeDpr) / safeDpr;
+  for (const seg of renderSegments.segments) {
+    if (seg.status !== "rendering" || seg.endFrameExclusive <= seg.startFrame) continue;
+    const left = snapPhysical(view.origin + seg.startFrame * pixels);
+    const right = Math.max(left + minPixelStep, snapPhysical(view.origin + seg.endFrameExclusive * pixels));
+    if (right > 0 && left < view.width) return true;
+  }
+  return false;
+}
+
+export function paintRenderingSegments(
+  ctx: CanvasRenderingContext2D,
+  theme: TimelineCanvasTheme,
+  view: PaintViewport,
+  pixels: number,
+  renderSegments: NleStudioRenderSegmentsProjection | undefined,
+  nowMs: number,
+): void {
+  if (!renderSegments || renderSegments.segments.length === 0) return;
+  const bars = snapRenderSegmentBars(renderSegments.segments, theme.segmentStatus, view, pixels);
+  const phase = ((nowMs % segmentPulsePeriodMs) / segmentPulsePeriodMs) * Math.PI * 2;
+  const alpha = 0.45 + 0.55 * (0.5 - 0.5 * Math.cos(phase));
+  ctx.save();
+  ctx.fillStyle = theme.segmentStatus.rendering;
+  ctx.globalAlpha *= alpha;
+  for (const bar of bars) {
+    if (!bar.pulsing) continue;
+    const drawLeft = Math.max(0, bar.left);
+    const drawRight = Math.min(view.width, bar.right);
+    if (drawRight <= drawLeft) continue;
+    ctx.fillRect(drawLeft, 0, drawRight - drawLeft, segmentBarHeight);
+  }
+  ctx.restore();
+}
+
+export function paintRuler(
+  ctx: CanvasRenderingContext2D,
+  theme: TimelineCanvasTheme,
+  view: PaintViewport,
+  paint: TimelinePaint,
+  renderSegments?: NleStudioRenderSegmentsProjection,
+  reduced = false,
+): void {
+  const { pixels, fps, endFrame } = paint;
+  const rate = Math.max(1, Math.round(fps));
+  const stepFrame = frameIntervals.find(step => step < rate && step * pixels >= 64);
+  const tickSeconds = 78 / (pixels * fps);
+  const seconds = secondIntervals.find(step => step >= tickSeconds) ?? Math.ceil(tickSeconds / 600) * 600;
+  const step = stepFrame ?? Math.max(1, Math.round(seconds * fps));
+  const first = Math.max(0, Math.floor(-view.origin / (step * pixels)) - 1);
+  const last = Math.min(Math.floor(endFrame / step), Math.ceil((view.width - view.origin) / (step * pixels)));
+  const midpoint = stepFrame === undefined ? step / 2 : Math.floor(step / 2);
+  ctx.fillStyle = theme.surface;
+  ctx.fillRect(0, 0, view.width, TIMELINE_RULER_HEIGHT);
+  ctx.fillStyle = theme.border;
+  ctx.fillRect(0, TIMELINE_RULER_HEIGHT - 1, view.width, 1);
+  if (renderSegments !== undefined && renderSegments.segments.length > 0) {
+    const bars = snapRenderSegmentBars(renderSegments.segments, theme.segmentStatus, view, pixels);
+    for (const bar of bars) {
+      if (bar.pulsing && !reduced) continue;
+      const drawLeft = Math.max(0, bar.left);
+      const drawRight = Math.min(view.width, bar.right);
+      if (drawRight <= drawLeft) continue;
+      ctx.fillStyle = bar.color;
+      ctx.fillRect(drawLeft, 0, drawRight - drawLeft, segmentBarHeight);
+    }
+  }
+  ctx.font = `10px ${theme.fontFamily}`;
+  ctx.textBaseline = "middle";
+  for (let i = first; i <= last; i++) {
+    const value = i * step;
+    const x = view.origin + value * pixels;
+    const label = stepFrame === undefined
+      ? timecode(value, fps)
+      : value % rate === 0
+        ? timecode(value, fps).split(":").slice(0, -1).join(":")
+        : `${value % rate}f`;
+    ctx.fillStyle = theme.muted;
+    ctx.fillText(label, x + 4, 13);
+    ctx.fillStyle = theme.tick;
+    ctx.fillRect(Math.round(x), 8, 1, 10);
+    if (step !== 1) {
+      ctx.fillStyle = theme.tickMinor;
+      ctx.fillRect(Math.round(x + midpoint * pixels), 13, 1, 5);
+    }
+  }
+}
+
+export function collectControls(rows: readonly VisibleRow[], focus: TimelineFocus | undefined, view: PaintViewport) {
+  return rows.map(({ row, top, opacity }) => ({
+    y: top + row.contentTop - row.top,
+    h: row.stripHeight + 2,
+    opacity,
+    clips: row.clips.filter(c =>
+      c.left + c.width + view.origin > 0
+      && c.left + view.origin < view.width
+      && (c.selected || (focus?.kind === "clip" && focus.id === c.item.id)),
+    ),
+    cuts: row.cuts.filter(c =>
+      c.handleLeft + c.handleSpan + view.origin > 0
+      && c.handleLeft + view.origin < view.width
+      && (c.roll || c.resize || (focus?.kind === c.window.kind && focus.id === c.window.id)),
+    ),
+  }));
+}
+
+export function paintControls(
+  ctx: CanvasRenderingContext2D,
+  theme: TimelineCanvasTheme,
+  view: PaintViewport,
+  controls: ReturnType<typeof collectControls>,
+  focus: TimelineFocus | undefined,
+  hoverHandle: string | undefined,
+): void {
+  const outline = (x: number, y: number, w: number, h: number, keyboard: boolean) => {
+    ctx.save();
+    if (keyboard) ctx.setLineDash([3, 2]);
+    traceRoundedRect(ctx, x + 1, y + 1, Math.max(0, w - 2), h - 2, 3);
+    ctx.strokeStyle = keyboard ? theme.pink : theme.clipSelection;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+  };
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, TIMELINE_RULER_HEIGHT, view.width, view.height);
+  ctx.clip();
+  for (const { y, h, clips, cuts, opacity } of controls) {
+    ctx.globalAlpha = opacity;
+    for (const clip of clips) {
+      const x = view.origin + clip.left;
+      if (x >= view.width || x + clip.width < 0) continue;
+      const id = clip.item.id;
+      if (clip.selected) outline(x, y, clip.width, h, false);
+      if (focus?.kind === "clip" && focus.id === id) outline(x, y, clip.width, h, true);
+      if (!clip.trim) continue;
+      for (const edge of ["start", "end"] as const) {
+        if (!clip.trim[edge]) continue;
+        const key = `trim/${edge}/${id}`;
+        const left = edge === "start" ? x : x + clip.span - clip.trimWidth;
+        drawTrimPill(ctx, theme, left, y, clip.trimWidth, h, edge, key === hoverHandle);
+      }
+    }
+    for (const cut of cuts) {
+      const { window, roll, resize } = cut;
+      const focused = focus?.kind === window.kind && focus.id === window.id ? focus : undefined;
+      if (focused && !focused.handle) outline(view.origin + cut.left, y, cut.width, h, true);
+      if (roll) {
+        const key = `roll/${window.id}`;
+        drawTrimPill(ctx, theme, view.origin + roll.left, y, roll.width, h, "center", !roll.blocked && key === hoverHandle);
+        if (focused?.handle === "roll") outline(view.origin + roll.left, y, roll.width, h, true);
+      }
+      if (!resize) continue;
+      for (const edge of ["start", "end"] as const) {
+        const key = `resize/${edge}/${window.id}`;
+        const left = view.origin + cut.handleLeft + (edge === "start" ? 0 : cut.handleSpan - resize.width);
+        drawTrimPill(ctx, theme, left, y + 1, resize.width, h - 2, edge, !resize.blocked && key === hoverHandle);
+        if (focused?.handle === edge) outline(left, y, resize.width, h, true);
+      }
+    }
+  }
+  ctx.restore();
+}
+
+/** Paint dragged clip ghosts and pending-move clips directly onto the main Canvas (zero DOM/second canvas). */
+export function paintFloatingClips(
+  ctx: CanvasRenderingContext2D,
+  canvas: HTMLCanvasElement,
+  theme: TimelineCanvasTheme,
+  view: PaintViewport,
+  paint: TimelinePaint,
+  floating: readonly TimelineFloatingClip[],
+): PreviewDemandSpec[] {
+  if (floating.length === 0) return [];
+  const demands: PreviewDemandSpec[] = [];
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, TIMELINE_RULER_HEIGHT, view.width, Math.max(0, view.height - TIMELINE_RULER_HEIGHT));
+  ctx.clip();
+  for (const item of floating) {
+    const span = item.durationFrames * paint.pixels;
+    const width = Math.max(TIMELINE_MIN_CLIP_WIDTH, span);
+    const x = view.origin + item.startFrame * paint.pixels;
+    const y = item.contentY - view.top;
+    const h = item.height;
+    if (x + width < 0 || x > view.width || y + h < TIMELINE_RULER_HEIGHT || y > view.height) continue;
+    const appearance = item.appearance;
+    const innerX = x + 1;
+    const innerY = y + 1;
+    const innerW = Math.max(0, width - 2);
+    const innerH = Math.max(0, h - 2);
+
+    ctx.save();
+    ctx.globalAlpha = item.invalid ? 0.45 : item.pending ? 0.92 : 0.85;
+    traceRoundedRect(ctx, innerX, innerY, innerW, innerH, 3);
+    ctx.clip();
+    const sceneItem = paint.edits.index.items.get(item.id);
+    ctx.fillStyle = sceneItem?.kind === "camera"
+      ? theme.cameraBar
+      : sceneItem?.kind === "rig"
+        ? theme.rigBar
+        : theme.clipBg[appearance];
+    ctx.fillRect(innerX, innerY, innerW, innerH);
+    if (item.preview && appearance === "stamp" && innerX + 27 > 0) {
+      drawStampPreview(ctx, theme, innerX, innerY, innerH, paint.projectId, item.preview, paint.generation, demands);
+    } else if (item.preview && appearance === "card") {
+      drawCardPreview(ctx, theme, span, innerX, innerY, innerH, {
+        projectId: paint.projectId,
+        canvas,
+        canvasWidthCss: view.width,
+        dpr: view.dpr,
+        pixelsPerSecond: paint.pixels * paint.fps,
+        editRate: paint.projection.scene.editRate,
+        previewSource: item.preview,
+        edits: undefined,
+        generation: paint.generation,
+        demands,
+      });
+    }
+    const header = appearance === "card";
+    const start = appearance === "stamp" ? 32 : 5;
+    drawLabels(
+      ctx,
+      theme,
+      innerX - 1 + start,
+      innerY + (header ? 4 : (innerH - chipHeight) / 2),
+      width - start - 1,
+      item.title,
+      timecode(item.durationFrames, paint.fps),
+      header,
+      item.badges ?? [],
+    );
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = item.invalid ? 0.45 : 0.9;
+    traceRoundedRect(ctx, x + 0.5, y + 0.5, Math.max(0, width - 1), Math.max(0, h - 1), 3.5);
+    ctx.strokeStyle = theme.line;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+  return demands;
+}
+
+/** Paint unified placement previews, pending media drops, and async acquiring slots directly onto the main Canvas. */
+export function paintPendingSlots(
+  ctx: CanvasRenderingContext2D,
+  canvas: HTMLCanvasElement,
+  theme: TimelineCanvasTheme,
+  view: PaintViewport,
+  paint: TimelinePaint,
+  slots: readonly TimelinePendingSlot[],
+): PreviewDemandSpec[] {
+  if (slots.length === 0) return [];
+  const demands: PreviewDemandSpec[] = [];
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, TIMELINE_RULER_HEIGHT, view.width, Math.max(0, view.height - TIMELINE_RULER_HEIGHT));
+  ctx.clip();
+  for (const slot of slots) {
+    const span = slot.durationFrames * paint.pixels;
+    const width = Math.max(TIMELINE_MIN_CLIP_WIDTH, span);
+    const height = timelineRowHeight({ appearance: slot.appearance }) - 6;
+    const x = view.origin + slot.frame * paint.pixels;
+    const y = slot.contentTop - view.top;
+    if (x + width < 0 || x > view.width || y + height < TIMELINE_RULER_HEIGHT || y > view.height) continue;
+    const appearance = slot.appearance;
+    const innerX = x + 1;
+    const innerY = y + 1;
+    const innerW = Math.max(0, width - 2);
+    const innerH = Math.max(0, height - 2);
+
+    ctx.save();
+    ctx.globalAlpha = slot.blocked ? 0.45 : slot.status === "acquiring" ? 0.78 : 0.88;
+    traceRoundedRect(ctx, innerX, innerY, innerW, innerH, 3);
+    ctx.clip();
+    ctx.fillStyle = theme.clipBg[appearance];
+    ctx.fillRect(innerX, innerY, innerW, innerH);
+    if (slot.preview && appearance === "stamp" && innerX + 27 > 0) {
+      drawStampPreview(ctx, theme, innerX, innerY, innerH, paint.projectId, slot.preview, paint.generation, demands);
+    } else if (slot.preview && appearance === "card") {
+      drawCardPreview(ctx, theme, span, innerX, innerY, innerH, {
+        projectId: paint.projectId,
+        canvas,
+        canvasWidthCss: view.width,
+        dpr: view.dpr,
+        pixelsPerSecond: paint.pixels * paint.fps,
+        editRate: paint.projection.scene.editRate,
+        previewSource: slot.preview,
+        edits: undefined,
+        generation: paint.generation,
+        demands,
+      });
+    }
+    const header = appearance === "card";
+    const start = appearance === "stamp" ? 32 : 5;
+    drawLabels(
+      ctx,
+      theme,
+      innerX - 1 + start,
+      innerY + (header ? 4 : (innerH - chipHeight) / 2),
+      width - start - 1,
+      slot.label,
+      timecode(slot.durationFrames, paint.fps),
+      header,
+    );
+    if (slot.status === "acquiring") {
+      const barH = 2;
+      const pct = Math.max(0.08, Math.min(1, slot.progress ?? 0.35));
+      ctx.fillStyle = theme.pink;
+      ctx.fillRect(innerX, innerY + innerH - barH, innerW * pct, barH);
+    }
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = slot.blocked ? 0.55 : 0.92;
+    if (slot.status === "acquiring") ctx.setLineDash([4, 3]);
+    traceRoundedRect(ctx, x + 0.5, y + 0.5, Math.max(0, width - 1), Math.max(0, height - 1), 3.5);
+    ctx.strokeStyle = slot.blocked ? theme.muted : theme.pink;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+  return demands;
+}
+
+export function paintGuides(
+  ctx: CanvasRenderingContext2D,
+  theme: TimelineCanvasTheme,
+  view: PaintViewport,
+  paint: TimelinePaint,
+  overlay: TimelineOverlay,
+  frame: number,
+): void {
+  const { origin, width, height, dpr } = view;
+  const { pixels } = paint;
+  const { marquee, cutCursor, guide, snapped, focus, insertionTop } = overlay;
+
+  if (insertionTop !== undefined) {
+    const y = insertionTop - view.top;
+    if (y >= TIMELINE_RULER_HEIGHT - 2 && y <= height + 2) {
+      ctx.fillStyle = theme.pink;
+      ctx.fillRect(0, Math.round(y) - 1, width, 2);
+    }
+  }
+
+  if (marquee) {
+    const x = marquee.left + origin - TIMELINE_LABEL_WIDTH - TIMELINE_START_PADDING;
+    const y = marquee.top - view.top;
+    const w = marquee.width;
+    const h = marquee.height;
+    ctx.fillStyle = theme.lineWash;
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = theme.line;
+    if (!marquee.hideTop) ctx.fillRect(x, y, w, 1);
+    if (!marquee.hideBottom) ctx.fillRect(x, y + h - 1, w, 1);
+    if (!marquee.hideLeft) ctx.fillRect(x, y, 1, h);
+    if (!marquee.hideRight) ctx.fillRect(x + w - 1, y, 1, h);
+  }
+
+  if (cutCursor) {
+    const row = paint.layout.find(r => r.track.id === cutCursor.track);
+    if (row) {
+      const y = Math.max(TIMELINE_RULER_HEIGHT, row.contentTop - view.top);
+      ctx.fillStyle = theme.line;
+      ctx.fillRect(origin + cutCursor.frame * pixels, y, 1, Math.max(0, row.contentBottom - view.top - y));
+    }
+  }
+
+  if (guide !== undefined && guide !== frame) {
+    ctx.fillStyle = theme.pink;
+    ctx.fillRect(Math.round(origin + guide * pixels) - 1, 0, 2, height);
+  }
+
+  const x = Math.round((origin + frame * pixels) * dpr) / dpr;
+  if (x < -Math.max(8, pixels) || x > width + 8) return;
+  if (pixels >= 8) {
+    ctx.fillStyle = theme.frameWash;
+    ctx.fillRect(x, 0, pixels, TIMELINE_RULER_HEIGHT - 1);
+  }
+  const color = snapped || guide === frame ? theme.pink : theme.line;
+  ctx.fillStyle = color;
+  ctx.fillRect(x, 0, 1, height);
+  traceRoundedRect(ctx, x - 3.5, 1, 8, 12, 1, 1, 4, 4);
+  ctx.fillStyle = theme.surface;
+  ctx.fill();
+  ctx.strokeStyle = focus?.kind === "playhead" ? theme.pink : color;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}

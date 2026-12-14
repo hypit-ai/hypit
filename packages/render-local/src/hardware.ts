@@ -20,6 +20,33 @@ export type ProbedVideoEncoder = {
   readonly hardware: boolean;
 };
 
+/** Host-machine CPU, memory, and FFmpeg codec capability profile (strictly Host side). */
+export type HostMediaProfile = {
+  readonly platform: NodeJS.Platform;
+  readonly arch: string;
+  readonly availableCores: number;
+  readonly totalMemoryBytes: number;
+  readonly videoEncoder: HtmlVideoEncoder;
+  readonly hardwareEncoder: boolean;
+  readonly hevcEncoder?: HtmlVideoEncoder;
+  readonly hardwareHevcEncoder?: boolean;
+};
+
+/** Render-client GPU, concurrency, and codec profile (strictly Browser/Worker execution side). */
+export type RenderClientProfile = {
+  readonly clientId: string;
+  readonly locality: "loopback" | "remote";
+  readonly platform?: string;
+  readonly arch?: string;
+  readonly gpuVendor?: string;
+  readonly gpuRenderer?: string;
+  readonly hardwareGpu?: boolean;
+  readonly hardwareConcurrency?: number;
+  readonly deviceMemoryGiB?: number;
+  readonly supportedVideoEncoders?: readonly string[];
+  readonly opfsAvailable?: boolean;
+};
+
 const h264Crf: Record<HtmlRasterRequest["quality"], number> = { draft: 28, standard: 23, high: 18 };
 const hardwareCq: Record<HtmlRasterRequest["quality"], number> = { draft: 26, standard: 21, high: 17 };
 const hardwareBitrate1080p30: Record<HtmlRasterRequest["quality"], number> = {
@@ -93,7 +120,6 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
     "--enable-unsafe-webgpu",
     "--enable-accelerated-video-decode",
     "--enable-accelerated-video-encode",
-    "--enable-blink-features=CanvasDrawElement",
     "--disable-gpu-vsync",
     "--disable-frame-rate-limit",
   ];
@@ -101,7 +127,12 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
     return ["--use-gl=angle", "--use-angle=metal", ...base];
   }
   if (process.platform === "win32") {
-    return ["--use-gl=angle", "--use-angle=d3d11", ...base];
+    return [
+      "--use-gl=angle",
+      "--use-angle=d3d11",
+      "--enable-features=D3D12VideoEncodeAccelerator",
+      ...base,
+    ];
   }
   return [
     "--enable-features=Vulkan,VaapiVideoDecoder,VaapiVideoEncoder",
@@ -232,15 +263,60 @@ export function computeH264TargetBitrate(
   return Math.max(1_500_000, Math.min(100_000_000, Math.round(hardwareBitrate1080p30[quality] * scaleFactor)));
 }
 
+/** Probe host-machine CPU, RAM, and FFmpeg encoder capabilities without starting any browser. */
+export async function probeHostMediaProfile(ffmpegPath: string): Promise<HostMediaProfile> {
+  const [h264, hevc] = await Promise.all([
+    probeLocalVideoEncoder(ffmpegPath),
+    probeLocalHevcEncoder(ffmpegPath),
+  ]);
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    availableCores: availableParallelism(),
+    totalMemoryBytes: totalmem(),
+    videoEncoder: h264.encoder,
+    hardwareEncoder: h264.hardware,
+    ...(hevc === undefined ? {} : { hevcEncoder: hevc.encoder, hardwareHevcEncoder: hevc.hardware }),
+  };
+}
+
+/** Build a RenderClientProfile for a co-located loopback Chromium render client on this machine. */
+export function localRenderClientProfile(gpuInfo?: GpuRendererInfo, clientId = "local"): RenderClientProfile {
+  return {
+    clientId,
+    locality: "loopback",
+    platform: process.platform,
+    arch: process.arch,
+    hardwareConcurrency: availableParallelism(),
+    deviceMemoryGiB: totalmem() / (1024 * 1024 * 1024),
+    ...(gpuInfo === undefined ? {} : {
+      gpuVendor: gpuInfo.vendor,
+      gpuRenderer: gpuInfo.renderer,
+      hardwareGpu: gpuInfo.hardwareAccelerated,
+    }),
+  };
+}
+
 const OS_AND_HOST_MEMORY_RESERVE_MIB = 2048;
 const PER_RENDERER_CONTEXT_MIB_1080P = 512;
 const PER_RENDERER_CONTEXT_MIB_4K = 768;
 const PIXELS_4K = 3840 * 2160;
 const MAX_EXPLICIT_PARALLEL_WORKERS = 8;
+const DEFAULT_REMOTE_CORES = 4;
+const DEFAULT_REMOTE_MEMORY_GIB = 8;
+
+function normalizePlatformFamily(platform: string | undefined): "darwin" | "win32" | "linux" | "unknown" {
+  if (platform === undefined) return "unknown";
+  const lower = platform.toLowerCase();
+  if (lower === "darwin" || lower.includes("mac")) return "darwin";
+  if (lower === "win32" || lower.includes("win")) return "win32";
+  if (lower === "linux") return "linux";
+  return "unknown";
+}
 
 function hardwareEncoderSessionCeiling(options: {
-  readonly platform: NodeJS.Platform;
-  readonly arch: string;
+  readonly platform?: string;
+  readonly arch?: string;
   readonly gpuRenderer?: string;
   readonly hardwareEncoder?: HtmlVideoEncoder;
 }): number {
@@ -248,8 +324,10 @@ function hardwareEncoderSessionCeiling(options: {
   if (renderer !== undefined && /(swiftshader|llvmpipe|softpipe|software|basic render)/iu.test(renderer)) {
     return 1;
   }
-  if (options.platform === "darwin") {
-    return options.arch === "arm64" ? 6 : 3;
+  const family = normalizePlatformFamily(options.platform);
+  const arch = options.arch?.toLowerCase();
+  if (family === "darwin") {
+    return arch === "arm64" || (renderer !== undefined && /apple|metal/iu.test(renderer)) ? 6 : 3;
   }
   if (renderer !== undefined) {
     if (/(quadro|tesla|a100|h100|l40|rtx\s*a\d|rtx\s*\d{4}\s*ada)/iu.test(renderer)) {
@@ -261,10 +339,13 @@ function hardwareEncoderSessionCeiling(options: {
     if (/(radeon|amd|intel|iris|arc|uhd)/iu.test(renderer)) {
       return 4;
     }
+    if (/(apple|metal)/iu.test(renderer)) {
+      return 6;
+    }
   }
   switch (options.hardwareEncoder) {
     case "h264_videotoolbox":
-      return options.arch === "arm64" ? 6 : 3;
+      return arch === "arm64" ? 6 : 3;
     case "h264_nvenc":
       return 3;
     case "h264_amf":
@@ -278,48 +359,57 @@ function hardwareEncoderSessionCeiling(options: {
 }
 
 /**
- * Determine the safe concurrent visual export multi-renderer worker budget using a standard
- * multi-process resource budget (Chromium / Remotion dual CPU+RAM constraint + vendor HW
- * encoder session ceiling):
+ * Determine the safe concurrent visual export multi-worker budget strictly from the
+ * executing render client's profile (`RenderClientProfile`) using the dual CPU+RAM+HW ceiling:
  *   P = min(P_cpu, P_mem, P_hw)
  * where:
- *   - P_cpu = max(1, floor(availableParallelism() / 2))
- *   - P_mem = max(1, floor((totalMemMiB - 2048) / perContextMiB))  (512 MiB <= 1080p, 768 MiB >= 4K)
- *   - P_hw  = platform / GPU / hardware-encoder concurrent session ceiling.
+ *   - P_cpu = max(1, floor(clientCores / 2))
+ *   - P_mem = max(1, floor((clientMemMiB - 2048) / perContextMiB))  (512 MiB <= 1080p, 768 MiB >= 4K)
+ *   - P_hw  = client platform / GPU / hardware-encoder concurrent session ceiling.
+ *
+ * When `client.locality === "remote"`, host OS CPU/RAM/platform are never consulted.
  */
 export function parallelExportBudget(options: {
   readonly requested?: number | "auto";
-  readonly gpuRenderer?: string;
+  readonly client?: RenderClientProfile;
   readonly hardwareEncoder?: HtmlVideoEncoder;
+  readonly learnedCeiling?: number;
   readonly canvasPixels?: number;
-  readonly availableCores?: number;
-  readonly totalMemoryBytes?: number;
-  readonly platform?: NodeJS.Platform;
-  readonly arch?: string;
 } = {}): number {
   if (typeof options.requested === "number" && Number.isFinite(options.requested)) {
     return Math.max(1, Math.min(MAX_EXPLICIT_PARALLEL_WORKERS, Math.floor(options.requested)));
   }
-  const platform = options.platform ?? process.platform;
-  const arch = options.arch ?? process.arch;
+  const client = options.client ?? localRenderClientProfile();
+  if (client.hardwareGpu === false) return 1;
+
+  const isRemote = client.locality === "remote";
+  const platform = client.platform ?? (isRemote ? undefined : process.platform);
+  const arch = client.arch ?? (isRemote ? undefined : process.arch);
   const hwCeiling = hardwareEncoderSessionCeiling({
-    platform,
-    arch,
-    ...(options.gpuRenderer === undefined ? {} : { gpuRenderer: options.gpuRenderer }),
-    ...(options.hardwareEncoder === undefined ? {} : { hardwareEncoder: options.hardwareEncoder }),
+    ...(platform === undefined ? {} : { platform }),
+    ...(arch === undefined ? {} : { arch }),
+    ...(client.gpuRenderer === undefined ? {} : { gpuRenderer: client.gpuRenderer }),
+    ...(!isRemote && options.hardwareEncoder !== undefined ? { hardwareEncoder: options.hardwareEncoder } : {}),
   });
   if (hwCeiling <= 1) return 1;
 
-  const logicalCores = Math.max(1, Math.floor(options.availableCores ?? availableParallelism()));
+  const logicalCores = Math.max(1, Math.floor(
+    client.hardwareConcurrency ?? (isRemote ? DEFAULT_REMOTE_CORES : availableParallelism()),
+  ));
   const cpuBudget = Math.max(1, Math.floor(logicalCores / 2));
 
-  const totalMemMiB = Math.max(0, (options.totalMemoryBytes ?? totalmem()) / (1024 * 1024));
+  const memGiB = client.deviceMemoryGiB ?? (isRemote ? DEFAULT_REMOTE_MEMORY_GIB : totalmem() / (1024 * 1024 * 1024));
+  const totalMemMiB = Math.max(0, memGiB * 1024);
   const perContextMiB = (options.canvasPixels ?? 1920 * 1080) >= PIXELS_4K
     ? PER_RENDERER_CONTEXT_MIB_4K
     : PER_RENDERER_CONTEXT_MIB_1080P;
   const memBudget = Math.max(1, Math.floor(Math.max(0, totalMemMiB - OS_AND_HOST_MEMORY_RESERVE_MIB) / perContextMiB));
 
-  return Math.max(1, Math.min(cpuBudget, memBudget, hwCeiling));
+  let budget = Math.min(cpuBudget, memBudget, hwCeiling);
+  if (options.learnedCeiling !== undefined && Number.isFinite(options.learnedCeiling)) {
+    budget = Math.min(budget, Math.max(1, Math.floor(options.learnedCeiling)));
+  }
+  return Math.max(1, budget);
 }
 
 /** Build color-accurate BT.709 limited-range FFmpeg encoding arguments for any probed H.264 encoder. */

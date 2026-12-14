@@ -1,53 +1,39 @@
+import { createContext, useContext } from "react";
+import type { HtmlClientDownloadPlan, HtmlVideoDeliveryProfile } from "@hypit/picture-program/video";
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
+import { getTabSurfaceId } from "../api.js";
+import { reportStudioRenderForegroundBusy } from "../render-worker-host.js";
 import { getActiveLocale } from "../shared/i18n.js";
 import { nleT } from "./i18n.js";
 import type {
   NleStudioActionObservation,
   NleStudioActionRequest,
   NleStudioBatchObservationResult,
+  NleStudioCompositionActionsProjection,
+  NleStudioCompositionSelection,
   NleStudioErrorResponse,
   NleStudioEvent,
+  NleStudioMediaDrop,
   NleStudioObservation,
   NleStudioObservationRequest,
   NleStudioOpenProjection,
   NleStudioOperation,
   NleStudioOperationReceipt,
+  NleStudioPlayableMediaProjection,
   NleStudioPreviewProjection,
   NleStudioRenderSegmentsProjection,
   NleStudioSingleObservationRequest,
+  NleStudioSpeedEdit,
+  NleStudioTimelineCut,
+  NleStudioTimelineDrop,
+  NleStudioTransitionPictureRoom,
 } from "@hypit/nle/session/protocol";
 import type { NleStudioPreviewTier } from "@hypit/nle/session/shared";
-
-const recentActionCompletions = new Set<string>();
-const actionWaiters = new Map<string, () => void>();
-let actionEventConnection = 0;
-let studioApiBase = "";
-let studioSurfaceId: string | undefined;
 
 function normalizeStudioBase(base: string): string {
   if (base.length === 0) return "";
   return base.endsWith("/") ? base : `${base}/`;
-}
-
-export function configureStudioApi(options: { readonly apiBase?: string; readonly surfaceId?: string }): void {
-  if (options.apiBase !== undefined) studioApiBase = normalizeStudioBase(options.apiBase);
-  studioSurfaceId = options.surfaceId;
-}
-
-export function resolveStudioUrl(path: string): string {
-  if (studioApiBase.length === 0 || /^(?:[a-z][a-z0-9+.-]*:|\/)/iu.test(path)) return path;
-  return `${studioApiBase}${path.replace(/^\/+/u, "")}`;
-}
-
-export function studioProjectId(): string | undefined {
-  const fromApi = /^\/api\/projects\/([^/]+)\//u.exec(studioApiBase);
-  if (fromApi?.[1] !== undefined) return decodeURIComponent(fromApi[1]);
-  if (typeof window !== "undefined") {
-    const fromRoute = /^\/projects\/([^/]+)/u.exec(window.location.pathname);
-    if (fromRoute?.[1] !== undefined) return decodeURIComponent(fromRoute[1]);
-  }
-  return undefined;
 }
 
 export type StudioGlobalLibraryLocalizedText = string | Readonly<Record<string, string>>;
@@ -96,7 +82,8 @@ export type StudioGlobalLibraryCardOverrides = {
   readonly name?: StudioGlobalLibraryLocalizedText;
   readonly parameters?: Readonly<Record<string, unknown>>;
   readonly duration?: import("@hypit/temporal/algebra").ExactTemporalValue;
-  readonly layout?: import("@hypit/nle").NlePictureLayout;
+  readonly frame?: import("@hypit/nle").NlePictureFrame;
+  readonly transform?: import("@hypit/nle").NlePictureTransform;
   readonly controlTime?: import("@hypit/nle").NleProcessControlTime;
   readonly activeRange?: import("@hypit/temporal/algebra").TemporalRange;
   readonly assets?: Readonly<Record<string, string>>;
@@ -104,13 +91,13 @@ export type StudioGlobalLibraryCardOverrides = {
 
 export type StudioGlobalLibraryPackageCard = {
   readonly id: string;
-  readonly kind: "component" | "process" | "adjust" | "transition";
+  readonly kind: "component" | "process" | "transition";
   readonly package: string;
   readonly offering: string;
   readonly version: string;
+  readonly timeline?: import("@hypit/nle").NleComponentTimelineAppearance;
   readonly medium?: "picture" | "audio";
-  readonly scopes?: readonly ("item" | "track" | "bus")[];
-  readonly onItem?: "picture" | "audio";
+  readonly scopes?: readonly import("@hypit/nle").NleProcessScope[];
   readonly category: string;
   readonly subcategories?: readonly string[];
   readonly title: StudioGlobalLibraryLocalizedText;
@@ -191,7 +178,7 @@ export type StudioPreparedLibraryCard =
     readonly reused?: boolean;
   }
   | {
-    readonly kind: "component" | "process" | "adjust" | "transition";
+    readonly kind: "component" | "process" | "transition";
     readonly cardId: string;
     readonly package: string;
     readonly offering: string;
@@ -272,383 +259,6 @@ export async function ensureGlobalLibraryAsset(input: {
   return data;
 }
 
-function studioHeaders(extra?: Record<string, string>): Record<string, string> {
-  return {
-    ...(extra ?? {}),
-    ...(studioSurfaceId === undefined ? {} : { "x-hypit-surface": studioSurfaceId }),
-  };
-}
-
-export function connectStudioEvents(input: {
-  readonly ready: () => void;
-  readonly change: (event: NleStudioEvent) => void;
-  readonly invalid: (error: Error) => void;
-}): () => void {
-  const baseUrl = resolveStudioUrl("api/events");
-  const eventsUrl = studioSurfaceId === undefined
-    ? baseUrl
-    : `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}surface=${encodeURIComponent(studioSurfaceId)}`;
-  const source = new EventSource(eventsUrl);
-  source.addEventListener("ready", () => {
-    actionEventConnection += 1;
-    for (const check of actionWaiters.values()) check();
-    input.ready();
-  });
-  source.addEventListener("error", () => {
-    actionEventConnection += 1;
-    input.invalid(new Error(nleT("error.sseDisconnected")));
-  });
-  source.addEventListener("change", (message) => {
-    try {
-      const event = JSON.parse(message.data) as NleStudioEvent;
-      if (event.scope === "action" && event.action.state !== "queued" && event.action.state !== "running") {
-        const { handle } = event.action;
-        recentActionCompletions.add(handle);
-        if (recentActionCompletions.size > 64) recentActionCompletions.delete(recentActionCompletions.values().next().value!);
-        actionWaiters.get(handle)?.();
-      }
-      input.change(event);
-    } catch (error) {
-      input.invalid(error instanceof Error ? error : new Error(String(error)));
-    }
-  });
-  return () => source.close();
-}
-
-export class NleStudioSaveConflict extends Error {}
-
-export async function request<T>(path: string, body?: unknown): Promise<T> {
-  const headers = studioHeaders(body === undefined ? undefined : { "content-type": "application/json" });
-  const response = await fetch(resolveStudioUrl(path), body === undefined
-    ? (Object.keys(headers).length === 0 ? undefined : { headers })
-    : {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-    });
-  const value = await response.json() as T & Partial<NleStudioErrorResponse>;
-  if (!response.ok) {
-    const message = value.error ?? `NLE Studio request failed with ${response.status}.`;
-    if (path === "api/save" && value.code === "document-conflict") throw new NleStudioSaveConflict(message);
-    throw new Error(message);
-  }
-  return value;
-}
-
-export async function readDropDestination(drop: import("@hypit/nle/session/protocol").NleStudioTimelineDrop) {
-  const result = await observe({ kind: "timeline-drop", drop });
-  if (result.kind !== "timeline-drop") throw new Error("NLE Studio returned an invalid drop observation.");
-  return result.value;
-}
-
-export async function readMediaDrop(drop: import("@hypit/nle/session/protocol").NleStudioMediaDrop) {
-  const result = await observe({ kind: "media-drop", drop });
-  if (result.kind !== "media-drop") throw new Error("NLE Studio returned an invalid Media drop observation.");
-  return result.value;
-}
-
-export async function readTimelineCuts(cut: import("@hypit/nle/session/protocol").NleStudioTimelineCut) {
-  const result = await observe({ kind: "timeline-cuts", cut });
-  if (result.kind !== "timeline-cuts") throw new Error("NLE Studio returned an invalid Timeline cuts observation.");
-  return result.value;
-}
-
-export async function readTimelineSpeed(edit: import("@hypit/nle/session/protocol").NleStudioSpeedEdit) {
-  const result = await observe({ kind: "timeline-speed", edit });
-  if (result.kind !== "timeline-speed") throw new Error("NLE Studio returned an invalid speed observation.");
-  return result.value;
-}
-
-export async function readCompositionActions(selection: import("@hypit/nle/session/protocol").NleStudioCompositionSelection) {
-  const result = await observe({ kind: "composition-actions", selection });
-  if (result.kind !== "composition-actions") throw new Error("NLE Studio returned an invalid Composition actions observation.");
-  return result.value;
-}
-
-async function observe(value: NleStudioObservationRequest): Promise<NleStudioObservation> {
-  return await request(`api/observe?locale=${encodeURIComponent(getActiveLocale())}`, value);
-}
-
-export async function observeBatch(
-  requests: readonly NleStudioSingleObservationRequest[],
-): Promise<readonly NleStudioBatchObservationResult[]> {
-  if (requests.length === 0) return [];
-  const result = await observe({ kind: "batch", requests });
-  if (result.kind !== "batch" || result.results.length !== requests.length) {
-    throw new Error("NLE Studio returned an invalid batch observation.");
-  }
-  return result.results;
-}
-
-/** Select the monitor output tier. The Host keeps the tier for later preview observations. */
-export async function setPreviewTier(tier: NleStudioPreviewTier): Promise<NleStudioPreviewProjection> {
-  const result = await observe({ kind: "preview", tier });
-  if (result.kind !== "preview") throw new Error("NLE Studio returned an invalid preview observation.");
-  return result.value;
-}
-
-export async function readPreviewSegments(signal?: AbortSignal): Promise<NleStudioRenderSegmentsProjection | undefined> {
-  const headers = studioHeaders();
-  const response = await fetch(resolveStudioUrl("api/preview/segments"), {
-    ...(Object.keys(headers).length === 0 ? {} : { headers }),
-    ...(signal === undefined ? {} : { signal }),
-  });
-  if (!response.ok) return undefined;
-  return await response.json() as NleStudioRenderSegmentsProjection;
-}
-
-export function updatePreviewLease(payload: {
-  readonly busy?: boolean;
-  readonly playheadFrame?: number;
-  readonly cooldownMs?: number;
-  readonly slowFrame?: number;
-  readonly durationMs?: number;
-  readonly action?: "prerender" | "clear";
-}): void {
-  void fetch(resolveStudioUrl("api/preview/lease"), {
-    method: "POST",
-    headers: studioHeaders({ "content-type": "application/json" }),
-    body: JSON.stringify(payload),
-  }).catch(() => undefined);
-}
-
-export async function readOpen(): Promise<NleStudioOpenProjection> {
-  const result = await observe({ kind: "open" });
-  if (result.kind !== "open") throw new Error("NLE Studio returned another observation kind for open.");
-  const library = result.value.mediaLibrary;
-  if (library?.state !== "available" && library?.state !== "invalid") {
-    throw new Error(nleT("error.hostMismatch"));
-  }
-  return result.value;
-}
-
-export async function readInspector(item: string) {
-  const [sceneResult, componentResult] = await observeBatch([
-    { kind: "inspector", item },
-    { kind: "component-inputs", item },
-  ]);
-  if (sceneResult === undefined || !sceneResult.ok) {
-    throw new Error(sceneResult?.error ?? "NLE Studio returned an unexpected Inspector observation.");
-  }
-  if (componentResult === undefined || !componentResult.ok) {
-    throw new Error(componentResult?.error ?? "NLE Studio returned an unexpected Inspector observation.");
-  }
-  if (sceneResult.observation.kind !== "inspector" || componentResult.observation.kind !== "component-inputs") {
-    throw new Error("NLE Studio returned an unexpected Inspector observation.");
-  }
-  return { scene: sceneResult.observation.value, component: componentResult.observation.value };
-}
-
-export async function readTransitionInspector(transition: string) {
-  const result = await observe({ kind: "transition-inspector", transition });
-  if (result.kind !== "transition-inspector") throw new Error("NLE Studio returned an unexpected Transition Inspector observation.");
-  return result.value;
-}
-
-export async function readTrackInspector(track: string) {
-  const result = await observe({ kind: "track-inspector", track });
-  if (result.kind !== "track-inspector") throw new Error("NLE Studio returned an unexpected Track Inspector observation.");
-  return result.value;
-}
-
-export async function readAudioMixInspector() {
-  const result = await observe({ kind: "audio-mix-inspector" });
-  if (result.kind !== "audio-mix-inspector") throw new Error("NLE Studio returned an unexpected Audio Mix Inspector observation.");
-  return result.value;
-}
-
-export async function refreshOpenBatch(
-  current: NleStudioOpenProjection,
-  change: Pick<NleStudioOperationReceipt, "invalidated"> & Partial<Pick<NleStudioOperationReceipt, "status">>,
-  extra: readonly NleStudioSingleObservationRequest[] = [],
-  options: { readonly preview?: NleStudioPreviewProjection } = {},
-): Promise<{
-  readonly session: NleStudioOpenProjection;
-  readonly extra: readonly NleStudioBatchObservationResult[];
-}> {
-  const requested = new Set(change.invalidated);
-  const openRequests: NleStudioSingleObservationRequest[] = [
-    ...(requested.has("project") ? [{ kind: "project" } as const] : []),
-    ...(requested.has("timeline") ? [{ kind: "timeline" } as const] : []),
-    ...(requested.has("canvas") ? [{ kind: "canvas" } as const] : []),
-    ...(requested.has("media") ? [{ kind: "media" } as const] : []),
-    ...(requested.has("media-library") ? [{ kind: "media-library" } as const] : []),
-    ...(requested.has("catalog") ? [{ kind: "catalog" } as const] : []),
-    ...(requested.has("preview") && options.preview === undefined ? [{ kind: "preview" } as const] : []),
-    ...(requested.has("delivery") ? [{ kind: "delivery" } as const] : []),
-    ...(requested.has("clipboard") ? [{ kind: "clipboard" } as const] : []),
-    ...(change.status === undefined ? [{ kind: "status" } as const] : []),
-  ];
-  const batch = await observeBatch([...openRequests, ...extra]);
-  let next: NleStudioOpenProjection = {
-    ...current,
-    status: change.status ?? current.status,
-    ...(options.preview === undefined ? {} : { preview: options.preview }),
-  };
-  for (let index = 0; index < openRequests.length; index++) {
-    const entry = batch[index]!;
-    if (!entry.ok) throw new Error(entry.error);
-    const observation = entry.observation;
-    switch (observation.kind) {
-      case "project": next = { ...next, project: observation.value }; break;
-      case "timeline": next = { ...next, timeline: observation.value }; break;
-      case "canvas": next = { ...next, canvas: observation.value }; break;
-      case "media": next = { ...next, media: observation.value }; break;
-      case "media-library": next = { ...next, mediaLibrary: observation.value }; break;
-      case "catalog": next = { ...next, catalog: observation.value }; break;
-      case "preview": next = { ...next, preview: observation.value }; break;
-      case "delivery": next = { ...next, delivery: observation.value }; break;
-      case "clipboard": next = { ...next, clipboard: observation.value }; break;
-      case "status": next = { ...next, status: observation.value }; break;
-      case "open":
-      case "component-inputs":
-      case "timeline-drop":
-      case "media-drop":
-      case "timeline-cuts":
-      case "timeline-speed":
-      case "composition-actions":
-      case "transition-inspector":
-      case "track-inspector":
-      case "audio-mix-inspector":
-      case "action":
-      case "inspector": throw new Error(`NLE Studio returned unexpected ${observation.kind} observation.`);
-    }
-  }
-  const previousRate = current.timeline.scene.editRate;
-  const nextRate = next.timeline.scene.editRate;
-  if (!requested.has("media") && (previousRate.numerator !== nextRate.numerator || previousRate.denominator !== nextRate.denominator)) {
-    const media = await observe({ kind: "media" });
-    if (media.kind === "media") next = { ...next, media: media.value };
-  }
-  return { session: next, extra: batch.slice(openRequests.length) };
-}
-
-export async function refreshOpen(
-  current: NleStudioOpenProjection,
-  change: Pick<NleStudioOperationReceipt, "invalidated"> & Partial<Pick<NleStudioOperationReceipt, "status">>,
-  options: { readonly preview?: NleStudioPreviewProjection } = {},
-): Promise<NleStudioOpenProjection> {
-  return (await refreshOpenBatch(current, change, [], options)).session;
-}
-
-export function sendCommand(command: NleEditingSurfaceCommand): Promise<NleStudioOperationReceipt> {
-  return request("api/command", { command });
-}
-
-export function operate(value: NleStudioOperation): Promise<NleStudioOperationReceipt> {
-  return request("api/operate", value);
-}
-
-export function editMediaLibrary(value: ProjectMediaLibraryEdit): Promise<NleStudioOperationReceipt> {
-  return request("api/media/library", value);
-}
-
-export function editMediaAsset(value: ProjectMediaAssetEdit): Promise<NleStudioOperationReceipt> {
-  return request("api/media/asset", value);
-}
-
-export async function importMedia(file: File, folder: string | null): Promise<NleStudioOperationReceipt> {
-  const query = new URLSearchParams({ name: file.name });
-  if (folder !== null) query.set("folder", folder);
-  const response = await fetch(resolveStudioUrl(`api/media/import?${query}`), {
-    method: "POST",
-    headers: studioHeaders({ "content-type": file.type || "application/octet-stream" }),
-    body: file,
-  });
-  const value = await response.json() as NleStudioOperationReceipt & { error?: string };
-  if (!response.ok) throw new Error(value.error ?? `NLE Studio Media import failed with ${response.status}.`);
-  return value;
-}
-
-export function startAction(value: NleStudioActionRequest): Promise<NleStudioActionObservation> {
-  return request("api/actions", value);
-}
-
-export async function readAction(handle: string): Promise<NleStudioActionObservation> {
-  return request(`api/actions/${encodeURIComponent(handle)}`);
-}
-
-export async function runAction(request: NleStudioActionRequest, signal?: AbortSignal): Promise<NleStudioActionObservation> {
-  signal?.throwIfAborted();
-  const connection = actionEventConnection;
-  // Receive the handle even if the caller leaves while POST is in flight, so the Action can be cancelled.
-  const initial = await startAction(request);
-  if (signal?.aborted) {
-    if (initial.state === "queued" || initial.state === "running") await cancelAction(initial.handle).catch(() => undefined);
-    signal.throwIfAborted();
-  }
-  if (initial.state !== "queued" && initial.state !== "running") return initial;
-  const { handle } = initial;
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const clean = () => {
-      settled = true;
-      clearTimeout(deadline);
-      actionWaiters.delete(handle);
-      signal?.removeEventListener("abort", abort);
-    };
-    const abort = () => {
-      if (settled) return;
-      clean();
-      void cancelAction(handle).catch(() => undefined).finally(() => reject(signal?.reason));
-    };
-    const check = (expired = false) => {
-      void readAction(handle).then(action => {
-        if (settled) return;
-        if (action.state !== "queued" && action.state !== "running") {
-          clean();
-          resolve(action);
-        } else if (expired) {
-          clean();
-          void cancelAction(handle).catch(() => undefined);
-          reject(new Error("Studio Action did not complete in time."));
-        }
-      }, error => {
-        if (settled || (!expired && error instanceof TypeError)) return;
-        clean();
-        reject(error);
-      });
-    };
-    const deadline = setTimeout(() => check(true), 75_000);
-    actionWaiters.set(handle, check);
-    signal?.addEventListener("abort", abort, { once: true });
-    if (signal?.aborted) { abort(); return; }
-    // A warm Action can finish before its POST response reaches the browser.
-    if (recentActionCompletions.has(handle) || connection !== actionEventConnection) check();
-  });
-}
-
-export async function cancelAction(handle: string): Promise<NleStudioActionObservation> {
-  const response = await fetch(resolveStudioUrl(`api/actions/${encodeURIComponent(handle)}`), {
-    method: "DELETE",
-    headers: studioHeaders(),
-  });
-  const value = await response.json() as NleStudioActionObservation & { error?: string };
-  if (!response.ok) throw new Error(value.error ?? `NLE Studio Action cancellation failed with ${response.status}.`);
-  return value;
-}
-
-export function saveSession(): Promise<NleStudioOperationReceipt> {
-  return request("api/save", {});
-}
-
-export function reloadSession(): Promise<NleStudioOperationReceipt> {
-  return request("api/reload", {});
-}
-
-export function observeFonts(sources: readonly string[]) {
-  return request<readonly import("@hypit/project").ProjectFontEntry[]>("api/fonts/catalog", { sources });
-}
-
-export async function importFont(file: File): Promise<import("@hypit/project").ProjectFontEntry> {
-  const response = await fetch(resolveStudioUrl(`api/fonts/import?${new URLSearchParams({ name: file.name })}`), {
-    method: "POST", headers: studioHeaders({ "content-type": "application/octet-stream" }), body: file,
-  });
-  const value = await response.json() as import("@hypit/project").ProjectFontEntry & Partial<NleStudioErrorResponse>;
-  if (!response.ok) throw new Error(value.error ?? nleT("error.fontImportFailed", { status: response.status }));
-  return value;
-}
-
 export type StudioApplicationHardwareProfile = {
   readonly platform?: string;
   readonly hardwareGpu?: boolean;
@@ -666,4 +276,521 @@ export async function readApplicationHardware(signal?: AbortSignal): Promise<Stu
   } catch {
     return undefined;
   }
+}
+
+export class NleStudioSaveConflict extends Error {}
+
+export type NleInspectorScene = Extract<NleStudioObservation, { readonly kind: "inspector" }>["value"];
+export type NleTransitionInspectorScene = Extract<NleStudioObservation, { readonly kind: "transition-inspector" }>["value"];
+export type NleTrackInspectorScene = Extract<NleStudioObservation, { readonly kind: "track-inspector" }>["value"];
+export type NleAudioMixInspectorScene = Extract<NleStudioObservation, { readonly kind: "audio-mix-inspector" }>["value"];
+export type NleDropDestination = Extract<NleStudioObservation, { readonly kind: "timeline-drop" }>["value"];
+export type NleMediaDropDestination = Extract<NleStudioObservation, { readonly kind: "media-drop" }>["value"];
+export type NleTimelineCutsResult = Extract<NleStudioObservation, { readonly kind: "timeline-cuts" }>["value"];
+export type NleTimelineSpeedResult = Extract<NleStudioObservation, { readonly kind: "timeline-speed" }>["value"];
+
+const SSE_DISCONNECT_GRACE_MS = 3_500;
+
+export type NleSessionClientOptions = {
+  readonly projectId: string;
+  readonly apiBase: string;
+  readonly surfaceId?: string;
+};
+
+export type NleSessionClient = {
+  readonly projectId: string;
+  readonly apiBase: string;
+  readonly surfaceId: string | undefined;
+  readonly resolveUrl: (path: string) => string;
+  readonly connectEvents: (input: {
+    readonly ready: () => void;
+    readonly change: (event: NleStudioEvent) => void;
+    readonly invalid: (error: Error) => void;
+    readonly sessionExpired?: () => void;
+  }) => () => void;
+  readonly request: <T>(path: string, body?: unknown) => Promise<T>;
+  readonly readDropDestination: (drop: NleStudioTimelineDrop) => Promise<NleDropDestination>;
+  readonly readMediaDrop: (drop: NleStudioMediaDrop) => Promise<NleMediaDropDestination>;
+  readonly readTimelineCuts: (cut: NleStudioTimelineCut) => Promise<NleTimelineCutsResult>;
+  readonly readTimelineSpeed: (edit: NleStudioSpeedEdit) => Promise<NleTimelineSpeedResult>;
+  readonly readCompositionActions: (selection: NleStudioCompositionSelection) => Promise<NleStudioCompositionActionsProjection>;
+  readonly observeBatch: (requests: readonly NleStudioSingleObservationRequest[]) => Promise<readonly NleStudioBatchObservationResult[]>;
+  readonly setPreviewTier: (tier: NleStudioPreviewTier) => Promise<NleStudioPreviewProjection>;
+  readonly readPreviewSegments: (signal?: AbortSignal) => Promise<NleStudioRenderSegmentsProjection | undefined>;
+  readonly updatePreviewLease: (payload: {
+    readonly busy?: boolean;
+    readonly pressure?: "interactive" | "sustained";
+    readonly playheadFrame?: number;
+    readonly cooldownMs?: number;
+    readonly slowFrame?: number;
+    readonly durationMs?: number;
+    readonly action?: "clear";
+  }) => void;
+  readonly readTransitionPictureRoom: (programmeDocument: string, signal?: AbortSignal) => Promise<NleStudioTransitionPictureRoom | undefined>;
+  readonly activateProgrammeDocument: (programmeDocument: string) => void;
+  readonly readOpen: () => Promise<NleStudioOpenProjection>;
+  readonly readInspector: (item: string) => Promise<NleInspectorScene>;
+  readonly readTransitionInspector: (transition: string) => Promise<NleTransitionInspectorScene>;
+  readonly readTrackInspector: (track: string) => Promise<NleTrackInspectorScene>;
+  readonly readAudioMixInspector: () => Promise<NleAudioMixInspectorScene>;
+  readonly refreshOpenBatch: (
+    current: NleStudioOpenProjection,
+    change: Pick<NleStudioOperationReceipt, "invalidated"> & Partial<Pick<NleStudioOperationReceipt, "status">>,
+    extra?: readonly NleStudioSingleObservationRequest[],
+    options?: { readonly preview?: NleStudioPreviewProjection },
+  ) => Promise<{
+    readonly session: NleStudioOpenProjection;
+    readonly extra: readonly NleStudioBatchObservationResult[];
+  }>;
+  readonly refreshOpen: (
+    current: NleStudioOpenProjection,
+    change: Pick<NleStudioOperationReceipt, "invalidated"> & Partial<Pick<NleStudioOperationReceipt, "status">>,
+    options?: { readonly preview?: NleStudioPreviewProjection },
+  ) => Promise<NleStudioOpenProjection>;
+  readonly sendCommand: (command: NleEditingSurfaceCommand) => Promise<NleStudioOperationReceipt>;
+  readonly operate: (value: NleStudioOperation) => Promise<NleStudioOperationReceipt>;
+  readonly editMediaLibrary: (value: ProjectMediaLibraryEdit) => Promise<NleStudioOperationReceipt>;
+  readonly editMediaAsset: (value: ProjectMediaAssetEdit) => Promise<NleStudioOperationReceipt>;
+  readonly importMedia: (file: File, folder: string | null) => Promise<NleStudioOperationReceipt>;
+  readonly startAction: (value: NleStudioActionRequest) => Promise<NleStudioActionObservation>;
+  readonly readAction: (handle: string) => Promise<NleStudioActionObservation>;
+  readonly readPlayableMedia: (media: string) => Promise<NleStudioPlayableMediaProjection>;
+  readonly cancelAction: (handle: string) => Promise<NleStudioActionObservation>;
+  readonly prepareClientDownload: (value: {
+    readonly expectedProjectRevision: number;
+    readonly profile: HtmlVideoDeliveryProfile;
+    readonly composition?: string;
+    readonly clientId?: string;
+  }) => Promise<HtmlClientDownloadPlan>;
+  readonly releaseClientDownload: (sessionId: string) => Promise<void>;
+  readonly saveSession: () => Promise<NleStudioOperationReceipt>;
+  readonly reloadSession: () => Promise<NleStudioOperationReceipt>;
+  readonly observeFonts: (sources: readonly string[]) => Promise<readonly import("@hypit/project").ProjectFontEntry[]>;
+  readonly importFont: (file: File) => Promise<import("@hypit/project").ProjectFontEntry>;
+};
+
+export function createNleSessionClient(options: NleSessionClientOptions): NleSessionClient {
+  const projectId = options.projectId;
+  const apiBase = normalizeStudioBase(options.apiBase);
+  const surfaceId = options.surfaceId;
+
+  const resolveUrl = (path: string): string => {
+    if (apiBase.length === 0 || /^(?:[a-z][a-z0-9+.-]*:|\/)/iu.test(path)) return path;
+    return `${apiBase}${path.replace(/^\/+/u, "")}`;
+  };
+
+  const studioHeaders = (extra?: Record<string, string>): Record<string, string> => ({
+    ...(extra ?? {}),
+    ...(surfaceId === undefined ? {} : { "x-hypit-surface": surfaceId }),
+  });
+
+  const connectEvents: NleSessionClient["connectEvents"] = (input) => {
+    const baseUrl = resolveUrl("api/events");
+    const eventsUrl = surfaceId === undefined
+      ? baseUrl
+      : `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}surface=${encodeURIComponent(surfaceId)}`;
+    const source = new EventSource(eventsUrl);
+    let closed = false;
+    let sessionExpiredNotified = false;
+    let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearDisconnectTimer = () => {
+      if (disconnectTimer !== undefined) {
+        clearTimeout(disconnectTimer);
+        disconnectTimer = undefined;
+      }
+    };
+    const scheduleDisconnectNotice = () => {
+      if (closed || disconnectTimer !== undefined) return;
+      disconnectTimer = setTimeout(() => {
+        disconnectTimer = undefined;
+        if (!closed && source.readyState !== EventSource.OPEN) {
+          input.invalid(new Error(nleT("error.sseDisconnected")));
+        }
+      }, SSE_DISCONNECT_GRACE_MS);
+    };
+    const notifySessionExpired = () => {
+      if (closed || sessionExpiredNotified) return;
+      sessionExpiredNotified = true;
+      if (input.sessionExpired !== undefined) {
+        scheduleDisconnectNotice();
+        input.sessionExpired();
+      } else {
+        input.invalid(new Error(nleT("error.sseDisconnected")));
+      }
+    };
+    const onVisibilityChange = () => {
+      if (closed || document.visibilityState !== "visible") return;
+      if (source.readyState === EventSource.CLOSED) notifySessionExpired();
+    };
+
+    source.addEventListener("ready", () => {
+      clearDisconnectTimer();
+      input.ready();
+    });
+    source.addEventListener("error", () => {
+      if (closed) return;
+      if (source.readyState === EventSource.CLOSED) {
+        notifySessionExpired();
+      } else {
+        scheduleDisconnectNotice();
+      }
+    });
+    source.addEventListener("change", (message) => {
+      try {
+        const event = JSON.parse(message.data) as NleStudioEvent;
+        input.change(event);
+      } catch (error) {
+        input.invalid(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      closed = true;
+      clearDisconnectTimer();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      source.close();
+    };
+  };
+
+  const request = async <T>(path: string, body?: unknown): Promise<T> => {
+    const headers = studioHeaders(body === undefined ? undefined : { "content-type": "application/json" });
+    const response = await fetch(resolveUrl(path), body === undefined
+      ? (Object.keys(headers).length === 0 ? undefined : { headers })
+      : {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+    const value = await response.json() as T & Partial<NleStudioErrorResponse>;
+    if (!response.ok) {
+      const message = value.error ?? `NLE Studio request failed with ${response.status}.`;
+      if (path === "api/save" && value.code === "document-conflict") throw new NleStudioSaveConflict(message);
+      throw new Error(message);
+    }
+    return value;
+  };
+
+  const observe = (value: NleStudioObservationRequest): Promise<NleStudioObservation> =>
+    request(`api/observe?locale=${encodeURIComponent(getActiveLocale())}`, value);
+
+  const observeBatch = async (
+    requests: readonly NleStudioSingleObservationRequest[],
+  ): Promise<readonly NleStudioBatchObservationResult[]> => {
+    if (requests.length === 0) return [];
+    const result = await observe({ kind: "batch", requests });
+    if (result.kind !== "batch" || result.results.length !== requests.length) {
+      throw new Error("NLE Studio returned an invalid batch observation.");
+    }
+    return result.results;
+  };
+
+  const readDropDestination = async (drop: NleStudioTimelineDrop) => {
+    const result = await observe({ kind: "timeline-drop", drop });
+    if (result.kind !== "timeline-drop") throw new Error("NLE Studio returned an invalid drop observation.");
+    return result.value;
+  };
+
+  const readMediaDrop = async (drop: NleStudioMediaDrop) => {
+    const result = await observe({ kind: "media-drop", drop });
+    if (result.kind !== "media-drop") throw new Error("NLE Studio returned an invalid Media drop observation.");
+    return result.value;
+  };
+
+  const readTimelineCuts = async (cut: NleStudioTimelineCut) => {
+    const result = await observe({ kind: "timeline-cuts", cut });
+    if (result.kind !== "timeline-cuts") throw new Error("NLE Studio returned an invalid Timeline cuts observation.");
+    return result.value;
+  };
+
+  const readTimelineSpeed = async (edit: NleStudioSpeedEdit) => {
+    const result = await observe({ kind: "timeline-speed", edit });
+    if (result.kind !== "timeline-speed") throw new Error("NLE Studio returned an invalid speed observation.");
+    return result.value;
+  };
+
+  const readCompositionActions = async (selection: NleStudioCompositionSelection) => {
+    const result = await observe({ kind: "composition-actions", selection });
+    if (result.kind !== "composition-actions") throw new Error("NLE Studio returned an invalid Composition actions observation.");
+    return result.value;
+  };
+
+  const setPreviewTier = async (tier: NleStudioPreviewTier): Promise<NleStudioPreviewProjection> => {
+    const result = await observe({ kind: "preview", tier });
+    if (result.kind !== "preview") throw new Error("NLE Studio returned an invalid preview observation.");
+    return result.value;
+  };
+
+  const readPreviewSegments = async (signal?: AbortSignal): Promise<NleStudioRenderSegmentsProjection | undefined> => {
+    const headers = studioHeaders();
+    const response = await fetch(resolveUrl("api/preview/segments"), {
+      ...(Object.keys(headers).length === 0 ? {} : { headers }),
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if (!response.ok) return undefined;
+    return await response.json() as NleStudioRenderSegmentsProjection;
+  };
+
+  const updatePreviewLease: NleSessionClient["updatePreviewLease"] = (payload) => {
+    if (typeof payload.busy === "boolean") {
+      reportStudioRenderForegroundBusy(getTabSurfaceId(), payload.busy, {
+        ...(typeof payload.cooldownMs === "number" ? { cooldownMs: payload.cooldownMs } : {}),
+        ...(payload.pressure === undefined ? {} : { pressure: payload.pressure }),
+      });
+    }
+    void fetch(resolveUrl("api/preview/lease"), {
+      method: "POST",
+      headers: studioHeaders({ "content-type": "application/json" }),
+      body: JSON.stringify(payload),
+    }).catch(() => undefined);
+  };
+
+  const readTransitionPictureRoom = async (
+    programmeDocument: string,
+    signal?: AbortSignal,
+  ): Promise<NleStudioTransitionPictureRoom | undefined> => {
+    const address = new URL("transition-pictures.json", new URL(resolveUrl(programmeDocument), window.location.href));
+    const headers = studioHeaders();
+    const response = await fetch(address, {
+      ...(Object.keys(headers).length === 0 ? {} : { headers }),
+      ...(signal === undefined ? {} : { signal }),
+    });
+    if (!response.ok) return undefined;
+    return await response.json() as NleStudioTransitionPictureRoom;
+  };
+
+  const activateProgrammeDocument = (programmeDocument: string): void => {
+    const address = new URL("activate", new URL(resolveUrl(programmeDocument), window.location.href));
+    const headers = studioHeaders();
+    void fetch(address, {
+      method: "POST",
+      ...(Object.keys(headers).length === 0 ? {} : { headers }),
+    }).catch(() => undefined);
+  };
+
+  const readOpen = async (): Promise<NleStudioOpenProjection> => {
+    const result = await observe({ kind: "open" });
+    if (result.kind !== "open") throw new Error("NLE Studio returned another observation kind for open.");
+    const library = result.value.mediaLibrary;
+    if (library?.state !== "available" && library?.state !== "invalid") {
+      throw new Error(nleT("error.hostMismatch"));
+    }
+    return result.value;
+  };
+
+  const readInspector = async (item: string) => {
+    const result = await observe({ kind: "inspector", item });
+    if (result.kind !== "inspector") {
+      throw new Error("NLE Studio returned an unexpected Inspector observation.");
+    }
+    return result.value;
+  };
+
+  const readTransitionInspector = async (transition: string) => {
+    const result = await observe({ kind: "transition-inspector", transition });
+    if (result.kind !== "transition-inspector") throw new Error("NLE Studio returned an unexpected Transition Inspector observation.");
+    return result.value;
+  };
+
+  const readTrackInspector = async (track: string) => {
+    const result = await observe({ kind: "track-inspector", track });
+    if (result.kind !== "track-inspector") throw new Error("NLE Studio returned an unexpected Track Inspector observation.");
+    return result.value;
+  };
+
+  const readAudioMixInspector = async () => {
+    const result = await observe({ kind: "audio-mix-inspector" });
+    if (result.kind !== "audio-mix-inspector") throw new Error("NLE Studio returned an unexpected Audio Mix Inspector observation.");
+    return result.value;
+  };
+
+  const refreshOpenBatch: NleSessionClient["refreshOpenBatch"] = async (
+    current,
+    change,
+    extra = [],
+    batchOptions = {},
+  ) => {
+    const requested = new Set(change.invalidated);
+    const openRequests: NleStudioSingleObservationRequest[] = [
+      ...(requested.has("project") ? [{ kind: "project" } as const] : []),
+      ...(requested.has("timeline") ? [{ kind: "timeline" } as const] : []),
+      ...(requested.has("canvas") ? [{ kind: "canvas" } as const] : []),
+      ...(requested.has("media") ? [{ kind: "media" } as const] : []),
+      ...(requested.has("media-library") ? [{ kind: "media-library" } as const] : []),
+      ...(requested.has("catalog") ? [{ kind: "catalog" } as const] : []),
+      ...(requested.has("preview") && batchOptions.preview === undefined ? [{ kind: "preview" } as const] : []),
+      ...(requested.has("delivery") ? [{ kind: "delivery" } as const] : []),
+      ...(requested.has("clipboard") ? [{ kind: "clipboard" } as const] : []),
+      ...(change.status === undefined ? [{ kind: "status" } as const] : []),
+    ];
+    const batch = await observeBatch([...openRequests, ...extra]);
+    let next: NleStudioOpenProjection = {
+      ...current,
+      status: change.status ?? current.status,
+      ...(batchOptions.preview === undefined ? {} : { preview: batchOptions.preview }),
+    };
+    for (let index = 0; index < openRequests.length; index++) {
+      const entry = batch[index]!;
+      if (!entry.ok) throw new Error(entry.error);
+      const observation = entry.observation;
+      switch (observation.kind) {
+        case "project": next = { ...next, project: observation.value }; break;
+        case "timeline": next = { ...next, timeline: observation.value }; break;
+        case "canvas": next = { ...next, canvas: observation.value }; break;
+        case "media": next = { ...next, media: observation.value }; break;
+        case "media-library": next = { ...next, mediaLibrary: observation.value }; break;
+        case "catalog": next = { ...next, catalog: observation.value }; break;
+        case "preview": next = { ...next, preview: observation.value }; break;
+        case "delivery": next = { ...next, delivery: observation.value }; break;
+        case "clipboard": next = { ...next, clipboard: observation.value }; break;
+        case "status": next = { ...next, status: observation.value }; break;
+        case "open":
+        case "timeline-drop":
+        case "media-drop":
+        case "media.playable":
+        case "timeline-cuts":
+        case "timeline-speed":
+        case "composition-actions":
+        case "transition-inspector":
+        case "track-inspector":
+        case "audio-mix-inspector":
+        case "action":
+        case "inspector": throw new Error(`NLE Studio returned unexpected ${observation.kind} observation.`);
+      }
+    }
+    const previousRate = current.timeline.scene.editRate;
+    const nextRate = next.timeline.scene.editRate;
+    if (!requested.has("media") && (previousRate.numerator !== nextRate.numerator || previousRate.denominator !== nextRate.denominator)) {
+      const media = await observe({ kind: "media" });
+      if (media.kind === "media") next = { ...next, media: media.value };
+    }
+    return { session: next, extra: batch.slice(openRequests.length) };
+  };
+
+  const refreshOpen: NleSessionClient["refreshOpen"] = async (current, change, refreshOptions = {}) =>
+    (await refreshOpenBatch(current, change, [], refreshOptions)).session;
+
+  const sendCommand = (command: NleEditingSurfaceCommand): Promise<NleStudioOperationReceipt> =>
+    request("api/command", { command });
+
+  const operate = (value: NleStudioOperation): Promise<NleStudioOperationReceipt> =>
+    request("api/operate", value);
+
+  const editMediaLibrary = (value: ProjectMediaLibraryEdit): Promise<NleStudioOperationReceipt> =>
+    request("api/media/library", value);
+
+  const editMediaAsset = (value: ProjectMediaAssetEdit): Promise<NleStudioOperationReceipt> =>
+    request("api/media/asset", value);
+
+  const importMedia = async (file: File, folder: string | null): Promise<NleStudioOperationReceipt> => {
+    const query = new URLSearchParams({ name: file.name });
+    if (folder !== null) query.set("folder", folder);
+    const response = await fetch(resolveUrl(`api/media/import?${query}`), {
+      method: "POST",
+      headers: studioHeaders({ "content-type": file.type || "application/octet-stream" }),
+      body: file,
+    });
+    const value = await response.json() as NleStudioOperationReceipt & { error?: string };
+    if (!response.ok) throw new Error(value.error ?? `NLE Studio Media import failed with ${response.status}.`);
+    return value;
+  };
+
+  const startAction = (value: NleStudioActionRequest): Promise<NleStudioActionObservation> =>
+    request("api/actions", value);
+
+  const readAction = (handle: string): Promise<NleStudioActionObservation> =>
+    request(`api/actions/${encodeURIComponent(handle)}`);
+
+  const readPlayableMedia = async (media: string): Promise<NleStudioPlayableMediaProjection> => {
+    const observation = await observe({ kind: "media.playable", media });
+    if (observation.kind !== "media.playable") throw new Error("NLE Studio returned an invalid playable media projection.");
+    return observation.value;
+  };
+
+  const cancelAction = async (handle: string): Promise<NleStudioActionObservation> => {
+    const response = await fetch(resolveUrl(`api/actions/${encodeURIComponent(handle)}`), {
+      method: "DELETE",
+      headers: studioHeaders(),
+    });
+    const value = await response.json() as NleStudioActionObservation & { error?: string };
+    if (!response.ok) throw new Error(value.error ?? `NLE Studio Action cancellation failed with ${response.status}.`);
+    return value;
+  };
+
+  const prepareClientDownload: NleSessionClient["prepareClientDownload"] = (value) =>
+    request<HtmlClientDownloadPlan>("api/delivery/client-download", value);
+
+  const releaseClientDownload: NleSessionClient["releaseClientDownload"] = async (sessionId) => {
+    await fetch(resolveUrl(`api/delivery/client-download/${encodeURIComponent(sessionId)}`), {
+      method: "DELETE",
+      headers: studioHeaders(),
+    }).catch(() => undefined);
+  };
+
+  const saveSession = (): Promise<NleStudioOperationReceipt> => request("api/save", {});
+  const reloadSession = (): Promise<NleStudioOperationReceipt> => request("api/reload", { force: true });
+
+  const observeFonts = (sources: readonly string[]) =>
+    request<readonly import("@hypit/project").ProjectFontEntry[]>("api/fonts/catalog", { sources });
+
+  const importFont = async (file: File): Promise<import("@hypit/project").ProjectFontEntry> => {
+    const response = await fetch(resolveUrl(`api/fonts/import?${new URLSearchParams({ name: file.name })}`), {
+      method: "POST", headers: studioHeaders({ "content-type": "application/octet-stream" }), body: file,
+    });
+    const value = await response.json() as import("@hypit/project").ProjectFontEntry & Partial<NleStudioErrorResponse>;
+    if (!response.ok) throw new Error(value.error ?? nleT("error.fontImportFailed", { status: response.status }));
+    return value;
+  };
+
+  return {
+    projectId,
+    apiBase,
+    surfaceId,
+    resolveUrl,
+    connectEvents,
+    request,
+    readDropDestination,
+    readMediaDrop,
+    readTimelineCuts,
+    readTimelineSpeed,
+    readCompositionActions,
+    observeBatch,
+    setPreviewTier,
+    readPreviewSegments,
+    updatePreviewLease,
+    readTransitionPictureRoom,
+    activateProgrammeDocument,
+    readOpen,
+    readInspector,
+    readTransitionInspector,
+    readTrackInspector,
+    readAudioMixInspector,
+    refreshOpenBatch,
+    refreshOpen,
+    sendCommand,
+    operate,
+    editMediaLibrary,
+    editMediaAsset,
+    importMedia,
+    startAction,
+    readAction,
+    readPlayableMedia,
+    cancelAction,
+    prepareClientDownload,
+    releaseClientDownload,
+    saveSession,
+    reloadSession,
+    observeFonts,
+    importFont,
+  };
+}
+
+export const NleClientContext = createContext<NleSessionClient | null>(null);
+
+export function useNleClient(): NleSessionClient {
+  const client = useContext(NleClientContext);
+  if (client === null) {
+    throw new Error("NleClientContext is not mounted.");
+  }
+  return client;
 }

@@ -1,5 +1,5 @@
 import {
-  mediaPictureExtent, mediaPreviewSampleRate, verifyMediaInterpretation,
+  mediaPictureExtent, mediaPreviewSampleRate, resolveMediaAudioStream, verifyMediaInterpretation,
   type MediaAudioPeaks, type MediaStoryboardAtlas, type MediaViewRequest, type ResolvedMedia,
 } from "@hypit/media";
 import {
@@ -21,7 +21,7 @@ import { localPictureDecodeFilters, localPictureDecoderInputArgs } from "./pictu
 
 export type LocalMediaViewResult = {
   readonly bytes: Uint8Array;
-  readonly mediaType: "image/png" | "audio/wav";
+  readonly mediaType: "image/png" | "image/jpeg" | "audio/wav";
   readonly atlas?: MediaStoryboardAtlas;
 };
 
@@ -72,8 +72,10 @@ function wav(pcm: Uint8Array): Uint8Array {
 
 const ffmpegPrefix = ["-hide_banner", "-loglevel", "error", "-nostdin"];
 
-function audioWindow(media: ResolvedMedia, range: TemporalRange) {
-  const audio = media.interpretation.audio;
+function audioWindow(media: ResolvedMedia, range: TemporalRange, audioStream?: number) {
+  const audio = audioStream === undefined
+    ? media.interpretation.audio
+    : resolveMediaAudioStream(media.interpretation, audioStream);
   if (audio === undefined) throw new Error("Media audio view requires an accepted Audio stream.");
   const [stage] = audio.map.stages;
   const [piece] = stage?.pieces ?? [];
@@ -95,16 +97,17 @@ function audioWindow(media: ResolvedMedia, range: TemporalRange) {
   return { audio, first, last, filter };
 }
 
-export async function readLocalWaveformPeaks({ media, range, samplesPerPeak, tools, signal }: {
+export async function readLocalWaveformPeaks({ media, range, samplesPerPeak, audioStream, tools, signal }: {
   readonly media: ResolvedMedia;
   readonly range: TemporalRange;
   readonly samplesPerPeak: number;
+  readonly audioStream?: number;
   readonly tools: LocalMediaToolchainOptions;
   readonly signal: AbortSignal;
 }): Promise<MediaAudioPeaks> {
   verifyMediaInterpretation(media.interpretation);
   mediaRange(media, range);
-  const { audio, first, last, filter } = audioWindow(media, range);
+  const { audio, first, last, filter } = audioWindow(media, range, audioStream);
   return await readWaveformPeaks({
     executable: resolveLocalMediaToolchain(tools).ffmpegPath, signal,
     sampleRate: mediaPreviewSampleRate, sampleCount: last - first, samplesPerPeak,
@@ -120,6 +123,7 @@ export async function renderLocalMediaView(input: {
   readonly signal?: AbortSignal;
   readonly indexVideoFrames?: typeof indexLocalVideoFrames;
   readonly storyboardPositions?: readonly ExactTemporalValue[];
+  readonly imageFormat?: "png" | "jpeg";
 }): Promise<LocalMediaViewResult> {
   const { media, request, signal } = input;
   verifyMediaInterpretation(media.interpretation);
@@ -201,10 +205,14 @@ export async function renderLocalMediaView(input: {
     const columns = Math.min(6, ordinals.length);
     const rows = Math.ceil(ordinals.length / columns);
     if (request.kind === "media.storyboard") filters.push(`tile=${columns}x${rows}:nb_frames=${ordinals.length}`);
+    const encodeJpeg = input.imageFormat === "jpeg" && request.kind === "media.thumbnail";
+    const codecArgs = encodeJpeg
+      ? ["-vcodec", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p"]
+      : ["-vcodec", "png"];
     const args = (prefix: readonly string[], selection: readonly string[]) => [
       ...prefix, ...decoderArgs, "-noautorotate", "-i", source, "-map", `0:${picture.streamIndex}`,
       "-vf", [...selection, ...filters].join(","),
-      "-fps_mode", "passthrough", "-frames:v", "1", "-an", "-f", "image2pipe", "-vcodec", "png", "pipe:1",
+      "-fps_mode", "passthrough", "-frames:v", "1", "-an", "-f", "image2pipe", ...codecArgs, "pipe:1",
     ];
     const maxStdoutBytes = 24 * 1024 * 1024;
     let bytes: Uint8Array | undefined;
@@ -222,7 +230,7 @@ export async function renderLocalMediaView(input: {
     ] : [];
     bytes ??= await ffmpeg(args([], exactSelection), maxStdoutBytes);
     if (bytes.byteLength === 0) throw new Error("Media picture view produced no image.");
-    return { bytes, mediaType: "image/png", ...(request.kind === "media.storyboard" ? { atlas: {
+    return { bytes, mediaType: encodeJpeg ? "image/jpeg" : "image/png", ...(request.kind === "media.storyboard" ? { atlas: {
       count: ordinals.length, columns, rows, tileWidth: width, tileHeight: fittedHeight, samples,
     } } : {}) };
   }

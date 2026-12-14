@@ -11,7 +11,6 @@ export type LibraryOptions = {
   readonly version?: string;
   readonly asset?: boolean;
   readonly card?: boolean;
-  readonly global?: boolean;
   readonly project?: string;
 };
 
@@ -47,7 +46,7 @@ type PrepareCardResponse =
     readonly reused?: boolean;
   }
   | {
-    readonly kind: "component" | "process" | "adjust" | "transition";
+    readonly kind: "component" | "process" | "transition";
     readonly cardId: string;
     readonly package: string;
     readonly offering: string;
@@ -87,27 +86,16 @@ function splitPackageSpec(raw: string): {
   };
 }
 
-async function resolveOptionalProjectId(
+async function resolveTargetProject(
   host: LocalHostClient,
   options: LibraryOptions,
   signal: AbortSignal,
-): Promise<{ readonly id: string; readonly root: string } | undefined> {
-  if (options.global === true && options.project !== undefined) {
-    throw new CliUsageError("Cannot combine --global with --project.");
-  }
-  if (options.global === true) return undefined;
-  if (options.project !== undefined) {
-    const root = await projectRoot(await realpath(resolve(options.project)));
-    const registered = await host.registerProject(root, signal);
-    return { id: registered.id, root };
-  }
-  try {
-    const root = await projectRoot(process.cwd());
-    const registered = await host.registerProject(root, signal);
-    return { id: registered.id, root };
-  } catch {
-    return undefined;
-  }
+): Promise<{ readonly id: string; readonly root: string }> {
+  const root = options.project !== undefined
+    ? await projectRoot(await realpath(resolve(options.project)))
+    : await projectRoot(process.cwd());
+  const registered = await host.registerProject(root, signal);
+  return { id: registered.id, root };
 }
 
 export async function libraryCommand(
@@ -185,13 +173,13 @@ export async function libraryCommand(
     if (options.asset === true && options.card === true) {
       throw new CliUsageError("Cannot combine --asset with --card.");
     }
-    const targetProject = await resolveOptionalProjectId(host, options, signal);
+    const targetProject = await resolveTargetProject(host, options, signal);
     if (options.card === true) {
       const result = await host.request<PrepareCardResponse>("/api/library/prepare-card", {
         method: "POST",
         body: {
           cardId: subject.trim(),
-          ...(targetProject === undefined ? {} : { projectId: targetProject.id }),
+          projectId: targetProject.id,
         },
         signal,
       });
@@ -217,7 +205,7 @@ export async function libraryCommand(
         method: "POST",
         body: {
           assetId: subject.trim(),
-          ...(targetProject === undefined ? {} : { projectId: targetProject.id }),
+          projectId: targetProject.id,
         },
         signal,
       });
@@ -238,7 +226,7 @@ export async function libraryCommand(
         package: parsed.pkg,
         ...(version === undefined ? {} : { version }),
         ...(parsed.offering === undefined ? {} : { offering: parsed.offering }),
-        ...(targetProject === undefined ? {} : { projectId: targetProject.id }),
+        projectId: targetProject.id,
       },
       signal,
     });

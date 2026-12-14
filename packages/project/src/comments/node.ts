@@ -8,6 +8,8 @@ import { readFeedbackDocument, readFeedbackEdit, type FeedbackComment, type Feed
 
 export class FeedbackRevisionConflict extends Error {
   override readonly name = "FeedbackRevisionConflict";
+  readonly category = "conflict" as const;
+  readonly code = "feedback-conflict";
 }
 
 /** The Project's shared writer for one Feedback document. */

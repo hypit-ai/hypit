@@ -1,9 +1,12 @@
-import type { MediaResource } from "@hypit/media";
+import type { MediaResource, VideoPackedAlpha } from "@hypit/media";
+import { analyzeCompositorStaticBounds, compositorChildIds } from "./compositor-graph.js";
 import { joinPictureTemporalMode, type PictureCompositorNode, type PictureNodeTemporalMode } from "./gpu-compositor.js";
 import { optimizePictureGraph } from "./optimize-graph.js";
 import { computeHtmlPictureSegments, type HtmlPictureDocument } from "./picture-program.js";
+import type { HtmlPictureRect } from "./picture-space.js";
 import { assertHtmlProgram } from "./program.js";
-import type { HtmlArtifact, HtmlFrameSpan, HtmlProgram, HtmlVideoSource } from "./types.js";
+import { rectUnion } from "./space-math.js";
+import type { HtmlArtifact, HtmlFrameSpan, HtmlProgram, HtmlVideoSource, PictureWorkingSpace } from "./types.js";
 
 export type CachedSubtreeReplacement = {
   readonly subtreeSignature: string;
@@ -14,27 +17,30 @@ export type CachedSubtreeReplacement = {
   readonly interpretation: HtmlVideoSource["interpretation"];
   /** Programme frame where this cached subtree clip begins (defaults to 0). */
   readonly startFrame?: number;
+  /** World-space baked region (including DOD outset when the isolated subtree extends beyond `node.reference`). */
+  readonly reference?: HtmlPictureRect;
+  /** Packed-alpha video layout (e.g. "vertical-stack" Color+Alpha H.264 MP4). */
+  readonly packedAlpha?: VideoPackedAlpha;
+  /** Optional explicit physical cache location (`host-disk` vs `client-opfs`). */
+  readonly location?:
+    | { readonly kind: "host-disk"; readonly path: string }
+    | { readonly kind: "client-opfs"; readonly clientId: string; readonly opfsKey: string };
 };
 
-function compositorChildIds(node: PictureCompositorNode): readonly string[] {
-  switch (node.kind) {
-    case "box": return node.children;
-    case "crop":
-    case "remap":
-    case "rgb-transfer":
-    case "spatial":
-    case "temporal":
-    case "blur":
-    case "border":
-    case "shadow": return [node.input];
-    case "dissolve": return [node.outgoing, node.incoming];
-    case "alpha-mask": return [node.content, node.matte];
-    case "alpha-mix": return [node.content, node.effect, node.matte];
-    case "shader": return Object.values(node.inputs);
-    case "canvas-leaf": return node.inputs === undefined ? [] : Object.values(node.inputs);
-    default: return [];
-  }
-}
+export type SubtreeCacheCandidateReason =
+  | "shared-signal"
+  | "space-3d"
+  | "temporal"
+  | "shader"
+  | "sequential"
+  | "heavy-stack";
+
+export type SubtreeCacheCandidate = {
+  readonly nodeId: string;
+  readonly subtreeSignature: string;
+  readonly reason: SubtreeCacheCandidateReason;
+  readonly frameCount: number;
+};
 
 function pruneProgramReachable(
   base: HtmlProgram,
@@ -42,17 +48,6 @@ function pruneProgramReachable(
   extraArtifacts: readonly HtmlArtifact[],
   extraVideoSources: readonly HtmlVideoSource[],
 ): HtmlProgram {
-  // Prune DOM shell tree to nodes reachable from document.root
-  const liveDom = new Set<string>();
-  const visitDom = (id: string): void => {
-    if (liveDom.has(id)) return;
-    const rec = nextDoc.nodes[id];
-    if (rec === undefined) return;
-    liveDom.add(id);
-    for (const cid of rec.children) visitDom(cid);
-  };
-  visitDom(nextDoc.root);
-
   const liveComp = new Set<string>();
   const visitComp = (id: string): void => {
     if (liveComp.has(id)) return;
@@ -63,23 +58,16 @@ function pruneProgramReachable(
   };
   visitComp(nextDoc.compositor.root);
 
-  const liveNodes: Record<string, { readonly html: string; readonly children: readonly string[] }> = {};
-  for (const id of liveDom) liveNodes[id] = nextDoc.nodes[id]!;
   const liveSpans: Record<string, readonly HtmlFrameSpan[]> = {};
-  for (const id of new Set([...liveDom, ...liveComp])) {
+  for (const id of liveComp) {
     if (nextDoc.spans[id] !== undefined) liveSpans[id] = nextDoc.spans[id]!;
   }
-  const liveTransforms: Record<string, string> = {};
-  for (const [id, value] of Object.entries(nextDoc.transforms)) {
-    if (liveDom.has(id)) liveTransforms[id] = value;
+  const liveEntries = nextDoc.entries.filter(entry => liveComp.has(entry.id));
+  const liveResourceUrls = new Set<string>();
+  for (const entry of liveEntries) {
+    for (const url of Object.values(entry.resources)) liveResourceUrls.add(url);
   }
-  const liveStyles: Record<string, string> = {};
-  for (const [id, css] of Object.entries(nextDoc.styles)) {
-    // Keep shared font styles (not keyed by a DOM node) and styles of live DOM nodes.
-    if (base.document.nodes[id] === undefined || liveDom.has(id)) liveStyles[id] = css;
-  }
-  const liveEntries = nextDoc.entries.filter(entry => liveDom.has(entry.id) && liveComp.has(entry.id));
-  const liveDrawables = nextDoc.drawableVisualAssets.filter(item => liveDom.has(item.id));
+  const liveFonts = nextDoc.fonts.filter(font => liveResourceUrls.has(font.url));
 
   const liveCompNodes: Record<string, PictureCompositorNode> = {};
   for (const id of liveComp) liveCompNodes[id] = nextDoc.compositor.nodes[id]!;
@@ -93,12 +81,9 @@ function pruneProgramReachable(
 
   const docWithoutSegments: Omit<HtmlPictureDocument, "segments"> = {
     ...nextDoc,
-    nodes: liveNodes,
     spans: liveSpans,
-    transforms: liveTransforms,
-    styles: liveStyles,
+    fonts: liveFonts,
     entries: liveEntries,
-    drawableVisualAssets: liveDrawables,
     compositor: {
       ...nextDoc.compositor,
       nodes: liveCompNodes,
@@ -119,14 +104,15 @@ function pruneProgramReachable(
   const artifacts = [...artifactMap.values()];
 
   const optimizedCompositor = optimizePictureGraph({
+    canvas: base.canvas,
+    frameRate: base.frameRate,
     compositor: docWithoutSegments.compositor,
     spans: docWithoutSegments.spans,
     transfers: docWithoutSegments.transfers,
     lutTables: docWithoutSegments.lutTables,
     entries: docWithoutSegments.entries,
+    timeMaps: docWithoutSegments.timeMaps,
     setups: docWithoutSegments.setups,
-    htmlNodes: docWithoutSegments.nodes,
-    styles: docWithoutSegments.styles,
     artifacts,
     videoSources,
   });
@@ -160,60 +146,177 @@ function pruneProgramReachable(
   return program;
 }
 
+const MAX_BAKED_SUBTREE_EXTENT = 8192;
+
 /**
- * Isolate a single compositor subtree `nodeId` into a standalone straight-alpha `HtmlProgram`
- * sized to the node's own reference box (so it can be cached once and composited under arbitrary upstream edits).
+ * Isolate a single compositor subtree `nodeId` into a standalone straight-alpha `HtmlProgram`:
+ * - Expands the baked canvas to cover the node's static DOD (preserving blur/shadow/canvas-leaf outset);
+ * - Preserves the node's exact precomputed working color space (`srgb` vs `linear-srgb`), preventing
+ *   double-gamma when isolating an sRGB child inside a `linear-srgb` parent or vice versa.
  */
 export function isolateSubtreeProgram(
   program: HtmlProgram,
   nodeId: string,
-): { readonly program: HtmlProgram; readonly startFrame: number; readonly frameCount: number } {
-  const node = program.document.compositor.nodes[nodeId];
+): { readonly program: HtmlProgram; readonly startFrame: number; readonly frameCount: number; readonly reference: HtmlPictureRect } {
+  const comp = program.document.compositor;
+  const node = comp.nodes[nodeId];
   if (node === undefined) throw new Error(`Cannot isolate missing compositor node ${nodeId}.`);
   const nodeSpans = program.document.spans[nodeId] ?? [];
   if (nodeSpans.length === 0) throw new Error(`Cannot isolate inactive compositor node ${nodeId}.`);
   const startFrame = nodeSpans[0]!.startFrame;
   const endFrameExclusive = nodeSpans[nodeSpans.length - 1]!.endFrameExclusive;
-  const width = Math.max(2, Math.ceil(node.reference.width / 2) * 2);
-  const height = Math.max(2, Math.ceil(node.reference.height / 2) * 2);
 
-  // Ensure the isolated root exists in document.nodes so HTML mounting succeeds cleanly.
-  const nodes = { ...program.document.nodes };
-  if (nodes[nodeId] === undefined) {
-    nodes[nodeId] = { html: `<div id="${nodeId}"></div>`, children: [] };
+  const { dod } = analyzeCompositorStaticBounds(comp, program.canvas);
+  const dodBound = dod.get(nodeId);
+  let targetRect = node.reference;
+  if (dodBound?.kind === "rect") {
+    const expanded = rectUnion([node.reference, dodBound.rect]);
+    if (
+      expanded.width > 0 && expanded.height > 0
+      && expanded.width <= MAX_BAKED_SUBTREE_EXTENT
+      && expanded.height <= MAX_BAKED_SUBTREE_EXTENT
+    ) {
+      targetRect = expanded;
+    }
   }
-  const compNodes = { ...program.document.compositor.nodes };
+  const originX = Math.floor(targetRect.x);
+  const originY = Math.floor(targetRect.y);
+  const width = Math.max(2, Math.ceil((targetRect.x + targetRect.width - originX) / 2) * 2);
+  const height = Math.max(2, Math.ceil((targetRect.y + targetRect.height - originY) / 2) * 2);
+  const bakeRegion: HtmlPictureRect = { x: originX, y: originY, width, height };
+
+  const compNodes = { ...comp.nodes };
   const spans = { ...program.document.spans };
   let rootId = nodeId;
-  if (Math.abs(node.reference.x) > 1e-6 || Math.abs(node.reference.y) > 1e-6) {
+  if (Math.abs(bakeRegion.x) > 1e-6 || Math.abs(bakeRegion.y) > 1e-6) {
     rootId = "iso-subtree-root";
-    nodes[rootId] = { html: `<div id="${rootId}"></div>`, children: [nodeId] };
     compNodes[rootId] = {
       kind: "box",
       children: [nodeId],
-      offset: [-node.reference.x, -node.reference.y],
+      offset: [-bakeRegion.x, -bakeRegion.y],
       reference: { x: 0, y: 0, width, height },
       contract: node.contract,
     };
     spans[rootId] = nodeSpans;
   }
+
+  const nodeSpace = comp.nodeColorSpaces?.[nodeId];
+  const isolatedWorkingSpace: PictureWorkingSpace | null = nodeSpace === "linear-srgb"
+    ? { colorSpace: "linear-srgb", precision: "float16" }
+    : nodeSpace === "srgb"
+      ? null
+      : program.document.workingSpace;
+
   const isolatedBase: HtmlProgram = {
     ...program,
     canvas: { width, height, background: "#000000", alpha: "straight" },
   };
+  const nextComp = {
+    ...comp,
+    root: rootId,
+    nodes: compNodes,
+  };
+  if (isolatedWorkingSpace === null) {
+    delete (nextComp as { workingSpace?: PictureWorkingSpace }).workingSpace;
+  } else {
+    (nextComp as { workingSpace?: PictureWorkingSpace }).workingSpace = isolatedWorkingSpace;
+  }
   const nextDoc: HtmlPictureDocument = {
     ...program.document,
-    root: rootId,
-    nodes,
     spans,
-    compositor: {
-      ...program.document.compositor,
-      root: rootId,
-      nodes: compNodes,
-    },
+    workingSpace: isolatedWorkingSpace,
+    compositor: nextComp,
   };
   const isolated = pruneProgramReachable(isolatedBase, nextDoc, [], []);
-  return { program: isolated, startFrame, frameCount: endFrameExclusive - startFrame };
+  return { program: isolated, startFrame, frameCount: endFrameExclusive - startFrame, reference: bakeRegion };
+}
+
+/**
+ * Deterministically identify high-value closed DAG subtree boundaries eligible for Stage 3 subtree baking:
+ * shared `<signal>`/CSE nodes, 3D `<space>` nodes, multi-sample `temporal` accumulators,
+ * multi-pass `shader` or `sequential` canvas leaves, and isolated heavy stacks.
+ */
+export function selectCacheableSubtreeCandidates(program: HtmlProgram): readonly SubtreeCacheCandidate[] {
+  const comp = program.document.compositor;
+  const sigs = comp.subtreeSignatures;
+  if (sigs === undefined) return [];
+  const sharedSet = new Set(comp.sharedNodes ?? []);
+  const heavyMemo = new Map<string, boolean>();
+  const visiting = new Set<string>();
+  const hasHeavyDescendant = (id: string): boolean => {
+    const cached = heavyMemo.get(id);
+    if (cached !== undefined) return cached;
+    if (visiting.has(id)) return false;
+    const node = comp.nodes[id];
+    if (node === undefined) return false;
+    visiting.add(id);
+    let heavy = node.kind === "space-3d"
+      || node.kind === "temporal"
+      || node.kind === "shader"
+      || node.kind === "blur"
+      || node.kind === "shadow"
+      || node.contract.temporal === "sequential";
+    if (!heavy) {
+      for (const cid of compositorChildIds(node)) {
+        if (hasHeavyDescendant(cid)) { heavy = true; break; }
+      }
+    }
+    visiting.delete(id);
+    heavyMemo.set(id, heavy);
+    return heavy;
+  };
+  const blendMemo = new Map<string, boolean>();
+  const blendVisit = new Set<string>();
+  const hasBackdropBlend = (id: string): boolean => {
+    const cached = blendMemo.get(id);
+    if (cached !== undefined) return cached;
+    if (blendVisit.has(id)) return false;
+    const node = comp.nodes[id];
+    if (node === undefined) return false;
+    blendVisit.add(id);
+    let found = node.kind === "box" && node.blendMode !== undefined && node.blendMode !== "normal";
+    if (!found && !(node.kind === "box" && node.isolate === true)) {
+      for (const cid of compositorChildIds(node)) {
+        if (hasBackdropBlend(cid)) { found = true; break; }
+      }
+    }
+    blendVisit.delete(id);
+    blendMemo.set(id, found);
+    return found;
+  };
+
+  const candidates: SubtreeCacheCandidate[] = [];
+  const seenSig = new Set<string>();
+  const walk = (id: string): void => {
+    const node = comp.nodes[id];
+    if (node === undefined) return;
+    const sig = sigs[id];
+    if (id !== comp.root && sig !== undefined && !seenSig.has(sig) && node.kind !== "video" && node.kind !== "image") {
+      const nodeSpans = program.document.spans[id] ?? [];
+      const spanFrames = nodeSpans.length > 0 ? nodeSpans[nodeSpans.length - 1]!.endFrameExclusive - nodeSpans[0]!.startFrame : 0;
+      if (spanFrames > 0) {
+        const isNonNormalBlendBox = node.kind === "box" && node.blendMode !== undefined && node.blendMode !== "normal";
+        const isClosedStack = node.kind === "box"
+          && !isNonNormalBlendBox
+          && (node.isolate === true || (node.children.length >= 2 && !hasBackdropBlend(id)));
+        let reason: SubtreeCacheCandidateReason | undefined;
+        if (!isNonNormalBlendBox && sharedSet.has(id) && hasHeavyDescendant(id)) reason = "shared-signal";
+        else if (node.kind === "space-3d") reason = "space-3d";
+        else if (node.kind === "temporal" && node.samples > 1) reason = "temporal";
+        else if (node.kind === "canvas-leaf" && (node.contract.temporal === "sequential" || node.temporal?.mode === "sequential")) reason = "sequential";
+        else if (node.kind === "shader" && node.passes.length > 1) reason = "shader";
+        else if (isClosedStack && hasHeavyDescendant(id)) reason = "heavy-stack";
+        if (reason !== undefined) {
+          seenSig.add(sig);
+          candidates.push({ nodeId: id, subtreeSignature: sig, reason, frameCount: spanFrames });
+          return;
+        }
+      }
+    }
+    for (const cid of compositorChildIds(node)) walk(cid);
+  };
+  walk(comp.root);
+  return candidates;
 }
 
 /**
@@ -230,7 +333,6 @@ export function substituteCachedSubtrees(
   if (sigs === undefined) return { program, substitutedNodeIds: [] };
 
   const compNodes = { ...program.document.compositor.nodes };
-  const domNodes = { ...program.document.nodes };
   const extraArtifacts: HtmlArtifact[] = [];
   const extraVideos: HtmlVideoSource[] = [];
   const substitutedNodeIds: string[] = [];
@@ -246,6 +348,11 @@ export function substituteCachedSubtrees(
     if (sig !== undefined && hit !== undefined && node.kind !== "video" && node.kind !== "image") {
       const spanStart = hit.startFrame ?? 0;
       const nodeSpans = program.document.spans[id] ?? [{ startFrame: spanStart, endFrameExclusive: Math.min(program.frameCount, spanStart + hit.frameCount) }];
+      const lastSpanEnd = nodeSpans.length > 0 ? nodeSpans[nodeSpans.length - 1]!.endFrameExclusive : spanStart;
+      if (hit.frameCount <= 0 || lastSpanEnd - spanStart > hit.frameCount) {
+        for (const cid of compositorChildIds(node)) visit(cid);
+        return;
+      }
       const safeTag = sig.replace(/[^a-zA-Z0-9_-]+/gu, "").slice(0, 32);
       const artifactId = `artifact-sub-${safeTag}-${substitutedNodeIds.length}`;
       const sourceId = `source-sub-${safeTag}-${substitutedNodeIds.length}`;
@@ -277,16 +384,14 @@ export function substituteCachedSubtrees(
         interpretation: structuredClone(hit.interpretation),
         usage: { kind: "frames", spans: nodeSpans.map(span => ({ ...span })) },
         sourceFrames,
+        ...(hit.packedAlpha === undefined ? {} : { packedAlpha: hit.packedAlpha }),
       });
       compNodes[id] = {
         kind: "video",
         sourceId,
-        reference: node.reference,
+        reference: hit.reference ?? node.reference,
         contract: { temporal: hit.frameCount > 1 ? "pure" : "static" },
       };
-      if (domNodes[id] !== undefined) {
-        domNodes[id] = { html: `<div id="${id}"></div>`, children: [] };
-      }
       substitutedNodeIds.push(id);
       return;
     }
@@ -298,7 +403,6 @@ export function substituteCachedSubtrees(
 
   const nextDoc: HtmlPictureDocument = {
     ...program.document,
-    nodes: domNodes,
     compositor: {
       ...program.document.compositor,
       nodes: compNodes,

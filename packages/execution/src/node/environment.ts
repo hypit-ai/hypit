@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import type {
   EndpointSupport, ExecutionCapabilityProjection, ExecutionClient, ExecutionClientLease, ExecutionEnvironment, ExecutionQuote,
-  ExecutionResourceSource, InvocationAddress, InvocationFailure, InvocationRequest, Publication, PublicationResource, QuoteInputs,
+  ExecutionResourceSource, InvocationAddress, InvocationFailure, InvocationRequest, Publication, PublicationResource, QuoteInputs, ReferencePrice,
 } from "../index.js";
 import { compileCapability, type CapabilityDescriptor } from "../descriptor.js";
 import { InvocationIdentityConflict, InvocationRejected } from "../index.js";
@@ -18,22 +18,41 @@ import { identity, integer, json, object, text } from "./values.js";
 
 export type LocalEndpointBinding = {
   readonly endpoint: ProviderEndpoint;
+  /** The embedding host can authenticate and show the balance of this account. */
+  readonly hostAccount?: boolean;
+  /** The deployment changes this opaque value when the account binding changes. */
+  readonly bindingRevision?: () => string;
   /** Shared occupancy budgets used by this Endpoint, such as its account and model. */
   readonly claims?: readonly string[];
 };
 
-export type LocalExecutionEnvironmentOptions = {
-  readonly title: string;
-  /** Dedicated directory for this Environment, on the local filesystem. */
-  readonly dataRoot: string;
-  readonly capacities?: Readonly<Record<string, number>>;
+export type LocalExecutionCatalogUpdate = {
   /** Models this Environment publishes, whether or not an Endpoint can run them. */
   readonly catalog: readonly CapabilityDescriptor[];
   /** Endpoints in preference order: without an explicit Endpoint, a request uses the first one able to run it. */
   readonly endpoints: readonly LocalEndpointBinding[];
+  /** Official default model id per protocol, published alongside the catalog. */
+  readonly defaults?: Readonly<Partial<Record<string, string>>>;
 };
 
-type BoundEndpoint = { readonly endpoint: ProviderEndpoint; readonly claims: readonly string[] };
+export type LocalExecutionEnvironmentOptions = LocalExecutionCatalogUpdate & {
+  readonly title: string;
+  /** Dedicated directory for this Environment, on the local filesystem. */
+  readonly dataRoot: string;
+  readonly capacities?: Readonly<Record<string, number>>;
+};
+
+export type LocalExecutionEnvironmentHandle = ExecutionEnvironment & {
+  /** Atomically swap the active catalog, bindings and official defaults without disrupting in-flight invocations. */
+  updateCatalog(update: LocalExecutionCatalogUpdate): void;
+};
+
+type BoundEndpoint = {
+  readonly endpoint: ProviderEndpoint;
+  readonly claims: readonly string[];
+  readonly billing: "host" | "provider";
+  readonly bindingRevision: () => string;
+};
 type StartOptions = NonNullable<Parameters<ExecutionClient["start"]>[1]>;
 
 function availableResource(
@@ -54,10 +73,68 @@ const unknownSubmission = {
   message: "The Provider outcome is unknown. Check the Provider before submitting another Invocation.",
 };
 
-class LocalExecutionEnvironment implements ExecutionEnvironment {
+const bindingKey = (endpointId: string, capabilityId: string) => JSON.stringify([endpointId, capabilityId]);
+
+function sameClaims(first: readonly string[], second: readonly string[]): boolean {
+  return first.length === second.length && first.every(claim => second.includes(claim));
+}
+
+function readDefaults(raw: Readonly<Partial<Record<string, string>>> | undefined): Readonly<Partial<Record<string, string>>> {
+  if (raw === undefined) return Object.freeze({});
+  const normalized: Record<string, string> = {};
+  for (const [protocol, model] of Object.entries(raw)) {
+    if (model === undefined) continue;
+    normalized[text(protocol, "Default protocol")] = text(model, `Default model for ${protocol}`);
+  }
+  return Object.freeze(normalized);
+}
+
+function compileCatalogAndBindings(
+  update: LocalExecutionCatalogUpdate,
+  capacity: ReadonlyMap<string, number>,
+): {
+  readonly catalog: ReadonlyMap<string, CapabilityDescriptor>;
+  readonly bindings: readonly BoundEndpoint[];
+  readonly defaults: Readonly<Partial<Record<string, string>>>;
+} {
+  const catalog = new Map<string, CapabilityDescriptor>();
+  for (const descriptor of update.catalog) {
+    if (catalog.has(descriptor.id)) throw new Error(`Execution Catalog repeats ${descriptor.id}.`);
+    catalog.set(descriptor.id, descriptor);
+  }
+  const keys = new Set<string>();
+  const bindings = update.endpoints.map(({ endpoint, claims = [], hostAccount, bindingRevision }): BoundEndpoint => {
+    identity(endpoint.id, "Endpoint id");
+    text(endpoint.title, "Endpoint title");
+    const entry = catalog.get(endpoint.capability.id);
+    if (entry === undefined || JSON.stringify(entry) !== JSON.stringify(endpoint.capability.descriptor)) {
+      throw new Error(`Endpoint ${endpoint.id} binds ${endpoint.capability.id}, which is not this Environment's Catalog entry.`);
+    }
+    const outputs = Object.entries(endpoint.capability.outputs);
+    if (outputs.length === 0) throw new Error(`Capability ${endpoint.capability.id} needs a declared output.`);
+    for (const [name, output] of outputs) {
+      identity(name, "Output name");
+      text(output.type, "Output type");
+    }
+    const key = bindingKey(endpoint.id, endpoint.capability.id);
+    if (keys.has(key)) throw new Error(`Repeated binding for ${endpoint.id} and ${endpoint.capability.id}.`);
+    keys.add(key);
+    if (new Set(claims).size !== claims.length || claims.some(claim => !capacity.has(claim))) {
+      throw new Error(`Endpoint ${endpoint.id} has invalid capacity claims.`);
+    }
+    const version = randomUUID();
+    return { endpoint, claims: [...claims], billing: hostAccount ? "host" : "provider",
+      bindingRevision: () => bindingRevision ? version + ":" + bindingRevision() : version };
+  });
+  return { catalog, bindings, defaults: readDefaults(update.defaults) };
+}
+
+class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
   readonly projection: ExecutionEnvironment["projection"];
-  readonly #catalog: ReadonlyMap<string, CapabilityDescriptor>;
-  readonly #bindings: readonly BoundEndpoint[];
+  #catalog: ReadonlyMap<string, CapabilityDescriptor>;
+  #bindings: readonly BoundEndpoint[];
+  #defaults: Readonly<Partial<Record<string, string>>>;
+  readonly #retainedBindings = new Map<string, BoundEndpoint>();
   readonly #capacity: ReadonlyMap<string, number>;
   readonly #storage: InvocationStorage;
   readonly #unlock: () => void;
@@ -74,17 +151,62 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
 
   constructor(
     options: { readonly id: string; readonly title: string }, catalog: ReadonlyMap<string, CapabilityDescriptor>,
-    bindings: readonly BoundEndpoint[], capacity: ReadonlyMap<string, number>,
+    bindings: readonly BoundEndpoint[], defaults: Readonly<Partial<Record<string, string>>>, capacity: ReadonlyMap<string, number>,
     storage: InvocationStorage, unlock: () => void, records: readonly InvocationRecord[],
   ) {
     this.projection = Object.freeze({ id: options.id, kind: "local", title: options.title });
     this.#catalog = catalog;
     this.#bindings = bindings;
+    this.#defaults = defaults;
     this.#capacity = capacity;
     this.#storage = storage;
     this.#unlock = unlock;
     this.#records = new Map(records.map(record => [record.address.invocation, record]));
     this.#drain();
+  }
+
+  updateCatalog(update: LocalExecutionCatalogUpdate): void {
+    this.#stop.signal.throwIfAborted();
+    const next = compileCatalogAndBindings(update, this.#capacity);
+    for (const record of this.#records.values()) {
+      if (terminal(record) || record.phase === "received") continue;
+      const key = bindingKey(record.endpoint, record.capability);
+      const nextBinding = next.bindings.find(({ endpoint }) =>
+        endpoint.id === record.endpoint && endpoint.capability.id === record.capability);
+      if (nextBinding === undefined || !sameClaims(nextBinding.claims, record.claims)) {
+        const current = this.#retainedBindings.get(key)
+          ?? this.#bindings.find(({ endpoint }) => endpoint.id === record.endpoint && endpoint.capability.id === record.capability);
+        if (current !== undefined) this.#retainedBindings.set(key, current);
+      } else {
+        this.#retainedBindings.delete(key);
+      }
+    }
+    this.#catalog = next.catalog;
+    this.#bindings = next.bindings;
+    this.#defaults = next.defaults;
+    this.#pruneRetainedBindings();
+  }
+
+  #findActiveBinding(endpointId: string, capabilityId: string): BoundEndpoint {
+    const key = bindingKey(endpointId, capabilityId);
+    const retained = this.#retainedBindings.get(key);
+    if (retained !== undefined) return retained;
+    const current = this.#bindings.find(({ endpoint }) => endpoint.id === endpointId && endpoint.capability.id === capabilityId);
+    if (current === undefined) throw new Error(`Endpoint ${endpointId} for ${capabilityId} is unavailable.`);
+    return current;
+  }
+
+  #pruneRetainedBindings(): void {
+    if (this.#retainedBindings.size === 0) return;
+    const activeKeys = new Set<string>();
+    for (const record of this.#records.values()) {
+      if (!terminal(record) && record.phase !== "received") {
+        activeKeys.add(bindingKey(record.endpoint, record.capability));
+      }
+    }
+    for (const key of this.#retainedBindings.keys()) {
+      if (!activeKeys.has(key)) this.#retainedBindings.delete(key);
+    }
   }
 
   connect(): ExecutionClientLease {
@@ -100,6 +222,10 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
           check();
           return await this.#capabilities(options?.signal === undefined ? signal : AbortSignal.any([signal, options.signal]));
         },
+        defaults: async () => {
+          check();
+          return { ...this.#defaults };
+        },
         quote: async (request, options) => {
           check();
           return await this.#track(this.#quote(request, options?.inputs ?? {}, options?.signal === undefined
@@ -111,6 +237,8 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
             ? signal : AbortSignal.any([signal, options.signal]) }));
         },
         get: async address => { check(); const record = this.#get(address); return record && observe(record); },
+        observe: (address, options) => this.#observe(address, options?.signal === undefined
+          ? signal : AbortSignal.any([signal, options.signal])),
         wait: (address, options) => this.#wait(address, options?.signal === undefined
           ? signal : AbortSignal.any([signal, options.signal])),
         cancel: async address => { check(); return await this.#track(this.#cancel(address)); },
@@ -157,11 +285,14 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
   }
 
   async #capabilities(signal: AbortSignal): Promise<readonly ExecutionCapabilityProjection[]> {
-    return await Promise.all([...this.#catalog.values()].map(async descriptor => ({
-      descriptor: structuredClone(descriptor),
-      endpoints: await Promise.all(this.#bindings.filter(({ endpoint }) => endpoint.capability.id === descriptor.id)
-        .map(async ({ endpoint }) => ({ id: endpoint.id, title: endpoint.title, support: await this.#support(endpoint, signal) }))),
-    })));
+    return await Promise.all([...this.#catalog.values()].map(async descriptor => {
+      const endpoints = await Promise.all(this.#bindings.filter(({ endpoint }) => endpoint.capability.id === descriptor.id)
+        .map(async ({ endpoint, billing, bindingRevision }) => ({
+          id: endpoint.id, title: endpoint.title, billing, binding: bindingRevision(), support: await this.#support(endpoint, signal),
+        })));
+      const preferred = endpoints.find(item => item.support.status !== "unavailable");
+      return { descriptor: structuredClone(descriptor), endpoints, ...(preferred ? { defaultEndpoint: preferred.id } : {}) };
+    }));
   }
 
   #get(address: InvocationAddress): InvocationRecord | undefined {
@@ -187,7 +318,7 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
   }
 
   private async prepareInvocation(request: InvocationRequest, inputs: QuoteInputs, purpose: "quote" | "start", signal: AbortSignal) {
-    object(request, "Invocation request", ["capability", "input", "endpoint"]);
+    object(request, "Invocation request", ["capability", "input", "endpoint", "expectedBinding"]);
     const capability = text(request.capability, "Capability id");
     const descriptor = this.#catalog.get(capability);
     if (descriptor === undefined) throw new Error(`Capability ${capability} is not in the ${this.projection.title} Catalog.`);
@@ -198,19 +329,26 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
     if (eligible.length === 0) {
       throw new Error(`No Endpoint runs ${descriptor.title}${endpointId === undefined ? "" : ` at ${endpointId}`} in ${this.projection.title}.`);
     }
+    const bound = request.expectedBinding === undefined ? eligible
+      : eligible.filter(entry => entry.bindingRevision() === request.expectedBinding);
+    if (!bound.length) throw new Error("The execution account or binding changed. Refresh the quote.");
     const reasons: string[] = [];
-    for (const { endpoint, claims } of eligible) {
+    for (const { endpoint, claims, billing, bindingRevision } of bound) {
+      const binding = bindingRevision();
       const support = await this.#support(endpoint, signal);
       if (support.status === "unavailable") {
         reasons.push(`${endpoint.title}: ${support.reason}`);
         continue;
+      }
+      if (purpose === "start" && support.status === "unknown" && support.action === "sign-in") {
+        throw new Error(support.reason);
       }
       const runnable = support.status === "available" && support.restrictions.length > 0
         ? compileCapability(descriptor, support.restrictions) : endpoint.capability;
       const input = json(runnable.readRequest(json(request.input, "Invocation input")), "Invocation input");
       runnable.checkInputs(input, inputs);
       endpoint.check?.(input, inputs);
-      return { endpoint, claims, capability, input };
+      return { endpoint, claims, capability, input, billing, binding, bindingRevision, support };
     }
     throw new Error(`${descriptor.title} cannot run now. ${reasons.join(" ")}`);
   }
@@ -229,10 +367,28 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
       return [name, { mediaType, ...(size === undefined ? {} : { size }),
         ...(durationSeconds === undefined ? {} : { durationSeconds }) }];
     }));
-    const { endpoint, capability, input } = await this.prepareInvocation(request, inputs, "quote", signal);
-    const result = await endpoint.quote?.(input, inputs, signal)
-      ?? { kind: "unavailable" as const, reason: "This Endpoint does not publish a quote." };
-    return { ...result, environment: this.projection.id, capability, endpoint: endpoint.id };
+    const { endpoint, capability, input, billing, binding, bindingRevision, support } =
+      await this.prepareInvocation(request, inputs, "quote", signal);
+    const result = support.status === "unknown" && support.action === "sign-in"
+      ? { kind: "unavailable" as const, reason: support.reason, action: support.action }
+      : await endpoint.quote?.(input, inputs, signal)
+        ?? { kind: "unavailable" as const, reason: "This Endpoint does not publish a quote." };
+    if (binding !== bindingRevision()) throw new Error("The execution account or binding changed. Refresh the quote.");
+    const target = { environment: this.projection.id, capability, endpoint: endpoint.id, billing, binding };
+    if ((result.kind === "rates" && !result.rates.length) || (result.kind === "estimate" && !result.cost.length)
+      || (result.kind === "external" && billing === "host")) {
+      return { ...target, kind: "unavailable", reason: "This Endpoint did not provide a usable quote." };
+    }
+    if (result.kind === "unavailable" && endpoint.reference) {
+      let reference: ReferencePrice | undefined;
+      try {
+        reference = await endpoint.reference(input, inputs, signal);
+      } catch {
+        signal.throwIfAborted();
+      }
+      if (reference) return { ...result, ...target, reference };
+    }
+    return { ...result, ...target };
   }
 
   async #start(request: InvocationRequest, options: StartOptions): Promise<InvocationAddress> {
@@ -264,6 +420,9 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
       endpoint.capability.checkInputs(input, staged);
       endpoint.check?.(input, staged);
       signal.throwIfAborted();
+      if (prepared.binding !== prepared.bindingRevision()) {
+        throw new InvocationRejected("The execution account or binding changed. Refresh the quote.");
+      }
       const now = new Date().toISOString();
       const record: InvocationRecord = {
         format: "hypit.invocation", address, capability, endpoint: endpoint.id, phase: "queued",
@@ -279,11 +438,17 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
     }
   }
 
-  async #wait(address: InvocationAddress, signal: AbortSignal): Promise<ReturnType<typeof observe>> {
+  async *#observe(address: InvocationAddress, signal: AbortSignal): AsyncGenerator<ReturnType<typeof observe>> {
+    let last: InvocationRecord | undefined;
     while (true) {
       signal.throwIfAborted();
       const record = this.#required(address);
-      if (terminal(record)) return observe(record);
+      if (record !== last) {
+        last = record;
+        yield observe(record);
+        if (terminal(record)) return;
+        continue;
+      }
       const fault = this.#faults.get(record.address.invocation);
       if (fault !== undefined) throw fault;
       await new Promise<void>((resolve, reject) => {
@@ -301,6 +466,12 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
         signal.addEventListener("abort", abort, { once: true });
       });
     }
+  }
+
+  async #wait(address: InvocationAddress, signal: AbortSignal): Promise<ReturnType<typeof observe>> {
+    let final: ReturnType<typeof observe> | undefined;
+    for await (const observation of this.#observe(address, signal)) final = observation;
+    return final!;
   }
 
   #notify(id: string): void {
@@ -424,8 +595,7 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
         continue;
       }
 
-      const binding = this.#bindings.find(({ endpoint }) =>
-        endpoint.id === record.endpoint && endpoint.capability.id === record.capability)!;
+      const binding = this.#findActiveBinding(record.endpoint, record.capability);
       const { endpoint } = binding;
       if (record.phase === "queued") {
         const submitting = await this.#update(id, current => current.phase === "queued"
@@ -482,7 +652,10 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
       } else await this.#receive(record, endpoint, writer =>
         endpoint.collect({ ...this.#context(record), receipt: structuredClone(record.receipt!), ...writer }));
     }
-    if (terminal(this.#records.get(id)!)) await this.#storage.clearWork(id);
+    if (terminal(this.#records.get(id)!)) {
+      await this.#storage.clearWork(id);
+      this.#pruneRetainedBindings();
+    }
   }
 
   async #direct(record: InvocationRecord, endpoint: ProviderDirectEndpoint, recovering: boolean): Promise<void> {
@@ -562,38 +735,12 @@ class LocalExecutionEnvironment implements ExecutionEnvironment {
   }
 }
 
-export async function openLocalExecutionEnvironment(options: LocalExecutionEnvironmentOptions): Promise<ExecutionEnvironment> {
+export async function openLocalExecutionEnvironment(options: LocalExecutionEnvironmentOptions): Promise<LocalExecutionEnvironmentHandle> {
   text(options.title, "Execution Environment title");
   const root = resolve(text(options.dataRoot, "Execution Environment data root"));
   const capacity = new Map(Object.entries(options.capacities ?? {}).map(([name, limit]) =>
     [identity(name, "Capacity name"), integer(limit, `Capacity ${name}`, 1)]));
-  const catalog = new Map<string, CapabilityDescriptor>();
-  for (const descriptor of options.catalog) {
-    if (catalog.has(descriptor.id)) throw new Error(`Execution Catalog repeats ${descriptor.id}.`);
-    catalog.set(descriptor.id, descriptor);
-  }
-  const keys = new Set<string>();
-  const bindings = options.endpoints.map(({ endpoint, claims = [] }) => {
-    identity(endpoint.id, "Endpoint id");
-    text(endpoint.title, "Endpoint title");
-    const entry = catalog.get(endpoint.capability.id);
-    if (entry === undefined || JSON.stringify(entry) !== JSON.stringify(endpoint.capability.descriptor)) {
-      throw new Error(`Endpoint ${endpoint.id} binds ${endpoint.capability.id}, which is not this Environment's Catalog entry.`);
-    }
-    const outputs = Object.entries(endpoint.capability.outputs);
-    if (outputs.length === 0) throw new Error(`Capability ${endpoint.capability.id} needs a declared output.`);
-    for (const [name, output] of outputs) {
-      identity(name, "Output name");
-      text(output.type, "Output type");
-    }
-    const key = JSON.stringify([endpoint.id, endpoint.capability.id]);
-    if (keys.has(key)) throw new Error(`Repeated binding for ${endpoint.id} and ${endpoint.capability.id}.`);
-    keys.add(key);
-    if (new Set(claims).size !== claims.length || claims.some(claim => !capacity.has(claim))) {
-      throw new Error(`Endpoint ${endpoint.id} has invalid capacity claims.`);
-    }
-    return { endpoint, claims: [...claims] };
-  });
+  const { catalog, bindings, defaults } = compileCatalogAndBindings(options, capacity);
   const unlock = await lockEnvironment(root);
   try {
     const id = await openEnvironmentIdentity(root);
@@ -602,12 +749,11 @@ export async function openLocalExecutionEnvironment(options: LocalExecutionEnvir
     for (const record of records) {
       if (terminal(record) || record.phase === "received") continue;
       const binding = bindings.find(({ endpoint }) => endpoint.id === record.endpoint && endpoint.capability.id === record.capability);
-      if (binding === undefined || binding.claims.length !== record.claims.length
-        || record.claims.some(claim => !binding.claims.includes(claim))) {
+      if (binding === undefined || !sameClaims(binding.claims, record.claims)) {
         throw new Error(`Invocation ${record.address.invocation} requires Endpoint ${record.endpoint} for ${record.capability} with its recorded capacity claims.`);
       }
     }
     records.sort((first, second) => first.createdAt.localeCompare(second.createdAt));
-    return new LocalExecutionEnvironment({ id, title: options.title }, catalog, bindings, capacity, storage, unlock, records);
+    return new LocalExecutionEnvironment({ id, title: options.title }, catalog, bindings, defaults, capacity, storage, unlock, records);
   } catch (error) { unlock(); throw error; }
 }

@@ -1,7 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { MotionConfig } from "motion/react";
 import { Studio } from "./Studio.js";
-import { configureStudioApi } from "./api.js";
+import { createNleSessionClient, NleClientContext } from "./api.js";
 import { syncActiveLocale, useLocale } from "../shared/i18n.js";
 import { ensureNleLocaleLoaded } from "./i18n.js";
 import "./base.css";
@@ -18,8 +18,18 @@ export type NleWorkspaceProps = {
   readonly mode: "timeline" | "comments";
   /** Callback when keyboard shortcuts inside NLE request switching mode (e.g. Escape from comments). */
   readonly onModeChange?: (mode: "timeline" | "comments") => void;
+  /** Callback when the attached Product Session expires or closes on the Host so the shell can re-attach. */
+  readonly connection?: number;
+  readonly onSessionExpired?: () => void;
   /** Active resolved BCP-47 locale synchronized from the Studio I18nProvider. */
   readonly locale?: string;
+  /** Project identifier owned by the active Unified Studio workspace. */
+  readonly projectId: string;
+  /** Whether the connected ApplicationHost exposes local filesystem capabilities. */
+  readonly localFilesystem?: boolean;
+  /** Host-owned background segment prerender setting synchronized via ApplicationHost settings. */
+  readonly prerenderEnabled?: boolean;
+  readonly onSetPrerender?: (enabled: boolean) => void;
   /** Whether this keep-alive workspace pane is currently active/visible. */
   readonly active?: boolean;
 };
@@ -29,16 +39,25 @@ export function NleWorkspace({
   surfaceId,
   mode,
   onModeChange,
+  onSessionExpired,
+  connection = 0,
   locale: localeProp,
+  projectId,
+  localFilesystem = false,
+  prerenderEnabled = true,
+  onSetPrerender,
   active = true,
 }: NleWorkspaceProps) {
   const contextLocale = useLocale();
   const locale = localeProp ?? contextLocale;
-  // Configure before child effects connect to SSE or fetch open projections.
-  configureStudioApi({
-    apiBase,
-    ...(surfaceId === undefined ? {} : { surfaceId }),
-  });
+  const client = useMemo(
+    () => createNleSessionClient({
+      projectId,
+      apiBase,
+      ...(surfaceId === undefined ? {} : { surfaceId }),
+    }),
+    [projectId, apiBase, surfaceId],
+  );
 
   useEffect(() => {
     if (locale !== undefined) {
@@ -48,16 +67,24 @@ export function NleWorkspace({
   }, [locale]);
 
   return (
-    <div className="nle-workspace-host" data-locale={locale}>
-      <MotionConfig reducedMotion="user">
-        <Studio
-          key={`${apiBase}:${surfaceId ?? ""}`}
-          mode={mode}
-          active={active}
-          {...(onModeChange === undefined ? {} : { onModeChange })}
-        />
-      </MotionConfig>
-    </div>
+    <NleClientContext.Provider value={client}>
+      <div className="nle-workspace-host" data-locale={locale}>
+        <MotionConfig reducedMotion="user">
+          <Studio
+            key={`${projectId}:${apiBase}:${surfaceId ?? ""}`}
+            mode={mode}
+            active={active}
+            connection={connection}
+            localFilesystem={localFilesystem}
+            prerenderEnabled={prerenderEnabled}
+            {...(onSetPrerender === undefined ? {} : { onSetPrerender })}
+            projectId={projectId}
+            {...(onModeChange === undefined ? {} : { onModeChange })}
+            {...(onSessionExpired === undefined ? {} : { onSessionExpired })}
+          />
+        </MotionConfig>
+      </div>
+    </NleClientContext.Provider>
   );
 }
 

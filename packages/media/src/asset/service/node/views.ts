@@ -1,29 +1,24 @@
-import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { MediaResource } from "../../../index.js";
-import { ProjectMediaAssetRevisionConflict, type ProjectAssetService } from "../index.js";
-import type { ProjectMediaPreviewResource, ProjectMediaViewExecutor, ProjectMediaViewLease, ProjectMediaViewObservation,
-  ProjectMediaViewRequest, ProjectMediaViews } from "../views.js";
+import {
+  filmstripSamplesPerBlock,
+  isPicturePreviewRate,
+  isWaveformPreviewResolution,
+  type MediaSourcePreviewRequest,
+  type PreviewWireBlock,
+} from "../../../index.js";
+import type { ProjectAssetService } from "../index.js";
+import {
+  ProjectMediaPreviewVersionMismatchError,
+  type MediaPosterView,
+  type MediaResourcePosterRequest,
+  type ProjectMediaSourcePreviewQuery,
+  type ProjectMediaSourcePreviewResult,
+  type ProjectMediaViewExecutor,
+  type ProjectMediaViews,
+} from "../views.js";
 
-type ViewAction = {
-  readonly owner: symbol;
-  readonly request: ProjectMediaViewRequest;
-  readonly controller: AbortController;
-  readonly resources: Map<string, MediaResource>;
-  directory?: string;
-  state: ProjectMediaViewObservation;
-};
-
-const active = (action: ViewAction) => action.state.state === "queued" || action.state.state === "running";
-
-/** A shared project Action queue, with result resources scoped to each caller lease. */
+/** Direct content-addressed derived Media previews owned by ProjectAssetService. */
 export class NodeProjectMediaViews implements ProjectMediaViews {
-  readonly #actions = new Map<string, ViewAction>();
-  readonly #listeners = new Map<symbol, (state: ProjectMediaViewObservation) => void>();
-  readonly #work = new Set<Promise<void>>();
-  readonly #cleanup = new Set<Promise<void>>();
+  readonly #lifetime = new AbortController();
   #closed = false;
 
   constructor(
@@ -31,131 +26,100 @@ export class NodeProjectMediaViews implements ProjectMediaViews {
     private readonly executor: ProjectMediaViewExecutor,
   ) {}
 
-  lease(publish: (state: ProjectMediaViewObservation) => void = () => {}): ProjectMediaViewLease {
+  async sourcePreview(
+    query: ProjectMediaSourcePreviewQuery,
+    callerSignal: AbortSignal,
+  ): Promise<ProjectMediaSourcePreviewResult> {
     if (this.#closed) throw new Error("Project Media views are closed.");
-    const owner = Symbol();
-    this.#listeners.set(owner, publish);
-    const owned = (handle: string) => {
-      const action = this.#actions.get(handle);
-      return action?.owner === owner ? action : undefined;
-    };
-    return {
-      start: async request => {
-        const catalog = await this.media.observe();
-        if (!this.#listeners.has(owner)) throw new Error("Project Media view lease is closed.");
-        if (catalog.generation !== request.expectedMediaGeneration) {
-          throw new ProjectMediaAssetRevisionConflict(request.expectedMediaGeneration, catalog.generation);
-        }
-        if (!catalog.entries.some(entry => entry.state === "available" && entry.reference.path === request.media)) {
-          throw new Error(`Project Media ${request.media} is unavailable.`);
-        }
-        return this.#start(owner, request);
-      },
-      observe: handle => structuredClone(owned(handle)?.state),
-      resource: token => owned(token.split(":", 1)[0]!)?.resources.get(token),
-      cancel: handle => {
-        const action = owned(handle);
-        if (action === undefined) return;
-        if (active(action)) {
-          action.controller.abort();
-          if (action.state.state === "queued") this.#set(action, { ...action.state, state: "cancelled" });
-        }
-        return structuredClone(action.state);
-      },
-      close: () => {
-        this.#listeners.delete(owner);
-        for (const action of this.#actions.values()) if (action.owner === owner) this.#retire(action);
-      },
-    };
-  }
-
-  #start(owner: symbol, request: ProjectMediaViewRequest): ProjectMediaViewObservation {
-    if ([...this.#actions.values()].filter(active).length >= 12) throw new Error("Project Media view queue is full.");
-    const complete = [...this.#actions.values()].filter(action => action.owner === owner && !active(action));
-    for (const action of complete.slice(0, Math.max(0, complete.length - 23))) this.#retire(action);
-    const handle = randomUUID();
-    const state = { handle, kind: request.kind, state: "queued", progress: 0 } as const;
-    const action = { owner, request: structuredClone(request), controller: new AbortController(), resources: new Map(), state };
-    this.#actions.set(handle, action);
-    this.#set(action, state);
-    this.#pump();
-    return structuredClone(state);
-  }
-
-  #set(action: ViewAction, state: ProjectMediaViewObservation): void {
-    action.state = state;
-    if (!this.#actions.has(state.handle)) return;
-    try { this.#listeners.get(action.owner)?.(structuredClone(state)); } catch { /* A caller cannot veto work. */ }
-  }
-
-  #discard(action: ViewAction): void {
-    if (action.directory === undefined) return;
-    const cleanup = rm(action.directory, { recursive: true, force: true });
-    this.#cleanup.add(cleanup);
-    void cleanup.finally(() => this.#cleanup.delete(cleanup)).catch(() => undefined);
-    action.resources.clear();
-  }
-
-  #retire(action: ViewAction): void {
-    this.#actions.delete(action.state.handle);
-    action.controller.abort();
-    this.#discard(action);
-  }
-
-  #pump(): void {
-    while (!this.#closed && this.#work.size < 2) {
-      const action = [...this.#actions.values()].find(entry => entry.state.state === "queued");
-      if (action === undefined) return;
-      const work = this.#run(action).finally(() => { this.#work.delete(work); this.#pump(); });
-      this.#work.add(work);
-      this.#set(action, { ...action.state, state: "running" });
+    if (!Number.isSafeInteger(query.block) || query.block < 0) {
+      throw new Error("Media preview block index must be a non-negative safe integer.");
     }
-  }
+    const signal = AbortSignal.any([this.#lifetime.signal, callerSignal]);
+    signal.throwIfAborted();
 
-  async #run(action: ViewAction): Promise<void> {
-    const { handle, kind } = action.state;
-    const { request, controller: { signal } } = action;
-    const write = async (token: string, bytes: Uint8Array, mediaType: string) => {
-      signal.throwIfAborted();
-      action.directory ??= await mkdtemp(join(tmpdir(), "hypit-media-view-"));
-      const address = join(action.directory, `${action.resources.size}`);
-      await writeFile(address, bytes, { signal });
-      action.resources.set(token, { address, mediaType, size: bytes.byteLength });
-      return token;
-    };
-    try {
-      const resolved = await this.media.resolveMedia({ path: request.media });
-      signal.throwIfAborted();
-      if (request.kind === "media.source-preview") {
-        const source = await this.executor.sourcePreview(resolved, request, signal);
-        const blocks: ProjectMediaPreviewResource[] = [];
-        for (const { bytes, ...block } of source) {
-          const resource = bytes === undefined ? undefined : await write(`${handle}:${blocks.length}`, bytes,
-            request.preset === "filmstrip" ? "image/png" : "application/json");
-          blocks.push({ ...block, ...(resource === undefined ? {} : { resource }) });
-        }
-        signal.throwIfAborted();
-        this.#set(action, { handle, kind, state: "complete", progress: 1, result: { blocks } });
-      } else {
-        const view = await this.executor.render(resolved, request, signal);
-        const resource = await write(handle, view.bytes, view.mediaType);
-        signal.throwIfAborted();
-        this.#set(action, { handle, kind, state: "complete", progress: 1, result: { resource,
-          mediaType: view.mediaType, ...(view.atlas === undefined ? {} : { atlas: view.atlas }) } });
+    const catalog = await this.media.observe();
+    signal.throwIfAborted();
+    const entry = catalog.entries.find(
+      candidate => candidate.state === "available" && candidate.reference.path === query.media,
+    );
+    if (entry === undefined || entry.state !== "available" || entry.family === undefined) {
+      throw new Error(`Project Media ${query.media} is unavailable.`);
+    }
+
+    const currentVersion = query.preset === "filmstrip" ? entry.picture?.version : entry.audioVersion;
+    if (query.version !== undefined && currentVersion !== undefined && currentVersion !== query.version) {
+      throw new ProjectMediaPreviewVersionMismatchError(
+        `Project Media ${query.media} changed before preview sampling.`,
+      );
+    }
+
+    let request: MediaSourcePreviewRequest;
+    if (query.preset === "filmstrip") {
+      if (!isPicturePreviewRate(query.samplesPerSecond)) {
+        throw new Error("Filmstrip preview requires a supported sampling density.");
       }
-    } catch (error) {
-      this.#discard(action);
-      this.#set(action, signal.aborted ? { handle, kind, state: "cancelled", progress: 0 }
-        : { handle, kind, state: "failed", progress: 0, diagnostic: error instanceof Error ? error.message : String(error) });
+      const position = {
+        ticks: String(BigInt(query.block) * BigInt(filmstripSamplesPerBlock)),
+        timeBase: { numerator: 1, denominator: query.samplesPerSecond },
+      };
+      request = {
+        kind: "media.source-preview",
+        preset: "filmstrip",
+        positions: [position],
+        samplesPerSecond: query.samplesPerSecond,
+      };
+    } else {
+      if (!isWaveformPreviewResolution(query.samplesPerPeak)) {
+        throw new Error("Waveform preview requires a valid PCM resolution.");
+      }
+      if (query.audioStream !== undefined && (!Number.isSafeInteger(query.audioStream) || query.audioStream < 0)) {
+        throw new Error("Waveform preview audio stream index must be a non-negative integer.");
+      }
+      request = {
+        kind: "media.source-preview",
+        preset: "waveform",
+        samplesPerPeak: query.samplesPerPeak,
+        blocks: [query.block],
+        ...(query.audioStream === undefined ? {} : { audioStream: query.audioStream }),
+      };
     }
+
+    const resolved = await this.media.resolveMedia({ path: query.media });
+    signal.throwIfAborted();
+    const rawBlocks = await this.executor.sourcePreview(resolved, request, signal);
+    signal.throwIfAborted();
+
+    const mediaType = query.preset === "filmstrip" ? "image/png" : "application/json";
+    const blocks: PreviewWireBlock[] = rawBlocks.map(({ bytes, ...meta }) => ({
+      ...meta,
+      ...(bytes === undefined ? {} : { mediaType, bytes }),
+    }));
+    const immutable = query.version !== undefined && currentVersion === query.version;
+    return { blocks, immutable };
+  }
+
+  async readPoster(media: string, callerSignal: AbortSignal): Promise<MediaPosterView> {
+    if (this.#closed) throw new Error("Project Media views are closed.");
+    if (this.executor.poster === undefined) throw new Error("Project Media poster views are unavailable.");
+    const signal = AbortSignal.any([this.#lifetime.signal, callerSignal]);
+    signal.throwIfAborted();
+    const resolved = await this.media.resolveMedia({ path: media });
+    signal.throwIfAborted();
+    return await this.executor.poster(resolved, signal);
+  }
+
+  async readResourcePoster(request: MediaResourcePosterRequest, callerSignal: AbortSignal): Promise<MediaPosterView> {
+    if (this.#closed) throw new Error("Project Media views are closed.");
+    if (this.executor.resourcePoster === undefined) throw new Error("Resource poster views are unavailable.");
+    const signal = AbortSignal.any([this.#lifetime.signal, callerSignal]);
+    signal.throwIfAborted();
+    return await this.executor.resourcePoster(request, signal);
   }
 
   async close(): Promise<void> {
+    if (this.#closed) return;
     this.#closed = true;
-    this.#listeners.clear();
-    for (const action of this.#actions.values()) this.#retire(action);
+    this.#lifetime.abort();
     await this.executor.close();
-    await Promise.allSettled(this.#work);
-    await Promise.allSettled(this.#cleanup);
   }
 }

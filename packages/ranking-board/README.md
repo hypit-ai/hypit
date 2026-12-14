@@ -1,10 +1,7 @@
-# @hypit/ranking-board
+# `@hypit/ranking-board`
 
-Official standalone Hypit component package providing an S–D tier ranking board (`tier-board`) with:
+Reference standalone official Global Library component package (`tier-board`: S–D tier ranking board exercising variable-length `p.list`, per-row `p.asset` media binding, conditional `p.variant` animations, `NleComponentScene`, and staged arc-reveal motion).
 
-- Variable-length `entries` list (`disclosures` add/remove/reorder)
-- Per-entry still picture media binding (`mediaSlot`)
-- Per-entry conditional entrance (`ready` / `cut` / `pop` / `stage`) and exit (`none` / `cut` / `fade`) exact-time animations
-- Configurable board layout (`heightRatio`, `cornerRadius`) and showcase fly-in geometry (`position`, `size`, `arcHeight`, `holdRatio`)
-
-This package is distributed as a standalone Global Library package (preserving `src/` for COW Eject into `<project>/components/`).
+- **Distribution**: distributed via the Global Library outside the bundled core baseline and copied directly into `<project>/components/library/` as editable source on adoption.
+- **Exports**: `./hypit`.
+- **Authority**: `design/authoring.md`, `design/package-architecture.md`, and `src/` modules.

@@ -1,8 +1,16 @@
-import { resolveLocalizedLabel, type LocalizedLabel } from "@hypit/project";
+import { resolveLocalizedLabel, type LocalizedLabel, type SupportedLocale } from "@hypit/project";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import { assertIdentity } from "../implementation.js";
+import { assertNleParameterGroups } from "../managed-parameters.js";
+import type { NleCanvas, NleParameterGroup, NlePictureFit } from "../types.js";
 import {
   assertNlePath,
+  computeCompiledNleNumberBounds,
+  computeCompiledNleSpatialBounds,
   formatNlePathString,
+  isNleKeyframeAnimatedTrack,
+  isNlePointProjection3dTrack,
+  isNleValueChannelRefTrack,
   nleAnimatedTrackType,
   normalizeNlePath,
   parseNlePathString,
@@ -10,10 +18,15 @@ import {
   type NleAnimatedPath,
   type NleAnimatedTrack,
   type NleAnimatedValue,
+  type NleAnimatedValueType,
+  type NleAnimatedVec2,
   type NleAnimationMap,
 } from "../animated.js";
 import type {
-  NleComponentMediaInput,
+  DescribeNleParameters,
+  NleParameterField,
+  NleParameterFields,
+  NlePictureInputPortDescription,
   NleInspectorAssetKind,
   NleInspectorButtonIcon,
   NleInspectorCollectionDraft,
@@ -104,10 +117,21 @@ export type SdkAssetField = {
   readonly label: LocalizedLabel;
   readonly default: string;
   readonly kinds?: readonly NleInspectorAssetKind[];
-  readonly mediaSlot?: boolean;
+};
+
+export type SdkPictureField = {
+  readonly kind: "picture";
+  readonly label: LocalizedLabel;
   readonly required?: boolean;
-  readonly picture?: "any" | "constant" | "signal";
-  readonly audio?: true;
+  readonly defaultFit?: NlePictureFit;
+  readonly space?: "frame" | "source";
+};
+
+export type SdkPicturePortInfo = {
+  readonly bound: boolean;
+  readonly defaultFit: NlePictureFit;
+  readonly space: "frame" | "source";
+  readonly sourceSize?: NleCanvas;
 };
 
 export type SdkVec2Field = {
@@ -143,10 +167,51 @@ export type SdkLeafField =
   | SdkVec2Field
   | SdkPathField;
 
+export type SdkSharedGroupOption =
+  | true
+  | {
+      readonly id?: string;
+      readonly label?: LocalizedLabel;
+    };
+
+export type SdkNamedSharedGroup<S extends SdkSchemaShape = SdkSchemaShape> = {
+  readonly id: string;
+  readonly label?: LocalizedLabel;
+  readonly keys: readonly Extract<keyof S, string>[];
+};
+
+export type SdkSpecShared<S extends SdkSchemaShape = SdkSchemaShape> =
+  | true
+  | {
+      readonly id?: string;
+      readonly label?: LocalizedLabel;
+      readonly keys?: readonly Extract<keyof S, string>[];
+    }
+  | readonly SdkNamedSharedGroup<S>[];
+
+export type ResolvedSdkSharedGroups = {
+  readonly parameterGroups: readonly NleParameterGroup[];
+  readonly topLevel: readonly { readonly group: NleParameterGroup; readonly label: LocalizedLabel }[];
+  readonly byGroupKey: ReadonlyMap<string, { readonly group: NleParameterGroup; readonly label: LocalizedLabel }>;
+};
+
+const sdkDefaultSharedLabel: Readonly<Record<SupportedLocale, string>> = {
+  en: "Preset",
+  "zh-CN": "预设",
+  "zh-TW": "預設",
+  ja: "プリセット",
+  ko: "프리셋",
+  es: "Preajuste",
+  fr: "Préréglage",
+  de: "Voreinstellung",
+  pt: "Predefinição",
+};
+
 export type SdkGroupField<Fields extends SdkSchemaShape = SdkSchemaShape> = {
   readonly kind: "group";
   readonly label: LocalizedLabel;
   readonly collapsed?: true;
+  readonly shared?: SdkSharedGroupOption;
   readonly fields: Fields;
 };
 
@@ -178,6 +243,7 @@ export type SdkVariantField<
 
 export type SdkField =
   | SdkLeafField
+  | SdkPictureField
   | SdkGroupField
   | SdkListField
   | SdkVariantField;
@@ -217,7 +283,11 @@ type InferListItemRecord<R extends Record<string, SdkListItemField>> = {
 };
 
 export type InferSchema<S extends SdkSchemaShape> = {
-  readonly [K in keyof S]: InferFieldValue<S[K]>;
+  readonly [K in keyof S as S[K] extends SdkPictureField ? never : K]: InferFieldValue<S[K]>;
+};
+
+export type InferPicturePorts<S extends SdkSchemaShape> = {
+  readonly [K in keyof S as S[K] extends SdkPictureField ? K : never]: SdkPicturePortInfo;
 };
 
 /** Declarative parameter schema builders for `@hypit/sdk`. */
@@ -301,20 +371,26 @@ export const p = {
     readonly label: LocalizedLabel;
     readonly default?: string;
     readonly kinds?: readonly NleInspectorAssetKind[];
-    readonly mediaSlot?: boolean;
-    readonly required?: boolean;
-    readonly picture?: "any" | "constant" | "signal";
-    readonly audio?: true;
   }): SdkAssetField {
     return {
       kind: "asset",
       label: options.label,
       default: options.default ?? "",
       ...(options.kinds === undefined ? {} : { kinds: options.kinds }),
-      ...(options.mediaSlot === undefined ? {} : { mediaSlot: options.mediaSlot }),
+    };
+  },
+  picture(options: {
+    readonly label: LocalizedLabel;
+    readonly required?: boolean;
+    readonly defaultFit?: NlePictureFit;
+    readonly space?: "frame" | "source";
+  }): SdkPictureField {
+    return {
+      kind: "picture",
+      label: options.label,
       ...(options.required === undefined ? {} : { required: options.required }),
-      ...(options.picture === undefined ? {} : { picture: options.picture }),
-      ...(options.audio === undefined ? {} : { audio: options.audio }),
+      ...(options.defaultFit === undefined ? {} : { defaultFit: options.defaultFit }),
+      ...(options.space === undefined ? {} : { space: options.space }),
     };
   },
   vec2(options: {
@@ -355,12 +431,14 @@ export const p = {
   group<Fields extends SdkSchemaShape>(options: {
     readonly label: LocalizedLabel;
     readonly collapsed?: true;
+    readonly shared?: SdkSharedGroupOption;
     readonly fields: Fields;
   }): SdkGroupField<Fields> {
     return {
       kind: "group",
       label: options.label,
       ...(options.collapsed === undefined ? {} : { collapsed: options.collapsed }),
+      ...(options.shared === undefined ? {} : { shared: options.shared }),
       fields: options.fields,
     };
   },
@@ -522,6 +600,7 @@ export function readSchemaValues<S extends SdkSchemaShape>(
   const source = raw ?? {};
   const result: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(schema)) {
+    if (field.kind === "picture") continue;
     const value = source[key];
     if (field.kind === "group") {
       const nested = value !== null && typeof value === "object" && !Array.isArray(value)
@@ -557,7 +636,7 @@ function resolveSchemaAnimatableField(
   if (segments.length === 0) return undefined;
   const [head, ...rest] = segments;
   const field = schema[head!];
-  if (field === undefined) return undefined;
+  if (field === undefined || field.kind === "picture") return undefined;
   if (field.kind === "group") {
     const nested = values[head!];
     return resolveSchemaAnimatableField(
@@ -613,6 +692,199 @@ function resolveLeafTarget(field: SdkLeafField, rest: readonly string[]): Resolv
   return undefined;
 }
 
+/** Describe the same value domain used by the SDK reader, independently of custom Inspector controls. */
+function parameterFields(shape: SdkSchemaShape): NleParameterFields {
+  function describe(field: SdkField): NleParameterField {
+    switch (field.kind) {
+      case "group": return { kind: field.kind, fields: parameterFields(field.fields) };
+      case "list": return { kind: field.kind, minItems: Math.max(1, field.minItems ?? 1), item: parameterFields(field.item) };
+      case "variant": return {
+        kind: field.kind, default: field.default,
+        options: Object.fromEntries(Object.entries(field.options).map(([key, branch]) => [key, parameterFields(branch.fields ?? {})])),
+      };
+      case "select": return {
+        kind: field.kind, default: field.default, options: field.options.map(option => option.value),
+        ...(field.animatable ? { animatable: true } : {}),
+      };
+      case "number":
+      case "vec2": return {
+        kind: field.kind, default: defaultLeafValue(field),
+        ...(field.min === undefined ? {} : { min: field.min }),
+        ...(field.max === undefined ? {} : { max: field.max }),
+        ...(field.step === undefined ? {} : { step: field.step }),
+        ...(field.unit === undefined ? {} : { unit: field.unit }),
+        ...(field.animatable ? { animatable: true } : {}),
+      };
+      case "time": return { kind: field.kind, default: field.default,
+        ...(field.positive ? { positive: true } : {}), ...(field.unit ? { unit: field.unit } : {}) };
+      case "asset": return { kind: field.kind, ...(field.kinds ? { kinds: field.kinds } : {}) };
+      case "picture": return {
+        kind: field.kind,
+        ...(field.required === undefined ? {} : { required: field.required }),
+        ...(field.defaultFit === undefined ? {} : { defaultFit: field.defaultFit }),
+        ...(field.space === undefined ? {} : { space: field.space }),
+      };
+      default: return { kind: field.kind, default: defaultLeafValue(field),
+        ...("animatable" in field && field.animatable ? { animatable: true } : {}) };
+    }
+  }
+  return Object.fromEntries(Object.entries(shape).map(([key, field]) => [key, describe(field)]));
+}
+
+export type SdkDeclaredPictureInput = NlePictureInputPortDescription & {
+  readonly label: LocalizedLabel;
+};
+
+/** Validate and extract top-level `p.picture()` ports from an SDK schema. */
+export function extractSchemaPictureInputs(
+  schema: SdkSchemaShape,
+  label: string,
+  options?: { readonly forbiddenPorts?: readonly string[] },
+): readonly SdkDeclaredPictureInput[] {
+  const forbidden = new Set(["signal", ...(options?.forbiddenPorts ?? [])]);
+  const ports: SdkDeclaredPictureInput[] = [];
+  const visit = (shape: SdkSchemaShape, depth: number) => {
+    for (const [key, field] of Object.entries(shape)) {
+      if (field.kind === "picture") {
+        if (depth > 0) {
+          throw new Error(`${label} picture input "${key}" must be a top-level prop.`);
+        }
+        assertIdentity(key, `${label} picture input name`);
+        if (forbidden.has(key)) {
+          throw new Error(`${label} cannot declare reserved picture input "${key}".`);
+        }
+        ports.push({
+          name: key,
+          label: field.label,
+          ...(field.required === undefined ? {} : { required: field.required }),
+          ...(field.defaultFit === undefined ? {} : { defaultFit: field.defaultFit }),
+          ...(field.space === undefined ? {} : { space: field.space }),
+        });
+      } else if (field.kind === "group") {
+        visit(field.fields, depth + 1);
+      }
+    }
+  };
+  visit(schema, 0);
+  return ports;
+}
+
+export function schemaParameterDescription(schema: SdkSchemaShape): DescribeNleParameters {
+  const declaredPictureInputs: readonly NlePictureInputPortDescription[] = Object.entries(schema)
+    .filter((entry): entry is [string, SdkPictureField] => entry[1].kind === "picture")
+    .map(([name, field]) => ({
+      name,
+      ...(field.required === undefined ? {} : { required: field.required }),
+      ...(field.defaultFit === undefined ? {} : { defaultFit: field.defaultFit }),
+      ...(field.space === undefined ? {} : { space: field.space }),
+    }));
+  return parameters => {
+    const values = readSchemaValues(schema, parameters);
+    return {
+      fields: parameterFields(schema),
+      values,
+      assetSlots: resolvedAssetSlots(schema, values),
+      ...(declaredPictureInputs.length === 0 ? {} : { pictureInputs: declaredPictureInputs }),
+    };
+  };
+}
+
+/** Extract declared animatable parameter paths and value types from an SDK schema. */
+export function extractSchemaAnimatablePaths(
+  schema: SdkSchemaShape,
+): readonly { readonly path: string; readonly type: NleAnimatedValueType }[] {
+  const result: { readonly path: string; readonly type: NleAnimatedValueType }[] = [];
+  const seen = new Set<string>();
+  const add = (path: string, type: NleAnimatedValueType) => {
+    if (seen.has(path)) return;
+    seen.add(path);
+    result.push({ path, type });
+  };
+  const visitLeaf = (field: SdkLeafField, prefix: readonly string[]) => {
+    if (!("animatable" in field) || field.animatable !== true) return;
+    const path = prefix.join(".");
+    switch (field.kind) {
+      case "number": add(path, "number"); break;
+      case "boolean": add(path, "boolean"); break;
+      case "select": add(path, "string"); break;
+      case "color": add(path, "color"); break;
+      case "vec2": add(path, "vec2"); break;
+      case "path": add(path, "path"); break;
+    }
+  };
+  const visitVariant = (field: SdkVariantField, prefix: readonly string[]) => {
+    for (const branch of Object.values(field.options)) {
+      if (branch.fields === undefined) continue;
+      for (const [subKey, subField] of Object.entries(branch.fields)) {
+        visitLeaf(subField, [...prefix, subKey]);
+      }
+    }
+  };
+  const visitShape = (shape: SdkSchemaShape, prefix: readonly string[]) => {
+    for (const [key, field] of Object.entries(shape)) {
+      if (field.kind === "picture") continue;
+      if (field.kind === "group") {
+        visitShape(field.fields, [...prefix, key]);
+      } else if (field.kind === "variant") {
+        visitVariant(field, [...prefix, key]);
+      } else if (field.kind === "list") {
+        for (const [itemKey, itemField] of Object.entries(field.item)) {
+          if (itemField.kind === "variant") visitVariant(itemField, [...prefix, key, "<id>", itemKey]);
+          else visitLeaf(itemField, [...prefix, key, "<id>", itemKey]);
+        }
+      } else {
+        visitLeaf(field, [...prefix, key]);
+      }
+    }
+  };
+  visitShape(schema, []);
+  return result;
+}
+
+/** Expand list ids and resolve only the active variant using the same field lookup as animation validation. */
+export function schemaAnimationAuthoring(schema: SdkSchemaShape, label: string): import("../surface/index.js").NleAnimationAuthoring {
+  const paths = extractSchemaAnimatablePaths(schema);
+  return {
+    properties(parameters) {
+      const values = readSchemaValues(schema, parameters);
+      const result: import("../surface/index.js").NleAnimationProperty[] = [];
+      for (const entry of paths) {
+        const segments = entry.path.split(".");
+        const placeholder = segments.indexOf("<id>");
+        let pathsForInstance = [entry.path];
+        if (placeholder !== -1) {
+          let rows: unknown = values;
+          for (const part of segments.slice(0, placeholder)) rows = (rows as Record<string, unknown> | undefined)?.[part];
+          pathsForInstance = Array.isArray(rows)
+            ? rows.map(row => [...segments.slice(0, placeholder), row.id, ...segments.slice(placeholder + 1)].join("."))
+            : [];
+        }
+        for (const path of pathsForInstance) {
+          const target = resolveSchemaAnimatableField(schema, values, path.split("."));
+          if (!target || !target.field.animatable) continue;
+          const field = target.field;
+          const range = field.kind === "number" || field.kind === "vec2" ? field : undefined;
+          const bounds = {
+            ...(range?.min === undefined ? {} : { min: range.min }),
+            ...(range?.max === undefined ? {} : { max: range.max }),
+          };
+          result.push({
+            path, type: field.kind === "select" ? "string" : field.kind, ...bounds,
+            ...(field.kind === "select" ? { options: field.options.map(option => option.value) } : {}),
+          });
+          if (field.kind === "vec2") {
+            for (const index of [0, 1]) result.push({ path: path + "." + index, type: "number", ...bounds });
+          }
+        }
+      }
+      return result;
+    },
+    validate(parameters, animations) {
+      validateSchemaAnimations(schema, readSchemaValues(schema, parameters), animations, label);
+    },
+  };
+}
+
 /** Validate authored or pre-compiled SVML `<animate>` tracks against a package's declared SDK schema (Stage 2 validation). */
 export function validateSchemaAnimations<S extends SdkSchemaShape>(
   schema: S,
@@ -631,36 +903,101 @@ export function validateSchemaAnimations<S extends SdkSchemaShape>(
     if (field.animatable !== true) {
       throw new Error(`${label} parameter "${path}" is not declared animatable.`);
     }
-    const isCompiled = track.keyframes.length > 0 && "v" in track.keyframes[0]!;
+    const isCompiled = "keyframes" in track && (
+      ("project3d" in track && (track as CompiledNleAnimatedTrack).project3d !== undefined)
+      || (track.keyframes.length > 0 && "v" in track.keyframes[0]!)
+    );
+    if (!isCompiled && isNleValueChannelRefTrack(track)) {
+      const explicitType = track.component !== undefined ? "number" : track.type;
+      if (explicitType !== undefined) {
+        if ((field.kind === "number" || (field.kind === "vec2" && component !== undefined)) && explicitType !== "number") {
+          throw new Error(`${label} animation "${path}" requires type="number".`);
+        }
+        if (field.kind === "vec2" && component === undefined && explicitType !== "vec2") {
+          throw new Error(`${label} animation "${path}" requires type="vec2".`);
+        }
+        if (field.kind === "color" && explicitType !== "color") {
+          throw new Error(`${label} animation "${path}" requires type="color".`);
+        }
+        if (field.kind === "boolean" && explicitType !== "boolean") {
+          throw new Error(`${label} animation "${path}" requires type="boolean".`);
+        }
+        if (field.kind === "select" && explicitType !== "string") {
+          throw new Error(`${label} animation "${path}" requires type="string".`);
+        }
+        if (field.kind === "path" && explicitType !== "path") {
+          throw new Error(`${label} animation "${path}" requires type="path".`);
+        }
+      }
+      continue;
+    }
+    if (!isCompiled && isNlePointProjection3dTrack(track)) {
+      const projType = track.component !== undefined ? "number" : "vec2";
+      if ((field.kind === "number" || (field.kind === "vec2" && component !== undefined)) && projType !== "number") {
+        throw new Error(`${label} animation "${path}" requires type="number".`);
+      }
+      if (field.kind === "vec2" && component === undefined && projType !== "vec2") {
+        throw new Error(`${label} animation "${path}" requires type="vec2".`);
+      }
+      if (field.kind !== "number" && field.kind !== "vec2") {
+        throw new Error(`${label} animation "${path}" cannot use 3D point projection on a ${field.kind} parameter.`);
+      }
+      continue;
+    }
     const trackType = isCompiled
       ? (track as CompiledNleAnimatedTrack).type
       : nleAnimatedTrackType(track as NleAnimatedTrack);
-    const values: readonly NleAnimatedValue[] = isCompiled
-      ? (track as CompiledNleAnimatedTrack).keyframes.map(kf => kf.v)
-      : (track as NleAnimatedTrack).keyframes.map(kf => kf.value);
     if (field.kind === "number" || (field.kind === "vec2" && component !== undefined)) {
       if (trackType !== "number") {
         throw new Error(`${label} animation "${path}" requires type="number".`);
       }
-      for (const value of values as readonly number[]) {
-        if (field.min !== undefined && value < field.min) {
-          throw new Error(`${label} animation "${path}" value ${value} is below minimum ${field.min}.`);
+      if (isCompiled) {
+        const compiledTrack = track as CompiledNleAnimatedTrack<number>;
+        if (compiledTrack.project3d === undefined && (field.min !== undefined || field.max !== undefined)) {
+          const bounds = computeCompiledNleNumberBounds(compiledTrack);
+          if (field.min !== undefined && bounds.min < field.min - 1e-9) {
+            throw new Error(`${label} animation "${path}" value ${bounds.min} is below minimum ${field.min}.`);
+          }
+          if (field.max !== undefined && bounds.max > field.max + 1e-9) {
+            throw new Error(`${label} animation "${path}" value ${bounds.max} exceeds maximum ${field.max}.`);
+          }
         }
-        if (field.max !== undefined && value > field.max) {
-          throw new Error(`${label} animation "${path}" value ${value} exceeds maximum ${field.max}.`);
+      } else if (isNleKeyframeAnimatedTrack(track)) {
+        for (const value of track.keyframes.map(kf => kf.value) as readonly number[]) {
+          if (field.min !== undefined && value < field.min) {
+            throw new Error(`${label} animation "${path}" value ${value} is below minimum ${field.min}.`);
+          }
+          if (field.max !== undefined && value > field.max) {
+            throw new Error(`${label} animation "${path}" value ${value} exceeds maximum ${field.max}.`);
+          }
         }
       }
     } else if (field.kind === "vec2") {
       if (trackType !== "vec2") {
         throw new Error(`${label} animation "${path}" requires type="vec2".`);
       }
-      for (const vec of values as readonly (readonly [number, number])[]) {
-        for (const coord of vec) {
-          if (field.min !== undefined && coord < field.min) {
-            throw new Error(`${label} animation "${path}" coordinate ${coord} is below minimum ${field.min}.`);
+      if (isCompiled) {
+        const compiledTrack = track as CompiledNleAnimatedTrack<NleAnimatedVec2>;
+        if (compiledTrack.project3d === undefined && (field.min !== undefined || field.max !== undefined)) {
+          const ranges = computeCompiledNleSpatialBounds(compiledTrack);
+          for (const range of ranges) {
+            if (field.min !== undefined && range.min < field.min - 1e-9) {
+              throw new Error(`${label} animation "${path}" coordinate ${range.min} is below minimum ${field.min}.`);
+            }
+            if (field.max !== undefined && range.max > field.max + 1e-9) {
+              throw new Error(`${label} animation "${path}" coordinate ${range.max} exceeds maximum ${field.max}.`);
+            }
           }
-          if (field.max !== undefined && coord > field.max) {
-            throw new Error(`${label} animation "${path}" coordinate ${coord} exceeds maximum ${field.max}.`);
+        }
+      } else if (isNleKeyframeAnimatedTrack(track)) {
+        for (const vec of track.keyframes.map(kf => kf.value) as readonly (readonly [number, number])[]) {
+          for (const coord of vec) {
+            if (field.min !== undefined && coord < field.min) {
+              throw new Error(`${label} animation "${path}" coordinate ${coord} is below minimum ${field.min}.`);
+            }
+            if (field.max !== undefined && coord > field.max) {
+              throw new Error(`${label} animation "${path}" coordinate ${coord} exceeds maximum ${field.max}.`);
+            }
           }
         }
       }
@@ -676,7 +1013,12 @@ export function validateSchemaAnimations<S extends SdkSchemaShape>(
       if (trackType !== "string") {
         throw new Error(`${label} animation "${path}" requires type="string".`);
       }
-      for (const value of values as readonly string[]) {
+      const values: readonly string[] = isCompiled
+        ? (track as CompiledNleAnimatedTrack<string>).keyframes.map(kf => kf.v)
+        : isNleKeyframeAnimatedTrack(track)
+          ? (track.keyframes.map(kf => kf.value) as readonly string[])
+          : [];
+      for (const value of values) {
         if (!field.options.some(option => option.value === value)) {
           throw new Error(`${label} animation "${path}" has unsupported option "${value}".`);
         }
@@ -720,7 +1062,7 @@ function projectLeafField(
   path: readonly string[],
   resolveLabel: SdkLabelResolver,
   listRow?: { readonly rowId: string; readonly fieldKey: string; readonly branchField?: string },
-  mediaSlotId?: string,
+  assetSlotId?: string,
 ): {
   readonly fields: readonly NleInspectorFieldDraft[];
   readonly pair?: { readonly label: string; readonly fields: readonly [string, string]; readonly prefixes: readonly [string, string] };
@@ -821,18 +1163,10 @@ function projectLeafField(
         }],
       };
     case "asset":
-      if (field.mediaSlot === true) {
-        return {
-          fields: [{
-            id, label: fieldLabel, control: "media-input", value: "",
-            mediaSlot: mediaSlotId ?? path.join("."),
-          }],
-        };
-      }
       return {
         fields: [{
           id, label: fieldLabel, control: "asset-input", value: "",
-          assetSlot: mediaSlotId ?? path.join("."),
+          assetSlot: assetSlotId ?? path.join("."),
           ...(field.kinds === undefined ? {} : { assetKinds: field.kinds }),
         }],
       };
@@ -884,24 +1218,137 @@ function projectLeafField(
   }
 }
 
+export function resolveSchemaParameterGroups<S extends SdkSchemaShape>(
+  schema: S,
+  shared: SdkSpecShared<S> | undefined,
+  label: string,
+): ResolvedSdkSharedGroups {
+  const assertNoNestedShared = (shape: SdkSchemaShape, depth: number): void => {
+    for (const [key, field] of Object.entries(shape)) {
+      if (field.kind === "group") {
+        if (depth > 0 && field.shared !== undefined) {
+          throw new Error(`${label} shared p.group("${key}") must be a top-level prop.`);
+        }
+        assertNoNestedShared(field.fields, depth + 1);
+      }
+    }
+  };
+  assertNoNestedShared(schema, 0);
+
+  const allGroups: NleParameterGroup[] = [];
+  const topLevel: { readonly group: NleParameterGroup; readonly label: LocalizedLabel }[] = [];
+  const byGroupKey = new Map<string, { readonly group: NleParameterGroup; readonly label: LocalizedLabel }>();
+
+  for (const [propKey, field] of Object.entries(schema)) {
+    if (field.kind !== "group" || field.shared === undefined) continue;
+    const option = field.shared;
+    const id = typeof option === "object" && option.id !== undefined ? option.id : propKey;
+    const groupLabel = typeof option === "object" && option.label !== undefined ? option.label : sdkDefaultSharedLabel;
+    const group: NleParameterGroup = { id, keys: [propKey] };
+    byGroupKey.set(propKey, { group, label: groupLabel });
+    allGroups.push(group);
+  }
+
+  if (shared !== undefined) {
+    const specs: readonly { readonly id: string; readonly label: LocalizedLabel; readonly keys?: readonly string[] }[] =
+      shared === true
+        ? [{ id: "preset", label: sdkDefaultSharedLabel }]
+        : Array.isArray(shared)
+          ? (shared as readonly SdkNamedSharedGroup<S>[]).map(item => ({
+              id: item.id,
+              label: item.label ?? sdkDefaultSharedLabel,
+              keys: item.keys,
+            }))
+          : [{
+              id: (shared as { readonly id?: string }).id ?? "preset",
+              label: (shared as { readonly label?: LocalizedLabel }).label ?? sdkDefaultSharedLabel,
+              ...((shared as { readonly keys?: readonly string[] }).keys === undefined
+                ? {} : { keys: (shared as { readonly keys: readonly string[] }).keys }),
+            }];
+
+    for (const spec of specs) {
+      let keys: readonly string[];
+      if (spec.keys === undefined) {
+        keys = Object.entries(schema)
+          .filter(([propKey, field]) => field.kind !== "asset" && field.kind !== "picture" && !byGroupKey.has(propKey))
+          .map(([propKey]) => propKey);
+        if (keys.length === 0) {
+          throw new Error(`${label} shared parameter group "${spec.id}" requires at least one non-asset prop.`);
+        }
+      } else {
+        for (const key of spec.keys) {
+          const field = schema[key];
+          if (field === undefined) {
+            throw new Error(`${label} shared parameter group "${spec.id}" references unknown prop "${key}".`);
+          }
+          if (field.kind === "asset" || field.kind === "picture") {
+            throw new Error(`${label} shared parameter group "${spec.id}" cannot include ${field.kind} prop "${key}".`);
+          }
+        }
+        keys = [...spec.keys];
+      }
+      const group: NleParameterGroup = { id: spec.id, keys };
+      topLevel.push({ group, label: spec.label });
+      allGroups.push(group);
+    }
+  }
+
+  if (allGroups.length > 0) {
+    assertNleParameterGroups(allGroups, label);
+  }
+  return { parameterGroups: allGroups, topLevel, byGroupKey };
+}
+
 export function projectSchemaForm<S extends SdkSchemaShape>(
   schema: S,
   raw: Readonly<Record<string, unknown>>,
   resolveLabel: SdkLabelResolver = (label) => resolveLocalizedLabel(label, undefined),
+  shared?: ResolvedSdkSharedGroups,
 ): NleInspectorFormDraft | undefined {
+  const resolvedShared = shared ?? resolveSchemaParameterGroups(schema, undefined, "SDK schema");
   const values = readSchemaValues(schema, raw) as Record<string, unknown>;
   const fields: NleInspectorFieldDraft[] = [];
   const pairs: { readonly label: string; readonly fields: readonly [string, string]; readonly prefixes: readonly [string, string] }[] = [];
   const groups: { readonly id: string; readonly label: string; readonly fields: readonly string[]; readonly collapsed?: true }[] = [];
   const collections: NleInspectorCollectionDraft[] = [];
 
+  for (const entry of resolvedShared.topLevel) {
+    fields.push({
+      id: `_source.${entry.group.id}`,
+      label: resolveLabel(entry.label),
+      control: "managed-parameter",
+      value: "",
+      parameterGroup: entry.group,
+    });
+  }
+
   const visit = (shape: SdkSchemaShape, data: Record<string, unknown>, prefix: readonly string[]) => {
     for (const [key, field] of Object.entries(shape)) {
+      if (field.kind === "picture") {
+        fields.push({
+          id: key,
+          label: resolveLabel(field.label),
+          control: "picture-input",
+          picturePort: key,
+          value: "",
+        });
+        continue;
+      }
       const path = [...prefix, key];
       const fieldId = path.join(".");
       const value = data[key];
       if (field.kind === "group") {
         const before = fields.length;
+        const groupShared = prefix.length === 0 ? resolvedShared.byGroupKey.get(key) : undefined;
+        if (groupShared !== undefined) {
+          fields.push({
+            id: `${fieldId}._source`,
+            label: resolveLabel(groupShared.label),
+            control: "managed-parameter",
+            value: "",
+            parameterGroup: groupShared.group,
+          });
+        }
         visit(field.fields, (value ?? {}) as Record<string, unknown>, path);
         const groupFieldIds = fields.slice(before).map(entry => entry.id);
         if (groupFieldIds.length > 0) {
@@ -1073,6 +1520,9 @@ export function applySchemaOperation<S extends SdkSchemaShape>(
   const next = structuredClone(readSchemaValues(schema, raw)) as Record<string, unknown>;
   const field = locateField(schema, op.path);
   if (field === undefined) throw new Error(`Unknown SDK parameter path ${op.path.join(".")}.`);
+  if (field.kind === "picture") {
+    throw new Error(`Cannot edit picture input "${op.path.join(".")}" through parameter operations.`);
+  }
 
   switch (op.kind) {
     case "set":
@@ -1215,40 +1665,32 @@ export function applySchemaOperation<S extends SdkSchemaShape>(
   }
 }
 
-export function extractSchemaMediaInputs<S extends SdkSchemaShape>(
+export function extractSchemaAssetSlots<S extends SdkSchemaShape>(
   schema: S,
   raw: Readonly<Record<string, unknown>>,
-): readonly NleComponentMediaInput[] {
-  const values = readSchemaValues(schema, raw) as Record<string, unknown>;
-  const inputs: NleComponentMediaInput[] = [];
+): readonly string[] {
+  return resolvedAssetSlots(schema, readSchemaValues(schema, raw));
+}
 
-  const toMediaInput = (slot: string, field: SdkAssetField): NleComponentMediaInput => ({
-    slot,
-    label: resolveLocalizedLabel(field.label, undefined),
-    required: field.required ?? false,
-    ...(field.picture === undefined && field.audio === undefined
-      ? { picture: "any" as const }
-      : {
-          ...(field.picture === undefined ? {} : { picture: field.picture }),
-          ...(field.audio === true ? { audio: true as const } : {}),
-        }),
-  });
+function resolvedAssetSlots(schema: SdkSchemaShape, values: Record<string, unknown>): readonly string[] {
+  const slots: string[] = [];
 
   const visit = (shape: SdkSchemaShape, data: Record<string, unknown>, prefix: readonly string[]) => {
     for (const [key, field] of Object.entries(shape)) {
+      if (field.kind === "picture") continue;
       const path = [...prefix, key];
       const value = data[key];
       if (field.kind === "group") {
         visit(field.fields, (value ?? {}) as Record<string, unknown>, path);
-      } else if (field.kind === "asset" && field.mediaSlot === true) {
-        inputs.push(toMediaInput(path.join("."), field));
+      } else if (field.kind === "asset") {
+        slots.push(path.join("."));
       } else if (field.kind === "variant") {
         const record = (value ?? {}) as Record<string, unknown>;
         const branch = field.options[String(record.kind)];
         if (branch?.fields !== undefined) {
           for (const [branchKey, branchField] of Object.entries(branch.fields)) {
-            if (branchField.kind === "asset" && branchField.mediaSlot === true) {
-              inputs.push(toMediaInput([...path, branchKey].join("."), branchField));
+            if (branchField.kind === "asset") {
+              slots.push([...path, branchKey].join("."));
             }
           }
         }
@@ -1257,15 +1699,15 @@ export function extractSchemaMediaInputs<S extends SdkSchemaShape>(
         for (const row of rows) {
           const rowId = String(row.id);
           for (const [itemKey, itemField] of Object.entries(field.item)) {
-            if (itemField.kind === "asset" && itemField.mediaSlot === true) {
-              inputs.push(toMediaInput(`${path.join(".")}.${rowId}.${itemKey}`, itemField));
+            if (itemField.kind === "asset") {
+              slots.push(`${path.join(".")}.${rowId}.${itemKey}`);
             } else if (itemField.kind === "variant") {
               const record = (row[itemKey] ?? {}) as Record<string, unknown>;
               const branch = itemField.options[String(record.kind)];
               if (branch?.fields !== undefined) {
                 for (const [branchKey, branchField] of Object.entries(branch.fields)) {
-                  if (branchField.kind === "asset" && branchField.mediaSlot === true) {
-                    inputs.push(toMediaInput(`${path.join(".")}.${rowId}.${itemKey}.${branchKey}`, branchField));
+                  if (branchField.kind === "asset") {
+                    slots.push(`${path.join(".")}.${rowId}.${itemKey}.${branchKey}`);
                   }
                 }
               }
@@ -1277,5 +1719,5 @@ export function extractSchemaMediaInputs<S extends SdkSchemaShape>(
   };
 
   visit(schema, values, []);
-  return inputs;
+  return slots;
 }

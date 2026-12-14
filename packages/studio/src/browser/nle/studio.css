@@ -8,6 +8,7 @@
 .studio-canvas { position: absolute; inset: 0; overflow: hidden; background: #000000; }
 .studio-programme-preview { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; opacity: 0; pointer-events: none; }
 .studio-programme-preview[data-active="true"] { opacity: 1; }
+.studio-programme-preview-canvas { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .studio-canvas-layer { position: absolute; overflow: hidden; padding: 0; border: 0; border-radius: 0; background: transparent; }
 .studio-canvas-layer > img, .studio-canvas-layer > video { width: 100%; height: 100%; pointer-events: none; }
 .studio-preview-device-overlay {
@@ -15,12 +16,9 @@
   padding: 16px; text-align: center; background: rgb(10 10 12 / 72%); backdrop-filter: blur(4px); color: #f3f3f5;
   font-size: var(--font-size-caption);
 }
-.studio-preview-device-overlay > p { margin: 0; max-width: 340px; line-height: 1.5; }
+.studio-preview-device-overlay > p { margin: 0; max-width: 520px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.studio-preview-error-frame { font-variant-numeric: tabular-nums; font-family: var(--font-mono, monospace); font-size: 11px; opacity: 0.78; }
 .studio-preview-device-overlay[data-state="recovering"] { pointer-events: none; }
-.nle-caption-entry { display: grid; width: 100%; grid-template-columns: auto 1fr; gap: 4px 10px; text-align: left; padding: 6px; border-radius: 4px; }
-.nle-caption-entry time { font-variant-numeric: tabular-nums; color: var(--muted); }
-.nle-caption-entry-content { white-space: pre-wrap; overflow-wrap: anywhere; }
-.nle-caption-list .selected .nle-caption-entry, .nle-caption-entry:hover { background: var(--nle-field); }
 .studio-composition-back { display: flex; align-items: center; padding-inline: 4px; }
 .studio-composition-back .icon-button { width: 24px; height: 24px; }
 
@@ -37,8 +35,6 @@
 .nle-waveform-playhead { position: absolute; inset-block: 0; width: 1px; background: var(--pink); pointer-events: none; }
 .nle-waveform-seek { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .nle-monitor-waveform:has(.nle-waveform-seek:focus-visible) { outline: 1px solid var(--control-focus); outline-offset: 4px; }
-.nle-clip-placement { position: fixed; pointer-events: none; box-shadow: var(--shadow); border-radius: 4px; }
-.nle-clip-placement[data-blocked] { opacity: .6; }
 .nle-file-drop-hint {
   position: absolute; z-index: 8; max-width: 164px; padding: 5px 8px; border-radius: 5px;
   background: var(--surface); box-shadow: var(--shadow); color: var(--text);
@@ -74,20 +70,20 @@
 .nle-editor-canvas-fields { display: flex; flex-direction: column; gap: 10px; }
 .nle-editor-dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .nle-export-dialog {
-  --nle-property-label-size: 68px;
+  --nle-property-label-size: 76px;
   --nle-short-field-size: 92px;
   --nle-field-icon-slot: 20px;
   --nle-field-pair-gap: 8px;
   display: flex;
   flex-direction: column;
   width: min(440px, calc(100vw - 32px));
-  height: min(330px, calc(100vh - 32px));
+  max-height: calc(100vh - 32px);
   padding: 22px 24px;
   box-sizing: border-box;
   overflow: hidden;
 }
 .nle-export-dialog h2 {
-  margin: 0 0 18px;
+  margin: 0 0 14px;
   font-size: 17px;
   line-height: 22px;
 }
@@ -96,11 +92,63 @@
   min-height: 0;
   gap: 14px;
 }
+.nle-export-modality {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--nle-field);
+  flex: none;
+}
+.nle-export-modality > button {
+  height: 26px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--font-size-caption);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background .14s var(--ease-soft), color .14s var(--ease-soft);
+}
+.nle-export-modality > button:hover:not(:disabled):not([aria-pressed="true"]) {
+  color: var(--text);
+}
+.nle-export-modality > button[aria-pressed="true"] {
+  background: var(--nle-control-active-bg);
+  color: var(--nle-control-active-ink);
+}
+.nle-export-modality > button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 .nle-export-fields {
   display: flex;
-  flex: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   flex-direction: column;
   gap: 10px;
+}
+.nle-export-bus-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 4px 0;
+  min-width: 0;
+}
+.nle-export-bus-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-caption);
+  color: var(--text);
+  user-select: none;
+}
+.nle-export-bus-item > span {
+  cursor: pointer;
 }
 .nle-export-resolution {
   display: flex;
@@ -138,8 +186,8 @@
   flex: none;
   width: 100%;
   margin: 0;
-  height: 44px;
-  padding: 0 12px;
+  min-height: 44px;
+  padding: 8px 12px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--nle-field);
@@ -227,8 +275,15 @@
 .nle-export-dialog .nle-export-footer { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 8px; margin-top: auto; }
 .nle-export-footer-actions { display: flex; align-items: center; gap: 8px; }
 .nle-export-progress { display: grid; gap: 6px; }
-.nle-export-progress-label { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
-.nle-export-progress-label > span { font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; color: var(--muted); }
+.nle-export-progress-label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.nle-export-progress-stage { display: inline-flex; align-items: center; gap: 6px; }
+.nle-export-progress-label > span:not(.nle-export-progress-stage) { font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; color: var(--muted); }
+.nle-export-complete-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.nle-export-stems-result { list-style: none; margin: 0; padding: 6px 0 0; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 5px; max-height: 140px; overflow-y: auto; }
+.nle-export-stem-row { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--font-size-caption); }
+.nle-export-stem-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.nle-export-stem-size { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.nle-export-stem-download { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 22px; min-height: 22px; padding: 0 8px; font-size: 11px; text-decoration: none; }
 .nle-export-progress > progress { appearance: none; width: 100%; height: 4px; border: 0; border-radius: 2px; overflow: hidden; background: var(--border); }
 .nle-export-progress > progress::-webkit-progress-bar { background: var(--border); }
 .nle-export-progress > progress::-webkit-progress-value { background: var(--nle-control-active-bg); }

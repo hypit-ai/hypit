@@ -1,6 +1,5 @@
 export type ResolvedStudioTheme = "light" | "dark";
 
-const storageKey = "hypit:theme";
 const themeWeight = "--studio-theme-weight";
 
 let themeAnimation: Animation | undefined;
@@ -14,16 +13,6 @@ function resumeControlTransitions(root: HTMLElement): void {
       root.removeAttribute("data-theme-switching");
     });
   });
-}
-
-export function readCachedResolvedTheme(): ResolvedStudioTheme {
-  try {
-    const saved = localStorage.getItem(storageKey);
-    if (saved === "light" || saved === "dark") return saved;
-  } catch { /* ignore storage errors */ }
-  return typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
 }
 
 /**
@@ -40,10 +29,6 @@ export function applyStudioTheme(
 ): void {
   const root = document.documentElement;
   const current = root.dataset.theme;
-  try {
-    localStorage.setItem(storageKey, value);
-  } catch { /* ignore storage errors */ }
-
   if (current === value && themeAnimation === undefined) return;
 
   const reduced = typeof matchMedia === "function"

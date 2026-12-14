@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { blurPointerEditFocus, trackPointerGesture } from "./pointer-gesture.js";
+import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
 
 type DragPreview = { place(top: number): void; remove(): void };
 
@@ -40,7 +41,7 @@ export function useVerticalListDrag<T extends HTMLElement>({ enabled, order, row
     let clientY = startY;
     let destination = from;
     let dragging = false;
-    let animation = 0;
+    let stopAutoScroll = () => {};
     let preview: DragPreview | undefined;
 
     const locate = () => {
@@ -59,15 +60,6 @@ export function useVerticalListDrag<T extends HTMLElement>({ enabled, order, row
         entry.style.setProperty("--nle-order-offset", `${shift}px`);
       }
     };
-    const scroll = () => {
-      const rect = viewport.getBoundingClientRect();
-      const distance = clientY < rect.top + 22 ? clientY - rect.top - 22
-        : clientY > rect.bottom - 22 ? clientY - rect.bottom + 22 : 0;
-      if (clientX >= rect.left && clientX <= rect.right && distance !== 0) {
-        viewport.scrollTop += Math.sign(distance) * Math.min(10, Math.abs(distance) / 3);
-      }
-      animation = requestAnimationFrame(scroll);
-    };
     const move = (next: PointerEvent) => {
       clientX = next.clientX;
       clientY = next.clientY;
@@ -76,12 +68,21 @@ export function useVerticalListDrag<T extends HTMLElement>({ enabled, order, row
         preview = previewRow?.(row);
         stack.setAttribute("data-reordering", "");
         row.setAttribute("data-dragged", "");
-        animation = requestAnimationFrame(scroll);
+        stopAutoScroll = startEdgeAutoScroll({
+          viewport: () => viewport,
+          pointer: () => ({ x: clientX, y: clientY }),
+          active: () => {
+            const rect = viewport.getBoundingClientRect();
+            return clientX >= rect.left && clientX <= rect.right;
+          },
+          horizontal: false,
+          vertical: { zonePx: 36, maxSpeedPxPerSec: 600 },
+        });
       }
       locate();
     };
     const cleanup = () => {
-      cancelAnimationFrame(animation);
+      stopAutoScroll();
       viewport.removeEventListener("scroll", locate);
       preview?.remove();
       stack.removeAttribute("data-reordering");

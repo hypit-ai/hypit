@@ -1,3 +1,4 @@
+import type { NleParameterSchema } from "@hypit/nle/surface";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { LocalHostClient } from "./client.js";
@@ -5,9 +6,24 @@ import { CliUsageError, type CliResult } from "./io.js";
 import { projectRoot } from "./nle.js";
 
 type ComponentOptions = {
+  readonly compact?: boolean;
   readonly project?: string;
-  readonly role?: string;
+  readonly kind?: string;
   readonly scope?: string;
+};
+
+type ComponentAssetSlot = {
+  readonly slot: string;
+  readonly kinds?: readonly string[];
+  readonly label?: string;
+};
+
+type ComponentAnimatablePath = {
+  readonly path: string;
+  readonly type: string;
+  readonly min?: number;
+  readonly max?: number;
+  readonly requiresAsset?: { readonly slot: string; readonly kind: string };
 };
 
 type ComponentOffering = {
@@ -16,15 +32,21 @@ type ComponentOffering = {
   readonly symbol: string;
   readonly key: string;
   readonly kind: string;
-  readonly role: string;
+  readonly timeline?: "card" | "text" | "stamp";
   readonly scope: "local" | "official";
   readonly title: string;
   readonly medium?: "picture" | "audio";
-  readonly scopes?: readonly ("item" | "bus")[];
+  readonly scopes?: readonly ("item" | "adjust" | "track" | "bus")[];
   readonly temporal?: boolean;
   readonly parameters: Readonly<Record<string, unknown>>;
   readonly duration?: unknown;
+  readonly assetSlots?: readonly ComponentAssetSlot[];
+  readonly animatablePaths?: readonly ComponentAnimatablePath[];
+  readonly parameterSchema?: NleParameterSchema;
   readonly inspector?: unknown;
+  readonly inspectorError?: string;
+  readonly usesError?: string;
+  readonly uses?: readonly { readonly kind: string; readonly timeline?: string; readonly medium?: string; readonly scopes?: readonly string[] }[];
 };
 
 type ComponentLocalRecord = {
@@ -60,9 +82,13 @@ async function resolveProjectId(host: LocalHostClient, projectOption: string | u
 }
 
 function formatOfferingSummary(offering: ComponentOffering): string {
-  const presetSuffix = offering.id !== offering.symbol ? `  [preset:${offering.id}]` : "";
-  const mediumSuffix = offering.medium === "audio" && offering.role !== "audio" ? "/audio" : "";
-  return `${offering.key.padEnd(36)} ${offering.scope.padEnd(8)} ${(offering.role + mediumSuffix).padEnd(20)} ${offering.title}${presetSuffix}`;
+  const presetSuffix = offering.id !== offering.symbol ? `  [symbol ${offering.symbol}]` : "";
+  const detail = offering.timeline !== undefined
+    ? `${offering.kind}/${offering.timeline}`
+    : offering.medium !== undefined
+      ? `${offering.kind}/${offering.medium}`
+      : offering.kind;
+  return `${offering.key.padEnd(36)} ${offering.scope.padEnd(8)} ${detail.padEnd(20)} ${offering.title}${presetSuffix}`;
 }
 
 export async function componentCommand(
@@ -73,7 +99,10 @@ export async function componentCommand(
   signal: AbortSignal,
 ): Promise<CliResult> {
   if (action === "inspect" && !subject) {
-    throw new CliUsageError("component inspect requires a <package#symbol> or local component slug.");
+    throw new CliUsageError("component inspect requires package#offering, package#symbol, a package name or a local component slug.");
+  }
+  if (options.kind !== undefined && options.kind !== "component" && options.kind !== "process" && options.kind !== "transition") {
+    throw new CliUsageError("component list --kind must be component, process, or transition.");
   }
   if (options.scope !== undefined && options.scope !== "all" && options.scope !== "local" && options.scope !== "official") {
     throw new CliUsageError("component list --scope must be all, local, or official.");
@@ -85,7 +114,7 @@ export async function componentCommand(
   const params = new URLSearchParams();
   if (action === "check") params.set("refresh", "1");
   if (action === "list") {
-    if (options.role) params.set("role", options.role);
+    if (options.kind) params.set("kind", options.kind);
     if (options.scope) params.set("scope", options.scope);
   }
   if (action === "inspect") {
@@ -146,22 +175,65 @@ export async function componentCommand(
   if (response.offerings.length === 0) {
     throw new CliUsageError(`Component ${subject} was not found in this project.`);
   }
+  if (response.offerings.length > 1) {
+    const choices = response.offerings.map(item => ({ id: item.id, key: item.key, title: item.title, uses: item.uses, usesError: item.usesError }));
+    return { value: { project: response.id, choices }, text: [
+      "Choose an offering using component inspect <package>#<id>.", ...choices.map(item => `${item.key}  ${item.title}`),
+    ].join("\n") };
+  }
   const primary = response.offerings[0]!;
-  const presets = response.offerings.map(item => ({ id: item.id, title: item.title, parameters: item.parameters }));
+  const catalogOfferings = response.offerings.map(item => ({
+    id: item.id,
+    symbol: item.symbol,
+    key: item.key,
+    kind: item.kind,
+    ...(item.timeline === undefined ? {} : { timeline: item.timeline }),
+    title: item.title,
+    parameters: item.parameters,
+  }));
+  const assetSlots = primary.assetSlots ?? [];
+  const animatablePaths = primary.animatablePaths ?? [];
+  const schema = primary.parameterSchema;
+  const kindDetail = primary.timeline !== undefined ? `${primary.kind} · timeline=${primary.timeline}` : primary.kind;
   const lines = [
-    `${primary.key}  (${primary.scope} · ${primary.kind} · role=${primary.role})`,
+    `${primary.key}  (${primary.scope} · ${kindDetail})`,
     `Title: ${primary.title}`,
+    ...(primary.uses ?? []).map(use => `Use ${use.kind}  ${use.timeline ?? use.medium ?? ""} ${use.scopes?.join(", ") ?? ""}`.trim()),
+    ...(primary.usesError === undefined ? [] : ["Placement unavailable. " + primary.usesError]),
+    ...(primary.inspectorError === undefined ? [] : ["Inspector unavailable. " + primary.inspectorError]),
     ...(primary.medium === undefined ? [] : [`Medium: ${primary.medium}`]),
     ...(primary.scopes === undefined ? [] : [`Scopes: ${primary.scopes.join(", ")}`]),
-    `Presets (${presets.length}): ${presets.map(p => p.id).join(", ")}`,
-    `Default parameters:\n${JSON.stringify(primary.parameters, null, 2)}`,
-    ...(primary.inspector === undefined ? [] : [`Inspector schema:\n${JSON.stringify(primary.inspector, null, 2)}`]),
+    `Catalog offerings (${catalogOfferings.length}): ${catalogOfferings.map(p => p.id).join(", ")}`,
+    ...(assetSlots.length === 0 ? [] : [
+      `Asset slots (${assetSlots.length}):`,
+      ...assetSlots.map(slot => `  ${slot.slot}${slot.kinds?.length ? ` (${slot.kinds.join("|")})` : ""}${slot.label ? `  — ${slot.label}` : ""}`),
+    ]),
+    ...(animatablePaths.length === 0 ? [] : [
+      `Animatable paths (${animatablePaths.length}):`,
+      ...animatablePaths.map(entry => `  ${entry.path}  (${entry.type})`
+        + (entry.min === undefined ? "" : ` [${entry.min}, ${entry.max}]`)
+        + (entry.requiresAsset === undefined ? "" : ` requires ${entry.requiresAsset.kind} in ${entry.requiresAsset.slot}`)),
+    ]),
+    ...(schema?.status === "unavailable" ? ["Parameter description unavailable. " + schema.diagnostic] : []),
+    ...(schema?.groups ?? []).map(group => "Shared group " + group.id + "  " + group.keys.join(", ")),
+    ...(!options.compact && schema?.status === "described" ? ["Parameter fields\n" + JSON.stringify(schema.fields, null, 2)] : []),
+    ...(options.compact ? [] : [`Default parameters:\n${JSON.stringify(primary.parameters, null, 2)}`]),
+    ...(options.compact || primary.inspector === undefined ? [] : [`Inspector schema:\n${JSON.stringify(primary.inspector, null, 2)}`]),
   ];
+  if (options.compact) {
+    const { inspector: _inspector, parameters: _parameters, parameterSchema, ...summary } = primary;
+    const offering = parameterSchema?.status === "described"
+      ? { ...summary, parameterSchema: { symbol: parameterSchema.symbol, groups: parameterSchema.groups, status: parameterSchema.status } }
+      : { ...summary, parameterSchema };
+    return { value: { project: response.id, offering }, text: lines.join("\n") };
+  }
   return {
     value: {
       project: response.id,
       offering: primary,
-      presets,
+      catalogOfferings,
+      assetSlots,
+      animatablePaths,
     },
     text: lines.join("\n"),
   };

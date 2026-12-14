@@ -1,43 +1,65 @@
-import {
-  applyNodeChanges, ReactFlow, ReactFlowProvider, SelectionMode, useNodesInitialized, ViewportPortal,
-  type NodeChange, type ReactFlowInstance, type Viewport, type XYPosition,
-} from "@xyflow/react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import {
   ArrowLeft, ArrowLeftRight, BringToFront, CircleOff, ClipboardPaste, Copy, Expand, GitBranch, Hand, History, Images, Maximize, MousePointer2, Pencil, Plus, Search, SendToBack, Trash2, Unlink, Upload, X,
 } from "lucide-react";
 import type { CanvasCommand, CanvasDocument, CanvasNode, CanvasPlacement, CanvasValue } from "@hypit/canvas";
+import {
+  activeFields,
+  audioCardSize,
+  buildCanvasBaseGeometry,
+  composeCanvasScene,
+  connect,
+  disconnect,
+  nodeMediaMissing,
+  nodeMediaSpec,
+  nodeSize,
+  nodeTitle,
+  outputsFor,
+  pasteOffset,
+  placeAround,
+  placeFrom,
+  placeLeftOf,
+  placeRightOf,
+  placeRightward,
+  resourceField,
+  supplies,
+  upstreamTrace,
+  wireId,
+  wires,
+  zoomStep,
+  type CanvasBaseCardInput,
+  type CanvasBoardCatalog as Catalog,
+  type CanvasEffect,
+  type CanvasViewport,
+  type ConnectorSide,
+  type PlacementBox as Area,
+  type Wire,
+  type WorldRect as Rect,
+  type XYPosition,
+} from "@hypit/canvas/board";
 import type { CanvasStudioObservation } from "@hypit/canvas/session/protocol";
-import { ArrivalLayer, announceArrival } from "./ArrivalLayer.js";
-import { ConnectionPreview, ConnectionPreviewContext, PendingConnection, ReferenceEdge, type ReferenceCanvasEdge } from "./CanvasEdges.js";
-import { AddNodeMenu, CanvasDots, CanvasZoom, SnapGuides, type AddNodeItem } from "./CanvasOverlays.js";
+import { CanvasCameraContext, CanvasCameraStore, viewportCommands } from "./canvas-camera.js";
+import { CanvasStage, type CanvasStageHandle } from "./CanvasStage.js";
+import { AddNodeMenu, type AddNodeItem } from "./CanvasOverlays.js";
 import { Composer, referenceCommands, type PickTarget } from "./Composer.js";
 import { useCanvasT } from "./i18n.js";
 import { mediaUsedOnCanvas } from "./libraryMedia.js";
 import { MediaPicker, type MediaChoice } from "./MediaPicker.js";
-import { NodeSidePanel } from "./NodePanel.js";
-import { ConnectorMenuContext, ObjectNode, type ObjectCanvasNode } from "./ObjectNode.js";
-import { activePhases, emptyHistory, MediaLightbox, NodeHistoryStrip, useRunEntries } from "./RunHistory.js";
-import { RemoveObjectsDialog } from "./RemoveObjectsDialog.js";
-import { ZoomControl, type ZoomCommand } from "./ZoomControl.js";
-import { ReceivingMotion, confirmConnection, rejectConnection, settleSurface } from "./connectionMotion.js";
-import type { ConnectorSide } from "./connectorGlyph.js";
+import { nodeAudioCaption, nodeSpecHint } from "./modelLayout.js";
 import { enterMotion, popupMotion } from "./motion.js";
-import { cardSize, pasteOffset, placeAround, placeFrom, placeLeftOf, placeRightOf, placeRightward, type Box as Area } from "./placement.js";
-import { cardIcon, categories, fieldLabel, mediaName, modelCategory, type Category } from "./presentation.js";
-import { cancel, commit, currentSelection, editHistory, importMedia, invoke, notify, observe, quote, refresh, report, requestedTarget, selectionIs, type Recipe } from "./session.js";
-import { resolveSnap, type SnapGuide, type SnapState } from "./snapping.js";
-import { IconButton } from "./ui.js";
-import { maxZoom, minZoom, viewportCommands, zoomAround, zoomStep, type Rect } from "./viewport.js";
+import { NodeSidePanel } from "./NodePanel.js";
 import {
-  activeFields, audioCardSize, connect, disconnect, nodeAudioCaption, nodeMediaMissing, nodeMediaSpec, nodeSize, nodeSpecHint, nodeTitle,
-  outputsFor, resourceField, supplies, wires, type Catalog, type Wire,
-} from "./wiring.js";
-import "@xyflow/react/dist/style.css";
+  cardIcon, cardIconKind, categories, fieldLabel, mediaName, modelIcon, protocolRank, protocolTag,
+  resolveNodePreview, sortModelsByProtocol, type Category,
+} from "./presentation.js";
+import { RemoveObjectsDialog } from "./RemoveObjectsDialog.js";
+import { activePhases, emptyHistory, MediaLightbox, NodeHistoryStrip, useRunEntries } from "./RunHistory.js";
+import { canInvoke, currentSelection, selectionIs, useCanvasSessionClient, type Recipe } from "./session.js";
+import { IconButton } from "./ui.js";
+import { ZoomControl, type ZoomCommand } from "./ZoomControl.js";
 import "./canvas.css";
 
-type FlowNode = ObjectCanvasNode;
 type BoardProps = {
   board: CanvasDocument;
   revision: string;
@@ -46,38 +68,30 @@ type BoardProps = {
   active?: boolean;
 };
 
-const nodeTypes = { object: ObjectNode };
-const edgeTypes = { reference: ReferenceEdge };
-const multiSelection = ["Meta", "Control", "Shift"];
+const defaultViewport: CanvasViewport = { x: 0, y: 0, zoom: 1 };
 const modelDragType = "application/x-hypit-canvas-model";
 const mediaDragType = "application/x-hypit-canvas-media";
 
-type BoardView = { viewport?: Viewport | undefined; snap?: boolean };
+type BoardView = { viewport?: CanvasViewport | undefined; snap?: boolean };
 type Anchor = { id: string; side: ConnectorSide };
 type CreationMenu = { category?: Category; x: number; y: number; at: XYPosition; connector?: Anchor; start?: XYPosition; centred?: boolean };
 type ChoiceMenu = { x: number; y: number; title: string; items: AddNodeItem[]; cancelled?: (() => void) | undefined };
-type LayoutGesture = {
-  revision: string;
-  positions: Map<string, XYPosition>;
-};
 
-const storageKey = (canvas: string) => "hypit:canvas:" + canvas;
-function readView(canvas: string): BoardView {
-  try { return JSON.parse(localStorage.getItem(storageKey(canvas)) ?? "{}") as BoardView; }
+const storageKey = (projectId: string, canvasId: string) => `hypit:canvas:${projectId}:${canvasId}`;
+function readView(projectId: string, canvasId: string): BoardView {
+  try { return JSON.parse(localStorage.getItem(storageKey(projectId, canvasId)) ?? "{}") as BoardView; }
   catch { return {}; }
 }
-function persist(canvas: string, view: BoardView) {
-  try { localStorage.setItem(storageKey(canvas), JSON.stringify(view)); } catch {}
+function persistView(projectId: string, canvasId: string, view: BoardView) {
+  try { localStorage.setItem(storageKey(projectId, canvasId), JSON.stringify(view)); } catch {}
 }
 
-const wireId = (wire: Wire) => JSON.stringify([wire.source.node, wire.source.output, wire.target, wire.input, wire.index]);
 const newId = () => "card-" + crypto.randomUUID();
 const rounded = ({ x, y }: XYPosition) => ({ x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 });
-const boxOf = (node: FlowNode) => ({ id: node.id, ...node.position, width: node.measured?.width ?? node.width ?? cardSize.width,
-  height: node.measured?.height ?? node.height ?? cardSize.height });
 function bounds(boxes: Area[]): Area | undefined {
-  if (!boxes.length) return;
-  const x = Math.min(...boxes.map(box => box.x)), y = Math.min(...boxes.map(box => box.y));
+  if (!boxes.length) return undefined;
+  const x = Math.min(...boxes.map(box => box.x));
+  const y = Math.min(...boxes.map(box => box.y));
   return { x, y, width: Math.max(...boxes.map(box => box.x + box.width)) - x, height: Math.max(...boxes.map(box => box.y + box.height)) - y };
 }
 
@@ -89,19 +103,8 @@ function inputsFor(node: CanvasNode, catalog: Catalog) {
 function linksFor(board: CanvasDocument, catalog: Catalog, source: CanvasNode, target: CanvasNode) {
   return outputsFor(source).flatMap(output => inputsFor(target, catalog).flatMap(field => {
     const command = connect(board, catalog, { source: source.id, sourceHandle: output, target: target.id, targetHandle: field.name });
-    return command === undefined ? [] : [{ label: fieldLabel(field.name), detail: fieldLabel(output), command }];
+    return command === undefined ? [] : [{ label: field.label ?? fieldLabel(field.name), detail: fieldLabel(output), command }];
   }));
-}
-
-function upstream(root: string, links: Wire[]) {
-  const nodes = new Set([root]), edges = new Set<string>(), queue = [root];
-  for (const target of queue) for (const wire of links) {
-    if (wire.target !== target) continue;
-    edges.add(wireId(wire));
-    if (nodes.has(wire.source.node)) continue;
-    nodes.add(wire.source.node); queue.push(wire.source.node);
-  }
-  return { nodes, edges };
 }
 
 function aspectIdentity(node: CanvasNode, board: CanvasDocument) {
@@ -111,15 +114,17 @@ function aspectIdentity(node: CanvasNode, board: CanvasDocument) {
 }
 
 export function CanvasBoard(props: BoardProps) {
-  return <ReactFlowProvider><Canvas {...props}/></ReactFlowProvider>;
+  return <Canvas {...props}/>;
 }
 
 function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const reduced = useReducedMotion();
   const activeRef = useRef(active);
   activeRef.current = active;
-  const [initial] = useState(() => readView(board.id));
+  const [initial] = useState(() => readView(session.projectId, board.id));
+  const [camera] = useState(() => new CanvasCameraStore(initial.viewport ?? defaultViewport));
   const [trace, setTrace] = useState<string>();
   const [snap, setSnap] = useState(initial.snap ?? true);
   const [picked, setPicked] = useState<string[]>([]);
@@ -131,6 +136,8 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const layerCursor = useRef({ top: 1, bottom: 0 });
   const [lightbox, setLightbox] = useState<{ nodeId: string; initialKey?: string }>();
   const [aspects, setAspects] = useState<Readonly<Record<string, number>>>({});
+  const [probedDurations, setProbedDurations] = useState<Readonly<Record<string, number>>>({});
+  const [failedPreviewKeys, setFailedPreviewKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [wire, setWire] = useState<string>();
   const [tool, setTool] = useState<"select" | "hand">("select");
   const [spacePan, setSpacePan] = useState(false);
@@ -149,32 +156,27 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const [layoutPhase, setLayoutPhase] = useState<"adjusting">();
   const [freshIds, setFreshIds] = useState<ReadonlySet<string>>(() => new Set());
   const [connecting, setConnecting] = useState(false);
-  const [guides, setGuides] = useState<SnapGuide[]>([]);
-  const [nodes, setNodes] = useState<FlowNode[]>([]);
-  const [flowReady, setFlowReady] = useState(false);
+  const [surfaceReady, setSurfaceReady] = useState(false);
   const [isFramed, setIsFramed] = useState(() => Boolean(initial.viewport) || board.nodes.length === 0);
   const [locating, setLocating] = useState<{ ids: string[]; fresh?: boolean; origin?: Rect | undefined; first?: boolean }>();
-  const flow = useRef<ReactFlowInstance<FlowNode, ReferenceCanvasEdge> | null>(null);
-  const stage = useRef<HTMLDivElement>(null);
-  const section = useRef<HTMLElement>(null);
-  const viewport = useRef(initial.viewport);
+  const stageHostRef = useRef<HTMLDivElement>(null);
+  const stageHandleRef = useRef<CanvasStageHandle>(null);
+  const viewport = useRef<CanvasViewport | undefined>(initial.viewport);
   const saveViewport = useRef(0);
-  const layoutGesture = useRef<LayoutGesture | undefined>(undefined);
+  const connectRevisionRef = useRef(revision);
   const pendingLayouts = useRef<Map<string, { token: number; patch: Partial<CanvasPlacement> }>>(new Map());
   const pendingLayoutSeq = useRef(0);
   const [pendingLayoutTick, setPendingLayoutTick] = useState(0);
   const freshTimer = useRef(0);
-  const snapState = useRef<SnapState>({});
-  const bypassSnap = useRef(false);
-  const connection = useRef<{ anchor: Anchor; point: XYPosition; start: XYPosition; revision: string } | undefined>(undefined);
-  const receiving = useRef(new ReceivingMotion());
   const clipboard = useRef<{ nodes: CanvasNode[]; layouts: CanvasDocument["layout"] } | undefined>(undefined);
   const framed = useRef(Boolean(initial.viewport) || board.nodes.length === 0);
-  const view = useMemo(() => viewportCommands(() => flow.current, () => stage.current), []);
-  const initialized = useNodesInitialized();
+  const view = useMemo(() => viewportCommands(camera), [camera]);
   const links = useMemo(() => wires(board), [board]);
   const usedMedia = useMemo(() => mediaUsedOnCanvas(board), [board]);
-  const tracing = trace && board.nodes.some(node => node.id === trace) ? upstream(trace, links) : undefined;
+  const tracing = useMemo(
+    () => (trace && board.nodes.some(node => node.id === trace) ? upstreamTrace(trace, links) : undefined),
+    [trace, board.nodes, links],
+  );
   const byId = useMemo(() => new Map(board.nodes.map(node => [node.id, node])), [board.nodes]);
   const zIndexMap = useMemo(() => {
     const count = board.nodes.length + 1;
@@ -187,6 +189,29 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const selectedWire = links.find(link => wireId(link) === wire);
   const hand = spacePan || (tool === "hand" && !pick);
   const { entries, refresh: refreshRuns } = useRunEntries(board, inspecting ?? historyNode ?? lightbox?.nodeId);
+
+  useLayoutEffect(() => {
+    const host = stageHostRef.current;
+    camera.setSurfaceHost(host);
+    const checkReady = () => {
+      const sz = camera.getSurfaceSize();
+      if (sz.width > 0 && sz.height > 0) setSurfaceReady(true);
+    };
+    checkReady();
+    const unsub = camera.subscribe(checkReady);
+    return () => {
+      unsub();
+      camera.setSurfaceHost(null);
+    };
+  }, [camera]);
+
+  useEffect(() => () => camera.dispose(), [camera]);
+
+  // Recover transiently failed card posters whenever project media updates
+  useEffect(() => {
+    setFailedPreviewKeys(prev => (prev.size === 0 ? prev : new Set()));
+    stageHandleRef.current?.clearImageErrors();
+  }, [catalog.media.generation]);
 
   useEffect(() => {
     const sole = picked.length === 1 ? picked[0] : undefined;
@@ -211,52 +236,69 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   useEffect(() => {
     if (!anchor || !catalogKey) return;
     let live = true;
-    void observe({ kind: "connection-models", node: anchor.id, side: anchor.side }).then(value => {
+    void session.observe({ kind: "connection-models", node: anchor.id, side: anchor.side }).then(value => {
       if (live && value.kind === "connection-models") setConnectionCatalog({ key: catalogKey, models: value.models });
     }).catch(error => {
-      if (live) { setConnectionCatalog({ key: catalogKey, models: [] }); report(error); }
+      if (live) { setConnectionCatalog({ key: catalogKey, models: [] }); session.report(error); }
     });
     return () => { live = false; };
-  }, [catalogKey]);
+  }, [session, catalogKey]);
 
-  function storeView(nextViewport = viewport.current) {
-    persist(board.id, { viewport: nextViewport, snap });
-  }
+  const storeView = useCallback((nextViewport = viewport.current) => {
+    persistView(session.projectId, board.id, { viewport: nextViewport, snap });
+  }, [session.projectId, board.id, snap]);
+
+  useEffect(() => {
+    camera.setOnViewportCommit(next => {
+      viewport.current = next;
+      window.clearTimeout(saveViewport.current);
+      saveViewport.current = window.setTimeout(() => storeView(next), 150);
+    });
+    return () => camera.setOnViewportCommit(undefined);
+  }, [camera, storeView]);
+
   useEffect(() => {
     storeView();
-    const flush = () => { window.clearTimeout(saveViewport.current); storeView(flow.current?.getViewport() ?? viewport.current); };
+    const flush = () => { window.clearTimeout(saveViewport.current); storeView(camera.getViewport()); };
     window.addEventListener("pagehide", flush);
     return () => { window.clearTimeout(saveViewport.current); window.removeEventListener("pagehide", flush); };
-  }, [board.id, snap]);
+  }, [camera, storeView]);
 
-  function mayPick(node: CanvasNode) {
-    if (!pick || node.id === pick.node) return false;
-    const target = pickTarget(pick);
-    return target !== undefined && outputsFor(node).some(output => supplies(node, output, target.field, catalog));
-  }
-
-  function pickTarget(pick: PickTarget) {
-    const node = byId.get(pick.node);
+  const pickTarget = useCallback((targetPick: PickTarget) => {
+    const node = byId.get(targetPick.node);
     if (!node || !("recipe" in node)) return undefined;
-    const field = inputsFor(node, catalog).find(field => field.name === pick.field);
+    const field = inputsFor(node, catalog).find(item => item.name === targetPick.field);
     return field && { node, field };
-  }
+  }, [byId, catalog]);
 
-  /** Retry through the node's chosen target, or the Host default: the Environment and Endpoint of its latest run. */
+  const pickEligibleIds = useMemo(() => {
+    if (!pick) return undefined;
+    const target = pickTarget(pick);
+    const eligible = new Set<string>();
+    if (!target) return eligible;
+    for (const node of board.nodes) {
+      if (node.id === pick.node) continue;
+      if (outputsFor(node).some(output => supplies(node, output, target.field, catalog))) {
+        eligible.add(node.id);
+      }
+    }
+    return eligible;
+  }, [pick, pickTarget, board.nodes, catalog]);
+
+  /** Retry obtains a fresh executable quote for the current deployment. */
   async function retryNode(node: Recipe) {
     if (busy) return;
     try {
-      const receipt = await quote({ node: node.id, ...requestedTarget(node.id) });
-      if (receipt.needs.length > 0 || receipt.target === undefined) {
+      const receipt = await session.quote({ node: node.id });
+      if (!canInvoke(receipt)) {
         focus(node.id);
-        notify(receipt.needs[0]?.message ?? t("board.completeRequiredInputs"), true);
+        session.notify(receipt.needs[0]?.message ?? t("board.completeRequiredInputs"), true);
         return;
       }
-      const result = await invoke({ node: node.id, environment: receipt.target.environment,
-        endpoint: receipt.target.endpoint, expectedRevision: receipt.revision });
-      if (result.admission !== "accepted") notify("issue" in result ? result.issue : fieldLabel(result.admission), true);
+      const result = await session.invoke(node.id, receipt);
+      if (result.admission !== "accepted") session.notify("issue" in result ? result.issue : fieldLabel(result.admission), true);
       refreshRuns();
-    } catch (error) { report(error); }
+    } catch (error) { session.report(error); }
   }
 
   function removeNodes(ids: string[]) {
@@ -269,9 +311,9 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       return;
     }
     const commands: CanvasCommand[] = valid.map(node => ({ kind: "node.remove", node }));
-    void commit(commands, revision).then(() => {
+    void session.commit(commands, revision).then(() => {
       clear();
-      notify(valid.length === 1 ? t("board.deletedSingle")
+      session.notify(valid.length === 1 ? t("board.deletedSingle")
         : t("board.deletedMultiple", { count: valid.length }));
     }).catch(() => {});
   }
@@ -280,7 +322,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     const command = disconnect(board, targetWire);
     if (!command || busy) return;
     setWire(undefined);
-    void commit([command], revision).catch(() => {});
+    void session.commit([command], revision).catch(() => {});
   }
 
   function markFresh(ids: readonly string[]) {
@@ -346,7 +388,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       } }] : []),
       ...(isRecipe && currentSelection(board.results[node.id]?.current) !== undefined ? [{ key: "clear-result", label: t("board.clearSelectedOutput"), icon: CircleOff, run: () => {
         setChoices(undefined);
-        void commit([{ kind: "result.clear", node: node.id }], revision).catch(() => {});
+        void session.commit([{ kind: "result.clear", node: node.id }], revision).catch(() => {});
       } }] : []),
       { key: "rename", label: t("common.rename"), icon: Pencil, run: () => {
         setChoices(undefined); setPicked([node.id]); bringToFront([node.id]); setWire(undefined); setRenamingNode(node.id);
@@ -357,7 +399,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       { key: "back", label: t("board.sendToBack"), shortcut: "[", icon: SendToBack, run: () => { sendToBack([node.id]); setChoices(undefined); } },
       ...(hasManualSize ? [{ key: "reset-size", label: t("board.resetDefaultSize"), icon: Maximize, run: () => {
         setChoices(undefined);
-        void commit([{ kind: "node.resize", node: node.id }], revision).catch(() => {});
+        void session.commit([{ kind: "node.resize", node: node.id }], revision).catch(() => {});
       } }] : []),
       { key: "delete", label: t("common.delete"), shortcut: "⌫", icon: Trash2, danger: true, separatorBefore: true, run: () => {
         setChoices(undefined); removeNodes([node.id]);
@@ -384,178 +426,149 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     });
   }
 
-  useLayoutEffect(() => {
-    const gesture = layoutGesture.current;
-    if (gesture) return;
-    const cards = board.nodes.map<ObjectCanvasNode>(node => {
-      const saved = board.layout[node.id]!;
+  // Stage 1: Structural geometry & precomputed Bézier edges (never recomputed on selection/trace clicks)
+  const baseGeometry = useMemo(() => {
+    const cards: CanvasBaseCardInput[] = board.nodes.map(node => {
+      const saved = board.layout[node.id] ?? { x: 0, y: 0 };
       const pendingPatch = pendingLayouts.current.get(node.id)?.patch;
       const position = pendingPatch ? { ...saved, ...pendingPatch } : saved;
       const aspectKey = aspectIdentity(node, board);
       const size = nodeSize(node, catalog, aspectKey ? aspects[aspectKey] : undefined, board);
-      const isAudio = "recipe" in node
+      const isRecipe = "recipe" in node;
+      const isAudio = isRecipe
         ? node.media === "audio"
         : size.width === audioCardSize.width && size.height === audioCardSize.height;
       const idealAspect = size.width / size.height;
-      const width = isAudio ? audioCardSize.width
+      const width = isAudio
+        ? audioCardSize.width
         : position.width !== undefined ? Math.max(160, Math.round(position.width)) : size.width;
-      const height = isAudio ? audioCardSize.height
+      const height = isAudio
+        ? audioCardSize.height
         : position.width !== undefined ? Math.max(96, Math.round(width / idealAspect)) : size.height;
       const history = entries[node.id] ?? emptyHistory;
       const current = board.results[node.id]?.current;
-      const run = current?.kind === "invocation" ? history.runs.find(item => item.address.environment === current.address.environment
-        && item.address.invocation === current.address.invocation) : undefined;
+      const run = current?.kind === "invocation"
+        ? history.runs.find(item => item.address.environment === current.address.environment
+          && item.address.invocation === current.address.invocation)
+        : undefined;
       const selection = currentSelection(current);
+      const activeFileIndex = selection ? history.files.findIndex(entry => selectionIs(selection, entry.selection)) : -1;
+      const activeFile = activeFileIndex >= 0 ? history.files[activeFileIndex] : undefined;
       const backgroundRunning = current?.kind !== "invocation" && history.runs.some(item => activePhases.has(item.phase));
+      const mediaMissing = nodeMediaMissing(node, catalog);
+      const expectsPreview = !isRecipe || selection !== undefined;
+      const rawPreview = expectsPreview && !mediaMissing
+        ? resolveNodePreview(session.projectId, node, catalog, selection, activeFile?.mediaType)
+        : undefined;
+      const previewKey = rawPreview?.posterUrl ?? "";
+      const probedDuration = previewKey ? probedDurations[previewKey] : undefined;
+      const preview = rawPreview && rawPreview.durationSeconds === undefined && probedDuration !== undefined
+        ? { ...rawPreview, durationSeconds: probedDuration }
+        : rawPreview;
       return {
-        id: node.id, type: "object", position: { x: position.x, y: position.y }, selected: picked.includes(node.id),
-        width, height, zIndex: zIndexMap.get(node.id) ?? 1,
-        ariaLabel: nodeTitle(node, catalog.models),
-        className: [trace === node.id ? "graph-trace-terminal" : tracing?.nodes.has(node.id) ? "graph-trace-member" : tracing ? "graph-trace-ghost" : "",
-          pick ? mayPick(node) ? "graph-pick-eligible" : "graph-pick-ineligible" : ""].join(" "),
-        data: {
-          node, catalog, run, runsCount: history.runs.length, backgroundRunning, files: history.files, selection,
-          specHint: nodeSpecHint(node, catalog),
-          mediaSpec: nodeMediaSpec(node, catalog),
-          audioCaption: nodeAudioCaption(node, catalog),
-          mediaMissing: nodeMediaMissing(node, catalog),
-          awaiting: current?.kind === "invocation" && (!run || run.phase === "complete"),
-          singleSelected: picked.length === 1 && picked[0] === node.id && !pick,
-          historyOpen: historyNode === node.id,
-          fresh: freshIds.has(node.id),
-          renaming: renamingNode === node.id,
-          revision, busy,
-          accepts: inputsFor(node, catalog).length > 0,
-          supplies: outputsFor(node).length > 0,
-          onAspect: ratio => {
-            if (!aspectKey || !Number.isFinite(ratio) || ratio <= 0) return;
-            setAspects(previous => Math.abs((previous[aspectKey] ?? 0) - ratio) < 0.01 ? previous : { ...previous, [aspectKey]: ratio });
-          },
-          onPress: () => {
-            if (hand || pick) return;
-            if (picked.length > 1 && picked.includes(node.id)) bringToFront(picked);
-            else bringToFront([node.id]);
-          },
-          onStartRename: () => { setPicked([node.id]); bringToFront([node.id]); setWire(undefined); setRenamingNode(node.id); },
-          onStopRename: () => setRenamingNode(currentId => currentId === node.id ? undefined : currentId),
-          onToggleHistory: () => {
-            setWire(undefined);
-            setPicked([node.id]);
-            bringToFront([node.id]);
-            setHistoryNode(currentId => currentId === node.id ? undefined : node.id);
-          },
-          onOpenLightbox: () => setLightbox({ nodeId: node.id }),
-          onOpenContextMenu: (x, y) => openNodeMenu(node, x, y),
-          ...(!("recipe" in node) ? { onReplaceMedia: () => setReplacingMedia(node.id) } : {}),
-          ...("recipe" in node ? { onRetry: () => void retryNode(node) } : {}),
-          ...(run !== undefined && activePhases.has(run.phase) ? { onCancelRun: () => void cancel(node.id, run.address).then(refreshRuns).catch(report) } : {}),
-          resizeStart: beginLayout,
-          resizeFinish: ({ width: nextWidth }) => finishLayout(nextWidth === undefined
-            ? [] : [{
-              kind: "node.resize",
-              node: node.id,
-              width: Math.max(160, Math.round(nextWidth)),
-              height: Math.max(96, Math.round(Math.max(160, nextWidth) / idealAspect)),
-            }]),
-        },
+        node,
+        title: nodeTitle(node, catalog.models),
+        iconKind: cardIconKind(node, catalog),
+        x: position.x,
+        y: position.y,
+        width,
+        height,
+        idealAspect,
+        isAudio,
+        accepts: inputsFor(node, catalog).length > 0,
+        supplies: outputsFor(node).length > 0,
+        files: history.files,
+        selection,
+        activeFileIndex,
+        runsCount: history.runs.length,
+        run,
+        awaiting: current?.kind === "invocation" && (!run || run.phase === "complete"),
+        backgroundRunning,
+        specHint: nodeSpecHint(node, catalog),
+        mediaSpec: nodeMediaSpec(node, catalog),
+        audioCaption: nodeAudioCaption(node, catalog),
+        mediaMissing,
+        preview,
+        previewLoadFailed: previewKey.length > 0 && failedPreviewKeys.has(previewKey),
+        canReplaceMedia: !isRecipe,
+        canRetry: isRecipe,
+        canCancelRun: run !== undefined && activePhases.has(run.phase),
       };
     });
-    setNodes(current => {
-      const previous = new Map(current.map(card => [card.id, card]));
-      return cards.map(card => {
-        const rendered = previous.get(card.id);
-        if (rendered?.measured && rendered.width === card.width && rendered.height === card.height) {
-          return { ...card, measured: rendered.measured };
-        }
-        return card;
-      });
+    return buildCanvasBaseGeometry({ cards, links });
+  }, [
+    board,
+    catalog,
+    links,
+    entries,
+    aspects,
+    probedDurations,
+    failedPreviewKeys,
+    pendingLayoutTick,
+    session.projectId,
+  ]);
+
+  // Stage 2: Lightweight ephemeral interaction/selection/trace composition (0 Bézier math)
+  const scene = useMemo(() => {
+    const pickedSet = new Set(picked);
+    const singleSelectedId = picked.length === 1 && !pick ? picked[0] : undefined;
+    return composeCanvasScene(baseGeometry, {
+      pickedIds: pickedSet,
+      singleSelectedId,
+      renamingNodeId: renamingNode,
+      historyNodeId: historyNode,
+      freshIds,
+      zIndexMap,
+      selectedWireId: wire,
+      traceRootId: tracing ? trace : undefined,
+      tracingNodes: tracing?.nodes,
+      tracingEdges: tracing?.edges,
+      pickActive: Boolean(pick),
+      pickEligibleIds,
+      canDisconnect: !busy && !pick,
+      runningLabel: t("phase.running"),
     });
-  }, [board, catalog, revision, busy, trace, pick, entries, picked, layoutPhase, historyNode, renamingNode, aspects, zIndexMap, freshIds, pendingLayoutTick, t]);
+  }, [
+    baseGeometry,
+    picked,
+    wire,
+    trace,
+    tracing,
+    pick,
+    pickEligibleIds,
+    historyNode,
+    renamingNode,
+    zIndexMap,
+    freshIds,
+    busy,
+    t,
+  ]);
 
-  const hasFocus = picked.length > 0 || wire !== undefined;
-  // Several wires can join the same pair of cards; each takes its own lane so they stay apart and clickable.
-  const lanes = new Map<string, number>();
-  for (const link of links) {
-    const pair = `${link.source.node}→${link.target}`;
-    lanes.set(pair, (lanes.get(pair) ?? 0) + 1);
-  }
-  const laneOf = new Map<string, number>();
-  const edges: ReferenceCanvasEdge[] = links.map(link => {
-    const id = wireId(link);
-    const pair = `${link.source.node}→${link.target}`;
-    const lane = laneOf.get(pair) ?? 0;
-    laneOf.set(pair, lane + 1);
-    const lanesIn = lanes.get(pair) ?? 1;
-    const endpointActive = picked.includes(link.source.node) || picked.includes(link.target) || Boolean(tracing?.edges.has(id));
-    const isSelected = wire === id;
-    return {
-      id, source: link.source.node, target: link.target, type: "reference", selected: isSelected,
-      sourceHandle: "out", targetHandle: "in",
-      ariaLabel: fieldLabel(link.source.output) + " → " + fieldLabel(link.input),
-      data: {
-        endpointActive,
-        dimmed: hasFocus && !endpointActive && !isSelected,
-        ...(lanesIn > 1 ? { lane, lanes: lanesIn } : {}),
-        disconnect: () => disconnectWire(link),
-      },
-      className: tracing ? tracing.edges.has(id) ? "graph-trace-edge" : "graph-trace-ghost" : "",
-    };
-  });
-
+  const hasNodes = scene.cards.length > 0;
   useEffect(() => {
-    if (!flowReady || !initialized) return;
+    if (!surfaceReady) return;
     if (locating) {
       const single = locating.ids.length === 1 ? byId.get(locating.ids[0]!) : undefined;
       const bottomReserve = single && "recipe" in single ? 220 : 0;
       const move = locating.fresh
         ? view.reveal(locating.ids, locating.origin, locating.first, bottomReserve)
         : view.locate(locating.ids, bottomReserve);
-      if (move || view.rect(locating.ids)) {
+      const rect = view.rect(locating.ids);
+      if (move || rect) {
         setLocating(undefined);
-        if (locating.fresh) announceArrival(locating.ids[0]!);
+        if (locating.fresh && rect) {
+          stageHandleRef.current?.triggerArrival(
+            { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 },
+            Math.max(0.75, Math.min(1.5, Math.max(rect.width, rect.height) / 360)),
+          );
+        }
       }
-    } else if (!framed.current && nodes.length) {
+    } else if (!framed.current && hasNodes) {
       framed.current = true;
-      view.fit(nodes.map(node => node.id), true);
+      view.fit(scene.cards.map(card => card.id), true);
       setIsFramed(true);
     }
-  }, [flowReady, initialized, locating, nodes, view, byId]);
-
-  useEffect(() => {
-    const area = stage.current;
-    if (!area) return;
-    let frame = 0;
-    let next: Viewport | undefined;
-    const wheel = (event: WheelEvent) => {
-      const target = event.target as Element;
-      if (!target.closest(".react-flow__renderer")) return;
-      const zooming = event.metaKey || event.ctrlKey;
-      if (target.closest(".nowheel")) {
-        if (zooming) event.preventDefault();
-        return;
-      }
-      event.preventDefault();
-      if (connection.current || layoutGesture.current) return;
-      const current = next ?? flow.current?.getViewport();
-      if (!current) return;
-      const surface = area.getBoundingClientRect();
-      const dx = event.deltaX * (event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? surface.width : 1);
-      const dy = event.deltaY * (event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? surface.height : 1);
-      const pinchFactor = Math.exp(-Math.max(-45, Math.min(45, dy)) * 0.0065);
-      next = zooming ? zoomAround(current, { x: event.clientX - surface.left, y: event.clientY - surface.top },
-        current.zoom * pinchFactor) : event.shiftKey && dx === 0
-        ? { ...current, x: current.x - dy } : { ...current, x: current.x - dx, y: current.y - dy };
-      if (frame) return;
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        if (next) void flow.current?.setViewport(next);
-        next = undefined;
-      });
-    };
-    area.addEventListener("wheel", wheel, { capture: true, passive: false });
-    return () => { area.removeEventListener("wheel", wheel, { capture: true }); cancelAnimationFrame(frame); };
-  }, []);
-  useEffect(() => () => receiving.current.cancel(), []);
+  }, [surfaceReady, locating, hasNodes, view, byId, scene.cards]);
 
   function focus(id: string) {
     const target = byId.get(id);
@@ -567,55 +580,18 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     setLocating({ ids: [id] });
   }
   function traceInputs(id: string) {
-    setTrace(id); setLocating({ ids: [id] });
+    setTrace(id);
+    setLocating({ ids: [id] });
   }
-  function clear() { setPicked([]); setInspecting(undefined); setHistoryNode(undefined); setRenamingNode(undefined); setWire(undefined); }
-
-  function positions(changes: NodeChange<FlowNode>[]) {
-    const selections = changes.filter(change => change.type === "select");
-    if (selections.length && !pick) {
-      const current = new Set(picked);
-      for (const change of selections) {
-        if (!byId.has(change.id)) continue;
-        if (change.selected) current.add(change.id); else current.delete(change.id);
-      }
-      const next = [...current];
-      if (next.length !== picked.length || next.some(id => !picked.includes(id))) {
-        setPicked(next);
-        if (next.length !== 1 || next[0] !== inspecting) setInspecting(undefined);
-        if (next.length !== 1 || next[0] !== historyNode) setHistoryNode(undefined);
-        if (next.length > 0) setWire(undefined);
-      }
-    }
-    const gesture = layoutGesture.current;
-    const moves = changes.flatMap(change => change.type === "position" && change.dragging && change.position ? [change] : []);
-    let next = changes;
-    if (moves.length) {
-      const moving = new Set(moves.map(item => item.id));
-      const subjects = moves.flatMap(change => {
-        const node = nodes.find(item => item.id === change.id);
-        return node ? [{ ...boxOf(node), ...change.position! }] : [];
-      });
-      const result = snap && !bypassSnap.current ? resolveSnap(subjects,
-        nodes.filter(node => !moving.has(node.id)).map(boxOf),
-        flow.current?.getViewport().zoom ?? 1, snapState.current) : undefined;
-      snapState.current = result?.state ?? {}; setGuides(result?.guides ?? []);
-      next = changes.map(change => {
-        if (change.type !== "position" || !change.position || !moving.has(change.id)) return change;
-        const position = { x: change.position.x + (result?.offset.x ?? 0), y: change.position.y + (result?.offset.y ?? 0) };
-        gesture?.positions.set(change.id, position);
-        return { ...change, position };
-      });
-    } else if (gesture?.positions.size) {
-      next = changes.map(change => change.type === "position" && change.position && gesture.positions.has(change.id)
-        ? { ...change, position: gesture.positions.get(change.id)! } : change);
-    }
-    setNodes(current => applyNodeChanges(next, current));
+  function clear() {
+    setPicked([]);
+    setInspecting(undefined);
+    setHistoryNode(undefined);
+    setRenamingNode(undefined);
+    setWire(undefined);
   }
 
   function beginLayout() {
-    if (layoutGesture.current) return;
-    layoutGesture.current = { revision, positions: new Map() };
     setLayoutPhase("adjusting");
   }
   function beginDrag(draggedIds?: readonly string[]) {
@@ -627,10 +603,6 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     beginLayout();
   }
   function finishLayout(commands: Extract<CanvasCommand, { kind: "node.move" | "node.resize" }>[]) {
-    const gesture = layoutGesture.current;
-    if (!gesture) return;
-    snapState.current = {}; setGuides([]);
-    layoutGesture.current = undefined;
     setLayoutPhase(undefined);
     if (!commands.length) return;
     const token = ++pendingLayoutSeq.current;
@@ -642,7 +614,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       pendingLayouts.current.set(command.node, { token, patch });
     }
     setPendingLayoutTick(n => n + 1);
-    void commit(commands, undefined, { quiet: true }).catch(() => {}).finally(() => {
+    void session.commit(commands, undefined, { quiet: true }).catch(() => {}).finally(() => {
       let cleared = false;
       for (const command of commands) {
         if (pendingLayouts.current.get(command.node)?.token === token) {
@@ -653,17 +625,11 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       if (cleared) setPendingLayoutTick(n => n + 1);
     });
   }
-  function finishMove(changed: FlowNode[]) {
-    finishLayout(changed.flatMap(node => {
-      const old = board.layout[node.id];
-      const position = rounded(layoutGesture.current?.positions.get(node.id) ?? node.position);
-      return !old || old.x === position.x && old.y === position.y ? [] : [{ kind: "node.move", node: node.id, ...position }];
-    }));
-  }
-  const pointOf = (x: number, y: number) => flow.current?.screenToFlowPosition({ x, y }) ?? { x, y };
-  const obstacles = () => nodes.map(boxOf);
+
+  const pointOf = (x: number, y: number) => camera.screenToWorldClient({ x, y });
+  const obstacles = () => scene.cards.map(c => ({ x: c.x, y: c.y, width: c.width, height: c.height }));
   const centre = () => {
-    const rectangle = stage.current?.getBoundingClientRect();
+    const rectangle = stageHostRef.current?.getBoundingClientRect();
     return rectangle ? pointOf(rectangle.left + rectangle.width / 2, rectangle.top + rectangle.height / 2) : { x: 160, y: 160 };
   };
   const selectedIds = picked.filter(id => byId.has(id));
@@ -678,15 +644,18 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   }
   function create(node: CanvasNode, at: XYPosition, options: { centered?: boolean; anchor?: Anchor; command?: CanvasCommand } = {}) {
     const source = options.anchor && view.rect([options.anchor.id]);
-    const before = options.anchor?.side === "target", others = obstacles(), size = nodeSize(node, catalog);
+    const before = options.anchor?.side === "target";
+    const others = obstacles();
+    const size = nodeSize(node, catalog);
     const placement = options.centered ? placeAround(at, size, others)
       : source && menu?.centred ? before ? placeLeftOf(source, size, others) : placeRightOf(source, size, others)
       : options.anchor?.side === "source" ? placeRightward(at, size, others) : placeFrom({ ...at, ...size }, others, before);
-    const origin = view.origin(), first = !board.nodes.length;
+    const origin = view.origin();
+    const first = !board.nodes.length;
     const commands: CanvasCommand[] = [{ kind: "node.add", node, placement: rounded(placement) }];
     if (options.command) commands.push(options.command);
     setMenu(undefined); setChoices(undefined);
-    void commit(commands, revision).then(() => {
+    void session.commit(commands, revision).then(() => {
       setRail(undefined); setTrace(undefined); setPicked([node.id]); bringToFront([node.id]); markFresh([node.id]);
       setInspecting("recipe" in node ? node.id : undefined); setHistoryNode(undefined);
       setLocating({ ids: [node.id], fresh: true, origin, first });
@@ -694,52 +663,28 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   }
 
   function chooseOnCanvas(node: CanvasNode) {
-    if (!pick || !mayPick(node)) return;
+    if (!pick || !pickEligibleIds?.has(node.id)) return;
     const target = pickTarget(pick);
     if (!target) return;
     const { node: recipe, field } = target;
     const options = outputsFor(node).filter(output => supplies(node, output, field, catalog));
     const apply = (output: string) => {
-      void commit(referenceCommands(recipe, field, { from: { node: node.id, output } }, pick.index), revision)
+      void session.commit(referenceCommands(recipe, field, { from: { node: node.id, output } }, pick.index), revision)
         .then(() => { setPick(undefined); setChoices(undefined); focus(recipe.id); }).catch(() => {});
     };
     if (options.length === 1) { apply(options[0]!); return; }
     const rect = view.rect([node.id]);
-    const anchor = rect && flow.current?.flowToScreenPosition({ x: rect.x + rect.width, y: rect.y });
-    setChoices({ x: anchor?.x ?? 100, y: anchor?.y ?? 100, title: t("board.chooseOutput"),
+    const pos = rect && camera.worldToScreenClient({ x: rect.x + rect.width, y: rect.y });
+    setChoices({ x: pos?.x ?? 100, y: pos?.y ?? 100, title: t("board.chooseOutput"),
       items: options.map(output => ({ key: output, label: fieldLabel(output), icon: GitBranch, run: () => apply(output) })) });
   }
 
-  function connectionOptions(anchor: Anchor, other: CanvasNode, document = board) {
-    const start = byId.get(anchor.id);
+  function connectionOptions(anchorVal: Anchor, other: CanvasNode, document = board) {
+    const start = byId.get(anchorVal.id);
     if (!start || start.id === other.id) return [];
-    return linksFor(document, catalog, anchor.side === "source" ? start : other, anchor.side === "source" ? other : start);
+    return linksFor(document, catalog, anchorVal.side === "source" ? start : other, anchorVal.side === "source" ? other : start);
   }
-  function cardUnder(x: number, y: number) {
-    const surface = document.elementsFromPoint(x, y).map(element => element.closest<HTMLElement>("[data-graph-node]")).find(Boolean);
-    const node = surface && byId.get(surface.dataset.graphNode ?? "");
-    return node && surface ? { node, surface } : undefined;
-  }
-  function previewEnd(x: number, y: number) {
-    const current = connection.current, screen = flow.current?.flowToScreenPosition({ x, y });
-    if (!current || !screen) return { x, y };
-    const target = cardUnder(screen.x, screen.y);
-    const valid = target && connectionOptions(current.anchor, target.node).length > 0;
-    receiving.current.track(target && target.node.id !== current.anchor.id ? target.surface : null, screen.x, screen.y, !!valid);
-    if (!valid) return { x, y };
-    const rectangle = view.rect([target.node.id]);
-    if (!rectangle) return { x, y };
-    return { x: x * .62 + (rectangle.x + (current.anchor.side === "source" ? 0 : rectangle.width)) * .38,
-      y: y * .62 + (rectangle.y + rectangle.height / 2) * .38 };
-  }
-  function startConnector(event: MouseEvent | TouchEvent, anchor: Anchor) {
-    const point = "touches" in event ? event.touches[0] : event;
-    const rectangle = view.rect([anchor.id]);
-    if (!point || !rectangle || busy || pick) return;
-    connection.current = { anchor, point: { x: point.clientX, y: point.clientY }, revision,
-      start: { x: rectangle.x + (anchor.side === "source" ? rectangle.width : 0), y: rectangle.y + rectangle.height / 2 } };
-    setConnecting(true);
-  }
+
   function openConnector(id: string, side: ConnectorSide, x: number, y: number) {
     if (busy || pick || hand) return;
     const rectangle = view.rect([id]);
@@ -747,69 +692,34 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     setMenu({ x, y, at: pointOf(x, y), connector: { id, side }, centred: true,
       start: { x: rectangle.x + (side === "source" ? rectangle.width : 0), y: rectangle.y + rectangle.height / 2 } });
   }
-  function endConnector(event: MouseEvent | TouchEvent) {
-    const current = connection.current;
-    connection.current = undefined;
-    setConnecting(false);
-    const released = receiving.current.release();
-    const point = "changedTouches" in event ? event.changedTouches[0] : event;
-    if (!current || !point || Math.hypot(point.clientX - current.point.x, point.clientY - current.point.y) <= 4) {
-      if (released) settleSurface(released.surface, released.transform);
-      return;
-    }
-    const x = point.clientX, y = point.clientY;
-    const target = cardUnder(x, y);
-    if (!target && document.elementFromPoint(x, y)?.classList.contains("react-flow__pane")) {
-      setMenu({ x, y, at: pointOf(x, y), connector: current.anchor, start: current.start });
-      if (released) settleSurface(released.surface, released.transform);
-      return;
-    }
-    const options = target ? connectionOptions(current.anchor, target.node) : [];
-    const apply = (command: CanvasCommand) => {
-      setChoices(undefined);
-      void commit([command], current.revision).then(() => { if (target) confirmConnection(target.surface, released?.transform); })
-        .catch(() => { if (target) rejectConnection(target.surface, released?.transform); });
-    };
-    if (!options.length) {
-      if (target) rejectConnection(target.surface, released?.transform);
-      else if (released) settleSurface(released.surface, released.transform);
-      return;
-    }
-    if (options.length === 1) { apply(options[0]!.command); return; }
-    setChoices({ x, y, title: t("board.connectTo"),
-      items: options.map(({ label, detail, command }, index) => ({ key: String(index), label, detail, icon: GitBranch, run: () => apply(command) })),
-      cancelled: released ? () => settleSurface(released.surface, released.transform) : undefined });
-  }
-  function openPane(event: ReactMouseEvent | MouseEvent) {
-    if (busy || pick || hand || !(event.target as Element).classList.contains("react-flow__pane")) return;
-    event.preventDefault();
-    setChoices(undefined);
-    setMenu({ x: event.clientX, y: event.clientY, at: pointOf(event.clientX, event.clientY) });
-  }
 
   const assets = candidateMedia();
-  const modelsFor = (category: Category) => catalog.palette.filter(model => model.media === category);
+  const modelsFor = (category: Category) => sortModelsByProtocol(catalog.palette.filter(model => model.media === category));
   const creationModels = menu ? catalog.palette.flatMap(model => {
-    const anchor = menu.connector;
-    if (!anchor) return [{ model, links: [] as AddNodeItem[] }];
-    const choices = connectionCatalog?.key === catalogKey
+    const menuAnchor = menu.connector;
+    if (!menuAnchor) return [{ model, links: [] as AddNodeItem[] }];
+    const connChoices = connectionCatalog?.key === catalogKey
       ? connectionCatalog?.models.find(item => item.model === model.id)?.connections ?? [] : [];
-    const links = choices.flatMap(option => {
+    const modelLinks = connChoices.flatMap(option => {
       const mode = "mode" in option ? option.mode : undefined;
       const node = recipeNode(model, mode);
-      const start = byId.get(anchor.id);
+      const start = byId.get(menuAnchor.id);
       if (!start) return [];
-      const [source, target] = anchor.side === "source" ? [start, node] : [node, start];
+      const [source, target] = menuAnchor.side === "source" ? [start, node] : [node, start];
       const command = connect({ ...board, nodes: [...board.nodes, node] }, catalog,
         { source: source.id, sourceHandle: option.output, target: target.id, targetHandle: option.input });
+      const modeField = model.authoring.find(field => field.name === "mode");
+      const inputField = model.authoring.find(field => field.name === option.input);
+      const modeLabel = mode ? (modeField?.choiceLabels?.[mode] ?? fieldLabel(mode)) : undefined;
+      const inputLabel = inputField?.label ?? fieldLabel(option.input);
       return command === undefined ? [] : [{
         key: JSON.stringify([mode, option.input, option.output]),
-        label: [mode && fieldLabel(mode), fieldLabel(option.input)].filter(Boolean).join(" / "),
+        label: [modeLabel, inputLabel].filter(Boolean).join(" / "),
         detail: fieldLabel(option.output), icon: GitBranch,
-        run: () => create(node, menu.at, { anchor, command }),
+        run: () => create(node, menu.at, { anchor: menuAnchor, command }),
       }];
     });
-    return links.length ? [{ model, links }] : [];
+    return modelLinks.length ? [{ model, links: modelLinks }] : [];
   }) : [];
 
   const modifier = /Mac|iPhone|iPad/u.test(navigator.platform) ? "⌘" : "Ctrl";
@@ -818,14 +728,24 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       const { category: _category, ...parent } = menu;
       setMenu(parent);
     } },
-    ...creationModels.filter(({ model }) => model.media === menu.category).map(({ model, links }) => ({
-      key: model.id, label: model.title, icon: modelCategory(model)!.icon, run: () => {
-        if (!menu.connector) create(recipeNode(model), menu.at);
-        else if (links.length === 1) links[0]!.run();
-        else setChoices({ x: menu.x, y: menu.y, title: t("board.chooseInput"), items: links,
-          cancelled: () => setMenu(undefined) });
-      },
-    })),
+    ...creationModels
+      .filter(({ model }) => model.media === menu.category)
+      .sort((first, second) => protocolRank(first.model.protocol) - protocolRank(second.model.protocol))
+      .map(({ model, links: modelLinks }) => {
+        const tag = protocolTag(model.protocol);
+        return {
+          key: model.id,
+          label: model.title,
+          ...(tag ? { detail: tag } : {}),
+          icon: modelIcon(model),
+          run: () => {
+            if (!menu.connector) create(recipeNode(model), menu.at);
+            else if (modelLinks.length === 1) modelLinks[0]!.run();
+            else setChoices({ x: menu.x, y: menu.y, title: t("board.chooseInput"), items: modelLinks,
+              cancelled: () => setMenu(undefined) });
+          },
+        };
+      }),
   ] : [
     ...categories.map(item => ({
       key: item.id, label: item.label, icon: item.icon, disabled: !creationModels.some(({ model }) => model.media === item.id),
@@ -837,17 +757,19 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       ...(clipboard.current ? [{ key: "paste", label: t("board.pasteHere"), shortcut: modifier + " V", icon: ClipboardPaste,
         run: () => { setMenu(undefined); paste(menu.at); } }] : []),
     ] : assets.flatMap(({ node, label, detail }, index) => {
-      const anchor = menu.connector;
+      const menuAnchor = menu.connector;
       const item = { key: node.media.path, label, detail, icon: cardIcon(node, catalog), separatorBefore: index === 0 };
-      if (!anchor) return [{ ...item, run: () => create(node, menu.at) }];
-      return connectionOptions(anchor, node, { ...board, nodes: [...board.nodes, node] }).map(({ command, label: input }, position) => ({
-        ...item, key: item.key + "/" + position, label: label + " / " + input, run: () => create(node, menu.at, { anchor, command }),
+      if (!menuAnchor) return [{ ...item, run: () => create(node, menu.at) }];
+      return connectionOptions(menuAnchor, node, { ...board, nodes: [...board.nodes, node] }).map(({ command, label: input }, position) => ({
+        ...item, key: item.key + "/" + position, label: label + " / " + input, run: () => create(node, menu.at, { anchor: menuAnchor, command }),
       }));
     })),
   ];
 
   async function placeMedia(items: MediaChoice[]) {
-    const occupied = obstacles(), at = library?.at ?? centre(), origin = view.origin();
+    const occupied = obstacles();
+    const at = library?.at ?? centre();
+    const origin = view.origin();
     const commands: CanvasCommand[] = [];
     const ids: string[] = [];
     for (const item of items) {
@@ -856,11 +778,11 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       const node = { id: newId(), media: item.reference };
       const size = nodeSize(node, catalog);
       const placement = placeAround(at, size, occupied);
-      occupied.push({ ...placement, ...size, id: node.id });
+      occupied.push({ ...placement, ...size });
       commands.push({ kind: "node.add", node, placement: rounded(placement) });
       ids.push(node.id);
     }
-    await commit(commands, revision);
+    await session.commit(commands, revision);
     setPicked(ids); bringToFront(ids); if (commands.length > 0) markFresh(ids); setInspecting(undefined); setTrace(undefined);
     setLocating({ ids, fresh: commands.length > 0, origin, first: !board.nodes.length });
   }
@@ -868,26 +790,26 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   async function importFiles(files: readonly File[], at?: XYPosition, folder?: string | null) {
     if (!files.length || importing) return;
     setImporting(true);
-    const entries = await Promise.allSettled(files.map(file => importMedia(file, folder)));
+    const settledEntries = await Promise.allSettled(files.map(file => session.importMedia(file, folder)));
     try {
-      const failures = entries.flatMap(item => item.status === "rejected" ? [String(item.reason)] : []);
-      const references = entries.flatMap(item => item.status === "fulfilled" ? [item.value] : []);
+      const failures = settledEntries.flatMap(item => item.status === "rejected" ? [String(item.reason)] : []);
+      const references = settledEntries.flatMap(item => item.status === "fulfilled" ? [item.value] : []);
       if (at && references.length) {
         const occupied = obstacles();
         const commands: CanvasCommand[] = references.map((media, index) => {
           const node = { id: newId(), media };
           const placement = placeFrom({ ...at, x: at.x + index * 24, y: at.y + index * 24, ...nodeSize(node, catalog) }, occupied);
-          occupied.push({ ...placement, id: media.path });
+          occupied.push(placement);
           return { kind: "node.add", node, placement: rounded(placement) };
         });
-        await commit(commands);
+        await session.commit(commands);
         const ids = commands.flatMap(command => command.kind === "node.add" ? [command.node.id] : []);
         setPicked(ids); bringToFront(ids); markFresh(ids); setInspecting(undefined); setLocating({ ids, fresh: true, origin: view.origin() });
       }
-      await refresh();
+      await session.refresh();
       setRail(undefined); if (!at) setLibrary({ panel: true }); setQuery("");
-      if (failures.length) notify(failures.join("\n"), true);
-    } catch (error) { report(error); }
+      if (failures.length) session.notify(failures.join("\n"), true);
+    } catch (error) { session.report(error); }
     finally { setImporting(false); }
   }
 
@@ -908,7 +830,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     event.preventDefault();
     const existing = board.nodes.find(node => !("recipe" in node) && node.media.path === path);
     const point = pointOf(event.clientX, event.clientY);
-    if (existing) void commit([{ kind: "node.move", node: existing.id, ...rounded(point) }], revision).then(() => focus(existing.id)).catch(() => {});
+    if (existing) void session.commit([{ kind: "node.move", node: existing.id, ...rounded(point) }], revision).then(() => focus(existing.id)).catch(() => {});
     else create({ id: newId(), media: { path } }, point);
   }
 
@@ -935,7 +857,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         })) } };
       return { kind: "node.add", node: copyNode, placement: { ...placement, ...rounded({ x: placement.x + offset.x, y: placement.y + offset.y }) } };
     });
-    void commit(commands, revision).then(() => {
+    void session.commit(commands, revision).then(() => {
       const ids = [...copies.values()];
       const sole = ids.length === 1 ? source.nodes[0] : undefined;
       setPicked(ids); bringToFront(ids); markFresh(ids);
@@ -945,7 +867,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     }).catch(() => {});
   }
 
-  const visibleIds = nodes.map(node => node.id);
+  const visibleIds = scene.cards.map(card => card.id);
   const zoomCommands: ZoomCommand[] = [
     { id: "in", label: t("zoom.in"), shortcut: modifier + " +", run: () => view.zoomBy(zoomStep) },
     { id: "out", label: t("zoom.out"), shortcut: modifier + " -", run: () => view.zoomBy(1 / zoomStep) },
@@ -957,17 +879,18 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
 
   const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {});
   keyHandler.current = (event: KeyboardEvent) => {
-    bypassSnap.current = event.altKey;
     if (event.defaultPrevented || (event.target as Element | null)?.closest("input, textarea, [contenteditable], [role=menu], [role=listbox], dialog")) return;
-    const meta = event.metaKey || event.ctrlKey, key = event.key.toLowerCase();
+    const meta = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
     if (event.code === "Space" && !meta && !menu && !choices && !removing && !lightbox
-      && !(event.target as Element | null)?.closest("button, a, [role=button]") && !layoutGesture.current && !connection.current) {
+      && !(event.target as Element | null)?.closest("button, a, [role=button]") && layoutPhase === undefined && !connecting) {
       event.preventDefault();
       setSpacePan(true);
       return;
     }
     const run = (id: string) => { const action = zoomCommands.find(command => command.id === id); if (action && !action.disabled) { event.preventDefault(); action.run(); } };
     if (key === "escape") {
+      if (stageHandleRef.current?.cancelGesture()) { event.preventDefault(); return; }
       if (historyNode) { setHistoryNode(undefined); return; }
       if (trace) { setTrace(undefined); return; }
       setPick(undefined); setRail(undefined); setLibrary(undefined);
@@ -979,13 +902,13 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     if (!meta && event.shiftKey && event.code === "Digit1") run("fit");
     if (!meta && event.shiftKey && event.code === "Digit2") run("selected");
     if (busy || pick) return;
-    if (meta && key === "z") { event.preventDefault(); void editHistory(event.shiftKey ? "redo" : "undo").catch(() => {}); }
-    if (meta && key === "y") { event.preventDefault(); void editHistory("redo").catch(() => {}); }
+    if (meta && key === "z") { event.preventDefault(); void session.editHistory(event.shiftKey ? "redo" : "undo").catch(() => {}); }
+    if (meta && key === "y") { event.preventDefault(); void session.editHistory("redo").catch(() => {}); }
     if (meta && key === "c" && selectedIds.length) { event.preventDefault(); copy(); }
     if (meta && key === "v" && clipboard.current) { event.preventDefault(); paste(); }
     if (meta && key === "a") {
       event.preventDefault();
-      setPicked(nodes.map(node => node.id));
+      setPicked(scene.cards.map(card => card.id));
       setInspecting(undefined);
       setHistoryNode(undefined);
       setRenamingNode(undefined);
@@ -1013,7 +936,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           const delta = event.key === "ArrowLeft" ? -1 : 1;
           const nextIndex = activeIndex < 0 ? 0 : (activeIndex + delta + files.length) % files.length;
           const nextFile = files[nextIndex];
-          if (nextFile) void commit([{ kind: "result.select", node: targetNode.id, selection: nextFile.selection }], revision).catch(() => {});
+          if (nextFile) void session.commit([{ kind: "result.select", node: targetNode.id, selection: nextFile.selection }], revision).catch(() => {});
         }
       }
     }
@@ -1035,29 +958,317 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     };
     const keyup = (event: KeyboardEvent) => {
       if (!activeRef.current) return;
-      bypassSnap.current = event.altKey;
       if (event.code === "Space") setSpacePan(false);
     };
-    const blur = () => { bypassSnap.current = false; setSpacePan(false); };
+    const blur = () => { setSpacePan(false); };
     const onPaste = (event: ClipboardEvent) => {
       if (!activeRef.current) return;
       pasteHandler.current(event);
     };
-    window.addEventListener("keydown", keydown);
+    document.addEventListener("keydown", keydown);
     window.addEventListener("keyup", keyup);
     window.addEventListener("blur", blur);
     window.addEventListener("paste", onPaste);
     return () => {
-      window.removeEventListener("keydown", keydown);
+      document.removeEventListener("keydown", keydown);
       window.removeEventListener("keyup", keyup);
       window.removeEventListener("blur", blur);
       window.removeEventListener("paste", onPaste);
     };
   }, []);
 
+  const liveRef = useRef({
+    board, byId, entries, links, scene, revision, busy,
+    picked, inspecting, historyNode,
+    chooseOnCanvas, bringToFront, beginDrag, beginLayout, finishLayout,
+    openConnector, openNodeMenu, openEdgeMenu, clear, storeView,
+    connectionOptions, retryNode, refreshRuns, disconnectWire,
+  });
+  liveRef.current = {
+    board, byId, entries, links, scene, revision, busy,
+    picked, inspecting, historyNode,
+    chooseOnCanvas, bringToFront, beginDrag, beginLayout, finishLayout,
+    openConnector, openNodeMenu, openEdgeMenu, clear, storeView,
+    connectionOptions, retryNode, refreshRuns, disconnectWire,
+  };
+
+  const canConnectNodes = useCallback((connAnchor: { readonly id: string; readonly side: ConnectorSide }, targetId: string) => {
+    const targetNode = liveRef.current.byId.get(targetId);
+    if (!targetNode) return false;
+    return liveRef.current.connectionOptions(connAnchor, targetNode).length > 0;
+  }, []);
+
+  const handleStageEffect = useCallback((effect: CanvasEffect) => {
+    const live = liveRef.current;
+    switch (effect.kind) {
+      case "viewport.set": {
+        if (effect.commit) {
+          viewport.current = effect.viewport;
+          window.clearTimeout(saveViewport.current);
+          saveViewport.current = window.setTimeout(() => liveRef.current.storeView(effect.viewport), 150);
+        }
+        return;
+      }
+      case "selection.set": {
+        setPicked([...effect.ids]);
+        if (effect.clearWire) setWire(undefined);
+        if (effect.clearTrace) setTrace(undefined);
+        if (effect.ids.length === 1 && effect.inspectId !== undefined) {
+          setInspecting(effect.inspectId);
+        } else if (effect.ids.length !== 1 || effect.ids[0] !== live.inspecting) {
+          setInspecting(undefined);
+        }
+        if (effect.ids.length !== 1 || effect.ids[0] !== live.historyNode) {
+          setHistoryNode(undefined);
+        }
+        return;
+      }
+      case "selection.clear": {
+        setTrace(undefined);
+        live.clear();
+        return;
+      }
+      case "edge.select": {
+        setPicked([]);
+        setInspecting(undefined);
+        setHistoryNode(undefined);
+        setWire(effect.edgeId);
+        return;
+      }
+      case "node.bringToFront": {
+        live.bringToFront(effect.ids);
+        return;
+      }
+      case "node.pickReference": {
+        const node = live.byId.get(effect.nodeId);
+        if (node) live.chooseOnCanvas(node);
+        return;
+      }
+      case "node.dragStart": {
+        live.beginDrag(effect.ids);
+        return;
+      }
+      case "node.dragCommit": {
+        live.finishLayout(effect.moves.map(m => ({ kind: "node.move", node: m.id, x: m.x, y: m.y })));
+        return;
+      }
+      case "node.dragCancel": {
+        live.finishLayout([]);
+        return;
+      }
+      case "node.resizeStart": {
+        live.beginLayout();
+        return;
+      }
+      case "node.resizeCommit": {
+        live.finishLayout([{ kind: "node.resize", node: effect.nodeId, width: effect.width, height: effect.height }]);
+        return;
+      }
+      case "node.resizeCancel": {
+        live.finishLayout([]);
+        return;
+      }
+      case "connect.start": {
+        connectRevisionRef.current = live.revision;
+        setConnecting(true);
+        return;
+      }
+      case "connect.cancel": {
+        setConnecting(false);
+        return;
+      }
+      case "connect.clickMenu": {
+        setConnecting(false);
+        live.openConnector(effect.anchor.id, effect.anchor.side, effect.clientX, effect.clientY);
+        return;
+      }
+      case "connect.dropOnPane": {
+        setConnecting(false);
+        setMenu({
+          x: effect.clientX,
+          y: effect.clientY,
+          at: effect.atWorld,
+          connector: effect.anchor,
+          start: effect.startWorld,
+        });
+        return;
+      }
+      case "connect.dropOnCard": {
+        setConnecting(false);
+        const targetNode = live.byId.get(effect.targetId);
+        if (!targetNode) return;
+        const options = live.connectionOptions(effect.anchor, targetNode);
+        const apply = (command: CanvasCommand) => {
+          setChoices(undefined);
+          void session.commit([command], connectRevisionRef.current)
+            .then(() => { stageHandleRef.current?.triggerPerspectiveFeedback(targetNode.id, "confirm"); })
+            .catch(() => { stageHandleRef.current?.triggerPerspectiveFeedback(targetNode.id, "reject"); });
+        };
+        if (!options.length) {
+          stageHandleRef.current?.triggerPerspectiveFeedback(targetNode.id, "reject");
+          return;
+        }
+        if (options.length === 1) {
+          apply(options[0]!.command);
+          return;
+        }
+        stageHandleRef.current?.holdPerspective(targetNode.id);
+        setChoices({
+          x: effect.clientX,
+          y: effect.clientY,
+          title: t("board.connectTo"),
+          items: options.map(({ label, detail, command }, index) => ({
+            key: String(index),
+            label,
+            detail,
+            icon: GitBranch,
+            run: () => apply(command),
+          })),
+          cancelled: () => {
+            stageHandleRef.current?.triggerPerspectiveFeedback(targetNode.id, "settle");
+          },
+        });
+        return;
+      }
+      case "title.startRename": {
+        setPicked([effect.nodeId]);
+        live.bringToFront([effect.nodeId]);
+        setWire(undefined);
+        setRenamingNode(effect.nodeId);
+        return;
+      }
+      case "node.openLightbox": {
+        setLightbox({ nodeId: effect.nodeId });
+        return;
+      }
+      case "pane.openMenu": {
+        setChoices(undefined);
+        setMenu({ x: effect.clientX, y: effect.clientY, at: effect.atWorld });
+        return;
+      }
+      case "node.openContextMenu": {
+        const node = live.byId.get(effect.nodeId);
+        if (node) live.openNodeMenu(node, effect.clientX, effect.clientY);
+        return;
+      }
+      case "edge.openContextMenu": {
+        const link = live.links.find(item => wireId(item) === effect.edgeId);
+        if (link) {
+          setWire(effect.edgeId);
+          live.openEdgeMenu(link, effect.clientX, effect.clientY);
+        }
+        return;
+      }
+    }
+  }, [session, t]);
+
+  const recordAspectForNode = useCallback((nodeId: string, ratio: number) => {
+    const target = liveRef.current.byId.get(nodeId);
+    if (!target || !Number.isFinite(ratio) || ratio <= 0) return;
+    const aspectKey = aspectIdentity(target, liveRef.current.board);
+    if (!aspectKey) return;
+    setAspects(previous => Math.abs((previous[aspectKey] ?? 0) - ratio) < 0.01 ? previous : { ...previous, [aspectKey]: ratio });
+  }, []);
+
+  const handleAspectUrl = useCallback((url: string, ratio: number) => {
+    if (!Number.isFinite(ratio) || ratio <= 0) return;
+    for (const card of liveRef.current.scene.cards) {
+      if (card.previewKey === url) {
+        recordAspectForNode(card.id, ratio);
+      }
+    }
+  }, [recordAspectForNode]);
+
+  const handleDurationUrl = useCallback((url: string, durationSeconds: number) => {
+    if (!url || !Number.isFinite(durationSeconds) || durationSeconds <= 0) return;
+    setProbedDurations(previous => previous[url] === durationSeconds ? previous : { ...previous, [url]: durationSeconds });
+  }, []);
+
+  const handleErrorUrl = useCallback((url: string) => {
+    if (!url) return;
+    setFailedPreviewKeys(prev => (prev.has(url) ? prev : new Set([...prev, url])));
+  }, []);
+
+  const handleRecoveredUrl = useCallback((url: string) => {
+    if (!url) return;
+    setFailedPreviewKeys(prev => {
+      if (!prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.delete(url);
+      return next;
+    });
+  }, []);
+
+  const handleErrorNode = useCallback((_nodeId: string, previewKey: string) => {
+    if (!previewKey) return;
+    setFailedPreviewKeys(prev => (prev.has(previewKey) ? prev : new Set([...prev, previewKey])));
+  }, []);
+
+  const handleStopRename = useCallback((id: string) => {
+    setRenamingNode(currentId => currentId === id ? undefined : currentId);
+  }, []);
+
+  const handleToggleHistory = useCallback((id: string) => {
+    setWire(undefined);
+    setPicked([id]);
+    liveRef.current.bringToFront([id]);
+    setHistoryNode(currentId => currentId === id ? undefined : id);
+  }, []);
+
+  const handleOpenLightbox = useCallback((id: string) => {
+    setLightbox({ nodeId: id });
+  }, []);
+
+  const handleOpenContextMenu = useCallback((id: string, x: number, y: number) => {
+    const target = liveRef.current.byId.get(id);
+    if (target) liveRef.current.openNodeMenu(target, x, y);
+  }, []);
+
+  const handleReplaceMedia = useCallback((id: string) => {
+    setReplacingMedia(id);
+  }, []);
+
+  const handleRetry = useCallback((id: string) => {
+    const target = liveRef.current.byId.get(id);
+    if (target && "recipe" in target) void liveRef.current.retryNode(target);
+  }, []);
+
+  const handleCancelRun = useCallback((id: string) => {
+    const current = liveRef.current.board.results[id]?.current;
+    const history = liveRef.current.entries[id] ?? emptyHistory;
+    const run = current?.kind === "invocation"
+      ? history.runs.find(item => item.address.environment === current.address.environment
+        && item.address.invocation === current.address.invocation)
+      : undefined;
+    if (run !== undefined && activePhases.has(run.phase)) {
+      void session.cancel(id, run.address).then(liveRef.current.refreshRuns).catch(session.report);
+    }
+  }, [session]);
+
+  const handleDisconnectEdge = useCallback((edgeId: string) => {
+    const link = liveRef.current.links.find(item => wireId(item) === edgeId);
+    if (link) liveRef.current.disconnectWire(link);
+  }, []);
+
+  const handleStepHistory = useCallback((nodeId: string, delta: number) => {
+    const live = liveRef.current;
+    if (live.busy) return;
+    const card = live.scene.cardById.get(nodeId);
+    if (!card || !card.files.length) return;
+    const nextIndex = card.activeFileIndex < 0 ? 0 : (card.activeFileIndex + delta + card.files.length) % card.files.length;
+    const target = card.files[nextIndex];
+    if (target) void session.commit([{ kind: "result.select", node: nodeId, selection: target.selection }], live.revision).catch(() => {});
+  }, [session]);
+
   const railTitle = categories.find(item => item.id === rail)?.label;
   const railModels = rail ? modelsFor(rail) : [];
-  const filtered = railModels.filter(model => model.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const filtered = railModels.filter(model => {
+    if (!normalizedQuery) return true;
+    if (model.title.toLocaleLowerCase().includes(normalizedQuery)) return true;
+    const tag = protocolTag(model.protocol);
+    return tag !== undefined && tag.toLocaleLowerCase().includes(normalizedQuery);
+  });
   const toggleRail = (next: Category) => { setLibrary(undefined); setRail(rail === next ? undefined : next); setQuery(""); };
   const lightboxNode = lightbox ? byId.get(lightbox.nodeId) : undefined;
   const historyTarget = historyNode ? byId.get(historyNode) : undefined;
@@ -1067,14 +1278,16 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     const size = nodeSize(targetNode, catalog, key ? aspects[key] : undefined, board);
     return size.width > 0 && size.height > 0 ? size.width / size.height : undefined;
   };
+  const pendingConnection = menu?.start && menu.connector
+    ? { from: menu.start, to: menu.at, side: menu.connector.side }
+    : undefined;
 
-  return <ConnectorMenuContext.Provider value={openConnector}><ConnectionPreviewContext.Provider value={previewEnd}>
-    <section ref={section} className={`generation-canvas${isFramed ? " is-framed" : ""}${pick ? " picking-reference" : ""}${connecting ? " is-connecting" : ""}${layoutPhase === "adjusting" ? " is-adjusting-layout" : ""}`}
+  return <CanvasCameraContext.Provider value={camera}>
+    <section className={`generation-canvas${isFramed ? " is-framed" : ""}${pick ? " picking-reference" : ""}${connecting ? " is-connecting" : ""}${layoutPhase === "adjusting" ? " is-adjusting-layout" : ""}`}
       aria-label={t("board.canvasAria")}>
-      <CanvasZoom target={section}/>
       <div className="graph-body">
         <nav className="graph-create-rail" aria-label={t("board.railAria")}>
-          {categories.map(item => <button type="button" key={item.id} disabled={busy || !flowReady || modelsFor(item.id).length === 0}
+          {categories.map(item => <button type="button" key={item.id} disabled={busy || !surfaceReady || modelsFor(item.id).length === 0}
             aria-label={t("board.addCategoryAria", { label: item.label })}
             title={modelsFor(item.id).length ? item.label : t("board.noModelSelected")}
             aria-pressed={rail === item.id} onClick={() => toggleRail(item.id)}>
@@ -1098,7 +1311,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           confirmLabel={t("library.addToCanvas")} close={() => setLibrary(undefined)} onConfirm={placeMedia}/>}
         <AnimatePresence>{library?.panel && <motion.aside key="media" aria-label={t("library.projectMedia")}
           className="graph-library graph-media-library nowheel" style={{ transformOrigin: "0% 50%" }} {...popupMotion(reduced, .92)}>
-          <MediaPicker panel dragType={mediaDragType} catalog={catalog} disabled={busy || !flowReady} usedMedia={usedMedia}
+          <MediaPicker panel dragType={mediaDragType} catalog={catalog} disabled={busy || !surfaceReady} usedMedia={usedMedia}
             onImportFiles={(files, folder) => importFiles(files, undefined, folder)}
             confirmLabel={t("library.addToCanvas")} close={() => setLibrary(undefined)} onConfirm={placeMedia}/>
         </motion.aside>}
@@ -1118,79 +1331,61 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
                   onClick={() => setQuery("")}><X size={12}/></button>}
               </label>
             </div>
-            <div className="graph-catalog">{filtered.map(model => <button type="button" disabled={busy} key={model.id}
-              draggable onDragStart={event => event.dataTransfer.setData(modelDragType, model.id)}
-              onClick={() => create(recipeNode(model), centre(), { centered: true })}>
-              <span className="canvas-catalog-title"><strong>{model.title}</strong></span><Plus size={15}/>
-            </button>)}
+            <div className="graph-catalog">{filtered.map(model => {
+              const tag = protocolTag(model.protocol);
+              const ModelIcon = tag ? modelIcon(model) : undefined;
+              return <button type="button" disabled={busy} key={model.id}
+                draggable onDragStart={event => event.dataTransfer.setData(modelDragType, model.id)}
+                onClick={() => create(recipeNode(model), centre(), { centered: true })}>
+                {ModelIcon && <ModelIcon size={14} className="canvas-catalog-icon" aria-hidden="true"/>}
+                <span className="canvas-catalog-title"><strong>{model.title}</strong></span>
+                {tag && <span className="canvas-catalog-tag">{tag}</span>}
+                <Plus size={15}/>
+              </button>;
+            })}
               {!filtered.length && <p className="library-empty">{t("board.noMatches")}</p>}
             </div>
           </div>
         </motion.aside>}</AnimatePresence>
-        <div className="graph-surface" ref={stage} onDragOver={event => { if (event.dataTransfer.types.some(type => type === modelDragType || type === mediaDragType || type === "Files")) event.preventDefault(); }} onDrop={dropOnCanvas}>
+        <div className="graph-surface" ref={stageHostRef} onDragOver={event => { if (event.dataTransfer.types.some(type => type === modelDragType || type === mediaDragType || type === "Files")) event.preventDefault(); }} onDrop={dropOnCanvas}>
           <AnimatePresence>{tracing && <motion.div className="graph-navigation" {...enterMotion(reduced)}>
             <IconButton label={t("board.allObjects")} onClick={() => setTrace(undefined)}><ArrowLeft size={15}/></IconButton>
             <span className="graph-trace-title"><GitBranch size={14}/>{nodeTitle(byId.get(trace!)!, catalog.models)}</span>
           </motion.div>}</AnimatePresence>
-          <ReactFlow<FlowNode, ReferenceCanvasEdge>
-            className={hand ? "graph-hand-tool" : undefined}
-            proOptions={{ hideAttribution: true }}
-            nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes} connectionLineComponent={ConnectionPreview}
-            onInit={value => { flow.current = value; setFlowReady(true); }} defaultViewport={initial.viewport ?? { x: 0, y: 0, zoom: 1 }}
-            minZoom={minZoom} maxZoom={maxZoom} zoomOnScroll={false} zoomOnPinch
-            zoomOnDoubleClick={false} zoomActivationKeyCode={null} panActivationKeyCode={null} autoPanOnNodeDrag={false}
-            autoPanOnConnect={false} autoPanOnNodeFocus={false} elevateNodesOnSelect={false} selectionMode={SelectionMode.Partial}
-            selectionKeyCode={hand || pick ? null : "Shift"} panOnDrag={hand ? [0, 1] : [1]} selectionOnDrag={!hand && !pick}
-            elementsSelectable={!hand && !pick} multiSelectionKeyCode={multiSelection} deleteKeyCode={null}
-            nodesDraggable={!pick && !hand} nodeDragThreshold={4} nodeClickDistance={4} paneClickDistance={4}
-            nodesConnectable={!hand && !pick} connectOnClick={false} connectionRadius={0} onNodesChange={positions}
-            onNodeDragStart={(_event, _node, dragged) => beginDrag(dragged.map(item => item.id))}
-            onNodeDragStop={(_event, _node, changed) => finishMove(changed)}
-            onNodeClick={(event, node) => {
-              if (hand) return;
-              if (pick) { chooseOnCanvas(node.data.node); return; }
-              setWire(undefined);
-              setTrace(undefined);
-              if (!event.metaKey && !event.ctrlKey && !event.shiftKey) {
-                setPicked([node.id]);
-                bringToFront([node.id]);
-                setInspecting("recipe" in node.data.node ? node.id : undefined);
-                if (historyNode && historyNode !== node.id) setHistoryNode(undefined);
-              }
-            }}
-            onNodeDoubleClick={(_event, node) => {
-              if (pick || hand) return;
-              const target = node.data.node;
-              const hasMedia = !("recipe" in target) || (entries[target.id]?.files.length ?? 0) > 0
-                || currentSelection(board.results[target.id]?.current) !== undefined;
-              if (hasMedia) setLightbox({ nodeId: target.id });
-            }}
-            onNodeContextMenu={(event, node) => {
-              event.preventDefault();
-              if (!pick && !hand) openNodeMenu(node.data.node, event.clientX, event.clientY);
-            }}
-            onDoubleClick={openPane} onPaneContextMenu={openPane} onPaneClick={() => { if (!pick && !hand) { setTrace(undefined); clear(); } }}
-            onMoveEnd={(_event, next) => {
-              viewport.current = next;
-              window.clearTimeout(saveViewport.current);
-              saveViewport.current = window.setTimeout(() => storeView(), 150);
-            }}
-            onConnectStart={(event, { nodeId, handleType }) => { if (nodeId && handleType) startConnector(event, { id: nodeId, side: handleType }); }}
-            onConnectEnd={endConnector}
-            onEdgeClick={(event, edge) => {
-              event.stopPropagation();
-              if (pick || hand) return;
-              setPicked([]); setInspecting(undefined); setHistoryNode(undefined); setWire(edge.id);
-            }}
-            onEdgeContextMenu={(event, edge) => {
-              event.preventDefault();
-              if (pick || hand) return;
-              const link = links.find(item => wireId(item) === edge.id);
-              if (link) { setWire(edge.id); openEdgeMenu(link, event.clientX, event.clientY); }
-            }}>
-            <CanvasDots/><ArrivalLayer/><SnapGuides guides={guides}/>
-            {menu?.start && menu.connector && <ViewportPortal><PendingConnection from={menu.start} to={menu.at} side={menu.connector.side}/></ViewportPortal>}
-          </ReactFlow>
+          <CanvasStage
+            ref={stageHandleRef}
+            active={active}
+            camera={camera}
+            scene={scene}
+            picked={picked}
+            revision={revision}
+            busy={busy}
+            hand={hand}
+            pick={Boolean(pick)}
+            snap={snap}
+            adjusting={layoutPhase === "adjusting"}
+            connecting={connecting}
+            freshIds={freshIds}
+            renamingNode={renamingNode}
+            pendingConnection={pendingConnection}
+            canConnectNodes={canConnectNodes}
+            onEffect={handleStageEffect}
+            onAspectUrl={handleAspectUrl}
+            onDurationUrl={handleDurationUrl}
+            onErrorUrl={handleErrorUrl}
+            onRecoveredUrl={handleRecoveredUrl}
+            onAspectNode={recordAspectForNode}
+            onErrorNode={handleErrorNode}
+            onStopRename={handleStopRename}
+            onToggleHistory={handleToggleHistory}
+            onOpenLightbox={handleOpenLightbox}
+            onOpenContextMenu={handleOpenContextMenu}
+            onReplaceMedia={handleReplaceMedia}
+            onRetry={handleRetry}
+            onCancelRun={handleCancelRun}
+            onDisconnectEdge={handleDisconnectEdge}
+            onStepHistory={handleStepHistory}
+          />
           <div className="graph-navigation-controls">
             <IconButton label={tool === "select" ? t("board.switchToHand") : t("board.switchToSelect")}
               aria-pressed={tool === "hand"} onClick={() => setTool(tool === "select" ? "hand" : "select")}>
@@ -1236,7 +1431,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           onConfirm={async items => {
             const choice = items[0];
             if (!choice) return;
-            await commit([{ kind: "node.set-media", node: replacingMedia, media: choice.reference }], revision);
+            await session.commit([{ kind: "node.set-media", node: replacingMedia, media: choice.reference }], revision);
             setReplacingMedia(undefined);
           }}/>}
       </div>
@@ -1247,5 +1442,5 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       {removing && <RemoveObjectsDialog ids={removing} board={board} catalog={catalog} revision={revision} busy={busy}
         close={() => setRemoving(undefined)} onRemoved={() => { clear(); setRemoving(undefined); }}/>}
     </section>
-  </ConnectionPreviewContext.Provider></ConnectorMenuContext.Provider>;
+  </CanvasCameraContext.Provider>;
 }

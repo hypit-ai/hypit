@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, mkdir, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
-import { pictureRequiresHostDecode } from "@hypit/media";
-import { HtmlProgramMaterializer, htmlProgramDocument, selectHtmlArtifacts, type HtmlFrameSpan, type HtmlProgram } from "@hypit/picture-program";
-import { localVideoSourceVersion, maybeRemuxVideoSourceToMp4 } from "./source-frames.js";
+import { HtmlProgramMaterializer, selectHtmlArtifacts, type HtmlFrameSpan, type HtmlProgram } from "@hypit/picture-program";
+import { ensureTierAVideoMp4, localVideoSourceVersion, type TierAVideoPrepared } from "./source-frames.js";
 import type { StagedHtmlFiles } from "./types.js";
 
 const extensions: Readonly<Record<string, string>> = {
+  "text/javascript": ".mjs", "application/json": ".json", "application/wasm": ".wasm", "model/gltf-binary": ".glb",
   "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/svg+xml": ".svg",
   "video/mp4": ".mp4", "video/webm": ".webm",
   "font/woff2": ".woff2", "font/woff": ".woff", "font/ttf": ".ttf", "font/otf": ".otf",
@@ -17,25 +17,34 @@ function extension(address: string, mediaType: string): string {
   return extensions[mediaType] ?? (extname(address) || ".bin");
 }
 
-/** Stage only resources observable in this render request. */
+/** Stage only resources observable in this render request, normalizing videos to Tier A MP4. */
 export async function stageHtmlProgram(
   program: HtmlProgram,
   directory: string,
   frameSelection?: readonly HtmlFrameSpan[],
   resources: "copy" | "reference" = "copy",
-  writeDocument = true,
   materializer = new HtmlProgramMaterializer(),
-  remux?: { readonly ffmpegPath: string; readonly cacheDir?: string; readonly signal?: AbortSignal },
+  prepareVideo?: {
+    readonly ffmpegPath: string;
+    readonly ffprobePath?: string;
+    readonly cacheDir?: string;
+    readonly signal?: AbortSignal;
+  },
 ): Promise<StagedHtmlFiles> {
   await mkdir(join(directory, "artifacts"), { recursive: true });
   const selected = new Set(selectHtmlArtifacts(program, frameSelection).map((artifact) => artifact.id));
   const paths = new Map<string, string>();
   const artifactPaths = new Map<string, string>();
   const videoSourceByArtifact = new Map(program.videoSources.map(source => [source.artifactId, source]));
-  const remuxedArtifacts = new Set<string>();
+  const preparedVideos = new Map<string, TierAVideoPrepared>();
   const videoVersions = new Map<string, string>();
   const referencedArtifacts = new Map<string, string>();
+
   for (const artifact of program.artifacts) {
+    if (artifact.resource.address.startsWith("hypit-opfs://")) {
+      paths.set(artifact.id, artifact.resource.address);
+      continue;
+    }
     const information = resources === "reference" ? await stat(artifact.resource.address) : undefined;
     const resourceVersion = information === undefined ? "" : "-" + createHash("sha256").update(JSON.stringify([
       information.dev, information.ino, information.size, information.mtimeMs, information.ctimeMs,
@@ -43,28 +52,32 @@ export async function stageHtmlProgram(
     const videoSource = videoSourceByArtifact.get(artifact.id);
     let servedPath = artifact.resource.address;
     let ext = extension(artifact.resource.address, artifact.resource.mediaType);
+
     if (
       selected.has(artifact.id)
       && videoSource !== undefined
-      && !pictureRequiresHostDecode(videoSource.interpretation.picture)
-      && remux !== undefined
+      && videoSource.packedAlpha === undefined
+      && prepareVideo !== undefined
     ) {
-      const remuxTarget = join(directory, "artifacts", `${artifact.id}${resourceVersion}.remux.mp4`);
-      const remuxed = await maybeRemuxVideoSourceToMp4({
+      const target = join(directory, "artifacts", `${artifact.id}${resourceVersion}.tier-a.mp4`);
+      const prepared = await ensureTierAVideoMp4({
         sourcePath: artifact.resource.address,
         mediaType: artifact.resource.mediaType,
         streamIndex: videoSource.streamIndex,
-        destinationPath: remuxTarget,
-        ...(remux.cacheDir === undefined ? {} : { cacheDir: remux.cacheDir }),
-        ffmpegPath: remux.ffmpegPath,
-        ...(remux.signal === undefined ? {} : { signal: remux.signal }),
+        interpretation: videoSource.interpretation,
+        destinationPath: target,
+        ...(prepareVideo.cacheDir === undefined ? {} : { cacheDir: prepareVideo.cacheDir }),
+        ffmpegPath: prepareVideo.ffmpegPath,
+        ...(prepareVideo.ffprobePath === undefined ? {} : { ffprobePath: prepareVideo.ffprobePath }),
+        ...(prepareVideo.signal === undefined ? {} : { signal: prepareVideo.signal }),
       });
-      if (remuxed !== undefined) {
-        servedPath = remuxed;
+      if (prepared !== undefined) {
+        servedPath = prepared.path;
         ext = ".mp4";
-        remuxedArtifacts.add(artifact.id);
+        preparedVideos.set(artifact.id, prepared);
       }
     }
+
     const relative = `artifacts/${artifact.id}${resourceVersion}${ext}`;
     paths.set(artifact.id, `./${relative}`);
     if (!selected.has(artifact.id)) continue;
@@ -79,11 +92,7 @@ export async function stageHtmlProgram(
     const destination = join(directory, relative);
     artifactPaths.set(artifact.resource.address, destination);
     const version = videoSource !== undefined ? await localVideoSourceVersion(artifact.resource.address) : undefined;
-    if (servedPath !== artifact.resource.address) {
-      await copyFile(servedPath, destination, constants.COPYFILE_FICLONE);
-    } else {
-      await copyFile(artifact.resource.address, destination, constants.COPYFILE_FICLONE);
-    }
+    await copyFile(servedPath, destination, constants.COPYFILE_FICLONE);
     if (servedPath === artifact.resource.address && artifact.resource.size !== undefined && (await stat(destination)).size !== artifact.resource.size) {
       throw new Error(`HTML Programme Artifact ${artifact.id} size differs from its declared resource.`);
     }
@@ -91,6 +100,7 @@ export async function stageHtmlProgram(
       videoVersions.set(artifact.resource.address, version);
     }
   }
+
   const state = materializer.materialize(
     program,
     (_resource, id) => {
@@ -98,10 +108,22 @@ export async function stageHtmlProgram(
       if (path === undefined) throw new Error(`HTML Programme Artifact ${id} has no staged path.`);
       return path;
     },
-    (source) => (remuxedArtifacts.has(source.artifactId) ? { transport: "container-stream", streamIndex: 0 } : undefined),
+    (source) => {
+      const prepared = preparedVideos.get(source.artifactId);
+      if (prepared === undefined) return undefined;
+      return {
+        transport: "container-stream",
+        streamIndex: 0,
+        ...(prepared.interpretation === undefined ? {} : { interpretation: prepared.interpretation }),
+        ...(prepared.packedAlpha === undefined ? {} : { packedAlpha: prepared.packedAlpha }),
+      };
+    },
   );
-  const document = join(directory, "index.html");
-  if (writeDocument) await writeFile(document, htmlProgramDocument(state), "utf8");
-  return { state, directory, document, artifactPaths, videoVersions,
-    ...(resources === "reference" ? { referencedArtifacts } : {}) };
+  return {
+    state,
+    directory,
+    artifactPaths,
+    videoVersions,
+    ...(resources === "reference" ? { referencedArtifacts } : {}),
+  };
 }

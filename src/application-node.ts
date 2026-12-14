@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { rename, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,7 +6,6 @@ import {
   createApplicationJobTracker,
   openApplicationHost,
   type ApplicationAccountController,
-  type ApplicationByokStore,
   type ApplicationCapabilities,
   type ApplicationExecutionDirectory,
   type ApplicationHost,
@@ -16,7 +15,6 @@ import {
 } from "@hypit/application";
 import {
   createNodeApplicationProjectProvider,
-  openNodeApplicationByokStore,
   openNodeApplicationServer,
   openNodeApplicationStateStore,
   openNodeApplicationLibrary,
@@ -24,6 +22,8 @@ import {
   type NodeApplicationExecutionAdapter,
   type NodeApplicationLibraryService,
   type NodeApplicationProductAdapter,
+  type NodeApplicationRenderStageAdapter,
+  type NodeApplicationRenderWorkerAdapter,
   type NodeApplicationServer,
 } from "@hypit/application/node";
 import { createStudioAppNodeAdapter } from "@hypit/studio/node";
@@ -31,11 +31,12 @@ import { ensureNodeCanvas } from "@hypit/canvas/node";
 import { createCanvasStudioProductProvider } from "@hypit/canvas/session";
 import { canvasStudioNodeProductAdapter } from "@hypit/canvas/session/node";
 import { createNleProject, serializeNleProject } from "@hypit/nle";
+import { projectRenderCacheScope } from "@hypit/nle/delivery";
 import { projectCanvasFile, projectTimelineFile, type ProjectHost } from "@hypit/project";
 import {
   createNleStudioProductProvider,
 } from "@hypit/nle/session";
-import { nleStudioNodeProductAdapter } from "@hypit/nle/session/node";
+import { nleStudioNodeProductAdapter, nleOfferingDetails } from "@hypit/nle/session/node";
 import { prepareNodeProjectFile } from "@hypit/project/node";
 import {
   openLocalRenderRuntime,
@@ -45,6 +46,7 @@ import { type LocalHtmlVideoTools } from "@hypit/render-local/video";
 
 import { canvasProjectAdapter } from "./canvas-project.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
+import { loadNodeModelCatalog } from "./execution-node.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused } from "./project-media.js";
 
@@ -64,13 +66,14 @@ export type OpenNodeHypitApplicationOptions = {
   readonly capabilities?: ApplicationCapabilities;
   readonly state?: ApplicationStateStore;
   readonly account?: ApplicationAccountController;
-  readonly byok?: ApplicationByokStore;
   readonly library?: NodeApplicationLibraryService;
   readonly jobs?: ApplicationJobTracker;
   readonly execution?: ApplicationExecutionDirectory;
   readonly closeExecution?: boolean;
   /** Local audiovisual tools supplied to the default NLE Studio executors. */
   readonly localHtmlVideo?: LocalHtmlVideoTools;
+  /** Disable local headless Chromium fallback (cloud/headless host mode). */
+  readonly disableLocalBrowser?: boolean;
   /** Optional shared host-scoped local render runtime. */
   readonly renderRuntime?: LocalRenderRuntime;
   readonly products?: readonly ApplicationProductProvider[];
@@ -80,6 +83,8 @@ export type OpenNodeHypitApplicationServerOptions = OpenNodeHypitApplicationOpti
   readonly application?: ApplicationHost;
   readonly productAdapters?: readonly NodeApplicationProductAdapter[];
   readonly executionAdapter?: NodeApplicationExecutionAdapter;
+  readonly renderStageAdapter?: NodeApplicationRenderStageAdapter;
+  readonly renderWorkerAdapter?: NodeApplicationRenderWorkerAdapter;
   readonly hostname?: string;
   readonly port?: number;
   readonly allowPortFallback?: boolean;
@@ -146,6 +151,9 @@ function bundledLibraryPackages(): readonly BundledLibraryPackage[] {
   ];
 }
 
+const applicationRenderStageAdapters = new WeakMap<ApplicationHost, NodeApplicationRenderStageAdapter>();
+const applicationRenderWorkerAdapters = new WeakMap<ApplicationHost, NodeApplicationRenderWorkerAdapter>();
+
 export function openNodeHypitApplication(
   options: OpenNodeHypitApplicationOptions = {},
 ): ApplicationHost {
@@ -155,7 +163,6 @@ export function openNodeHypitApplication(
     dataRoot,
     defaultProjectsDir: nodeHypitDefaultProjectsDir(),
   });
-  const byok = options.byok ?? openNodeApplicationByokStore({ dataRoot });
   const jobs = options.jobs ?? createApplicationJobTracker();
   const bundledPackages = bundledLibraryPackages();
   const ownsLibrary = options.library === undefined;
@@ -169,6 +176,7 @@ export function openNodeHypitApplication(
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
     ...(options.localHtmlVideo ?? {}),
+    ...(options.disableLocalBrowser === undefined ? {} : { disableLocalBrowser: options.disableLocalBrowser }),
     cacheRoot,
   });
   const trackedMediaRuntime = {
@@ -191,9 +199,18 @@ export function openNodeHypitApplication(
       close: () => renderRuntime.mediaProxyExecutor.close(),
     },
   };
-  return openApplicationHost({
+  const prerenderListeners = new Set<(enabled: boolean) => void>();
+  const host = openApplicationHost({
     state,
-    byok,
+    async agentModelCatalog() {
+      const { descriptors, official } = await loadNodeModelCatalog(dataRoot);
+      return {
+        models: descriptors
+          .filter(model => model.status === "active")
+          .map(({ id, title, protocol }) => ({ id, title, protocol })),
+        officialDefaults: official.defaults,
+      };
+    },
     library,
     closeLibrary: ownsLibrary,
     runtime: renderRuntime,
@@ -211,14 +228,16 @@ export function openNodeHypitApplication(
       frameExecutor: renderRuntime.video,
       ...(renderRuntime.segmentStore === undefined ? {} : {
         segmentStore: renderRuntime.segmentStore,
-        segmentScope: project => state.projectByRoot(project.boundary.root)?.id
-          ?? createHash("sha256").update(project.boundary.root).digest("hex").slice(0, 16),
       }),
+      prerender: {
+        enabled: () => state.settings().prerender,
+        subscribe: (listener) => {
+          prerenderListeners.add(listener);
+          return () => { prerenderListeners.delete(listener); };
+        },
+      },
       ...(renderRuntime.picturePreviewCacheRoot === undefined ? {} : {
-        picturePreviewCacheDir: project => renderRuntime.picturePreviewDirectory(
-          state.projectByRoot(project.boundary.root)?.id
-            ?? createHash("sha256").update(project.boundary.root).digest("hex").slice(0, 16),
-        ),
+        picturePreviewCacheDir: project => renderRuntime.picturePreviewDirectory(projectRenderCacheScope(project)),
       }),
       assertMediaUnused: assertProjectMediaUnused,
       ...(options.localHtmlVideo === undefined ? {} : { mediaTools: options.localHtmlVideo }),
@@ -228,28 +247,47 @@ export function openNodeHypitApplication(
     ...(options.execution === undefined ? {} : { execution: options.execution }),
     ...(options.closeExecution === undefined ? {} : { closeExecution: options.closeExecution }),
   });
+  let lastPrerender = state.settings().prerender;
+  host.subscribe((event) => {
+    if (event.kind !== "settings.changed") return;
+    const next = host.settings().prerender;
+    if (next === lastPrerender) return;
+    lastPrerender = next;
+    for (const listener of [...prerenderListeners]) {
+      try { listener(next); } catch { /* Ignore listener errors. */ }
+    }
+  });
+  applicationRenderStageAdapters.set(host, renderRuntime.stageRegistry);
+  applicationRenderWorkerAdapters.set(host, renderRuntime.remoteBridge);
+  return host;
 }
 
 export function openNodeHypitApplicationServer(
   options: OpenNodeHypitApplicationServerOptions = {},
 ): NodeApplicationServer {
-  const dataRoot = options.dataRoot ?? nodeHypitDataRoot();
-  const state = options.state ?? openNodeApplicationStateStore({
-    dataRoot,
-    defaultProjectsDir: nodeHypitDefaultProjectsDir(),
-  });
-  const application = options.application ?? openNodeHypitApplication({ ...options, dataRoot, state });
+  const application = options.application ?? openNodeHypitApplication(options);
+  const renderStageAdapter = options.renderStageAdapter
+    ?? options.renderRuntime?.stageRegistry
+    ?? applicationRenderStageAdapters.get(application);
+  const renderWorkerAdapter = options.renderWorkerAdapter
+    ?? options.renderRuntime?.remoteBridge
+    ?? applicationRenderWorkerAdapters.get(application);
   const home = createStudioAppNodeAdapter({
-    libraryOrigins: () => [state.settings().registryUrl, process.env.HYPIT_LIBRARY_CATALOG_URL],
+    libraryOrigins: () => [application.settings().registryUrl, process.env.HYPIT_LIBRARY_CATALOG_URL],
+    theme: () => application.settings().theme,
   });
   return openNodeApplicationServer({
     application,
     closeApplication: options.application === undefined,
     home,
     projectAdapters: [canvasProjectAdapter()],
+    assertMediaUnused: assertProjectMediaUnused,
+    offeringDetails: nleOfferingDetails,
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],
     ...(options.executionAdapter === undefined ? {} : { executionAdapter: options.executionAdapter }),
+    ...(renderStageAdapter === undefined ? {} : { renderStageAdapter }),
+    ...(renderWorkerAdapter === undefined ? {} : { renderWorkerAdapter }),
     ...(options.hostname === undefined ? {} : { hostname: options.hostname }),
     ...(options.port === undefined ? {} : { port: options.port }),
     ...(options.allowPortFallback === undefined ? {} : { allowPortFallback: options.allowPortFallback }),

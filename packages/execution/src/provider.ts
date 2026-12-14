@@ -1,5 +1,5 @@
 import type {
-  EndpointQuote, EndpointSupport, ExecutionResourceSource, InvocationFailure, JsonValue, PublicationResource, QuoteInputs,
+  EndpointQuote, EndpointSupport, ReferencePrice, ExecutionResourceSource, InvocationFailure, JsonValue, PublicationResource, QuoteInputs,
 } from "./index.js";
 import type { Capability, InvocationInputs } from "./model.js";
 
@@ -59,6 +59,8 @@ type EndpointBase<Request extends JsonValue> = {
   support?(signal: AbortSignal): Promise<EndpointSupport>;
   /** Validate deployment constraints before staging inputs or submitting work. */
   check?(request: Request, inputs: InvocationInputs): void;
+  /** Public estimate for an unavailable account quote. It never authorizes submission. */
+  reference?(request: Request, inputs: QuoteInputs, signal: AbortSignal): Promise<ReferencePrice | undefined>;
   quote?(request: Request, inputs: QuoteInputs, signal: AbortSignal): Promise<EndpointQuote>;
 };
 
@@ -94,6 +96,10 @@ export function bindProviderEndpoint<Request extends JsonValue>(endpoint: Provid
     ...(endpoint.support === undefined ? {} : { support: endpoint.support.bind(endpoint) }),
     ...(endpoint.check === undefined ? {} : {
       check: (input: JsonValue, inputs: InvocationInputs) => endpoint.check!(endpoint.capability.readRequest(input), inputs),
+    }),
+    ...(endpoint.reference === undefined ? {} : {
+      reference: (input: JsonValue, inputs: QuoteInputs, signal: AbortSignal) =>
+        endpoint.reference!(endpoint.capability.readRequest(input), inputs, signal),
     }),
     ...(endpoint.quote === undefined ? {} : {
       quote: (input: JsonValue, inputs: QuoteInputs, signal: AbortSignal) =>

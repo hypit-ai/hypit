@@ -1,15 +1,22 @@
 import { readProjectFontSource } from "@hypit/project";
-import {
-  htmlTextFragment, type HtmlTextFragment, type HtmlTextFragmentSpec, type HtmlTextNode,
-  type HtmlTextTypography, type HtmlVisualDependency,
-} from "@hypit/picture-program";
+import type { HtmlVisualDependency } from "@hypit/picture-program";
 
-export type NleTextTypography = Omit<HtmlTextTypography, "fontFamily" | "fontSynthesis"> & {
+export type NleTextTypography = {
   /** Ordered system families, project-relative files prefixed with ./, or installed Fontsource packages. */
   readonly fonts?: readonly string[];
+  readonly fontSizePx?: number;
+  readonly fontWeight?: number;
+  readonly fontStyle?: "normal" | "italic" | "oblique";
+  readonly lineHeight?: number;
+  readonly letterSpacingPx?: number;
+  readonly wordSpacingPx?: number;
+  readonly language?: string;
+  readonly direction?: "auto" | "ltr" | "rtl";
+  readonly writingMode?: "horizontal-tb" | "vertical-rl" | "vertical-lr";
+  readonly textTransform?: "none" | "uppercase" | "lowercase" | "capitalize";
+  readonly variantCaps?: "normal" | "small-caps" | "all-small-caps";
+  readonly kerning?: "auto" | "normal" | "none";
 };
-
-export type NleTextNode = HtmlTextNode<NleTextTypography>;
 
 export type ResolveNleTextFont = (
   source: string,
@@ -57,56 +64,4 @@ export function assertNleTextTypography(value: unknown): asserts value is NleTex
   if (fonts === undefined) return;
   if (!Array.isArray(fonts) || fonts.length === 0) throw new Error("Text fonts requires a nonempty ordered array.");
   fonts.forEach(readProjectFontSource);
-}
-
-function buildTextFragment(
-  spec: HtmlTextFragmentSpec<NleTextTypography>,
-  resolveFont?: ResolveNleTextFont,
-): HtmlTextFragment {
-  const dependencies = new Map<string, HtmlVisualDependency>();
-  const close = (typography: NleTextTypography): HtmlTextTypography => {
-    const { fonts, ...styles } = typography;
-    if (fonts === undefined || resolveFont === undefined) return styles;
-    let usesFontFiles = false;
-    const families = fonts.map(source => {
-      const resolved = resolveFont(source, styles.fontWeight ?? 400, styles.fontStyle ?? "normal");
-      usesFontFiles ||= resolved.dependencies.length > 0;
-      for (const entry of resolved.dependencies) dependencies.set(entry.id, entry);
-      return resolved.family;
-    });
-    return {
-      ...styles, fontFamily: families.join(","),
-      ...(usesFontFiles ? { fontSynthesis: "none" } : {}),
-    };
-  };
-  const visit = (node: NleTextNode, parent: NleTextTypography): HtmlTextNode => {
-    if (node.kind === "break") return node;
-    const { style, ...base } = node;
-    const overrides = style?.typography;
-    const selected = overrides === undefined ? parent : { ...parent, ...overrides };
-    if (overrides !== undefined) assertNleTextTypography(overrides);
-    const { typography: _typography, ...appearance } = style ?? {};
-    const closedStyle = style === undefined ? {} : {
-      style: { ...appearance, ...(overrides === undefined ? {} : { typography: close(selected) }) },
-    };
-    if (base.kind === "text") return { ...base, ...closedStyle };
-    return { ...base, ...closedStyle, children: base.children.map(child => visit(child, selected)) };
-  };
-  assertNleTextTypography(spec.typography);
-  const typography = close(spec.typography);
-  const children = spec.children.map(node => visit(node, spec.typography));
-  const fragment = htmlTextFragment({ ...spec, typography, children });
-  return { html: fragment.html, dependencies: [...fragment.dependencies, ...dependencies.values()] };
-}
-
-export function assertNleTextFragment(spec: HtmlTextFragmentSpec<NleTextTypography>): void {
-  buildTextFragment(spec);
-}
-
-/** Close authored text and its exact font dependencies as a single renderer fragment. */
-export function nleTextFragment(
-  spec: HtmlTextFragmentSpec<NleTextTypography>,
-  resolveFont: ResolveNleTextFont,
-): HtmlTextFragment {
-  return buildTextFragment(spec, resolveFont);
 }

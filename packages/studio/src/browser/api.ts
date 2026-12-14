@@ -1,4 +1,11 @@
+import type {
+  AgentModelOption,
+  ApplicationExecutionDefaults,
+  ApplicationSettings,
+  ApplicationSettingsPatch,
+} from "@hypit/application";
 import type { LocalePreference } from "@hypit/project";
+export type { ApplicationSettings, ApplicationSettingsPatch } from "@hypit/application";
 
 export type ApplicationTheme = "light" | "dark" | "system";
 export type ApplicationLocale = LocalePreference;
@@ -7,14 +14,6 @@ export type WorkspaceMode = "canvas" | "timeline" | "comments";
 export type ApplicationCapabilities = {
   readonly deployment: "local" | "remote";
   readonly localFilesystem: boolean;
-};
-
-export type ApplicationSettings = {
-  readonly defaultProjectsDir: string;
-  readonly preferredPort: number;
-  readonly theme: ApplicationTheme;
-  readonly locale: ApplicationLocale;
-  readonly registryUrl?: string;
 };
 
 export type RegisteredProject = {
@@ -69,36 +68,10 @@ export type ApplicationAccountProjection = {
   readonly lastError?: string;
 };
 
-export type ApplicationByokProvider = "hypihub" | "openai-compatible" | "fal" | "replicate" | "custom";
-
-export type ApplicationByokOverride = {
-  readonly id: string;
-  readonly label: string;
-  readonly provider: ApplicationByokProvider;
-  readonly baseUrl: string;
-  readonly enabled: boolean;
-  readonly models: readonly string[];
-  readonly hasApiKey: boolean;
-  readonly keyHint?: string;
-  readonly updatedAt: string;
-};
-
-export type ApplicationByokUpsertInput = {
-  readonly id?: string;
-  readonly label: string;
-  readonly provider: ApplicationByokProvider;
-  readonly baseUrl: string;
-  readonly enabled?: boolean;
-  readonly models?: readonly string[];
-  readonly apiKey?: string;
-  readonly clearApiKey?: boolean;
-};
-
 export type ApplicationProjection = {
   readonly capabilities: ApplicationCapabilities;
-  readonly settings: ApplicationSettings;
+  readonly settings: Omit<ApplicationSettings, "defaultModels">;
   readonly account: ApplicationAccountProjection;
-  readonly byok: readonly ApplicationByokOverride[];
   readonly projects: readonly RegisteredProject[];
   readonly execution: readonly ExecutionEnvironmentSummary[];
 };
@@ -175,11 +148,19 @@ export function fetchApplication(): Promise<ApplicationProjection> {
   return fetchJson<ApplicationProjection>("/api/application");
 }
 
-export function updateSettings(patch: Partial<ApplicationSettings>): Promise<ApplicationSettings> {
+export function updateSettings(patch: ApplicationSettingsPatch): Promise<ApplicationSettings> {
   return fetchJson<ApplicationSettings>("/api/application/settings", {
     method: "PATCH",
     body: JSON.stringify(patch),
   });
+}
+
+export type AgentModelSettings = ApplicationExecutionDefaults & {
+  readonly models: readonly AgentModelOption[];
+};
+
+export function fetchAgentModelSettings(): Promise<AgentModelSettings> {
+  return fetchJson("/api/application/execution/defaults?models=1");
 }
 
 export function createProject(input: { readonly name: string; readonly parentDir?: string; readonly root?: string }): Promise<RegisteredProject> {
@@ -193,6 +174,13 @@ export function registerProject(root: string): Promise<RegisteredProject> {
   return fetchJson<RegisteredProject>("/api/application/projects/register", {
     method: "POST",
     body: JSON.stringify({ root }),
+  });
+}
+
+export async function revealProjectPath(projectId: string, path?: string): Promise<void> {
+  await fetchJson(`/api/projects/${encodeURIComponent(projectId)}/reveal`, {
+    method: "POST",
+    body: JSON.stringify(path === undefined ? {} : { path }),
   });
 }
 
@@ -317,30 +305,10 @@ export function logoutAccount(): Promise<{ readonly account: ApplicationAccountP
   });
 }
 
-export function upsertByokOverride(input: ApplicationByokUpsertInput): Promise<ApplicationByokOverride> {
-  if (input.id !== undefined) {
-    return fetchJson<ApplicationByokOverride>(`/api/application/byok/${encodeURIComponent(input.id)}`, {
-      method: "PATCH",
-      body: JSON.stringify(input),
-    });
-  }
-  return fetchJson<ApplicationByokOverride>("/api/application/byok", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function removeByokOverride(id: string): Promise<void> {
-  return fetchJson<void>(`/api/application/byok/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-  });
-}
-
 const refreshKinds = new Set([
   "projects.changed",
   "settings.changed",
   "account.changed",
-  "byok.changed",
   "execution.changed",
   "product.opened",
   "product.closed",
@@ -348,9 +316,13 @@ const refreshKinds = new Set([
 
 export function subscribeApplicationEvents(
   onChange: () => void,
-  options?: { readonly kinds?: ReadonlySet<string> },
+  options?: {
+    readonly kinds?: ReadonlySet<string>;
+    readonly projectId?: string;
+  },
 ): () => void {
   const acceptedKinds = options?.kinds ?? refreshKinds;
+  const targetProjectId = options?.projectId;
   let closed = false;
   let socket: WebSocket | undefined;
   let generation = 0;
@@ -376,14 +348,18 @@ export function subscribeApplicationEvents(
         const message = JSON.parse(String(event.data)) as {
           readonly type?: string;
           readonly generation?: number;
-          readonly event?: { readonly kind?: string };
+          readonly resync?: boolean;
+          readonly event?: { readonly kind?: string; readonly project?: string };
         };
         if (typeof message.generation === "number") generation = message.generation;
-        if (message.type === "resync") {
+        if (message.type === "resync" || (message.type === "ready" && message.resync === true)) {
           scheduleRefresh();
           return;
         }
         if (message.type === "change" && message.event?.kind && acceptedKinds.has(message.event.kind)) {
+          if (targetProjectId !== undefined && message.event.project !== undefined && message.event.project !== targetProjectId) {
+            return;
+          }
           scheduleRefresh();
         }
       } catch { /* ignore malformed frames */ }

@@ -1,3 +1,5 @@
+import type { DefinedKind, DefinedOperation, SessionOperation } from "./operations.js";
+export type { NlePictureFramePatch, NlePictureStackTransformPatch, NlePictureTransformPatch } from "./operations.js";
 import type {
   NleEditingSurfaceCommand,
   NleEditingSurfaceStatus,
@@ -6,30 +8,20 @@ import type {
   NleAudioMixInspectorScene,
   NleCanvasScene,
   NleComponentDefinition,
-  NleComponentMediaInput,
   NleInspectorScene,
   NleTimelineScene,
   NleTrackInspectorScene,
   NleTransitionInspectorScene,
 } from "../surface/index.js";
+import type { PictureNodeOverride } from "@hypit/picture-program";
 import type { HtmlDeliveryProfile, HtmlVideoCapabilities, HtmlVideoExecutionProgress, HtmlVideoExecutionReport, HtmlVideoRenderer } from "@hypit/picture-program/video";
-import type { MediaRational, PicturePreviewRate, VideoPictureInterpretation, VideoRenditionTransport } from "@hypit/media";
+import type { MediaRational, PicturePreviewRate, VideoPackedAlpha, VideoPictureInterpretation, VideoRenditionTransport } from "@hypit/media";
 import type {
-  NleAdjustTrackRole,
-  NleAudioCrossfadeCurve,
-  NleAudioSend,
   NleCanvas,
-  NleCommand,
-  NleEffectMask,
-  NlePictureBlendMode,
-  NlePictureCrop,
-  NlePictureLayout,
-  NlePictureTrackRole,
-  NleProcessControlTime,
+  NleComponentTimelineAppearance,
   NleProcessScope,
-  PackageSymbol,
 } from "../index.js";
-import type { ProjectMediaLibrarySnapshot, ProjectMediaViewRequest, ProjectMediaViewResult } from "@hypit/media/asset/service";
+import type { ProjectMediaLibrarySnapshot } from "@hypit/media/asset/service";
 import type { ExactTemporalValue, TemporalMap, TemporalRange, TemporalRate } from "@hypit/temporal/algebra";
 import type { NleStudioPreviewTier } from "./programme-transport.js";
 
@@ -53,12 +45,6 @@ export type NleStudioMediaEntry = {
   readonly diagnostic?: string;
 };
 
-export type NleStudioComponentInputsProjection = {
-  readonly item: string;
-  readonly editable: boolean;
-  readonly inputs: readonly (NleComponentMediaInput & { readonly media?: string })[];
-};
-
 export type NleStudioMediaProjection = {
   readonly generation: number;
   readonly derivedViews: boolean;
@@ -70,10 +56,7 @@ export type NleStudioMediaLibraryProjection =
   | ({ readonly state: "available" } & ProjectMediaLibrarySnapshot)
   | { readonly state: "invalid"; readonly diagnostic: string };
 
-export type NleStudioOfferingReference = {
-  readonly package: string;
-  readonly offering: string;
-};
+export type NleStudioOfferingReference = Pick<DefinedOperation<"component.materialize">, "package" | "offering">;
 
 type NleStudioCatalogCard = NleStudioOfferingReference & {
   readonly title: string;
@@ -82,7 +65,7 @@ type NleStudioCatalogCard = NleStudioOfferingReference & {
 
 export type NleStudioComponentCatalogEntry = NleStudioCatalogCard & {
   readonly kind: "component";
-  readonly role: NleComponentDefinition["role"];
+  readonly timeline: NleComponentTimelineAppearance;
   readonly durationFrames: number;
 };
 
@@ -91,13 +74,8 @@ export type NleStudioProcessCatalogEntry = NleStudioCatalogCard & {
   readonly medium: "picture" | "audio";
   readonly scopes: readonly NleProcessScope[];
   readonly temporal: boolean;
-};
-
-export type NleStudioAdjustCatalogEntry = NleStudioCatalogCard & {
-  readonly kind: "adjust";
-  readonly role: NleAdjustTrackRole;
-  readonly onItem?: "picture" | "audio";
-  readonly durationFrames: number;
+  /** Default Adjust Item duration in frames when `medium === "picture"` and `scopes` includes `"adjust"`. */
+  readonly durationFrames?: number;
 };
 
 export type NleStudioTransitionCatalogEntry = NleStudioCatalogCard & {
@@ -105,7 +83,7 @@ export type NleStudioTransitionCatalogEntry = NleStudioCatalogCard & {
 };
 
 export type NleStudioCatalogEntry = NleStudioComponentCatalogEntry | NleStudioProcessCatalogEntry
-  | NleStudioAdjustCatalogEntry | NleStudioTransitionCatalogEntry;
+  | NleStudioTransitionCatalogEntry;
 
 export type NleStudioCatalogProjection = {
   readonly entries: readonly NleStudioCatalogEntry[];
@@ -129,6 +107,10 @@ export type NleStudioRenderSegmentEntry = {
   readonly kind: "still" | "light" | "heavy";
   readonly status: NleStudioRenderSegmentStatus;
   readonly url?: string;
+  /** Explicit physical storage location (`host-disk` vs `client-opfs` for 0ms local OPFS hits). */
+  readonly location?:
+    | { readonly kind: "host-disk" }
+    | { readonly kind: "client-opfs"; readonly clientId: string; readonly opfsUrl: string };
 };
 
 export type NleStudioRenderSegmentsProjection = {
@@ -154,21 +136,55 @@ export type NleStudioProgrammeSample = readonly [
   extent: { readonly width: number; readonly height: number },
 ];
 
+/** Bindings are valid only for the installed window. Item geometry stays in NLE coordinates. */
+export type NleStudioPlacementBinding = {
+  readonly item: string;
+  readonly position: string;
+  readonly positionKind: "remap" | "spatial";
+  readonly fit: string;
+  readonly fitEditable: boolean;
+  readonly baseWidth: number;
+  readonly baseHeight: number;
+  readonly clip?: string;
+  readonly opacityNode: string;
+  readonly opacityKind: "remap" | "spatial" | "box";
+  readonly sample: import("../picture.js").NlePictureRect;
+};
+
+export type NleStudioPictureTransform = {
+  readonly item: string;
+  readonly transform?: readonly number[];
+  readonly fit?: readonly number[];
+  readonly width?: number;
+  readonly height?: number;
+  readonly culled?: boolean;
+  readonly opacity?: number;
+};
+
 export type NleStudioProgrammeSourceRendition = {
   readonly url: string;
   readonly transport: VideoRenditionTransport;
   readonly interpretation: VideoPictureInterpretation;
+  readonly packedAlpha?: VideoPackedAlpha;
+};
+
+export type NleStudioProgrammeStateResponse = {
+  readonly generation: string;
+  readonly state: import("@hypit/picture-program").HtmlProgramState;
+  readonly presentation: NleStudioProgrammePresentation;
 };
 
 export type NleStudioProgrammePresentation = {
   readonly width: number;
   readonly height: number;
+  readonly background: string;
   readonly fps: number;
   readonly density: number;
   readonly draft: boolean;
   readonly sourceRenditions: Readonly<Record<string, NleStudioProgrammeSourceRendition>>;
   readonly lookAhead: number;
   readonly samples: readonly NleStudioProgrammeSample[];
+  readonly placements: readonly NleStudioPlacementBinding[];
   readonly window: string;
   readonly start: number;
   readonly end: number;
@@ -177,7 +193,7 @@ export type NleStudioProgrammePresentation = {
 
 export type NleStudioProgrammeDeviceState = "ready" | "recovering" | "failed";
 
-/** Strongly-typed control messages sent from the Studio parent frame to the sandboxed programme iframe. */
+/** Strongly-typed control messages sent from the Studio preview hook to the Programme Worker controller. */
 export type ParentToProgrammeMessage =
   | {
       readonly kind: "programme-update";
@@ -204,7 +220,17 @@ export type ParentToProgrammeMessage =
       readonly generation: string;
     }
   | {
+      readonly kind: "programme-override";
+      readonly generation: string;
+      readonly frame: number;
+      readonly sequence: number;
+      readonly transforms?: readonly NleStudioPictureTransform[];
+      readonly nodeOverrides?: readonly PictureNodeOverride[];
+    }
+  | {
       readonly kind: "programme-seek" | "programme-play";
+      readonly transforms?: readonly NleStudioPictureTransform[];
+      readonly nodeOverrides?: readonly PictureNodeOverride[];
       readonly generation: string;
       readonly frame: number;
       readonly sequence: number;
@@ -213,7 +239,7 @@ export type ParentToProgrammeMessage =
       readonly internal?: boolean;
     };
 
-/** Strongly-typed status/telemetry messages sent from the sandboxed programme iframe to the Studio parent frame. */
+/** Strongly-typed status/telemetry messages emitted by the Programme Worker controller to Studio. */
 export type ProgrammeToParentMessage =
   | {
       readonly kind: "programme-installed";
@@ -244,6 +270,13 @@ export type ProgrammeToParentMessage =
       readonly frameCount: number;
       readonly transport?: number;
       readonly samples?: readonly NleStudioProgrammeSample[];
+      readonly editable?: readonly (readonly [string, NleStudioPlacementBinding["sample"]])[];
+    }
+  | {
+      readonly kind: "programme-override-error";
+      readonly generation: string;
+      readonly sequence: number;
+      readonly message: string;
     }
   | {
       readonly kind: "programme-error";
@@ -269,8 +302,25 @@ export type NleStudioTransitionPictureRoom = Readonly<Record<string, {
   readonly incoming?: NleStudioTransitionPictureEdgeRoom;
 }>>;
 
+export type NleStudioDeliveryComposition = {
+  readonly id: string;
+  readonly name: string;
+  readonly width: number;
+  readonly height: number;
+  readonly durationSeconds: number;
+  readonly hasProgramme: boolean;
+  readonly hasAudio: boolean;
+  readonly audioBuses: readonly { readonly id: string; readonly name: string }[];
+};
+
 export type NleStudioDeliveryProjection =
-  | ({ readonly state: "available"; readonly width: number; readonly height: number; readonly hasProgramme: boolean } & HtmlVideoCapabilities)
+  | ({
+      readonly state: "available";
+      readonly width: number;
+      readonly height: number;
+      readonly hasProgramme: boolean;
+      readonly compositions: readonly NleStudioDeliveryComposition[];
+    } & HtmlVideoCapabilities)
   | { readonly state: "unavailable" };
 
 export type NleStudioClipboardProjection = {
@@ -278,18 +328,33 @@ export type NleStudioClipboardProjection = {
   readonly groups: number;
 };
 
-export type NleStudioDropDestination =
-  | { readonly track: string }
-  | { readonly gap: true; readonly before?: string };
+export type NleStudioDropDestination = DefinedOperation<"media.drop">["target"];
 
 export type NleStudioTimeRange = { readonly minimum: ExactTemporalValue; readonly maximum: ExactTemporalValue };
 
 /** A speed in source seconds per Item second, anchored to a source position. */
-export type NleStudioSpeedPoint = { readonly source: ExactTemporalValue; readonly rate: TemporalRate };
+export type NleStudioSpeedPoint = DefinedOperation<"timeline.speed-curve">["points"][number];
 
 export type NleStudioSpeedCurve = {
   readonly start: ExactTemporalValue;
   readonly points: readonly (NleStudioSpeedPoint & { readonly itemTime: ExactTemporalValue })[];
+};
+
+export type NleStudioCrossfadeAudioRoom = {
+  /** Available audio headroom (in edit frames) past the cut on the outgoing clip. */
+  readonly outgoingTailFrames: number;
+  /** Available audio headroom (in edit frames) before the cut on the incoming clip. */
+  readonly incomingLeadFrames: number;
+};
+
+export type NleStudioValueChannelProjection = {
+  readonly id: string;
+  readonly name?: string;
+  readonly type: import("../animated.js").NleAnimatedValueType;
+  readonly loop?: import("../animated.js").NleAnimationLoop;
+  readonly keyframeCount: number;
+  readonly track: import("../animated.js").NleKeyframeAnimatedTrack;
+  readonly referencedBy: readonly { readonly label: string }[];
 };
 
 export type NleStudioTimelineProjection = {
@@ -299,6 +364,7 @@ export type NleStudioTimelineProjection = {
     readonly id: string;
     readonly name: string;
     readonly canvas: NleCanvas;
+    readonly colorSpace: import("../types.js").NlePictureColorSpace;
     readonly referenced: boolean;
     readonly canInsert: boolean;
   }[];
@@ -312,6 +378,9 @@ export type NleStudioTimelineProjection = {
   readonly rollRanges: Readonly<Record<string, NleStudioTimeRange>>;
   readonly transitionDurationRanges: Readonly<Record<string, NleStudioTimeRange>>;
   readonly crossfadeDurationRanges: Readonly<Record<string, NleStudioTimeRange>>;
+  readonly crossfadeAudioRoom: Readonly<Record<string, NleStudioCrossfadeAudioRoom>>;
+  /** Composition-level shared `<val>` channels, present only when declared. */
+  readonly values?: readonly NleStudioValueChannelProjection[];
 };
 
 type TimelineSourceClock = { readonly sourceTime: TemporalMap; readonly duration: ExactTemporalValue };
@@ -328,7 +397,7 @@ export type NleStudioRenderedAudioSource = {
 };
 
 export type NleStudioTimelineAudioPreviewSource = TimelineSourceClock & (
-  | { readonly media: string; readonly version?: string }
+  | { readonly media: string; readonly version?: string; readonly audioStream?: number }
   | NleStudioRenderedAudioSource
 );
 
@@ -380,6 +449,13 @@ export type NleStudioOpenProjection = {
   readonly clipboard: NleStudioClipboardProjection;
 };
 
+export type NleStudioPlayableMediaProjection = {
+  readonly resource: string;
+  readonly origin: "source" | "proxy" | "remux" | "transcode";
+  readonly audioResource?: string;
+  readonly pendingProxy?: boolean;
+};
+
 export type NleStudioSingleObservationRequest =
   | { readonly kind: "open" }
   | { readonly kind: "project" }
@@ -395,8 +471,8 @@ export type NleStudioSingleObservationRequest =
   | { readonly kind: "transition-inspector"; readonly transition: string }
   | { readonly kind: "track-inspector"; readonly track: string }
   | { readonly kind: "audio-mix-inspector" }
-  | { readonly kind: "component-inputs"; readonly item: string }
   | { readonly kind: "media" }
+  | { readonly kind: "media.playable"; readonly media: string }
   | { readonly kind: "media-library" }
   | { readonly kind: "catalog" }
   | { readonly kind: "preview"; readonly tier?: NleStudioPreviewTier }
@@ -423,8 +499,8 @@ export type NleStudioSingleObservation =
   | { readonly kind: "transition-inspector"; readonly value: NleTransitionInspectorScene }
   | { readonly kind: "track-inspector"; readonly value: NleTrackInspectorScene }
   | { readonly kind: "audio-mix-inspector"; readonly value: NleAudioMixInspectorScene }
-  | { readonly kind: "component-inputs"; readonly value: NleStudioComponentInputsProjection }
   | { readonly kind: "media"; readonly value: NleStudioMediaProjection }
+  | { readonly kind: "media.playable"; readonly value: NleStudioPlayableMediaProjection }
   | { readonly kind: "media-library"; readonly value: NleStudioMediaLibraryProjection }
   | { readonly kind: "catalog"; readonly value: NleStudioCatalogProjection }
   | { readonly kind: "preview"; readonly value: NleStudioPreviewProjection }
@@ -473,24 +549,17 @@ export type NleStudioDraftResponse = {
   readonly draft?: import("@hypit/nle/surface").NleDraftProjection;
   readonly preview: NleStudioPreviewProjection;
   readonly receipt?: NleStudioOperationReceipt;
+  readonly liveOverrides?: {
+    readonly generation: string;
+    readonly overrides: readonly PictureNodeOverride[];
+  };
 };
 
 export type NleStudioCommandRequest = {
   readonly command: NleEditingSurfaceCommand;
 };
 
-export type NleStudioTimelineDrop = {
-  readonly kind: "timeline.drop";
-  readonly expectedProjectRevision: number;
-  readonly composition: string;
-  readonly anchor: string;
-  readonly items: readonly string[];
-  readonly delta: ExactTemporalValue;
-  readonly alignment?: { readonly item: string; readonly edge: "start" | "end"; readonly neighbor: string };
-  readonly target:
-    | { readonly kind: "track"; readonly track: string }
-    | { readonly kind: "gap"; readonly before?: string };
-};
+export type NleStudioTimelineDrop = NleStudioCompositionOperation & DefinedOperation<"timeline.drop">;
 
 type NleStudioCompositionOperation = {
   readonly expectedProjectRevision: number;
@@ -501,16 +570,11 @@ export type NleStudioCompositionSelection = NleStudioCompositionOperation & {
   readonly items: readonly string[];
 };
 
-export type NleStudioMediaDrop = NleStudioCompositionOperation & {
-  readonly kind: "media.drop";
-  readonly media: string;
-  readonly at: ExactTemporalValue;
-  readonly target: NleStudioDropDestination;
-};
+export type NleStudioMediaDrop = NleStudioCompositionOperation & DefinedOperation<"media.drop">;
 
 export type NleStudioMediaDropPreview = {
   readonly target: NleStudioDropDestination;
-  readonly role: "picture" | "audio";
+  readonly medium: "picture" | "audio";
   readonly startFrame: number;
   readonly durationFrames: number;
   readonly preview?: NleStudioTimelinePreview;
@@ -544,382 +608,34 @@ export type NleStudioTimelineCutsProjection = {
   );
 };
 
-type NleStudioTimedPlacement = NleStudioCompositionOperation & {
-  readonly track?: string;
-  readonly at: ExactTemporalValue;
-  readonly durationFrames?: number;
-};
-
-type NleStudioOfferingPlacement = Omit<NleStudioTimedPlacement, "track"> & {
-  readonly target?: NleStudioDropDestination;
-};
-
-type NleStudioOfferingOverride = {
-  readonly parameters?: Readonly<Record<string, unknown>>;
-  readonly name?: string;
-  readonly assets?: Readonly<Record<string, string>>;
-};
-
-type NleStudioPresentPlacement = NleStudioTimedPlacement & (
-  | { readonly insertTracks?: never }
-  | { readonly track: string; readonly insertTracks: readonly string[] }
-);
-
-export type NleStudioTimelineEdit = NleStudioCompositionOperation & (
-  | { readonly kind: "timeline.trim"; readonly items: readonly string[]; readonly edge: "start" | "end"; readonly at: ExactTemporalValue }
-  | { readonly kind: "timeline.slip"; readonly item: string; readonly delta: ExactTemporalValue }
-  | { readonly kind: "timeline.retime"; readonly item: string; readonly rate: TemporalRate }
-  | { readonly kind: "timeline.speed-curve"; readonly item: string; readonly points: readonly NleStudioSpeedPoint[] }
-  | { readonly kind: "timeline.roll"; readonly left: string; readonly right: string; readonly at: ExactTemporalValue }
-  | { readonly kind: "timeline.ripple-trim"; readonly item: string; readonly tracks: readonly string[]; readonly at: ExactTemporalValue }
-  | { readonly kind: "timeline.split"; readonly items: readonly string[]; readonly at: ExactTemporalValue }
-  | { readonly kind: "timeline.remove"; readonly items: readonly string[] }
-  | { readonly kind: "timeline.ripple-remove"; readonly items: readonly string[]; readonly tracks: readonly string[] }
-  | { readonly kind: "timeline.close-gap"; readonly tracks: readonly string[]; readonly at: ExactTemporalValue }
-);
+export type NleStudioTimelineEdit = NleStudioCompositionOperation & DefinedOperation<
+  "timeline.trim" | "timeline.slip" | "timeline.retime" | "timeline.speed-curve" | "timeline.roll" | "timeline.ripple-trim"
+  | "timeline.split" | "timeline.remove" | "timeline.ripple-remove" | "timeline.close-gap"
+>;
 
 export type NleStudioSpeedEdit = Extract<NleStudioTimelineEdit, { kind: "timeline.retime" | "timeline.speed-curve" }>;
 export type NleStudioSpeedAvailability =
   | { readonly available: true; readonly duration: ExactTemporalValue }
   | { readonly available: false; readonly diagnostic: string };
 
-export type NleStudioAttributeField =
-  | "layout"
-  | "crop"
-  | "opacity"
-  | "blendMode"
-  | "pictureProcesses"
-  | "audioProcesses"
-  | "retime";
+export type NleStudioAnimateTarget = DefinedOperation<"animate.set">["target"];
+export type NleStudioAttributeField = DefinedOperation<"attributes.paste">["fields"][number];
 
-export type NleStudioOperation =
-  | NleStudioTimelineDrop
-  | NleStudioMediaDrop
-  | NleStudioTimelineEdit
-  | (NleStudioCompositionOperation & {
-      readonly kind: "timeline.rate-stretch";
-      readonly item: string;
-      readonly edge: "start" | "end";
-      readonly at: ExactTemporalValue;
-      readonly includeGroup?: boolean;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "timeline.slide";
-      readonly item: string;
-      readonly delta: ExactTemporalValue;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "media.replace";
-      readonly item: string;
-      readonly media: string;
-      readonly fit?: "trim" | "stretch" | "error";
-      readonly sourceStart?: "zero" | "preserve";
-      readonly includeGroup?: boolean;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "attributes.paste";
-      readonly source: string;
-      readonly targets: readonly string[];
-      readonly fields: readonly NleStudioAttributeField[];
-      readonly processMode?: "replace" | "append";
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "item.patch";
-      readonly item: string;
-      readonly name?: string | null;
-      readonly enabled?: boolean;
-      readonly layout?: NlePictureLayout;
-      readonly crop?: NlePictureCrop | null;
-      readonly opacity?: number | null;
-      readonly blendMode?: NlePictureBlendMode | null;
-      readonly gain?: number | null;
-      readonly pan?: number | null;
-      readonly parameters?: Readonly<Record<string, unknown>>;
-      readonly assets?: Readonly<Record<string, string | null>>;
-      readonly mask?: NleEffectMask | null;
-    })
-  | (NleStudioCompositionOperation & ({
-      readonly kind: "track.create";
-      readonly id?: string;
-      readonly trackKind: "picture";
-      readonly role: NlePictureTrackRole;
-      readonly name?: string;
-      readonly before?: string;
-    } | {
-      readonly kind: "track.create";
-      readonly id?: string;
-      readonly trackKind: "audio";
-      readonly name?: string;
-      readonly before?: string;
-      readonly audioBus?: string;
-      readonly gain?: number;
-      readonly pan?: number;
-    }))
-  | (NleStudioCompositionOperation & {
-      readonly kind: "track.update";
-      readonly track: string;
-      readonly name?: string | null;
-      readonly enabled?: boolean;
-      readonly gain?: number | null;
-      readonly pan?: number | null;
-      readonly animations?: import("../types.js").NleAudioAnimations | null;
-      readonly audioBus?: string | null;
-      readonly sends?: readonly NleAudioSend[] | null;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "track.remove";
-      readonly track: string;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "composition.create";
-      readonly id?: string;
-      readonly name: string;
-      readonly width?: number;
-      readonly height?: number;
-      readonly before?: string;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "group.link";
-      readonly id?: string;
-      readonly items: readonly string[];
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "group.unlink";
-      readonly group: string;
-      readonly items?: readonly string[];
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "parameter-record.create";
-      readonly id?: string;
-      readonly name: string;
-      readonly target?: "component" | "operator";
-      readonly component: PackageSymbol;
-      readonly group: string;
-      readonly parameters: Readonly<Record<string, unknown>>;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "parameter-record.update";
-      readonly record: string;
-      readonly parameters: Readonly<Record<string, unknown>>;
-      readonly merge?: boolean;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "parameter-record.rename";
-      readonly record: string;
-      readonly name: string;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "parameter-record.remove";
-      readonly record: string;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "media.place-on-new-tracks";
-      readonly media: readonly string[];
-      readonly at: ExactTemporalValue;
-    })
-  | (NleStudioCompositionOperation & { readonly kind: "track-lock.set"; readonly track: string; readonly locked: boolean })
-  | (NleStudioCompositionOperation & { readonly kind: "track-layout-link.set"; readonly track: string; readonly linked: boolean })
-  | (NleStudioCompositionOperation & { readonly kind: "timeline.track-reorder"; readonly track: string; readonly before?: string })
-  | (NleStudioCompositionOperation & { readonly kind: "clipboard.copy" | "clipboard.cut"; readonly items: readonly string[] })
-  | (NleStudioCompositionOperation & { readonly kind: "clipboard.paste"; readonly at: ExactTemporalValue })
-  | (NleStudioPresentPlacement & {
-      readonly kind: "media.materialize";
-      readonly id?: string;
-      readonly media: string;
-      readonly layout?: NlePictureLayout;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "media.freeze";
-      readonly item: string;
-      readonly at: ExactTemporalValue;
-      readonly durationFrames?: number;
-    })
-  | (NleStudioOfferingPlacement & NleStudioOfferingReference & NleStudioOfferingOverride & {
-      readonly kind: "component.materialize";
-      readonly id?: string;
-      readonly duration?: ExactTemporalValue;
-      readonly layout?: NlePictureLayout;
-      readonly parameterRefs?: readonly string[];
-      readonly replaceParameters?: boolean;
-    } & (
-      | { readonly insertTracks?: never }
-      | { readonly target: { readonly track: string }; readonly insertTracks: readonly string[] }
-    ))
-  | (NleStudioOfferingPlacement & NleStudioOfferingReference & NleStudioOfferingOverride & {
-      readonly kind: "adjust.materialize";
-      readonly id?: string;
-      readonly duration?: ExactTemporalValue;
-      readonly mask?: NleEffectMask;
-      readonly controlTime?: NleProcessControlTime;
-    })
-  | (NleStudioCompositionOperation & NleStudioOfferingReference & NleStudioOfferingOverride & {
-      readonly kind: "process.materialize";
-      readonly id?: string;
-      readonly items: readonly string[];
-      readonly before?: string;
-      readonly mask?: NleEffectMask;
-      readonly controlTime?: NleProcessControlTime;
-      readonly activeRange?: TemporalRange;
-    })
-  | (NleStudioCompositionOperation & NleStudioProcessEdit)
-  | (NleStudioCompositionOperation & NleStudioOfferingReference & NleStudioOfferingOverride & {
-      readonly kind: "track-process.materialize";
-      readonly id?: string;
-      readonly track: string;
-      readonly before?: string;
-    })
-  | (NleStudioCompositionOperation & NleStudioTrackProcessEdit)
-  | (NleStudioCompositionOperation & NleStudioOfferingReference & NleStudioOfferingOverride & {
-      readonly kind: "bus-process.materialize";
-      readonly id?: string;
-      readonly bus: string;
-      readonly before?: string;
-    })
-  | (NleStudioCompositionOperation & NleStudioBusProcessEdit)
-  | (NleStudioCompositionOperation & {
-      readonly kind: "audio-bus.create";
-      readonly id?: string;
-      readonly name: string;
-      readonly output?: string;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "audio-bus.update";
-      readonly bus: string;
-      readonly name?: string;
-      readonly enabled?: boolean;
-      readonly gain?: number | null;
-      readonly pan?: number | null;
-      readonly animations?: import("../types.js").NleAudioAnimations | null;
-      readonly output?: string | null;
-      readonly sends?: readonly NleAudioSend[] | null;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "audio-bus.remove";
-      readonly bus: string;
-    })
-  | (NleStudioCompositionOperation & NleStudioOfferingReference & NleStudioOfferingOverride & {
-      readonly kind: "transition.materialize";
-      readonly durationFrames?: number;
-      readonly duration?: ExactTemporalValue;
-      readonly audioCrossfade?: boolean | {
-        readonly durationFrames?: number;
-        readonly duration?: ExactTemporalValue;
-        readonly curve?: NleAudioCrossfadeCurve;
-      };
-    } & (
-      | { readonly items: readonly [string, string] }
-      | { readonly track: string; readonly at: ExactTemporalValue }
-    ))
-  | (NleStudioCompositionOperation & NleStudioOfferingReference & NleStudioOfferingOverride & {
-      readonly kind: "transition.replace";
-      readonly transition: string;
-      readonly durationFrames?: number;
-      readonly duration?: ExactTemporalValue;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "transition.enable";
-      readonly transition: string;
-      readonly enabled: boolean;
-    })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "transition.resize"; readonly transition: string; readonly duration: ExactTemporalValue;
-    })
-  | (NleStudioCompositionOperation & { readonly kind: "transition.remove"; readonly transition: string })
-  | (NleStudioCompositionOperation & {
-      readonly kind: "crossfade.add";
-      readonly id?: string;
-      readonly durationFrames?: number;
-      readonly duration?: ExactTemporalValue;
-      readonly curve?: NleAudioCrossfadeCurve;
-    } & (
-      | { readonly items: readonly [string, string] }
-      | { readonly track: string; readonly at: ExactTemporalValue }
-    ))
-  | (NleStudioCompositionOperation & {
-      readonly kind: "crossfade.update";
-      readonly crossfade: string;
-      readonly durationFrames?: number;
-      readonly duration?: ExactTemporalValue;
-      readonly curve?: NleAudioCrossfadeCurve;
-      readonly enabled?: boolean;
-    })
-  | (NleStudioCompositionOperation & { readonly kind: "crossfade.remove"; readonly crossfade: string })
-  | (NleStudioPresentPlacement & {
-      readonly kind: "composition.materialize";
-      readonly source: string;
-      readonly durationFrames?: never;
-    })
-  | (NleStudioCompositionOperation & { readonly kind: "composition.compound"; readonly items: readonly string[]; readonly name: string })
-  | (NleStudioCompositionOperation & { readonly kind: "composition.duplicate"; readonly source: string })
-  | (NleStudioCompositionOperation & { readonly kind: "composition.make-unique" | "composition.explode"; readonly item: string })
-  | (NleStudioCompositionOperation & { readonly kind: "composition.enter"; readonly item: string; readonly at: ExactTemporalValue })
-  | (NleStudioCompositionOperation & { readonly kind: "composition.select"; readonly target: string })
-  | (NleStudioCompositionOperation & { readonly kind: "composition.return" })
-  | (NleStudioCompositionOperation & { readonly kind: "component-media.bind"; readonly item: string; readonly slot: string; readonly media: string })
-  | (NleStudioCompositionOperation & { readonly kind: "component-media.unbind"; readonly item: string; readonly slot: string });
+export type NleStudioOperation = NleStudioCompositionOperation &
+  (DefinedOperation<Exclude<DefinedKind, "project.transact">> | SessionOperation);
+export type NleStudioBatchStep = DefinedOperation;
+export { isNleSessionOnlyKind } from "./operations.js";
 
-export type NleStudioProcessAddress = {
-  readonly item: string;
-  readonly medium: "picture" | "audio";
-  readonly process: string;
-};
-
-export type NleStudioProcessEdit = NleStudioProcessAddress & (
-  | { readonly kind: "process.enable"; readonly enabled: boolean }
-  | { readonly kind: "process.move"; readonly before?: string }
-  | { readonly kind: "process.remove" }
-  | {
-      readonly kind: "process.update";
-      readonly enabled?: boolean;
-      readonly parameters?: Readonly<Record<string, unknown>>;
-      readonly assets?: Readonly<Record<string, string | null>>;
-      readonly mask?: NleEffectMask | null;
-    }
-  | { readonly kind: "process.timing"; readonly edge: "start" | "end"; readonly durationFrames?: number }
-  | { readonly kind: "process.timing"; readonly edge: "mapping" }
-);
-
-export type NleStudioTrackProcessEdit = {
-  readonly track: string;
-  readonly process: string;
-} & (
-  | { readonly kind: "track-process.enable"; readonly enabled: boolean }
-  | { readonly kind: "track-process.move"; readonly before?: string }
-  | { readonly kind: "track-process.remove" }
-  | {
-      readonly kind: "track-process.update";
-      readonly enabled?: boolean;
-      readonly parameters?: Readonly<Record<string, unknown>>;
-      readonly assets?: Readonly<Record<string, string | null>>;
-    }
-);
-
-export type NleStudioBusProcessEdit = {
-  readonly bus: string;
-  readonly process: string;
-} & (
-  | { readonly kind: "bus-process.enable"; readonly enabled: boolean }
-  | { readonly kind: "bus-process.move"; readonly before?: string }
-  | { readonly kind: "bus-process.remove" }
-  | { readonly kind: "bus-process.input"; readonly port: string; readonly source: string | null }
-  | {
-      readonly kind: "bus-process.update";
-      readonly enabled?: boolean;
-      readonly parameters?: Readonly<Record<string, unknown>>;
-      readonly assets?: Readonly<Record<string, string | null>>;
-      readonly busInputs?: Readonly<Record<string, string | null>>;
-    }
-);
-
-type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-
-export type NleStudioBatchStep =
-  | (DistributiveOmit<NleStudioOperation, "expectedProjectRevision" | "composition"> & { readonly composition?: string })
-  | { readonly kind: "project.transact"; readonly commands: readonly NleCommand[] };
+export type NleStudioProcessTarget = DefinedOperation<"process.remove">["target"];
+export type NleStudioProcessMaterializeTarget = DefinedOperation<"process.materialize">["target"];
+type WithoutComposition<Op> = Op extends unknown ? Omit<Op, "composition"> : never;
+type ProcessEdit<K extends DefinedKind> = WithoutComposition<DefinedOperation<K>>;
+export type NleStudioProcessEdit = ProcessEdit<"process.move" | "process.remove" | "process.update" | "process.timing">;
 
 export type NleStudioApplyRequest = {
   readonly composition?: string;
   readonly expectedProjectRevision?: number;
+  readonly expectedRevision?: string;
   readonly dryRun?: boolean;
   readonly save?: boolean;
   readonly operations: readonly NleStudioBatchStep[];
@@ -936,10 +652,14 @@ export type NleStudioApplyResponse = {
   readonly dryRun: boolean;
   readonly document: string;
   readonly composition: string;
-  readonly baseRevision: number;
-  readonly revision: number;
+  readonly baseRevision: string;
+  readonly revision: string;
   readonly saved: boolean;
   readonly commandCount: number;
+  readonly checks: {
+    readonly itemAnimationTracks: { readonly checked: number; readonly undeclared: number };
+    readonly delivery: "not-checked";
+  };
   readonly steps: readonly NleStudioApplyStepSummary[];
   readonly summary: {
     readonly tracks: number;
@@ -953,6 +673,7 @@ export type NleStudioApplyResponse = {
 };
 
 export type NleStudioUndoRequest = {
+  readonly expectedRevision?: string;
   readonly steps?: number;
   readonly save?: boolean;
 };
@@ -961,56 +682,77 @@ export type NleStudioUndoResponse = {
   readonly action: "undo" | "redo";
   readonly document: string;
   readonly stepsApplied: number;
-  readonly baseRevision: number;
-  readonly revision: number;
+  readonly baseRevision: string;
+  readonly revision: string;
   readonly saved: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
 };
 
+export type NleDocumentObservation = {
+  readonly revision: string;
+  readonly sessionRevision: number;
+  readonly dirty: boolean;
+  readonly composition: string;
+  readonly editRate: TemporalRate;
+  readonly canvas: NleCanvas;
+  readonly totalFrames: number;
+};
+
 export type NleStudioInspectRequest =
+  | { readonly mode: "document"; readonly composition?: string }
   | { readonly mode: "overview"; readonly composition?: string }
-  | { readonly mode: "item"; readonly composition?: string; readonly item: string }
+  | { readonly mode: "item"; readonly composition?: string; readonly item: string; readonly compact?: boolean }
   | { readonly mode: "track"; readonly composition?: string; readonly track: string }
   | { readonly mode: "mix"; readonly composition?: string }
-  | { readonly mode: "at"; readonly composition?: string; readonly at: ExactTemporalValue }
-  | { readonly mode: "catalog"; readonly composition?: string };
+  | { readonly mode: "at"; readonly composition?: string; readonly at: ExactTemporalValue };
 
-export type NleStudioMediaActionRequest = ProjectMediaViewRequest;
-
-export type NleStudioRenderedPicturePreviewRequest = {
-  readonly kind: "picture.source-preview";
-  readonly target: NleStudioRenderedPictureTarget;
-  readonly version: string;
-  readonly positions: readonly ExactTemporalValue[];
-  readonly samplesPerSecond?: PicturePreviewRate;
-};
-
-export type NleStudioRenderedAudioPreviewRequest = NleStudioRenderedAudioSource & {
-  readonly kind: "audio.source-preview";
-  readonly samplesPerPeak: number;
-  readonly blocks: readonly number[];
-};
-
-export type NleStudioActionRequest =
-  | NleStudioMediaActionRequest
-  | NleStudioRenderedPicturePreviewRequest
-  | NleStudioRenderedAudioPreviewRequest
+export type NleStudioRenderedPreviewRequest =
   | {
-      readonly kind: "delivery";
-      readonly expectedProjectRevision: number;
-      readonly destination: string;
-      readonly profile: HtmlDeliveryProfile;
-      readonly composition?: string;
-      readonly range?: TemporalRange;
-      readonly renderer?: HtmlVideoRenderer;
+      readonly kind: "picture.slot";
+      readonly target: NleStudioRenderedPictureTarget;
+      readonly version: string;
+      readonly samplesPerSecond: PicturePreviewRate;
+      readonly slot: number;
+    }
+  | {
+      readonly kind: "audio.block";
+      readonly target: { readonly kind: "composition"; readonly composition: string };
+      readonly version: string;
+      readonly samplesPerPeak: number;
+      readonly block: number;
     };
+
+export type NleStudioActionRequest = {
+  readonly kind: "delivery";
+  readonly expectedProjectRevision: number;
+  readonly destination: string;
+  readonly profile: HtmlDeliveryProfile;
+  readonly composition?: string;
+  readonly range?: TemporalRange;
+  readonly renderer?: HtmlVideoRenderer;
+  readonly overwrite?: boolean;
+};
 
 export type NleStudioActionKind = NleStudioActionRequest["kind"];
 type NleStudioDeliveryProgress = { readonly phase: "prepare" } | HtmlVideoExecutionProgress;
+export type NleStudioDeliveryOutputEntry = {
+  readonly path: string;
+  readonly resource: string;
+  readonly mediaType: string;
+  readonly size: number;
+  readonly width: number;
+  readonly height: number;
+  readonly frame?: number;
+  readonly seconds?: number;
+  readonly page?: number;
+  readonly pages?: number;
+  readonly frames?: readonly { readonly frame: number; readonly seconds: number }[];
+};
+
 export type NleStudioDeliveryActionObservation = { readonly handle: string; readonly kind: "delivery" } & (
-  | { readonly state: "queued" }
-  | { readonly state: "running"; readonly progress: NleStudioDeliveryProgress }
+  | { readonly state: "queued"; readonly cancelling?: true }
+  | { readonly state: "running"; readonly progress: NleStudioDeliveryProgress; readonly cancelling?: true }
   | { readonly state: "complete"; readonly result: {
     readonly resource: string;
     readonly mediaType: string;
@@ -1019,29 +761,24 @@ export type NleStudioDeliveryActionObservation = { readonly handle: string; read
       readonly bus: string;
       readonly name: string;
       readonly path: string;
+      readonly resource: string;
       readonly mediaType: string;
       readonly size: number;
     }[];
+    readonly outputs?: readonly NleStudioDeliveryOutputEntry[];
   } }
   | { readonly state: "failed"; readonly diagnostic: string }
   | { readonly state: "cancelled" }
 );
-type NleStudioDerivedActionObservation = {
-  readonly handle: string;
-  readonly kind: Exclude<NleStudioActionKind, "delivery">;
-  readonly progress: number;
-} & (
-  | { readonly state: "queued" | "running" }
-  | { readonly state: "complete"; readonly result: ProjectMediaViewResult & { readonly frameCount?: number } }
-  | { readonly state: "failed"; readonly diagnostic: string }
-  | { readonly state: "cancelled" }
-);
-export type NleStudioActionObservation = NleStudioDeliveryActionObservation | NleStudioDerivedActionObservation;
+export type NleStudioActionObservation = NleStudioDeliveryActionObservation;
 
 export type NleStudioActionEvent = {
   readonly scope: "action";
   readonly kind: NleStudioActionKind;
-  readonly action: Pick<NleStudioActionObservation, "handle" | "state"> & { readonly progress?: number | NleStudioDeliveryProgress };
+  readonly action: Pick<NleStudioActionObservation, "handle" | "state"> & {
+    readonly progress?: NleStudioDeliveryProgress;
+    readonly cancelling?: true;
+  };
 };
 
 export type NleStudioSegmentCacheEvent = {
@@ -1050,19 +787,16 @@ export type NleStudioSegmentCacheEvent = {
   readonly segments: NleStudioRenderSegmentsProjection;
 };
 
-export type NleStudioFeedbackEvent = {
-  readonly scope: "feedback";
-  readonly kind: "feedback.changed";
-};
-
 export type NleStudioEvent =
   | NleStudioProjectionEvent
   | NleStudioActionEvent
-  | NleStudioSegmentCacheEvent
-  | NleStudioFeedbackEvent;
+  | NleStudioSegmentCacheEvent;
 export type NleStudioEventListener = (event: NleStudioEvent) => void;
 
 export type NleStudioErrorResponse = {
   readonly error: string;
-  readonly code?: "document-conflict";
+  readonly code: string;
+  readonly category: import("@hypit/project").ErrorCategory;
+  readonly owner: string;
+  readonly subject?: Readonly<Record<string, string>>;
 };

@@ -1,18 +1,27 @@
-import { transcriptResource, type Capability, type SpeechSynthesisRequest, type TranscriptionRequest, type VoiceCloneRequest,
-  type VoiceDesignRequest } from "@hypit/execution/model";
-import { bindProviderEndpoint, type ProviderDirectContext, type ProviderEndpoint, type ProviderOutputs, type ProviderOutputWriter } from "@hypit/execution/provider";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  transcriptResource,
+  type Capability,
+  type ModelReference,
+  type SoundEffectRequest,
+  type SpeechGenerationRequest,
+  type TranscriptionRequest,
+} from "@hypit/execution/model";
+import { bindProviderEndpoint, type ProviderCollection, type ProviderDirectContext, type ProviderEndpoint, type ProviderOutputs, type ProviderOutputWriter } from "@hypit/execution/provider";
 import { failed, record, rejectedSubmission, transient, type HypiHubClient, type HypiHubInputs } from "./client.js";
-import { verifyOffering, type HypiHubCard } from "./catalog.js";
-import { HypiHubHttpError } from "./errors.js";
-import { HypiHubOAuthError } from "./oauth.js";
+import { endpointPath, verifyOffering, type HypiHubCard } from "./catalog.js";
+import { HypiHubHttpError, HypiHubServiceError, hypiHubJobFailure } from "./errors.js";
 import { quoteHypiHub, type HypiHubUsage } from "./pricing.js";
-import type { HypiHubProviderContext } from "./provider.js";
+import { hypiHubQuoteFailure, type HypiHubProviderContext } from "./provider.js";
 import { toolParameters, toolVariant } from "./support.js";
 
 function audioMime(format: string | undefined): string {
-  switch (format) {
+  switch (format?.toLowerCase()) {
     case "wav": return "audio/wav";
-    case "opus": return "audio/ogg";
+    case "flac": return "audio/flac";
+    case "opus":
+    case "ogg": return "audio/ogg";
+    case "aac": return "audio/aac";
     default: return "audio/mpeg";
   }
 }
@@ -46,64 +55,79 @@ async function receiveAudio(
   return { status: "complete", values: { audio: { audios: names } } };
 }
 
-type SpeechRequest = SpeechSynthesisRequest | VoiceDesignRequest | VoiceCloneRequest;
-
 /** Reference audio exactly as the card states HypiHub takes it: inline Base64 within its limit, or uploaded URLs. */
-async function referenceAudio(request: VoiceCloneRequest, input: HypiHubInputs, card: HypiHubCard): Promise<string[]> {
+async function referenceAudio(refs: readonly ModelReference[], input: HypiHubInputs, card: HypiHubCard): Promise<string[]> {
   const variant = toolVariant(card);
   const references: string[] = [];
-  for (const sample of request.references) {
+  for (const sample of refs) {
     references.push(variant?.reference_size_encoding === "base64" && typeof variant.reference_max_bytes === "number"
       ? await input.inline(sample, variant.reference_max_bytes) : await input.url(sample));
   }
   return references;
 }
 
-/** Translate a speech-family request into HypiHub's `/audio/speech` body, keeping only parameters its card documents. */
-async function speechBody(request: SpeechRequest, input: HypiHubInputs, card: HypiHubCard): Promise<object> {
+/** Translate a unified `speech-generation.v1` request into HypiHub's `/audio/speech` body. */
+async function speechBody(request: SpeechGenerationRequest, input: HypiHubInputs, card: HypiHubCard): Promise<object> {
   const documented = toolParameters(card);
+  const filterByDocumented = documented.size > 0;
   const candidate: Record<string, unknown> = {
     input: request.text,
     response_format: request.format,
-    voice: "voice" in request ? request.voice : undefined,
-    voice_description: "description" in request ? request.description : "title" in request ? request.title : undefined,
-    language: "language" in request ? request.language : undefined,
-    auto_generate_text: "autoGenerateText" in request ? request.autoGenerateText : undefined,
-    visibility: "references" in request ? "private" : undefined,
+    sample_rate: request.sampleRate,
+    bitrate: request.bitrate,
+    speed: request.speed,
+    volume: request.volume !== undefined && request.volume !== 0 ? request.volume : undefined,
+    enhance_audio_quality: request.mode === "clone" ? request.enhanceAudio : undefined,
+    n: request.mode === "design" ? request.n : undefined,
+    guidance_scale: request.mode === "design" ? request.guidanceScale : undefined,
+    seed: request.mode === "design" ? request.seed : undefined,
+    voice: request.mode === "voice" ? request.voice : undefined,
+    voice_description: request.mode === "design"
+      ? request.description
+      : request.mode === "clone"
+        ? request.title
+        : undefined,
+    language: request.language,
+    auto_generate_text: request.mode === "design" ? request.autoGenerateText : undefined,
+    visibility: request.mode === "clone" ? "private" : undefined,
   };
   const body: Record<string, unknown> = Object.fromEntries(Object.entries(candidate)
-    .filter(([name, value]) => value !== undefined && (name === "input" || documented.has(name))));
-  if ("references" in request) body.reference_audio = await referenceAudio(request, input, card);
+    .filter(([name, value]) => value !== undefined && (!filterByDocumented || name === "input" || documented.has(name))));
+  if (request.mode === "clone" && request.references !== undefined && request.references.length > 0) {
+    body.reference_audio = await referenceAudio(request.references, input, card);
+  }
+  if (request.mode === "design" && request.referenceImage !== undefined) {
+    body.reference_image = await input.url(request.referenceImage);
+  }
   return body;
 }
 
-function speechUsage(request: SpeechRequest): HypiHubUsage {
-  const generated = request.text === undefined || "autoGenerateText" in request && request.autoGenerateText === true;
+function speechUsage(request: SpeechGenerationRequest): HypiHubUsage {
+  const generated = request.text === undefined || request.autoGenerateText === true;
   return { selectors: {}, ...(generated ? {} : { text: request.text }), depends: ["text"] };
 }
 
-function bindSpeech(provider: HypiHubProviderContext, capability: Capability<SpeechRequest>): ProviderEndpoint {
+function bindSpeech(provider: HypiHubProviderContext, capability: Capability<SpeechGenerationRequest>): ProviderEndpoint {
   const { client, models } = provider;
-  return bindProviderEndpoint<SpeechRequest>({
+  return bindProviderEndpoint<SpeechGenerationRequest>({
     kind: "direct", id: provider.id, title: provider.title, capability,
-    support: signal => provider.support(capability, { operation: "audio_speech", tool: { format: "response_format" } }, signal),
+    support: signal => provider.support(capability, { endpoint: "audio_speech", tool: { format: "response_format" } }, signal),
+    reference: (request, _inputs, signal) => models.reference(capability.id, request.mode, speechUsage(request), undefined, signal),
     async quote(request, _inputs, signal) {
       try {
-        const card = await models.require(capability.id, "audio_speech", signal);
+        const card = await models.require(capability.id, request.mode, "audio_speech", signal);
         return quoteHypiHub(card, speechUsage(request));
       } catch (error) {
-        if (error instanceof HypiHubOAuthError) {
-          return { kind: "unavailable", reason: "Sign in to your Hypit account to view plan pricing." };
-        }
-        throw error;
+        signal.throwIfAborted();
+        return hypiHubQuoteFailure(error);
       }
     },
     async run(context) {
       let card: HypiHubCard;
       let body: object;
       try {
-        card = await models.require(capability.id, "audio_speech", context.signal);
-        await verifyOffering(client, { model: card.id, operation: "audio_speech" }, context.signal);
+        card = await models.require(capability.id, context.request.mode, "audio_speech", context.signal);
+        await verifyOffering(client, card.id, { endpoint: "audio_speech" }, context.signal);
         body = await speechBody(context.request, client.inputs(context), card);
       } catch (error) {
         context.signal.throwIfAborted();
@@ -117,6 +141,174 @@ function bindSpeech(provider: HypiHubProviderContext, capability: Capability<Spe
         throw error;
       }
       return await receiveAudio(client, response, audioMime(context.request.format), context);
+    },
+  });
+}
+
+function soundEffectBody(request: SoundEffectRequest, card: HypiHubCard): object {
+  const documented = toolParameters(card);
+  const filterByDocumented = documented.size > 0;
+  const candidate: Record<string, unknown> = {
+    input: request.prompt,
+    prompt: request.prompt,
+    duration_seconds: request.duration,
+    loop: request.loop,
+    prompt_influence: request.promptInfluence,
+    response_format: request.format,
+    seed: request.seed,
+  };
+  return Object.fromEntries(Object.entries(candidate)
+    .filter(([name, value]) => value !== undefined
+      && (!filterByDocumented || name === "input" || name === "prompt" || documented.has(name))));
+}
+
+function soundEffectUsesAsyncJob(card: HypiHubCard): boolean {
+  if (card.specification?.endpoint === "/v1/audio/music") return true;
+  return !card.endpoints.has("audio_speech") && card.endpoints.has("audio_music");
+}
+
+async function collectAudioJobAssets(
+  client: HypiHubClient,
+  jobId: string,
+  fallbackMime: string,
+  writer: ProviderOutputWriter,
+  signal: AbortSignal,
+): Promise<ProviderCollection> {
+  const assets = await client.json(`/jobs/${encodeURIComponent(jobId)}/assets`, signal);
+  if (!Array.isArray(assets.items) || assets.items.length === 0) {
+    return client.pending(undefined, "waiting for audio job assets");
+  }
+  const files = assets.items.map((raw, index) => {
+    const asset = record(raw, "job asset");
+    return { asset, ordinal: typeof asset.ordinal === "number" ? asset.ordinal : index };
+  }).filter(({ asset }) => asset.kind === undefined || asset.kind === "audio")
+    .sort((first, second) => first.ordinal - second.ordinal);
+  if (files.length === 0) throw new Error(`Hypit job ${jobId} has no audio assets.`);
+  const names: string[] = [];
+  for (const [index, { asset }] of files.entries()) {
+    const name = `audio-${index + 1}`;
+    const mediaType = typeof asset.mime_type === "string" && asset.mime_type.startsWith("audio/")
+      ? asset.mime_type : fallbackMime;
+    const bytes = await client.download(asset.url, signal, mediaType);
+    const size = typeof asset.bytes === "number" && Number.isSafeInteger(asset.bytes) && asset.bytes > 0
+      ? asset.bytes : undefined;
+    await writer.writeResource("audio", name, size === undefined ? bytes : { ...bytes, size });
+    names.push(name);
+  }
+  return { status: "complete", values: { audio: { audios: names } } };
+}
+
+function bindSoundEffect(provider: HypiHubProviderContext, capability: Capability<SoundEffectRequest>): ProviderEndpoint {
+  const { client, models } = provider;
+  const usage = (request: SoundEffectRequest): HypiHubUsage => ({
+    selectors: request.format === undefined ? {} : { response_format: request.format },
+    text: request.prompt,
+    ...(request.duration === undefined ? {} : { audioSeconds: request.duration }),
+    depends: ["duration", "prompt"],
+  });
+  const fallbackMime = (request: SoundEffectRequest) => audioMime(request.format);
+  return bindProviderEndpoint<SoundEffectRequest>({
+    kind: "direct", id: provider.id, title: provider.title, capability,
+    support: signal => provider.support(capability, {
+      endpoint: "audio_speech",
+      fallbackEndpoints: ["audio_music"],
+      tool: { format: "response_format" },
+    }, signal),
+    reference: (request, _inputs, signal) => models.reference(capability.id, undefined, usage(request), undefined, signal),
+    async quote(request, _inputs, signal) {
+      try {
+        const card = await models.require(capability.id, undefined, ["audio_speech", "audio_music"], signal);
+        return quoteHypiHub(card, usage(request));
+      } catch (error) {
+        signal.throwIfAborted();
+        return hypiHubQuoteFailure(error);
+      }
+    },
+    async run(context) {
+      let card: HypiHubCard;
+      let asyncJob: boolean;
+      let body: object;
+      try {
+        card = await models.require(capability.id, undefined, ["audio_speech", "audio_music"], context.signal);
+        asyncJob = soundEffectUsesAsyncJob(card);
+        await verifyOffering(client, card.id, { endpoint: asyncJob ? "audio_music" : "audio_speech" }, context.signal);
+        body = soundEffectBody(context.request, card);
+      } catch (error) {
+        context.signal.throwIfAborted();
+        return failed(error, "hypihub-prepare-failed");
+      }
+      if (!asyncJob) {
+        let response;
+        try {
+          response = await client.response("/audio/speech", context.signal, client.post({ model: card.id, ...body }, context.invocation));
+        } catch (error) {
+          if (rejectedSubmission(error)) return failed(error, "hypihub-submission-rejected");
+          throw error;
+        }
+        return await receiveAudio(client, response, fallbackMime(context.request), context);
+      }
+      let job: Record<string, unknown>;
+      try {
+        job = await client.json(endpointPath("audio_music"), context.signal, client.post({ model: card.id, ...body }, context.invocation));
+      } catch (error) {
+        if (rejectedSubmission(error)) return failed(error, "hypihub-submission-rejected");
+        throw error;
+      }
+      const task = job.id ?? job.job_id;
+      if (typeof task !== "string" || task.trim() === "") throw new Error("Hypit audio submission has no job receipt.");
+      const startedAt = Date.now();
+      await context.checkpointReceipt({ id: task, resume: { startedAt } });
+      const rejected = hypiHubJobFailure(job, task);
+      if (rejected !== undefined) return { ...failed(rejected, "hypihub-job-failed"), receipt: { id: task, resume: { startedAt } } };
+      while (Date.now() - startedAt < client.operationTimeout) {
+        context.signal.throwIfAborted();
+        const status = await client.json(`/jobs/${encodeURIComponent(task)}`, context.signal);
+        if (status.status === "completed" || status.status === "succeeded") {
+          const collected = await collectAudioJobAssets(client, task, fallbackMime(context.request), context, context.signal);
+          if (collected.status === "complete") return collected;
+          if (collected.status === "failed") return collected;
+          await delay(collected.retryAfterMs, undefined, { signal: context.signal });
+          continue;
+        }
+        if (status.status === "cancelled" || status.status === "canceled") {
+          return failed(new Error("Hypit sound effect job was cancelled."), "hypihub-job-cancelled");
+        }
+        if (status.status !== "queued" && status.status !== "running" && status.status !== "in_progress") {
+          return failed(hypiHubJobFailure(status, task) ?? new HypiHubServiceError("hypihub-job-status",
+            "Hypit returned an unrecognized job status."), "hypihub-job-failed");
+        }
+        await delay(client.interval, undefined, { signal: context.signal });
+      }
+      return failed(new Error("Hypit sound effect job exceeded its deadline."), "hypihub-job-timeout");
+    },
+    async recover({ receipt, signal, request, writeResource }) {
+      const startedAt = record(receipt.resume, "audio job receipt").startedAt;
+      if (typeof startedAt !== "number") throw new Error("Invalid HypiHub sound effect receipt.");
+      if (Date.now() - startedAt >= client.operationTimeout) {
+        return failed(new Error("Hypit sound effect job exceeded its recovery deadline."), "hypihub-job-timeout");
+      }
+      try {
+        const job = await client.json(`/jobs/${encodeURIComponent(receipt.id)}`, signal);
+        if (job.status === "completed" || job.status === "succeeded") {
+          return await collectAudioJobAssets(client, receipt.id, fallbackMime(request), { writeResource }, signal);
+        }
+        if (job.status === "cancelled" || job.status === "canceled") {
+          return failed(new Error("Hypit sound effect job was cancelled."), "hypihub-job-cancelled");
+        }
+        if (job.status === "queued" || job.status === "running" || job.status === "in_progress") {
+          return client.pending(undefined, String(job.status));
+        }
+        return failed(hypiHubJobFailure(job, receipt.id) ?? new HypiHubServiceError("hypihub-job-status",
+          "Hypit returned an unrecognized job status."), "hypihub-job-failed");
+      } catch (error) {
+        signal.throwIfAborted();
+        const authorization = client.credentialPending(error);
+        if (authorization !== undefined) return authorization;
+        if (transient(error) || error instanceof HypiHubHttpError && [404, 408, 429].includes(error.status)) {
+          return client.pending(error, "retrying sound effect job");
+        }
+        return failed(error, "hypihub-job-lookup-failed");
+      }
     },
   });
 }
@@ -145,16 +337,16 @@ function bindTranscription(provider: HypiHubProviderContext, capability: Capabil
   const { client, models } = provider;
   return bindProviderEndpoint<TranscriptionRequest>({
     kind: "direct", id: provider.id, title: provider.title, capability,
-    support: signal => provider.support(capability, { operation: "transcriptions" }, signal),
+    support: signal => provider.support(capability, { endpoint: "transcriptions" }, signal),
+    reference: (request, inputs, signal) => models.reference(capability.id, undefined,
+      { selectors: {}, audioSeconds: inputs[request.audio.resource]?.durationSeconds, depends: ["audio"] }, undefined, signal),
     async quote(request, inputs, signal) {
       try {
-        const card = await models.require(capability.id, "transcriptions", signal);
+        const card = await models.require(capability.id, undefined, "transcriptions", signal);
         return quoteHypiHub(card, { selectors: {}, audioSeconds: inputs[request.audio.resource]?.durationSeconds, depends: ["audio"] });
       } catch (error) {
-        if (error instanceof HypiHubOAuthError) {
-          return { kind: "unavailable", reason: "Sign in to your Hypit account to view plan pricing." };
-        }
-        throw error;
+        signal.throwIfAborted();
+        return hypiHubQuoteFailure(error);
       }
     },
     async run(context) {
@@ -162,8 +354,8 @@ function bindTranscription(provider: HypiHubProviderContext, capability: Capabil
       let card: HypiHubCard;
       let url: string;
       try {
-        card = await models.require(capability.id, "transcriptions", signal);
-        await verifyOffering(client, { model: card.id, operation: "transcriptions" }, signal);
+        card = await models.require(capability.id, undefined, "transcriptions", signal);
+        await verifyOffering(client, card.id, { endpoint: "transcriptions" }, signal);
         url = await client.inputs(context).url(request.audio);
       } catch (error) {
         signal.throwIfAborted();
@@ -173,7 +365,9 @@ function bindTranscription(provider: HypiHubProviderContext, capability: Capabil
       try {
         const result = await client.json(transcriptionPath, signal, client.post({
           model: card.id, url, response_format: "verbose_json", language: request.language,
-          prompt: request.prompt, timestamp_granularities: ["segment", "word"],
+          prompt: request.prompt, temperature: request.temperature, diarization: request.diarization,
+          min_speakers: request.minSpeakers, max_speakers: request.maxSpeakers,
+          timestamp_granularities: ["segment", "word"],
         }, context.invocation), async response => {
           const receipt = transcriptionReceipt(response, client.base);
           if (receipt !== undefined) {
@@ -213,13 +407,12 @@ function bindTranscription(provider: HypiHubProviderContext, capability: Capabil
   });
 }
 
-/** HypiHub direct-response Endpoints for each Catalog model whose protocol HypiHub's speech and transcription APIs translate. */
+/** HypiHub direct-response Endpoints for each Catalog model whose protocol HypiHub's audio & transcription APIs translate. */
 export function hypiHubDirect(provider: HypiHubProviderContext, capabilities: readonly Capability[]): ProviderEndpoint[] {
   return capabilities.flatMap((capability): ProviderEndpoint[] => {
     switch (capability.protocol.id) {
-      case "speech-synthesis.v1":
-      case "voice-design.v1":
-      case "voice-clone.v1": return [bindSpeech(provider, capability as Capability<SpeechRequest>)];
+      case "speech-generation.v1": return [bindSpeech(provider, capability as Capability<SpeechGenerationRequest>)];
+      case "sound-effect.v1": return [bindSoundEffect(provider, capability as Capability<SoundEffectRequest>)];
       case "transcription.v1": return [bindTranscription(provider, capability as Capability<TranscriptionRequest>)];
       default: return [];
     }

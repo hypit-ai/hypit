@@ -1,3 +1,4 @@
+import type { DescribeNleParameters, NleParameterFields } from "@hypit/nle/surface";
 import { assertNleAnimatedTrack, type NleAnimationMap } from "@hypit/nle";
 
 const signed = { minimum: -1, maximum: 1 } as const;
@@ -14,7 +15,13 @@ export type ColorFineNumber = keyof typeof colorFineNumbers;
 export const colorFineAnimatedProperties = [
   "exposure", "contrast", "temperature", "tint", "saturation", "sharpen", "clarity", "vignette", "grain", "lut.amount",
 ] as const;
-export type ColorFineAnimatedProperty = typeof colorFineAnimatedProperties[number];
+export const colorFineAnimatablePaths = colorFineAnimatedProperties.map(path => {
+  const bounds = path === "lut.amount" ? unit : colorFineNumbers[path];
+  return {
+    path, type: "number" as const, min: bounds.minimum, max: bounds.maximum,
+    ...(path === "lut.amount" ? { requiresAsset: { slot: "lut", kind: "lut" } } : {}),
+  };
+});
 
 export const colorFineWheels = ["shadows", "midtones", "highlights", "global"] as const;
 export type ColorFineWheelName = typeof colorFineWheels[number];
@@ -30,6 +37,7 @@ export const colorFineHslValues = {
   saturation: signed,
   lightness: { minimum: -0.25, maximum: 0.25 },
 } as const;
+const radiusBounds = { hue: { minimum: 1, maximum: 180 }, color: { minimum: 0.005, maximum: 1 } };
 export type ColorFineHslRange = {
   readonly id: string;
   readonly color: string;
@@ -60,6 +68,34 @@ export type ColorFineParameters = Readonly<Partial<Record<ColorFineNumber, numbe
   readonly hsl?: readonly ColorFineHslRange[];
   readonly curves?: Readonly<Partial<Record<ColorFineCurveName, readonly ColorFineCurvePoint[]>>>;
 };
+
+type Bounds = { readonly minimum: number; readonly maximum: number };
+const numeric = (bounds: Bounds) => ({ kind: "number" as const, min: bounds.minimum, max: bounds.maximum });
+const numbers = (bounds: Readonly<Record<string, Bounds>>) =>
+  Object.fromEntries(Object.entries(bounds).map(([key, range]) => [key, numeric(range)]));
+
+const fields: NleParameterFields = {
+  ...numbers(colorFineNumbers),
+  lut: { kind: "group", fields: { amount: numeric(unit) } },
+  wheels: { kind: "group", fields: {
+    amount: numeric(unit),
+    ...Object.fromEntries(colorFineWheels.map(name => [name, { kind: "group", fields: numbers(colorFineWheelValues) }])),
+  } },
+  hsl: { kind: "list", minItems: 0, item: {
+    color: { kind: "color", description: "Uppercase sRGB hex color" },
+    range: { kind: "select", options: Object.keys(radiusBounds) },
+    radius: { kind: "number", description: Object.entries(radiusBounds)
+      .map(([name, range]) => name + " " + range.minimum + "–" + range.maximum).join(", ") },
+    ...numbers(colorFineHslValues),
+  } },
+  curves: { kind: "group", fields: Object.fromEntries(Object.entries(colorFineCurves).map(([key, curve]) => [key, {
+    kind: "list", minItems: 2, maxItems: colorFineCurveMaxPoints,
+    description: "Ordered points from x=0 to x=1 with minimum spacing " + colorFineCurveMinimumSpacing +
+      (curve.kind === "hue" ? ". The first and last y must match." : "."),
+    item: { x: numeric(unit), y: numeric(curve) },
+  }])) },
+};
+export const describeColorFineParameters: DescribeNleParameters = values => ({ fields, values, assetSlots: ["lut"] });
 
 const initialHslColors = ["#F04343", "#F58F34", "#EBC623", "#4ABE52", "#39C6C8", "#428CF1", "#905AE4", "#E044B2"] as const;
 
@@ -145,7 +181,7 @@ export function assertColorFineParameters(value: unknown, label = "Color Fine"):
       ids.add(range.id);
       if (typeof range.color !== "string" || !/^#[\dA-F]{6}$/u.test(range.color)) fail(`${rangeLabel} requires an uppercase sRGB hex color.`);
       if (range.range !== "hue" && range.range !== "color") fail(`${rangeLabel} range must be hue or color.`);
-      inRange(range.radius, range.range === "hue" ? { minimum: 1, maximum: 180 } : { minimum: 0.005, maximum: 1 }, `${rangeLabel}.radius`);
+      inRange(range.radius, radiusBounds[range.range], `${rangeLabel}.radius`);
       for (const [field, bounds] of Object.entries(colorFineHslValues)) {
         if (range[field] !== undefined) inRange(range[field], bounds, `${rangeLabel}.${field}`);
       }
@@ -167,16 +203,16 @@ export function assertColorFineAnimations(
   if (animations === undefined) return;
   for (const [property, track] of Object.entries(animations)) {
     if (track === undefined) continue;
-    if (!(colorFineAnimatedProperties as readonly string[]).includes(property)) {
+    const declaration = colorFineAnimatablePaths.find(entry => entry.path === property);
+    if (!declaration) {
       fail(`${label} cannot animate unknown parameter "${property}".`);
     }
-    if (property === "lut.amount" && !hasLut) {
+    if (declaration.requiresAsset && !hasLut) {
       fail(`${label} animation "lut.amount" requires a LUT.`);
     }
-    const bounds = property === "lut.amount" ? unit : colorFineNumbers[property as ColorFineNumber];
     assertNleAnimatedTrack(track, `${label} animation "${property}"`, {
       expectedType: "number",
-      bounds: { min: bounds.minimum, max: bounds.maximum },
+      bounds: { min: declaration.min, max: declaration.max },
     });
   }
 }
