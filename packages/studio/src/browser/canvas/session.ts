@@ -44,11 +44,6 @@ export function configureCanvasSession(options: {
   if (options.manageDocumentTitle !== undefined) manageDocumentTitle = options.manageDocumentTitle;
 }
 
-export function resolveSessionUrl(route: string): string {
-  if (/^[a-z][a-z0-9+.-]*:/iu.test(route) || route.startsWith("/")) return route;
-  return `${sessionBase}${route.replace(/^\/+/u, "")}`;
-}
-
 function apiUrl(route: string): string {
   return `${sessionBase}api/${route.replace(/^\/+/u, "")}`;
 }

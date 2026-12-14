@@ -3,7 +3,21 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   ArrowLeft, ArrowLeftRight, BringToFront, CircleOff, ClipboardPaste, Copy, Expand, GitBranch, Hand, History, Images, Maximize, MousePointer2, Pencil, Plus, Search, SendToBack, Trash2, Unlink, Upload, X,
 } from "lucide-react";
-import type { CanvasCommand, CanvasDocument, CanvasNode, CanvasPlacement, CanvasValue } from "@hypit/canvas";
+import {
+  canvasActiveFields as activeFields,
+  canvasNodeOutputs as outputsFor,
+  canvasNodeSuppliesField as supplies,
+  canvasWires as wires,
+  connectCanvasNodes as connect,
+  disconnectCanvasWire as disconnect,
+  isCanvasResourceField as resourceField,
+  type CanvasCommand,
+  type CanvasDocument,
+  type CanvasNode,
+  type CanvasPlacement,
+  type CanvasValue,
+  type CanvasWire as Wire,
+} from "@hypit/canvas";
 import type { CanvasStudioObservation } from "@hypit/canvas/session/protocol";
 import { CanvasCameraContext, CanvasCameraStore, type CanvasViewport, type XYPosition } from "./canvas-camera.js";
 import type { CanvasEffect } from "./canvas-machine.js";
@@ -31,8 +45,7 @@ import { cancel, commit, currentSelection, editHistory, importMedia, invoke, not
 import { IconButton } from "./ui.js";
 import { viewportCommands, zoomStep, type Rect } from "./viewport.js";
 import {
-  activeFields, audioCardSize, connect, disconnect, nodeAudioCaption, nodeMediaMissing, nodeMediaSpec, nodeSize, nodeSpecHint, nodeTitle,
-  outputsFor, resourceField, supplies, wires, type Catalog, type Wire,
+  audioCardSize, nodeAudioCaption, nodeMediaMissing, nodeMediaSpec, nodeSize, nodeSpecHint, nodeTitle, type Catalog,
 } from "./wiring.js";
 import "./canvas.css";
 

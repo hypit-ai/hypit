@@ -3,7 +3,15 @@ import { Menu } from "@base-ui/react/menu";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCanvasCamera } from "./canvas-camera.js";
 import { AudioLines, ChevronDown, FolderOpen, GitBranch, GripVertical, Maximize2, Minimize2, MousePointer2, Plus, Unlink, Upload, X } from "lucide-react";
-import type { CanvasCommand, CanvasDocument, CanvasValue } from "@hypit/canvas";
+import {
+  canvasActiveFields as activeFields,
+  canvasBindingValues as values,
+  canvasInputCommand as inputCommand,
+  canvasModelThrough as modelThrough,
+  type CanvasCommand,
+  type CanvasDocument,
+  type CanvasValue,
+} from "@hypit/canvas";
 import type { JsonValue } from "@hypit/execution";
 import type { CanvasModel } from "@hypit/canvas/session/protocol";
 import { NodePanel } from "./NodePanel.js";
@@ -17,7 +25,7 @@ import { expandMotion, heightExpandMotion, popupMotion } from "./motion.js";
 import { fieldLabel, mediaName, MediaPreview, MediaThumbnail, modelCategory, resolveNodePreview } from "./presentation.js";
 import { commit, currentSelection, importMedia, observe, refreshCatalog, report, useCanvasSession, type Recipe } from "./session.js";
 import { Dialog, DraftField, IconButton } from "./ui.js";
-import { activeFields, inputCommand, modelThrough, nodeTitle, values, type Catalog, type Field } from "./wiring.js";
+import { nodeTitle, type Catalog, type Field } from "./wiring.js";
 
 const labelFor = (field: Field) => field.label ?? fieldLabel(field.name);
 export type PickTarget = { node: string; field: string; index?: number };
