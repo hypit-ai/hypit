@@ -1040,30 +1040,49 @@ export class CanvasRenderer {
   ): void {
     const cx = sRect.x + sRect.width / 2;
     const cy = sRect.y + sRect.height / 2;
-    const titlePx = 12 * zoom;
-    const iconRadius = Math.max(2.5, Math.min(sRect.height * 0.24, 7 * zoom));
+    const titlePx = 14 * zoom;
 
-    // Keep error indicator clearly legible even in far overview zoom (e.g. 8%), matching DOM .canvas-card-missing-head (--error)
-    if (titlePx < 5) {
-      drawAlertIcon(ctx, cx, cy, iconRadius, theme.danger);
+    // Keep error indicator clearly legible even in far overview zoom (e.g. 8%)
+    if (titlePx < 6) {
+      const miniR = Math.max(3.5, Math.min(sRect.height * 0.28, 9 * zoom));
+      drawAlertIcon(ctx, cx, cy, miniR, theme.danger);
       return;
     }
 
     const heading = card.mediaMissing ? labels.mediaMissing : labels.previewUnavailable;
     const detail = card.mediaMissing?.reason || card.mediaMissing?.name || "";
+    const detailPx = 12 * zoom;
+    const hasDetail = detail.length > 0 && detailPx >= 7;
 
-    drawAlertIcon(ctx, cx, cy - 12 * zoom, iconRadius, theme.danger);
+    const iconR = Math.max(5.5, 9 * zoom);
+    const iconDiam = iconR * 2;
+    const gap = Math.max(6, 9 * zoom);
+    const padX = Math.max(10, 14 * zoom);
+    const maxTextW = Math.max(0, sRect.width - padX * 2 - iconDiam - gap);
+
     ctx.font = `600 ${titlePx}px ${theme.fontSans}`;
-    ctx.fillStyle = theme.danger;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(truncateEllipsis(ctx, heading, sRect.width - 20 * zoom), cx, cy + 4 * zoom);
+    const label = truncateEllipsis(ctx, heading, maxTextW);
+    const textW = label ? ctx.measureText(label).width : 0;
 
-    const detailPx = 11 * zoom;
-    if (detail && detailPx >= 6) {
+    // Horizontal inline header matching original .canvas-card-missing-head (icon + generous gap + title)
+    const headY = hasDetail ? cy - 10 * zoom : cy;
+    const totalW = label ? iconDiam + gap + textW : iconDiam;
+    const startX = cx - totalW / 2;
+
+    drawAlertIcon(ctx, startX + iconR, headY, iconR, theme.danger);
+    if (label) {
+      ctx.fillStyle = theme.danger;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, startX + iconDiam + gap, headY + 0.5 * zoom);
+    }
+
+    if (hasDetail) {
       ctx.font = `400 ${detailPx}px ${theme.fontSans}`;
       ctx.fillStyle = theme.muted;
-      ctx.fillText(truncateEllipsis(ctx, detail, sRect.width - 24 * zoom), cx, cy + 20 * zoom);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(truncateEllipsis(ctx, detail, sRect.width - padX * 2), cx, cy + 14 * zoom);
     }
   }
 
