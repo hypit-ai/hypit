@@ -1,14 +1,25 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
+  ACTIVE_COUNTER_SCALE_SELECTOR,
+  CANVAS_COUNTER_SCALE_SETTLE_MS,
+  CANVAS_DOT_GRID_OVERSCAN_PX,
   CANVAS_VIRTUALIZATION_THRESHOLD,
   createRevealedPreviewSet,
   createSnapGuidesStore,
+  dotGridPanOffset,
   dotGridStep,
   sameCardData,
+  solveNodePanelLayout,
+  solveSidePanelLayout,
   type CardData,
 } from "../src/browser/canvas/perf.js";
 import { canvasMediaUrl, configureCanvasSession } from "../src/browser/canvas/session.js";
+
+const here = dirname(fileURLToPath(import.meta.url));
 
 function baseCardData(): CardData {
   return {
@@ -184,4 +195,103 @@ test("createRevealedPreviewSet tracks revealed URLs with bounded LRU-FIFO evicti
 
   set.clear();
   assert.equal(set.size, 0);
+});
+
+test("dotGridPanOffset keeps exact world-origin lattice alignment within GPU overscan bounds", () => {
+  const mod = (value: number, period: number) => ((value % period) + period) % period;
+  for (const zoom of [0.08, 0.15, 0.25, 0.35, 0.5, 0.75, 1, 1.5, 2, 4, 8]) {
+    const { majorScreen } = dotGridStep(zoom);
+    assert.ok(majorScreen < CANVAS_DOT_GRID_OVERSCAN_PX, `majorScreen (${majorScreen}) must fit within overscan (${CANVAS_DOT_GRID_OVERSCAN_PX})`);
+    const q = majorScreen / 4;
+    for (const pan of [-5432.75, -100, -0.25, 0, 0.1, 13.7, 999.9, 12345.6]) {
+      const { tx, ty } = dotGridPanOffset(pan, -pan * 0.7, majorScreen);
+      // Must stay within (-overscan, 0] so an SVG oversized by +overscan covers 100% of the viewport
+      assert.ok(tx > -CANVAS_DOT_GRID_OVERSCAN_PX && tx <= 0, `tx=${tx} out of (-${CANVAS_DOT_GRID_OVERSCAN_PX}, 0]`);
+      assert.ok(ty > -CANVAS_DOT_GRID_OVERSCAN_PX && ty <= 0, `ty=${ty} out of (-${CANVAS_DOT_GRID_OVERSCAN_PX}, 0]`);
+      // Subpixel equivalence with pattern x/y = mod(pan - q, majorScreen)
+      const screenDotX = mod(tx + q, majorScreen);
+      const expectedDotX = mod(pan, majorScreen);
+      const diffX = Math.min(Math.abs(screenDotX - expectedDotX), majorScreen - Math.abs(screenDotX - expectedDotX));
+      assert.ok(diffX < 1e-9, `dot X mismatch at zoom=${zoom}, pan=${pan}: ${diffX}`);
+
+      const panY = -pan * 0.7;
+      const screenDotY = mod(ty + q, majorScreen);
+      const expectedDotY = mod(panY, majorScreen);
+      const diffY = Math.min(Math.abs(screenDotY - expectedDotY), majorScreen - Math.abs(screenDotY - expectedDotY));
+      assert.ok(diffY < 1e-9, `dot Y mismatch at zoom=${zoom}, panY=${panY}: ${diffY}`);
+    }
+  }
+});
+
+test("solveNodePanelLayout and solveSidePanelLayout preserve placement, clamping, and hide states", () => {
+  // Centered card in a 1440x900 viewport: composer places below, side panel on right
+  const normal = solveNodePanelLayout([400, 180, 320, 180, 1440, 900, false], {
+    suspended: false,
+    expanded: false,
+    maxWidth: 680,
+    sidePanelOpen: false,
+  });
+  assert.equal(normal.hidden, false);
+  assert.equal(normal.translate, "0 0%");
+  assert.equal(normal.top, 180 + 180 + 16);
+  assert.equal(normal.width, 680);
+
+  // Near bottom of viewport: composer flips above card
+  const nearBottom = solveNodePanelLayout([400, 680, 320, 180, 1440, 900, false], {
+    suspended: false,
+    expanded: false,
+    maxWidth: 680,
+    sidePanelOpen: false,
+  });
+  assert.equal(nearBottom.hidden, false);
+  assert.equal(nearBottom.translate, "0 -100%");
+  assert.equal(nearBottom.top, 680 - 44);
+
+  // Dragging or off-screen hides panel unless expanded
+  assert.equal(
+    solveNodePanelLayout([400, 180, 320, 180, 1440, 900, true], {
+      suspended: false, expanded: false, maxWidth: 680, sidePanelOpen: false,
+    }).hidden,
+    true,
+  );
+  assert.equal(
+    solveNodePanelLayout([-500, 180, 320, 180, 1440, 900, false], {
+      suspended: false, expanded: false, maxWidth: 680, sidePanelOpen: false,
+    }).hidden,
+    true,
+  );
+  assert.equal(
+    solveNodePanelLayout([-500, 180, 320, 180, 1440, 900, false], {
+      suspended: false, expanded: true, maxWidth: 680, sidePanelOpen: false,
+    }).hidden,
+    false,
+  );
+
+  // Side panel docks right when space permits, flips left near right edge
+  const sideRight = solveSidePanelLayout([300, 200, 300, 200, 1440, 900, false], { suspended: false });
+  assert.equal(sideRight.hidden, false);
+  assert.equal(sideRight.side, "right");
+  assert.equal(sideRight.origin, "0% 0%");
+
+  const sideLeft = solveSidePanelLayout([1080, 200, 300, 200, 1440, 900, false], { suspended: false });
+  assert.equal(sideLeft.hidden, false);
+  assert.equal(sideLeft.side, "left");
+  assert.equal(sideLeft.origin, "100% 0%");
+});
+
+test("canvas pan/zoom hot paths avoid full-tree style invalidation, forced wheel layout, and viewport will-change", () => {
+  const overlays = readFileSync(resolve(here, "../src/browser/canvas/CanvasOverlays.tsx"), "utf8");
+  const board = readFileSync(resolve(here, "../src/browser/canvas/board.tsx"), "utf8");
+  const panel = readFileSync(resolve(here, "../src/browser/canvas/NodePanel.tsx"), "utf8");
+  const css = readFileSync(resolve(here, "../src/browser/canvas/canvas.css"), "utf8");
+
+  assert.ok(CANVAS_COUNTER_SCALE_SETTLE_MS >= 80 && CANVAS_COUNTER_SCALE_SETTLE_MS <= 300);
+  assert.ok(ACTIVE_COUNTER_SCALE_SELECTOR.includes(".graph-object.selected"));
+  assert.ok(overlays.includes("ACTIVE_COUNTER_SCALE_SELECTOR"), "CanvasZoom must target active elements during live zoom");
+  assert.ok(overlays.includes("dotGridPanOffset("), "CanvasDots must GPU-translate instead of mutating pattern x/y during pan");
+  assert.ok(!overlays.includes("pattern.setAttribute('x'"), "CanvasDots must not mutate SVG pattern x during pan");
+  assert.ok(board.includes("cachedRect"), "board wheel handler must cache stage DOMRect via ResizeObserver");
+  assert.ok(!panel.includes("useNodeRect("), "NodePanel must not subscribe to viewport transform via React useStore");
+  assert.ok(panel.includes("translate3d("), "NodePanel must position via GPU translate3d");
+  assert.ok(!/\.react-flow__viewport\s*\{[^}]*will-change:\s*transform/.test(css), "must not add will-change: transform on .react-flow__viewport (triggers severe Layerize regression)");
 });
