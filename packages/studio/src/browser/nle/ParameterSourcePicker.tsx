@@ -43,7 +43,9 @@ export function ParameterSourcePicker({ label, source, disabled, onEdit }: {
   const back = useRef<HTMLButtonElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
   const validationId = useId();
-  const busy = disabled || saving;
+  const blocked = source.animatedBlocked === true;
+  const effectiveDisabled = disabled || blocked;
+  const busy = effectiveDisabled || saving;
   const selected = source.options.find(option => option.id === source.record);
   const target = "record" in view ? source.options.find(option => option.id === view.record) : undefined;
   const collator = new Intl.Collator(document.documentElement.lang || undefined, { numeric: true });
@@ -96,13 +98,16 @@ export function ParameterSourcePicker({ label, source, disabled, onEdit }: {
     }
   }
 
+  const triggerTitle = blocked ? t("inspector.paramSource.animatedBlocked") : selected?.name;
+
   return <Popover.Root open={open} onOpenChange={next => {
+    if (next && effectiveDisabled) return;
     if (next) show(chooseView);
     setOpen(next);
   }}>
     <Popover.Trigger className="nle-select-field select-trigger dropdown-trigger" data-field-size="long"
-      aria-label={label} disabled={disabled && !open}>
-      <span className="select-value" title={selected?.name}>{selected?.name ?? t("inspector.paramSource.none")}</span>
+      aria-label={label} title={triggerTitle} disabled={effectiveDisabled && !open}>
+      <span className="select-value" title={triggerTitle}>{selected?.name ?? t("inspector.paramSource.none")}</span>
       <span className="dropdown-chevron"><ChevronDown size={14}/></span>
     </Popover.Trigger>
     <Popover.Portal>

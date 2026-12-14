@@ -2,7 +2,7 @@ import { resolveNleItemTitle } from "./item-title.js";
 import { findNleComposition } from "../project.js";
 import type { NleEditingContext } from "./types.js";
 import { isNlePointProjection3dTrack } from "../animated.js";
-import { cropNlePictureSource, fitNlePictureContent, normalizeNlePictureFrame, normalizeNlePictureTransform } from "../picture.js";
+import { cropNlePictureSource, fitNlePictureContent, normalizeNlePictureFrame, normalizeNlePictureTransform, normalizeNleRotation } from "../picture.js";
 import {
   isNlePictureSpace,
   isNlePictureStack,
@@ -77,6 +77,8 @@ function walkCanvasTracks(
 const CANVAS_SPATIAL_ANIM_KEYS = [
   "position", "x", "y", "z",
   "size", "width", "height",
+  "content", "contentX", "contentY",
+  "cropLeft", "cropTop", "cropRight", "cropBottom",
   "scale", "scaleX", "scaleY",
   "anchor", "anchorX", "anchorY",
   "rotationX", "rotationY", "rotationZ", "perspective",
@@ -128,18 +130,22 @@ function resolveSpatialOverlayState(
       canRotate: false,
     };
   }
+  const t = item.picture.transform;
   const positionAnimated = anims?.position !== undefined || anims?.x !== undefined || anims?.y !== undefined;
   const sizeAnimated = anims?.size !== undefined || anims?.width !== undefined || anims?.height !== undefined
     || anims?.scale !== undefined || anims?.scaleX !== undefined || anims?.scaleY !== undefined
     || anims?.anchor !== undefined || anims?.anchorX !== undefined || anims?.anchorY !== undefined;
   const rotateAnimated = anims?.rotationZ !== undefined || anims?.position?.autoOrient === true;
-  const is25dAnimated = anims?.z !== undefined || anims?.rotationX !== undefined || anims?.rotationY !== undefined;
+  const isStatic25d = (t?.z ?? 0) !== 0 || (t?.rotationX ?? 0) !== 0 || (t?.rotationY ?? 0) !== 0;
+  const is25dAnimated = anims?.z !== undefined || anims?.rotationX !== undefined || anims?.rotationY !== undefined
+    || anims?.perspective !== undefined || anims?.position?.type === "vec3";
+  const is25d = isStatic25d || is25dAnimated;
   return {
     nonLocalReason: undefined,
     spatialAnimations,
-    canTranslate: !positionAnimated,
-    canResize: !positionAnimated && !sizeAnimated && !is25dAnimated,
-    canRotate: !rotateAnimated && !is25dAnimated,
+    canTranslate: !positionAnimated && !is25d,
+    canResize: !positionAnimated && !sizeAnimated && !is25d,
+    canRotate: !rotateAnimated && !is25d,
   };
 }
 
@@ -184,10 +190,22 @@ export function assertNleSpatialEditAllowed(
 ): void {
   const capability = capabilities.find((candidate) => candidate.item === item);
   if (capability === undefined) throw new Error(`NLE Item ${item} has no spatial authoring capability.`);
+  if (edit.kind === "pose.transform") {
+    const resized = edit.to.width !== edit.from.width
+      || edit.to.height !== edit.from.height
+      || Boolean(edit.to.mirrored) !== Boolean(edit.from.mirrored);
+    const rotated = normalizeNleRotation(edit.to.rotationZ ?? 0) !== normalizeNleRotation(edit.from.rotationZ ?? 0);
+    const translated = edit.to.x !== edit.from.x || edit.to.y !== edit.from.y;
+    const allowed = (!resized || capability.resizePose)
+      && (!rotated || capability.rotatePose)
+      && (!translated || capability.translatePose)
+      && (capability.translatePose || capability.resizePose || capability.rotatePose);
+    if (!allowed) throw new Error(`NLE Item ${item} does not allow spatial edit ${edit.kind}.`);
+    return;
+  }
   const field = {
     "frame.replace": "editFrame", "frame.update": "editFrame",
     "transform.replace": "editTransform", "transform.update": "editTransform",
-    "pose.transform": "editTransform",
     "pose.translate": "translatePose", "pose.resize": "resizePose",
     "pose.rotate": "rotatePose", "fit.set": "setFit", "focus.set": "setFocus",
   } as const;

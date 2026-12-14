@@ -25,7 +25,7 @@ export function programmePictureTransform(
     ? fitNlePictureContent(frame, sample)
     : { x: 0, y: 0, width: 0, height: 0 };
   const sx = content.width / sample.width, sy = content.height / sample.height;
-  const culled = isNlePictureBackfaceCulled(transform);
+  const culled = isNlePictureBackfaceCulled(transform, frame, canvas);
   const hasZ = (transform?.z ?? 0) !== 0;
   const matrix = hasZ && canvas !== undefined
     ? nleProject25dAboutCenter(

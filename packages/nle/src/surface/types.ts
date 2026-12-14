@@ -22,7 +22,6 @@ import type {
 export type NleEditingContext = {
   readonly activeComposition: string;
   readonly lockedTracks: ReadonlySet<string>;
-  readonly layoutLinkedTracks?: ReadonlySet<string>;
 };
 
 export type NleEditingSurfaceStatus = {
@@ -64,6 +63,12 @@ export type NleEditingSurfaceObservation =
   | { readonly kind: "audio-mix-inspector"; readonly value: NleAudioMixInspectorScene }
   | { readonly kind: "inspector"; readonly value: NleInspectorScene };
 
+export type NleInspectorTarget =
+  | { readonly kind: "item"; readonly item: string }
+  | { readonly kind: "transition"; readonly transition: string }
+  | { readonly kind: "track"; readonly track: string; readonly process: string }
+  | { readonly kind: "bus"; readonly bus: string; readonly process: string };
+
 type ProjectRevision = {
   readonly expectedProjectRevision: number;
 };
@@ -82,7 +87,7 @@ export type NleEditingSurfaceCommand =
     })
   | (ProjectRevision & {
       readonly kind: "inspector.invoke";
-      readonly item: string;
+      readonly target: NleInspectorTarget;
       readonly section: string;
       readonly collection: string;
       readonly row: string | null;
@@ -90,21 +95,21 @@ export type NleEditingSurfaceCommand =
     })
   | (ProjectRevision & {
       readonly kind: "inspector.list";
-      readonly item: string;
+      readonly target: NleInspectorTarget;
       readonly section: string;
       readonly collection: string;
       readonly edit: NleInspectorListEdit;
     })
   | (ProjectRevision & {
       readonly kind: "inspector.curve";
-      readonly item: string;
+      readonly target: NleInspectorTarget;
       readonly section: string;
       readonly curve: string;
       readonly edit: NleInspectorCurveEdit;
     })
   | (ProjectRevision & {
       readonly kind: "inspector.wheel";
-      readonly item: string;
+      readonly target: NleInspectorTarget;
       readonly section: string;
       readonly edit: NleInspectorColorWheelEdit;
     })

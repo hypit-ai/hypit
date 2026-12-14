@@ -328,11 +328,14 @@ export function createProgrammeWorkerHost(input: {
             ];
           }
           if (binding.positionKind === "spatial") {
+            const restoredOpacity = !entry.culled && entry.opacity === undefined && binding.baseOpacity !== undefined
+              ? binding.baseOpacity
+              : undefined;
             changes.push({
               node: binding.position,
               kind: "spatial",
               transform: poseMatrix,
-              ...(entry.culled ? { opacity: 0 } : {}),
+              ...(entry.culled ? { opacity: 0 } : restoredOpacity !== undefined ? { opacity: restoredOpacity } : {}),
             });
           } else {
             changes.push({

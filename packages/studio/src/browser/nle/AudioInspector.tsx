@@ -10,14 +10,14 @@ import type {
 } from "@hypit/nle/surface";
 import type { NleStudioProcessEdit } from "@hypit/nle/session/protocol";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { IconButton } from "./common.js";
 import { Check, Row, Section, SelectField, TextField } from "./controls.js";
 import { InspectorDraftContext } from "./draft-context.js";
 import { ExactTimeRangeField } from "./ExactTimeField.js";
 import { DrivenRangeField } from "./FieldDriverBadge.js";
 import { useNleT } from "./i18n.js";
-import { InspectorParameterSection, InspectorSectionFields } from "./Inspector.js";
+import { InspectorParameterSection, type InspectorFormWrites } from "./Inspector.js";
 import { InspectorButtonGroup } from "./InspectorButtonGroup.js";
 
 const minGainDb = -60;
@@ -195,6 +195,7 @@ export function AudioTrackProcessInspector({
   onProcessEdit,
   onParameterEdit,
   onParameterPreview,
+  formWritesForProcess,
 }: {
   readonly trackId: string;
   readonly processes: readonly NleInspectorProcess[];
@@ -202,17 +203,22 @@ export function AudioTrackProcessInspector({
   readonly onProcessEdit: (edit: NleStudioProcessEdit) => void;
   readonly onParameterEdit: (process: string, section: string, field: string, value: NleInspectorEditValue) => void;
   readonly onParameterPreview: (process: string, section: string, field: string, value: NleInspectorEditValue | undefined) => void;
+  readonly formWritesForProcess?: ((processId: string) => InspectorFormWrites) | undefined;
 }) {
   const t = useNleT();
   const target = { kind: "audio-track" as const, track: trackId };
   return <>{processes.map((process, index) => {
     const editable = !disabled && process.editable;
     const before = processes[index + 2]?.id;
+    const extraWrites = formWritesForProcess?.(process.id);
+    const onEdit = (section: string, field: string, value: NleInspectorEditValue) => onParameterEdit(process.id, section, field, value);
     return <InspectorDraftContext.Provider key={process.id}
       value={(section, field, value) => onParameterPreview(process.id, section, field, value)}>
-      <InspectorParameterSection title={process.label} item={trackId} sections={process.sections}
+      <InspectorParameterSection title={process.label} item={`${trackId}:${process.id}`} sections={process.sections}
         disabled={!editable}
-        onEdit={(section, field, value) => onParameterEdit(process.id, section, field, value)}
+        onEdit={onEdit}
+        onTextEdit={onEdit}
+        {...extraWrites}
         actions={<div className="nle-process-actions">
           <Check disabled={!editable} label={t("inspector.enableProcess", { label: process.label })} checked={process.enabled}
             onChange={enabled => onProcessEdit({ kind: "process.update", target, process: process.id, enabled })}/>
@@ -258,6 +264,7 @@ function AudioBusSection({
   onProcessEdit,
   onParameterEdit,
   onParameterPreview,
+  formWritesForProcess,
 }: {
   readonly bus: NleInspectorAudioBus;
   readonly busName: (id: string) => string;
@@ -279,6 +286,7 @@ function AudioBusSection({
   readonly onProcessEdit: (edit: NleStudioProcessEdit) => void;
   readonly onParameterEdit: (process: string, section: string, field: string, value: NleInspectorEditValue) => void;
   readonly onParameterPreview: (process: string, section: string, field: string, value: NleInspectorEditValue | undefined) => void;
+  readonly formWritesForProcess?: ((processId: string) => InspectorFormWrites) | undefined;
 }) {
   const t = useNleT();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -344,9 +352,39 @@ function AudioBusSection({
         const target = { kind: "audio-bus" as const, bus: bus.id };
         const editable = !disabled && process.editable;
         const before = bus.processes[index + 2]?.id;
+        const extraWrites = formWritesForProcess?.(process.id);
+        const onEdit = (sectionId: string, fieldId: string, value: NleInspectorEditValue) =>
+          onParameterEdit(process.id, sectionId, fieldId, value);
+        const headerFields = (process.activeRange !== undefined || (process.busInputs?.length ?? 0) > 0) ? <>
+          {process.activeRange !== undefined && (
+            <ExactTimeRangeField
+              label={t("inspector.activeRange")}
+              value={process.activeRange}
+              disabled={!editable}
+              onEdit={activeRange => onProcessEdit({ kind: "process.update", target, process: process.id, activeRange })}
+            />
+          )}
+          {process.busInputs?.map(input => {
+            const selected = input.bus ?? "";
+            const options = [
+              { value: "", label: t("audio.bus.none") },
+              ...(selected !== "" && !input.options.some(option => option.value === selected)
+                ? [{ value: selected, label: busName(selected) }] : []),
+              ...input.options,
+            ];
+            return <Row key={input.name} label={input.label}>
+              <SelectField label={input.label} value={selected} disabled={!editable} options={options}
+                onChange={value => onProcessEdit({
+                  kind: "process.update", target, process: process.id,
+                  busInputs: { [input.name]: value === "" ? null : value },
+                })}/>
+            </Row>;
+          })}
+        </> : undefined;
         return <InspectorDraftContext.Provider key={process.id}
           value={(section, field, value) => onParameterPreview(process.id, section, field, value)}>
-          <Section title={process.label} nested
+          <InspectorParameterSection title={process.label} nested item={`${bus.id}:${process.id}`} sections={process.sections}
+            disabled={!editable} onEdit={onEdit} onTextEdit={onEdit} {...extraWrites}
             actions={<div className="nle-process-actions">
               <Check disabled={!editable} label={t("inspector.enableProcess", { label: process.label })} checked={process.enabled}
                 onChange={enabled => onProcessEdit({ kind: "process.update", target, process: process.id, enabled })}/>
@@ -365,35 +403,8 @@ function AudioBusSection({
                 <Trash2 size={14}/>
               </IconButton>
             </div>}>
-            {process.activeRange !== undefined && (
-              <ExactTimeRangeField
-                label={t("inspector.activeRange")}
-                value={process.activeRange}
-                disabled={!editable}
-                onEdit={activeRange => onProcessEdit({ kind: "process.update", target, process: process.id, activeRange })}
-              />
-            )}
-            {process.busInputs?.map(input => {
-              const selected = input.bus ?? "";
-              const options = [
-                { value: "", label: t("audio.bus.none") },
-                ...(selected !== "" && !input.options.some(option => option.value === selected)
-                  ? [{ value: selected, label: busName(selected) }] : []),
-                ...input.options,
-              ];
-              return <Row key={input.name} label={input.label}>
-                <SelectField label={input.label} value={selected} disabled={!editable} options={options}
-                  onChange={value => onProcessEdit({
-                    kind: "process.update", target, process: process.id,
-                    busInputs: { [input.name]: value === "" ? null : value },
-                  })}/>
-              </Row>;
-            })}
-            {process.sections.map(section => <Fragment key={section.id}>
-              <InspectorSectionFields item={`${bus.id}:${process.id}`} section={section} disabled={!editable}
-                onEdit={(sectionId, fieldId, value) => onParameterEdit(process.id, sectionId, fieldId, value)}/>
-            </Fragment>)}
-          </Section>
+            {headerFields}
+          </InspectorParameterSection>
         </InspectorDraftContext.Provider>;
       })}
     </Section>
@@ -411,6 +422,7 @@ export function AudioMixInspector({
   onBusProcessEdit,
   onParameterEdit,
   onParameterPreview,
+  formWritesForProcess,
 }: {
   readonly scene: NleAudioMixInspectorScene;
   readonly disabled: boolean;
@@ -429,6 +441,7 @@ export function AudioMixInspector({
   readonly onBusProcessEdit: (edit: NleStudioProcessEdit) => void;
   readonly onParameterEdit: (bus: string, process: string, section: string, field: string, value: NleInspectorEditValue) => void;
   readonly onParameterPreview: (bus: string, process: string, section: string, field: string, value: NleInspectorEditValue | undefined) => void;
+  readonly formWritesForProcess?: ((bus: string, processId: string) => InspectorFormWrites) | undefined;
 }) {
   const t = useNleT();
   const busName = (id: string) => {
@@ -454,6 +467,7 @@ export function AudioMixInspector({
       onProcessEdit={onBusProcessEdit}
       onParameterEdit={(process, section, field, value) => onParameterEdit(bus.id, process, section, field, value)}
       onParameterPreview={(process, section, field, value) => onParameterPreview(bus.id, process, section, field, value)}
+      formWritesForProcess={formWritesForProcess === undefined ? undefined : process => formWritesForProcess(bus.id, process)}
     />)}
   </>;
 }

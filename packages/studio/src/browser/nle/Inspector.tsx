@@ -1,4 +1,4 @@
-import { fitNlePictureContent, type NlePictureExtent, type NlePictureFrame } from "@hypit/nle";
+import { DEFAULT_NLE_PERSPECTIVE, fitNlePictureContent, type NlePictureExtent, type NlePictureFrame } from "@hypit/nle";
 import {
   nlePictureInspectorSections,
   nlePictureProcessMaskSection,
@@ -17,7 +17,7 @@ import {
 } from "@hypit/nle/surface";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from "lucide-react";
-import { Fragment, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { NleStudioMediaEntry, NleStudioProcessEdit } from "@hypit/nle/session/protocol";
 import { IconButton } from "./common.js";
 import { InspectorDraftContext, ProjectAssetsContext } from "./draft-context.js";
@@ -27,7 +27,7 @@ import { CurvePlot } from "./CurvePlot.js";
 import { ColorWheels } from "./ColorWheels.js";
 import { EffectMaskSection } from "./EffectMaskSection.js";
 import { ExactTimeField, ExactTimeRangeField } from "./ExactTimeField.js";
-import { DrivenRangeField, FieldDriverBadge, useDrivenValue } from "./FieldDriverBadge.js";
+import { DrivenRangeField, evaluateFieldDriverValue, FieldDriverBadge, FieldDriverContext, useDrivenValue } from "./FieldDriverBadge.js";
 import { FontPicker } from "./FontPicker.js";
 import { useNleT } from "./i18n.js";
 import { InspectorButtonGroup } from "./InspectorButtonGroup.js";
@@ -274,7 +274,7 @@ function Collection(props: CollectionProps) {
       const label = row.label ?? (row.fields.length > 0 ? String(index + 1) : undefined);
       const actions = !!row.actions?.length ? <RowActions actions={row.actions} disabled={disabled}
         onInvoke={action => onInvoke(section, collection.id, row.id, action)}/> : undefined;
-      const fields = row.fields.map(field => <Field key={field.id} section={section} field={field} disabled={disabled} onEdit={onEdit}/>);
+      const fields = row.fields.map(field => <Field key={field.id} section={section} field={field} disabled={disabled} onEdit={onEdit} onTextEdit={props.onTextEdit}/>);
       const needsAsset = row.fields.some(field => field.control === "asset-input" && String(field.value ?? "") === "");
       return <div className="nle-inspector-collection-row" key={row.id}>
         {collection.display === "disclosures" ? <Section title={label} actions={actions}
@@ -295,6 +295,75 @@ export type InspectorGestures = InspectorGestureView & {
   readonly submitCurve: (item: string, section: string, curve: string, edit: NleInspectorCurveEdit) => Promise<number | undefined>;
   readonly submitWheel: (item: string, section: string, edit: NleInspectorColorWheelEdit) => Promise<number | undefined>;
 };
+
+export type InspectorFormWrites = {
+  readonly gestures?: InspectorGestures | undefined;
+  readonly onInvoke?: ((item: string, section: string, collection: string, row: string | null, action: string) => void) | undefined;
+  readonly onListEdit?: ((item: string, section: string, collection: string, edit: NleInspectorListEdit) => Promise<void>) | undefined;
+  readonly onTextEdit?: FieldProps["onTextEdit"];
+};
+
+const noopSubscribe = () => () => {};
+const readZero = () => 0;
+
+function DrivenToggleRow({
+  section,
+  label,
+  buttons,
+  fields,
+  disabled,
+  onEdit,
+}: {
+  readonly section: string;
+  readonly label: string;
+  readonly buttons: NonNullable<NleInspectorSection["toggleRows"]>[number]["buttons"];
+  readonly fields: readonly NleInspectorField[];
+  readonly disabled: boolean;
+  readonly onEdit: FieldProps["onEdit"];
+}) {
+  const driverCtx = useContext(FieldDriverContext);
+  const drivenFields = fields.filter(entry => entry.driver !== undefined);
+  const hasDrivers = drivenFields.length > 0 && driverCtx !== undefined;
+  const frame = useSyncExternalStore(
+    hasDrivers ? driverCtx.playheadClock.subscribe : noopSubscribe,
+    hasDrivers ? driverCtx.playheadClock.read : readZero,
+  );
+  const compTimeSeconds = hasDrivers && driverCtx.fps > 0 ? frame / driverCtx.fps : 0;
+  const group = (
+    <InspectorButtonGroup
+      label={label}
+      disabled={disabled}
+      buttons={buttons.map(({ field: id, icon }, offset) => {
+        const toggle = fields[offset]!;
+        const driven = toggle.driver !== undefined;
+        const live = driven && driverCtx !== undefined
+          ? evaluateFieldDriverValue(toggle.driver!, compTimeSeconds, driverCtx.values, driverCtx.compositionDurationSeconds)
+          : undefined;
+        const pressed = typeof live === "boolean" ? live : toggle.value === true;
+        return {
+          id,
+          ...(icon === undefined ? {} : { icon }),
+          label: toggle.label,
+          pressed,
+          disabled: toggle.editable !== true || driven,
+          onPress: () => { if (!driven) void onEdit(section, id, toggle.value !== true); },
+        };
+      })}
+    />
+  );
+  return (
+    <Row label={label}>
+      {drivenFields.length === 0 ? group : (
+        <div className="nle-driver-wrap">
+          {group}
+          {drivenFields.map(entry => (
+            <FieldDriverBadge key={entry.id} driver={entry.driver!} label={entry.label} unit={entry.unit} disabled={disabled} inline/>
+          ))}
+        </div>
+      )}
+    </Row>
+  );
+}
 
 type InspectorWrites = {
   readonly gestures: InspectorGestures;
@@ -397,10 +466,9 @@ function InlineAssetInput({ section, field, disabled, onEdit }: Pick<FieldProps,
   </Row>;
 }
 
-type InspectorSectionProps = Pick<InspectorWrites, "disabled" | "onEdit"> & Partial<Pick<InspectorWrites, "gestures" | "onInvoke" | "onListEdit">> & {
+type InspectorSectionProps = Pick<InspectorWrites, "disabled" | "onEdit"> & InspectorFormWrites & {
   readonly item: string;
   readonly sections: readonly NleInspectorSection[];
-  readonly onTextEdit?: FieldProps["onTextEdit"];
 };
 
 type InspectorFieldProps = Omit<InspectorSectionProps, "sections">;
@@ -412,14 +480,9 @@ export function InspectorSectionFields({ item, section, disabled, onEdit, onText
     const toggleRow = section.toggleRows?.find(row => row.buttons.some(button => button.field === field.id));
     if (toggleRow !== undefined) {
       if (toggleRow.buttons[0]?.field !== field.id) return null;
-      return <Row key={field.id} label={toggleRow.label}>
-        <InspectorButtonGroup label={toggleRow.label} disabled={disabled}
-          buttons={toggleRow.buttons.map(({ field: id, icon }, offset) => {
-            const toggle = section.fields[index + offset]!;
-            return { id, icon, label: toggle.label, pressed: toggle.value === true, disabled: toggle.editable !== true,
-              onPress: () => void onEdit(section.id, id, toggle.value !== true) };
-          })}/>
-      </Row>;
+      const rowFields = toggleRow.buttons.map((_, offset) => section.fields[index + offset]!);
+      return <DrivenToggleRow key={field.id} section={section.id} label={toggleRow.label}
+        buttons={toggleRow.buttons} fields={rowFields} disabled={disabled} onEdit={onEdit}/>;
     }
     const pair = section.pairs?.find(candidate => candidate.fields.includes(field.id));
     if (pair === undefined) return <Field key={field.id} section={section.id} field={field} disabled={disabled}
@@ -453,7 +516,7 @@ export function InspectorSectionFields({ item, section, disabled, onEdit, onText
           collection={collection} disabled={disabled} onEdit={onEdit} onTextEdit={onTextEdit}
           onListEdit={edit => onListEdit(item, section.id, collection.id, edit)}/>
         : onInvoke !== undefined && <Collection key={collection.id} section={section.id}
-          collection={collection} disabled={disabled} onEdit={onEdit}
+          collection={collection} disabled={disabled} onEdit={onEdit} onTextEdit={onTextEdit}
           onInvoke={(section, collection, row, action) => onInvoke(item, section, collection, row, action)}/>)}
   </>;
 }
@@ -467,14 +530,15 @@ export function InspectorSections({ sections, ...writes }: InspectorSectionProps
   })}</>;
 }
 
-export function InspectorParameterSection({ title, actions, children, footer, sections, ...writes }: InspectorSectionProps & {
+export function InspectorParameterSection({ title, actions, children, footer, sections, nested, ...writes }: InspectorSectionProps & {
   readonly title: string;
   readonly actions?: ReactNode;
   readonly children?: ReactNode;
   readonly footer?: ReactNode;
+  readonly nested?: boolean | undefined;
 }) {
   const t = useNleT();
-  return <Section title={title} actions={actions}>
+  return <Section title={title} actions={actions} {...(nested === undefined ? {} : { nested })}>
     {children}
     {children === undefined && sections.length === 0 && <p className="nle-inspector-readout">{t("inspector.noParameters")}</p>}
     {sections.map(section => {
@@ -522,41 +586,74 @@ function pictureFocusAxis(frame: NlePictureFrame | undefined, picture: NlePictur
   if (differs(frame.height, content.height)) return "contentY";
 }
 
-export function PictureInspector({ sections, alignment, frame, pictureExtent, linkedLayoutCount, disabled, onEdit }: InspectorSectionProps & {
+export function PictureInspector({ sections, alignment, frame, pictureExtent, disabled, onEdit }: InspectorSectionProps & {
   readonly alignment?: ReactNode;
   readonly frame?: NlePictureFrame | undefined;
   readonly pictureExtent?: NlePictureExtent | undefined;
-  readonly linkedLayoutCount?: number | undefined;
 }) {
+  const preview = useContext(InspectorDraftContext);
   const frameSection = sections.find(section => section.id === nlePictureInspectorSections.frame);
   const transformSection = sections.find(section => section.id === nlePictureInspectorSections.transform);
   if (frameSection === undefined && transformSection === undefined) return null;
   const frameFields = new Map(frameSection?.fields.map(field => [field.id, field]));
   const transformFields = new Map(transformSection?.fields.map(field => [field.id, field]));
   const focusAxis = pictureFocusAxis(frame, pictureExtent);
-  const focus = focusAxis === undefined ? undefined : frameFields.get(focusAxis);
+  const dynamicFraming = frame === undefined || pictureExtent === undefined
+    || frameFields.get("width")?.driver !== undefined
+    || frameFields.get("height")?.driver !== undefined
+    || frameFields.get("cropLeft")?.driver !== undefined
+    || frameFields.get("cropTop")?.driver !== undefined
+    || frameFields.get("cropRight")?.driver !== undefined
+    || frameFields.get("cropBottom")?.driver !== undefined;
+  const focusFields = [frameFields.get("contentX"), frameFields.get("contentY")].filter(
+    (candidate): candidate is NleInspectorField => {
+      if (candidate?.control !== "number") return false;
+      if (dynamicFraming) return true;
+      if (candidate.id === focusAxis) return true;
+      return candidate.driver !== undefined || Math.abs(Number(candidate.value) - 0.5) > 1e-4;
+    },
+  );
   const field = (section: NleInspectorSection | undefined, map: ReadonlyMap<string, NleInspectorField>, id: string) => {
     const value = map.get(id);
     if (section !== undefined && value !== undefined) {
-      return <Field section={section.id} field={value} disabled={disabled} onEdit={onEdit} commitEqualInput={linkedLayoutCount !== undefined}/>;
+      return <Field section={section.id} field={value} disabled={disabled} onEdit={onEdit}/>;
     }
   };
   const pair = (label: string, section: string, left: NleInspectorField | undefined, right: NleInspectorField | undefined,
-    leftPrefix: string, rightPrefix: string, commitEqual = linkedLayoutCount !== undefined) =>
+    leftPrefix: string, rightPrefix: string) =>
     left?.control === "number" && right?.control === "number" &&
     <NumericPair label={label} section={section} fields={[left, right]} prefixes={[leftPrefix, rightPrefix]}
-      disabled={disabled} onEdit={onEdit} commitEqualInput={commitEqual}/>;
+      disabled={disabled} onEdit={onEdit}/>;
   const t = useNleT();
+  const isModifiedNumber = (entry: NleInspectorField | undefined, baseline: number) =>
+    entry !== undefined && (entry.driver !== undefined || Math.abs(Number(entry.value) - baseline) > 1e-4);
   const hasBlend = transformFields.get("opacity") !== undefined || transformFields.get("blendMode") !== undefined;
+  const blendModified = isModifiedNumber(transformFields.get("opacity"), 100)
+    || (transformFields.get("blendMode") !== undefined && (
+      transformFields.get("blendMode")!.driver !== undefined || String(transformFields.get("blendMode")!.value) !== "normal"
+    ));
   const hasMotionBlur = transformFields.get("motionBlur") !== undefined;
+  const motionBlurModified = transformFields.get("motionBlur")?.value === true
+    || transformFields.get("motionBlur")?.driver !== undefined;
   const has3d = transformFields.get("z") !== undefined
     || transformFields.get("rotationX") !== undefined || transformFields.get("rotationY") !== undefined;
+  const is3dModified = isModifiedNumber(transformFields.get("z"), 0)
+    || isModifiedNumber(transformFields.get("rotationX"), 0)
+    || isModifiedNumber(transformFields.get("rotationY"), 0)
+    || isModifiedNumber(transformFields.get("perspective"), DEFAULT_NLE_PERSPECTIVE)
+    || transformFields.get("backfaceVisible")?.value === false
+    || transformFields.get("backfaceVisible")?.driver !== undefined;
   const hasCrop = frameSection !== undefined && (
     frameFields.get("cropLeft") !== undefined || frameFields.get("cropTop") !== undefined
     || frameFields.get("cropRight") !== undefined || frameFields.get("cropBottom") !== undefined
   );
+  const cropModified = isModifiedNumber(frameFields.get("cropLeft"), 0)
+    || isModifiedNumber(frameFields.get("cropTop"), 0)
+    || isModifiedNumber(frameFields.get("cropRight"), 0)
+    || isModifiedNumber(frameFields.get("cropBottom"), 0);
   const anchorX = transformFields.get("anchorX");
   const anchorY = transformFields.get("anchorY");
+  const anchorModified = isModifiedNumber(anchorX, 50) || isModifiedNumber(anchorY, 50);
   return <Section title={t("inspector.space")}>
     {transformSection !== undefined && pair(t("inspector.position"), transformSection.id, transformFields.get("x"), transformFields.get("y"), "X", "Y")}
     {alignment}
@@ -568,37 +665,42 @@ export function PictureInspector({ sections, alignment, frame, pictureExtent, li
     </>}
     {frameSection !== undefined && <>
       {field(frameSection, frameFields, "fit")}
-      {focus?.control === "number" && <DrivenRangeField key={focus.id}
-        driver={focus.driver === undefined ? undefined : { ...focus.driver, display: "percent" }}
-        label={focus.id === "contentX" ? t("inspector.contentAlignX") : t("inspector.contentAlignY")}
-        value={Number(focus.value) * 100} unit="%" range={{ minimum: 0, maximum: 100 }} slider={{ origin: 50 }}
-        disabled={disabled} commitEqualInput={linkedLayoutCount !== undefined}
-        onCommit={focus.editable ? value => onEdit(frameSection.id, focus.id, value / 100) : undefined}/>}
+      {focusFields.map(focus => (
+        <DrivenRangeField key={focus.id}
+          driver={focus.driver === undefined ? undefined : { ...focus.driver, display: "percent" }}
+          label={focus.id === "contentX" ? t("inspector.contentAlignX") : t("inspector.contentAlignY")}
+          value={Number(focus.value) * 100} unit="%" range={{ minimum: 0, maximum: 100 }} slider={{ origin: 50 }}
+          disabled={disabled}
+          {...(focus.driver === undefined
+            ? { onPreview: value => preview?.(frameSection.id, focus.id, value === undefined ? undefined : value / 100) }
+            : {})}
+          onCommit={focus.editable ? value => onEdit(frameSection.id, focus.id, value / 100) : undefined}/>
+      ))}
     </>}
     {transformSection !== undefined && <>
       {field(transformSection, transformFields, "parent")}
-      {has3d && <Section title={t("inspector.perspective3d")} defaultOpen={false} nested>
+      {has3d && <Section title={t("inspector.perspective3d")} defaultOpen={is3dModified} nested>
         {field(transformSection, transformFields, "z")}
         {pair(t("inspector.perspective3d"), transformSection.id, transformFields.get("rotationX"), transformFields.get("rotationY"), "X", "Y")}
         {field(transformSection, transformFields, "perspective")}
         {field(transformSection, transformFields, "backfaceVisible")}
       </Section>}
-      {hasBlend && <Section title={t("inspector.blend")} defaultOpen={false} nested>
+      {hasBlend && <Section title={t("inspector.blend")} defaultOpen={blendModified} nested>
         {field(transformSection, transformFields, "opacity")}
         {field(transformSection, transformFields, "blendMode")}
       </Section>}
-      {hasMotionBlur && <Section title={t("inspector.motionBlur")} defaultOpen={false} nested>
+      {hasMotionBlur && <Section title={t("inspector.motionBlur")} defaultOpen={motionBlurModified} nested>
         {field(transformSection, transformFields, "motionBlur")}
         {field(transformSection, transformFields, "shutterAngle")}
         {field(transformSection, transformFields, "shutterAnchor")}
       </Section>}
     </>}
-    {hasCrop && <Section title={t("inspector.crop")} defaultOpen={false} nested>
-      {pair(t("inspector.cropHorizontal"), frameSection.id, frameFields.get("cropLeft"), frameFields.get("cropRight"), t("inspector.cropLeft.short"), t("inspector.cropRight.short"), false)}
-      {pair(t("inspector.cropVertical"), frameSection.id, frameFields.get("cropTop"), frameFields.get("cropBottom"), t("inspector.cropTop.short"), t("inspector.cropBottom.short"), false)}
+    {hasCrop && <Section title={t("inspector.crop")} defaultOpen={cropModified} nested>
+      {pair(t("inspector.cropHorizontal"), frameSection.id, frameFields.get("cropLeft"), frameFields.get("cropRight"), t("inspector.cropLeft.short"), t("inspector.cropRight.short"))}
+      {pair(t("inspector.cropVertical"), frameSection.id, frameFields.get("cropTop"), frameFields.get("cropBottom"), t("inspector.cropTop.short"), t("inspector.cropBottom.short"))}
     </Section>}
     {transformSection !== undefined && anchorX !== undefined && anchorY !== undefined && (
-      <Section title={t("inspector.anchor")} defaultOpen={false} nested>
+      <Section title={t("inspector.anchor")} defaultOpen={anchorModified} nested>
         {pair(t("inspector.pivot"), transformSection.id, anchorX, anchorY, "X", "Y")}
       </Section>
     )}

@@ -23,10 +23,10 @@ export function PictureAlignment({ canvas, frame, disabled, onTranslate }: {
   return <Row label={t("inspector.alignCanvas")}>
     <div className="nle-picture-alignment">
       <InspectorButtonGroup label={t("inspector.alignHorizontal")} disabled={disabled} buttons={horizontal.map(({ label, icon, x }) => ({
-        id: icon, label, icon, disabled: x === frame.x, onPress: () => onTranslate(x - frame.x, 0),
+        id: icon, label, icon, disabled: Math.abs(x - frame.x) <= 1e-4, onPress: () => onTranslate(x - frame.x, 0),
       }))}/>
       <InspectorButtonGroup label={t("inspector.alignVertical")} disabled={disabled} buttons={vertical.map(({ label, icon, y }) => ({
-        id: icon, label, icon, disabled: y === frame.y, onPress: () => onTranslate(0, y - frame.y),
+        id: icon, label, icon, disabled: Math.abs(y - frame.y) <= 1e-4, onPress: () => onTranslate(0, y - frame.y),
       }))}/>
     </div>
   </Row>;

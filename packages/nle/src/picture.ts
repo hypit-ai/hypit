@@ -304,11 +304,35 @@ export function nleProject25dAboutCenter(
   return mat4Multiply(p, model);
 }
 
-/** Analytical front/back-facing test for a flat 2.5D card under anchor-centered perspective (ignores texture mirroring). */
+/** Analytical front/back-facing test for a flat 2.5D card (canvas-centered eye when `z !== 0` with `frame` + `canvas`, anchor-centered otherwise). */
 export function isNlePictureBackfaceCulled(
-  transform?: Pick<NlePictureTransform, "rotationX" | "rotationY" | "backfaceVisible">,
+  transform?: Pick<
+    NlePictureTransform,
+    "x" | "y" | "z" | "scaleX" | "scaleY" | "rotationX" | "rotationY" | "rotationZ" | "perspective" | "backfaceVisible" | "mirrored" | "anchorX" | "anchorY"
+  >,
+  frame?: NlePictureExtent,
+  canvas?: NleCanvas,
 ): boolean {
   if (transform === undefined || transform.backfaceVisible !== false) return false;
+  if ((transform.z ?? 0) !== 0 && frame !== undefined && canvas !== undefined) {
+    const world = nlePictureModel4x4(frame, transform);
+    const sign = transform.mirrored ? -1 : 1;
+    const e0x = world[0]! * sign, e0y = world[1]! * sign, e0z = world[2]! * sign;
+    const e1x = world[4]!, e1y = world[5]!, e1z = world[6]!;
+    const nx = e0y * e1z - e0z * e1y;
+    const ny = e0z * e1x - e0x * e1z;
+    const nz = e0x * e1y - e0y * e1x;
+    const px = frame.width * (transform.anchorX ?? 0.5);
+    const py = frame.height * (transform.anchorY ?? 0.5);
+    const cpx = world[0]! * px + world[4]! * py + world[12]!;
+    const cpy = world[1]! * px + world[5]! * py + world[13]!;
+    const cpz = world[2]! * px + world[6]! * py + world[14]!;
+    const persp = Math.max(1, transform.perspective ?? DEFAULT_NLE_PERSPECTIVE);
+    const vx = canvas.width * 0.5 - cpx;
+    const vy = canvas.height * 0.5 - cpy;
+    const vz = persp - cpz;
+    return nx * vx + ny * vy + nz * vz <= 1e-6;
+  }
   const rx = ((transform.rotationX ?? 0) * Math.PI) / 180;
   const ry = ((transform.rotationY ?? 0) * Math.PI) / 180;
   return Math.cos(rx) * Math.cos(ry) <= 1e-6;
@@ -390,14 +414,24 @@ export function nlePictureTransform4x4(
   ];
 }
 
-/** Project one Item-local point `(u, v)` into parent Composition coordinates using the 2.5D transform matrix. */
+/**
+ * Project one Item-local point `(u, v)` into parent Composition coordinates using the compiler-isomorphic
+ * 2.5D transform matrix (canvas-centered perspective when `z !== 0` and `canvas` is supplied, anchor-centered otherwise).
+ */
 export function projectNlePicturePoint(
   frame: NlePictureExtent,
-  transform: Pick<NlePictureTransform, "x" | "y" | "scaleX" | "scaleY" | "rotationX" | "rotationY" | "rotationZ" | "perspective" | "mirrored" | "anchorX" | "anchorY"> | undefined,
+  transform: Pick<NlePictureTransform, "x" | "y" | "z" | "scaleX" | "scaleY" | "rotationX" | "rotationY" | "rotationZ" | "perspective" | "mirrored" | "anchorX" | "anchorY"> | undefined,
   u: number,
   v: number,
+  canvas?: NleCanvas,
 ): { readonly x: number; readonly y: number; readonly w: number } {
-  const m = nlePictureTransform4x4(frame, transform);
+  const m = (transform?.z ?? 0) !== 0 && canvas !== undefined
+    ? nleProject25dAboutCenter(
+        nlePictureModel4x4(frame, transform),
+        canvas,
+        transform?.perspective ?? DEFAULT_NLE_PERSPECTIVE,
+      )
+    : nlePictureTransform4x4(frame, transform);
   const w = m[3]! * u + m[7]! * v + m[15]!;
   const safeW = Math.abs(w) < 1e-4 ? (w < 0 ? -1e-4 : 1e-4) : w;
   return {

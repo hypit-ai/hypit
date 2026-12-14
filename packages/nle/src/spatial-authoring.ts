@@ -152,7 +152,6 @@ export function planNleSpatialEdit(
   project: NleProject,
   itemId: string,
   edit: NleSpatialEdit,
-  layoutScope: "item" | "track" = "item",
 ): NleTransaction {
   assertNleProject(project);
   const located = indexNleProject(project).item(itemId);
@@ -160,18 +159,14 @@ export function planNleSpatialEdit(
   if ((located.medium !== "picture" && located.medium !== "signal") || !isNlePicturePresent(located.item)) {
     throw new Error(`NLE Item ${itemId} has no Picture placement.`);
   }
-  const { item, track } = located;
+  const { item } = located;
   const update = (
     change: (target: NlePicturePresentItem) => { readonly frame: NlePictureFrame; readonly transform?: NlePictureTransform },
   ): NleTransaction => {
-    const commands = (layoutScope === "track" ? track.items : [item]).flatMap(target => {
-      if (!isNlePicturePresent(target)) return [];
-      const next = change(target);
-      assertNlePictureFrame(next.frame);
-      if (next.transform !== undefined) assertNlePictureTransform(next.transform);
-      return [replacePlacement(target, next.frame, next.transform)];
-    });
-    return { commands };
+    const next = change(item);
+    assertNlePictureFrame(next.frame);
+    if (next.transform !== undefined) assertNlePictureTransform(next.transform);
+    return { commands: [replacePlacement(item, next.frame, next.transform)] };
   };
   switch (edit.kind) {
     case "frame.replace":

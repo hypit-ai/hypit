@@ -286,7 +286,7 @@ export function lowerPicturePresentWithLower(
             transform: { kind: "affine", xx: 1, xy: 0, yx: 0, yy: 1, tx: 0, ty: 0 },
           }),
         };
-        const culled = isNlePictureBackfaceCulled(transform);
+        const culled = isNlePictureBackfaceCulled(transform, frame, composition.picture.canvas);
         const opacity = picture.opacity;
         const poseId = `${id}:picture-25d`;
         placements.set(poseId, { kind: "position", item: id });

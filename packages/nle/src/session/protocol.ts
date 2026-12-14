@@ -155,6 +155,8 @@ export type NleStudioPlacementBinding = {
   readonly fitEditable: boolean;
   readonly baseWidth: number;
   readonly baseHeight: number;
+  /** Authored static opacity of a static 2.5D spatial pose node so un-culling restores visibility live. */
+  readonly baseOpacity?: number;
   readonly clip?: string;
   readonly opacityNode: string;
   readonly opacityKind: "remap" | "spatial" | "box";

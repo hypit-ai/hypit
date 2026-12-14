@@ -206,7 +206,7 @@ export type PreparedNleCompilation = {
   readonly transitionPictureRoom: NleTransitionPictureRoom;
   evaluatePictureOperator(
     project: NleProject,
-    scope: NlePicturePresentItem | NleAdjustItem,
+    scope: { readonly id: string; readonly start: ExactTemporalValue; readonly duration: ExactTemporalValue },
     process: NlePictureProcess,
   ): NleResolvedPictureProcessEffect;
   planSegments(options: Omit<PlanNleRenderSegmentsOptions, "composition" | "resourceVersion"> & {

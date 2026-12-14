@@ -202,19 +202,47 @@ function DriverPopupBody({
   const compTimeSeconds = fps > 0 ? frame / fps : 0;
   const liveValue = compiled === undefined ? undefined : evaluateCompiledDriver(driver, compiled, compTimeSeconds);
 
+  const rawKeyframes = "keyframes" in driver.track ? driver.track.keyframes : undefined;
+  const endAnchoredTimes = useMemo(() => {
+    if (rawKeyframes === undefined) return undefined;
+    const durSec = driver.durationSeconds ?? ctx?.compositionDurationSeconds ?? 0;
+    const times: number[] = [];
+    for (const kf of rawKeyframes) {
+      if ("edge" in kf && kf.edge === "end") {
+        const atSec = Number(BigInt(kf.at.ticks)) * kf.at.timeBase.numerator / kf.at.timeBase.denominator;
+        times.push(Math.max(0, durSec + atSec));
+      }
+    }
+    return times.length > 0 ? times : undefined;
+  }, [rawKeyframes, driver.durationSeconds, ctx?.compositionDurationSeconds]);
+
   const originSeconds = compiled?.control === "comp" || driver.clock === "comp" ? 0 : (driver.startSeconds ?? 0);
+  const currentFrame = Math.floor(frame);
   const keyframeRows = driver.kind === "keyframes" && compiled !== undefined
     ? compiled.keyframes.map((kf, index) => {
         const absSeconds = Math.max(0, originSeconds + kf.t);
         const targetFrame = Math.max(0, Math.round(absSeconds * fps));
         const value = extractDriverDisplayValue(kf.v, driver);
-        return { index, targetFrame, tc: timecode(targetFrame, fps), value: formatDisplayScalar(value, unit), roving: kf.rv === true };
+        const roving = kf.rv === true;
+        const edgeEnd = !roving && endAnchoredTimes !== undefined
+          && endAnchoredTimes.some(time => Math.abs(time - kf.t) <= 1e-4);
+        return { index, targetFrame, tc: timecode(targetFrame, fps), value: formatDisplayScalar(value, unit), roving, edgeEnd };
       })
     : undefined;
 
-  const trackLoop = "loop" in driver.track ? driver.track.loop : undefined;
   const valMapping = "ref" in driver.track ? driver.track : undefined;
+  const valChannel = valMapping !== undefined
+    ? ctx?.values?.find(entry => entry.id === valMapping.ref)
+    : undefined;
+  const trackLoop = "loop" in driver.track
+    ? driver.track.loop
+    : valChannel !== undefined && "loop" in valChannel.track
+      ? valChannel.track.loop
+      : undefined;
+  const autoOrient = "autoOrient" in driver.track && (driver.track as { readonly autoOrient?: boolean }).autoOrient === true;
   const projectSpec = "projectSpace" in driver.track ? driver.track : undefined;
+  const projectTargetKind = driver.targetKind
+    ?? (projectSpec?.projectRig !== undefined ? "rig" : projectSpec?.projectTarget !== undefined ? "item" : undefined);
 
   const kindTitle = driver.kind === "keyframes"
     ? t("driver.kind.keyframes")
@@ -245,7 +273,7 @@ function DriverPopupBody({
       </span>
       <code className="nle-driver-prop">{driver.property}</code>
     </div>
-    {(driver.compound !== undefined || trackLoop !== undefined) && (
+    {(driver.compound !== undefined || trackLoop !== undefined || autoOrient) && (
       <div className="nle-driver-tags">
         {driver.compound !== undefined && (
           <span className="nle-driver-tag">{t("driver.compound", { property: driver.property })}</span>
@@ -253,13 +281,16 @@ function DriverPopupBody({
         {trackLoop !== undefined && (
           <span className="nle-driver-tag">{t(loopLabelKey(trackLoop))}</span>
         )}
+        {autoOrient && (
+          <span className="nle-driver-tag">{t("driver.autoOrient")}</span>
+        )}
       </div>
     )}
 
     {keyframeRows !== undefined && (
       <div className="nle-picker-scroll nle-driver-keyframes" role="group" aria-label={t("driver.keyframesList")}>
         {keyframeRows.map(row => {
-          const active = Math.abs(row.targetFrame - frame) <= 0;
+          const active = row.targetFrame === currentFrame;
           return (
             <button
               type="button"
@@ -269,7 +300,11 @@ function DriverPopupBody({
               title={t("driver.seekToKeyframe", { timecode: row.tc })}
               onClick={() => ctx?.onSeekFrame(row.targetFrame)}
             >
-              <span className="nle-driver-kf-tc">{row.tc}</span>
+              <span className="nle-driver-kf-left">
+                <span className="nle-driver-kf-tc">{row.tc}</span>
+                {row.roving && <span className="nle-driver-kf-tag">{t("driver.roving")}</span>}
+                {row.edgeEnd && <span className="nle-driver-kf-tag">{t("driver.edgeEnd")}</span>}
+              </span>
               <span className="nle-driver-kf-val">{row.value}</span>
             </button>
           );
@@ -322,7 +357,7 @@ function DriverPopupBody({
         </div>
         {driver.targetLabel !== undefined && (
           <div className="nle-driver-meta-row">
-            <span>{t("driver.target")}</span>
+            <span>{projectTargetKind === "rig" ? t("driver.targetRig") : projectTargetKind === "item" ? t("driver.targetItem") : t("driver.target")}</span>
             <strong>{driver.targetLabel}</strong>
           </div>
         )}
@@ -336,6 +371,24 @@ function DriverPopupBody({
           <div className="nle-driver-meta-row">
             <span>{t("driver.component")}</span>
             <code>.{projectSpec.component}</code>
+          </div>
+        )}
+        {projectSpec.scale !== undefined && (
+          <div className="nle-driver-meta-row">
+            <span>{t("driver.scale")}</span>
+            <code>{Array.isArray(projectSpec.scale) ? projectSpec.scale.join(", ") : String(projectSpec.scale)}</code>
+          </div>
+        )}
+        {projectSpec.offset !== undefined && (
+          <div className="nle-driver-meta-row">
+            <span>{t("driver.offset")}</span>
+            <code>{Array.isArray(projectSpec.offset) ? projectSpec.offset.join(", ") : String(projectSpec.offset)}</code>
+          </div>
+        )}
+        {(projectSpec.min !== undefined || projectSpec.max !== undefined) && (
+          <div className="nle-driver-meta-row">
+            <span>{t("driver.clamp")}</span>
+            <code>{projectSpec.min ?? "−∞"} .. {projectSpec.max ?? "+∞"}</code>
           </div>
         )}
       </div>

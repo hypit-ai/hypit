@@ -1,11 +1,53 @@
-import type { NleDraftEdit, NleDraftRequest, NleEditingSurfaceCommand } from "@hypit/nle/surface";
+import type { NleDraftEdit, NleDraftRequest, NleEditingSurfaceCommand, NleInspectorTarget } from "@hypit/nle/surface";
 import type { PictureNodeOverride } from "@hypit/picture-program";
 import type { NleStudioDraftResponse, NleStudioOperationReceipt, NleStudioPreviewProjection } from "@hypit/nle/session/protocol";
 import type { NleSessionClient } from "./api.js";
 
-const target = (edit: NleDraftEdit) => JSON.stringify([edit.kind, "item" in edit ? edit.item : undefined,
-  "transition" in edit ? edit.transition : undefined, "section" in edit ? edit.section : undefined,
-  "field" in edit ? edit.field : undefined, "curve" in edit ? edit.curve : undefined]);
+function inspectorTargetKey(target: NleInspectorTarget): readonly string[] {
+  switch (target.kind) {
+    case "item":
+      return [target.kind, target.item];
+    case "transition":
+      return [target.kind, target.transition];
+    case "track":
+      return [target.kind, target.track, target.process];
+    case "bus":
+      return [target.kind, target.bus, target.process];
+    default: {
+      const unreachable: never = target;
+      throw new Error(`Unhandled NLE Inspector target kind: ${String((unreachable as { kind?: unknown }).kind)}.`);
+    }
+  }
+}
+
+function target(edit: NleDraftEdit): string {
+  switch (edit.kind) {
+    case "project.transact":
+      return JSON.stringify([edit.kind]);
+    case "inspector.edit":
+      return JSON.stringify([edit.kind, edit.item, edit.section, edit.field]);
+    case "inspector.invoke":
+      return JSON.stringify([edit.kind, inspectorTargetKey(edit.target), edit.section, edit.collection, edit.row, edit.action]);
+    case "inspector.list":
+      return JSON.stringify([edit.kind, inspectorTargetKey(edit.target), edit.section, edit.collection]);
+    case "inspector.curve":
+      return JSON.stringify([edit.kind, inspectorTargetKey(edit.target), edit.section, edit.curve]);
+    case "inspector.wheel":
+      return JSON.stringify([edit.kind, inspectorTargetKey(edit.target), edit.section]);
+    case "transition-inspector.edit":
+      return JSON.stringify([edit.kind, edit.transition, edit.section, edit.field]);
+    case "track-inspector.edit":
+      return JSON.stringify([edit.kind, edit.track, edit.process, edit.section, edit.field]);
+    case "audio-mix-inspector.edit":
+      return JSON.stringify([edit.kind, edit.bus, edit.process, edit.section, edit.field]);
+    case "spatial.edit":
+      return JSON.stringify([edit.kind, edit.item, edit.edit.kind]);
+    default: {
+      const unreachable: never = edit;
+      throw new Error(`Unhandled NLE draft edit kind: ${String((unreachable as { kind?: unknown }).kind)}.`);
+    }
+  }
+}
 type Draft = { id: string; target: string; sequence: number; base: number; begin: Promise<void>;
   pending?: NleDraftEdit; running?: Promise<void>; sealed: boolean; promoted: boolean };
 

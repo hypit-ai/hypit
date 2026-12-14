@@ -111,8 +111,6 @@ export type NleTimelineSceneTrack = {
   readonly locked: boolean;
   /** True when locked exclusively by an ancestor `<stack>` / `<space>` lock. */
   readonly lockedByAncestor?: boolean;
-  readonly layoutCount: number;
-  readonly layoutLinked: boolean;
   readonly items: readonly NleTimelineSceneItem[];
 };
 
@@ -322,6 +320,8 @@ export type NleInspectorFieldDriver = {
   readonly spaceName?: string;
   /** Resolved target Item or Rig label when `kind === "project-space"`. */
   readonly targetLabel?: string;
+  /** Target host kind when `kind === "project-space"`. */
+  readonly targetKind?: "item" | "rig";
 };
 
 export type NleInspectorEffectMaskPath = {
@@ -400,6 +400,8 @@ export type NleInspectorEffectMaskEdit =
 export type NleInspectorParameterSource = {
   readonly record: string | null;
   readonly options: readonly { readonly id: string; readonly name: string; readonly uses: number }[];
+  /** True when at least one parameter in this group is driven by animation, preventing shared group binding. */
+  readonly animatedBlocked?: true;
 };
 
 export type NleInspectorTextReplacement = {
@@ -761,8 +763,6 @@ export type NlePictureTrackInspectorScene = {
   readonly enabled: boolean;
   readonly editable: boolean;
   readonly inSpace?: boolean;
-  readonly layoutCount: number;
-  readonly layoutLinked: boolean;
 };
 
 export type NleStackTrackInspectorScene = {
@@ -818,8 +818,6 @@ export type NleSignalTrackInspectorScene = {
   readonly kind: "signal";
   readonly enabled: boolean;
   readonly editable: boolean;
-  readonly layoutCount: number;
-  readonly layoutLinked: boolean;
   readonly referencedBy: readonly { readonly label: string }[];
 };
 

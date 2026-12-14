@@ -7,7 +7,7 @@ import type {
   NleStudioPreviewProjection,
   NleStudioProcessEdit,
 } from "@hypit/nle/session/protocol";
-import { nlePictureInspectorSections, type NleEditingSurfaceCommand, type NleInspectorAnimateTarget, type NleInspectorEditValue, type NleInspectorListEdit } from "@hypit/nle/surface";
+import { nlePictureInspectorSections, type NleEditingSurfaceCommand, type NleInspectorAnimateTarget, type NleInspectorEditValue, type NleInspectorTarget } from "@hypit/nle/surface";
 import type { TimelineIndex } from "@hypit/nle/timeline";
 import type {
   NleAudioMixInspectorScene,
@@ -16,7 +16,7 @@ import type {
   NleTransitionInspectorScene,
 } from "./api.js";
 import { AudioCrossfadeInspector, AudioMixInspector, AudioTrackInspector, AudioTrackProcessInspector } from "./AudioInspector.js";
-import { canvasFrameBounds, evaluateCanvasLayerFrame, type CanvasDraft, type CanvasFrame } from "./canvas-geometry.js";
+import { canvasFrameBounds, evaluateCanvasLayerFrame, isCanvasFrame25d, isCanvasFrameBackfaceCulled, type CanvasDraft, type CanvasFrame } from "./canvas-geometry.js";
 import {
   CameraTrackInspector,
   PictureTrackInspector,
@@ -36,6 +36,7 @@ import {
   ItemInspector,
   PictureInspector,
   ProcessInspector,
+  type InspectorFormWrites,
   type InspectorGestures,
 } from "./Inspector.js";
 import { InspectorTabs, type InspectorPage } from "./InspectorTabs.js";
@@ -117,7 +118,6 @@ export type StudioInspectorPaneProps = {
   readonly onEditBusProcess: (edit: NleStudioProcessEdit) => void;
   readonly onUpdateCrossfade: (id: string, patch: { readonly curve: NleAudioCrossfadeCurve }) => void;
   readonly onCommitCanvasDraft: (draft: CanvasDraft) => void;
-  readonly onTrackLayoutLinked: (track: string, linked: boolean) => void;
   readonly onSeekFrame: (frame: number) => void;
   readonly onRemoveAnimation: (target: NleInspectorAnimateTarget, property: string) => Promise<void>;
 };
@@ -165,7 +165,6 @@ export function StudioInspectorPane({
   onEditBusProcess,
   onUpdateCrossfade,
   onCommitCanvasDraft,
-  onTrackLayoutLinked,
   onSeekFrame,
   onRemoveAnimation,
 }: StudioInspectorPaneProps) {
@@ -178,10 +177,60 @@ export function StudioInspectorPane({
   let inspectorTarget = scene.composition;
   let inspectorPages: [InspectorPage, ...InspectorPage[]];
 
+  const makeFormWrites = (target: NleInspectorTarget, revision: number): InspectorFormWrites => ({
+    gestures: {
+      revision,
+      projectRevision: session.status.projectRevision,
+      editVersion,
+      disabled: false,
+      previewCurve: (_id, section, curve, edit) =>
+        edit === undefined ? drafts.cancel() : drafts.preview({ kind: "inspector.curve", target, section, curve, edit }),
+      previewWheel: (_id, section, edit) =>
+        edit === undefined ? drafts.cancel() : drafts.preview({ kind: "inspector.wheel", target, section, edit }),
+      submitCurve: (_id, section, curve, edit) => onCommitInspectorGesture(current => onSendCommand({
+        kind: "inspector.curve", target, section, curve, edit, expectedProjectRevision: current.status.projectRevision,
+      })),
+      submitWheel: (_id, section, edit) => onCommitInspectorGesture(current => onSendCommand({
+        kind: "inspector.wheel", target, section, edit, expectedProjectRevision: current.status.projectRevision,
+      })),
+    } satisfies InspectorGestures,
+    onInvoke: (_id, section, collection, row, action) => void onCommand({
+      kind: "inspector.invoke",
+      target,
+      section,
+      collection,
+      row,
+      action,
+      expectedProjectRevision: session.status.projectRevision,
+    }),
+    onListEdit: (_id, section, collection, edit) => onCommand({
+      kind: "inspector.list",
+      target,
+      section,
+      collection,
+      edit,
+      expectedProjectRevision: session.status.projectRevision,
+    }),
+  });
+
   if (selectedTransition !== undefined) {
     const { id } = selectedTransition;
     const attributes = transitionInspector?.scene.id === id ? transitionInspector : undefined;
     inspectorTarget = id;
+    const submitTransitionEdit = (section: string, field: string, value: NleInspectorEditValue) => {
+      if (attributes === undefined) return;
+      void onCommand({
+        kind: "transition-inspector.edit",
+        transition: id,
+        expectedProjectRevision: attributes.revision,
+        section,
+        field,
+        value,
+      });
+    };
+    const transitionFormWrites = attributes === undefined
+      ? undefined
+      : makeFormWrites({ kind: "transition", transition: id }, attributes.revision);
     inspectorPages = [{
       id: "transition",
       label: t("timeline.transition.default"),
@@ -193,16 +242,9 @@ export function StudioInspectorPane({
             item={id}
             sections={attributes.scene.sections}
             disabled={!attributes.scene.editable || attributes.revision !== session.status.projectRevision}
-            onEdit={(section, field, value) => {
-              void onCommand({
-                kind: "transition-inspector.edit",
-                transition: id,
-                expectedProjectRevision: attributes.revision,
-                section,
-                field,
-                value,
-              });
-            }}
+            onEdit={submitTransitionEdit}
+            onTextEdit={submitTransitionEdit}
+            {...transitionFormWrites}
           />
         ),
     }];
@@ -270,9 +312,7 @@ export function StudioInspectorPane({
             <PictureTrackInspector
               scene={trackScene}
               disabled={trackDisabled}
-              canvasDragging={canvasDragging}
               onUpdate={patch => onOperateAndAccept({ ...operationContext, kind: "track.update", track: trackId, ...patch }, { waitForInspector: true })}
-              onLayoutLinked={linked => onTrackLayoutLinked(trackId, linked)}
             />
           );
           break;
@@ -315,9 +355,7 @@ export function StudioInspectorPane({
             <SignalTrackInspector
               scene={trackScene}
               disabled={trackDisabled}
-              canvasDragging={canvasDragging}
               onUpdate={patch => onOperateAndAccept({ ...operationContext, kind: "track.update", track: trackId, ...patch }, { waitForInspector: true })}
-              onLayoutLinked={linked => onTrackLayoutLinked(trackId, linked)}
             />
           );
           break;
@@ -345,6 +383,7 @@ export function StudioInspectorPane({
             onProcessEdit={onEditTrackProcess}
             onParameterEdit={submitTrackEdit}
             onParameterPreview={previewTrackEdit}
+            formWritesForProcess={processId => makeFormWrites({ kind: "track", track: trackId, process: processId }, attributes.revision)}
           />
         ),
       });
@@ -360,6 +399,7 @@ export function StudioInspectorPane({
             onProcessEdit={onEditTrackProcess}
             onParameterEdit={submitTrackEdit}
             onParameterPreview={previewTrackEdit}
+            formWritesForProcess={processId => makeFormWrites({ kind: "track", track: trackId, process: processId }, attributes.revision)}
           />
         ),
       });
@@ -443,6 +483,7 @@ export function StudioInspectorPane({
                 if (value === undefined) drafts.cancel();
                 else drafts.preview({ kind: "audio-mix-inspector.edit", bus, process, section, field, value });
               }}
+              formWritesForProcess={(bus, processId) => makeFormWrites({ kind: "bus", bus, process: processId }, mixAttributes.revision)}
             />
           ),
       },
@@ -454,41 +495,14 @@ export function StudioInspectorPane({
     const selectionLayer = session.canvas.layers.find(layer => layer.id === selection[0]);
     const rate = session.timeline.retimeRates[selectedProjectItem.id];
     const speedCurve = session.timeline.speedCurves[selectedProjectItem.id];
+    const itemFormWrites = makeFormWrites({ kind: "item", item: inspectorTarget }, itemInspector?.revision ?? -1);
     const writes = {
       disabled: itemInspector?.revision !== session.status.projectRevision,
       onEdit: onInspectorEdit,
       onTextEdit: onInspectorEdit,
-      gestures: {
-        revision: itemInspector?.revision ?? -1,
-        projectRevision: session.status.projectRevision,
-        editVersion,
-        disabled: false,
-        previewCurve: (item, section, curve, edit) => edit === undefined ? drafts.cancel() : drafts.preview({ kind: "inspector.curve", item, section, curve, edit }),
-        previewWheel: (item, section, edit) => edit === undefined ? drafts.cancel() : drafts.preview({ kind: "inspector.wheel", item, section, edit }),
-        submitCurve: (item, section, curve, edit) => onCommitInspectorGesture(current => onSendCommand({
-          kind: "inspector.curve", item, section, curve, edit, expectedProjectRevision: current.status.projectRevision,
-        })),
-        submitWheel: (item, section, edit) => onCommitInspectorGesture(current => onSendCommand({
-          kind: "inspector.wheel", item, section, edit, expectedProjectRevision: current.status.projectRevision,
-        })),
-      } satisfies InspectorGestures,
-      onInvoke: (item: string, section: string, collection: string, row: string | null, action: string) => onCommand({
-        kind: "inspector.invoke",
-        item,
-        section,
-        collection,
-        row,
-        action,
-        expectedProjectRevision: session.status.projectRevision,
-      }),
-      onListEdit: (item: string, section: string, collection: string, edit: NleInspectorListEdit) => onCommand({
-        kind: "inspector.list",
-        item,
-        section,
-        collection,
-        edit,
-        expectedProjectRevision: session.status.projectRevision,
-      }),
+      gestures: itemFormWrites.gestures!,
+      onInvoke: itemFormWrites.onInvoke!,
+      onListEdit: itemFormWrites.onListEdit!,
     };
     const timingSection = itemInspector?.scene.sections.find(section => section.id === nlePictureInspectorSections.timing);
     const speed = (rate !== undefined || speedCurve !== undefined || timingSection !== undefined) && (
@@ -517,8 +531,13 @@ export function StudioInspectorPane({
     const alignment = selectionLayer !== undefined && canvasPlacementFrame !== undefined && (
       <PictureAlignment
         canvas={session.canvas.canvas}
-        frame={canvasFrameBounds(canvasPlacementFrame)}
-        disabled={canvasDragging || !selectionLayer.affordances.translate}
+        frame={canvasFrameBounds(canvasPlacementFrame, session.canvas.canvas)}
+        disabled={
+          canvasDragging
+          || !selectionLayer.affordances.translate
+          || isCanvasFrame25d(canvasPlacementFrame)
+          || isCanvasFrameBackfaceCulled(canvasPlacementFrame, session.canvas.canvas)
+        }
         onTranslate={(x, y) => onCommitCanvasDraft({
           id: selectionLayer.id,
           from: canvasPlacementFrame,
@@ -562,7 +581,6 @@ export function StudioInspectorPane({
                     alignment={alignment}
                     frame={selectionLayer?.frame}
                     pictureExtent={pictureExtent}
-                    linkedLayoutCount={selectedTrack.layoutLinked ? selectedTrack.layoutCount : undefined}
                     {...writes}
                   />
                   {speed}
@@ -584,13 +602,7 @@ export function StudioInspectorPane({
 
   const fps = scene.editRate.denominator > 0 ? scene.editRate.numerator / scene.editRate.denominator : 30;
   const compositionDurationSeconds = fps > 0 && playbackEnd > 0 ? playbackEnd / fps : 1;
-  const activeValues = inspector?.scene.values
-    ?? transitionInspector?.scene.values
-    ?? (trackInspector?.scene.kind === "audio" || trackInspector?.scene.kind === "stack" || trackInspector?.scene.kind === "space"
-      ? trackInspector.scene.values
-      : undefined)
-    ?? audioMixInspector?.scene.values
-    ?? session.canvas.values;
+  const activeValues = session.canvas.values;
 
   return (
     <FieldDriverContext.Provider value={{

@@ -2,7 +2,7 @@ import type { NleCanvasNonLocalReason, NleCanvasScene, NleCanvasSceneLayer } fro
 import { normalizeNleRotation, type NlePictureExtent } from "@hypit/nle";
 import { RotateCw } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { canvasAlignments, canvasFramePivot, canvasFramePlacement, canvasFramePoint, canvasFrameProjectedQuad, canvasGestureDistance, canvasResizeCursor, evaluateCanvasLayerFrame, handlePosition, isCanvasFrame25d, solveCanvasFrame,
+import { canvasAlignments, canvasFramePivot, canvasFramePlacement, canvasFramePoint, canvasFrameProjectedQuad, canvasGestureDistance, canvasResizeCursor, evaluateCanvasLayerFrame, handlePosition, isCanvasFrame25d, isCanvasFrameBackfaceCulled, solveCanvasFrame,
   type CanvasDraft, type CanvasFrame, type CanvasGesture, type Guide } from "./canvas-geometry.js";
 import { useNleT, type NleMessageKey } from "./i18n.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
@@ -41,8 +41,8 @@ function rotationPlacementCoords(frame: CanvasFrame, placement: RotationPlacemen
 }
 
 function resolveRotationPlacement(frame: CanvasFrame, canvas: NleCanvasScene["canvas"], unit: number): RotationPlacement {
-  const margin = 9 * unit;
-  const outside = 20 * unit;
+  const margin = 8 * unit;
+  const outside = 18 * unit;
   for (const edge of ["top", "bottom"] as const) {
     const candidate: RotationPlacement = { edge, offset: outside };
     const { knob } = rotationPlacementCoords(frame, candidate);
@@ -51,7 +51,7 @@ function resolveRotationPlacement(frame: CanvasFrame, canvas: NleCanvasScene["ca
     }
   }
   const visualHeight = frame.height * (frame.scaleY ?? 1);
-  return { edge: "top", offset: -Math.min(visualHeight / 4, 22 * unit) };
+  return { edge: "top", offset: -Math.min(visualHeight / 4, 20 * unit) };
 }
 
 function nonLocalReasonKey(reason: NleCanvasNonLocalReason): NleMessageKey {
@@ -82,9 +82,27 @@ export function CanvasControls({ scene, active, selection, disabled, timeSeconds
   const svg = useRef<SVGSVGElement>(null);
   const hitClip = useId();
   const [liveDraft, setLiveDraft] = useState<LiveCanvasDraft>();
+  const [svgSize, setSvgSize] = useState<{ readonly width: number; readonly height: number } | undefined>(undefined);
   const callbacks = useRef({ onDraft, onGesture, onCommit });
   callbacks.current = { onDraft, onGesture, onCommit };
   const cancelDrag = useRef<() => void>(undefined);
+  useLayoutEffect(() => {
+    const node = svg.current;
+    if (node === null) return;
+    const measure = () => {
+      const rect = node.getBoundingClientRect();
+      if (rect.width > 1 && rect.height > 1) {
+        setSvgSize(prev => prev?.width === rect.width && prev?.height === rect.height
+          ? prev
+          : { width: rect.width, height: rect.height });
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   const gesture = useRef<{ readonly item: NleCanvasSceneLayer; readonly mode: CanvasGesture;
     readonly initial: CanvasFrame; readonly x: number; readonly y: number; readonly scale: number; readonly rotation?: RotationDrag;
     readonly targets: ReturnType<typeof canvasAlignments>; readonly ratio: number | undefined;
@@ -107,7 +125,12 @@ export function CanvasControls({ scene, active, selection, disabled, timeSeconds
   const begin = (event: React.PointerEvent<SVGElement>, item: NleCanvasSceneLayer, mode: CanvasGesture) => {
     const pose = poseOf(item);
     if (disabled || gesture.current !== undefined || event.button !== 0 || !event.isPrimary || pose === undefined) return;
-    if (mode === "move" && !item.affordances.translate) { event.stopPropagation(); onSelect([item.id]); return; }
+    if (isCanvasFrameBackfaceCulled(pose, scene.canvas)) return;
+    if (isCanvasFrame25d(pose) || (mode === "move" && !item.affordances.translate)) {
+      event.stopPropagation();
+      onSelect([item.id]);
+      return;
+    }
     if (mode === "rotate" ? !item.affordances.rotate : mode !== "move" && item.affordances.resize === false) return;
     const box = svg.current!.getBoundingClientRect();
     const scale = scene.canvas.width / box.width;
@@ -131,8 +154,8 @@ export function CanvasControls({ scene, active, selection, disabled, timeSeconds
     const targets = canvasAlignments([{ x: 0, y: 0, ...scene.canvas }, ...layers.flatMap(layer => {
       if (layer.id === item.id) return [];
       const targetPose = pendingFrames.get(layer.id) ?? evaluateCanvasLayerFrame(layer, timeSeconds, scene.values);
-      return targetPose === undefined ? [] : [targetPose];
-    })]);
+      return targetPose === undefined || isCanvasFrameBackfaceCulled(targetPose, scene.canvas) ? [] : [targetPose];
+    })], scene.canvas);
     const pivot = canvasFramePivot(initial);
     const relativeX = event.clientX - box.left - pivot.x / scale;
     const relativeY = event.clientY - box.top - pivot.y / scale;
@@ -183,7 +206,7 @@ export function CanvasControls({ scene, active, selection, disabled, timeSeconds
     const snap = !event.altKey && motion > 1e-6;
     const { frame, guides, side, ratioSnapped } = solveCanvasFrame(current.initial, mode, dx, dy, current.item.affordances.resize,
       current.targets, snap ? 5 * current.scale : 0, current.guides, { side: current.side, distance: 3 * current.scale, commit },
-      current.ratio === undefined ? undefined : { ratio: current.ratio, held: current.ratioSnapped });
+      current.ratio === undefined ? undefined : { ratio: current.ratio, held: current.ratioSnapped }, scene.canvas);
     current.guides = guides;
     current.side = side;
     current.ratioSnapped = ratioSnapped;
@@ -210,12 +233,15 @@ export function CanvasControls({ scene, active, selection, disabled, timeSeconds
   const pose = selected === undefined ? undefined : poseOf(selected);
   const resizeDrag = liveDraft === undefined || gesture.current?.mode === "move" || gesture.current?.mode === "rotate" ? undefined : gesture.current;
   const frame = pose;
+  const culled = frame !== undefined && isCanvasFrameBackfaceCulled(frame, scene.canvas);
   const is25d = frame !== undefined && isCanvasFrame25d(frame);
-  const quadPoints = is25d ? canvasFrameProjectedQuad(frame).map(pt => `${pt.x},${pt.y}`).join(" ") : undefined;
+  const quadPoints = is25d && !culled ? canvasFrameProjectedQuad(frame, scene.canvas).map(pt => `${pt.x},${pt.y}`).join(" ") : undefined;
   const collapsed = frame?.width === 0 || frame?.height === 0;
-  const resize = selected?.affordances.resize;
-  const handleUnit = scene.canvas.width / Math.max(1, svg.current?.getBoundingClientRect().width ?? scene.canvas.width);
-  const rotationPlacement = frame === undefined ? undefined
+  const resize = !is25d && !culled ? selected?.affordances.resize : false;
+  const handleUnit = svgSize !== undefined
+    ? Math.max(scene.canvas.width / svgSize.width, scene.canvas.height / svgSize.height)
+    : 1;
+  const rotationPlacement = frame === undefined || is25d || culled ? undefined
     : gesture.current?.rotation?.placement ?? resolveRotationPlacement(frame, scene.canvas, handleUnit);
   const rotationCoords = frame === undefined || rotationPlacement === undefined ? undefined
     : rotationPlacementCoords(frame, rotationPlacement);
@@ -225,19 +251,22 @@ export function CanvasControls({ scene, active, selection, disabled, timeSeconds
       {!disabled && <rect className="nle-transform-background" width={scene.canvas.width} height={scene.canvas.height}
         onPointerDown={event => { if (event.button === 0) onSelect([]); }}/>}
       {!disabled && <g clipPath={`url(#${hitClip})`}>{layers.map(layer => {
-        const value = poseOf(layer)!;
+        const value = poseOf(layer);
+        if (value === undefined || isCanvasFrameBackfaceCulled(value, scene.canvas)) return null;
+        const canDragMove = !isCanvasFrame25d(value) && layer.affordances.translate;
+        const hitStyle = canDragMove ? undefined : { cursor: "pointer" as const };
         if (isCanvasFrame25d(value)) {
-          const pts = canvasFrameProjectedQuad(value).map(pt => `${pt.x},${pt.y}`).join(" ");
-          return <polygon key={layer.id} className="nle-transform-hit" points={pts}
+          const pts = canvasFrameProjectedQuad(value, scene.canvas).map(pt => `${pt.x},${pt.y}`).join(" ");
+          return <polygon key={layer.id} className="nle-transform-hit" style={hitStyle} points={pts}
             onPointerDown={event => begin(event, layer, "move")}/>;
         }
-        return <rect key={layer.id} className="nle-transform-hit" transform={frameTransform(value)} width={value.width} height={value.height}
+        return <rect key={layer.id} className="nle-transform-hit" style={hitStyle} transform={frameTransform(value)} width={value.width} height={value.height}
           onPointerDown={event => begin(event, layer, "move")}/>;
       })}</g>}
-      {selected && frame && is25d && quadPoints !== undefined && <g className="nle-transform-selection">
+      {selected && frame && !culled && is25d && quadPoints !== undefined && <g className="nle-transform-selection">
         <polygon points={quadPoints} fill="none" stroke="white" strokeWidth="1" vectorEffect="non-scaling-stroke" pointerEvents="none"/>
       </g>}
-      {selected && frame && !is25d && <g className="nle-transform-selection">
+      {selected && frame && !culled && !is25d && <g className="nle-transform-selection">
         <g transform={frameTransform(frame)}>
           {collapsed
             ? <line x2={frame.width} y2={frame.height} stroke="white" strokeWidth="1" vectorEffect="non-scaling-stroke" pointerEvents="none"/>
@@ -254,15 +283,17 @@ export function CanvasControls({ scene, active, selection, disabled, timeSeconds
             onPointerDown: (event: React.PointerEvent<SVGElement>) => begin(event, selected, handle),
           };
           if (handle.length === 2) {
-            return <circle key={handle} {...props} cx={point.x} cy={point.y} r={5 * handleUnit}/>;
+            return <circle key={handle} {...props} cx={point.x} cy={point.y} r={4 * handleUnit}/>;
           }
           const horizontal = handle === "n" || handle === "s";
-          const width = (horizontal ? 14 : 5) * handleUnit;
-          const height = (horizontal ? 5 : 14) * handleUnit;
+          const edgeCssPx = (horizontal ? frame.width * (frame.scaleX ?? 1) : frame.height * (frame.scaleY ?? 1)) / handleUnit;
+          if (edgeCssPx < 28 && resizeDrag?.mode !== handle) return null;
+          const width = (horizontal ? 10 : 4) * handleUnit;
+          const height = (horizontal ? 4 : 10) * handleUnit;
           const angle = normalizeNleRotation(frame.rotationZ ?? 0);
           return <rect key={handle} {...props}
             transform={`translate(${point.x} ${point.y})${angle === 0 ? "" : ` rotate(${angle})`}`}
-            x={-width / 2} y={-height / 2} width={width} height={height} rx={2.5 * handleUnit}/>;
+            x={-width / 2} y={-height / 2} width={width} height={height} rx={2 * handleUnit}/>;
         })}
         {!collapsed && selected.affordances.rotate && rotationCoords !== undefined && <g
           className="nle-transform-rotate" role="button" tabIndex={disabled ? -1 : 0} aria-label={rotateFrameLabel} aria-disabled={disabled}
@@ -288,8 +319,8 @@ export function CanvasControls({ scene, active, selection, disabled, timeSeconds
           <title>{rotateFrameLabel}</title>
           <line x1={rotationCoords.edge.x} y1={rotationCoords.edge.y} x2={rotationCoords.knob.x} y2={rotationCoords.knob.y} vectorEffect="non-scaling-stroke"/>
           <g transform={`translate(${rotationCoords.knob.x} ${rotationCoords.knob.y})`}>
-            <circle r={8 * handleUnit}/>
-            <RotateCw x={-5 * handleUnit} y={-5 * handleUnit} width={10 * handleUnit} height={10 * handleUnit}
+            <circle r={7 * handleUnit}/>
+            <RotateCw x={-4.5 * handleUnit} y={-4.5 * handleUnit} width={9 * handleUnit} height={9 * handleUnit}
               strokeWidth={2} aria-hidden="true"/>
           </g>
         </g>}

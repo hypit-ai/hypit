@@ -16,14 +16,18 @@ import type { MediaProxyProfile, MediaResource } from "@hypit/media";
 import { assertLocalAudioProgramExecutable, openLocalAudioProgramBuffer, type LocalAudioProgramBuffer,
   type LocalMediaToolchainOptions } from "@hypit/render-local/media";
 import {
+  findNlePictureStack,
   flattenNlePictureTracks,
   indexNleProject,
+  isNlePictureBackfaceCulled,
   nleCompositionDuration,
   normalizeNlePictureFrame,
   resolveNleProcess,
   type NlePictureFrame,
   type NlePictureItem,
+  type NlePicturePresentItem,
   type NlePictureProcess,
+  type NlePictureStack,
   type NleProject,
 } from "../index.js";
 import type { NleDraftEdit } from "../surface/index.js";
@@ -37,7 +41,13 @@ import {
   type PreparedNleCompilation,
 } from "../delivery/index.js";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
-import { compareExactTemporalValues, exactTemporalFrameCount, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
+import {
+  compareExactTemporalValues,
+  exactTemporalFrameCount,
+  exactTemporalZero,
+  type ExactTemporalValue,
+  type TemporalRate,
+} from "@hypit/temporal/algebra";
 import { nleStudioPreviewTierScale, programmeAudioFrames, programmeAudioSampleRate, programmePictureFrames, programmePictureWindowLimit, type NleStudioPreviewTier, type ProgrammePictureSample } from "./programme-transport.js";
 import {
   sharedProjectSegmentCoordinator,
@@ -369,10 +379,14 @@ function programmePresentation(
   const samples: ProgrammePictureSample[] = [];
   const activeComp = value.snapshot.compositions.find(entry => entry.id === value.projection.composition);
   const itemFrames = new Map<string, NlePictureFrame>();
+  const presentItems = new Map<string, NlePicturePresentItem>();
   if (activeComp !== undefined) {
     for (const track of flattenNlePictureTracks(activeComp.picture.tracks)) {
       for (const item of track.items) {
-        if (item.kind === "present") itemFrames.set(item.id, normalizeNlePictureFrame(item.picture.frame));
+        if (item.kind === "present") {
+          itemFrames.set(item.id, normalizeNlePictureFrame(item.picture.frame));
+          presentItems.set(item.id, item);
+        }
       }
     }
   }
@@ -418,6 +432,21 @@ function programmePresentation(
       opacityKind = "remap";
     }
     const frame = itemFrames.get(item);
+    const presentItem = presentItems.get(item);
+    const poseHasEvaluator = pose.kind === "spatial"
+      && (pose.builtinEvaluator !== undefined || pose.evaluate !== undefined);
+    const initiallyCulled = presentItem !== undefined
+      && isNlePictureBackfaceCulled(presentItem.picture.transform, frame, program.canvas);
+    if (initiallyCulled && (
+      poseHasEvaluator
+      || presentItem.picture.motionBlur !== undefined
+      || (presentItem.picture.blendMode !== undefined && presentItem.picture.blendMode !== "normal")
+    )) {
+      continue;
+    }
+    const baseOpacity = pose.kind === "spatial" && !poseHasEvaluator
+      ? (presentItem?.picture.opacity ?? 1)
+      : undefined;
     placements.push({
       item,
       position: placed,
@@ -426,6 +455,7 @@ function programmePresentation(
       fitEditable,
       baseWidth: frame?.width ?? fit.sample.width,
       baseHeight: frame?.height ?? fit.sample.height,
+      ...(baseOpacity === undefined ? {} : { baseOpacity }),
       ...(clip === undefined ? {} : { clip }),
       opacityNode,
       opacityKind,
@@ -468,6 +498,11 @@ function stripItemProcesses(item: NlePictureItem): Record<string, unknown> {
   return { ...item, picture: pictureRest };
 }
 
+function stripStackProcesses(stack: Extract<NlePictureStack, { readonly isolate: true }>): Record<string, unknown> {
+  const { processes: _p, ...rest } = stack;
+  return rest;
+}
+
 function effectToNodeOverride(
   program: HtmlProgram,
   nodeId: string,
@@ -482,17 +517,36 @@ function effectToNodeOverride(
     const afterT = afterEffect.rgbTransfer;
     if ((baseTransfer?.lut !== undefined) !== (afterT.lut !== undefined)) return undefined;
     if (beforeT.lut?.table !== afterT.lut?.table) return undefined;
-    if (installedNode.evaluate !== undefined) {
+    if (installedNode.evaluate !== undefined || installedNode.builtinEvaluator !== undefined || installedNode.animatedParams !== undefined) {
+      if (installedNode.builtinEvaluator !== undefined && installedNode.builtinEvaluator !== "color-grade") {
+        return undefined;
+      }
+      const anim = installedNode.builtinEvaluator === "color-grade"
+        ? (installedNode.data as {
+            readonly animated?: { readonly linear?: boolean; readonly detail?: boolean; readonly lutAmount?: boolean };
+          } | undefined)?.animated
+        : undefined;
       const patch: {
         linear?: typeof afterT.linear | null;
         correction?: typeof afterT.correction | null;
         detail?: typeof afterT.detail | null;
         lutAmount?: number;
       } = {};
-      if (JSON.stringify(afterT.linear ?? null) !== JSON.stringify(beforeT.linear ?? null)) patch.linear = afterT.linear ?? null;
-      if (JSON.stringify(afterT.correction ?? null) !== JSON.stringify(beforeT.correction ?? null)) patch.correction = afterT.correction ?? null;
-      if (JSON.stringify(afterT.detail ?? null) !== JSON.stringify(beforeT.detail ?? null)) patch.detail = afterT.detail ?? null;
-      if (afterT.lut !== undefined && afterT.lut.amount !== beforeT.lut?.amount) patch.lutAmount = afterT.lut.amount;
+      if (JSON.stringify(afterT.linear ?? null) !== JSON.stringify(beforeT.linear ?? null)) {
+        if (anim?.linear) return undefined;
+        patch.linear = afterT.linear ?? null;
+      }
+      if (JSON.stringify(afterT.correction ?? null) !== JSON.stringify(beforeT.correction ?? null)) {
+        patch.correction = afterT.correction ?? null;
+      }
+      if (JSON.stringify(afterT.detail ?? null) !== JSON.stringify(beforeT.detail ?? null)) {
+        if (anim?.detail) return undefined;
+        patch.detail = afterT.detail ?? null;
+      }
+      if (afterT.lut !== undefined && afterT.lut.amount !== beforeT.lut?.amount) {
+        if (anim?.lutAmount) return undefined;
+        patch.lutAmount = afterT.lut.amount;
+      }
       return { node: nodeId, kind: "rgb-transfer", ...patch };
     }
     return {
@@ -504,25 +558,60 @@ function effectToNodeOverride(
       ...(afterT.lut === undefined ? {} : { lutAmount: afterT.lut.amount }),
     };
   }
-  if (installedNode.kind === "blur" && "blur" in afterEffect) {
+  if (installedNode.kind === "blur" && "blur" in beforeEffect && "blur" in afterEffect) {
+    if (installedNode.radiusParam !== undefined || installedNode.animatedParams !== undefined) return undefined;
     return { node: nodeId, kind: "blur", radius: afterEffect.blur.radius };
   }
-  if (installedNode.kind === "border" && "border" in afterEffect) {
-    return { node: nodeId, kind: "border", color: afterEffect.border.color, width: afterEffect.border.width };
+  if (installedNode.kind === "border" && "border" in beforeEffect && "border" in afterEffect) {
+    const patch: { color?: readonly [number, number, number]; width?: number } = {};
+    if (JSON.stringify(afterEffect.border.color) !== JSON.stringify(beforeEffect.border.color)) {
+      if (installedNode.colorParam !== undefined) return undefined;
+      patch.color = afterEffect.border.color;
+    }
+    if (afterEffect.border.width !== beforeEffect.border.width) {
+      if (installedNode.widthParam !== undefined) return undefined;
+      patch.width = afterEffect.border.width;
+    }
+    return { node: nodeId, kind: "border", ...patch };
   }
-  if (installedNode.kind === "shadow" && "shadow" in afterEffect) {
-    return {
-      node: nodeId,
-      kind: "shadow",
-      color: afterEffect.shadow.color,
-      opacity: afterEffect.shadow.opacity,
-      offset: afterEffect.shadow.offset,
-      blur: afterEffect.shadow.blur,
-      ...(afterEffect.shadow.outset === undefined ? {} : { outset: afterEffect.shadow.outset }),
-    };
+  if (installedNode.kind === "shadow" && "shadow" in beforeEffect && "shadow" in afterEffect) {
+    const patch: {
+      color?: readonly [number, number, number];
+      opacity?: number;
+      offset?: readonly [number, number];
+      blur?: number;
+      outset?: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number };
+    } = {};
+    if (JSON.stringify(afterEffect.shadow.color) !== JSON.stringify(beforeEffect.shadow.color)) {
+      if (installedNode.colorParam !== undefined) return undefined;
+      patch.color = afterEffect.shadow.color;
+    }
+    if (afterEffect.shadow.opacity !== beforeEffect.shadow.opacity) {
+      if (installedNode.opacityParam !== undefined) return undefined;
+      patch.opacity = afterEffect.shadow.opacity;
+    }
+    if (JSON.stringify(afterEffect.shadow.offset) !== JSON.stringify(beforeEffect.shadow.offset)) {
+      if (
+        installedNode.offsetParam !== undefined
+        || installedNode.offsetXParam !== undefined
+        || installedNode.offsetYParam !== undefined
+      ) return undefined;
+      patch.offset = afterEffect.shadow.offset;
+    }
+    if (afterEffect.shadow.blur !== beforeEffect.shadow.blur) {
+      if (installedNode.blurParam !== undefined) return undefined;
+      patch.blur = afterEffect.shadow.blur;
+    }
+    if (JSON.stringify(afterEffect.shadow.outset ?? null) !== JSON.stringify(beforeEffect.shadow.outset ?? null)) {
+      if (installedNode.animatedParams !== undefined && Object.keys(installedNode.animatedParams).length > 0) return undefined;
+      if (afterEffect.shadow.outset !== undefined) patch.outset = afterEffect.shadow.outset;
+    }
+    return { node: nodeId, kind: "shadow", ...patch };
   }
   if (installedNode.kind === "spatial" && "spatial" in afterEffect && afterEffect.spatial.state !== undefined) {
-    if (installedNode.evaluate !== undefined) return undefined;
+    if (installedNode.evaluate !== undefined || installedNode.builtinEvaluator !== undefined || installedNode.animatedParams !== undefined) {
+      return undefined;
+    }
     const state = afterEffect.spatial.state;
     return {
       node: nodeId,
@@ -550,10 +639,13 @@ function effectToNodeOverride(
       if (installedPass.precision !== nextPass.precision) return undefined;
       if (JSON.stringify(installedPass.outset ?? null) !== JSON.stringify(nextPass.outset ?? null)) return undefined;
     }
-    if (installedNode.evaluate !== undefined || installedNode.uniformBindings !== undefined) {
+    if (installedNode.evaluate !== undefined || installedNode.uniformBindings !== undefined || installedNode.animatedParams !== undefined) {
       const changed: Record<string, (typeof afterS.uniforms)[string]> = {};
       for (const [key, val] of Object.entries(afterS.uniforms)) {
-        if (JSON.stringify(val) !== JSON.stringify(beforeS.uniforms?.[key])) changed[key] = val;
+        if (JSON.stringify(val) !== JSON.stringify(beforeS.uniforms?.[key])) {
+          if (installedNode.uniformBindings?.[key] !== undefined) return undefined;
+          changed[key] = val;
+        }
       }
       return { node: nodeId, kind: "shader", uniforms: changed };
     }
@@ -1151,43 +1243,80 @@ export class NleStudioProgramme {
     if (program === undefined || prepared === undefined) return undefined;
     if (edits.length !== 1) return undefined;
     const edit = edits[0]!;
-    if (edit.kind !== "inspector.edit" && edit.kind !== "inspector.curve" && edit.kind !== "inspector.wheel") return undefined;
-    const beforeItem = findPictureItemInComposition(installed.snapshot, compositionId, edit.item);
-    const afterItem = findPictureItemInComposition(candidateProject, compositionId, edit.item);
-    if (beforeItem === undefined || afterItem === undefined || beforeItem.kind !== afterItem.kind) return undefined;
     const nodes = program.document.compositor.nodes;
-    const parts = window.placementElements.get(afterItem.id) ?? [];
+    const diffProcesses = (
+      ownerId: string,
+      beforeProcs: readonly NlePictureProcess[],
+      afterProcs: readonly NlePictureProcess[],
+      scopeFor: (proc: NlePictureProcess) => { readonly id: string; readonly start: ExactTemporalValue; readonly duration: ExactTemporalValue },
+    ): readonly PictureNodeOverride[] | undefined => {
+      if (beforeProcs.length !== afterProcs.length) return undefined;
+      const parts = window.placementElements.get(ownerId) ?? [];
+      const overrides: PictureNodeOverride[] = [];
+      for (let i = 0; i < afterProcs.length; i += 1) {
+        const beforeProc = beforeProcs[i]!;
+        const afterProc = afterProcs[i]!;
+        if (beforeProc.id !== afterProc.id || beforeProc.enabled !== afterProc.enabled) return undefined;
+        if (JSON.stringify(stripProcessParameters(beforeProc)) !== JSON.stringify(stripProcessParameters(afterProc))) return undefined;
+        const beforeResolved = resolveNleProcess(installed.snapshot, beforeProc);
+        const afterResolved = resolveNleProcess(candidateProject, afterProc);
+        if (JSON.stringify(beforeResolved.parameters) === JSON.stringify(afterResolved.parameters)) continue;
+        if (!afterProc.enabled) continue;
+        const procParts = parts.filter(part => part.kind === "process" && part.process === afterProc.id);
+        const nodeIds = [...new Set(procParts.map(part => htmlPictureElementId(part.element)))];
+        if (nodeIds.length === 0) return undefined;
+        try {
+          const beforeEffect = prepared.evaluatePictureOperator(installed.snapshot, scopeFor(beforeProc), beforeProc);
+          const afterEffect = prepared.evaluatePictureOperator(candidateProject, scopeFor(afterProc), afterProc);
+          for (const nodeId of nodeIds) {
+            const override = effectToNodeOverride(program, nodeId, nodes[nodeId], beforeEffect, afterEffect);
+            if (override === undefined) return undefined;
+            overrides.push(override);
+          }
+        } catch {
+          return undefined;
+        }
+      }
+      return overrides;
+    };
 
+    const stackTrackId = edit.kind === "track-inspector.edit"
+      ? edit.track
+      : (edit.kind === "inspector.curve" || edit.kind === "inspector.wheel") && edit.target.kind === "track"
+        ? edit.target.track
+        : undefined;
+    if (stackTrackId !== undefined) {
+      const beforeComp = installed.snapshot.compositions.find(entry => entry.id === compositionId);
+      const afterComp = candidateProject.compositions.find(entry => entry.id === compositionId);
+      if (beforeComp === undefined || afterComp === undefined) return undefined;
+      const beforeStack = findNlePictureStack(beforeComp.picture.tracks, stackTrackId);
+      const afterStack = findNlePictureStack(afterComp.picture.tracks, stackTrackId);
+      if (beforeStack === undefined || afterStack === undefined || !beforeStack.isolate || !afterStack.isolate) return undefined;
+      if (JSON.stringify(stripStackProcesses(beforeStack)) !== JSON.stringify(stripStackProcesses(afterStack))) return undefined;
+      const stackScope = { id: afterStack.id, start: exactTemporalZero(), duration: prepared.duration };
+      const overrides = diffProcesses(
+        afterStack.id,
+        beforeStack.processes ?? [],
+        afterStack.processes ?? [],
+        () => stackScope,
+      );
+      return overrides === undefined ? undefined : { generation: installed.projection.generation, overrides };
+    }
+
+    const itemId = edit.kind === "inspector.edit"
+      ? edit.item
+      : (edit.kind === "inspector.curve" || edit.kind === "inspector.wheel") && edit.target.kind === "item"
+        ? edit.target.item
+        : undefined;
+    if (itemId === undefined) return undefined;
+    const beforeItem = findPictureItemInComposition(installed.snapshot, compositionId, itemId);
+    const afterItem = findPictureItemInComposition(candidateProject, compositionId, itemId);
+    if (beforeItem === undefined || afterItem === undefined || beforeItem.kind !== afterItem.kind) return undefined;
     if (JSON.stringify(stripItemProcesses(beforeItem)) !== JSON.stringify(stripItemProcesses(afterItem))) return undefined;
     const beforeProcs = beforeItem.kind === "adjust" ? beforeItem.processes : (beforeItem.picture.processes ?? []);
     const afterProcs = afterItem.kind === "adjust" ? afterItem.processes : (afterItem.picture.processes ?? []);
-    if (beforeProcs.length !== afterProcs.length) return undefined;
-    const overrides: PictureNodeOverride[] = [];
-    for (let i = 0; i < afterProcs.length; i += 1) {
-      const beforeProc = beforeProcs[i]!;
-      const afterProc = afterProcs[i]!;
-      if (beforeProc.id !== afterProc.id || beforeProc.enabled !== afterProc.enabled) return undefined;
-      if (JSON.stringify(stripProcessParameters(beforeProc)) !== JSON.stringify(stripProcessParameters(afterProc))) return undefined;
-      const beforeResolved = resolveNleProcess(installed.snapshot, beforeProc);
-      const afterResolved = resolveNleProcess(candidateProject, afterProc);
-      if (JSON.stringify(beforeResolved.parameters) === JSON.stringify(afterResolved.parameters)) continue;
-      if (!afterProc.enabled) continue;
-      const procParts = parts.filter(part => part.kind === "process" && part.process === afterProc.id);
-      const nodeIds = [...new Set(procParts.map(part => htmlPictureElementId(part.element)))];
-      if (nodeIds.length === 0) return undefined;
-      try {
-        const beforeEffect = prepared.evaluatePictureOperator(installed.snapshot, beforeItem, beforeProc);
-        const afterEffect = prepared.evaluatePictureOperator(candidateProject, afterItem, afterProc);
-        for (const nodeId of nodeIds) {
-          const override = effectToNodeOverride(program, nodeId, nodes[nodeId], beforeEffect, afterEffect);
-          if (override === undefined) return undefined;
-          overrides.push(override);
-        }
-      } catch {
-        return undefined;
-      }
-    }
-    return { generation: installed.projection.generation, overrides };
+    const overrides = diffProcesses(afterItem.id, beforeProcs, afterProcs, () => afterItem);
+    return overrides === undefined ? undefined : { generation: installed.projection.generation, overrides };
   }
 
   installed(generation: string, key: string): void {

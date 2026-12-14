@@ -29,7 +29,7 @@ import { EffectMaskSection } from "./EffectMaskSection.js";
 import { ExactTimeRangeField } from "./ExactTimeField.js";
 import { DrivenNumberField, DrivenRangeField } from "./FieldDriverBadge.js";
 import { useNleT } from "./i18n.js";
-import { InspectorParameterSection } from "./Inspector.js";
+import { InspectorParameterSection, type InspectorFormWrites } from "./Inspector.js";
 
 type ContainerPatch = {
   readonly name?: string | null;
@@ -46,15 +46,11 @@ const blendModeLabelKey = (mode: NlePictureBlendMode) => `blend.${mode}` as cons
 export function PictureTrackInspector({
   scene,
   disabled,
-  canvasDragging,
   onUpdate,
-  onLayoutLinked,
 }: {
   readonly scene: NlePictureTrackInspectorScene;
   readonly disabled: boolean;
-  readonly canvasDragging: boolean;
   readonly onUpdate: (patch: { readonly name?: string | null; readonly enabled?: boolean }) => void;
-  readonly onLayoutLinked: (linked: boolean) => void;
 }) {
   const t = useNleT();
   const locked = disabled || !scene.editable;
@@ -81,16 +77,6 @@ export function PictureTrackInspector({
           <span className="nle-readout">{t("container.inSpace")}</span>
         </Row>
       )}
-      <Row label={t("container.layoutLink")}>
-        <Toggle
-          label={scene.layoutCount === 0
-            ? t("timeline.track.noLinkableLayout")
-            : scene.layoutLinked ? t("timeline.track.unlinkLayout") : t("timeline.track.linkLayout")}
-          checked={scene.layoutLinked}
-          disabled={locked || canvasDragging || scene.layoutCount === 0}
-          onChange={onLayoutLinked}
-        />
-      </Row>
     </Section>
   );
 }
@@ -216,11 +202,13 @@ export function StackInspector({
             onCommit={anchorY => updateTransform({ anchorY: anchorY === 0 ? null : anchorY })}/>
         </div>
       </Row>
-      <Row label={t("container.perspective")}>
-        <DrivenNumberField driver={drivers?.perspective} label={t("container.perspective")} value={tf?.perspective ?? DEFAULT_NLE_PERSPECTIVE}
-          min={100} max={10000} unit="px" step={10} disabled={locked}
-          onCommit={perspective => updateTransform({ perspective: perspective === DEFAULT_NLE_PERSPECTIVE ? null : perspective })}/>
-      </Row>
+      {scene.isolate && (
+        <Row label={t("container.perspective")}>
+          <DrivenNumberField driver={drivers?.perspective} label={t("container.perspective")} value={tf?.perspective ?? DEFAULT_NLE_PERSPECTIVE}
+            min={100} max={10000} unit="px" step={10} disabled={locked}
+            onCommit={perspective => updateTransform({ perspective: perspective === DEFAULT_NLE_PERSPECTIVE ? null : perspective })}/>
+        </Row>
+      )}
     </Section>
 
     {scene.isolate && (
@@ -294,6 +282,7 @@ export function StackProcessInspector({
   onProcessEdit,
   onParameterEdit,
   onParameterPreview,
+  formWritesForProcess,
 }: {
   readonly stackId: string;
   readonly processes: readonly NleInspectorProcess[];
@@ -301,6 +290,7 @@ export function StackProcessInspector({
   readonly onProcessEdit: (edit: NleStudioProcessEdit) => void;
   readonly onParameterEdit: (process: string, section: string, field: string, value: NleInspectorEditValue) => void;
   readonly onParameterPreview: (process: string, section: string, field: string, value: NleInspectorEditValue | undefined) => void;
+  readonly formWritesForProcess?: ((processId: string) => InspectorFormWrites) | undefined;
 }) {
   const t = useNleT();
   const target = { kind: "stack" as const, stack: stackId };
@@ -308,6 +298,8 @@ export function StackProcessInspector({
     const editable = !disabled && process.editable;
     const before = processes[index + 2]?.id;
     const maskSection = nlePictureProcessMaskSection(process.id);
+    const extraWrites = formWritesForProcess?.(process.id);
+    const onEdit = (section: string, field: string, value: NleInspectorEditValue) => onParameterEdit(process.id, section, field, value);
     return (
       <InspectorDraftContext.Provider
         key={process.id}
@@ -315,10 +307,12 @@ export function StackProcessInspector({
       >
         <InspectorParameterSection
           title={process.label}
-          item={stackId}
+          item={`${stackId}:${process.id}`}
           sections={process.sections}
           disabled={!editable}
-          onEdit={(section, field, value) => onParameterEdit(process.id, section, field, value)}
+          onEdit={onEdit}
+          onTextEdit={onEdit}
+          {...extraWrites}
           actions={(
             <div className="nle-process-actions">
               <Check disabled={!editable} label={t("inspector.enableProcess", { label: process.label })} checked={process.enabled}
@@ -503,15 +497,11 @@ function ReferencedBySection({ referencedBy }: { readonly referencedBy: readonly
 export function SignalTrackInspector({
   scene,
   disabled,
-  canvasDragging,
   onUpdate,
-  onLayoutLinked,
 }: {
   readonly scene: NleSignalTrackInspectorScene;
   readonly disabled: boolean;
-  readonly canvasDragging: boolean;
   readonly onUpdate: (patch: { readonly name?: string | null; readonly enabled?: boolean }) => void;
-  readonly onLayoutLinked: (linked: boolean) => void;
 }) {
   const t = useNleT();
   const locked = disabled || !scene.editable;
@@ -532,16 +522,6 @@ export function SignalTrackInspector({
             const current = scene.name ?? "";
             if (trimmed !== current) onUpdate({ name: trimmed.length === 0 ? null : trimmed });
           }}/>
-      </Row>
-      <Row label={t("container.layoutLink")}>
-        <Toggle
-          label={scene.layoutCount === 0
-            ? t("timeline.track.noLinkableLayout")
-            : scene.layoutLinked ? t("timeline.track.unlinkLayout") : t("timeline.track.linkLayout")}
-          checked={scene.layoutLinked}
-          disabled={locked || canvasDragging || scene.layoutCount === 0}
-          onChange={onLayoutLinked}
-        />
       </Row>
     </Section>
     <ReferencedBySection referencedBy={scene.referencedBy}/>

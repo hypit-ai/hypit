@@ -7,34 +7,50 @@ import { useNleT } from "./i18n.js";
 import { blurPointerEditFocus, trackPointerGesture } from "./pointer-gesture.js";
 import { useScreenColor } from "./useScreenColor.js";
 
-type Hsv = { readonly hue: number; readonly saturation: number; readonly brightness: number };
+type Hsva = {
+  readonly hue: number;
+  readonly saturation: number;
+  readonly brightness: number;
+  readonly alpha: number;
+  readonly hasAlpha: boolean;
+};
 
 function readHex(text: string): string | undefined {
   const digits = text.trim().replace(/^#/, "");
-  return /^[0-9a-f]{6}$/i.test(digits) ? `#${digits.toLowerCase()}` : undefined;
+  return /^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(digits) ? `#${digits.toLowerCase()}` : undefined;
 }
 
-function fromHex(color: string, neutralHue = 0): Hsv {
+function fromHex(color: string, neutralHue = 0): Hsva {
   const channelAt = (index: number) => Number.parseInt(color.slice(index, index + 2), 16) / 255;
   const red = channelAt(1);
   const green = channelAt(3);
   const blue = channelAt(5);
+  const hasAlpha = color.length === 9;
+  const alpha = hasAlpha ? channelAt(7) : 1;
   const brightness = Math.max(red, green, blue);
   const chroma = brightness - Math.min(red, green, blue);
-  if (chroma === 0) return { hue: neutralHue, saturation: 0, brightness };
+  if (chroma === 0) return { hue: neutralHue, saturation: 0, brightness, alpha, hasAlpha };
   let sector = blue === brightness ? (red - green) / chroma + 4 : (blue - red) / chroma + 2;
   if (red === brightness) sector = (green - blue) / chroma;
-  return { hue: ((sector + 6) % 6) * 60, saturation: chroma / brightness, brightness };
+  return { hue: ((sector + 6) % 6) * 60, saturation: chroma / brightness, brightness, alpha, hasAlpha };
 }
 
-function toHex({ hue, saturation, brightness }: Hsv): string {
+function toHex({ hue, saturation, brightness, alpha, hasAlpha }: Hsva): string {
   const channels = [5, 3, 1].map(offset => {
     const sector = (offset + hue / 60) % 6;
     const weight = Math.max(0, Math.min(sector, 4 - sector, 1));
     const channel = brightness * (1 - saturation * weight);
     return Math.round(255 * channel).toString(16).padStart(2, "0");
   });
+  const includeAlpha = hasAlpha || alpha < 1 - 1e-4;
+  if (includeAlpha) {
+    channels.push(Math.round(255 * clamp(alpha)).toString(16).padStart(2, "0"));
+  }
   return `#${channels.join("")}`;
+}
+
+function toOpaqueHex(point: Hsva): string {
+  return toHex({ ...point, alpha: 1, hasAlpha: false });
 }
 
 function clamp(value: number) {
@@ -51,8 +67,8 @@ export function ColorPicker({ label, value, disabled, onPreview, onCommit, scree
 }) {
   const t = useNleT();
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState<Hsv>();
-  const [last, setLast] = useState<{ readonly base?: string; readonly color: string; readonly point: Hsv }>();
+  const [draft, setDraft] = useState<Hsva>();
+  const [last, setLast] = useState<{ readonly base?: string; readonly color: string; readonly point: Hsva }>();
   const [invalidHex, setInvalidHex] = useState(false);
   const cancel = useRef<() => void>(undefined);
   const pick = useScreenColor();
@@ -61,10 +77,12 @@ export function ColorPicker({ label, value, disabled, onPreview, onCommit, scree
   const committed = local?.point ?? fromHex(hex, last?.point.hue);
   const point = draft ?? committed;
   const color = draft === undefined ? local?.color ?? hex : toHex(draft);
+  const opaqueColor = toOpaqueHex(point);
+  const showAlpha = point.hasAlpha || point.alpha < 1 - 1e-4;
   useLayoutEffect(() => () => cancel.current?.(), [open, disabled, hex]);
 
-  const preview = (next: Hsv | undefined) => { setDraft(next); onPreview?.(next === undefined ? undefined : toHex(next)); };
-  const commit = (next: Hsv, nextHex = toHex(next)) => {
+  const preview = (next: Hsva | undefined) => { setDraft(next); onPreview?.(next === undefined ? undefined : toHex(next)); };
+  const commit = (next: Hsva, nextHex = toHex(next)) => {
     setDraft(undefined);
     if (disabled) return;
     setInvalidHex(false);
@@ -89,10 +107,12 @@ export function ColorPicker({ label, value, disabled, onPreview, onCommit, scree
     const plane = event.currentTarget;
     const { left, top, width, height } = plane.getBoundingClientRect();
     if (width <= 0 || height <= 0) return;
-    const pointAt = ({ clientX, clientY }: { clientX: number; clientY: number }): Hsv => ({
+    const pointAt = ({ clientX, clientY }: { clientX: number; clientY: number }): Hsva => ({
       hue: committed.hue,
       saturation: clamp((clientX - left) / width),
       brightness: clamp(1 - (clientY - top) / height),
+      alpha: committed.alpha,
+      hasAlpha: committed.hasAlpha,
     });
     event.preventDefault();
     event.stopPropagation();
@@ -115,8 +135,9 @@ export function ColorPicker({ label, value, disabled, onPreview, onCommit, scree
     setOpen(next);
     setInvalidHex(false);
   }}>
-    <Popover.Trigger className="nle-color-swatch" aria-label={label} title={color} disabled={disabled}>
-      <span style={{ backgroundColor: color }}/>
+    <Popover.Trigger className="nle-color-swatch" aria-label={label} title={color.toUpperCase()} disabled={disabled}
+      data-alpha={showAlpha || undefined}>
+      <span style={{ "--nle-swatch-color": color, backgroundColor: color } as CSSProperties}/>
     </Popover.Trigger>
     <Popover.Portal>
       <Popover.Positioner className="dropdown-positioner" align="start" sideOffset={6} collisionPadding={12}>
@@ -134,10 +155,12 @@ export function ColorPicker({ label, value, disabled, onPreview, onCommit, scree
                 hue: point.hue,
                 saturation: clamp(point.saturation + horizontal),
                 brightness: clamp(point.brightness + vertical),
+                alpha: point.alpha,
+                hasAlpha: point.hasAlpha,
               });
             }}>
             <span className="nle-color-cursor" style={{
-              left: `${point.saturation * 100}%`, top: `${(1 - point.brightness) * 100}%`, backgroundColor: color,
+              left: `${point.saturation * 100}%`, top: `${(1 - point.brightness) * 100}%`, backgroundColor: opaqueColor,
             }}/>
           </div>
           <div className="nle-color-hue" dir="ltr">
@@ -145,10 +168,22 @@ export function ColorPicker({ label, value, disabled, onPreview, onCommit, scree
               disabled={disabled} onPreview={hue => preview(hue === undefined ? undefined : { ...committed, hue })}
               onCommit={hue => commit({ ...committed, hue })}/>
           </div>
+          {showAlpha && <div className="nle-color-alpha" dir="ltr" style={{ "--nle-alpha-color": opaqueColor } as CSSProperties}>
+            <SliderField label={t("inspector.color.alpha")} value={Math.round(point.alpha * 100)} min={0} max={100} step={1} unit="%" origin={0} rail={undefined}
+              disabled={disabled} onPreview={pct => preview(pct === undefined ? undefined : { ...committed, alpha: pct / 100, hasAlpha: true })}
+              onCommit={pct => commit({ ...committed, alpha: pct / 100, hasAlpha: true })}/>
+          </div>}
           <div className="nle-row-content nle-color-entry" dir="ltr">
             <TextField label="Hex" value={color.toUpperCase()} disabled={disabled} onCommit={enterColor}/>
             {screenSampling && pick !== undefined && <IconButton label={t("inspector.color.eyedropper")} disabled={disabled}
-              onClick={() => void pick().then(sample => { if (sample !== undefined) enterColor(sample); })}><Pipette size={16}/></IconButton>}
+              onClick={() => void pick().then(sample => {
+                if (sample === undefined) return;
+                const parsed = readHex(sample);
+                if (parsed !== undefined) {
+                  const sampled = fromHex(parsed, committed.hue);
+                  commit(committed.hasAlpha ? { ...sampled, alpha: committed.alpha, hasAlpha: true } : sampled);
+                }
+              })}><Pipette size={16}/></IconButton>}
           </div>
           {invalidHex && <p className="nle-color-error" role="alert">{t("inspector.color.invalidHex")}</p>}
         </Popover.Popup>

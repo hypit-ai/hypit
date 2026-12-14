@@ -761,32 +761,6 @@ export function Studio({
                           onMessage={programme.receiveMessage}
                         />
                       ))}
-                      {!reviewing && inActiveProgramme && visibleGeneration === undefined
-                        && session.canvas.layers.filter(layer => layer.enabled && layer.trackEnabled && canvasCtrl.activeItems.has(layer.id) && layer.frame !== undefined)
-                          .map(layer => {
-                            const layerFrame = layer.frame!, transform = layer.transform, canvas = session.canvas.canvas, media = mediaForItem(layer.id);
-                            return (
-                              <button
-                                type="button"
-                                key={layer.id}
-                                className={`studio-canvas-layer${inspectorCtrl.selection.includes(layer.id) ? " selected" : ""}`}
-                                onClick={() => sync.select([layer.id])}
-                                style={{
-                                  left: `${(transform?.x ?? 0) / canvas.width * 100}%`,
-                                  top: `${(transform?.y ?? 0) / canvas.height * 100}%`,
-                                  width: `${layerFrame.width / canvas.width * 100}%`,
-                                  height: `${layerFrame.height / canvas.height * 100}%`,
-                                  transformOrigin: `${(transform?.anchorX ?? 0.5) * 100}% ${(transform?.anchorY ?? 0.5) * 100}%`,
-                                  transform: `${(transform?.rotationX ?? 0) !== 0 || (transform?.rotationY ?? 0) !== 0 ? `perspective(${transform?.perspective ?? 1200}px) ` : ""}rotateZ(${transform?.rotationZ ?? 0}deg) rotateY(${transform?.rotationY ?? 0}deg) rotateX(${transform?.rotationX ?? 0}deg) scale(${(transform?.scaleX ?? 1) * (transform?.mirrored ? -1 : 1)}, ${transform?.scaleY ?? 1})`,
-                                  backfaceVisibility: transform?.backfaceVisible === false ? "hidden" : undefined,
-                                }}
-                              >
-                                {media?.resource && media.mediaType?.startsWith("image/") ? <img src={client.resolveUrl(media.resource)} style={{ objectFit: layerFrame.fit }}/>
-                                  : media?.resource && media.mediaType?.startsWith("video/") ? <video src={client.resolveUrl(media.resource)} muted playsInline style={{ objectFit: layerFrame.fit }}/> : undefined}
-                                <span>{layer.title}</span>
-                              </button>
-                            );
-                          })}
                     </div>
                     {(programme.deviceStatus !== undefined || programme.failure !== undefined) && (
                       <div
@@ -934,7 +908,6 @@ export function Studio({
                       onEditBusProcess={sync.editBusProcess}
                       onUpdateCrossfade={sync.updateCrossfade}
                       onCommitCanvasDraft={canvasCtrl.commitCanvasDraft}
-                      onTrackLayoutLinked={(track, linked) => sync.place({ ...operationContext, kind: "track-layout-link.set", track, linked })}
                       onSeekFrame={targetFrame => seekProgramme(targetFrame, false, "commit")}
                       onRemoveAnimation={(target, property) => sync.perform(async () => {
                         const receipt = await client.operate({ ...operationContext, kind: "animate.remove", target, property });

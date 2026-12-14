@@ -277,6 +277,7 @@ export function createFrameRenderer(
 
     let compNodes = installed.nodes as Record<string, RuntimeCompositorNode>;
     let comp: PictureCompositorDocument = installed;
+    let overrideUsesBackdropBlend = false;
     if (policy?.nodeOverrides?.length) {
       const nodes = Object.create(installed.nodes) as Record<string, RuntimeCompositorNode>;
       for (const change of policy.nodeOverrides) {
@@ -310,6 +311,9 @@ export function createFrameRenderer(
             break;
           }
           case "box":
+            if (change.blendMode !== undefined && change.blendMode !== "normal") {
+              overrideUsesBackdropBlend = true;
+            }
             nodes[change.node] = {
               ...node,
               ...(change.opacity !== undefined ? { opacity: change.opacity } : {}),
@@ -372,7 +376,11 @@ export function createFrameRenderer(
         }
       }
       compNodes = nodes;
-      comp = { ...installed, nodes };
+      comp = {
+        ...installed,
+        nodes,
+        ...(overrideUsesBackdropBlend ? { usesBackdropBlend: true, canRenderDirectToScreen: false } : {}),
+      };
     }
 
     const rootSpace: WorkingColorSpace = (state.document.workingSpace?.colorSpace ?? installed.workingSpace?.colorSpace) === "linear-srgb"

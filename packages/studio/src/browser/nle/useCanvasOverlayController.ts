@@ -25,29 +25,24 @@ type CanvasSubmission = {
 function canvasPlacements(
   layers: readonly NleCanvasSceneLayer[],
   draft: CanvasDraft,
-  linkedTracks: ReadonlySet<string>,
   pending: ReadonlyMap<string, CanvasFrame>,
 ): readonly CanvasInputPlacement[] {
   const layer = layers.find(entry => entry.id === draft.id);
   if (layer?.frame === undefined) return [];
-  const targets = linkedTracks.has(layer.track) ? layers.filter(entry => entry.track === layer.track) : [layer];
-  return targets.flatMap(target => {
-    if (target.frame === undefined) return [];
-    const base = pending.get(target.id) ?? canvasLayerFrame(target);
-    if (base === undefined) return [];
-    const pose = transformNlePicturePose(base, { from: draft.from, to: draft.frame, anchor: draft.anchor });
-    return [{
-      items: [target.id],
-      frame: { ...target.frame, width: pose.width, height: pose.height },
-      transform: {
-        ...(target.transform ?? {}),
-        x: pose.x,
-        y: pose.y,
-        rotationZ: pose.rotationZ,
-        mirrored: pose.mirrored,
-      },
-    }];
-  });
+  const base = pending.get(layer.id) ?? canvasLayerFrame(layer);
+  if (base === undefined) return [];
+  const pose = transformNlePicturePose(base, { from: draft.from, to: draft.frame, anchor: draft.anchor });
+  return [{
+    items: [layer.id],
+    frame: { ...layer.frame, width: pose.width, height: pose.height },
+    transform: {
+      ...(layer.transform ?? {}),
+      x: pose.x,
+      y: pose.y,
+      rotationZ: pose.rotationZ,
+      mirrored: pose.mirrored,
+    },
+  }];
 }
 
 export type CanvasOverlayControllerOptions = {
@@ -114,12 +109,7 @@ export function useCanvasOverlayController({
 
   const composition = session?.canvas.composition;
   const canvasLayers = session?.canvas.layers;
-  const tracks = session?.timeline.scene.tracks;
 
-  const linkedLayoutTracks = useMemo(
-    () => new Set(tracks?.filter(track => track.layoutLinked).map(track => track.id)),
-    [tracks],
-  );
   const activeItems = useMemo(
     () => (inActiveProgramme && timelineIndex ? timelineIndex.activeAt(previewFrame) : new Set<string>()),
     [inActiveProgramme, previewFrame, timelineIndex],
@@ -207,7 +197,7 @@ export function useCanvasOverlayController({
       return;
     }
     if (canvasGesture.current !== "draft" && canvasLayers && draft.frame.width >= 0 && draft.frame.height >= 0) {
-      const placements = canvasPlacements(canvasLayers, draft, linkedLayoutTracks, pendingCanvas.byItem);
+      const placements = canvasPlacements(canvasLayers, draft, pendingCanvas.byItem);
       if (placements.length && visibleCanvasItems.has(draft.id) && showCanvasPlacements(placements)) {
         canvasGesture.current = placements;
         return;
@@ -226,7 +216,7 @@ export function useCanvasOverlayController({
 
   const commitCanvasDraft = (draft: CanvasDraft) => {
     if (session === undefined) return;
-    const placements = canvasPlacements(session.canvas.layers, draft, linkedLayoutTracks, pendingCanvas.byItem);
+    const placements = canvasPlacements(session.canvas.layers, draft, pendingCanvas.byItem);
     if (placements.length === 0) { drawCanvasDraft(undefined); return; }
     if (busyRef.current) {
       onFailure(nleT("studio.busyEditing"));
@@ -270,14 +260,17 @@ export function useCanvasOverlayController({
   };
 
   const inspectorEdit = (section: string, field: string, value: NleInspectorEditValue) => {
-    if (session === undefined || selection[0] === undefined) return;
+    if (sessionRef.current === undefined || selection[0] === undefined) return;
+    const item = selection[0]!;
     const heldLive = inspectorLiveOverride.current.active;
     return perform(async () => {
       try {
+        const current = sessionRef.current;
+        if (current === undefined) return;
         const { receipt, preview } = await sendCommand({
           kind: "inspector.edit",
-          expectedProjectRevision: session.status.projectRevision,
-          item: selection[0]!,
+          expectedProjectRevision: current.status.projectRevision,
+          item,
           section,
           field,
           value,
@@ -333,8 +326,6 @@ export function useCanvasOverlayController({
           field,
           value,
           canvasLayers,
-          visibleCanvasItems,
-          linkedLayoutTracks,
           pendingCanvasByItem: pendingCanvas.byItem,
         });
         if (placements !== undefined && previewPlacements(placements)) {

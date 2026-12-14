@@ -907,7 +907,6 @@ export function Timeline({
                         label={settingsLabel}
                         disabled={isCloseBracket}
                         aria-pressed={!isCloseBracket && selectedTrack === track.id}
-                        data-linked={(track.kind === "picture" || track.kind === "signal") && track.layoutLinked ? "" : undefined}
                         onClick={() => { if (!isCloseBracket) onSelectTrack?.(track.id); }}
                       >
                         {isAudio ? <AudioSettingsIcon size={14} strokeWidth={1.75}/> : <TrackSettingsIcon size={14} strokeWidth={1.75}/>}

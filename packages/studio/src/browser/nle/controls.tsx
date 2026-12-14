@@ -337,7 +337,7 @@ export function RangeField({ label, valueLabel = label, value, range, step = 1, 
   };
   return <Row label={label}>
     <div className="nle-range-field">
-      {range !== undefined && range.minimum < range.maximum && display >= range.minimum && display <= range.maximum &&
+      {range !== undefined && range.minimum < range.maximum && (!logarithmic || range.minimum > 0) &&
         <SliderField label={label} value={display} min={range.minimum} max={range.maximum}
           step={step} unit={unit} origin={slider?.origin ?? range.minimum} rail={slider?.rail}
           logarithmic={logarithmic} disabled={disabled || commit === undefined} onPreview={preview} onCommit={commit}/>}

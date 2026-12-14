@@ -357,7 +357,6 @@ function mediaName(path: string): string {
 type StudioEditingContext = NleEditingContext & {
   activeComposition: string;
   readonly lockedTracks: Set<string>;
-  readonly layoutLinkedTracks: Set<string>;
 };
 
 export class NleStudioProductSession {
@@ -526,7 +525,6 @@ export class NleStudioProductSession {
       const editing: StudioEditingContext = {
         activeComposition: projectLease.service.snapshot().project.rootComposition,
         lockedTracks: new Set(),
-        layoutLinkedTracks: new Set(),
       };
       const packages = createNleStudioPackageBridge(projectContext.packages);
       const surface = openNleEditingSurface(projectLease.service, {
@@ -1407,14 +1405,9 @@ export class NleStudioProductSession {
     } else if (this.#navigation.some(visit => !compositions.has(visit.parent) || !compositions.has(visit.child))) {
       this.#navigation = [];
     }
-    if (this.#editing.lockedTracks.size === 0 && this.#editing.layoutLinkedTracks.size === 0) return;
+    if (this.#editing.lockedTracks.size === 0) return;
     const lockable = new Set(project.compositions.flatMap(collectNleLockableTrackIds));
-    const linkable = new Set(project.compositions.flatMap(composition => [
-      ...flattenNlePictureTracks(composition.picture.tracks).map(track => track.id),
-      ...(composition.picture.signals ?? []).map(signal => signal.id),
-    ]));
     for (const locked of this.#editing.lockedTracks) if (!lockable.has(locked)) this.#editing.lockedTracks.delete(locked);
-    for (const linked of this.#editing.layoutLinkedTracks) if (!linkable.has(linked)) this.#editing.layoutLinkedTracks.delete(linked);
   }
 
   #sessionChange(operation: string, invalidated: readonly NleStudioInvalidation[],
@@ -3014,24 +3007,6 @@ export class NleStudioProductSession {
         if (operation.locked) rawLockedTracks.add(operation.track);
         else rawLockedTracks.delete(operation.track);
         return this.#sessionChange(operation.kind, ["timeline", "canvas", "inspector"]);
-      }
-      case "track-layout-link.set": {
-        const track = findNlePictureTrack(composition.picture.tracks, operation.track)
-          ?? (composition.picture.signals ?? []).find(entry => entry.id === operation.track);
-        if (track === undefined) {
-          if (composition.audio.tracks.some(entry => entry.id === operation.track)) {
-            throw new Error(`NLE Track ${operation.track} has no editable Picture layout.`);
-          }
-          throw new Error(`Unknown NLE Track ${operation.track} in Composition ${composition.id}.`);
-        }
-        if (lockedTracks.has(track.id)) throw new Error(`NLE Track ${track.id} is locked.`);
-        const linked = this.#editing.layoutLinkedTracks;
-        if (linked.has(track.id) === operation.linked) return this.#observationReceipt(operation.kind, []);
-        if (operation.linked) {
-          if (!track.items.some(isNlePicturePresent)) throw new Error(`NLE Track ${track.id} has no editable Picture layout.`);
-          linked.add(track.id);
-        } else linked.delete(track.id);
-        return this.#sessionChange(operation.kind, ["timeline", "inspector"]);
       }
       case "timeline.rate-stretch": {
         const plan = planTimelineRateStretch(context, operation);
@@ -4969,6 +4944,10 @@ export class NleStudioProductSession {
         const frame = Math.round(Number(numerator) / Number(denominator)
           * project.editRate.numerator / project.editRate.denominator);
         return navigate(visit.parent, frame, this.#navigation.slice(0, -1));
+      }
+      default: {
+        const unknown: never = operation;
+        throw new Error(`Unknown NLE Studio Operation: ${String((unknown as { kind?: unknown }).kind)}.`);
       }
     }
   }

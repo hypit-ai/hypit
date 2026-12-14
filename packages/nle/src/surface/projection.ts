@@ -557,8 +557,6 @@ export function projectNleTimeline(
           } : {}),
           locked,
           ...(lockedByAncestor ? { lockedByAncestor: true } : {}),
-          layoutCount: 0,
-          layoutLinked: false,
           items: [],
         };
       }
@@ -580,8 +578,6 @@ export function projectNleTimeline(
           ...(entry.kind === "space-open" && space.mask !== undefined ? { hasMask: true } : {}),
           locked,
           ...(lockedByAncestor ? { lockedByAncestor: true } : {}),
-          layoutCount: 0,
-          layoutLinked: false,
           items: [],
         };
       }
@@ -600,8 +596,6 @@ export function projectNleTimeline(
           ...(entry.ancestorDisabled ? { disabledByAncestor: true } : {}),
           locked,
           ...(lockedByAncestor ? { lockedByAncestor: true } : {}),
-          layoutCount: 0,
-          layoutLinked: false,
           items: entry.camera.items.map(item => projectControlItem(entry.camera.id, locked, item)),
         };
       }
@@ -617,8 +611,6 @@ export function projectNleTimeline(
           enabled: entry.signal.enabled,
           ...(refCount > 0 ? { referenceCount: refCount } : {}),
           locked,
-          layoutCount: entry.signal.items.length,
-          layoutLinked: editing.layoutLinkedTracks?.has(entry.signal.id) === true,
           items: entry.signal.items.map(item => projectStandardItem(entry.signal.id, "picture", locked, item)),
         };
       }
@@ -634,8 +626,6 @@ export function projectNleTimeline(
           enabled: entry.rig.enabled,
           ...(refCount > 0 ? { referenceCount: refCount } : {}),
           locked,
-          layoutCount: 0,
-          layoutLinked: false,
           items: entry.rig.items.map(item => projectControlItem(entry.rig.id, locked, item)),
         };
       }
@@ -654,8 +644,6 @@ export function projectNleTimeline(
           ...(audioTrack.sends?.length ? { audioSendCount: audioTrack.sends.length } : {}),
           ...(audioTrack.processes?.length ? { audioProcessCount: audioTrack.processes.length } : {}),
           locked,
-          layoutCount: 0,
-          layoutLinked: false,
           items: audioTrack.items.map(item => projectStandardItem(audioTrack.id, "audio", locked, item)),
         };
       }
@@ -675,8 +663,6 @@ export function projectNleTimeline(
           ...(entry.inSpace ? { inSpace: true as const } : {}),
           locked,
           ...(lockedByAncestor ? { lockedByAncestor: true } : {}),
-          layoutCount: pictureTrack.items.filter(isNlePicturePresent).length,
-          layoutLinked: editing.layoutLinkedTracks?.has(pictureTrack.id) === true,
           items: pictureTrack.items.map(item => projectStandardItem(pictureTrack.id, "picture", locked, item)),
         };
       }

@@ -51,11 +51,9 @@ export function buildInspectorLivePlacementPreview(input: {
   readonly field: string;
   readonly value: number;
   readonly canvasLayers: readonly NleCanvasSceneLayer[] | undefined;
-  readonly visibleCanvasItems: ReadonlySet<string>;
-  readonly linkedLayoutTracks: ReadonlySet<string>;
   readonly pendingCanvasByItem: ReadonlyMap<string, CanvasFrame>;
 }): Map<string, NlePicturePlacement> | undefined {
-  const { item, section, field, value, canvasLayers, visibleCanvasItems, linkedLayoutTracks, pendingCanvasByItem } = input;
+  const { item, section, field, value, canvasLayers, pendingCanvasByItem } = input;
   const layer = canvasLayers?.find(candidate => candidate.id === item);
   if (layer === undefined || layer.overlayMode === "non-local" || layer.spatialAnimations !== undefined) return undefined;
 
@@ -95,9 +93,7 @@ export function buildInspectorLivePlacementPreview(input: {
   }
 
   const placements = new Map<string, NlePicturePlacement>();
-  const targets = linkedLayoutTracks.has(layer.track)
-    ? (canvasLayers ?? []).filter(candidate => candidate.track === layer.track && visibleCanvasItems.has(candidate.id))
-    : [layer];
+  const targets = [layer];
 
   for (const target of targets) {
     if (target.frame === undefined) continue;

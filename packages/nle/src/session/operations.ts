@@ -44,7 +44,6 @@ export function definedKind(value: unknown): value is DefinedKind {
 
 export const sessionInputs = {
   "track-lock.set": input("track-lock.set", { track: id, locked: T.Boolean() }),
-  "track-layout-link.set": input("track-layout-link.set", { track: id, linked: T.Boolean() }),
   "clipboard.copy": input("clipboard.copy", { items: ids }),
   "clipboard.cut": input("clipboard.cut", { items: ids }),
   "clipboard.paste": input("clipboard.paste", { at: time }),

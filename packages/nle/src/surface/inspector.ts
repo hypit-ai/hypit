@@ -2,7 +2,7 @@ import { assertProjectRelativePath, negotiateLocale, readProjectFontSource } fro
 import { resolveNleItemTitle } from "./item-title.js";
 import { nleTransitionMaximumDuration, nleTransitionWindow } from "../transition-cut.js";
 import { findNleComposition, nleCompositionDuration } from "../project.js";
-import type { NleEditingContext } from "./types.js";
+import type { NleEditingContext, NleInspectorTarget } from "./types.js";
 import type { PackageSymbol } from "../implementation.js";
 import {
   parameterRecordOptions,
@@ -199,7 +199,7 @@ export type NleInspectorTransitionPresentation = {
   readonly titleMessage?: string;
   readonly pictureInputs?: readonly NleInspectorPictureInputDeclaration[];
   readonly animatablePaths?: readonly NleAnimatablePathDeclaration[];
-  readonly project?: (context: NleTransitionAuthoringContext, text: NleInspectorText) => Omit<NleInspectorFormDraft, "collections" | "curvePlot" | "colorWheels">;
+  readonly project?: (context: NleTransitionAuthoringContext, text: NleInspectorText) => NleInspectorFormDraft;
 };
 
 export type NleInspectorPresentationContribution = {
@@ -229,23 +229,23 @@ export type NleInspectorPresentationHost = {
   readonly planRowAction: (
     project: NleProject,
     editing: NleEditingContext,
-    item: string,
+    target: NleInspectorTarget,
     address: { readonly section: string; readonly collection: string; readonly row: string | null; readonly action: string },
   ) => NleTransaction;
   readonly planListEdit: (
     project: NleProject,
     editing: NleEditingContext,
-    item: string,
+    target: NleInspectorTarget,
     address: { readonly section: string; readonly collection: string; readonly edit: NleInspectorListEdit },
   ) => NleTransaction;
   readonly planCurveEdit: (
     project: NleProject,
     editing: NleEditingContext,
-    item: string,
+    target: NleInspectorTarget,
     address: { readonly section: string; readonly curve: string; readonly edit: NleInspectorCurveEdit },
   ) => NleTransaction;
   readonly planWheelEdit: (
-    project: NleProject, editing: NleEditingContext, item: string, section: string, edit: NleInspectorColorWheelEdit,
+    project: NleProject, editing: NleEditingContext, target: NleInspectorTarget, section: string, edit: NleInspectorColorWheelEdit,
   ) => NleTransaction;
   readonly itemTitle: (item: NleItem, locale?: string) => string | undefined;
   readonly transitionTitle: (transition: NlePictureTransition, locale?: string) => string;
@@ -1096,6 +1096,7 @@ function buildFieldDriver(
   let valName: string | undefined;
   let spaceName: string | undefined;
   let targetLabel: string | undefined;
+  let targetKind: "item" | "rig" | undefined;
   if ("ref" in track) {
     kind = "val";
     const channel = composition.values?.find(candidate => candidate.id === track.ref);
@@ -1105,9 +1106,11 @@ function buildFieldDriver(
     const space = findNlePictureSpace(composition.picture.tracks, track.projectSpace);
     spaceName = space?.name?.trim() || track.projectSpace;
     if (track.projectTarget !== undefined) {
+      targetKind = "item";
       const found = indexNleComposition(composition).item(track.projectTarget);
       targetLabel = found !== undefined ? (found.item.name?.trim() || resolveNleItemTitle(project, found.item)) : track.projectTarget;
     } else if (track.projectRig !== undefined) {
+      targetKind = "rig";
       const rig = composition.picture.rigs?.find(candidate => candidate.id === track.projectRig);
       targetLabel = rig?.name?.trim() || track.projectRig;
     }
@@ -1127,6 +1130,7 @@ function buildFieldDriver(
     ...(valName === undefined ? {} : { valName }),
     ...(spaceName === undefined ? {} : { spaceName }),
     ...(targetLabel === undefined ? {} : { targetLabel }),
+    ...(targetKind === undefined ? {} : { targetKind }),
   };
 }
 
@@ -1568,10 +1572,11 @@ function applyPictureInputEdit(
       return current;
     }
     const fitPatch = current?.fit !== undefined && current.fit !== defaultFit ? { fit: current.fit } : {};
+    const cropPatch = normalizeNlePictureCropInsets(current);
     if (edit.source === "signal") {
       const valid = availablePictureSignals(composition, hostSignalId).some(signal => signal.id === edit.signal);
       assert(valid, `${label} cannot reference signal "${edit.signal}".`);
-      return { source: "signal", signal: edit.signal, ...fitPatch };
+      return { source: "signal", signal: edit.signal, ...fitPatch, ...cropPatch };
     }
     if (edit.source === "media") {
       assertProjectRelativePath(nextTarget, label);
@@ -1582,6 +1587,7 @@ function applyPictureInputEdit(
           ? nleLinearTimeMapping(scopeDuration, exactTemporalZero(), { numerator: 0, denominator: 1 })
           : buildLinearPictureInputTime(scopeDuration, edit.mediaDuration),
         ...fitPatch,
+        ...cropPatch,
       };
     }
     const valid = availablePictureCompositions(project, composition.id).some(candidate => candidate.id === edit.composition);
@@ -1593,6 +1599,7 @@ function applyPictureInputEdit(
       composition: edit.composition,
       sourceTime: buildLinearPictureInputTime(scopeDuration, compDuration),
       ...fitPatch,
+      ...cropPatch,
     };
   }
   assert(current !== undefined, `${label} cannot update fit or crop before selecting a picture source.`);
@@ -2209,10 +2216,17 @@ function sceneSection(
     const records = parameterRecordOptions(managed.project, managed.symbol, group.id, managed.target);
     const record = records.find(record => managed.parameterRefs?.includes(record.id))?.id ?? null;
     const uses = parameterRecordUseCounts(managed.project);
+    const ownedKeys = new Set(group.keys);
+    const animatedBlocked = animationEdit?.animations !== undefined
+      && Object.entries(animationEdit.animations).some(([path, track]) => track !== undefined && ownedKeys.has(path.split(".")[0]!));
     return {
       ...structuredClone(field), value: record ?? "",
-      parameterSource: { record, options: records.map(({ id, name }) => ({ id, name, uses: uses.get(id) ?? 0 })) },
-      ...(managed.writable ? { editable: true as const } : {}),
+      parameterSource: {
+        record,
+        options: records.map(({ id, name }) => ({ id, name, uses: uses.get(id) ?? 0 })),
+        ...(animatedBlocked ? { animatedBlocked: true as const } : {}),
+      },
+      ...(managed.writable && !animatedBlocked ? { editable: true as const } : {}),
     };
   };
   const curvePlot = draft.curvePlot;
@@ -2979,6 +2993,81 @@ export function createNleInspectorPresentationHost(
     };
   };
 
+  const resolveEditableHostSection = (
+    project: NleProject,
+    editing: NleEditingContext,
+    target: NleInspectorTarget,
+    sectionId: string,
+  ): ProjectedPackageSection | undefined => {
+    assert(target !== null && typeof target === "object" && !Array.isArray(target), "NLE Inspector target is invalid.");
+    switch (target.kind) {
+      case "item": {
+        const { composition, track } = locatedItem(project, editing, target.item);
+        assert(!isLockedTrack(composition, editing, track.id),
+          `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
+        return packageSections(project, editing, target.item).find(entry => entry.section.id === sectionId);
+      }
+      case "transition": {
+        const { context, sections, draft, writeParameters } = transitionSections(project, editing, target.transition);
+        const section = sections.find(entry => entry.id === sectionId);
+        if (section === undefined || draft === undefined) return undefined;
+        return {
+          section,
+          draft,
+          editable: writeParameters && authoring !== undefined,
+          writable: writeParameters,
+          plan: operation => authoring!.planTransitionParameterEdit(context, operation),
+        };
+      }
+      case "track": {
+        const composition = findNleComposition(project, editing.activeComposition);
+        const audioTrack = composition.audio.tracks.find(candidate => candidate.id === target.track);
+        if (audioTrack !== undefined) {
+          assert(!isLockedTrack(composition, editing, audioTrack.id),
+            `NLE Track ${audioTrack.id} in Composition ${composition.id} is locked.`);
+          const process = audioTrack.processes?.find(candidate => candidate.id === target.process);
+          assert(process !== undefined, `Unknown NLE Track Process ${target.process} on Track ${audioTrack.id}.`);
+          const resolved = resolveNleProcess(project, process);
+          const context: NleProcessAuthoringContext = {
+            project, composition, track: audioTrack, process: resolved, parameters: resolved.parameters, scope: { kind: "track" },
+          };
+          const address: NleProcessAddress = { kind: "track", track: audioTrack.id, process: process.id };
+          return projectAudioProcessSections(project, context, process, address, true)
+            .find(entry => entry.section.id === sectionId);
+        }
+        const stack = findNlePictureStack(composition.picture.tracks, target.track);
+        if (stack !== undefined) {
+          assert(!isLockedTrack(composition, editing, stack.id),
+            `NLE Picture Stack ${stack.id} in Composition ${composition.id} is locked.`);
+          assert(stack.isolate, `Non-isolated NLE Picture Stack ${stack.id} does not support process edits.`);
+          const process = stack.processes?.find(candidate => candidate.id === target.process);
+          assert(process !== undefined, `Unknown NLE Stack Process ${target.process} on Stack ${stack.id}.`);
+          return projectStackProcessSections(project, composition, stack, process, true)
+            .find(entry => entry.section.id === sectionId);
+        }
+        throw new Error(`NLE Track or Container ${target.track} does not support Inspector edits in Composition ${composition.id}.`);
+      }
+      case "bus": {
+        const composition = findNleComposition(project, editing.activeComposition);
+        const bus = composition.audio.buses.find(candidate => candidate.id === target.bus);
+        assert(bus !== undefined, `Unknown NLE Audio Bus ${target.bus} in Composition ${composition.id}.`);
+        const process = bus.processes?.find(candidate => candidate.id === target.process);
+        assert(process !== undefined, `Unknown NLE Bus Process ${target.process} on Audio Bus ${bus.id}.`);
+        const resolved = resolveNleProcess(project, process);
+        const context: NleProcessAuthoringContext = {
+          project, composition, bus, process: resolved, parameters: resolved.parameters, scope: { kind: "bus" },
+        };
+        const address: NleProcessAddress = { kind: "bus", composition: composition.id, bus: bus.id, process: process.id };
+        return projectAudioProcessSections(project, context, process, address, true)
+          .find(entry => entry.section.id === sectionId);
+      }
+      default: {
+        const unreachable: never = target;
+        throw new Error(`Unknown NLE Inspector target kind: ${String((unreachable as { kind?: unknown }).kind)}.`);
+      }
+    }
+  };
+
   const transitionTitle = (transition: NlePictureTransition, locale?: string): string =>
     titleFor(transition.operator, transitions.get(packageSymbolKey(transition.operator)), locale) ?? transition.operator.symbol;
 
@@ -3005,8 +3094,18 @@ export function createNleInspectorPresentationHost(
     },
     planTransitionEdit(project, editing, id, section, field, value) {
       const { context, authoredTransition, presentation, hostSignalId, editable, sections, draft, writeParameters } = transitionSections(project, editing, id);
-      const selected = section === "parameters" ? draft?.fields.find(candidate => candidate.id === field) : undefined;
-      const projectedField = sections.find(entry => entry.id === section)?.fields.find(candidate => candidate.id === field);
+      const sample = section === "parameters"
+        ? draft?.collections?.find(collection => collection.sample?.id === field)?.sample
+        : undefined;
+      const selected = section === "parameters"
+        ? (sample ?? draft?.fields.find(candidate => candidate.id === field)
+          ?? draft?.collections?.flatMap(collection => collection.rows)
+            .flatMap(row => row.fields).find(candidate => candidate.id === field))
+        : undefined;
+      const projectedSection = sections.find(entry => entry.id === section);
+      const projectedField = projectedSection?.fields.find(candidate => candidate.id === field)
+        ?? projectedSection?.collections?.flatMap(collection => collection.rows)
+          .flatMap(row => row.fields).find(candidate => candidate.id === field);
       assert(projectedField?.driver === undefined,
         `NLE Transition field ${section}.${field} is driven by animation; remove its animation before editing.`);
       if (selected?.control === "managed-parameter") {
@@ -3054,9 +3153,24 @@ export function createNleInspectorPresentationHost(
       if (selected?.control === "exact-time" || selected?.control === "exact-time-range") {
         return authoring.planTransitionParameterEdit(context, timeFieldOperation(selected, value));
       }
+      if (selected?.control === "font-stack") {
+        assert(selected.fontOperation !== undefined, `NLE Transition field ${section}.${field} requires an editable font stack.`);
+        assertFontStack(value);
+        return authoring.planTransitionParameterEdit(context, selected.fontOperation(value));
+      }
+      if (selected?.control === "multiline") {
+        assert(selected.textOperation !== undefined && value !== null && typeof value === "object" && "before" in value,
+          `NLE Transition field ${section}.${field} requires editable text replacements.`);
+        validateTextEdit(selected, value);
+        return authoring.planTransitionParameterEdit(context, selected.textOperation(value));
+      }
       assert(selected?.operation !== undefined, `NLE Transition field ${section}.${field} is read-only.`);
       assert(typeof value !== "object", `NLE Transition field ${section}.${field} requires a scalar value.`);
       validateEdit(selected, value);
+      if (sample !== undefined) {
+        assert(typeof value === "string" && /^#[\da-f]{6}$/iu.test(value),
+          `NLE Transition field ${selected.id} requires an sRGB hex color.`);
+      }
       return authoring.planTransitionParameterEdit(context, selected.operation(value));
     },
     trackScene(project, editing, trackId, locale) {
@@ -3127,7 +3241,6 @@ export function createNleInspectorPresentationHost(
       const pictureTrack = flattenNlePictureTracks(composition.picture.tracks).find(candidate => candidate.id === trackId);
       if (pictureTrack !== undefined) {
         const writable = !isLockedTrack(composition, editing, pictureTrack.id);
-        const layoutCount = pictureTrack.items.filter(item => item.kind === "present").length;
         const inSpace = isTrackInsideSpace(composition.picture.tracks, pictureTrack.id);
         return {
           id: pictureTrack.id,
@@ -3136,8 +3249,6 @@ export function createNleInspectorPresentationHost(
           enabled: pictureTrack.enabled,
           editable: writable,
           ...(inSpace ? { inSpace: true } : {}),
-          layoutCount,
-          layoutLinked: layoutCount > 0 && editing.layoutLinkedTracks?.has(pictureTrack.id) === true,
         };
       }
       const stack = findNlePictureStack(composition.picture.tracks, trackId);
@@ -3259,7 +3370,6 @@ export function createNleInspectorPresentationHost(
       const signalTrack = composition.picture.signals?.find(candidate => candidate.id === trackId);
       if (signalTrack !== undefined) {
         const writable = !isLockedTrack(composition, editing, signalTrack.id);
-        const layoutCount = signalTrack.items.length;
         const referencedBy = enumerateNleCompositionSignalRefs(composition)
           .filter(entry => entry.signal === signalTrack.id)
           .map(({ owner }) => {
@@ -3284,8 +3394,6 @@ export function createNleInspectorPresentationHost(
           kind: "signal",
           enabled: signalTrack.enabled,
           editable: writable,
-          layoutCount,
-          layoutLinked: layoutCount > 0 && editing.layoutLinkedTracks?.has(signalTrack.id) === true,
           referencedBy,
         };
       }
@@ -3547,8 +3655,17 @@ export function createNleInspectorPresentationHost(
           ...(rigParent !== undefined && !rigs.some(rig => rig.id === rigParent)
             ? [{ value: rigParent, label: rigParent }] : []),
         ];
-        const lookAt = cam.targetX !== undefined || cam.targetY !== undefined || cam.targetZ !== undefined;
+        const camAnims = located.item.animations;
+        const hasLookAtAnim = camAnims?.target !== undefined || camAnims?.targetX !== undefined
+          || camAnims?.targetY !== undefined || camAnims?.targetZ !== undefined || camAnims?.roll !== undefined;
+        const hasFreeAnim = camAnims?.rotationX !== undefined || camAnims?.rotationY !== undefined || camAnims?.rotationZ !== undefined;
+        const lookAt = cam.targetX !== undefined || cam.targetY !== undefined || cam.targetZ !== undefined
+          || camAnims?.target !== undefined || camAnims?.targetX !== undefined
+          || camAnims?.targetY !== undefined || camAnims?.targetZ !== undefined;
+        const targetingEditable = writable && !(lookAt ? hasLookAtAnim : hasFreeAnim);
         const defaultFov = Number(defaultNleCameraFov(located.composition.picture.canvas.height).toFixed(2));
+        const defaultTargetX = located.composition.picture.canvas.width * 0.5;
+        const defaultTargetY = located.composition.picture.canvas.height * 0.5;
         const cameraFields: NleInspectorField[] = [
           { id: "x", label: "X", control: "number", value: cam.x, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
           { id: "y", label: "Y", control: "number", value: cam.y, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
@@ -3566,11 +3683,11 @@ export function createNleInspectorPresentationHost(
               { value: "free", label: t("camera.targeting.free") },
               { value: "look-at", label: t("camera.targeting.lookAt") },
             ],
-            ...(writable ? { editable: true as const } : {}),
+            ...(targetingEditable ? { editable: true as const } : {}),
           },
           ...(lookAt ? [
-            { id: "targetX", label: t("camera.targetX"), control: "number" as const, value: cam.targetX ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
-            { id: "targetY", label: t("camera.targetY"), control: "number" as const, value: cam.targetY ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+            { id: "targetX", label: t("camera.targetX"), control: "number" as const, value: cam.targetX ?? defaultTargetX, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+            { id: "targetY", label: t("camera.targetY"), control: "number" as const, value: cam.targetY ?? defaultTargetY, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
             { id: "targetZ", label: t("camera.targetZ"), control: "number" as const, value: cam.targetZ ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
             { id: "roll", label: t("camera.roll"), control: "number" as const, value: cam.roll ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
           ] : [
@@ -3987,14 +4104,24 @@ export function createNleInspectorPresentationHost(
         const nextCamera: Record<string, unknown> = { ...structuredClone(located.item.camera) };
         if (fieldId === "targeting") {
           assert(value === "free" || value === "look-at", "NLE Inspector camera targeting must be free or look-at.");
+          const camAnims = located.item.animations;
           if (value === "look-at") {
+            assert(
+              camAnims?.rotationX === undefined && camAnims?.rotationY === undefined && camAnims?.rotationZ === undefined,
+              "Cannot switch Camera Shot to look-at while rotation animations are active; remove those animations first.",
+            );
             delete nextCamera.rotationX;
             delete nextCamera.rotationY;
             delete nextCamera.rotationZ;
-            nextCamera.targetX ??= 0;
-            nextCamera.targetY ??= 0;
+            nextCamera.targetX ??= composition.picture.canvas.width * 0.5;
+            nextCamera.targetY ??= composition.picture.canvas.height * 0.5;
             nextCamera.targetZ ??= 0;
           } else {
+            assert(
+              camAnims?.target === undefined && camAnims?.targetX === undefined && camAnims?.targetY === undefined
+                && camAnims?.targetZ === undefined && camAnims?.roll === undefined,
+              "Cannot switch Camera Shot to free rotation while look-at animations are active; remove those animations first.",
+            );
             delete nextCamera.targetX;
             delete nextCamera.targetY;
             delete nextCamera.targetZ;
@@ -4225,15 +4352,14 @@ export function createNleInspectorPresentationHost(
         assert(located.medium === "picture" && located.item.kind === "present", `NLE Item ${id} has no Picture frame.`);
         assert(resolveBuiltinFieldDriver(project, composition, located.item.picture.animations, pictureFrameDriverSpecs[fieldId], undefined, itemClock(located.item)) === undefined,
           `NLE Inspector field ${sectionId}.${fieldId} is driven by animation; remove its animation before editing.`);
-        const scope = editing.layoutLinkedTracks?.has(track.id) ? "track" : "item";
         if (fieldId === "width" || fieldId === "height" || fieldId === "contentX" || fieldId === "contentY") {
           assert(typeof value === "number" && Number.isFinite(value),
             `NLE Inspector frame ${fieldId} requires a finite number.`);
-          return planNleSpatialEdit(project, id, { kind: "frame.update", fields: { [fieldId]: value } }, scope);
+          return planNleSpatialEdit(project, id, { kind: "frame.update", fields: { [fieldId]: value } });
         }
         if (fieldId === "fit") {
           assert(value === "fill" || value === "contain" || value === "cover", "NLE Inspector fit is invalid.");
-          return planNleSpatialEdit(project, id, { kind: "fit.set", fit: value }, scope);
+          return planNleSpatialEdit(project, id, { kind: "fit.set", fit: value });
         }
         if (fieldId === "cropLeft" || fieldId === "cropTop" || fieldId === "cropRight" || fieldId === "cropBottom") {
           assert(typeof value === "number" && Number.isFinite(value),
@@ -4248,47 +4374,46 @@ export function createNleInspectorPresentationHost(
         const pictureItem = located.item;
         assert(resolveBuiltinFieldDriver(project, composition, pictureItem.picture.animations, pictureTransformDriverSpecs[fieldId], undefined, itemClock(pictureItem)) === undefined,
           `NLE Inspector field ${sectionId}.${fieldId} is driven by animation; remove its animation before editing.`);
-        const scope = editing.layoutLinkedTracks?.has(track.id) ? "track" : "item";
         if (fieldId === "x" || fieldId === "y" || fieldId === "z"
           || fieldId === "rotationX" || fieldId === "rotationY" || fieldId === "rotationZ") {
           assert(typeof value === "number" && Number.isFinite(value),
             `NLE Inspector transform ${fieldId} requires a finite number.`);
           return planNleSpatialEdit(project, id, {
             kind: "transform.update", fields: { [fieldId]: value },
-          }, scope);
+          });
         }
         if (fieldId === "perspective") {
           assert(typeof value === "number" && Number.isFinite(value) && value > 0,
             "NLE Inspector transform perspective requires a positive number.");
           return planNleSpatialEdit(project, id, {
             kind: "transform.update", fields: { perspective: value },
-          }, scope);
+          });
         }
         if (fieldId === "backfaceVisible") {
           assert(typeof value === "boolean", "NLE Inspector backfaceVisible requires a boolean.");
           return planNleSpatialEdit(project, id, {
             kind: "transform.update", fields: { backfaceVisible: value },
-          }, scope);
+          });
         }
         if (fieldId === "scaleX" || fieldId === "scaleY") {
           assert(typeof value === "number" && Number.isFinite(value) && value > 0,
             `NLE Inspector transform ${fieldId} requires a positive percentage.`);
           return planNleSpatialEdit(project, id, {
             kind: "transform.update", fields: { [fieldId]: value / 100 },
-          }, scope);
+          });
         }
         if (fieldId === "anchorX" || fieldId === "anchorY") {
           assert(typeof value === "number" && Number.isFinite(value),
             `NLE Inspector transform ${fieldId} requires a finite percentage.`);
           return planNleSpatialEdit(project, id, {
             kind: "transform.update", fields: { [fieldId]: value / 100 },
-          }, scope);
+          });
         }
         if (fieldId === "mirrored") {
           assert(typeof value === "boolean", "NLE Inspector mirrored requires a boolean.");
           return planNleSpatialEdit(project, id, {
             kind: "transform.update", fields: { mirrored: value },
-          }, scope);
+          });
         }
         if (fieldId === "parent") {
           assert(typeof value === "string", "NLE Inspector transform parent requires a Rig Track ID string.");
@@ -4297,13 +4422,13 @@ export function createNleInspectorPresentationHost(
             return planNleSpatialEdit(project, id, {
               kind: "transform.replace",
               transform: Object.keys(restTransform).length === 0 ? null : restTransform,
-            }, scope);
+            });
           }
           assert((composition.picture.rigs ?? []).some(rig => rig.id === value),
             `Unknown NLE Picture Rig Track ${value} in Composition ${composition.id}.`);
           return planNleSpatialEdit(project, id, {
             kind: "transform.update", fields: { parent: value },
-          }, scope);
+          });
         }
         if (fieldId === "opacity") {
           assert(typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100,
@@ -4354,11 +4479,8 @@ export function createNleInspectorPresentationHost(
       assert(packageSection !== undefined, `Unknown NLE Inspector section: ${sectionId}.`);
       return planSectionFieldEdit(packageSection, sectionId, fieldId, value);
     },
-    planRowAction(project, editing, id, address) {
-      const { composition, track } = locatedItem(project, editing, id);
-      assert(!isLockedTrack(composition, editing, track.id),
-        `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
-      const section = packageSections(project, editing, id).find(entry => entry.section.id === address.section);
+    planRowAction(project, editing, target, address) {
+      const section = resolveEditableHostSection(project, editing, target, address.section);
       assert(section?.editable === true, `NLE Inspector section ${address.section} is not editable in this session.`);
       const collection = section.draft.collections?.find(entry => entry.id === address.collection);
       const actions = address.row === null ? collection?.actions : collection?.rows.find(row => row.id === address.row)?.actions;
@@ -4366,8 +4488,8 @@ export function createNleInspectorPresentationHost(
       assert(action !== undefined, `Unknown NLE Inspector action ${address.action} on row ${address.row}.`);
       return planPackageEdit(section, action.operation());
     },
-    planListEdit(project, editing, id, { section: sectionId, collection: collectionId, edit }) {
-      const section = packageSections(project, editing, id).find(entry => entry.section.id === sectionId);
+    planListEdit(project, editing, target, { section: sectionId, collection: collectionId, edit }) {
+      const section = resolveEditableHostSection(project, editing, target, sectionId);
       const collection = section?.draft.collections?.find(entry => entry.id === collectionId);
       assert(section?.editable === true && collection?.listEdits !== undefined,
         `NLE Inspector list ${sectionId}.${collectionId} is read-only or unavailable.`);
@@ -4386,11 +4508,8 @@ export function createNleInspectorPresentationHost(
       }
       return planPackageEdit(section, collection.listEdits.operation(edit));
     },
-    planCurveEdit(project, editing, id, { section: sectionId, curve: curveId, edit }) {
-      const { composition, track } = locatedItem(project, editing, id);
-      assert(!isLockedTrack(composition, editing, track.id),
-        `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
-      const section = packageSections(project, editing, id).find(entry => entry.section.id === sectionId);
+    planCurveEdit(project, editing, target, { section: sectionId, curve: curveId, edit }) {
+      const section = resolveEditableHostSection(project, editing, target, sectionId);
       const plot = section?.draft.curvePlot;
       assert(section?.editable === true && plot?.operation !== undefined, `NLE Inspector curve plot ${sectionId} is read-only.`);
       const curve = plot.curves.find(candidate => candidate.id === curveId);
@@ -4418,11 +4537,8 @@ export function createNleInspectorPresentationHost(
       }
       return planPackageEdit(section, plot.operation(curveId, edit));
     },
-    planWheelEdit(project, editing, id, sectionId, edit) {
-      const { composition, track } = locatedItem(project, editing, id);
-      assert(!isLockedTrack(composition, editing, track.id),
-        `NLE Track ${track.id} in Composition ${composition.id} is locked.`);
-      const section = packageSections(project, editing, id).find(entry => entry.section.id === sectionId);
+    planWheelEdit(project, editing, target, sectionId, edit) {
+      const section = resolveEditableHostSection(project, editing, target, sectionId);
       const wheels = section?.draft.colorWheels;
       assert(section?.editable === true && wheels?.operation !== undefined,
         `NLE Inspector color wheels ${sectionId} are read-only.`);

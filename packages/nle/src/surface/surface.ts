@@ -233,16 +233,16 @@ export class NleEditingSurface {
         transaction = this.#inspector.planEdit(project, editing, command.item, command.section, command.field, command.value);
         break;
       case "inspector.invoke":
-        transaction = this.#inspector.planRowAction(project, editing, command.item, command);
+        transaction = this.#inspector.planRowAction(project, editing, command.target, command);
         break;
       case "inspector.list":
-        transaction = this.#inspector.planListEdit(project, editing, command.item, command);
+        transaction = this.#inspector.planListEdit(project, editing, command.target, command);
         break;
       case "inspector.curve":
-        transaction = this.#inspector.planCurveEdit(project, editing, command.item, command);
+        transaction = this.#inspector.planCurveEdit(project, editing, command.target, command);
         break;
       case "inspector.wheel":
-        transaction = this.#inspector.planWheelEdit(project, editing, command.item, command.section, command.edit);
+        transaction = this.#inspector.planWheelEdit(project, editing, command.target, command.section, command.edit);
         break;
       case "transition-inspector.edit":
         transaction = this.#inspector.planTransitionEdit(project, editing, command.transition, command.section, command.field, command.value);
@@ -256,9 +256,7 @@ export class NleEditingSurface {
       case "spatial.edit": {
         const capabilities = resolveNleSpatialItemCapabilities(project, editing);
         assertNleSpatialEditAllowed(capabilities, command.item, command.edit);
-        const track = indexNleProject(project).item(command.item)!.track.id;
-        const scope = editing.layoutLinkedTracks?.has(track) ? "track" : "item";
-        transaction = planNleSpatialEdit(project, command.item, command.edit, scope);
+        transaction = planNleSpatialEdit(project, command.item, command.edit);
         break;
       }
       default: {
@@ -310,7 +308,7 @@ export class NleEditingSurface {
 
   #draftContext(project: NleProject): string {
     const context = this.#context(project);
-    return JSON.stringify([context.activeComposition, [...context.lockedTracks].sort(), [...(context.layoutLinkedTracks ?? [])].sort()]);
+    return JSON.stringify([context.activeComposition, [...context.lockedTracks].sort()]);
   }
 
   beginDraft(id: string, expectedRevision: number): NleDraftProjection {

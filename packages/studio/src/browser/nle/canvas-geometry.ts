@@ -2,6 +2,7 @@ import {
   compileNleAnimatedTrack,
   evaluateCompiledNleAnimatedTrack,
   evaluateCompiledNleAnimatedTrackWithTangent,
+  isNlePictureBackfaceCulled,
   isNlePointProjection3dTrack,
   nlePicturePlacement,
   normalizeNleRotation,
@@ -10,6 +11,7 @@ import {
   type NleAnimatedVec2,
   type NleAnimatedVec3,
   type NleAnimationCompileContext,
+  type NleCanvas,
   type NlePicturePoseGesture,
   type NlePictureRect,
   type NleValueChannel,
@@ -155,7 +157,6 @@ export function evaluateCanvasLayerFrame(
     : base.perspective;
 
   return {
-    ...base,
     x,
     y,
     ...(z === 0 ? {} : { z }),
@@ -169,19 +170,28 @@ export function evaluateCanvasLayerFrame(
     ...(rotationY === 0 ? {} : { rotationY }),
     ...(rotationZ === 0 ? {} : { rotationZ }),
     ...(perspective === undefined ? {} : { perspective }),
+    ...(base.backfaceVisible === undefined ? {} : { backfaceVisible: base.backfaceVisible }),
+    ...(base.mirrored === undefined ? {} : { mirrored: base.mirrored }),
   };
 }
 
 export function isCanvasFrame25d(frame: CanvasFrame): boolean {
-  return (frame.rotationX ?? 0) !== 0 || (frame.rotationY ?? 0) !== 0;
+  return (frame.z ?? 0) !== 0 || (frame.rotationX ?? 0) !== 0 || (frame.rotationY ?? 0) !== 0;
 }
 
-export function canvasFrameProjectedQuad(frame: CanvasFrame): readonly { readonly x: number; readonly y: number }[] {
+export function isCanvasFrameBackfaceCulled(frame: CanvasFrame, canvas?: NleCanvas): boolean {
+  return isNlePictureBackfaceCulled(frame, frame, canvas);
+}
+
+export function canvasFrameProjectedQuad(
+  frame: CanvasFrame,
+  canvas?: NleCanvas,
+): readonly { readonly x: number; readonly y: number }[] {
   return [
-    projectNlePicturePoint(frame, frame, 0, 0),
-    projectNlePicturePoint(frame, frame, frame.width, 0),
-    projectNlePicturePoint(frame, frame, frame.width, frame.height),
-    projectNlePicturePoint(frame, frame, 0, frame.height),
+    projectNlePicturePoint(frame, frame, 0, 0, canvas),
+    projectNlePicturePoint(frame, frame, frame.width, 0, canvas),
+    projectNlePicturePoint(frame, frame, frame.width, frame.height, canvas),
+    projectNlePicturePoint(frame, frame, 0, frame.height, canvas),
   ];
 }
 export type Resize = Exclude<NleCanvasSceneLayer["affordances"]["resize"], false>;
@@ -232,9 +242,9 @@ export function canvasFramePoint(frame: CanvasFrame, x: number, y: number) {
   return { x: a * x + c * y + e, y: b * x + d * y + f };
 }
 
-export function canvasFrameBounds(frame: CanvasFrame): NlePictureRect {
+export function canvasFrameBounds(frame: CanvasFrame, canvas?: NleCanvas): NlePictureRect {
   const corners = isCanvasFrame25d(frame)
-    ? canvasFrameProjectedQuad(frame)
+    ? canvasFrameProjectedQuad(frame, canvas)
     : [
       canvasFramePoint(frame, 0, 0),
       canvasFramePoint(frame, frame.width, 0),
@@ -259,8 +269,11 @@ export function canvasResizeCursor(handle: Handle, rotation: number) {
 
 const coordinate = (frame: NlePictureRect, axis: Axis, fraction: number) => frame[axis] + frame[dimensions[axis]] * fraction;
 
-export function canvasAlignments(targets: readonly CanvasFrame[]): Readonly<Record<Axis, readonly number[]>> {
-  const bounds = targets.map(canvasFrameBounds);
+export function canvasAlignments(
+  targets: readonly CanvasFrame[],
+  canvas?: NleCanvas,
+): Readonly<Record<Axis, readonly number[]>> {
+  const bounds = targets.map(target => canvasFrameBounds(target, canvas));
   const positions = (axis: Axis) => [...new Set(bounds.flatMap(target => fractions.map(fraction => coordinate(target, axis, fraction))))];
   return { x: positions("x"), y: positions("y") };
 }
@@ -270,6 +283,7 @@ export function solveCanvasFrame(
   targets: ReturnType<typeof canvasAlignments>, tolerance: number, held: readonly Guide[],
   crossing: { readonly side: ResizeSide; readonly distance: number; readonly commit: boolean },
   aspect?: { readonly ratio: number; readonly held: boolean },
+  canvas?: NleCanvas,
 ) {
   const nearest = (guides: readonly Guide[], previous: Guide | undefined, correction: (guide: Guide) => number) => {
     if (tolerance <= 0) return;
@@ -290,7 +304,7 @@ export function solveCanvasFrame(
 
   if (gesture === "move") {
     const frame = { ...initial, x: initial.x + dx, y: initial.y + dy };
-    const bounds = canvasFrameBounds(frame);
+    const bounds = canvasFrameBounds(frame, canvas);
     const guides = (["x", "y"] as const).flatMap(axis => {
       const correction = (guide: Guide) => guide.at - coordinate(bounds, axis, guide.fraction);
       // Retain the same moving edge within the release distance, even when a nearer edge is available.

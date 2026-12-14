@@ -37,6 +37,11 @@ export function PictureInputPicker({
   const mediaOptions = assets.filter(entry =>
     entry.state === "available" && (entry.kind === "picture" || entry.kind === "audiovisual"));
   const current = input.current;
+  const currentMissingMedia = current?.source === "media"
+    && !mediaOptions.some(entry => entry.id === current.target);
+  const currentCatalogEntry = current?.source === "media"
+    ? assets.find(entry => entry.id === current.target)
+    : undefined;
   const busy = disabled || writing;
 
   useEffect(() => {
@@ -76,8 +81,10 @@ export function PictureInputPicker({
     }
     if (current.source === "media") {
       const match = mediaOptions.find(entry => entry.id === current.target);
-      const name = match?.name ?? current.target.split("/").at(-1) ?? current.target;
-      return { display: name, title: current.target };
+      const name = match?.name ?? currentCatalogEntry?.name ?? current.target.split("/").at(-1) ?? current.target;
+      return currentMissingMedia
+        ? { display: `${name} (${t("inspector.pictureInput.missing")})`, title: `${current.target} · ${t("inspector.pictureInput.missing")}` }
+        : { display: name, title: current.target };
     }
     const match = input.compositions.find(entry => entry.id === current.target);
     const name = match?.label ?? current.target;
@@ -89,9 +96,14 @@ export function PictureInputPicker({
     entry.label.toLowerCase().includes(term) || entry.id.toLowerCase().includes(term));
   const matchingMedia = mediaOptions.filter(entry =>
     entry.name.toLowerCase().includes(term) || entry.id.toLowerCase().includes(term));
+  const missingMediaMatches = currentMissingMedia && current !== null && (
+    term === ""
+    || current.target.toLowerCase().includes(term)
+    || (currentCatalogEntry?.name.toLowerCase().includes(term) ?? false)
+  );
   const matchingCompositions = input.compositions.filter(entry =>
     entry.label.toLowerCase().includes(term) || entry.id.toLowerCase().includes(term));
-  const hasAnyMatches = matchingSignals.length > 0 || matchingMedia.length > 0 || matchingCompositions.length > 0;
+  const hasAnyMatches = matchingSignals.length > 0 || matchingMedia.length > 0 || missingMediaMatches || matchingCompositions.length > 0;
 
   const currentFit: NlePictureFit = current?.fit ?? input.defaultFit;
   const cropLeftPct = Number(((current?.cropLeft ?? 0) * 100).toFixed(2));
@@ -137,8 +149,15 @@ export function PictureInputPicker({
                   </button>;
                 })}
               </section>}
-              {matchingMedia.length > 0 && <section className="nle-font-category" aria-label={t("inspector.pictureInput.group.media")}>
+              {(matchingMedia.length > 0 || missingMediaMatches) && <section className="nle-font-category" aria-label={t("inspector.pictureInput.group.media")}>
                 <h4>{t("inspector.pictureInput.group.media")}</h4>
+                {missingMediaMatches && current !== null && (
+                  <button type="button" key={`media-missing:${current.target}`} title={current.target}
+                    className="nle-picker-choice nle-picture-input-missing" aria-current="true" disabled>
+                    <span>{currentCatalogEntry?.name ?? current.target.split("/").at(-1) ?? current.target} ({t("inspector.pictureInput.missing")})</span>
+                    <Check size={14}/>
+                  </button>
+                )}
                 {matchingMedia.map(entry => {
                   const selected = current?.source === "media" && current.target === entry.id;
                   const mediaDuration = entry.pictureKind === "signal" ? entry.duration : undefined;

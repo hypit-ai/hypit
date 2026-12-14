@@ -1039,7 +1039,9 @@ function lowerPictureComposition(
           controlDuration: nleProcessControlDuration(resolvedProc.controlTime, procScope.duration),
         };
         stackRoot = pictureProcessNode(
-          pictureNodes, occurrences, stackRoot, resolvedProc, procCtx, declaredPorts, compositionEnv, domain, pictureDomain, undefined, wholeRange, undefined, true, animContext,
+          pictureNodes, occurrences, stackRoot, resolvedProc, procCtx, declaredPorts, compositionEnv, domain, pictureDomain, undefined, wholeRange,
+          effectNode => placements.set(effectNode, { kind: "process", item: layer.id, process: process.id }),
+          true, animContext,
         );
       }
 
