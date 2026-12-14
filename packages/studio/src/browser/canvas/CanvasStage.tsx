@@ -373,8 +373,6 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
   const sizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
   const rafRef = useRef<number>(0);
   const dirtyRef = useRef<boolean>(true);
-  const wheelFrameRef = useRef<number>(0);
-  const pendingWheelViewportRef = useRef<CanvasViewport | undefined>(undefined);
   const wheelCommitTimerRef = useRef<number>(0);
 
   const gestureRef = useRef<CanvasGesture>({ kind: "idle" });
@@ -932,7 +930,6 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
   // Cleanup rAF / wheel timers on unmount
   useEffect(() => () => {
     if (rafRef.current !== 0) cancelAnimationFrame(rafRef.current);
-    if (wheelFrameRef.current !== 0) cancelAnimationFrame(wheelFrameRef.current);
     window.clearTimeout(wheelCommitTimerRef.current);
   }, []);
 
@@ -951,9 +948,8 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
       const g = gestureRef.current;
       if (g.kind === "connect" || g.kind === "node-drag" || g.kind === "node-resize") return;
       const rect = stageEl.getBoundingClientRect();
-      const current = pendingWheelViewportRef.current ?? camera.getViewport();
-      pendingWheelViewportRef.current = resolveCanvasWheel(
-        current,
+      const next = resolveCanvasWheel(
+        camera.getViewport(),
         rect.width,
         rect.height,
         {
@@ -967,20 +963,12 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
           shiftKey: event.shiftKey,
         },
       );
-      if (wheelFrameRef.current === 0) {
-        wheelFrameRef.current = requestAnimationFrame(() => {
-          wheelFrameRef.current = 0;
-          const next = pendingWheelViewportRef.current;
-          pendingWheelViewportRef.current = undefined;
-          if (next) {
-            camera.setViewportImmediate(next, false);
-            window.clearTimeout(wheelCommitTimerRef.current);
-            wheelCommitTimerRef.current = window.setTimeout(() => {
-              propsRef.current.onEffect({ kind: "viewport.set", viewport: camera.getViewport(), commit: true });
-            }, 150);
-          }
-        });
-      }
+      // Apply viewport immediately and coalesce painting onto the single rafRef loop (no double-rAF lag).
+      camera.setViewportImmediate(next, false);
+      window.clearTimeout(wheelCommitTimerRef.current);
+      wheelCommitTimerRef.current = window.setTimeout(() => {
+        propsRef.current.onEffect({ kind: "viewport.set", viewport: camera.getViewport(), commit: true });
+      }, 150);
     };
     stageEl.addEventListener("wheel", onWheel, { passive: false });
     return () => stageEl.removeEventListener("wheel", onWheel);
