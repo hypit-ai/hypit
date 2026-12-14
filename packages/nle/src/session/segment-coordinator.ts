@@ -220,11 +220,17 @@ export class ProjectSegmentCoordinator {
     return () => { this.#listeners.delete(listener); };
   }
 
-  setForegroundBusy(leaseId: string, busy: boolean, playheadFrame?: number, cooldownMs?: number): void {
+  setForegroundBusy(
+    leaseId: string,
+    busy: boolean,
+    playheadFrame?: number,
+    cooldownMs?: number,
+    options?: { readonly releaseAuxiliary?: boolean },
+  ): void {
     if (playheadFrame !== undefined && Number.isFinite(playheadFrame)) {
       this.#playheadFrame = Math.max(0, Math.floor(playheadFrame));
     }
-    this.#store?.setForegroundBusy(leaseId, busy, cooldownMs);
+    this.#store?.setForegroundBusy(leaseId, busy, cooldownMs, options);
     if (!busy && this.#activeKey !== undefined) {
       const state = this.#states.get(this.#activeKey);
       if (state !== undefined) this.#reprioritizeQueue(state);
@@ -461,7 +467,7 @@ export class ProjectSegmentCoordinator {
     }
   }
 
-  async clearCache(leaseId?: string, cooldownMs = 1_200): Promise<void> {
+  async clearCache(leaseId?: string, cooldownMs?: number): Promise<void> {
     if (leaseId !== undefined) this.#store?.setForegroundBusy(leaseId, false, cooldownMs);
     this.#artifacts.clear();
     this.#statusBySignature.clear();

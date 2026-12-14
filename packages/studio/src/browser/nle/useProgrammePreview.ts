@@ -153,7 +153,7 @@ export function useProgrammePreview(
       lastPlayheadLeaseAt.current = now;
       updatePreviewLease(scrubbingNow
         ? { busy: true, playheadFrame }
-        : { busy: false, playheadFrame, cooldownMs: 1_200 });
+        : { busy: false, playheadFrame });
       return;
     }
     if (playheadLeaseTimer.current !== undefined) return;
@@ -164,7 +164,7 @@ export function useProgrammePreview(
       lastPlayheadLeaseAt.current = performance.now();
       updatePreviewLease(latestState.scrubbing
         ? { busy: true, playheadFrame: latestState.target }
-        : { busy: false, playheadFrame: latestState.target, cooldownMs: 1_200 });
+        : { busy: false, playheadFrame: latestState.target });
     }, 500 - elapsed);
   }, []);
 
@@ -391,14 +391,18 @@ export function useProgrammePreview(
     }
     if (isPlaying || scrubbing || deviceUnavailable) {
       lastPlayheadLeaseAt.current = performance.now();
-      updatePreviewLease({ busy: true, playheadFrame: current.current.target });
+      updatePreviewLease({
+        busy: true,
+        playheadFrame: current.current.target,
+        ...(isPlaying ? { releaseAuxiliary: true } : {}),
+      });
       return () => {
         lastPlayheadLeaseAt.current = performance.now();
-        updatePreviewLease({ busy: false, playheadFrame: current.current.target, cooldownMs: 1_200 });
+        updatePreviewLease({ busy: false, playheadFrame: current.current.target });
       };
     }
     lastPlayheadLeaseAt.current = performance.now();
-    updatePreviewLease({ busy: false, playheadFrame: current.current.target, cooldownMs: 1_200 });
+    updatePreviewLease({ busy: false, playheadFrame: current.current.target });
   }, [programme?.generation, isPlaying, scrubbing, deviceUnavailable]);
 
   useEffect(() => {
@@ -499,7 +503,7 @@ export function useProgrammePreview(
         const now = performance.now();
         if (now - lastPlayheadLeaseAt.current >= 1_000) {
           lastPlayheadLeaseAt.current = now;
-          updatePreviewLease({ busy: true, playheadFrame: frame });
+          updatePreviewLease({ busy: true, playheadFrame: frame, releaseAuxiliary: true });
         }
         if (mode === "realtime") {
           callbacks.current.onFrame(frame);

@@ -435,7 +435,7 @@ export class NleStudioProductSession {
     this.#unsubscribeSurface = this.#surface.subscribe((change) => {
       if (change.kind !== "savepoint") {
         this.#updateEditingContext(this.#projectLease.service.snapshot().project);
-        this.programme?.segments.setForegroundBusy(this.#foregroundLeaseId, false, undefined, 1_200);
+        this.programme?.segments.setForegroundBusy(this.#foregroundLeaseId, false);
       }
       const invalidated: NleStudioInvalidation[] = change.kind === "savepoint" ? []
         : ["project", "timeline", "canvas", "inspector", "preview", "delivery"];
@@ -1628,7 +1628,7 @@ export class NleStudioProductSession {
 
   draft(request: NleDraftRequest): NleStudioDraftResponse {
     this.#assertOpen();
-    this.programme?.segments.setForegroundBusy(this.#foregroundLeaseId, request.kind === "begin" || request.kind === "replace", undefined, 1_200);
+    this.programme?.segments.setForegroundBusy(this.#foregroundLeaseId, request.kind === "begin" || request.kind === "replace");
     let draft: NleStudioDraftResponse["draft"];
     let receipt: NleStudioOperationReceipt | undefined;
     let notify = false;
@@ -3626,6 +3626,7 @@ export class NleStudioProductSession {
     readonly busy?: boolean;
     readonly playheadFrame?: number;
     readonly cooldownMs?: number;
+    readonly releaseAuxiliary?: boolean;
     readonly slowFrame?: number;
     readonly durationMs?: number;
     readonly prerender?: boolean;
@@ -3648,6 +3649,7 @@ export class NleStudioProductSession {
         input.busy === true,
         input.playheadFrame,
         input.cooldownMs,
+        input.releaseAuxiliary === true ? { releaseAuxiliary: true } : undefined,
       );
     }
     if (typeof input.slowFrame === "number" && Number.isFinite(input.slowFrame)

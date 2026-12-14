@@ -321,7 +321,12 @@ export interface HtmlRenderSegmentStore {
   cancelScope(scope: string): void;
   clearScope(scope: string): Promise<void>;
   /** Update a session's foreground busy lease so background caching yields to live playback/scrubbing/edits. */
-  setForegroundBusy(leaseId: string, busy: boolean, cooldownMs?: number): void;
+  setForegroundBusy(
+    leaseId: string,
+    busy: boolean,
+    cooldownMs?: number,
+    options?: { readonly releaseAuxiliary?: boolean },
+  ): void;
   releaseForegroundLease(leaseId: string): void;
   subscribe(listener: (event: HtmlRenderSegmentEvent) => void): () => void;
 }

@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import type { ApplicationForegroundLeasePayload } from "../src/browser/api.js";
 import {
   createForegroundActivityController,
-  FOREGROUND_INTERACTION_COOLDOWN_MS,
 } from "../src/browser/useForegroundActivityLease.js";
 
 describe("createForegroundActivityController", () => {
@@ -32,12 +31,12 @@ describe("createForegroundActivityController", () => {
     ctrl.onPointerEnd(1);
     assert.equal(events.length, 1);
 
-    // Releasing the final pointer transitions to cooldown so prerender resumes once idle.
+    // Releasing the final pointer transitions to host default cooldown (omitting cooldownMs) so HardwareGate is the single owner.
     clock += 500;
     ctrl.onPointerEnd(2);
     assert.deepEqual(events, [
       { leaseId: "studio-ui:tab1", busy: true },
-      { leaseId: "studio-ui:tab1", busy: false, cooldownMs: FOREGROUND_INTERACTION_COOLDOWN_MS },
+      { leaseId: "studio-ui:tab1", busy: false },
     ]);
   });
 
@@ -62,7 +61,7 @@ describe("createForegroundActivityController", () => {
     clock += 299;
     ctrl.onDiscreteActivity();
     assert.deepEqual(events, [
-      { leaseId: "studio-ui:tab2", busy: false, cooldownMs: FOREGROUND_INTERACTION_COOLDOWN_MS },
+      { leaseId: "studio-ui:tab2", busy: false },
     ]);
 
     // After 400ms, next wheel/key event extends cooldown.

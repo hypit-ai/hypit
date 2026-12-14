@@ -441,6 +441,7 @@ export function updatePreviewLease(payload: {
   readonly busy?: boolean;
   readonly playheadFrame?: number;
   readonly cooldownMs?: number;
+  readonly releaseAuxiliary?: boolean;
   readonly slowFrame?: number;
   readonly durationMs?: number;
   readonly prerender?: boolean;

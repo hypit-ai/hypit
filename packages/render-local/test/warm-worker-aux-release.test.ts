@@ -3,36 +3,26 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import type { HtmlProgram } from "@hypit/picture-program";
+import { compileHtmlPictureProgram, type HtmlProgram } from "@hypit/picture-program";
 import { HardwareGate } from "../src/hardware-gate.js";
 import { LocalRenderSegmentStore } from "../src/segment-store.js";
 import type { HtmlCaptureBackend, HtmlFrameCaptureWorker } from "../src/types.js";
 import { LocalWarmRenderWorker } from "../src/warm-worker.js";
 
 function makeMinimalProgram(): HtmlProgram {
-  return {
+  return compileHtmlPictureProgram({
+    id: "test-program",
     frameRate: { numerator: 24, denominator: 1 },
     frameCount: 24,
     canvas: { width: 320, height: 180, background: "#000000" },
-    artifacts: [],
-    videoSources: [],
-    document: {
-      root: "root",
-      outputFrameCount: 24,
-      outputFrames: null,
-      nodes: {
-        root: { html: "<div></div>", children: [] },
-      },
-      spans: {},
-      styles: {},
-      transforms: {},
-      compositor: {
-        nodes: {},
-        frames: [],
-      },
-      entries: [],
+    root: {
+      id: "root",
+      kind: "box",
+      spans: [{ startFrame: 0, endFrameExclusive: 24 }],
+      style: [],
+      children: [],
     },
-  } as unknown as HtmlProgram;
+  });
 }
 
 function makeMockBackend() {
@@ -94,15 +84,22 @@ describe("LocalWarmRenderWorker auxiliary slot early release on foreground busy"
       assert.deepEqual([...openIds].sort((a, b) => a - b), [1, 2, 3]);
       assert.deepEqual(closedIds, []);
 
-      // Active foreground playback (`busy: true`) immediately releases auxiliary slots 1 & 2,
-      // while keeping primary slot 0 warm.
-      store.setForegroundBusy("preview-1", true);
+      // Ordinary UI busy (without releaseAuxiliary) pauses prerender while keeping warm aux slots alive.
+      store.setForegroundBusy("ui-1", true);
+      await flushMicrotasks();
+      assert.deepEqual([...openIds].sort((a, b) => a - b), [1, 2, 3]);
+      assert.deepEqual(closedIds, []);
+      store.releaseForegroundLease("ui-1");
+
+      // Active foreground playback (`busy: true` + `releaseAuxiliary: true`) immediately releases
+      // auxiliary slots 1 & 2 while keeping primary slot 0 warm.
+      store.setForegroundBusy("preview-1", true, undefined, { releaseAuxiliary: true });
       await flushMicrotasks();
       assert.deepEqual([...openIds], [1]);
       assert.deepEqual([...closedIds].sort((a, b) => a - b), [2, 3]);
 
       // Repeated playback heartbeats are idempotent no-ops.
-      store.setForegroundBusy("preview-1", true);
+      store.setForegroundBusy("preview-1", true, undefined, { releaseAuxiliary: true });
       await flushMicrotasks();
       assert.deepEqual([...openIds], [1]);
       assert.deepEqual([...closedIds].sort((a, b) => a - b), [2, 3]);
@@ -129,7 +126,7 @@ describe("LocalWarmRenderWorker auxiliary slot early release on foreground busy"
       assert.deepEqual([...openIds].sort((a, b) => a - b), [1, 2]);
 
       const endExport = store.beginExport();
-      store.setForegroundBusy("preview-1", true);
+      store.setForegroundBusy("preview-1", true, undefined, { releaseAuxiliary: true });
       await flushMicrotasks();
       assert.deepEqual([...openIds].sort((a, b) => a - b), [1, 2]);
       assert.deepEqual(closedIds, []);
@@ -252,6 +249,97 @@ describe("LocalWarmRenderWorker auxiliary slot early release on foreground busy"
       assert.equal(workerClosed, 0, "post-startup abort must not close reusable warm worker");
     } finally {
       await warmWorker.close();
+    }
+  });
+
+  it("uses two-stage idle ramp: starts slot 0 alone first, and expands auxiliary slots only after sustained idle", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "hypit-two-stage-ramp-"));
+    const observedSlots = new Set<number>();
+    let releaseFirstChunk!: () => void;
+    const blockFirstChunk = new Promise<void>(resolve => { releaseFirstChunk = resolve; });
+    const startedJobs: string[] = [];
+
+    const backend: HtmlCaptureBackend = {
+      id: "mock-two-stage-ramp",
+      mode: "frame-buffer",
+      async createWorker() {
+        const slotNum = observedSlots.size;
+        observedSlots.add(slotNum);
+        return {
+          gpuInfo: { vendor: "Mock", renderer: "Mock Hardware GPU", hardwareAccelerated: true },
+          async update() {},
+          async capture() { return new Uint8Array(0); },
+          async exportWebCodecs(_req, signal) {
+            await Promise.race([
+              blockFirstChunk,
+              new Promise<void>((_res, rej) => {
+                if (signal?.aborted) rej(signal.reason ?? new DOMException("Aborted", "AbortError"));
+                else signal?.addEventListener("abort", () => rej(signal.reason ?? new DOMException("Aborted", "AbortError")), { once: true });
+              }),
+            ]);
+            throw new DOMException("Test stop", "AbortError");
+          },
+          async close() {},
+        };
+      },
+    };
+    const gate = new HardwareGate();
+    const warmWorker = new LocalWarmRenderWorker({ backend });
+    const store = new LocalRenderSegmentStore({
+      directory: dir,
+      gate,
+      warmWorker,
+      parallelExpandDelayMs: 220,
+    });
+    const program = makeMinimalProgram();
+
+    try {
+      // Pre-warm slot 0 so gpuInfo is already observed (parallelBudget > 1).
+      await warmWorker.runOnSlot(0, program, new AbortController().signal, async () => {});
+      assert.ok(warmWorker.parallelBudget() >= 2, "test host should support >= 2 parallel slots");
+      assert.equal(observedSlots.size, 1);
+
+      const enqueueJob = (sig: string, order: number) => {
+        void store.enqueue({
+          scope: "test",
+          signature: sig,
+          kind: "video",
+          priority: "playhead",
+          order,
+          width: 320,
+          height: 180,
+          frameCount: 24,
+          frameRate: { numerator: 24, denominator: 1 },
+          quality: "standard",
+          compileProgram: async () => {
+            startedJobs.push(sig);
+            return program;
+          },
+        }).catch(() => undefined);
+      };
+
+      // Enqueue 3 segments while idle: only slot 0 should start initially.
+      enqueueJob("seg-1", 0);
+      enqueueJob("seg-2", 1);
+      enqueueJob("seg-3", 2);
+      await new Promise(resolve => setTimeout(resolve, 90));
+      assert.equal(observedSlots.size, 1, "only warm slot 0 may run before parallelExpandDelayMs elapses");
+      assert.deepEqual(startedJobs, ["seg-1"]);
+
+      // Brief foreground interruption resets the sustained-idle timer so auxiliary slots still don't launch.
+      gate.setForegroundBusy("ui-1", false, 40);
+      await new Promise(resolve => setTimeout(resolve, 120));
+      assert.equal(observedSlots.size, 1, "interruption must reset sustained-idle expansion timer");
+
+      // After uninterrupted sustained idle (> 220ms), auxiliary slots fan out cleanly.
+      await new Promise(resolve => setTimeout(resolve, 260));
+      assert.ok(observedSlots.size >= 2, "auxiliary slots must expand after sustained idle");
+    } finally {
+      releaseFirstChunk();
+      await store.close();
+      await warmWorker.close();
+      gate.close();
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
     }
   });
 });

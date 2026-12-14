@@ -6,7 +6,7 @@ type ForegroundLease = {
   cooldownUntil: number;
 };
 
-const DEFAULT_FOREGROUND_COOLDOWN_MS = 1_200;
+export const DEFAULT_FOREGROUND_COOLDOWN_MS = 2_000;
 
 /**
  * ApplicationHost-scoped single gate for scarce, non-OS-preemptible local GPU & video encoder resources.
@@ -72,14 +72,18 @@ export class HardwareGate {
   setForegroundBusy(leaseId: string, busy: boolean, cooldownMs?: number): void {
     if (this.#closed) return;
     const now = Date.now();
+    const resolvedCooldownMs = cooldownMs === undefined
+      ? DEFAULT_FOREGROUND_COOLDOWN_MS
+      : Math.max(0, cooldownMs);
     const cooldown = busy
-      ? now + Math.max(DEFAULT_FOREGROUND_COOLDOWN_MS, cooldownMs ?? DEFAULT_FOREGROUND_COOLDOWN_MS)
-      : (cooldownMs !== undefined && cooldownMs > 0 ? now + cooldownMs : 0);
+      ? now + Math.max(DEFAULT_FOREGROUND_COOLDOWN_MS, resolvedCooldownMs)
+      : (resolvedCooldownMs > 0 ? now + resolvedCooldownMs : 0);
     const existing = this.#foregroundLeases.get(leaseId);
     if (existing !== undefined) {
       existing.busy = busy;
-      existing.cooldownUntil = Math.max(existing.cooldownUntil, cooldown);
-      if (!busy && cooldownMs !== undefined) existing.cooldownUntil = now + Math.max(0, cooldownMs);
+      existing.cooldownUntil = busy
+        ? Math.max(existing.cooldownUntil, cooldown)
+        : cooldown;
     } else {
       this.#foregroundLeases.set(leaseId, { busy, cooldownUntil: cooldown });
     }

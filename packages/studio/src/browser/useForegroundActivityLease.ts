@@ -5,7 +5,6 @@ import {
   type ApplicationForegroundLeasePayload,
 } from "./api.js";
 
-export const FOREGROUND_INTERACTION_COOLDOWN_MS = 1_200;
 export const FOREGROUND_PULSE_THROTTLE_MS = 400;
 
 export type ForegroundActivityController = {
@@ -32,7 +31,7 @@ export function createForegroundActivityController(input: {
   readonly throttleMs?: number;
 }): ForegroundActivityController {
   const now = input.now ?? (() => performance.now());
-  const cooldownMs = input.cooldownMs ?? FOREGROUND_INTERACTION_COOLDOWN_MS;
+  const cooldownMs = input.cooldownMs;
   const throttleMs = input.throttleMs ?? FOREGROUND_PULSE_THROTTLE_MS;
   const activePointers = new Set<number>();
   let heldLease = false;
@@ -122,6 +121,7 @@ export function useForegroundActivityLease(): void {
     window.addEventListener("wheel", onDiscrete, { capture: true, passive: true });
     window.addEventListener("keydown", onDiscrete, { capture: true, passive: true });
     window.addEventListener("input", onDiscrete, { capture: true, passive: true });
+    window.addEventListener("compositionupdate", onDiscrete, { capture: true, passive: true });
     window.addEventListener("blur", onBlur);
     window.addEventListener("pagehide", onPageHide);
     document.addEventListener("visibilitychange", onVisibilityChange);
@@ -133,6 +133,7 @@ export function useForegroundActivityLease(): void {
       window.removeEventListener("wheel", onDiscrete, { capture: true });
       window.removeEventListener("keydown", onDiscrete, { capture: true });
       window.removeEventListener("input", onDiscrete, { capture: true });
+      window.removeEventListener("compositionupdate", onDiscrete, { capture: true });
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onVisibilityChange);
