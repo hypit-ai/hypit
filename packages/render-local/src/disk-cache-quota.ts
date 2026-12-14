@@ -1,12 +1,20 @@
 import { readdir, readFile, rm, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
-export type DiskCacheKind = "render-segments" | "picture-previews" | "media-proxies" | "render-remux";
+export type DiskCacheKind =
+  | "render-segments"
+  | "picture-previews"
+  | "media-proxies"
+  | "render-remux"
+  | "source-previews";
 
 export const DEFAULT_RENDER_SEGMENTS_MAX_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
 export const DEFAULT_PICTURE_PREVIEWS_MAX_BYTES = 512 * 1024 * 1024; // 512 MiB
 export const DEFAULT_MEDIA_PROXIES_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 export const DEFAULT_RENDER_REMUX_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+export const DEFAULT_SOURCE_PREVIEWS_MAX_BYTES = 512 * 1024 * 1024; // 512 MiB
+
+const SOURCE_PREVIEW_KEY_PATTERN = /^[0-9a-f]{64}$/u;
 
 const DEFAULT_SWEEP_DEBOUNCE_MS = 1_500;
 const MIN_QUOTA_BYTES = 64 * 1024 * 1024;
@@ -29,6 +37,7 @@ export type LocalDiskCacheQuotaOptions = {
   readonly picturePreviews?: { readonly directory: string; readonly maxBytes?: number };
   readonly mediaProxies?: { readonly directory: string; readonly maxBytes?: number };
   readonly renderRemux?: { readonly directory: string; readonly maxBytes?: number };
+  readonly sourcePreviews?: { readonly directory: string; readonly maxBytes?: number };
   readonly sweepDebounceMs?: number;
   /** Override minimum byte clamp (for deterministic small-budget tests). */
   readonly allowSmallQuotaForTest?: boolean;
@@ -108,10 +117,43 @@ async function scanRecursiveFiles(
   return entries;
 }
 
+async function scanSourcePreviewEntries(root: string): Promise<EvictableEntry[]> {
+  const entries: EvictableEntry[] = [];
+  const collectHashDir = async (dirPath: string): Promise<void> => {
+    const info = await stat(dirPath).catch(() => undefined);
+    if (info === undefined || !info.isDirectory()) return;
+    const files = await readdir(dirPath).catch(() => []);
+    const infos = await Promise.all(files.map(file => stat(join(dirPath, file)).catch(() => undefined)));
+    const size = infos.reduce((total, file) => total + (file?.size ?? 0), 0);
+    const maxFileMtime = infos.reduce((latest, file) => Math.max(latest, file?.mtimeMs ?? 0), 0);
+    entries.push({
+      paths: [dirPath],
+      bytes: size + 1024,
+      lastUsedMs: Math.max(info.mtimeMs, maxFileMtime),
+    });
+  };
+
+  const topItems = await readdir(root, { withFileTypes: true }).catch(() => []);
+  for (const item of topItems) {
+    if (!item.isDirectory() || item.name.startsWith(".")) continue;
+    const itemPath = join(root, item.name);
+    if (SOURCE_PREVIEW_KEY_PATTERN.test(item.name)) {
+      await collectHashDir(itemPath);
+      continue;
+    }
+    const nested = await readdir(itemPath, { withFileTypes: true }).catch(() => []);
+    for (const child of nested) {
+      if (!child.isDirectory() || !SOURCE_PREVIEW_KEY_PATTERN.test(child.name)) continue;
+      await collectHashDir(join(itemPath, child.name));
+    }
+  }
+  return entries;
+}
+
 /**
  * Host-scoped single-owner disk cache quota manager governing all derived local caches
- * (`render-segments`, `picture-previews`, `media-proxies`, `render-remux`) across every project—
- * including projects that are not currently open.
+ * (`render-segments`, `picture-previews`, `media-proxies`, `render-remux`, `source-previews`)
+ * across every project—including projects that are not currently open.
  */
 export class LocalDiskCacheQuotaManager {
   readonly #specs = new Map<DiskCacheKind, CacheRootSpec>();
@@ -155,6 +197,14 @@ export class LocalDiskCacheQuotaManager {
         targetRatio: 0.8,
       });
     }
+    if (options.sourcePreviews !== undefined) {
+      this.#specs.set("source-previews", {
+        kind: "source-previews",
+        directory: options.sourcePreviews.directory,
+        maxBytes: clampBudget(options.sourcePreviews.maxBytes ?? DEFAULT_SOURCE_PREVIEWS_MAX_BYTES, allowSmall),
+        targetRatio: 0.8,
+      });
+    }
   }
 
   /** Schedule a coalesced LRU quota sweep for the specified cache class. */
@@ -193,9 +243,11 @@ export class LocalDiskCacheQuotaManager {
       try {
         const entries = kind === "render-segments"
           ? await scanSegmentEntries(spec.directory)
-          : kind === "picture-previews"
-            ? await scanRecursiveFiles(spec.directory, name => name.endsWith(".png") && !name.includes(".tmp-"))
-            : await scanRecursiveFiles(spec.directory, name => !name.includes(".tmp-"));
+          : kind === "source-previews"
+            ? await scanSourcePreviewEntries(spec.directory)
+            : kind === "picture-previews"
+              ? await scanRecursiveFiles(spec.directory, name => name.endsWith(".png") && !name.includes(".tmp-"))
+              : await scanRecursiveFiles(spec.directory, name => !name.includes(".tmp-"));
 
         let total = 0;
         for (const entry of entries) total += entry.bytes;
@@ -206,7 +258,7 @@ export class LocalDiskCacheQuotaManager {
         for (const entry of entries) {
           if (total <= target) break;
           for (const filePath of entry.paths) {
-            await rm(filePath, { force: true }).catch(() => undefined);
+            await rm(filePath, { recursive: true, force: true }).catch(() => undefined);
           }
           total -= entry.bytes;
         }

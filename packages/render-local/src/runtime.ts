@@ -31,6 +31,8 @@ export type LocalRenderRuntimeOptions = LocalHtmlVideoTools & {
   readonly mediaProxyCacheRoot?: string;
   /** ApplicationHost-owned cache directory for rendered component/composition timeline thumbnails (e.g. `<cacheRoot>/picture-previews`). */
   readonly picturePreviewCacheRoot?: string;
+  /** ApplicationHost-owned cache directory for derived source media previews (waveforms, filmstrips, posters; e.g. `<cacheRoot>/source-previews`). */
+  readonly sourcePreviewCacheRoot?: string;
 };
 
 /**
@@ -46,6 +48,7 @@ export class LocalRenderRuntime {
   readonly segmentStore: HtmlRenderSegmentStore | undefined;
   readonly mediaProxyCacheRoot: string | undefined;
   readonly picturePreviewCacheRoot: string | undefined;
+  readonly sourcePreviewCacheRoot: string | undefined;
   readonly remuxCacheRoot: string | undefined;
   readonly mediaProxyExecutor: {
     generate(generation: Parameters<typeof generateLocalMediaProxy>[0]): ReturnType<typeof generateLocalMediaProxy>;
@@ -70,6 +73,8 @@ export class LocalRenderRuntime {
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "media-proxies"));
     this.picturePreviewCacheRoot = tools.picturePreviewCacheRoot?.trim()
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "picture-previews"));
+    this.sourcePreviewCacheRoot = tools.sourcePreviewCacheRoot?.trim()
+      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "source-previews"));
     this.diskCacheQuota = new LocalDiskCacheQuotaManager({
       ...(segmentCacheRoot === undefined ? {} : {
         renderSegments: {
@@ -85,6 +90,9 @@ export class LocalRenderRuntime {
       }),
       ...(remuxCacheRoot === undefined ? {} : {
         renderRemux: { directory: remuxCacheRoot },
+      }),
+      ...(this.sourcePreviewCacheRoot === undefined ? {} : {
+        sourcePreviews: { directory: this.sourcePreviewCacheRoot },
       }),
     });
     // Schedule one gentle background startup sweep so stale caches from closed projects are reclaimed automatically.
@@ -227,7 +235,9 @@ export class LocalRenderRuntime {
   }
 
   openMediaViewExecutor(directory: string) {
-    const source = new LocalMediaSourcePreviews(directory, this.tools);
+    const source = new LocalMediaSourcePreviews(directory, this.tools, {
+      onWrite: () => this.diskCacheQuota.notifyWrite("source-previews"),
+    });
     return {
       render: (
         media: Parameters<typeof renderLocalMediaView>[0]["media"],
@@ -259,6 +269,10 @@ export class LocalRenderRuntime {
     return this.picturePreviewCacheRoot === undefined ? undefined : join(this.picturePreviewCacheRoot, projectId);
   }
 
+  sourcePreviewDirectory(projectId: string): string | undefined {
+    return this.sourcePreviewCacheRoot === undefined ? undefined : join(this.sourcePreviewCacheRoot, projectId);
+  }
+
   notifyPicturePreviewWrite(): void {
     this.diskCacheQuota.notifyWrite("picture-previews");
   }
@@ -272,6 +286,9 @@ export class LocalRenderRuntime {
       this.picturePreviewCacheRoot === undefined
         ? Promise.resolve()
         : rm(join(this.picturePreviewCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
+      this.sourcePreviewCacheRoot === undefined
+        ? Promise.resolve()
+        : rm(join(this.sourcePreviewCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
     ]);
   }
 
