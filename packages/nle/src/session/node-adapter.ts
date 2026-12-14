@@ -1530,17 +1530,18 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         sendJson(response, 200, studio.observeSegments());
         return true;
       }
-      if (request.method === "POST" && pathname === "/api/preview/lease") {
-        const body = record(await jsonBody(request), "Preview lease update");
-        await studio.updatePreviewLease({
-          ...(typeof body.busy === "boolean" ? { busy: body.busy } : {}),
+      if (request.method === "POST" && pathname === "/api/preview/playhead") {
+        const body = record(await jsonBody(request), "Preview playhead report");
+        studio.reportPreviewPlayhead({
           ...(typeof body.playheadFrame === "number" ? { playheadFrame: body.playheadFrame } : {}),
-          ...(typeof body.cooldownMs === "number" ? { cooldownMs: body.cooldownMs } : {}),
-          ...(typeof body.releaseAuxiliary === "boolean" ? { releaseAuxiliary: body.releaseAuxiliary } : {}),
           ...(typeof body.slowFrame === "number" ? { slowFrame: body.slowFrame } : {}),
           ...(typeof body.durationMs === "number" ? { durationMs: body.durationMs } : {}),
-          ...(body.action === "clear" ? { action: body.action } : {}),
         });
+        response.writeHead(204, { "cache-control": "no-store" }).end();
+        return true;
+      }
+      if (request.method === "POST" && pathname === "/api/preview/cache/clear") {
+        await studio.clearPreviewCache();
         response.writeHead(204, { "cache-control": "no-store" }).end();
         return true;
       }

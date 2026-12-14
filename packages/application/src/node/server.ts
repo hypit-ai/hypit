@@ -564,7 +564,8 @@ export class NodeApplicationServer {
         const cooldownMs = typeof body.cooldownMs === "number" && Number.isFinite(body.cooldownMs)
           ? Math.max(0, Math.min(30_000, Math.floor(body.cooldownMs)))
           : undefined;
-        this.application.runtime?.setForegroundBusy?.(leaseId, busy, cooldownMs);
+        const options = body.releaseAuxiliary === true ? { releaseAuxiliary: true } : undefined;
+        this.application.runtime?.setForegroundBusy?.(leaseId, busy, cooldownMs, options);
       }
       sendJson(response, 200, { ok: true });
       return true;

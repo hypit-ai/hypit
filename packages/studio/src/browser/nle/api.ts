@@ -426,19 +426,22 @@ export async function setPreviewTier(tier: NleStudioPreviewTier): Promise<NleStu
   return result.value;
 }
 
-export function updatePreviewLease(payload: {
-  readonly busy?: boolean;
+export function reportPreviewPlayhead(payload: {
   readonly playheadFrame?: number;
-  readonly cooldownMs?: number;
-  readonly releaseAuxiliary?: boolean;
   readonly slowFrame?: number;
   readonly durationMs?: number;
-  readonly action?: "clear";
 }): void {
-  void fetch(resolveStudioUrl("api/preview/lease"), {
+  void fetch(resolveStudioUrl("api/preview/playhead"), {
     method: "POST",
     headers: studioHeaders({ "content-type": "application/json" }),
     body: JSON.stringify(payload),
+  }).catch(() => undefined);
+}
+
+export function clearPreviewCache(): void {
+  void fetch(resolveStudioUrl("api/preview/cache/clear"), {
+    method: "POST",
+    headers: studioHeaders(),
   }).catch(() => undefined);
 }
 

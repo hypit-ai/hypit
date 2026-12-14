@@ -123,10 +123,20 @@ export class LocalRenderRuntime {
     return this.#warmWorker.stats();
   }
 
-  setForegroundBusy(leaseId: string, busy: boolean, cooldownMs?: number): void {
-    // Ordinary UI interactions preempt background rendering without destroying warm auxiliary slots;
-    // sustained foreground video playback releases auxiliary slots explicitly via NLE preview leases.
+  setForegroundBusy(
+    leaseId: string,
+    busy: boolean,
+    cooldownMs?: number,
+    options?: { readonly releaseAuxiliary?: boolean },
+  ): void {
+    if (this.#segmentStoreImpl !== undefined) {
+      this.#segmentStoreImpl.setForegroundBusy(leaseId, busy, cooldownMs, options);
+      return;
+    }
     this.gate.setForegroundBusy(leaseId, busy, cooldownMs);
+    if (busy && options?.releaseAuxiliary === true && !this.gate.isExporting()) {
+      this.#warmWorker.releaseAuxiliarySlots();
+    }
   }
 
   releaseForegroundLease(leaseId: string): void {
