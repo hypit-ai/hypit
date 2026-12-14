@@ -8,8 +8,16 @@ export type CachedCanvasBitmap = {
   readonly source: CanvasImageSource;
   readonly width: number;
   readonly height: number;
+  /** Pre-filtered <=128px mipmap for crisp, cache-friendly rendering at overview/mid zoom. */
+  readonly mip?: {
+    readonly source: CanvasImageSource;
+    readonly width: number;
+    readonly height: number;
+  } | undefined;
   readonly close?: () => void;
 };
+
+const MIP_MAX_DIM = 128;
 
 type CacheEntry =
   | { readonly state: "loading"; readonly priority: number }
@@ -138,11 +146,31 @@ export class CanvasImageCache {
       try {
         const imageBitmap = await createImageBitmap(blob);
         if (imageBitmap.width > 0 && imageBitmap.height > 0) {
+          let mipBitmap: ImageBitmap | undefined;
+          const maxSide = Math.max(imageBitmap.width, imageBitmap.height);
+          if (maxSide > MIP_MAX_DIM * 1.5) {
+            const scale = MIP_MAX_DIM / maxSide;
+            const mipW = Math.max(1, Math.round(imageBitmap.width * scale));
+            const mipH = Math.max(1, Math.round(imageBitmap.height * scale));
+            try {
+              mipBitmap = await createImageBitmap(imageBitmap, {
+                resizeWidth: mipW,
+                resizeHeight: mipH,
+                resizeQuality: "high",
+              });
+            } catch {
+              mipBitmap = undefined;
+            }
+          }
           return {
             source: imageBitmap,
             width: imageBitmap.width,
             height: imageBitmap.height,
-            close: () => imageBitmap.close(),
+            ...(mipBitmap ? { mip: { source: mipBitmap, width: mipBitmap.width, height: mipBitmap.height } } : {}),
+            close: () => {
+              mipBitmap?.close();
+              imageBitmap.close();
+            },
           };
         }
         imageBitmap.close();

@@ -295,6 +295,7 @@ export class CanvasRenderer {
   #offscreenCard: HTMLCanvasElement | null = null;
   #dotTile: HTMLCanvasElement | null = null;
   #dotTileKey = "";
+  #frameCheckerPattern: CanvasPattern | null = null;
   readonly #logoMarkSvg: string;
 
   constructor(logoMarkSvg = "") {
@@ -303,6 +304,7 @@ export class CanvasRenderer {
 
   draw(ctx: CanvasRenderingContext2D, canvasEl: HTMLCanvasElement, frame: CanvasRenderFrame): boolean {
     const { viewWidth, viewHeight, dpr, theme } = frame;
+    this.#frameCheckerPattern = null;
     let needsNextFrame = false;
 
     ctx.save();
@@ -375,12 +377,16 @@ export class CanvasRenderer {
 
     const pattern = ctx.createPattern(this.#dotTile, "repeat");
     if (pattern) {
-      const ox = mod(viewport.x - q, majorScreen);
-      const oy = mod(viewport.y - q, majorScreen);
-      const invScale = majorScreen / tileW;
-      pattern.setTransform(new DOMMatrix([invScale, 0, 0, invScale, ox, oy]));
+      // Draw dot tile at exact 1:1 physical pixels (identity pattern transform, zero fractional resampling!)
+      const oxPhys = Math.round(mod(viewport.x - q, majorScreen) * frame.dpr);
+      const oyPhys = Math.round(mod(viewport.y - q, majorScreen) * frame.dpr);
+      const physW = Math.ceil(viewWidth * frame.dpr);
+      const physH = Math.ceil(viewHeight * frame.dpr);
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, oxPhys, oyPhys);
       ctx.fillStyle = pattern;
-      ctx.fillRect(0, 0, viewWidth, viewHeight);
+      ctx.fillRect(-oxPhys, -oyPhys, physW, physH);
+      ctx.restore();
     }
 
     // Arrival Hypit-symbol ripple (migrated cleanly from ArrivalLayer.tsx)
@@ -459,7 +465,10 @@ export class CanvasRenderer {
     // Match delicate hairline visual weight at far overview zoom while preserving full 1.6px/1.85px at 100%
     const widthScale = Math.min(1, 0.52 + viewport.zoom * 0.65);
 
-    // First draw idle/dimmed/ghost edges in batched screen-space paths for minimal state switches
+    // Bucket inactive edges by alpha tier and stroke each tier in ONE batched Skia path call
+    const idleEdges: CanvasSceneEdge[] = [];
+    const dimmedEdges: CanvasSceneEdge[] = [];
+    const ghostEdges: CanvasSceneEdge[] = [];
     for (const edge of scene.edges) {
       const sBounds = worldRectToScreen(viewport, edge.bounds);
       if (
@@ -475,19 +484,35 @@ export class CanvasRenderer {
         activeEdges.push(edge);
         continue;
       }
-      const p0 = worldToScreen(viewport, edge.sourceX, edge.sourceY);
-      const p1 = worldToScreen(viewport, edge.cp1x, edge.cp1y);
-      const p2 = worldToScreen(viewport, edge.cp2x, edge.cp2y);
-      const p3 = worldToScreen(viewport, edge.targetX, edge.targetY);
+      if (edge.traceGhost) ghostEdges.push(edge);
+      else if (edge.dimmed) dimmedEdges.push(edge);
+      else idleEdges.push(edge);
+    }
 
+    // Stroke each idle edge independently with butt caps (avoids Skia O(N^2) combined-path stroke-op overhead!)
+    const strokeBatch = (batch: readonly CanvasSceneEdge[], alpha: number) => {
+      if (batch.length === 0) return;
       ctx.strokeStyle = theme.text;
       ctx.lineWidth = 1.6 * widthScale;
-      ctx.globalAlpha = edge.traceGhost ? 0.18 * 0.28 : edge.dimmed ? 0.12 : 0.24;
-      ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
-      ctx.stroke();
-    }
+      ctx.lineCap = "butt";
+      ctx.lineJoin = "miter";
+      ctx.globalAlpha = alpha;
+      for (const edge of batch) {
+        const p0 = worldToScreen(viewport, edge.sourceX, edge.sourceY);
+        const p1 = worldToScreen(viewport, edge.cp1x, edge.cp1y);
+        const p2 = worldToScreen(viewport, edge.cp2x, edge.cp2y);
+        const p3 = worldToScreen(viewport, edge.targetX, edge.targetY);
+        ctx.beginPath();
+        ctx.moveTo(p0.x, p0.y);
+        ctx.bezierCurveTo(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y);
+        ctx.stroke();
+      }
+    };
+    strokeBatch(ghostEdges, 0.18 * 0.28);
+    strokeBatch(dimmedEdges, 0.12);
+    strokeBatch(idleEdges, 0.24);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
 
     // Then draw hovered / active / selected edges on top with 7-layer transmission pulse
     for (const edge of activeEdges) {
@@ -762,39 +787,60 @@ export class CanvasRenderer {
     const { viewport, theme, images, labels, activeMediaNodeIds, now } = frame;
     const zoom = viewport.zoom;
     const radius = 8 * zoom;
-
-    // Card background fill + clipped content
-    ctx.save();
-    roundedRectPath(ctx, sRect.x, sRect.y, sRect.width, sRect.height, radius);
-    ctx.fillStyle = theme.cardBg;
-    ctx.fill();
-    ctx.clip();
-
-    // If an active DOM media player (<CardVideo>/<CardAudio>) is mounted over this card,
-    // leave the card interior clean so the DOM overlay handles live playback/scrubbing.
+    const useRoundedClip = radius >= 1.25;
     const hasDomMediaOverlay = activeMediaNodeIds.has(card.id);
+    const readyBitmap = !hasDomMediaOverlay && card.visualState === "media" && card.preview && !card.isAudio
+      ? images.request(card.preview.posterUrl, 0)
+      : undefined;
+    const skipCardBgFill = !useRoundedClip && readyBitmap !== undefined && readyBitmap !== "loading" && readyBitmap !== "error";
+
+    // Card background fill + clipped content (skip expensive analytic roundRect clip when radius < 1.25px)
+    ctx.save();
+    if (useRoundedClip) {
+      roundedRectPath(ctx, sRect.x, sRect.y, sRect.width, sRect.height, radius);
+      ctx.fillStyle = theme.cardBg;
+      ctx.fill();
+      ctx.clip();
+    } else if (!skipCardBgFill) {
+      ctx.fillStyle = theme.cardBg;
+      ctx.fillRect(sRect.x, sRect.y, sRect.width, sRect.height);
+    }
 
     if (!hasDomMediaOverlay) {
       if (card.visualState === "media" && card.preview) {
         if (card.isAudio) {
           this.#drawAudioStaticCard(ctx, card, sRect, frame);
         } else {
-          const bmp = images.request(card.preview.posterUrl, 0);
+          const bmp = readyBitmap ?? images.request(card.preview.posterUrl, 0);
           if (bmp !== "loading" && bmp !== "error") {
-            const checker = createTransparencyPattern(ctx, canvasEl, zoom, zoom, canvasCheckerTokens);
-            if (checker) {
-              ctx.fillStyle = checker;
-              ctx.fillRect(sRect.x, sRect.y, sRect.width, sRect.height);
+            // Skip alpha checkerboard when card is tiny in overview (< 40px) where checker cells are sub-pixel
+            if (sRect.width >= 40 && sRect.height >= 40) {
+              const checker = this.#frameCheckerPattern ??= createTransparencyPattern(ctx, canvasEl, zoom, zoom, canvasCheckerTokens);
+              if (checker) {
+                ctx.fillStyle = checker;
+                ctx.fillRect(sRect.x, sRect.y, sRect.width, sRect.height);
+              }
             }
-            // Exact object-fit: cover crop
-            const scale = Math.max(sRect.width / bmp.width, sRect.height / bmp.height);
-            const drawW = bmp.width * scale;
-            const drawH = bmp.height * scale;
-            const drawX = sRect.x + (sRect.width - drawW) / 2;
-            const drawY = sRect.y + (sRect.height - drawH) / 2;
+            // Select pre-filtered <=128px mip bitmap when physical render size fits within mip resolution
+            const physMax = Math.max(sRect.width, sRect.height) * frame.dpr;
+            const img = bmp.mip && physMax <= 144 ? bmp.mip : bmp;
+            // Exact object-fit: cover crop via source rect (no clip needed when !useRoundedClip!)
+            const srcAspect = img.width / img.height;
+            const dstAspect = sRect.width / Math.max(1e-4, sRect.height);
+            let sx = 0;
+            let sy = 0;
+            let sw = img.width;
+            let sh = img.height;
+            if (srcAspect > dstAspect) {
+              sw = img.height * dstAspect;
+              sx = (img.width - sw) / 2;
+            } else {
+              sh = img.width / dstAspect;
+              sy = (img.height - sh) / 2;
+            }
             ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = zoom < 0.6 ? "medium" : "high";
-            ctx.drawImage(bmp.source, drawX, drawY, drawW, drawH);
+            ctx.imageSmoothingQuality = img === bmp.mip || zoom < 0.6 ? "low" : "high";
+            ctx.drawImage(img.source, sx, sy, sw, sh, sRect.x, sRect.y, sRect.width, sRect.height);
 
             // Exact bottom-right duration pill matching CardVideo (.canvas-media-duration)
             if (card.isVideo && !card.selected && sRect.width >= 56 && sRect.height >= 40) {
@@ -868,19 +914,29 @@ export class CanvasRenderer {
     // Card inner hairline border (::before)
     if (card.visualState === "empty" && !card.active && !card.problem) {
       ctx.save();
-      roundedRectPath(ctx, sRect.x + 0.5, sRect.y + 0.5, Math.max(0, sRect.width - 1), Math.max(0, sRect.height - 1), radius);
-      ctx.strokeStyle = theme.borderStrong;
-      ctx.lineWidth = Math.max(0.75, 1 * zoom);
-      ctx.setLineDash([4 * zoom, 3 * zoom]);
-      ctx.stroke();
+      if (useRoundedClip) {
+        roundedRectPath(ctx, sRect.x + 0.5, sRect.y + 0.5, Math.max(0, sRect.width - 1), Math.max(0, sRect.height - 1), radius);
+        ctx.strokeStyle = theme.borderStrong;
+        ctx.lineWidth = Math.max(0.75, 1 * zoom);
+        ctx.setLineDash([4 * zoom, 3 * zoom]);
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = theme.borderStrong;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(sRect.x + 0.5, sRect.y + 0.5, Math.max(0, sRect.width - 1), Math.max(0, sRect.height - 1));
+      }
       ctx.restore();
-    } else {
+    } else if (useRoundedClip) {
       ctx.save();
       roundedRectPath(ctx, sRect.x + 0.5, sRect.y + 0.5, Math.max(0, sRect.width - 1), Math.max(0, sRect.height - 1), radius);
       ctx.strokeStyle = theme.borderFaint;
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.restore();
+    } else {
+      ctx.strokeStyle = theme.borderFaint;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sRect.x + 0.5, sRect.y + 0.5, Math.max(0, sRect.width - 1), Math.max(0, sRect.height - 1));
     }
   }
 
