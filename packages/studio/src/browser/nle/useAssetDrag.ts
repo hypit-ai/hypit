@@ -9,6 +9,7 @@ import { catalogDragId, stockAssetDragPrefix, type StudioCatalogActivation } fro
 import { findNearestAvailableTrack, matchesTimelineTrackRole, scrollTrackIntoView, trackHasRoom, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
 import { labelWidth, readTimelineLayout, rowSize, rulerHeight, snapTimelineEdges, timelineFrameAt, timelineOrigin, timelineSnapBoundaries,
   type TimelineSnap } from "./timelineGeometry.js";
+import { readHorizontalScrollLeft } from "./timeline-camera.js";
 import { locateDropInLayout } from "./timeline-layout.js";
 import { hitTestTimeline } from "./timeline-hit-test.js";
 import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
@@ -58,7 +59,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
       }
       const bounds = scroller.getBoundingClientRect();
       const liveViewport = {
-        left: scroller.scrollLeft,
+        left: readHorizontalScrollLeft(scroller),
         top: scroller.scrollTop,
         width: Math.max(0, scroller.clientWidth - labelWidth),
         height: scroller.clientHeight,
@@ -183,7 +184,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
         : heldSnap.movingEdge === 0 ? editTime(heldSnap.frame)
         : subtractExactTemporalValues(editTime(heldSnap.frame), asset?.duration ?? studioPositionTime(duration, scene.editRate));
       const position = {
-        left: location.bounds.left + timelineOrigin + at * pixels - scroller.scrollLeft,
+        left: location.bounds.left + timelineOrigin + at * pixels - readHorizontalScrollLeft(scroller),
         top: pointer.y - (rowSize({ role: destinationRole }) - 6) / 2,
         pixels, frame: at, durationFrames: duration,
       };

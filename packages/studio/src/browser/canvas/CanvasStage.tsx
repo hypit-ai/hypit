@@ -97,6 +97,7 @@ export type CanvasStageHandle = {
 };
 
 export type CanvasStageProps = {
+  readonly active?: boolean;
   readonly camera: CanvasCameraStore;
   readonly scene: CanvasSceneSnapshot;
   readonly picked: readonly string[];
@@ -322,6 +323,7 @@ function InlineRenameInput({
 
 export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(function CanvasStage(props, ref) {
   const {
+    active = true,
     camera,
     scene: baseScene,
     picked,
@@ -446,8 +448,16 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
     return baseScene.edges.find(e => e.selected && e.canDisconnect);
   }, [baseScene.edges, adjusting, connecting, pick]);
 
+  // Pause/unmount any playing audio/video card overlays when switching away from the keep-alive Canvas pane.
+  useEffect(() => {
+    if (!active) {
+      setHoveredInteractiveId(undefined);
+      setPlayingAudioId(undefined);
+    }
+  }, [active]);
+
   const activeMediaCards = useMemo(() => {
-    if (adjusting || connecting || pick) return [] as CanvasSceneCard[];
+    if (!active || adjusting || connecting || pick) return [] as CanvasSceneCard[];
     const list: CanvasSceneCard[] = [];
     for (const card of baseScene.cards) {
       if (card.dragging || card.visualState !== "media" || !card.preview) continue;
@@ -457,7 +467,7 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
       }
     }
     return list;
-  }, [baseScene.cards, hoveredInteractiveId, playingAudioId, adjusting, connecting, pick]);
+  }, [active, baseScene.cards, hoveredInteractiveId, playingAudioId, adjusting, connecting, pick]);
 
   const activeStatusCards = useMemo(() => {
     if (adjusting || connecting || pick) return [] as CanvasSceneCard[];

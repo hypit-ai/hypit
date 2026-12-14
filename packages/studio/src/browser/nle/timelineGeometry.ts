@@ -1,4 +1,5 @@
 import type { NleTimelineScene, NleTimelineSceneItem, NleTimelineSceneTrack } from "@hypit/nle/surface";
+import { readHorizontalScrollLeft } from "./timeline-camera.js";
 import type { TimelineLayout } from "./timeline-layout.js";
 
 const scrollerLayoutReaders = new WeakMap<HTMLElement, () => TimelineLayout>();
@@ -23,7 +24,7 @@ export const timelineSnapReleasePixels = 11;
 export const emptyTimelineMinZoom = 4, defaultMaxZoom = 4000;
 
 export function timelineFrameAt(viewport: HTMLElement, bounds: DOMRect, x: number, pixels: number) {
-  return (x - bounds.left - timelineOrigin + viewport.scrollLeft) / pixels;
+  return (x - bounds.left - timelineOrigin + readHorizontalScrollLeft(viewport)) / pixels;
 }
 
 export type TimelineTrackPresentation = "card" | "stamp-bar" | "bar";

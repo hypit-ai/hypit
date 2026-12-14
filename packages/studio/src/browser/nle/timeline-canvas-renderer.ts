@@ -198,6 +198,8 @@ const chipPadX = 4;
 const chipRadius = 3;
 const chipGap = 4;
 const stampSize = 24;
+const waveformTileWidthPx = 512;
+const maxCachedWaveformTiles = 96;
 
 function resolveCssColor(host: HTMLElement, value: string, fallback: string): string {
   const probe = document.createElement("span");
@@ -350,6 +352,12 @@ export class TimelineCanvasRenderer {
   private frameSeq = 0;
   private hasActiveTweens = false;
   private lastInsertionTop: number | undefined;
+  private lastRenderSegmentsRef: NleStudioRenderSegmentsProjection["segments"] | undefined;
+  private lastRenderSegmentRuns: readonly CoalescedRenderSegmentRun[] = [];
+  private waveformTiles = new Map<string, HTMLCanvasElement>();
+  private waveformTileThemeKey = "";
+  private lastRenderPps = Number.NaN;
+  private isSteadyZoomFrame = true;
 
   private tween(key: string, target: number, durationMs: number, now: number, reducedMotion: boolean): number {
     const entry = this.tweens.get(key);
@@ -402,6 +410,8 @@ export class TimelineCanvasRenderer {
     this.tweens.clear();
     this.hasActiveTweens = false;
     this.lastInsertionTop = undefined;
+    this.waveformTiles.clear();
+    this.lastRenderPps = Number.NaN;
   }
 
   private ensureCheckerPattern(ctx: CanvasRenderingContext2D, theme: TimelineCanvasTheme): CanvasPattern | null {
@@ -493,6 +503,8 @@ export class TimelineCanvasRenderer {
     const scrollTop = layout.viewport.top;
     const pixels = layout.pixels;
     const pixelsPerSecond = pixels * editRate.numerator / editRate.denominator;
+    this.isSteadyZoomFrame = Math.abs(pixelsPerSecond - this.lastRenderPps) < 1e-6;
+    this.lastRenderPps = pixelsPerSecond;
 
     ctx.save();
     ctx.scale(dpr, dpr);
@@ -730,7 +742,11 @@ export class TimelineCanvasRenderer {
       const safeDpr = Math.max(1, dpr);
       const minPixelStep = 1 / safeDpr;
       const snapPhysical = (cssX: number) => Math.round(cssX * safeDpr) / safeDpr;
-      const runs = coalesceRenderSegmentRuns(renderSegments.segments);
+      if (this.lastRenderSegmentsRef !== renderSegments.segments) {
+        this.lastRenderSegmentsRef = renderSegments.segments;
+        this.lastRenderSegmentRuns = coalesceRenderSegmentRuns(renderSegments.segments);
+      }
+      const runs = this.lastRenderSegmentRuns;
       let renderingPulseAlpha: number | undefined;
       let prevRight = -Infinity;
       let prevEndFrame = -1;
@@ -895,36 +911,50 @@ export class TimelineCanvasRenderer {
     const visibleContentW = Math.max(0, cw - clipLeftInset - clipRightInset);
 
     if (visibleContentW > 0) {
-      ctx.save();
-      // Intersect transition inset rect + rounded clip border radius
-      if (clipLeftInset > 0 || clipRightInset > 0) {
-        ctx.beginPath();
-        ctx.rect(visibleContentX, cy, visibleContentW, ch);
-        ctx.clip();
-      }
-      traceRoundedRect(ctx, cx, cy, cw, ch, 3);
-      ctx.clip();
-
-      // Base background color
-      ctx.fillStyle = theme.roleClipBg[clip.role];
-      ctx.fillRect(cx, cy, cw, ch);
-
-      // Media preview (filmstrip / waveform / stamp)
-      if (env.previewSource !== undefined) {
-        if (clip.presentation === "stamp-bar") {
-          this.drawStampPreview(ctx, theme, cx, cy, ch, env.previewSource, env.generation, env.demands);
-        } else {
-          this.drawCardPreview(ctx, theme, clip, cx, cy, cw, ch, env);
+      const hasInset = clipLeftInset > 0 || clipRightInset > 0;
+      const needsContentClip = hasInset || env.previewSource !== undefined;
+      if (!needsContentClip) {
+        // Fast path for solid-color clips (text/subtitle/sticker/shape/filter/effect/unloaded):
+        // fill the analytic rounded rect directly with ZERO ctx.clip() stencil overhead.
+        traceRoundedRect(ctx, cx, cy, cw, ch, 3);
+        ctx.fillStyle = theme.roleClipBg[clip.role];
+        ctx.fill();
+        if (clip.dropTarget) {
+          ctx.fillStyle = theme.dropFill;
+          ctx.fill();
         }
-      }
+      } else {
+        ctx.save();
+        // Intersect transition inset rect + rounded clip border radius
+        if (hasInset) {
+          ctx.beginPath();
+          ctx.rect(visibleContentX, cy, visibleContentW, ch);
+          ctx.clip();
+        }
+        traceRoundedRect(ctx, cx, cy, cw, ch, 3);
+        ctx.clip();
 
-      // Drop target overlay
-      if (clip.dropTarget) {
-        ctx.fillStyle = theme.dropFill;
+        // Base background color
+        ctx.fillStyle = theme.roleClipBg[clip.role];
         ctx.fillRect(cx, cy, cw, ch);
-      }
 
-      ctx.restore();
+        // Media preview (filmstrip / waveform / stamp)
+        if (env.previewSource !== undefined) {
+          if (clip.presentation === "stamp-bar") {
+            this.drawStampPreview(ctx, theme, cx, cy, ch, env.previewSource, env.generation, env.demands);
+          } else {
+            this.drawCardPreview(ctx, theme, clip, cx, cy, cw, ch, env);
+          }
+        }
+
+        // Drop target overlay
+        if (clip.dropTarget) {
+          ctx.fillStyle = theme.dropFill;
+          ctx.fillRect(cx, cy, cw, ch);
+        }
+
+        ctx.restore();
+      }
     }
 
     // Labels & chips (clipped to transition title bounds)
@@ -1137,7 +1167,28 @@ export class TimelineCanvasRenderer {
 
       if (resolved.length > 0) {
         const checker = this.ensureCheckerPattern(ctx, theme);
-        ctx.imageSmoothingQuality = "high";
+        if (checker !== null) {
+          // Paint transparency checkerboard in coalesced runs with a single save/translate/restore
+          // instead of repeating save/translate/fillRect/restore for every individual filmstrip tile.
+          ctx.save();
+          ctx.translate(cx + fromPx, cy);
+          ctx.fillStyle = checker;
+          let runStart = resolved[0]!.index;
+          let runEnd = runStart + 1;
+          for (let r = 1; r < resolved.length; r += 1) {
+            const idx = resolved[r]!.index;
+            if (idx === runEnd) {
+              runEnd = idx + 1;
+            } else {
+              ctx.fillRect(runStart * tileWidth, 0, (runEnd - runStart) * tileWidth, ch);
+              runStart = idx;
+              runEnd = idx + 1;
+            }
+          }
+          ctx.fillRect(runStart * tileWidth, 0, (runEnd - runStart) * tileWidth, ch);
+          ctx.restore();
+        }
+        ctx.imageSmoothingQuality = this.isSteadyZoomFrame ? "high" : "low";
         const tileAspect = tileWidth / ch;
         for (const { index, sample } of resolved) {
           const { block, tile } = sample;
@@ -1147,14 +1198,6 @@ export class TimelineCanvasRenderer {
           const tileRight = cx + fromPx + (index + 1) * tileWidth;
           const drawTileW = tileRight - tileX;
           if (drawTileW <= 0) continue;
-
-          if (checker !== null) {
-            ctx.save();
-            ctx.translate(cx + fromPx, cy);
-            ctx.fillStyle = checker;
-            ctx.fillRect(index * tileWidth, 0, drawTileW, ch);
-            ctx.restore();
-          }
 
           const columns = atlas?.columns ?? 1;
           const natural = atlas === undefined ? previewImageSize(image) : undefined;
@@ -1183,17 +1226,19 @@ export class TimelineCanvasRenderer {
     if (audio !== undefined && sampler.clock !== undefined) {
       const duration = Number(audio.duration.ticks) * audio.duration.timeBase.numerator / audio.duration.timeBase.denominator;
       const audioSource = previewSourceForAudio(audio, env.generation);
-      const spans = computeWaveformSpans(sampler.clock, duration, env.pixelsPerSecond, fromPx, untilPx);
       const waveHeight = ch * 0.82;
       const baseline = cy + ch;
 
-      for (const span of spans) {
+      const useTileCache = this.isSteadyZoomFrame && typeof document !== "undefined";
+      const renderSpan = (span: ReturnType<typeof computeWaveformSpans>[number]) => {
         const drawLeft = Math.max(cx + span.leftPx, 0);
         const drawRight = Math.min(cx + span.leftPx + span.widthPx, env.canvasWidthCss);
-        if (drawRight <= drawLeft) continue;
-        const columns = Math.min(4096, Math.max(1, Math.ceil(span.widthPx * env.dpr)));
+        if (drawRight <= drawLeft) return;
+        const columns = useTileCache
+          ? Math.min(4096, Math.max(1, Math.ceil(span.widthPx * env.dpr)))
+          : Math.min(512, Math.max(1, Math.ceil(span.widthPx / 2)));
         const secondsPerPixel = Math.abs(span.toSeconds - span.fromSeconds) / Math.max(1, columns);
-        if (!(secondsPerPixel > 0)) continue;
+        if (!(secondsPerPixel > 0)) return;
 
         const samplesPerPeak = waveformPreviewResolution(secondsPerPixel / 2);
         const fineSel = buildWaveformSelection(duration, span.fromSeconds, span.toSeconds, samplesPerPeak);
@@ -1209,12 +1254,63 @@ export class TimelineCanvasRenderer {
         const coarseBlocks = coarseSel === undefined ? [] : readCachedPreviewBlocks(audioSource, coarseSel);
         const blocks: readonly SourcePreviewBlock[] = fineBlocks.length > 0 ? fineBlocks : coarseBlocks;
         const tier = selectWaveformTier(blocks, span.fromSeconds, span.toSeconds);
-        if (tier === undefined) continue;
+        if (tier === undefined) return;
+
+        const spanStartX = cx + span.leftPx;
+        if (useTileCache) {
+          const themeKey = `${theme.audioWave}|${env.dpr}`;
+          if (this.waveformTileThemeKey !== themeKey) {
+            this.waveformTiles.clear();
+            this.waveformTileThemeKey = themeKey;
+          }
+          const srcKey = audioSource.target !== undefined
+            ? `${JSON.stringify(audioSource.target)}:${audioSource.version}`
+            : `${audioSource.media}:${audioSource.version ?? audioSource.generation}`;
+          const tileW = Math.max(1, Math.ceil(span.widthPx * env.dpr));
+          const tileH = Math.max(1, Math.ceil(ch * env.dpr));
+          const firstTileIdx = tier.sortedTiles[0]?.[0] ?? -1;
+          const lastTileIdx = tier.sortedTiles.at(-1)?.[0] ?? -1;
+          const tileKey = `${srcKey}|${tier.resolution}|${tier.sortedTiles.length}|${firstTileIdx}|${lastTileIdx}|${span.fromSeconds.toFixed(5)}|${span.toSeconds.toFixed(5)}|${tileW}x${tileH}|${span.sourceAt !== undefined ? clip.item.id : "l"}`;
+          let cached = this.waveformTiles.get(tileKey);
+          if (cached !== undefined) {
+            this.waveformTiles.delete(tileKey);
+            this.waveformTiles.set(tileKey, cached);
+          } else {
+            const tileCanvas = document.createElement("canvas");
+            tileCanvas.width = tileW;
+            tileCanvas.height = tileH;
+            const tctx = tileCanvas.getContext("2d");
+            if (tctx !== null) {
+              const amplitudes = rasterizeWaveform(tier, span.fromSeconds, span.toSeconds, columns, span.sourceAt);
+              const colToPx = tileW / columns;
+              const physWaveH = waveHeight * env.dpr;
+              tctx.fillStyle = theme.audioWave;
+              tctx.beginPath();
+              tctx.moveTo(0, tileH - amplitudes[0]! * physWaveH);
+              for (let i = 0; i < columns; i += 1) {
+                tctx.lineTo((i + 0.5) * colToPx, tileH - amplitudes[i]! * physWaveH);
+              }
+              tctx.lineTo(tileW, tileH - amplitudes[columns - 1]! * physWaveH);
+              tctx.lineTo(tileW, tileH);
+              tctx.lineTo(0, tileH);
+              tctx.closePath();
+              tctx.fill();
+              if (this.waveformTiles.size >= maxCachedWaveformTiles) {
+                const oldest = this.waveformTiles.keys().next().value;
+                if (oldest !== undefined) this.waveformTiles.delete(oldest);
+              }
+              this.waveformTiles.set(tileKey, tileCanvas);
+              cached = tileCanvas;
+            }
+          }
+          if (cached !== undefined) {
+            ctx.drawImage(cached, spanStartX, cy, span.widthPx, ch);
+            return;
+          }
+        }
 
         const amplitudes = rasterizeWaveform(tier, span.fromSeconds, span.toSeconds, columns, span.sourceAt);
         const colToCss = span.widthPx / columns;
-        const spanStartX = cx + span.leftPx;
-
         ctx.save();
         ctx.fillStyle = theme.audioWave;
         ctx.beginPath();
@@ -1230,6 +1326,23 @@ export class TimelineCanvasRenderer {
         ctx.closePath();
         ctx.fill();
         ctx.restore();
+      };
+
+      if (useTileCache) {
+        // Partition visible audio range into fixed 512px clip-local tiles so horizontal/vertical scroll,
+        // scrubbing, and playback reuse cached offscreen waveform tiles with 0 lineTo & 0 re-sampling.
+        const firstTile = Math.floor(visibleLeftLocal / waveformTileWidthPx);
+        const lastTile = Math.ceil(visibleRightLocal / waveformTileWidthPx) - 1;
+        for (let t = firstTile; t <= lastTile; t += 1) {
+          const tFrom = Math.max(0, t * waveformTileWidthPx);
+          const tUntil = Math.min(clip.spanPx, (t + 1) * waveformTileWidthPx);
+          if (tUntil <= tFrom) continue;
+          const spans = computeWaveformSpans(sampler.clock, duration, env.pixelsPerSecond, tFrom, tUntil);
+          for (const span of spans) renderSpan(span);
+        }
+      } else {
+        const spans = computeWaveformSpans(sampler.clock, duration, env.pixelsPerSecond, fromPx, untilPx);
+        for (const span of spans) renderSpan(span);
       }
     }
   }
@@ -1246,15 +1359,36 @@ export class TimelineCanvasRenderer {
     isMediaOverlay: boolean,
   ): void {
     if (maxWidth <= 2) return;
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(startX, topY - 1, maxWidth, chipHeight + 2);
-    ctx.clip();
-
     const bg = isMediaOverlay ? theme.chipMediaBg : theme.chipBarBg;
     const ink = theme.chipInk;
     const font = `500 10px ${theme.fontFamily}`;
+
+    // Pre-compute chip widths from cached text metrics so we ONLY push ctx.clip() when chips actually overflow maxWidth.
+    const titleChipW = title.length > 0 ? Math.ceil(this.measureText(ctx, title, font)) + chipPadX * 2 : 0;
+    const durChipW = duration.length > 0 ? Math.ceil(this.measureText(ctx, duration, font)) + chipPadX * 2 : 0;
+    let totalW = 0;
+    if (badges.length > 0) totalW += badges.length * 16 + (badges.length - 1) * chipGap;
+    if (titleChipW > 0) totalW += (totalW > 0 ? chipGap : 0) + titleChipW;
+    if (durChipW > 0) totalW += (totalW > 0 ? chipGap : 0) + durChipW;
+    if (totalW <= 0) return;
+
+    const needsClip = totalW > maxWidth;
+    if (needsClip) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(startX, topY - 1, maxWidth, chipHeight + 2);
+      ctx.clip();
+    }
+
     let cursorX = startX;
+    let fontReady = false;
+    const ensureTextState = () => {
+      if (fontReady) return;
+      ctx.font = font;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left";
+      fontReady = true;
+    };
 
     // 1. Badge chips (16x14)
     for (const badge of badges) {
@@ -1267,35 +1401,29 @@ export class TimelineCanvasRenderer {
     }
 
     // 2. Title chip
-    if (cursorX < startX + maxWidth && title.length > 0) {
-      const tw = this.measureText(ctx, title, font);
-      const chipW = Math.ceil(tw) + chipPadX * 2;
-      traceRoundedRect(ctx, cursorX, topY, chipW, chipHeight, chipRadius);
+    if (cursorX < startX + maxWidth && titleChipW > 0) {
+      traceRoundedRect(ctx, cursorX, topY, titleChipW, chipHeight, chipRadius);
       ctx.fillStyle = bg;
       ctx.fill();
-      ctx.font = font;
+      ensureTextState();
       ctx.fillStyle = ink;
-      ctx.textBaseline = "middle";
-      ctx.textAlign = "left";
       ctx.fillText(title, cursorX + chipPadX, topY + chipHeight / 2 + 0.5);
-      cursorX += chipW + chipGap;
+      cursorX += titleChipW + chipGap;
     }
 
     // 3. Duration chip
-    if (cursorX < startX + maxWidth && duration.length > 0) {
-      const dw = this.measureText(ctx, duration, font);
-      const chipW = Math.ceil(dw) + chipPadX * 2;
-      traceRoundedRect(ctx, cursorX, topY, chipW, chipHeight, chipRadius);
+    if (cursorX < startX + maxWidth && durChipW > 0) {
+      traceRoundedRect(ctx, cursorX, topY, durChipW, chipHeight, chipRadius);
       ctx.fillStyle = bg;
       ctx.fill();
-      ctx.font = font;
+      ensureTextState();
       ctx.fillStyle = ink;
-      ctx.textBaseline = "middle";
-      ctx.textAlign = "left";
       ctx.fillText(duration, cursorX + chipPadX, topY + chipHeight / 2 + 0.5);
     }
 
-    ctx.restore();
+    if (needsClip) {
+      ctx.restore();
+    }
   }
 
   private drawTransition(

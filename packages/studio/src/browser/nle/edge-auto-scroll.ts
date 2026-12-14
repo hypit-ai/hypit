@@ -1,3 +1,5 @@
+import { readHorizontalMaxScrollLeft, readHorizontalScrollLeft, writeHorizontalScrollLeft } from "./timeline-camera.js";
+
 export type EdgeAutoScrollAxisConfig = {
   /** Leading inset inside the scroll container (e.g. track header width or ruler height). */
   readonly insetStart?: number;
@@ -147,9 +149,9 @@ export function startEdgeAutoScroll(options: EdgeAutoScrollOptions): () => void 
       && pointer.y <= viewBottom + 64
     );
 
-    const maxScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+    const maxScrollLeft = readHorizontalMaxScrollLeft(viewport);
     const maxScrollTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-    const beforeLeft = viewport.scrollLeft;
+    const beforeLeft = readHorizontalScrollLeft(viewport);
     const beforeTop = viewport.scrollTop;
 
     let targetVx = 0;
@@ -184,11 +186,11 @@ export function startEdgeAutoScroll(options: EdgeAutoScrollOptions): () => void 
     let changed = false;
     if (nextX.exactDelta !== 0) {
       const clampedLeft = Math.max(0, Math.min(maxScrollLeft, beforeLeft + nextX.exactDelta));
-      viewport.scrollLeft = clampedLeft;
-      const actualDx = viewport.scrollLeft - beforeLeft;
+      const actualDx = writeHorizontalScrollLeft(viewport, clampedLeft, true);
+      const afterLeft = readHorizontalScrollLeft(viewport);
       if (actualDx !== 0) changed = true;
-      const hitWallX = (nextX.exactDelta < 0 && viewport.scrollLeft <= 0)
-        || (nextX.exactDelta > 0 && viewport.scrollLeft >= maxScrollLeft);
+      const hitWallX = (nextX.exactDelta < 0 && afterLeft <= 0)
+        || (nextX.exactDelta > 0 && afterLeft >= maxScrollLeft);
       if (hitWallX) {
         state.velocityX = 0;
         state.remX = 0;

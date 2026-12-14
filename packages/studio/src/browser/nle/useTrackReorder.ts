@@ -3,6 +3,7 @@ import type { NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { useLayoutEffect, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { useGestureOrder } from "./useGestureOrder.js";
 import { labelWidth, rulerHeight, timelineStartPadding } from "./timelineGeometry.js";
+import { readHorizontalScrollLeft } from "./timeline-camera.js";
 import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
 
 type DropPosition = { readonly trackId: string; readonly top?: number };
@@ -45,7 +46,7 @@ function makeTrackGhost(source: HTMLElement, viewport: HTMLDivElement, host: HTM
           snapshot.getContext("2d")?.drawImage(timelineCanvas, 0, sy, sw, sh, 0, 0, sw, sh);
           Object.assign(snapshot.style, {
             position: "absolute",
-            left: `${viewport.scrollLeft - timelineStartPadding}px`,
+            left: `${readHorizontalScrollLeft(viewport) - timelineStartPadding}px`,
             top: `${visibleTop - sourceRect.top - 3}px`,
             width: `${sw / dprX}px`,
             height: `${sh / dprY}px`,
@@ -67,7 +68,7 @@ function makeTrackGhost(source: HTMLElement, viewport: HTMLDivElement, host: HTM
       clip.style.top = `${clipTop}px`;
       clip.style.width = `${viewport.clientWidth}px`;
       clip.style.height = `${Math.max(0, viewport.clientHeight - rulerHeight)}px`;
-      clip.style.setProperty("--nle-track-ghost-scroll", `${viewport.scrollLeft}px`);
+      clip.style.setProperty("--nle-track-ghost-scroll", `${readHorizontalScrollLeft(viewport)}px`);
       row.style.top = `${top - clipTop}px`;
     },
   };

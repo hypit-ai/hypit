@@ -1,19 +1,21 @@
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import { studioGridPosition } from "@hypit/nle/session/shared";
-import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import type { TimelineCamera } from './timeline-camera.js';
 import { timelineOrigin, timelineStartPadding, snapTimelineEdges, type TimelineSnap } from './timelineGeometry.js';
 import { trackPointerGesture } from './pointer-gesture.js';
 import { startEdgeAutoScroll } from './edge-auto-scroll.js';
 
 export type SeekPhase = "scrub" | "commit";
 
-export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixels: number, endFrame: number,
+export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, camera: TimelineCamera, endFrame: number,
   snapBoundaries: readonly number[] | undefined, onSeek: (frame: number, phase: SeekPhase) => void, enabled: boolean, rate: TemporalRate, frameGrid: boolean) {
   const cancel = useRef<() => void>(() => {});
   const [active, setActive] = useState(false);
   const [snapped, setSnapped] = useState(false);
   const seek = useRef(onSeek); seek.current = onSeek;
-  useLayoutEffect(() => () => cancel.current(), [pixels, endFrame, enabled, frameGrid]);
+  useLayoutEffect(() => () => cancel.current(), [endFrame, enabled, frameGrid]);
+  useEffect(() => camera.subscribeZoom(() => cancel.current()), [camera]);
 
   const start = (event: ReactPointerEvent<HTMLElement>, anchorFrame?: number) => {
     const viewport = scroller.current;
@@ -25,14 +27,16 @@ export function useTimelineSeek(scroller: RefObject<HTMLDivElement | null>, pixe
     document.documentElement.classList.add('nle-seeking');
     let x = event.clientX, last = -1;
     let stopAutoScroll = () => {};
+    const startPixels = camera.getPixels();
     const grabOffset = anchorFrame === undefined ? 0
-      : anchorFrame * pixels - (x - viewport.getBoundingClientRect().left - timelineOrigin + viewport.scrollLeft);
+      : anchorFrame * startPixels - (x - viewport.getBoundingClientRect().left - timelineOrigin + camera.getScrollLeft());
     let dragged = false, alt = event.altKey;
     let heldSnap: TimelineSnap | undefined;
     const locate = (phase: SeekPhase = "scrub") => {
       const bounds = viewport.getBoundingClientRect();
-      const scrollLeft = viewport.scrollLeft;
-      const maxScrollLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+      const pixels = camera.getPixels();
+      const scrollLeft = camera.getScrollLeft();
+      const maxScrollLeft = camera.getMaxScrollLeft();
       const visibleMin = scrollLeft > 0 ? Math.max(0, (scrollLeft - timelineStartPadding) / pixels) : 0;
       const visibleMax = (scrollLeft + viewport.clientWidth - timelineOrigin - 1) / pixels;
       const unclamped = (x - bounds.left - timelineOrigin + scrollLeft + grabOffset) / pixels;
