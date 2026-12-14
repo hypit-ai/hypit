@@ -8,7 +8,15 @@ export type CachedCanvasBitmap = {
   readonly source: CanvasImageSource;
   readonly width: number;
   readonly height: number;
-  /** Pre-filtered <=128px mipmap for crisp, cache-friendly rendering at overview/mid zoom. */
+  /** False for opaque formats (e.g. image/jpeg) so renderer can skip transparency checkerboard overdraw. */
+  readonly hasAlpha: boolean;
+  /** Pre-filtered <=320px mid-zoom mipmap for crisp, bandwidth-friendly rendering at mid zoom. */
+  readonly midMip?: {
+    readonly source: CanvasImageSource;
+    readonly width: number;
+    readonly height: number;
+  } | undefined;
+  /** Pre-filtered <=128px mipmap for crisp, cache-friendly rendering at overview zoom. */
   readonly mip?: {
     readonly source: CanvasImageSource;
     readonly width: number;
@@ -17,6 +25,7 @@ export type CachedCanvasBitmap = {
   readonly close?: () => void;
 };
 
+const MID_MIP_MAX_DIM = 320;
 const MIP_MAX_DIM = 128;
 
 type CacheEntry =
@@ -137,7 +146,8 @@ export class CanvasImageCache {
   async #fetchAndDecode(url: string): Promise<CachedCanvasBitmap> {
     const response = await fetch(url);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const contentType = response.headers.get("content-type") ?? "";
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    const hasAlpha = !contentType.startsWith("image/jpeg") && !contentType.startsWith("image/jpg");
     const blob = await response.blob();
     if (this.#disposed) throw new Error("disposed");
 
@@ -146,16 +156,28 @@ export class CanvasImageCache {
       try {
         const imageBitmap = await createImageBitmap(blob);
         if (imageBitmap.width > 0 && imageBitmap.height > 0) {
+          let midMipBitmap: ImageBitmap | undefined;
           let mipBitmap: ImageBitmap | undefined;
           const maxSide = Math.max(imageBitmap.width, imageBitmap.height);
+          if (maxSide > MID_MIP_MAX_DIM * 1.35) {
+            const scale = MID_MIP_MAX_DIM / maxSide;
+            try {
+              midMipBitmap = await createImageBitmap(imageBitmap, {
+                resizeWidth: Math.max(1, Math.round(imageBitmap.width * scale)),
+                resizeHeight: Math.max(1, Math.round(imageBitmap.height * scale)),
+                resizeQuality: "high",
+              });
+            } catch {
+              midMipBitmap = undefined;
+            }
+          }
           if (maxSide > MIP_MAX_DIM * 1.5) {
             const scale = MIP_MAX_DIM / maxSide;
-            const mipW = Math.max(1, Math.round(imageBitmap.width * scale));
-            const mipH = Math.max(1, Math.round(imageBitmap.height * scale));
+            const mipSource = midMipBitmap ?? imageBitmap;
             try {
-              mipBitmap = await createImageBitmap(imageBitmap, {
-                resizeWidth: mipW,
-                resizeHeight: mipH,
+              mipBitmap = await createImageBitmap(mipSource, {
+                resizeWidth: Math.max(1, Math.round(imageBitmap.width * scale)),
+                resizeHeight: Math.max(1, Math.round(imageBitmap.height * scale)),
                 resizeQuality: "high",
               });
             } catch {
@@ -166,9 +188,12 @@ export class CanvasImageCache {
             source: imageBitmap,
             width: imageBitmap.width,
             height: imageBitmap.height,
+            hasAlpha,
+            ...(midMipBitmap ? { midMip: { source: midMipBitmap, width: midMipBitmap.width, height: midMipBitmap.height } } : {}),
             ...(mipBitmap ? { mip: { source: mipBitmap, width: mipBitmap.width, height: mipBitmap.height } } : {}),
             close: () => {
               mipBitmap?.close();
+              midMipBitmap?.close();
               imageBitmap.close();
             },
           };
@@ -192,6 +217,7 @@ export class CanvasImageCache {
         source: img,
         width: img.naturalWidth,
         height: img.naturalHeight,
+        hasAlpha,
       };
     } finally {
       URL.revokeObjectURL(objectUrl);
