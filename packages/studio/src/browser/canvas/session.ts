@@ -1,11 +1,12 @@
 import { useSyncExternalStore } from "react";
-import type { CanvasChange, CanvasCommand, CanvasCurrent, CanvasNode, CanvasSelection, MediaReference } from "@hypit/canvas";
+import type { CanvasChange, CanvasCurrent, CanvasNode, CanvasSelection, MediaReference } from "@hypit/canvas";
 import type { InvocationAddress } from "@hypit/execution";
 import type {
-  CanvasAdoptionReceipt, CanvasAdoptionRequest, CanvasCancelReceipt, CanvasCommandReceipt, CanvasHistoryReceipt, CanvasInvokeReceipt, CanvasInvokeRequest,
+  CanvasAdoptionReceipt, CanvasAdoptionRequest, CanvasCancelReceipt, CanvasHistoryReceipt, CanvasInvokeReceipt, CanvasInvokeRequest,
   CanvasMediaLibraryProjection, CanvasMediaVariant,
   CanvasObservationRequest, CanvasQuoteReceipt, CanvasQuoteRequest,
-  CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, ProjectMediaAssetEdit, ProjectMediaLibraryEdit,
+  CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, CanvasStudioOperation, CanvasStudioOperationReceipt,
+  ProjectMediaAssetEdit, ProjectMediaLibraryEdit,
 } from "@hypit/canvas/session/protocol";
 import { getActiveLocale } from "../shared/i18n.js";
 import { canvasT } from "./i18n.js";
@@ -240,17 +241,20 @@ function boardNow() {
   return state.board;
 }
 
-function transact(commands: CanvasCommand[], expectedRevision: string) {
-  return request<CanvasCommandReceipt>("command", { expectedRevision, commands });
-}
-
-export function commit(commands: CanvasCommand[], revision?: string, options?: { readonly quiet?: boolean }) {
-  if (!commands.length) return Promise.resolve();
+export function operate(
+  operation: CanvasStudioOperation,
+  options?: { readonly quiet?: boolean },
+): Promise<CanvasStudioOperationReceipt> {
   const quiet = options?.quiet === true;
   return serialized(async () => {
-    await transact(commands, quiet ? boardNow().revision : (revision ?? boardNow().revision));
+    const payload: CanvasStudioOperation = {
+      ...operation,
+      expectedRevision: quiet ? boardNow().revision : (operation.expectedRevision ?? boardNow().revision),
+    };
+    const receipt = await request<CanvasStudioOperationReceipt>("operate", payload);
     await refreshBoard();
     if (!quiet) notify("");
+    return receipt;
   }, quiet);
 }
 

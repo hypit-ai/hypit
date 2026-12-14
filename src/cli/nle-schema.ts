@@ -196,6 +196,13 @@ export const nleApplyOperationSchemas: readonly NleApplyOpSchema[] = [
     example: { kind: "item.patch", item: "title-1", opacity: 0.9, parameters: { text: "Updated Title" } },
   },
   {
+    kind: "item.setEnabled",
+    family: "item-and-effects",
+    summary: "Enable or disable a timeline item.",
+    fields: { item: "string", enabled: "boolean" },
+    example: { kind: "item.setEnabled", item: "shot-1", enabled: false },
+  },
+  {
     kind: "process.materialize",
     family: "item-and-effects",
     summary: "Attach an installed picture or audio process offering onto one or more items (picture processes accept an optional self-contained mask).",
@@ -235,8 +242,8 @@ export const nleApplyOperationSchemas: readonly NleApplyOpSchema[] = [
   {
     kind: "track.create | track.update | track.remove",
     family: "audio-mixing",
-    summary: "Create, update (name/enabled, plus gain/pan/audioBus/sends on audio tracks), or remove a Picture Track or Audio Track.",
-    fields: { id: "string?", track: "string?", trackKind: '"picture"|"audio"?', role: "NlePictureTrackRole? (picture tracks only)", name: "string|null?", enabled: "boolean?", gain: "number|null?", pan: "number|null?", audioBus: "string|null?", sends: "{ to: string, gain?: number }[]|null?" },
+    summary: "Create, update (name/enabled, plus gain/pan/animations/audioBus/sends on audio tracks), or remove a Picture Track or Audio Track.",
+    fields: { id: "string?", track: "string?", trackKind: '"picture"|"audio"?', role: "NlePictureTrackRole? (picture tracks only)", name: "string|null?", enabled: "boolean?", gain: "number|null?", pan: "number|null?", animations: "NleAudioAnimations|null?", audioBus: "string|null?", sends: "{ to: string, gain?: number }[]|null?" },
     example: { kind: "track.update", track: "voice", gain: 0.9, audioBus: "dialogue", sends: [{ to: "reverb-aux", gain: 0.25 }] },
   },
   {
@@ -270,11 +277,25 @@ export const nleApplyOperationSchemas: readonly NleApplyOpSchema[] = [
     example: { kind: "composition.create", id: "broll-sub", name: "B-Roll Sub", width: 1920, height: 1080 },
   },
   {
+    kind: "composition.update | composition.move | composition.remove",
+    family: "structure",
+    summary: "Rename or resize a Composition, reorder it, or remove a non-root Composition.",
+    fields: { target: "string? (optional for composition.update, defaults to active)", name: "string?", canvas: "{ width: number, height: number }?", before: "string?" },
+    example: { kind: "composition.update", target: "main", name: "Main Cut", canvas: { width: 1920, height: 1080 } },
+  },
+  {
+    kind: "project.update",
+    family: "structure",
+    summary: "Update top-level project metadata (name, rootComposition, or editRate).",
+    fields: { name: "string?", rootComposition: "string?", editRate: "{ numerator: number, denominator: number }?" },
+    example: { kind: "project.update", name: "Final Cut", editRate: { numerator: 30, denominator: 1 } },
+  },
+  {
     kind: "group.link | group.unlink",
     family: "structure",
-    summary: "Link items into an edit group or unlink/remove an edit group.",
-    fields: { id: "string?", items: "string[]?", group: "string?" },
-    example: { kind: "group.link", id: "av-pair-1", items: ["v-clip-1", "a-clip-1"] },
+    summary: "Link two or more items into an edit group (backend generates id when omitted), or unlink specific items / remove the whole edit group.",
+    fields: { id: "string? (group.link)", items: "string[]? (required >= 2 for group.link; optional subset for group.unlink)", group: "string (group.unlink)" },
+    example: { kind: "group.link", items: ["v-clip-1", "a-clip-1"] },
   },
   {
     kind: "parameter-record.create | parameter-record.update | parameter-record.rename | parameter-record.remove",
@@ -286,9 +307,9 @@ export const nleApplyOperationSchemas: readonly NleApplyOpSchema[] = [
   {
     kind: "project.transact",
     family: "structure",
-    summary: "Low-level escape hatch executing raw @hypit/nle NleCommand[] directly inside the same atomic batch.",
+    summary: "Advanced low-level escape hatch executing raw @hypit/nle NleCommand[] directly inside the same atomic batch. Prefer top-level semantic operations whenever available.",
     fields: { commands: "NleCommand[]" },
-    example: { kind: "project.transact", commands: [{ kind: "project.update", name: "Final Cut" }] },
+    example: { kind: "project.transact", commands: [{ kind: "picture-track.move", composition: "main", id: "v2", before: "v1" }] },
   },
 ];
 

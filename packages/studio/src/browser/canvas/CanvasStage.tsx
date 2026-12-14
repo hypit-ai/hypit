@@ -86,7 +86,7 @@ import logoMarkSvg from "./logo-mark.svg?raw";
 import { CardAudio, CardVideo } from "./MediaPlayer.js";
 import { toolbarMotion } from "./motion.js";
 import { fieldLabel } from "./presentation.js";
-import { commit } from "./session.js";
+import { operate } from "./session.js";
 import { IconButton } from "./ui.js";
 
 export type CanvasStageHandle = {
@@ -289,7 +289,7 @@ function InlineRenameInput({
     const trimmed = draft.trim();
     onStopRename(card.id);
     if (save && trimmed && trimmed !== card.title && !busy) {
-      void commit([{ kind: "node.rename", node: card.id, name: trimmed }], revision).catch(() => {});
+      void operate({ kind: "node.rename", node: card.id, name: trimmed, expectedRevision: revision }).catch(() => {});
     }
   };
 

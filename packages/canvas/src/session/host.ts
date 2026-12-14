@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ApplicationProductProvider } from "@hypit/application";
 import { CanvasError, identity, record, text } from "../index.js";
-import { ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "../node.js";
+import { createNodeCanvas, ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "../node.js";
 import type { ExecutionResourceSource } from "@hypit/execution";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import {
@@ -11,11 +11,21 @@ import {
 import { projectCanvasFile, type ProjectHost } from "@hypit/project";
 import { importProjectMedia, openProjectMedia } from "./media.js";
 import {
+  needsCatalogForCanvasOperation,
+  planCanvasStudioBatch,
+  planCanvasStudioOperation,
+  readCanvasStudioApplyRequest,
+  readCanvasStudioOperation,
+  type CanvasOperateCatalog,
+} from "./operate.js";
+import {
   canvasStudioProduct,
   type CanvasMediaLibraryProjection,
   type CanvasMediaQuery,
+  type CanvasStudioApplyResponse,
   type CanvasStudioEvent,
   type CanvasStudioObservation,
+  type CanvasStudioOperationReceipt,
 } from "./protocol.js";
 
 export type CanvasStudioOptions = {
@@ -173,6 +183,67 @@ export class CanvasStudioProductSession {
     };
   }
 
+  async operate(value: unknown): Promise<CanvasStudioOperationReceipt> {
+    const operation = readCanvasStudioOperation(value);
+    const board = await this.canvas.observe({ kind: "board" });
+    if (board.kind !== "board") {
+      throw new CanvasError("invalid-observation", "Expected Canvas board observation.");
+    }
+    if (operation.expectedRevision !== undefined && operation.expectedRevision !== board.revision) {
+      throw new CanvasError("revision-conflict", "Canvas has changed since this revision.");
+    }
+    let catalog: CanvasOperateCatalog | undefined;
+    if (needsCatalogForCanvasOperation(operation)) {
+      const observed = await this.canvas.observe({ kind: "catalog" });
+      if (observed.kind !== "catalog") {
+        throw new CanvasError("invalid-observation", "Expected Canvas catalog observation.");
+      }
+      catalog = observed;
+    }
+    const planned = planCanvasStudioOperation(board.document, operation, catalog);
+    const expectedRevision = operation.expectedRevision ?? board.revision;
+    const receipt = await this.canvas.transact({ expectedRevision, commands: planned.commands });
+    return planned.ids === undefined ? receipt : { ...receipt, ids: planned.ids };
+  }
+
+  async apply(value: unknown): Promise<CanvasStudioApplyResponse> {
+    const { expectedRevision, operations } = readCanvasStudioApplyRequest(value);
+    const board = await this.canvas.observe({ kind: "board" });
+    if (board.kind !== "board") {
+      throw new CanvasError("invalid-observation", "Expected Canvas board observation.");
+    }
+    const checkedRevision = expectedRevision ?? operations.find(op => op.expectedRevision !== undefined)?.expectedRevision;
+    if (checkedRevision !== undefined && checkedRevision !== board.revision) {
+      throw new CanvasError("revision-conflict", "Canvas has changed since this revision.");
+    }
+    for (const op of operations) {
+      if (op.expectedRevision !== undefined && op.expectedRevision !== board.revision) {
+        throw new CanvasError("revision-conflict", "Canvas has changed since this revision.");
+      }
+    }
+    let catalog: CanvasOperateCatalog | undefined;
+    if (operations.some(needsCatalogForCanvasOperation)) {
+      const observed = await this.canvas.observe({ kind: "catalog" });
+      if (observed.kind !== "catalog") {
+        throw new CanvasError("invalid-observation", "Expected Canvas catalog observation.");
+      }
+      catalog = observed;
+    }
+    const planned = planCanvasStudioBatch(board.document, operations, catalog);
+    const receipt = await this.canvas.transact({
+      expectedRevision: checkedRevision ?? board.revision,
+      commands: planned.commands,
+    });
+    return {
+      baseRevision: board.revision,
+      revision: receipt.revision,
+      nodes: receipt.nodes,
+      commandCount: planned.commands.length,
+      steps: planned.steps,
+      ids: planned.ids,
+    };
+  }
+
   async observeMediaLibrary(): Promise<CanvasMediaLibraryProjection> {
     try {
       return { state: "available", ...await this.#project.assets.observeLibrary() };
@@ -234,14 +305,27 @@ export function createCanvasStudioProductProvider(options: CanvasStudioOptions =
   return {
     product: canvasStudioProduct,
     title: "Canvas",
-    launchParameters: [{ name: "document", title: "Canvas document", required: false, initial: projectCanvasFile }],
+    launchParameters: [
+      { name: "document", title: "Canvas document", required: false, initial: projectCanvasFile },
+      { name: "createName", title: "Create Canvas document name", required: false },
+      { name: "historyKey", title: "Retained history scope", required: false },
+    ],
     async open(project, value) {
-      const input = value === undefined ? {} : record(value, "Canvas launch", ["document"]);
+      const input = value === undefined ? {} : record(value, "Canvas launch", ["document", "createName", "historyKey"]);
       const requested = input.document === undefined ? projectCanvasFile : text(input.document, "Canvas document path");
-      const document = requested === projectCanvasFile
+      const createName = input.createName === undefined ? undefined : text(input.createName, "Canvas name");
+      const historyKey = input.historyKey === undefined ? undefined : text(input.historyKey, "Canvas history key");
+      if (createName !== undefined) {
+        await createNodeCanvas(project, requested, createName);
+      }
+      const document = requested === projectCanvasFile && createName === undefined
         ? await ensureNodeCanvas(project, projectCanvasFile, project.boundary.manifest.name)
         : requested;
-      return new CanvasStudioProductSession(project, await openNodeCanvas(project, document), options);
+      return new CanvasStudioProductSession(
+        project,
+        await openNodeCanvas(project, document, historyKey === undefined ? {} : { historyKey }),
+        options,
+      );
     },
   };
 }

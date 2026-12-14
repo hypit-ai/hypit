@@ -43,7 +43,6 @@ import {
 } from "@hypit/render-local";
 import { type LocalHtmlVideoTools } from "@hypit/render-local/video";
 
-import { canvasProjectAdapter } from "./canvas-project.js";
 import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused } from "./project-media.js";
@@ -252,7 +251,6 @@ export function openNodeHypitApplicationServer(
     application,
     closeApplication: options.application === undefined,
     home,
-    projectAdapters: [canvasProjectAdapter()],
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],
     ...(options.executionAdapter === undefined ? {} : { executionAdapter: options.executionAdapter }),

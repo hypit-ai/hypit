@@ -1,6 +1,6 @@
 import type { JsonValue } from "@hypit/execution";
 import { evaluateModelFields, type EffectiveModelField, type FieldRestriction, type ModelField } from "@hypit/execution/model";
-import type { CanvasBinding, CanvasDocument, CanvasNode, CanvasRecipeNode, CanvasSource, CanvasValue } from "./document.js";
+import { CanvasError, type CanvasBinding, type CanvasDocument, type CanvasNode, type CanvasRecipeNode, type CanvasSource, type CanvasValue } from "./document.js";
 import type { CanvasCommand } from "./transaction.js";
 
 export type CanvasConnection = {
@@ -83,7 +83,7 @@ export function canvasInputCommand(node: string, input: string, binding?: Canvas
   return binding === undefined ? { kind: "input.clear", node, input } : { kind: "input.set", node, input, binding };
 }
 
-export function canvasLiteralInputs(node: CanvasRecipeNode): Readonly<Record<string, JsonValue | undefined>> {
+export function canvasLiteralInputs(node: Pick<CanvasRecipeNode, "recipe">): Readonly<Record<string, JsonValue | undefined>> {
   const out: Record<string, JsonValue | undefined> = {};
   for (const [name, binding] of Object.entries(node.recipe.inputs)) {
     if ("value" in binding) out[name] = binding.value;
@@ -104,7 +104,7 @@ export function canvasModelThrough<M extends CanvasWiringModel>(
 }
 
 export function canvasActiveFields<M extends CanvasWiringModel>(
-  node: CanvasRecipeNode,
+  node: Pick<CanvasRecipeNode, "recipe">,
   model: M,
 ): readonly EffectiveModelField<M["authoring"][number]>[] {
   const raw = canvasLiteralInputs(node);
@@ -125,6 +125,55 @@ export function canvasActiveFields<M extends CanvasWiringModel>(
     }
   }
   return evaluateModelFields(model.authoring, normalized, model.restrictions);
+}
+
+/** True when `node` transitively depends on `target` (a directed path from `target` to `node` exists in `links`). */
+export function canvasDependsOn(links: readonly CanvasWire[], node: string, target: string): boolean {
+  const seen = new Set([node]);
+  const queue = [node];
+  for (const next of queue) {
+    if (next === target) return true;
+    for (const link of links) {
+      if (link.target === next && !seen.has(link.source.node)) {
+        seen.add(link.source.node);
+        queue.push(link.source.node);
+      }
+    }
+  }
+  return false;
+}
+
+/** Read-only check for whether a project media entry can supply `field`. */
+export function canvasMediaSuppliesField(
+  mediaPath: string,
+  field: { readonly kind: ModelField["kind"]; readonly media?: string },
+  catalog: Pick<CanvasWiringCatalog, "media">,
+): boolean {
+  if (!isCanvasResourceField(field)) return false;
+  const match = catalog.media.entries.find(entry => entry.reference.path === mediaPath);
+  return match?.state === "available"
+    && (field.media === undefined || (match.mediaType?.startsWith(field.media + "/") ?? false));
+}
+
+/** Read-only check for whether `target`'s `field` can accept another incoming wire. */
+export function canvasFieldAcceptsMore(
+  target: CanvasRecipeNode,
+  field: { readonly name: string; readonly kind: ModelField["kind"]; readonly maxItems?: number },
+): boolean {
+  if (!isCanvasResourceField(field)) return false;
+  if (field.kind !== "resources") return true;
+  const previous = canvasBindingValues(target.recipe.inputs[field.name]);
+  return field.maxItems === undefined || previous.length < field.maxItems;
+}
+
+/** Read-only check for whether connecting `link` is valid and non-cyclic on `document`. */
+export function canvasCanConnect(
+  document: CanvasDocument,
+  catalog: CanvasWiringCatalog,
+  link: CanvasConnectionLink,
+): boolean {
+  if (connectCanvasNodes(document, catalog, link) === undefined) return false;
+  return !canvasDependsOn(canvasWires(document), link.source, link.target);
 }
 
 /** Resolve and validate connecting a source output handle to a target recipe node input slot. */
@@ -160,4 +209,77 @@ export function disconnectCanvasWire(document: CanvasDocument, wire: CanvasWire)
       || value.from.node !== wire.source.node || value.from.output !== wire.source.output) return;
   const items = previous.filter((_, index) => index !== wire.index);
   return canvasInputCommand(target.id, wire.input, "items" in binding && items.length > 0 ? { items } : undefined);
+}
+
+/**
+ * Plan downstream input replacement commands before removing (or keeping) `removingIds`.
+ * Validates port compatibility and rejects cyclic replacement graphs.
+ */
+export function planCanvasReferenceReplacement(
+  document: CanvasDocument,
+  catalog: CanvasWiringCatalog,
+  removingIds: readonly string[],
+  replacements: readonly { readonly from: CanvasSource; readonly to: CanvasSource }[],
+): readonly CanvasCommand[] {
+  const removing = new Set(removingIds);
+  const nodes = new Map(document.nodes.map(node => [node.id, node]));
+  const portKey = (source: CanvasSource) => JSON.stringify([source.node, source.output]);
+  const choices = new Map<string, CanvasSource>();
+
+  for (const replacement of replacements) {
+    const targetNode = nodes.get(replacement.to.node);
+    if (targetNode === undefined) {
+      throw new CanvasError("missing-node", "Replacement source " + replacement.to.node + " does not exist.", { node: replacement.to.node });
+    }
+    if (removing.has(targetNode.id)) {
+      throw new CanvasError("invalid-binding", "Replacement source cannot be one of the removed nodes.", { node: targetNode.id });
+    }
+    if (!canvasNodeOutputs(targetNode).includes(replacement.to.output)) {
+      throw new CanvasError("invalid-binding", "Replacement source does not expose output " + replacement.to.output + ".", { node: targetNode.id });
+    }
+    choices.set(portKey(replacement.from), replacement.to);
+  }
+
+  const allLinks = canvasWires(document);
+  const liveLinks = allLinks.filter(link => !removing.has(link.target));
+  const affected = liveLinks.filter(link => removing.has(link.source.node));
+  const kept = liveLinks.filter(link => !removing.has(link.source.node));
+
+  const rewritten: CanvasWire[] = [];
+  for (const link of affected) {
+    const replacement = choices.get(portKey(link.source));
+    if (replacement === undefined) continue;
+    const sourceNode = nodes.get(replacement.node)!;
+    const targetNode = nodes.get(link.target);
+    if (targetNode === undefined || !("recipe" in targetNode)) continue;
+    const model = catalog.models.find(candidate => candidate.id === targetNode.recipe.model);
+    const field = model === undefined ? undefined : canvasActiveFields(targetNode, model).find(candidate => candidate.name === link.input);
+    if (field === undefined || !canvasNodeSuppliesField(sourceNode, replacement.output, field, catalog)) {
+      throw new CanvasError("invalid-binding", `Replacement ${replacement.node}/${replacement.output} is not compatible with ${targetNode.id}/${link.input}.`, {
+        node: targetNode.id,
+        input: link.input,
+      });
+    }
+    rewritten.push({ ...link, source: replacement });
+  }
+
+  const combined = [...kept, ...rewritten];
+  if (rewritten.some(link => canvasDependsOn(combined, link.source.node, link.target))) {
+    throw new CanvasError("link-cycle", "Replacement links would create a cycle.");
+  }
+
+  const updated = new Map<string, { node: string; input: string; binding: CanvasBinding }>();
+  for (const link of affected) {
+    const replacement = choices.get(portKey(link.source));
+    if (replacement === undefined) continue;
+    const node = nodes.get(link.target);
+    if (node === undefined || !("recipe" in node)) continue;
+    const key = JSON.stringify([node.id, link.input]);
+    const previous = updated.get(key)?.binding ?? node.recipe.inputs[link.input];
+    if (previous === undefined) continue;
+    const next = canvasBindingValues(previous).map((value, index) => index === link.index ? { from: replacement } : value);
+    updated.set(key, { node: node.id, input: link.input, binding: "items" in previous ? { items: next } : next[0]! });
+  }
+
+  return [...updated.values()].map(({ node, input, binding }) => canvasInputCommand(node, input, binding));
 }
