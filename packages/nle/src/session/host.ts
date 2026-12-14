@@ -3626,36 +3626,29 @@ export class NleStudioProductSession {
       ?? { composition, totalFrames: 0, revision: 0, segments: [] };
   }
 
-  async updatePreviewLease(input: {
-    readonly busy?: boolean;
+  reportPreviewPlayhead(input: {
     readonly playheadFrame?: number;
-    readonly cooldownMs?: number;
-    readonly releaseAuxiliary?: boolean;
     readonly slowFrame?: number;
     readonly durationMs?: number;
-    readonly action?: "clear";
-  }): Promise<void> {
+  }): void {
     this.#assertOpen();
     const coordinator = this.programme?.segments;
     if (coordinator === undefined) return;
     const composition = this.#editing.activeComposition;
-    if (input.action === "clear") {
-      await coordinator.clearCache(this.#foregroundLeaseId);
-      return;
-    }
-    if (input.busy !== undefined || input.playheadFrame !== undefined || input.cooldownMs !== undefined) {
-      coordinator.setForegroundBusy(
-        this.#foregroundLeaseId,
-        input.busy === true,
-        input.playheadFrame,
-        input.cooldownMs,
-        input.releaseAuxiliary === true ? { releaseAuxiliary: true } : undefined,
-      );
+    if (typeof input.playheadFrame === "number" && Number.isFinite(input.playheadFrame)) {
+      coordinator.setPlayheadFrame(input.playheadFrame);
     }
     if (typeof input.slowFrame === "number" && Number.isFinite(input.slowFrame)
       && typeof input.durationMs === "number" && Number.isFinite(input.durationMs)) {
       coordinator.reportSlowFrame(this.#projectDocument, composition, Math.floor(input.slowFrame), input.durationMs);
     }
+  }
+
+  async clearPreviewCache(): Promise<void> {
+    this.#assertOpen();
+    const coordinator = this.programme?.segments;
+    if (coordinator === undefined) return;
+    await coordinator.clearCache(this.#foregroundLeaseId);
   }
 
   async close(): Promise<void> {

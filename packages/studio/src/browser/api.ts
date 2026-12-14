@@ -185,7 +185,7 @@ export function updateSettings(patch: Partial<ApplicationSettings>): Promise<App
 
 export type ApplicationForegroundLeasePayload =
   | { readonly leaseId: string; readonly release: true }
-  | { readonly leaseId: string; readonly busy: boolean; readonly cooldownMs?: number };
+  | { readonly leaseId: string; readonly busy: boolean; readonly cooldownMs?: number; readonly releaseAuxiliary?: boolean };
 
 export function updateApplicationForegroundLease(payload: ApplicationForegroundLeasePayload): void {
   void fetch("/api/application/foreground-lease", {

@@ -7,7 +7,8 @@ import type {
   ParentToProgrammeMessage,
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
-import { resolveStudioUrl, updatePreviewLease } from "./api.js";
+import { getTabSurfaceId, updateApplicationForegroundLease } from "../api.js";
+import { clearPreviewCache, reportPreviewPlayhead, resolveStudioUrl } from "./api.js";
 import { nleT } from "./i18n.js";
 import type { PlayheadClock } from "./playhead-clock.js";
 import { playProgramme, prewarmProgrammeAudio, type ProgrammePlaybackMode } from "./programme-playback.js";
@@ -151,9 +152,7 @@ export function useProgrammePreview(
         playheadLeaseTimer.current = undefined;
       }
       lastPlayheadLeaseAt.current = now;
-      updatePreviewLease(scrubbingNow
-        ? { busy: true, playheadFrame }
-        : { busy: false, playheadFrame });
+      reportPreviewPlayhead({ playheadFrame });
       return;
     }
     if (playheadLeaseTimer.current !== undefined) return;
@@ -162,9 +161,7 @@ export function useProgrammePreview(
       const latestState = current.current;
       if (latestState.programme === undefined || latestState.isPlaying || latestState.deviceUnavailable) return;
       lastPlayheadLeaseAt.current = performance.now();
-      updatePreviewLease(latestState.scrubbing
-        ? { busy: true, playheadFrame: latestState.target }
-        : { busy: false, playheadFrame: latestState.target });
+      reportPreviewPlayhead({ playheadFrame: latestState.target });
     }, 500 - elapsed);
   }, []);
 
@@ -177,7 +174,7 @@ export function useProgrammePreview(
       const shared = [...mounted.current.values()].find(page => page.element.contentWindow === event.source);
       if (data.kind === "programme-slow-frame" && shared !== undefined
         && typeof data.frame === "number" && typeof data.durationMs === "number") {
-        updatePreviewLease({ slowFrame: data.frame, durationMs: data.durationMs });
+        reportPreviewPlayhead({ slowFrame: data.frame, durationMs: data.durationMs });
         return;
       }
       if (data.kind === "programme-installed" && shared !== undefined && data.generation === updating.current) {
@@ -382,7 +379,9 @@ export function useProgrammePreview(
   }, []);
 
   // Same-origin Foreground Busy Lease: preempts background segment caching & proxy transcoding while playing, scrubbing, or recovering GPU.
-  // State changes (play/pause/scrub/recovery) notify immediately; scrub playhead heartbeats are throttled (>= 500ms) to avoid 60Hz HTTP chatter.
+  // Playback, scrubbing, and WebGPU recovery report hardware preemption through the single host-level
+  // `/api/application/foreground-lease` owner; playhead prioritization reports separately via `/api/preview/playhead`.
+  const previewLeaseId = `nle-preview:${getTabSurfaceId()}`;
   useEffect(() => {
     if (programme === undefined) return;
     if (playheadLeaseTimer.current !== undefined) {
@@ -391,19 +390,21 @@ export function useProgrammePreview(
     }
     if (isPlaying || scrubbing || deviceUnavailable) {
       lastPlayheadLeaseAt.current = performance.now();
-      updatePreviewLease({
+      updateApplicationForegroundLease({
+        leaseId: previewLeaseId,
         busy: true,
-        playheadFrame: current.current.target,
         ...(isPlaying ? { releaseAuxiliary: true } : {}),
       });
+      reportPreviewPlayhead({ playheadFrame: current.current.target });
       return () => {
         lastPlayheadLeaseAt.current = performance.now();
-        updatePreviewLease({ busy: false, playheadFrame: current.current.target });
+        updateApplicationForegroundLease({ leaseId: previewLeaseId, busy: false });
+        reportPreviewPlayhead({ playheadFrame: current.current.target });
       };
     }
     lastPlayheadLeaseAt.current = performance.now();
-    updatePreviewLease({ busy: false, playheadFrame: current.current.target });
-  }, [programme?.generation, isPlaying, scrubbing, deviceUnavailable]);
+    reportPreviewPlayhead({ playheadFrame: current.current.target });
+  }, [programme?.generation, isPlaying, scrubbing, deviceUnavailable, previewLeaseId]);
 
   useEffect(() => {
     if (programme === undefined || isPlaying || scrubbing || deviceUnavailable) return;
@@ -411,8 +412,8 @@ export function useProgrammePreview(
   }, [programme?.generation, isPlaying, scrubbing, deviceUnavailable, target, schedulePlayheadLease]);
 
   useEffect(() => () => {
-    updatePreviewLease({ busy: false, cooldownMs: 0 });
-  }, []);
+    updateApplicationForegroundLease({ leaseId: previewLeaseId, release: true });
+  }, [previewLeaseId]);
 
   const sourceExtent = useCallback((item: string) => {
     const generation = current.current.visible?.generation;
@@ -503,7 +504,8 @@ export function useProgrammePreview(
         const now = performance.now();
         if (now - lastPlayheadLeaseAt.current >= 1_000) {
           lastPlayheadLeaseAt.current = now;
-          updatePreviewLease({ busy: true, playheadFrame: frame, releaseAuxiliary: true });
+          updateApplicationForegroundLease({ leaseId: previewLeaseId, busy: true, releaseAuxiliary: true });
+          reportPreviewPlayhead({ playheadFrame: frame });
         }
         if (mode === "realtime") {
           callbacks.current.onFrame(frame);
@@ -578,7 +580,7 @@ export function useProgrammePreview(
     setInstallation(value => value + 1);
   }, []);
 
-  const clearSegmentCache = useCallback(() => updatePreviewLease({ action: "clear" }), []);
+  const clearSegmentCache = useCallback(() => clearPreviewCache(), []);
 
   return {
     visible, loaded, unlockAudio, failure, failureFrame, deviceStatus: activeDeviceStatus, recoverPreview, sourceExtent,

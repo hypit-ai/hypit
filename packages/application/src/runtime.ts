@@ -13,7 +13,12 @@ export type ApplicationHardwareProfile = {
 export interface ApplicationMediaRuntime {
   hardwareProfile(): Promise<ApplicationHardwareProfile>;
   clearProjectCache(projectId: string): Promise<void>;
-  setForegroundBusy?(leaseId: string, busy: boolean, cooldownMs?: number): void;
+  setForegroundBusy?(
+    leaseId: string,
+    busy: boolean,
+    cooldownMs?: number,
+    options?: { readonly releaseAuxiliary?: boolean },
+  ): void;
   releaseForegroundLease?(leaseId: string): void;
   setIdlePrerenderEnabled?(enabled: boolean): void;
   close(): Promise<void>;

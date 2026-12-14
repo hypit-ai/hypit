@@ -194,6 +194,15 @@ export class ProjectSegmentCoordinator {
     return () => { this.#listeners.delete(listener); };
   }
 
+  setPlayheadFrame(playheadFrame: number): void {
+    if (!Number.isFinite(playheadFrame)) return;
+    this.#playheadFrame = Math.max(0, Math.floor(playheadFrame));
+    if (this.#activeKey !== undefined) {
+      const state = this.#states.get(this.#activeKey);
+      if (state !== undefined) this.#reprioritizeQueue(state);
+    }
+  }
+
   setForegroundBusy(
     leaseId: string,
     busy: boolean,
