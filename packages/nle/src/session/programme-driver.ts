@@ -134,7 +134,15 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
     element.style.width = "100%";
     element.style.height = "100%";
     element.style.background = init.background;
+    element.style.touchAction = "none";
   }
+  addEventListener("wheel", (event: WheelEvent) => {
+    if (event.ctrlKey || event.metaKey) event.preventDefault();
+  }, { passive: false });
+  const preventGesture = (event: Event) => { event.preventDefault(); };
+  addEventListener("gesturestart", preventGesture, { passive: false });
+  addEventListener("gesturechange", preventGesture, { passive: false });
+  addEventListener("gestureend", preventGesture, { passive: false });
   root.style.cssText += `;width:${width}px;height:${height}px;transform-origin:0 0`;
   const fit = (): void => {
     const scaleX = innerWidth / width;
