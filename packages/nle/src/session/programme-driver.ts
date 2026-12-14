@@ -409,11 +409,13 @@ export function runProgrammeDriver(init: ProgrammeDriverInit): void {
       if (seg && seg.status === "clean" && seg.url && player.supportsSegmentDecode && player.presentSegmentFrame) {
         try {
           const url = resolveSegmentUrl(seg.url);
+          // Cached prerender segments are already decoded at full composition resolution, so present
+          // them at density 1 instead of downscaling to the live-render preview tier.
           presentedBySegment = await player.presentSegmentFrame(
             seg.signature,
             url,
             frame - seg.startFrame,
-            options.density,
+            1,
             controller.signal,
           );
           if (presentedBySegment && lastWasPlaying) prefetchUpcomingSegment(frame, seg);
