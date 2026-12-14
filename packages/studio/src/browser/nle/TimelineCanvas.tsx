@@ -2,6 +2,7 @@ import { memo, useImperativeHandle, useLayoutEffect, useRef, type Ref, type RefO
 import { usePreviewThemeRevision } from "../shared/preview-theme.js";
 import { useNleClient } from "./api.js";
 import type { PlayheadClock } from "./playhead-clock.js";
+import type { TimelineCamera } from "./timeline-camera.js";
 import {
   TimelineSurfaceController,
   type TimelineContextMenuRequest,
@@ -16,6 +17,7 @@ export type TimelineCanvasHandle = {
 
 type Props = {
   readonly ref?: Ref<TimelineCanvasHandle>;
+  readonly camera: TimelineCamera;
   readonly clock: PlayheadClock;
   readonly interaction: TimelineInteraction;
   readonly model: TimelineControllerModel;
@@ -32,6 +34,7 @@ type Props = {
  */
 export const TimelineCanvas = memo(function TimelineCanvas({
   ref,
+  camera,
   clock,
   interaction,
   model,
@@ -80,6 +83,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       client,
       canvas,
       host,
+      camera,
       clock,
       interaction,
       latestModelRef.current,
@@ -92,7 +96,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       controllerRef.current = undefined;
       controller.dispose();
     };
-  }, [client, clock, interaction]);
+  }, [client, camera, clock, interaction]);
 
   useLayoutEffect(() => {
     controllerRef.current?.sync(model);

@@ -12,7 +12,6 @@ import {
   cutKey,
   layoutTracks,
   selectionAtFrame,
-  TIMELINE_END_PADDING,
   TIMELINE_LABEL_WIDTH,
   TIMELINE_ORIGIN,
   TIMELINE_RULER_HEIGHT,
@@ -31,8 +30,6 @@ import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   ArrowLeft,
   Blend,
-  CircleMinus,
-  CirclePlus,
   Copy,
   Eye,
   EyeOff,
@@ -44,7 +41,6 @@ import {
   PanelLeftClose,
   PanelRightClose,
   Redo2,
-  Scan,
   Scissors,
   Snowflake,
   Trash2,
@@ -73,6 +69,11 @@ import {
 import type { SeekPhase, TimelineContextMenuRequest, TimelineControllerCallbacks, TimelineControllerModel } from "./timeline-controller.js";
 import type { TimelineInteraction } from "./timeline-interaction.js";
 import { TimelineCanvas, type TimelineCanvasHandle } from "./TimelineCanvas.js";
+import {
+  TimelineHorizontalScrollbar,
+  TimelineVerticalScrollbar,
+  TimelineZoomControls,
+} from "./TimelineHorizontalControls.js";
 import { ToolSelector, type TimelineTool } from "./ToolSelector.js";
 import { TrackMenu } from "./TrackMenu.js";
 import { useGestureOrder } from "./useGestureOrder.js";
@@ -266,29 +267,6 @@ export function Timeline({
   const trackNodesRef = useRef(new Map<string, HTMLDivElement>());
   const reorderedTracksRef = useRef<readonly string[]>([]);
 
-  const {
-    viewportHeight,
-    zoom,
-    minZoom,
-    maxZoom,
-    zoomPosition,
-    interacting,
-    fit,
-    changeZoomPosition,
-    stepZoom,
-    contentWidth: width,
-    naturalContentWidth: naturalWidth,
-  } = useTimelineViewport(
-    scroller,
-    TIMELINE_LABEL_WIDTH,
-    JSON.stringify([session.project.name, session.project.document, scene.composition]),
-    scene.editEndFrame,
-    fps,
-    { playheadClock, playing, reveal },
-  );
-
-  const pixels = zoom / fps;
-  const endFrame = Math.floor((width - TIMELINE_END_PADDING) / pixels);
   const seekEnd = Math.max(scene.programmeEndFrame, scene.editEndFrame);
 
   const [snap, setSnap] = useState(true);
@@ -298,7 +276,7 @@ export function Timeline({
   const [focusLabel, setFocusLabel] = useState<string>();
 
   useLayoutEffect(() => interaction.cancel, [
-    interaction, pixels, frameGrid, tool, active, scene.composition, scene.editRate.numerator, scene.editRate.denominator,
+    interaction, frameGrid, tool, active, scene.composition, scene.editRate.numerator, scene.editRate.denominator,
   ]);
   useLayoutEffect(() => {
     setMenu(undefined);
@@ -360,6 +338,21 @@ export function Timeline({
     [visibleTracks],
   );
   useLayoutEffect(() => interaction.cancel, [interaction, lockScope]);
+
+  const contentHeightForViewport = useCallback(
+    (height: number) => (visibleTracks.length === 0 ? 0 : layoutTracks(visibleTracks, height).totalHeight),
+    [visibleTracks],
+  );
+  const { camera, viewportSize } = useTimelineViewport(
+    scroller,
+    TIMELINE_LABEL_WIDTH,
+    JSON.stringify([session.project.name, session.project.document, scene.composition]),
+    scene.editEndFrame,
+    fps,
+    contentHeightForViewport,
+    { playheadClock, playing, reveal },
+  );
+  const viewportHeight = viewportSize.height;
 
   const trackMetrics = useMemo(() => layoutTracks(visibleTracks, viewportHeight), [visibleTracks, viewportHeight]);
   const { padding: trackPadding } = trackMetrics;
@@ -672,7 +665,6 @@ export function Timeline({
     active,
     reduced: !!reduced,
     playing,
-    interacting,
     index,
     projection: session.timeline,
     projectRevision: session.status.projectRevision,
@@ -685,9 +677,7 @@ export function Timeline({
     tool,
     snap,
     frameGrid,
-    pixels,
     fps,
-    endFrame,
     seekEnd,
     frame,
     playheadTime,
@@ -701,9 +691,9 @@ export function Timeline({
     highlightedRows,
     bracketCaptions,
   }), [
-    active, reduced, playing, interacting, index, session.timeline, session.status.projectRevision, editVersion,
+    active, reduced, playing, index, session.timeline, session.status.projectRevision, editVersion,
     visibleTracks, selectionSet, selection, selectedTransition, selectedCrossfade, tool, snap, frameGrid,
-    pixels, fps, endFrame, seekEnd, frame, playheadTime, session.media.generation, pictureRoom, drop,
+    fps, seekEnd, frame, playheadTime, session.media.generation, pictureRoom, drop,
     unifiedPendingSlots, renderSegments, transitionLabel, crossfadeLabel, highlightedRows, bracketCaptions,
   ]);
 
@@ -771,41 +761,33 @@ export function Timeline({
       <span className="nle-toolbar-space"/>
       <IconButton label={t("timeline.snapping")} className="nle-snap-toggle" aria-pressed={snap} onClick={() => setSnap(value => !value)}><Magnet size={18} strokeWidth={1.6}/></IconButton>
       <IconButton label={frameGrid ? t("timeline.frameSnapOn") : t("timeline.frameSnapOff")} className="nle-snap-toggle" aria-pressed={frameGrid} onClick={() => onFrameGridChange(!frameGrid)}><timelineToolbarIcons.frameSnap size={18} strokeWidth={1.6}/></IconButton>
-      <IconButton label={t("timeline.fit")} onClick={fit}><Scan size={18} strokeWidth={1.6}/></IconButton>
-      <div className="nle-zoom">
-        <IconButton label={t("timeline.zoomOut")} disabled={zoom <= minZoom} onClick={() => stepZoom(-1, playheadClock.read())}><CircleMinus size={18} strokeWidth={1.6}/></IconButton>
-        <div className="nle-zoom-slider">
-          <span className="nle-zoom-rail" aria-hidden="true" style={{ "--fill": `${zoomPosition * 100}%` } as React.CSSProperties}/>
-          <input type="range" aria-label={t("timeline.zoom")} min="0" max="100" step="any" value={zoomPosition * 100}
-            onChange={event => changeZoomPosition(Number(event.target.value) / 100, playheadClock.read())}/>
-        </div>
-        <IconButton label={t("timeline.zoomIn")} disabled={zoom >= maxZoom} onClick={() => stepZoom(1, playheadClock.read())}><CirclePlus size={18} strokeWidth={1.6}/></IconButton>
-      </div>
+      <TimelineZoomControls camera={camera} playheadClock={playheadClock}/>
       {exportControl}
     </div>
     <ContextMenu.Root open={menu !== undefined} onOpenChange={menuChange}>
       <ContextMenu.Trigger style={{ display: "contents" }}>
         <div
-          className="nle-timeline-scroll"
-          ref={scroller}
-          tabIndex={0}
-          role="region"
-          aria-label={focusLabel ? `${t("timeline.editorAria")}: ${focusLabel}` : t("timeline.editorAria")}
+          className="nle-timeline-body"
+          style={{
+            "--nle-ruler-height": `${TIMELINE_RULER_HEIGHT}px`,
+            "--nle-timeline-label-width": `${TIMELINE_LABEL_WIDTH}px`,
+            "--nle-timeline-start-padding": `${TIMELINE_START_PADDING}px`,
+          } as React.CSSProperties}
         >
           <div
-            className="nle-tracks"
-            data-empty={visibleTracks.length === 0 ? "" : undefined}
-            style={{
-              width: TIMELINE_ORIGIN + naturalWidth,
-              ...(visibleTracks.length === 0 ? {} : { height: trackMetrics.totalHeight }),
-              minWidth: "100%",
-              minHeight: "100%",
-              "--nle-track-padding": `${trackPadding}px`,
-              "--nle-ruler-height": `${TIMELINE_RULER_HEIGHT}px`,
-              "--nle-timeline-label-width": `${TIMELINE_LABEL_WIDTH}px`,
-              "--nle-timeline-start-padding": `${TIMELINE_START_PADDING}px`,
-            } as React.CSSProperties}
+            className="nle-timeline-scroll"
+            ref={scroller}
+            tabIndex={0}
+            role="region"
+            aria-label={focusLabel ? `${t("timeline.editorAria")}: ${focusLabel}` : t("timeline.editorAria")}
           >
+            <div
+              className="nle-tracks"
+              data-empty={visibleTracks.length === 0 ? "" : undefined}
+              style={{
+                "--nle-track-padding": `${trackPadding}px`,
+              } as React.CSSProperties}
+            >
             <div className="nle-track-headers-layer">
               <div className="nle-track-headers-viewport" ref={headersViewportRef}>
                 <div className="nle-ruler-label"/>
@@ -856,10 +838,11 @@ export function Timeline({
                       const ensureRowVisible = () => {
                         const host = scroller.current;
                         if (!host || !rowMetric) return;
-                        const viewTop = host.scrollTop + TIMELINE_RULER_HEIGHT;
-                        const viewBottom = host.scrollTop + host.clientHeight;
-                        if (rowMetric.top < viewTop) host.scrollTop = Math.max(0, rowMetric.top - TIMELINE_RULER_HEIGHT);
-                        else if (rowMetric.bottom > viewBottom) host.scrollTop = Math.max(0, rowMetric.bottom - host.clientHeight);
+                        const scrollTop = camera.getScrollTop();
+                        const viewTop = scrollTop + TIMELINE_RULER_HEIGHT;
+                        const viewBottom = scrollTop + host.clientHeight;
+                        if (rowMetric.top < viewTop) camera.setScrollTop(Math.max(0, rowMetric.top - TIMELINE_RULER_HEIGHT), false);
+                        else if (rowMetric.bottom > viewBottom) camera.setScrollTop(Math.max(0, rowMetric.bottom - host.clientHeight), false);
                       };
                       return (
                         <div
@@ -927,6 +910,7 @@ export function Timeline({
             {active && <TimelineCanvas
               ref={canvasRef}
               key={scene.composition}
+              camera={camera}
               clock={playheadClock}
               interaction={interaction}
               model={controllerModel}
@@ -937,10 +921,13 @@ export function Timeline({
               emptyVisible={visibleTracks.length === 0 && fileDrop === undefined}
             />}
             {fileDrop !== undefined && <span className="nle-file-drop-hint" role="status" style={{
-              left: TIMELINE_ORIGIN + fileDrop.frame * pixels + 10,
+              left: Math.max(TIMELINE_LABEL_WIDTH + 8, TIMELINE_ORIGIN + fileDrop.frame * camera.getPixels() - camera.getScrollLeft() + 10),
               top: TIMELINE_RULER_HEIGHT + 8,
             }}>{fileDrop.pending ? t("timeline.dropImporting") : t("timeline.dropImport")}</span>}
+            </div>
           </div>
+          <TimelineHorizontalScrollbar camera={camera}/>
+          <TimelineVerticalScrollbar camera={camera}/>
         </div>
       </ContextMenu.Trigger>
       <span ref={menuAnchorRef} className="nle-menu-anchor" aria-hidden="true"/>

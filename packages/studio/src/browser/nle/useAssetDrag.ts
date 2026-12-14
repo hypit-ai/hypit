@@ -23,6 +23,7 @@ import { subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/tem
 import { useState, type PointerEvent as ReactPointerEvent } from "react";
 import { catalogDragId, isEdgeTimedProcessBlockedForStack, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
 import type { MediaDrop, TimelinePlacementPosition } from "./mediaDrag.js";
+import { readHorizontalScrollLeft, readVerticalScrollTop } from "./timeline-camera.js";
 import type { TimelineInteraction, TimelineInteractiveSurface } from "./timeline-interaction.js";
 
 type AssetDragSource =
@@ -92,7 +93,9 @@ export function useAssetDrag(
       const localX = pointer.x - bounds.left;
       const localY = pointer.y - bounds.top;
       const tracks = surface.getTracks();
-      const location = locateTimelineDropInViewport(tracks, localX, localY, scroller.clientWidth, scroller.clientHeight, scroller.scrollTop, edge);
+      const scrollTop = readVerticalScrollTop(scroller);
+      const scrollLeft = readHorizontalScrollLeft(scroller);
+      const location = locateTimelineDropInViewport(tracks, localX, localY, scroller.clientWidth, scroller.clientHeight, scrollTop, edge);
       edge = location.edge;
       viewport = location.inside ? scroller : undefined;
       const hit = hitTimeline(surface.getHitInput(), localX, localY);
@@ -114,7 +117,7 @@ export function useAssetDrag(
         }
         return undefined;
       }
-      const frameAtPointer = timelineFrameAtX(localX, scroller.scrollLeft, pixels);
+      const frameAtPointer = timelineFrameAtX(localX, scrollLeft, pixels);
       if (offering?.kind === "transition") {
         const track = "row" in hit && !hit.row.track.locked ? hit.row.track.id : undefined;
         if (track !== undefined) {
@@ -146,7 +149,7 @@ export function useAssetDrag(
       const isRoleCompatible = (candidate: (typeof scene.tracks)[number]) =>
         matchesTimelinePlacementTrack(candidate, medium, destinationAppearance)
         || (asset?.kind === "audiovisual" && matchesTimelinePlacementTrack(candidate, "audio", "card"));
-      const pointerContentY = Math.max(TIMELINE_RULER_HEIGHT, localY) + scroller.scrollTop;
+      const pointerContentY = Math.max(TIMELINE_RULER_HEIGHT, localY) + scrollTop;
       const raw = Math.max(0, frameAtPointer);
       const computeSnap = (held: TimelineSnap | undefined): TimelineSnap | undefined =>
         snap && !pointer.alt
@@ -214,7 +217,7 @@ export function useAssetDrag(
           ? editTime(heldSnap.frame)
           : subtractExactTemporalValues(editTime(heldSnap.frame), asset?.duration ?? studioPositionTime(duration, scene.editRate));
       const position: TimelinePlacementPosition = {
-        contentTop: localY + scroller.scrollTop - (timelineRowHeight({ appearance: destinationAppearance }) - 6) / 2,
+        contentTop: localY + scrollTop - (timelineRowHeight({ appearance: destinationAppearance }) - 6) / 2,
         pixels,
         frame: at,
         durationFrames: duration,

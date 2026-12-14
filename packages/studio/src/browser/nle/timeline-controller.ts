@@ -71,6 +71,7 @@ import type { NleSessionClient } from "./api.js";
 import type { MediaDrop } from "./mediaDrag.js";
 import type { PlayheadClock } from "./playhead-clock.js";
 import { isNleEditingBlocked } from "./shortcuts.js";
+import type { TimelineCamera } from "./timeline-camera.js";
 import {
   collectControls,
   hasVisibleRenderingSegments,
@@ -112,7 +113,6 @@ export type TimelineControllerModel = {
   readonly active: boolean;
   readonly reduced: boolean;
   readonly playing: boolean;
-  readonly interacting: boolean;
   readonly index: TimelineIndex;
   readonly projection: NleStudioTimelineProjection;
   readonly projectRevision: number;
@@ -125,9 +125,7 @@ export type TimelineControllerModel = {
   readonly tool: TimelineToolMode;
   readonly snap: boolean;
   readonly frameGrid: boolean;
-  readonly pixels: number;
   readonly fps: number;
-  readonly endFrame: number;
   readonly seekEnd: number;
   readonly frame: number;
   readonly playheadTime: ExactTemporalValue;
@@ -186,6 +184,7 @@ export class TimelineSurfaceController {
   readonly #client: NleSessionClient;
   readonly #canvas: HTMLCanvasElement;
   readonly #host: HTMLDivElement;
+  readonly #camera: TimelineCamera;
   readonly #headersViewport: HTMLElement | undefined;
   readonly #headersList: HTMLElement | undefined;
   readonly #clock: PlayheadClock;
@@ -204,6 +203,8 @@ export class TimelineSurfaceController {
   readonly #pendingRowDemands = new Map<string, readonly PreviewDemandSpec[]>();
   #lastRenderPps = Number.NaN;
   #zoomDemandTimer: ReturnType<typeof setTimeout> | undefined;
+  #zoomInteracting = false;
+  #zoomInteractingTimer: ReturnType<typeof setTimeout> | undefined;
 
   #model: TimelineControllerModel;
   #theme: TimelineCanvasTheme;
@@ -244,12 +245,15 @@ export class TimelineSurfaceController {
   #prefetchTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #resizeObserver: ResizeObserver;
   readonly #unsubscribeClock: () => void;
+  readonly #unsubscribeCamera: () => void;
+  readonly #unsubscribeCameraZoom: () => void;
   #disposed = false;
 
   constructor(
     client: NleSessionClient,
     canvas: HTMLCanvasElement,
     host: HTMLDivElement,
+    camera: TimelineCamera,
     clock: PlayheadClock,
     interaction: TimelineInteraction,
     initialModel: TimelineControllerModel,
@@ -260,6 +264,7 @@ export class TimelineSurfaceController {
     this.#client = client;
     this.#canvas = canvas;
     this.#host = host;
+    this.#camera = camera;
     this.#headersViewport = headersViewport;
     this.#headersList = headersList;
     this.#clock = clock;
@@ -281,7 +286,6 @@ export class TimelineSurfaceController {
 
     this.#resizeObserver = new ResizeObserver(this.#onViewportResize);
     this.#resizeObserver.observe(host);
-    host.addEventListener("scroll", this.#onScroll, { passive: true });
     host.addEventListener("pointermove", this.#onHostPointerMove);
     host.addEventListener("pointerleave", this.#onHostPointerLeave);
     host.addEventListener("pointerdown", this.#onHostPointerDown);
@@ -291,8 +295,10 @@ export class TimelineSurfaceController {
     window.addEventListener("resize", this.#onViewportResize);
     document.fonts.addEventListener("loadingdone", this.#onFontsDone);
     this.#unsubscribeClock = clock.subscribe(this.#onClockTick);
+    this.#unsubscribeCameraZoom = camera.subscribeZoom(this.#onCameraZoom);
+    this.#unsubscribeCamera = camera.subscribe(this.#onCameraChange);
 
-    this.#syncHeaderScroll(this.#host.scrollTop, this.#host.clientHeight);
+    this.#syncHeaderScroll(this.#camera.getScrollTop(), this.#host.clientHeight);
     this.#syncInteractiveSurface();
     this.#schedule();
   }
@@ -321,7 +327,7 @@ export class TimelineSurfaceController {
     this.#modelDirty = true;
     this.#full = true;
     this.#overlayDirty = true;
-    this.#syncHeaderScroll(this.#host.scrollTop, this.#host.clientHeight);
+    this.#syncHeaderScroll(this.#camera.getScrollTop(), this.#host.clientHeight);
     this.#syncInteractiveSurface();
     this.#schedule();
     this.#schedulePrefetch();
@@ -341,7 +347,7 @@ export class TimelineSurfaceController {
     if (keyboard && this.#focus !== undefined) {
       this.#ensureLayout();
       const hit = focusedTimelineHit(this.#layout, this.#focus);
-      const rect = focusAnchorRect(this.#layout, this.#focus, this.#model.pixels, this.#clock.read());
+      const rect = focusAnchorRect(this.#layout, this.#focus, this.#camera.getPixels(), this.#clock.read());
       if (!hit || !("row" in hit) || hit.row.track.locked || rect === undefined) return undefined;
       this.#interaction.cancel();
       const bounds = this.#host.getBoundingClientRect();
@@ -350,8 +356,8 @@ export class TimelineSurfaceController {
         track: hit.row.track.id,
         at: 0,
         ...(item === undefined ? {} : { item }),
-        clientX: bounds.left + rect.left - this.#host.scrollLeft + (rect.right - rect.left) / 2,
-        clientY: bounds.top + rect.bottom - this.#host.scrollTop,
+        clientX: bounds.left + rect.left - this.#camera.getScrollLeft() + (rect.right - rect.left) / 2,
+        clientY: bounds.top + rect.bottom - this.#camera.getScrollTop(),
       };
     }
     if (!point) return undefined;
@@ -361,7 +367,7 @@ export class TimelineSurfaceController {
     const bounds = this.#host.getBoundingClientRect();
     const localX = point.clientX - bounds.left;
     const at = hit.kind !== "track"
-      ? Math.max(0, Math.floor(timelineFrameAtX(localX, this.#host.scrollLeft, this.#model.pixels)))
+      ? Math.max(0, Math.floor(timelineFrameAtX(localX, this.#camera.getScrollLeft(), this.#camera.getPixels())))
       : 0;
     const item = "clip" in hit ? hit.clip.item.id : undefined;
     return {
@@ -377,8 +383,9 @@ export class TimelineSurfaceController {
     if (this.#disposed) return;
     this.#disposed = true;
     this.#unsubscribeClock();
+    this.#unsubscribeCamera();
+    this.#unsubscribeCameraZoom();
     this.#resizeObserver.disconnect();
-    this.#host.removeEventListener("scroll", this.#onScroll);
     this.#host.removeEventListener("pointermove", this.#onHostPointerMove);
     this.#host.removeEventListener("pointerleave", this.#onHostPointerLeave);
     this.#host.removeEventListener("pointerdown", this.#onHostPointerDown);
@@ -393,6 +400,10 @@ export class TimelineSurfaceController {
     if (this.#zoomDemandTimer !== undefined) {
       clearTimeout(this.#zoomDemandTimer);
       this.#zoomDemandTimer = undefined;
+    }
+    if (this.#zoomInteractingTimer !== undefined) {
+      clearTimeout(this.#zoomInteractingTimer);
+      this.#zoomInteractingTimer = undefined;
     }
     this.#pendingRowDemands.clear();
     this.#waveformTiles.clear();
@@ -427,7 +438,7 @@ export class TimelineSurfaceController {
         self.#ensureLayout();
         return self.#edits;
       },
-      get pixels() { return self.#model.pixels; },
+      get pixels() { return self.#camera.getPixels(); },
       get frameGrid() { return self.#model.frameGrid; },
       get snap() { return self.#model.snap; },
     };
@@ -489,8 +500,8 @@ export class TimelineSurfaceController {
     const width = Math.max(0, this.#host.clientWidth - TIMELINE_LABEL_WIDTH);
     const height = this.#host.clientHeight;
     return {
-      left: this.#host.scrollLeft - TIMELINE_START_PADDING,
-      top: this.#host.scrollTop,
+      left: this.#camera.getScrollLeft() - TIMELINE_START_PADDING,
+      top: this.#camera.getScrollTop(),
       width,
       height,
     };
@@ -498,11 +509,13 @@ export class TimelineSurfaceController {
 
   #ensureLayout(): void {
     const viewport = this.#liveViewport();
+    const scrollLeft = this.#camera.getScrollLeft();
+    const scrollTop = this.#camera.getScrollTop();
     if (!this.#modelDirty && this.#layout.length === this.#model.tracks.length) {
       // If viewport scrolled significantly since last layout build, rebuild layout cleanly.
       const prevLeft = -this.#view.origin;
-      if (Math.abs(this.#host.scrollLeft - TIMELINE_START_PADDING - prevLeft) < 1
-        && Math.abs(this.#host.scrollTop - this.#view.top) < 1
+      if (Math.abs(scrollLeft - TIMELINE_START_PADDING - prevLeft) < 1
+        && Math.abs(scrollTop - this.#view.top) < 1
         && Math.abs(viewport.width - this.#view.width) < 1
         && Math.abs(viewport.height - this.#view.height) < 1) {
         return;
@@ -532,8 +545,8 @@ export class TimelineSurfaceController {
       this.#edits,
       pins,
       viewport,
-      this.#model.pixels,
-      this.#model.interacting,
+      this.#camera.getPixels(),
+      this.#zoomInteracting,
       {
         projection: this.#model.projection,
         selection: this.#model.selection,
@@ -552,11 +565,11 @@ export class TimelineSurfaceController {
     const pending = this.#pendingFloatingMap();
     return {
       layout: this.#layout,
-      pixels: this.#model.pixels,
+      pixels: this.#camera.getPixels(),
       clientWidth: this.#host.clientWidth,
       clientHeight: this.#host.clientHeight,
-      scrollLeft: this.#host.scrollLeft,
-      scrollTop: this.#host.scrollTop,
+      scrollLeft: this.#camera.getScrollLeft(),
+      scrollTop: this.#camera.getScrollTop(),
       ...(pending.size > 0 ? { pending } : {}),
     };
   }
@@ -568,9 +581,10 @@ export class TimelineSurfaceController {
 
   #frameAtClient(clientX: number, altKey: boolean): number {
     const bounds = this.#host.getBoundingClientRect();
-    const raw = timelineFrameAtX(clientX - bounds.left, this.#host.scrollLeft, this.#model.pixels);
+    const pixels = this.#camera.getPixels();
+    const raw = timelineFrameAtX(clientX - bounds.left, this.#camera.getScrollLeft(), pixels);
     return (this.#model.snap && !altKey
-      ? snapTimelineEdges([raw], this.#model.frame, this.#model.index.boundaries, this.#model.pixels)
+      ? snapTimelineEdges([raw], this.#model.frame, this.#model.index.boundaries, pixels)
       : undefined)?.frame ?? this.#quantize(raw);
   }
 
@@ -590,21 +604,23 @@ export class TimelineSurfaceController {
 
   #scrollFocusIntoView(focus: TimelineFocus): void {
     this.#ensureLayout();
-    const rect = focusAnchorRect(this.#layout, focus, this.#model.pixels, this.#clock.read());
+    const rect = focusAnchorRect(this.#layout, focus, this.#camera.getPixels(), this.#clock.read());
     if (rect === undefined) return;
-    const viewLeft = this.#host.scrollLeft + TIMELINE_LABEL_WIDTH;
-    const viewRight = this.#host.scrollLeft + this.#host.clientWidth;
+    const scrollLeft = this.#camera.getScrollLeft();
+    const viewLeft = scrollLeft + TIMELINE_LABEL_WIDTH;
+    const viewRight = scrollLeft + this.#host.clientWidth;
     if (rect.left < viewLeft) {
-      this.#host.scrollLeft = Math.max(0, rect.left - TIMELINE_LABEL_WIDTH - 16);
+      this.#camera.setScrollLeft(Math.max(0, rect.left - TIMELINE_LABEL_WIDTH - 16), false);
     } else if (rect.right > viewRight) {
-      this.#host.scrollLeft = Math.max(0, rect.right - this.#host.clientWidth + 16);
+      this.#camera.setScrollLeft(Math.max(0, rect.right - this.#host.clientWidth + 16), false);
     }
-    const viewTop = this.#host.scrollTop + TIMELINE_RULER_HEIGHT;
-    const viewBottom = this.#host.scrollTop + this.#host.clientHeight;
+    const scrollTop = this.#camera.getScrollTop();
+    const viewTop = scrollTop + TIMELINE_RULER_HEIGHT;
+    const viewBottom = scrollTop + this.#host.clientHeight;
     if (rect.top < viewTop) {
-      this.#host.scrollTop = Math.max(0, rect.top - TIMELINE_RULER_HEIGHT - 8);
+      this.#camera.setScrollTop(Math.max(0, rect.top - TIMELINE_RULER_HEIGHT - 8), false);
     } else if (rect.bottom > viewBottom) {
-      this.#host.scrollTop = Math.max(0, rect.bottom - this.#host.clientHeight + 8);
+      this.#camera.setScrollTop(Math.max(0, rect.bottom - this.#host.clientHeight + 8), false);
     }
   }
 
@@ -690,19 +706,20 @@ export class TimelineSurfaceController {
     let last = -1;
     const grabOffsetPx = anchorFrame === undefined
       ? 0
-      : anchorFrame * this.#model.pixels - (clientX - host.getBoundingClientRect().left - TIMELINE_ORIGIN + host.scrollLeft);
+      : anchorFrame * this.#camera.getPixels() - (clientX - host.getBoundingClientRect().left - TIMELINE_ORIGIN + this.#camera.getScrollLeft());
     let dragged = false;
     let altKey = event.altKey;
     let heldSnap: TimelineSnap | undefined;
 
     const locate = (phase: SeekPhase = "scrub") => {
       const bounds = host.getBoundingClientRect();
+      const snap = this.#camera.getSnapshot();
       const proposal = solveSeekPosition({
         localX: clientX - bounds.left,
-        scrollLeft: host.scrollLeft,
-        scrollWidth: host.scrollWidth,
+        scrollLeft: snap.scrollLeft,
+        scrollWidth: snap.scrollWidth,
         clientWidth: host.clientWidth,
-        pixels: this.#model.pixels,
+        pixels: snap.pixels,
         grabOffsetPx,
         endFrame: this.#model.seekEnd,
         rate: this.#model.index.scene.editRate,
@@ -774,12 +791,13 @@ export class TimelineSurfaceController {
     event.preventDefault();
     const host = this.#host;
     const startClientX = event.clientX;
-    const startScrollLeft = host.scrollLeft;
+    const startScrollLeft = this.#camera.getScrollLeft();
     let pointer = event;
 
     const propose = (next: PointerEvent) => {
-      const deltaFrames = (next.clientX - startClientX + host.scrollLeft - startScrollLeft) / this.#model.pixels;
-      return session.propose(deltaFrames, this.#model.snap, next.altKey, this.#model.pixels);
+      const pixels = this.#camera.getPixels();
+      const deltaFrames = (next.clientX - startClientX + this.#camera.getScrollLeft() - startScrollLeft) / pixels;
+      return session.propose(deltaFrames, this.#model.snap, next.altKey, pixels);
     };
 
     const applyDraft = () => {
@@ -849,7 +867,7 @@ export class TimelineSurfaceController {
     const startX = event.clientX;
     const startY = event.clientY;
     const startBounds = host.getBoundingClientRect();
-    const pointerStartFrame = timelineFrameAtX(startX - startBounds.left, host.scrollLeft, this.#model.pixels);
+    const pointerStartFrame = timelineFrameAtX(startX - startBounds.left, this.#camera.getScrollLeft(), this.#camera.getPixels());
 
     const session = createItemMoveSession({
       index: this.#model.index,
@@ -874,7 +892,8 @@ export class TimelineSurfaceController {
       const bounds = host.getBoundingClientRect();
       const localX = pointer.x - bounds.left;
       const localY = pointer.y - bounds.top;
-      const pointerDeltaFrames = timelineFrameAtX(localX, host.scrollLeft, this.#model.pixels) - pointerStartFrame;
+      const pixels = this.#camera.getPixels();
+      const pointerDeltaFrames = timelineFrameAtX(localX, this.#camera.getScrollLeft(), pixels) - pointerStartFrame;
       this.#ensureLayout();
       lastProposal = session.propose({
         localX,
@@ -884,9 +903,9 @@ export class TimelineSurfaceController {
         altKey: pointer.alt,
         clientWidth: host.clientWidth,
         clientHeight: host.clientHeight,
-        scrollTop: host.scrollTop,
+        scrollTop: this.#camera.getScrollTop(),
         tracks: this.#trackLayout,
-        pixels: this.#model.pixels,
+        pixels,
         snap: this.#model.snap,
         frameGrid: this.#model.frameGrid,
       });
@@ -983,7 +1002,7 @@ export class TimelineSurfaceController {
     event.preventDefault();
     const additive = event.metaKey || event.ctrlKey;
     const initialSelection = this.#model.selectionList;
-    const origin = { x: event.clientX - initial.x + host.scrollLeft, y: event.clientY - initial.y + host.scrollTop };
+    const origin = { x: event.clientX - initial.x + this.#camera.getScrollLeft(), y: event.clientY - initial.y + this.#camera.getScrollTop() };
     const startPointer = { x: event.clientX, y: event.clientY };
     let pointer = startPointer;
     let active = false;
@@ -993,8 +1012,8 @@ export class TimelineSurfaceController {
       active ||= Math.abs(pointer.x - startPointer.x) > 3 || Math.abs(pointer.y - startPointer.y) > 3;
       if (!active) return;
       const view = viewportMetrics();
-      const originX = view.x - host.scrollLeft;
-      const originY = view.y - host.scrollTop;
+      const originX = view.x - this.#camera.getScrollLeft();
+      const originY = view.y - this.#camera.getScrollTop();
       const viewLeft = view.left - originX;
       const viewRight = view.right - originX;
       const viewTop = view.top - originY;
@@ -1027,15 +1046,17 @@ export class TimelineSurfaceController {
       this.#schedule();
 
       this.#ensureLayout();
-      const hits = findClipsInTimelineRect(this.#trackLayout, this.#edits, { left, top, right, bottom }, this.#model.pixels);
+      const hits = findClipsInTimelineRect(this.#trackLayout, this.#edits, { left, top, right, bottom }, this.#camera.getPixels());
       if (sameIds(hitIds, hits)) return;
       hitIds = hits;
       const next = additive ? [...new Set([...initialSelection, ...hits])] : hits;
       this.#callbacks.onSelect(this.#model.index.editable(next));
     };
 
+    let unsubscribeCamera: (() => void) | undefined;
     const cleanup = () => {
-      host.removeEventListener("scroll", locate);
+      unsubscribeCamera?.();
+      unsubscribeCamera = undefined;
       if (this.#marquee !== undefined) {
         this.#marquee = undefined;
         this.#overlayDirty = true;
@@ -1053,9 +1074,10 @@ export class TimelineSurfaceController {
         locate();
         cleanup();
         if (!active && !additive) {
-          const raw = Math.max(0, (origin.x - TIMELINE_ORIGIN) / this.#model.pixels);
+          const pixels = this.#camera.getPixels();
+          const raw = Math.max(0, (origin.x - TIMELINE_ORIGIN) / pixels);
           const at = (this.#model.snap
-            ? snapTimelineEdges([raw], undefined, this.#model.index.boundaries, this.#model.pixels)
+            ? snapTimelineEdges([raw], undefined, this.#model.index.boundaries, pixels)
             : undefined)?.frame ?? this.#quantize(raw);
           this.#callbacks.onSeek(Math.max(0, Math.min(this.#model.seekEnd, at)), "commit");
         }
@@ -1071,7 +1093,7 @@ export class TimelineSurfaceController {
       vertical: { insetStart: TIMELINE_RULER_HEIGHT },
     });
     if (!additive) this.#callbacks.onSelect([]);
-    host.addEventListener("scroll", locate, { passive: true });
+    unsubscribeCamera = this.#camera.subscribe(locate);
   }
 
   #startTrackReorder(event: PointerEvent, track: NleTimelineSceneTrack): void {
@@ -1079,7 +1101,7 @@ export class TimelineSurfaceController {
     const host = this.#host;
     const source = this.#trackLayout.byId.get(track.id);
     if (source === undefined) return;
-    const localY = (clientY: number) => clientY - host.getBoundingClientRect().top + host.scrollTop;
+    const localY = (clientY: number) => clientY - host.getBoundingClientRect().top + this.#camera.getScrollTop();
     const grabOffsetY = localY(event.clientY) - source.top;
     const session = createTrackReorderSession(this.#trackLayout, track, grabOffsetY);
     if (session === undefined) return;
@@ -1110,8 +1132,10 @@ export class TimelineSurfaceController {
       this.#schedule();
     };
 
+    let unsubscribeCamera: (() => void) | undefined;
     const cleanup = () => {
-      host.removeEventListener("scroll", locate);
+      unsubscribeCamera?.();
+      unsubscribeCamera = undefined;
       this.#reorder = undefined;
       this.#callbacks.onTrackReorderDom([], 0);
       this.#full = true;
@@ -1144,12 +1168,28 @@ export class TimelineSurfaceController {
       horizontal: false,
       vertical: { insetStart: TIMELINE_RULER_HEIGHT },
     });
-    host.addEventListener("scroll", locate, { passive: true });
+    unsubscribeCamera = this.#camera.subscribe(locate);
   }
 
-  // --- DOM Event Handlers (directly bound to host, zero React re-renders) ---
+  // --- Camera & DOM Event Handlers (directly bound to camera/host, zero React re-renders) ---
 
-  readonly #onScroll = (): void => {
+  readonly #onCameraZoom = (): void => {
+    this.#interaction.cancel();
+    this.#zoomInteracting = true;
+    if (this.#zoomInteractingTimer !== undefined) clearTimeout(this.#zoomInteractingTimer);
+    this.#zoomInteractingTimer = setTimeout(() => {
+      this.#zoomInteractingTimer = undefined;
+      if (this.#disposed) return;
+      this.#zoomInteracting = false;
+      this.#modelDirty = true;
+      this.#full = true;
+      this.#schedule();
+      this.#schedulePrefetch();
+    }, 140);
+  };
+
+  readonly #onCameraChange = (): void => {
+    this.#syncHeaderScroll(this.#camera.getScrollTop(), this.#host.clientHeight);
     this.#modelDirty = true;
     this.#full = true;
     this.#overlayDirty = true;
@@ -1286,7 +1326,7 @@ export class TimelineSurfaceController {
         } else if (this.#model.tool === "left" || this.#model.tool === "right") {
           const bounds = this.#host.getBoundingClientRect();
           if (event.clientX >= bounds.left + TIMELINE_LABEL_WIDTH && event.clientY >= bounds.top + TIMELINE_RULER_HEIGHT) {
-            const at = Math.max(0, this.#quantize(timelineFrameAtX(event.clientX - bounds.left, this.#host.scrollLeft, this.#model.pixels)));
+            const at = Math.max(0, this.#quantize(timelineFrameAtX(event.clientX - bounds.left, this.#camera.getScrollLeft(), this.#camera.getPixels())));
             this.#callbacks.onSelect(directionalSelection(this.#model.index.scene, at, this.#model.tool));
           }
         }
@@ -1375,8 +1415,9 @@ export class TimelineSurfaceController {
     this.#clearPrefetch();
     const model = this.#model;
     const viewport = this.#liveViewport();
-    const ready = model.active && !model.interacting && !model.playing
-      && viewport.height > 0 && viewport.width > 0 && model.pixels > 0;
+    const pixels = this.#camera.getPixels();
+    const ready = model.active && !this.#zoomInteracting && !model.playing
+      && viewport.height > 0 && viewport.width > 0 && pixels > 0;
     if (!ready) {
       this.#prefetch.set([]);
       return;
@@ -1390,14 +1431,14 @@ export class TimelineSurfaceController {
 
   #runBackgroundPrefetch(): void {
     const model = this.#model;
-    if (!model.active || model.interacting || model.playing) return;
+    if (!model.active || this.#zoomInteracting || model.playing) return;
     this.#ensureLayout();
     const viewport = this.#liveViewport();
-    if (viewport.height <= 0 || viewport.width <= 0 || model.pixels <= 0) return;
+    const frameWidth = this.#camera.getPixels();
+    if (viewport.height <= 0 || viewport.width <= 0 || frameWidth <= 0) return;
 
     const { previewSources } = model.projection;
     const { index, generation } = model;
-    const frameWidth = model.pixels;
     const editRate = index.scene.editRate;
     const area = timelineWindow(viewport, false, "prefetch");
     const ratio = window.devicePixelRatio || 1;
@@ -1504,7 +1545,8 @@ export class TimelineSurfaceController {
       ?? firstSlot?.snapFrame
       ?? newCut?.frame;
 
-    const pps = model.pixels * model.fps;
+    const cameraSnap = this.#camera.getSnapshot();
+    const pps = cameraSnap.pixels * model.fps;
     const steadyZoom = Number.isNaN(this.#lastRenderPps) || Math.abs(pps - this.#lastRenderPps) < 1e-6;
     const switching = !model.reduced && isStudioThemeSwitching();
 
@@ -1516,9 +1558,9 @@ export class TimelineSurfaceController {
       pictureRoom: model.pictureRoom,
       generation: model.generation,
       moving,
-      pixels: model.pixels,
+      pixels: cameraSnap.pixels,
       fps: model.fps,
-      endFrame: model.endFrame,
+      endFrame: cameraSnap.endFrame,
       transitionLabel: model.transitionLabel,
       crossfadeLabel: model.crossfadeLabel,
       highlightedTrack,
@@ -1582,7 +1624,8 @@ export class TimelineSurfaceController {
       if (!steadyZoom) this.#samples.clear();
       const width = Math.max(0, this.#host.clientWidth - TIMELINE_LABEL_WIDTH);
       const height = this.#host.clientHeight;
-      const scrollTop = this.#host.scrollTop;
+      const scrollTop = this.#camera.getScrollTop();
+      const scrollLeft = this.#camera.getScrollLeft();
       const dpr = window.devicePixelRatio || 1;
       this.#syncHeaderScroll(scrollTop, height);
       this.#view = {
@@ -1590,7 +1633,7 @@ export class TimelineSurfaceController {
         height,
         dpr,
         top: scrollTop,
-        origin: TIMELINE_START_PADDING - this.#host.scrollLeft,
+        origin: TIMELINE_START_PADDING - scrollLeft,
       };
       const w = Math.ceil(width * dpr);
       const h = Math.ceil(height * dpr);
