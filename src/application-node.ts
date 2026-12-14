@@ -224,10 +224,10 @@ export function openNodeHypitApplication(
         const quality = state.settings().previewQuality;
         return quality === "auto" ? "full" : quality;
       },
-      assertMediaUnused: assertProjectMediaUnused,
+      removeAssets: true,
       ...(options.localHtmlVideo === undefined ? {} : { mediaTools: options.localHtmlVideo }),
     }), createCanvasStudioProductProvider({
-      assertMediaUnused: assertProjectMediaUnused,
+      removeAssets: true,
     }), ...(options.products ?? [])],
     ...(options.execution === undefined ? {} : { execution: options.execution }),
     ...(options.closeExecution === undefined ? {} : { closeExecution: options.closeExecution }),
@@ -251,6 +251,7 @@ export function openNodeHypitApplicationServer(
     application,
     closeApplication: options.application === undefined,
     home,
+    assertMediaUnused: assertProjectMediaUnused,
     release: hypitRelease,
     products: [nleStudioNodeProductAdapter, canvasStudioNodeProductAdapter, ...(options.productAdapters ?? [])],
     ...(options.executionAdapter === undefined ? {} : { executionAdapter: options.executionAdapter }),

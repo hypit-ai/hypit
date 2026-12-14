@@ -1,4 +1,10 @@
 import type { LocalePreference } from "@hypit/project";
+import type { FeedbackComment, FeedbackEdit } from "@hypit/project/comments";
+import type {
+  ProjectMediaAssetEdit,
+  ProjectMediaLibraryEdit,
+  ProjectMediaLibrarySnapshot,
+} from "@hypit/media/asset/service";
 
 export type ApplicationTheme = "light" | "dark" | "system";
 export type ApplicationLocale = LocalePreference;
@@ -250,6 +256,92 @@ export function renameProjectManifest(projectId: string, name: string): Promise<
     `/api/projects/${encodeURIComponent(projectId)}/manifest`,
     { method: "PATCH", body: JSON.stringify({ name }) },
   );
+}
+
+export function resolveCurrentProjectId(fallbackApiBase?: string): string {
+  if (fallbackApiBase !== undefined) {
+    const fromApi = /^\/api\/projects\/([^/]+)\//u.exec(fallbackApiBase);
+    if (fromApi?.[1] !== undefined) return decodeURIComponent(fromApi[1]);
+  }
+  if (typeof window !== "undefined") {
+    const fromRoute = /^\/projects\/([^/]+)/u.exec(window.location.pathname);
+    if (fromRoute?.[1] !== undefined) return decodeURIComponent(fromRoute[1]);
+  }
+  throw new ApplicationApiError("No active Project route is selected.", 400, "missing-project");
+}
+
+export async function importProjectMediaFile(
+  projectId: string,
+  file: File,
+  folder?: string | null,
+): Promise<{ readonly reference: { readonly path: string } }> {
+  const params = new URLSearchParams({ name: file.name });
+  if (folder) params.set("folder", folder);
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/assets/import?${params.toString()}`, {
+    method: "POST",
+    headers: {
+      "content-type": file.type || "application/octet-stream",
+      "x-hypit-surface": getTabSurfaceId(),
+    },
+    body: file,
+  });
+  const text = await response.text();
+  const data = text.length > 0
+    ? JSON.parse(text) as { readonly reference?: { readonly path: string }; readonly error?: string; readonly message?: string; readonly code?: string }
+    : undefined;
+  if (!response.ok || data?.reference === undefined) {
+    throw new ApplicationApiError(
+      data?.error ?? data?.message ?? `Media import failed (${response.status})`,
+      response.status,
+      typeof data?.code === "string" ? data.code : undefined,
+    );
+  }
+  return { reference: data.reference };
+}
+
+export function editProjectMediaLibrary(
+  projectId: string,
+  edit: ProjectMediaLibraryEdit,
+): Promise<{ readonly state: "available" } & ProjectMediaLibrarySnapshot> {
+  return fetchJson<{ readonly state: "available" } & ProjectMediaLibrarySnapshot>(
+    `/api/projects/${encodeURIComponent(projectId)}/assets/library`,
+    { method: "POST", body: JSON.stringify(edit) },
+  );
+}
+
+export function editProjectMediaAsset(
+  projectId: string,
+  edit: ProjectMediaAssetEdit,
+): Promise<unknown> {
+  return fetchJson<unknown>(
+    `/api/projects/${encodeURIComponent(projectId)}/assets/asset`,
+    { method: "POST", body: JSON.stringify(edit) },
+  );
+}
+
+export async function fetchProjectComments(
+  projectId: string,
+  input: { readonly document: string; readonly composition: string },
+): Promise<readonly FeedbackComment[]> {
+  const params = new URLSearchParams({
+    document: input.document,
+    composition: input.composition,
+  });
+  const data = await fetchJson<{ readonly comments: readonly FeedbackComment[] }>(
+    `/api/projects/${encodeURIComponent(projectId)}/comments?${params.toString()}`,
+  );
+  return data.comments;
+}
+
+export async function editProjectComments(
+  projectId: string,
+  input: { readonly document: string; readonly composition: string; readonly edit: FeedbackEdit },
+): Promise<readonly FeedbackComment[]> {
+  const data = await fetchJson<{ readonly comments: readonly FeedbackComment[] }>(
+    `/api/projects/${encodeURIComponent(projectId)}/comments`,
+    { method: "POST", body: JSON.stringify(input) },
+  );
+  return data.comments;
 }
 
 export function attachProductSession(input: {

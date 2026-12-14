@@ -28,6 +28,7 @@
   },
   "dependencies": {
     "@hypit/execution": "workspace:^0.1.0",
+    "@hypit/media": "workspace:^0.1.0",
     "@hypit/project": "workspace:^0.1.0"
   }
 }

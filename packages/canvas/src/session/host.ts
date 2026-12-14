@@ -3,13 +3,8 @@ import type { ApplicationProductProvider } from "@hypit/application";
 import { CanvasError, identity, record, text } from "../index.js";
 import { createNodeCanvas, ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "../node.js";
 import type { ExecutionResourceSource } from "@hypit/execution";
-import type { MediaAssetReference } from "@hypit/media/asset";
-import {
-  readProjectMediaAssetEdit,
-  readProjectMediaLibraryEdit,
-} from "@hypit/media/asset/service";
 import { projectCanvasFile, type ProjectHost } from "@hypit/project";
-import { importProjectMedia, openProjectMedia } from "./media.js";
+import { openProjectMedia } from "./media.js";
 import {
   needsCatalogForCanvasOperation,
   planCanvasStudioBatch,
@@ -29,7 +24,7 @@ import {
 } from "./protocol.js";
 
 export type CanvasStudioOptions = {
-  readonly assertMediaUnused?: (project: ProjectHost, asset: MediaAssetReference) => Promise<void>;
+  readonly removeAssets?: boolean;
 };
 
 export { canvasStudioProduct } from "./protocol.js";
@@ -179,7 +174,7 @@ export class CanvasStudioProductSession {
       ...result,
       mediaLibrary: await this.observeMediaLibrary(),
       derivedViews: this.#project.assets.views !== undefined,
-      removeAssets: this.mediaOptions.assertMediaUnused !== undefined,
+      removeAssets: this.mediaOptions.removeAssets === true,
     };
   }
 
@@ -252,22 +247,6 @@ export class CanvasStudioProductSession {
     }
   }
 
-  async editMediaLibrary(value: unknown): Promise<CanvasMediaLibraryProjection> {
-    const edit = readProjectMediaLibraryEdit(value);
-    const snapshot = await this.#project.assets.editLibrary(edit);
-    return { state: "available", ...snapshot };
-  }
-
-  async editMediaAsset(value: unknown) {
-    const edit = readProjectMediaAssetEdit(value);
-    return await this.#project.assets.editAsset(edit, async asset => {
-      if (this.mediaOptions.assertMediaUnused === undefined) {
-        throw new CanvasError("unsupported", "Removing Media requires a Project reference check.");
-      }
-      await this.mediaOptions.assertMediaUnused(this.#project, asset);
-    });
-  }
-
   async invoke(value: unknown, signal: AbortSignal) {
     const node = identity(record(value, "Canvas invocation").node, "Node ID");
     this.#tracking++;
@@ -294,10 +273,6 @@ export class CanvasStudioProductSession {
 
   readMedia(query: CanvasMediaQuery, signal: AbortSignal): Promise<CanvasMediaResponse> {
     return readProjectCanvasMedia(this.#project, this.canvas, query, AbortSignal.any([signal, this.closed]));
-  }
-
-  async importMedia(request: { readonly sourcePath: string; readonly sourceName: string; readonly folder?: string }, signal: AbortSignal) {
-    return await importProjectMedia(this.#project, request, AbortSignal.any([signal, this.closed]));
   }
 }
 

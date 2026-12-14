@@ -8,6 +8,12 @@ import type {
   CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, CanvasStudioOperation, CanvasStudioOperationReceipt,
   ProjectMediaAssetEdit, ProjectMediaLibraryEdit,
 } from "@hypit/canvas/session/protocol";
+import {
+  editProjectMediaAsset,
+  editProjectMediaLibrary,
+  importProjectMediaFile,
+  resolveCurrentProjectId,
+} from "../api.js";
 import { getActiveLocale } from "../shared/i18n.js";
 import { canvasT } from "./i18n.js";
 
@@ -267,25 +273,18 @@ export function editHistory(direction: "undo" | "redo") {
 }
 
 export async function importMedia(file: File, folder?: string | null): Promise<MediaReference> {
-  const params = new URLSearchParams({ name: file.name });
-  if (folder) params.set("folder", folder);
-  const response = await fetch(apiUrl("media/import?" + params), {
-    method: "POST",
-    body: file,
-  });
-  const value = await response.json() as { reference: MediaReference; error?: string; code?: string; category?: string };
-  if (!response.ok) throw new RequestError(value.error ?? canvasT("session.mediaImportFailed"), value.code, value.category);
-  return value.reference;
+  const result = await importProjectMediaFile(resolveCurrentProjectId(), file, folder);
+  return result.reference;
 }
 
 export async function editMediaLibrary(edit: ProjectMediaLibraryEdit): Promise<CanvasMediaLibraryProjection> {
-  const result = await request<CanvasMediaLibraryProjection>("media/library", edit);
+  const result = await editProjectMediaLibrary(resolveCurrentProjectId(), edit);
   await refreshCatalog();
   return result;
 }
 
 export async function editMediaAsset(edit: ProjectMediaAssetEdit): Promise<void> {
-  await request<unknown>("media/asset", edit);
+  await editProjectMediaAsset(resolveCurrentProjectId(), edit);
   await refreshCatalog();
 }
 

@@ -1,5 +1,11 @@
 import type { NleEditingSurfaceCommand } from "@hypit/nle/surface";
 import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
+import {
+  editProjectMediaAsset,
+  editProjectMediaLibrary,
+  importProjectMediaFile,
+  resolveCurrentProjectId,
+} from "../api.js";
 import { getActiveLocale } from "../shared/i18n.js";
 import { configurePreviewFallbackResolver } from "../shared/source-preview.js";
 import { nleT } from "./i18n.js";
@@ -572,25 +578,16 @@ export function operate(value: NleStudioOperation): Promise<NleStudioOperationRe
   return request("api/operate", value);
 }
 
-export function editMediaLibrary(value: ProjectMediaLibraryEdit): Promise<NleStudioOperationReceipt> {
-  return request("api/media/library", value);
+export function editMediaLibrary(value: ProjectMediaLibraryEdit): Promise<unknown> {
+  return editProjectMediaLibrary(resolveCurrentProjectId(studioApiBase), value);
 }
 
-export function editMediaAsset(value: ProjectMediaAssetEdit): Promise<NleStudioOperationReceipt> {
-  return request("api/media/asset", value);
+export function editMediaAsset(value: ProjectMediaAssetEdit): Promise<unknown> {
+  return editProjectMediaAsset(resolveCurrentProjectId(studioApiBase), value);
 }
 
-export async function importMedia(file: File, folder: string | null): Promise<NleStudioOperationReceipt> {
-  const query = new URLSearchParams({ name: file.name });
-  if (folder !== null) query.set("folder", folder);
-  const response = await fetch(resolveStudioUrl(`api/media/import?${query}`), {
-    method: "POST",
-    headers: studioHeaders({ "content-type": file.type || "application/octet-stream" }),
-    body: file,
-  });
-  const value = await response.json() as NleStudioOperationReceipt & { error?: string };
-  if (!response.ok) throw new Error(value.error ?? `NLE Studio Media import failed with ${response.status}.`);
-  return value;
+export function importMedia(file: File, folder: string | null): Promise<{ readonly reference: { readonly path: string } }> {
+  return importProjectMediaFile(resolveCurrentProjectId(studioApiBase), file, folder);
 }
 
 export function startAction(value: NleStudioActionRequest): Promise<NleStudioActionObservation> {

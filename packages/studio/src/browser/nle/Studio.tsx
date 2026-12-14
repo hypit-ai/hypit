@@ -409,8 +409,12 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
     };
   }, [refreshGlobalLibrary]);
   const reviewing = mode === "comments";
+  const activeReviewDocument = session?.project.document;
   const activeReviewComposition = session?.timeline.scene.composition;
-  const review = useReviewComments(reviewing ? activeReviewComposition : undefined);
+  const review = useReviewComments(
+    reviewing ? activeReviewDocument : undefined,
+    reviewing ? activeReviewComposition : undefined,
+  );
   const reviewRefreshRef = useRef(review.refresh);
   reviewRefreshRef.current = review.refresh;
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
@@ -1596,19 +1600,23 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
     if (placement !== undefined) setFilePlacement(placement);
     const media: string[] = [];
     const failures: string[] = [];
-    let latest: NleStudioOperationReceipt | undefined;
     try {
       for (const file of files) {
         try {
-          latest = await importMedia(file, folder);
-          const id = latest.result?.media;
+          const imported = await importMedia(file, folder);
+          const id = imported.reference.path;
           if (typeof id !== "string") throw new Error(nleT("studio.importMissingRef"));
           media.push(id);
         } catch (error) {
           failures.push(`${file.name}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
-      if (latest !== undefined) await acceptReceipt(latest);
+      if (media.length > 0) {
+        const current = sessionRef.current;
+        if (current !== undefined) {
+          storeSession(await refreshOpen(current, { status: current.status, invalidated: ["media", "media-library"] }));
+        }
+      }
       if (placement !== undefined && media.length > 0) {
         let receipt: NleStudioOperationReceipt;
         try {
@@ -1632,7 +1640,9 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
     void enqueue(async () => {
       setFailure(undefined);
       try {
-        await acceptReceipt(await editMediaLibrary({ ...change, expectedRevision: library.revision }));
+        await editMediaLibrary({ ...change, expectedRevision: library.revision });
+        const current = sessionRef.current;
+        if (current) storeSession(await refreshOpen(current, { status: current.status, invalidated: ["media-library"] }));
       } catch (error) {
         const current = sessionRef.current;
         if (current) storeSession(await refreshOpen(current, { status: current.status, invalidated: ["media-library"] }));
@@ -1644,7 +1654,14 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
     const current = sessionRef.current;
     if (current === undefined) return;
     setFailure(undefined);
-    await acceptReceipt(await editMediaAsset({ ...change, expectedGeneration: current.media.generation }));
+    await editMediaAsset({ ...change, expectedGeneration: current.media.generation });
+    const latest = sessionRef.current;
+    if (latest !== undefined) {
+      storeSession(await refreshOpen(latest, {
+        status: latest.status,
+        invalidated: change.kind === "asset.remove" ? ["media", "media-library"] : ["media", "timeline", "canvas", "inspector"],
+      }));
+    }
     if (change.kind === "asset.remove") setSourceId(previous => previous === change.asset.path ? undefined : previous);
   });
   moveDraggedMedia.current = (asset, folder) => changeMediaLibrary({ kind: "asset.move", asset: { path: asset }, folder });
