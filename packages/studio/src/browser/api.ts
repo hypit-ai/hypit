@@ -14,6 +14,7 @@ export type ApplicationSettings = {
   readonly preferredPort: number;
   readonly theme: ApplicationTheme;
   readonly locale: ApplicationLocale;
+  readonly idlePrerender: boolean;
   readonly registryUrl?: string;
 };
 

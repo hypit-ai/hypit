@@ -89,6 +89,9 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     ? raw.theme
     : defaults.theme;
   const locale = parseLocalePreference(raw?.locale) ?? defaults.locale;
+  const idlePrerender = typeof raw?.idlePrerender === "boolean"
+    ? raw.idlePrerender
+    : defaults.idlePrerender;
   const registryUrl = typeof raw?.registryUrl === "string" && raw.registryUrl.trim().length > 0
     ? raw.registryUrl.trim()
     : undefined;
@@ -97,6 +100,7 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     preferredPort: port,
     theme,
     locale,
+    idlePrerender,
     ...(registryUrl === undefined ? {} : { registryUrl }),
   };
 }
@@ -129,6 +133,7 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
     preferredPort: options.preferredPort ?? defaultApplicationPort,
     theme: "system",
     locale: "system",
+    idlePrerender: true,
   };
 
   const rawSettings = readJsonSync<SettingsFile>(settingsPath);

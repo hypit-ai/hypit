@@ -740,6 +740,7 @@ export class NodeApplicationServer {
         ...(typeof body.preferredPort === "number" ? { preferredPort: body.preferredPort } : {}),
         ...(body.theme === "light" || body.theme === "dark" || body.theme === "system" ? { theme: body.theme } : {}),
         ...(parsedLocale !== undefined ? { locale: parsedLocale } : {}),
+        ...(typeof body.idlePrerender === "boolean" ? { idlePrerender: body.idlePrerender } : {}),
         ...(typeof body.registryUrl === "string" ? { registryUrl: body.registryUrl } : {}),
       });
       sendJson(response, 200, updated);

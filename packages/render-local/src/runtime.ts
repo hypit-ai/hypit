@@ -133,6 +133,10 @@ export class LocalRenderRuntime {
     this.gate.releaseForegroundLease(leaseId);
   }
 
+  setIdlePrerenderEnabled(enabled: boolean): void {
+    this.#segmentStoreImpl?.setPrerenderEnabled(enabled);
+  }
+
   async hardwareProfile(): Promise<HtmlVideoHardwareProfile> {
     const media = resolveLocalMediaToolchain(this.tools);
     const probed = await probeLocalVideoEncoder(media.ffmpegPath);

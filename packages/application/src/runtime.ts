@@ -15,5 +15,6 @@ export interface ApplicationMediaRuntime {
   clearProjectCache(projectId: string): Promise<void>;
   setForegroundBusy?(leaseId: string, busy: boolean, cooldownMs?: number): void;
   releaseForegroundLease?(leaseId: string): void;
+  setIdlePrerenderEnabled?(enabled: boolean): void;
   close(): Promise<void>;
 }
