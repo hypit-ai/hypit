@@ -14160,9 +14160,13 @@ export const hypitPackage = {
         assert(mp4Res56.execution.capture === "webcodecs" && mp4Res56.execution.encoder === "webcodecs",
           `56a: expected webcodecs capture/encoder via remote browser, got ${JSON.stringify(mp4Res56.execution)}`);
         const remoteWorkers56 = mp4Res56.execution.timings?.parallelWorkers ?? 1;
-        if (process.platform === "darwin" && process.arch === "arm64") {
+        const expectedBudget56 = parallelExportBudget({
+          ...(onlineCaps.hardware?.client === undefined ? {} : { client: onlineCaps.hardware.client }),
+          canvasPixels: 640 * 360,
+        });
+        if (expectedBudget56 >= 2) {
           assert(remoteWorkers56 >= 2,
-            `56a: expected multi-slot parallel Dedicated Web Workers (>=2) on Apple Silicon remote browser, got ${remoteWorkers56}`);
+            `56a: expected multi-slot parallel Dedicated Web Workers (>=2, budget=${expectedBudget56}) on remote browser, got ${remoteWorkers56}`);
         }
         const probe56a = await probeMedia(mp4Res56.resource.address);
         assert(Number(probe56a.video?.nb_read_frames) === 180 && probe56a.audio !== undefined,
