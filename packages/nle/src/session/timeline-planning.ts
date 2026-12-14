@@ -38,7 +38,7 @@ import {
 } from "@hypit/temporal/algebra";
 import type { NleStudioDropDestination, NleStudioTimelineDrop, NleStudioTimelineEdit } from "./protocol.js";
 import { equalSpeed, materializeSpeedCurve, projectSpeedCurve } from "./speed-curve.js";
-import { studioFrameTime } from "./timeline-time.js";
+import { defaultMediaPlacementTime, zoneGapRange } from "./drop-policy.js";
 import { nleSessionMessage } from "./messages.js";
 
 function overlapsAfterMove(item: NleItem, other: NleItem, delta: ExactTemporalValue): boolean {
@@ -523,8 +523,7 @@ function makeAudioTrack(): NleAudioTrack {
 type MediaPlacementSource = Pick<Parameters<typeof createMediaAssetMaterialization>[1], "asset" | "interpretation">;
 
 export function defaultMediaPlacementDuration(project: NleProject, interpretation: MediaPlacementSource["interpretation"]) {
-  const { numerator, denominator } = project.editRate;
-  return interpretation.domain?.duration ?? studioFrameTime(Math.max(1, Math.round(5 * numerator / denominator)), project.editRate);
+  return interpretation.domain?.duration ?? defaultMediaPlacementTime(project.editRate);
 }
 
 export function planMediaOnNewTracks(project: NleProject, composition: NleComposition,
@@ -732,9 +731,10 @@ export function planTimelineDrop(context: ActiveTimeline, drop: NleStudioTimelin
   ): NleOrderedTimelineTrack => {
     const { forceNew = false, exactIndex } = options;
     const members = membersByRow.get(source)!;
-    const split = rows.filter(row => row.medium === "picture").length;
-    const zoneMin = source.medium === "picture" ? 0 : split;
-    const zoneMax = source.medium === "picture" ? split : rows.length;
+    const [zoneMin, zoneMax] = zoneGapRange(
+      rows.map(row => ({ id: row.track.id, kind: row.medium })),
+      [source.medium],
+    );
     const low = Math.max(minimum, zoneMin);
     const high = Math.min(maximum, zoneMax);
     const candidates = rows.map((row, index) => ({ row, index }))

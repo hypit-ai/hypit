@@ -1,5 +1,13 @@
 import { addExactTemporalValues, subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
-import { studioGridPosition, studioPositionTime, studioFramePosition } from "@hypit/nle/session/shared";
+import {
+  resolveNearestZoneGap,
+  resolveTimelineDropTarget,
+  studioFramePosition,
+  studioGridPosition,
+  studioPositionTime,
+  trackHasRoom,
+  type ResolvedTimelineDropTarget,
+} from "@hypit/nle/session/shared";
 import { createTimelineTimeIndex } from "./timeline-time.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
@@ -12,7 +20,7 @@ import type { NleStudioTimelineDrop } from "@hypit/nle/session/protocol";
 import { labelWidth, rulerHeight, timelineOrigin, snapTimelineEdges, timelineFrameAt, timelineItemLabel, timelineSnapBoundaries, timelineSnapPixels,
   timelineSnapReleasePixels, type TimelineSnap } from "./timelineGeometry.js";
 import { locateDropInLayout, type TimelineLayout } from "./timeline-layout.js";
-import { resolveNearestZoneGap, resolveTimelineDropTarget, scrollTrackIntoView, trackHasRoom, type ResolvedTimelineDropTarget } from "./mediaDrag.js";
+import { scrollTrackIntoView } from "./mediaDrag.js";
 
 export type ItemDropIntent = Pick<NleStudioTimelineDrop, "anchor" | "items" | "delta" | "alignment" | "target">;
 export type ItemDropContinuation = { readonly start: ExactTemporalValue; readonly followAnchorTrack: boolean };
@@ -284,7 +292,7 @@ export function useItemGesture({ scene, scroller, getLayout, camera, frame, play
         })
         : undefined;
 
-      const computeDestinationSnap = (current: ResolvedTimelineDropTarget | undefined) => {
+      const computeDestinationSnap = (current: ResolvedTimelineDropTarget<NleTimelineSceneTrack> | undefined) => {
         const currentTarget = current?.target;
         const currentLane = current?.track;
         const destination = snap && !pointer.alt && currentTarget !== undefined && (raw !== 0 || currentTarget.kind !== "gap")

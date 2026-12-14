@@ -1,12 +1,21 @@
 import { subtractExactTemporalValues } from "@hypit/temporal/algebra";
-import { studioGridPosition, studioPositionTime } from "@hypit/nle/session/shared";
+import {
+  defaultMediaPlacementFrames,
+  matchesTimelineTrackRole,
+  resolveNearestZoneGap,
+  resolveTimelineDropTarget,
+  studioGridPosition,
+  studioPositionTime,
+  toStudioDropDestination,
+  trackHasRoom,
+} from "@hypit/nle/session/shared";
 import { createTimelineTimeIndex } from "./timeline-time.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 import type { NleTimelineScene, NleTimelineSceneTrack } from "@hypit/nle/surface";
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import type { NleStudioMediaEntry } from "@hypit/nle/session/protocol";
 import { catalogDragId, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
-import { matchesTimelineTrackRole, resolveNearestZoneGap, resolveTimelineDropTarget, scrollTrackIntoView, toStudioDropDestination, trackHasRoom, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
+import { scrollTrackIntoView, transitionCutAt, transitionCuts, type MediaDrop, type TimelinePlacementPosition } from "./mediaDrag.js";
 import { labelWidth, readTimelineLayout, rowSize, rulerHeight, snapTimelineEdges, timelineFrameAt, timelineOrigin, timelineSnapBoundaries,
   type TimelineSnap } from "./timelineGeometry.js";
 import { readHorizontalScrollLeft, readTimelineCamera, readVerticalScrollTop } from "./timeline-camera.js";
@@ -44,7 +53,7 @@ export function useAssetDrag(scene: NleTimelineScene | undefined, root: RefObjec
     const placement = offering?.kind === "component" || offering?.kind === "adjust" ? offering : undefined;
     const destinationRole = placement?.role ?? medium;
     const fps = scene.editRate.numerator / scene.editRate.denominator;
-    const duration = asset?.duration === undefined ? placement?.durationFrames ?? asset?.durationFrames ?? Math.max(1, Math.round(5 * fps))
+    const duration = asset?.duration === undefined ? placement?.durationFrames ?? asset?.durationFrames ?? defaultMediaPlacementFrames(scene.editRate)
       : Number(asset.duration.ticks) * asset.duration.timeBase.numerator / asset.duration.timeBase.denominator * fps;
     const editTime = createTimelineTimeIndex(scene, [playheadTime]);
     const timeline = root.current?.querySelector<HTMLElement>(".nle-timeline-scroll") ?? undefined;

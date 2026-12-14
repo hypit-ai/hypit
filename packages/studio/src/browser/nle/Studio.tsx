@@ -105,9 +105,14 @@ import { useClipClipboard } from "./useClipClipboard.js";
 import { Notice } from "../shared/Notice.js";
 import { MediaThumbnail } from "./MediaThumbnail.js";
 import { useAssetDrag } from "./useAssetDrag.js";
-import { mediaFileLabel } from "@hypit/nle/session/shared";
+import {
+  mediaFileLabel,
+  revalidateDropDestination,
+  trackHasRoom,
+  type TimelineDropMedium,
+} from "@hypit/nle/session/shared";
 import { cardToActivation, catalogDragId, defaultCatalogTab, libraryCardToDragActivation, stockAssetDragId, stockAssetDragPrefix, type StudioCatalogActivation } from "./catalogDrag.js";
-import { mediaDragSource, trackHasRoom, transitionCuts, type MediaDrop, type TimelinePlacementDraft } from "./mediaDrag.js";
+import { mediaDragSource, transitionCuts, type MediaDrop, type TimelinePlacementDraft } from "./mediaDrag.js";
 import { useEditorPosition } from "./useEditorPosition.js";
 import { ExportVideo } from "./ExportVideo.js";
 import { studioIcons } from "./studio-icons.js";
@@ -1396,22 +1401,18 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
     dropComposition: string,
     dropAt: ExactTemporalValue,
     drop: MediaDrop,
+    allowedKinds: readonly TimelineDropMedium[],
     checkRoom = false,
   ): MediaDrop => {
     if (drop.target !== undefined && refreshed.timeline.scene.composition === dropComposition) {
-      if ("track" in drop.target) {
-        const targetTrack = drop.target.track;
-        const track = refreshed.timeline.scene.tracks.find(candidate => candidate.id === targetTrack);
-        const durationFrames = drop.position?.durationFrames ?? 0;
-        if (track === undefined || track.locked || (checkRoom && durationFrames > 0 && !trackHasRoom(track, drop.frame, durationFrames))) {
-          return { ...drop, at: dropAt, target: track === undefined ? { gap: true } : { gap: true, before: track.id } };
-        }
-      } else if ("gap" in drop.target && drop.target.before !== undefined) {
-        const beforeTrack = drop.target.before;
-        if (!refreshed.timeline.scene.tracks.some(candidate => candidate.id === beforeTrack)) {
-          return { ...drop, at: dropAt, target: { gap: true } };
-        }
-      }
+      const durationFrames = drop.position?.durationFrames ?? 0;
+      const target = revalidateDropDestination(
+        refreshed.timeline.scene.tracks,
+        drop.target,
+        allowedKinds,
+        checkRoom && durationFrames > 0 ? track => trackHasRoom(track, drop.frame, durationFrames) : undefined,
+      );
+      return { ...drop, at: dropAt, target };
     }
     return { ...drop, at: dropAt };
   };
@@ -1455,7 +1456,7 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
           const activated = refreshed.catalog.entries.find(item => item.package === card.package && item.offering === card.offering);
           if (activated !== undefined) {
             const safeDrop = drop !== undefined && dropAt !== undefined
-              ? resolveDeferredDrop(refreshed, dropComposition, dropAt, drop, true)
+              ? resolveDeferredDrop(refreshed, dropComposition, dropAt, drop, ["picture"], true)
               : undefined;
             const deferredCtx: DeferredCatalogContext = {
               composition: drop !== undefined ? dropComposition : refreshed.timeline.scene.composition,
@@ -1520,7 +1521,11 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
               expectedProjectRevision: refreshed.status.projectRevision,
             };
             if (drop?.target !== undefined && dropAt !== undefined) {
-              const safeDrop = resolveDeferredDrop(refreshed, dropComposition, dropAt, drop);
+              const allowedKinds: readonly TimelineDropMedium[] =
+                card.assetKind === "audio" ? ["audio"]
+                : card.assetKind === "video" ? ["picture", "audio"]
+                : ["picture"];
+              const safeDrop = resolveDeferredDrop(refreshed, dropComposition, dropAt, drop, allowedKinds);
               const receipt = await operate({
                 kind: "media.drop",
                 ...baseCtx,
