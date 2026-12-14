@@ -288,7 +288,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
     <div className="home-shell">
       <Topbar
         surface={isFallback ? "projects" : "home"}
-        variant="solid"
         themeSetting={props.app.settings.theme}
         capabilities={props.app.capabilities}
         account={props.app.account}

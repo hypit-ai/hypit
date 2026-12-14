@@ -372,7 +372,6 @@ export function SettingsPage(props: SettingsPageProps) {
     <div className="settings-shell">
       <Topbar
         surface="settings"
-        variant="solid"
         themeSetting={settings.theme}
         capabilities={capabilities}
         account={account}

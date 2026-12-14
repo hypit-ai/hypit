@@ -419,7 +419,6 @@ export function ProjectsPage(props: ProjectsPageProps) {
     <div className="home-shell">
       <Topbar
         surface="projects"
-        variant="solid"
         themeSetting={props.app.settings.theme}
         capabilities={capabilities}
         account={props.app.account}
