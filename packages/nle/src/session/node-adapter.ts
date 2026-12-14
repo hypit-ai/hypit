@@ -1342,7 +1342,15 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
     const studio = session;
     try {
       if (request.method === "GET" && pathname === "/api/events") {
-        serveApplicationEventStream(response, AbortSignal.any([signal, studio.closed]), studio.subscribe.bind(studio));
+        serveApplicationEventStream(
+          response,
+          AbortSignal.any([signal, studio.closed]),
+          studio.subscribe.bind(studio),
+          (emit) => {
+            const segments = studio.observeSegments();
+            emit({ scope: "segment-cache", composition: segments.composition, segments });
+          },
+        );
         return true;
       }
       if (request.method === "POST" && pathname === "/api/observe") {

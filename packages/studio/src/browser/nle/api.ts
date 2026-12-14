@@ -15,7 +15,6 @@ import type {
   NleStudioOperation,
   NleStudioOperationReceipt,
   NleStudioPreviewProjection,
-  NleStudioRenderSegmentsProjection,
   NleStudioSingleObservationRequest,
 } from "@hypit/nle/session/protocol";
 import type { NleStudioPreviewTier } from "@hypit/nle/session/shared";
@@ -425,16 +424,6 @@ export async function setPreviewTier(tier: NleStudioPreviewTier): Promise<NleStu
   const result = await observe({ kind: "preview", tier });
   if (result.kind !== "preview") throw new Error("NLE Studio returned an invalid preview observation.");
   return result.value;
-}
-
-export async function readPreviewSegments(signal?: AbortSignal): Promise<NleStudioRenderSegmentsProjection | undefined> {
-  const headers = studioHeaders();
-  const response = await fetch(resolveStudioUrl("api/preview/segments"), {
-    ...(Object.keys(headers).length === 0 ? {} : { headers }),
-    ...(signal === undefined ? {} : { signal }),
-  });
-  if (!response.ok) return undefined;
-  return await response.json() as NleStudioRenderSegmentsProjection;
 }
 
 export function updatePreviewLease(payload: {

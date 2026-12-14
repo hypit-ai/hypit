@@ -48,7 +48,6 @@ import {
   readTransitionInspector,
   readMediaDrop,
   readOpen,
-  readPreviewSegments,
   refreshOpen,
   refreshOpenBatch,
   reloadSession,
@@ -534,17 +533,6 @@ export function Studio({ mode = "timeline", onModeChange, onSessionExpired, acti
       onError: message => { setFrame(frameRef.current); setFailure(message); setPlaying(false); setPlaybackProgress(undefined); },
     },
   );
-  useEffect(() => {
-    if (composition === undefined || picture === undefined) {
-      setRenderSegments(undefined);
-      return;
-    }
-    const controller = new AbortController();
-    void readPreviewSegments(controller.signal)
-      .then(data => { if (!controller.signal.aborted && data !== undefined) setRenderSegments(data); })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [composition, picture?.generation]);
   const sessionTier = session?.preview.state === "available" ? session.preview.programme?.tier : undefined;
   useEffect(() => {
     if (sessionTier === undefined) return;
