@@ -1,0 +1,4 @@
+interface:
+  display_name: "Hypit"
+  short_description: "Direct, edit, and deliver videos with Hypit"
+  default_prompt: "Use $hypit to direct, edit, or revise the video from my brief and supplied material."

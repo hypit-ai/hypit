@@ -5,6 +5,8 @@ import {
   subscribeApplicationEvents,
   updateSettings,
   type ApplicationLocale,
+  type ApplicationPreviewQuality,
+  type ApplicationPreviewTransport,
   type ApplicationProjection,
   type ApplicationTheme,
   type WorkspaceMode,
@@ -15,6 +17,7 @@ import { ProjectWorkspace } from "./ProjectWorkspace.js";
 import { SettingsPage } from "./SettingsPage.js";
 import { I18nProvider, useI18n } from "./shared/i18n.js";
 import { applyStudioTheme, type ResolvedStudioTheme } from "./shared/theme.js";
+import { startStudioRenderWorkerHost } from "./render-worker-host.js";
 import { useDisableBrowserZoom } from "./useDisableBrowserZoom.js";
 import { useForegroundActivityLease } from "./useForegroundActivityLease.js";
 
@@ -51,6 +54,9 @@ function AppContent({
   onNavigate,
   onRefresh,
   onSetTheme,
+  onSetPrerender,
+  onSetPreviewQuality,
+  onSetPreviewTransport,
 }: {
   readonly app: ApplicationProjection | undefined;
   readonly loadError: string | undefined;
@@ -59,6 +65,9 @@ function AppContent({
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
+  readonly onSetPrerender: (enabled: boolean) => void;
+  readonly onSetPreviewQuality: (quality: ApplicationPreviewQuality) => void;
+  readonly onSetPreviewTransport: (transport: ApplicationPreviewTransport) => void;
 }) {
   const { t } = useI18n();
 
@@ -114,6 +123,9 @@ function AppContent({
         onNavigate={onNavigate}
         onRefresh={onRefresh}
         onSetTheme={onSetTheme}
+        onSetPrerender={onSetPrerender}
+        onSetPreviewQuality={onSetPreviewQuality}
+        onSetPreviewTransport={onSetPreviewTransport}
       />
     );
   }
@@ -163,7 +175,12 @@ export function App() {
 
   useEffect(() => {
     if (!app) return;
-    return subscribeApplicationEvents(() => { void reload(); });
+    const unsub = subscribeApplicationEvents(() => { void reload(); });
+    const workerHost = startStudioRenderWorkerHost();
+    return () => {
+      unsub();
+      workerHost.dispose();
+    };
   }, [app !== undefined, reload]);
 
   useEffect(() => {
@@ -207,6 +224,21 @@ export function App() {
     void updateSettings({ locale: nextLocale }).catch(() => reload());
   }, [reload]);
 
+  const setPrerender = useCallback((enabled: boolean) => {
+    setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, prerender: enabled } } : prev);
+    void updateSettings({ prerender: enabled }).catch(() => reload());
+  }, [reload]);
+
+  const setPreviewQuality = useCallback((quality: ApplicationPreviewQuality) => {
+    setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, previewQuality: quality } } : prev);
+    void updateSettings({ previewQuality: quality }).catch(() => reload());
+  }, [reload]);
+
+  const setPreviewTransport = useCallback((transport: ApplicationPreviewTransport) => {
+    setApp((prev) => prev ? { ...prev, settings: { ...prev.settings, previewTransport: transport } } : prev);
+    void updateSettings({ previewTransport: transport }).catch(() => reload());
+  }, [reload]);
+
   return (
     <I18nProvider preference={localePreference} onPreferenceChange={setLocale}>
       <AppContent
@@ -217,6 +249,9 @@ export function App() {
         onNavigate={navigate}
         onRefresh={reload}
         onSetTheme={setTheme}
+        onSetPrerender={setPrerender}
+        onSetPreviewQuality={setPreviewQuality}
+        onSetPreviewTransport={setPreviewTransport}
       />
     </I18nProvider>
   );

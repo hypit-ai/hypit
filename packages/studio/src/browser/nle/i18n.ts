@@ -14,6 +14,5 @@ const nleI18n = createNamespaceI18n(nleEn, {
 
 export type NleMessageKey = keyof typeof nleEn;
 export const nleT = nleI18n.t;
-export const nlePlural = nleI18n.plural;
 export const useNleT = nleI18n.useT;
 export const ensureNleLocaleLoaded = nleI18n.ensureLoaded;

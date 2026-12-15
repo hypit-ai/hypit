@@ -89,9 +89,9 @@ export class NleDocumentConflict extends Error {
   }
 }
 
-function serializeFileOperation<Result>(service: NleProjectService, operate: () => Promise<Result>): Promise<Result> {
+function serializeFileOperation(service: NleProjectService, operate: () => Promise<void>): Promise<void> {
   const next = (fileOperations.get(service) ?? Promise.resolve()).then(operate);
-  fileOperations.set(service, next.then(() => undefined, () => undefined));
+  fileOperations.set(service, next.catch(() => undefined));
   return next;
 }
 
@@ -125,7 +125,6 @@ async function saveDocument(
 export type NleProjectOwnerProvider = ProjectOwnerProvider<NleProjectService, ProjectHostContext> & {
   save(context: ProjectHostContext, path: string, service: NleProjectService): Promise<void>;
   reload(context: ProjectHostContext, path: string, service: NleProjectService, options?: { readonly force?: boolean }): Promise<void>;
-  reloadIfChangedOnDisk(context: ProjectHostContext, path: string, service: NleProjectService): Promise<boolean>;
 };
 
 export const nleProjectOwnerProvider: NleProjectOwnerProvider = {
@@ -133,9 +132,10 @@ export const nleProjectOwnerProvider: NleProjectOwnerProvider = {
   async open(context, path) {
     await context.components?.refresh();
     const file = await readDocumentFile(context, path);
+    const parsed = readNleProject(file.contents);
     let packages = context.packages;
     let definitions = resolveNleComponentDefinitions(packages);
-    const service = openNleProjectService(readNleProject(file.contents), project => {
+    const service = openNleProjectService(parsed, project => {
       const current = context.packages;
       if (current !== packages) {
         definitions = resolveNleComponentDefinitions(current);
@@ -169,27 +169,16 @@ export const nleProjectOwnerProvider: NleProjectOwnerProvider = {
   reload(context, path, service, options) {
     return serializeFileOperation(service, async () => {
       const snapshot = service.snapshot();
-      if (options?.force === false && snapshot.dirty) {
+      if (!options?.force && snapshot.dirty) {
         throw new NleDocumentConflict(
           path,
-          `NLE document has unsaved edits in memory: ${path}. Save first or pass --force to discard them.`,
+          `NLE document has unsaved edits in memory: ${path}. Save first or force-reload to discard them.`,
         );
       }
       await context.components?.refresh();
       const file = await readDocumentFile(context, path);
       const project = readNleProject(file.contents);
       acceptReload(service, file, () => service.reload(project, snapshot.revision));
-    });
-  },
-  reloadIfChangedOnDisk(context, path, service) {
-    return serializeFileOperation(service, async () => {
-      const snapshot = service.snapshot();
-      if (snapshot.dirty) return false;
-      const file = await readDocumentFile(context, path);
-      if (file.contents === savedFile(service).contents) return false;
-      const project = readNleProject(file.contents);
-      acceptReload(service, file, () => service.reload(project, snapshot.revision));
-      return true;
     });
   },
 };

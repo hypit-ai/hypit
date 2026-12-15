@@ -39,6 +39,9 @@ const ko: CanvasMessages = {
   "media.image": "이미지",
   "media.video": "비디오",
   "media.audio": "오디오",
+  "protocol.speech": "음성",
+  "protocol.music": "음악",
+  "protocol.soundEffect": "효과음",
   "media.asset": "미디어",
   "media.images": "이미지",
   "media.videos": "비디오",
@@ -55,13 +58,9 @@ const ko: CanvasMessages = {
   "phase.unavailable": "사용 불가",
 
   // Edges & connectors
-  "edge.disconnect": "연결 해제",
-  "node.connectOutput": "출력 연결",
-  "node.connectInput": "입력 연결",
 
   // Object node card & toolbar
   "node.renameInputAria": "노드 이름 변경",
-  "node.doubleClickRename": "더블클릭하여 이름 변경",
   "node.actionsAria": "노드 작업",
   "node.replaceMedia": "미디어 교체",
   "node.preview": "미리보기",
@@ -129,12 +128,9 @@ const ko: CanvasMessages = {
   "pricing.dependsOn": "요금 기준",
   "pricing.balance": "현재 잔액",
   "pricing.free": "무료",
+  "pricing.unavailable": "견적 불가",
   "actions.submitting": "제출 중…",
   "actions.generate": "생성",
-  "actions.environment": "실행 환경",
-  "actions.endpoint": "엔드포인트",
-  "actions.signInTitle": "AI 생성을 실행하려면 Hypit에 로그인하세요",
-  "actions.signInToGenerate": "로그인하고 생성",
 
   // Composer
   "composer.tooManyReferences": "이 입력의 허용 개수를 초과했습니다.",
@@ -154,6 +150,9 @@ const ko: CanvasMessages = {
   "composer.addFirst": "먼저 {names}을(를) 추가하세요",
   "composer.imageGeneration": "이미지 생성",
   "composer.audioGeneration": "오디오 생성",
+  "composer.speechGeneration": "음성 생성",
+  "composer.musicGeneration": "음악 생성",
+  "composer.soundEffectGeneration": "효과음 생성",
   "composer.videoGeneration": "비디오 생성",
   "composer.invalidNumber": "올바른 숫자를 입력하세요.",
   "composer.followVideo": "비디오에 맞춤",

@@ -1,4 +1,10 @@
-export { openLocalExecutionEnvironment, type LocalExecutionEnvironmentOptions, type LocalEndpointBinding } from "./environment.js";
+export {
+  openLocalExecutionEnvironment,
+  type LocalEndpointBinding,
+  type LocalExecutionCatalogUpdate,
+  type LocalExecutionEnvironmentHandle,
+  type LocalExecutionEnvironmentOptions,
+} from "./environment.js";
 export {
   createNodeExecutionRouter,
   openNodeExecutionHost,
@@ -9,4 +15,4 @@ export {
 } from "./host.js";
 export { NodeExecutionHostClient, ExecutionHostError, type NodeExecutionHostDestination } from "./client.js";
 export type { ExecutionAuthorization, ExecutionAuthorizationAttempt, ExecutionAuthorizationStatus } from "./authorization.js";
-export { builtInCapabilitiesDirectory, loadCapabilityCatalog, type CapabilityCatalog } from "./catalog.js";
+export { loadCapabilityCatalog, type CapabilityCatalog } from "./catalog.js";

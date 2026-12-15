@@ -247,18 +247,19 @@ export function createNodeApplicationProjectProvider(
       const { mediaRuntime, projectIdForRoot, ...shared } = options;
       const projectId = projectIdForRoot?.(selected.root);
       const proxyDirectory = projectId === undefined ? undefined : mediaRuntime?.mediaProxyDirectory(projectId);
-      const sourcePreviewDirectory = projectId === undefined ? undefined : mediaRuntime?.sourcePreviewDirectory?.(projectId);
+      const viewDirectory = projectId === undefined ? undefined : mediaRuntime?.sourcePreviewDirectory?.(projectId);
       return await openNodeProjectHost({
         ...shared,
         root: selected.root,
+        ...(projectId === undefined ? {} : { cacheScope: projectId }),
         ...(mediaRuntime === undefined ? {} : {
           mediaInspector: (path, mediaType, signal) => mediaRuntime.inspectMedia(path, mediaType, signal),
           mediaProxyExecutor: mediaRuntime.mediaProxyExecutor,
           ...(mediaRuntime.mediaRemuxExecutor === undefined ? {} : { mediaRemuxExecutor: mediaRuntime.mediaRemuxExecutor }),
           mediaViewExecutor: directory => mediaRuntime.openMediaViewExecutor(directory),
         }),
-        ...(sourcePreviewDirectory === undefined ? {} : { mediaViewCacheDirectory: sourcePreviewDirectory }),
         ...(proxyDirectory === undefined ? {} : { mediaProxyDirectory: proxyDirectory }),
+        ...(viewDirectory === undefined ? {} : { mediaViewDirectory: viewDirectory }),
         executionClients,
         ...(discoverExecutionClients === undefined ? {} : { discoverExecutionClients }),
       });

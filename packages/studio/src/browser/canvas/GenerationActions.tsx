@@ -1,17 +1,17 @@
 import { useEffect, useState } from "react";
 import { ArrowUp, Coins, LoaderCircle, LogIn } from "lucide-react";
-import type { Money, PriceRate } from "@hypit/execution";
+import type { EndpointQuote, Money, PriceRate } from "@hypit/execution";
 import type { CanvasQuoteReceipt } from "@hypit/canvas/session/protocol";
-import { getActiveLocale } from "../shared/i18n.js";
-import { matchingByokOverride, useCanvasAppContext } from "./appContext.js";
+import { getActiveLocale, useT } from "../shared/i18n.js";
+import { useCanvasAppContext } from "./appContext.js";
 import { canvasT, useCanvasT, type CanvasMessageKey } from "./i18n.js";
 import { fieldLabel } from "./presentation.js";
-import { invoke, notify, quote, refreshCatalog, report, requestEpoch, requestedTarget, setTarget, useCanvasSession, type Recipe } from "./session.js";
-import { IconButton, Picker } from "./ui.js";
-import type { Catalog } from "./wiring.js";
+import { canInvoke, requestEpoch, useCanvasSession, useCanvasSessionClient, type Recipe } from "./session.js";
+import { IconButton } from "./ui.js";
+import type { CanvasBoardCatalog as Catalog } from "@hypit/canvas/board";
 
 function formatNumber(value: number) {
-  return new Intl.NumberFormat(getActiveLocale(), { maximumFractionDigits: 2 }).format(value);
+  return new Intl.NumberFormat(getActiveLocale(), { maximumFractionDigits: 4 }).format(value);
 }
 
 const unitLabelKeys: Readonly<Record<string, CanvasMessageKey>> = {
@@ -39,15 +39,16 @@ function rateDisplay(rate: PriceRate) {
   return { ...money, value: money.value + unit };
 }
 
-/** The price in the currency the Endpoint bills the account in: an amount, or a rate per unit. No price, no display. */
-function priceDisplay(receipt: CanvasQuoteReceipt) {
-  const { quote } = receipt;
-  if (quote === undefined) return undefined;
+type AccountQuote = Exclude<EndpointQuote, { kind: "unavailable" }>;
+
+/** Show only the amount or unit rate quoted for this account. */
+function priceDisplay(quote: AccountQuote) {
   if (quote.kind === "estimate" && quote.cost.length > 0) {
     return { ...moneyDisplay(quote.cost[0]!), free: quote.cost.every(item => item.amount === 0) };
   }
   if (quote.kind === "rates" && quote.rates.length > 0) {
-    return { ...rateDisplay(quote.rates[0]!), free: quote.rates.every(item => item.amount === 0) };
+    // A zero unit rate can still carry a base charge.
+    return { ...rateDisplay(quote.rates[0]!), free: false };
   }
   return undefined;
 }
@@ -72,9 +73,7 @@ function referencedMedia(node: Recipe): readonly string[] {
 }
 
 /** Detailed tooltip explaining unit rates, allowance notes, and current credit balance. */
-function priceTooltip(receipt: CanvasQuoteReceipt, balanceCredits?: number): string | undefined {
-  const { quote } = receipt;
-  if (quote === undefined || quote.kind === "unavailable") return undefined;
+function priceTooltip(quote: AccountQuote, balanceCredits?: number): string | undefined {
   const parts: string[] = [];
   if (quote.kind === "estimate") {
     if (quote.rates.length > 0) parts.push(`${canvasT("pricing.rate")}: ${rateDisplay(quote.rates[0]!).value}`);
@@ -96,102 +95,88 @@ export function GenerationActions({ node, catalog, busy, refresh }: {
   refresh: () => void;
 }) {
   const t = useCanvasT();
-  const { targets, epochs } = useCanvasSession();
-  const { account, byok, onSignIn } = useCanvasAppContext();
+  const appT = useT();
+  const session = useCanvasSessionClient();
+  const { epochs } = useCanvasSession();
+  const { account, onSignIn } = useCanvasAppContext();
   const [quoted, setQuoted] = useState<Quote>();
   const [working, setWorking] = useState(false);
-  const model = catalog.models.find(item => item.id === node.recipe.model);
-  const byokOverride = matchingByokOverride(byok, node.recipe.model);
-  const signedIn = account === undefined || account.status === "signed-in" || account.status === "needs-refresh";
-  const signInRequired = !signedIn && byokOverride === undefined;
-  const showHypitPricing = signedIn && byokOverride === undefined;
-  const environments = catalog.environments.filter(item =>
-    item.capabilities.some(capability => capability.capability === node.recipe.model));
-  const listing = (environment?: string) => catalog.environments.find(item => item.id === environment)?.capabilities
-    .find(item => item.capability === node.recipe.model)?.endpoints ?? [];
-  const target = targets[node.id];
-  const chosen = target?.chosen ? target : undefined;
-  const listed = listing(target?.environment);
-  const endpoints = listed.filter(item => item.support.status !== "unavailable" || item.id === target?.endpoint);
-  // The Host announces when this card's request changes; Environment listings and Media availability arrive with the catalog.
-  const reachable = environments.map(item => [item.id, listing(item.id).map(endpoint => [endpoint.id, endpoint.support.status])]);
+  // Keep the visible price bound to the same account and deployment that produced it.
+  const listings = catalog.environments.flatMap(environment => {
+    const entry = environment.capabilities.find(item => item.capability === node.recipe.model);
+    return entry ? [{ environment: environment.id, ...entry }] : [];
+  });
+  const current = listings.find(item => item.defaultEndpoint !== undefined);
+  const endpoint = current?.endpoints.find(item => item.id === current.defaultEndpoint);
   const availability = new Map(catalog.media.entries.map(entry => [entry.reference.path, entry.state]));
   const media = referencedMedia(node).map(path => [path, availability.get(path) ?? "absent"]);
-  const quoteKey = JSON.stringify([node.id, requestEpoch(epochs, node.id), reachable, chosen?.environment, chosen?.endpoint, media, account?.status]);
+  const quoteKey = JSON.stringify([node.id, requestEpoch(epochs, node.id), listings, media,
+    endpoint?.billing === "host" ? [account?.status, account?.profile?.id, account?.expiresAt, account?.balance?.updatedAt] : null]);
   const charge = quoted?.key === quoteKey ? quoted : undefined;
   const receipt = charge && "receipt" in charge ? charge.receipt : undefined;
-  const submittable = receipt !== undefined && receipt.needs.length === 0 && receipt.target !== undefined;
-  const mayQuote = environments.length > 0 && !busy && !working && model !== undefined;
+  const submittable = canInvoke(receipt);
+  const mayQuote = !busy && !working;
+  const result = receipt?.quote;
+  const hostLogin = result
+    ? result.billing === "host" && result.kind === "unavailable" && result.action === "sign-in"
+    : endpoint?.billing === "host" && endpoint.support.status === "unknown" && endpoint.support.action === "sign-in";
+  const issue = charge && "issue" in charge ? charge.issue
+    : result?.kind === "unavailable" ? result.reason : receipt?.needs[0]?.message;
 
-  useEffect(() => { void refreshCatalog().catch(report); }, []);
+  useEffect(() => { void session.refreshCatalog().catch(session.report); }, [session]);
   useEffect(() => {
     if (!mayQuote || quoteKey === charge?.key) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void quote({ node: node.id, ...requestedTarget(node.id) }, controller.signal).then(result => {
+      void session.quote({ node: node.id }, controller.signal).then(result => {
         if (controller.signal.aborted) return;
         setQuoted({ key: quoteKey, receipt: result });
-        if ("quote" in result) setTarget(node.id, { environment: result.quote.environment, endpoint: result.quote.endpoint, chosen: chosen !== undefined });
       }).catch(error => {
         if (!controller.signal.aborted) setQuoted({ key: quoteKey, issue: error instanceof Error ? error.message : String(error) });
       });
     }, 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [mayQuote, charge?.key, quoteKey, node.id, chosen]);
-
-  function choose(environment: string, endpoint?: string) {
-    const options = listing(environment);
-    const picked = options.find(item => item.id === endpoint) ?? options.find(item => item.support.status !== "unavailable") ?? options[0];
-    if (picked !== undefined) setTarget(node.id, { environment, endpoint: picked.id, chosen: true });
-  }
+  }, [session, mayQuote, charge?.key, quoteKey, node.id]);
 
   async function submit(current: CanvasQuoteReceipt) {
-    if (current.target === undefined) return;
     setWorking(true);
     try {
-      const result = await invoke({ node: node.id, environment: current.target.environment,
-        endpoint: current.target.endpoint, expectedRevision: current.revision });
-      if (result.admission !== "accepted") notify("issue" in result ? result.issue : fieldLabel(result.admission), true);
+      const result = await session.invoke(node.id, current);
+      if (result.admission !== "accepted") session.notify("issue" in result ? result.issue : fieldLabel(result.admission), true);
     } catch { /* The session publishes the request error. */ }
-    finally { setWorking(false); refresh(); }
+    finally { setQuoted(undefined); setWorking(false); refresh(); }
   }
 
-  const priced = showHypitPricing && receipt ? priceDisplay(receipt) : undefined;
-  const pricingHint = showHypitPricing && receipt ? priceTooltip(receipt, account?.balance?.credits) : undefined;
+  const offer = result?.kind === "unavailable" ? undefined : result;
+  // Credit pricing and balance are displayed only on the official host channel (HypiHub).
+  const officialOffer = offer?.billing === "host" ? offer : undefined;
+  const priced = officialOffer && priceDisplay(officialOffer);
+  const pricingHint = officialOffer && priceTooltip(officialOffer, account?.balance?.credits);
+  const signIn = hostLogin ? onSignIn : undefined;
   const submitLabel = working ? t("actions.submitting") : t("actions.generate");
+  const showPriceUnavailable = !hostLogin && issue
+    && (endpoint?.billing !== "provider")
+    && (result?.kind === "unavailable" || !receipt || !listings.length || !endpoint);
 
-  return <>
+  return (
     <div className="generation-run-controls">
-      {environments.length > 1 && target && <Picker label={t("actions.environment")} value={target.environment} disabled={busy || working} side="top"
-        options={environments.map(item => ({ value: item.id, label: item.id }))}
-        onChange={id => choose(id)}/>}
-      {endpoints.length > 1 && target && <Picker label={t("actions.endpoint")} value={target.endpoint} disabled={busy || working} side="top"
-        options={endpoints.map(item => ({ value: item.id, label: item.title }))}
-        onChange={id => choose(target.environment, id)}/>}
-      {byokOverride && (
-        <span className="generation-byok-pill" title={`${byokOverride.label} (${byokOverride.provider})`}>BYOK</span>
+      {showPriceUnavailable && (
+        <button type="button" className="generation-cost generation-price-error" title={issue}
+          onClick={() => { session.notify(issue, true); setQuoted(undefined); void session.refreshCatalog().catch(session.report); }}>
+          {t("pricing.unavailable")}
+        </button>
       )}
       {priced !== undefined && <span className={`generation-cost${priced.coin ? " is-credits" : ""}`} role="status" title={pricingHint}>
         {priced.coin && <Coins size={13} aria-hidden="true"/>}
         <span>{priced.free ? t("pricing.free") : priced.value}</span>
       </span>}
-      {signInRequired && onSignIn ? (
-        <button
-          type="button"
-          className="button primary generation-signin-submit"
-          disabled={busy || working}
-          onClick={onSignIn}
-          title={t("actions.signInTitle")}
-        >
-          <LogIn size={13} aria-hidden="true" />
-          <span>{t("actions.signInToGenerate")}</span>
-        </button>
-      ) : (
-        <IconButton className="button primary generation-submit" label={submitLabel} disabled={busy || working || !submittable}
-          onClick={() => { if (submittable) void submit(receipt!); }}>
-          {working ? <LoaderCircle size={15} className="spinning"/> : <ArrowUp size={16}/>}
-        </IconButton>
-      )}
+      <IconButton className="button primary generation-submit"
+        label={signIn ? appT("account.signInButton") : issue ?? submitLabel}
+        disabled={busy || working || (!signIn && !submittable)}
+        onClick={signIn ?? (() => { if (submittable && receipt) void submit(receipt); })}>
+        {working ? <LoaderCircle size={15} className="spinning" aria-hidden="true"/>
+          : signIn ? <LogIn size={16} aria-hidden="true"/> : <ArrowUp size={16} aria-hidden="true"/>}
+      </IconButton>
     </div>
-  </>;
+  );
 }

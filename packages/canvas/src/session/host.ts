@@ -1,10 +1,9 @@
 import { createHash } from "node:crypto";
 import type { ApplicationProductProvider } from "@hypit/application";
-import { CanvasError, identity, record, text } from "../index.js";
-import { createNodeCanvas, ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "../node.js";
 import type { ExecutionResourceSource } from "@hypit/execution";
+import { CanvasError, identity, readAddress, record, text } from "../index.js";
+import { createNodeCanvas, ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "../node.js";
 import { projectCanvasFile, type ProjectHost } from "@hypit/project";
-import { openProjectMedia } from "./media.js";
 import {
   needsCatalogForCanvasOperation,
   planCanvasStudioBatch,
@@ -16,11 +15,12 @@ import {
 import {
   canvasStudioProduct,
   type CanvasMediaLibraryProjection,
-  type CanvasMediaQuery,
+  type CanvasOutputQuery,
   type CanvasStudioApplyResponse,
   type CanvasStudioEvent,
   type CanvasStudioObservation,
   type CanvasStudioOperationReceipt,
+  type CanvasWaitReceipt,
 } from "./protocol.js";
 
 export type CanvasStudioOptions = {
@@ -29,7 +29,7 @@ export type CanvasStudioOptions = {
 
 export { canvasStudioProduct } from "./protocol.js";
 
-export type CanvasMediaResponse =
+export type CanvasOutputResponse =
   | {
       readonly kind: "buffered";
       readonly bytes: Uint8Array;
@@ -52,35 +52,42 @@ function sha256Hex(value: string): string {
 }
 
 /**
- * Single-owner Canvas media & AI output preview reader shared by both project-scoped
- * (`/api/projects/:id/canvas-media`) and session-scoped (`/api/canvas-media`) HTTP routes.
- * Reuses `ProjectHost.assets` for content version hashing and `ProjectHost.assets.views`
- * (`LocalMediaSourcePreviews`) for content-addressed poster caching.
+ * Single-owner Canvas AIGC Publication output reader served at `/api/projects/:id/canvas/output`.
+ * Reuses `ProjectHost.assets.views` (`LocalMediaSourcePreviews`) for content-addressed poster caching.
  */
-export async function readProjectCanvasMedia(
+export async function readProjectCanvasOutput(
   project: ProjectHost,
   canvas: NodeCanvas | undefined,
-  query: CanvasMediaQuery,
+  query: CanvasOutputQuery,
   signal: AbortSignal,
-): Promise<CanvasMediaResponse> {
+): Promise<CanvasOutputResponse> {
   signal.throwIfAborted();
-  if (query.kind === "media") {
-    const catalog = await project.assets.observe();
+  let ownedCanvas: NodeCanvas | undefined;
+  const activeCanvas = canvas ?? (ownedCanvas = await openNodeCanvas(
+    project,
+    await ensureNodeCanvas(project, projectCanvasFile, project.boundary.manifest.name),
+  ));
+  try {
+    const { publication, resource, execution } = await activeCanvas.inspectOutput(query.node, query.selection);
     signal.throwIfAborted();
-    const entry = catalog.entries.find(candidate => candidate.reference.path === query.path);
-    if (entry === undefined || entry.state !== "available") {
-      throw new CanvasError("missing-media", `Project Media ${query.path} is unavailable.`, undefined, "not-found");
-    }
-    const isMediaEntry = entry.family !== undefined;
-    const currentVersion = isMediaEntry
-      ? (entry.picture?.version ?? entry.audioVersion)
-      : entry.version;
-    if (query.version !== undefined && query.version !== currentVersion) {
-      throw new CanvasError("version-mismatch", "Project Media version does not match current asset state.", undefined, "conflict");
-    }
-    const immutable = query.version !== undefined && currentVersion !== undefined && query.version === currentVersion;
-    if (query.variant === "poster" && isMediaEntry && entry.picture !== undefined && project.assets.views?.readPoster !== undefined) {
-      const poster = await project.assets.views.readPoster(query.path, signal);
+    const cacheIdentity = JSON.stringify([
+      "publication-output-1",
+      query.selection.address.environment,
+      query.selection.address.invocation,
+      query.selection.output,
+      query.selection.resource,
+      publication.publishedAt,
+      resource.mediaType,
+      resource.size ?? null,
+    ]);
+    const immutable = true;
+    const isVisual = resource.mediaType.startsWith("image/") || resource.mediaType.startsWith("video/");
+    if (query.variant === "poster" && isVisual && project.assets.views?.readResourcePoster !== undefined) {
+      const poster = await project.assets.views.readResourcePoster({
+        cacheIdentity,
+        mediaType: resource.mediaType,
+        open: () => execution.openResource(query.selection.address, query.selection.output, query.selection.resource),
+      }, signal);
       return {
         kind: "buffered",
         bytes: poster.bytes,
@@ -92,54 +99,9 @@ export async function readProjectCanvasMedia(
         ...(poster.durationSeconds === undefined ? {} : { durationSeconds: poster.durationSeconds }),
       };
     }
-    const source = await openProjectMedia(project, { path: query.path });
-    const etag = sha256Hex(JSON.stringify(["media-original-1", currentVersion ?? query.path, source.mediaType, source.size ?? null]));
-    return { kind: "stream", source, etag, immutable };
-  }
-
-  let ownedCanvas: NodeCanvas | undefined;
-  const activeCanvas = canvas ?? (ownedCanvas = await openNodeCanvas(project, await ensureNodeCanvas(project, projectCanvasFile, project.boundary.manifest.name)));
-  try {
-    const { publication, resource, execution } = await activeCanvas.inspectOutput(query.node, query.selection);
-    signal.throwIfAborted();
-    const cacheIdentity = JSON.stringify([
-      query.selection.address.environment,
-      query.selection.address.invocation,
-      query.selection.output,
-      query.selection.resource,
-      publication.publishedAt,
-      resource.path,
-      resource.mediaType,
-      resource.size,
-    ]);
-    const versionHash = sha256Hex(cacheIdentity);
-    if (query.version !== undefined && query.version !== versionHash) {
-      throw new CanvasError("version-mismatch", "Publication resource version does not match current output.", { node: query.node }, "conflict");
-    }
-    if (
-      query.variant === "poster"
-      && (resource.mediaType.startsWith("image/") || resource.mediaType.startsWith("video/"))
-      && project.assets.views?.readResourcePoster !== undefined
-    ) {
-      const poster = await project.assets.views.readResourcePoster({
-        cacheIdentity,
-        mediaType: resource.mediaType,
-        open: () => execution.openResource(query.selection.address, query.selection.output, query.selection.resource),
-      }, signal);
-      return {
-        kind: "buffered",
-        bytes: poster.bytes,
-        mediaType: poster.mediaType,
-        etag: poster.etag,
-        immutable: true,
-        ...(poster.width === undefined ? {} : { width: poster.width }),
-        ...(poster.height === undefined ? {} : { height: poster.height }),
-        ...(poster.durationSeconds === undefined ? {} : { durationSeconds: poster.durationSeconds }),
-      };
-    }
     const source = await execution.openResource(query.selection.address, query.selection.output, query.selection.resource);
-    const etag = sha256Hex(JSON.stringify(["output-original-1", versionHash]));
-    return { kind: "stream", source, etag, immutable: true };
+    const etag = sha256Hex(cacheIdentity);
+    return { kind: "stream", source, etag, immutable };
   } finally {
     ownedCanvas?.close();
   }
@@ -155,8 +117,6 @@ export class CanvasStudioProductSession {
     this.#project = project;
     this.canvas = canvas;
   }
-
-  get project(): ProjectHost { return this.#project; }
 
   get closed(): AbortSignal { return this.#lifetime.signal; }
 
@@ -176,6 +136,14 @@ export class CanvasStudioProductSession {
       derivedViews: this.#project.assets.views !== undefined,
       removeAssets: this.mediaOptions.removeAssets === true,
     };
+  }
+
+  async observeMediaLibrary(): Promise<CanvasMediaLibraryProjection> {
+    try {
+      return { state: "available", ...await this.#project.assets.observeLibrary() };
+    } catch (error) {
+      return { state: "invalid", diagnostic: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   async operate(value: unknown): Promise<CanvasStudioOperationReceipt> {
@@ -239,12 +207,38 @@ export class CanvasStudioProductSession {
     };
   }
 
-  async observeMediaLibrary(): Promise<CanvasMediaLibraryProjection> {
-    try {
-      return { state: "available", ...await this.#project.assets.observeLibrary() };
-    } catch (error) {
-      return { state: "invalid", diagnostic: error instanceof Error ? error.message : String(error) };
+  async wait(value: unknown, signal: AbortSignal): Promise<CanvasWaitReceipt> {
+    const fields = record(value, "Canvas wait", ["node", "address"]);
+    const node = identity(fields.node, "Node ID");
+    const explicitAddress = fields.address === undefined ? undefined : readAddress(fields.address);
+    let targetAddress = explicitAddress;
+    if (targetAddress === undefined) {
+      const board = await this.canvas.observe({ kind: "board" });
+      if (board.kind !== "board") {
+        throw new CanvasError("invalid-observation", "Expected Canvas board observation.");
+      }
+      const current = board.document.results[node]?.current;
+      if (current?.kind === "invocation") targetAddress = current.address;
     }
+    if (targetAddress !== undefined) {
+      await this.canvas.settled(node, targetAddress, AbortSignal.any([signal, this.closed]));
+    }
+    const [board, history] = await Promise.all([
+      this.canvas.observe({ kind: "board" }),
+      this.canvas.observe({ kind: "history", node }),
+    ]);
+    if (board.kind !== "board" || history.kind !== "history") {
+      throw new CanvasError("invalid-observation", "Expected Canvas board and history observations.");
+    }
+    const results = board.document.results[node];
+    return {
+      revision: board.revision,
+      node,
+      ...(targetAddress === undefined ? {} : { waited: targetAddress }),
+      ...(results?.current === undefined ? {} : { current: results.current }),
+      runs: history.runs,
+      files: history.files,
+    };
   }
 
   async invoke(value: unknown, signal: AbortSignal) {
@@ -271,8 +265,8 @@ export class CanvasStudioProductSession {
     return () => { stopCanvas(); stopProject(); };
   }
 
-  readMedia(query: CanvasMediaQuery, signal: AbortSignal): Promise<CanvasMediaResponse> {
-    return readProjectCanvasMedia(this.#project, this.canvas, query, AbortSignal.any([signal, this.closed]));
+  async readOutput(query: CanvasOutputQuery, signal: AbortSignal): Promise<CanvasOutputResponse> {
+    return await readProjectCanvasOutput(this.#project, this.canvas, query, AbortSignal.any([signal, this.closed]));
   }
 }
 
@@ -280,11 +274,7 @@ export function createCanvasStudioProductProvider(options: CanvasStudioOptions =
   return {
     product: canvasStudioProduct,
     title: "Canvas",
-    launchParameters: [
-      { name: "document", title: "Canvas document", required: false, initial: projectCanvasFile },
-      { name: "createName", title: "Create Canvas document name", required: false },
-      { name: "historyKey", title: "Retained history scope", required: false },
-    ],
+    launchParameters: [{ name: "document", title: "Canvas document", required: false, initial: projectCanvasFile }],
     async open(project, value) {
       const input = value === undefined ? {} : record(value, "Canvas launch", ["document", "createName", "historyKey"]);
       const requested = input.document === undefined ? projectCanvasFile : text(input.document, "Canvas document path");

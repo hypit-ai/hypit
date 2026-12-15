@@ -1,9 +1,9 @@
 import type { NleAuthoringContribution, NleInspectorPresentationContribution } from "@hypit/nle/surface";
 import type { NleRenderContribution } from "@hypit/nle/delivery";
 import type { HypitPackageModule } from "@hypit/project";
-import { neutralColorFineParameters } from "./parameters.js";
+import { assertColorFineAnimations, colorFineAnimatablePaths, describeColorFineParameters, neutralColorFineParameters } from "./parameters.js";
 import { renderColorFine } from "./render.js";
-import { editColorFine, projectColorFine } from "./inspector.js";
+import { colorFineParameterGroup, editColorFine, projectColorFine } from "./inspector.js";
 import { colorFineLocalization } from "./localization.js";
 
 const packageName = "@hypit/color-fine";
@@ -15,7 +15,16 @@ const authoring: NleAuthoringContribution = {
   package: packageName,
   components: [],
   operators: [
-    { operator: gradeSymbol, editParameters: (operation, { parameters }) => editColorFine(operation, parameters) },
+    {
+      operator: gradeSymbol,
+      parameterGroups: [colorFineParameterGroup],
+      describeParameters: describeColorFineParameters,
+      animation: {
+        properties: () => colorFineAnimatablePaths,
+        validate: (_parameters, animations, assets) => assertColorFineAnimations(animations, assets?.lut !== undefined),
+      },
+      editParameters: (operation, { parameters }) => editColorFine(operation, parameters),
+    },
   ],
 };
 
@@ -29,6 +38,7 @@ const inspector: NleInspectorPresentationContribution = {
       title: "Color Grading",
       titleMessage: "grade.title",
       processTiming: false,
+      animatablePaths: colorFineAnimatablePaths,
       project: ({ parameters, process }, text) => projectColorFine(parameters, process.assets, text),
     },
   ],
@@ -36,7 +46,7 @@ const inspector: NleInspectorPresentationContribution = {
 
 const render: NleRenderContribution = {
   pictureProcesses: [
-    { symbol: "grade", render: (_value, { parameters, scopeDuration, controlDuration, animations, resources }) => renderColorFine(parameters, scopeDuration ?? controlDuration, animations, resources) },
+    { symbol: "grade", render: (_value, { parameters, scopeDuration, controlDuration, animations, compiledAnimations, resources }) => renderColorFine(parameters, scopeDuration ?? controlDuration, animations, resources, compiledAnimations) },
   ],
 };
 
@@ -53,13 +63,14 @@ export const hypitPackage = {
       id: "grade",
       title: "Color Grading",
       titleMessage: "grade.title",
-      kind: "hypit.nle-adjust",
+      kind: "hypit.nle-process",
       value: {
-        role: "filter",
+        medium: "picture",
+        scopes: ["item", "adjust"],
+        temporal: false,
         operator: gradeSymbol,
         parameters: neutralColorFineParameters(),
         duration,
-        onItem: { medium: "picture", operator: gradeSymbol, parameters: neutralColorFineParameters() },
       },
     },
   ],

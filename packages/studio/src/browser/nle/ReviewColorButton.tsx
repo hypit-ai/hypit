@@ -1,6 +1,7 @@
 import { Popover } from "@base-ui/react/popover";
 import { Pipette } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { clamp, fromHex, readHex, toOpaqueHex, type Hsva } from "./ColorPicker.js";
 import { IconButton } from "./common.js";
 import { SliderField, TextField } from "./controls.js";
 import { useNleT } from "./i18n.js";
@@ -8,39 +9,7 @@ import { blurPointerEditFocus, trackPointerGesture } from "./pointer-gesture.js"
 import { DEFAULT_REVIEW_MARK_COLOR, REVIEW_COLOR_PRESETS } from "./review-model.js";
 import { useScreenColor } from "./useScreenColor.js";
 
-type Hsv = { readonly hue: number; readonly saturation: number; readonly brightness: number };
-
-function readHex(text: string): string | undefined {
-  const digits = text.trim().replace(/^#/, "");
-  return /^[0-9a-f]{6}$/i.test(digits) ? `#${digits.toLowerCase()}` : undefined;
-}
-
-function fromHex(color: string, neutralHue = 0): Hsv {
-  const channelAt = (index: number) => Number.parseInt(color.slice(index, index + 2), 16) / 255;
-  const red = channelAt(1);
-  const green = channelAt(3);
-  const blue = channelAt(5);
-  const brightness = Math.max(red, green, blue);
-  const chroma = brightness - Math.min(red, green, blue);
-  if (chroma === 0) return { hue: neutralHue, saturation: 0, brightness };
-  let sector = blue === brightness ? (red - green) / chroma + 4 : (blue - red) / chroma + 2;
-  if (red === brightness) sector = (green - blue) / chroma;
-  return { hue: ((sector + 6) % 6) * 60, saturation: chroma / brightness, brightness };
-}
-
-function toHex({ hue, saturation, brightness }: Hsv): string {
-  const channels = [5, 3, 1].map(offset => {
-    const sector = (offset + hue / 60) % 6;
-    const weight = Math.max(0, Math.min(sector, 4 - sector, 1));
-    const channel = brightness * (1 - saturation * weight);
-    return Math.round(255 * channel).toString(16).padStart(2, "0");
-  });
-  return `#${channels.join("")}`;
-}
-
-function clamp(value: number) {
-  return Math.min(1, Math.max(0, value));
-}
+type Hsv = Pick<Hsva, "hue" | "saturation" | "brightness">;
 
 export function ReviewColorButton({
   value,
@@ -59,16 +28,16 @@ export function ReviewColorButton({
   const cancel = useRef<() => void>(undefined);
   const pick = useScreenColor();
 
-  const hex = readHex(value) ?? DEFAULT_REVIEW_MARK_COLOR;
+  const hex = readHex(value, false) ?? DEFAULT_REVIEW_MARK_COLOR;
   const committed = fromHex(hex, savedHue);
   const point = draft ?? committed;
-  const displayHex = draft === undefined ? hex : toHex(draft);
+  const displayHex = draft === undefined ? hex : toOpaqueHex(draft);
 
   useLayoutEffect(() => () => cancel.current?.(), [open, disabled]);
 
   const applyColor = (next: Hsv, commitFinal: boolean) => {
     setSavedHue(next.hue);
-    const nextHex = toHex(next);
+    const nextHex = toOpaqueHex(next);
     if (commitFinal) {
       setDraft(undefined);
       setInvalidHex(false);
@@ -79,7 +48,7 @@ export function ReviewColorButton({
   };
 
   const enterHex = (input: string) => {
-    const parsed = readHex(input);
+    const parsed = readHex(input, false);
     if (parsed === undefined) {
       setInvalidHex(true);
       return;

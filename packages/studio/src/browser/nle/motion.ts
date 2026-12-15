@@ -1,5 +1,5 @@
 import { softEase } from "../shared/motion.js";
-export { enterMotion, softEase } from "../shared/motion.js";
+export { enterMotion } from "../shared/motion.js";
 
 export function fadeMotion(reduced?: boolean | null) {
   return {

@@ -1,4 +1,5 @@
 # `@hypit/temporal`
 
-Exact, clock-free temporal values, finite local domains and target-to-source relations shared by owner
-packages. Temporal does not own NLE placement, media selection, frame grids or renderer policy.
+Internal workspace package owning exact rational temporal values, rates, finite local domains, and temporal algebra.
+
+- **Exports**: `.` (values, domains, relations), `./algebra` (exact rational arithmetic and curve math).

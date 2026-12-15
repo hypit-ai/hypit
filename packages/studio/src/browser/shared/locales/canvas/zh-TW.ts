@@ -39,6 +39,9 @@ const zhTW: CanvasMessages = {
   "media.image": "圖片",
   "media.video": "影片",
   "media.audio": "音訊",
+  "protocol.speech": "語音",
+  "protocol.music": "音樂",
+  "protocol.soundEffect": "音效",
   "media.asset": "素材",
   "media.images": "圖片",
   "media.videos": "影片",
@@ -55,13 +58,9 @@ const zhTW: CanvasMessages = {
   "phase.unavailable": "暫不可用",
 
   // Edges & connectors
-  "edge.disconnect": "中斷連線",
-  "node.connectOutput": "連接下游",
-  "node.connectInput": "連接上游",
 
   // Object node card & toolbar
   "node.renameInputAria": "重新命名節點",
-  "node.doubleClickRename": "雙擊重新命名",
   "node.actionsAria": "節點操作",
   "node.replaceMedia": "取代素材",
   "node.preview": "大圖預覽",
@@ -129,12 +128,9 @@ const zhTW: CanvasMessages = {
   "pricing.dependsOn": "計費依據",
   "pricing.balance": "目前餘額",
   "pricing.free": "免費",
+  "pricing.unavailable": "暫時無法報價",
   "actions.submitting": "提交中…",
   "actions.generate": "生成",
-  "actions.environment": "執行環境",
-  "actions.endpoint": "執行端點",
-  "actions.signInTitle": "登入 Hypit 帳號以開始 AI 生成",
-  "actions.signInToGenerate": "登入並生成",
 
   // Composer
   "composer.tooManyReferences": "所選素材超過此輸入的剩餘容量。",
@@ -154,6 +150,9 @@ const zhTW: CanvasMessages = {
   "composer.addFirst": "請先新增{names}",
   "composer.imageGeneration": "圖片生成",
   "composer.audioGeneration": "音訊生成",
+  "composer.speechGeneration": "語音生成",
+  "composer.musicGeneration": "音樂生成",
+  "composer.soundEffectGeneration": "音效生成",
   "composer.videoGeneration": "影片生成",
   "composer.invalidNumber": "請輸入有效數字。",
   "composer.followVideo": "跟隨影片",

@@ -1,5 +1,17 @@
 import { sealCompilationGraph } from "./program.js";
-import { nleProjectChanges, type NleComposition, type NlePictureItem, type NlePictureTrack, type NleProject, type NleProjectPath } from "../../index.js";
+import {
+  isNlePictureSpace,
+  isNlePictureStack,
+  nleProjectChanges,
+  type NleComposition,
+  type NleEffectMask,
+  type NlePictureInput,
+  type NlePictureInputs,
+  type NlePictureItem,
+  type NlePictureTrack,
+  type NleProject,
+  type NleProjectPath,
+} from "../../index.js";
 import { lowerPictureItem, type NlePictureItemLoweringContext, type NlePictureItemLoweringResult } from "./lower.js";
 import type { NleRenderResolver } from "./resolve.js";
 import type { CompilationGraph, PictureNode } from "./types.js";
@@ -18,6 +30,38 @@ const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.s
 const at = (project: NleProject, path: NleProjectPath): unknown => path.reduce<unknown>((value, key) =>
   value !== null && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined, project);
 
+const pictureInputConnection = (input: NlePictureInput | undefined) =>
+  input === undefined
+    ? undefined
+    : input.source === "signal"
+      ? { source: "signal", signal: input.signal }
+      : input.source === "composition"
+        ? { source: "composition", composition: input.composition }
+        : { source: input.source };
+
+const pictureInputsConnection = (inputs: NlePictureInputs | undefined) =>
+  inputs === undefined
+    ? undefined
+    : Object.fromEntries(Object.entries(inputs).map(([port, value]) => [port, pictureInputConnection(value)]));
+
+const maskConnection = (mask: NleEffectMask | undefined) =>
+  mask?.kind === "picture" ? pictureInputConnection(mask.input) : undefined;
+
+const hasCompositionPictureInput = (inputs: NlePictureInputs | undefined, mask: NleEffectMask | undefined): boolean => {
+  if (mask?.kind === "picture" && mask.input.source === "composition") return true;
+  if (inputs !== undefined && Object.values(inputs).some(input => input.source === "composition")) return true;
+  return false;
+};
+
+const itemHasCompositionPictureInput = (item: NlePictureItem): boolean => {
+  if (item.kind === "adjust") {
+    if (hasCompositionPictureInput(undefined, item.mask)) return true;
+    return item.processes.some(proc => hasCompositionPictureInput(proc.pictureInputs, proc.mask));
+  }
+  if (item.source === "component" && hasCompositionPictureInput(item.pictureInputs, undefined)) return true;
+  return (item.picture.processes ?? []).some(proc => hasCompositionPictureInput(proc.pictureInputs, proc.mask));
+};
+
 // Inputs to Picture composition selection and parent wiring. Local rendering reads the complete Item separately.
 const connection = (item: NlePictureItem) => ({
   id: item.id,
@@ -26,11 +70,23 @@ const connection = (item: NlePictureItem) => ({
   duration: item.duration,
   enabled: item.enabled,
   ...(item.kind === "adjust"
-    ? { parameterRefs: item.parameterRefs }
+    ? {
+        processParameterRefs: item.processes.map(process => process.parameterRefs),
+        processPictureInputs: item.processes.map(process => ({
+          inputs: pictureInputsConnection(process.pictureInputs),
+          mask: maskConnection(process.mask),
+        })),
+        mask: maskConnection(item.mask),
+      }
     : {
         source: item.source,
         parameterRefs: item.source === "component" ? item.parameterRefs : undefined,
+        pictureInputs: item.source === "component" ? pictureInputsConnection(item.pictureInputs) : undefined,
         processParameterRefs: item.picture.processes?.map(process => process.parameterRefs),
+        processPictureInputs: item.picture.processes?.map(process => ({
+          inputs: pictureInputsConnection(process.pictureInputs),
+          mask: maskConnection(process.mask),
+        })),
         ...(item.source === "composition" ? { composition: item.composition } : {}),
       }),
 });
@@ -56,14 +112,17 @@ export class NleIncrementalLowering {
       return;
     }
     snapshot.compositions.forEach((composition, c) => {
-      composition.picture.tracks.forEach((track, t) => track.items.forEach((item, i) => {
-        this.#locations.set(item.id, {
-          path: ["compositions", String(c), "picture", "tracks", String(t), "items", String(i)],
-          composition: c,
-          track: t,
-          item: i,
+      composition.picture.tracks.forEach((layer, t) => {
+        if (isNlePictureStack(layer) || isNlePictureSpace(layer)) return;
+        layer.items.forEach((item, i) => {
+          this.#locations.set(item.id, {
+            path: ["compositions", String(c), "picture", "tracks", String(t), "items", String(i)],
+            composition: c,
+            track: t,
+            item: i,
+          });
         });
-      }));
+      });
       for (const transition of composition.picture.transitions) {
         for (const reference of transition.parameterRefs ?? []) {
           const index = snapshot.parameterRecords?.findIndex(value => value.id === reference) ?? -1;
@@ -87,10 +146,13 @@ export class NleIncrementalLowering {
   install(units: ReadonlyMap<string, NleLoweringUnit>): void {
     for (const [id, unit] of units) {
       this.units.set(id, unit);
-      const dependencies = [this.#locations.get(id)!.path];
+      const location = this.#locations.get(id);
+      if (location === undefined) continue;
+      const dependencies = [location.path];
       const refs: string[] = [];
-      if (unit.item.kind === "adjust") refs.push(...(unit.item.parameterRefs ?? []));
-      else {
+      if (unit.item.kind === "adjust") {
+        for (const process of unit.item.processes) refs.push(...(process.parameterRefs ?? []));
+      } else {
         if (unit.item.source === "component") refs.push(...(unit.item.parameterRefs ?? []));
         for (const process of unit.item.picture.processes ?? []) {
           refs.push(...(process.parameterRefs ?? []));
@@ -109,6 +171,11 @@ export class NleIncrementalLowering {
   }
 
   affected(next: NleProject): readonly string[] | undefined {
+    const hasContainer = (layer: import("../../types.js").NlePictureLayer) => isNlePictureStack(layer) || isNlePictureSpace(layer);
+    if (this.snapshot.compositions.some(c => c.picture.tracks.some(hasContainer))
+      || next.compositions.some(c => c.picture.tracks.some(hasContainer))) {
+      return undefined;
+    }
     const paths = nleProjectChanges(this.snapshot, next);
     if (paths === undefined) return undefined;
     const affected = new Set<string>();
@@ -119,11 +186,12 @@ export class NleIncrementalLowering {
       if (path.length === 7 && path[0] === "compositions" && path[2] === "audio" && path[5] === "items") continue;
       const key = JSON.stringify(path);
       if (this.#transitionParameterRecords.has(key)) return undefined;
+      if (path[0] === "compositions" && path[2] === "picture" && (path[3] === "signals" || path[3] === "rigs")) return undefined;
       const dependents = this.#dependents.get(key);
-      if (path[0] === "compositions" && path[2] === "picture"
+      if (path[0] === "compositions" && path[2] === "picture" && path[3] === "tracks"
         && !same(connection(before as NlePictureItem), connection(after as NlePictureItem))) return undefined;
       if (dependents === undefined) {
-        if ((path.length === 7 && path[0] === "compositions" && path[2] === "picture" && path[5] === "items")
+        if ((path.length === 7 && path[0] === "compositions" && path[2] === "picture" && path[3] === "tracks" && path[5] === "items")
           || (path.length === 2 && path[0] === "parameterRecords")) continue;
         return undefined;
       }
@@ -135,7 +203,7 @@ export class NleIncrementalLowering {
   input(next: NleProject, id: string) {
     const location = this.#locations.get(id)!;
     const composition = next.compositions[location.composition]!;
-    const track = composition.picture.tracks[location.track]!;
+    const track = composition.picture.tracks[location.track]! as NlePictureTrack;
     return { composition, track, item: track.items[location.item]! };
   }
 
@@ -166,7 +234,7 @@ export class NleIncrementalLowering {
     for (const id of affected) {
       const prior = units.get(id)!;
       const { composition, track, item } = this.input(next, id);
-      if (item.kind === "present" && item.source === "composition") return undefined;
+      if ((item.kind === "present" && item.source === "composition") || itemHasCompositionPictureInput(item)) return undefined;
       const value = lowerPictureItem(next, composition, track, item, host, new Map(), prior.context);
       const closed = item.kind === "present" && value.itemPictureRoots.has(id) ? sealCompilationGraph({
         id: `${next.id}:${composition.id}:${id}`,

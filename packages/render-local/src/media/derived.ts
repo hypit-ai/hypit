@@ -1,5 +1,5 @@
 import {
-  mediaPictureExtent, mediaPreviewSampleRate, verifyMediaInterpretation,
+  mediaPictureExtent, mediaPreviewSampleRate, resolveMediaAudioStream, verifyMediaInterpretation,
   type MediaAudioPeaks, type MediaStoryboardAtlas, type MediaViewRequest, type ResolvedMedia,
 } from "@hypit/media";
 import {
@@ -72,8 +72,10 @@ function wav(pcm: Uint8Array): Uint8Array {
 
 const ffmpegPrefix = ["-hide_banner", "-loglevel", "error", "-nostdin"];
 
-function audioWindow(media: ResolvedMedia, range: TemporalRange) {
-  const audio = media.interpretation.audio;
+function audioWindow(media: ResolvedMedia, range: TemporalRange, audioStream?: number) {
+  const audio = audioStream === undefined
+    ? media.interpretation.audio
+    : resolveMediaAudioStream(media.interpretation, audioStream);
   if (audio === undefined) throw new Error("Media audio view requires an accepted Audio stream.");
   const [stage] = audio.map.stages;
   const [piece] = stage?.pieces ?? [];
@@ -95,16 +97,17 @@ function audioWindow(media: ResolvedMedia, range: TemporalRange) {
   return { audio, first, last, filter };
 }
 
-export async function readLocalWaveformPeaks({ media, range, samplesPerPeak, tools, signal }: {
+export async function readLocalWaveformPeaks({ media, range, samplesPerPeak, audioStream, tools, signal }: {
   readonly media: ResolvedMedia;
   readonly range: TemporalRange;
   readonly samplesPerPeak: number;
+  readonly audioStream?: number;
   readonly tools: LocalMediaToolchainOptions;
   readonly signal: AbortSignal;
 }): Promise<MediaAudioPeaks> {
   verifyMediaInterpretation(media.interpretation);
   mediaRange(media, range);
-  const { audio, first, last, filter } = audioWindow(media, range);
+  const { audio, first, last, filter } = audioWindow(media, range, audioStream);
   return await readWaveformPeaks({
     executable: resolveLocalMediaToolchain(tools).ffmpegPath, signal,
     sampleRate: mediaPreviewSampleRate, sampleCount: last - first, samplesPerPeak,
@@ -157,7 +160,12 @@ export async function renderLocalMediaView(input: {
       const cropHeight = Math.min(1, 1 / relativeAspect);
       filters.push(`crop=w='max(1,iw*${cropWidth})':h='max(1,ih*${cropHeight})':exact=1`);
     }
-    filters.push(...localPictureDecodeFilters(picture.interpretation.picture, { width, height: fittedHeight }), "setsar=1");
+    filters.push(...localPictureDecodeFilters(
+      picture.interpretation.picture,
+      { width, height: fittedHeight },
+      undefined,
+      { alphaOutput: "straight" },
+    ), "setsar=1");
     let ordinals = [0];
     let decoderArgs: readonly string[] = [];
     let seek: ReturnType<typeof planLocalVideoFrameSeek>;

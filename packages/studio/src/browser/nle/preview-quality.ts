@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useRef } from "react";
-import { previewTierAbove, previewTierBelow, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
+import { nleStudioPreviewTierScale, previewTierAbove, previewTierBelow, type NleStudioPreviewTier } from "@hypit/nle/session/shared";
 
 /** Automatic monitor quality: measure confirmed presentations, step down first, rebound slowly. */
 export type PreviewQualityOptions = {
   readonly auto: boolean;
   readonly playing: boolean;
   readonly tier: NleStudioPreviewTier;
+  readonly maxTier?: NleStudioPreviewTier;
   readonly fps: number;
-  /** Session-scoped lock key so only one visible playing window per session reports automatic tier changes. */
-  readonly sessionKey?: string;
   readonly onTier: (tier: NleStudioPreviewTier) => void;
 };
 
@@ -24,45 +23,10 @@ const changeLimit = 6;
 const changeWindowMs = 60_000;
 
 /**
- * Acquires a browser-managed exclusive Web Lock scoped to one NLE session.
- * The browser automatically releases the lock on tab close or crash and never blocks
- * unrelated sessions in other tabs.
- */
-function acquireSessionReporterLock(lockName: string, onGranted: (active: boolean) => void): () => void {
-  let released = false;
-  let releaseHold: (() => void) | undefined;
-  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-  if (locks === undefined || typeof locks.request !== "function") {
-    onGranted(true);
-    return () => { onGranted(false); };
-  }
-  void locks.request(lockName, { ifAvailable: true }, async lock => {
-    if (lock === null || released) {
-      if (!released) onGranted(false);
-      return;
-    }
-    onGranted(true);
-    await new Promise<void>(resolve => {
-      if (released) {
-        resolve();
-        return;
-      }
-      releaseHold = resolve;
-    });
-  }).catch(() => {
-    if (!released) onGranted(true);
-  });
-  return () => {
-    released = true;
-    onGranted(false);
-    releaseHold?.();
-    releaseHold = undefined;
-  };
-}
-
-/**
- * Feeds confirmed presentation times into a bounded window and steps the effective tier.
- * The returned callback is the one the programme iframe reports each played frame through.
+ * Feeds confirmed presentation times into a bounded window and steps the effective tier
+ * for this Surface. Each NLE browser Surface owns its own preview tier on the Host, so
+ * visibility alone gates measurement with no cross-tab lock.
+ * The returned callback is the one the programme preview Worker reports each played frame through.
  */
 export function usePreviewQuality(options: PreviewQualityOptions) {
   const current = useRef(options);
@@ -89,52 +53,31 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
       startedAt.current = undefined;
       return;
     }
-    const lockName = `hypit:nle:preview-reporter:${options.sessionKey ?? "default"}`;
-    let isReporter = false;
-    let releaseLock: (() => void) | undefined;
-
-    const resetWindow = (now = performance.now()) => {
-      samples.current = [];
-      misses.current = 0;
-      steady.current = 0;
-      startedAt.current = now;
-    };
-
-    const syncLock = () => {
-      if (document.visibilityState === "visible") {
-        if (releaseLock === undefined) {
-          releaseLock = acquireSessionReporterLock(lockName, granted => {
-            isReporter = granted;
-            if (granted) resetWindow();
-          });
-        }
+    samples.current = [];
+    misses.current = 0;
+    steady.current = 0;
+    startedAt.current = performance.now();
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible") {
+        samples.current = [];
+        misses.current = 0;
+        steady.current = 0;
+        startedAt.current = performance.now();
       } else {
-        releaseLock?.();
-        releaseLock = undefined;
-        isReporter = false;
-        resetWindow();
+        samples.current = [];
+        startedAt.current = performance.now();
       }
     };
-
-    resetWindow();
-    syncLock();
-
-    const onVisibility = () => { syncLock(); };
     document.addEventListener("visibilitychange", onVisibility);
     const timer = window.setInterval(() => {
       const now = performance.now();
       const active = current.current;
       if (!active.auto || !active.playing || !(active.fps > 0)) return;
       if (document.visibilityState !== "visible") {
-        syncLock();
-        return;
-      }
-      if (!isReporter) {
-        // Retry acquiring the session Web Lock if the previous holder stopped playing or closed.
-        releaseLock?.();
-        releaseLock = undefined;
-        syncLock();
-        resetWindow(now);
+        samples.current = [];
+        misses.current = 0;
+        steady.current = 0;
+        startedAt.current = now;
         return;
       }
       const started = startedAt.current ?? now;
@@ -158,26 +101,28 @@ export function usePreviewQuality(options: PreviewQualityOptions) {
         misses.current = 0;
         steady.current = 0;
       }
-      const next = misses.current >= downgradeWindows ? previewTierBelow(active.tier)
+      const candidate = misses.current >= downgradeWindows ? previewTierBelow(active.tier)
         : steady.current >= upgradeWindows ? previewTierAbove(active.tier) : undefined;
+      const maxScale = active.maxTier === undefined ? Infinity : nleStudioPreviewTierScale[active.maxTier];
+      const next = candidate !== undefined && nleStudioPreviewTierScale[candidate] <= maxScale ? candidate : undefined;
       if (next === undefined || recent.length >= changeLimit) return;
       changedAt.current = now;
       changes.current.push(now);
-      resetWindow(now);
+      misses.current = 0;
+      steady.current = 0;
+      samples.current = [];
+      startedAt.current = now;
       active.onTier(next);
     }, tickMs);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       window.clearInterval(timer);
-      releaseLock?.();
-      releaseLock = undefined;
-      isReporter = false;
       samples.current = [];
       misses.current = 0;
       steady.current = 0;
       startedAt.current = undefined;
     };
-  }, [options.auto, options.playing, options.sessionKey]);
+  }, [options.auto, options.playing]);
 
   return presented;
 }

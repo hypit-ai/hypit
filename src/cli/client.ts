@@ -13,8 +13,9 @@ import {
   readLocalServiceEndpoint,
   terminateProcessGracefully,
 } from "../local-endpoint.js";
+import { applicationProtocolVersion } from "@hypit/application/node";
 import { errorCategory, type ErrorCategory } from "@hypit/project";
-import { hypitRelease } from "../release.js";
+import { hostReleaseRelation, hypitRelease } from "../release.js";
 
 export class LocalHostError extends Error {
   constructor(
@@ -85,13 +86,30 @@ async function waitForShutdown(endpoint: NodeHypitApplicationEndpoint, signal?: 
   throw new Error(`Hypit Host (process ${endpoint.process}) did not finish shutting down within 5 seconds.`);
 }
 
-/** Requests graceful release handover when a running Host is from a different release. */
+/**
+ * Reuses a protocol-compatible newer Host (never downgrades), upgrades an older idle Host via
+ * graceful handover, and falls back to reusing an older busy Host when its protocol is compatible.
+ */
 async function ensureCompatibleRelease(
   found: NodeHypitApplicationEndpoint,
   options: NodeHypitApplicationEndpointOptions,
   signal: AbortSignal,
 ): Promise<NodeHypitApplicationEndpoint | undefined> {
-  if (found.release === hypitRelease) return found;
+  const hostProtocol = found.protocolVersion ?? 1;
+  const protocolCompatible = hostProtocol === applicationProtocolVersion;
+  const relation = hostReleaseRelation(found.release, hypitRelease);
+
+  if (relation === "match" && protocolCompatible) return found;
+
+  if (relation === "host-newer") {
+    if (protocolCompatible) return found;
+    throw new Error(
+      `Running Hypit Host (release ${found.release}, protocol v${hostProtocol}) is newer and incompatible `
+      + `with this CLI (release ${hypitRelease}, protocol v${applicationProtocolVersion}). `
+      + `Upgrade your CLI (npm install -g @hypit/hypit@latest) instead of stopping the Host.`,
+    );
+  }
+
   const client = new LocalHostClient(found);
   try {
     await client.handover({ reason: "upgrade" }, signal);
@@ -99,7 +117,11 @@ async function ensureCompatibleRelease(
     return undefined;
   } catch (error) {
     if (error instanceof LocalHostError && error.code === "handover-blocked") {
-      throw new Error(`Running Hypit Host (release ${found.release}, process ${found.process}) cannot hand over to ${hypitRelease}: ${error.message}`);
+      if (protocolCompatible) return found;
+      throw new Error(
+        `Running Hypit Host (release ${found.release}, protocol v${hostProtocol}, process ${found.process}) `
+        + `cannot hand over to ${hypitRelease} (protocol v${applicationProtocolVersion}): ${error.message}`,
+      );
     }
     if (error instanceof LocalHostError && (error.status === 404 || error.status === 405 || error.code === "operation-unavailable")) {
       // Older Host releases lacked /api/application/handover; fall back to clean SIGTERM handover.
@@ -108,6 +130,9 @@ async function ensureCompatibleRelease(
         await cleanupStaleLocalServiceEndpoint("application", options);
         return undefined;
       }
+    }
+    if (protocolCompatible && await endpointIsLive(found, "application")) {
+      return found;
     }
     throw new Error(`The running Hypit Host (process ${found.process}) is release ${found.release}; this hypit command `
       + `is release ${hypitRelease}. Stop that Host (hypit host stop --force) or run release ${found.release}.`);
@@ -164,7 +189,14 @@ export async function connectLocalHost(options: NodeHypitApplicationEndpointOpti
   const failed = new Promise<never>((_resolve, reject) => { child.once("error", reject); });
   child.unref();
   const started = await Promise.race([failed, waitForLocalApplication(options, signal)]);
-  if (started.release !== hypitRelease) {
+  const startedProtocol = started.protocolVersion ?? 1;
+  if (startedProtocol !== applicationProtocolVersion) {
+    throw new Error(
+      `Started Hypit Host reported protocol v${startedProtocol} (release ${started.release}), `
+      + `expected protocol v${applicationProtocolVersion}.`,
+    );
+  }
+  if (started.release !== hypitRelease && hostReleaseRelation(started.release, hypitRelease) !== "host-newer") {
     throw new Error(`Started Hypit Host reported release ${started.release}, expected ${hypitRelease}.`);
   }
   return new LocalHostClient(started);

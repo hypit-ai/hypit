@@ -1,9 +1,8 @@
-import type { HtmlTextPaintLayer } from "@hypit/picture-program";
 import type { NleInspectorFieldDraft, NleInspectorFormDraft, NleInspectorText } from "@hypit/nle/surface";
-import type { TextFineBackdrop } from "./types.js";
+import type { TextFineBackdrop, TextPaintLayer } from "./types.js";
 
-type Effect = Extract<HtmlTextPaintLayer, { kind: "shadow" | "glow" | "long-shadow" }>;
-type Stroke = Extract<HtmlTextPaintLayer, { kind: "stroke" }>;
+type Effect = Extract<TextPaintLayer, { kind: "shadow" | "glow" | "long-shadow" }>;
+type Stroke = Extract<TextPaintLayer, { kind: "stroke" }>;
 
 const initialStroke: Stroke = { kind: "stroke", paint: { kind: "solid", color: "#000000" }, widthPx: 0, placement: "outside" };
 const defaultFill = { kind: "fill", paint: { kind: "solid", color: "#000000" } } as const;
@@ -69,9 +68,9 @@ const effectNumbers = {
   "long-shadow": { distancePx: { key: "paint.distance", fallback: "Distance", minimum: 0 }, angleDeg: { key: "paint.angle", fallback: "Angle", unit: "°" } },
 } as const;
 
-const paintFieldId = (layer: HtmlTextPaintLayer["kind"], id: string) => `${layer}:${id}`;
+const paintFieldId = (layer: TextPaintLayer["kind"], id: string) => `${layer}:${id}`;
 
-function paintField(layer: HtmlTextPaintLayer["kind"], id: string, field: Omit<NleInspectorFieldDraft, "id" | "operation">): NleInspectorFieldDraft {
+function paintField(layer: TextPaintLayer["kind"], id: string, field: Omit<NleInspectorFieldDraft, "id" | "operation">): NleInspectorFieldDraft {
   return { ...field, id: paintFieldId(layer, id), operation: value => ({ kind: "paint.set", layer, field: id, value }) };
 }
 
@@ -83,12 +82,12 @@ function effectColorFields(layer: Effect["kind"] | "stroke", color: string, text
   ];
 }
 
-export function textFillColor(paints: readonly HtmlTextPaintLayer[]): string {
+export function textFillColor(paints: readonly TextPaintLayer[]): string {
   const fill = paints.findLast(paint => paint.kind === "fill")?.paint;
   return fill?.kind === "solid" ? fill.color : fill?.stops[0]?.color ?? defaultFill.paint.color;
 }
 
-export function textPaintControls(paints: readonly HtmlTextPaintLayer[], text: NleInspectorText) {
+export function textPaintControls(paints: readonly TextPaintLayer[], text: NleInspectorText) {
   const fill = paints.findLast(paint => paint.kind === "fill")?.paint ?? defaultFill.paint;
   const stroke = paints.findLast(paint => paint.kind === "stroke") ?? initialStroke;
   const { key: strokeWidthKey, fallback: strokeWidthFallback, ...strokeWidthSpec } = strokeWidth;
@@ -135,8 +134,8 @@ export function textPaintControls(paints: readonly HtmlTextPaintLayer[], text: N
 }
 
 export function editTextPaint(
-  paints: readonly HtmlTextPaintLayer[], layer: unknown, field: unknown, value: unknown,
-): readonly HtmlTextPaintLayer[] {
+  paints: readonly TextPaintLayer[], layer: unknown, field: unknown, value: unknown,
+): readonly TextPaintLayer[] {
   const color = typeof value === "string" && /^#[\da-f]{6}$/iu.test(value) ? value : undefined;
   const number = typeof value === "number" && Number.isFinite(value) ? value : undefined;
   const editColor = (current: string): string | undefined => {

@@ -1,8 +1,128 @@
-import type {
-  HtmlTextPaintLayer,
-  HtmlTextDecoration,
-} from "@hypit/picture-program";
-import type { NleTextNode, NleTextTypography } from "@hypit/nle/delivery";
+import type { NleTextTypography } from "@hypit/nle/delivery";
+
+export type TextColorPaint =
+  | { readonly kind: "solid"; readonly color: string }
+  | {
+      readonly kind: "linear-gradient";
+      readonly angleDeg: number;
+      readonly stops: readonly {
+        readonly offset: number;
+        readonly color: string;
+        readonly opacity: number;
+      }[];
+    }
+  | {
+      readonly kind: "radial-gradient";
+      readonly center: { readonly x: number; readonly y: number };
+      readonly stops: readonly {
+        readonly offset: number;
+        readonly color: string;
+        readonly opacity: number;
+      }[];
+    };
+
+export type TextBoxDecoration = {
+  readonly fill?: TextColorPaint;
+  readonly border?: {
+    readonly color: string;
+    readonly widthPx: number;
+    readonly style?: "solid" | "dashed" | "dotted";
+  };
+  readonly paddingPx?: {
+    readonly top: number;
+    readonly right: number;
+    readonly bottom: number;
+    readonly left: number;
+  };
+  readonly radiusPx?: number;
+  readonly shadows?: readonly {
+    readonly color: string;
+    readonly offsetX: number;
+    readonly offsetY: number;
+    readonly blurPx: number;
+    readonly spreadPx: number;
+  }[];
+};
+
+/** Ordered back-to-front glyph & box Paint layer. */
+export type TextPaintLayer =
+  | { readonly kind: "fill"; readonly paint: TextColorPaint }
+  | {
+      readonly kind: "stroke";
+      readonly paint: TextColorPaint;
+      readonly widthPx: number;
+      readonly placement: "center" | "outside";
+    }
+  | {
+      readonly kind: "shadow";
+      readonly color: string;
+      readonly offsetX: number;
+      readonly offsetY: number;
+      readonly blurPx: number;
+      readonly spreadPx?: number;
+    }
+  | { readonly kind: "glow"; readonly color: string; readonly blurPx: number; readonly spreadPx?: number }
+  | {
+      readonly kind: "long-shadow";
+      readonly color: string;
+      readonly distancePx: number;
+      readonly angleDeg: number;
+      readonly steps?: number;
+    }
+  | { readonly kind: "box"; readonly decoration: TextBoxDecoration };
+
+export const textDecorationLines = [
+  "underline", "overline", "line-through", "underline overline", "underline line-through",
+  "overline line-through", "underline overline line-through",
+] as const;
+
+export type TextDecoration = {
+  readonly line: typeof textDecorationLines[number];
+  readonly color: string;
+  readonly thicknessPx: number;
+  readonly offsetPx?: number;
+  readonly style?: "solid" | "double" | "dotted" | "dashed" | "wavy";
+};
+
+export type TextStyle<Typography = NleTextTypography> = {
+  readonly typography?: Typography;
+  readonly paints?: readonly TextPaintLayer[];
+  readonly decoration?: TextDecoration;
+  /** Exact inline advance for authored separators that must not inherit a font's space glyph. */
+  readonly inlineAdvancePx?: number;
+};
+
+export type TextNode<Typography = NleTextTypography> =
+  | {
+      readonly kind: "text";
+      readonly id: string;
+      readonly text: string;
+      readonly style?: TextStyle<Typography>;
+    }
+  | {
+      readonly kind: "group";
+      readonly id: string;
+      readonly children: readonly TextNode<Typography>[];
+      readonly style?: TextStyle<Typography>;
+    }
+  | { readonly kind: "break"; readonly id: string };
+
+export type ClosedTextTypography = Omit<NleTextTypography, "fonts"> & {
+  readonly fontFamily?: string;
+  readonly fontSynthesis?: "none";
+};
+
+export type ResolvedTextRun =
+  | { readonly kind: "break"; readonly id: string }
+  | {
+      readonly kind: "text";
+      readonly id: string;
+      readonly text: string;
+      readonly typography: ClosedTextTypography;
+      readonly paints: readonly TextPaintLayer[];
+      readonly decoration?: TextDecoration;
+      readonly inlineAdvancePx?: number;
+    };
 
 type TextFineExtent = { readonly width: number; readonly height: number };
 
@@ -119,10 +239,10 @@ export type TextFineBackdrop = {
 
 export type TextFineParameters = {
   readonly typography: NleTextTypography;
-  readonly paints: readonly HtmlTextPaintLayer[];
-  readonly decoration?: HtmlTextDecoration;
+  readonly paints: readonly TextPaintLayer[];
+  readonly decoration?: TextDecoration;
   readonly backdrop?: TextFineBackdrop;
-  readonly children: readonly NleTextNode[];
+  readonly children: readonly TextNode[];
   readonly placement: TextFinePlacement;
   /** Authored source frames per second for sequences and path margin keyframes. */
   readonly motionRate?: { readonly numerator: number; readonly denominator: number };

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { applySettingsPatch, readAgentModelPreferences } from "../settings.js";
 import { parseLocalePreference, parseProjectManifest } from "@hypit/project";
 import { projectManifestFile, readNodeProjectManifest } from "@hypit/project/node";
 import { defaultApplicationPort } from "../host.js";
@@ -89,13 +90,9 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     ? raw.theme
     : defaults.theme;
   const locale = parseLocalePreference(raw?.locale) ?? defaults.locale;
-  const idlePrerender = typeof raw?.idlePrerender === "boolean"
-    ? raw.idlePrerender
-    : defaults.idlePrerender;
-  const previewQuality = raw?.previewQuality === "auto"
-    || raw?.previewQuality === "full"
-    || raw?.previewQuality === "half"
-    || raw?.previewQuality === "quarter"
+  const prerender = typeof raw?.prerender === "boolean" ? raw.prerender : defaults.prerender;
+  const previewQuality = raw?.previewQuality === "auto" || raw?.previewQuality === "full"
+    || raw?.previewQuality === "half" || raw?.previewQuality === "quarter"
     ? raw.previewQuality
     : defaults.previewQuality;
   const previewTransport = raw?.previewTransport === "realtime" || raw?.previewTransport === "render-locked"
@@ -104,15 +101,17 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
   const registryUrl = typeof raw?.registryUrl === "string" && raw.registryUrl.trim().length > 0
     ? raw.registryUrl.trim()
     : undefined;
+  const defaultModels = readAgentModelPreferences(raw?.defaultModels);
   return {
     defaultProjectsDir: dir,
     preferredPort: port,
     theme,
     locale,
-    idlePrerender,
+    prerender,
     previewQuality,
     previewTransport,
     ...(registryUrl === undefined ? {} : { registryUrl }),
+    ...(Object.keys(defaultModels).length > 0 ? { defaultModels } : {}),
   };
 }
 
@@ -144,7 +143,7 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
     preferredPort: options.preferredPort ?? defaultApplicationPort,
     theme: "system",
     locale: "system",
-    idlePrerender: true,
+    prerender: true,
     previewQuality: "auto",
     previewTransport: "realtime",
   };
@@ -201,10 +200,10 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
     } satisfies ProjectsFile);
   }
 
-  async function saveSettings(): Promise<void> {
+  async function saveSettings(settings: ApplicationSettings): Promise<void> {
     await writeJsonAtomic(settingsPath, {
       format: settingsFormat,
-      settings: currentSettings,
+      settings,
     } satisfies SettingsFile);
   }
 
@@ -235,12 +234,13 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
   }
 
   return {
-    settings: () => ({ ...currentSettings }),
+    settings: () => structuredClone(currentSettings),
     async updateSettings(patch) {
       return await enqueue(async () => {
-        currentSettings = normalizeSettings({ ...currentSettings, ...patch }, defaults);
-        await saveSettings();
-        return { ...currentSettings };
+        const next = normalizeSettings(applySettingsPatch(currentSettings, patch), defaults);
+        await saveSettings(next);
+        currentSettings = next;
+        return structuredClone(next);
       });
     },
     listProjects() {

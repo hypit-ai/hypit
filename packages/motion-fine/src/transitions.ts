@@ -25,11 +25,12 @@ const wipeDirectionField = p.select({
 
 const wipeFragment = `
 struct Params {
+  u_axis: vec2<f32>,
   u_progress: f32,
   u_softness: f32,
-  u_axis: vec2<f32>,
   u_reverse: f32,
 };
+
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   let outPx = textureSampleLevel(u_outgoing, samp, in.uv, 0.0);
   let inPx = textureSampleLevel(u_incoming, samp, in.uv, 0.0);
@@ -60,13 +61,14 @@ export const dissolveTransition = defineTransition({
   render: ({ props, domain }) => {
     const durationSeconds = Math.max(
       1e-6,
-      (Number(domain.duration.ticks) * domain.duration.timeBase.numerator) / domain.duration.timeBase.denominator,
+      Number(domain.duration.ticks) * domain.duration.timeBase.numerator / domain.duration.timeBase.denominator,
     );
     return {
       controls: ["progress"],
       dissolve: {
-        durationSeconds,
         easing: props.easing,
+        durationSeconds,
+        progressControl: "progress",
       },
     };
   },

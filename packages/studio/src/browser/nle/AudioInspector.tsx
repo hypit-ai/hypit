@@ -1,19 +1,24 @@
-import { defaultNleAudioBusId, type NleAudioSend, type NleAudioSendAnimations } from "@hypit/nle";
+import { defaultNleAudioBusId, type NleAudioCrossfadeCurve, type NleAudioSend, type NleAudioSendAnimations } from "@hypit/nle";
 import type {
   NleAudioMixInspectorScene,
+  NleAudioTrackInspectorScene,
   NleInspectorAudioBus,
   NleInspectorEditValue,
+  NleInspectorFieldDriver,
   NleInspectorProcess,
-  NleTrackInspectorScene,
+  NleTimelineSceneCrossfade,
 } from "@hypit/nle/surface";
-import type { NleStudioBusProcessEdit, NleStudioTrackProcessEdit } from "@hypit/nle/session/protocol";
+import type { NleStudioProcessEdit } from "@hypit/nle/session/protocol";
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
-import { Fragment, useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { IconButton } from "./common.js";
-import { Check, RangeField, Row, Section, SelectField, TextField } from "./controls.js";
+import { Check, Row, Section, SelectField, TextField } from "./controls.js";
 import { InspectorDraftContext } from "./draft-context.js";
+import { ExactTimeRangeField } from "./ExactTimeField.js";
+import { DrivenRangeField } from "./FieldDriverBadge.js";
 import { useNleT } from "./i18n.js";
-import { InspectorParameterSection, InspectorSectionFields } from "./Inspector.js";
+import { InspectorParameterSection, type InspectorFormWrites } from "./Inspector.js";
+import { InspectorButtonGroup } from "./InspectorButtonGroup.js";
 
 const minGainDb = -60;
 const maxGainDb = 12;
@@ -31,10 +36,22 @@ export function dbToLinear(db: number): number {
   return Number((10 ** (db / 20)).toFixed(6));
 }
 
+function panToPercent(pan: number): number {
+  if (!Number.isFinite(pan)) return 0;
+  return Math.max(-100, Math.min(100, Math.round(pan * 100)));
+}
+
+function percentToPan(percent: number): number | null {
+  if (!Number.isFinite(percent)) return null;
+  const rounded = Math.max(-100, Math.min(100, Math.round(percent)));
+  return rounded === 0 ? null : Number((rounded / 100).toFixed(4));
+}
+
 type BusOption = { readonly id: string; readonly name: string };
 
-function SendCollection({
+function SendSection({
   sends,
+  drivers,
   availableTargets,
   nextTarget,
   busName,
@@ -43,6 +60,7 @@ function SendCollection({
   onChange,
 }: {
   readonly sends: readonly { readonly to: string; readonly gain: number; readonly animations?: NleAudioSendAnimations }[];
+  readonly drivers?: Readonly<Record<string, NleInspectorFieldDriver>> | undefined;
   readonly availableTargets: readonly string[];
   readonly nextTarget: string | undefined;
   readonly busName: (id: string) => string;
@@ -51,17 +69,15 @@ function SendCollection({
   readonly onChange: (next: readonly NleAudioSend[] | null) => void;
 }) {
   const t = useNleT();
-  const previousCount = useRef(sends.length);
-  useEffect(() => { previousCount.current = sends.length; }, [sends.length]);
-  return <div className="nle-inspector-collection" data-display="disclosures">
-    <header className="nle-inspector-entry-heading">
-      <h4>{t("audio.sends")}</h4>
-      <div className="nle-section-actions">
-        <IconButton label={t("audio.sends.add")} disabled={disabled || nextTarget === undefined} onClick={onAdd}>
-          <Plus size={15}/>
-        </IconButton>
-      </div>
-    </header>
+  const [openTrigger, setOpenTrigger] = useState(0);
+  const handleAdd = () => {
+    setOpenTrigger(value => value + 1);
+    onAdd();
+  };
+  return <Section title={t("audio.sends")} nested defaultOpen={sends.length > 0} openTrigger={openTrigger}
+    actions={<IconButton label={t("audio.sends.add")} disabled={disabled || nextTarget === undefined} onClick={handleAdd}>
+      <Plus size={14}/>
+    </IconButton>}>
     {sends.map((send, index) => {
       const otherTargets = new Set(sends.filter((_, i) => i !== index).map(entry => entry.to));
       const targetIds = availableTargets.filter(id => id === send.to || !otherTargets.has(id));
@@ -79,26 +95,23 @@ function SendCollection({
         const next = sends.filter((_, i) => i !== index).map(toSend);
         onChange(next.length === 0 ? null : next);
       };
-      const title = `${t("audio.sendItem", { index: index + 1 })} · ${busName(send.to)}`;
-      return <div className="nle-inspector-collection-row" key={index}>
-        <Section title={title} nested defaultOpen={index === 0 || index >= previousCount.current}
-          actions={<div className="nle-section-actions">
-            <IconButton label={t("audio.sends.remove")} disabled={disabled} onClick={removeRow}>
-              <Trash2 size={14}/>
-            </IconButton>
-          </div>}>
-          <Row label={t("audio.sendTarget")}>
+      return <div className="nle-audio-send-row" key={index}>
+        <Row label={t("audio.sendTarget")}>
+          <div className="nle-audio-send-target">
             <SelectField label={t("audio.sendTarget")} value={send.to} disabled={disabled || options.length === 0}
               options={options.length > 0 ? options : [{ value: send.to, label: busName(send.to) }]}
               onChange={to => updateRow({ to })}/>
-          </Row>
-          <RangeField label={t("audio.sendLevel")} value={linearToDb(send.gain)} unit="dB" step={0.5}
-            range={{ minimum: minGainDb, maximum: maxGainDb }} slider={{ origin: 0 }} disabled={disabled}
-            onCommit={db => updateRow({ gain: dbToLinear(db) })}/>
-        </Section>
+            <IconButton label={t("audio.sends.remove")} disabled={disabled} onClick={removeRow}>
+              <Trash2 size={14}/>
+            </IconButton>
+          </div>
+        </Row>
+        <DrivenRangeField driver={drivers?.[`send:${send.to}:gain`]} label={t("audio.sendLevel")} value={linearToDb(send.gain)} unit="dB" step={0.5}
+          range={{ minimum: minGainDb, maximum: maxGainDb }} slider={{ origin: 0 }} disabled={disabled}
+          onCommit={db => updateRow({ gain: dbToLinear(db) })}/>
       </div>;
     })}
-  </div>;
+  </Section>;
 }
 
 export function AudioTrackInspector({
@@ -107,13 +120,14 @@ export function AudioTrackInspector({
   disabled,
   onUpdate,
 }: {
-  readonly scene: NleTrackInspectorScene;
+  readonly scene: NleAudioTrackInspectorScene;
   readonly buses: readonly BusOption[];
   readonly disabled: boolean;
   readonly onUpdate: (patch: {
     readonly name?: string | null;
     readonly enabled?: boolean;
     readonly gain?: number | null;
+    readonly pan?: number | null;
     readonly audioBus?: string | null;
     readonly sends?: readonly NleAudioSend[] | null;
   }) => void;
@@ -121,11 +135,14 @@ export function AudioTrackInspector({
   const t = useNleT();
   const locked = disabled || !scene.editable;
   const primaryBus = scene.audioBus ?? defaultNleAudioBusId;
+  const hasCustomBuses = buses.some(bus => bus.id !== defaultNleAudioBusId);
   const allBusIds = buses.map(bus => bus.id);
+  const sendTargets = allBusIds.filter(id => id !== primaryBus);
   const busName = (id: string) => buses.find(bus => bus.id === id)?.name ?? (id === defaultNleAudioBusId ? t("audio.masterBus") : id);
   const usedSends = new Set(scene.sends.map(send => send.to));
-  const nextSendTarget = allBusIds.find(id => id !== primaryBus && !usedSends.has(id))
-    ?? allBusIds.find(id => !usedSends.has(id));
+  const nextSendTarget = sendTargets.find(id => !usedSends.has(id));
+  const showRouting = hasCustomBuses || scene.audioBus !== undefined || scene.sends.length > 0;
+  const showSends = sendTargets.length > 0 || scene.sends.length > 0;
   const addSend = () => {
     if (nextSendTarget === undefined) return;
     const next: NleAudioSend[] = [
@@ -152,17 +169,22 @@ export function AudioTrackInspector({
             if (trimmed !== current) onUpdate({ name: trimmed.length === 0 ? null : trimmed });
           }}/>
       </Row>
-      <RangeField label={t("audio.gain")} value={linearToDb(scene.gain)} unit="dB" step={0.5}
+      <DrivenRangeField driver={scene.drivers?.gain} label={t("audio.gain")} value={linearToDb(scene.gain)} unit="dB" step={0.5}
         range={{ minimum: minGainDb, maximum: maxGainDb }} slider={{ origin: 0 }} disabled={locked}
         onCommit={db => onUpdate({ gain: dbToLinear(db) })}/>
+      <DrivenRangeField driver={scene.drivers?.pan} label={t("audio.pan")} value={panToPercent(scene.pan)} step={1} whole
+        range={{ minimum: -100, maximum: 100 }} slider={{ origin: 0 }} disabled={locked}
+        onCommit={percent => onUpdate({ pan: percentToPan(percent) })}/>
+    </Section>
+    {showRouting && <Section title={t("audio.routing")}>
       <Row label={t("audio.outputBus")}>
         <SelectField label={t("audio.outputBus")} value={primaryBus} disabled={locked}
           options={buses.map(bus => ({ value: bus.id, label: bus.name }))}
           onChange={value => onUpdate({ audioBus: value === defaultNleAudioBusId ? null : value })}/>
       </Row>
-      <SendCollection sends={scene.sends} availableTargets={allBusIds} nextTarget={nextSendTarget}
-        busName={busName} disabled={locked} onAdd={addSend} onChange={sends => onUpdate({ sends })}/>
-    </Section>
+      {showSends && <SendSection sends={scene.sends} drivers={scene.drivers} availableTargets={sendTargets} nextTarget={nextSendTarget}
+        busName={busName} disabled={locked} onAdd={addSend} onChange={sends => onUpdate({ sends })}/>}
+    </Section>}
   </>;
 }
 
@@ -173,45 +195,57 @@ export function AudioTrackProcessInspector({
   onProcessEdit,
   onParameterEdit,
   onParameterPreview,
+  formWritesForProcess,
 }: {
   readonly trackId: string;
   readonly processes: readonly NleInspectorProcess[];
   readonly disabled: boolean;
-  readonly onProcessEdit: (edit: NleStudioTrackProcessEdit) => void;
+  readonly onProcessEdit: (edit: NleStudioProcessEdit) => void;
   readonly onParameterEdit: (process: string, section: string, field: string, value: NleInspectorEditValue) => void;
   readonly onParameterPreview: (process: string, section: string, field: string, value: NleInspectorEditValue | undefined) => void;
+  readonly formWritesForProcess?: ((processId: string) => InspectorFormWrites) | undefined;
 }) {
   const t = useNleT();
+  const target = { kind: "audio-track" as const, track: trackId };
   return <>{processes.map((process, index) => {
     const editable = !disabled && process.editable;
     const before = processes[index + 2]?.id;
+    const extraWrites = formWritesForProcess?.(process.id);
+    const onEdit = (section: string, field: string, value: NleInspectorEditValue) => onParameterEdit(process.id, section, field, value);
     return <InspectorDraftContext.Provider key={process.id}
       value={(section, field, value) => onParameterPreview(process.id, section, field, value)}>
-      <InspectorParameterSection title={process.label} item={trackId} sections={process.sections}
+      <InspectorParameterSection title={process.label} item={`${trackId}:${process.id}`} sections={process.sections}
         disabled={!editable}
-        onEdit={(section, field, value) => {
-          if (value === null || typeof value !== "object" || !("kind" in value)) {
-            onParameterEdit(process.id, section, field, value);
-          }
-        }}
+        onEdit={onEdit}
+        onTextEdit={onEdit}
+        {...extraWrites}
         actions={<div className="nle-process-actions">
           <Check disabled={!editable} label={t("inspector.enableProcess", { label: process.label })} checked={process.enabled}
-            onChange={enabled => onProcessEdit({ kind: "track-process.enable", track: trackId, process: process.id, enabled })}/>
+            onChange={enabled => onProcessEdit({ kind: "process.update", target, process: process.id, enabled })}/>
           <div className="nle-process-order" role="group" aria-label={t("inspector.reorderProcess", { label: process.label })}>
             <IconButton label={t("inspector.moveProcessUp", { label: process.label })} disabled={!editable || index === 0}
-              onClick={() => onProcessEdit({ kind: "track-process.move", track: trackId, process: process.id, before: processes[index - 1]!.id })}>
+              onClick={() => onProcessEdit({ kind: "process.move", target, process: process.id, before: processes[index - 1]!.id })}>
               <ArrowUp size={14}/>
             </IconButton>
             <IconButton label={t("inspector.moveProcessDown", { label: process.label })} disabled={!editable || index === processes.length - 1}
-              onClick={() => onProcessEdit({ kind: "track-process.move", track: trackId, process: process.id, ...(before === undefined ? {} : { before }) })}>
+              onClick={() => onProcessEdit({ kind: "process.move", target, process: process.id, ...(before === undefined ? {} : { before }) })}>
               <ArrowDown size={14}/>
             </IconButton>
           </div>
           <IconButton label={t("inspector.deleteProcess", { label: process.label })} disabled={!editable}
-            onClick={() => onProcessEdit({ kind: "track-process.remove", track: trackId, process: process.id })}>
+            onClick={() => onProcessEdit({ kind: "process.remove", target, process: process.id })}>
             <Trash2 size={14}/>
           </IconButton>
-        </div>}/>
+        </div>}
+        children={process.activeRange === undefined ? undefined : (
+          <ExactTimeRangeField
+            label={t("inspector.activeRange")}
+            value={process.activeRange}
+            disabled={!editable}
+            onEdit={activeRange => onProcessEdit({ kind: "process.update", target, process: process.id, activeRange })}
+          />
+        )}
+      />
     </InspectorDraftContext.Provider>;
   })}</>;
 }
@@ -230,6 +264,7 @@ function AudioBusSection({
   onProcessEdit,
   onParameterEdit,
   onParameterPreview,
+  formWritesForProcess,
 }: {
   readonly bus: NleInspectorAudioBus;
   readonly busName: (id: string) => string;
@@ -243,13 +278,15 @@ function AudioBusSection({
     readonly name?: string;
     readonly enabled?: boolean;
     readonly gain?: number | null;
+    readonly pan?: number | null;
     readonly output?: string | null;
     readonly sends?: readonly NleAudioSend[] | null;
   }) => void;
   readonly onRemove: () => void;
-  readonly onProcessEdit: (edit: NleStudioBusProcessEdit) => void;
+  readonly onProcessEdit: (edit: NleStudioProcessEdit) => void;
   readonly onParameterEdit: (process: string, section: string, field: string, value: NleInspectorEditValue) => void;
   readonly onParameterPreview: (process: string, section: string, field: string, value: NleInspectorEditValue | undefined) => void;
+  readonly formWritesForProcess?: ((processId: string) => InspectorFormWrites) | undefined;
 }) {
   const t = useNleT();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -261,10 +298,12 @@ function AudioBusSection({
     }
   }, [openTrigger]);
   const title = bus.master ? t("audio.masterBus") : bus.name;
+  const primaryOutput = bus.output ?? defaultNleAudioBusId;
+  const sendTargets = bus.master ? [] : bus.validSendTargets.filter(id => id !== primaryOutput);
   const usedSends = new Set(bus.sends.map(send => send.to));
-  const nextSendTarget = bus.validSendTargets.find(id => id !== (bus.output ?? defaultNleAudioBusId) && !usedSends.has(id))
-    ?? bus.validSendTargets.find(id => !usedSends.has(id));
-  const showSends = !bus.master || bus.sends.length > 0 || bus.validSendTargets.length > 0;
+  const nextSendTarget = sendTargets.find(id => !usedSends.has(id));
+  const showOutput = !bus.master && (bus.validOutputs.length > 1 || (bus.output !== undefined && bus.output !== defaultNleAudioBusId));
+  const showSends = !bus.master && (sendTargets.length > 0 || bus.sends.length > 0);
   const addSend = () => {
     if (nextSendTarget === undefined) return;
     const next: NleAudioSend[] = [
@@ -295,75 +334,79 @@ function AudioBusSection({
             if (trimmed.length > 0 && trimmed !== bus.name) onUpdate({ name: trimmed });
           }}/>
       </Row>}
-      <RangeField label={t("audio.gain")} value={linearToDb(bus.gain)} unit="dB" step={0.5}
+      <DrivenRangeField driver={bus.drivers?.gain} label={t("audio.gain")} value={linearToDb(bus.gain)} unit="dB" step={0.5}
         range={{ minimum: minGainDb, maximum: maxGainDb }} slider={{ origin: 0 }} disabled={disabled}
         onCommit={db => onUpdate({ gain: dbToLinear(db) })}/>
-      {!bus.master && <Row label={t("audio.bus.outputTo")}>
-        <SelectField label={t("audio.bus.outputTo")} value={bus.output ?? defaultNleAudioBusId} disabled={disabled}
+      <DrivenRangeField driver={bus.drivers?.pan} label={t("audio.pan")} value={panToPercent(bus.pan)} step={1} whole
+        range={{ minimum: -100, maximum: 100 }} slider={{ origin: 0 }} disabled={disabled}
+        onCommit={percent => onUpdate({ pan: percentToPan(percent) })}/>
+      {showOutput && <Row label={t("audio.bus.outputTo")}>
+        <SelectField label={t("audio.bus.outputTo")} value={primaryOutput} disabled={disabled}
           options={bus.validOutputs.map(id => ({ value: id, label: busName(id) }))}
           onChange={value => onUpdate({ output: value === defaultNleAudioBusId ? null : value })}/>
       </Row>}
-      {showSends && <SendCollection sends={bus.sends} availableTargets={bus.validSendTargets}
+      {showSends && <SendSection sends={bus.sends} drivers={bus.drivers} availableTargets={sendTargets}
         nextTarget={nextSendTarget} busName={busName} disabled={disabled} onAdd={addSend}
         onChange={sends => onUpdate({ sends })}/>}
-      {bus.processes.length > 0 && <div className="nle-inspector-collection" data-display="disclosures">
-        <header className="nle-inspector-entry-heading">
-          <h4>{t("studio.processing")}</h4>
-        </header>
-        {bus.processes.map((process, index) => {
-          const editable = !disabled && process.editable;
-          const before = bus.processes[index + 2]?.id;
-          return <div className="nle-inspector-collection-row" key={process.id}>
-            <InspectorDraftContext.Provider
-              value={(section, field, value) => onParameterPreview(process.id, section, field, value)}>
-              <Section title={process.label} nested
-                actions={<div className="nle-process-actions">
-                  <Check disabled={!editable} label={t("inspector.enableProcess", { label: process.label })} checked={process.enabled}
-                    onChange={enabled => onProcessEdit({ kind: "bus-process.enable", bus: bus.id, process: process.id, enabled })}/>
-                  <div className="nle-process-order" role="group" aria-label={t("inspector.reorderProcess", { label: process.label })}>
-                    <IconButton label={t("inspector.moveProcessUp", { label: process.label })} disabled={!editable || index === 0}
-                      onClick={() => onProcessEdit({ kind: "bus-process.move", bus: bus.id, process: process.id, before: bus.processes[index - 1]!.id })}>
-                      <ArrowUp size={14}/>
-                    </IconButton>
-                    <IconButton label={t("inspector.moveProcessDown", { label: process.label })} disabled={!editable || index === bus.processes.length - 1}
-                      onClick={() => onProcessEdit({ kind: "bus-process.move", bus: bus.id, process: process.id, ...(before === undefined ? {} : { before }) })}>
-                      <ArrowDown size={14}/>
-                    </IconButton>
-                  </div>
-                  <IconButton label={t("inspector.deleteProcess", { label: process.label })} disabled={!editable}
-                    onClick={() => onProcessEdit({ kind: "bus-process.remove", bus: bus.id, process: process.id })}>
-                    <Trash2 size={14}/>
-                  </IconButton>
-                </div>}>
-                {process.busInputs?.map(input => {
-                  const selected = input.bus ?? "";
-                  const options = [
-                    { value: "", label: t("audio.bus.none") },
-                    ...(selected !== "" && !input.options.some(option => option.value === selected)
-                      ? [{ value: selected, label: busName(selected) }] : []),
-                    ...input.options,
-                  ];
-                  return <Row key={input.name} label={input.label}>
-                    <SelectField label={input.label} value={selected} disabled={!editable} options={options}
-                      onChange={value => onProcessEdit({
-                        kind: "bus-process.input", bus: bus.id, process: process.id, port: input.name,
-                        source: value === "" ? null : value,
-                      })}/>
-                  </Row>;
-                })}
-                {process.sections.map(section => <Fragment key={section.id}>
-                  <InspectorSectionFields item={`${bus.id}:${process.id}`} section={section} disabled={!editable}
-                    onEdit={(sectionId, fieldId, value) => {
-                      if (value === null || typeof value !== "object" || !("kind" in value)) {
-                        onParameterEdit(process.id, sectionId, fieldId, value);
-                      }
-                    }}/>
-                </Fragment>)}
-              </Section>
-            </InspectorDraftContext.Provider>
-          </div>;
-        })}
-      </div>}
+      {bus.processes.map((process, index) => {
+        const target = { kind: "audio-bus" as const, bus: bus.id };
+        const editable = !disabled && process.editable;
+        const before = bus.processes[index + 2]?.id;
+        const extraWrites = formWritesForProcess?.(process.id);
+        const onEdit = (sectionId: string, fieldId: string, value: NleInspectorEditValue) =>
+          onParameterEdit(process.id, sectionId, fieldId, value);
+        const headerFields = (process.activeRange !== undefined || (process.busInputs?.length ?? 0) > 0) ? <>
+          {process.activeRange !== undefined && (
+            <ExactTimeRangeField
+              label={t("inspector.activeRange")}
+              value={process.activeRange}
+              disabled={!editable}
+              onEdit={activeRange => onProcessEdit({ kind: "process.update", target, process: process.id, activeRange })}
+            />
+          )}
+          {process.busInputs?.map(input => {
+            const selected = input.bus ?? "";
+            const options = [
+              { value: "", label: t("audio.bus.none") },
+              ...(selected !== "" && !input.options.some(option => option.value === selected)
+                ? [{ value: selected, label: busName(selected) }] : []),
+              ...input.options,
+            ];
+            return <Row key={input.name} label={input.label}>
+              <SelectField label={input.label} value={selected} disabled={!editable} options={options}
+                onChange={value => onProcessEdit({
+                  kind: "process.update", target, process: process.id,
+                  busInputs: { [input.name]: value === "" ? null : value },
+                })}/>
+            </Row>;
+          })}
+        </> : undefined;
+        return <InspectorDraftContext.Provider key={process.id}
+          value={(section, field, value) => onParameterPreview(process.id, section, field, value)}>
+          <InspectorParameterSection title={process.label} nested item={`${bus.id}:${process.id}`} sections={process.sections}
+            disabled={!editable} onEdit={onEdit} onTextEdit={onEdit} {...extraWrites}
+            actions={<div className="nle-process-actions">
+              <Check disabled={!editable} label={t("inspector.enableProcess", { label: process.label })} checked={process.enabled}
+                onChange={enabled => onProcessEdit({ kind: "process.update", target, process: process.id, enabled })}/>
+              <div className="nle-process-order" role="group" aria-label={t("inspector.reorderProcess", { label: process.label })}>
+                <IconButton label={t("inspector.moveProcessUp", { label: process.label })} disabled={!editable || index === 0}
+                  onClick={() => onProcessEdit({ kind: "process.move", target, process: process.id, before: bus.processes[index - 1]!.id })}>
+                  <ArrowUp size={14}/>
+                </IconButton>
+                <IconButton label={t("inspector.moveProcessDown", { label: process.label })} disabled={!editable || index === bus.processes.length - 1}
+                  onClick={() => onProcessEdit({ kind: "process.move", target, process: process.id, ...(before === undefined ? {} : { before }) })}>
+                  <ArrowDown size={14}/>
+                </IconButton>
+              </div>
+              <IconButton label={t("inspector.deleteProcess", { label: process.label })} disabled={!editable}
+                onClick={() => onProcessEdit({ kind: "process.remove", target, process: process.id })}>
+                <Trash2 size={14}/>
+              </IconButton>
+            </div>}>
+            {headerFields}
+          </InspectorParameterSection>
+        </InspectorDraftContext.Provider>;
+      })}
     </Section>
   </div>;
 }
@@ -379,6 +422,7 @@ export function AudioMixInspector({
   onBusProcessEdit,
   onParameterEdit,
   onParameterPreview,
+  formWritesForProcess,
 }: {
   readonly scene: NleAudioMixInspectorScene;
   readonly disabled: boolean;
@@ -389,13 +433,15 @@ export function AudioMixInspector({
     readonly name?: string;
     readonly enabled?: boolean;
     readonly gain?: number | null;
+    readonly pan?: number | null;
     readonly output?: string | null;
     readonly sends?: readonly NleAudioSend[] | null;
   }) => void;
   readonly onRemoveBus: (bus: string) => void;
-  readonly onBusProcessEdit: (edit: NleStudioBusProcessEdit) => void;
+  readonly onBusProcessEdit: (edit: NleStudioProcessEdit) => void;
   readonly onParameterEdit: (bus: string, process: string, section: string, field: string, value: NleInspectorEditValue) => void;
   readonly onParameterPreview: (bus: string, process: string, section: string, field: string, value: NleInspectorEditValue | undefined) => void;
+  readonly formWritesForProcess?: ((bus: string, processId: string) => InspectorFormWrites) | undefined;
 }) {
   const t = useNleT();
   const busName = (id: string) => {
@@ -421,6 +467,38 @@ export function AudioMixInspector({
       onProcessEdit={onBusProcessEdit}
       onParameterEdit={(process, section, field, value) => onParameterEdit(bus.id, process, section, field, value)}
       onParameterPreview={(process, section, field, value) => onParameterPreview(bus.id, process, section, field, value)}
+      formWritesForProcess={formWritesForProcess === undefined ? undefined : process => formWritesForProcess(bus.id, process)}
     />)}
   </>;
+}
+
+export function AudioCrossfadeInspector({
+  crossfade,
+  disabled,
+  onUpdate,
+}: {
+  readonly crossfade: NleTimelineSceneCrossfade;
+  readonly disabled: boolean;
+  readonly onUpdate: (patch: { readonly curve: NleAudioCrossfadeCurve }) => void;
+}) {
+  const t = useNleT();
+  return <Section title={t("timeline.crossfade.default")}>
+    <Row label={t("timeline.crossfade.curve")}>
+      <InspectorButtonGroup label={t("timeline.crossfade.curve")} disabled={disabled}
+        buttons={[
+          {
+            id: "equal-power",
+            label: t("timeline.crossfade.curve.equalPower"),
+            pressed: crossfade.curve === "equal-power",
+            onPress: () => { if (crossfade.curve !== "equal-power") onUpdate({ curve: "equal-power" }); },
+          },
+          {
+            id: "linear",
+            label: t("timeline.crossfade.curve.linear"),
+            pressed: crossfade.curve === "linear",
+            onPress: () => { if (crossfade.curve !== "linear") onUpdate({ curve: "linear" }); },
+          },
+        ]}/>
+    </Row>
+  </Section>;
 }

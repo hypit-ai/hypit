@@ -1,3 +1,4 @@
+import { checkItemAnimations } from "./animation-authoring.js";
 import { snapshotNleProject } from "../project-changes.js";
 import type { NleCommand, NleTransaction } from "../transaction.js";
 import type { NleDraftEdit, NleDraftProjection } from "./draft-types.js";
@@ -5,7 +6,7 @@ import { planNleSpatialEdit } from "../spatial-authoring.js";
 import { findNleComposition } from "../project.js";
 import { indexNleProject } from "../indexing.js";
 import { type NleProjectService } from "../service.js";
-import type { NlePictureTransition, NleProject } from "../types.js";
+import { flattenNlePictureTracks, type NlePictureTransition, type NleProject } from "../types.js";
 import { allNleCanvasAffordances, assertNleSpatialEditAllowed, projectNleCanvas, resolveNleSpatialItemCapabilities } from "./canvas.js";
 import { allNleTimelineAffordances, resolveNleTimelineItemCapabilities } from "./capabilities.js";
 import { assertNleProjectEditAllowed } from "./guard.js";
@@ -140,7 +141,11 @@ export class NleEditingSurface {
   ): readonly NleTimelineItemObservation[] {
     const composition = findNleComposition(project, editing.activeComposition);
     const text = this.#options.componentDefinitions?.text(project, composition) ?? [];
-    const titles = [...composition.picture.tracks, ...composition.audio.tracks].flatMap(track => track.items.flatMap(item => {
+    const titles = [
+      ...flattenNlePictureTracks(composition.picture.tracks),
+      ...(composition.picture.signals ?? []),
+      ...composition.audio.tracks,
+    ].flatMap(track => track.items.flatMap(item => {
       const title = this.#inspector.itemTitle(item, locale);
       return title === undefined ? [] : [{ item: item.id, title }];
     }));
@@ -168,6 +173,7 @@ export class NleEditingSurface {
         merged,
         timelineCapabilities,
         this.#options.timelinePolicy ?? allNleTimelineAffordances,
+        this.#options.componentDefinitions,
       ),
       canvas: projectNleCanvas(
         project.project,
@@ -201,6 +207,7 @@ export class NleEditingSurface {
       return { kind: "timeline", value: projectNleTimeline(
         project, editing, observations, capabilities,
         this.#options.timelinePolicy ?? allNleTimelineAffordances,
+        this.#options.componentDefinitions,
       ) };
     }
     if (request.kind === "canvas") {
@@ -226,16 +233,16 @@ export class NleEditingSurface {
         transaction = this.#inspector.planEdit(project, editing, command.item, command.section, command.field, command.value);
         break;
       case "inspector.invoke":
-        transaction = this.#inspector.planRowAction(project, editing, command.item, command);
+        transaction = this.#inspector.planRowAction(project, editing, command.target, command);
         break;
       case "inspector.list":
-        transaction = this.#inspector.planListEdit(project, editing, command.item, command);
+        transaction = this.#inspector.planListEdit(project, editing, command.target, command);
         break;
       case "inspector.curve":
-        transaction = this.#inspector.planCurveEdit(project, editing, command.item, command);
+        transaction = this.#inspector.planCurveEdit(project, editing, command.target, command);
         break;
       case "inspector.wheel":
-        transaction = this.#inspector.planWheelEdit(project, editing, command.item, command.section, command.edit);
+        transaction = this.#inspector.planWheelEdit(project, editing, command.target, command.section, command.edit);
         break;
       case "transition-inspector.edit":
         transaction = this.#inspector.planTransitionEdit(project, editing, command.transition, command.section, command.field, command.value);
@@ -249,9 +256,7 @@ export class NleEditingSurface {
       case "spatial.edit": {
         const capabilities = resolveNleSpatialItemCapabilities(project, editing);
         assertNleSpatialEditAllowed(capabilities, command.item, command.edit);
-        const track = indexNleProject(project).item(command.item)!.track.id;
-        const scope = editing.layoutLinkedTracks?.has(track) ? "track" : "item";
-        transaction = planNleSpatialEdit(project, command.item, command.edit, scope);
+        transaction = planNleSpatialEdit(project, command.item, command.edit);
         break;
       }
       default: {
@@ -260,12 +265,17 @@ export class NleEditingSurface {
       }
     }
 
-    if (command.kind.startsWith("inspector.") && transaction.commands.length === 0) {
+    const isInspectorEdit = command.kind.startsWith("inspector.")
+      || command.kind === "transition-inspector.edit"
+      || command.kind === "track-inspector.edit"
+      || command.kind === "audio-mix-inspector.edit";
+    if (isInspectorEdit && transaction.commands.length === 0) {
       return { project, commands: [] };
     }
     const completed = assertNleProjectEditAllowed(editing, project, transaction, command.kind === "project.transact"
       ? resolveNleTimelineItemCapabilities(project, editing) : undefined);
     this.#options.componentDefinitions?.assertProject(completed);
+    this.#options.authoring?.assertOperatorParameterRecords(completed);
     return { project: completed, commands: transaction.commands };
   }
 
@@ -284,16 +294,21 @@ export class NleEditingSurface {
 
     const transaction = this.#plan(project, editing, command);
 
-    if (command.kind.startsWith("inspector.") && transaction.commands.length === 0) {
+    const isInspectorEdit = command.kind.startsWith("inspector.")
+      || command.kind === "transition-inspector.edit"
+      || command.kind === "track-inspector.edit"
+      || command.kind === "audio-mix-inspector.edit";
+    if (isInspectorEdit && transaction.commands.length === 0) {
       return { status: this.status(), projectChanged: false, invalidated: [] };
     }
+    if (this.#options.authoring) checkItemAnimations(this.#options.authoring, project, transaction.project);
     this.#projectService.transact({ expectedRevision: command.expectedProjectRevision, commands: transaction.commands });
     return { status: this.status(), projectChanged: true, invalidated };
   }
 
   #draftContext(project: NleProject): string {
     const context = this.#context(project);
-    return JSON.stringify([context.activeComposition, [...context.lockedTracks].sort(), [...(context.layoutLinkedTracks ?? [])].sort()]);
+    return JSON.stringify([context.activeComposition, [...context.lockedTracks].sort()]);
   }
 
   beginDraft(id: string, expectedRevision: number): NleDraftProjection {
@@ -342,6 +357,7 @@ export class NleEditingSurface {
     } else if (edits.length > 1) {
       const completed = assertNleProjectEditAllowed(this.#context(draft.base), draft.base, { commands });
       this.#options.componentDefinitions?.assertProject(completed);
+      this.#options.authoring?.assertOperatorParameterRecords(completed);
       draft.project = completed;
       draft.commands = commands;
     } else {
@@ -377,6 +393,7 @@ export class NleEditingSurface {
     this.#draft = undefined;
     let receipt: NleEditingSurfaceReceipt;
     try {
+      if (draft.project && this.#options.authoring) checkItemAnimations(this.#options.authoring, draft.base, draft.project);
       if (draft.commands!.length > 0) this.#projectService.transact({ expectedRevision: draft.baseRevision, commands: draft.commands! });
       receipt = { status: this.status(), projectChanged: draft.commands!.length > 0,
         invalidated: draft.commands!.length > 0 ? ["timeline", "canvas", "inspector", "programme"] : [] };

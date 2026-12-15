@@ -1,9 +1,5 @@
 # `@hypit/media`
 
-Execution-independent media observations, explicit stream selection and durable picture/audio interpretation.
-It owns neither project files nor NLE placement, delivery, fonts, Providers or platform execution.
+Internal workspace package owning execution-independent audiovisual `MediaInterpretation` (10-bit/HDR/P3/Log/premultiplied/multi-audio streams, analytical CST, framed binary preview wire codec) and the project-wide `ProjectAssetService` (`assets/` catalog, `asset.reinterpret`, content-addressed derived filmstrip/waveform previews `assets.views.sourcePreview`, and playable renditions).
 
-Read an already accepted Media Asset through the Project Media Service, then pass its interpretation to
-`selectMediaSourceWindow(interpretation, { member: "audio", start, duration })` to select an exact source window.
-`start` defaults to Media time zero, and an omitted `duration` selects through the end of the Media domain.
-The result supplies `start`, `end` and `duration` in the Media clock. NLE placement supplies the program clock.
+- **Exports**: `.` (interpretation & CST math), `./asset`, `./asset/node`, `./asset/service`, `./asset/service/node`.

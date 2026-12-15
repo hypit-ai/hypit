@@ -22,3 +22,14 @@ export function studioPositionTime(position: number, rate: TemporalRate): ExactT
 export function studioGridPosition(position: number, rate: TemporalRate, frameGrid: boolean): number {
   return frameGrid ? Math.round(position) : studioFramePosition(studioPositionTime(position, rate), rate);
 }
+
+/** Single-owner default duration (seconds) when placing untimed media (e.g. still images) on a timeline. */
+export const DEFAULT_MEDIA_PLACEMENT_SECONDS = 5;
+
+export function defaultMediaPlacementFrames(rate: TemporalRate): number {
+  return Math.max(1, Math.round(DEFAULT_MEDIA_PLACEMENT_SECONDS * rate.numerator / rate.denominator));
+}
+
+export function defaultMediaPlacementTime(rate: TemporalRate): ExactTemporalValue {
+  return studioFrameTime(defaultMediaPlacementFrames(rate), rate);
+}

@@ -12,6 +12,7 @@ let nextCdpMessageId = 1;
 type ProtocolMessage = {
   readonly id?: number;
   readonly method?: string;
+  readonly params?: { readonly type?: string; readonly args?: readonly { readonly value?: unknown; readonly description?: string }[] };
   readonly result?: unknown;
   readonly error?: { readonly message?: string };
   readonly sessionId?: string;
@@ -205,7 +206,7 @@ async function launchHeadlessChromiumBrowser(input: {
   readonly signal?: AbortSignal;
 }): Promise<LaunchedChromiumBrowser> {
   input.signal?.throwIfAborted();
-  const directory = await mkdtemp(join(tmpdir(), "hypit-html-chromium-"));
+  const directory = await mkdtemp(join(tmpdir(), "hypit-picture-chromium-"));
   const windowWidth = Math.max(256, input.width);
   const windowHeight = Math.max(256, input.height);
   const child = spawn(input.executable, [
@@ -338,7 +339,7 @@ async function launchHeadlessChromiumBrowser(input: {
   }
 }
 
-export class ChromiumHtmlPage {
+export class ChromiumPicturePage {
   readonly #process: ChildProcess;
   readonly #transport: CdpTransport;
   readonly #directory: string;
@@ -352,7 +353,6 @@ export class ChromiumHtmlPage {
   readonly #unsubscribeMessage: () => void;
   readonly #unsubscribeClose: () => void;
   readonly gpuInfo: GpuRendererInfo | undefined;
-  #lastTransparent: boolean | undefined;
   #closedNotified = false;
 
   private constructor(
@@ -384,6 +384,10 @@ export class ChromiumHtmlPage {
         if (message.error !== undefined) pending.reject(new Error(message.error.message ?? "Chromium protocol call failed."));
         else pending.resolve(message.result);
       } else if (message.method !== undefined) {
+        if (message.method === "Runtime.consoleAPICalled" && message.params?.type === "error") {
+          const text = (message.params.args ?? []).map(a => String(a.value ?? a.description ?? "")).join(" ");
+          if (text.includes("[hypit:webgpu]")) console.error(text);
+        }
         const key = `${message.sessionId ?? "browser"}:${message.method}`;
         for (const call of this.#events.get(key) ?? []) call.resolve(undefined);
         this.#events.delete(key);
@@ -407,7 +411,7 @@ export class ChromiumHtmlPage {
 
   static async open(input: { readonly executable: string; readonly url: string; readonly width: number; readonly height: number;
     readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
-    readonly signal?: AbortSignal }): Promise<ChromiumHtmlPage> {
+    readonly signal?: AbortSignal }): Promise<ChromiumPicturePage> {
     input.signal?.throwIfAborted();
     const launched = await launchHeadlessChromiumBrowser({
       executable: input.executable,
@@ -423,10 +427,10 @@ export class ChromiumHtmlPage {
     input.signal?.addEventListener("abort", abort, { once: true });
     if (input.signal?.aborted) abort();
     const prepare = async () => {
-      const provisional = new ChromiumHtmlPage(launched.process, launched.transport, launched.directory, "", "", false);
+      const provisional = new ChromiumPicturePage(launched.process, launched.transport, launched.directory, "", "", false);
       const target = await provisional.#call("Target.createTarget", { url: "about:blank" }) as { targetId: string };
       const attached = await provisional.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
-      const page = new ChromiumHtmlPage(launched.process, launched.transport, launched.directory, attached.sessionId, target.targetId, true);
+      const page = new ChromiumPicturePage(launched.process, launched.transport, launched.directory, attached.sessionId, target.targetId, true);
       provisional.#detach();
       await page.#initializeLoadedProgram(input.url, input.width, input.height, input.selection, nextStage => { stage = nextStage; });
       return page;
@@ -455,9 +459,9 @@ export class ChromiumHtmlPage {
     readonly gpuInfo?: GpuRendererInfo;
     readonly signal?: AbortSignal;
     readonly onClosed?: () => void;
-  }): Promise<ChromiumHtmlPage> {
+  }): Promise<ChromiumPicturePage> {
     input.signal?.throwIfAborted();
-    const control = new ChromiumHtmlPage(
+    const control = new ChromiumPicturePage(
       input.browser.process,
       input.browser.transport,
       input.browser.directory,
@@ -467,7 +471,7 @@ export class ChromiumHtmlPage {
     );
     let browserContextId: string | undefined;
     let targetId: string | undefined;
-    let page: ChromiumHtmlPage | undefined;
+    let page: ChromiumPicturePage | undefined;
     let stage = "creating an isolated capture context";
     let rejectReadiness!: (error: unknown) => void;
     const cancelled = new Promise<never>((_resolve, reject) => { rejectReadiness = reject; });
@@ -477,9 +481,7 @@ export class ChromiumHtmlPage {
     if (input.signal?.aborted) abort();
     const prepare = async () => {
       try {
-        // Keep disposeOnDetach: false so an abrupt --remote-debugging-pipe EOF (e.g. parent SIGKILL)
-        // does not trigger Chromium's async OTR-profile disposal race that can block browser exit;
-        // normal close/error paths explicitly call Target.disposeBrowserContext.
+        // Keep disposeOnDetach: false so pipe EOF on parent crash cleanly exits Chrome without race-disposing contexts.
         const ctx = await control.#call("Target.createBrowserContext", { disposeOnDetach: false }) as { browserContextId?: string };
         browserContextId = ctx.browserContextId;
       } catch {
@@ -491,7 +493,7 @@ export class ChromiumHtmlPage {
       }) as { targetId: string };
       targetId = target.targetId;
       const attached = await control.#call("Target.attachToTarget", { targetId, flatten: true }) as { sessionId: string };
-      page = new ChromiumHtmlPage(
+      page = new ChromiumPicturePage(
         input.browser.process,
         input.browser.transport,
         input.browser.directory,
@@ -513,7 +515,7 @@ export class ChromiumHtmlPage {
       if (page !== undefined) {
         await page.close().catch(() => undefined);
       } else {
-        const cleanup = new ChromiumHtmlPage(
+        const cleanup = new ChromiumPicturePage(
           input.browser.process,
           input.browser.transport,
           input.browser.directory,
@@ -544,84 +546,117 @@ export class ChromiumHtmlPage {
 
   async capture(frame: number, transparent: boolean, signal?: AbortSignal): Promise<Buffer> {
     signal?.throwIfAborted();
-    const applied = this.#evaluate(`window.__hypitFrameProgram.applyFrame(${frame})`, true);
-    const abort = () => { void this.#evaluate("window.__hypitFrameProgram.cancelFrame()", true).catch(() => undefined); };
-    signal?.addEventListener("abort", abort, { once: true });
-    try { await applied; signal?.throwIfAborted(); }
-    finally { signal?.removeEventListener("abort", abort); }
-    if (this.#lastTransparent !== transparent) {
-      await this.#call("Emulation.setDefaultBackgroundColorOverride", transparent
-        ? { color: { r: 0, g: 0, b: 0, a: 0 } }
-        : {}, true);
-      this.#lastTransparent = transparent;
-    }
-    const result = await this.#call("Page.captureScreenshot", {
-      format: "png", fromSurface: true, captureBeyondViewport: false,
-    }, true) as { data?: unknown };
-    if (typeof result.data !== "string") throw new Error("Chromium returned no frame image.");
-    signal?.throwIfAborted();
-    return Buffer.from(result.data, "base64");
-  }
-
-  async exportWebCodecs(
-    request: import("../types.js").WebCodecsWorkerExportRequest,
-    signal?: AbortSignal,
-  ): Promise<import("../types.js").WebCodecsWorkerExportResult> {
-    signal?.throwIfAborted();
-    const exported = this.#evaluate(
-      `window.__hypitFrameProgram.exportWebCodecs(${JSON.stringify(request)})`,
+    const captured = this.#evaluate(
+      `window.__hypitWorkerHost.captureBase64(${frame}, ${Boolean(transparent)}, "png")`,
       true,
     );
-    const abort = () => { void this.#evaluate("window.__hypitFrameProgram.cancelFrame()", true).catch(() => undefined); };
+    const abort = () => { void this.#evaluate("window.__hypitWorkerHost.cancel()", true).catch(() => undefined); };
     signal?.addEventListener("abort", abort, { once: true });
     try {
-      const value = await exported as import("../types.js").WebCodecsWorkerExportResult | undefined;
+      const data = await captured;
       signal?.throwIfAborted();
-      if (value === undefined || typeof value.encodedFrames !== "number") {
-        throw new Error("Chromium WebCodecs export returned no summary.");
+      if (typeof data !== "string" || data.length === 0) throw new Error("Picture Worker returned no frame image.");
+      return Buffer.from(data, "base64");
+    } catch (error) {
+      if (signal?.aborted) {
+        if (error instanceof Error && error.message.includes("DevTools connection closed")) throw error;
+        signal.throwIfAborted();
       }
-      return value;
+      throw error;
     } finally {
       signal?.removeEventListener("abort", abort);
     }
   }
 
-  async update(update: import("@hypit/picture-program").HtmlProgramUpdate): Promise<void> {
-    if (update.state.canvas !== undefined) await this.#call("Emulation.setDeviceMetricsOverride", {
-      width: update.state.canvas.width, height: update.state.canvas.height, deviceScaleFactor: 1, mobile: false,
-    }, true);
-    const result = await this.#evaluate(`window.__hypitFrameProgram.update(${JSON.stringify(update)})`, true) as { revision?: number };
-    if (result?.revision !== update.revision) throw new Error("Chromium did not acknowledge the installed program.");
+  async exportVisualRange(
+    request: import("../types.js").WorkerVisualExportRequest,
+    signal?: AbortSignal,
+  ): Promise<import("../types.js").WorkerVisualExportResult> {
+    signal?.throwIfAborted();
+    const exported = this.#evaluate(
+      `window.__hypitWorkerHost.call("exportVisualRange", ${JSON.stringify({ request })})`,
+      true,
+    );
+    const abort = () => { void this.#evaluate("window.__hypitWorkerHost.cancel()", true).catch(() => undefined); };
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      const value = await exported as import("../types.js").WorkerVisualExportResult | undefined;
+      signal?.throwIfAborted();
+      if (value === undefined || typeof value.encodedFrames !== "number") {
+        throw new Error("Picture Worker visual export returned no summary.");
+      }
+      return value;
+    } catch (error) {
+      if (signal?.aborted) {
+        if (error instanceof Error && error.message.includes("DevTools connection closed")) throw error;
+        signal.throwIfAborted();
+      }
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
   }
 
-  measure(expression: string): Promise<unknown> {
-    return this.#evaluate(expression, true);
+  async exportStills(
+    request: import("../types.js").WorkerStillExportRequest,
+    signal?: AbortSignal,
+  ): Promise<import("../types.js").WorkerStillExportResult> {
+    signal?.throwIfAborted();
+    const exported = this.#evaluate(
+      `window.__hypitWorkerHost.call("exportStills", ${JSON.stringify({ request })})`,
+      true,
+    );
+    const abort = () => { void this.#evaluate("window.__hypitWorkerHost.cancel()", true).catch(() => undefined); };
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      const value = await exported as import("../types.js").WorkerStillExportResult | undefined;
+      signal?.throwIfAborted();
+      if (value === undefined || typeof value.encodedOutputs !== "number") {
+        throw new Error("Picture Worker still export returned no summary.");
+      }
+      return value;
+    } catch (error) {
+      if (signal?.aborted) {
+        if (error instanceof Error && error.message.includes("DevTools connection closed")) throw error;
+        signal.throwIfAborted();
+      }
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
+  }
+
+  async update(update: import("@hypit/picture-program").PictureProgramUpdate): Promise<void> {
+    const result = await this.#evaluate(
+      `window.__hypitWorkerHost.call("update", ${JSON.stringify({ update })})`,
+      true,
+    ) as { revision?: number };
+    if (result?.revision !== update.revision) throw new Error("Picture Worker did not acknowledge the installed program.");
   }
 
   async #initializeLoadedProgram(
     url: string,
-    width: number,
-    height: number,
+    _width: number,
+    _height: number,
     selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[],
     onStage?: (stage: string) => void,
   ): Promise<void> {
     await this.#call("Page.enable", {}, true);
     await this.#call("Runtime.enable", {}, true);
-    await this.#call("Emulation.setDeviceMetricsOverride", {
-      width, height, deviceScaleFactor: 1, mobile: false,
-    }, true);
-    onStage?.("loading the HTML program");
-    const navigation = this.#call("Page.navigate", { url }, true).then(value => {
+    onStage?.("loading the Picture Worker host");
+    const hostUrl = new URL("__hypit_runtime/host.html", url).href;
+    const navigation = this.#call("Page.navigate", { url: hostUrl }, true).then(value => {
       const { errorText } = value as { errorText?: string };
-      if (errorText !== undefined) throw new Error(`Cannot load the HTML program: ${errorText}.`);
+      if (errorText !== undefined) throw new Error(`Cannot load the Picture Worker host: ${errorText}.`);
     });
     await Promise.all([this.#event("Page.loadEventFired"), navigation]);
-    onStage?.("preparing the HTML program");
-    await this.#evaluate(`window.__hypitUsePreparedSourceFrames('/__hypit_source', 'rgba')`, true);
-    await this.#evaluate(`window.__hypitFrameProgram.prepare(${JSON.stringify(selection)})`, true);
+    onStage?.("initializing the Picture Worker");
+    await this.#evaluate("window.__hypitWorkerHost.ready", true);
+    onStage?.("preparing the Picture program");
+    await this.#evaluate(`window.__hypitWorkerHost.call("prepare", ${JSON.stringify({ selection })})`, true);
     onStage?.("initializing GPU context");
     const rawGpuInfo = await this.#evaluate(
-      "window.__hypitFrameProgram.ensureGpuReady ? window.__hypitFrameProgram.ensureGpuReady() : window.__hypitFrameProgram.getGpuInfo?.()",
+      'window.__hypitWorkerHost.call("ensureGpuReady")',
       true,
     ).catch(() => undefined);
     const gpuInfo: GpuRendererInfo | undefined = rawGpuInfo !== null && typeof rawGpuInfo === "object"
@@ -648,7 +683,7 @@ export class ChromiumHtmlPage {
     readonly height: number;
     readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
     readonly signal?: AbortSignal;
-  }): Promise<ChromiumHtmlPage> {
+  }): Promise<ChromiumPicturePage> {
     input.signal?.throwIfAborted();
     let browserContextId: string | undefined;
     try {
@@ -671,7 +706,7 @@ export class ChromiumHtmlPage {
       throw error;
     }
     const attached = await this.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
-    const sibling = new ChromiumHtmlPage(
+    const sibling = new ChromiumPicturePage(
       this.#process,
       this.#transport,
       this.#directory,
@@ -723,8 +758,19 @@ export class ChromiumHtmlPage {
     const value = await this.#call("Runtime.evaluate", { expression, awaitPromise, returnByValue: true }, true) as {
       result?: { value?: unknown }; exceptionDetails?: { text?: string; exception?: { description?: string } };
     };
-    if (value.exceptionDetails !== undefined) throw new Error(value.exceptionDetails.exception?.description
-      ?? value.exceptionDetails.text ?? "Chromium page evaluation failed.");
+    if (value.exceptionDetails !== undefined) {
+      const message = value.exceptionDetails.exception?.description
+        ?? value.exceptionDetails.text ?? "Chromium page evaluation failed.";
+      if (message.startsWith("AbortError:")) {
+        throw new DOMException(message.slice("AbortError:".length).trim() || "Chromium operation aborted.", "AbortError");
+      }
+      if (message.startsWith("WebCodecsUnavailableError:")) {
+        const err = new Error(message.slice("WebCodecsUnavailableError:".length).trim() || "WebCodecs unavailable.");
+        err.name = "WebCodecsUnavailableError";
+        throw err;
+      }
+      throw new Error(message);
+    }
     return value.result?.value;
   }
 
@@ -758,8 +804,7 @@ const DEFAULT_SHARED_BROWSER_IDLE_MS = 300_000;
 
 /**
  * Host-scoped persistent silent headless Chromium browser shared across thumbnail capture
- * (`openCapture`), layout measurement (`measurePictures`), single-frame capture, and export
- * workers (`LocalWarmRenderWorker`). Every page runs in an isolated `BrowserContext` inside
+ * (`openCapture`), single-frame capture, and export workers (`LocalWarmRenderWorker`). Every page runs in an isolated `BrowserContext` inside
  * one background browser process, eliminating repeated macOS Dock flashes, Linux/Windows
  * startup blips, and 1-2s cold Chrome restarts.
  */
@@ -861,7 +906,7 @@ export class SharedChromiumBrowser {
     readonly height: number;
     readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
     readonly signal?: AbortSignal;
-  }): Promise<ChromiumHtmlPage> {
+  }): Promise<ChromiumPicturePage> {
     input.signal?.throwIfAborted();
     this.#clearIdleTimer();
     this.#activePages += 1;
@@ -875,7 +920,7 @@ export class SharedChromiumBrowser {
     try {
       const browser = await this.#ensureBrowser(input.executable, input.signal);
       input.signal?.throwIfAborted();
-      const page = await ChromiumHtmlPage.openOnBrowser({
+      const page = await ChromiumPicturePage.openOnBrowser({
         browser,
         url: input.url,
         width: input.width,

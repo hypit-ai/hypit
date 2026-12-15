@@ -1,12 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import {
+  ApplicationApiError,
   attachProductSession,
   focusProductSession,
   getTabSurfaceId,
   launchAccountLoginInNewTab,
   type ApplicationAccountProjection,
-  type ApplicationByokOverride,
+  type ApplicationPreviewQuality,
+  type ApplicationPreviewTransport,
   type ApplicationProjection,
   type ApplicationTheme,
   type WorkspaceMode,
@@ -24,11 +26,15 @@ export type ProjectWorkspaceProps = {
   readonly onNavigate: (route: string) => void;
   readonly onRefresh: () => void | Promise<void>;
   readonly onSetTheme: (theme: ApplicationTheme) => void;
+  readonly onSetPrerender: (enabled: boolean) => void;
+  readonly onSetPreviewQuality: (quality: ApplicationPreviewQuality) => void;
+  readonly onSetPreviewTransport: (transport: ApplicationPreviewTransport) => void;
 };
 
 type SessionSlot = {
   readonly projectId: string;
   readonly handle?: string;
+  readonly connection?: number;
   readonly error?: string;
 };
 
@@ -38,7 +44,13 @@ function KeepAliveWorkspaceStage({
   mode,
   locale,
   account,
-  byok,
+  localFilesystem,
+  prerenderEnabled,
+  onSetPrerender,
+  previewQuality,
+  onSetPreviewQuality,
+  previewTransport,
+  onSetPreviewTransport,
   onSignIn,
   onModeChange,
 }: {
@@ -47,7 +59,13 @@ function KeepAliveWorkspaceStage({
   readonly mode: WorkspaceMode;
   readonly locale: string;
   readonly account: ApplicationAccountProjection;
-  readonly byok: readonly ApplicationByokOverride[];
+  readonly localFilesystem: boolean;
+  readonly prerenderEnabled: boolean;
+  readonly onSetPrerender: (enabled: boolean) => void;
+  readonly previewQuality: ApplicationPreviewQuality;
+  readonly onSetPreviewQuality: (quality: ApplicationPreviewQuality) => void;
+  readonly previewTransport: ApplicationPreviewTransport;
+  readonly onSetPreviewTransport: (transport: ApplicationPreviewTransport) => void;
   readonly onSignIn: () => void;
   readonly onModeChange: (nextMode: "timeline" | "comments") => void;
 }) {
@@ -110,11 +128,11 @@ function KeepAliveWorkspaceStage({
       void attachProductSession({ projectId, product: "nle", document: "timeline.svml" })
         .then((session) => {
           if (!alive) return;
-          setNleSlot({ projectId, handle: session.handle });
+          setNleSlot({ projectId, handle: session.handle, connection: nleReconnectCount });
         })
         .catch((cause) => {
           if (!alive) return;
-          if (isReconnect) {
+          if (isReconnect && (!(cause instanceof ApplicationApiError) || cause.status >= 500 || cause.status === 429)) {
             retryTimer = setTimeout(() => {
               retryTimer = undefined;
               if (alive) attemptAttach(Math.min(4_000, delayMs * 2));
@@ -174,17 +192,26 @@ function KeepAliveWorkspaceStage({
         {product === "canvas" ? (
           <LazyCanvasWorkspace
             key={`canvas:${projectId}:${slot.handle}`}
+            projectId={projectId}
             apiBase={apiBase}
             locale={locale}
             manageDocumentTitle={false}
             active={isActive}
             account={account}
-            byok={byok}
             onSignIn={onSignIn}
           />
         ) : (
           <LazyNleWorkspace
-            key={`nle:${projectId}:${slot.handle}:${nleReconnectCount}`}
+            key={`nle:${projectId}:${slot.handle}`}
+            connection={slot.connection ?? 0}
+            projectId={projectId}
+            localFilesystem={localFilesystem}
+            prerenderEnabled={prerenderEnabled}
+            onSetPrerender={onSetPrerender}
+            previewQuality={previewQuality}
+            onSetPreviewQuality={onSetPreviewQuality}
+            previewTransport={previewTransport}
+            onSetPreviewTransport={onSetPreviewTransport}
             apiBase={apiBase}
             surfaceId={surfaceId}
             mode={nleSubMode}
@@ -335,7 +362,13 @@ export function ProjectWorkspace(props: ProjectWorkspaceProps) {
           mode={props.mode}
           locale={locale}
           account={props.app.account}
-          byok={props.app.byok}
+          localFilesystem={props.app.capabilities.localFilesystem}
+          prerenderEnabled={props.app.settings.prerender}
+          onSetPrerender={props.onSetPrerender}
+          previewQuality={props.app.settings.previewQuality}
+          onSetPreviewQuality={props.onSetPreviewQuality}
+          previewTransport={props.app.settings.previewTransport}
+          onSetPreviewTransport={props.onSetPreviewTransport}
           onSignIn={handleSignIn}
           onModeChange={handleModeChange}
         />

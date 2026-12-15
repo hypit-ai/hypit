@@ -37,6 +37,9 @@ export const canvasEn = {
   "media.image": "Image",
   "media.video": "Video",
   "media.audio": "Audio",
+  "protocol.speech": "Speech",
+  "protocol.music": "Music",
+  "protocol.soundEffect": "Sound effect",
   "media.asset": "Media",
   "media.images": "Images",
   "media.videos": "Videos",
@@ -53,13 +56,9 @@ export const canvasEn = {
   "phase.unavailable": "Unavailable",
 
   // Edges & connectors
-  "edge.disconnect": "Disconnect reference",
-  "node.connectOutput": "Connect an output",
-  "node.connectInput": "Connect an input",
 
   // Object node card & toolbar
   "node.renameInputAria": "Rename node",
-  "node.doubleClickRename": "Double-click to rename",
   "node.actionsAria": "Node actions",
   "node.replaceMedia": "Replace media",
   "node.preview": "Preview",
@@ -127,12 +126,9 @@ export const canvasEn = {
   "pricing.dependsOn": "Depends on",
   "pricing.balance": "Balance",
   "pricing.free": "Free",
+  "pricing.unavailable": "Quote unavailable",
   "actions.submitting": "Submitting…",
   "actions.generate": "Generate",
-  "actions.environment": "Execution Environment",
-  "actions.endpoint": "Endpoint",
-  "actions.signInTitle": "Sign in to Hypit to run AI generation",
-  "actions.signInToGenerate": "Sign in to generate",
 
   // Composer
   "composer.tooManyReferences": "Too many references for this input.",
@@ -152,6 +148,9 @@ export const canvasEn = {
   "composer.addFirst": "Add {names} first",
   "composer.imageGeneration": "Image generation",
   "composer.audioGeneration": "Audio generation",
+  "composer.speechGeneration": "Speech generation",
+  "composer.musicGeneration": "Music generation",
+  "composer.soundEffectGeneration": "Sound effect generation",
   "composer.videoGeneration": "Video generation",
   "composer.invalidNumber": "Enter a valid number.",
   "composer.followVideo": "Follow video",

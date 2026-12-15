@@ -1,5 +1,6 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { TIMELINE_START_PADDING } from "@hypit/nle/timeline";
 import { CircleMinus, CirclePlus, Scan } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { IconButton } from "./common.js";
 import { useNleT } from "./i18n.js";
 import type { PlayheadClock } from "./playhead-clock.js";
@@ -8,7 +9,6 @@ import {
   scrollbarTrackPaddingPx as trackPaddingPx,
   type TimelineCamera,
 } from "./timeline-camera.js";
-import { timelineStartPadding } from "./timelineGeometry.js";
 
 /**
  * Isolated toolbar zoom controls subscribed directly to `TimelineCamera`.
@@ -115,7 +115,7 @@ const TimelineVirtualScrollbar = memo(function TimelineVirtualScrollbar({
     if (horizontal) {
       return computeScrollbarGeometry(
         snap.scrollLeft,
-        timelineStartPadding + snap.contentWidth,
+        TIMELINE_START_PADDING + snap.contentWidth,
         snap.viewportWidth,
         trackEl ? trackEl.clientWidth : 0,
       );

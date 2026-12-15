@@ -1,4 +1,4 @@
-import { canvasBindingValues as values, type CanvasDocument } from "@hypit/canvas";
+import type { CanvasDocument } from "@hypit/canvas";
 import type { ProjectMediaCatalogEntry, ProjectMediaLibraryFolder } from "@hypit/media/asset/service";
 import {
   arrangeLibraryItemsBySort,
@@ -7,6 +7,7 @@ import {
   type SharedLibraryListItem,
   type SharedLibrarySort,
 } from "../shared/library-media.js";
+import { values } from "@hypit/canvas/board";
 
 export type PresentMediaEntry = Extract<ProjectMediaCatalogEntry, { readonly state: "available" | "missing"; readonly family: string }>;
 export type AvailableMediaEntry = PresentMediaEntry;

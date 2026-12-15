@@ -57,6 +57,15 @@ export function createNodeProjectFiles(root: string): ProjectFiles {
         closeSync(descriptor);
       }
     },
+    resourceVersion(address: string): string | undefined {
+      try {
+        const info = statSync(address, { bigint: true });
+        if (!info.isFile()) return undefined;
+        return projectFileVersion(address, info);
+      } catch {
+        return undefined;
+      }
+    },
   } satisfies ProjectFiles;
 }
 

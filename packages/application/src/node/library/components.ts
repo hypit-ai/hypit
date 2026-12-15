@@ -28,10 +28,11 @@ export type BundledLibraryPackage = {
   readonly version?: string;
 };
 
-function encodeCachedPackageDir(packageName: string, version: string): string {
+function encodeCachedPackageDir(packageName: string, version: string, sha256?: string): string {
   const safePkg = safeLibraryPackageDirName(packageName);
   const safeVer = version.replaceAll(/[^A-Za-z0-9._+-]/gu, "_");
-  return `${safePkg}@${safeVer}`;
+  const hashSuffix = sha256 ? `-${sha256.slice(0, 12).toLowerCase()}` : "";
+  return `${safePkg}@${safeVer}${hashSuffix}`;
 }
 
 /**
@@ -116,7 +117,7 @@ function readPackageVersion(directory: string, fallback?: string): string {
 
 export type NodeApplicationComponentLibrary = ApplicationComponentLibraryService & {
   readonly directory: string;
-  isResident(packageName: string, version: string): boolean;
+  isResident(packageName: string, version: string, sha256?: string): boolean;
 };
 
 export function createNodeApplicationComponentLibrary(options: {
@@ -138,10 +139,10 @@ export function createNodeApplicationComponentLibrary(options: {
   const inFlightDownloads = new Map<string, Promise<EnsureLibraryComponentResult>>();
   const inFlightAdoptions = new Map<string, Promise<AdoptLibraryComponentResult>>();
 
-  function isResident(packageName: string, version: string): boolean {
+  function isResident(packageName: string, version: string, sha256?: string): boolean {
     const preinstalled = bundledByPackage.get(packageName);
     if (preinstalled !== undefined && preinstalled.version === version) return true;
-    const dir = join(componentsDir, encodeCachedPackageDir(packageName, version));
+    const dir = join(componentsDir, encodeCachedPackageDir(packageName, version, sha256));
     return existsSync(dir) && resolveLibraryPackageEntry(dir) !== undefined;
   }
 
@@ -178,7 +179,7 @@ export function createNodeApplicationComponentLibrary(options: {
       };
     }
 
-    const targetDir = join(componentsDir, encodeCachedPackageDir(packageName, version));
+    const targetDir = join(componentsDir, encodeCachedPackageDir(packageName, version, pkgEntry?.sha256));
     if (existsSync(targetDir) && resolveLibraryPackageEntry(targetDir) !== undefined) {
       return {
         package: packageName,
@@ -189,7 +190,7 @@ export function createNodeApplicationComponentLibrary(options: {
       };
     }
 
-    const downloadKey = `${packageName}@${version}`;
+    const downloadKey = `${packageName}@${version}${pkgEntry?.sha256 ? `#${pkgEntry.sha256.slice(0, 12)}` : ""}`;
     const existing = inFlightDownloads.get(downloadKey);
     if (existing !== undefined) return await existing;
 
@@ -207,7 +208,7 @@ export function createNodeApplicationComponentLibrary(options: {
           }
         }
         await mkdir(componentsDir, { recursive: true });
-        const tmpDir = join(componentsDir, `.${encodeCachedPackageDir(packageName, version)}.${randomUUID()}.tmp`);
+        const tmpDir = join(componentsDir, `.${encodeCachedPackageDir(packageName, version, pkgEntry?.sha256)}.${randomUUID()}.tmp`);
         try {
           await extractTarGzSafely(archiveBytes, tmpDir);
           if (resolveLibraryPackageEntry(tmpDir) === undefined) {
@@ -292,7 +293,7 @@ export function createNodeApplicationComponentLibrary(options: {
         const preinstalled = bundledByPackage.get(name);
         const isBundledMatch = preinstalled !== undefined && preinstalled.version === entry.version;
         const incompatible = !isEngineVersionSatisfied(engineVersion, entry.minEngineVersion);
-        const resident = isResident(name, entry.version);
+        const resident = isResident(name, entry.version, entry.sha256);
         projectedPackages[name] = {
           ...entry,
           ...(isBundledMatch ? { bundled: true } : {}),

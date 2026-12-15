@@ -2,7 +2,7 @@ import { Popover } from "@base-ui/react/popover";
 import { readProjectFontSource, type ProjectFontEntry } from "@hypit/project";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, CircleAlert, GripVertical, Plus, Upload, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { importFont, observeFonts } from "./api.js";
+import { useNleClient } from "./api.js";
 import { useNleT } from "./i18n.js";
 import { useVerticalListDrag } from "./useVerticalListDrag.js";
 import { useGestureOrder } from "./useGestureOrder.js";
@@ -34,6 +34,7 @@ export function FontPicker({ label, sources, disabled, onChange }: {
   readonly onChange: (sources: readonly string[]) => void | Promise<void>;
 }) {
   const t = useNleT();
+  const client = useNleClient();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<PickFont>(choosePrimary);
   const [query, setQuery] = useState("");
@@ -76,13 +77,13 @@ export function FontPicker({ label, sources, disabled, onChange }: {
     if (!open) return;
     let active = true;
     setLoading(true);
-    void observeFonts(JSON.parse(sourceKey) as string[]).then(next => {
+    void client.observeFonts(JSON.parse(sourceKey) as string[]).then(next => {
       if (active) { setEntries(next); setLoading(false); }
     }, error => {
       if (active) { setFailure(error instanceof Error ? error.message : String(error)); setLoading(false); }
     });
     return () => { active = false; };
-  }, [open, sourceKey]);
+  }, [client, open, sourceKey]);
 
   useEffect(() => {
     if (open && view.mode === "choose") search.current?.focus();
@@ -127,7 +128,7 @@ export function FontPicker({ label, sources, disabled, onChange }: {
     setImporting(true);
     setFailure(undefined);
     try {
-      const added = await importFont(file);
+      const added = await client.importFont(file);
       setEntries(current => current.some(entry => entry.source === added.source) ? current : [added, ...current]);
       setQuery(added.label);
       search.current?.focus();

@@ -1,55 +1,36 @@
 import { createContext, useContext } from "react";
+import {
+  firstContent,
+  incrementalFit,
+  locateContent,
+  outCubic,
+  safeArea,
+  screenToWorld,
+  unionRect,
+  visibleCanvas,
+  worldToScreen,
+  zoomAround,
+  type CanvasCardBox,
+  type CanvasViewport,
+  type CanvasViewportMoveOptions,
+  type WorldRect,
+  type XYPosition,
+} from "@hypit/canvas/board";
+import { prefersReducedMotion } from "../shared/preview-theme.js";
 
-export type XYPosition = { readonly x: number; readonly y: number };
-export type CanvasViewport = { readonly x: number; readonly y: number; readonly zoom: number };
+export type { CanvasCardBox, CanvasViewport, CanvasViewportMoveOptions, WorldRect, XYPosition };
 
-export type CanvasCardBox = {
-  readonly id: string;
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-  readonly dragging?: boolean;
-};
-
-export type CanvasViewportMoveOptions = {
-  readonly duration?: number;
-  readonly ease?: (t: number) => number;
-  readonly interpolate?: "smooth" | "linear";
-};
-
-export function screenToWorld(viewport: CanvasViewport, localX: number, localY: number): XYPosition {
+export function viewportMoveOptions(instant = false): CanvasViewportMoveOptions {
   return {
-    x: (localX - viewport.x) / viewport.zoom,
-    y: (localY - viewport.y) / viewport.zoom,
+    duration: instant || prefersReducedMotion() ? 0 : 240,
+    ease: outCubic,
+    interpolate: "linear",
   };
 }
-
-export function worldToScreen(viewport: CanvasViewport, worldX: number, worldY: number): XYPosition {
-  return {
-    x: worldX * viewport.zoom + viewport.x,
-    y: worldY * viewport.zoom + viewport.y,
-  };
-}
-
-export function worldRectToScreen(
-  viewport: CanvasViewport,
-  rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number },
-): { readonly x: number; readonly y: number; readonly width: number; readonly height: number } {
-  return {
-    x: rect.x * viewport.zoom + viewport.x,
-    y: rect.y * viewport.zoom + viewport.y,
-    width: rect.width * viewport.zoom,
-    height: rect.height * viewport.zoom,
-  };
-}
-
-const defaultEase = (t: number) => (t <= 0 ? 0 : t >= 1 ? 1 : 1 - (1 - t) ** 3);
 
 /**
- * Single owner of Canvas camera viewport, eased camera transitions, surface dimensions,
- * and live card geometry boxes. Replaces ReactFlow's internal Zustand store so CanvasStage,
- * NodePanel, NodeSidePanel, Composer, ZoomControl, and viewportCommands share one authority.
+ * Browser camera store for one mounted Canvas surface: owns viewport transform, rAF camera
+ * transitions, surface host/dimensions, and live card boxes.
  */
 export class CanvasCameraStore {
   #viewport: CanvasViewport;
@@ -139,7 +120,7 @@ export class CanvasCameraStore {
   }
 
   /** Convert browser client coordinates to canvas world coordinates. */
-  screenToFlowPosition(client: XYPosition): XYPosition {
+  screenToWorldClient(client: XYPosition): XYPosition {
     const rect = this.#surfaceHost?.getBoundingClientRect();
     const localX = client.x - (rect?.left ?? 0);
     const localY = client.y - (rect?.top ?? 0);
@@ -147,7 +128,7 @@ export class CanvasCameraStore {
   }
 
   /** Convert canvas world coordinates to browser client coordinates. */
-  flowToScreenPosition(world: XYPosition): XYPosition {
+  worldToScreenClient(world: XYPosition): XYPosition {
     const rect = this.#surfaceHost?.getBoundingClientRect();
     const local = worldToScreen(this.#viewport, world.x, world.y);
     return { x: local.x + (rect?.left ?? 0), y: local.y + (rect?.top ?? 0) };
@@ -187,7 +168,7 @@ export class CanvasCameraStore {
       this.#onViewportCommit?.(this.#viewport);
       return Promise.resolve(true);
     }
-    const ease = options?.ease ?? defaultEase;
+    const ease = options?.ease ?? outCubic;
     const startAt = performance.now();
     return new Promise<boolean>(resolve => {
       this.#animResolve = resolve;
@@ -250,6 +231,64 @@ export class CanvasCameraStore {
   #notify(): void {
     for (const listener of this.#listeners) listener();
   }
+}
+
+/** High-level viewport commands bound to a `CanvasCameraStore`. */
+export function viewportCommands(camera: CanvasCameraStore) {
+  const area = (bottomReserve = 0): WorldRect | undefined => {
+    const { width, height } = camera.getSurfaceSize();
+    return width > 0 && height > 0 ? safeArea(width, height, bottomReserve) : undefined;
+  };
+  const centrePoint = (): XYPosition => {
+    const { width, height } = camera.getSurfaceSize();
+    return { x: width / 2, y: height / 2 };
+  };
+  const rect = (ids: readonly string[]): WorldRect | undefined => {
+    const boxes: WorldRect[] = [];
+    for (const id of ids) {
+      const box = camera.getCardBox(id);
+      if (box && box.width > 0 && box.height > 0) {
+        boxes.push({ x: box.x, y: box.y, width: box.width, height: box.height });
+      }
+    }
+    return boxes.length ? boxes.reduce(unionRect) : undefined;
+  };
+  const move = (next: CanvasViewport | undefined, instant = false): boolean => {
+    if (next) void camera.setViewport(next, viewportMoveOptions(instant));
+    return Boolean(next);
+  };
+  return {
+    rect,
+    origin(): WorldRect | undefined {
+      const safe = area();
+      return safe ? visibleCanvas(camera.getViewport(), safe) : undefined;
+    },
+    zoomTo(zoom: number, point = centrePoint()): boolean {
+      return move(zoomAround(camera.getViewport(), point, zoom));
+    },
+    zoomBy(factor: number): boolean {
+      const current = camera.getViewport();
+      return move(zoomAround(current, centrePoint(), current.zoom * factor));
+    },
+    fit(ids: readonly string[], instant = false): boolean {
+      const safe = area();
+      const target = rect(ids);
+      return safe && target ? move(locateContent(target, safe, camera.getViewport()), instant) : false;
+    },
+    reveal(ids: readonly string[], origin?: WorldRect, firstOnCanvas = false, bottomReserve = 0): boolean {
+      const safe = area(bottomReserve);
+      const target = rect(ids);
+      if (!safe || !target) return false;
+      const current = camera.getViewport();
+      if (firstOnCanvas) return move(firstContent(target, safe, current));
+      return move(incrementalFit(target, origin ?? visibleCanvas(current, safe), safe, current));
+    },
+    locate(ids: readonly string[], bottomReserve = 0): boolean {
+      const safe = area(bottomReserve);
+      const target = rect(ids);
+      return safe && target ? move(locateContent(target, safe, camera.getViewport())) : false;
+    },
+  };
 }
 
 export const CanvasCameraContext = createContext<CanvasCameraStore | null>(null);

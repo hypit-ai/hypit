@@ -89,35 +89,15 @@
         }
       }
     ],
-    "audio-effect": [
+    "component": [
       {
-        "id": "tone",
+        "id": "infographic",
         "label": {
-          "en": "Level & EQ",
-          "zh-CN": "音量与均衡",
-          "zh-TW": "音量與等化",
-          "ja": "音量・EQ",
-          "ko": "볼륨 및 EQ"
-        }
-      },
-      {
-        "id": "dynamics",
-        "label": {
-          "en": "Dynamics & Mix",
-          "zh-CN": "动态与混音",
-          "zh-TW": "動態與混音",
-          "ja": "ダイナミクス・ミックス",
-          "ko": "다이내믹스 및 믹스"
-        }
-      },
-      {
-        "id": "space",
-        "label": {
-          "en": "Space & Clean",
-          "zh-CN": "空间与降噪",
-          "zh-TW": "空間與降噪",
-          "ja": "空間・ノイズ除去",
-          "ko": "공간 및 노이즈 제거"
+          "en": "Infographic",
+          "zh-CN": "信息图表",
+          "zh-TW": "資訊圖表",
+          "ja": "インフォグラフィック",
+          "ko": "인포그래픽"
         }
       }
     ],
@@ -131,17 +111,15 @@
           "ja": "基本",
           "ko": "기본"
         }
-      }
-    ],
-    "subtitle": [
+      },
       {
-        "id": "basic",
+        "id": "subtitle",
         "label": {
-          "en": "Basic",
-          "zh-CN": "基础",
-          "zh-TW": "基礎",
-          "ja": "基本",
-          "ko": "기본"
+          "en": "Captions",
+          "zh-CN": "字幕",
+          "zh-TW": "字幕",
+          "ja": "字幕",
+          "ko": "자막"
         }
       },
       {
@@ -165,29 +143,15 @@
           "ja": "ブランド",
           "ko": "브랜드"
         }
-      }
-    ],
-    "shape": [
+      },
       {
-        "id": "basic",
+        "id": "shapes",
         "label": {
-          "en": "Basic",
+          "en": "Shapes",
           "zh-CN": "基础形状",
           "zh-TW": "基礎形狀",
           "ja": "基本図形",
           "ko": "기본 도형"
-        }
-      }
-    ],
-    "component": [
-      {
-        "id": "infographic",
-        "label": {
-          "en": "Infographic",
-          "zh-CN": "信息图表",
-          "zh-TW": "資訊圖表",
-          "ja": "インフォグラフィック",
-          "ko": "인포그래픽"
         }
       }
     ],
@@ -223,9 +187,7 @@
           "ja": "スタイライズ",
           "ko": "스타일화"
         }
-      }
-    ],
-    "style": [
+      },
       {
         "id": "edge",
         "label": {
@@ -254,6 +216,36 @@
           "zh-TW": "遮罩",
           "ja": "マスク",
           "ko": "마스크"
+        }
+      },
+      {
+        "id": "tone",
+        "label": {
+          "en": "Level & EQ",
+          "zh-CN": "音量与均衡",
+          "zh-TW": "音量與等化",
+          "ja": "音量・EQ",
+          "ko": "볼륨 및 EQ"
+        }
+      },
+      {
+        "id": "dynamics",
+        "label": {
+          "en": "Dynamics & Mix",
+          "zh-CN": "动态与混音",
+          "zh-TW": "動態與混音",
+          "ja": "ダイナミクス・ミックス",
+          "ko": "다이내믹스 및 믹스"
+        }
+      },
+      {
+        "id": "space",
+        "label": {
+          "en": "Space & Clean",
+          "zh-CN": "空间与降噪",
+          "zh-TW": "空間與降噪",
+          "ja": "空間・ノイズ除去",
+          "ko": "공간 및 노이즈 제거"
         }
       }
     ],
@@ -305,11 +297,14 @@
   "cards": [
     {
       "id": "text-basic",
+      "kind": "component",
       "package": "@hypit/text-fine",
       "offering": "text",
-      "kind": "component",
+      "timeline": "text",
       "category": "text",
-      "subcategories": ["basic"],
+      "subcategories": [
+        "basic"
+      ],
       "title": {
         "en": "Text",
         "zh-CN": "默认文本",
@@ -317,15 +312,24 @@
         "ja": "テキスト",
         "ko": "텍스트"
       },
-      "tags": ["text", "title", "typography", "文字", "标题"]
+      "tags": [
+        "text",
+        "title",
+        "typography",
+        "文字",
+        "标题"
+      ]
     },
     {
       "id": "caption-basic",
+      "kind": "component",
       "package": "@hypit/text-fine",
       "offering": "caption",
-      "kind": "component",
-      "category": "subtitle",
-      "subcategories": ["basic"],
+      "timeline": "text",
+      "category": "text",
+      "subcategories": [
+        "subtitle"
+      ],
       "title": {
         "en": "Caption",
         "zh-CN": "字幕",
@@ -333,15 +337,23 @@
         "ja": "字幕",
         "ko": "자막"
       },
-      "tags": ["caption", "subtitle", "lyrics", "字幕"]
+      "tags": [
+        "caption",
+        "subtitle",
+        "lyrics",
+        "字幕"
+      ]
     },
     {
       "id": "caption-outline",
+      "kind": "component",
       "package": "@hypit/text-fine",
       "offering": "caption-outline",
-      "kind": "component",
-      "category": "subtitle",
-      "subcategories": ["basic"],
+      "timeline": "text",
+      "category": "text",
+      "subcategories": [
+        "subtitle"
+      ],
       "title": {
         "en": "Clean Outline",
         "zh-CN": "干净描边字幕",
@@ -349,15 +361,25 @@
         "ja": "アウトライン字幕",
         "ko": "깔끔한 외곽선 자막"
       },
-      "tags": ["caption", "subtitle", "outline", "stroke", "字幕", "描边"]
+      "tags": [
+        "caption",
+        "subtitle",
+        "outline",
+        "stroke",
+        "字幕",
+        "描边"
+      ]
     },
     {
       "id": "caption-pill",
+      "kind": "component",
       "package": "@hypit/text-fine",
       "offering": "caption-pill",
-      "kind": "component",
-      "category": "subtitle",
-      "subcategories": ["basic"],
+      "timeline": "text",
+      "category": "text",
+      "subcategories": [
+        "subtitle"
+      ],
       "title": {
         "en": "Dark Pill",
         "zh-CN": "暗底胶囊字幕",
@@ -365,15 +387,26 @@
         "ja": "ダークピル字幕",
         "ko": "다크 필 자막"
       },
-      "tags": ["caption", "subtitle", "pill", "backdrop", "字幕", "底条", "胶囊"]
+      "tags": [
+        "caption",
+        "subtitle",
+        "pill",
+        "backdrop",
+        "字幕",
+        "底条",
+        "胶囊"
+      ]
     },
     {
       "id": "caption-pop",
+      "kind": "component",
       "package": "@hypit/text-fine",
       "offering": "caption-pop",
-      "kind": "component",
-      "category": "subtitle",
-      "subcategories": ["highlight"],
+      "timeline": "text",
+      "category": "text",
+      "subcategories": [
+        "highlight"
+      ],
       "title": {
         "en": "Word Pop",
         "zh-CN": "逐词弹跳高亮",
@@ -381,15 +414,27 @@
         "ja": "ワードポップ字幕",
         "ko": "단어 팝 자막"
       },
-      "tags": ["caption", "subtitle", "pop", "highlight", "shorts", "字幕", "高亮", "弹跳"]
+      "tags": [
+        "caption",
+        "subtitle",
+        "pop",
+        "highlight",
+        "shorts",
+        "字幕",
+        "高亮",
+        "弹跳"
+      ]
     },
     {
       "id": "caption-wipe",
+      "kind": "component",
       "package": "@hypit/text-fine",
       "offering": "caption-wipe",
-      "kind": "component",
-      "category": "subtitle",
-      "subcategories": ["highlight"],
+      "timeline": "text",
+      "category": "text",
+      "subcategories": [
+        "highlight"
+      ],
       "title": {
         "en": "Karaoke Wipe",
         "zh-CN": "卡拉OK扫色字幕",
@@ -397,43 +442,73 @@
         "ja": "カラオケワイプ字幕",
         "ko": "노래방 와이프 자막"
       },
-      "tags": ["caption", "subtitle", "karaoke", "wipe", "lyrics", "字幕", "扫色", "卡拉OK"]
+      "tags": [
+        "caption",
+        "subtitle",
+        "karaoke",
+        "wipe",
+        "lyrics",
+        "字幕",
+        "扫色",
+        "卡拉OK"
+      ]
     },
     {
       "id": "hypit-mark",
+      "kind": "component",
       "package": "@hypit/picture-elements",
       "offering": "hypit-mark",
-      "kind": "component",
+      "timeline": "stamp",
       "category": "sticker",
-      "subcategories": ["brand"],
+      "subcategories": [
+        "brand"
+      ],
       "title": {
         "en": "Hypit Mark",
         "zh-CN": "Hypit 图形标",
         "zh-TW": "Hypit 圖形標"
       },
-      "tags": ["logo", "brand", "mark", "标志", "贴纸"]
+      "tags": [
+        "logo",
+        "brand",
+        "mark",
+        "标志",
+        "贴纸"
+      ]
     },
     {
       "id": "hypit-lockup",
+      "kind": "component",
       "package": "@hypit/picture-elements",
       "offering": "hypit-lockup",
-      "kind": "component",
+      "timeline": "stamp",
       "category": "sticker",
-      "subcategories": ["brand"],
+      "subcategories": [
+        "brand"
+      ],
       "title": {
         "en": "Hypit Logo",
         "zh-CN": "Hypit 完整标志",
         "zh-TW": "Hypit 完整標誌"
       },
-      "tags": ["logo", "brand", "lockup", "标志", "贴纸"]
+      "tags": [
+        "logo",
+        "brand",
+        "lockup",
+        "标志",
+        "贴纸"
+      ]
     },
     {
       "id": "shape-rectangle",
+      "kind": "component",
       "package": "@hypit/picture-elements",
       "offering": "rectangle",
-      "kind": "component",
-      "category": "shape",
-      "subcategories": ["basic"],
+      "timeline": "stamp",
+      "category": "sticker",
+      "subcategories": [
+        "shapes"
+      ],
       "title": {
         "en": "Rectangle",
         "zh-CN": "矩形",
@@ -441,15 +516,24 @@
         "ja": "長方形",
         "ko": "사각형"
       },
-      "tags": ["shape", "rect", "box", "矩形", "方框"]
+      "tags": [
+        "shape",
+        "rect",
+        "box",
+        "矩形",
+        "方框"
+      ]
     },
     {
       "id": "shape-circle",
+      "kind": "component",
       "package": "@hypit/picture-elements",
       "offering": "circle",
-      "kind": "component",
-      "category": "shape",
-      "subcategories": ["basic"],
+      "timeline": "stamp",
+      "category": "sticker",
+      "subcategories": [
+        "shapes"
+      ],
       "title": {
         "en": "Circle",
         "zh-CN": "圆形",
@@ -457,15 +541,23 @@
         "ja": "円",
         "ko": "원"
       },
-      "tags": ["shape", "circle", "ellipse", "圆形"]
+      "tags": [
+        "shape",
+        "circle",
+        "ellipse",
+        "圆形"
+      ]
     },
     {
       "id": "shape-triangle",
+      "kind": "component",
       "package": "@hypit/picture-elements",
       "offering": "triangle",
-      "kind": "component",
-      "category": "shape",
-      "subcategories": ["basic"],
+      "timeline": "stamp",
+      "category": "sticker",
+      "subcategories": [
+        "shapes"
+      ],
       "title": {
         "en": "Triangle",
         "zh-CN": "三角形",
@@ -473,15 +565,23 @@
         "ja": "三角形",
         "ko": "삼각형"
       },
-      "tags": ["shape", "triangle", "polygon", "三角形"]
+      "tags": [
+        "shape",
+        "triangle",
+        "polygon",
+        "三角形"
+      ]
     },
     {
       "id": "shape-star",
+      "kind": "component",
       "package": "@hypit/picture-elements",
       "offering": "star",
-      "kind": "component",
-      "category": "shape",
-      "subcategories": ["basic"],
+      "timeline": "stamp",
+      "category": "sticker",
+      "subcategories": [
+        "shapes"
+      ],
       "title": {
         "en": "Star",
         "zh-CN": "星形",
@@ -489,15 +589,23 @@
         "ja": "星",
         "ko": "별"
       },
-      "tags": ["shape", "star", "星形", "五角星"]
+      "tags": [
+        "shape",
+        "star",
+        "星形",
+        "五角星"
+      ]
     },
     {
       "id": "shape-capsule",
+      "kind": "component",
       "package": "@hypit/picture-elements",
       "offering": "capsule",
-      "kind": "component",
-      "category": "shape",
-      "subcategories": ["basic"],
+      "timeline": "stamp",
+      "category": "sticker",
+      "subcategories": [
+        "shapes"
+      ],
       "title": {
         "en": "Capsule",
         "zh-CN": "胶囊",
@@ -505,15 +613,24 @@
         "ja": "カプセル",
         "ko": "캡슐"
       },
-      "tags": ["shape", "pill", "capsule", "badge", "胶囊"]
+      "tags": [
+        "shape",
+        "pill",
+        "capsule",
+        "badge",
+        "胶囊"
+      ]
     },
     {
       "id": "shape-path",
+      "kind": "component",
       "package": "@hypit/picture-elements",
       "offering": "path",
-      "kind": "component",
-      "category": "shape",
-      "subcategories": ["basic"],
+      "timeline": "stamp",
+      "category": "sticker",
+      "subcategories": [
+        "shapes"
+      ],
       "title": {
         "en": "Vector Path",
         "zh-CN": "矢量路径",
@@ -521,16 +638,29 @@
         "ja": "ベクターパス",
         "ko": "벡터 패스"
       },
-      "tags": ["shape", "path", "vector", "bezier", "路径", "矢量"]
+      "tags": [
+        "shape",
+        "path",
+        "vector",
+        "bezier",
+        "路径",
+        "矢量"
+      ]
     },
     {
       "id": "color-grade",
+      "kind": "process",
       "package": "@hypit/color-fine",
       "offering": "grade",
-      "kind": "adjust",
-      "onItem": "picture",
+      "medium": "picture",
+      "scopes": [
+        "item",
+        "adjust"
+      ],
       "category": "filter",
-      "subcategories": ["grading"],
+      "subcategories": [
+        "grading"
+      ],
       "title": {
         "en": "Color Grading",
         "zh-CN": "专业调色",
@@ -538,7 +668,16 @@
         "ja": "カラーグレーディング",
         "ko": "색상 그레이딩"
       },
-      "tags": ["color", "grade", "lut", "hsl", "curves", "wheels", "调色", "滤镜"]
+      "tags": [
+        "color",
+        "grade",
+        "lut",
+        "hsl",
+        "curves",
+        "wheels",
+        "调色",
+        "滤镜"
+      ]
     },
     {
       "id": "style-rounding",
@@ -546,9 +685,13 @@
       "offering": "rounding",
       "kind": "process",
       "medium": "picture",
-      "scopes": ["item"],
-      "category": "style",
-      "subcategories": ["edge"],
+      "scopes": [
+        "item"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "edge"
+      ],
       "title": {
         "en": "Rounded Corners",
         "zh-CN": "圆角",
@@ -556,7 +699,12 @@
         "ja": "角丸",
         "ko": "둥근 모서리"
       },
-      "tags": ["corner", "radius", "round", "圆角"]
+      "tags": [
+        "corner",
+        "radius",
+        "round",
+        "圆角"
+      ]
     },
     {
       "id": "style-border",
@@ -564,9 +712,13 @@
       "offering": "border",
       "kind": "process",
       "medium": "picture",
-      "scopes": ["item"],
-      "category": "style",
-      "subcategories": ["edge"],
+      "scopes": [
+        "item"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "edge"
+      ],
       "title": {
         "en": "Border",
         "zh-CN": "描边边框",
@@ -574,7 +726,13 @@
         "ja": "ボーダー",
         "ko": "테두리"
       },
-      "tags": ["border", "stroke", "outline", "描边", "边框"]
+      "tags": [
+        "border",
+        "stroke",
+        "outline",
+        "描边",
+        "边框"
+      ]
     },
     {
       "id": "style-shadow",
@@ -582,9 +740,13 @@
       "offering": "shadow",
       "kind": "process",
       "medium": "picture",
-      "scopes": ["item"],
-      "category": "style",
-      "subcategories": ["appearance"],
+      "scopes": [
+        "item"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "appearance"
+      ],
       "title": {
         "en": "Drop Shadow",
         "zh-CN": "投影",
@@ -592,7 +754,12 @@
         "ja": "ドロップシャドウ",
         "ko": "그림자"
       },
-      "tags": ["shadow", "drop-shadow", "投影", "阴影"]
+      "tags": [
+        "shadow",
+        "drop-shadow",
+        "投影",
+        "阴影"
+      ]
     },
     {
       "id": "style-mask-rect",
@@ -600,9 +767,13 @@
       "offering": "mask",
       "kind": "process",
       "medium": "picture",
-      "scopes": ["item"],
-      "category": "style",
-      "subcategories": ["mask"],
+      "scopes": [
+        "item"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "mask"
+      ],
       "title": {
         "en": "Rectangle Mask",
         "zh-CN": "矩形蒙版",
@@ -610,7 +781,14 @@
         "ja": "長方形マスク",
         "ko": "사각형 마스크"
       },
-      "tags": ["mask", "crop", "rectangle", "feather", "蒙版", "遮罩"]
+      "tags": [
+        "mask",
+        "crop",
+        "rectangle",
+        "feather",
+        "蒙版",
+        "遮罩"
+      ]
     },
     {
       "id": "style-mask-ellipse",
@@ -618,9 +796,13 @@
       "offering": "mask-ellipse",
       "kind": "process",
       "medium": "picture",
-      "scopes": ["item"],
-      "category": "style",
-      "subcategories": ["mask"],
+      "scopes": [
+        "item"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "mask"
+      ],
       "title": {
         "en": "Ellipse Mask",
         "zh-CN": "椭圆蒙版",
@@ -628,7 +810,14 @@
         "ja": "楕円マスク",
         "ko": "타원 마스크"
       },
-      "tags": ["mask", "circle", "ellipse", "vignette", "蒙版", "圆形"]
+      "tags": [
+        "mask",
+        "circle",
+        "ellipse",
+        "vignette",
+        "蒙版",
+        "圆形"
+      ]
     },
     {
       "id": "style-media-matte",
@@ -636,9 +825,13 @@
       "offering": "media-matte",
       "kind": "process",
       "medium": "picture",
-      "scopes": ["item"],
-      "category": "style",
-      "subcategories": ["mask"],
+      "scopes": [
+        "item"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "mask"
+      ],
       "title": {
         "en": "Media Matte",
         "zh-CN": "轨道遮罩",
@@ -646,7 +839,14 @@
         "ja": "トラックマット",
         "ko": "트랙 매트"
       },
-      "tags": ["matte", "luma", "alpha", "mask", "遮罩", "亮度抠像"]
+      "tags": [
+        "matte",
+        "luma",
+        "alpha",
+        "mask",
+        "遮罩",
+        "亮度抠像"
+      ]
     },
     {
       "id": "anim-wipe-in",
@@ -654,9 +854,13 @@
       "offering": "wipe-in",
       "kind": "process",
       "medium": "picture",
-      "scopes": ["item"],
+      "scopes": [
+        "item"
+      ],
       "category": "animation",
-      "subcategories": ["entrance"],
+      "subcategories": [
+        "entrance"
+      ],
       "title": {
         "en": "Wipe in",
         "zh-CN": "擦除进入",
@@ -664,7 +868,13 @@
         "ja": "ワイプイン",
         "ko": "와이프 인"
       },
-      "tags": ["wipe", "reveal", "mask", "in", "擦除"]
+      "tags": [
+        "wipe",
+        "reveal",
+        "mask",
+        "in",
+        "擦除"
+      ]
     },
     {
       "id": "anim-perspective-flight",
@@ -672,9 +882,13 @@
       "offering": "perspective-flight",
       "kind": "process",
       "medium": "picture",
-      "scopes": ["item"],
+      "scopes": [
+        "item"
+      ],
       "category": "animation",
-      "subcategories": ["entrance"],
+      "subcategories": [
+        "entrance"
+      ],
       "title": {
         "en": "Perspective Fly-In",
         "zh-CN": "透视飞入",
@@ -682,7 +896,13 @@
         "ja": "パースフライイン",
         "ko": "원근 플라이인"
       },
-      "tags": ["3d", "perspective", "fly", "透视", "飞入"]
+      "tags": [
+        "3d",
+        "perspective",
+        "fly",
+        "透视",
+        "飞入"
+      ]
     },
     {
       "id": "anim-wipe-out",
@@ -690,9 +910,13 @@
       "offering": "wipe-out",
       "kind": "process",
       "medium": "picture",
-      "scopes": ["item"],
+      "scopes": [
+        "item"
+      ],
       "category": "animation",
-      "subcategories": ["exit"],
+      "subcategories": [
+        "exit"
+      ],
       "title": {
         "en": "Wipe out",
         "zh-CN": "擦除退出",
@@ -700,15 +924,27 @@
         "ja": "ワイプアウト",
         "ko": "와이프 아웃"
       },
-      "tags": ["wipe", "mask", "out", "擦除"]
+      "tags": [
+        "wipe",
+        "mask",
+        "out",
+        "擦除"
+      ]
     },
     {
       "id": "fx-blur",
+      "kind": "process",
       "package": "@hypit/motion-fine",
       "offering": "blur",
-      "kind": "adjust",
+      "medium": "picture",
+      "scopes": [
+        "item",
+        "adjust"
+      ],
       "category": "effect",
-      "subcategories": ["blur"],
+      "subcategories": [
+        "blur"
+      ],
       "title": {
         "en": "Gaussian Blur",
         "zh-CN": "高斯模糊",
@@ -716,15 +952,27 @@
         "ja": "ガウスぼかし",
         "ko": "가우시안 블러"
       },
-      "tags": ["blur", "gaussian", "defocus", "模糊"]
+      "tags": [
+        "blur",
+        "gaussian",
+        "defocus",
+        "模糊"
+      ]
     },
     {
       "id": "fx-chromatic",
+      "kind": "process",
       "package": "@hypit/motion-fine",
       "offering": "chromatic",
-      "kind": "adjust",
+      "medium": "picture",
+      "scopes": [
+        "item",
+        "adjust"
+      ],
       "category": "effect",
-      "subcategories": ["stylize"],
+      "subcategories": [
+        "stylize"
+      ],
       "title": {
         "en": "Chromatic Aberration",
         "zh-CN": "色差故障",
@@ -732,15 +980,28 @@
         "ja": "色収差",
         "ko": "색수차"
       },
-      "tags": ["rgb", "glitch", "chromatic", "色差", "故障"]
+      "tags": [
+        "rgb",
+        "glitch",
+        "chromatic",
+        "色差",
+        "故障"
+      ]
     },
     {
       "id": "fx-pixelate",
+      "kind": "process",
       "package": "@hypit/motion-fine",
       "offering": "pixelate",
-      "kind": "adjust",
+      "medium": "picture",
+      "scopes": [
+        "item",
+        "adjust"
+      ],
       "category": "effect",
-      "subcategories": ["stylize"],
+      "subcategories": [
+        "stylize"
+      ],
       "title": {
         "en": "Pixelate",
         "zh-CN": "像素马赛克",
@@ -748,7 +1009,43 @@
         "ja": "モザイク",
         "ko": "픽셀화"
       },
-      "tags": ["mosaic", "pixel", "censor", "马赛克", "像素"]
+      "tags": [
+        "mosaic",
+        "pixel",
+        "censor",
+        "马赛克",
+        "像素"
+      ]
+    },
+    {
+      "id": "fx-echo",
+      "kind": "process",
+      "package": "@hypit/motion-fine",
+      "offering": "echo",
+      "medium": "picture",
+      "scopes": [
+        "item",
+        "adjust"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "stylize"
+      ],
+      "title": {
+        "en": "Echo Trail",
+        "zh-CN": "残影拖尾",
+        "zh-TW": "殘影拖尾",
+        "ja": "残像トレイル",
+        "ko": "잔상 트레일"
+      },
+      "tags": [
+        "echo",
+        "trail",
+        "ghost",
+        "temporal",
+        "残影",
+        "拖尾"
+      ]
     },
     {
       "id": "tr-dissolve",
@@ -756,7 +1053,9 @@
       "offering": "dissolve",
       "kind": "transition",
       "category": "transition",
-      "subcategories": ["dissolve"],
+      "subcategories": [
+        "dissolve"
+      ],
       "title": {
         "en": "Cross Dissolve",
         "zh-CN": "交叉叠化",
@@ -764,7 +1063,13 @@
         "ja": "クロスディゾルブ",
         "ko": "크로스 디졸브"
       },
-      "tags": ["dissolve", "fade", "crossfade", "叠化", "转场"]
+      "tags": [
+        "dissolve",
+        "fade",
+        "crossfade",
+        "叠化",
+        "转场"
+      ]
     },
     {
       "id": "tr-wipe",
@@ -772,7 +1077,9 @@
       "offering": "wipe",
       "kind": "transition",
       "category": "transition",
-      "subcategories": ["wipe"],
+      "subcategories": [
+        "wipe"
+      ],
       "title": {
         "en": "Wipe",
         "zh-CN": "划像擦除",
@@ -780,7 +1087,13 @@
         "ja": "ワイプ",
         "ko": "와이프"
       },
-      "tags": ["wipe", "slide", "擦除", "划像", "转场"]
+      "tags": [
+        "wipe",
+        "slide",
+        "擦除",
+        "划像",
+        "转场"
+      ]
     },
     {
       "id": "audio-gain",
@@ -788,15 +1101,28 @@
       "offering": "audio-gain",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["tone"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "tone"
+      ],
       "title": {
         "en": "Gain",
         "zh-CN": "增益",
         "zh-TW": "增益"
       },
-      "tags": ["audio", "volume", "gain", "db", "音量", "增益"]
+      "tags": [
+        "audio",
+        "volume",
+        "gain",
+        "db",
+        "音量",
+        "增益"
+      ]
     },
     {
       "id": "audio-highpass",
@@ -804,15 +1130,28 @@
       "offering": "audio-highpass",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["tone"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "tone"
+      ],
       "title": {
         "en": "Low Cut",
         "zh-CN": "低切滤噪",
         "zh-TW": "低切濾噪"
       },
-      "tags": ["audio", "eq", "highpass", "low-cut", "低切", "降噪"]
+      "tags": [
+        "audio",
+        "eq",
+        "highpass",
+        "low-cut",
+        "低切",
+        "降噪"
+      ]
     },
     {
       "id": "audio-lowpass",
@@ -820,15 +1159,28 @@
       "offering": "audio-lowpass",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["tone"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "tone"
+      ],
       "title": {
         "en": "Muffled",
         "zh-CN": "闷声低通",
         "zh-TW": "悶聲低通"
       },
-      "tags": ["audio", "eq", "lowpass", "muffled", "低通", "闷声"]
+      "tags": [
+        "audio",
+        "eq",
+        "lowpass",
+        "muffled",
+        "低通",
+        "闷声"
+      ]
     },
     {
       "id": "audio-telephone",
@@ -836,15 +1188,29 @@
       "offering": "audio-telephone",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["tone"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "tone"
+      ],
       "title": {
         "en": "Telephone",
         "zh-CN": "电话音",
         "zh-TW": "電話音"
       },
-      "tags": ["audio", "eq", "bandpass", "radio", "telephone", "电话音", "对讲机"]
+      "tags": [
+        "audio",
+        "eq",
+        "bandpass",
+        "radio",
+        "telephone",
+        "电话音",
+        "对讲机"
+      ]
     },
     {
       "id": "audio-eq-vocal",
@@ -852,15 +1218,30 @@
       "offering": "audio-eq-vocal",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["tone"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "tone"
+      ],
       "title": {
         "en": "Vocal Clarity EQ",
         "zh-CN": "人声清晰均衡",
         "zh-TW": "人聲清晰等化"
       },
-      "tags": ["audio", "eq", "vocal", "clarity", "voice", "均衡", "人声", "清晰"]
+      "tags": [
+        "audio",
+        "eq",
+        "vocal",
+        "clarity",
+        "voice",
+        "均衡",
+        "人声",
+        "清晰"
+      ]
     },
     {
       "id": "audio-eq-bgm-pocket",
@@ -868,15 +1249,30 @@
       "offering": "audio-eq-bgm-pocket",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["tone"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "tone"
+      ],
       "title": {
         "en": "BGM Vocal Pocket",
         "zh-CN": "音乐人声让位",
         "zh-TW": "音樂避讓人聲"
       },
-      "tags": ["audio", "eq", "bgm", "music", "pocket", "均衡", "背景音乐", "让位"]
+      "tags": [
+        "audio",
+        "eq",
+        "bgm",
+        "music",
+        "pocket",
+        "均衡",
+        "背景音乐",
+        "让位"
+      ]
     },
     {
       "id": "audio-eq-warm",
@@ -884,15 +1280,160 @@
       "offering": "audio-eq-warm",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["tone"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "tone"
+      ],
       "title": {
         "en": "Warm Podcast EQ",
         "zh-CN": "温暖播客均衡",
         "zh-TW": "溫暖播客等化"
       },
-      "tags": ["audio", "eq", "podcast", "warm", "voice", "播客", "温暖", "均衡"]
+      "tags": [
+        "audio",
+        "eq",
+        "podcast",
+        "warm",
+        "voice",
+        "播客",
+        "温暖",
+        "均衡"
+      ]
+    },
+    {
+      "id": "audio-pitch-deep",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-pitch-deep",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "tone"
+      ],
+      "title": {
+        "en": "Deep Voice (-4 st)",
+        "zh-CN": "低沉人声 (-4 半音)",
+        "zh-TW": "低沉人聲 (-4 半音)",
+        "ja": "低い声 (-4 半音)",
+        "ko": "낮은 목소리 (-4 st)"
+      },
+      "tags": [
+        "audio",
+        "pitch",
+        "voice",
+        "deep",
+        "shift",
+        "变调",
+        "变声",
+        "低沉"
+      ]
+    },
+    {
+      "id": "audio-pitch-bright",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-pitch-bright",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "tone"
+      ],
+      "title": {
+        "en": "Bright Voice (+3 st)",
+        "zh-CN": "明亮人声 (+3 半音)",
+        "zh-TW": "明亮人聲 (+3 半音)",
+        "ja": "明るい声 (+3 半音)",
+        "ko": "밝은 목소리 (+3 st)"
+      },
+      "tags": [
+        "audio",
+        "pitch",
+        "voice",
+        "bright",
+        "shift",
+        "变调",
+        "变声",
+        "明亮"
+      ]
+    },
+    {
+      "id": "audio-pitch-octave-down",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-pitch-octave-down",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "tone"
+      ],
+      "title": {
+        "en": "Octave Down (-12 st)",
+        "zh-CN": "降八度 (-12 半音)",
+        "zh-TW": "降八度 (-12 半音)",
+        "ja": "1オクターブ下 (-12)",
+        "ko": "옥타브 다운 (-12 st)"
+      },
+      "tags": [
+        "audio",
+        "pitch",
+        "octave",
+        "down",
+        "low",
+        "变调",
+        "降八度"
+      ]
+    },
+    {
+      "id": "audio-pitch-octave-up",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-pitch-octave-up",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "tone"
+      ],
+      "title": {
+        "en": "Octave Up (+12 st)",
+        "zh-CN": "升八度 (+12 半音)",
+        "zh-TW": "升八度 (+12 半音)",
+        "ja": "1オクターブ上 (+12)",
+        "ko": "옥타브 업 (+12 st)"
+      },
+      "tags": [
+        "audio",
+        "pitch",
+        "octave",
+        "up",
+        "high",
+        "变调",
+        "升八度"
+      ]
     },
     {
       "id": "audio-duck",
@@ -900,15 +1441,28 @@
       "offering": "audio-duck",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["bus"],
-      "category": "audio-effect",
-      "subcategories": ["dynamics"],
+      "scopes": [
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "dynamics"
+      ],
       "title": {
         "en": "Sidechain Duck",
         "zh-CN": "侧链闪避",
         "zh-TW": "側鏈閃避"
       },
-      "tags": ["audio", "duck", "sidechain", "bus", "mix", "闪避", "旁链", "总线"]
+      "tags": [
+        "audio",
+        "duck",
+        "sidechain",
+        "bus",
+        "mix",
+        "闪避",
+        "旁链",
+        "总线"
+      ]
     },
     {
       "id": "audio-compressor-vocal",
@@ -916,15 +1470,30 @@
       "offering": "audio-compressor-vocal",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["dynamics"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "dynamics"
+      ],
       "title": {
         "en": "Vocal Compressor",
         "zh-CN": "口播动态压缩",
         "zh-TW": "口播動態壓縮"
       },
-      "tags": ["audio", "compressor", "dynamics", "vocal", "level", "压缩", "动态", "口播"]
+      "tags": [
+        "audio",
+        "compressor",
+        "dynamics",
+        "vocal",
+        "level",
+        "压缩",
+        "动态",
+        "口播"
+      ]
     },
     {
       "id": "audio-compressor-glue",
@@ -932,15 +1501,30 @@
       "offering": "audio-compressor-glue",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["dynamics"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "dynamics"
+      ],
       "title": {
         "en": "Bus Glue Compressor",
         "zh-CN": "总线粘合压缩",
         "zh-TW": "匯流排黏合壓縮"
       },
-      "tags": ["audio", "compressor", "glue", "bus", "mix", "压缩", "总线", "粘合"]
+      "tags": [
+        "audio",
+        "compressor",
+        "glue",
+        "bus",
+        "mix",
+        "压缩",
+        "总线",
+        "粘合"
+      ]
     },
     {
       "id": "audio-limiter-master",
@@ -948,15 +1532,30 @@
       "offering": "audio-limiter-master",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["dynamics"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "dynamics"
+      ],
       "title": {
         "en": "Master Limiter (-1 dB)",
         "zh-CN": "母带防爆音限制",
         "zh-TW": "母帶防爆音限制"
       },
-      "tags": ["audio", "limiter", "master", "ceiling", "peak", "限制器", "母带", "防爆音"]
+      "tags": [
+        "audio",
+        "limiter",
+        "master",
+        "ceiling",
+        "peak",
+        "限制器",
+        "母带",
+        "防爆音"
+      ]
     },
     {
       "id": "audio-limiter-loud",
@@ -964,15 +1563,30 @@
       "offering": "audio-limiter-loud",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["dynamics"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "dynamics"
+      ],
       "title": {
         "en": "Loudness Boost",
         "zh-CN": "响度激励限制",
         "zh-TW": "響度激勵限制"
       },
-      "tags": ["audio", "limiter", "boost", "loud", "maximizer", "限制器", "响度", "激励"]
+      "tags": [
+        "audio",
+        "limiter",
+        "boost",
+        "loud",
+        "maximizer",
+        "限制器",
+        "响度",
+        "激励"
+      ]
     },
     {
       "id": "audio-loudness-web",
@@ -980,15 +1594,29 @@
       "offering": "audio-loudness-web",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["dynamics"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "dynamics"
+      ],
       "title": {
         "en": "Web Loudness (-14 LUFS)",
         "zh-CN": "网络成片响度 (-14 LUFS)",
         "zh-TW": "網路成片響度 (-14 LUFS)"
       },
-      "tags": ["audio", "loudness", "lufs", "normalize", "youtube", "响度", "标准化"]
+      "tags": [
+        "audio",
+        "loudness",
+        "lufs",
+        "normalize",
+        "youtube",
+        "响度",
+        "标准化"
+      ]
     },
     {
       "id": "audio-loudness-broadcast",
@@ -996,15 +1624,189 @@
       "offering": "audio-loudness-broadcast",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["dynamics"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "dynamics"
+      ],
       "title": {
         "en": "Broadcast (-23 LUFS)",
         "zh-CN": "广电成片响度 (-23 LUFS)",
         "zh-TW": "廣電成片響度 (-23 LUFS)"
       },
-      "tags": ["audio", "loudness", "lufs", "broadcast", "ebu", "响度", "广电"]
+      "tags": [
+        "audio",
+        "loudness",
+        "lufs",
+        "broadcast",
+        "ebu",
+        "响度",
+        "广电"
+      ]
+    },
+    {
+      "id": "audio-channel-fill-left",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-channel-fill-left",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "dynamics"
+      ],
+      "title": {
+        "en": "Fill Left to Both",
+        "zh-CN": "左声道铺满 (L→L/R)",
+        "zh-TW": "左聲道鋪滿 (L→L/R)",
+        "ja": "左を両チャンネルに",
+        "ko": "왼쪽 채널 복제"
+      },
+      "tags": [
+        "audio",
+        "channel",
+        "stereo",
+        "left",
+        "fill",
+        "声道",
+        "左声道",
+        "单边"
+      ]
+    },
+    {
+      "id": "audio-channel-fill-right",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-channel-fill-right",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "dynamics"
+      ],
+      "title": {
+        "en": "Fill Right to Both",
+        "zh-CN": "右声道铺满 (R→L/R)",
+        "zh-TW": "右聲道鋪滿 (R→L/R)",
+        "ja": "右を両チャンネルに",
+        "ko": "오른쪽 채널 복제"
+      },
+      "tags": [
+        "audio",
+        "channel",
+        "stereo",
+        "right",
+        "fill",
+        "声道",
+        "右声道",
+        "单边"
+      ]
+    },
+    {
+      "id": "audio-channel-mono",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-channel-mono",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "dynamics"
+      ],
+      "title": {
+        "en": "Mono Sum",
+        "zh-CN": "单声道合并",
+        "zh-TW": "單聲道合併",
+        "ja": "モノラル化",
+        "ko": "모노 합산"
+      },
+      "tags": [
+        "audio",
+        "channel",
+        "mono",
+        "sum",
+        "单声道",
+        "声道"
+      ]
+    },
+    {
+      "id": "audio-channel-swap",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-channel-swap",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "dynamics"
+      ],
+      "title": {
+        "en": "Swap L/R",
+        "zh-CN": "声道互换",
+        "zh-TW": "聲道互換",
+        "ja": "L/R入れ替え",
+        "ko": "L/R 교체"
+      },
+      "tags": [
+        "audio",
+        "channel",
+        "swap",
+        "stereo",
+        "声道互换",
+        "左右互换"
+      ]
+    },
+    {
+      "id": "audio-channel-wide",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-channel-wide",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "dynamics"
+      ],
+      "title": {
+        "en": "Wide Stereo",
+        "zh-CN": "宽声场立体声",
+        "zh-TW": "寬聲場立體聲",
+        "ja": "ワイドステレオ",
+        "ko": "와이드 스테레오"
+      },
+      "tags": [
+        "audio",
+        "channel",
+        "stereo",
+        "wide",
+        "width",
+        "声场",
+        "立体声加宽"
+      ]
     },
     {
       "id": "audio-reverb-room",
@@ -1012,15 +1814,30 @@
       "offering": "audio-reverb-room",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["space"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "space"
+      ],
       "title": {
         "en": "Room Reverb",
         "zh-CN": "房间混响",
         "zh-TW": "房間殘響"
       },
-      "tags": ["audio", "reverb", "room", "space", "echo", "混响", "空间", "房间"]
+      "tags": [
+        "audio",
+        "reverb",
+        "room",
+        "space",
+        "echo",
+        "混响",
+        "空间",
+        "房间"
+      ]
     },
     {
       "id": "audio-reverb-hall",
@@ -1028,15 +1845,30 @@
       "offering": "audio-reverb-hall",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["space"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "space"
+      ],
       "title": {
         "en": "Hall Reverb",
         "zh-CN": "大厅混响",
         "zh-TW": "大廳殘響"
       },
-      "tags": ["audio", "reverb", "hall", "space", "cinematic", "混响", "空间", "大厅"]
+      "tags": [
+        "audio",
+        "reverb",
+        "hall",
+        "space",
+        "cinematic",
+        "混响",
+        "空间",
+        "大厅"
+      ]
     },
     {
       "id": "audio-reverb-aux",
@@ -1044,15 +1876,126 @@
       "offering": "audio-reverb-aux",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["space"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "space"
+      ],
       "title": {
         "en": "Aux Reverb (100% Wet)",
         "zh-CN": "辅助混响 (100% 湿声)",
         "zh-TW": "輔助殘響 (100% 濕聲)"
       },
-      "tags": ["audio", "reverb", "aux", "send", "bus", "wet", "混响", "辅助", "总线"]
+      "tags": [
+        "audio",
+        "reverb",
+        "aux",
+        "send",
+        "bus",
+        "wet",
+        "混响",
+        "辅助",
+        "总线"
+      ]
+    },
+    {
+      "id": "audio-delay-slapback",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-delay-slapback",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "space"
+      ],
+      "title": {
+        "en": "Slapback (110 ms)",
+        "zh-CN": "短回声 (110 ms)",
+        "zh-TW": "短回聲 (110 ms)",
+        "ja": "スラップバック (110 ms)",
+        "ko": "슬랩백 (110 ms)"
+      },
+      "tags": [
+        "audio",
+        "delay",
+        "echo",
+        "slapback",
+        "space",
+        "延迟",
+        "短回声"
+      ]
+    },
+    {
+      "id": "audio-delay-echo",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-delay-echo",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "space"
+      ],
+      "title": {
+        "en": "Echo (250 ms)",
+        "zh-CN": "经典回声 (250 ms)",
+        "zh-TW": "經典回聲 (250 ms)",
+        "ja": "エコー (250 ms)",
+        "ko": "에코 (250 ms)"
+      },
+      "tags": [
+        "audio",
+        "delay",
+        "echo",
+        "space",
+        "延迟",
+        "回声"
+      ]
+    },
+    {
+      "id": "audio-delay-pingpong",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-delay-pingpong",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "space"
+      ],
+      "title": {
+        "en": "Ping-Pong (320 ms)",
+        "zh-CN": "乒乓延迟 (320 ms)",
+        "zh-TW": "乒乓延遲 (320 ms)",
+        "ja": "ピンポン (320 ms)",
+        "ko": "핑퐁 (320 ms)"
+      },
+      "tags": [
+        "audio",
+        "delay",
+        "echo",
+        "ping-pong",
+        "stereo",
+        "延迟",
+        "乒乓"
+      ]
     },
     {
       "id": "audio-denoise-voice",
@@ -1060,15 +2003,30 @@
       "offering": "audio-denoise-voice",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["space"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "space"
+      ],
       "title": {
         "en": "Voice Denoise",
         "zh-CN": "人声降噪",
         "zh-TW": "人聲降噪"
       },
-      "tags": ["audio", "denoise", "clean", "noise", "voice", "降噪", "底噪", "人声"]
+      "tags": [
+        "audio",
+        "denoise",
+        "clean",
+        "noise",
+        "voice",
+        "降噪",
+        "底噪",
+        "人声"
+      ]
     },
     {
       "id": "audio-denoise-gate",
@@ -1076,15 +2034,94 @@
       "offering": "audio-denoise-gate",
       "kind": "process",
       "medium": "audio",
-      "scopes": ["item", "track", "bus"],
-      "category": "audio-effect",
-      "subcategories": ["space"],
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "space"
+      ],
       "title": {
         "en": "Noise Gate",
         "zh-CN": "底噪门限",
         "zh-TW": "底噪門限"
       },
-      "tags": ["audio", "gate", "denoise", "noise", "clean", "噪声门", "底噪", "降噪"]
+      "tags": [
+        "audio",
+        "gate",
+        "denoise",
+        "noise",
+        "clean",
+        "噪声门",
+        "底噪",
+        "降噪"
+      ]
+    },
+    {
+      "id": "audio-deesser-gentle",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-deesser-gentle",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "space"
+      ],
+      "title": {
+        "en": "Gentle Vocal De-ess",
+        "zh-CN": "轻度人声去齿音",
+        "zh-TW": "輕度人聲去齒音",
+        "ja": "弱めボーカル歯擦音除去",
+        "ko": "부드러운 치찰음 제거"
+      },
+      "tags": [
+        "audio",
+        "deesser",
+        "sibilance",
+        "vocal",
+        "clean",
+        "去齿音",
+        "人声"
+      ]
+    },
+    {
+      "id": "audio-deesser-strong",
+      "package": "@hypit/audio-fine",
+      "offering": "audio-deesser-strong",
+      "kind": "process",
+      "medium": "audio",
+      "scopes": [
+        "item",
+        "track",
+        "bus"
+      ],
+      "category": "effect",
+      "subcategories": [
+        "space"
+      ],
+      "title": {
+        "en": "Strong Sibilance Cut",
+        "zh-CN": "强效削减齿音",
+        "zh-TW": "強效削減齒音",
+        "ja": "強め歯擦音カット",
+        "ko": "강한 치찰음 컷"
+      },
+      "tags": [
+        "audio",
+        "deesser",
+        "sibilance",
+        "vocal",
+        "clean",
+        "去齿音",
+        "齿音"
+      ]
     }
   ]
 }

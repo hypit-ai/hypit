@@ -12,7 +12,7 @@ import {
   type TemporalRange,
 } from "@hypit/temporal/algebra";
 import { assertIdentity } from "../../index.js";
-import { assertHtmlPictureReconstruction } from "@hypit/picture-program";
+import { assertPictureReconstruction } from "@hypit/picture-program";
 import { assertLocalSpatialDomain } from "./spatial.js";
 import type { AudioOccurrence, OccurrencePlacement, PictureOccurrence } from "./types.js";
 
@@ -65,7 +65,7 @@ export function assertPictureOccurrence(value: PictureOccurrence): void {
     assertSourceMapping(value.picture.mapping, value.domain, value.id);
     if (value.picture.reconstruction !== undefined) {
       assert(value.content.kind === "media", `PictureOccurrence ${value.id} reconstruction requires Media.`);
-      assertHtmlPictureReconstruction(value.picture.reconstruction);
+      assertPictureReconstruction(value.picture.reconstruction);
     }
   }
 }

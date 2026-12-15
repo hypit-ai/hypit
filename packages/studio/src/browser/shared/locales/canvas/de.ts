@@ -39,6 +39,9 @@ const de: CanvasMessages = {
   "media.image": "Bild",
   "media.video": "Video",
   "media.audio": "Audio",
+  "protocol.speech": "Sprache",
+  "protocol.music": "Musik",
+  "protocol.soundEffect": "Soundeffekt",
   "media.asset": "Medien",
   "media.images": "Bilder",
   "media.videos": "Videos",
@@ -55,13 +58,9 @@ const de: CanvasMessages = {
   "phase.unavailable": "Nicht verfügbar",
 
   // Edges & connectors
-  "edge.disconnect": "Referenz trennen",
-  "node.connectOutput": "Ausgang verbinden",
-  "node.connectInput": "Eingang verbinden",
 
   // Object node card & toolbar
   "node.renameInputAria": "Knoten umbenennen",
-  "node.doubleClickRename": "Doppelklick zum Umbenennen",
   "node.actionsAria": "Knotenaktionen",
   "node.replaceMedia": "Medium ersetzen",
   "node.preview": "Vorschau",
@@ -129,12 +128,9 @@ const de: CanvasMessages = {
   "pricing.dependsOn": "Abhängig von",
   "pricing.balance": "Guthaben",
   "pricing.free": "Kostenlos",
+  "pricing.unavailable": "Preis nicht verfügbar",
   "actions.submitting": "Wird gesendet…",
   "actions.generate": "Generieren",
-  "actions.environment": "Ausführungsumgebung",
-  "actions.endpoint": "Endpunkt",
-  "actions.signInTitle": "Bei Hypit anmelden, um KI-Generierung zu starten",
-  "actions.signInToGenerate": "Zum Generieren anmelden",
 
   // Composer
   "composer.tooManyReferences": "Zu viele Referenzen für diesen Eingang.",
@@ -154,6 +150,9 @@ const de: CanvasMessages = {
   "composer.addFirst": "Zuerst {names} hinzufügen",
   "composer.imageGeneration": "Bildgenerierung",
   "composer.audioGeneration": "Audiogenerierung",
+  "composer.speechGeneration": "Sprachgenerierung",
+  "composer.musicGeneration": "Musikgenerierung",
+  "composer.soundEffectGeneration": "Soundeffekt-Generierung",
   "composer.videoGeneration": "Videogenerierung",
   "composer.invalidNumber": "Gültige Zahl eingeben.",
   "composer.followVideo": "Video folgen",

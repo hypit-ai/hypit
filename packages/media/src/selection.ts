@@ -47,16 +47,14 @@ export function verifyMediaSelectionRequest(value: unknown): asserts value is Me
   }
 }
 
-function selectUniqueDefault<T extends { readonly disposition: { readonly default: boolean }; readonly index: number }>(
+function selectPrimaryStream<T extends { readonly disposition: { readonly default: boolean }; readonly index: number }>(
   values: readonly T[],
   subject: string,
 ): T {
   assert(values.length > 0, `${subject} has no eligible stream.`);
-  const defaults = values.filter((item) => item.disposition.default);
-  if (defaults.length === 1) return defaults[0]!;
-  if (defaults.length > 1) throw new Error(`${subject} has multiple default streams: ${defaults.map((item) => item.index).join(", ")}.`);
-  if (values.length === 1) return values[0]!;
-  throw new Error(`${subject} is ambiguous: ${values.map((item) => item.index).join(", ")}.`);
+  const sorted = [...values].sort((left, right) => left.index - right.index);
+  const defaults = sorted.filter((item) => item.disposition.default);
+  return defaults[0] ?? sorted[0]!;
 }
 
 export function selectPictureStream(
@@ -68,12 +66,12 @@ export function selectPictureStream(
     const candidates = inspection.streams.filter((stream): stream is MediaPictureStream =>
       stream.kind === "picture" && !stream.disposition.attachedPicture && stream.decodedUnitCount !== 1
       && stream.startPts !== undefined && stream.endPts !== undefined);
-    return selectUniqueDefault(candidates, "Primary moving picture");
+    return selectPrimaryStream(candidates, "Primary moving picture");
   }
   if (request.mode === "primary-picture") {
     const candidates = inspection.streams.filter((stream): stream is MediaPictureStream =>
       stream.kind === "picture" && !stream.disposition.attachedPicture && stream.decodedUnitCount === 1);
-    return selectUniqueDefault(candidates, "Primary constant picture");
+    return selectPrimaryStream(candidates, "Primary constant picture");
   }
   const selected = inspection.streams.find((stream): stream is MediaPictureStream =>
     stream.kind === "picture" && stream.index === request.streamIndex);
@@ -97,7 +95,7 @@ export function selectAudioStream(
 ): MediaAudioStream {
   verifyMediaInspection(inspection);
   const candidates = eligibleAudio(inspection);
-  if (request.mode === "default") return selectUniqueDefault(candidates, "Default audio");
+  if (request.mode === "default") return selectPrimaryStream(candidates, "Default audio");
   const selected = candidates.find((stream) => stream.index === request.streamIndex);
   assert(selected !== undefined, `Audio stream ${request.streamIndex} does not exist or has no presentation interval.`);
   return selected;
@@ -129,7 +127,7 @@ export function selectMediaStreams(
   let audio: MediaAudioStream | undefined;
   if (request.audio.mode === "default-if-present") {
     const candidates = eligibleAudio(inspection);
-    audio = candidates.length === 0 ? undefined : selectUniqueDefault(candidates, "Default audio");
+    audio = candidates.length === 0 ? undefined : selectPrimaryStream(candidates, "Default audio");
   } else if (request.audio.mode !== "none") audio = selectAudioStream(inspection, request.audio);
   assert(picture !== undefined || audio !== undefined, "Media stream selection is empty.");
   return {
@@ -140,6 +138,37 @@ export function selectMediaStreams(
     ...(audio === undefined ? {} : { audioStreamIndex: audio.index }),
     ...(request.domainAuthority === undefined ? {} : { domainAuthority: request.domainAuthority }),
   };
+}
+
+function normalizeObservedBitDepth(value: number | undefined): PictureInterpretation["bitDepth"] | number {
+  if (value === undefined || value <= 8) return 8;
+  if (value <= 10) return 10;
+  if (value <= 12) return 12;
+  if (value <= 16) return 16;
+  return value;
+}
+
+function normalizeObservedMatrix(raw: string | undefined, srgb: boolean): string {
+  if (raw === undefined) return srgb ? "rgb" : "bt709";
+  if (raw === "gbr" || raw === "rgb") return "rgb";
+  if (raw === "bt470bg" || raw === "smpte170m" || raw === "bt601") return "bt601";
+  if (raw === "bt2020nc" || raw === "bt2020ncl") return "bt2020nc";
+  return raw;
+}
+
+function normalizeObservedPrimaries(raw: string | undefined, matrix: string): string {
+  if (raw === undefined) return matrix === "bt2020nc" ? "bt2020" : "bt709";
+  if (raw === "smpte432" || raw === "display-p3" || raw === "smpte431") return "smpte432";
+  if (raw === "bt470bg" || raw === "smpte170m" || raw === "bt470m" || raw === "smpte240m") return "bt709";
+  return raw;
+}
+
+function normalizeObservedTransfer(raw: string | undefined, srgb: boolean): string {
+  if (raw === undefined) return srgb ? "srgb" : "bt709";
+  if (raw === "iec61966-2-1" || raw === "srgb") return "srgb";
+  if (raw === "smpte170m" || raw === "bt470bg" || raw === "bt470m" || raw === "smpte240m"
+    || raw === "bt2020-10" || raw === "bt2020-12") return "bt709";
+  return raw;
 }
 
 /** Explicit local adoption policy; callers may replace every choice. */
@@ -157,12 +186,26 @@ export function defaultMediaSelection(inspection: MediaInspection, mediaType: st
     const stream = selectPictureStream(inspection, picture);
     const observation = stream.picture;
     const srgb = observation.colorMatrix === "rgb" || mediaType.startsWith("image/");
-    const interpretation = { ...pictureInterpretationProfile(srgb ? "srgb" : "sdr-bt709"), ...observation };
+    const defaults = pictureInterpretationProfile(srgb ? "srgb" : "sdr-bt709");
+    const colorMatrix = normalizeObservedMatrix(observation.colorMatrix, srgb);
+    const colorPrimaries = normalizeObservedPrimaries(observation.colorPrimaries, colorMatrix);
+    const colorTransfer = normalizeObservedTransfer(observation.colorTransfer, srgb);
+    const colorRange = colorMatrix === "rgb" ? "full" : (observation.colorRange ?? defaults.colorRange);
+    const bitDepth = normalizeObservedBitDepth(observation.bitDepth);
+    const alphaMode = observation.alphaMode ?? defaults.alphaMode;
+    const interpretation = {
+      colorPrimaries,
+      colorTransfer,
+      colorMatrix,
+      colorRange,
+      bitDepth,
+      alphaMode,
+    } as PictureInterpretation;
     try {
       verifyPictureInterpretation(interpretation, `Picture stream ${stream.index}`);
     } catch (cause) {
       const tags = Object.entries(observation).map(([field, value]) => `${field}=${value}`).join(", ");
-      throw new Error(`Picture stream ${stream.index} has an unsupported interpretation (${tags}). Convert the source to supported 8-bit SDR with straight alpha when needed before importing.`, { cause });
+      throw new Error(`Picture stream ${stream.index} has an unsupported interpretation (${tags}).`, { cause });
     }
     pictureInterpretation = { mode: "explicit", interpretation };
   }

@@ -45,6 +45,8 @@ export type TemporalMapStage = {
   readonly target: LocalTemporalDomain;
   readonly source: LocalTemporalDomain;
   readonly pieces: readonly TemporalMapPiece[];
+  /** Optional positive rational step rate (Hz) quantizing target time before piecewise evaluation. */
+  readonly posterize?: TemporalRate;
 };
 
 /** A composed target-to-source relation. */

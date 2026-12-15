@@ -17,6 +17,7 @@ import type {
   TemporalMapPiece,
   TemporalMapStage,
   TemporalRange,
+  TemporalRate,
 } from "./algebra-types.js";
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -445,6 +446,31 @@ export function assertTemporalMapPieces(
   }
 }
 
+function assertTemporalPosterize(rate: TemporalRate, label = "Temporal Map posterize"): void {
+  assert(rate !== null && typeof rate === "object" && !Array.isArray(rate), `${label} must be an object.`);
+  assert(Number.isSafeInteger(rate.numerator) && rate.numerator > 0, `${label}.numerator must be a positive integer.`);
+  assert(Number.isSafeInteger(rate.denominator) && rate.denominator > 0, `${label}.denominator must be a positive integer.`);
+}
+
+function quantizePosterize(
+  value: Rational,
+  rate: TemporalRate,
+  side: TemporalMapSide,
+  minBound: Rational,
+  maxBound: Rational,
+): Rational {
+  const rateRat = rational(BigInt(rate.numerator), BigInt(rate.denominator));
+  const scaled = multiply(value, rateRat);
+  let q = scaled.numerator / scaled.denominator;
+  const rem = scaled.numerator % scaled.denominator;
+  if (rem < 0n) q -= 1n;
+  else if (rem === 0n && side === "before") q -= 1n;
+  let quantized = divide(rational(q), rateRat);
+  if (compare(quantized, minBound) < 0) quantized = minBound;
+  if (compare(quantized, maxBound) > 0) quantized = maxBound;
+  return quantized;
+}
+
 /** Validate one self-contained target-to-source relation. */
 export function assertTemporalMap(value: TemporalMap): void {
   assert(value.stages.length > 0, "Temporal Map must contain at least one stage.");
@@ -458,6 +484,9 @@ export function assertTemporalMap(value: TemporalMap): void {
       assert(previous.id === target.id
         && compareExactTemporalValues(previous.duration, target.duration) === 0,
         "Temporal Map stages do not form one composable chain.");
+    }
+    if (stage.posterize !== undefined) {
+      assertTemporalPosterize(stage.posterize, `Temporal Map stage ${index} posterize`);
     }
     assertTemporalMapPieces(stage.pieces, target, source);
   }
@@ -515,11 +544,23 @@ function evaluateTemporalMapCore(
   for (const stage of value.stages) {
     const piece = stagePiece(stage, current, sourceSide);
     if (piece === undefined) return undefined;
+    let evalAt = current;
+    let evalSide = sourceSide;
+    if (stage.posterize !== undefined) {
+      evalAt = quantizePosterize(
+        current,
+        stage.posterize,
+        sourceSide,
+        exactTemporalRational(piece.target.start),
+        exactTemporalRational(piece.target.end),
+      );
+      evalSide = "after";
+    }
     const direction = pieceDirection(piece);
     sourceSide = direction === 0 ? heldSide(piece)
-      : direction > 0 ? sourceSide
-        : sourceSide === "before" ? "after" : "before";
-    current = sidedPiecePosition(piece, current, sourceSide);
+      : direction > 0 ? evalSide
+        : evalSide === "before" ? "after" : "before";
+    current = sidedPiecePosition(piece, evalAt, sourceSide);
   }
   return { position: current, sourceSide };
 }
@@ -792,6 +833,23 @@ function pieceImage(piece: TemporalMapPiece): TemporalMapRegion {
   return compareMapPoints(left, right) <= 0 ? mapRegion(left, right) : mapRegion(right, left);
 }
 
+function expandPosterizeTarget(
+  stage: TemporalMapStage,
+  piece: TemporalMapPiece,
+  overlap: TemporalMapRegion,
+): TemporalMapRegion {
+  if (stage.posterize === undefined) return overlap;
+  const qStart = quantizePosterize(
+    exactTemporalRational(overlap.start.position),
+    stage.posterize,
+    overlap.start.side,
+    exactTemporalRational(piece.target.start),
+    exactTemporalRational(piece.target.end),
+  );
+  const start = mapPoint(exactTemporalValue(qStart), "after");
+  return compareMapPoints(start, overlap.start) < 0 ? mapRegion(start, overlap.end) : overlap;
+}
+
 function stageImage(
   stage: TemporalMapStage,
   target: readonly TemporalMapRegion[],
@@ -800,8 +858,9 @@ function stageImage(
   for (const piece of stage.pieces) {
     if (isAffineTemporalMapPiece(piece)) {
       for (const branch of affineBranches(piece)) for (const region of target) {
-        const overlap = intersectMapRegions(branch.target, region);
-        if (overlap === undefined) continue;
+        const rawOverlap = intersectMapRegions(branch.target, region);
+        if (rawOverlap === undefined) continue;
+        const overlap = expandPosterizeTarget(stage, piece, rawOverlap);
         const left = affinePointValue(piece, overlap.start);
         const right = affinePointValue(piece, overlap.end);
         results.push(compareMapPoints(left, right) <= 0
@@ -814,8 +873,9 @@ function stageImage(
       mapPoint(piece.target.end, "before"),
     );
     for (const region of target) {
-      const overlap = intersectMapRegions(pieceTarget, region);
-      if (overlap === undefined) continue;
+      const rawOverlap = intersectMapRegions(pieceTarget, region);
+      if (rawOverlap === undefined) continue;
+      const overlap = expandPosterizeTarget(stage, piece, rawOverlap);
       const direction = pieceDirection(piece);
       const sourcePoint = (point: TemporalMapPoint): TemporalMapPoint => {
         const sourceSide = direction === 0 ? heldSide(piece)

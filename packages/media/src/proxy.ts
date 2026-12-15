@@ -1,3 +1,4 @@
+import { pictureRequiresHostDecode } from "./color-transform.js";
 import { mediaPictureExtent } from "./interpretation.js";
 import type { MediaInterpretation, ResolvedMedia, SignalPictureMember } from "./types.js";
 
@@ -59,22 +60,21 @@ export function mediaProxyExtent(picture: SignalPictureMember, profile: MediaPro
   };
 }
 
-/** Whether the accepted picture exceeds the profile and would benefit from a proxy. */
+/** Whether the accepted picture exceeds the profile or requires host-side decode and would benefit from a proxy. */
 export function mediaProxyNeeded(interpretation: MediaInterpretation, profile: MediaProxyProfile): boolean {
   verifyMediaProxyProfile(profile);
   const picture = interpretation.picture;
   if (picture === undefined || picture.kind !== "signal") return false;
+  if (picture.interpretation.picture.alphaMode === "opaque" && pictureRequiresHostDecode(picture.interpretation.picture)) {
+    return true;
+  }
   const extent = mediaPictureExtent(picture);
   return extent.widthPx > profile.maxWidth || extent.heightPx > profile.maxHeight;
 }
 
-/** Whether an opaque 8-bit SDR proxy represents this picture without losing an accepted property. */
+/** Whether an opaque 8-bit SDR BT.709 proxy represents this picture cleanly (including CST-normalized HDR/10-bit/Log). */
 export function mediaProxySupported(interpretation: MediaInterpretation): boolean {
   const picture = interpretation.picture;
   if (picture === undefined || picture.kind !== "signal") return false;
-  const info = picture.interpretation.picture;
-  return info.alphaMode === "opaque"
-    && info.bitDepth === 8
-    && info.colorPrimaries === "bt709"
-    && (info.colorTransfer === "bt709" || info.colorTransfer === "srgb");
+  return picture.interpretation.picture.alphaMode === "opaque";
 }

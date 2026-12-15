@@ -1,7 +1,7 @@
 export const oklabHueSamples = 96;
 export const oklabLightnessSamples = 65;
 
-// The HTML Picture program embeds this factory, so all of its dependencies are local.
+// The Picture program embeds this factory, so all of its dependencies are local.
 export function createOklabMath(hueSamples: number, lightnessSamples: number) {
   const fullTurn = 2 * Math.PI;
   const clampUnit = (value: number) => Math.max(0, Math.min(1, value));
@@ -73,7 +73,7 @@ export function createOklabMath(hueSamples: number, lightnessSamples: number) {
 
 const screenMath = createOklabMath(oklabHueSamples, oklabLightnessSamples);
 
-export function readHtmlSrgbColor(color: string) {
+export function readPictureSrgbColor(color: string) {
   if (!/^#[\da-f]{6}$/iu.test(color)) throw new Error("An sRGB sample must have six hex digits.");
   const red = Number.parseInt(color.slice(1, 3), 16) / 255;
   const green = Number.parseInt(color.slice(3, 5), 16) / 255;

@@ -1,5 +1,24 @@
-import { mediaPreviewSampleRate, waveformPeaksPerBlock, type MediaAudioPeaks } from "@hypit/media";
-import type { SourcePreviewBlock } from "./source-preview.js";
+import { mediaPreviewSampleRate, waveformPeaksPerBlock, waveformPreviewResolution, type MediaAudioPeaks } from "@hypit/media";
+
+/** Build a Media waveform block selection covering [0, duration] at the coarsest tier with >= 2 peaks per column. */
+export function fullClipWaveformSelection(duration: number, columns: number): {
+  readonly preset: "waveform";
+  readonly samplesPerPeak: number;
+  readonly blocks: readonly number[];
+} | undefined {
+  if (!(duration > 0) || !(columns > 0)) return undefined;
+  const samplesPerPeak = waveformPreviewResolution(duration / columns / 2);
+  const blockSamples = samplesPerPeak * waveformPeaksPerBlock;
+  const blockCount = Math.min(64, Math.ceil(Math.round(duration * mediaPreviewSampleRate) / blockSamples));
+  if (blockCount <= 0) return undefined;
+  return {
+    preset: "waveform",
+    samplesPerPeak,
+    blocks: Array.from({ length: blockCount }, (_, i) => i),
+  };
+}
+
+type WaveformBlock = { readonly start: number; readonly envelope?: MediaAudioPeaks };
 
 export type WaveformTier = {
   readonly resolution: number;
@@ -8,7 +27,7 @@ export type WaveformTier = {
 };
 
 /** Prefer the finest complete tier. With only partial data, show the tier covering the most time. */
-export function selectWaveformTier(blocks: readonly SourcePreviewBlock[], from: number, to: number): WaveformTier | undefined {
+export function selectWaveformTier(blocks: readonly WaveformBlock[], from: number, to: number): WaveformTier | undefined {
   const tiers = new Map<number, { tiles: Map<number, MediaAudioPeaks>; coverage: number }>();
   const first = Math.min(from, to) * mediaPreviewSampleRate;
   const last = Math.max(from, to) * mediaPreviewSampleRate;

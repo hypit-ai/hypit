@@ -153,7 +153,9 @@ export function parseHypiHubBalance(raw: unknown): HypiHubAccountBalance {
 }
 
 export class HypiHubClient {
+  readonly origin: string;
   readonly base: string;
+  readonly publicModelsUrl: string;
   readonly interval: number;
   readonly operationTimeout: number;
   readonly #requestTimeout: number;
@@ -164,7 +166,9 @@ export class HypiHubClient {
 
   constructor(options: HypiHubOptions) {
     const url = hypiHubBaseUrl(options.baseUrl);
+    this.origin = url.origin;
     this.base = url.href.replace(/\/+$/u, "").replace(/\/v1$/u, "") + "/v1";
+    this.publicModelsUrl = `${url.origin}/api/hub/public/models`;
     this.interval = positive(options.pollIntervalMs ?? 5_000, "HypiHub poll interval");
     this.operationTimeout = positive(options.operationTimeoutMs ?? 30 * 60_000, "HypiHub operation timeout");
     this.#requestTimeout = positive(options.requestTimeoutMs ?? 5 * 60_000, "HypiHub request timeout");
@@ -206,6 +210,31 @@ export class HypiHubClient {
       throw new HypiHubHttpError(response.status, response, body, { method: "GET", url: target });
     }
     return record(await transport(response.json()), "model catalogue");
+  }
+
+  /** Fetch HypiHub's unauthenticated public model & reference-price catalogue with ETag revalidation. */
+  async publicModels(signal: AbortSignal, etag?: string): Promise<
+    | { readonly status: 304; readonly etag?: string }
+    | { readonly status: 200; readonly etag?: string; readonly body: Record<string, unknown> }
+  > {
+    const target = this.publicModelsUrl;
+    const headers: Record<string, string> = { accept: "application/json" };
+    if (etag !== undefined && etag !== "") headers["if-none-match"] = etag;
+    const response = await transport(this.#fetch(target, {
+      redirect: "error",
+      headers,
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    }));
+    const responseEtag = response.headers.get("etag") ?? undefined;
+    if (response.status === 304) {
+      return { status: 304, ...(responseEtag === undefined ? {} : { etag: responseEtag }) };
+    }
+    if (!response.ok) {
+      const body = await transport(response.text()).catch(() => "");
+      throw new HypiHubHttpError(response.status, response, body, { method: "GET", url: target });
+    }
+    const body = record(await transport(response.json()), "public model catalogue");
+    return { status: 200, ...(responseEtag === undefined ? {} : { etag: responseEtag }), body };
   }
 
   pending(error?: unknown, progress?: string): ProviderPending {

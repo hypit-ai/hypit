@@ -1,6 +1,6 @@
-import { Fragment, useLayoutEffect, useRef } from 'react';
-import { Menu } from '@base-ui/react/menu';
-import type { LucideIcon } from 'lucide-react';
+import { Fragment, useLayoutEffect, useRef } from "react";
+import { Menu } from "@base-ui/react/menu";
+import type { LucideIcon } from "lucide-react";
 
 export type AddNodeItem = {
   key: string;
@@ -24,7 +24,6 @@ type CanvasMenu = {
 };
 
 export function AddNodeMenu({ menu }: { menu: CanvasMenu | undefined }) {
-  // Keep the outgoing rows available until the popup finishes closing.
   const lastMenu = useRef<CanvasMenu>(undefined);
   useLayoutEffect(() => { if (menu) lastMenu.current = menu; }, [menu]);
   const current = menu ?? lastMenu.current;

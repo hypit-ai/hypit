@@ -1,8 +1,4 @@
-import {
-  classifyVideoContainerTransport,
-  isRemuxableVideoContainer,
-  type ResolvedVideoRendition,
-} from "../../../index.js";
+import type { ResolvedVideoRendition } from "../../../index.js";
 import type { ProjectMediaProxies } from "../proxies.js";
 import type {
   ProjectMediaRemuxExecutor,
@@ -65,48 +61,30 @@ export class NodeProjectMediaRenditions implements ProjectMediaRenditions {
     this.#assertOpen();
     request.signal?.throwIfAborted();
     const { resource, streamIndex, presentationStart, interpretation } = request;
-    const alphaMode = interpretation.picture.alphaMode;
 
-    if (
-      this.remux !== undefined
-      && alphaMode === "opaque"
-      && isRemuxableVideoContainer(resource.address, resource.mediaType)
-    ) {
-      const remuxed = await this.remux.remux({
+    if (this.remux !== undefined) {
+      const prepared = await this.remux.remux({
         source: resource,
         streamIndex,
+        interpretation,
         ...(request.signal === undefined ? {} : { signal: request.signal }),
       });
       request.signal?.throwIfAborted();
-      if (remuxed !== undefined) {
+      if (prepared !== undefined) {
         return {
           transport: "container-stream",
-          origin: "remux",
-          resource: remuxed,
+          origin: prepared.origin,
+          resource: prepared.resource,
           streamIndex: 0,
           presentationStart,
-          interpretation,
+          interpretation: prepared.interpretation ?? interpretation,
+          ...(prepared.packedAlpha === undefined ? {} : { packedAlpha: prepared.packedAlpha }),
         };
       }
     }
 
-    const transport = classifyVideoContainerTransport({
-      mediaType: resource.mediaType,
-      address: resource.address,
-      alphaMode,
-    });
-    if (transport === "container-stream") {
-      return {
-        transport,
-        origin: "source",
-        resource,
-        streamIndex,
-        presentationStart,
-        interpretation,
-      };
-    }
     return {
-      transport,
+      transport: "container-stream",
       origin: "source",
       resource,
       streamIndex,

@@ -21,12 +21,14 @@ App, CLI, Bench and project programs are explicit callers and projections of tho
 - NLE owns tracks, items, direct edit time, effects and audiovisual delivery.
 - Scene, Media, semantic evidence and Feedback each preserve their own authoring and evaluation
   boundaries.
-- npm and the project lockfile own installed implementation versions.
+- Project-local `components/` (user-authored components and adopted official library packages) are the primary
+  runtime truth with zero `node_modules/`; npm and the project lockfile remain an optional escape hatch for
+  external third-party dependencies.
 
 ## Project components and framework development
 
-Hypit users are commonly component authors. Creating a component, Operator, Model or other owner-specific
-extension in a project's `packages/` directory is ordinary video production. Changing its loading,
+Hypit users are commonly component authors. Creating a component, Operator or other owner-specific
+extension in a project's `components/` directory is ordinary video production. Changing its loading,
 execution, versioning or current public contract is framework development.
 
 Study and reuse installed capabilities when they fit. Create a project component when the work introduces a
@@ -46,8 +48,9 @@ An npm package represents an independent release, public-contract, ownership, se
 platform-weight or deployment boundary. Responsibilities with one release owner and lifecycle remain source
 modules inside that release unit.
 
-Project loading follows explicit package selection and ordinary package-manager installation. A missing
-package produces a precise diagnostic containing the required package and referring owner object.
+Project loading follows explicit component/package selection from project `components/` (plus optional
+package-manager installation when external npm dependencies are used). A missing package produces a precise
+diagnostic containing the required package and referring owner object.
 
 ## Verification and documentation
 

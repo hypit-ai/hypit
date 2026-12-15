@@ -4,7 +4,7 @@ const baseFonts = ["system-ui", "sans-serif"] as const;
 const defaultMotionRate = { numerator: 30, denominator: 1 } as const;
 
 /**
- * Production-ready baseline caption styles shared by TSX/Agent authoring and the Studio catalog.
+ * Production-ready baseline caption styles for the @hypit/text-fine catalog.
  */
 export const captionStylePresets: Readonly<Record<CaptionStylePresetName, Readonly<Record<string, unknown>>>> = {
   /** Crisp white bold subtitles with clean dark stroke and subtle drop shadow. */

@@ -1,6 +1,6 @@
 import {
-  defineAdjust,
-  gaussianBlurDownsampleScale,
+  definePictureReconstruction,
+  defineProcess,
   msg,
   p,
 } from "@hypit/nle/sdk";
@@ -10,6 +10,7 @@ struct Params {
   u_shift: vec2<f32>,
   u_intensity: f32,
 };
+
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   let center = textureSampleLevel(u_signal, samp, in.uv, 0.0);
   if (u.u_intensity <= 0.001) { return center; }
@@ -21,36 +22,33 @@ struct Params {
 }`;
 
 const pixelateFragment = `
-struct Params { u_cellSize: f32, };
+struct Params {
+  u_cellSize: f32,
+};
+
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   if (u.u_cellSize <= 1.0) { return textureSampleLevel(u_signal, samp, in.uv, 0.0); }
   let cells = max(vec2<f32>(1.0), b.u_region.zw / u.u_cellSize);
-  let snapped = (floor(in.uv * cells) + 0.5) / cells;
+  let snapped = (floor(in.uv * cells) + vec2<f32>(0.5)) / cells;
   return textureSampleLevel(u_signal, samp, clamp(snapped, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
 }`;
 
-/** Pure adjust effect (no onItem / never Present): 2-pass Gaussian blur across lower tracks. */
-export const blurEffect = defineAdjust({
+/** Kernel separable Gaussian blur supporting both items and adjust layers. */
+export const blurEffect = defineProcess({
   id: "blur",
   title: msg("effect.blur.title", "Gaussian Blur"),
-  role: "effect",
-  onItem: false,
+  scopes: ["item", "adjust"],
   processTiming: false,
   duration: 3,
   props: {
     radius: p.number({ label: msg("effect.blur.radius", "Blur radius"), default: 16, min: 0, max: 120, step: 0.5, unit: "px", slider: true, animatable: true }),
   },
   render: ({ props, animated }) => {
-    const maxRadius = animated.numberBounds("radius", props.radius).max;
-    const blurScale = gaussianBlurDownsampleScale(maxRadius);
     const isAnimated = animated.has("radius");
     return {
       ...(isAnimated ? { controls: ["time"] } : {}),
-      gaussianBlur: {
+      blur: {
         radius: props.radius,
-        channel: "rgba",
-        edgeMode: "clamp",
-        ...(blurScale < 1 ? { scale: blurScale } : {}),
         ...(isAnimated ? {
           radiusParam: "radius",
           animatedParams: animated.compilePictureParams(["radius"]),
@@ -60,12 +58,11 @@ export const blurEffect = defineAdjust({
   },
 });
 
-/** Pure adjust effect (no onItem / never Present): RGB chromatic aberration split. */
-export const chromaticEffect = defineAdjust({
+/** RGB chromatic aberration split supporting both items and adjust layers. */
+export const chromaticEffect = defineProcess({
   id: "chromatic",
   title: msg("effect.chromatic.title", "Chromatic Aberration"),
-  role: "effect",
-  onItem: false,
+  scopes: ["item", "adjust"],
   processTiming: false,
   duration: 3,
   props: {
@@ -100,12 +97,11 @@ export const chromaticEffect = defineAdjust({
   },
 });
 
-/** Pure adjust effect (no onItem / never Present): mosaic / pixelation. */
-export const pixelateEffect = defineAdjust({
+/** Mosaic / pixelation supporting both items and adjust layers. */
+export const pixelateEffect = defineProcess({
   id: "pixelate",
   title: msg("effect.pixelate.title", "Pixelate"),
-  role: "effect",
-  onItem: false,
+  scopes: ["item", "adjust"],
   processTiming: false,
   duration: 3,
   props: {
@@ -127,4 +123,62 @@ export const pixelateEffect = defineAdjust({
   },
 });
 
-export const effectEntries = [blurEffect, chromaticEffect, pixelateEffect] as const;
+/** Temporal echo / motion trail effect supporting both items and adjust layers. */
+export const echoEffect = defineProcess({
+  id: "echo",
+  title: msg("effect.echo.title", "Echo Trail"),
+  scopes: ["item", "adjust"],
+  processTiming: false,
+  duration: 3,
+  props: {
+    samples: p.number({ label: msg("effect.echo.samples", "Echo samples"), default: 5, min: 2, max: 32, step: 1, slider: true }),
+    spanFrames: p.number({ label: msg("effect.echo.spanFrames", "Trail span"), default: 6, min: 0.25, max: 30, step: 0.25, unit: "f", slider: true }),
+    decay: p.number({ label: msg("effect.echo.decay", "Decay"), default: 0.75, min: 0.05, max: 1, step: 0.05, slider: true }),
+    anchor: p.select({
+      label: msg("effect.echo.anchor", "Anchor"),
+      default: "trailing",
+      options: [
+        { value: "trailing", label: msg("effect.echo.anchor.trailing", "Trailing") },
+        { value: "centered", label: msg("effect.echo.anchor.centered", "Centered") },
+        { value: "leading", label: msg("effect.echo.anchor.leading", "Leading") },
+      ],
+    }),
+    mode: p.select({
+      label: msg("effect.echo.mode", "Combine"),
+      default: "average",
+      options: [
+        { value: "average", label: msg("effect.echo.mode.average", "Average") },
+        { value: "max", label: msg("effect.echo.mode.max", "Lighten Max") },
+      ],
+    }),
+  },
+  render: ({ props }) => ({
+    temporal: {
+      semantics: "echo",
+      samples: Math.max(2, Math.min(32, Math.round(props.samples))),
+      shutter: Math.max(0.1, props.spanFrames),
+      anchor: props.anchor,
+      decay: Math.max(0.01, Math.min(1, props.decay)),
+      mode: props.mode,
+    },
+  }),
+});
+
+export const nearestReconstruction = definePictureReconstruction({
+  id: "nearest",
+  kind: "nearest",
+});
+
+export const frameBlendReconstruction = definePictureReconstruction({
+  id: "frame-blend",
+  kind: "frame-blend",
+});
+
+export const effectEntries = [
+  blurEffect,
+  chromaticEffect,
+  pixelateEffect,
+  echoEffect,
+  nearestReconstruction,
+  frameBlendReconstruction,
+] as const;

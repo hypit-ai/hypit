@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { filmstripSamplesPerBlock, isPicturePreviewRate, isWaveformPreviewResolution, mediaPictureExtent, mediaPreviewSampleRate, waveformPeaksPerBlock,
+import { filmstripSamplesPerBlock, isPicturePreviewRate, isWaveformPreviewResolution, mediaPictureExtent, mediaPreviewSampleRate, resolveMediaAudioStream, waveformPeaksPerBlock,
   type MediaSourcePreviewBlock, type MediaSourcePreviewRequest, type PicturePreviewRate, type ResolvedMedia } from "@hypit/media";
 import type { MediaPosterView, MediaResourcePosterRequest } from "@hypit/media/asset/service";
 import { addExactTemporalValues, compareExactTemporalValues, evaluateTemporalMap, exactTemporalRational, scaleExactTemporalValue,
@@ -69,7 +69,12 @@ async function fileVersion(path: string): Promise<string> {
   return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":");
 }
 
-/** One project-scoped cache of fixed Media-clock samples. Disk eviction is owned globally by LocalDiskCacheQuotaManager. */
+export type LocalMediaSourcePreviewsOptions = {
+  /** Notifies the host-level disk cache quota manager after committing a new preview entry. */
+  readonly onWrite?: () => void;
+};
+
+/** One per-project cache of fixed Media-clock samples and content-addressed posters. */
 export class LocalMediaSourcePreviews {
   readonly #pending = new Map<string, Promise<CachedBlock>>();
   readonly #pendingPosters = new Map<string, Promise<MediaPosterView>>();
@@ -80,9 +85,9 @@ export class LocalMediaSourcePreviews {
   constructor(
     readonly directory: string,
     readonly tools: LocalMediaToolchainOptions = {},
-    options?: { readonly onWrite?: () => void },
+    options: LocalMediaSourcePreviewsOptions = {},
   ) {
-    this.#onWrite = options?.onWrite;
+    this.#onWrite = options.onWrite;
   }
 
   async read(media: ResolvedMedia, request: MediaSourcePreviewRequest, signal: AbortSignal): Promise<readonly CachedBlock[]> {
@@ -135,9 +140,12 @@ export class LocalMediaSourcePreviews {
 
   async #waveform(media: ResolvedMedia, version: string, request: Extract<MediaSourcePreviewRequest, { preset: "waveform" }>,
     signal: AbortSignal): Promise<readonly CachedBlock[]> {
-    const { audio, domain } = media.interpretation;
+    const audio = request.audioStream === undefined
+      ? media.interpretation.audio
+      : resolveMediaAudioStream(media.interpretation, request.audioStream);
+    const { domain } = media.interpretation;
     if (audio === undefined || domain === undefined) throw new Error("Waveform preview requires a timed Audio member.");
-    const { samplesPerPeak, blocks } = request;
+    const { samplesPerPeak, blocks, audioStream } = request;
     if (!isWaveformPreviewResolution(samplesPerPeak) || blocks.length < 1 || blocks.length > 64
       || blocks.some(block => !Number.isSafeInteger(block) || block < 0)) {
       throw new Error("Waveform preview requires a Media PCM resolution and one to 64 block indices.");
@@ -161,7 +169,7 @@ export class LocalMediaSourcePreviews {
       let end = i + 1;
       while (end < indices.length && indices[end] === indices[end - 1]! + 1 && hits[end] === undefined
         && !this.#pending.has(keys[end]!)) end += 1;
-      const batch = this.#loadWaveforms(media, version, sampleCount, samplesPerPeak, indices.slice(i, end), keys.slice(i, end));
+      const batch = this.#loadWaveforms(media, version, sampleCount, samplesPerPeak, indices.slice(i, end), keys.slice(i, end), audioStream);
       for (let index = i; index < end; index += 1) {
         const offset = index - i;
         results.push(this.#track(keys[index]!, batch.then(blocks => blocks[offset]!)));
@@ -172,7 +180,7 @@ export class LocalMediaSourcePreviews {
   }
 
   async #loadWaveforms(media: ResolvedMedia, version: string, totalSamples: number, samplesPerPeak: number,
-    indices: readonly number[], keys: readonly string[]): Promise<readonly CachedBlock[]> {
+    indices: readonly number[], keys: readonly string[], audioStream?: number): Promise<readonly CachedBlock[]> {
     const signal = this.#lifetime.signal;
     signal.throwIfAborted();
     const blockSamples = samplesPerPeak * waveformPeaksPerBlock;
@@ -184,7 +192,10 @@ export class LocalMediaSourcePreviews {
       end: last >= totalSamples / blockSamples ? media.interpretation.domain!.duration : pcmTime(last * blockSamples),
     });
     const range = rangeAt(indices[0]!, indices.at(-1)! + 1);
-    const envelope = await readLocalWaveformPeaks({ media, range, samplesPerPeak, signal, tools: this.tools });
+    const envelope = await readLocalWaveformPeaks({
+      media, range, samplesPerPeak, signal, tools: this.tools,
+      ...(audioStream === undefined ? {} : { audioStream }),
+    });
     if (await fileVersion(media.resource.address) !== version) throw new Error("The source changed while generating previews.");
     const results = await Promise.all(indices.map(async (index, offset) => {
       const firstPeak = offset * waveformPeaksPerBlock;

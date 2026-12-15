@@ -4,6 +4,26 @@ export type ApplicationHardwareProfile = {
   readonly hardwareEncoder: boolean;
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
+  readonly host?: {
+    readonly platform: string;
+    readonly arch: string;
+    readonly availableCores: number;
+    readonly totalMemoryBytes: number;
+    readonly videoEncoder: string;
+    readonly hardwareEncoder: boolean;
+  };
+  readonly client?: {
+    readonly clientId: string;
+    readonly locality: "loopback" | "remote";
+    readonly platform?: string;
+    readonly arch?: string;
+    readonly gpuVendor?: string;
+    readonly gpuRenderer?: string;
+    readonly hardwareGpu?: boolean;
+    readonly hardwareConcurrency?: number;
+    readonly deviceMemoryGiB?: number;
+    readonly supportedVideoEncoders?: readonly string[];
+  };
 };
 
 /**
@@ -13,13 +33,5 @@ export type ApplicationHardwareProfile = {
 export interface ApplicationMediaRuntime {
   hardwareProfile(): Promise<ApplicationHardwareProfile>;
   clearProjectCache(projectId: string): Promise<void>;
-  setForegroundBusy?(
-    leaseId: string,
-    busy: boolean,
-    cooldownMs?: number,
-    options?: { readonly releaseAuxiliary?: boolean },
-  ): void;
-  releaseForegroundLease?(leaseId: string): void;
-  setIdlePrerenderEnabled?(enabled: boolean): void;
   close(): Promise<void>;
 }

@@ -1,6 +1,5 @@
 import { evaluateAudioAutomationTrack, type AudioAutomationTrack } from "@hypit/picture-program/audio";
 import { programmeAudioFrames } from "@hypit/nle/session/shared";
-import { resolveStudioUrl } from "./api.js";
 import { nleT } from "./i18n.js";
 
 /** Realtime keeps the media clock with audio; render-locked presents every frame in order (muted). */
@@ -337,7 +336,7 @@ export async function prewarmProgrammeAudio(input: {
 }): Promise<void> {
   const { frame, end, fps, getAudioContext, signal } = input;
   if (!(fps > 0) || frame < 0 || frame >= end) return;
-  const documentUrl = new URL(resolveStudioUrl(input.document), location.href);
+  const documentUrl = new URL(input.document, location.href);
   const plan = await fetchAudioPlan(documentUrl, signal);
   if (signal?.aborted || plan.kind === "silent") return;
   const context = getAudioContext();
@@ -374,7 +373,7 @@ export async function prewarmProgrammeAudio(input: {
 function playRealtime(input: ProgrammePlaybackInput): () => void {
   const { audio, start, end, fps } = input;
   const interval = programmeAudioFrames(fps);
-  const documentUrl = new URL(resolveStudioUrl(input.document), location.href);
+  const documentUrl = new URL(input.document, location.href);
   const controller = new AbortController();
   const sources = new Set<AudioBufferSourceNode>();
   const nodes = new Set<AudioNode>();

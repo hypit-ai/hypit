@@ -1,12 +1,81 @@
 import { request as httpRequest } from "node:http";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import { setTimeout as delay } from "node:timers/promises";
 import {
   InvocationIdentityConflict, InvocationRejected, type ExecutionCapabilityProjection, type ExecutionClient, type ExecutionEnvironment,
   type ExecutionFinding, type InvocationAddress, type InvocationObservation,
 } from "../index.js";
 import { encodeInvocation, invocationContentType } from "./transport.js";
+
+async function* readSseEvents(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): AsyncGenerator<{ readonly event: string; readonly data: string }> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let streamDone = false;
+  const onAbort = () => { void reader.cancel(signal.reason).catch(() => undefined); };
+  signal.addEventListener("abort", onAbort, { once: true });
+  let buffer = "";
+  let eventName = "message";
+  let dataLines: string[] = [];
+
+  const flushBlock = (): { readonly event: string; readonly data: string } | undefined => {
+    if (dataLines.length === 0) {
+      eventName = "message";
+      return undefined;
+    }
+    const result = { event: eventName, data: dataLines.join("\n") };
+    eventName = "message";
+    dataLines = [];
+    return result;
+  };
+
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const { value, done } = await reader.read();
+      if (done) {
+        streamDone = true;
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      let newlineIndex: number;
+      while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
+        let line = buffer.slice(0, newlineIndex);
+        buffer = buffer.slice(newlineIndex + 1);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        if (line === "") {
+          const dispatched = flushBlock();
+          if (dispatched !== undefined) yield dispatched;
+          continue;
+        }
+        if (line.startsWith(":")) continue;
+        const colon = line.indexOf(":");
+        const field = colon === -1 ? line : line.slice(0, colon);
+        let fieldValue = colon === -1 ? "" : line.slice(colon + 1);
+        if (fieldValue.startsWith(" ")) fieldValue = fieldValue.slice(1);
+        if (field === "event") eventName = fieldValue;
+        else if (field === "data") dataLines.push(fieldValue);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.length > 0) {
+      const line = buffer.endsWith("\r") ? buffer.slice(0, -1) : buffer;
+      if (line.startsWith("data:")) {
+        let fieldValue = line.slice(5);
+        if (fieldValue.startsWith(" ")) fieldValue = fieldValue.slice(1);
+        dataLines.push(fieldValue);
+      }
+    }
+    const trailing = flushBlock();
+    if (trailing !== undefined) yield trailing;
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    if (!streamDone) await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
 
 type Destination = { readonly origin: string; readonly token: string; readonly socket?: string };
 export type NodeExecutionHostDestination = Destination | (() => Promise<Destination>);
@@ -65,10 +134,16 @@ function sendOverSocket(
     }
   });
 }
-type RequestOptions = { readonly method?: string; readonly body?: unknown; readonly signal?: AbortSignal };
+type RequestOptions = {
+  readonly method?: string;
+  readonly body?: unknown;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+};
 type EnvironmentDescription = {
   readonly projection: ExecutionEnvironment["projection"];
   readonly capabilities: readonly ExecutionCapabilityProjection[];
+  readonly defaults?: Readonly<Partial<Record<string, string>>>;
 };
 
 export class ExecutionHostError extends Error {
@@ -92,7 +167,7 @@ export class NodeExecutionHostClient {
     const endpoint = typeof this.#endpoint === "function" ? localDestination(await this.#endpoint()) : this.#endpoint;
     const url = new URL(path, endpoint.origin);
     if (url.origin !== endpoint.origin) throw new Error("Execution request left the Host origin.");
-    const headers: Record<string, string> = { authorization: `Bearer ${endpoint.token}` };
+    const headers: Record<string, string> = { ...options.headers, authorization: `Bearer ${endpoint.token}` };
     const method = options.method ?? "GET";
     let response: Response;
     if (endpoint.socket !== undefined) {
@@ -170,6 +245,7 @@ export class NodeExecutionHostClient {
         const client: ExecutionClient = {
           environment: id,
           capabilities: async options => (await this.request<EnvironmentDescription>(base, { signal: scoped(options?.signal) })).capabilities,
+          defaults: async options => (await this.request<EnvironmentDescription>(base, { signal: scoped(options?.signal) })).defaults ?? {},
           quote: (request, options) => this.request(base + "/quote",
             { method: "POST", body: { request, inputs: options?.inputs }, signal: scoped(options?.signal) }),
           start: async (request, options) => {
@@ -186,14 +262,38 @@ export class NodeExecutionHostClient {
             }
           },
           get: address => read(path(address)),
-          wait: async (address, options) => {
+          observe: (address, options) => {
             const signal = scoped(options?.signal);
-            while (true) {
-              const observation = await read<InvocationObservation>(path(address), signal);
-              if (observation === undefined) throw new Error(`Unknown Invocation ${address.invocation}.`);
-              if (["complete", "failed", "cancelled"].includes(observation.phase)) return observation;
-              await delay(500, undefined, { signal });
-            }
+            const url = path(address) + "/events";
+            const send = this.#send.bind(this);
+            return (async function* () {
+              const response = await send(url, { headers: { accept: "text/event-stream" }, signal });
+              if (response.body === null) throw new Error("Execution Host returned an empty event stream.");
+              let terminalSeen = false;
+              for await (const event of readSseEvents(response.body, signal)) {
+                if (event.event === "fault") {
+                  const payload = JSON.parse(event.data) as { message?: string };
+                  throw new Error(payload.message ?? `Execution observation fault for ${address.invocation}.`);
+                }
+                if (event.event !== "observation") continue;
+                const observation = JSON.parse(event.data) as InvocationObservation;
+                yield observation;
+                if (["complete", "failed", "cancelled"].includes(observation.phase)) {
+                  terminalSeen = true;
+                  return;
+                }
+              }
+              signal.throwIfAborted();
+              if (!terminalSeen) {
+                throw new Error(`Execution event stream for ${address.invocation} closed before reaching a terminal phase.`);
+              }
+            })();
+          },
+          wait: async (address, options) => {
+            let final: InvocationObservation | undefined;
+            for await (const observation of client.observe(address, options)) final = observation;
+            if (final === undefined) throw new Error(`Execution event stream for ${address.invocation} returned no observations.`);
+            return final;
           },
           cancel: address => this.request(path(address) + "/cancel", { method: "POST", signal: lifetime }),
           publication: address => read(path(address) + "/publication"),

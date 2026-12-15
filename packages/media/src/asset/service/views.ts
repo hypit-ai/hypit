@@ -1,4 +1,39 @@
-import type { MediaSourcePreviewBlock, MediaSourcePreviewRequest, MediaStoryboardAtlas, MediaViewRequest, ResolvedMedia } from "../../index.js";
+import type {
+  MediaSourcePreviewBlock,
+  MediaSourcePreviewRequest,
+  PicturePreviewRate,
+  PreviewWireBlock,
+  ResolvedMedia,
+} from "../../index.js";
+
+export type ProjectMediaSourcePreviewQuery =
+  | {
+      readonly preset: "filmstrip";
+      readonly media: string;
+      readonly version?: string;
+      readonly samplesPerSecond: PicturePreviewRate;
+      readonly block: number;
+    }
+  | {
+      readonly preset: "waveform";
+      readonly media: string;
+      readonly version?: string;
+      readonly samplesPerPeak: number;
+      readonly block: number;
+      readonly audioStream?: number;
+    };
+
+export type ProjectMediaSourcePreviewResult = {
+  readonly blocks: readonly PreviewWireBlock[];
+  readonly immutable: boolean;
+};
+
+export class ProjectMediaPreviewVersionMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProjectMediaPreviewVersionMismatchError";
+  }
+}
 
 export type MediaPosterView = {
   readonly bytes: Uint8Array;
@@ -23,11 +58,6 @@ export type MediaResourcePosterRequest = {
 };
 
 export type ProjectMediaViewExecutor = {
-  render?(media: ResolvedMedia, request: MediaViewRequest, signal: AbortSignal): Promise<{
-    readonly bytes: Uint8Array;
-    readonly mediaType: "image/png" | "image/jpeg" | "audio/wav";
-    readonly atlas?: MediaStoryboardAtlas;
-  }>;
   sourcePreview(media: ResolvedMedia, request: MediaSourcePreviewRequest, signal: AbortSignal): Promise<
     readonly (MediaSourcePreviewBlock & { readonly bytes?: Uint8Array })[]>;
   poster?(media: ResolvedMedia, signal: AbortSignal): Promise<MediaPosterView>;
@@ -36,10 +66,7 @@ export type ProjectMediaViewExecutor = {
 };
 
 export type ProjectMediaViews = {
-  readSourcePreview(
-    request: MediaSourcePreviewRequest & { readonly media: string },
-    signal: AbortSignal,
-  ): Promise<readonly (MediaSourcePreviewBlock & { readonly bytes?: Uint8Array })[]>;
+  sourcePreview(query: ProjectMediaSourcePreviewQuery, signal: AbortSignal): Promise<ProjectMediaSourcePreviewResult>;
   readPoster?(media: string, signal: AbortSignal): Promise<MediaPosterView>;
   readResourcePoster?(request: MediaResourcePosterRequest, signal: AbortSignal): Promise<MediaPosterView>;
   close(): Promise<void>;

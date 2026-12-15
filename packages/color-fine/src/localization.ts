@@ -5,6 +5,7 @@ export const colorFineLocalization: HypitPackageLocalization = {
   messages: {
     "zh-CN": {
       "grade.title": "调色",
+      "grade.preset": "预设",
       "area.light": "明暗",
       "area.color": "色彩",
       "area.detail": "细节与质感",
@@ -53,6 +54,7 @@ export const colorFineLocalization: HypitPackageLocalization = {
     },
     "zh-TW": {
       "grade.title": "調色",
+      "grade.preset": "預設",
       "area.light": "明暗",
       "area.color": "色彩",
       "area.detail": "細節與質感",
@@ -101,6 +103,7 @@ export const colorFineLocalization: HypitPackageLocalization = {
     },
     en: {
       "grade.title": "Color Grading",
+      "grade.preset": "Preset",
       "area.light": "Light",
       "area.color": "Color",
       "area.detail": "Detail & texture",
@@ -149,6 +152,7 @@ export const colorFineLocalization: HypitPackageLocalization = {
     },
     ja: {
       "grade.title": "カラーグレーディング",
+      "grade.preset": "プリセット",
       "area.light": "ライト",
       "area.color": "カラー",
       "area.detail": "ディテールと質感",
@@ -197,6 +201,7 @@ export const colorFineLocalization: HypitPackageLocalization = {
     },
     ko: {
       "grade.title": "색보정",
+      "grade.preset": "프리셋",
       "area.light": "명암",
       "area.color": "색상",
       "area.detail": "디테일 및 질감",
@@ -245,6 +250,7 @@ export const colorFineLocalization: HypitPackageLocalization = {
     },
     es: {
       "grade.title": "Etalonaje",
+      "grade.preset": "Preajuste",
       "area.light": "Luz",
       "area.color": "Color",
       "area.detail": "Detalle y textura",
@@ -293,6 +299,7 @@ export const colorFineLocalization: HypitPackageLocalization = {
     },
     fr: {
       "grade.title": "Étalonnage",
+      "grade.preset": "Préréglage",
       "area.light": "Lumière",
       "area.color": "Couleur",
       "area.detail": "Détails et texture",
@@ -341,6 +348,7 @@ export const colorFineLocalization: HypitPackageLocalization = {
     },
     de: {
       "grade.title": "Farbkorrektur",
+      "grade.preset": "Voreinstellung",
       "area.light": "Licht",
       "area.color": "Farbe",
       "area.detail": "Details & Textur",
@@ -389,6 +397,7 @@ export const colorFineLocalization: HypitPackageLocalization = {
     },
     pt: {
       "grade.title": "Color Grading",
+      "grade.preset": "Predefinição",
       "area.light": "Luz",
       "area.color": "Cor",
       "area.detail": "Detalhe e textura",

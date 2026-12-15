@@ -1,20 +1,24 @@
 import {
   applyNleTransaction,
+  flattenNleAllTracks,
   indexNleComposition,
   nleCompositionDuration,
   nleCompositionSourceMap,
   nleItemEnd,
   nleLinearTimeMapping,
   nleTransitionWindow,
-  sliceNleActiveRange,
+  projectCompositionParents,
   sliceNleCompositionTime,
   sliceNleProcessTime,
+  sliceNleProcessWindow,
   sliceNleTimeMapping,
   type NleCommand,
   type NleComposition,
   type NleItem,
+  type NlePictureSignalTrack,
   type NleProject,
   type NleSourceTimeBounds,
+  type NleTimelineItemBase,
   type NleTrack,
 } from "../index.js";
 import {
@@ -24,14 +28,16 @@ import {
   exactTemporalValue,
   exactTemporalZero,
   exactTemporalRational,
+  isAffineTemporalMapPiece,
+  scaleExactTemporalValue,
   sealLocalTemporalDomain,
   subtractExactTemporalValues,
   type ExactTemporalValue,
   type Rational,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
-import { studioFrameTime, studioPointerTimeBase } from "./timeline-time.js";
-import type { NleStudioTimeRange } from "./protocol.js";
+import { studioFramePosition, studioFrameTime, studioPointerTimeBase } from "./timeline-time.js";
+import type { NleStudioCrossfadeAudioRoom, NleStudioTimeRange } from "./protocol.js";
 
 type TrimEdge = "start" | "end";
 const compare = compareExactTemporalValues;
@@ -68,7 +74,7 @@ function transitionOwnsEdge(
 }
 
 /** First occupied time outward from each edge, using exact half-open Item windows. */
-export function trimTrackNeighborLimits(track: NleTrack) {
+export function trimTrackNeighborLimits(track: { readonly items: readonly NleTimelineItemBase[] }) {
   const windows = track.items.map(item => ({
     id: item.id, start: item.start, end: nleItemEnd(item), limits: {} as Partial<Record<TrimEdge, ExactTemporalValue>>,
   }));
@@ -96,10 +102,13 @@ export function trimTrackNeighborLimits(track: NleTrack) {
   return new Map(windows.map(({ id, limits }) => [id, limits]));
 }
 
-export function assertOrdinaryTrim(composition: NleComposition, track: NleTrack, item: NleItem, edge: TrimEdge,
+export function assertOrdinaryTrim(composition: NleComposition, track: NleTrack | NlePictureSignalTrack, item: NleItem, edge: TrimEdge,
   at: ExactTemporalValue, neighbor: ExactTemporalValue | undefined): void {
   if (transitionOwnsEdge(composition, item, edge)) {
-    throw new Error(`NLE Item ${item.id} ${edge} edge is controlled by its Transition.`);
+    const label = composition.audio.crossfades.some(value => (edge === "start" ? value.incoming : value.outgoing) === item.id)
+      ? "Audio Crossfade"
+      : "Transition";
+    throw new Error(`NLE Item ${item.id} ${edge} edge is controlled by its ${label}.`);
   }
   if (neighbor !== undefined && (edge === "start" ? compare(at, neighbor) < 0 : compare(at, neighbor) > 0)) {
     throw new Error(`NLE Item ${item.id} ${edge} edge reaches another Item on Track ${track.id}.`);
@@ -114,7 +123,28 @@ export function prepareOrdinaryTrims(
   const index = indexNleComposition(composition);
   const neighborsByTrack = new Map<string, ReturnType<typeof trimTrackNeighborLimits>>();
   return trims.flatMap(({ id, edge, at }) => {
-    const { item, track } = index.item(id)!;
+    const standard = index.item(id);
+    if (standard === undefined) {
+      const control = index.cameraItem(id) ?? index.rigItem(id);
+      if (control === undefined) throw new Error(`Unknown NLE Item ${id} in Composition ${composition.id}.`);
+      const track = control.medium === "camera" ? control.camera : control.rig;
+      if (lockedTracks.has(track.id)) throw new Error(`NLE Studio Track ${track.name ?? track.id} is locked.`);
+      const neighbors = neighborsByTrack.get(track.id) ?? trimTrackNeighborLimits(track);
+      neighborsByTrack.set(track.id, neighbors);
+      const neighbor = neighbors.get(id)?.[edge];
+      if (neighbor !== undefined && (edge === "start" ? compare(at, neighbor) < 0 : compare(at, neighbor) > 0)) {
+        throw new Error(`NLE Item ${id} ${edge} edge reaches another Item on Track ${track.id}.`);
+      }
+      const zero = exactTemporalZero();
+      const end = nleItemEnd(control.item);
+      const nextStart = edge === "start" ? at : control.item.start;
+      const nextEnd = edge === "end" ? at : end;
+      if (compare(nextStart, zero) < 0 || compare(nextEnd, nextStart) <= 0) {
+        throw new Error(`NLE Item ${id} trim must keep a positive duration inside Programme time.`);
+      }
+      return [];
+    }
+    const { item, track } = standard;
     if (lockedTracks.has(track.id)) throw new Error(`NLE Studio Track ${track.name ?? track.id} is locked.`);
     const neighbors = neighborsByTrack.get(track.id) ?? trimTrackNeighborLimits(track);
     neighborsByTrack.set(track.id, neighbors);
@@ -137,12 +167,14 @@ export function planTrimEdge(
   }
   const expands = compare(range.start, zero) < 0 || compare(range.end, item.duration) > 0;
   if (item.kind === "adjust") {
-    if (item.controlTime !== undefined && "pieces" in item.controlTime) {
-      sliceNleTimeMapping(item.controlTime, item.duration, range);
+    for (const process of item.processes) {
+      const window = sliceNleProcessWindow(process.activeRange, item.duration, range);
+      if (window !== undefined) sliceNleProcessTime(process.controlTime, window.oldDuration, window.range);
     }
     return;
   }
-  if (item.kind === "present" && item.source === "media-frame") {
+  if (item.kind === "present" && item.source === "media" && item.sourceTime.pieces.length > 0
+      && item.sourceTime.pieces.every(p => isAffineTemporalMapPiece(p) && p.rate.numerator === 0 && p.wrap === undefined)) {
     sliceNleTimeMapping(item.sourceTime, item.duration, range);
     return;
   }
@@ -164,21 +196,8 @@ export function planTrimEdge(
   }
   const itemProcesses = "picture" in item ? (item.picture.processes ?? []) : (item.processes ?? []);
   for (const process of itemProcesses) {
-    let procOldDuration = item.duration;
-    let procRange = range;
-    if (process.activeRange !== undefined) {
-      const oldActive = process.activeRange;
-      const slicedRange = sliceNleActiveRange(oldActive, range);
-      if (slicedRange === undefined) continue;
-      const winStart = compare(oldActive.start, range.start) > 0 ? oldActive.start : range.start;
-      const winEnd = compare(oldActive.end, range.end) < 0 ? oldActive.end : range.end;
-      procOldDuration = subtractExactTemporalValues(oldActive.end, oldActive.start);
-      procRange = {
-        start: subtractExactTemporalValues(winStart, oldActive.start),
-        end: subtractExactTemporalValues(winEnd, oldActive.start),
-      };
-    }
-    sliceNleProcessTime(process.controlTime, procOldDuration, procRange);
+    const window = sliceNleProcessWindow(process.activeRange, item.duration, range);
+    if (window !== undefined) sliceNleProcessTime(process.controlTime, window.oldDuration, window.range);
   }
   if (constantTime !== undefined) return { kind: "item.retime", id: item.id, time: constantTime };
 }
@@ -215,7 +234,7 @@ function rationalToExact(rational: Rational, direction: "floor" | "ceil"): Exact
 function analyticalSourceLimit(
   item: NleItem, edge: TrimEdge, source: NleSourceTimeBounds | undefined,
 ): ExactTemporalValue | undefined {
-  if (item.kind === "adjust" || item.source === "media-frame") return undefined;
+  if (item.kind === "adjust") return undefined;
   const current = edge === "start" ? item.start : nleItemEnd(item);
   if (source === undefined) return current;
   if (source.kind === "constant" || source.duration === undefined) return undefined;
@@ -352,7 +371,7 @@ export function projectRollRange(
   let minimum = addExactTemporalValues(left.start, minimumDuration(left));
   let maximum = subtractExactTemporalValues(rightEnd, minimumDuration(right));
   const composition = context?.composition ?? project.compositions.find(comp =>
-    [...comp.picture.tracks, ...comp.audio.tracks].some(track => track.items.some(candidate => candidate.id === left.id)));
+    flattenNleAllTracks(comp).some(track => track.items.some(candidate => candidate.id === left.id)));
   const relations = context?.relations ?? (composition === undefined ? undefined : indexCutRelations(composition));
   const outgoingLeft = relations?.byOutgoing.get(left.id);
   const cutTransition = outgoingLeft !== undefined && outgoingLeft.incoming === right.id ? outgoingLeft : undefined;
@@ -401,6 +420,55 @@ export function projectRollRange(
   });
 }
 
+/** Project independent outgoing tail and incoming lead audio headroom (in edit frames), matching extendAudioSourceWindow. */
+export function projectCrossfadeAudioRoom(
+  left: NleItem,
+  right: NleItem,
+  leftSource: NleSourceTimeBounds | undefined,
+  rightSource: NleSourceTimeBounds | undefined,
+  rate: TemporalRate,
+): NleStudioCrossfadeAudioRoom {
+  const zero = exactTemporalZero();
+  let outgoingTailFrames = 0;
+  if (left.kind === "present" && left.source === "media" && leftSource?.kind === "timed" && leftSource.duration !== undefined) {
+    const last = left.sourceTime.pieces.at(-1);
+    if (last !== undefined && "rate" in last && last.rate.numerator > 0 && last.wrap === undefined) {
+      const lastSpan = subtractExactTemporalValues(last.target.end, last.target.start);
+      const sourceAtEnd = addExactTemporalValues(last.sourceAtStart, scaleExactTemporalValue(lastSpan, last.rate));
+      if (compare(leftSource.duration, sourceAtEnd) > 0) {
+        const maxTailSrc = subtractExactTemporalValues(leftSource.duration, sourceAtEnd);
+        const tailProgramme = scaleExactTemporalValue(maxTailSrc, { numerator: last.rate.denominator, denominator: last.rate.numerator });
+        outgoingTailFrames = studioFramePosition(tailProgramme, rate);
+      }
+    }
+  }
+  let incomingLeadFrames = 0;
+  if (right.kind === "present" && right.source === "media" && rightSource?.kind === "timed" && rightSource.duration !== undefined) {
+    const first = right.sourceTime.pieces[0];
+    if (first !== undefined && "rate" in first && first.rate.numerator > 0 && first.wrap === undefined) {
+      if (compare(first.sourceAtStart, zero) > 0) {
+        const leadProgramme = scaleExactTemporalValue(first.sourceAtStart, { numerator: first.rate.denominator, denominator: first.rate.numerator });
+        incomingLeadFrames = studioFramePosition(leadProgramme, rate);
+      }
+    }
+  }
+  return { outgoingTailFrames, incomingLeadFrames };
+}
+
+export function projectControlItemTrimRange(
+  item: NleTimelineItemBase,
+  edge: TrimEdge,
+  rate: TemporalRate,
+  neighbor: ExactTemporalValue | undefined,
+): NleStudioTimeRange | undefined {
+  const end = nleItemEnd(item);
+  const minDur = compare(item.duration, minimumPointerDuration) < 0 ? item.duration : minimumPointerDuration;
+  const minimum = edge === "start" ? neighbor ?? exactTemporalZero() : addExactTemporalValues(item.start, minDur);
+  const maximum = edge === "end" ? neighbor ?? studioFrameTime(Number.MAX_SAFE_INTEGER, rate) : subtractExactTemporalValues(end, minDur);
+  if (compare(minimum, maximum) > 0) return undefined;
+  return { minimum, maximum };
+}
+
 /** Project the connected legal range around the current edge independently of the editing grid. */
 export function projectTrimRange(
   project: NleProject, composition: NleComposition, item: NleItem, edge: TrimEdge, rate: TemporalRate,
@@ -428,8 +496,7 @@ export function projectTrimRange(
   }
   const isNested = compositionMeta !== undefined
     ? compositionMeta.isNested
-    : project.compositions.some(value => [...value.picture.tracks, ...value.audio.tracks].some(track => track.items.some(candidate =>
-      candidate.kind === "present" && candidate.source === "composition" && candidate.composition === composition.id)));
+    : projectCompositionParents(project).has(composition.id);
   const nestedTail = edge === "end" && isNested
     && compare(end, compositionMeta?.duration ?? nleCompositionDuration(project, composition)) === 0;
   const accepts = (at: ExactTemporalValue): boolean => {

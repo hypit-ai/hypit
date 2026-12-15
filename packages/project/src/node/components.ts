@@ -26,24 +26,17 @@ import {
   discoverDefaultHypitModuleBridge,
   loadNodeProjectNpmPackages,
 } from "./packages.js";
+import {
+  resolveInsideDirectory,
+  resolveLibraryPackageEntry,
+  safeLibraryPackageDirName,
+} from "./library-package.js";
+
+export { resolveLibraryPackageEntry, safeLibraryPackageDirName };
 
 const codeExtensions = [".tsx", ".ts", ".mjs", ".js"] as const;
 const entryBasenames = ["index.tsx", "index.ts", "index.mjs", "index.js"] as const;
 const browserEntryBasenames = ["scene.tsx", "scene.ts", "scene.mjs", "scene.js", "client.tsx", "client.ts", "client.mjs", "client.js"] as const;
-const libraryEntryCandidates = [
-  "src/hypit.tsx",
-  "src/hypit.ts",
-  "hypit.tsx",
-  "hypit.ts",
-  "dist/hypit.js",
-  "dist/hypit.mjs",
-  "hypit.js",
-  "hypit.mjs",
-  "index.tsx",
-  "index.ts",
-  "index.mjs",
-  "index.js",
-] as const;
 const libraryBrowserEntryCandidates = [
   "src/scene.tsx",
   "src/scene.ts",
@@ -82,15 +75,11 @@ function extractHypitModule(packageName: string, imported: Readonly<Record<strin
     }
   }
   throw new Error(
-    `Component ${packageName} must default-export defineComponent()/defineProcess()/defineAdjust()/defineTransition()/definePack() or export hypitPackage.`,
+    `Component ${packageName} must default-export defineComponent()/defineProcess()/defineTransition()/definePack() or export hypitPackage.`,
   );
 }
 
 const libraryProvenanceFile = ".hypit-library.json";
-
-export function safeLibraryPackageDirName(packageName: string): string {
-  return packageName.replaceAll("/", "__").replaceAll(/[^A-Za-z0-9._@-]/gu, "_");
-}
 
 function shouldCopyLibraryPackagePath(sourceRoot: string, sourcePath: string): boolean {
   if (sourcePath === sourceRoot) return true;
@@ -155,56 +144,6 @@ async function computeSourceSignature(targetPath: string, isSingleFile: boolean,
   return parts.join("\n");
 }
 
-function resolveInsideDirectory(dirReal: string, relPath: string): string | undefined {
-  const candidate = resolve(dirReal, relPath);
-  if (!existsSync(candidate)) return undefined;
-  const real = realpathSync(candidate);
-  const rel = relative(dirReal, real);
-  if (rel === "" || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) return undefined;
-  return real;
-}
-
-export function resolveLibraryPackageEntry(dirPath: string, pkgJson?: Readonly<Record<string, unknown>>): string | undefined {
-  if (!existsSync(dirPath)) return undefined;
-  const dirReal = realpathSync(dirPath);
-  let parsedPkg = pkgJson;
-  if (parsedPkg === undefined) {
-    const pkgJsonPath = join(dirReal, "package.json");
-    if (existsSync(pkgJsonPath)) {
-      try {
-        const raw = JSON.parse(statSync(pkgJsonPath).isFile() ? readFileSync(pkgJsonPath, "utf8") : "{}") as unknown;
-        if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
-          parsedPkg = raw as Readonly<Record<string, unknown>>;
-        }
-      } catch {
-        // Fall through to conventional filenames.
-      }
-    }
-  }
-  const exportsField = parsedPkg?.exports;
-  if (exportsField !== null && typeof exportsField === "object" && !Array.isArray(exportsField)) {
-    const hypitExport = (exportsField as Readonly<Record<string, unknown>>)["./hypit"];
-    if (typeof hypitExport === "string") {
-      const found = resolveInsideDirectory(dirReal, hypitExport);
-      if (found !== undefined) return found;
-    } else if (hypitExport !== null && typeof hypitExport === "object" && !Array.isArray(hypitExport)) {
-      const record = hypitExport as Readonly<Record<string, unknown>>;
-      for (const key of ["hypit-source", "default", "import"]) {
-        const value = record[key];
-        if (typeof value === "string") {
-          const found = resolveInsideDirectory(dirReal, value);
-          if (found !== undefined) return found;
-        }
-      }
-    }
-  }
-  for (const rel of libraryEntryCandidates) {
-    const found = resolveInsideDirectory(dirReal, rel);
-    if (found !== undefined) return found;
-  }
-  return undefined;
-}
-
 type CachedCompiledComponent = {
   readonly signature: string;
   readonly module: HypitPackageModule;
@@ -220,6 +159,7 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
   #diagnostics: readonly ProjectComponentDiagnostic[] = [];
   #localRecords: readonly ProjectLocalComponentRecord[] = [];
   #packageDirectories = new Map<string, string>();
+  #clientBundles = new Map<string, string>();
   readonly #compileCache: Map<string, CachedCompiledComponent>;
   readonly #adoptions = new Map<string, Promise<AdoptLibraryPackageResult>>();
   readonly #listeners = new Set<ProjectComponentListener>();
@@ -238,6 +178,7 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
     initialDiagnostics: readonly ProjectComponentDiagnostic[];
     initialLocalRecords: readonly ProjectLocalComponentRecord[];
     initialPackageDirectories: Map<string, string>;
+    initialClientBundles: Map<string, string>;
     initialCompileCache: Map<string, CachedCompiledComponent>;
     watchEnabled: boolean;
   }) {
@@ -248,6 +189,7 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
     this.#diagnostics = options.initialDiagnostics;
     this.#localRecords = options.initialLocalRecords;
     this.#packageDirectories = options.initialPackageDirectories;
+    this.#clientBundles = options.initialClientBundles;
     this.#compileCache = options.initialCompileCache;
     if (options.watchEnabled) this.#startWatchers();
   }
@@ -270,6 +212,10 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
 
   packageDirectory(packageName: string): string | undefined {
     return this.#packageDirectories.get(packageName);
+  }
+
+  clientBundle(packageName: string): string | undefined {
+    return this.#clientBundles.get(packageName);
   }
 
   subscribe(listener: ProjectComponentListener): () => void {
@@ -414,6 +360,7 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
           this.#diagnostics = scanned.diagnostics;
           this.#localRecords = scanned.localRecords;
           this.#packageDirectories = scanned.packageDirectories;
+          this.#clientBundles = scanned.clientBundles;
           if (this.#componentsWatcher === undefined && existsSync(join(this.#root, "components"))) {
             this.#watchComponentsDirectory();
           }
@@ -538,7 +485,7 @@ async function compileCodeComponent(options: {
       format: "esm",
       target: "es2022",
       logLevel: "silent",
-      plugins: [createHypitModuleBridgePlugin(options.bridge)],
+      nodePaths: [join(options.root, "node_modules")],
     });
     clientBundlePath = clientOut;
   }
@@ -565,12 +512,14 @@ async function scanAndLoadComponents(options: {
   readonly diagnostics: readonly ProjectComponentDiagnostic[];
   readonly localRecords: readonly ProjectLocalComponentRecord[];
   readonly packageDirectories: Map<string, string>;
+  readonly clientBundles: Map<string, string>;
 }> {
   const loadedModules: HypitPackageModule[] = [];
   const loadedPackageNames = new Set<string>();
   const diagnostics: ProjectComponentDiagnostic[] = [];
   const localRecords: ProjectLocalComponentRecord[] = [];
   const packageDirectories = new Map<string, string>();
+  const clientBundles = new Map<string, string>();
   const activeCacheKeys = new Set<string>();
 
   const loadCachedOrCompile = async (input: {
@@ -678,6 +627,7 @@ async function scanAndLoadComponents(options: {
         loadedModules.push(module);
         loadedPackageNames.add(packageName);
         packageDirectories.set(packageName, dirReal);
+        if (clientBundlePath !== undefined) clientBundles.set(packageName, clientBundlePath);
         localRecords.push({
           id: entry.name,
           package: packageName,
@@ -798,6 +748,7 @@ async function scanAndLoadComponents(options: {
             loadedModules.push(module);
             loadedPackageNames.add(packageName);
             packageDirectories.set(packageName, dir);
+            if (clientBundlePath !== undefined) clientBundles.set(packageName, clientBundlePath);
             localRecords.push({
               id,
               package: packageName,
@@ -830,7 +781,7 @@ async function scanAndLoadComponents(options: {
     if (!activeCacheKeys.has(key)) options.compileCache.delete(key);
   }
   const environment = createProjectPackageEnvironment(options.manifest, loadedModules);
-  return { environment, diagnostics, localRecords, packageDirectories };
+  return { environment, diagnostics, localRecords, packageDirectories, clientBundles };
 }
 
 export type NodeProjectComponentService = ProjectComponentService & {
@@ -862,6 +813,7 @@ export async function openNodeProjectComponentService(
     initialDiagnostics: initial.diagnostics,
     initialLocalRecords: initial.localRecords,
     initialPackageDirectories: initial.packageDirectories,
+    initialClientBundles: initial.clientBundles,
     initialCompileCache: compileCache,
     watchEnabled: options.watch !== false,
   });

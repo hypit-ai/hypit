@@ -1,11 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
-import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, relative, resolve } from "node:path";
 import type { ExecutionFinding } from "../index.js";
 import { readCapabilityDescriptor, type CapabilityDescriptor } from "../descriptor.js";
-
-/** Capability Descriptors bundled with this `@hypit/execution` release. */
-export const builtInCapabilitiesDirectory = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "capabilities");
 
 export type CapabilityCatalog = {
   readonly descriptors: readonly CapabilityDescriptor[];
@@ -34,8 +30,10 @@ async function descriptorFiles(directory: string): Promise<string[]> {
  * Read Capability Descriptors from ordered directories, such as the bundled Catalog followed by a user's own
  * descriptors for local models. A model id belongs to the first directory that declares it.
  */
-export async function loadCapabilityCatalog(directories: readonly string[]): Promise<CapabilityCatalog> {
-  const descriptors = new Map<string, CapabilityDescriptor>();
+export async function loadCapabilityCatalog(
+  directories: readonly string[], base: readonly CapabilityDescriptor[] = [],
+): Promise<CapabilityCatalog> {
+  const descriptors = new Map(base.map(descriptor => [descriptor.id, descriptor]));
   const findings: ExecutionFinding[] = [];
   for (const directory of directories.map(item => resolve(item))) {
     for (const file of await descriptorFiles(directory)) {

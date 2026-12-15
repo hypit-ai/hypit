@@ -1,11 +1,20 @@
-import type { LocalePreference } from "@hypit/project";
-import type { FeedbackComment, FeedbackEdit } from "@hypit/project/comments";
+import type {
+  AgentModelOption,
+  ApplicationExecutionDefaults,
+  ApplicationPreviewQuality,
+  ApplicationPreviewTransport,
+  ApplicationSettings,
+  ApplicationSettingsPatch,
+} from "@hypit/application";
+import type { MediaAssetReference } from "@hypit/media/asset";
 import type {
   ProjectMediaAssetEdit,
   ProjectMediaLibraryEdit,
   ProjectMediaLibrarySnapshot,
 } from "@hypit/media/asset/service";
+import type { LocalePreference } from "@hypit/project";
 
+export type { ApplicationPreviewQuality, ApplicationPreviewTransport };
 export type ApplicationTheme = "light" | "dark" | "system";
 export type ApplicationLocale = LocalePreference;
 export type WorkspaceMode = "canvas" | "timeline" | "comments";
@@ -13,20 +22,6 @@ export type WorkspaceMode = "canvas" | "timeline" | "comments";
 export type ApplicationCapabilities = {
   readonly deployment: "local" | "remote";
   readonly localFilesystem: boolean;
-};
-
-export type ApplicationPreviewQuality = "auto" | "full" | "half" | "quarter";
-export type ApplicationPreviewTransport = "realtime" | "render-locked";
-
-export type ApplicationSettings = {
-  readonly defaultProjectsDir: string;
-  readonly preferredPort: number;
-  readonly theme: ApplicationTheme;
-  readonly locale: ApplicationLocale;
-  readonly idlePrerender: boolean;
-  readonly previewQuality: ApplicationPreviewQuality;
-  readonly previewTransport: ApplicationPreviewTransport;
-  readonly registryUrl?: string;
 };
 
 export type RegisteredProject = {
@@ -81,36 +76,10 @@ export type ApplicationAccountProjection = {
   readonly lastError?: string;
 };
 
-export type ApplicationByokProvider = "hypihub" | "openai-compatible" | "fal" | "replicate" | "custom";
-
-export type ApplicationByokOverride = {
-  readonly id: string;
-  readonly label: string;
-  readonly provider: ApplicationByokProvider;
-  readonly baseUrl: string;
-  readonly enabled: boolean;
-  readonly models: readonly string[];
-  readonly hasApiKey: boolean;
-  readonly keyHint?: string;
-  readonly updatedAt: string;
-};
-
-export type ApplicationByokUpsertInput = {
-  readonly id?: string;
-  readonly label: string;
-  readonly provider: ApplicationByokProvider;
-  readonly baseUrl: string;
-  readonly enabled?: boolean;
-  readonly models?: readonly string[];
-  readonly apiKey?: string;
-  readonly clearApiKey?: boolean;
-};
-
 export type ApplicationProjection = {
   readonly capabilities: ApplicationCapabilities;
-  readonly settings: ApplicationSettings;
+  readonly settings: Omit<ApplicationSettings, "defaultModels">;
   readonly account: ApplicationAccountProjection;
-  readonly byok: readonly ApplicationByokOverride[];
   readonly projects: readonly RegisteredProject[];
   readonly execution: readonly ExecutionEnvironmentSummary[];
 };
@@ -120,6 +89,7 @@ export class ApplicationApiError extends Error {
     message: string,
     readonly status: number,
     readonly code?: string,
+    readonly category?: string,
   ) {
     super(message);
     this.name = "ApplicationApiError";
@@ -172,42 +142,85 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (response.status === 204) return undefined as T;
   const text = await response.text();
-  const data = text.length > 0 ? JSON.parse(text) as T & { error?: string; message?: string; code?: string } : undefined;
+  const data = text.length > 0 ? JSON.parse(text) as T & { error?: string; message?: string; code?: string; category?: string } : undefined;
   if (!response.ok) {
     throw new ApplicationApiError(
       data?.error ?? data?.message ?? `Request failed (${response.status})`,
       response.status,
       typeof data?.code === "string" ? data.code : undefined,
+      typeof data?.category === "string" ? data.category : undefined,
     );
   }
   return data as T;
+}
+
+export async function importProjectMediaFile(
+  projectId: string,
+  file: File,
+  folder?: string | null,
+): Promise<{ readonly reference: MediaAssetReference }> {
+  const query = new URLSearchParams({ name: file.name });
+  if (folder !== undefined && folder !== null && folder.length > 0) query.set("folder", folder);
+  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/assets/import?${query}`, {
+    method: "POST",
+    headers: {
+      "content-type": file.type || "application/octet-stream",
+      "x-hypit-surface": getTabSurfaceId(),
+    },
+    body: file,
+  });
+  const text = await response.text();
+  const data = text.length > 0
+    ? JSON.parse(text) as { readonly reference?: MediaAssetReference; readonly error?: string; readonly message?: string; readonly code?: string; readonly category?: string }
+    : undefined;
+  if (!response.ok || data?.reference === undefined) {
+    throw new ApplicationApiError(
+      data?.error ?? data?.message ?? `Media import failed (${response.status})`,
+      response.status,
+      typeof data?.code === "string" ? data.code : undefined,
+      typeof data?.category === "string" ? data.category : undefined,
+    );
+  }
+  return { reference: data.reference };
+}
+
+export function editProjectMediaLibrary(
+  projectId: string,
+  edit: ProjectMediaLibraryEdit,
+): Promise<{ readonly state: "available" } & ProjectMediaLibrarySnapshot> {
+  return fetchJson(`/api/projects/${encodeURIComponent(projectId)}/assets/library`, {
+    method: "POST",
+    body: JSON.stringify(edit),
+  });
+}
+
+export function editProjectMediaAsset(
+  projectId: string,
+  edit: ProjectMediaAssetEdit,
+): Promise<unknown> {
+  return fetchJson(`/api/projects/${encodeURIComponent(projectId)}/assets/asset`, {
+    method: "POST",
+    body: JSON.stringify(edit),
+  });
 }
 
 export function fetchApplication(): Promise<ApplicationProjection> {
   return fetchJson<ApplicationProjection>("/api/application");
 }
 
-export function updateSettings(patch: Partial<ApplicationSettings>): Promise<ApplicationSettings> {
+export function updateSettings(patch: ApplicationSettingsPatch): Promise<ApplicationSettings> {
   return fetchJson<ApplicationSettings>("/api/application/settings", {
     method: "PATCH",
     body: JSON.stringify(patch),
   });
 }
 
-export type ApplicationForegroundLeasePayload =
-  | { readonly leaseId: string; readonly release: true }
-  | { readonly leaseId: string; readonly busy: boolean; readonly cooldownMs?: number; readonly releaseAuxiliary?: boolean };
+export type AgentModelSettings = ApplicationExecutionDefaults & {
+  readonly models: readonly AgentModelOption[];
+};
 
-export function updateApplicationForegroundLease(payload: ApplicationForegroundLeasePayload): void {
-  void fetch("/api/application/foreground-lease", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-hypit-surface": getTabSurfaceId(),
-    },
-    body: JSON.stringify(payload),
-    keepalive: true,
-  }).catch(() => undefined);
+export function fetchAgentModelSettings(): Promise<AgentModelSettings> {
+  return fetchJson("/api/application/execution/defaults?models=1");
 }
 
 export function createProject(input: { readonly name: string; readonly parentDir?: string; readonly root?: string }): Promise<RegisteredProject> {
@@ -221,6 +234,13 @@ export function registerProject(root: string): Promise<RegisteredProject> {
   return fetchJson<RegisteredProject>("/api/application/projects/register", {
     method: "POST",
     body: JSON.stringify({ root }),
+  });
+}
+
+export async function revealProjectPath(projectId: string, path?: string): Promise<void> {
+  await fetchJson(`/api/projects/${encodeURIComponent(projectId)}/reveal`, {
+    method: "POST",
+    body: JSON.stringify(path === undefined ? {} : { path }),
   });
 }
 
@@ -258,92 +278,6 @@ export function renameProjectManifest(projectId: string, name: string): Promise<
   );
 }
 
-export function resolveCurrentProjectId(fallbackApiBase?: string): string {
-  if (fallbackApiBase !== undefined) {
-    const fromApi = /^\/api\/projects\/([^/]+)\//u.exec(fallbackApiBase);
-    if (fromApi?.[1] !== undefined) return decodeURIComponent(fromApi[1]);
-  }
-  if (typeof window !== "undefined") {
-    const fromRoute = /^\/projects\/([^/]+)/u.exec(window.location.pathname);
-    if (fromRoute?.[1] !== undefined) return decodeURIComponent(fromRoute[1]);
-  }
-  throw new ApplicationApiError("No active Project route is selected.", 400, "missing-project");
-}
-
-export async function importProjectMediaFile(
-  projectId: string,
-  file: File,
-  folder?: string | null,
-): Promise<{ readonly reference: { readonly path: string } }> {
-  const params = new URLSearchParams({ name: file.name });
-  if (folder) params.set("folder", folder);
-  const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/assets/import?${params.toString()}`, {
-    method: "POST",
-    headers: {
-      "content-type": file.type || "application/octet-stream",
-      "x-hypit-surface": getTabSurfaceId(),
-    },
-    body: file,
-  });
-  const text = await response.text();
-  const data = text.length > 0
-    ? JSON.parse(text) as { readonly reference?: { readonly path: string }; readonly error?: string; readonly message?: string; readonly code?: string }
-    : undefined;
-  if (!response.ok || data?.reference === undefined) {
-    throw new ApplicationApiError(
-      data?.error ?? data?.message ?? `Media import failed (${response.status})`,
-      response.status,
-      typeof data?.code === "string" ? data.code : undefined,
-    );
-  }
-  return { reference: data.reference };
-}
-
-export function editProjectMediaLibrary(
-  projectId: string,
-  edit: ProjectMediaLibraryEdit,
-): Promise<{ readonly state: "available" } & ProjectMediaLibrarySnapshot> {
-  return fetchJson<{ readonly state: "available" } & ProjectMediaLibrarySnapshot>(
-    `/api/projects/${encodeURIComponent(projectId)}/assets/library`,
-    { method: "POST", body: JSON.stringify(edit) },
-  );
-}
-
-export function editProjectMediaAsset(
-  projectId: string,
-  edit: ProjectMediaAssetEdit,
-): Promise<unknown> {
-  return fetchJson<unknown>(
-    `/api/projects/${encodeURIComponent(projectId)}/assets/asset`,
-    { method: "POST", body: JSON.stringify(edit) },
-  );
-}
-
-export async function fetchProjectComments(
-  projectId: string,
-  input: { readonly document: string; readonly composition: string },
-): Promise<readonly FeedbackComment[]> {
-  const params = new URLSearchParams({
-    document: input.document,
-    composition: input.composition,
-  });
-  const data = await fetchJson<{ readonly comments: readonly FeedbackComment[] }>(
-    `/api/projects/${encodeURIComponent(projectId)}/comments?${params.toString()}`,
-  );
-  return data.comments;
-}
-
-export async function editProjectComments(
-  projectId: string,
-  input: { readonly document: string; readonly composition: string; readonly edit: FeedbackEdit },
-): Promise<readonly FeedbackComment[]> {
-  const data = await fetchJson<{ readonly comments: readonly FeedbackComment[] }>(
-    `/api/projects/${encodeURIComponent(projectId)}/comments`,
-    { method: "POST", body: JSON.stringify(input) },
-  );
-  return data.comments;
-}
-
 export function attachProductSession(input: {
   readonly projectId: string;
   readonly product: "nle" | "canvas";
@@ -357,13 +291,6 @@ export function attachProductSession(input: {
 
 export function focusProductSession(handle: string): Promise<unknown> {
   return fetchJson<unknown>(`/api/application/sessions/${encodeURIComponent(handle)}/focus`, {
-    method: "POST",
-    body: JSON.stringify({}),
-  });
-}
-
-export function refreshExecution(): Promise<unknown> {
-  return fetchJson<unknown>("/api/application/execution/refresh", {
     method: "POST",
     body: JSON.stringify({}),
   });
@@ -431,30 +358,10 @@ export function logoutAccount(): Promise<{ readonly account: ApplicationAccountP
   });
 }
 
-export function upsertByokOverride(input: ApplicationByokUpsertInput): Promise<ApplicationByokOverride> {
-  if (input.id !== undefined) {
-    return fetchJson<ApplicationByokOverride>(`/api/application/byok/${encodeURIComponent(input.id)}`, {
-      method: "PATCH",
-      body: JSON.stringify(input),
-    });
-  }
-  return fetchJson<ApplicationByokOverride>("/api/application/byok", {
-    method: "POST",
-    body: JSON.stringify(input),
-  });
-}
-
-export function removeByokOverride(id: string): Promise<void> {
-  return fetchJson<void>(`/api/application/byok/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-  });
-}
-
 const refreshKinds = new Set([
   "projects.changed",
   "settings.changed",
   "account.changed",
-  "byok.changed",
   "execution.changed",
   "product.opened",
   "product.closed",
@@ -462,9 +369,13 @@ const refreshKinds = new Set([
 
 export function subscribeApplicationEvents(
   onChange: () => void,
-  options?: { readonly kinds?: ReadonlySet<string> },
+  options?: {
+    readonly kinds?: ReadonlySet<string>;
+    readonly projectId?: string;
+  },
 ): () => void {
   const acceptedKinds = options?.kinds ?? refreshKinds;
+  const targetProjectId = options?.projectId;
   let closed = false;
   let socket: WebSocket | undefined;
   let generation = 0;
@@ -479,39 +390,61 @@ export function subscribeApplicationEvents(
     }, 150);
   };
 
-  const connect = () => {
+  let useTicket = false;
+  const connect = async () => {
     if (closed) return;
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    const qs = generation > 0 ? `?since=${generation}` : "";
-    const ws = new WebSocket(`${protocol}//${location.host}/api/application/ws${qs}`);
+    const params = new URLSearchParams();
+    if (generation > 0) params.set("since", String(generation));
+    if (useTicket) {
+      try {
+        const res = await fetch("/api/auth/ws-ticket", { method: "POST", credentials: "same-origin" });
+        if (res.ok) {
+          const data = await res.json() as { readonly ticket?: string };
+          if (typeof data.ticket === "string" && data.ticket.length > 0) params.set("ticket", data.ticket);
+        }
+      } catch { /* retry without ticket */ }
+    }
+    if (closed) return;
+    const qs = params.toString();
+    let opened = false;
+    const ws = new WebSocket(`${protocol}//${location.host}/api/application/ws${qs ? `?${qs}` : ""}`);
     socket = ws;
+    ws.addEventListener("open", () => {
+      opened = true;
+    });
     ws.addEventListener("message", (event) => {
       try {
         const message = JSON.parse(String(event.data)) as {
           readonly type?: string;
           readonly generation?: number;
-          readonly event?: { readonly kind?: string };
+          readonly resync?: boolean;
+          readonly event?: { readonly kind?: string; readonly project?: string };
         };
         if (typeof message.generation === "number") generation = message.generation;
-        if (message.type === "resync") {
+        if (message.type === "resync" || (message.type === "ready" && message.resync === true)) {
           scheduleRefresh();
           return;
         }
         if (message.type === "change" && message.event?.kind && acceptedKinds.has(message.event.kind)) {
+          if (targetProjectId !== undefined && message.event.project !== undefined && message.event.project !== targetProjectId) {
+            return;
+          }
           scheduleRefresh();
         }
       } catch { /* ignore malformed frames */ }
     });
     ws.addEventListener("close", () => {
       if (closed) return;
-      reconnectTimer = window.setTimeout(connect, 2000);
+      if (!opened) useTicket = true;
+      reconnectTimer = window.setTimeout(() => void connect(), 2000);
     });
     ws.addEventListener("error", () => {
       ws.close();
     });
   };
 
-  connect();
+  void connect();
   return () => {
     closed = true;
     if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);

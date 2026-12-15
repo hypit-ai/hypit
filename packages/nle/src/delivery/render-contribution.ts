@@ -1,25 +1,26 @@
 import type { AudioFilterProgram } from "@hypit/picture-program/audio";
 import type {
-  HtmlCanvasVisual,
-  HtmlContentVisual,
-  HtmlPictureAnimatedTrack,
-  HtmlPictureBlendMode,
-  HtmlPictureBorderProgram,
-  HtmlPictureDissolveProgram,
-  HtmlPictureDropShadowProgram,
-  HtmlPictureGaussianBlurProgram,
-  HtmlPicturePathMaskProgram,
-  HtmlPictureReconstruction,
-  HtmlPictureShaderProgram,
-  HtmlPictureSpatialProgram,
-  HtmlPictureTemporalProgram,
-  HtmlShaderVisual,
-  HtmlVisual,
+  PictureCanvasVisual,
+  PictureContentVisual,
+  PictureAnimatedTrack,
+  PictureBlendMode,
+  PictureBlurProgram,
+  PictureBorderProgram,
+  PictureDissolveProgram,
+  PictureMediaMatteProgram,
+  PicturePathMaskProgram,
+  PictureReconstruction,
+  PictureShaderProgram,
+  PictureShadowProgram,
+  PictureSpatialProgram,
+  PictureTemporalProgram,
+  PictureShaderVisual,
+  PictureBuiltinEvaluatorId,
 } from "@hypit/picture-program";
 import type { ResolvedMedia } from "@hypit/media";
 import type { ResolvedProjectAsset } from "@hypit/media/asset/service";
 import type {
-  CompiledNleAnimatedTrack, NleAnimationMap, NleAssetReference, NleCanvas, NleMediaReference, NlePictureRect, NlePictureReconstruction,
+  CompiledNleAnimatedTrack, NleAnimationMap, NleAssetReference, NleCanvas, NleMediaReference, NlePictureFit, NlePictureFrame, NlePictureMotionBlur, NlePictureRect, NlePictureReconstruction,
 } from "../index.js";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import type { ResolveNleTextFont } from "./text.js";
@@ -30,16 +31,34 @@ export type NleRenderValue = {
   readonly parameters: Readonly<Record<string, unknown>>;
 };
 
+/** Declarative typed Picture signal input port on a Component, Picture Process/Adjust, or Transition. */
+export type NlePictureInputPortSpec = {
+  readonly name: string;
+  readonly required?: boolean;
+  readonly defaultFit?: NlePictureFit;
+  readonly space?: "frame" | "source";
+};
+
+/** Cache-pure metadata passed to `render()` / `prepare()` describing one bound `<picture-input>` port. */
+export type NleResolvedPictureInputInfo = {
+  readonly bound: boolean;
+  readonly sourceSize?: NleCanvas;
+};
+
 /** Immutable preparation inputs plus tracked resource resolution ports. Placement and timeline duration belong to NLE. */
 export type NleComponentPreparation = {
   readonly id: string;
   readonly parameters: Readonly<Record<string, unknown>>;
   /** Optional pre-compiled SVML `<animate>` tracks resolved by NLE without exposing external timeline duration to the Component. */
   readonly compiledAnimations?: Readonly<Record<string, CompiledNleAnimatedTrack>>;
-  /** Optional source-side logical extent declared on the occurrence before crop and layout fitting. */
+  /** Optional normalized NLE picture frame allocated for this Component item (deterministic target bounds & fit). */
+  readonly frame?: NlePictureFrame;
+  /** Optional source-side logical extent declared on the occurrence before Stage-1 framing. */
   readonly sourceSize?: NleCanvas;
   /** Optional source-side clock duration declared on the occurrence before sourceTime remapping. */
   readonly sourceDuration?: ExactTemporalValue;
+  /** Lightweight metadata for bound `<picture-input>` ports (never carries raw media/composition/time handles). */
+  readonly pictureInputs?: Readonly<Record<string, NleResolvedPictureInputInfo>>;
   readonly resources: {
     readonly media: Readonly<Record<string, ResolvedMedia>>;
     readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
@@ -60,8 +79,12 @@ export type NleProcessRenderContext = {
   readonly controlDuration: ExactTemporalValue;
   /** Optional authored SVML `<animate>` tracks targeting this Operator's parameters on its enclosing clock. */
   readonly animations?: NleAnimationMap;
+  /** Optional pre-compiled SVML `<animate>` tracks (with `<val>` refs and 3D projections resolved by NLE). */
+  readonly compiledAnimations?: Readonly<Record<string, CompiledNleAnimatedTrack>>;
   /** Owning scope duration (Item, Adjust, or Composition) for resolving end-anchored keyframes in `animations`. */
   readonly scopeDuration?: ExactTemporalValue;
+  /** Lightweight metadata for bound `<picture-input>` ports on this Picture Process or Adjust. */
+  readonly pictureInputs?: Readonly<Record<string, NleResolvedPictureInputInfo>>;
   readonly resources?: {
     readonly media: Readonly<Record<string, ResolvedMedia>>;
     readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
@@ -78,6 +101,10 @@ export type NleTransitionRenderContext = {
   readonly domain: import("@hypit/temporal/algebra").LocalTemporalDomain;
   /** Optional authored SVML `<animate>` tracks targeting this Transition's parameters in Transition-local time. */
   readonly animations?: NleAnimationMap;
+  /** Optional pre-compiled SVML `<animate>` tracks (with `<val>` refs and 3D projections resolved by NLE). */
+  readonly compiledAnimations?: Readonly<Record<string, CompiledNleAnimatedTrack>>;
+  /** Lightweight metadata for bound `<picture-input>` ports on this Transition. */
+  readonly pictureInputs?: Readonly<Record<string, NleResolvedPictureInputInfo>>;
   readonly resources?: {
     readonly media: Readonly<Record<string, ResolvedMedia>>;
     readonly assets?: Readonly<Record<string, ResolvedProjectAsset>>;
@@ -106,65 +133,59 @@ export type NlePictureMediaInput = {
 };
 
 export type NlePictureSpatialEffect = {
-  readonly spatial: HtmlPictureSpatialProgram;
+  readonly spatial: PictureSpatialProgram;
   readonly controls?: readonly string[];
 };
 
 export type NlePictureShaderEffect = {
-  readonly shader: HtmlPictureShaderProgram;
+  readonly shader: PictureShaderProgram;
   readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
   readonly controls?: readonly string[];
 };
 
 export type NlePictureCanvasEffect = {
-  readonly canvas: HtmlCanvasVisual;
+  readonly canvas: PictureCanvasVisual;
   readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
   readonly controls?: readonly string[];
-  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+  readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
 };
 
 export type NlePictureTemporalEffect = {
-  readonly temporal: HtmlPictureTemporalProgram;
+  readonly temporal: PictureTemporalProgram;
 };
 
 export type NlePicturePathMaskEffect = {
-  readonly pathMask: HtmlPicturePathMaskProgram;
-  readonly controls?: readonly string[];
-};
-
-export type NlePictureGaussianBlurEffect = {
-  readonly gaussianBlur: HtmlPictureGaussianBlurProgram;
-  readonly controls?: readonly string[];
-};
-
-export type NlePictureDropShadowEffect = {
-  readonly dropShadow: HtmlPictureDropShadowProgram;
-  readonly controls?: readonly string[];
-};
-
-export type NlePictureBorderEffect = {
-  readonly border: HtmlPictureBorderProgram;
+  readonly pathMask: PicturePathMaskProgram;
   readonly controls?: readonly string[];
 };
 
 export type NlePictureMediaMatteEffect = {
-  readonly mediaMatte: {
-    readonly matte: NlePictureMediaInput;
-    readonly mode?: "alpha" | "luma";
-    readonly invert?: boolean;
-    readonly feather?: number;
-    readonly featherParam?: string;
-    readonly maxFeather?: number;
-    readonly opacity?: number;
-    readonly opacityParam?: string;
-    readonly opacityScale?: number;
-    readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
-  };
+  readonly mediaMatte: PictureMediaMatteProgram;
+  /** Optional package-internal media inputs; omitted when sampling a declared `<picture-input>` port. */
+  readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
+  /** Picture input port name to sample as matte (defaults to `"matte"`). */
+  readonly pictureInput?: string;
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureBlurEffect = {
+  readonly blur: PictureBlurProgram;
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureBorderEffect = {
+  readonly border: PictureBorderProgram;
+  readonly controls?: readonly string[];
+};
+
+export type NlePictureShadowEffect = {
+  readonly shadow: PictureShadowProgram;
   readonly controls?: readonly string[];
 };
 
 export type NlePictureDissolveEffect = {
-  readonly dissolve: HtmlPictureDissolveProgram;
+  readonly dissolve: PictureDissolveProgram;
+  readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
   readonly controls?: readonly string[];
 };
 
@@ -174,12 +195,12 @@ export type NlePictureProcessEffect =
   | NlePictureCanvasEffect
   | NlePictureTemporalEffect
   | NlePicturePathMaskEffect
-  | NlePictureGaussianBlurEffect
-  | NlePictureDropShadowEffect
-  | NlePictureBorderEffect
   | NlePictureMediaMatteEffect
+  | NlePictureBlurEffect
+  | NlePictureBorderEffect
+  | NlePictureShadowEffect
   | {
-      readonly rgbTransfer: Omit<import("@hypit/picture-program").HtmlRgbTransfer, "lut"> & {
+      readonly rgbTransfer: Omit<import("@hypit/picture-program").PictureRgbTransfer, "lut"> & {
         readonly lut?: {
           readonly source?: "project" | "package";
           readonly path: string;
@@ -187,58 +208,84 @@ export type NlePictureProcessEffect =
         };
       };
       readonly controls?: readonly string[];
-      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+      readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
+      /** Built-in native TypeScript evaluator ID (zero `new Function` overhead). */
+      readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
       /** Optional synchronous JS evaluator `(data, context) => (frame) => { linear?, lutAmount?, detail? }`. */
       readonly evaluate?: string;
       readonly data?: unknown;
     };
 
-export type NlePictureTransitionEffect =
-  | NlePictureShaderEffect
-  | NlePictureCanvasEffect
-  | NlePictureDissolveEffect;
+export type NlePictureTransitionEffect = NlePictureShaderEffect | NlePictureCanvasEffect | NlePictureDissolveEffect;
 
 /** One declarative GPU-composited layer inside a multi-layer `scene` component output. */
 export type NleComponentSceneLayer = {
   readonly id: string;
-  /** Optional target rectangle inside the parent component's logical region. Defaults to the full region. */
+  /** Optional target rectangle inside the parent component's or group's logical region. Defaults to the full region. */
   readonly rect?: NlePictureRect;
   readonly fit?: "fill" | "contain" | "cover";
   readonly opacity?: number;
-  readonly blendMode?: HtmlPictureBlendMode;
+  readonly blendMode?: PictureBlendMode;
   readonly clip?: boolean;
+  /** When true, render offscreen only (not composited into its parent) so downstream layers can consume it via `layerInputs`. */
+  readonly offscreen?: boolean;
   readonly content:
-    | { readonly kind: "html"; readonly visual: HtmlVisual }
-    | { readonly kind: "canvas"; readonly visual: HtmlCanvasVisual; readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>> }
-    | { readonly kind: "shader"; readonly visual: HtmlShaderVisual; readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>> }
-    | { readonly kind: "media"; readonly input: NlePictureMediaInput };
+    | {
+        readonly kind: "canvas";
+        readonly visual: PictureCanvasVisual;
+        readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
+        /** Named references to earlier scene layer IDs in the same scene, exposed via `ctx.input(name)`. */
+        readonly layerInputs?: Readonly<Record<string, string>>;
+        /** Named references to this Component's `<picture-input>` ports (`localInputName -> portName`), exposed via `ctx.input(name)`. */
+        readonly pictureInputs?: Readonly<Record<string, string>>;
+      }
+    | {
+        readonly kind: "shader";
+        readonly visual: PictureShaderVisual;
+        readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
+        /** Named references to earlier scene layer IDs in the same scene, exposed as shader samplers. */
+        readonly layerInputs?: Readonly<Record<string, string>>;
+        /** Named references to this Component's `<picture-input>` ports (`samplerName -> portName`), exposed as shader samplers. */
+        readonly pictureInputs?: Readonly<Record<string, string>>;
+      }
+    | { readonly kind: "media"; readonly input: NlePictureMediaInput }
+    | { readonly kind: "picture-input"; readonly input: string; readonly fit?: NlePictureFit }
+    | {
+        readonly kind: "group";
+        readonly layers: readonly NleComponentSceneLayer[];
+        /** Whether blend modes inside this group stay isolated from parent layers (default `true`). */
+        readonly isolate?: boolean;
+      };
   readonly processes?: readonly NlePictureProcessEffect[];
-  readonly spatial?: HtmlPictureSpatialProgram;
+  readonly spatial?: PictureSpatialProgram;
+  /** Optional physical rotary shutter motion blur integrating this layer's motion after `spatial` and before `blendMode`. */
+  readonly motionBlur?: NlePictureMotionBlur;
   readonly controls?: readonly string[];
 };
 
-/** Declarative multi-layer GPU scene output for components combining static HTML, media slots, and GPU motion. */
+/** Declarative multi-layer GPU scene output for components combining canvas visuals, shaders, media slots, and GPU motion. */
 export type NleComponentScene = {
   readonly kind: "scene";
   readonly layers: readonly NleComponentSceneLayer[];
 };
 
-export type NleComponentVisual = HtmlContentVisual | NleComponentScene;
-export type { HtmlCanvasVisual, HtmlShaderVisual };
+export type NleComponentVisual = PictureContentVisual | NleComponentScene;
+export type { PictureCanvasVisual, PictureShaderVisual };
 
 export function isNleComponentScene(value: NleComponentVisual): value is NleComponentScene {
   return "kind" in value && value.kind === "scene";
 }
 
 export type NleComponentPicture = {
-  /** Intrinsic pictures size their unstretched, in-flow HTML before any frame effects.
-   *  Canvas, Shader, and Scene content visuals require an explicit logical region. */
-  readonly region: NlePictureRect | "intrinsic";
+  /** Deterministic logical region of this Component visual before NLE framing and placement. */
+  readonly region: NlePictureRect;
   readonly visual: NleComponentVisual;
   /** Optional named image/video inputs lowered into GPU `image`/`video` nodes for `canvas` or `shader` visuals. */
   readonly mediaInputs?: Readonly<Record<string, NlePictureMediaInput>>;
-  /** Optional compiled parameter animation tracks exposed via `context.param(name)` in `html`/`canvas`/`shader` visuals. */
-  readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+  /** Optional compiled parameter animation tracks exposed via `context.param(name)` in `canvas`/`shader` visuals. */
+  readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
+  /** Optional physical rotary shutter motion blur integrating this Component's internal motion before NLE placement. */
+  readonly motionBlur?: NlePictureMotionBlur;
 };
 
 export type NleAudioEffect = {
@@ -256,13 +303,18 @@ export const nleRenderContributionKind = "hypit.nle-render";
 export type NleRenderContribution = {
   readonly components?: readonly {
     readonly symbol: string;
+    readonly pictureInputs?: readonly NlePictureInputPortSpec[];
     prepare(input: NleComponentPreparation): NleComponentPicture;
   }[];
-  readonly pictureProcesses?: readonly RenderImplementation<NleRenderValue, NleProcessRenderContext, NlePictureProcessEffect>[];
+  readonly pictureProcesses?: readonly (RenderImplementation<NleRenderValue, NleProcessRenderContext, NlePictureProcessEffect> & {
+    readonly pictureInputs?: readonly NlePictureInputPortSpec[];
+  })[];
   readonly audioProcesses?: readonly RenderImplementation<NleRenderValue, NleProcessRenderContext, NleAudioEffect>[];
-  readonly transitions?: readonly RenderImplementation<NleRenderValue, NleTransitionRenderContext, NlePictureTransitionEffect>[];
+  readonly transitions?: readonly (RenderImplementation<NleRenderValue, NleTransitionRenderContext, NlePictureTransitionEffect> & {
+    readonly pictureInputs?: readonly NlePictureInputPortSpec[];
+  })[];
   readonly pictureReconstructions?: readonly RenderImplementation<
-    NlePictureReconstruction, NlePictureReconstructionContext, HtmlPictureReconstruction
+    NlePictureReconstruction, NlePictureReconstructionContext, PictureReconstruction
   >[];
 };
 

@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { Maximize2, Minimize2, Pause, Play, Repeat, RotateCcw, StepBack, StepForward, Volume2, VolumeX } from "lucide-react";
+import { useSourcePreview, type PreviewSource } from "../shared/source-preview.js";
+import { fullClipWaveformSelection, rasterizeWaveform, selectWaveformTier } from "../shared/waveform.js";
 import { useCanvasT } from "./i18n.js";
+import type { CanvasAudioWaveformSource } from "./presentation.js";
 
 export type MediaMeta = {
   width?: number;
@@ -44,8 +47,33 @@ export function releaseAudioFocus(stop: () => void) {
   if (activeAudioStop === stop) activeAudioStop = undefined;
 }
 
+/**
+ * Bounded LRU fallback for unadopted Canvas AIGC audio outputs that are not yet Project Media
+ * assets. Project Media audio cards consume `@hypit/media` chunked waveform blocks through
+ * `useSourcePreview` instead and never fetch or decode full audio files on the client.
+ */
+const MAX_WAVEFORM_CACHE_ENTRIES = 64;
+const MAX_CLIENT_AUDIO_DECODE_BYTES = 24 * 1024 * 1024;
 const waveformCache = new Map<string, number[]>();
 const barCount = 36;
+
+function readCachedWaveform(url: string): number[] | undefined {
+  const cached = waveformCache.get(url);
+  if (cached === undefined) return undefined;
+  waveformCache.delete(url);
+  waveformCache.set(url, cached);
+  return cached;
+}
+
+function writeCachedWaveform(url: string, peaks: number[]): void {
+  waveformCache.delete(url);
+  waveformCache.set(url, peaks);
+  while (waveformCache.size > MAX_WAVEFORM_CACHE_ENTRIES) {
+    const oldest = waveformCache.keys().next().value;
+    if (oldest === undefined) break;
+    waveformCache.delete(oldest);
+  }
+}
 
 function fallbackBars(): number[] {
   return Array.from({ length: barCount }, (_, i) => {
@@ -55,12 +83,24 @@ function fallbackBars(): number[] {
 }
 
 async function decodeWaveform(url: string, signal: AbortSignal): Promise<number[]> {
-  const cached = waveformCache.get(url);
+  const cached = readCachedWaveform(url);
   if (cached) return cached;
   const response = await fetch(url, { signal });
   if (!response.ok) throw new Error("Audio load failed");
+  const contentLength = Number(response.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > MAX_CLIENT_AUDIO_DECODE_BYTES) {
+    void response.body?.cancel().catch(() => {});
+    const bars = fallbackBars();
+    writeCachedWaveform(url, bars);
+    return bars;
+  }
   const buffer = await response.arrayBuffer();
   if (signal.aborted) throw new Error("aborted");
+  if (buffer.byteLength > MAX_CLIENT_AUDIO_DECODE_BYTES) {
+    const bars = fallbackBars();
+    writeCachedWaveform(url, bars);
+    return bars;
+  }
   const context = new AudioContext();
   try {
     const decoded = await context.decodeAudioData(buffer);
@@ -80,7 +120,7 @@ async function decodeWaveform(url: string, signal: AbortSignal): Promise<number[
       peaks.push(sum);
     }
     const normalized = peaks.map(value => Math.max(0.12, value / max));
-    waveformCache.set(url, normalized);
+    writeCachedWaveform(url, normalized);
     return normalized;
   } finally {
     void context.close().catch(() => {});
@@ -143,82 +183,89 @@ function useScrub(
   };
 }
 
-type CachedPosterEntry = {
-  readonly objectUrl: string;
-  readonly duration?: number;
-  readonly aspect?: number;
-};
-const videoPosterCache = new Map<string, CachedPosterEntry>();
-const videoPosterPending = new Map<string, Promise<CachedPosterEntry>>();
-const videoDurationCache = new Map<string, number>();
+const MAX_DURATION_CACHE_ENTRIES = 500;
+const videoDurationCache = new Map<string, number | null>();
+const videoDurationPending = new Map<string, Promise<number | undefined>>();
 
-function fetchVideoPoster(posterUrl: string): Promise<CachedPosterEntry> {
-  const hit = videoPosterCache.get(posterUrl);
-  if (hit !== undefined) return Promise.resolve(hit);
-  let pending = videoPosterPending.get(posterUrl);
+function readCachedDuration(key: string | undefined): number | undefined {
+  if (key === undefined) return undefined;
+  const cached = videoDurationCache.get(key);
+  return typeof cached === "number" ? cached : undefined;
+}
+
+function writeCachedDuration(key: string | undefined, value: number | null): void {
+  if (key === undefined) return;
+  if (videoDurationCache.has(key)) videoDurationCache.delete(key);
+  videoDurationCache.set(key, value);
+  while (videoDurationCache.size > MAX_DURATION_CACHE_ENTRIES) {
+    const oldest = videoDurationCache.keys().next().value;
+    if (oldest === undefined) break;
+    videoDurationCache.delete(oldest);
+  }
+}
+
+/**
+ * Lightweight HEAD-only probe for video poster duration when the catalog does not already know
+ * duration (e.g., unadopted Canvas AIGC video outputs). Posters themselves render via native
+ * `<img>` so the browser HTTP disk cache handles bytes directly with zero Blob/objectUrl memory.
+ */
+function probePosterDuration(posterUrl: string): Promise<number | undefined> {
+  if (videoDurationCache.has(posterUrl)) {
+    const cached = videoDurationCache.get(posterUrl);
+    return Promise.resolve(typeof cached === "number" ? cached : undefined);
+  }
+  let pending = videoDurationPending.get(posterUrl);
   if (pending === undefined) {
-    pending = (async () => {
-      const response = await fetch(posterUrl);
-      if (!response.ok) throw new Error(`Poster request failed (${response.status}).`);
-      const durationHeader = Number(response.headers.get("x-hypit-media-duration"));
-      const widthHeader = Number(response.headers.get("x-hypit-media-width"));
-      const heightHeader = Number(response.headers.get("x-hypit-media-height"));
-      const blob = await response.blob();
-      const objectUrl = URL.createObjectURL(blob);
-      const entry: CachedPosterEntry = {
-        objectUrl,
-        ...(Number.isFinite(durationHeader) && durationHeader > 0 ? { duration: durationHeader } : {}),
-        ...(Number.isFinite(widthHeader) && widthHeader > 0 && Number.isFinite(heightHeader) && heightHeader > 0
-          ? { aspect: widthHeader / heightHeader } : {}),
-      };
-      videoPosterCache.set(posterUrl, entry);
-      if (entry.duration !== undefined) videoDurationCache.set(posterUrl, entry.duration);
-      return entry;
-    })().finally(() => {
-      videoPosterPending.delete(posterUrl);
-    });
-    videoPosterPending.set(posterUrl, pending);
+    pending = fetch(posterUrl, { method: "HEAD" })
+      .then(response => {
+        if (!response.ok) return undefined;
+        const header = Number(response.headers.get("x-hypit-media-duration"));
+        const duration = Number.isFinite(header) && header > 0 ? header : undefined;
+        writeCachedDuration(posterUrl, duration ?? null);
+        return duration;
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        videoDurationPending.delete(posterUrl);
+      });
+    videoDurationPending.set(posterUrl, pending);
   }
   return pending;
 }
 
-function useVideoPoster(
+function usePosterDuration(
   posterSrc: string | undefined,
   initialDuration: number | undefined,
-  onAspect?: (aspect: number) => void,
   onDuration?: (seconds: number) => void,
-  onError?: () => void,
-) {
-  const cached = posterSrc === undefined ? undefined : videoPosterCache.get(posterSrc);
-  const [entry, setEntry] = useState<CachedPosterEntry | undefined>(cached);
-  const needMetadataFetch = posterSrc !== undefined && initialDuration === undefined && cached === undefined;
+): number | undefined {
+  const [probed, setProbed] = useState<number | undefined>(() => readCachedDuration(posterSrc));
 
   useEffect(() => {
-    if (posterSrc === undefined) { setEntry(undefined); return; }
-    const existing = videoPosterCache.get(posterSrc);
-    if (existing !== undefined) {
-      setEntry(existing);
-      if (existing.aspect !== undefined) onAspect?.(existing.aspect);
-      if (existing.duration !== undefined) onDuration?.(existing.duration);
+    if (initialDuration !== undefined && Number.isFinite(initialDuration) && initialDuration > 0) {
+      setProbed(initialDuration);
       return;
     }
-    if (!needMetadataFetch) { setEntry(undefined); return; }
+    if (posterSrc === undefined) {
+      setProbed(undefined);
+      return;
+    }
+    if (videoDurationCache.has(posterSrc)) {
+      const cached = readCachedDuration(posterSrc);
+      setProbed(cached);
+      if (cached !== undefined) onDuration?.(cached);
+      return;
+    }
     let live = true;
-    void fetchVideoPoster(posterSrc).then(resolved => {
-      if (!live) return;
-      setEntry(resolved);
-      if (resolved.aspect !== undefined) onAspect?.(resolved.aspect);
-      if (resolved.duration !== undefined) onDuration?.(resolved.duration);
-    }).catch(() => {
-      if (live) onError?.();
+    setProbed(undefined);
+    void probePosterDuration(posterSrc).then(seconds => {
+      if (!live || seconds === undefined) return;
+      setProbed(seconds);
+      onDuration?.(seconds);
     });
     return () => { live = false; };
-  }, [posterSrc, needMetadataFetch]);
+  }, [posterSrc, initialDuration, onDuration]);
 
-  return {
-    displayPoster: entry?.objectUrl ?? (needMetadataFetch ? undefined : posterSrc),
-    posterDuration: entry?.duration ?? (posterSrc === undefined ? undefined : videoDurationCache.get(posterSrc)),
-  };
+  return initialDuration ?? probed;
 }
 
 export function CardVideo({ src, posterSrc, initialDuration, title, hovered, selected, onAspect, onError }: {
@@ -229,15 +276,15 @@ export function CardVideo({ src, posterSrc, initialDuration, title, hovered, sel
 }) {
   const t = useCanvasT();
   const videoRef = useRef<HTMLVideoElement>(null);
-  const { displayPoster, posterDuration } = useVideoPoster(posterSrc, initialDuration, onAspect, undefined, onError);
-  const [duration, setDuration] = useState<number | undefined>(() => initialDuration ?? posterDuration ?? videoDurationCache.get(src));
+  const posterDuration = usePosterDuration(posterSrc, initialDuration);
+  const [duration, setDuration] = useState<number | undefined>(() => initialDuration ?? posterDuration ?? readCachedDuration(src));
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(true);
   const [userPlaying, setUserPlaying] = useState(false);
   const [videoReady, setVideoReady] = useState(false);
 
-  const effectiveDuration = duration ?? initialDuration ?? posterDuration;
+  const effectiveDuration = duration ?? posterDuration;
   const mountVideo = hovered || selected || userPlaying || posterSrc === undefined;
 
   const stopPlayback = useCallback(() => {
@@ -248,7 +295,7 @@ export function CardVideo({ src, posterSrc, initialDuration, title, hovered, sel
   }, []);
 
   useEffect(() => {
-    setDuration(initialDuration ?? posterDuration ?? videoDurationCache.get(src));
+    setDuration(initialDuration ?? posterDuration ?? readCachedDuration(src));
     setTime(0);
     setPlaying(false);
     setUserPlaying(false);
@@ -261,12 +308,10 @@ export function CardVideo({ src, posterSrc, initialDuration, title, hovered, sel
   }, [src, stopPlayback]);
 
   useEffect(() => {
-    if (initialDuration !== undefined && Number.isFinite(initialDuration) && initialDuration > 0) {
-      setDuration(prev => prev ?? initialDuration);
-    } else if (posterDuration !== undefined && Number.isFinite(posterDuration) && posterDuration > 0) {
-      setDuration(prev => prev ?? posterDuration);
+    if (posterDuration !== undefined && Number.isFinite(posterDuration) && posterDuration > 0) {
+      setDuration(previous => previous ?? posterDuration);
     }
-  }, [initialDuration, posterDuration]);
+  }, [posterDuration]);
 
   useEffect(() => {
     if (!mountVideo) {
@@ -342,8 +387,8 @@ export function CardVideo({ src, posterSrc, initialDuration, title, hovered, sel
   const progress = effectiveDuration && effectiveDuration > 0 ? Math.min(100, (time / effectiveDuration) * 100) : 0;
 
   return <div className="canvas-video-surface">
-    {displayPoster !== undefined && (
-      <img className="fit-cover" src={displayPoster} alt={title} draggable={false} decoding="async"
+    {posterSrc !== undefined && (
+      <img className="fit-cover" src={posterSrc} alt={title} draggable={false} decoding="async"
         style={mountVideo && videoReady ? { visibility: "hidden" } : undefined}
         onLoad={event => {
           const img = event.currentTarget;
@@ -352,13 +397,14 @@ export function CardVideo({ src, posterSrc, initialDuration, title, hovered, sel
         onError={onError}/>
     )}
     {mountVideo && (
-      <video ref={videoRef} className="fit-cover canvas-video-layer" src={src} poster={displayPoster} title={title}
+      <video ref={videoRef} className="fit-cover canvas-video-layer" src={src} poster={posterSrc} title={title}
         muted={muted} loop={!userPlaying} preload={hovered ? "auto" : "metadata"} playsInline
         onLoadedData={() => setVideoReady(true)}
         onLoadedMetadata={event => {
           const video = event.currentTarget;
           if (Number.isFinite(video.duration) && video.duration > 0) {
-            videoDurationCache.set(src, video.duration);
+            writeCachedDuration(src, video.duration);
+            writeCachedDuration(posterSrc, video.duration);
             setDuration(video.duration);
           }
           if (video.videoWidth > 0 && video.videoHeight > 0) onAspect?.(video.videoWidth / video.videoHeight);
@@ -379,7 +425,7 @@ export function CardVideo({ src, posterSrc, initialDuration, title, hovered, sel
     {hovered && !selected && effectiveDuration !== undefined && <div className="canvas-video-hover-progress" aria-hidden="true">
       <span style={{ width: `${progress}%` }}/>
     </div>}
-    {selected && <div className={`canvas-video-controls nodrag nopan nowheel${scrub.isScrubbing ? " is-scrubbing" : ""}`}
+    {selected && <div className={`canvas-video-controls nowheel${scrub.isScrubbing ? " is-scrubbing" : ""}`}
       onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
       <button type="button" className="canvas-media-pill-btn" aria-label={playing && userPlaying ? t("player.pause") : t("player.play")}
         onClick={togglePlay}>
@@ -409,18 +455,43 @@ export function CardVideo({ src, posterSrc, initialDuration, title, hovered, sel
   </div>;
 }
 
-export function CardAudio({ src, title, caption, keyboardSpace = false, onMeta }: {
-  src: string; title: string; caption?: string | undefined; keyboardSpace?: boolean;
+export function CardAudio({ src, initialDuration, waveformSource, title, caption, keyboardSpace = false, onMeta }: {
+  src: string;
+  initialDuration?: number | undefined;
+  waveformSource?: CanvasAudioWaveformSource | undefined;
+  title: string;
+  caption?: string | undefined;
+  keyboardSpace?: boolean;
   onMeta?: ((meta: MediaMeta) => void) | undefined;
 }) {
   const t = useCanvasT();
   const audioRef = useRef<HTMLAudioElement>(null);
-  const cached = waveformCache.get(src);
-  const [bars, setBars] = useState<number[]>(() => cached ?? fallbackBars());
-  const [decoding, setDecoding] = useState(!cached);
+  const useMediaWaveform = waveformSource !== undefined;
+  const mediaPreviewSource = useMemo<PreviewSource>(() => ({
+    projectId: waveformSource?.projectId ?? "",
+    media: waveformSource?.media,
+    generation: waveformSource?.generation,
+    version: waveformSource?.version,
+  }), [waveformSource?.projectId, waveformSource?.media, waveformSource?.generation, waveformSource?.version]);
+  const mediaWaveformSelection = useMemo(
+    () => (waveformSource !== undefined ? fullClipWaveformSelection(waveformSource.durationSeconds, barCount) : undefined),
+    [waveformSource?.durationSeconds],
+  );
+  const mediaBlocks = useSourcePreview(mediaPreviewSource, mediaWaveformSelection, useMediaWaveform, "waveform");
+  const mediaBars = useMemo(() => {
+    if (waveformSource === undefined) return undefined;
+    const tier = selectWaveformTier(mediaBlocks, 0, waveformSource.durationSeconds);
+    if (tier === undefined) return undefined;
+    const amplitudes = rasterizeWaveform(tier, 0, waveformSource.durationSeconds, barCount);
+    return Array.from(amplitudes, value => Math.max(0.12, Math.min(1, value)));
+  }, [mediaBlocks, waveformSource?.durationSeconds]);
+
+  const cached = !useMediaWaveform ? readCachedWaveform(src) : undefined;
+  const [fallbackDecodedBars, setFallbackDecodedBars] = useState<number[]>(() => cached ?? fallbackBars());
+  const [fallbackDecoding, setFallbackDecoding] = useState(!useMediaWaveform && !cached);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
-  const [duration, setDuration] = useState<number>();
+  const [duration, setDuration] = useState<number | undefined>(() => initialDuration);
   const [failed, setFailed] = useState(false);
 
   const stopPlayback = useCallback(() => {
@@ -429,33 +500,49 @@ export function CardAudio({ src, title, caption, keyboardSpace = false, onMeta }
   }, []);
 
   useEffect(() => {
-    const existing = waveformCache.get(src);
+    if (initialDuration !== undefined && Number.isFinite(initialDuration) && initialDuration > 0) {
+      setDuration(previous => previous ?? initialDuration);
+    }
+  }, [initialDuration]);
+
+  useEffect(() => {
     setPlaying(false);
     setTime(0);
-    setDuration(undefined);
+    setDuration(initialDuration);
     setFailed(false);
     releaseAudioFocus(stopPlayback);
-    if (existing) {
-      setBars(existing);
-      setDecoding(false);
+    if (useMediaWaveform) {
+      setFallbackDecoding(false);
       return () => {
         releaseAudioFocus(stopPlayback);
         audioRef.current?.pause();
       };
     }
-    setDecoding(true);
+    const existing = readCachedWaveform(src);
+    if (existing) {
+      setFallbackDecodedBars(existing);
+      setFallbackDecoding(false);
+      return () => {
+        releaseAudioFocus(stopPlayback);
+        audioRef.current?.pause();
+      };
+    }
+    setFallbackDecoding(true);
     const controller = new AbortController();
     void decodeWaveform(src, controller.signal).then(peaks => {
-      if (!controller.signal.aborted) { setBars(peaks); setDecoding(false); }
+      if (!controller.signal.aborted) { setFallbackDecodedBars(peaks); setFallbackDecoding(false); }
     }).catch(() => {
-      if (!controller.signal.aborted) { setBars(fallbackBars()); setDecoding(false); }
+      if (!controller.signal.aborted) { setFallbackDecodedBars(fallbackBars()); setFallbackDecoding(false); }
     });
     return () => {
       controller.abort();
       releaseAudioFocus(stopPlayback);
       audioRef.current?.pause();
     };
-  }, [src, stopPlayback]);
+  }, [src, useMediaWaveform, stopPlayback]);
+
+  const bars = useMediaWaveform ? (mediaBars ?? fallbackBars()) : fallbackDecodedBars;
+  const decoding = useMediaWaveform ? (mediaBars === undefined && mediaBlocks.length === 0 && !failed) : fallbackDecoding;
 
   const toggle = useCallback(() => {
     const audio = audioRef.current;
@@ -508,13 +595,13 @@ export function CardAudio({ src, title, caption, keyboardSpace = false, onMeta }
       onError={() => { releaseAudioFocus(stopPlayback); setFailed(true); }}/>
     {caption && <p className="canvas-audio-caption" title={caption}>{caption}</p>}
     <div className="canvas-audio-row">
-      <button type="button" className="canvas-audio-play nodrag nopan" disabled={failed}
+      <button type="button" className="canvas-audio-play" disabled={failed}
         aria-label={playing ? t("player.pause") : t("player.play")}
         onPointerDown={event => event.stopPropagation()}
         onClick={event => { event.stopPropagation(); toggle(); }}>
         {playing ? <Pause size={14}/> : <Play size={14}/>}
       </button>
-      <div className={`canvas-audio-wave nodrag nopan${decoding ? " is-decoding" : ""}${scrub.isScrubbing ? " is-scrubbing" : ""}`}
+      <div className={`canvas-audio-wave${decoding ? " is-decoding" : ""}${scrub.isScrubbing ? " is-scrubbing" : ""}`}
         {...scrub.handlers}>
         {bars.map((height, index) => {
           const played = (index + 0.5) / bars.length <= progress;
@@ -591,8 +678,8 @@ export function HistoryVideoThumb({ src, posterSrc, title, hovered, onAspect, on
   onDuration?: (seconds: number) => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
-  const { displayPoster, posterDuration } = useVideoPoster(posterSrc, undefined, onAspect, onDuration);
-  const [duration, setDuration] = useState<number | undefined>(() => posterDuration ?? videoDurationCache.get(src));
+  const posterDuration = usePosterDuration(posterSrc, undefined, onDuration);
+  const [duration, setDuration] = useState<number | undefined>(() => posterDuration ?? readCachedDuration(src));
   const [time, setTime] = useState(0);
   const effectiveDuration = duration ?? posterDuration;
   const mountVideo = hovered || posterSrc === undefined;
@@ -617,25 +704,26 @@ export function HistoryVideoThumb({ src, posterSrc, title, hovered, onAspect, on
 
   return <>
     {mountVideo ? (
-      <video ref={videoRef} className="graph-candidate-preview" src={src} poster={displayPoster} title={title}
+      <video ref={videoRef} className="graph-candidate-preview" src={src} poster={posterSrc} title={title}
         muted loop preload="auto" playsInline
         onLoadedMetadata={event => {
           const video = event.currentTarget;
           if (Number.isFinite(video.duration) && video.duration > 0) {
-            videoDurationCache.set(src, video.duration);
+            writeCachedDuration(src, video.duration);
+            writeCachedDuration(posterSrc, video.duration);
             setDuration(video.duration);
             onDuration?.(video.duration);
           }
           if (video.videoWidth > 0 && video.videoHeight > 0) onAspect?.(video.videoWidth / video.videoHeight);
         }}
         onTimeUpdate={event => setTime(event.currentTarget.currentTime)}/>
-    ) : displayPoster !== undefined ? (
-      <img className="graph-candidate-preview" src={displayPoster} alt={title} draggable={false} decoding="async"
+    ) : (
+      <img className="graph-candidate-preview" src={posterSrc} alt={title} draggable={false} decoding="async"
         onLoad={event => {
           const img = event.currentTarget;
           if (img.naturalWidth > 0 && img.naturalHeight > 0) onAspect?.(img.naturalWidth / img.naturalHeight);
         }}/>
-    ) : null}
+    )}
     {hovered && effectiveDuration !== undefined && <span className="canvas-video-hover-progress" aria-hidden="true">
       <span style={{ width: `${progress}%` }}/>
     </span>}

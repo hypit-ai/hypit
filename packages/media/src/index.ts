@@ -1,5 +1,6 @@
 export * from "./types.js";
 export * from "./picture.js";
+export * from "./color-transform.js";
 export * from "./validation.js";
 export * from "./selection.js";
 export * from "./interpretation.js";
@@ -23,3 +24,7 @@ export {
   filmstripSamplesPerBlock, isPicturePreviewRate, isWaveformPreviewResolution, mediaPreviewSampleRate, picturePreviewRates, waveformPeaksPerBlock, waveformPreviewResolution,
   type MediaAudioPeaks, type MediaSourcePreviewBlock, type MediaSourcePreviewRequest, type MediaStoryboardAtlas, type MediaViewRequest, type PicturePreviewRate,
 } from "./views.js";
+export {
+  decodePreviewBlocks, encodePreviewBlocks,
+  type PreviewWireBlock,
+} from "./preview-wire.js";

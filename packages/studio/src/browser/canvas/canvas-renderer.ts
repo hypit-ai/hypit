@@ -1,71 +1,39 @@
-import { createTransparencyPattern, prefersReducedMotion } from "../shared/preview-theme.js";
-import { worldRectToScreen, worldToScreen, type CanvasViewport, type XYPosition } from "./canvas-camera.js";
-import type { CanvasHitTarget } from "./canvas-hit-test.js";
-import type { CanvasImageCache } from "./canvas-image-cache.js";
-import {
-  drawPerspectiveMesh,
-  isNearRestMotion,
-  type ActiveCardPerspective,
-} from "./canvas-perspective.js";
+/**
+ * Single-owner Canvas 2D painter for the Hypit Canvas workspace.
+ * - Renders 1:1 physical-pixel dyadic dot lattice + Hypit arrival ripple.
+ * - Renders viewport-culled Skia-friendly Bézier edges + 7-layer active transmission pulses.
+ * - Renders viewport-culled cards (headers with protocol icons, 128px mipmap images, real cached
+ *   @hypit/media waveforms on static audio cards, free header-probed video duration pills,
+ *   theme-safe generating/problem overlays, `--error` missing indicators with overview visibility,
+ *   trace & pick outer rings, constant-screen-px selection chrome, resize arc, magnetic connectors,
+ *   and 6×6 projective 3D triangle mesh for connection target tilt).
+ */
 import {
   computeBezierGeometry,
-  type CardIconKind,
+  dotGridStep,
+  isNearRestMotion,
+  PERSPECTIVE_DISTANCE_PX,
+  projectCardPoint,
+  worldRectToScreen,
+  worldToScreen,
+  type ActiveCardPerspective,
+  type CanvasHitTarget,
   type CanvasSceneCard,
   type CanvasSceneEdge,
   type CanvasSceneSnapshot,
+  type CanvasViewport,
+  type CardIconKind,
   type ConnectorSide,
+  type SnapGuide,
+  type SurfaceMotion,
   type WorldRect,
-} from "./canvas-scene.js";
-import { dotGridStep } from "./perf.js";
-import type { SnapGuide } from "./snapping.js";
-
-export type CanvasTheme = {
-  readonly bg: string;
-  readonly cardBg: string;
-  readonly surface: string;
-  readonly hover: string;
-  readonly borderFaint: string;
-  readonly borderStrong: string;
-  readonly text: string;
-  readonly textSecondary: string;
-  readonly muted: string;
-  readonly accent: string;
-  readonly accentHigh: string;
-  readonly accentLow: string;
-  readonly accentSoft: string;
-  readonly accentGlow: string;
-  readonly dot: string;
-  readonly nodeFrameHover: string;
-  readonly nodeFrameSelected: string;
-  readonly danger: string;
-  readonly fontSans: string;
-};
-
-export function readCanvasTheme(host: Element): CanvasTheme {
-  const s = getComputedStyle(host);
-  const v = (name: string, fallback: string) => s.getPropertyValue(name).trim() || fallback;
-  return {
-    bg: v("--bg", "#edeceb"),
-    cardBg: v("--card-bg", "#e4e3e1"),
-    surface: v("--surface", "#f8f8f7"),
-    hover: v("--hover", "rgba(0,0,0,0.06)"),
-    borderFaint: v("--border-faint", "rgba(0,0,0,0.08)"),
-    borderStrong: v("--border-strong", "rgba(0,0,0,0.18)"),
-    text: v("--text", "#18181b"),
-    textSecondary: v("--text-secondary", "#52525b"),
-    muted: v("--muted", "#71717a"),
-    accent: v("--accent", "#e83f5f"),
-    accentHigh: v("--accent-high", "#e83f5f"),
-    accentLow: v("--accent-low", "rgba(232,63,95,0.45)"),
-    accentSoft: v("--accent-soft", "rgba(232,63,95,0.16)"),
-    accentGlow: v("--accent-glow", "rgba(232,63,95,0.45)"),
-    dot: v("--canvas-dot", "rgba(0,0,0,0.22)"),
-    nodeFrameHover: v("--node-frame-hover", "rgba(0,0,0,0.34)"),
-    nodeFrameSelected: v("--node-frame-selected", "#18181b"),
-    danger: v("--error", v("--danger", "#dc2626")),
-    fontSans: v("--font-sans", '"Hanken Grotesk Variable", system-ui, -apple-system, sans-serif'),
-  };
-}
+  type XYPosition,
+} from "@hypit/canvas/board";
+import { createTransparencyPattern, prefersReducedMotion } from "../shared/preview-theme.js";
+import { readCachedPreviewBlocks } from "../shared/source-preview.js";
+import { fullClipWaveformSelection, rasterizeWaveform, selectWaveformTier } from "../shared/waveform.js";
+import type { CanvasImageCache } from "./canvas-image-cache.js";
+import type { CanvasTheme } from "./canvas-theme.js";
 
 export type LiveConnectionOverlay = {
   readonly sourceX: number;
@@ -77,7 +45,6 @@ export type LiveConnectionOverlay = {
 export type ConnectorGlyphState = {
   readonly nodeId: string;
   readonly side: ConnectorSide;
-  /** Offset in screen pixels relative to the card edge anchor. */
   readonly dx: number;
   readonly dy: number;
   readonly hovered: boolean;
@@ -130,6 +97,8 @@ const canvasCheckerTokens = {
   fallbackBase: "#111111",
   fallbackContrast: "#202020",
 } as const;
+
+const AUDIO_WAVE_BAR_COUNT = 36;
 
 const emptyAudioBars = [
   0.22, 0.34, 0.26, 0.44, 0.32, 0.52, 0.38, 0.26, 0.46, 0.56,
@@ -184,10 +153,125 @@ function arrivalSymbolMask(svgMarkup: string): Uint8ClampedArray | null {
 const easeOutCubic = (t: number) => 1 - (1 - t) ** 3;
 const pseudoRandom = (x: number, y: number) => Math.abs((43758.5453 * Math.sin(x * 12.9898 + y * 78.233)) % 1);
 
+function formatCompactDuration(seconds: number | undefined): string {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return "";
+  const total = Math.round(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${secs < 10 ? "0" : ""}${secs}`;
+}
+
 function roundedRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
   const rad = Math.max(0, Math.min(r, w / 2, h / 2));
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, rad);
+}
+
+function drawTexturedTriangle(
+  ctx: CanvasRenderingContext2D,
+  source: HTMLCanvasElement,
+  u0: number, v0: number,
+  u1: number, v1: number,
+  u2: number, v2: number,
+  x0: number, y0: number,
+  x1: number, y1: number,
+  x2: number, y2: number,
+): void {
+  const det = (u1 - u0) * (v2 - v0) - (u2 - u0) * (v1 - v0);
+  if (Math.abs(det) < 1e-8) return;
+
+  const cx = (x0 + x1 + x2) / 3;
+  const cy = (y0 + y1 + y2) / 3;
+  const expand = (px: number, py: number): readonly [number, number] => {
+    const dx = px - cx;
+    const dy = py - cy;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-4) return [px, py];
+    return [px + (dx / len) * 0.45, py + (dy / len) * 0.45];
+  };
+  const [ex0, ey0] = expand(x0, y0);
+  const [ex1, ey1] = expand(x1, y1);
+  const [ex2, ey2] = expand(x2, y2);
+
+  const invDet = 1 / det;
+  const du1 = u1 - u0;
+  const dv1 = v1 - v0;
+  const du2 = u2 - u0;
+  const dv2 = v2 - v0;
+  const dx1 = x1 - x0;
+  const dy1 = y1 - y0;
+  const dx2 = x2 - x0;
+  const dy2 = y2 - y0;
+
+  const a = (dx1 * dv2 - dx2 * dv1) * invDet;
+  const c = (dx2 * du1 - dx1 * du2) * invDet;
+  const b = (dy1 * dv2 - dy2 * dv1) * invDet;
+  const d = (dy2 * du1 - dy1 * du2) * invDet;
+  const e = x0 - a * u0 - c * v0;
+  const f = y0 - b * u0 - d * v0;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(ex0, ey0);
+  ctx.lineTo(ex1, ey1);
+  ctx.lineTo(ex2, ey2);
+  ctx.closePath();
+  ctx.clip();
+  ctx.transform(a, b, c, d, e, f);
+  ctx.drawImage(source, 0, 0);
+  ctx.restore();
+}
+
+function drawPerspectiveMesh(
+  ctx: CanvasRenderingContext2D,
+  source: HTMLCanvasElement,
+  destRect: WorldRect,
+  motion: SurfaceMotion,
+  gridSize = 6,
+  perspective = PERSPECTIVE_DISTANCE_PX,
+): void {
+  const sw = source.width;
+  const sh = source.height;
+  if (sw <= 0 || sh <= 0 || destRect.width <= 0 || destRect.height <= 0) return;
+
+  const cols = gridSize + 1;
+  const rows = gridSize + 1;
+  const projX = new Float64Array(cols * rows);
+  const projY = new Float64Array(cols * rows);
+
+  for (let r = 0; r < rows; r += 1) {
+    const v = r / gridSize;
+    for (let c = 0; c < cols; c += 1) {
+      const u = c / gridSize;
+      const pt = projectCardPoint(u, v, destRect.width, destRect.height, motion, perspective);
+      const idx = r * cols + c;
+      projX[idx] = destRect.x + pt.x;
+      projY[idx] = destRect.y + pt.y;
+    }
+  }
+
+  for (let r = 0; r < gridSize; r += 1) {
+    const v0 = (r / gridSize) * sh;
+    const v1 = ((r + 1) / gridSize) * sh;
+    for (let c = 0; c < gridSize; c += 1) {
+      const u0 = (c / gridSize) * sw;
+      const u1 = ((c + 1) / gridSize) * sw;
+      const i00 = r * cols + c;
+      const i10 = i00 + 1;
+      const i01 = i00 + cols;
+      const i11 = i01 + 1;
+      drawTexturedTriangle(
+        ctx, source,
+        u0, v0, u1, v0, u1, v1,
+        projX[i00]!, projY[i00]!, projX[i10]!, projY[i10]!, projX[i11]!, projY[i11]!,
+      );
+      drawTexturedTriangle(
+        ctx, source,
+        u0, v0, u1, v1, u0, v1,
+        projX[i00]!, projY[i00]!, projX[i11]!, projY[i11]!, projX[i01]!, projY[i01]!,
+      );
+    }
+  }
 }
 
 function drawCategoryIcon(ctx: CanvasRenderingContext2D, kind: CardIconKind, x: number, y: number, size: number, color: string): void {
@@ -221,6 +305,30 @@ function drawCategoryIcon(ctx: CanvasRenderingContext2D, kind: CardIconKind, x: 
     ctx.lineTo(22, 16.5);
     ctx.lineTo(16, 13.5);
     ctx.closePath();
+    ctx.stroke();
+  } else if (kind === "mic") {
+    ctx.beginPath();
+    ctx.roundRect(9, 2, 6, 11, 3);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(12, 10, 7, 0, Math.PI);
+    ctx.moveTo(12, 17);
+    ctx.lineTo(12, 22);
+    ctx.moveTo(8, 22);
+    ctx.lineTo(16, 22);
+    ctx.stroke();
+  } else if (kind === "music") {
+    ctx.beginPath();
+    ctx.moveTo(9, 18);
+    ctx.lineTo(9, 5);
+    ctx.lineTo(21, 3);
+    ctx.lineTo(21, 16);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(6, 18, 3, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(18, 16, 3, 0, Math.PI * 2);
     ctx.stroke();
   } else if (kind === "audio") {
     const bars: ReadonlyArray<readonly [number, number, number]> = [
@@ -337,9 +445,9 @@ const ICON_SPRITE_BASE_SIZE = 15;
 const ICON_SPRITE_MAX_DRAW_SIZE = 32;
 
 /**
- * Single-owner Canvas 2D painter for the entire Hypit Canvas workspace.
- * Returns `true` if another animation frame is required (edge pulse, generating sheen,
- * arrival ripple, fresh arrival scale, or perspective tilt/bounce/shake), or `false` when idle.
+ * Pure Canvas 2D painter for the Hypit Canvas board.
+ * Returns `true` when another animation frame is needed (edge pulse, generating sheen,
+ * arrival ripple, fresh scale-in, or 3D perspective tilt/bounce/shake), `false` when idle.
  */
 export class CanvasRenderer {
   #offscreenCard: HTMLCanvasElement | null = null;
@@ -432,6 +540,19 @@ export class CanvasRenderer {
     return truncated;
   }
 
+  dispose(): void {
+    this.#offscreenCard = null;
+    this.#dotTile = null;
+    this.#dotTileKey = "";
+    this.#dotPattern = null;
+    this.#dotPatternCtx = null;
+    this.#frameCheckerPattern = null;
+    this.#iconSprites.clear();
+    this.#textCacheFont = "";
+    this.#titleTruncCache.clear();
+    this.#textWidthCache.clear();
+  }
+
   draw(ctx: CanvasRenderingContext2D, canvasEl: HTMLCanvasElement, frame: CanvasRenderFrame): boolean {
     const { viewWidth, viewHeight, dpr, theme } = frame;
     this.#frameCheckerPattern = null;
@@ -440,21 +561,14 @@ export class CanvasRenderer {
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // 1. Background + Dyadic Dot Lattice + Arrival Ripple
     ctx.fillStyle = theme.bg;
     ctx.fillRect(0, 0, viewWidth, viewHeight);
     if (this.#drawDotGridAndArrival(ctx, frame)) needsNextFrame = true;
 
-    // 2. Edges Pass (all curves in crisp constant screen pixels, broadphase viewport culled)
     if (this.#drawEdges(ctx, frame)) needsNextFrame = true;
-
-    // 3. Cards Pass (sorted by zIndex, viewport culled with overscan)
     if (this.#drawCards(ctx, canvasEl, frame)) needsNextFrame = true;
 
-    // 4. Live / Pending connection curve (drawn above cards like ReactFlow ConnectionLine)
     this.#drawLiveConnections(ctx, frame);
-
-    // 5. Foreground Overlays: Marquee selection box + Pixel-aligned SnapGuides
     this.#drawMarquee(ctx, frame);
     this.#drawSnapGuides(ctx, frame);
 
@@ -468,8 +582,6 @@ export class CanvasRenderer {
     const mod = (val: number, period: number) => ((val % period) + period) % period;
     const q = majorScreen / 4;
 
-    // Cache a single majorScreen×majorScreen offscreen dot tile (rebuilt ONLY on zoom/theme change)
-    // and stamp via CanvasPattern with a single fillRect — subpixel identical and <0.2ms on GPU!
     const tileW = Math.max(4, Math.round(majorScreen * frame.dpr));
     const tileKey = `${tileW}|${minorScreen.toFixed(3)}|${majorScreen.toFixed(3)}|${minorOpacity.toFixed(3)}|${overallOpacity.toFixed(3)}|${radius.toFixed(3)}|${theme.dot}|${frame.dpr}`;
     if (this.#dotTile === null || this.#dotTileKey !== tileKey) {
@@ -512,7 +624,6 @@ export class CanvasRenderer {
     }
     const pattern = this.#dotPattern;
     if (pattern) {
-      // Draw dot tile at exact 1:1 physical pixels (identity pattern transform, zero fractional resampling!)
       const oxPhys = Math.round(mod(viewport.x - q, majorScreen) * frame.dpr);
       const oyPhys = Math.round(mod(viewport.y - q, majorScreen) * frame.dpr);
       const physW = Math.ceil(viewWidth * frame.dpr);
@@ -524,7 +635,6 @@ export class CanvasRenderer {
       ctx.restore();
     }
 
-    // Arrival Hypit-symbol ripple (migrated cleanly from ArrivalLayer.tsx)
     if (!arrival) return false;
     const elapsed = Math.max(0, now - arrival.startedAt) / arrival.scale;
     if (elapsed >= 700) return false;
@@ -597,10 +707,8 @@ export class CanvasRenderer {
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // Match delicate hairline visual weight at far overview zoom while preserving full 1.6px/1.85px at 100%
     const widthScale = Math.min(1, 0.52 + viewport.zoom * 0.65);
 
-    // Bucket inactive edges by alpha tier and stroke each tier in ONE batched Skia path call
     const idleEdges: CanvasSceneEdge[] = [];
     const dimmedEdges: CanvasSceneEdge[] = [];
     const ghostEdges: CanvasSceneEdge[] = [];
@@ -625,7 +733,7 @@ export class CanvasRenderer {
     }
 
     // Stroke each idle edge independently as an adaptive polyline (sub-pixel < 0.5px to cubic Bézier,
-    // hits Skia's hardware AA polyline fast path on D3D11 instead of multi-subpath SW path fallback).
+    // hits Skia's hardware AA polyline fast path instead of multi-subpath SW path fallback).
     const vx = viewport.x;
     const vy = viewport.y;
     const vz = viewport.zoom;
@@ -653,7 +761,6 @@ export class CanvasRenderer {
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    // Then draw hovered / active / selected edges on top with 7-layer transmission pulse
     for (const edge of activeEdges) {
       const isHovered = edge.id === hoveredEdgeId;
       const p0 = worldToScreen(viewport, edge.sourceX, edge.sourceY);
@@ -671,7 +778,6 @@ export class CanvasRenderer {
 
       if (edge.active && !reduced) {
         hasActiveAnimation = true;
-        // Approximate arc length in screen pixels for dash-offset transmission pulse (2.4s period)
         const chord = Math.hypot(p3.x - p0.x, p3.y - p0.y);
         const ctrl = Math.hypot(p1.x - p0.x, p1.y - p0.y) + Math.hypot(p2.x - p1.x, p2.y - p1.y) + Math.hypot(p3.x - p2.x, p3.y - p2.y);
         const approxLen = Math.max(12, (chord + ctrl) * 0.5);
@@ -723,11 +829,11 @@ export class CanvasRenderer {
         && sRect.y + sRect.height >= -overscan
         && headerTop <= viewHeight + overscan;
 
-      // Keep off-screen cards in low-priority prefetch queue only if nearby, skip drawing
       if (!inView) {
         const nearOverscan = 600;
         if (
           card.preview?.posterUrl
+          && !card.isAudio
           && sRect.x + sRect.width >= -nearOverscan
           && sRect.x <= viewWidth + nearOverscan
           && sRect.y + sRect.height >= -nearOverscan
@@ -741,7 +847,6 @@ export class CanvasRenderer {
       const isHovered = card.id === hoveredNodeId && !frame.adjusting && !frame.hand;
       const cardPerspective = perspective && perspective.nodeId === card.id ? perspective : undefined;
 
-      // Fresh arrival scale-in animation (180ms ease-out)
       let freshAlpha = 1;
       let freshScale = 1;
       const freshAt = freshStartedAt.get(card.id);
@@ -755,15 +860,12 @@ export class CanvasRenderer {
         }
       }
 
-      // Opacity from trace / pick modes
       let cardAlpha = freshAlpha;
       if (card.pickRole === "ineligible") cardAlpha *= 0.18;
       else if (card.traceRole === "ghost" && !isHovered && !card.selected) cardAlpha *= 0.48;
 
       if (card.active || card.backgroundRunning) needsNextFrame = true;
 
-      // If this single card has active 3D perspective tilt/bounce/shake, render it to our
-      // reusable offscreen canvas and warp onto the main 2D canvas with exact 6×6 projective mesh!
       if (cardPerspective && !isNearRestMotion(cardPerspective.motion)) {
         needsNextFrame = true;
         this.#drawCardWithPerspective(ctx, canvasEl, card, sRect, cardAlpha, isHovered, cardPerspective, frame);
@@ -827,9 +929,7 @@ export class CanvasRenderer {
 
     ctx.save();
     ctx.globalAlpha = cardAlpha;
-    // Draw header in normal space above card
     this.#drawCardHeader(ctx, card, sRect, isHovered, frame);
-    // Warp card body + receiving outline with exact 3D perspective mesh!
     drawPerspectiveMesh(
       ctx,
       this.#offscreenCard,
@@ -924,7 +1024,7 @@ export class CanvasRenderer {
     const titleFont = `500 13px ${theme.fontSans}`;
     const label = this.#truncateCanonicalTitle(ctx, titleFont, card.title, worldTitleMaxW);
     if (!label) return;
-    // Render canonical 13px world-space font scaled by zoom so OS glyph atlas stays hot across zoom frames (0 measureText!)
+    // Render canonical 13px world-space font scaled by zoom so OS glyph atlas stays hot across zoom frames.
     ctx.save();
     ctx.translate(sRect.x + iconSize + gap, headerY + headerH / 2 + 0.5 * zoom);
     ctx.scale(zoom, zoom);
@@ -964,13 +1064,10 @@ export class CanvasRenderer {
       return bmp;
     };
 
-    const drawVideoDurationPill = () => {
+    const drawVideoDurationPill = (bmp: NonNullable<typeof resolvedBitmap>) => {
       if (!card.isVideo || card.selected || sRect.width < 56 || sRect.height < 40 || !card.preview) return;
       this.#ensureTextCaches(theme.fontSans);
-      const durSec = card.preview.durationSeconds;
-      const durText = durSec !== undefined && Number.isFinite(durSec) && durSec >= 0
-        ? `${Math.floor(Math.round(durSec) / 60)}:${Math.round(durSec) % 60 < 10 ? "0" : ""}${Math.round(durSec) % 60}`
-        : "";
+      const durText = formatCompactDuration(card.preview.durationSeconds ?? bmp.durationSeconds);
       const durScale = Math.max(7 / 11, zoom);
       const durFont = `500 11px ${theme.fontSans}`;
       const textW = durText ? this.#measureCanonicalText(ctx, durFont, durText) * durScale : 0;
@@ -1007,7 +1104,7 @@ export class CanvasRenderer {
     };
 
     // Fast standard path: draw static rounded media cards via Skia drawRRect(SkImageShader)
-    // using CanvasPattern.setTransform — 100% pixel-exact analytic rounded corners with ZERO ctx.clip()/save()/restore()!
+    // using CanvasPattern.setTransform — pixel-exact analytic rounded corners with zero ctx.clip()/save()/restore().
     if (resolvedBitmap !== undefined && !hasCanvasStatusOverlay) {
       const img = selectMip(resolvedBitmap);
       const pattern = useRoundedClip ? this.#getImagePattern(ctx, img.source) : null;
@@ -1032,8 +1129,7 @@ export class CanvasRenderer {
         ctx.imageSmoothingQuality = img !== resolvedBitmap || zoom < 0.6 ? "low" : "high";
         ctx.fillStyle = pattern;
         ctx.fill();
-        drawVideoDurationPill();
-        // Border without save/restore
+        drawVideoDurationPill(resolvedBitmap);
         roundedRectPath(ctx, sRect.x + 0.5, sRect.y + 0.5, Math.max(0, sRect.width - 1), Math.max(0, sRect.height - 1), radius);
         ctx.strokeStyle = theme.borderFaint;
         ctx.lineWidth = 1;
@@ -1058,7 +1154,7 @@ export class CanvasRenderer {
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "low";
         ctx.drawImage(img.source, sx, sy, sw, sh, sRect.x, sRect.y, sRect.width, sRect.height);
-        drawVideoDurationPill();
+        drawVideoDurationPill(resolvedBitmap);
         ctx.strokeStyle = theme.borderFaint;
         ctx.lineWidth = 1;
         ctx.strokeRect(sRect.x + 0.5, sRect.y + 0.5, Math.max(0, sRect.width - 1), Math.max(0, sRect.height - 1));
@@ -1107,7 +1203,7 @@ export class CanvasRenderer {
           ctx.imageSmoothingEnabled = true;
           ctx.imageSmoothingQuality = img !== resolvedBitmap || zoom < 0.6 ? "low" : "high";
           ctx.drawImage(img.source, sx, sy, sw, sh, sRect.x, sRect.y, sRect.width, sRect.height);
-          drawVideoDurationPill();
+          drawVideoDurationPill(resolvedBitmap);
         }
       } else if (card.visualState === "missing") {
         this.#drawMissingCard(ctx, card, sRect, theme, labels, zoom);
@@ -1140,7 +1236,6 @@ export class CanvasRenderer {
       ctx.restore();
     }
 
-    // Card inner hairline border (::before)
     if (card.visualState === "empty" && !card.active && !card.problem) {
       ctx.save();
       if (useRoundedClip) {
@@ -1173,15 +1268,31 @@ export class CanvasRenderer {
     ctx.fillStyle = theme.surface;
     ctx.fillRect(sRect.x, sRect.y, sRect.width, sRect.height);
 
-    const pad = 12 * zoom;
-    const playR = 14 * zoom;
-    const playCx = sRect.x + pad + playR;
-    const playCy = sRect.y + sRect.height / 2;
+    const padX = 12 * zoom;
+    const caption = card.audioCaption;
+    const captionFontPx = 11 * zoom;
+    const showCaption = caption !== undefined && caption.length > 0 && captionFontPx >= 6;
+    const captionBandH = showCaption ? 18 * zoom : 0;
 
+    if (showCaption) {
+      ctx.font = `400 ${captionFontPx}px ${theme.fontSans}`;
+      ctx.fillStyle = theme.textSecondary;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      const text = truncateEllipsis(ctx, caption, Math.max(0, sRect.width - padX * 2));
+      if (text) ctx.fillText(text, sRect.x + padX, sRect.y + 13 * zoom);
+    }
+
+    const rowTop = sRect.y + captionBandH;
+    const rowH = Math.max(1, sRect.height - captionBandH);
+    const rowCy = rowTop + rowH / 2;
+
+    const playR = Math.min(14 * zoom, rowH * 0.34);
+    const playCx = sRect.x + padX + playR;
     if (playR >= 4) {
       ctx.fillStyle = theme.cardBg;
       ctx.beginPath();
-      ctx.arc(playCx, playCy, playR, 0, Math.PI * 2);
+      ctx.arc(playCx, rowCy, playR, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = theme.borderStrong;
       ctx.lineWidth = 1;
@@ -1189,30 +1300,64 @@ export class CanvasRenderer {
 
       ctx.fillStyle = theme.text;
       ctx.beginPath();
-      ctx.moveTo(playCx - playR * 0.25, playCy - playR * 0.38);
-      ctx.lineTo(playCx + playR * 0.42, playCy);
-      ctx.lineTo(playCx - playR * 0.25, playCy + playR * 0.38);
+      ctx.moveTo(playCx - playR * 0.25, rowCy - playR * 0.38);
+      ctx.lineTo(playCx + playR * 0.42, rowCy);
+      ctx.lineTo(playCx - playR * 0.25, rowCy + playR * 0.38);
       ctx.closePath();
       ctx.fill();
     }
 
-    const waveX = playCx + playR + 10 * zoom;
-    const waveW = Math.max(0, sRect.x + sRect.width - pad - waveX);
-    const waveH = sRect.height * 0.46;
-    const waveY = sRect.y + (sRect.height - waveH) / 2;
-    if (waveW >= 20) {
-      const count = emptyAudioBars.length;
-      const step = waveW / count;
-      const barW = Math.max(1.5, step * 0.55);
+    const durText = formatCompactDuration(card.preview?.durationSeconds);
+    const durFontPx = 10.5 * zoom;
+    let durReserve = 0;
+    if (durText && durFontPx >= 6 && sRect.width >= 110) {
+      ctx.font = `500 ${durFontPx}px ${theme.fontSans}`;
+      const durW = ctx.measureText(durText).width;
       ctx.fillStyle = theme.muted;
-      ctx.globalAlpha *= 0.65;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(durText, sRect.x + sRect.width - padX, rowCy + 0.5 * zoom);
+      durReserve = durW + 8 * zoom;
+    }
+
+    const waveX = playCx + playR + 10 * zoom;
+    const waveW = Math.max(0, sRect.x + sRect.width - padX - durReserve - waveX);
+    const waveH = rowH * 0.52;
+    const waveY = rowCy - waveH / 2;
+    if (waveW >= 20) {
+      let bars: readonly number[] | Float32Array = emptyAudioBars;
+      const wf = card.preview?.waveformSource;
+      if (wf !== undefined) {
+        const selection = fullClipWaveformSelection(wf.durationSeconds, AUDIO_WAVE_BAR_COUNT);
+        const blocks = readCachedPreviewBlocks(
+          {
+            projectId: wf.projectId,
+            media: wf.media,
+            generation: wf.generation,
+            ...(wf.version === undefined ? {} : { version: wf.version }),
+          },
+          selection,
+        );
+        const tier = selectWaveformTier(blocks, 0, wf.durationSeconds);
+        if (tier !== undefined) {
+          bars = rasterizeWaveform(tier, 0, wf.durationSeconds, AUDIO_WAVE_BAR_COUNT);
+        }
+      }
+      const count = bars.length;
+      const step = waveW / count;
+      const barW = Math.max(1.5, step * 0.56);
+      ctx.save();
+      ctx.fillStyle = theme.muted;
+      ctx.globalAlpha *= 0.72;
       for (let i = 0; i < count; i += 1) {
-        const bh = Math.max(2, emptyAudioBars[i]! * waveH);
+        const amp = Math.max(0.14, Math.min(1, bars[i]!));
+        const bh = Math.max(2, amp * waveH);
         const bx = waveX + i * step;
         const by = waveY + (waveH - bh) / 2;
         roundedRectPath(ctx, bx, by, barW, bh, barW / 2);
         ctx.fill();
       }
+      ctx.restore();
     }
   }
 
@@ -1269,7 +1414,6 @@ export class CanvasRenderer {
     const cy = sRect.y + sRect.height / 2;
     const titlePx = 14 * zoom;
 
-    // Keep error indicator clearly legible even in far overview zoom (e.g. 8%)
     if (titlePx < 6) {
       const miniR = Math.max(3.5, Math.min(sRect.height * 0.28, 9 * zoom));
       drawAlertIcon(ctx, cx, cy, miniR, theme.danger);
@@ -1291,7 +1435,6 @@ export class CanvasRenderer {
     const label = truncateEllipsis(ctx, heading, maxTextW);
     const textW = label ? ctx.measureText(label).width : 0;
 
-    // Horizontal inline header matching original .canvas-card-missing-head (icon + generous gap + title)
     const headY = hasDetail ? cy - 10 * zoom : cy;
     const totalW = label ? iconDiam + gap + textW : iconDiam;
     const startX = cx - totalW / 2;
@@ -1360,7 +1503,6 @@ export class CanvasRenderer {
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Spinner arc
     const spinX = px + 13;
     const spinY = py + pillH / 2;
     const angle = prefersReducedMotion() ? 0 : (now * 0.006) % (Math.PI * 2);
@@ -1385,25 +1527,30 @@ export class CanvasRenderer {
     zoom: number,
   ): void {
     ctx.save();
-    ctx.fillStyle = theme.cardBg;
-    ctx.globalAlpha = 0.92;
+    ctx.fillStyle = theme.surface;
+    ctx.globalAlpha = 0.94;
     ctx.fillRect(sRect.x, sRect.y, sRect.width, sRect.height);
     ctx.restore();
-    const fontPx = 12 * zoom;
-    if (fontPx < 6) return;
+
     const cx = sRect.x + sRect.width / 2;
     const cy = sRect.y + sRect.height / 2;
     const accentColor = card.isNeutralProblem ? theme.textSecondary : theme.danger;
+    const fontPx = 12 * zoom;
+    if (fontPx < 6) {
+      drawAlertIcon(ctx, cx, cy, Math.max(3.5, Math.min(sRect.height * 0.28, 8 * zoom)), accentColor);
+      return;
+    }
+
     drawAlertIcon(ctx, cx, cy - 10 * zoom, 7 * zoom, accentColor);
     const heading = card.run ? labels.phaseLabel(card.run.phase) : "";
     ctx.font = `600 ${fontPx}px ${theme.fontSans}`;
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = theme.text;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(truncateEllipsis(ctx, heading, sRect.width - 20 * zoom), cx, cy + 6 * zoom);
     if (card.issue && 11 * zoom >= 6) {
       ctx.font = `400 ${11 * zoom}px ${theme.fontSans}`;
-      ctx.fillStyle = "rgba(255,255,255,0.78)";
+      ctx.fillStyle = theme.textSecondary;
       ctx.fillText(truncateEllipsis(ctx, card.issue, sRect.width - 24 * zoom), cx, cy + 22 * zoom);
     }
   }
@@ -1420,7 +1567,6 @@ export class CanvasRenderer {
     const zoom = viewport.zoom;
     const cardRadius = 8 * zoom;
 
-    // 1. Receiving-target connection outline (takes priority over hover/selected outer ring)
     if (cardPerspective?.receiving) {
       ctx.save();
       roundedRectPath(ctx, sRect.x - 1, sRect.y - 1, sRect.width + 2, sRect.height + 2, cardRadius + 1);
@@ -1432,8 +1578,18 @@ export class CanvasRenderer {
       return;
     }
 
-    // 2. Constant-screen-pixel outer hover/selected ring (3px screen gap, 1px crisp stroke)
-    if ((card.selected || isHovered) && !card.dragging) {
+    // Outer constant-screen-px ring: selected / trace-terminal / pick-eligible / trace-member / hovered
+    const ringColor = card.dragging
+      ? undefined
+      : card.pickRole === "eligible" || card.traceRole === "terminal"
+        ? theme.accent
+        : card.selected
+          ? theme.nodeFrameSelected
+          : card.traceRole === "member" || isHovered
+            ? theme.nodeFrameHover
+            : undefined;
+
+    if (ringColor !== undefined) {
       const gap = 3;
       ctx.save();
       roundedRectPath(
@@ -1444,13 +1600,12 @@ export class CanvasRenderer {
         sRect.height + gap * 2 + 1,
         cardRadius + gap,
       );
-      ctx.strokeStyle = card.selected ? theme.nodeFrameSelected : theme.nodeFrameHover;
+      ctx.strokeStyle = ringColor;
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.restore();
     }
 
-    // 3. Concentric bottom-right resize arc on selected non-audio card (exact CornerResizeGrip math!)
     if (card.selected && !card.isAudio && !card.dragging && !frame.hand && !frame.connecting) {
       const cx = sRect.x + sRect.width - 8 * zoom;
       const cy = sRect.y + sRect.height - 8 * zoom;
@@ -1469,7 +1624,6 @@ export class CanvasRenderer {
       ctx.restore();
     }
 
-    // 4. Magnetic connector circles + `+` glyph on hovered or selected card (constant screen size!)
     if ((card.selected || isHovered) && !card.dragging && !frame.connecting && !frame.adjusting && !frame.hand) {
       const drawConnector = (side: ConnectorSide) => {
         const edgeX = side === "source" ? sRect.x + sRect.width : sRect.x;
@@ -1490,7 +1644,6 @@ export class CanvasRenderer {
         ctx.fill();
         ctx.stroke();
 
-        // Crisp `+` glyph (12px Lucide Plus proportions)
         ctx.strokeStyle = color;
         ctx.lineWidth = 1.5;
         ctx.lineCap = "round";

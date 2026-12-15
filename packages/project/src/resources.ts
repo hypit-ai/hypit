@@ -49,6 +49,12 @@ export class ProjectResourceGateway {
     return this.#register({ ...this.resolvePackageFile(packageName, path), mediaType });
   }
 
+  /** Register a Host-resolved file (e.g. a cached preview proxy or lossless remux) under a session-revocable token. */
+  openResolvedResource(resource: ProjectHostResourceResolution): ProjectHostResource {
+    this.#assertOpen();
+    return this.#register(resource);
+  }
+
   resolvePackageFilePath(packageName: string, path: string): { readonly address: string; readonly size: number } {
     this.#assertOpen();
     if (this.resolvePackageFile === undefined) throw new Error("Project package resources are unavailable.");

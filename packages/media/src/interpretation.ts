@@ -57,6 +57,32 @@ function memberMap(
   }] });
 }
 
+function audioMemberFromStream(
+  domain: LocalTemporalDomain,
+  authorityStart: ExactTemporalValue,
+  stream: MediaAudioStream,
+): AudioMember | undefined {
+  if (stream.startPts === undefined || stream.endPts === undefined) return undefined;
+  const sourceDomain = streamDomain(`media:audio-source:${stream.index}`, stream.startPts, stream.endPts);
+  const presentationStart = exact(stream.startPts);
+  const startOnMedia = subtractExactTemporalValues(presentationStart, authorityStart);
+  const endOnMedia = subtractExactTemporalValues(addExactTemporalValues(presentationStart, sourceDomain.duration), authorityStart);
+  const zero = exactTemporalZero();
+  const targetStart = compareExactTemporalValues(startOnMedia, zero) < 0 ? zero : startOnMedia;
+  const targetEnd = compareExactTemporalValues(endOnMedia, domain.duration) > 0 ? domain.duration : endOnMedia;
+  if (compareExactTemporalValues(targetStart, targetEnd) >= 0) return undefined;
+  return {
+    streamIndex: stream.index,
+    presentationStart,
+    sourceDomain,
+    map: memberMap(domain, authorityStart, sourceDomain, presentationStart),
+    channels: stream.channels,
+    sampleRate: stream.sampleRate,
+    ...(stream.language === undefined ? {} : { language: stream.language }),
+    ...(stream.title === undefined ? {} : { title: stream.title }),
+  };
+}
+
 export function interpretMedia(input: {
   readonly mediaType: string;
   readonly inspection: MediaInspection;
@@ -116,6 +142,7 @@ export function interpretMedia(input: {
       presentationStart,
       sourceDomain,
       map: memberMap(domain, authorityStart, sourceDomain, presentationStart),
+      ...(signalPicture.averageFrameRate === undefined ? {} : { averageFrameRate: structuredClone(signalPicture.averageFrameRate) }),
       interpretation: {
         codedWidth: signalPicture.width,
         codedHeight: signalPicture.height,
@@ -127,24 +154,46 @@ export function interpretMedia(input: {
   }
 
   let interpretedAudio: AudioMember | undefined;
+  let interpretedAudioStreams: AudioMember[] | undefined;
   if (audio?.startPts !== undefined && audio.endPts !== undefined) {
     assert(domain !== undefined && authorityStart !== undefined, "Audio requires a media domain.");
-    const sourceDomain = streamDomain("media:audio-source", audio.startPts, audio.endPts);
-    const presentationStart = exact(audio.startPts);
-    interpretedAudio = {
-      streamIndex: audio.index,
-      presentationStart,
-      sourceDomain,
-      map: memberMap(domain, authorityStart, sourceDomain, presentationStart),
-    };
+    const selectedMember = audioMemberFromStream(domain, authorityStart, audio);
+    assert(selectedMember !== undefined, `Audio stream ${audio.index} does not overlap media domain ${domain.id}.`);
+    interpretedAudio = selectedMember;
+    const allAudio = input.inspection.streams
+      .filter((stream): stream is MediaAudioStream => stream.kind === "audio" && stream.startPts !== undefined && stream.endPts !== undefined)
+      .sort((left, right) => left.index - right.index);
+    const members: AudioMember[] = [];
+    for (const candidate of allAudio) {
+      if (candidate.index === audio.index) {
+        members.push(selectedMember);
+        continue;
+      }
+      const member = audioMemberFromStream(domain, authorityStart, candidate);
+      if (member !== undefined) members.push(member);
+    }
+    if (members.length > 0) interpretedAudioStreams = members;
   }
   const value: MediaInterpretation = {
     ...(domain === undefined ? {} : { domain }),
     ...(interpretedPicture === undefined ? {} : { picture: interpretedPicture }),
     ...(interpretedAudio === undefined ? {} : { audio: interpretedAudio }),
+    ...(interpretedAudioStreams === undefined ? {} : { audioStreams: interpretedAudioStreams }),
   };
   verifyMediaInterpretation(value);
   return structuredClone(value);
+}
+
+/** Resolve either an explicitly addressed audio stream or the media asset's default audio stream. */
+export function resolveMediaAudioStream(
+  interpretation: MediaInterpretation,
+  streamIndex?: number,
+): AudioMember | undefined {
+  if (streamIndex === undefined) return interpretation.audio;
+  if (interpretation.audioStreams !== undefined) {
+    return interpretation.audioStreams.find((stream) => stream.streamIndex === streamIndex);
+  }
+  return interpretation.audio?.streamIndex === streamIndex ? interpretation.audio : undefined;
 }
 
 export function resolveMedia(resource: MediaResource, interpretation: MediaInterpretation): ResolvedMedia {

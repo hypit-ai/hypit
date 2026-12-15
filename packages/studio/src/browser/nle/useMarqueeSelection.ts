@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import { trackPointerGesture } from "./pointer-gesture.js";
-import { startEdgeAutoScroll } from "./edge-auto-scroll.js";
+import { trackScrollingGesture } from "./pointer-gesture.js";
 import { readHorizontalScrollLeft, readVerticalScrollTop, subscribeScrollContainer } from "./timeline-camera.js";
 
 type Point = { readonly x: number; readonly y: number };
@@ -13,19 +12,21 @@ function clamp(value: number, minimum: number, maximum: number): number {
 
 export function useMarqueeSelection({
   selection, onSelect, targetAttribute, exclude, disabled, insetLeft = 0, insetTop = 0,
-  filterSelection, onBlankClick, resolveTargetsInRect,
+  filterSelection, onBlankClick, resolveTargetsInRect, capture = trackScrollingGesture,
 }: {
   readonly selection: readonly string[];
   readonly onSelect: (ids: readonly string[]) => void;
-  readonly targetAttribute: `data-${string}`;
   readonly exclude?: string;
+  readonly capture?: typeof trackScrollingGesture;
   readonly disabled: boolean;
   readonly insetLeft?: number;
   readonly insetTop?: number;
   readonly filterSelection?: (ids: readonly string[]) => readonly string[];
   readonly onBlankClick?: (origin: Point) => void;
-  readonly resolveTargetsInRect?: (rect: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number }) => readonly string[];
-}) {
+} & (
+  | { readonly targetAttribute: `data-${string}`; readonly resolveTargetsInRect?: never }
+  | { readonly targetAttribute?: never; readonly resolveTargetsInRect: (rect: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number }) => readonly string[] }
+)) {
   const [box, setBox] = useState<Box>();
   const cleanupGesture = useRef<(() => void) | undefined>(undefined);
   const cancel = useCallback(() => cleanupGesture.current?.(), []);
@@ -37,7 +38,7 @@ export function useMarqueeSelection({
     const candidates = `[${targetAttribute}]`;
     if (disabled || event.defaultPrevented || !event.isPrimary || event.button !== 0
       || !(target instanceof Element) || !element.contains(target)
-      || target.closest(candidates) || (exclude !== undefined && target.closest(exclude))) return;
+      || (targetAttribute && target.closest(candidates)) || (exclude !== undefined && target.closest(exclude))) return;
 
     const viewport = () => {
       const bounds = element.getBoundingClientRect();
@@ -56,8 +57,6 @@ export function useMarqueeSelection({
     const startPointer = { x: event.clientX, y: event.clientY };
     let pointer = startPointer;
     let active = false;
-    let stopAutoScroll = () => {};
-    let unsubScroll = () => {};
     let hitIds: string[] | undefined;
 
     const locate = () => {
@@ -102,9 +101,10 @@ export function useMarqueeSelection({
       pointer = { x: next.clientX, y: next.clientY };
       locate();
     };
+    let unsubscribeScroll: (() => void) | undefined;
     const cleanup = () => {
-      stopAutoScroll();
-      unsubScroll();
+      unsubscribeScroll?.();
+      unsubscribeScroll = undefined;
       setBox(undefined);
       cleanupGesture.current = undefined;
     };
@@ -113,19 +113,17 @@ export function useMarqueeSelection({
       cleanup();
       if (!active && !additive) onBlankClick?.(origin);
     };
-    cleanupGesture.current = trackPointerGesture(element, event.pointerId, { move, release: up, cancel: reason => {
+    cleanupGesture.current = capture(element, event.pointerId, { move, release: up, cancel: reason => {
       cleanup();
       if (reason !== "scope") onSelect(selection);
-    } });
-    if (!additive) onSelect([]);
-    stopAutoScroll = startEdgeAutoScroll({
+    } }, {
       viewport: () => element,
-      pointer: () => pointer,
       active: () => active,
       horizontal: { insetStart: insetLeft },
       vertical: { insetStart: insetTop },
     });
-    unsubScroll = subscribeScrollContainer(element, locate);
+    if (!additive) onSelect([]);
+    unsubscribeScroll = subscribeScrollContainer(element, locate);
     return true;
   };
   return { box, start, cancel };

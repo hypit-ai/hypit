@@ -1,6 +1,6 @@
 import type { InvocationAddress, JsonValue } from "@hypit/execution";
 import type {
-  CanvasChange, CanvasHistoryState, CanvasMedia, CanvasPlacement, CanvasSelection, CanvasSource, CanvasTransaction,
+  CanvasChange, CanvasCurrent, CanvasHistoryState, CanvasMedia, CanvasPlacement, CanvasSelection, CanvasSource, CanvasTransaction,
   CanvasValue, CanvasWire, MediaReference,
 } from "../index.js";
 import type {
@@ -26,11 +26,15 @@ export type CanvasObservationRequest =
   | { readonly kind: "histories"; readonly nodes: readonly string[] }
   | { readonly kind: "connection-models"; readonly node: string; readonly side: "source" | "target" }
   | { readonly kind: "model-change"; readonly node: string; readonly model: string };
+
 export type CanvasMediaVariant = "poster" | "original";
 
-export type CanvasMediaQuery =
-  | { readonly kind: "media"; readonly path: string; readonly version?: string; readonly variant: CanvasMediaVariant }
-  | { readonly kind: "output"; readonly node: string; readonly selection: CanvasSelection; readonly version?: string; readonly variant: CanvasMediaVariant };
+export type CanvasOutputQuery = {
+  readonly node: string;
+  readonly selection: CanvasSelection;
+  readonly version?: string;
+  readonly variant: CanvasMediaVariant;
+};
 
 export type CanvasMediaLibraryProjection =
   | ({ readonly state: "available" } & ProjectMediaLibrarySnapshot)
@@ -142,6 +146,18 @@ export type CanvasStudioApplyResponse = {
   readonly steps: readonly CanvasStudioApplyStepResult[];
   readonly ids: readonly string[];
 };
+
+type CanvasHistoryObservation = Extract<CanvasObservation, { readonly kind: "history" }>;
+
+export type CanvasWaitReceipt = {
+  readonly revision: string;
+  readonly node: string;
+  readonly waited?: InvocationAddress;
+  readonly current?: CanvasCurrent;
+  readonly runs: CanvasHistoryObservation["runs"];
+  readonly files: CanvasHistoryObservation["files"];
+};
+
 export type CanvasHistoryReceipt = Awaited<ReturnType<NodeCanvas["undo"]>>;
 export type { CanvasChange, CanvasHistoryState };
 export type CanvasQuoteReceipt = Awaited<ReturnType<NodeCanvas["quote"]>>;

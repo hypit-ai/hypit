@@ -1,6 +1,5 @@
 import {
   defineProcess,
-  gaussianBlurDownsampleScale,
   msg,
   p,
 } from "@hypit/nle/sdk";
@@ -21,26 +20,25 @@ export const roundingStyle = defineProcess({
     radius: p.number({ label: msg("style.rounding.radius", "Radius"), default: 24, min: 0, max: 2048, step: 1, unit: "px", slider: true, animatable: true }),
   },
   render: ({ props, animated }) => {
-    const isAnimated = animated.has("radius");
-    if (!isAnimated) {
+    if (animated.has("radius")) {
       return {
+        controls: ["time"],
         spatial: {
-          state: {
-            clip: "reference",
-            ...(props.radius > 0 ? { clipRadius: props.radius } : {}),
-          },
+          animatedParams: animated.compilePictureParams(["radius"]),
+          data: { radius: props.radius },
+          evaluate: `return (frame) => {
+            const r = Math.max(0, context.param("radius", frame, data.radius));
+            return r > 0 ? { clip: "reference", clipRadius: r } : { clip: "reference" };
+          };`,
         },
       };
     }
     return {
-      controls: ["time"],
       spatial: {
-        animatedParams: animated.compilePictureParams(["radius"]),
-        evaluate: `return (frame) => {
-          const r = Math.max(0, context.param("radius", frame, data.radius));
-          return { clip: "reference", ...(r > 0 ? { clipRadius: r } : {}) };
-        };`,
-        data: { radius: props.radius },
+        state: {
+          clip: "reference",
+          ...(props.radius > 0 ? { clipRadius: props.radius } : {}),
+        },
       },
     };
   },
@@ -78,8 +76,7 @@ export const shadowStyle = defineProcess({
   },
   render: ({ props, animated }) => {
     const [x, y] = props.offset;
-    const blur = props.blur;
-    const maxBlur = animated.numberBounds("blur", blur).max;
+    const maxBlur = animated.numberBounds("blur", props.blur).max;
     const [xBounds, yBounds] = animated.vec2Bounds("offset", props.offset);
     const outset = {
       left: Math.max(0, 3 * maxBlur - xBounds.min),
@@ -87,10 +84,9 @@ export const shadowStyle = defineProcess({
       top: Math.max(0, 3 * maxBlur - yBounds.min),
       bottom: Math.max(0, 3 * maxBlur + yBounds.max),
     };
-    const blurScale = gaussianBlurDownsampleScale(maxBlur);
     return {
       ...(animated.any ? { controls: ["time"] } : {}),
-      dropShadow: {
+      shadow: {
         color: hexRgb(props.color),
         ...(animated.has("color") ? { colorParam: "color" } : {}),
         opacity: props.opacity / 100,
@@ -99,9 +95,8 @@ export const shadowStyle = defineProcess({
         ...(animated.has("offset") ? { offsetParam: "offset" } : {}),
         ...(animated.has("offset.0") ? { offsetXParam: "offset.0" } : {}),
         ...(animated.has("offset.1") ? { offsetYParam: "offset.1" } : {}),
-        blur,
+        blur: props.blur,
         ...(animated.has("blur") ? { blurParam: "blur" } : {}),
-        ...(blurScale < 1 ? { scale: blurScale } : {}),
         outset,
         ...(animated.any ? { animatedParams: animated.compilePictureParams() } : {}),
       },

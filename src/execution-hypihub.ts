@@ -59,20 +59,42 @@ function authorization(connection: HypiHubOAuthConnection, onAuthorizationChange
 export async function openLocalHypiHubDeployment({
   credential = openNodeHypiHubOAuthConnection(),
   onAuthorizationChanged,
+  onCatalogUpdated,
   ...options
-}: { readonly credential?: HypiHubOAuthConnection; readonly dataRoot?: string;
-  readonly fetch?: typeof globalThis.fetch; readonly capabilities?: readonly string[];
-  readonly onAuthorizationChanged?: () => void } = {}): Promise<NodeExecutionDeployment & { readonly invalidateModels: () => void }> {
+}: {
+  readonly credential?: HypiHubOAuthConnection;
+  readonly dataRoot?: string;
+  readonly modelsDataRoot?: string;
+  readonly catalogUrl?: string | null;
+  readonly hostAccount?: boolean;
+  readonly fetch?: typeof globalThis.fetch;
+  readonly capabilities?: readonly string[];
+  readonly onAuthorizationChanged?: () => void;
+  readonly onCatalogUpdated?: () => void;
+} = {}): Promise<NodeExecutionDeployment & {
+  readonly invalidateModels: () => void;
+  readonly checkCatalog: () => void;
+}> {
   let invalidateModels = () => {};
+  let checkCatalog = () => {};
   const environment = await openNodeHypiHubEnvironment({
     ...options,
     credential,
     baseUrl: credential.origin,
-    onProviderReady: (hooks) => { invalidateModels = hooks.invalidateModels; },
+    ...(onCatalogUpdated === undefined ? {} : { onCatalogUpdated: () => onCatalogUpdated() }),
+    onProviderReady: (hooks) => {
+      invalidateModels = hooks.invalidateModels;
+      checkCatalog = hooks.checkCatalog;
+    },
   });
   const handleAuthChange = () => {
     invalidateModels();
     onAuthorizationChanged?.();
   };
-  return { environment, authorization: authorization(credential, handleAuthChange), invalidateModels: () => invalidateModels() };
+  return {
+    environment,
+    authorization: authorization(credential, handleAuthChange),
+    invalidateModels: () => invalidateModels(),
+    checkCatalog: () => checkCatalog(),
+  };
 }

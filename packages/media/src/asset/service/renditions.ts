@@ -3,6 +3,7 @@ import type {
   MediaProxyProfile,
   MediaResource,
   ResolvedVideoRendition,
+  VideoPackedAlpha,
   VideoPictureInterpretation,
   VideoRenditionIntent,
 } from "../../index.js";
@@ -12,12 +13,20 @@ import type { ProjectMediaFiles } from "./types.js";
 export type ProjectMediaRemuxRequest = {
   readonly source: MediaResource;
   readonly streamIndex: number;
+  readonly interpretation?: VideoPictureInterpretation;
   readonly signal?: AbortSignal;
 };
 
-/** Host-owned lossless container remux executor (e.g. MKV/TS -> faststart MP4 via `-c:v copy`). */
+export type ProjectMediaRemuxResult = {
+  readonly resource: MediaResource;
+  readonly origin: "remux" | "transcode";
+  readonly interpretation?: VideoPictureInterpretation;
+  readonly packedAlpha?: VideoPackedAlpha;
+};
+
+/** Host-owned Tier A video normalizer (lossless container remux or BT.709 / stacked-alpha MP4 transcode). */
 export type ProjectMediaRemuxExecutor = {
-  remux(request: ProjectMediaRemuxRequest): Promise<MediaResource | undefined>;
+  remux(request: ProjectMediaRemuxRequest): Promise<ProjectMediaRemuxResult | undefined>;
   close(): Promise<void>;
 };
 

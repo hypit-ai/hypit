@@ -3,53 +3,64 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   ArrowLeft, ArrowLeftRight, BringToFront, CircleOff, ClipboardPaste, Copy, Expand, GitBranch, Hand, History, Images, Maximize, MousePointer2, Pencil, Plus, Search, SendToBack, Trash2, Unlink, Upload, X,
 } from "lucide-react";
+import type { CanvasDocument, CanvasNode, CanvasPlacement } from "@hypit/canvas";
 import {
-  canvasActiveFields as activeFields,
-  canvasCanConnect as canConnect,
-  canvasFieldAcceptsMore as fieldAcceptsMore,
-  canvasMediaSuppliesField as mediaSuppliesField,
-  canvasNodeOutputs as outputsFor,
-  canvasNodeSuppliesField as supplies,
-  canvasWires as wires,
-  isCanvasResourceField as resourceField,
-  type CanvasDocument,
-  type CanvasNode,
-  type CanvasPlacement,
-  type CanvasWire as Wire,
-} from "@hypit/canvas";
+  activeFields,
+  audioCardSize,
+  buildCanvasBaseGeometry,
+  canConnect,
+  composeCanvasScene,
+  nodeMediaMissing,
+  nodeMediaSpec,
+  nodeSize,
+  nodeTitle,
+  outputsFor,
+  pasteOffset,
+  placeAround,
+  placeFrom,
+  placeLeftOf,
+  placeRightOf,
+  placeRightward,
+  resourceField,
+  supplies,
+  upstreamTrace,
+  wireId,
+  wires,
+  zoomStep,
+  type CanvasBaseCardInput,
+  type CanvasBoardCatalog as Catalog,
+  type CanvasEffect,
+  type CanvasViewport,
+  type ConnectorSide,
+  type PlacementBox as Area,
+  type Wire,
+  type WorldRect as Rect,
+  type XYPosition,
+} from "@hypit/canvas/board";
 import type {
   CanvasNodeCreateConnection,
   CanvasNodeCreateSpec,
   CanvasStudioObservation,
 } from "@hypit/canvas/session/protocol";
-import { CanvasCameraContext, CanvasCameraStore, type CanvasViewport, type XYPosition } from "./canvas-camera.js";
-import type { CanvasEffect } from "./canvas-machine.js";
-import {
-  buildCanvasScene,
-  wireId,
-  type BuildCanvasSceneCardInput,
-  type CardIconKind,
-  type ConnectorSide,
-} from "./canvas-scene.js";
+import { CanvasCameraContext, CanvasCameraStore, viewportCommands } from "./canvas-camera.js";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage.js";
 import { AddNodeMenu, type AddNodeItem } from "./CanvasOverlays.js";
 import { Composer, type PickTarget } from "./Composer.js";
 import { useCanvasT } from "./i18n.js";
 import { mediaUsedOnCanvas } from "./libraryMedia.js";
 import { MediaPicker, type MediaChoice } from "./MediaPicker.js";
-import { NodeSidePanel } from "./NodePanel.js";
-import { activePhases, emptyHistory, MediaLightbox, NodeHistoryStrip, useRunEntries } from "./RunHistory.js";
-import { RemoveObjectsDialog } from "./RemoveObjectsDialog.js";
-import { ZoomControl, type ZoomCommand } from "./ZoomControl.js";
+import { nodeAudioCaption, nodeSpecHint } from "./modelLayout.js";
 import { enterMotion, popupMotion } from "./motion.js";
-import { pasteOffset, placeAround, placeFrom, placeLeftOf, placeRightOf, placeRightward, type Box as Area } from "./placement.js";
-import { cardIcon, categories, fieldLabel, mediaName, modelCategory, resolveNodePreview, type Category } from "./presentation.js";
-import { cancel, currentSelection, editHistory, importMedia, invoke, notify, observe, operate, quote, refresh, report, requestedTarget, selectionIs, type Recipe } from "./session.js";
-import { IconButton } from "./ui.js";
-import { viewportCommands, zoomStep, type Rect } from "./viewport.js";
+import { NodeSidePanel } from "./NodePanel.js";
 import {
-  audioCardSize, nodeAudioCaption, nodeMediaMissing, nodeMediaSpec, nodeSize, nodeSpecHint, nodeTitle, type CanvasNodeShape, type Catalog,
-} from "./wiring.js";
+  cardIcon, cardIconKind, categories, fieldLabel, mediaName, modelIcon, protocolRank, protocolTag,
+  resolveNodePreview, sortModelsByProtocol, type Category,
+} from "./presentation.js";
+import { RemoveObjectsDialog } from "./RemoveObjectsDialog.js";
+import { activePhases, emptyHistory, MediaLightbox, NodeHistoryStrip, useRunEntries } from "./RunHistory.js";
+import { canInvoke, currentSelection, selectionIs, useCanvasSessionClient, type Recipe } from "./session.js";
+import { IconButton } from "./ui.js";
+import { ZoomControl, type ZoomCommand } from "./ZoomControl.js";
 import "./canvas.css";
 
 type BoardProps = {
@@ -69,19 +80,30 @@ type Anchor = { id: string; side: ConnectorSide };
 type CreationMenu = { category?: Category; x: number; y: number; at: XYPosition; connector?: Anchor; start?: XYPosition; centred?: boolean };
 type ChoiceMenu = { x: number; y: number; title: string; items: AddNodeItem[]; cancelled?: (() => void) | undefined };
 
-const storageKey = (canvas: string) => "hypit:canvas:" + canvas;
-function readView(canvas: string): BoardView {
-  try { return JSON.parse(localStorage.getItem(storageKey(canvas)) ?? "{}") as BoardView; }
+const storageKey = (projectId: string, canvasId: string) => `hypit:canvas:${projectId}:${canvasId}`;
+function readView(projectId: string, canvasId: string): BoardView {
+  try { return JSON.parse(localStorage.getItem(storageKey(projectId, canvasId)) ?? "{}") as BoardView; }
   catch { return {}; }
 }
-function persist(canvas: string, view: BoardView) {
-  try { localStorage.setItem(storageKey(canvas), JSON.stringify(view)); } catch {}
+function persistView(projectId: string, canvasId: string, view: BoardView) {
+  try { localStorage.setItem(storageKey(projectId, canvasId), JSON.stringify(view)); } catch {}
 }
 
 const rounded = ({ x, y }: XYPosition) => ({ x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 });
+function previewNodeFromSpec(spec: CanvasNodeCreateSpec): CanvasNode {
+  return spec.kind === "media"
+    ? { id: "__preview__", media: spec.media, ...(spec.name === undefined ? {} : { name: spec.name }) }
+    : {
+        id: "__preview__",
+        media: spec.media,
+        ...(spec.name === undefined ? {} : { name: spec.name }),
+        recipe: { model: spec.model, inputs: spec.mode === undefined ? {} : { mode: { value: spec.mode } } },
+      };
+}
 function bounds(boxes: Area[]): Area | undefined {
-  if (!boxes.length) return;
-  const x = Math.min(...boxes.map(box => box.x)), y = Math.min(...boxes.map(box => box.y));
+  if (!boxes.length) return undefined;
+  const x = Math.min(...boxes.map(box => box.x));
+  const y = Math.min(...boxes.map(box => box.y));
   return { x, y, width: Math.max(...boxes.map(box => box.x + box.width)) - x, height: Math.max(...boxes.map(box => box.y + box.height)) - y };
 }
 
@@ -101,27 +123,8 @@ type ConnectionOption = {
 function linksFor(board: CanvasDocument, catalog: Catalog, source: CanvasNode, target: CanvasNode): ConnectionOption[] {
   return outputsFor(source).flatMap(output => inputsFor(target, catalog).flatMap(field =>
     canConnect(board, catalog, { source: source.id, sourceHandle: output, target: target.id, targetHandle: field.name })
-      ? [{ label: fieldLabel(field.name), detail: fieldLabel(output), source: source.id, sourceHandle: output, target: target.id, targetHandle: field.name }]
+      ? [{ label: field.label ?? fieldLabel(field.name), detail: fieldLabel(output), source: source.id, sourceHandle: output, target: target.id, targetHandle: field.name }]
       : []));
-}
-
-function previewNodeForSpec(spec: CanvasNodeCreateSpec): CanvasNodeShape {
-  if (spec.kind === "media") return { media: spec.media };
-  return {
-    media: spec.media,
-    recipe: { model: spec.model, inputs: spec.mode === undefined ? {} : { mode: { value: spec.mode } } },
-  };
-}
-
-function upstream(root: string, links: Wire[]) {
-  const nodes = new Set([root]), edges = new Set<string>(), queue = [root];
-  for (const target of queue) for (const wire of links) {
-    if (wire.target !== target) continue;
-    edges.add(wireId(wire));
-    if (nodes.has(wire.source.node)) continue;
-    nodes.add(wire.source.node); queue.push(wire.source.node);
-  }
-  return { nodes, edges };
 }
 
 function aspectIdentity(node: CanvasNode, board: CanvasDocument) {
@@ -130,30 +133,17 @@ function aspectIdentity(node: CanvasNode, board: CanvasDocument) {
   return selected ? `res:${selected.address.environment}/${selected.address.invocation}/${selected.output}/${selected.resource}` : undefined;
 }
 
-function iconKindFor(node: CanvasNode, catalog: Catalog): CardIconKind {
-  if ("recipe" in node) {
-    if (node.media === "image" || node.media === "video" || node.media === "audio") return node.media;
-    return "box";
-  }
-  const item = catalog.media.entries.find(entry => entry.reference.path === node.media.path);
-  if (item?.state === "available") {
-    if (item.mediaType.startsWith("image/")) return "image";
-    if (item.mediaType.startsWith("video/")) return "video";
-    if (item.mediaType.startsWith("audio/")) return "audio";
-  }
-  return "box";
-}
-
 export function CanvasBoard(props: BoardProps) {
   return <Canvas {...props}/>;
 }
 
 function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const reduced = useReducedMotion();
   const activeRef = useRef(active);
   activeRef.current = active;
-  const [initial] = useState(() => readView(board.id));
+  const [initial] = useState(() => readView(session.projectId, board.id));
   const [camera] = useState(() => new CanvasCameraStore(initial.viewport ?? defaultViewport));
   const [trace, setTrace] = useState<string>();
   const [snap, setSnap] = useState(initial.snap ?? true);
@@ -166,6 +156,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const layerCursor = useRef({ top: 1, bottom: 0 });
   const [lightbox, setLightbox] = useState<{ nodeId: string; initialKey?: string }>();
   const [aspects, setAspects] = useState<Readonly<Record<string, number>>>({});
+  const [probedDurations, setProbedDurations] = useState<Readonly<Record<string, number>>>({});
   const [failedPreviewKeys, setFailedPreviewKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [wire, setWire] = useState<string>();
   const [tool, setTool] = useState<"select" | "hand">("select");
@@ -197,12 +188,15 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const pendingLayoutSeq = useRef(0);
   const [pendingLayoutTick, setPendingLayoutTick] = useState(0);
   const freshTimer = useRef(0);
-  const clipboard = useRef<{ ids: string[] } | undefined>(undefined);
+  const clipboard = useRef<{ nodes: CanvasNode[]; layouts: CanvasDocument["layout"] } | undefined>(undefined);
   const framed = useRef(Boolean(initial.viewport) || board.nodes.length === 0);
   const view = useMemo(() => viewportCommands(camera), [camera]);
   const links = useMemo(() => wires(board), [board]);
   const usedMedia = useMemo(() => mediaUsedOnCanvas(board), [board]);
-  const tracing = trace && board.nodes.some(node => node.id === trace) ? upstream(trace, links) : undefined;
+  const tracing = useMemo(
+    () => (trace && board.nodes.some(node => node.id === trace) ? upstreamTrace(trace, links) : undefined),
+    [trace, board.nodes, links],
+  );
   const byId = useMemo(() => new Map(board.nodes.map(node => [node.id, node])), [board.nodes]);
   const zIndexMap = useMemo(() => {
     const count = board.nodes.length + 1;
@@ -216,7 +210,6 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const hand = spacePan || (tool === "hand" && !pick);
   const { entries, refresh: refreshRuns } = useRunEntries(board, inspecting ?? historyNode ?? lightbox?.nodeId);
 
-  // Register surface host with camera store & detect when layout dimensions are ready
   useLayoutEffect(() => {
     const host = stageHostRef.current;
     camera.setSurfaceHost(host);
@@ -233,6 +226,12 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   }, [camera]);
 
   useEffect(() => () => camera.dispose(), [camera]);
+
+  // Recover transiently failed card posters whenever project media updates
+  useEffect(() => {
+    setFailedPreviewKeys(prev => (prev.size === 0 ? prev : new Set()));
+    stageHandleRef.current?.clearImageErrors();
+  }, [catalog.media.generation]);
 
   useEffect(() => {
     const sole = picked.length === 1 ? picked[0] : undefined;
@@ -257,17 +256,17 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   useEffect(() => {
     if (!anchor || !catalogKey) return;
     let live = true;
-    void observe({ kind: "connection-models", node: anchor.id, side: anchor.side }).then(value => {
+    void session.observe({ kind: "connection-models", node: anchor.id, side: anchor.side }).then(value => {
       if (live && value.kind === "connection-models") setConnectionCatalog({ key: catalogKey, models: value.models });
     }).catch(error => {
-      if (live) { setConnectionCatalog({ key: catalogKey, models: [] }); report(error); }
+      if (live) { setConnectionCatalog({ key: catalogKey, models: [] }); session.report(error); }
     });
     return () => { live = false; };
-  }, [catalogKey]);
+  }, [session, catalogKey]);
 
   const storeView = useCallback((nextViewport = viewport.current) => {
-    persist(board.id, { viewport: nextViewport, snap });
-  }, [board.id, snap]);
+    persistView(session.projectId, board.id, { viewport: nextViewport, snap });
+  }, [session.projectId, board.id, snap]);
 
   useEffect(() => {
     camera.setOnViewportCommit(next => {
@@ -285,34 +284,41 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     return () => { window.clearTimeout(saveViewport.current); window.removeEventListener("pagehide", flush); };
   }, [camera, storeView]);
 
-  function pickTarget(targetPick: PickTarget) {
+  const pickTarget = useCallback((targetPick: PickTarget) => {
     const node = byId.get(targetPick.node);
     if (!node || !("recipe" in node)) return undefined;
-    const field = inputsFor(node, catalog).find(field => field.name === targetPick.field);
+    const field = inputsFor(node, catalog).find(item => item.name === targetPick.field);
     return field && { node, field };
-  }
+  }, [byId, catalog]);
 
-  function mayPick(node: CanvasNode) {
-    if (!pick || node.id === pick.node) return false;
+  const pickEligibleIds = useMemo(() => {
+    if (!pick) return undefined;
     const target = pickTarget(pick);
-    return target !== undefined && outputsFor(node).some(output => supplies(node, output, target.field, catalog));
-  }
+    const eligible = new Set<string>();
+    if (!target) return eligible;
+    for (const node of board.nodes) {
+      if (node.id === pick.node) continue;
+      if (outputsFor(node).some(output => supplies(node, output, target.field, catalog))) {
+        eligible.add(node.id);
+      }
+    }
+    return eligible;
+  }, [pick, pickTarget, board.nodes, catalog]);
 
-  /** Retry through the node's chosen target, or the Host default: the Environment and Endpoint of its latest run. */
+  /** Retry obtains a fresh executable quote for the current deployment. */
   async function retryNode(node: Recipe) {
     if (busy) return;
     try {
-      const receipt = await quote({ node: node.id, ...requestedTarget(node.id) });
-      if (receipt.needs.length > 0 || receipt.target === undefined) {
+      const receipt = await session.quote({ node: node.id });
+      if (!canInvoke(receipt)) {
         focus(node.id);
-        notify(receipt.needs[0]?.message ?? t("board.completeRequiredInputs"), true);
+        session.notify(receipt.needs[0]?.message ?? t("board.completeRequiredInputs"), true);
         return;
       }
-      const result = await invoke({ node: node.id, environment: receipt.target.environment,
-        endpoint: receipt.target.endpoint, expectedRevision: receipt.revision });
-      if (result.admission !== "accepted") notify("issue" in result ? result.issue : fieldLabel(result.admission), true);
+      const result = await session.invoke(node.id, receipt);
+      if (result.admission !== "accepted") session.notify("issue" in result ? result.issue : fieldLabel(result.admission), true);
       refreshRuns();
-    } catch (error) { report(error); }
+    } catch (error) { session.report(error); }
   }
 
   function removeNodes(ids: string[]) {
@@ -324,9 +330,9 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       setRemoving(valid);
       return;
     }
-    void operate({ kind: "node.remove", nodes: valid, expectedRevision: revision }).then(() => {
+    void session.operate({ kind: "node.remove", nodes: valid, expectedRevision: revision }).then(() => {
       clear();
-      notify(valid.length === 1 ? t("board.deletedSingle")
+      session.notify(valid.length === 1 ? t("board.deletedSingle")
         : t("board.deletedMultiple", { count: valid.length }));
     }).catch(() => {});
   }
@@ -334,7 +340,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   function disconnectWire(targetWire: Wire) {
     if (busy) return;
     setWire(undefined);
-    void operate({ kind: "wire.disconnect", wire: targetWire, expectedRevision: revision }).catch(() => {});
+    void session.operate({ kind: "wire.disconnect", wire: targetWire, expectedRevision: revision }).catch(() => {});
   }
 
   function markFresh(ids: readonly string[]) {
@@ -400,7 +406,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       } }] : []),
       ...(isRecipe && currentSelection(board.results[node.id]?.current) !== undefined ? [{ key: "clear-result", label: t("board.clearSelectedOutput"), icon: CircleOff, run: () => {
         setChoices(undefined);
-        void operate({ kind: "result.clear", node: node.id, expectedRevision: revision }).catch(() => {});
+        void session.operate({ kind: "result.clear", node: node.id, expectedRevision: revision }).catch(() => {});
       } }] : []),
       { key: "rename", label: t("common.rename"), icon: Pencil, run: () => {
         setChoices(undefined); setPicked([node.id]); bringToFront([node.id]); setWire(undefined); setRenamingNode(node.id);
@@ -411,7 +417,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       { key: "back", label: t("board.sendToBack"), shortcut: "[", icon: SendToBack, run: () => { sendToBack([node.id]); setChoices(undefined); } },
       ...(hasManualSize ? [{ key: "reset-size", label: t("board.resetDefaultSize"), icon: Maximize, run: () => {
         setChoices(undefined);
-        void operate({ kind: "node.resize", node: node.id, expectedRevision: revision }).catch(() => {});
+        void session.operate({ kind: "node.resize", node: node.id, expectedRevision: revision }).catch(() => {});
       } }] : []),
       { key: "delete", label: t("common.delete"), shortcut: "⌫", icon: Trash2, danger: true, separatorBefore: true, run: () => {
         setChoices(undefined); removeNodes([node.id]);
@@ -438,11 +444,9 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     });
   }
 
-  // Single-owner deterministic scene snapshot (drives CanvasRenderer, hit-test, FSM, and camera cardBoxes)
-  const scene = useMemo(() => {
-    const pickedSet = new Set(picked);
-    const runningLabel = t("phase.running");
-    const cards: BuildCanvasSceneCardInput[] = board.nodes.map(node => {
+  // Stage 1: Structural geometry & precomputed Bézier edges (never recomputed on selection/trace clicks)
+  const baseGeometry = useMemo(() => {
+    const cards: CanvasBaseCardInput[] = board.nodes.map(node => {
       const saved = board.layout[node.id] ?? { x: 0, y: 0 };
       const pendingPatch = pendingLayouts.current.get(node.id)?.patch;
       const position = pendingPatch ? { ...saved, ...pendingPatch } : saved;
@@ -471,30 +475,23 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       const backgroundRunning = current?.kind !== "invocation" && history.runs.some(item => activePhases.has(item.phase));
       const mediaMissing = nodeMediaMissing(node, catalog);
       const expectsPreview = !isRecipe || selection !== undefined;
-      const preview = expectsPreview && !mediaMissing
-        ? resolveNodePreview(node, catalog, selection, activeFile?.mediaType)
+      const rawPreview = expectsPreview && !mediaMissing
+        ? resolveNodePreview(session.projectId, node, catalog, selection, activeFile?.mediaType)
         : undefined;
-      const previewKey = preview?.posterUrl ?? "";
-      const traceRole = trace === node.id
-        ? "terminal"
-        : tracing?.nodes.has(node.id)
-          ? "member"
-          : tracing
-            ? "ghost"
-            : "none";
-      const pickRole = pick
-        ? (mayPick(node) ? "eligible" : "ineligible")
-        : "none";
+      const previewKey = rawPreview?.posterUrl ?? "";
+      const probedDuration = previewKey ? probedDurations[previewKey] : undefined;
+      const preview = rawPreview && rawPreview.durationSeconds === undefined && probedDuration !== undefined
+        ? { ...rawPreview, durationSeconds: probedDuration }
+        : rawPreview;
       return {
         node,
         title: nodeTitle(node, catalog.models),
-        iconKind: iconKindFor(node, catalog),
+        iconKind: cardIconKind(node, catalog),
         x: position.x,
         y: position.y,
         width,
         height,
         idealAspect,
-        zIndex: zIndexMap.get(node.id) ?? 1,
         isAudio,
         accepts: inputsFor(node, catalog).length > 0,
         supplies: outputsFor(node).length > 0,
@@ -505,52 +502,62 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         run,
         awaiting: current?.kind === "invocation" && (!run || run.phase === "complete"),
         backgroundRunning,
-        runningLabel,
         specHint: nodeSpecHint(node, catalog),
         mediaSpec: nodeMediaSpec(node, catalog),
         audioCaption: nodeAudioCaption(node, catalog),
         mediaMissing,
         preview,
         previewLoadFailed: previewKey.length > 0 && failedPreviewKeys.has(previewKey),
-        selected: pickedSet.has(node.id),
-        singleSelected: picked.length === 1 && picked[0] === node.id && !pick,
-        renaming: renamingNode === node.id,
-        historyOpen: historyNode === node.id,
-        fresh: freshIds.has(node.id),
         canReplaceMedia: !isRecipe,
         canRetry: isRecipe,
         canCancelRun: run !== undefined && activePhases.has(run.phase),
-        traceRole,
-        pickRole,
-        dragging: false,
       };
     });
-
-    return buildCanvasScene({
-      cards,
-      links,
-      pickedIds: pickedSet,
-      selectedWireId: wire,
-      tracingEdges: tracing?.edges,
-      canDisconnect: !busy && !pick,
-    });
+    return buildCanvasBaseGeometry({ cards, links });
   }, [
     board,
     catalog,
     links,
     entries,
+    aspects,
+    probedDurations,
+    failedPreviewKeys,
+    pendingLayoutTick,
+    session.projectId,
+  ]);
+
+  // Stage 2: Lightweight ephemeral interaction/selection/trace composition (0 Bézier math)
+  const scene = useMemo(() => {
+    const pickedSet = new Set(picked);
+    const singleSelectedId = picked.length === 1 && !pick ? picked[0] : undefined;
+    return composeCanvasScene(baseGeometry, {
+      pickedIds: pickedSet,
+      singleSelectedId,
+      renamingNodeId: renamingNode,
+      historyNodeId: historyNode,
+      freshIds,
+      zIndexMap,
+      selectedWireId: wire,
+      traceRootId: tracing ? trace : undefined,
+      tracingNodes: tracing?.nodes,
+      tracingEdges: tracing?.edges,
+      pickActive: Boolean(pick),
+      pickEligibleIds,
+      canDisconnect: !busy && !pick,
+      runningLabel: t("phase.running"),
+    });
+  }, [
+    baseGeometry,
     picked,
     wire,
     trace,
     tracing,
     pick,
+    pickEligibleIds,
     historyNode,
     renamingNode,
-    aspects,
-    failedPreviewKeys,
     zIndexMap,
     freshIds,
-    pendingLayoutTick,
     busy,
     t,
   ]);
@@ -591,9 +598,16 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     setLocating({ ids: [id] });
   }
   function traceInputs(id: string) {
-    setTrace(id); setLocating({ ids: [id] });
+    setTrace(id);
+    setLocating({ ids: [id] });
   }
-  function clear() { setPicked([]); setInspecting(undefined); setHistoryNode(undefined); setRenamingNode(undefined); setWire(undefined); }
+  function clear() {
+    setPicked([]);
+    setInspecting(undefined);
+    setHistoryNode(undefined);
+    setRenamingNode(undefined);
+    setWire(undefined);
+  }
 
   function beginLayout() {
     setLayoutPhase("adjusting");
@@ -629,8 +643,8 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     }
     setPendingLayoutTick(n => n + 1);
     const request = edit.kind === "move"
-      ? operate({ kind: "node.move-batch", moves: edit.moves }, { quiet: true })
-      : operate(
+      ? session.operate({ kind: "node.move-batch", moves: edit.moves }, { quiet: true })
+      : session.operate(
           edit.width === undefined
             ? { kind: "node.resize", node: edit.node }
             : { kind: "node.resize", node: edit.node, width: edit.width, height: edit.height! },
@@ -648,8 +662,8 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     });
   }
 
-  const pointOf = (x: number, y: number) => camera.screenToFlowPosition({ x, y });
-  const obstacles = () => scene.cards.map(c => ({ id: c.id, x: c.x, y: c.y, width: c.width, height: c.height }));
+  const pointOf = (x: number, y: number) => camera.screenToWorldClient({ x, y });
+  const obstacles = () => scene.cards.map(c => ({ x: c.x, y: c.y, width: c.width, height: c.height }));
   const centre = () => {
     const rectangle = stageHostRef.current?.getBoundingClientRect();
     return rectangle ? pointOf(rectangle.left + rectangle.width / 2, rectangle.top + rectangle.height / 2) : { x: 160, y: 160 };
@@ -665,45 +679,45 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   function candidateMedia() {
     return catalog.media.entries.flatMap(entry => entry.state !== "available" ? [] : [{
       spec: { kind: "media", media: entry.reference } satisfies CanvasNodeCreateSpec,
+      preview: previewNodeFromSpec({ kind: "media", media: entry.reference }),
       label: mediaName(entry.reference.path),
       detail: entry.mediaType,
     }]);
   }
-  function create(
-    spec: CanvasNodeCreateSpec,
-    at: XYPosition,
-    options: { centered?: boolean; anchor?: Anchor; connect?: CanvasNodeCreateConnection } = {},
-  ) {
+  function create(spec: CanvasNodeCreateSpec, at: XYPosition, options: { centered?: boolean; anchor?: Anchor; connect?: CanvasNodeCreateConnection } = {}) {
     const source = options.anchor && view.rect([options.anchor.id]);
-    const before = options.anchor?.side === "target", others = obstacles(), size = nodeSize(previewNodeForSpec(spec), catalog);
+    const before = options.anchor?.side === "target";
+    const others = obstacles();
+    const size = nodeSize(previewNodeFromSpec(spec), catalog);
     const placement = options.centered ? placeAround(at, size, others)
       : source && menu?.centred ? before ? placeLeftOf(source, size, others) : placeRightOf(source, size, others)
       : options.anchor?.side === "source" ? placeRightward(at, size, others) : placeFrom({ ...at, ...size }, others, before);
-    const origin = view.origin(), first = !board.nodes.length;
+    const origin = view.origin();
+    const first = !board.nodes.length;
     setMenu(undefined); setChoices(undefined);
-    void operate({
+    void session.operate({
       kind: "node.create",
       node: spec,
       placement: rounded(placement),
       ...(options.connect === undefined ? {} : { connect: options.connect }),
       expectedRevision: revision,
     }).then(receipt => {
-      const id = receipt.ids?.[0];
-      if (!id) return;
-      setRail(undefined); setTrace(undefined); setPicked([id]); bringToFront([id]); markFresh([id]);
-      setInspecting(spec.kind === "recipe" ? id : undefined); setHistoryNode(undefined);
-      setLocating({ ids: [id], fresh: true, origin, first });
+      const createdId = receipt.ids?.[0];
+      if (!createdId) return;
+      setRail(undefined); setTrace(undefined); setPicked([createdId]); bringToFront([createdId]); markFresh([createdId]);
+      setInspecting(spec.kind === "recipe" ? createdId : undefined); setHistoryNode(undefined);
+      setLocating({ ids: [createdId], fresh: true, origin, first });
     }).catch(() => {});
   }
 
   function chooseOnCanvas(node: CanvasNode) {
-    if (!pick || !mayPick(node)) return;
+    if (!pick || !pickEligibleIds?.has(node.id)) return;
     const target = pickTarget(pick);
     if (!target) return;
     const { node: recipe, field } = target;
     const options = outputsFor(node).filter(output => supplies(node, output, field, catalog));
     const apply = (output: string) => {
-      void operate({
+      void session.operate({
         kind: "input.set-resource",
         node: recipe.id,
         input: field.name,
@@ -717,15 +731,15 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     };
     if (options.length === 1) { apply(options[0]!); return; }
     const rect = view.rect([node.id]);
-    const pos = rect && camera.flowToScreenPosition({ x: rect.x + rect.width, y: rect.y });
+    const pos = rect && camera.worldToScreenClient({ x: rect.x + rect.width, y: rect.y });
     setChoices({ x: pos?.x ?? 100, y: pos?.y ?? 100, title: t("board.chooseOutput"),
       items: options.map(output => ({ key: output, label: fieldLabel(output), icon: GitBranch, run: () => apply(output) })) });
   }
 
-  function connectionOptions(anchorVal: Anchor, other: CanvasNode) {
+  function connectionOptions(anchorVal: Anchor, other: CanvasNode, document = board) {
     const start = byId.get(anchorVal.id);
     if (!start || start.id === other.id) return [];
-    return linksFor(board, catalog, anchorVal.side === "source" ? start : other, anchorVal.side === "source" ? other : start);
+    return linksFor(document, catalog, anchorVal.side === "source" ? start : other, anchorVal.side === "source" ? other : start);
   }
 
   function openConnector(id: string, side: ConnectorSide, x: number, y: number) {
@@ -737,7 +751,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   }
 
   const assets = candidateMedia();
-  const modelsFor = (category: Category) => catalog.palette.filter(model => model.media === category);
+  const modelsFor = (category: Category) => sortModelsByProtocol(catalog.palette.filter(model => model.media === category));
   const creationModels = menu ? catalog.palette.flatMap(model => {
     const menuAnchor = menu.connector;
     if (!menuAnchor) return [{ model, links: [] as AddNodeItem[] }];
@@ -746,14 +760,22 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     const modelLinks = connChoices.flatMap(option => {
       const mode = "mode" in option ? option.mode : undefined;
       const spec = recipeSpec(model, mode);
+      const previewNode = previewNodeFromSpec(spec);
       const start = byId.get(menuAnchor.id);
       if (!start) return [];
+      const [source, target] = menuAnchor.side === "source" ? [start, previewNode] : [previewNode, start];
+      const valid = canConnect({ ...board, nodes: [...board.nodes, previewNode] }, catalog,
+        { source: source.id, sourceHandle: option.output, target: target.id, targetHandle: option.input });
+      const modeField = model.authoring.find(field => field.name === "mode");
+      const inputField = model.authoring.find(field => field.name === option.input);
+      const modeLabel = mode ? (modeField?.choiceLabels?.[mode] ?? fieldLabel(mode)) : undefined;
+      const inputLabel = inputField?.label ?? fieldLabel(option.input);
       const connectSpec: CanvasNodeCreateConnection = menuAnchor.side === "source"
         ? { source: menuAnchor.id, sourceHandle: option.output, targetHandle: option.input }
         : { target: menuAnchor.id, targetHandle: option.input, sourceHandle: option.output };
-      return [{
+      return !valid ? [] : [{
         key: JSON.stringify([mode, option.input, option.output]),
-        label: [mode && fieldLabel(mode), fieldLabel(option.input)].filter(Boolean).join(" / "),
+        label: [modeLabel, inputLabel].filter(Boolean).join(" / "),
         detail: fieldLabel(option.output), icon: GitBranch,
         run: () => create(spec, menu.at, { anchor: menuAnchor, connect: connectSpec }),
       }];
@@ -767,14 +789,24 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       const { category: _category, ...parent } = menu;
       setMenu(parent);
     } },
-    ...creationModels.filter(({ model }) => model.media === menu.category).map(({ model, links: modelLinks }) => ({
-      key: model.id, label: model.title, icon: modelCategory(model)!.icon, run: () => {
-        if (!menu.connector) create(recipeSpec(model), menu.at);
-        else if (modelLinks.length === 1) modelLinks[0]!.run();
-        else setChoices({ x: menu.x, y: menu.y, title: t("board.chooseInput"), items: modelLinks,
-          cancelled: () => setMenu(undefined) });
-      },
-    })),
+    ...creationModels
+      .filter(({ model }) => model.media === menu.category)
+      .sort((first, second) => protocolRank(first.model.protocol) - protocolRank(second.model.protocol))
+      .map(({ model, links: modelLinks }) => {
+        const tag = protocolTag(model.protocol);
+        return {
+          key: model.id,
+          label: model.title,
+          ...(tag ? { detail: tag } : {}),
+          icon: modelIcon(model),
+          run: () => {
+            if (!menu.connector) create(recipeSpec(model), menu.at);
+            else if (modelLinks.length === 1) modelLinks[0]!.run();
+            else setChoices({ x: menu.x, y: menu.y, title: t("board.chooseInput"), items: modelLinks,
+              cancelled: () => setMenu(undefined) });
+          },
+        };
+      }),
   ] : [
     ...categories.map(item => ({
       key: item.id, label: item.label, icon: item.icon, disabled: !creationModels.some(({ model }) => model.media === item.id),
@@ -785,44 +817,42 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         run: () => { setRail(undefined); setLibrary({ at: menu.at }); setMenu(undefined); } },
       ...(clipboard.current ? [{ key: "paste", label: t("board.pasteHere"), shortcut: modifier + " V", icon: ClipboardPaste,
         run: () => { setMenu(undefined); paste(menu.at); } }] : []),
-    ] : assets.flatMap(({ spec, label, detail }, index) => {
-      const menuAnchor = menu.connector!;
-      if (menuAnchor.side !== "target") return [];
-      const targetNode = byId.get(menuAnchor.id);
-      if (!targetNode || !("recipe" in targetNode)) return [];
-      const item = { key: spec.media.path, label, detail, icon: cardIcon(previewNodeForSpec(spec), catalog), separatorBefore: index === 0 };
-      return inputsFor(targetNode, catalog)
-        .filter(field => mediaSuppliesField(spec.media.path, field, catalog) && fieldAcceptsMore(targetNode, field))
-        .map((field, position) => ({
+    ] : assets.flatMap(({ spec, preview, label, detail }, index) => {
+      const menuAnchor = menu.connector;
+      const item = { key: spec.media.path, label, detail, icon: cardIcon(preview, catalog), separatorBefore: index === 0 };
+      if (!menuAnchor) return [{ ...item, run: () => create(spec, menu.at) }];
+      return connectionOptions(menuAnchor, preview, { ...board, nodes: [...board.nodes, preview] }).map((option, position) => {
+        const connectSpec: CanvasNodeCreateConnection = menuAnchor.side === "source"
+          ? { source: menuAnchor.id, sourceHandle: option.sourceHandle, targetHandle: option.targetHandle }
+          : { target: menuAnchor.id, targetHandle: option.targetHandle, sourceHandle: option.sourceHandle };
+        return {
           ...item,
           key: item.key + "/" + position,
-          label: label + " / " + fieldLabel(field.name),
-          run: () => create(spec, menu.at, {
-            anchor: menuAnchor,
-            connect: { target: targetNode.id, sourceHandle: "media", targetHandle: field.name },
-          }),
-        }));
+          label: label + " / " + option.label,
+          run: () => create(spec, menu.at, { anchor: menuAnchor, connect: connectSpec }),
+        };
+      });
     })),
   ];
 
   async function placeMedia(items: MediaChoice[]) {
-    const occupied = obstacles(), at = library?.at ?? centre(), origin = view.origin();
+    const occupied = obstacles();
+    const at = library?.at ?? centre();
+    const origin = view.origin();
     const existingIds: string[] = [];
-    const toCreate: { readonly node: CanvasNodeCreateSpec; readonly placement: CanvasPlacement }[] = [];
+    const batchItems: { readonly node: CanvasNodeCreateSpec; readonly placement: CanvasPlacement }[] = [];
     for (const item of items) {
       const existing = board.nodes.find(node => !("recipe" in node) && node.media.path === item.reference.path);
       if (existing) { existingIds.push(existing.id); continue; }
       const spec: CanvasNodeCreateSpec = { kind: "media", media: item.reference };
-      const size = nodeSize(previewNodeForSpec(spec), catalog);
+      const size = nodeSize(previewNodeFromSpec(spec), catalog);
       const placement = placeAround(at, size, occupied);
-      occupied.push({ ...placement, ...size, id: item.reference.path });
-      toCreate.push({ node: spec, placement: rounded(placement) });
+      occupied.push({ ...placement, ...size });
+      batchItems.push({ node: spec, placement: rounded(placement) });
     }
-    let createdIds: readonly string[] = [];
-    if (toCreate.length > 0) {
-      const receipt = await operate({ kind: "node.create-batch", items: toCreate, expectedRevision: revision });
-      createdIds = receipt.ids ?? [];
-    }
+    const createdIds = batchItems.length > 0
+      ? (await session.operate({ kind: "node.create-batch", items: batchItems, expectedRevision: revision })).ids ?? []
+      : [];
     const ids = [...existingIds, ...createdIds];
     setPicked(ids); bringToFront(ids); if (createdIds.length > 0) markFresh(createdIds); setInspecting(undefined); setTrace(undefined);
     setLocating({ ids, fresh: createdIds.length > 0, origin, first: !board.nodes.length });
@@ -831,7 +861,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   async function importFiles(files: readonly File[], at?: XYPosition, folder?: string | null) {
     if (!files.length || importing) return;
     setImporting(true);
-    const settledEntries = await Promise.allSettled(files.map(file => importMedia(file, folder)));
+    const settledEntries = await Promise.allSettled(files.map(file => session.importMedia(file, folder)));
     try {
       const failures = settledEntries.flatMap(item => item.status === "rejected" ? [String(item.reason)] : []);
       const references = settledEntries.flatMap(item => item.status === "fulfilled" ? [item.value] : []);
@@ -839,18 +869,18 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         const occupied = obstacles();
         const batchItems = references.map((media, index) => {
           const spec: CanvasNodeCreateSpec = { kind: "media", media };
-          const placement = placeFrom({ ...at, x: at.x + index * 24, y: at.y + index * 24, ...nodeSize(previewNodeForSpec(spec), catalog) }, occupied);
-          occupied.push({ ...placement, id: media.path });
+          const placement = placeFrom({ ...at, x: at.x + index * 24, y: at.y + index * 24, ...nodeSize(previewNodeFromSpec(spec), catalog) }, occupied);
+          occupied.push(placement);
           return { node: spec, placement: rounded(placement) };
         });
-        const receipt = await operate({ kind: "node.create-batch", items: batchItems });
+        const receipt = await session.operate({ kind: "node.create-batch", items: batchItems });
         const ids = [...(receipt.ids ?? [])];
         setPicked(ids); bringToFront(ids); markFresh(ids); setInspecting(undefined); setLocating({ ids, fresh: true, origin: view.origin() });
       }
-      await refresh();
+      await session.refresh();
       setRail(undefined); if (!at) setLibrary({ panel: true }); setQuery("");
-      if (failures.length) notify(failures.join("\n"), true);
-    } catch (error) { report(error); }
+      if (failures.length) session.notify(failures.join("\n"), true);
+    } catch (error) { session.report(error); }
     finally { setImporting(false); }
   }
 
@@ -872,31 +902,30 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     const existing = board.nodes.find(node => !("recipe" in node) && node.media.path === path);
     const point = pointOf(event.clientX, event.clientY);
     if (existing) {
-      void operate({ kind: "node.move-batch", moves: [{ node: existing.id, ...rounded(point) }], expectedRevision: revision })
+      void session.operate({ kind: "node.move-batch", moves: [{ node: existing.id, ...rounded(point) }], expectedRevision: revision })
         .then(() => focus(existing.id)).catch(() => {});
-    } else create({ kind: "media", media: { path } }, point);
+    } else {
+      create({ kind: "media", media: { path } }, point);
+    }
   }
 
   function copy(ids = selectedIds) {
     if (!ids.length) return;
-    clipboard.current = { ids: [...ids] };
+    clipboard.current = { nodes: board.nodes.filter(node => ids.includes(node.id)), layouts: board.layout };
   }
   function paste(at?: XYPosition) {
     const source = clipboard.current;
     if (!source || busy) return;
-    const liveNodes = source.ids.flatMap(id => {
-      const node = byId.get(id);
-      return node && board.layout[id] ? [node] : [];
-    });
+    const liveNodes = source.nodes.filter(node => byId.has(node.id));
     if (!liveNodes.length) return;
     const frame = bounds(liveNodes.map(node => ({ ...nodeSize(node, catalog), ...board.layout[node.id]! })));
     if (!frame) return;
-    const offset = at ? { x: at.x - frame.x, y: at.y - frame.y } : pasteOffset(frame, obstacles());
+    const offset = rounded(at ? { x: at.x - frame.x, y: at.y - frame.y } : pasteOffset(frame, obstacles()));
     const origin = view.origin();
-    void operate({
+    void session.operate({
       kind: "node.duplicate",
       nodes: liveNodes.map(node => node.id),
-      offset: rounded(offset),
+      offset,
       expectedRevision: revision,
     }).then(receipt => {
       const ids = [...(receipt.ids ?? [])];
@@ -922,7 +951,8 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const keyHandler = useRef<(event: KeyboardEvent) => void>(() => {});
   keyHandler.current = (event: KeyboardEvent) => {
     if (event.defaultPrevented || (event.target as Element | null)?.closest("input, textarea, [contenteditable], [role=menu], [role=listbox], dialog")) return;
-    const meta = event.metaKey || event.ctrlKey, key = event.key.toLowerCase();
+    const meta = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
     if (event.code === "Space" && !meta && !menu && !choices && !removing && !lightbox
       && !(event.target as Element | null)?.closest("button, a, [role=button]") && layoutPhase === undefined && !connecting) {
       event.preventDefault();
@@ -931,6 +961,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     }
     const run = (id: string) => { const action = zoomCommands.find(command => command.id === id); if (action && !action.disabled) { event.preventDefault(); action.run(); } };
     if (key === "escape") {
+      if (stageHandleRef.current?.cancelGesture()) { event.preventDefault(); return; }
       if (historyNode) { setHistoryNode(undefined); return; }
       if (trace) { setTrace(undefined); return; }
       setPick(undefined); setRail(undefined); setLibrary(undefined);
@@ -942,8 +973,8 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     if (!meta && event.shiftKey && event.code === "Digit1") run("fit");
     if (!meta && event.shiftKey && event.code === "Digit2") run("selected");
     if (busy || pick) return;
-    if (meta && key === "z") { event.preventDefault(); void editHistory(event.shiftKey ? "redo" : "undo").catch(() => {}); }
-    if (meta && key === "y") { event.preventDefault(); void editHistory("redo").catch(() => {}); }
+    if (meta && key === "z") { event.preventDefault(); void session.editHistory(event.shiftKey ? "redo" : "undo").catch(() => {}); }
+    if (meta && key === "y") { event.preventDefault(); void session.editHistory("redo").catch(() => {}); }
     if (meta && key === "c" && selectedIds.length) { event.preventDefault(); copy(); }
     if (meta && key === "v" && clipboard.current) { event.preventDefault(); paste(); }
     if (meta && key === "a") {
@@ -976,7 +1007,9 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           const delta = event.key === "ArrowLeft" ? -1 : 1;
           const nextIndex = activeIndex < 0 ? 0 : (activeIndex + delta + files.length) % files.length;
           const nextFile = files[nextIndex];
-          if (nextFile) void operate({ kind: "result.select", node: targetNode.id, selection: nextFile.selection, expectedRevision: revision }).catch(() => {});
+          if (nextFile) {
+            void session.operate({ kind: "result.select", node: targetNode.id, selection: nextFile.selection, expectedRevision: revision }).catch(() => {});
+          }
         }
       }
     }
@@ -1017,7 +1050,6 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     };
   }, []);
 
-  // Stable refs for CanvasStage callbacks
   const liveRef = useRef({
     board, byId, entries, links, scene, revision, busy,
     picked, inspecting, historyNode,
@@ -1141,7 +1173,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         const options = live.connectionOptions(effect.anchor, targetNode);
         const apply = (option: ConnectionOption) => {
           setChoices(undefined);
-          void operate({
+          void session.operate({
             kind: "wire.connect",
             source: option.source,
             sourceHandle: option.sourceHandle,
@@ -1208,7 +1240,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         return;
       }
     }
-  }, [t]);
+  }, [session, t]);
 
   const recordAspectForNode = useCallback((nodeId: string, ratio: number) => {
     const target = liveRef.current.byId.get(nodeId);
@@ -1227,9 +1259,24 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     }
   }, [recordAspectForNode]);
 
+  const handleDurationUrl = useCallback((url: string, durationSeconds: number) => {
+    if (!url || !Number.isFinite(durationSeconds) || durationSeconds <= 0) return;
+    setProbedDurations(previous => previous[url] === durationSeconds ? previous : { ...previous, [url]: durationSeconds });
+  }, []);
+
   const handleErrorUrl = useCallback((url: string) => {
     if (!url) return;
     setFailedPreviewKeys(prev => (prev.has(url) ? prev : new Set([...prev, url])));
+  }, []);
+
+  const handleRecoveredUrl = useCallback((url: string) => {
+    if (!url) return;
+    setFailedPreviewKeys(prev => {
+      if (!prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.delete(url);
+      return next;
+    });
   }, []);
 
   const handleErrorNode = useCallback((_nodeId: string, previewKey: string) => {
@@ -1274,9 +1321,9 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         && item.address.invocation === current.address.invocation)
       : undefined;
     if (run !== undefined && activePhases.has(run.phase)) {
-      void cancel(id, run.address).then(liveRef.current.refreshRuns).catch(report);
+      void session.cancel(id, run.address).then(liveRef.current.refreshRuns).catch(session.report);
     }
-  }, []);
+  }, [session]);
 
   const handleDisconnectEdge = useCallback((edgeId: string) => {
     const link = liveRef.current.links.find(item => wireId(item) === edgeId);
@@ -1290,12 +1337,20 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     if (!card || !card.files.length) return;
     const nextIndex = card.activeFileIndex < 0 ? 0 : (card.activeFileIndex + delta + card.files.length) % card.files.length;
     const target = card.files[nextIndex];
-    if (target) void operate({ kind: "result.select", node: nodeId, selection: target.selection, expectedRevision: live.revision }).catch(() => {});
-  }, []);
+    if (target) {
+      void session.operate({ kind: "result.select", node: nodeId, selection: target.selection, expectedRevision: live.revision }).catch(() => {});
+    }
+  }, [session]);
 
   const railTitle = categories.find(item => item.id === rail)?.label;
   const railModels = rail ? modelsFor(rail) : [];
-  const filtered = railModels.filter(model => model.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const normalizedQuery = query.trim().toLocaleLowerCase();
+  const filtered = railModels.filter(model => {
+    if (!normalizedQuery) return true;
+    if (model.title.toLocaleLowerCase().includes(normalizedQuery)) return true;
+    const tag = protocolTag(model.protocol);
+    return tag !== undefined && tag.toLocaleLowerCase().includes(normalizedQuery);
+  });
   const toggleRail = (next: Category) => { setLibrary(undefined); setRail(rail === next ? undefined : next); setQuery(""); };
   const lightboxNode = lightbox ? byId.get(lightbox.nodeId) : undefined;
   const historyTarget = historyNode ? byId.get(historyNode) : undefined;
@@ -1358,11 +1413,18 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
                   onClick={() => setQuery("")}><X size={12}/></button>}
               </label>
             </div>
-            <div className="graph-catalog">{filtered.map(model => <button type="button" disabled={busy} key={model.id}
-              draggable onDragStart={event => event.dataTransfer.setData(modelDragType, model.id)}
-              onClick={() => create(recipeSpec(model), centre(), { centered: true })}>
-              <span className="canvas-catalog-title"><strong>{model.title}</strong></span><Plus size={15}/>
-            </button>)}
+            <div className="graph-catalog">{filtered.map(model => {
+              const tag = protocolTag(model.protocol);
+              const ModelIcon = tag ? modelIcon(model) : undefined;
+              return <button type="button" disabled={busy} key={model.id}
+                draggable onDragStart={event => event.dataTransfer.setData(modelDragType, model.id)}
+                onClick={() => create(recipeSpec(model), centre(), { centered: true })}>
+                {ModelIcon && <ModelIcon size={14} className="canvas-catalog-icon" aria-hidden="true"/>}
+                <span className="canvas-catalog-title"><strong>{model.title}</strong></span>
+                {tag && <span className="canvas-catalog-tag">{tag}</span>}
+                <Plus size={15}/>
+              </button>;
+            })}
               {!filtered.length && <p className="library-empty">{t("board.noMatches")}</p>}
             </div>
           </div>
@@ -1391,7 +1453,9 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
             canConnectNodes={canConnectNodes}
             onEffect={handleStageEffect}
             onAspectUrl={handleAspectUrl}
+            onDurationUrl={handleDurationUrl}
             onErrorUrl={handleErrorUrl}
+            onRecoveredUrl={handleRecoveredUrl}
             onAspectNode={recordAspectForNode}
             onErrorNode={handleErrorNode}
             onStopRename={handleStopRename}
@@ -1449,7 +1513,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
           onConfirm={async items => {
             const choice = items[0];
             if (!choice) return;
-            await operate({ kind: "node.set-media", node: replacingMedia, media: choice.reference, expectedRevision: revision });
+            await session.operate({ kind: "node.set-media", node: replacingMedia, media: choice.reference, expectedRevision: revision });
             setReplacingMedia(undefined);
           }}/>}
       </div>

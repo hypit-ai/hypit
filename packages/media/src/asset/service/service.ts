@@ -116,6 +116,13 @@ export class ProjectAssetService {
         const changed = await this.#adapter.renameAsset(request.asset, request.displayName);
         return changed ? await this.#refreshEditedCatalog() : catalog;
       }
+      if (request.kind === "asset.reinterpret") {
+        if (typeof this.#adapter.reinterpretAsset !== "function") {
+          throw new Error("Project Asset Service collection adapter does not support asset.reinterpret.");
+        }
+        const changed = await this.#adapter.reinterpretAsset(request.asset, request.patch);
+        return changed ? await this.#refreshEditedCatalog() : catalog;
+      }
 
       const library = await this.readLibrary();
       const placed = moveProjectMediaAsset(library.document.root, request.asset, null);

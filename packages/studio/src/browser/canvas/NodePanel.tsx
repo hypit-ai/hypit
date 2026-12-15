@@ -1,11 +1,9 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { motion, useIsPresent, useReducedMotion } from "motion/react";
+import { solveNodePanelLayout, solveSidePanelLayout, type NodeRect } from "@hypit/canvas/board";
 import { useCanvasCamera, type CanvasCameraStore } from "./canvas-camera.js";
 import { outEase } from "./motion.js";
-import { solveNodePanelLayout, solveSidePanelLayout, type NodeRect } from "./perf.js";
-
-export { solveNodePanelLayout, solveSidePanelLayout, type NodeRect };
 
 const panelVisibility = { visible: { opacity: 1 }, hidden: { opacity: 0 } };
 

@@ -189,9 +189,12 @@ export function selectItemPictureSource(
       },
     }));
   };
-  return { pieces: [
-    ...extensions("start", range.start),
-    ...sliceTemporalMapPieces(mapping.pieces, range, projectNleTime),
-    ...extensions("end", range.end),
-  ].sort((a, b) => compareExactTemporalValues(a.target.start, b.target.start)) };
+  return {
+    pieces: [
+      ...extensions("start", range.start),
+      ...sliceTemporalMapPieces(mapping.pieces, range, projectNleTime),
+      ...extensions("end", range.end),
+    ].sort((a, b) => compareExactTemporalValues(a.target.start, b.target.start)),
+    ...(mapping.posterize === undefined ? {} : { posterize: structuredClone(mapping.posterize) }),
+  };
 }

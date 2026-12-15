@@ -1,11 +1,18 @@
 import { randomUUID } from "node:crypto";
 import {
-  acceptsNleMediaTrackRole,
   applyNleTransaction,
   createAudioCrossfadeMaterialization,
   createMediaAssetMaterialization,
   createPictureTransitionMaterialization,
+  findNlePictureBearingTrack,
+  findNlePictureSpace,
+  findNlePictureStack,
+  findNlePictureTrack,
+  flattenNleAllTracks,
+  flattenNlePictureSpaces,
+  flattenNlePictureTracks,
   indexNleComposition,
+  isNlePictureTrack,
   nleDirectAudioCrossfadeCuts,
   nleDirectPictureTransitionCuts,
   nleItemEnd,
@@ -19,13 +26,24 @@ import {
   type NleComposition,
   type NleIndexedItem,
   type NleItem,
+  type NleItemBearingTrack,
   type NlePictureItem,
+  type NlePictureLayer,
+  type NlePictureRigTrack,
+  type NlePictureSignalTrack,
   type NlePictureTrack,
-  type NlePictureTrackRole,
   type NleProject,
-  type NleTrack,
+  type NleTimelineAppearance,
+  type NleTimelineItemBase,
 } from "../index.js";
-import { orderNleTimelineTracks, resolveNleTimelineItemCapabilities, type NleOrderedTimelineTrack } from "../surface/index.js";
+import {
+  orderNleTimelineRows,
+  resolveEffectiveLockedTracks,
+  resolveNleItemAppearance,
+  resolveNleTimelineItemCapabilities,
+  type NleComponentDefinitions,
+  type NleOrderedTimelineRow,
+} from "../surface/index.js";
 import {
   addExactTemporalValues,
   compareExactTemporalValues,
@@ -38,22 +56,28 @@ import {
 } from "@hypit/temporal/algebra";
 import type { NleStudioDropDestination, NleStudioTimelineDrop, NleStudioTimelineEdit } from "./protocol.js";
 import { equalSpeed, materializeSpeedCurve, projectSpeedCurve } from "./speed-curve.js";
-import { defaultMediaPlacementTime, zoneGapRange } from "./drop-policy.js";
+import { defaultMediaPlacementTime } from "./timeline-time.js";
 import { nleSessionMessage } from "./messages.js";
 
-function overlapsAfterMove(item: NleItem, other: NleItem, delta: ExactTemporalValue): boolean {
+function overlapsAfterMove(item: NleTimelineItemBase, other: NleTimelineItemBase, delta: ExactTemporalValue): boolean {
   return compareExactTemporalValues(addExactTemporalValues(item.start, delta), nleItemEnd(other)) < 0
     && compareExactTemporalValues(other.start, addExactTemporalValues(nleItemEnd(item), delta)) < 0;
 }
 
-type ActiveTimeline = { readonly project: NleProject; readonly composition: NleComposition; readonly lockedTracks: ReadonlySet<string> };
+type ActiveTimeline = {
+  readonly project: NleProject;
+  readonly composition: NleComposition;
+  readonly lockedTracks: ReadonlySet<string>;
+  readonly componentDefinitions?: NleComponentDefinitions;
+};
 
 export function resolvePictureTransitionCut(
   composition: NleComposition,
   trackId: string,
   at: ExactTemporalValue,
 ) {
-  const track = composition.picture.tracks.find(candidate => candidate.id === trackId);
+  const track = findNlePictureTrack(composition.picture.tracks, trackId)
+    ?? composition.picture.signals?.find(candidate => candidate.id === trackId);
   const cut = track === undefined
     ? undefined
     : nleDirectPictureTransitionCuts(composition, track).find(candidate => compareExactTemporalValues(candidate.at, at) === 0);
@@ -76,27 +100,6 @@ export function resolveAudioCrossfadeCut(
     throw new Error(`NLE Studio Audio Crossfade requires one Audio cut on Track ${trackId} at the selected frame.`);
   }
   return [cut.outgoing, cut.incoming] as const;
-}
-
-/** Locate an open Audio cut whose outgoing and incoming items are group-linked to a Picture Transition cut. */
-export function findLinkedAudioCrossfadeCut(
-  composition: NleComposition,
-  outgoingPictureId: string,
-  incomingPictureId: string,
-  lockedTracks: ReadonlySet<string>,
-): { readonly outgoing: string; readonly incoming: string } | undefined {
-  const outgoingMates = new Set(composition.groups.filter(g => g.items.includes(outgoingPictureId)).flatMap(g => g.items));
-  const incomingMates = new Set(composition.groups.filter(g => g.items.includes(incomingPictureId)).flatMap(g => g.items));
-  if (outgoingMates.size === 0 || incomingMates.size === 0) return undefined;
-  for (const track of composition.audio.tracks) {
-    if (lockedTracks.has(track.id)) continue;
-    for (const cut of nleDirectAudioCrossfadeCuts(composition, track)) {
-      if (outgoingMates.has(cut.outgoing) && incomingMates.has(cut.incoming)) {
-        return { outgoing: cut.outgoing, incoming: cut.incoming };
-      }
-    }
-  }
-  return undefined;
 }
 
 export function planTimelineTransitionMaterialization(
@@ -137,7 +140,7 @@ export function planTimelineCrossfadeMaterialization(
 
 export function planFreezeInsertion(
   context: ActiveTimeline,
-  source: Extract<NleIndexedItem, { readonly medium: "picture" }>,
+  source: Extract<NleIndexedItem, { readonly medium: "picture" | "signal" }>,
   hold: NlePictureItem,
 ): readonly NleCommand[] {
   const { project, composition, lockedTracks } = context;
@@ -152,13 +155,14 @@ export function planFreezeInsertion(
   const split = splits[0];
   const sliced = split === undefined ? project : applyNleTransaction(project, { commands: splits });
   const slicedComposition = sliced.compositions.find(entry => entry.id === composition.id)!;
-  const slicedTrack = slicedComposition.picture.tracks.find(entry => entry.id === track.id)!;
+  const slicedTrack = findNlePictureBearingTrack(slicedComposition, track.id)!.track;
   const following = slicedTrack.items.filter(member => compareExactTemporalValues(member.start, at) >= 0);
   const moving = nleLinkedItems(slicedComposition, following.map(member => member.id));
   const fixed = slicedTrack.items.find(member => moving.has(member.id) && compareExactTemporalValues(member.start, at) < 0);
   if (fixed !== undefined) throw new Error(`NLE Studio Freeze cannot move Item ${fixed.name ?? fixed.id} before the cut.`);
-  const locked = [...slicedComposition.picture.tracks, ...slicedComposition.audio.tracks]
-    .find(row => lockedTracks.has(row.id) && row.items.some(member => moving.has(member.id)));
+  const effectiveLocked = resolveEffectiveLockedTracks(slicedComposition, lockedTracks).effective;
+  const locked = flattenNleAllTracks(slicedComposition)
+    .find(row => effectiveLocked.has(row.id) && row.items.some(member => moving.has(member.id)));
   if (locked !== undefined) throw new Error(`NLE Studio Freeze would move Items on locked Track ${locked.name ?? locked.id}.`);
   const commands: NleCommand[] = [
     ...splits,
@@ -169,9 +173,9 @@ export function planFreezeInsertion(
   return commands;
 }
 
-function timelineScope(composition: NleComposition, tracks: readonly string[]): readonly NleTrack[] {
+function timelineScope(composition: NleComposition, tracks: readonly string[]): readonly NleItemBearingTrack[] {
   const ids = new Set(tracks);
-  const selected = [...composition.picture.tracks, ...composition.audio.tracks].filter(track => ids.has(track.id));
+  const selected = flattenNleAllTracks(composition).filter(track => ids.has(track.id));
   if (selected.length === 0 || selected.length !== tracks.length) {
     throw new Error(`NLE Studio scoped edit requires distinct Tracks in Composition ${composition.id}.`);
   }
@@ -180,12 +184,12 @@ function timelineScope(composition: NleComposition, tracks: readonly string[]): 
 
 function scopedTail(
   { composition }: ActiveTimeline,
-  tracks: readonly NleTrack[],
+  tracks: readonly NleItemBearingTrack[],
   start: ExactTemporalValue,
   boundary: ExactTemporalValue,
   excluded: ReadonlySet<string>,
 ) {
-  const candidates = tracks.flatMap<NleItem>(track => track.items).filter(item => !excluded.has(item.id));
+  const candidates = tracks.flatMap<NleTimelineItemBase>(track => track.items).filter(item => !excluded.has(item.id));
   if (candidates.some(item => compareExactTemporalValues(item.start, boundary) < 0
       && compareExactTemporalValues(start, nleItemEnd(item)) < 0)) {
     throw new Error("NLE Studio scoped edit crosses an Item on the selected Tracks.");
@@ -226,15 +230,23 @@ export function nleRetimeWindow(item: NleItem) {
 
 export function timelineCutItems(composition: NleComposition, ids: readonly string[], at: ExactTemporalValue): string[] {
   const selected = new Set(ids);
-  return [...composition.picture.tracks, ...composition.audio.tracks].flatMap(track => track.items
+  const allItems: readonly NleTimelineItemBase[] = [
+    ...flattenNlePictureTracks(composition.picture.tracks).flatMap(track => track.items),
+    ...flattenNlePictureSpaces(composition.picture.tracks).flatMap(space => space.camera?.items ?? []),
+    ...(composition.picture.signals ?? []).flatMap(signal => signal.items),
+    ...(composition.picture.rigs ?? []).flatMap(rig => rig.items),
+    ...composition.audio.tracks.flatMap(track => track.items),
+  ];
+  return allItems
     .filter(item => selected.has(item.id)
       && compareExactTemporalValues(item.start, at) < 0 && compareExactTemporalValues(at, nleItemEnd(item)) < 0)
-    .map(item => item.id));
+    .map(item => item.id);
 }
 
 function planTimelineSplits(context: ActiveTimeline, ids: readonly string[], at: ExactTemporalValue): Extract<NleCommand, { kind: "item.split" }>[] {
   const { project, composition, lockedTracks } = context;
-  const available = new Set(resolveNleTimelineItemCapabilities(project, { activeComposition: composition.id, lockedTracks })
+  const effectiveLocked = resolveEffectiveLockedTracks(composition, lockedTracks).effective;
+  const available = new Set(resolveNleTimelineItemCapabilities(project, { activeComposition: composition.id, lockedTracks: effectiveLocked })
     .filter(capability => capability.split).map(capability => capability.item));
   const targets = new Set(timelineCutItems(composition, ids, at));
   const index = indexNleComposition(composition);
@@ -249,11 +261,27 @@ function planTimelineSplits(context: ActiveTimeline, ids: readonly string[], at:
   }
   return ids.map(id => {
     if (!targets.has(id)) throw new Error(`NLE Studio split must lie inside Item ${id}.`);
-    const { item, track } = index.item(id)!;
-    if (lockedTracks.has(track.id)) throw new Error(`NLE Studio cannot split Item ${id} on a locked Track.`);
+    const standard = index.item(id);
+    if (standard === undefined) {
+      const control = index.cameraItem(id) ?? index.rigItem(id);
+      if (control === undefined) throw new Error(`Unknown NLE Item ${id}.`);
+      const trackId = control.medium === "camera" ? control.camera.id : control.rig.id;
+      if (effectiveLocked.has(trackId)) throw new Error(`NLE Studio cannot split Item ${id} on a locked Track.`);
+      if (!available.has(id)) throw new Error(`NLE Studio cannot split Item ${id}.`);
+      const rightGroupId = rightGroupByItem.get(id);
+      return {
+        kind: "item.split",
+        id,
+        at,
+        rightId: `split-${randomUUID()}`,
+        ...(rightGroupId === undefined ? {} : { rightGroupId }),
+      };
+    }
+    const { medium, item, track } = standard;
+    if (effectiveLocked.has(track.id)) throw new Error(`NLE Studio cannot split Item ${id} on a locked Track.`);
     if (!available.has(id)) throw new Error(`NLE Studio cannot split Item ${id}.`);
-    const transition = nleSplitTransitionBlocker(composition, item, at);
-    if (transition !== undefined) throw new Error(`NLE Studio split intersects Transition ${transition.id} on Item ${id}.`);
+    const blocker = nleSplitTransitionBlocker(composition, item, at);
+    if (blocker !== undefined) throw new Error(`NLE Studio split intersects ${medium === "audio" ? "Crossfade" : "Transition"} ${blocker.id} on Item ${id}.`);
     const rightGroupId = rightGroupByItem.get(id);
     return { kind: "item.split", id, at, rightId: `split-${randomUUID()}`,
       ...(rightGroupId === undefined ? {} : { rightGroupId }) };
@@ -262,8 +290,15 @@ function planTimelineSplits(context: ActiveTimeline, ids: readonly string[], at:
 
 export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelineEdit) {
   const { composition } = context;
-  const entries: readonly { readonly medium: "picture" | "audio"; readonly track: NleTrack; readonly item: NleItem }[] = [
-    ...composition.picture.tracks.flatMap(track => track.items.map(item => ({ medium: "picture" as const, track, item }))),
+  type EditEntry =
+    | { readonly medium: "picture" | "signal" | "audio"; readonly track: NleItemBearingTrack; readonly item: NleItem }
+    | { readonly medium: "camera" | "rig"; readonly track: NleItemBearingTrack; readonly item: NleTimelineItemBase };
+  const entries: readonly EditEntry[] = [
+    ...flattenNlePictureTracks(composition.picture.tracks).flatMap(track => track.items.map(item => ({ medium: "picture" as const, track, item }))),
+    ...flattenNlePictureSpaces(composition.picture.tracks).flatMap(space =>
+      space.camera === undefined ? [] : space.camera.items.map(item => ({ medium: "camera" as const, track: space.camera!, item }))),
+    ...(composition.picture.signals ?? []).flatMap(signal => signal.items.map(item => ({ medium: "signal" as const, track: signal, item }))),
+    ...(composition.picture.rigs ?? []).flatMap(rig => rig.items.map(item => ({ medium: "rig" as const, track: rig, item }))),
     ...composition.audio.tracks.flatMap(track => track.items.map(item => ({ medium: "audio" as const, track, item }))),
   ];
   const selection = (ids: readonly string[]) => {
@@ -273,6 +308,15 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
       throw new Error(`NLE Studio edit requires existing Items in Composition ${composition.id}.`);
     }
     return found;
+  };
+  const standardSelection = (ids: readonly string[]): readonly Extract<EditEntry, { readonly medium: "picture" | "signal" | "audio" }>[] => {
+    const found = selection(ids);
+    return found.map(entry => {
+      if (entry.medium !== "picture" && entry.medium !== "signal" && entry.medium !== "audio") {
+        throw new Error(`NLE Item ${entry.item.id} does not support ${edit.kind}.`);
+      }
+      return entry;
+    });
   };
   const compare = compareExactTemporalValues;
   const commands: NleCommand[] = [];
@@ -291,9 +335,20 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
     commands.push({ kind: "item.remove", ids: [...ids] });
     count = ids.size;
   };
-  const close = (tracks: readonly NleTrack[], start: ExactTemporalValue, end: ExactTemporalValue, removed = new Set<string>()) => {
+  const effectiveLocked = resolveEffectiveLockedTracks(composition, context.lockedTracks).effective;
+  const close = (tracks: readonly NleItemBearingTrack[], start: ExactTemporalValue, end: ExactTemporalValue, removed = new Set<string>()) => {
+    const lockedTrack = tracks.find(track => effectiveLocked.has(track.id));
+    if (lockedTrack !== undefined) {
+      throw new Error(`NLE Studio scoped edit includes locked Track ${lockedTrack.name ?? lockedTrack.id}.`);
+    }
     const next = scopedTail(context, tracks, start, end, removed);
-    if (next.length > 0) commands.push({ kind: "item.move", ids: next, delta: subtractExactTemporalValues(start, end) });
+    if (next.length > 0) {
+      const movedLocked = entries.find(entry => next.includes(entry.item.id) && effectiveLocked.has(entry.track.id));
+      if (movedLocked !== undefined) {
+        throw new Error(`NLE Studio scoped edit cannot move Item ${movedLocked.item.id} on locked Track ${movedLocked.track.name ?? movedLocked.track.id}.`);
+      }
+      commands.push({ kind: "item.move", ids: next, delta: subtractExactTemporalValues(start, end) });
+    }
     return next.length;
   };
   switch (edit.kind) {
@@ -309,7 +364,7 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
       break;
     }
     case "timeline.slip": {
-      const { item } = selection([edit.item])[0]!;
+      const { item } = standardSelection([edit.item])[0]!;
       if (item.kind !== "present" || (item.source !== "media" && item.source !== "composition")) {
         throw new Error(`NLE Item ${item.id} requires Media or a Composition for slip.`);
       }
@@ -320,7 +375,7 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
       break;
     }
     case "timeline.retime": {
-      const { medium, item } = selection([edit.item])[0]!;
+      const { medium, item } = standardSelection([edit.item])[0]!;
       const piece = nleRetimeWindow(item);
       if (item.kind !== "present" || piece === undefined) {
         throw new Error(`NLE Item ${item.id} retime requires one affine source window on a Media or Composition Present.`);
@@ -341,12 +396,20 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
       }
       const anchor = Math.sign(piece.rate.numerator) === Math.sign(edit.rate.numerator)
         ? piece.sourceAtStart : extrapolateTemporalAffineMapPiece(piece, item.duration);
-      commands.push({ kind: "item.retime", id: item.id, duration, time: nleLinearTimeMapping(duration, anchor, edit.rate) });
+      const nextTime = nleLinearTimeMapping(duration, anchor, edit.rate);
+      commands.push({
+        kind: "item.retime",
+        id: item.id,
+        duration,
+        time: item.sourceTime.posterize === undefined
+          ? nextTime
+          : { ...nextTime, posterize: structuredClone(item.sourceTime.posterize) },
+      });
       count = 1;
       break;
     }
     case "timeline.speed-curve": {
-      const { item } = selection([edit.item])[0]!;
+      const { item } = standardSelection([edit.item])[0]!;
       const curve = projectSpeedCurve(item);
       if (curve === undefined) throw new Error(`NLE Item ${item.id} requires continuous forward Media or Composition time for a speed curve.`);
       const first = edit.points[0], last = edit.points.at(-1);
@@ -360,7 +423,11 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
       })) break;
       const resized = materializeSpeedCurve(edit.points);
       if (compare(resized.duration, exactTemporalZero()) <= 0) throw new Error(`NLE Item ${item.id} speed must keep a positive duration.`);
-      commands.push({ kind: "item.retime", id: item.id, ...resized });
+      const posterize = item.kind === "present" ? item.sourceTime.posterize : undefined;
+      const nextTime = posterize === undefined
+        ? resized.time
+        : { ...resized.time, posterize: structuredClone(posterize) };
+      commands.push({ kind: "item.retime", id: item.id, duration: resized.duration, time: nextTime });
       count = 1;
       break;
     }
@@ -382,7 +449,8 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
     case "timeline.ripple-trim": {
       const { track, item } = selection([edit.item])[0]!;
       const tracks = timelineScope(composition, edit.tracks);
-      if (!tracks.includes(track)) throw new Error("NLE Studio ripple trim scope must include its Item's Track.");
+      const trackIds = new Set(tracks.map(entry => entry.id));
+      if (!trackIds.has(track.id)) throw new Error("NLE Studio ripple trim scope must include its Item's Track.");
       const at = edit.at;
       const end = nleItemEnd(item);
       if (compare(at, end) === 0) break;
@@ -396,13 +464,25 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
       count = commands.length;
       break;
     }
-    case "timeline.remove":
-      remove(new Set(selection(edit.items).map(({ item }) => item.id)));
+    case "timeline.remove": {
+      const index = indexNleComposition(composition);
+      const uniqueIds = new Set(edit.items);
+      if (uniqueIds.size === 0 || uniqueIds.size !== edit.items.length) {
+        throw new Error(`NLE Studio edit requires distinct existing Items in Composition ${composition.id}.`);
+      }
+      for (const id of uniqueIds) {
+        if (index.item(id) === undefined && index.rigItem(id) === undefined && index.cameraItem(id) === undefined) {
+          throw new Error(`NLE Studio edit requires existing Items in Composition ${composition.id}.`);
+        }
+      }
+      remove(uniqueIds);
       break;
+    }
     case "timeline.ripple-remove": {
       const tracks = timelineScope(composition, edit.tracks);
+      const trackIds = new Set(tracks.map(entry => entry.id));
       const selected = selection(edit.items).sort((left, right) => compare(left.item.start, right.item.start));
-      if (selected.some(({ track }) => !tracks.includes(track))) {
+      if (selected.some(({ track }) => !trackIds.has(track.id))) {
         throw new Error("NLE Studio ripple removal requires the Tracks of all selected Items.");
       }
       const start = selected[0]!.item.start;
@@ -418,11 +498,12 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
     }
     case "timeline.close-gap": {
       const tracks = timelineScope(composition, edit.tracks);
+      const trackIds = new Set(tracks.map(entry => entry.id));
       const at = edit.at;
       let start = exactTemporalZero();
       let end: ExactTemporalValue | undefined;
       for (const { track, item } of entries) {
-        if (!tracks.includes(track)) continue;
+        if (!trackIds.has(track.id)) continue;
         const itemEnd = nleItemEnd(item);
         if (compare(itemEnd, at) <= 0) {
           if (compare(itemEnd, start) > 0) start = itemEnd;
@@ -440,15 +521,77 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
   return { commands, count };
 }
 
-function authoredBeforeForZoneGap(zoneRows: readonly NleOrderedTimelineTrack[], medium: "picture" | "audio", index: number): string | undefined {
-  return medium === "picture" ? zoneRows[index - 1]?.track.id : zoneRows[index]?.track.id;
+function isTrackInsidePictureSpace(composition: NleComposition, trackId: string): boolean {
+  return flattenNlePictureSpaces(composition.picture.tracks).some(space =>
+    space.tracks.some(track => track.id === trackId));
+}
+
+type PictureGapInsertion = {
+  readonly parentStack?: string;
+  readonly parentSpace?: string;
+  readonly before?: string;
+};
+
+function resolvePictureGapInsertion(
+  composition: NleComposition,
+  rows: readonly NleOrderedTimelineRow[],
+  beforeRowId: string | undefined,
+): PictureGapInsertion {
+  const pictureRows = rows.filter(row => row.zone === "picture");
+  if (pictureRows.length === 0) return {};
+  let gapIndex = pictureRows.length;
+  if (beforeRowId !== undefined) {
+    const rawIndex = rows.findIndex(row => row.id === beforeRowId);
+    if (rawIndex < 0) throw new Error(`Unknown NLE Studio drop boundary ${beforeRowId}.`);
+    gapIndex = rows.slice(0, rawIndex).filter(row => row.zone === "picture").length;
+  }
+  if (gapIndex === 0) return {};
+  if (gapIndex >= pictureRows.length) {
+    const first = composition.picture.tracks[0];
+    return first === undefined ? {} : { before: first.id };
+  }
+  const above = pictureRows[gapIndex - 1]!;
+  const below = pictureRows[gapIndex]!;
+  if (above.kind === "stack-open") return { parentStack: above.stack.id };
+  if (above.kind === "space-open") return { parentSpace: above.space.id };
+  if (above.kind === "camera") return { parentSpace: above.space.id };
+  if (below.kind === "stack-close") {
+    const first = below.stack.tracks[0];
+    return { parentStack: below.stack.id, ...(first === undefined ? {} : { before: first.id }) };
+  }
+  if (below.kind === "space-close") {
+    const first = below.space.tracks[0];
+    return { parentSpace: below.space.id, ...(first === undefined ? {} : { before: first.id }) };
+  }
+  const aboveLayerId = above.kind === "picture"
+    ? above.track.id
+    : "stack" in above
+      ? above.stack.id
+      : above.space.id;
+  const parent = above.parentContainer;
+  return {
+    ...(parent?.kind === "stack" ? { parentStack: parent.id } : {}),
+    ...(parent?.kind === "space" ? { parentSpace: parent.id } : {}),
+    before: aboveLayerId,
+  };
+}
+
+function resolveAudioGapBefore(
+  rows: readonly NleOrderedTimelineRow[],
+  beforeRowId: string | undefined,
+): string | undefined {
+  const audioRows = rows.filter((row): row is Extract<NleOrderedTimelineRow, { readonly kind: "audio" }> => row.kind === "audio");
+  if (audioRows.length === 0 || beforeRowId === undefined) return undefined;
+  const rawIndex = rows.findIndex(row => row.id === beforeRowId);
+  if (rawIndex < 0) throw new Error(`Unknown NLE Studio drop boundary ${beforeRowId}.`);
+  const audioIndex = rows.slice(0, rawIndex).filter(row => row.kind === "audio").length;
+  return audioRows[audioIndex]?.track.id;
 }
 
 export function allocateTimelinePlacement(context: ActiveTimeline, input: ({
   readonly medium: "picture";
-  readonly role: NlePictureTrackRole;
-  /** A Media or Composition Present on a picture Track. */
-  readonly media?: boolean;
+  /** Preferred visual archetype when auto-selecting an existing Track (`target === undefined`). */
+  readonly appearance?: NleTimelineAppearance;
   readonly adjust?: boolean;
 } | {
   readonly medium: "audio";
@@ -457,20 +600,29 @@ export function allocateTimelinePlacement(context: ActiveTimeline, input: ({
   readonly start: ExactTemporalValue;
   readonly duration: ExactTemporalValue;
 }) {
-  const { project, composition, lockedTracks } = context;
+  const { project, composition, lockedTracks, componentDefinitions } = context;
+  const effectiveLocked = resolveEffectiveLockedTracks(composition, lockedTracks).effective;
   const { medium, start, duration, target } = input;
-  let before: string | undefined;
+  let audioBefore: string | undefined;
+  let pictureInsertion: PictureGapInsertion = {};
   if (target !== undefined && "gap" in target) {
-    const rows = orderNleTimelineTracks(composition);
-    const index = target.before === undefined ? rows.length : rows.findIndex(entry => entry.track.id === target.before);
-    if (index < 0) throw new Error(`Unknown NLE Studio drop boundary ${target.before}.`);
-    const zoneRows = rows.filter(entry => entry.medium === medium);
-    const zoneIndex = rows.slice(0, index).filter(entry => entry.medium === medium).length;
-    before = authoredBeforeForZoneGap(zoneRows, medium, zoneIndex);
+    const rows = orderNleTimelineRows(composition);
+    if (medium === "audio") {
+      audioBefore = resolveAudioGapBefore(rows, target.before);
+    } else {
+      pictureInsertion = resolvePictureGapInsertion(composition, rows, target.before);
+      if (input.adjust && pictureInsertion.parentSpace !== undefined) {
+        throw new Error(`NLE Picture Space ${pictureInsertion.parentSpace} cannot contain Adjust Items.`);
+      }
+      const parentId = pictureInsertion.parentStack ?? pictureInsertion.parentSpace;
+      if (parentId !== undefined && effectiveLocked.has(parentId)) {
+        throw new Error(`NLE Container ${parentId} is locked.`);
+      }
+    }
   }
-  const locked = (track: NleTrack) => lockedTracks.has(track.id);
+  const locked = (track: { readonly id: string }) => effectiveLocked.has(track.id);
   const end = addExactTemporalValues(start, duration);
-  const hasSpace = (track: NleTrack) => track.items.every(item =>
+  const hasSpace = (track: { readonly items: readonly NleTimelineItemBase[] }) => track.items.every(item =>
     compareExactTemporalValues(end, item.start) <= 0 || compareExactTemporalValues(nleItemEnd(item), start) <= 0);
 
   if (input.medium === "audio") {
@@ -486,38 +638,71 @@ export function allocateTimelinePlacement(context: ActiveTimeline, input: ({
     if (selected !== undefined) return { project, track: selected.id, commands: [] as readonly NleCommand[] };
     const track = makeAudioTrack();
     const commands: readonly NleCommand[] = [
-      { kind: "audio-track.add", composition: composition.id, track, ...(before === undefined ? {} : { before }) },
+      { kind: "audio-track.add", composition: composition.id, track, ...(audioBefore === undefined ? {} : { before: audioBefore }) },
     ];
     return { project: applyNleTransaction(project, { commands }), track: track.id, commands };
   }
 
-  const tracks = composition.picture.tracks;
-  let selected: NlePictureTrack | undefined;
+  const tracks = flattenNlePictureTracks(composition.picture.tracks);
+  let selected: NlePictureTrack | { readonly id: string; readonly items: readonly NlePictureItem[] } | undefined;
   if (target !== undefined && "track" in target) {
-    selected = tracks.find(track => track.id === target.track);
+    const pictureTrack = tracks.find(track => track.id === target.track);
+    const signalTrack = pictureTrack === undefined
+      ? (composition.picture.signals ?? []).find(signal => signal.id === target.track)
+      : undefined;
+    selected = pictureTrack ?? signalTrack;
     if (selected === undefined) throw new Error(`NLE Studio placement requires a picture Track in ${composition.id}.`);
-    if (selected.role !== input.role && !(input.media === true && acceptsNleMediaTrackRole(selected.role))) {
-      throw new Error(`NLE Studio placement requires Track role ${input.role}.`);
-    }
     if (locked(selected)) throw new Error(`NLE Studio placement Track ${target.track} is locked.`);
+    if (input.adjust && signalTrack !== undefined) {
+      throw new Error(`NLE Signal Track ${signalTrack.id} cannot contain Adjust Items.`);
+    }
+    const expectedKind = input.adjust ? "adjust" : "present";
+    if (selected.items.some(item => item.kind !== expectedKind)) {
+      throw new Error(`NLE Picture Track ${selected.id} cannot mix Present and Adjust Items.`);
+    }
+    if (input.adjust && isTrackInsidePictureSpace(composition, selected.id)) {
+      throw new Error(`NLE Picture Track ${selected.id} is inside a 3D Space and cannot contain Adjust Items.`);
+    }
   } else if (target === undefined) {
-    const candidates = input.adjust ? tracks.slice(-1) : [...tracks].reverse();
-    selected = candidates.find(track => track.role === input.role && !locked(track) && hasSpace(track));
+    if (input.adjust) {
+      const topLayer = composition.picture.tracks.at(-1);
+      if (topLayer !== undefined && isNlePictureTrack(topLayer)
+        && !locked(topLayer) && hasSpace(topLayer)
+        && topLayer.items.every(item => item.kind === "adjust")) {
+        selected = topLayer;
+      }
+    } else {
+      const preferred = input.appearance ?? "card";
+      const topTracks = composition.picture.tracks.filter(isNlePictureTrack);
+      const presentCandidates = [...topTracks].reverse().filter(track =>
+        !locked(track) && hasSpace(track) && track.items.every(item => item.kind === "present"));
+      selected = presentCandidates.find(track =>
+        track.items.length > 0
+        && track.items.every(item => resolveNleItemAppearance(item, componentDefinitions) === preferred))
+        ?? presentCandidates.find(track => track.items.length === 0);
+    }
   }
   if (selected !== undefined) return { project, track: selected.id, commands: [] as readonly NleCommand[] };
-  const track = makePictureTrack(input.role);
+  const track = makePictureTrack();
   const commands: readonly NleCommand[] = [
-    { kind: "picture-track.add", composition: composition.id, track, ...(before === undefined ? {} : { before }) },
+    {
+      kind: "picture-track.add",
+      composition: composition.id,
+      ...(pictureInsertion.parentStack === undefined ? {} : { parentStack: pictureInsertion.parentStack }),
+      ...(pictureInsertion.parentSpace === undefined ? {} : { parentSpace: pictureInsertion.parentSpace }),
+      track,
+      ...(pictureInsertion.before === undefined ? {} : { before: pictureInsertion.before }),
+    },
   ];
   return { project: applyNleTransaction(project, { commands }), track: track.id, commands };
 }
 
-function makePictureTrack(role: NlePictureTrackRole): NlePictureTrack {
-  return { id: `track-${randomUUID()}`, role, enabled: true, items: [] };
+function makePictureTrack(): NlePictureTrack {
+  return { kind: "picture", id: `track-${randomUUID()}`, enabled: true, items: [] };
 }
 
 function makeAudioTrack(): NleAudioTrack {
-  return { id: `track-${randomUUID()}`, enabled: true, items: [] };
+  return { kind: "audio", id: `track-${randomUUID()}`, enabled: true, items: [] };
 }
 
 type MediaPlacementSource = Pick<Parameters<typeof createMediaAssetMaterialization>[1], "asset" | "interpretation">;
@@ -535,7 +720,7 @@ export function planMediaOnNewTracks(project: NleProject, composition: NleCompos
   let pictureTrack: string | undefined;
   let audioTrack: string | undefined;
   if (needsPicture) {
-    const track = makePictureTrack("picture");
+    const track = makePictureTrack();
     commands.push({ kind: "picture-track.add", composition: composition.id, track });
     pictureTrack = track.id;
   }
@@ -588,11 +773,12 @@ export function planMediaOnNewTracks(project: NleProject, composition: NleCompos
 export function planMediaDropPlacement(context: ActiveTimeline, target: NleStudioDropDestination,
   medium: "picture" | "audio", start: ExactTemporalValue, duration: ExactTemporalValue, locale?: string) {
   const placement = medium === "picture"
-    ? allocateTimelinePlacement(context, { medium: "picture", role: "picture", target, start, duration, media: true })
+    ? allocateTimelinePlacement(context, { medium: "picture", appearance: "card", target, start, duration })
     : allocateTimelinePlacement(context, { medium: "audio", target, start, duration });
   if ("gap" in target) return { ...placement, shifted: [] as readonly string[] };
   const track = medium === "picture"
-    ? context.composition.picture.tracks.find(entry => entry.id === target.track)!
+    ? (findNlePictureTrack(context.composition.picture.tracks, target.track)
+        ?? (context.composition.picture.signals ?? []).find(entry => entry.id === target.track))!
     : context.composition.audio.tracks.find(entry => entry.id === target.track)!;
   const compare = compareExactTemporalValues;
   const end = addExactTemporalValues(start, duration);
@@ -607,45 +793,150 @@ export function planMediaDropPlacement(context: ActiveTimeline, target: NleStudi
   return { ...placement, shifted: [] as readonly string[] };
 }
 
-function planZoneTrackArrangement(zoneRows: readonly NleOrderedTimelineTrack[], medium: "picture" | "audio", block: readonly NleOrderedTimelineTrack[], gap: number): readonly NleCommand[] {
-  const moved = new Set(block);
-  const ordered = zoneRows.filter(entry => !moved.has(entry));
-  const index = zoneRows.slice(0, gap).filter(entry => !moved.has(entry)).length;
-  ordered.splice(index, 0, ...block);
-  if (ordered.every((entry, position) => entry === zoneRows[position])) return [];
-
-  if (medium === "picture") {
-    return ordered.flatMap((entry, position): NleCommand[] => {
-      const before = ordered[position - 1]?.track.id;
-      return moved.has(entry) ? [{ kind: "picture-track.move", id: entry.track.id, ...(before === undefined ? {} : { before }) }] : [];
-    });
-  }
-  const commands: NleCommand[] = [];
-  for (let position = ordered.length - 1; position >= 0; position -= 1) {
-    const entry = ordered[position]!;
-    if (!moved.has(entry)) continue;
-    const before = ordered[position + 1]?.track.id;
-    commands.push({ kind: "audio-track.move", id: entry.track.id, ...(before === undefined ? {} : { before }) });
-  }
-  return commands;
-}
-
 export function planTimelineTrackReorder(composition: NleComposition, lockedTracks: ReadonlySet<string>, track: string,
   before: string | undefined): readonly NleCommand[] {
-  const rows = orderNleTimelineTracks(composition);
-  const moved = rows.find(row => row.track.id === track);
+  const effectiveLocked = resolveEffectiveLockedTracks(composition, lockedTracks).effective;
+  const rows = orderNleTimelineRows(composition);
+  const moved = rows.find(row => row.id === track);
   if (moved === undefined) throw new Error(`NLE Studio cannot reorder unknown Track ${track}.`);
-  if (lockedTracks.has(track)) throw new Error(`NLE Studio cannot reorder locked Track ${track}.`);
-  const target = before === undefined ? rows.length : rows.findIndex(row => row.track.id === before);
-  if (target < 0) throw new Error(`NLE Studio reorder targets unknown Track ${before}.`);
-  const zoneRows = rows.filter(row => row.medium === moved.medium);
-  const zoneGap = rows.slice(0, target).filter(row => row.medium === moved.medium).length;
-  return planZoneTrackArrangement(zoneRows, moved.medium, [moved], zoneGap);
+  if (moved.kind === "stack-close" || moved.kind === "space-close" || moved.kind === "camera") {
+    throw new Error(`NLE Studio cannot reorder ${moved.kind} row ${track}.`);
+  }
+  if (effectiveLocked.has(track)) throw new Error(`NLE Studio cannot reorder locked Track ${track}.`);
+
+  const planAuthoredReorder = (
+    ids: readonly string[],
+    makeMove: (beforeId?: string) => NleCommand,
+  ): readonly NleCommand[] => {
+    const currentIndex = ids.indexOf(track);
+    if (currentIndex < 0) return [];
+    const remaining = ids.filter(id => id !== track);
+    const targetIndex = before === undefined ? remaining.length : remaining.indexOf(before);
+    if (targetIndex < 0) throw new Error(`NLE Studio reorder targets unknown sibling ${before}.`);
+    if (targetIndex === currentIndex) return [];
+    const nextBefore = remaining[targetIndex];
+    return [makeMove(nextBefore)];
+  };
+
+  if (moved.kind === "audio") {
+    return planAuthoredReorder(
+      composition.audio.tracks.map(entry => entry.id),
+      beforeId => ({ kind: "audio-track.move", id: track, ...(beforeId === undefined ? {} : { before: beforeId }) }),
+    );
+  }
+  if (moved.kind === "signal") {
+    return planAuthoredReorder(
+      (composition.picture.signals ?? []).map(entry => entry.id),
+      beforeId => ({ kind: "picture-signal.move", id: track, ...(beforeId === undefined ? {} : { before: beforeId }) }),
+    );
+  }
+  if (moved.kind === "rig") {
+    return planAuthoredReorder(
+      (composition.picture.rigs ?? []).map(entry => entry.id),
+      beforeId => ({ kind: "picture-rig.move", id: track, ...(beforeId === undefined ? {} : { before: beforeId }) }),
+    );
+  }
+  // Picture layer (`picture`, `stack-open`, `space-open`): reorder strictly within its direct parent sibling array.
+  const parent = moved.parentContainer;
+  const siblings: readonly NlePictureLayer[] = parent === undefined
+    ? composition.picture.tracks
+    : parent.kind === "stack"
+      ? (findNlePictureStack(composition.picture.tracks, parent.id)?.tracks ?? [])
+      : (findNlePictureSpace(composition.picture.tracks, parent.id)?.tracks ?? []);
+  const visualIds = [...siblings].reverse().map(layer => layer.id);
+  const currentVisual = visualIds.indexOf(track);
+  if (currentVisual < 0) return [];
+  const remainingVisual = visualIds.filter(id => id !== track);
+  const targetVisual = before === undefined ? remainingVisual.length : remainingVisual.indexOf(before);
+  if (targetVisual < 0) throw new Error(`NLE Studio reorder targets unknown sibling ${before}.`);
+  if (targetVisual === currentVisual) return [];
+  // Visual top-to-bottom is reverse of bottom-to-top SVML: sitting visually after `remainingVisual[targetVisual - 1]` means SVML `before` it.
+  const svmlBefore = targetVisual === 0 ? undefined : remainingVisual[targetVisual - 1];
+  const kind = moved.kind === "stack-open"
+    ? "picture-stack.move"
+    : moved.kind === "space-open"
+      ? "picture-space.move"
+      : "picture-track.move";
+  return [{ kind, id: track, ...(svmlBefore === undefined ? {} : { before: svmlBefore }) }];
 }
 
-function compatibleLane(candidate: NleOrderedTimelineTrack, source: NleOrderedTimelineTrack): boolean {
-  if (candidate.medium !== source.medium) return false;
-  return candidate.medium === "audio" || (source.medium === "picture" && candidate.track.role === source.track.role);
+type ItemBearingRow = Extract<NleOrderedTimelineRow, { readonly kind: "picture" | "signal" | "camera" | "rig" | "audio" }>;
+
+function rowItems(row: ItemBearingRow): readonly NleTimelineItemBase[] {
+  switch (row.kind) {
+    case "picture": return row.track.items;
+    case "signal": return row.signal.items;
+    case "camera": return row.camera.items;
+    case "rig": return row.rig.items;
+    case "audio": return row.track.items;
+  }
+}
+
+function compatibleLane(
+  composition: NleComposition,
+  candidate: NleOrderedTimelineRow,
+  source: ItemBearingRow,
+  movingMembers: readonly NleTimelineItemBase[],
+  movingIds: ReadonlySet<string>,
+  transitionEndpoints: ReadonlySet<string>,
+): candidate is ItemBearingRow {
+  if (candidate.id === source.id) return true;
+  if (candidate.kind === "stack-open" || candidate.kind === "stack-close"
+    || candidate.kind === "space-open" || candidate.kind === "space-close") return false;
+  if (source.kind === "camera") return false;
+  if (source.kind === "rig") return candidate.kind === "rig";
+  if (source.kind === "audio") return candidate.kind === "audio";
+  if (candidate.kind !== "picture" && candidate.kind !== "signal") return false;
+  const movingKinds = new Set((movingMembers as readonly NlePictureItem[]).map(item => item.kind));
+  if (movingKinds.size !== 1) return false;
+  const [kind] = movingKinds;
+  const inSpace = candidate.kind === "picture" && isTrackInsidePictureSpace(composition, candidate.track.id);
+  if (kind === "adjust" && (candidate.kind === "signal" || inSpace)) {
+    return false;
+  }
+  if (inSpace && movingMembers.some(item => transitionEndpoints.has(item.id))) {
+    return false;
+  }
+  const existing = candidate.kind === "picture" ? candidate.track.items : candidate.signal.items;
+  return existing.every(other => movingIds.has(other.id) || other.kind === kind);
+}
+
+function zoneBounds(rows: readonly NleOrderedTimelineRow[], zone: "picture" | "offscreen" | "audio"): readonly [number, number] {
+  const first = rows.findIndex(row => row.zone === zone);
+  if (first >= 0) {
+    let last = first;
+    while (last + 1 < rows.length && rows[last + 1]!.zone === zone) last += 1;
+    return [first, last + 1];
+  }
+  if (zone === "picture") return [0, 0];
+  if (zone === "audio") return [rows.length, rows.length];
+  const firstAudio = rows.findIndex(row => row.zone === "audio");
+  const pos = firstAudio < 0 ? rows.length : firstAudio;
+  return [pos, pos];
+}
+
+function resolveSignalGapBefore(
+  rows: readonly NleOrderedTimelineRow[],
+  beforeRowId: string | undefined,
+): string | undefined {
+  const signalRows = rows.filter((row): row is Extract<NleOrderedTimelineRow, { readonly kind: "signal" }> => row.kind === "signal");
+  if (signalRows.length === 0 || beforeRowId === undefined) return undefined;
+  const rawIndex = rows.findIndex(row => row.id === beforeRowId);
+  if (rawIndex < 0) return undefined;
+  const signalIndex = rows.slice(0, rawIndex).filter(row => row.kind === "signal").length;
+  return signalRows[signalIndex]?.signal.id;
+}
+
+function resolveRigGapBefore(
+  rows: readonly NleOrderedTimelineRow[],
+  beforeRowId: string | undefined,
+): string | undefined {
+  const rigRows = rows.filter((row): row is Extract<NleOrderedTimelineRow, { readonly kind: "rig" }> => row.kind === "rig");
+  if (rigRows.length === 0 || beforeRowId === undefined) return undefined;
+  const rawIndex = rows.findIndex(row => row.id === beforeRowId);
+  if (rawIndex < 0) return undefined;
+  const rigIndex = rows.slice(0, rawIndex).filter(row => row.kind === "rig").length;
+  return rigRows[rigIndex]?.rig.id;
 }
 
 /** Studio Timeline allocation policy over current Project and session locks. */
@@ -655,26 +946,31 @@ export function planTimelineDrop(context: ActiveTimeline, drop: NleStudioTimelin
   readonly destination: NleStudioDropDestination;
 } {
   const { composition, lockedTracks } = context;
-  const rows = [...orderNleTimelineTracks(composition)];
+  const effectiveLocked = resolveEffectiveLockedTracks(composition, lockedTracks).effective;
+  const rows: NleOrderedTimelineRow[] = [...orderNleTimelineRows(composition)];
   const ids = nleLinkedItems(composition, drop.items);
-  const entries = rows.flatMap(entry => entry.track.items.filter(item => ids.has(item.id)).map(item => ({ row: entry, item })));
+  const itemRows = rows.filter((row): row is ItemBearingRow =>
+    row.kind === "picture" || row.kind === "signal" || row.kind === "camera" || row.kind === "rig" || row.kind === "audio");
+  const entries = itemRows.flatMap(row => rowItems(row).filter(item => ids.has(item.id)).map(item => ({ row, item })));
   if (!drop.items.includes(drop.anchor) || entries.length !== ids.size) {
     throw new Error("NLE Studio drop requires an anchor and selected Items in the active Composition.");
   }
   const anchorRow = entries.find(entry => entry.item.id === drop.anchor)!.row;
-  const locked = (entry: NleOrderedTimelineTrack) => lockedTracks.has(entry.track.id);
+  const locked = (row: NleOrderedTimelineRow) => effectiveLocked.has(row.id);
   for (const { row } of entries) {
-    if (locked(row)) throw new Error(`NLE Studio drop includes locked Track ${row.track.id}.`);
+    if (locked(row)) throw new Error(`NLE Studio drop includes locked Track ${row.id}.`);
   }
   const targetTrack = drop.target.kind === "track" ? drop.target.track : drop.target.before;
-  const target = targetTrack === undefined ? rows.length : rows.findIndex(entry => entry.track.id === targetTrack);
+  const target = targetTrack === undefined ? rows.length : rows.findIndex(entry => entry.id === targetTrack);
   if (target < 0) throw new Error(`NLE Studio drop targets unknown Track ${targetTrack}.`);
   let delta = drop.delta;
   if (drop.alignment !== undefined) {
     const { item, edge, neighbor } = drop.alignment;
-    const moving = anchorRow.track.items.find(candidate => candidate.id === item && ids.has(candidate.id));
-    const stationary = drop.target.kind === "track" && !ids.has(neighbor)
-      ? rows[target]?.track.items.find(candidate => candidate.id === neighbor) : undefined;
+    const moving = rowItems(anchorRow).find(candidate => candidate.id === item && ids.has(candidate.id));
+    const targetRow = rows[target];
+    const stationary = drop.target.kind === "track" && !ids.has(neighbor) && targetRow !== undefined
+      && (targetRow.kind === "picture" || targetRow.kind === "signal" || targetRow.kind === "camera" || targetRow.kind === "rig" || targetRow.kind === "audio")
+      ? rowItems(targetRow).find(candidate => candidate.id === neighbor) : undefined;
     if (!moving || !stationary) throw new Error("NLE Studio edge alignment requires a moved Item and a stationary neighbor on the destination Track.");
     delta = edge === "start" ? subtractExactTemporalValues(nleItemEnd(stationary), moving.start)
       : subtractExactTemporalValues(stationary.start, nleItemEnd(moving));
@@ -686,119 +982,241 @@ export function planTimelineDrop(context: ActiveTimeline, drop: NleStudioTimelin
     }
   }
   const changesTime = compareExactTemporalValues(delta, zero) !== 0;
-  const currentTrack = { track: anchorRow.track.id };
-  const commands: NleCommand[] = [];
-  if (drop.target.kind === "gap") {
-    const selectedRows = new Set(entries.map(({ row }) => row));
-    const block = rows.filter(row => selectedRows.has(row));
-    const singleMedium = block.every(row => row.medium === anchorRow.medium);
-    const zoneRows = rows.filter(row => row.medium === anchorRow.medium);
-    const first = zoneRows.indexOf(block[0]!);
-    const end = first + block.length;
-    if (singleMedium && zoneRows[end - 1] === block.at(-1) && block.every(row => row.track.items.every(item => ids.has(item.id)))) {
-      const zoneGap = rows.slice(0, target).filter(row => row.medium === anchorRow.medium).length;
-      const trackMoves = planZoneTrackArrangement(zoneRows, anchorRow.medium, block, zoneGap);
-      let destination: NleStudioDropDestination = currentTrack;
-      if (trackMoves.length > 0) {
-        const before = rows[target]?.track.id;
-        destination = { gap: true, ...(before === undefined ? {} : { before }) };
-      }
-      commands.push(...trackMoves);
-      if (changesTime) commands.push({ kind: "item.move", ids: [...ids], delta });
-      return { commands, anchorTrack: anchorRow.track.id, destination };
-    }
-  } else {
-    const lane = rows[target]!;
-    if (lane.track.id === anchorRow.track.id && !changesTime) {
-      return { commands, anchorTrack: anchorRow.track.id, destination: currentTrack };
-    }
-  }
-  const destinations: { item: string; track: string }[] = [];
-  const sourceRows = [...rows];
-  const sourceIndex = sourceRows.indexOf(anchorRow);
-  const membersByRow = new Map<NleOrderedTimelineTrack, NleItem[]>();
+  const currentTrack: NleStudioDropDestination = { track: anchorRow.id };
+  const transitionEndpoints = new Set(composition.picture.transitions.flatMap(tr => [tr.outgoing, tr.incoming]));
+  const membersByRow = new Map<ItemBearingRow, NleTimelineItemBase[]>();
   for (const { row, item } of entries) {
     const members = membersByRow.get(row) ?? [];
     members.push(item);
     membersByRow.set(row, members);
   }
+
+  if (drop.target.kind === "track") {
+    const lane = rows[target]!;
+    if (lane.id === anchorRow.id && !changesTime) {
+      return { commands: [], anchorTrack: anchorRow.id, destination: currentTrack };
+    }
+    if (anchorRow.kind === "camera" && (lane.id !== anchorRow.id || locked(lane))) {
+      return { commands: [], anchorTrack: anchorRow.id, destination: currentTrack };
+    }
+  } else if (anchorRow.kind === "camera") {
+    return { commands: [], anchorTrack: anchorRow.id, destination: currentTrack };
+  }
+
+  const commands: NleCommand[] = [];
+  const destinations: { item: string; track: string }[] = [];
+  const sourceRows = [...rows];
+  const sourceIndex = sourceRows.indexOf(anchorRow);
+
   const placeLane = (
-    source: NleOrderedTimelineTrack,
+    source: ItemBearingRow,
     desired: number,
     minimum: number,
     maximum: number,
-    options: { readonly forceNew?: boolean; readonly exactIndex?: number } = {},
-  ): NleOrderedTimelineTrack => {
-    const { forceNew = false, exactIndex } = options;
+    forceNew = false,
+    explicitBefore?: string,
+    explicitLane?: ItemBearingRow,
+  ): ItemBearingRow | undefined => {
     const members = membersByRow.get(source)!;
-    const [zoneMin, zoneMax] = zoneGapRange(
-      rows.map(row => ({ id: row.track.id, kind: row.medium })),
-      [source.medium],
-    );
+    const fitsWithoutOverlap = (lane: ItemBearingRow): boolean =>
+      rowItems(lane).every(other => ids.has(other.id) || members.every(item => !overlapsAfterMove(item, other, delta)));
+
+    if (source.kind === "camera") {
+      return !locked(source) && fitsWithoutOverlap(source) ? source : undefined;
+    }
+
+    if (explicitLane !== undefined) {
+      if (!locked(explicitLane) && compatibleLane(composition, explicitLane, source, members, ids, transitionEndpoints)
+        && fitsWithoutOverlap(explicitLane)) {
+        if (explicitLane.id !== source.id) {
+          for (const item of members) destinations.push({ item: item.id, track: explicitLane.id });
+        }
+        return explicitLane;
+      }
+      if (source.kind === "rig") return undefined;
+    }
+
+    const targetGapZone: "picture" | "offscreen" | "audio" = (() => {
+      if (source.kind === "audio") return "audio";
+      if (source.kind === "rig") return "offscreen";
+      if (forceNew && explicitBefore !== undefined) {
+        const beforeRow = rows.find(row => row.id === explicitBefore);
+        if (beforeRow?.zone === "offscreen" && source.kind === "signal") return "offscreen";
+        if (beforeRow?.zone === "picture") return "picture";
+      }
+      if (source.kind === "signal") {
+        if (forceNew) {
+          const [picStart, picEnd] = zoneBounds(rows, "picture");
+          if (desired >= picStart && desired <= picEnd && rows[desired]?.zone === "picture") return "picture";
+        }
+        return "offscreen";
+      }
+      return "picture";
+    })();
+
+    const [zoneMin, zoneMax] = zoneBounds(rows, targetGapZone);
     const low = Math.max(minimum, zoneMin);
     const high = Math.min(maximum, zoneMax);
-    const candidates = rows.map((row, index) => ({ row, index }))
-      .filter(({ row, index }) => index >= low && index < high
-        && (exactIndex === undefined || index === exactIndex)
-        && compatibleLane(row, source) && !locked(row)
-        && row.track.items.every(other => ids.has(other.id)
-          || members.every(item => !overlapsAfterMove(item, other, delta))))
-      .sort((left, right) => Math.abs(left.index - desired) - Math.abs(right.index - desired));
-    let destination = forceNew ? undefined : candidates[0]?.row;
+    const candidates = forceNew || explicitLane !== undefined
+      ? []
+      : rows.map((row, index) => ({ row, index }))
+          .filter((entry): entry is { readonly row: ItemBearingRow; readonly index: number } =>
+            entry.index >= low && entry.index < high
+            && compatibleLane(composition, entry.row, source, members, ids, transitionEndpoints)
+            && !locked(entry.row)
+            && fitsWithoutOverlap(entry.row))
+          .sort((left, right) => Math.abs(left.index - desired) - Math.abs(right.index - desired));
+    let destination: ItemBearingRow | undefined = candidates[0]?.row;
     if (destination === undefined) {
       const clampedMin = Math.max(zoneMin, Math.min(zoneMax, minimum));
       const clampedMax = Math.max(clampedMin, Math.min(zoneMax, maximum));
-      const index = Math.max(clampedMin, Math.min(clampedMax, desired));
-      const zoneRows = rows.filter(row => row.medium === source.medium);
-      const before = authoredBeforeForZoneGap(zoneRows, source.medium, index - zoneMin);
-      if (source.medium === "audio") {
+      let index = Math.max(clampedMin, Math.min(clampedMax, desired));
+      const beforeRowId = explicitBefore ?? rows[index]?.id;
+      if (targetGapZone === "audio") {
+        const audioSource = source as Extract<ItemBearingRow, { readonly kind: "audio" }>;
+        const before = resolveAudioGapBefore(rows, beforeRowId);
         const audioTrack: NleAudioTrack = {
           ...makeAudioTrack(),
-          enabled: source.track.enabled,
-          ...(source.track.audioBus === undefined ? {} : { audioBus: source.track.audioBus }),
-          ...(source.track.gain === undefined ? {} : { gain: source.track.gain }),
-          ...(source.track.pan === undefined ? {} : { pan: source.track.pan }),
-          ...(source.track.animations === undefined ? {} : { animations: structuredClone(source.track.animations) }),
-          ...(source.track.sends === undefined ? {} : { sends: structuredClone(source.track.sends) }),
-          ...(source.track.processes === undefined ? {} : { processes: structuredClone(source.track.processes) }),
+          enabled: audioSource.track.enabled,
+          ...(audioSource.track.audioBus === undefined ? {} : { audioBus: audioSource.track.audioBus }),
+          ...(audioSource.track.gain === undefined ? {} : { gain: audioSource.track.gain }),
+          ...(audioSource.track.pan === undefined ? {} : { pan: audioSource.track.pan }),
+          ...(audioSource.track.animations === undefined ? {} : { animations: structuredClone(audioSource.track.animations) }),
+          ...(audioSource.track.sends === undefined ? {} : { sends: structuredClone(audioSource.track.sends) }),
+          ...(audioSource.track.processes === undefined ? {} : { processes: structuredClone(audioSource.track.processes) }),
         };
-        destination = { medium: "audio", track: audioTrack };
+        destination = { kind: "audio", zone: "audio", id: audioTrack.id, depth: 0, ancestorDisabled: false, track: audioTrack };
         commands.push({ kind: "audio-track.add", composition: composition.id, track: audioTrack, ...(before === undefined ? {} : { before }) });
+      } else if (targetGapZone === "offscreen") {
+        if (source.kind === "rig") {
+          const before = resolveRigGapBefore(rows, beforeRowId);
+          const rigTrack: NlePictureRigTrack = { id: `rig-${randomUUID()}`, enabled: source.rig.enabled, items: [] };
+          destination = { kind: "rig", zone: "offscreen", id: rigTrack.id, depth: 0, ancestorDisabled: false, rig: rigTrack };
+          commands.push({ kind: "picture-rig.add", composition: composition.id, rig: rigTrack, ...(before === undefined ? {} : { before }) });
+        } else {
+          const before = resolveSignalGapBefore(rows, beforeRowId);
+          const enabled = source.kind === "signal" ? source.signal.enabled : source.kind === "picture" ? source.track.enabled : true;
+          const signalTrack: NlePictureSignalTrack = { id: `signal-${randomUUID()}`, enabled, items: [] };
+          destination = { kind: "signal", zone: "offscreen", id: signalTrack.id, depth: 0, ancestorDisabled: false, signal: signalTrack };
+          commands.push({ kind: "picture-signal.add", composition: composition.id, signal: signalTrack, ...(before === undefined ? {} : { before }) });
+        }
       } else {
-        const pictureTrack: NlePictureTrack = { ...makePictureTrack(source.track.role), enabled: source.track.enabled };
-        destination = { medium: "picture", track: pictureTrack };
-        commands.push({ kind: "picture-track.add", composition: composition.id, track: pictureTrack, ...(before === undefined ? {} : { before }) });
+        const hasAdjust = members.some(item => "kind" in item && item.kind === "adjust");
+        const hasTransitions = members.some(item => transitionEndpoints.has(item.id));
+        const isLegalPictureInsertion = (candidate: PictureGapInsertion): boolean => {
+          if ((hasAdjust || hasTransitions) && candidate.parentSpace !== undefined) return false;
+          const parentId = candidate.parentStack ?? candidate.parentSpace;
+          return parentId === undefined || !effectiveLocked.has(parentId);
+        };
+        let insertion = resolvePictureGapInsertion(composition, rows, beforeRowId);
+        if (explicitBefore === undefined && !isLegalPictureInsertion(insertion)) {
+          let bestIdx: number | undefined;
+          let bestDist = Infinity;
+          let bestInsertion: PictureGapInsertion | undefined;
+          for (let candidateIdx = clampedMin; candidateIdx <= clampedMax; candidateIdx += 1) {
+            const candidate = resolvePictureGapInsertion(composition, rows, rows[candidateIdx]?.id);
+            if (!isLegalPictureInsertion(candidate)) continue;
+            const dist = Math.abs(candidateIdx - index);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestIdx = candidateIdx;
+              bestInsertion = candidate;
+            }
+          }
+          if (bestIdx !== undefined && bestInsertion !== undefined) {
+            index = bestIdx;
+            insertion = bestInsertion;
+          }
+        }
+        if (hasAdjust && insertion.parentSpace !== undefined) {
+          throw new Error(`NLE Picture Space ${insertion.parentSpace} cannot contain Adjust Items.`);
+        }
+        if (insertion.parentSpace !== undefined && hasTransitions) {
+          throw new Error(`NLE Picture Space ${insertion.parentSpace} cannot contain Transition endpoints.`);
+        }
+        const parentId = insertion.parentStack ?? insertion.parentSpace;
+        if (parentId !== undefined && effectiveLocked.has(parentId)) {
+          throw new Error(`NLE Container ${parentId} is locked.`);
+        }
+        const enabled = source.kind === "picture" ? source.track.enabled : source.kind === "signal" ? source.signal.enabled : true;
+        const pictureTrack: NlePictureTrack = { ...makePictureTrack(), enabled };
+        const parentContainer = insertion.parentStack !== undefined
+          ? { kind: "stack" as const, id: insertion.parentStack }
+          : insertion.parentSpace !== undefined
+            ? { kind: "space" as const, id: insertion.parentSpace }
+            : undefined;
+        destination = {
+          kind: "picture",
+          zone: "picture",
+          id: pictureTrack.id,
+          depth: parentContainer === undefined ? 0 : 1,
+          ...(parentContainer === undefined ? {} : { parentContainer }),
+          inSpace: insertion.parentSpace !== undefined,
+          ancestorDisabled: false,
+          track: pictureTrack,
+        };
+        commands.push({
+          kind: "picture-track.add",
+          composition: composition.id,
+          ...(insertion.parentStack === undefined ? {} : { parentStack: insertion.parentStack }),
+          ...(insertion.parentSpace === undefined ? {} : { parentSpace: insertion.parentSpace }),
+          track: pictureTrack,
+          ...(insertion.before === undefined ? {} : { before: insertion.before }),
+        });
       }
       rows.splice(index, 0, destination);
     }
-    if (destination.track.id !== source.track.id) {
-      for (const item of members) destinations.push({ item: item.id, track: destination.track.id });
+    if (destination.id !== source.id) {
+      for (const item of members) destinations.push({ item: item.id, track: destination.id });
     }
     return destination;
   };
-  const anchor = placeLane(anchorRow, target, 0, rows.length, drop.target.kind === "gap"
-    ? { forceNew: true }
-    : { exactIndex: target });
-  let neighbor = anchor;
+
+  const targetRow = drop.target.kind === "track" ? rows[target] : undefined;
+  const explicitAnchorLane: ItemBearingRow | undefined = targetRow !== undefined
+    && (targetRow.kind === "picture" || targetRow.kind === "signal" || targetRow.kind === "camera" || targetRow.kind === "rig" || targetRow.kind === "audio")
+    ? targetRow
+    : undefined;
+  const anchor = placeLane(
+    anchorRow,
+    target,
+    0,
+    rows.length,
+    drop.target.kind === "gap" || explicitAnchorLane === undefined,
+    drop.target.kind === "gap" ? drop.target.before : undefined,
+    explicitAnchorLane,
+  );
+  if (anchor === undefined) {
+    return { commands: [], anchorTrack: anchorRow.id, destination: currentTrack };
+  }
+  let neighbor: NleOrderedTimelineRow = anchor;
   for (let index = sourceIndex - 1; index >= 0; index -= 1) {
     const source = sourceRows[index]!;
-    if (!source.track.items.some(item => ids.has(item.id))) continue;
-    const limit = rows.indexOf(neighbor);
-    const desired = rows.indexOf(anchor) + index - sourceIndex;
-    neighbor = placeLane(source, desired, 0, limit);
+    if (source.kind !== "picture" && source.kind !== "signal" && source.kind !== "camera" && source.kind !== "rig" && source.kind !== "audio") continue;
+    if (!membersByRow.has(source)) continue;
+    const sameZone = source.zone === neighbor.zone;
+    const limit = sameZone ? rows.indexOf(neighbor) : rows.length;
+    const desired = sameZone ? rows.indexOf(anchor) + index - sourceIndex : rows.indexOf(source);
+    const placed = placeLane(source, desired, 0, limit);
+    if (placed === undefined) return { commands: [], anchorTrack: anchorRow.id, destination: currentTrack };
+    neighbor = placed;
   }
   neighbor = anchor;
   for (let index = sourceIndex + 1; index < sourceRows.length; index += 1) {
     const source = sourceRows[index]!;
-    if (!source.track.items.some(item => ids.has(item.id))) continue;
-    const limit = rows.indexOf(neighbor) + 1;
-    const desired = rows.indexOf(anchor) + index - sourceIndex;
-    neighbor = placeLane(source, desired, limit, rows.length);
+    if (source.kind !== "picture" && source.kind !== "signal" && source.kind !== "camera" && source.kind !== "rig" && source.kind !== "audio") continue;
+    if (!membersByRow.has(source)) continue;
+    const sameZone = source.zone === neighbor.zone;
+    const limit = sameZone ? rows.indexOf(neighbor) + 1 : 0;
+    const desired = sameZone ? rows.indexOf(anchor) + index - sourceIndex : rows.indexOf(source);
+    const placed = placeLane(source, desired, limit, rows.length);
+    if (placed === undefined) return { commands: [], anchorTrack: anchorRow.id, destination: currentTrack };
+    neighbor = placed;
   }
   if (destinations.length > 0 || changesTime) {
-    commands.push({ kind: "item.move", ids: entries.map(({ item }) => item.id), delta, destinations });
+    commands.push({ kind: "item.move", ids: entries.map(({ item }) => item.id), delta, ...(destinations.length > 0 ? { destinations } : {}) });
   }
-  if (sourceRows.includes(anchor)) return { commands, anchorTrack: anchor.track.id, destination: { track: anchor.track.id } };
-  const before = rows.slice(rows.indexOf(anchor) + 1).find(row => sourceRows.includes(row))?.track.id;
-  return { commands, anchorTrack: anchor.track.id, destination: { gap: true, ...(before === undefined ? {} : { before }) } };
+  if (sourceRows.includes(anchor)) return { commands, anchorTrack: anchor.id, destination: { track: anchor.id } };
+  const before = rows.slice(rows.indexOf(anchor) + 1).find(row => sourceRows.includes(row))?.id;
+  return { commands, anchorTrack: anchor.id, destination: { gap: true, ...(before === undefined ? {} : { before }) } };
 }

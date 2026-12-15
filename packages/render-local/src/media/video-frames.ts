@@ -67,7 +67,7 @@ export function localVideoFrameOrdinal(
   index: LocalVideoFrameIndex,
   position: ExactTemporalValue,
   side: "before" | "after",
-  reconstruction: "sided" | "nearest" = "sided",
+  reconstruction: "sided" | "nearest" | "frame-blend" = "sided",
   origin?: ExactTemporalValue,
 ): number {
   const targetNumerator = BigInt(position.ticks) * BigInt(position.timeBase.numerator);
@@ -87,7 +87,7 @@ export function localVideoFrameOrdinal(
     else high = middle;
   }
   const lower = Math.max(0, low - 1);
-  if (reconstruction === "nearest") {
+  if (reconstruction === "nearest" || reconstruction === "frame-blend") {
     const upper = Math.min(index.timestamps.length - 1, low);
     const distance = (i: number) => {
       const order = comparison(i);

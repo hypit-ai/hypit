@@ -204,26 +204,6 @@
   padding: 10px;
   color: var(--muted);
 }
-.suggest-input {
-  position: relative;
-  min-width: 0;
-}
-.suggest-input input {
-  width: 100%;
-}
-.suggest-input:has(.suggest-trigger) input {
-  padding-right: 44px;
-}
-.suggest-trigger {
-  position: absolute;
-  inset-block: 0;
-  right: 0;
-  width: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 0 var(--radius-md) var(--radius-md) 0;
-}
 .dropdown-item.danger,
 .dropdown-item.danger > svg { color: var(--error); }
 .dropdown-item.danger[data-highlighted]:not([data-disabled]),

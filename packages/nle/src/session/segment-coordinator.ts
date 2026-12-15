@@ -1,6 +1,6 @@
 import type { MediaResource } from "@hypit/media";
-import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
-import type { HtmlRenderSegmentArtifact, HtmlRenderSegmentEvent, HtmlRenderSegmentPriority, HtmlRenderSegmentStore, MeasureHtmlPictures } from "@hypit/picture-program/video";
+import { DEFAULT_PICTURE_OUTPUT_BACKGROUND, selectCacheableSubtreeCandidates, type PictureProgram } from "@hypit/picture-program";
+import type { PictureRenderForegroundPressure, PictureRenderSegmentArtifact, PictureRenderSegmentEvent, PictureRenderSegmentPriority, PictureRenderSegmentStore } from "@hypit/picture-program/video";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
 import {
@@ -25,14 +25,9 @@ export type SegmentCoordinatorListener = (
   projection: NleStudioRenderSegmentsProjection,
 ) => void;
 
-type ActiveCompositionState = {
-  readonly documentPath: string;
-  readonly composition: string;
-  readonly snapshot: NleProject;
-  readonly rate: TemporalRate;
-  readonly canvasKey: string;
-  readonly compilation: PreparedNleCompilation;
-  readonly plan: NleRenderSegmentPlan;
+export type SegmentPrerenderPreference = {
+  readonly enabled: () => boolean;
+  readonly subscribe?: (listener: (enabled: boolean) => void) => () => void;
 };
 
 const segmentPlanDeferMs = 150;
@@ -41,14 +36,14 @@ export type PlannedSegmentEnqueue =
   | {
     readonly kind: "sequential";
     readonly group: readonly NleRenderSegmentDescriptor[];
-    readonly priority: HtmlRenderSegmentPriority;
+    readonly priority: PictureRenderSegmentPriority;
     readonly order: number;
     readonly rank: number;
   }
   | {
     readonly kind: "single";
     readonly segment: NleRenderSegmentDescriptor;
-    readonly priority: HtmlRenderSegmentPriority;
+    readonly priority: PictureRenderSegmentPriority;
     readonly order: number;
     readonly rank: number;
   };
@@ -77,7 +72,7 @@ export function planEligibleSegmentEnqueues(input: {
   // Bound automatic idle pre-rendering on very long timelines to a ±120s window around the playhead.
   const windowRadiusFrames = Math.round(120 * Math.max(1, fps));
 
-  const priorityOf = (seg: NleRenderSegmentDescriptor): { readonly priority: HtmlRenderSegmentPriority; readonly order: number; readonly rank: number } => {
+  const priorityOf = (seg: NleRenderSegmentDescriptor): { readonly priority: PictureRenderSegmentPriority; readonly order: number; readonly rank: number } => {
     if (seg.index === playheadIdx) return { priority: "playhead", order: 0, rank: 0 };
     if (seg.index > playheadIdx) return { priority: "forward", order: seg.index - playheadIdx, rank: 1 };
     return { priority: "backward", order: playheadIdx - seg.index, rank: 2 };
@@ -140,6 +135,16 @@ export function planEligibleSegmentEnqueues(input: {
   return { enqueues, cancelSignatures };
 }
 
+type ActiveCompositionState = {
+  readonly documentPath: string;
+  readonly composition: string;
+  readonly snapshot: NleProject;
+  readonly rate: TemporalRate;
+  readonly canvasKey: string;
+  readonly compilation: PreparedNleCompilation;
+  readonly plan: NleRenderSegmentPlan;
+};
+
 /**
  * ProjectHost-scoped singleton coordinating cut-aligned Lowered-IR segment plans,
  * idle pre-rendering against ApplicationHost's LocalRenderRuntime, and out-of-band
@@ -148,20 +153,23 @@ export function planEligibleSegmentEnqueues(input: {
 export class ProjectSegmentCoordinator {
   readonly #host: ProjectHost;
   readonly #compilationCache: NleCompilationCache;
-  readonly #store: HtmlRenderSegmentStore | undefined;
+  readonly #store: PictureRenderSegmentStore | undefined;
   readonly #scope: string;
   readonly #unsubscribeStore: (() => void) | undefined;
+  readonly #unsubscribePrerender: (() => void) | undefined;
   readonly #listeners = new Set<SegmentCoordinatorListener>();
 
   readonly #states = new Map<string, ActiveCompositionState>();
   readonly #published = new Map<string, NleStudioRenderSegmentsProjection>();
   readonly #cachedStates = new WeakMap<NleProject, Map<string, ActiveCompositionState>>();
   readonly #previousSignatures = new Map<string, readonly string[]>();
-  readonly #artifacts = new Map<string, HtmlRenderSegmentArtifact>();
+  readonly #artifacts = new Map<string, PictureRenderSegmentArtifact>();
   readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
   readonly #runtimeHeavy = new Set<string>();
+  readonly #scheduledSubtrees = new Set<string>();
   readonly #planAbortByKey = new Map<string, AbortController>();
   readonly #planTimerByKey = new Map<string, ReturnType<typeof setTimeout>>();
+  #prerenderEnabled = true;
   #playheadFrame = 0;
   #activeKey: string | undefined;
   #revision = 0;
@@ -171,22 +179,64 @@ export class ProjectSegmentCoordinator {
   constructor(
     host: ProjectHost,
     compilationCache: NleCompilationCache,
-    store: HtmlRenderSegmentStore | undefined,
+    store: PictureRenderSegmentStore | undefined,
     scope?: string,
+    prerender?: SegmentPrerenderPreference,
   ) {
     this.#host = host;
     this.#compilationCache = compilationCache;
     this.#store = store;
     this.#scope = scope ?? projectRenderCacheScope(host);
+    this.#prerenderEnabled = prerender?.enabled() ?? true;
     this.#unsubscribeStore = store?.subscribe(event => this.#onStoreEvent(event));
+    if (prerender?.subscribe !== undefined) {
+      const weak = new WeakRef(this);
+      let unsubscribe: (() => void) | undefined;
+      unsubscribe = prerender.subscribe((enabled) => {
+        const target = weak.deref();
+        if (target === undefined) {
+          unsubscribe?.();
+          return;
+        }
+        target.setPrerenderEnabled(enabled);
+      });
+      this.#unsubscribePrerender = unsubscribe;
+    }
   }
 
   get scope(): string {
     return this.#scope;
   }
 
-  get store(): HtmlRenderSegmentStore | undefined {
+  get store(): PictureRenderSegmentStore | undefined {
     return this.#store;
+  }
+
+  get prerenderEnabled(): boolean {
+    return this.#prerenderEnabled;
+  }
+
+  setPrerenderEnabled(enabled: boolean): void {
+    if (this.#prerenderEnabled === enabled) return;
+    this.#prerenderEnabled = enabled;
+    if (!enabled) {
+      this.#store?.cancelScope(this.#scope);
+      this.#scheduledSubtrees.clear();
+      for (const [signature, status] of [...this.#statusBySignature]) {
+        if (status === "queued" || status === "rendering") {
+          this.#statusBySignature.delete(signature);
+        }
+      }
+      for (const state of this.#states.values()) {
+        this.#publish(state.documentPath, state.composition, state);
+      }
+      return;
+    }
+    const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
+    if (active !== undefined) {
+      this.#enqueueEligible(active);
+      this.#publish(active.documentPath, active.composition, active);
+    }
   }
 
   subscribe(listener: SegmentCoordinatorListener): () => void {
@@ -208,12 +258,12 @@ export class ProjectSegmentCoordinator {
     busy: boolean,
     playheadFrame?: number,
     cooldownMs?: number,
-    options?: { readonly releaseAuxiliary?: boolean },
+    pressure?: PictureRenderForegroundPressure,
   ): void {
     if (playheadFrame !== undefined && Number.isFinite(playheadFrame)) {
       this.#playheadFrame = Math.max(0, Math.floor(playheadFrame));
     }
-    this.#store?.setForegroundBusy(leaseId, busy, cooldownMs, options);
+    this.#store?.setForegroundBusy(leaseId, busy, cooldownMs, pressure);
     if (!busy && this.#activeKey !== undefined) {
       const state = this.#states.get(this.#activeKey);
       if (state !== undefined) this.#reprioritizeQueue(state);
@@ -234,24 +284,26 @@ export class ProjectSegmentCoordinator {
     readonly snapshot: NleProject;
     readonly rate: TemporalRate;
     readonly canvas: { readonly width: number; readonly height: number };
-    readonly measurePictures?: MeasureHtmlPictures;
   }): void {
     const key = `${input.documentPath}\u0000${input.composition}`;
-    const canvasKey = `${input.rate.numerator}/${input.rate.denominator}\u0000${input.canvas.width}x${input.canvas.height}`;
+    const canvasKey = `${input.canvas.width}x${input.canvas.height}:${input.rate.numerator}/${input.rate.denominator}:standard`;
     this.#activeKey = key;
-    const pendingTimer = this.#planTimerByKey.get(key);
-    if (pendingTimer !== undefined) {
-      clearTimeout(pendingTimer);
-      this.#planTimerByKey.delete(key);
-    }
-    this.#planAbortByKey.get(key)?.abort();
+
     const previous = this.#states.get(key);
     if (previous !== undefined && previous.snapshot === input.snapshot && previous.canvasKey === canvasKey) {
       return;
     }
 
+    const existingTimer = this.#planTimerByKey.get(key);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      this.#planTimerByKey.delete(key);
+    }
+    this.#planAbortByKey.get(key)?.abort();
+    this.#planAbortByKey.delete(key);
+
     const applyState = async (nextState: ActiveCompositionState, signal: AbortSignal): Promise<void> => {
-      const probedHits = new Map<string, HtmlRenderSegmentArtifact>();
+      const probedHits = new Map<string, PictureRenderSegmentArtifact>();
       if (this.#store !== undefined) {
         const candidates = nextState.plan.segments.filter(
           seg => !this.#artifacts.has(seg.signature) && (seg.kind !== "light" || this.#runtimeHeavy.has(seg.signature)),
@@ -282,7 +334,6 @@ export class ProjectSegmentCoordinator {
       const priorSigs = this.#previousSignatures.get(key);
       this.#previousSignatures.set(key, nextState.plan.segments.map(seg => seg.signature));
 
-      // Cancel obsolete queued/active jobs via pure Set difference.
       if (this.#store !== undefined && priorSigs !== undefined) {
         const activeSigs = new Set<string>();
         for (const st of this.#states.values()) {
@@ -340,7 +391,6 @@ export class ProjectSegmentCoordinator {
             fileReads: new ProjectFileReads(this.#host.files),
             pictureOnly: true,
             cache: this.#compilationCache,
-            measurePictures: input.measurePictures,
           });
           if (controller.signal.aborted) return;
 
@@ -377,8 +427,8 @@ export class ProjectSegmentCoordinator {
       })();
     };
 
-    // Defer background segment planning briefly so foreground preview update.json renders first without
-    // main-thread contention and rapid edits/undos coalesce intermediate plans automatically.
+    // Defer background segment planning briefly so foreground preview update.json renders first
+    // and rapid edits/undos coalesce intermediate plans automatically.
     const timer = setTimeout(runPlan, segmentPlanDeferMs);
     timer.unref();
     this.#planTimerByKey.set(key, timer);
@@ -401,6 +451,14 @@ export class ProjectSegmentCoordinator {
     const entries: NleStudioRenderSegmentEntry[] = state.plan.segments.map(seg => {
       const artifact = this.#artifacts.get(seg.signature);
       if (artifact !== undefined) {
+        const location: NleStudioRenderSegmentEntry["location"] =
+          artifact.location?.kind === "client-opfs"
+            ? {
+                kind: "client-opfs",
+                clientId: artifact.location.clientId,
+                opfsUrl: artifact.resource.address,
+              }
+            : { kind: "host-disk" };
         return {
           index: seg.index,
           startFrame: seg.startFrame,
@@ -409,6 +467,7 @@ export class ProjectSegmentCoordinator {
           kind: seg.kind,
           status: "clean",
           url: `api/programme-segments/${seg.signature}.mp4`,
+          location,
         };
       }
       const tracked = this.#statusBySignature.get(seg.signature);
@@ -445,10 +504,27 @@ export class ProjectSegmentCoordinator {
 
   async segmentResource(signature: string): Promise<MediaResource | undefined> {
     const cached = this.#artifacts.get(signature);
-    if (cached !== undefined) return cached.resource;
+    if (cached !== undefined) {
+      if (cached.location?.kind !== "client-opfs") return cached.resource;
+      const materialized = await this.#store?.materializeToHostDisk?.(this.#scope, signature);
+      if (materialized !== undefined) {
+        this.#artifacts.set(signature, materialized);
+        for (const state of this.#states.values()) {
+          if (state.plan.segments.some(seg => seg.signature === signature)) {
+            this.#publish(state.documentPath, state.composition, state);
+          }
+        }
+        return materialized.resource;
+      }
+      return undefined;
+    }
     if (this.#store === undefined) return undefined;
-    const hit = await this.#store.lookup(this.#scope, signature);
+    let hit = await this.#store.lookup(this.#scope, signature);
     if (hit === undefined) return undefined;
+    if (hit.location?.kind === "client-opfs") {
+      hit = await this.#store.materializeToHostDisk?.(this.#scope, signature);
+      if (hit === undefined) return undefined;
+    }
     this.#artifacts.set(signature, hit);
     this.#statusBySignature.set(signature, "clean");
     for (const state of this.#states.values()) {
@@ -472,7 +548,9 @@ export class ProjectSegmentCoordinator {
     if (seg.kind === "light" && seg.frameCount > maxPromotableFrames) return;
     if (!this.#runtimeHeavy.has(seg.signature)) {
       this.#runtimeHeavy.add(seg.signature);
-      this.#enqueueOne(state, seg, "playhead", 0);
+      if (this.#prerenderEnabled && this.#store?.isSoftwareGpu?.() !== true) {
+        this.#enqueueOne(state, seg, "playhead", 0);
+      }
       this.#publish(documentPath, composition, state);
     }
   }
@@ -482,6 +560,7 @@ export class ProjectSegmentCoordinator {
     this.#artifacts.clear();
     this.#statusBySignature.clear();
     this.#runtimeHeavy.clear();
+    this.#scheduledSubtrees.clear();
     await this.#store?.clearScope(this.#scope);
     const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
     if (active !== undefined) {
@@ -501,7 +580,10 @@ export class ProjectSegmentCoordinator {
   }
 
   #enqueueEligible(state: ActiveCompositionState): void {
-    if (this.#store === undefined) return;
+    if (this.#store === undefined || !this.#prerenderEnabled) return;
+    // On software-GPU hosts (WARP / SwiftShader), skip automatic idle background pre-rendering
+    // so live interactive editing is not starved.
+    if (this.#store.isSoftwareGpu?.() === true) return;
     const { enqueues, cancelSignatures } = planEligibleSegmentEnqueues({
       segments: state.plan.segments,
       playheadFrame: this.#playheadFrame,
@@ -521,10 +603,45 @@ export class ProjectSegmentCoordinator {
     }
   }
 
+  /**
+   * Schedule preemptible idle subtree pre-baking for high-value closed DAG boundaries
+   * (`shared-signal`, `space-3d`, `temporal`, `sequential`, `shader`, `heavy-stack`) in `program`.
+   * Returns the queued subtree signatures (bounded to 4 distinct subtrees per call).
+   */
+  enqueueSubtreeCandidates(
+    program: PictureProgram,
+    priority: PictureRenderSegmentPriority = "backward",
+    baseOrder = 0,
+  ): readonly string[] {
+    if (this.#store?.enqueueSubtree === undefined || !this.#prerenderEnabled) return [];
+    if (this.#store.isSoftwareGpu?.() === true) return [];
+    const candidates = selectCacheableSubtreeCandidates(program).slice(0, 4);
+    const queued: string[] = [];
+    for (let i = 0; i < candidates.length; i += 1) {
+      const cand = candidates[i]!;
+      if (this.#scheduledSubtrees.has(cand.subtreeSignature)) continue;
+      this.#scheduledSubtrees.add(cand.subtreeSignature);
+      queued.push(cand.subtreeSignature);
+      void this.#store.enqueueSubtree({
+        scope: this.#scope,
+        subtreeSignature: cand.subtreeSignature,
+        priority,
+        order: baseOrder + i,
+        compileSubtree: async signal => {
+          signal.throwIfAborted();
+          return { program, nodeId: cand.nodeId };
+        },
+      }).catch(() => {
+        this.#scheduledSubtrees.delete(cand.subtreeSignature);
+      });
+    }
+    return queued;
+  }
+
   #enqueueSequentialSpan(
     state: ActiveCompositionState,
     group: readonly NleRenderSegmentDescriptor[],
-    priority: HtmlRenderSegmentPriority,
+    priority: PictureRenderSegmentPriority,
     order: number,
   ): void {
     if (this.#store === undefined || group.length === 0) return;
@@ -553,11 +670,14 @@ export class ProjectSegmentCoordinator {
       slices,
       compileProgram: async signal => {
         signal.throwIfAborted();
-        return compilation.compilePicture({
+        const compiled = compilation.compilePicture({
           frameRate: plan.frameRate,
           frames,
           canvas: plan.canvas,
+          quality: plan.quality,
         });
+        this.enqueueSubtreeCandidates(compiled, priority, order);
+        return compiled;
       },
     }).catch(() => undefined);
   }
@@ -565,7 +685,7 @@ export class ProjectSegmentCoordinator {
   #enqueueOne(
     state: ActiveCompositionState,
     seg: NleRenderSegmentDescriptor,
-    priority: HtmlRenderSegmentPriority,
+    priority: PictureRenderSegmentPriority,
     order: number,
   ): void {
     if (this.#store === undefined) return;
@@ -585,19 +705,26 @@ export class ProjectSegmentCoordinator {
       spanKey: seg.spanKey,
       compileProgram: async signal => {
         signal.throwIfAborted();
-        return compilation.compilePicture({
+        const compiled = compilation.compilePicture({
           frameRate: plan.frameRate,
           frames,
           canvas: plan.canvas,
+          quality: plan.quality,
         });
+        if (seg.kind === "heavy") {
+          this.enqueueSubtreeCandidates(compiled, priority, order);
+        }
+        return compiled;
       },
     }).catch(() => undefined);
   }
 
-  #onStoreEvent(event: HtmlRenderSegmentEvent): void {
+  #onStoreEvent(event: PictureRenderSegmentEvent): void {
     if (event.scope !== this.#scope) return;
     if (event.status === "clean" && event.artifact !== undefined) {
       this.#artifacts.set(event.signature, event.artifact);
+    } else if (event.status === "dirty" || event.status === "failed") {
+      this.#artifacts.delete(event.signature);
     }
     this.#statusBySignature.set(event.signature, event.status);
     for (const state of this.#states.values()) {
@@ -626,6 +753,7 @@ export class ProjectSegmentCoordinator {
 
   close(): void {
     this.#unsubscribeStore?.();
+    this.#unsubscribePrerender?.();
     if (this.#notifyTimer !== undefined) {
       clearTimeout(this.#notifyTimer);
       this.#notifyTimer = undefined;
@@ -643,12 +771,14 @@ export class ProjectSegmentCoordinator {
 export function sharedProjectSegmentCoordinator(
   host: ProjectHost,
   compilationCache: NleCompilationCache,
-  store: HtmlRenderSegmentStore | undefined,
+  store: PictureRenderSegmentStore | undefined,
   scope?: string,
+  prerender?: SegmentPrerenderPreference,
 ): ProjectSegmentCoordinator {
   let coordinator = coordinatorByProject.get(host);
-  if (coordinator === undefined) {
-    coordinator = new ProjectSegmentCoordinator(host, compilationCache, store, scope);
+  if (coordinator === undefined || (coordinator.store === undefined && store !== undefined)) {
+    coordinator?.close();
+    coordinator = new ProjectSegmentCoordinator(host, compilationCache, store, scope, prerender);
     coordinatorByProject.set(host, coordinator);
   }
   return coordinator;

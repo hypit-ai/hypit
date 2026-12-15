@@ -10,11 +10,6 @@
       "hypit-source": "./src/hypit.ts",
       "types": "./dist/hypit.d.ts",
       "default": "./dist/hypit.js"
-    },
-    "./authoring": {
-      "hypit-source": "./src/caption/authoring.ts",
-      "types": "./dist/caption/authoring.d.ts",
-      "default": "./dist/caption/authoring.js"
     }
   },
   "files": [

@@ -39,12 +39,10 @@ export type LocalDiskCacheQuotaOptions = {
   readonly renderRemux?: { readonly directory: string; readonly maxBytes?: number };
   readonly sourcePreviews?: { readonly directory: string; readonly maxBytes?: number };
   readonly sweepDebounceMs?: number;
-  /** Override minimum byte clamp (for deterministic small-budget tests). */
-  readonly allowSmallQuotaForTest?: boolean;
 };
 
-function clampBudget(value: number, allowSmall: boolean): number {
-  return allowSmall ? Math.max(1, Math.floor(value)) : Math.max(MIN_QUOTA_BYTES, Math.floor(value));
+function clampBudget(value: number): number {
+  return Math.max(MIN_QUOTA_BYTES, Math.floor(value));
 }
 
 async function scanSegmentEntries(root: string): Promise<EvictableEntry[]> {
@@ -88,6 +86,33 @@ async function scanSegmentEntries(root: string): Promise<EvictableEntry[]> {
     await scanDir(join(scopeDir, "subtrees"));
   }
   return entries;
+}
+
+async function scanMediaProxyBundles(root: string): Promise<EvictableEntry[]> {
+  const bundles = new Map<string, { paths: string[]; bytes: number; lastUsedMs: number }>();
+  const walk = async (dirPath: string): Promise<void> => {
+    const items = await readdir(dirPath, { withFileTypes: true }).catch(() => []);
+    for (const item of items) {
+      const fullPath = join(dirPath, item.name);
+      if (item.isDirectory()) {
+        await walk(fullPath);
+        continue;
+      }
+      if (!item.isFile() || (item.name !== "proxy.mp4" && item.name !== "proxy.json")) continue;
+      const info = await stat(fullPath).catch(() => undefined);
+      if (info === undefined) continue;
+      const existing = bundles.get(dirPath);
+      if (existing === undefined) {
+        bundles.set(dirPath, { paths: [fullPath], bytes: info.size, lastUsedMs: info.mtimeMs });
+      } else {
+        existing.paths.push(fullPath);
+        existing.bytes += info.size;
+        if (info.mtimeMs > existing.lastUsedMs) existing.lastUsedMs = info.mtimeMs;
+      }
+    }
+  };
+  await walk(root);
+  return [...bundles.values()];
 }
 
 async function scanRecursiveFiles(
@@ -163,13 +188,12 @@ export class LocalDiskCacheQuotaManager {
   #closed = false;
 
   constructor(options: LocalDiskCacheQuotaOptions) {
-    const allowSmall = options.allowSmallQuotaForTest === true;
     this.#debounceMs = Math.max(0, options.sweepDebounceMs ?? DEFAULT_SWEEP_DEBOUNCE_MS);
     if (options.renderSegments !== undefined) {
       this.#specs.set("render-segments", {
         kind: "render-segments",
         directory: options.renderSegments.directory,
-        maxBytes: clampBudget(options.renderSegments.maxBytes ?? DEFAULT_RENDER_SEGMENTS_MAX_BYTES, allowSmall),
+        maxBytes: clampBudget(options.renderSegments.maxBytes ?? DEFAULT_RENDER_SEGMENTS_MAX_BYTES),
         targetRatio: 0.85,
       });
     }
@@ -177,7 +201,7 @@ export class LocalDiskCacheQuotaManager {
       this.#specs.set("picture-previews", {
         kind: "picture-previews",
         directory: options.picturePreviews.directory,
-        maxBytes: clampBudget(options.picturePreviews.maxBytes ?? DEFAULT_PICTURE_PREVIEWS_MAX_BYTES, allowSmall),
+        maxBytes: clampBudget(options.picturePreviews.maxBytes ?? DEFAULT_PICTURE_PREVIEWS_MAX_BYTES),
         targetRatio: 0.8,
       });
     }
@@ -185,7 +209,7 @@ export class LocalDiskCacheQuotaManager {
       this.#specs.set("media-proxies", {
         kind: "media-proxies",
         directory: options.mediaProxies.directory,
-        maxBytes: clampBudget(options.mediaProxies.maxBytes ?? DEFAULT_MEDIA_PROXIES_MAX_BYTES, allowSmall),
+        maxBytes: clampBudget(options.mediaProxies.maxBytes ?? DEFAULT_MEDIA_PROXIES_MAX_BYTES),
         targetRatio: 0.8,
       });
     }
@@ -193,7 +217,7 @@ export class LocalDiskCacheQuotaManager {
       this.#specs.set("render-remux", {
         kind: "render-remux",
         directory: options.renderRemux.directory,
-        maxBytes: clampBudget(options.renderRemux.maxBytes ?? DEFAULT_RENDER_REMUX_MAX_BYTES, allowSmall),
+        maxBytes: clampBudget(options.renderRemux.maxBytes ?? DEFAULT_RENDER_REMUX_MAX_BYTES),
         targetRatio: 0.8,
       });
     }
@@ -201,7 +225,7 @@ export class LocalDiskCacheQuotaManager {
       this.#specs.set("source-previews", {
         kind: "source-previews",
         directory: options.sourcePreviews.directory,
-        maxBytes: clampBudget(options.sourcePreviews.maxBytes ?? DEFAULT_SOURCE_PREVIEWS_MAX_BYTES, allowSmall),
+        maxBytes: clampBudget(options.sourcePreviews.maxBytes ?? DEFAULT_SOURCE_PREVIEWS_MAX_BYTES),
         targetRatio: 0.8,
       });
     }
@@ -243,11 +267,13 @@ export class LocalDiskCacheQuotaManager {
       try {
         const entries = kind === "render-segments"
           ? await scanSegmentEntries(spec.directory)
-          : kind === "source-previews"
-            ? await scanSourcePreviewEntries(spec.directory)
-            : kind === "picture-previews"
-              ? await scanRecursiveFiles(spec.directory, name => name.endsWith(".png") && !name.includes(".tmp-"))
-              : await scanRecursiveFiles(spec.directory, name => !name.includes(".tmp-"));
+          : kind === "media-proxies"
+            ? await scanMediaProxyBundles(spec.directory)
+            : kind === "source-previews"
+              ? await scanSourcePreviewEntries(spec.directory)
+              : kind === "picture-previews"
+                ? await scanRecursiveFiles(spec.directory, name => name.endsWith(".png") && !name.includes(".tmp-"))
+                : await scanRecursiveFiles(spec.directory, name => name.endsWith(".mp4") && !name.endsWith(".tmp.mp4") && !name.includes(".tmp-"));
 
         let total = 0;
         for (const entry of entries) total += entry.bytes;

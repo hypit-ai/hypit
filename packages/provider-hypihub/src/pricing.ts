@@ -25,8 +25,12 @@ type Units = { requests: number; images: number; inputImages: number; seconds: n
 export type HypiHubUsage = {
   /** Scalar fields of the request body, read through the card's media selectors (resolution, quality, audio, …). */
   readonly selectors: Readonly<Record<string, unknown>>;
+  /** Video operation label (`generate`, `edit`, `extend`) matched against card estimate policies. */
+  readonly videoOperation?: string;
   /** Requested output seconds; -1 asks the model to choose. */
   readonly seconds?: number;
+  /** Number of requested outputs/requests (e.g. music variations `n`), defaults to 1. */
+  readonly requests?: number;
   readonly images?: number;
   readonly inputImages?: number;
   /** Duration of each reference video, undefined when unknown. */
@@ -312,7 +316,7 @@ function allowanceInfo(card: Card): { readonly wholeOrderFree: boolean; readonly
 }
 
 /** Quote one HypiHub request from its card's published retail rates. */
-export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQuote {
+export function quoteHypiHub(card: Pick<HypiHubCard, "id" | "pricing">, usage: HypiHubUsage): EndpointQuote {
   const prices = card.pricing;
   if (prices === undefined || str(prices.mode) === "") {
     return { kind: "unavailable", reason: `Hypit publishes no price for ${card.id}.` };
@@ -330,6 +334,14 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
   const usdRates = readRates(prices, "usd");
   const media = pricing.media ?? {};
   const sourceVideoEstimate = table(pricing.estimate?.source_video);
+  const autoRefEstimate = table(pricing.estimate?.automatic_output_from_reference);
+  const autoRefCount = num(autoRefEstimate.reference_video_count);
+  const autoRefOps = Array.isArray(autoRefEstimate.video_operations)
+    ? autoRefEstimate.video_operations.filter((item): item is string => typeof item === "string")
+    : [];
+  const autoRefMatches = autoRefCount > 0
+    && videos.length === autoRefCount
+    && (autoRefOps.length === 0 || autoRefOps.includes(usage.videoOperation ?? ""));
   const outputMatchesSource = media.output_matches_input === true
     || sourceVideoEstimate.output_seconds_from_source === true
     || usage.sourceSeconds !== undefined
@@ -342,13 +354,23 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
       } else {
         seconds = usage.sourceSeconds;
       }
-    } else if (seconds === -1) {
-      seconds = 0;
-      const reserved = num(media.auto_seconds);
-      if (reserved > 0) {
-        notes.push(`Automatic duration reserves ${reserved} seconds; the final charge follows the measured output.`);
+    } else if (seconds === -1 || (seconds <= 0 && usage.videoOperation === "edit")) {
+      if (autoRefMatches) {
+        if (videos.some(duration => duration === undefined)) {
+          seconds = 0;
+          if (!isFree) missing.push("reference video duration");
+        } else {
+          seconds = videos.reduce<number>((sum, duration) => sum + duration!, 0);
+          notes.push("Automatic output duration follows the reference video; the final charge follows the measured output.");
+        }
+      } else {
+        seconds = 0;
+        const reserved = num(media.auto_seconds);
+        if (reserved > 0) {
+          notes.push(`Automatic duration reserves ${reserved} seconds; the final charge follows the measured output.`);
+        }
+        if (!isFree) missing.push("output duration");
       }
-      if (!isFree) missing.push("output duration");
     } else if (seconds <= 0) {
       seconds = num(media.seconds);
       if (seconds <= 0 && !isFree) missing.push("output duration");
@@ -365,7 +387,7 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
   let inputSeconds = 0;
   if (videos.length > 0 && chargesInputVideo) {
     if (videos.some(duration => duration === undefined)) {
-      if (!isFree) missing.push("reference video duration");
+      if (!isFree && !missing.includes("reference video duration")) missing.push("reference video duration");
     } else {
       inputSeconds = videos.reduce<number>((sum, duration) => sum + duration!, 0);
     }
@@ -379,7 +401,7 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
   if (pricing.mode === "per_token" && !isFree) missing.push("billed tokens");
   if (pricing.mode === "per_megapixel" && !isFree) missing.push("billed megapixels");
   const units: Units = {
-    requests: 1, images: usage.images ?? 1, inputImages: usage.inputImages ?? 0, seconds, inputSeconds,
+    requests: usage.requests ?? 1, images: usage.images ?? 1, inputImages: usage.inputImages ?? 0, seconds, inputSeconds,
     characters: Array.from(text).length, textBytes: new TextEncoder().encode(text).byteLength, audioSeconds: usage.audioSeconds ?? 0,
   };
   if (!pricing.free && usdRates.media.length > 0 && mediaRate(usdRates, units, dims) === undefined && missing.length === 0) {
@@ -395,9 +417,9 @@ export function quoteHypiHub(card: HypiHubCard, usage: HypiHubUsage): EndpointQu
   // Only report fields that actually affect the computed amount so draft placeholders on unbilled fields
   // (e.g. `images` when perInputImage === 0, or `referenceVideos` when unbilled) never degrade a known total into rates.
   const actualDepends = isFree ? [] : usage.depends.filter(field => {
-    if (field === "images") return chargesInputImage;
+    if (["images", "mask", "firstFrame", "lastFrame", "referenceImages"].includes(field)) return chargesInputImage;
     if (field === "referenceVideos") return chargesInputVideo;
-    if (field === "duration") return pricing.mode === "per_second";
+    if (field === "duration") return pricing.mode === "per_second" || pricing.mode === "per_audio_second";
     if (field === "text") return pricing.mode === "per_character";
     return true;
   });

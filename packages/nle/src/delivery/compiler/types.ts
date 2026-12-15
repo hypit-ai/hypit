@@ -1,23 +1,25 @@
 import type { AudioAutomationTrack, AudioFilterProgram } from "@hypit/picture-program/audio";
 import type {
-  HtmlCanvasVisual,
-  HtmlContentVisual,
-  HtmlPictureAnimatedTrack,
-  HtmlPictureBlendMode,
-  HtmlPictureBorderProgram,
-  HtmlPictureDissolveProgram,
-  HtmlPictureDropShadowProgram,
-  HtmlPictureGaussianBlurProgram,
-  HtmlPicturePathMaskProgram,
-  HtmlPictureReconstruction,
-  HtmlPictureShaderProgram,
-  HtmlPictureSpatialProgram,
-  HtmlPictureTemporalProgram,
-  HtmlRgbTransfer,
-  HtmlVisualDependency,
+  PictureCanvasVisual,
+  PictureContentVisual,
+  PictureAnimatedTrack,
+  PictureBlendMode,
+  PictureBlurProgram,
+  PictureBorderProgram,
+  PictureDissolveProgram,
+  PicturePathMaskProgram,
+  PictureReconstruction,
+  PictureShaderProgram,
+  PictureShadowProgram,
+  PictureSpace3dProgram,
+  PictureSpatialProgram,
+  PictureTemporalProgram,
+  PictureRgbTransfer,
+  PictureVisualDependency,
+  PictureBuiltinEvaluatorId,
 } from "@hypit/picture-program";
 import type { ResolvedMedia } from "@hypit/media";
-import type { NlePictureRect } from "../../index.js";
+import type { NlePictureColorSpace, NlePictureRect } from "../../index.js";
 import type {
   ExactTemporalValue,
   LocalTemporalDomain,
@@ -29,7 +31,7 @@ import type { LocalSpatialDomain, SpatialMap, SpatialRegion } from "./spatial.js
 export type MediaSourceContent = { readonly kind: "media"; readonly media: ResolvedMedia; readonly assetPath?: string };
 export type SourceContent =
   | MediaSourceContent
-  | { readonly kind: "visual"; readonly visual: HtmlContentVisual };
+  | { readonly kind: "visual"; readonly visual: PictureContentVisual };
 
 export type ResolvedSource = {
   readonly content: SourceContent;
@@ -44,7 +46,7 @@ export type PictureRead = {
   readonly spatialDomain: LocalSpatialDomain;
 } & (
   | { readonly kind: "constant" }
-  | { readonly kind: "signal"; readonly mapping: TemporalMap; readonly reconstruction?: HtmlPictureReconstruction }
+  | { readonly kind: "signal"; readonly mapping: TemporalMap; readonly reconstruction?: PictureReconstruction }
 );
 
 export type OccurrencePlacement = {
@@ -74,98 +76,128 @@ export type CompositionRead = {
   readonly start: ExactTemporalValue;
   readonly mapping: TemporalMap;
 };
+/** Stage-1 temporal descriptor: either an explicit operator temporal program or a sample-free physical shutter. */
+export type LoweredPictureTemporalProgram =
+  | PictureTemporalProgram
+  | {
+      readonly semantics: "shutter";
+      /** Keep the authored angle until the exact output grid is known. */
+      readonly shutterAngle: number;
+      readonly anchor?: "centered" | "trailing" | "leading";
+    };
 export type PictureNodeId = string;
+
 export type PictureNode =
   | { readonly kind: "transparent"; readonly spatialDomain: LocalSpatialDomain }
   | {
       readonly kind: "use";
       readonly occurrence: string;
       readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
-      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+      readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
     }
   | ({ readonly kind: "composition" } & CompositionRead)
   | { readonly kind: "restrict"; readonly input: PictureNodeId; readonly range: TemporalRange }
-  | { readonly kind: "crop"; readonly input: PictureNodeId; readonly region: SpatialRegion }
+  | { readonly kind: "crop"; readonly input: PictureNodeId; readonly region: SpatialRegion; readonly unclamped?: boolean }
   | { readonly kind: "remap"; readonly input: PictureNodeId; readonly mapping: SpatialMap }
   | { readonly kind: "over"; readonly inputs: readonly PictureNodeId[]; readonly isolate?: boolean }
-  | { readonly kind: "composite"; readonly input: PictureNodeId; readonly opacity?: number; readonly blendMode?: HtmlPictureBlendMode }
-  | { readonly kind: "alpha-mask"; readonly content: PictureNodeId; readonly matte: PictureNodeId;
-      readonly mode?: "alpha" | "luma"; readonly invert?: boolean;
-      readonly opacity?: number; readonly opacityParam?: string; readonly opacityScale?: number;
-      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
-      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>> }
-  | { readonly kind: "alpha-mix"; readonly input: PictureNodeId; readonly effect: PictureNodeId;
-      readonly matte: PictureNodeId; readonly ranges: readonly TemporalRange[];
-      readonly mode?: "alpha" | "luma"; readonly invert?: boolean;
-      readonly opacity?: number; readonly opacityParam?: string; readonly opacityScale?: number;
-      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
-      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>> }
+  | { readonly kind: "composite"; readonly input: PictureNodeId; readonly opacity?: number; readonly blendMode?: PictureBlendMode }
   | {
-      readonly kind: "gaussian-blur";
-      readonly input: PictureNodeId;
-      readonly blur: HtmlPictureGaussianBlurProgram;
+      readonly kind: "alpha-mix";
+      /** Optional background/unmasked picture; when omitted, mixes against transparent. */
+      readonly input?: PictureNodeId;
+      readonly effect: PictureNodeId;
+      readonly matte: PictureNodeId;
+      /** Optional active temporal ranges for the mix; when omitted, active over the enclosing visibility. */
+      readonly ranges?: readonly TemporalRange[];
+      readonly mode?: "alpha" | "luma";
+      readonly invert?: boolean;
+      readonly feather?: number;
+      readonly featherParam?: string;
+      readonly opacity?: number;
+      readonly opacityParam?: string;
+      readonly opacityScale?: number;
       readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+      readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
     }
   | {
-      readonly kind: "drop-shadow";
+      readonly kind: "blur";
       readonly input: PictureNodeId;
-      readonly shadow: HtmlPictureDropShadowProgram;
+      readonly blur: PictureBlurProgram;
       readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
     }
   | {
       readonly kind: "border";
       readonly input: PictureNodeId;
-      readonly border: HtmlPictureBorderProgram;
+      readonly border: PictureBorderProgram;
+      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+    }
+  | {
+      readonly kind: "shadow";
+      readonly input: PictureNodeId;
+      readonly shadow: PictureShadowProgram;
       readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
     }
   | {
       readonly kind: "dissolve";
       readonly outgoing: PictureNodeId;
       readonly incoming: PictureNodeId;
-      readonly dissolve: HtmlPictureDissolveProgram;
-      readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
+      readonly dissolve: PictureDissolveProgram;
+      readonly controlMappings: Readonly<Record<string, TemporalMap>>;
     }
   | {
       readonly kind: "path-mask";
-      readonly pathMask: HtmlPicturePathMaskProgram;
+      readonly pathMask: PicturePathMaskProgram;
       readonly controlMappings: Readonly<Record<string, TemporalMap>>;
       readonly spatialDomain: LocalSpatialDomain;
     }
   | {
       readonly kind: "rgb-transfer";
       readonly input: PictureNodeId;
-      readonly transfer: HtmlRgbTransfer;
+      readonly transfer: PictureRgbTransfer;
+      readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
       readonly evaluate?: string;
       readonly data?: unknown;
       readonly controlMappings?: Readonly<Record<string, TemporalMap>>;
-      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+      readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
     }
   | {
       readonly kind: "spatial";
       readonly input: PictureNodeId;
-      readonly spatial: HtmlPictureSpatialProgram;
+      readonly spatial: PictureSpatialProgram;
       readonly controlMappings: Readonly<Record<string, TemporalMap>>;
+    }
+  | {
+      readonly kind: "color-space-convert";
+      readonly input: PictureNodeId;
+      readonly direction: "srgb-to-linear" | "linear-to-srgb";
     }
   | {
       readonly kind: "temporal";
       readonly input: PictureNodeId;
-      readonly temporal: HtmlPictureTemporalProgram;
+      readonly temporal: LoweredPictureTemporalProgram;
     }
   | {
       readonly kind: "shader";
       readonly inputs: Readonly<Record<string, PictureNodeId>>;
-      readonly shader: HtmlPictureShaderProgram;
+      readonly shader: PictureShaderProgram;
       readonly controlMappings: Readonly<Record<string, TemporalMap>>;
       readonly spatialDomain?: LocalSpatialDomain;
       readonly sourceOccurrence?: string;
-      readonly dependencies?: readonly HtmlVisualDependency[];
+      readonly dependencies?: readonly PictureVisualDependency[];
+    }
+  | {
+      readonly kind: "space-3d";
+      readonly inputs: Readonly<Record<string, PictureNodeId>>;
+      readonly space3d: PictureSpace3dProgram;
+      readonly controlMappings: Readonly<Record<string, TemporalMap>>;
+      readonly spatialDomain: LocalSpatialDomain;
     }
   | {
       readonly kind: "canvas";
-      readonly visual: HtmlCanvasVisual;
+      readonly visual: PictureCanvasVisual;
       readonly inputs: Readonly<Record<string, PictureNodeId>>;
       readonly controlMappings: Readonly<Record<string, TemporalMap>>;
-      readonly animatedParams?: Readonly<Record<string, HtmlPictureAnimatedTrack>>;
+      readonly animatedParams?: Readonly<Record<string, PictureAnimatedTrack>>;
       readonly spatialDomain?: LocalSpatialDomain;
       readonly sourceOccurrence?: string;
     };
@@ -173,8 +205,9 @@ export type PictureNode =
 export type NlePicturePlacementPart = {
   readonly item: string;
 } & (
-  | { readonly kind: "position" | "bounds" | "root" }
+  | { readonly kind: "position" | "crop" | "composite" | "opacity" }
   | { readonly kind: "fit"; readonly sample: NlePictureRect }
+  | { readonly kind: "process"; readonly process: string }
 );
 
 export type PictureGraph = {
@@ -182,6 +215,7 @@ export type PictureGraph = {
   readonly root: PictureNodeId;
   readonly occurrences: Readonly<Record<string, PictureOccurrence>>;
   readonly placements?: Readonly<Record<PictureNodeId, NlePicturePlacementPart>>;
+  readonly colorSpace?: NlePictureColorSpace;
 };
 
 export type AudioNodeId = string;

@@ -1,17 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useCanvasCamera } from "./canvas-camera.js";
 import { AudioLines, ChevronDown, FolderOpen, GitBranch, GripVertical, Maximize2, Minimize2, MousePointer2, Plus, Unlink, Upload, X } from "lucide-react";
-import {
-  canvasActiveFields as activeFields,
-  canvasBindingValues as values,
-  canvasModelThrough as modelThrough,
-  type CanvasDocument,
-  type CanvasValue,
-} from "@hypit/canvas";
+import type { CanvasDocument, CanvasValue } from "@hypit/canvas";
+import { activeFields, nodeTitle, values, type CanvasBoardCatalog as Catalog, type CanvasModelField as Field } from "@hypit/canvas/board";
 import type { JsonValue } from "@hypit/execution";
 import type { CanvasModel } from "@hypit/canvas/session/protocol";
+import { useCanvasCamera } from "./canvas-camera.js";
 import { NodePanel } from "./NodePanel.js";
 import { MediaPicker } from "./MediaPicker.js";
 import { ModelPicker } from "./ModelPicker.js";
@@ -21,44 +16,66 @@ import { canvasPlural, useCanvasT } from "./i18n.js";
 import { resolveModelLayout, type ResolvedSettingField } from "./modelLayout.js";
 import { expandMotion, heightExpandMotion, popupMotion } from "./motion.js";
 import { fieldLabel, mediaName, MediaPreview, MediaThumbnail, modelCategory, resolveNodePreview } from "./presentation.js";
-import { currentSelection, importMedia, observe, operate, refreshCatalog, report, useCanvasSession, type Recipe } from "./session.js";
+import { currentSelection, useCanvasSession, useCanvasSessionClient, type Recipe } from "./session.js";
 import { Dialog, DraftField, IconButton } from "./ui.js";
-import { nodeTitle, type Catalog, type Field } from "./wiring.js";
 
 const labelFor = (field: Field) => field.label ?? fieldLabel(field.name);
 export type PickTarget = { node: string; field: string; index?: number };
 
 function BindingTile({ source, label, board }: { source: CanvasValue; label: string; board: CanvasDocument }) {
+  const session = useCanvasSessionClient();
   const { catalog } = useCanvasSession();
   const origin = "from" in source ? board.nodes.find(candidate => candidate.id === source.from.node) : undefined;
   const selection = "from" in source ? currentSelection(board.results[source.from.node]?.current) : undefined;
-  const resolved = origin ? resolveNodePreview(origin, catalog, selection) : undefined;
+  const resolved = origin ? resolveNodePreview(session.projectId, origin, catalog, selection) : undefined;
   if ("media" in source) return <MediaThumbnail path={source.media.path} title={label}/>;
   return <span className="reference-thumbnail" aria-label={label}>{resolved && !resolved.mediaType.startsWith("audio/")
     ? <MediaPreview resource={{ url: resolved.posterUrl, mediaType: resolved.mediaType }} title={label}/> : <GitBranch size={16}/>}</span>;
 }
 
-function ReferenceSourceTrigger({ node, field, catalog, revision, pick, busy, replace = false, trigger, onError, onUploading }: {
-  node: Recipe; field: Field; catalog: Catalog; revision: string;
+function remainingCapacity(node: Recipe, field: Field, model: CanvasModel | undefined, replace = false): number {
+  if (replace) return 1;
+  const refs = values(node.recipe.inputs[field.name]);
+  if (field.kind !== "resources") return refs.length ? 0 : 1;
+  let limit = field.maxItems ?? Infinity;
+  for (const rule of model?.constraints?.maxSum ?? []) {
+    if (!rule.fields.includes(field.name)) continue;
+    let otherUsed = 0;
+    for (const other of rule.fields) {
+      if (other === field.name) continue;
+      const otherField = model?.authoring.find(item => item.name === other);
+      if (otherField?.kind === "resource" || otherField?.kind === "resources") {
+        otherUsed += values(node.recipe.inputs[other]).length;
+      }
+    }
+    limit = Math.min(limit, Math.max(0, rule.limit - otherUsed));
+  }
+  return Math.max(0, limit - refs.length);
+}
+
+function ReferenceSourceTrigger({ node, field, model, catalog, revision, pick, busy, replace = false, trigger, onError, onUploading }: {
+  node: Recipe; field: Field; model?: CanvasModel | undefined; catalog: Catalog; revision: string;
   pick: (target: PickTarget) => void; busy: boolean; replace?: boolean;
   trigger: React.ReactNode; onError: (message: string) => void; onUploading: (state: boolean) => void;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const [library, setLibrary] = useState(false);
   const [uploading, setUploading] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const locked = useRef(false);
-  const refs = values(node.recipe.inputs[field.name]);
   const list = field.kind === "resources" && !replace;
-  const remaining = replace ? 1 : list ? (field.maxItems ?? Infinity) - refs.length : refs.length ? 0 : 1;
+  const remaining = remainingCapacity(node, field, model, replace);
 
   async function add(items: CanvasValue[]) {
     if (!items.length || items.length > remaining) throw new Error(t("composer.tooManyReferences"));
-    await operate({
+    await session.operate({
       kind: "input.set-resource",
       node: node.id,
       input: field.name,
-      mutation: list ? { action: "append", items } : { action: "set", value: items[0]! },
+      mutation: list
+        ? { action: "append", items }
+        : { action: "set", value: items[0]! },
       expectedRevision: revision,
     });
   }
@@ -71,8 +88,8 @@ function ReferenceSourceTrigger({ node, field, catalog, revision, pick, busy, re
     }
     locked.current = true; setUploading(true); onUploading(true); onError("");
     try {
-      const imported = await Promise.all(files.map(file => importMedia(file)));
-      await refreshCatalog();
+      const imported = await Promise.all(files.map(file => session.importMedia(file)));
+      await session.refreshCatalog();
       await add(imported.map(media => ({ media })));
     } catch (failure) { onError(failure instanceof Error ? failure.message : String(failure)); }
     finally { locked.current = false; setUploading(false); onUploading(false); }
@@ -111,11 +128,12 @@ function ReferenceSourceTrigger({ node, field, catalog, revision, pick, busy, re
   </>;
 }
 
-function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pick, busy, disabledHint }: {
-  node: Recipe; field: Field; board: CanvasDocument; catalog: Catalog; revision: string;
+function ReferenceFieldGroup({ node, field, model, board, catalog, revision, locate, pick, busy, disabledHint }: {
+  node: Recipe; field: Field; model?: CanvasModel | undefined; board: CanvasDocument; catalog: Catalog; revision: string;
   locate: (id: string) => void; pick: (target: PickTarget) => void; busy: boolean; disabledHint?: string | undefined;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const label = labelFor(field);
   const [dragging, setDragging] = useState<number>();
   const [uploading, setUploading] = useState(false);
@@ -124,23 +142,23 @@ function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pi
   const list = field.kind === "resources";
   const isAudioSlot = field.media === "audio";
   const slotDisabled = Boolean(disabledHint);
-  const remaining = list ? (field.maxItems ?? Infinity) - refs.length : refs.length ? 0 : 1;
+  const remaining = remainingCapacity(node, field, model);
   const bindingLabel = (source: CanvasValue) => "media" in source ? mediaName(source.media.path)
     : "from" in source ? (() => {
       const origin = board.nodes.find(candidate => candidate.id === source.from.node);
       return origin ? nodeTitle(origin, catalog.models) : source.from.node;
     })() : "";
 
-  const remove = (index: number) => void operate({
+  const remove = (index: number) => void session.operate({
     kind: "input.set-resource",
     node: node.id,
     input: field.name,
-    mutation: { action: "remove", index },
+    mutation: list ? { action: "remove", index } : { action: "clear" },
     expectedRevision: revision,
   }).catch(() => {});
   const move = (from: number, to: number) => {
     if (from === to) return;
-    void operate({
+    void session.operate({
       kind: "input.set-resource",
       node: node.id,
       input: field.name,
@@ -169,7 +187,7 @@ function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pi
               onClick={() => { if ("from" in source) locate(source.from.node); }}>
               <AudioLines size={13} aria-hidden="true"/>
               <span className="generation-audio-chip-name">{name}</span>
-            </button> : <ReferenceSourceTrigger node={node} field={field} catalog={catalog} revision={revision}
+            </button> : <ReferenceSourceTrigger node={node} field={field} model={model} catalog={catalog} revision={revision}
               pick={pick} busy={busy} replace onError={setError} onUploading={setUploading}
               trigger={<Menu.Trigger className="generation-audio-chip-main" title={t("composer.replaceTarget", { name })} disabled={busy || uploading}>
                 <AudioLines size={13} aria-hidden="true"/>
@@ -187,7 +205,7 @@ function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pi
           {list ? <button type="button" className="generation-reference-preview" title={name}
             onClick={() => { if ("from" in source) locate(source.from.node); }}>
             <BindingTile source={source} label={name} board={board}/>
-          </button> : <ReferenceSourceTrigger node={node} field={field} catalog={catalog} revision={revision}
+          </button> : <ReferenceSourceTrigger node={node} field={field} model={model} catalog={catalog} revision={revision}
             pick={pick} busy={busy} replace onError={setError} onUploading={setUploading}
             trigger={<Menu.Trigger className="generation-reference-preview" title={t("composer.replaceTarget", { name })} disabled={busy || uploading}>
               <BindingTile source={source} label={name} board={board}/>
@@ -197,7 +215,7 @@ function ReferenceFieldGroup({ node, field, board, catalog, revision, locate, pi
             disabled={busy} onClick={event => { event.stopPropagation(); remove(index); }}><X size={11}/></button>
         </span>;
       })}
-      {remaining > 0 && <ReferenceSourceTrigger node={node} field={field} catalog={catalog} revision={revision}
+      {remaining > 0 && <ReferenceSourceTrigger node={node} field={field} model={model} catalog={catalog} revision={revision}
         pick={pick} busy={busy} onError={setError} onUploading={setUploading}
         trigger={isAudioSlot
           ? <Menu.Trigger className="generation-audio-add" aria-label={label} title={disabledHint ?? label} disabled={busy || uploading || slotDisabled}>
@@ -234,7 +252,7 @@ function SurfaceMediaBar({ node, model, slots, board, catalog, revision, locate,
     return undefined;
   };
   return <div className="generation-reference-groups">
-    {slots.map(field => <ReferenceFieldGroup key={field.name} node={node} field={field}
+    {slots.map(field => <ReferenceFieldGroup key={field.name} node={node} field={field} model={model}
       board={board} catalog={catalog} revision={revision}
       locate={locate} pick={pick} busy={busy} disabledHint={disabledHintFor(field)}/>)}
   </div>;
@@ -257,6 +275,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
   expanded: boolean; setExpanded: (next: boolean) => void;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const [extraOpen, setExtraOpen] = useState(false);
   const composerRef = useRef<HTMLElement>(null);
   const extraTrayRef = useRef<HTMLDivElement>(null);
@@ -288,10 +307,8 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     }
     const shift = Math.ceil(overflow + clampSlack);
     void camera.setViewport({ x: viewport.x, y: viewport.y - shift, zoom: viewport.zoom }, { duration: reduced ? 0 : 200 });
-  }, [extraOpen, expanded, camera, node.id, reduced]);
-  const { targets } = useCanvasSession();
-  const listed = catalog.models.find(item => item.id === node.recipe.model);
-  const model = listed && modelThrough(listed, catalog, targets[node.id]);
+  }, [camera, extraOpen, expanded, node.id, reduced]);
+  const model = catalog.models.find(item => item.id === node.recipe.model);
   const category = modelCategory(model)?.id;
   const fields = model ? activeFields(node, model) : [];
   const fieldsByName = new Map(fields.map(field => [field.name, field]));
@@ -319,8 +336,10 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
       return String(binding.value);
     }
     if (field.default !== undefined) return String(field.default);
-    if (field.kind === "choice" && field.choices?.[0] !== undefined) return field.choices[0];
-    if (field.kind === "number" && field.numberChoices?.[0] !== undefined) return String(field.numberChoices[0]);
+    if (field.required) {
+      if (field.kind === "choice" && field.choices?.[0] !== undefined) return field.choices[0];
+      if (field.kind === "number" && field.numberChoices?.[0] !== undefined) return String(field.numberChoices[0]);
+    }
     return "";
   };
   const boolValue = (field: Field) => {
@@ -335,9 +354,17 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     return JSON.stringify(value ?? fallback) !== JSON.stringify(fallback);
   };
 
-  const models = catalog.palette.filter(item => item.media === node.media && item.id !== node.recipe.model);
+  const models = catalog.palette.filter(item =>
+    (model ? item.protocol === model.protocol : item.media === node.media)
+    && item.id !== node.recipe.model,
+  );
   if (model) models.unshift(model);
-  const tip = category === "image" ? t("composer.imageGeneration") : category === "audio" ? t("composer.audioGeneration") : t("composer.videoGeneration");
+  const tip = model?.protocol === "speech-generation.v1" ? t("composer.speechGeneration")
+    : model?.protocol === "music-generation.v1" ? t("composer.musicGeneration")
+    : model?.protocol === "sound-effect.v1" ? t("composer.soundEffectGeneration")
+    : category === "image" ? t("composer.imageGeneration")
+    : category === "audio" ? t("composer.audioGeneration")
+    : t("composer.videoGeneration");
 
   function write(field: Field, raw: string, at: string) {
     const trimmed = raw.trim();
@@ -350,7 +377,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
         value = number;
       }
     } else if (trimmed !== "") value = raw;
-    return operate({
+    return session.operate({
       kind: "input.set-value",
       node: node.id,
       input: field.name,
@@ -363,16 +390,16 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     const chosen = models.find(item => item.id === id);
     if (!chosen || chosen.id === node.recipe.model) return;
     try {
-      const preview = await observe({ kind: "model-change", node: node.id, model: chosen.id });
+      const preview = await session.observe({ kind: "model-change", node: node.id, model: chosen.id });
       if (preview.kind !== "model-change") return;
       if (preview.dropped.length) setSwitching({ model: chosen, revision: preview.revision, links: [...preview.dropped] });
       else await switchModel(chosen, preview.revision);
-    } catch (failure) { report(failure); }
+    } catch (failure) { session.report(failure); }
   }
 
   async function switchModel(chosen: CanvasModel, at: string) {
     setSwitching(undefined);
-    await operate({ kind: "node.set-model", node: node.id, model: chosen.id, expectedRevision: at });
+    await session.operate({ kind: "node.set-model", node: node.id, model: chosen.id, expectedRevision: at });
   }
 
   const renderLinked = (field: Field) => {
@@ -383,7 +410,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
     return <span className="graph-linked-field">
       <button type="button" onClick={() => locate(binding.from.node)}><GitBranch size={13}/><span>{name}</span></button>
       <IconButton label={t("common.disconnect")} disabled={busy}
-        onClick={() => void operate({ kind: "input.set-value", node: node.id, input: field.name, expectedRevision: revision }).catch(() => {})}><Unlink size={13}/></IconButton>
+        onClick={() => void session.operate({ kind: "input.set-value", node: node.id, input: field.name, expectedRevision: revision }).catch(() => {})}><Unlink size={13}/></IconButton>
     </span>;
   };
 
@@ -474,7 +501,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
                 <span className="generation-prompt-heading">
                   <span>{heading}</span>
                   {collapsedByToggle
-                    ? <small className="generation-prompt-auto-hint">{t("composer.autoGenerated")}</small>
+                    ? toggleField?.name === "autoGenerateText" && <small className="generation-prompt-auto-hint">{t("composer.autoGenerated")}</small>
                     : !field.required && <small className="generation-prompt-optional">{t("composer.optional")}</small>}
                 </span>
                 {toggleField && <span className="generation-inline-toggle">
@@ -531,7 +558,7 @@ function RecipeComposer({ node, board, catalog, revision, busy, close, locate, p
         <div className="canvas-dialog-actions">
           <button type="button" className="button" disabled={busy} onClick={() => setSwitching(undefined)}>{t("common.cancel")}</button>
           <button type="button" className="button primary" disabled={busy} onClick={() => {
-            void switchModel(switching.model, switching.revision).then(() => setSwitching(undefined)).catch(report);
+            void switchModel(switching.model, switching.revision).then(() => setSwitching(undefined)).catch(session.report);
           }}>{t("composer.switchConfirm")}</button>
         </div>
       </div>

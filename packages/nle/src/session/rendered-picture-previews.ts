@@ -1,20 +1,31 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { HtmlFrameCapture, HtmlFrameExecutor, MeasureHtmlPictures } from "@hypit/picture-program/video";
-import { isPicturePreviewRate, type MediaSourcePreviewBlock, type PicturePreviewRate } from "@hypit/media";
+import type { PictureFrameCapture, PictureFrameExecutor } from "@hypit/picture-program/video";
+import {
+  isPicturePreviewRate,
+  type MediaSourcePreviewBlock,
+  type PicturePreviewRate,
+  type PreviewWireBlock,
+} from "@hypit/media";
 import { nleCompositionDuration, type NleComponentItem, type NleComposition, type NleProject } from "../index.js";
 import { NleCompilationCache, prepareNleCompilation, prepareNleComponentPicture, type PreparedNleCompilation } from "../delivery/index.js";
 import type { ProjectHost } from "@hypit/project";
-import { addExactTemporalValues, compareExactTemporalValues, exactTemporalRational, exactTemporalZero,
-  scaleExactTemporalValue, subtractExactTemporalValues,
-  type ExactTemporalValue, type TemporalRange } from "@hypit/temporal/algebra";
+import {
+  addExactTemporalValues,
+  compareExactTemporalValues,
+  exactTemporalRational,
+  exactTemporalZero,
+  scaleExactTemporalValue,
+  subtractExactTemporalValues,
+  type ExactTemporalValue,
+  type TemporalRange,
+} from "@hypit/temporal/algebra";
 import { previewCanvasExtent } from "./programme.js";
-import type { PreviewWireBlock } from "./preview-wire.js";
 import type { NleStudioRenderedPictureTarget } from "./protocol.js";
 import { studioFrameTime } from "./timeline-time.js";
 
-type OpenCapture = NonNullable<HtmlFrameExecutor["openCapture"]>;
+type OpenCapture = NonNullable<PictureFrameExecutor["openCapture"]>;
 type Sample = { readonly slot: number; readonly frame: number; readonly block: MediaSourcePreviewBlock };
 type Subject = { readonly composition: NleComposition; readonly item?: NleComponentItem };
 type PreparedPicture = {
@@ -27,7 +38,7 @@ type SampleGrid = { readonly samplesPerSecond: bigint; readonly count: number; r
 type PicturePage = {
   readonly program: ReturnType<PreparedPicture["compilePicture"]>;
   readonly ordinals: ReadonlyMap<number, number>;
-  capture?: HtmlFrameCapture | undefined;
+  capture?: PictureFrameCapture | undefined;
   idle?: ReturnType<typeof setTimeout> | undefined;
   closing?: Promise<void> | undefined;
 };
@@ -96,7 +107,6 @@ export class RenderedPicturePreviews {
     private readonly host: ProjectHost,
     private readonly document: string,
     private readonly openCapture: OpenCapture,
-    private readonly measurePictures?: MeasureHtmlPictures,
     private readonly compilationCache?: NleCompilationCache,
     private readonly persistentCacheDir?: string,
     private readonly onDiskCacheWrite?: () => void,
@@ -139,20 +149,49 @@ export class RenderedPicturePreviews {
     const signal = AbortSignal.any([this.#lifetime.signal, callerSignal, AbortSignal.timeout(60_000)]);
     signal.throwIfAborted();
     await validate();
+
     const { composition, item } = subject;
     const range = item === undefined
       ? { start: exactTemporalZero(), end: nleCompositionDuration(project, composition) }
       : { start: exactTemporalZero(), end: item.duration };
     const grid = sampleGrid(range, project.editRate, BigInt(request.samplesPerSecond));
     if (grid.count === 0) {
-      return compareExactTemporalValues(range.end, range.start) > 0 && request.slot === 0 ? [{ range }] : [];
+      return compareExactTemporalValues(range.end, range.start) > 0 ? [{ range }] : [];
     }
     if (request.slot >= grid.count) return [];
-    const sample = grid.sample(request.slot);
-    const compilation = await this.#getPrepared(request.version, project, subject, signal);
-    const bytes = await this.#readSample(compilation, project.editRate, request.version, grid, sample, signal);
+
+    const compilation = await this.#ensurePrepared(request.version, project, subject, signal);
+    signal.throwIfAborted();
+    const sample = compilation.constant ? grid.sample(0) : grid.sample(request.slot);
+    const first = compilation.constant ? 0 : Math.floor(sample.slot / pageSamples) * pageSamples;
+    const requestKey = `${request.version}:${compilation.constant ? "constant" : grid.samplesPerSecond}:${first}`;
+    let compiled = this.#compiledPages.get(requestKey);
+    if (compiled === undefined) {
+      const count = compilation.constant ? 1 : Math.min(pageSamples, grid.count - first);
+      const firstFrame = compilation.constant ? grid.firstFrame : undefined;
+      const frames = firstFrame === undefined
+        ? [...new Set(Array.from({ length: count }, (_, index) => grid.sample(first + index).frame))]
+        : [firstFrame];
+      const compiledFrames = compilation.expandTemporalFrames(project.editRate, frames);
+      const canvas = { ...previewCanvasExtent(compilation.region, 320), background: "transparent" };
+      compiled = {
+        program: compilation.compilePicture({ frameRate: project.editRate, canvas, frames: compiledFrames }),
+        ordinals: new Map(compiledFrames.map((frame, index) => [frame, index])),
+      };
+    }
+    this.#compiledPages.delete(requestKey);
+    this.#compiledPages.set(requestKey, compiled);
+    if (this.#compiledPages.size > 24) this.#compiledPages.delete(this.#compiledPages.keys().next().value!);
+
+    const key = await this.#pageFingerprint(compiled.program);
+    signal.throwIfAborted();
+    const targetFrame = compilation.constant ? grid.firstFrame : sample.frame;
+    const ordinal = compiled.ordinals.get(targetFrame);
+    if (ordinal === undefined) throw new Error(`Compiled picture preview is missing frame ${targetFrame}.`);
+    const bytes = await this.#loadFrame(key, compiled, ordinal, signal);
     await validate();
     signal.throwIfAborted();
+
     return [{
       ...(compilation.constant ? { range } : sample.block),
       displayAspectRatio: compilation.region.width / compilation.region.height,
@@ -161,7 +200,12 @@ export class RenderedPicturePreviews {
     }];
   }
 
-  async #getPrepared(version: string, project: NleProject, subject: Subject, signal: AbortSignal): Promise<PreparedPicture> {
+  async #ensurePrepared(
+    version: string,
+    project: NleProject,
+    subject: Subject,
+    signal: AbortSignal,
+  ): Promise<PreparedPicture> {
     const cached = this.#compiled.get(version);
     if (cached !== undefined) {
       this.#compiled.delete(version);
@@ -173,21 +217,27 @@ export class RenderedPicturePreviews {
       pending = this.#prepare(project, subject, this.#lifetime.signal).then(prepared => {
         this.#compiled.delete(version);
         this.#compiled.set(version, prepared);
-        if (this.#compiled.size > 16) this.#compiled.delete(this.#compiled.keys().next().value!);
+        if (this.#compiled.size > pageLimit) this.#compiled.delete(this.#compiled.keys().next().value!);
         return prepared;
       }).finally(() => {
         if (this.#preparing.get(version) === pending) this.#preparing.delete(version);
       });
       this.#preparing.set(version, pending);
     }
-    const result = await pending;
+    const prepared = await pending;
     signal.throwIfAborted();
-    return result;
+    return prepared;
   }
 
   async #prepare(project: NleProject, { composition, item }: Subject, signal: AbortSignal): Promise<PreparedPicture> {
-    const input = { host: this.host, document: this.document, snapshot: project, composition: composition.id, signal,
-      measurePictures: this.measurePictures, ...(this.compilationCache === undefined ? {} : { cache: this.compilationCache }) };
+    const input = {
+      host: this.host,
+      document: this.document,
+      snapshot: project,
+      composition: composition.id,
+      signal,
+      ...(this.compilationCache === undefined ? {} : { cache: this.compilationCache }),
+    };
     if (item === undefined) {
       const { compilePicture, expandTemporalFrames } = await prepareNleCompilation({ ...input, pictureOnly: true });
       return { compilePicture, expandTemporalFrames, region: composition.picture.canvas };
@@ -205,60 +255,31 @@ export class RenderedPicturePreviews {
     return page.closing;
   }
 
-  async #pageFingerprint(program: PicturePage["program"]): Promise<string> {
+  #pageFingerprint(program: PicturePage["program"]): string {
     const resources = [...new Set([
       ...program.artifacts.filter(artifact => artifact.usage.kind !== "never").map(artifact => artifact.resource.address),
       ...program.videoSources.filter(source => source.usage.kind !== "never").map(source => source.resource.address),
     ])];
-    const versions = await Promise.all(resources.map(async address => {
-      const file = await stat(address, { bigint: true });
-      return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":");
-    }));
+    const versions = resources.map(address => {
+      const version = this.host.files.resourceVersion(address);
+      if (version === undefined) throw new Error(`Preview resource is unavailable: ${address}.`);
+      return version;
+    });
     return createHash("sha256").update(JSON.stringify([program, versions])).digest("hex");
   }
 
-  async #readSample(
-    compilation: PreparedPicture,
-    rate: NleProject["editRate"],
-    version: string,
-    grid: SampleGrid,
-    sample: Sample,
+  async #loadFrame(
+    key: string,
+    compiled: Pick<PicturePage, "program" | "ordinals">,
+    ordinal: number,
     signal: AbortSignal,
   ): Promise<Uint8Array> {
-    signal.throwIfAborted();
-    const first = compilation.constant ? 0 : Math.floor(sample.slot / pageSamples) * pageSamples;
-    const requestKey = `${version}:${compilation.constant ? "constant" : grid.samplesPerSecond}:${first}`;
-    let compiled = this.#compiledPages.get(requestKey);
-    if (compiled === undefined) {
-      const count = compilation.constant ? 1 : Math.min(pageSamples, grid.count - first);
-      const firstFrame = compilation.constant ? grid.firstFrame : undefined;
-      const frames = firstFrame === undefined
-        ? [...new Set(Array.from({ length: count }, (_, index) => grid.sample(first + index).frame))]
-        : [firstFrame];
-      const compiledFrames = compilation.expandTemporalFrames(rate, frames);
-      const canvas = { ...previewCanvasExtent(compilation.region, 320), background: "transparent" };
-      compiled = {
-        program: compilation.compilePicture({ frameRate: rate, canvas, frames: compiledFrames }),
-        ordinals: new Map(compiledFrames.map((frame, index) => [frame, index])),
-      };
-    }
-    this.#compiledPages.delete(requestKey);
-    this.#compiledPages.set(requestKey, compiled);
-    if (this.#compiledPages.size > 32) this.#compiledPages.delete(this.#compiledPages.keys().next().value!);
-
-    const key = await this.#pageFingerprint(compiled.program);
-    const ordinal = compilation.constant ? 0 : compiled.ordinals.get(sample.frame)!;
     const frameKey = `${key}:${ordinal}`;
-
-    // 1. RAM cache fast path (zero queuing, zero disk I/O).
-    const cached = this.#cache.get(frameKey);
-    if (cached !== undefined) {
-      this.#cache.delete(frameKey);
-      this.#cache.set(frameKey, cached);
-      return cached;
+    const ramHit = this.#cache.get(frameKey);
+    if (ramHit !== undefined) {
+      this.#rememberFrame(frameKey, ramHit);
+      return ramHit;
     }
-
-    // 2. Persistent disk cache fast path (zero queuing, zero headless Chromium).
     const diskPath = this.#persistentFramePath(key, ordinal);
     if (diskPath !== undefined) {
       const bytes = await readFile(diskPath).catch(() => undefined);
@@ -269,15 +290,13 @@ export class RenderedPicturePreviews {
         return bytes;
       }
     }
-
-    // 3. Cold miss: deduplicate concurrent requests and serialize Chromium capture.
-    let pending = this.#inFlightFrames.get(frameKey);
-    if (pending === undefined) {
-      const runCapture = async (): Promise<Uint8Array> => {
-        const hitAgain = this.#cache.get(frameKey);
-        if (hitAgain !== undefined) return hitAgain;
-        const images = await this.#capturePage(key, compiled!, [ordinal], this.#lifetime.signal);
-        if (await this.#pageFingerprint(compiled!.program) !== key) {
+    let inFlight = this.#inFlightFrames.get(frameKey);
+    if (inFlight === undefined) {
+      const run = async (): Promise<Uint8Array> => {
+        const recheck = this.#cache.get(frameKey);
+        if (recheck !== undefined) return recheck;
+        const images = await this.#capturePage(key, compiled, [ordinal], this.#lifetime.signal);
+        if (await this.#pageFingerprint(compiled.program) !== key) {
           throw new Error("A Picture resource changed during sampling.");
         }
         const bytes = images[0]!;
@@ -296,20 +315,24 @@ export class RenderedPicturePreviews {
         this.#rememberFrame(frameKey, bytes);
         return bytes;
       };
-      const queued = this.#captureQueue.then(runCapture, runCapture);
+      const queued = this.#captureQueue.then(run, run);
       this.#captureQueue = queued.then(() => undefined, () => undefined);
-      pending = queued.finally(() => {
-        if (this.#inFlightFrames.get(frameKey) === pending) this.#inFlightFrames.delete(frameKey);
+      inFlight = queued.finally(() => {
+        if (this.#inFlightFrames.get(frameKey) === inFlight) this.#inFlightFrames.delete(frameKey);
       });
-      this.#inFlightFrames.set(frameKey, pending);
+      this.#inFlightFrames.set(frameKey, inFlight);
     }
-    const result = await pending;
+    const bytes = await inFlight;
     signal.throwIfAborted();
-    return result;
+    return bytes;
   }
 
-  async #capturePage(key: string, compiled: Pick<PicturePage, "program" | "ordinals">,
-    missing: readonly number[], signal: AbortSignal): Promise<readonly Uint8Array[]> {
+  async #capturePage(
+    key: string,
+    compiled: Pick<PicturePage, "program" | "ordinals">,
+    missing: readonly number[],
+    signal: AbortSignal,
+  ): Promise<readonly Uint8Array[]> {
     const page: PicturePage = this.#pages.get(key) ?? { ...compiled };
     this.#pages.delete(key);
     this.#pages.set(key, page);
@@ -348,8 +371,8 @@ export class RenderedPicturePreviews {
     await Promise.allSettled([...this.#pages.values()].map(page => this.#closePage(page)));
     this.#cache.clear();
     this.#inFlightFrames.clear();
-    this.#preparing.clear();
     this.#compiled.clear();
+    this.#preparing.clear();
     this.#compiledPages.clear();
     this.#pages.clear();
     this.#bytes = 0;

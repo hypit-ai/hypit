@@ -1,7 +1,7 @@
 import type { WorkspaceMode } from "./api.js";
 import type { ResolvedStudioTheme } from "./shared/theme.js";
 
-export const DEFAULT_DISCOVER_URL = "https://hypit.ai/app/discover";
+export const DEFAULT_DISCOVER_URL = "https://cdn.hypit.ai/discover/";
 export const DISCOVER_READY_TIMEOUT_MS = 3500;
 
 const TABS_CACHE_KEY = "hypit:discover-tabs:v1";

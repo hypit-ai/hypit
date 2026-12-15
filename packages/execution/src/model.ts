@@ -172,7 +172,9 @@ export function evaluateModelFields<Field extends ModelField>(
       if (restriction.field !== field.name || restriction.when !== undefined && !matchesFieldCondition(restriction.when, resolved)) continue;
       effective = narrow(effective as Narrowable, restriction) as typeof effective;
     }
-    if (effective === undefined || effective.kind === "choice" && effective.choices?.length === 0) continue;
+    if (effective === undefined
+      || effective.kind === "choice" && effective.choices?.length === 0
+      || effective.kind === "number" && effective.numberChoices?.length === 0) continue;
     const disabled = disabledWhen !== undefined && matchesFieldCondition(disabledWhen, resolved);
     active.push(disabled ? { ...effective, disabled: true } : effective);
   }

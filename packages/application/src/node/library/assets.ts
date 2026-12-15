@@ -61,7 +61,8 @@ export function createNodeApplicationAssetLibrary(options: {
   const inFlightAdoptions = new Map<string, Promise<AdoptLibraryAssetResult>>();
 
   function assetCacheFile(assetId: string, entry: GlobalLibraryAssetObject): string {
-    return join(assetsDir, safeAssetId(assetId), safeAssetFileName(entry.name));
+    const hashBucket = entry.sha256 ? entry.sha256.slice(0, 12).toLowerCase() : "unhashed";
+    return join(assetsDir, safeAssetId(assetId), hashBucket, safeAssetFileName(entry.name));
   }
 
   function isResident(assetId: string, entry: GlobalLibraryAssetObject): boolean {
@@ -91,7 +92,8 @@ export function createNodeApplicationAssetLibrary(options: {
       };
     }
 
-    const existing = inFlightDownloads.get(assetId);
+    const downloadKey = `${assetId}::${entry.sha256 ?? ""}`;
+    const existing = inFlightDownloads.get(downloadKey);
     if (existing !== undefined) return await existing;
 
     const run = (async (): Promise<EnsureLibraryAssetResult> => {
@@ -132,9 +134,9 @@ export function createNodeApplicationAssetLibrary(options: {
         downloaded: true,
       };
     })().finally(() => {
-      inFlightDownloads.delete(assetId);
+      inFlightDownloads.delete(downloadKey);
     });
-    inFlightDownloads.set(assetId, run);
+    inFlightDownloads.set(downloadKey, run);
     return await run;
   }
 

@@ -287,6 +287,17 @@
   flex: 1;
   min-width: 0;
 }
+.graph-catalog .canvas-catalog-icon {
+  flex: none;
+  color: var(--muted);
+  opacity: .75;
+}
+.graph-catalog .canvas-catalog-tag {
+  flex: none;
+  font-size: var(--font-size-micro, 11px);
+  color: var(--muted);
+  white-space: nowrap;
+}
 .graph-catalog strong {
   display: block;
   font-size: var(--font-size-body);
@@ -371,6 +382,7 @@
   min-width: 0;
   min-height: 22px;
   overflow-x: auto;
+  overscroll-behavior-x: none;
   scrollbar-width: none;
   font-size: var(--font-size-caption);
 }
@@ -1672,8 +1684,6 @@
   color: var(--error);
   font-size: var(--font-size-caption);
 }
-.canvas-reference-sources { min-width: 188px; }
-.reference-positioner { z-index: 150; }
 
 /* Composer Footer: Primary Dropdown Row + Collapsible Extra Row + Credits-Only Quote + CTA */
 .generation-composer > footer {
@@ -1721,6 +1731,7 @@
   gap: 2px;
   min-width: 0;
   overflow-x: auto;
+  overscroll-behavior-x: none;
   scrollbar-width: none;
 }
 .generation-parameters.is-extra {
@@ -1745,6 +1756,12 @@
   font-weight: 500;
   white-space: nowrap;
   transition: background-color .1s var(--ease-soft), color .1s var(--ease-soft);
+}
+.generation-parameter-trigger.is-single {
+  cursor: default;
+}
+.generation-parameter-trigger.is-single:hover {
+  background: transparent;
 }
 .generation-parameter-trigger svg,
 .setting-select-quiet svg { flex: none; color: var(--muted); }
@@ -1807,33 +1824,8 @@
 }
 .generation-cost.is-credits { color: var(--text-secondary); }
 .generation-cost svg { color: var(--muted); }
-
-.generation-byok-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--hover);
-  color: var(--text-secondary);
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-}
-
-.generation-composer .generation-signin-submit {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 550;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
+.generation-price-error { background: none; border: 0; padding: 0; cursor: pointer; }
+.generation-price-error:hover { text-decoration: underline; }
 
 .generation-composer .generation-submit {
   width: 32px;
@@ -2676,6 +2668,7 @@
   gap: 8px;
   padding: 10px 16px;
   overflow-x: auto;
+  overscroll-behavior-x: none;
   scrollbar-width: thin;
   border-top: 1px solid var(--border-faint);
   background: var(--surface);
@@ -2748,7 +2741,6 @@
     animation-duration: 0s !important;
     transition-duration: 0s !important;
   }
-  .graph-edge-pulse,
   .canvas-card-sheen,
   .history-run-sheen {
     display: none;

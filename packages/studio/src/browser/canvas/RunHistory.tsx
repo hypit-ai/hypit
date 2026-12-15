@@ -13,9 +13,9 @@ import {
 import { expandMotion, sidePanelMotion, softEase } from "./motion.js";
 import { useSidePanelSide } from "./NodePanel.js";
 import { fieldLabel, MediaPreview, resolveMediaAssetPreview, resolveOutputPreview } from "./presentation.js";
-import { adopt, cancel, canvasMediaUrl, currentSelection, observe, operate, report, runsEpoch, selectionIs, useCanvasSession, type History, type Recipe } from "./session.js";
+import { currentSelection, runsEpoch, selectionIs, useCanvasSession, useCanvasSessionClient, type CanvasSessionClient, type History, type Recipe } from "./session.js";
 import { Dialog, IconButton } from "./ui.js";
-import { nodeTitle, type Catalog } from "./wiring.js";
+import { nodeTitle, type CanvasBoardCatalog as Catalog } from "@hypit/canvas/board";
 
 export type RunEntries = History["runs"];
 export type MediaCandidate = History["files"][number];
@@ -43,6 +43,7 @@ function formatMetaSummary(meta?: MediaMeta): string | undefined {
  * its runs is still active or its followed run has not settled.
  */
 export function useRunEntries(board: CanvasDocument, selected?: string) {
+  const session = useCanvasSessionClient();
   const { epochs } = useCanvasSession();
   const [entries, setEntries] = useState<Readonly<Record<string, Pick<History, "runs" | "files">>>>({});
   const [poll, setPoll] = useState(0);
@@ -71,7 +72,7 @@ export function useRunEntries(board: CanvasDocument, selected?: string) {
       for (const id of targets) loading.add(id);
       let resolved: readonly (readonly [string, Pick<History, "runs" | "files"> | undefined])[];
       try {
-        const batch = await observe({ kind: "histories", nodes: targets });
+        const batch = await session.observe({ kind: "histories", nodes: targets });
         resolved = batch.kind === "histories"
           ? targets.map(id => [id, batch.entries[id] ?? emptyHistory] as const)
           : targets.map(id => [id, emptyHistory] as const);
@@ -98,29 +99,30 @@ export function useRunEntries(board: CanvasDocument, selected?: string) {
     if (fresh.length > 0) void load(fresh);
     // A read cut short by a newer change is read again by the next pass.
     return () => { active = false; clearTimeout(timer); for (const id of loading) read.current.delete(id); };
-  }, [readKey, followingIds]);
+  }, [session, readKey, followingIds]);
   return { entries, refresh };
 }
 
-export function downloadCandidate(nodeId: string, entry: MediaCandidate) {
+export function downloadCandidate(session: CanvasSessionClient, nodeId: string, entry: MediaCandidate) {
   try {
     const mediaType = entry.mediaType ?? "application/octet-stream";
-    const url = canvasMediaUrl({ kind: "output", node: nodeId, selection: entry.selection, variant: "original" });
+    const url = session.canvasOutputUrl({ node: nodeId, selection: entry.selection, variant: "original" });
     const extension = ({ "image/jpeg": "jpg", "image/svg+xml": "svg", "audio/mp4": "m4a", "audio/mpeg": "mp3", "video/quicktime": "mov" } as Record<string, string>)[mediaType]
       ?? mediaType.split("/").at(-1)?.split("+")[0] ?? "bin";
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.download = entry.name.endsWith("." + extension) ? entry.name : entry.name + "." + extension;
     anchor.click();
-  } catch (error) { report(error); }
+  } catch (error) { session.report(error); }
 }
 
 function LightboxCandidateView({ node, entry, fallbackAspect, onMeta }: {
   node: string; entry: MediaCandidate; fallbackAspect?: number | undefined;
   onMeta?: (meta: MediaMeta) => void;
 }) {
+  const session = useCanvasSessionClient();
   const mediaType = entry.mediaType ?? "image/*";
-  const resolved = entry.selection.resource ? resolveOutputPreview(node, entry.selection, mediaType) : undefined;
+  const resolved = entry.selection.resource ? resolveOutputPreview(session.projectId, node, entry.selection, mediaType) : undefined;
   const Fallback = mediaType.startsWith("audio/") ? AudioLines : mediaType.startsWith("video/") ? Film : Image;
   if (!resolved) return <span className="candidate-media-fallback"><Fallback size={20}/></span>;
   if (resolved.mediaType.startsWith("audio/")) {
@@ -136,10 +138,11 @@ function FilmstripButton({ node, entry, active, picked, versionIndex, fallbackAs
   node: string; entry: MediaCandidate; active: boolean; picked: boolean; versionIndex: number;
   fallbackAspect: number; onSelect: () => void;
 }) {
+  const session = useCanvasSessionClient();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const isAudio = entry.mediaType?.startsWith("audio/") === true;
   const resolved = !isAudio && entry.selection.resource
-    ? resolveOutputPreview(node, entry.selection, entry.mediaType ?? "image/*")
+    ? resolveOutputPreview(session.projectId, node, entry.selection, entry.mediaType ?? "image/*")
     : undefined;
   const [aspect, setAspect] = useState<number>();
 
@@ -169,6 +172,7 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
   defaultAspect?: number | undefined; initialKey?: string | undefined; revision: string; busy: boolean; close: () => void;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const isRecipe = "recipe" in node;
   const current = isRecipe ? currentSelection(board.results[node.id]?.current) : undefined;
   const defaultIndex = isRecipe
@@ -179,7 +183,7 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
   const [meta, setMeta] = useState<MediaMeta>();
   const reduced = useReducedMotion();
   const entry = isRecipe ? files[Math.min(index, Math.max(0, files.length - 1))] : undefined;
-  const directMedia = !isRecipe ? resolveMediaAssetPreview(node.media.path, catalog) : undefined;
+  const directMedia = !isRecipe ? resolveMediaAssetPreview(session.projectId, node.media.path, catalog) : undefined;
   const title = entry?.name ?? nodeTitle(node, catalog.models);
 
   const isAudio = isRecipe
@@ -200,7 +204,7 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
   }, [isRecipe, files.length]);
 
   const choose = (item: MediaCandidate) => {
-    void operate(
+    void session.operate(
       selectionIs(current, item.selection)
         ? { kind: "result.clear", node: node.id, expectedRevision: revision }
         : { kind: "result.select", node: node.id, selection: item.selection, expectedRevision: revision },
@@ -233,7 +237,8 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
             : !isRecipe && directMedia
               ? <div className="candidate-stage-frame">
                 {directMedia.mediaType.startsWith("audio/")
-                  ? <div className="lightbox-audio-wrap"><CardAudio src={directMedia.originalUrl} title={title} keyboardSpace onMeta={setMeta}/></div>
+                  ? <div className="lightbox-audio-wrap"><CardAudio src={directMedia.originalUrl} initialDuration={directMedia.durationSeconds}
+                    waveformSource={directMedia.waveformSource} title={title} keyboardSpace onMeta={setMeta}/></div>
                   : directMedia.mediaType.startsWith("video/")
                     ? <LightboxVideo src={directMedia.originalUrl} title={title} fallbackAspect={defaultAspect ?? 16 / 9} onMeta={setMeta}/>
                     : <LightboxImage src={directMedia.originalUrl} title={title} onMeta={setMeta}/>}
@@ -256,7 +261,7 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
             onClick={() => choose(entry)}>
             <Check size={14}/>{selectionIs(current, entry.selection) ? t("history.inUseClickToClear") : t("history.useOutput")}
           </button>
-          <button type="button" className="button" onClick={() => void downloadCandidate(node.id, entry)}>
+          <button type="button" className="button" onClick={() => void downloadCandidate(session, node.id, entry)}>
             <Download size={14}/>{t("history.exportAsset")}
           </button>
           <button type="button" className="button" disabled={busy} onClick={() => setAdoption(entry)}>
@@ -271,14 +276,15 @@ export function MediaLightbox({ node, catalog, document: board, files, defaultAs
 
 function AdoptMediaDialog({ nodeId, entry, close }: { nodeId: string; entry: MediaCandidate; close: () => void }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   return <Dialog title={t("history.addToProjectMedia")} close={close}>
     <form className="canvas-dialog-form" onSubmit={event => {
       event.preventDefault();
       const fields = new FormData(event.currentTarget);
       const folder = String(fields.get("folder") ?? "").trim();
       const displayName = String(fields.get("displayName") ?? "").trim();
-      void adopt({ node: nodeId, selection: entry.selection, target: { kind: "media",
-        ...(folder ? { folder } : {}), ...(displayName ? { displayName } : {}) } }).then(close).catch(report);
+      void session.adopt({ node: nodeId, selection: entry.selection, target: { kind: "media",
+        ...(folder ? { folder } : {}), ...(displayName ? { displayName } : {}) } }).then(close).catch(session.report);
     }}>
       <label>{t("common.name")}<input name="displayName" defaultValue={entry.name} placeholder={t("adopt.sourceNamePlaceholder")}/></label>
       <label>{t("adopt.folder")}<input name="folder" placeholder={t("adopt.folderPlaceholder")}/></label>
@@ -295,8 +301,9 @@ function HistoryAudioRow({ nodeId, entry, picked, playable, versionIndex, busy, 
   onSelect: () => void; onOpenLightbox: () => void; onAdopt: () => void;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const audioUrl = entry.selection.resource
-    ? canvasMediaUrl({ kind: "output", node: nodeId, selection: entry.selection, variant: "original" })
+    ? session.canvasOutputUrl({ node: nodeId, selection: entry.selection, variant: "original" })
     : undefined;
   const [duration, setDuration] = useState<number>();
 
@@ -314,7 +321,7 @@ function HistoryAudioRow({ nodeId, entry, picked, playable, versionIndex, busy, 
     <div className="history-audio-actions" onClick={event => event.stopPropagation()}>
       <IconButton label={t("node.preview")} onClick={onOpenLightbox}><Expand size={12}/></IconButton>
       {playable && <>
-        <IconButton label={t("history.exportAsset")} onClick={() => void downloadCandidate(nodeId, entry)}><Download size={12}/></IconButton>
+        <IconButton label={t("history.exportAsset")} onClick={() => void downloadCandidate(session, nodeId, entry)}><Download size={12}/></IconButton>
         <IconButton label={t("history.addToProjectMedia")} disabled={busy} onClick={onAdopt}><FolderPlus size={12}/></IconButton>
       </>}
     </div>
@@ -328,9 +335,10 @@ function HistoryVisualTile({ nodeId, entry, picked, playable, versionIndex, fall
   onSelect: () => void; onOpenLightbox: () => void; onAdopt: () => void;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const isVideo = entry.mediaType?.startsWith("video/") === true;
   const resolved = entry.selection.resource
-    ? resolveOutputPreview(nodeId, entry.selection, entry.mediaType ?? (isVideo ? "video/*" : "image/*"))
+    ? resolveOutputPreview(session.projectId, nodeId, entry.selection, entry.mediaType ?? (isVideo ? "video/*" : "image/*"))
     : undefined;
   const [hovered, setHovered] = useState(false);
   const [loadedAspect, setLoadedAspect] = useState<number>();
@@ -364,7 +372,7 @@ function HistoryVisualTile({ nodeId, entry, picked, playable, versionIndex, fall
     <div className="history-file-actions" onClick={event => event.stopPropagation()}>
       <IconButton label={t("node.preview")} onClick={onOpenLightbox}><Expand size={12}/></IconButton>
       {playable && <>
-        <IconButton label={t("history.exportAsset")} onClick={() => void downloadCandidate(nodeId, entry)}><Download size={12}/></IconButton>
+        <IconButton label={t("history.exportAsset")} onClick={() => void downloadCandidate(session, nodeId, entry)}><Download size={12}/></IconButton>
         <IconButton label={t("history.addToProjectMedia")} disabled={busy} onClick={onAdopt}><FolderPlus size={12}/></IconButton>
       </>}
     </div>
@@ -384,6 +392,7 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
   onOpenLightbox: (key?: string) => void; onRetry?: () => void;
 }) {
   const t = useCanvasT();
+  const session = useCanvasSessionClient();
   const [adoption, setAdoption] = useState<MediaCandidate>();
   const reduced = useReducedMotion();
   const side = useSidePanelSide();
@@ -399,17 +408,17 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
 
   const selectResult = (entry: MediaCandidate) => {
     if (busy || selectionIs(current, entry.selection)) return;
-    void operate({ kind: "result.select", node: node.id, selection: entry.selection, expectedRevision: revision }).catch(() => {});
+    void session.operate({ kind: "result.select", node: node.id, selection: entry.selection, expectedRevision: revision }).catch(() => {});
   };
 
   const followRun = (address: InvocationAddress) => {
     if (busy || sameAddress(followedAddress, address)) return;
-    void operate({ kind: "result.follow", node: node.id, address, expectedRevision: revision }).catch(() => {});
+    void session.operate({ kind: "result.follow", node: node.id, address, expectedRevision: revision }).catch(() => {});
   };
 
   const clearSelection = () => {
     if (busy || !currentResult) return;
-    void operate({ kind: "result.clear", node: node.id, expectedRevision: revision }).catch(() => {});
+    void session.operate({ kind: "result.clear", node: node.id, expectedRevision: revision }).catch(() => {});
   };
 
   return <motion.section className="node-history-strip" aria-label={t("history.generationHistory")}
@@ -453,7 +462,7 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
                 <button type="button" className="history-run-action"
                   aria-label={run.phase === "queued" ? t("run.cancelQueued") : t("run.stopGenerating")}
                   title={run.phase === "queued" ? t("run.cancelQueued") : t("run.stopGenerating")}
-                  onClick={event => { event.stopPropagation(); void cancel(node.id, run.address).then(refresh).catch(report); }}>
+                  onClick={event => { event.stopPropagation(); void session.cancel(node.id, run.address).then(refresh).catch(session.report); }}>
                   <Square size={10}/>
                 </button>
               </div>
@@ -479,7 +488,7 @@ export function NodeHistoryStrip({ node, document: board, entries, files, defaul
                     aria-label={t("history.removeRun")} title={t("history.removeRun")}
                     onClick={event => {
                       event.stopPropagation();
-                      void operate({ kind: "result.detach", node: node.id, address: run.address, expectedRevision: revision }).then(refresh).catch(() => {});
+                      void session.operate({ kind: "result.detach", node: node.id, address: run.address, expectedRevision: revision }).then(refresh).catch(() => {});
                     }}>
                     <X size={12}/>
                   </button>

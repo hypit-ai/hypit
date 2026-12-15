@@ -1,14 +1,16 @@
 import type { NleAnimationMap } from "./animated.js";
 import { assertIdentity, assertImplementationBinding, type PackageSymbol } from "./implementation.js";
 import type { NleCommand, NleTransaction } from "./transaction.js";
-import type {
-  NleComponentItem,
-  NleOperatorAdjustItem,
-  NleParameterGroup,
-  NleParameterRecord,
-  NlePictureTransition,
-  NleProcess,
-  NleProject,
+import {
+  isNlePictureSpace,
+  isNlePictureStack,
+  type NleComponentItem,
+  type NleParameterGroup,
+  type NleParameterRecord,
+  type NlePictureLayer,
+  type NlePictureTransition,
+  type NleProcess,
+  type NleProject,
 } from "./types.js";
 
 export type NleParameterSourceEdit =
@@ -19,6 +21,29 @@ export type NleParameterSourceEdit =
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
+}
+
+export function assertNleParameterGroups(
+  groups: readonly NleParameterGroup[] | undefined,
+  label: string,
+): void {
+  if (groups === undefined) return;
+  assert(Array.isArray(groups), `${label} parameterGroups must be an array.`);
+  const ids = new Set<string>();
+  const keys = new Set<string>();
+  for (const group of groups) {
+    assert(group !== null && typeof group === "object" && !Array.isArray(group)
+      && Object.keys(group).length === 2
+      && typeof group.id === "string" && Array.isArray(group.keys) && group.keys.length > 0 && !ids.has(group.id),
+    `${label} has an invalid parameter group.`);
+    assertIdentity(group.id, `${label} parameter group`);
+    ids.add(group.id);
+    for (const member of group.keys) {
+      assert(typeof member === "string" && member !== "" && !keys.has(member),
+        `${label} parameter group keys must be distinct nonempty strings.`);
+      keys.add(member);
+    }
+  }
 }
 
 export function sameComponent(left: PackageSymbol, right: PackageSymbol): boolean {
@@ -37,9 +62,32 @@ export function parameterRecordUseCounts(project: NleProject): ReadonlyMap<strin
     for (const id of refs ?? []) counts.set(id, (counts.get(id) ?? 0) + 1);
   };
   for (const composition of project.compositions) {
-    for (const track of composition.picture.tracks) {
-      for (const item of track.items) {
-        if (item.kind === "adjust") { add(item.parameterRefs); continue; }
+    const walkCount = (layers: readonly NlePictureLayer[]): void => {
+      for (const layer of layers) {
+        if (isNlePictureStack(layer)) {
+          if (layer.isolate) {
+            for (const process of layer.processes ?? []) add(process.parameterRefs);
+          }
+          walkCount(layer.tracks);
+          continue;
+        }
+        if (isNlePictureSpace(layer)) {
+          walkCount(layer.tracks);
+          continue;
+        }
+        for (const item of layer.items) {
+          if (item.kind === "adjust") {
+            for (const process of item.processes) add(process.parameterRefs);
+            continue;
+          }
+          if (item.source === "component") add(item.parameterRefs);
+          for (const process of item.picture.processes ?? []) add(process.parameterRefs);
+        }
+      }
+    };
+    walkCount(composition.picture.tracks);
+    for (const signal of composition.picture.signals ?? []) {
+      for (const item of signal.items) {
         if (item.source === "component") add(item.parameterRefs);
         for (const process of item.picture.processes ?? []) add(process.parameterRefs);
       }
@@ -98,8 +146,8 @@ export function assertNleParameterReferences(project: NleProject): void {
     assert(typeof record.name === "string" && record.name.trim() === record.name && record.name !== "",
       `NLE parameter record ${record.id} requires a name.`);
     assertImplementationBinding({ implementation: record.component, parameters: record.parameters }, `NLE parameter record ${record.id}`);
-    assert(Object.keys(record.component).length === 2 && Object.keys(record.parameters).length > 0,
-      `NLE parameter record ${record.id} requires a component symbol and nonempty parameters.`);
+    assert(Object.keys(record.component).length === 2,
+      `NLE parameter record ${record.id} requires a component symbol.`);
     const name = JSON.stringify([record.target ?? "component", record.component.package, record.component.symbol, record.group, record.name]);
     assert(!index.has(record.id) && !names.has(name), `NLE parameter record ${record.id} repeats an id or name in its group.`);
     index.set(record.id, record);
@@ -133,12 +181,46 @@ export function assertNleParameterReferences(project: NleProject): void {
     }
   };
   for (const composition of project.compositions) {
-    for (const track of composition.picture.tracks) {
-      for (const item of track.items) {
-        if (item.kind === "adjust") {
-          if (item.parameterRefs !== undefined) assertNoConflicts(`NLE Adjust ${item.id}`, item.parameters, operatorRecords(index, item), item.animations);
+    const walkAssert = (layers: readonly NlePictureLayer[]): void => {
+      for (const layer of layers) {
+        if (isNlePictureStack(layer)) {
+          if (layer.isolate) {
+            for (const process of layer.processes ?? []) {
+              if (process.parameterRefs !== undefined) {
+                assertNoConflicts(`NLE Stack ${layer.id} Process ${process.id}`, process.parameters, operatorRecords(index, process), process.animations);
+              }
+            }
+          }
+          walkAssert(layer.tracks);
           continue;
         }
+        if (isNlePictureSpace(layer)) {
+          walkAssert(layer.tracks);
+          continue;
+        }
+        for (const item of layer.items) {
+          if (item.kind === "adjust") {
+            for (const process of item.processes) {
+              if (process.parameterRefs !== undefined) {
+                assertNoConflicts(`NLE Process ${process.id}`, process.parameters, operatorRecords(index, process), process.animations);
+              }
+            }
+            continue;
+          }
+          if (item.source === "component" && item.parameterRefs !== undefined) {
+            assertNoConflicts(`NLE Item ${item.id}`, item.parameters, itemRecords(index, item), item.animations);
+          }
+          for (const process of item.picture.processes ?? []) {
+            if (process.parameterRefs !== undefined) {
+              assertNoConflicts(`NLE Process ${process.id}`, process.parameters, operatorRecords(index, process), process.animations);
+            }
+          }
+        }
+      }
+    };
+    walkAssert(composition.picture.tracks);
+    for (const signal of composition.picture.signals ?? []) {
+      for (const item of signal.items) {
         if (item.source === "component" && item.parameterRefs !== undefined) {
           assertNoConflicts(`NLE Item ${item.id}`, item.parameters, itemRecords(index, item), item.animations);
         }
@@ -187,7 +269,7 @@ export function resolveNleComponentItem(project: NleProject, item: NleComponentI
 }
 
 /** Resolve shared operator parameter records for a Process, Adjust, or Picture Transition. */
-export function resolveNleProcess<T extends NleProcess | NleOperatorAdjustItem | NlePictureTransition>(project: NleProject, process: T): T {
+export function resolveNleProcess<T extends NleProcess | NlePictureTransition>(project: NleProject, process: T): T {
   if (process.parameterRefs === undefined) return process;
   const { parameterRefs: _refs, ...occurrence } = process;
   const shared = operatorRecords(recordIndex(project), process).flatMap(record => Object.entries(record.parameters));
@@ -199,11 +281,39 @@ export function resolveNleTransition(project: NleProject, transition: NlePicture
   return resolveNleProcess(project, transition);
 }
 
-function selectKeys(parameters: NleComponentItem["parameters"], keys: readonly string[]) {
-  return Object.fromEntries(keys.map(key => {
-    assert(Object.hasOwn(parameters, key), `NLE component parameters require ${key}.`);
-    return [key, parameters[key]];
-  }));
+function selectPresentKeys(parameters: Readonly<Record<string, unknown>>, keys: readonly string[]): Record<string, unknown> {
+  const selected: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (Object.hasOwn(parameters, key)) selected[key] = parameters[key];
+  }
+  return selected;
+}
+
+export function groupKeysForRecord(record: NleParameterRecord, groups?: readonly NleParameterGroup[]): readonly string[] {
+  const declared = groups?.find(group => group.id === record.group)?.keys;
+  return declared ?? Object.keys(record.parameters);
+}
+
+export function sharedParameterSource(project: NleProject, refs: readonly string[] | undefined,
+  groups: readonly NleParameterGroup[], property: string) {
+  if (!refs?.length) return;
+  const key = property.split(".")[0]!;
+  return project.parameterRecords?.find(record => refs.includes(record.id) && groupKeysForRecord(record, groups).includes(key));
+}
+
+function assertNoAnimationGroupConflict(
+  label: string,
+  group: NleParameterGroup,
+  animations?: NleAnimationMap,
+): void {
+  if (animations === undefined) return;
+  const owned = new Set(group.keys);
+  for (const path of Object.keys(animations)) {
+    if (animations[path] === undefined) continue;
+    const topKey = path.split(".")[0]!;
+    assert(!owned.has(topKey),
+      `${label} cannot bind shared parameter group "${group.id}" because "${path}" is animated.`);
+  }
 }
 
 function sameValue(left: unknown, right: unknown): boolean {
@@ -216,17 +326,18 @@ function sameValue(left: unknown, right: unknown): boolean {
     && leftEntries.every(([key, value]) => Object.hasOwn(values, key) && sameValue(value, values[key]));
 }
 
-export function planNleProcessParameters<T extends NleProcess | NleOperatorAdjustItem | NlePictureTransition>(
+export function planNleProcessParameters<T extends NleProcess | NlePictureTransition>(
   project: NleProject,
   process: T,
   parameters: T["parameters"],
   replace: (local: T["parameters"]) => NleCommand,
+  groups?: readonly NleParameterGroup[],
 ): NleTransaction {
   const commands: NleCommand[] = [];
   const local: Record<string, unknown> = { ...parameters };
   if (process.parameterRefs !== undefined) for (const record of operatorRecords(recordIndex(project), process)) {
-    const keys = Object.keys(record.parameters);
-    const selected = selectKeys(parameters, keys);
+    const keys = groupKeysForRecord(record, groups);
+    const selected = selectPresentKeys(parameters, keys);
     if (!sameValue(selected, record.parameters)) {
       commands.push({ kind: "parameter-record.update", id: record.id, parameters: selected });
     }
@@ -237,12 +348,12 @@ export function planNleProcessParameters<T extends NleProcess | NleOperatorAdjus
 }
 
 export function planNleComponentParameters(project: NleProject, item: NleComponentItem,
-  parameters: NleComponentItem["parameters"]): NleTransaction {
+  parameters: NleComponentItem["parameters"], groups?: readonly NleParameterGroup[]): NleTransaction {
   const commands: NleCommand[] = [];
   const local: Record<string, unknown> = { ...parameters };
   if (item.parameterRefs !== undefined) for (const record of itemRecords(recordIndex(project), item)) {
-    const keys = Object.keys(record.parameters);
-    const selected = selectKeys(parameters, keys);
+    const keys = groupKeysForRecord(record, groups);
+    const selected = selectPresentKeys(parameters, keys);
     if (!sameValue(selected, record.parameters)) {
       commands.push({ kind: "parameter-record.update", id: record.id, parameters: selected });
     }
@@ -252,9 +363,25 @@ export function planNleComponentParameters(project: NleProject, item: NleCompone
   return { commands };
 }
 
-export function planNleParameterSource(project: NleProject, item: NleComponentItem, group: NleParameterGroup,
-  edit: NleParameterSourceEdit): NleTransaction {
-  const choices = parameterRecordOptions(project, item.component, group.id);
+function planParameterSourceEdit(options: {
+  readonly project: NleProject;
+  readonly target: "component" | "operator";
+  readonly symbol: PackageSymbol;
+  readonly label: string;
+  readonly parameters: Readonly<Record<string, unknown>>;
+  readonly parameterRefs?: readonly string[] | undefined;
+  readonly animations?: NleAnimationMap | undefined;
+  readonly resolvedParameters: Readonly<Record<string, unknown>>;
+  readonly group: NleParameterGroup;
+  readonly edit: NleParameterSourceEdit;
+  readonly replaceHost: (next: {
+    readonly parameters: Readonly<Record<string, unknown>>;
+    readonly parameterRefs?: readonly string[];
+  }) => NleCommand;
+}): NleTransaction {
+  const { project, target, symbol, label, parameters: localParameters, parameterRefs, animations,
+    resolvedParameters, group, edit, replaceHost } = options;
+  const choices = parameterRecordOptions(project, symbol, group.id, target);
   if (edit.kind === "rename" || edit.kind === "remove") {
     const record = choices.find(record => record.id === edit.record);
     assert(record !== undefined, `Unknown NLE parameter record ${edit.record} for ${group.id}.`);
@@ -264,34 +391,91 @@ export function planNleParameterSource(project: NleProject, item: NleComponentIt
     assert(name !== "" && !choices.some(record => record.name === name), `NLE parameter record name ${JSON.stringify(name)} is empty or already used.`);
     return { commands: [{ kind: "parameter-record.rename", id: record.id, name }] };
   }
-  const current = choices.find(record => item.parameterRefs?.includes(record.id));
+  const current = choices.find(record => parameterRefs?.includes(record.id));
   const commands: NleCommand[] = [];
-  const values = selectKeys(resolveNleComponentItem(project, item).parameters, group.keys);
-  let target: string | null;
+  const values = selectPresentKeys(resolvedParameters, group.keys);
+  let targetId: string | null;
   if (edit.kind === "create") {
+    assertNoAnimationGroupConflict(label, group, animations);
     const name = edit.name.trim();
     assert(name !== "" && !choices.some(record => record.name === name), `NLE parameter record name ${JSON.stringify(name)} is empty or already used.`);
     const taken = new Set((project.parameterRecords ?? []).map(record => record.id));
     let ordinal = taken.size + 1;
     while (taken.has(`parameter-${ordinal}`)) ordinal++;
-    target = `parameter-${ordinal}`;
+    targetId = `parameter-${ordinal}`;
     commands.push({ kind: "parameter-record.add", record: {
-      id: target, name, component: item.component, group: group.id, parameters: values,
+      id: targetId,
+      name,
+      ...(target === "operator" ? { target: "operator" as const } : {}),
+      component: symbol,
+      group: group.id,
+      parameters: values,
     } });
   } else {
-    target = edit.record;
-    assert(target === null || choices.some(record => record.id === target), `Unknown NLE parameter record ${target} for ${group.id}.`);
-    if (target === (current?.id ?? null)) return { commands };
+    targetId = edit.record;
+    assert(targetId === null || choices.some(record => record.id === targetId), `Unknown NLE parameter record ${targetId} for ${group.id}.`);
+    if (targetId === (current?.id ?? null)) return { commands };
+    if (targetId !== null) assertNoAnimationGroupConflict(label, group, animations);
   }
-  const { parameterRefs, ...occurrence } = item;
   const refs = (parameterRefs ?? []).filter(id => id !== current?.id);
-  const parameters = { ...item.parameters, ...values };
-  if (target !== null) {
-    for (const key of group.keys) delete parameters[key];
-    refs.push(target);
+  const nextParameters: Record<string, unknown> = { ...localParameters };
+  for (const key of group.keys) delete nextParameters[key];
+  if (targetId === null) {
+    Object.assign(nextParameters, values);
+  } else {
+    refs.push(targetId);
   }
-  commands.push({ kind: "picture-item.replace", item: {
-    ...occurrence, parameters, ...(refs.length === 0 ? {} : { parameterRefs: refs }),
-  } });
+  commands.push(replaceHost({
+    parameters: nextParameters,
+    ...(refs.length === 0 ? {} : { parameterRefs: refs }),
+  }));
   return { commands };
+}
+
+export function planNleParameterSource(project: NleProject, item: NleComponentItem, group: NleParameterGroup,
+  edit: NleParameterSourceEdit): NleTransaction {
+  return planParameterSourceEdit({
+    project,
+    target: "component",
+    symbol: item.component,
+    label: `NLE Item ${item.id}`,
+    parameters: item.parameters,
+    parameterRefs: item.parameterRefs,
+    animations: item.animations,
+    resolvedParameters: resolveNleComponentItem(project, item).parameters,
+    group,
+    edit,
+    replaceHost: ({ parameters, parameterRefs }) => {
+      const { parameterRefs: _prev, ...occurrence } = item;
+      return {
+        kind: "picture-item.replace",
+        item: { ...occurrence, parameters, ...(parameterRefs === undefined ? {} : { parameterRefs }) },
+      };
+    },
+  });
+}
+
+export function planNleOperatorParameterSource<T extends NleProcess | NlePictureTransition>(
+  project: NleProject,
+  host: T,
+  group: NleParameterGroup,
+  edit: NleParameterSourceEdit,
+  replace: (next: {
+    readonly parameters: Readonly<Record<string, unknown>>;
+    readonly parameterRefs?: readonly string[];
+  }) => NleCommand,
+): NleTransaction {
+  return planParameterSourceEdit({
+    project,
+    target: "operator",
+    symbol: host.operator,
+    label: `NLE Operator ${host.id}`,
+    parameters: host.parameters,
+    parameterRefs: host.parameterRefs,
+    animations: host.animations,
+    resolvedParameters: resolveNleProcess(project, host).parameters,
+    group,
+    edit,
+    replaceHost: replace,
+  });
 }

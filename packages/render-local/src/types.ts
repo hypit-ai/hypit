@@ -1,100 +1,102 @@
-import type { HtmlFrameRequest, HtmlRasterRequest } from "@hypit/picture-program";
 import type {
-  HtmlRenderSegmentStore,
-  HtmlVideoCaptureMode,
-  HtmlVideoDeliveryCacheHint,
-  HtmlVideoEncoder,
-  HtmlVideoExecutionTimings,
-  HtmlVideoFormat,
+  PictureFrameRequest,
+  PictureProgramState,
+  PictureProgramUpdate,
+  PictureRasterRequest,
+  PictureWorkerExportRequest,
+  PictureWorkerExportResult,
+  PictureWorkerStillExportRequest,
+  PictureWorkerStillExportResult,
+} from "@hypit/picture-program";
+import type {
+  PictureRenderSegmentStore,
+  PictureVideoCaptureMode,
+  PictureVideoDeliveryCacheHint,
+  PictureVideoEncoder,
+  PictureVideoExecutionTimings,
+  PictureVideoFormat,
 } from "@hypit/picture-program/video";
-import type { GpuRendererInfo } from "./hardware.js";
+import type { GpuRendererInfo, RenderClientProfile } from "./hardware.js";
 import type { indexLocalVideoFrames } from "./media/index.js";
-import type { ExportStreamHandle } from "./server.js";
+import type {
+  ExportStreamHandle,
+  ExportStreamTarget,
+  RenderStageRegistry,
+  StillStreamHandle,
+  StillStreamTarget,
+} from "./server.js";
 import type { LocalWarmRenderWorker } from "./warm-worker.js";
 
-export type HtmlRenderProgress = {
+export type PictureRenderProgress = {
   readonly completedFrames: number;
   readonly totalFrames: number;
 };
 
-export type HtmlSourceFrameIndexReader = (
+export type PictureSourceFrameIndexReader = (
   input: Parameters<typeof indexLocalVideoFrames>[0], sourceVersion?: string,
 ) => ReturnType<typeof indexLocalVideoFrames>;
 
-export type HtmlVisualExecutionTelemetry = {
-  readonly capture: HtmlVideoCaptureMode;
-  readonly encoder: HtmlVideoEncoder;
+export type PictureVisualExecutionTelemetry = {
+  readonly capture: PictureVideoCaptureMode;
+  readonly encoder: PictureVideoEncoder;
   readonly codec?: string;
   readonly hardwareEncoder: boolean;
+  readonly latencyMode?: "quality" | "realtime";
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
-  readonly timings?: HtmlVideoExecutionTimings;
+  readonly timings?: PictureVideoExecutionTimings;
   readonly fallbackReason?: string;
   readonly colorimetry?: import("@hypit/picture-program").PictureOutputColorimetry;
 };
 
-export type WebCodecsWorkerExportRequest = {
-  readonly startFrame: number;
-  readonly endFrameExclusive: number;
-  readonly width: number;
-  readonly height: number;
-  readonly fps: number;
-  readonly bitrate: number;
-  readonly gopFrames: number;
-  readonly uploadChunkUrl: string;
-  readonly progressUrl?: string;
-};
+export type WorkerVisualExportSink = "encoded-h264" | "raw-rgba";
+export type WorkerVisualExportRequest = PictureWorkerExportRequest;
+export type WorkerVisualExportResult = PictureWorkerExportResult;
+export type WorkerStillExportRequest = PictureWorkerStillExportRequest;
+export type WorkerStillExportResult = PictureWorkerStillExportResult;
 
-export type WebCodecsWorkerExportResult = {
-  readonly encodedFrames: number;
-  readonly codec: string;
-  readonly hardwareEncoder: boolean;
-  readonly bytesWritten: number;
-  readonly colorimetry?: import("@hypit/picture-program").PictureOutputColorimetry;
-  readonly timings?: HtmlVideoExecutionTimings;
-  readonly encoderFallback?: string;
-};
-
-export type LocalHtmlRenderOptions = {
+export type LocalPictureRenderOptions = {
   readonly ffmpegPath?: string;
   readonly ffprobePath?: string;
   /** Optional host-owned LRU directory for lossless container remuxes (MKV/TS/FLV -> faststart MP4). */
   readonly remuxCacheRoot?: string;
+  /** Optional shared same-origin RenderStage registry mounted on ApplicationHost (`/__render-stage/:stageId/*`). */
+  readonly stageRegistry?: RenderStageRegistry;
   /** Optional host-owned warm Chromium/WebGPU/WebCodecs worker shared across segment caching and exports. */
   readonly warmWorker?: LocalWarmRenderWorker;
   /** Optional host-owned RenderCache store for segment and subtree reuse during delivery. */
-  readonly segmentStore?: HtmlRenderSegmentStore;
+  readonly segmentStore?: PictureRenderSegmentStore;
   /** Optional delivery cache hint (scope + segment signatures) supplied by NLE compilation. */
-  readonly cache?: HtmlVideoDeliveryCacheHint;
+  readonly cache?: PictureVideoDeliveryCacheHint;
   /** Allow lossless H.264 stream-copy pass-through on unmodified IDR-aligned spans (defaults to true for standard/high MP4). */
   readonly smartRender?: boolean;
-  /** Parallel WebCodecs export workers ("auto" respects hardware encoder session budgets; 1 disables splitting). */
-  readonly parallelWebCodecs?: number | "auto";
+  /** Parallel visual export workers ("auto" respects hardware encoder session budgets; 1 disables splitting). */
+  readonly parallelExportWorkers?: number | "auto";
   readonly workers?: number | "auto";
   readonly maxWorkers?: number;
   readonly maxPendingFrameBytes?: number;
-  readonly maxDecodedSourceBytes?: number;
   readonly maxPreviewFrameBytes?: number;
   readonly previewOperationTimeoutMs?: number;
   /** Release the heavy Chromium/WebGPU preview worker after this many ms of inactivity (0 disables). */
   readonly previewIdleTimeoutMs?: number;
-  readonly videoEncoder?: HtmlVideoEncoder;
-  readonly format?: HtmlVideoFormat;
+  readonly videoEncoder?: PictureVideoEncoder;
+  readonly format?: PictureVideoFormat;
+  /** Optional loop count for animated image formats ("gif" | "webp"). Defaults to 0 (infinite). */
+  readonly loop?: number;
   /** Optional rendered audio WAV path promise for single-pass MP4 muxing. */
   readonly audioPathPromise?: Promise<string | undefined>;
   /** Invoked when visual delivery already muxed `audioPathPromise` into `destination`. */
   readonly onAudioMuxed?: () => void;
-  readonly indexVideoFrames?: HtmlSourceFrameIndexReader;
+  readonly indexVideoFrames?: PictureSourceFrameIndexReader;
   readonly signal?: AbortSignal;
-  readonly onProgress?: (progress: HtmlRenderProgress) => void;
+  readonly onProgress?: (progress: PictureRenderProgress) => void;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
-  readonly onExecutionDetail?: (detail: HtmlVisualExecutionTelemetry) => void;
+  readonly onExecutionDetail?: (detail: PictureVisualExecutionTelemetry) => void;
 };
 
-export type StagedHtmlFiles = {
-  readonly state: import("@hypit/picture-program").HtmlProgramState;
+export type StagedPictureFiles = {
+  readonly state: PictureProgramState;
   readonly directory: string;
-  readonly document: string;
   /** Absolute staged path keyed by the closed invocation-local resource address. */
   readonly artifactPaths: ReadonlyMap<string, string>;
   /** Explicit Programme URL paths served from live local resources by reusable capture pages. */
@@ -102,27 +104,34 @@ export type StagedHtmlFiles = {
   readonly videoVersions?: ReadonlyMap<string, string>;
 };
 
-export type StagedHtmlProgram = StagedHtmlFiles & {
+export type StagedPictureProgram = StagedPictureFiles & {
   readonly url: string;
   readonly registerExportStream: (
     token: string,
-    destinationFile: string,
-    onProgress?: (progress: HtmlRenderProgress) => void,
+    target: ExportStreamTarget,
+    onProgress?: (progress: PictureRenderProgress) => void,
   ) => ExportStreamHandle;
-  readonly tierCSpawns?: () => number;
-  /** Flush the latest in-memory HtmlProgram state to `index.html` before opening sibling tabs. */
-  readonly syncDocument?: () => Promise<void>;
+  readonly registerStillStream: (
+    token: string,
+    target: StillStreamTarget,
+    onProgress?: (progress: PictureRenderProgress) => void,
+  ) => StillStreamHandle;
 };
 
-export type HtmlFrameCaptureWorker = {
+export type PictureFrameCaptureWorker = {
   /** Apply a versioned program update at a frame boundary, preserving unaffected instances. */
-  readonly update: (update: import("@hypit/picture-program").HtmlProgramUpdate) => Promise<void>;
+  readonly update: (update: PictureProgramUpdate) => Promise<void>;
   readonly capture: (frame: number, transparent: boolean, signal?: AbortSignal) => Promise<Uint8Array>;
-  /** Zero-copy GPU WebCodecs export directly from the unified WebGPU presentation canvas. */
-  readonly exportWebCodecs: (
-    request: WebCodecsWorkerExportRequest,
+  /** Unified browser visual export supporting `encoded-h264` (WebCodecs) and `raw-rgba` (GPU pack + async staging readback). */
+  readonly exportVisualRange: (
+    request: WorkerVisualExportRequest,
     signal?: AbortSignal,
-  ) => Promise<WebCodecsWorkerExportResult>;
+  ) => Promise<WorkerVisualExportResult>;
+  /** In-Worker PNG/JPEG discrete still and paginated contact-sheet delivery. */
+  readonly exportStills: (
+    request: WorkerStillExportRequest,
+    signal?: AbortSignal,
+  ) => Promise<WorkerStillExportResult>;
   /** Optional fast sibling page opened inside the same warm browser process for parallel chunk export. */
   readonly openSibling?: (input: {
     readonly url: string;
@@ -130,18 +139,71 @@ export type HtmlFrameCaptureWorker = {
     readonly height: number;
     readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
     readonly signal?: AbortSignal;
-  }) => Promise<HtmlFrameCaptureWorker>;
+  }) => Promise<PictureFrameCaptureWorker>;
   readonly gpuInfo?: GpuRendererInfo;
-  readonly measure?: (elements: readonly string[]) => Promise<unknown>;
   readonly close: () => Promise<void>;
 };
 
-export type HtmlCaptureBackend = {
+export const NO_RENDER_CLIENT_CONNECTED_CODE = "NO_RENDER_CLIENT_CONNECTED" as const;
+
+export class NoRenderClientError extends Error {
+  readonly code = NO_RENDER_CLIENT_CONNECTED_CODE;
+
+  constructor(
+    message = "NO_RENDER_CLIENT_CONNECTED: Local browser backend is disabled and no remote render client is connected.",
+  ) {
+    super(message);
+    this.name = "NoRenderClientError";
+  }
+}
+
+export const REMOTE_RAW_RGBA_DISALLOWED_CODE = "REMOTE_RAW_RGBA_DISALLOWED" as const;
+
+export class RemoteRawRgbaDisallowedError extends Error {
+  readonly code = REMOTE_RAW_RGBA_DISALLOWED_CODE;
+
+  constructor(
+    message = "REMOTE_RAW_RGBA_DISALLOWED: Raw uncompressed RGBA streaming is disabled on remote render clients.",
+  ) {
+    super(message);
+    this.name = "RemoteRawRgbaDisallowedError";
+  }
+}
+
+export type PictureWorkerBackendAvailability =
+  | { readonly available: true }
+  | { readonly available: false; readonly diagnostic: string; readonly code?: string };
+
+/**
+ * Transport-agnostic GPU picture worker backend (local loopback headless Chromium,
+ * remote browser WebSocket bridge, or a dynamic composite router over both).
+ */
+export type PictureWorkerBackend = {
   readonly id: string;
-  readonly mode: "frame-buffer";
+  readonly locality: "loopback" | "remote";
+  observeAvailability(): Promise<PictureWorkerBackendAvailability>;
+  clientProfile(): RenderClientProfile | undefined;
   createWorker(
-    request: HtmlRasterRequest | HtmlFrameRequest,
-    staged: StagedHtmlProgram,
-    options: LocalHtmlRenderOptions,
-  ): Promise<HtmlFrameCaptureWorker>;
+    request: PictureRasterRequest | PictureFrameRequest,
+    staged: StagedPictureProgram,
+    options: LocalPictureRenderOptions,
+  ): Promise<PictureFrameCaptureWorker>;
+  /** Optional check whether a specific remote render client ID is currently connected. */
+  isClientConnected?(clientId: string): boolean;
+  /** Optional on-demand upload of a cached OPFS file from a connected browser client to Host disk. */
+  uploadOpfsToFile?(input: {
+    readonly clientId: string;
+    readonly opfsKey: string;
+    readonly destinationPath: string;
+    readonly stageRegistry: RenderStageRegistry;
+    readonly signal?: AbortSignal;
+  }): Promise<{ readonly bytesWritten: number }>;
+  /** Optional best-effort eviction of OPFS cached entries on connected browser client(s). */
+  deleteOpfs?(input: {
+    readonly clientId?: string;
+    readonly opfsKey?: string;
+    readonly scopePrefix?: string;
+  }): void;
+  onTopologyChanged?(listener: () => void): () => void;
+  close?(): Promise<void>;
 };

@@ -1,21 +1,20 @@
 import type { JsonValue, QuoteInputs } from "@hypit/execution";
 import type { Capability } from "@hypit/execution/model";
 import { bindProviderEndpoint, type ProviderReceipt } from "@hypit/execution/provider";
-import { operationPath, verifyOffering, type HypiHubCard, type Operation, type Selection } from "./catalog.js";
+import { endpointPath, verifyOffering, requireOffering, type ResolvedOffering, type HypiHubCard, type ApiEndpoint, type Selection } from "./catalog.js";
 import { failed, record, rejectedSubmission, transient, type HypiHubInputs } from "./client.js";
 import { HypiHubHttpError, HypiHubServiceError, hypiHubJobFailure } from "./errors.js";
-import { HypiHubOAuthError } from "./oauth.js";
 import { quoteHypiHub, type HypiHubUsage } from "./pricing.js";
-import type { HypiHubProviderContext } from "./provider.js";
+import { hypiHubQuoteFailure, type HypiHubProviderContext } from "./provider.js";
 
 export type JobRoute<Request extends JsonValue> = {
   readonly capability: Capability<Request>;
-  readonly output: "image" | "video";
+  readonly output: "image" | "video" | "audio";
   /** Choice fields whose values HypiHub enumerates as tool parameters, by HypiHub parameter name. */
   readonly tool?: Readonly<Record<string, string>>;
-  operation(request: Request): Operation;
-  select(request: Request, model: string): Selection;
-  body(request: Request, input: HypiHubInputs, card: HypiHubCard): Promise<object>;
+  mode?(request: Request): string;
+  select(request: Request): Selection;
+  body(request: Request, input: HypiHubInputs, card: HypiHubCard, offering: ResolvedOffering): Promise<object>;
   mime(request: Request): string;
   /** What the request meters under HypiHub's rate card. */
   usage(request: Request, inputs: QuoteInputs): HypiHubUsage;
@@ -37,37 +36,50 @@ function expiry(client: HypiHubProviderContext["client"], receipt: ProviderRecei
 
 export function bindHypiHubJob<Request extends JsonValue>(provider: HypiHubProviderContext, route: JobRoute<Request>) {
   const { client, models } = provider;
+  const defaultEndpoint: ApiEndpoint = route.output === "video"
+    ? "videos"
+    : route.output === "audio"
+      ? "audio_music"
+      : "images";
+  const prepare = async (request: Request, signal: AbortSignal) => {
+    const selection = route.select(request);
+    const card = await models.require(route.capability.id, route.mode?.(request), selection.endpoint, signal);
+    return { selection, card, offering: requireOffering(card, selection) };
+  };
   return bindProviderEndpoint<Request>({
     kind: "job", id: provider.id, title: provider.title, capability: route.capability,
     support: signal => provider.support(route.capability,
-      { operation: route.output === "video" ? "videos" : "images", ...(route.tool === undefined ? {} : { tool: route.tool }) }, signal),
+      { endpoint: defaultEndpoint, ...(route.tool === undefined ? {} : { tool: route.tool }) }, signal),
+    reference: (request, inputs, signal) => models.reference(route.capability.id, route.mode?.(request),
+      route.usage(request, inputs), route.select(request), signal),
     async quote(request, inputs, signal) {
       try {
-        const card = await models.require(route.capability.id, route.operation(request), signal);
-        return quoteHypiHub(card, route.usage(request, inputs));
+        const { offering } = await prepare(request, signal);
+        return quoteHypiHub(offering, route.usage(request, inputs));
       } catch (error) {
-        if (error instanceof HypiHubOAuthError) {
-          return { kind: "unavailable", reason: "Sign in to your Hypit account to view plan pricing." };
-        }
-        throw error;
+        signal.throwIfAborted();
+        return hypiHubQuoteFailure(error);
       }
     },
     async submit(context) {
-      let selection: Selection;
+      let path: string;
       let body: object;
       try {
-        const card = await models.require(route.capability.id, route.operation(context.request), context.signal);
-        selection = route.select(context.request, card.id);
-        await verifyOffering(client, selection, context.signal);
-        body = await route.body(context.request, client.inputs(context), card);
+        const { selection, card, offering } = await prepare(context.request, context.signal);
+        await verifyOffering(client, card.id, selection, context.signal, offering);
+        path = endpointPath(selection.endpoint);
+        body = {
+          model: card.id,
+          ...(offering.member ? { model_operation: offering.member.operation } : {}),
+          ...await route.body(context.request, client.inputs(context), card, offering),
+        };
       } catch (error) {
         context.signal.throwIfAborted();
         return failed(error, "hypihub-prepare-failed");
       }
       let job;
       try {
-        job = await client.json(operationPath(selection.operation), context.signal,
-          client.post({ model: selection.model, ...body }, context.invocation));
+        job = await client.json(path, context.signal, client.post(body, context.invocation));
       } catch (error) {
         if (rejectedSubmission(error)) return failed(error, "hypihub-submission-rejected");
         throw error;

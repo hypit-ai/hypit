@@ -1,0 +1,3 @@
+# Preserve exact LF bytes for content-addressed bundled CDN snapshots across Windows/macOS/Linux.
+models/*.json text eol=lf
+packages/application/catalog/*.json text eol=lf

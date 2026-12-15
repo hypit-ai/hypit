@@ -9,6 +9,8 @@ import type { ProjectBoundary, ProjectCanonicalFiles, ProjectExecutionClient, Pr
 
 export type ProjectHostContext = {
   readonly boundary: ProjectBoundary;
+  /** Host-assigned cache scope identifier (e.g. ApplicationProjectId) shared across proxies, render segments, previews, and cache eviction. */
+  readonly cacheScope?: string;
   readonly packages: ProjectPackageEnvironment;
   readonly components?: ProjectComponentService;
   readonly assets: ProjectAssetService;
@@ -59,6 +61,7 @@ export type ProjectHostProjection = {
 
 export class ProjectHost {
   #boundary: ProjectBoundary;
+  readonly cacheScope?: string;
   readonly #staticPackages: ProjectPackageEnvironment;
   readonly components?: ProjectComponentService;
   readonly assets: ProjectAssetService;
@@ -94,6 +97,7 @@ export class ProjectHost {
       root: options.boundary.root,
       manifest: structuredClone(options.boundary.manifest),
     };
+    if (options.cacheScope !== undefined) this.cacheScope = options.cacheScope;
     this.#staticPackages = options.packages;
     if (options.components !== undefined) this.components = options.components;
     this.assets = options.assets;

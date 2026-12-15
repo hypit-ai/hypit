@@ -1,14 +1,6 @@
-# @hypit/picture-elements
+# `@hypit/picture-elements`
 
-Bundled official baseline Picture components for stickers and parametric vector shapes:
+Bundled official baseline Picture components for brand stickers and parametric vector shapes.
 
-- **`@hypit/picture-elements#hypit-logo`** (`role: "sticker"`): Hypit Mark (`variant: "mark"`) and Full Lockup (`variant: "lockup"`) with customizable `color` and `accent`.
-- **`@hypit/picture-elements#shape`** (`role: "shape"`): parametric vector shapes (`kind`: `"rectangle" | "circle" | "triangle" | "star" | "capsule"`) with `fill: { color, opacity }` and `stroke: { color, width }`.
-
-```json
-{
-  "kind": "circle",
-  "fill": { "color": "#ffffff", "opacity": 0.5 },
-  "stroke": { "color": "#e4434d", "width": 4 }
-}
-```
+- **Offerings (`./hypit`)**: `hypit-logo` (`timeline: "stamp"`, `mark`/`lockup`) and `shape` (`timeline: "stamp"`, `rectangle`/`circle`/`triangle`/`star`/`capsule`/`path` with `p.path` Bezier morphing, `Trim Paths`, and `Repeater`).
+- **Exports**: `./hypit`.

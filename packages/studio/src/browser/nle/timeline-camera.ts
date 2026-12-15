@@ -1,10 +1,10 @@
 import {
-  defaultMaxZoom,
-  emptyTimelineMinZoom,
-  labelWidth,
-  timelineEndPadding,
-  timelineStartPadding,
-} from "./timelineGeometry.js";
+  DEFAULT_MAX_TIMELINE_ZOOM,
+  EMPTY_TIMELINE_MIN_ZOOM,
+  TIMELINE_END_PADDING,
+  TIMELINE_LABEL_WIDTH,
+  TIMELINE_START_PADDING,
+} from "@hypit/nle/timeline";
 
 export const TIMELINE_ZOOM_STEPS = 31;
 export const TIMELINE_WHEEL_DELTA_FOR_FULL_ZOOM = 691;
@@ -35,9 +35,9 @@ export type TimelineCameraSnapshot = {
 
 export function computeTimelineZoomLimits(width: number, lastClipEnd: number, fps: number): { readonly min: number; readonly max: number } {
   const min = lastClipEnd > 0
-    ? Math.max(1, width - timelineStartPadding - timelineEndPadding) * fps / (4 * lastClipEnd)
-    : emptyTimelineMinZoom;
-  return { min, max: Math.max(defaultMaxZoom, 4 * min) };
+    ? Math.max(1, width - TIMELINE_START_PADDING - TIMELINE_END_PADDING) * fps / (4 * lastClipEnd)
+    : EMPTY_TIMELINE_MIN_ZOOM;
+  return { min, max: Math.max(DEFAULT_MAX_TIMELINE_ZOOM, 4 * min) };
 }
 
 export function positionOfTimelineZoom(zoom: number, min: number, max: number): number {
@@ -52,11 +52,11 @@ export function timelineZoomAtPosition(position: number, min: number, max: numbe
 }
 
 export function naturalTimelineContentWidth(frames: number, pixelsPerFrame: number): number {
-  return Math.ceil(frames * pixelsPerFrame + timelineEndPadding);
+  return Math.ceil(frames * pixelsPerFrame + TIMELINE_END_PADDING);
 }
 
 export function timelineContentWidth(width: number, frames: number, pixelsPerFrame: number): number {
-  return Math.max(width - timelineStartPadding, naturalTimelineContentWidth(frames, pixelsPerFrame));
+  return Math.max(width - TIMELINE_START_PADDING, naturalTimelineContentWidth(frames, pixelsPerFrame));
 }
 
 /**
@@ -144,13 +144,13 @@ export class TimelineCamera {
     const contentFrames = this.#lastClipEnd + Math.ceil(this.#fps * 15);
     const pixels = this.#zoom / this.#fps;
     const naturalW = naturalTimelineContentWidth(contentFrames, pixels);
-    const contentW = Math.max(width - timelineStartPadding, naturalW);
-    const maxScrollLeft = Math.max(0, timelineStartPadding + contentW - width);
+    const contentW = Math.max(width - TIMELINE_START_PADDING, naturalW);
+    const maxScrollLeft = Math.max(0, TIMELINE_START_PADDING + contentW - width);
     const scrollLeft = Math.max(0, Math.min(maxScrollLeft, this.#scrollLeft));
     const contentH = Math.max(height, this.#contentHeight);
     const maxScrollTop = Math.max(0, contentH - height);
     const scrollTop = Math.max(0, Math.min(maxScrollTop, this.#scrollTop));
-    const endFrame = pixels > 0 ? Math.floor((contentW - timelineEndPadding) / pixels) : 0;
+    const endFrame = pixels > 0 ? Math.floor((contentW - TIMELINE_END_PADDING) / pixels) : 0;
     this.#snapshot = {
       zoom: this.#zoom,
       minZoom: min,
@@ -166,7 +166,7 @@ export class TimelineCamera {
       contentWidth: contentW,
       contentHeight: contentH,
       naturalContentWidth: naturalW,
-      scrollWidth: labelWidth + timelineStartPadding + contentW,
+      scrollWidth: TIMELINE_LABEL_WIDTH + TIMELINE_START_PADDING + contentW,
       endFrame,
     };
     return this.#snapshot;
@@ -206,7 +206,7 @@ export class TimelineCamera {
     if (clampedZoom !== this.#zoom) {
       this.#scrollLeft = Math.max(
         0,
-        this.#scrollLeft + Math.max(0, this.#scrollLeft - timelineStartPadding) * (clampedZoom / this.#zoom - 1),
+        this.#scrollLeft + Math.max(0, this.#scrollLeft - TIMELINE_START_PADDING) * (clampedZoom / this.#zoom - 1),
       );
       this.#zoom = clampedZoom;
     }
@@ -244,20 +244,20 @@ export class TimelineCamera {
     const contentFrames = this.#lastClipEnd + Math.ceil(this.#fps * 15);
     const rightmost = Math.max(
       0,
-      timelineStartPadding + timelineContentWidth(width, contentFrames, nextZoom / this.#fps) - width,
+      TIMELINE_START_PADDING + timelineContentWidth(width, contentFrames, nextZoom / this.#fps) - width,
     );
 
     let nextLeft = 0;
     if (anchor !== "start") {
       const playhead = "frame" in anchor
-        ? timelineStartPadding + anchor.frame * prevZoom / this.#fps - prevLeft
+        ? TIMELINE_START_PADDING + anchor.frame * prevZoom / this.#fps - prevLeft
         : undefined;
       const x = "clientX" in anchor
-        ? Math.max(0, Math.min(width, anchor.clientX - anchor.scrollerLeft - labelWidth))
+        ? Math.max(0, Math.min(width, anchor.clientX - anchor.scrollerLeft - TIMELINE_LABEL_WIDTH))
         : playhead !== undefined && playhead >= 0 && playhead <= width
           ? playhead
           : width / 2;
-      const anchorPosition = Math.max(0, prevLeft + x - timelineStartPadding);
+      const anchorPosition = Math.max(0, prevLeft + x - TIMELINE_START_PADDING);
       nextLeft = Math.max(0, Math.min(rightmost, prevLeft + anchorPosition * (nextZoom / prevZoom - 1)));
     }
 
@@ -302,7 +302,7 @@ export class TimelineCamera {
 
   fit(): boolean {
     return this.zoomAt(
-      (_, _min, _max, width) => (width - timelineStartPadding - 40) / (this.#lastClipEnd > 0 ? this.#lastClipEnd / this.#fps : 1),
+      (_, _min, _max, width) => (width - TIMELINE_START_PADDING - 40) / (this.#lastClipEnd > 0 ? this.#lastClipEnd / this.#fps : 1),
       "start",
     );
   }
@@ -391,7 +391,7 @@ export class TimelineCamera {
   #clampScrollLeft(): void {
     const contentFrames = this.#lastClipEnd + Math.ceil(this.#fps * 15);
     const contentW = timelineContentWidth(this.#viewportWidth, contentFrames, this.#zoom / this.#fps);
-    const maxScrollLeft = Math.max(0, timelineStartPadding + contentW - this.#viewportWidth);
+    const maxScrollLeft = Math.max(0, TIMELINE_START_PADDING + contentW - this.#viewportWidth);
     if (this.#scrollLeft > maxScrollLeft) this.#scrollLeft = maxScrollLeft;
     if (this.#scrollLeft < 0) this.#scrollLeft = 0;
   }
@@ -497,20 +497,11 @@ export function subscribeScrollContainer(element: HTMLElement, listener: () => v
 
 const minScrollbarThumbExtentPx = 28;
 export const scrollbarTrackPaddingPx = 2;
-export const horizontalScrollbarTrackPaddingPx = scrollbarTrackPaddingPx;
 
 export interface ScrollbarGeometry {
   readonly visible: boolean;
   readonly thumbSize: number;
   readonly thumbOffset: number;
-  readonly maxTrackTravel: number;
-  readonly maxScroll: number;
-}
-
-export interface HorizontalScrollbarGeometry {
-  readonly visible: boolean;
-  readonly thumbW: number;
-  readonly thumbX: number;
   readonly maxTrackTravel: number;
   readonly maxScroll: number;
 }
@@ -536,24 +527,4 @@ export function computeScrollbarGeometry(
   const maxTrackTravel = Math.max(1, usable - thumbSize);
   const thumbOffset = scrollbarTrackPaddingPx + Math.max(0, Math.min(1, scrollOffset / maxScroll)) * maxTrackTravel;
   return { visible: true, thumbSize, thumbOffset, maxTrackTravel, maxScroll };
-}
-
-/** Backwards-compatible horizontal adapter over `computeScrollbarGeometry`. */
-export function computeHorizontalScrollbarGeometry(
-  snap: Pick<TimelineCameraSnapshot, "viewportWidth" | "contentWidth" | "scrollLeft" | "maxScrollLeft">,
-  measuredTrackWidth: number,
-): HorizontalScrollbarGeometry {
-  const g = computeScrollbarGeometry(
-    snap.scrollLeft,
-    timelineStartPadding + snap.contentWidth,
-    snap.viewportWidth,
-    measuredTrackWidth,
-  );
-  return {
-    visible: g.visible,
-    thumbW: g.thumbSize,
-    thumbX: g.thumbOffset,
-    maxTrackTravel: g.maxTrackTravel,
-    maxScroll: g.maxScroll,
-  };
 }

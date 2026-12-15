@@ -1,3 +1,4 @@
+import type { CapabilityDescriptor, CapabilityProtocolId } from "@hypit/execution/model";
 import type {
   LocalePreference,
   ProjectBoundary,
@@ -13,6 +14,8 @@ export type ApplicationProductSessionHandle = string;
 
 export type ApplicationTheme = "light" | "dark" | "system";
 export type ApplicationLocale = LocalePreference;
+export type ApplicationPreviewQuality = "auto" | "full" | "half" | "quarter";
+export type ApplicationPreviewTransport = "realtime" | "render-locked";
 
 export type ApplicationAccountStatus = "signed-out" | "signed-in" | "needs-refresh" | "reconnect";
 
@@ -63,55 +66,50 @@ export type ApplicationAccountController = {
   close?(): void | Promise<void>;
 };
 
-export type ApplicationByokProvider = "hypihub" | "openai-compatible" | "fal" | "replicate" | "custom";
-
-export type ApplicationByokOverride = {
-  readonly id: string;
-  readonly label: string;
-  readonly provider: ApplicationByokProvider;
-  readonly baseUrl: string;
-  readonly enabled: boolean;
-  readonly models: readonly string[];
-  readonly hasApiKey: boolean;
-  readonly keyHint?: string;
-  readonly updatedAt: string;
-};
-
-export type ApplicationByokUpsertInput = {
-  readonly id?: string;
-  readonly label: string;
-  readonly provider: ApplicationByokProvider;
-  readonly baseUrl: string;
-  readonly enabled?: boolean;
-  readonly models?: readonly string[];
-  readonly apiKey?: string;
-  readonly clearApiKey?: boolean;
-};
-
-export type ApplicationByokStore = {
-  list(): readonly ApplicationByokOverride[];
-  upsert(input: ApplicationByokUpsertInput): Promise<ApplicationByokOverride>;
-  remove(id: string): Promise<void>;
-  readApiKey?(id: string): string | undefined;
-};
-
 export type ApplicationCapabilities = {
   readonly deployment: "local" | "remote";
   readonly localFilesystem: boolean;
 };
 
-export type ApplicationPreviewQuality = "auto" | "full" | "half" | "quarter";
-export type ApplicationPreviewTransport = "realtime" | "render-locked";
+export type AgentModelPreferences = Readonly<Partial<Record<CapabilityProtocolId, string>>>;
+export type AgentModelOption = Pick<CapabilityDescriptor, "id" | "title" | "protocol">;
+
+export type AgentModelCatalog = {
+  readonly models: readonly AgentModelOption[];
+  readonly officialDefaults: AgentModelPreferences;
+};
+
+export type EffectiveDefaultModel = {
+  readonly model?: string;
+  readonly source: "preference" | "official" | "none";
+  readonly saved?: string;
+  readonly official?: string;
+  readonly invalidPreference?: boolean;
+};
+
+export type ApplicationExecutionDefaults = {
+  readonly defaultModels: AgentModelPreferences;
+  readonly officialDefaults: AgentModelPreferences;
+  readonly effectiveDefaults: Readonly<Partial<Record<CapabilityProtocolId, EffectiveDefaultModel>>>;
+  readonly models?: readonly AgentModelOption[];
+};
 
 export type ApplicationSettings = {
   readonly defaultProjectsDir: string;
   readonly preferredPort: number;
   readonly theme: ApplicationTheme;
   readonly locale: ApplicationLocale;
-  readonly idlePrerender: boolean;
+  readonly prerender: boolean;
   readonly previewQuality: ApplicationPreviewQuality;
   readonly previewTransport: ApplicationPreviewTransport;
   readonly registryUrl?: string;
+  /** Explicit choices for Agent requests. An absent key means no saved preference. */
+  readonly defaultModels?: AgentModelPreferences;
+};
+
+/** Patch payload for updating ApplicationSettings; setting a protocol in `defaultModels` to `null` clears the override. */
+export type ApplicationSettingsPatch = Omit<Partial<ApplicationSettings>, "defaultModels"> & {
+  readonly defaultModels?: Readonly<Partial<Record<CapabilityProtocolId, string | null>>>;
 };
 
 /** One registry entry as stored; the display name stays in the boundary's manifest. */
@@ -217,9 +215,9 @@ export type ApplicationEvent = (
   | { readonly kind: "project.lease-opened" | "project.lease-closed"; readonly project: ApplicationProjectId; readonly lease: ApplicationProjectLeaseHandle }
   | { readonly kind: "product.opened" | "product.closed"; readonly project: ApplicationProjectId; readonly session: ApplicationProductSessionHandle }
   | { readonly kind: "projects.changed"; readonly project?: ApplicationProjectId }
+  | { readonly kind: "project.feedback.changed"; readonly project: ApplicationProjectId }
   | { readonly kind: "settings.changed" }
   | { readonly kind: "account.changed" }
-  | { readonly kind: "byok.changed" }
   | { readonly kind: "execution.changed" }
   | { readonly kind: "library.changed"; readonly scope: "catalog" | "components" | "assets" }
   | { readonly kind: "jobs.changed" }
@@ -244,7 +242,7 @@ export type ApplicationProjectProvider = {
 
 export type ApplicationStateStore = {
   settings(): ApplicationSettings;
-  updateSettings(patch: Partial<ApplicationSettings>): Promise<ApplicationSettings>;
+  updateSettings(patch: ApplicationSettingsPatch): Promise<ApplicationSettings>;
   listProjects(): readonly ListedApplicationProject[];
   projectById(id: ApplicationProjectId): ListedApplicationProject | undefined;
   projectByRoot(root: string): ListedApplicationProject | undefined;
@@ -304,9 +302,8 @@ export type ApplicationProductSessionLease<Session extends ApplicationProductSes
 
 export type ApplicationProjection = {
   readonly capabilities: ApplicationCapabilities;
-  readonly settings: ApplicationSettings;
+  readonly settings: Omit<ApplicationSettings, "defaultModels">;
   readonly account: ApplicationAccountProjection;
-  readonly byok: readonly ApplicationByokOverride[];
   readonly products: readonly {
     readonly product: string;
     readonly routeSegment: string;
@@ -337,15 +334,11 @@ export const globalLibraryCatalogFormat = "hypit.global-library" as const;
 export const globalLibraryCardCategories = [
   "asset",
   "audio",
-  "audio-effect",
-  "text",
-  "subtitle",
-  "sticker",
-  "shape",
   "component",
+  "text",
+  "sticker",
   "filter",
   "effect",
-  "style",
   "animation",
   "transition",
 ] as const;
@@ -380,18 +373,33 @@ export type GlobalLibraryTimeRange = {
   readonly end: GlobalLibraryExactTime;
 };
 
-export type GlobalLibraryPictureLayout = {
-  readonly x: number;
-  readonly y: number;
+export type GlobalLibraryPictureFrame = {
   readonly width: number;
   readonly height: number;
   readonly fit: "fill" | "contain" | "cover";
-  readonly rotationDegrees?: number;
+  readonly contentX?: number;
+  readonly contentY?: number;
+  readonly cropLeft?: number;
+  readonly cropTop?: number;
+  readonly cropRight?: number;
+  readonly cropBottom?: number;
+};
+
+export type GlobalLibraryPictureTransform = {
+  readonly x?: number;
+  readonly y?: number;
+  readonly z?: number;
+  readonly scaleX?: number;
+  readonly scaleY?: number;
+  readonly rotationX?: number;
+  readonly rotationY?: number;
+  readonly rotationZ?: number;
+  readonly perspective?: number;
+  readonly backfaceVisible?: boolean;
   readonly anchorX?: number;
   readonly anchorY?: number;
   readonly mirrored?: boolean;
-  readonly contentX?: number;
-  readonly contentY?: number;
+  readonly parent?: string;
 };
 
 export type GlobalLibraryProcessControlTime =
@@ -448,7 +456,8 @@ export type GlobalLibraryCardOverrides = {
   readonly name?: GlobalLibraryLocalizedText;
   readonly parameters?: Readonly<Record<string, unknown>>;
   readonly duration?: GlobalLibraryExactTime;
-  readonly layout?: GlobalLibraryPictureLayout;
+  readonly frame?: GlobalLibraryPictureFrame;
+  readonly transform?: GlobalLibraryPictureTransform;
   readonly controlTime?: GlobalLibraryProcessControlTime;
   readonly activeRange?: GlobalLibraryTimeRange;
   readonly assets?: Readonly<Record<string, string>>;
@@ -465,14 +474,14 @@ type GlobalLibraryCardBase = {
 };
 
 export type GlobalLibraryPackageCardEntry = GlobalLibraryCardBase & {
-  readonly kind: "component" | "process" | "adjust" | "transition";
+  readonly kind: "component" | "process" | "transition";
   readonly package: string;
   readonly offering: string;
   readonly medium?: "picture" | "audio";
+  /** Optional timeline visual archetype hint for `component` cards before package adoption. */
+  readonly timeline?: "card" | "text" | "stamp";
   /** Optional scope hint for `process` cards so resident cards highlight valid drop targets before adoption. */
-  readonly scopes?: readonly ("item" | "track" | "bus")[];
-  /** Optional item-attach hint for `adjust` cards so resident cards highlight clip targets before adoption. */
-  readonly onItem?: "picture" | "audio";
+  readonly scopes?: readonly ("item" | "adjust" | "track" | "bus")[];
   readonly overrides?: GlobalLibraryCardOverrides;
 };
 

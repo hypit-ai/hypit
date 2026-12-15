@@ -1,12 +1,13 @@
+import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execution/model";
+import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, rm, stat, unlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect as netConnect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, extname, join } from "node:path";
+import { dirname, extname, join, resolve, sep, win32 } from "node:path";
 import { pipeline } from "node:stream/promises";
-import type { MediaAssetReference } from "@hypit/media/asset";
 import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import {
   ApplicationHandoffError,
@@ -16,10 +17,11 @@ import {
   type AgentHandoffStatus,
   type ApplicationHost,
   type ApplicationProductSession,
-  type ApplicationProjectLease,
   type ApplicationProductSessionHandle,
+  type ApplicationProjectLease,
 } from "../index.js";
 import {
+  assertProjectRelativePath,
   defaultProjectWorkspaceMode,
   httpStatus,
   hypitError,
@@ -31,8 +33,19 @@ import {
 import type { NodeProjectHost } from "@hypit/project/node";
 import { openNodeFeedback } from "@hypit/project/comments/node";
 import { serveApplicationEventStream } from "./event-stream.js";
-import { importProjectAssetFile, inspectProjectAsset, inspectProjectComponents } from "./project-inspect.js";
-import { upgradeApplicationWebSocket } from "./ws.js";
+import {
+  importProjectAssetFile,
+  inspectProjectAsset,
+  inspectProjectComponents,
+  ProjectAssetNotFoundError,
+  ProjectMediaPreviewVersionMismatchError,
+  readProjectAssetMedia,
+  readProjectAssetPreview,
+  reinterpretProjectAsset,
+  removeProjectAsset,
+  renameProjectAsset,
+} from "./project-inspect.js";
+import { upgradeApplicationWebSocket, upgradeJsonWebSocket, type JsonWebSocketConnection } from "./ws.js";
 
 export const applicationProtocolVersion = 1;
 
@@ -86,14 +99,26 @@ export type NodeApplicationExecutionAdapter = {
   handle(request: IncomingMessage, response: ServerResponse, signal: AbortSignal): Promise<boolean>;
 };
 
+export type NodeApplicationRenderStageAdapter = {
+  bindOrigin(origin: string): void;
+  unbindOrigin(): void;
+  handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean>;
+};
+
+export type NodeApplicationRenderWorkerAdapter = {
+  handleConnection(connection: JsonWebSocketConnection, url: URL): void;
+};
+
 export type OpenNodeApplicationServerOptions = {
   readonly application: ApplicationHost;
   readonly closeApplication?: boolean;
   readonly products: readonly NodeApplicationProductAdapter[];
-  /** Optional check invoked before deleting a project media asset via `/api/projects/:id/assets/asset`. */
-  readonly assertMediaUnused?: (project: ProjectHost, asset: MediaAssetReference) => Promise<void>;
   /** Embedded local Execution HTTP router mounted under `/api/execution` and `/api/execution/*`. */
   readonly executionAdapter?: NodeApplicationExecutionAdapter;
+  /** Capability-scoped same-origin RenderStage router mounted under `/__render-stage/:stageId/*`. */
+  readonly renderStageAdapter?: NodeApplicationRenderStageAdapter;
+  /** Remote browser Render Worker WebSocket bridge mounted under `/api/render-worker`. */
+  readonly renderWorkerAdapter?: NodeApplicationRenderWorkerAdapter;
   readonly home?: NodeApplicationHomeAdapter;
   readonly hostname?: string;
   readonly port?: number;
@@ -107,6 +132,9 @@ export type OpenNodeApplicationServerOptions = {
   readonly release: string;
   /** Optional idle grace timeout in milliseconds before triggering graceful shutdown. */
   readonly idleTimeoutMs?: number;
+  /** Cross-document media reference check invoked before `POST /api/projects/:id/assets/remove`. */
+  readonly offeringDetails?: import("./project-inspect.js").OfferingDetails;
+  readonly assertMediaUnused?: (project: ProjectHost, asset: { readonly path: string }) => Promise<void>;
   /** Invoked when a graceful handover, stop request or idle timeout initiates shutdown. */
   readonly onShutdownRequested?: (reason: "handover" | "stop" | "idle") => void;
 };
@@ -242,12 +270,43 @@ function isLoopbackHost(hostHeader: string | undefined): boolean {
     || /^\[::1\](?::\d+)?$/u.test(lower);
 }
 
+function isValidHostHeader(hostHeader: string | undefined): boolean {
+  if (hostHeader === undefined) return false;
+  const trimmed = hostHeader.trim();
+  if (trimmed.length === 0 || trimmed.length > 255) return false;
+  if (/[\s/\\@#?]/u.test(trimmed)) return false;
+  try {
+    const parsed = new URL(`http://${trimmed}`);
+    return parsed.hostname.length > 0 && parsed.host.toLowerCase() === trimmed.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function readCookieValue(cookieHeader: string | undefined, name: string): string | undefined {
+  if (cookieHeader === undefined) return undefined;
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    if (part.slice(0, eq).trim() === name) {
+      return part.slice(eq + 1).trim();
+    }
+  }
+  return undefined;
+}
+
+const WS_BEARER_PROTOCOL_PREFIX = "hypit-bearer.";
+const WS_TICKET_TTL_MS = 30_000;
+const WS_TICKET_LIMIT = 256;
+
 export class NodeApplicationServer {
   readonly application: ApplicationHost;
   readonly instance: string;
   readonly token: string;
   readonly #hostname: string;
+  readonly #isLoopbackBind: boolean;
   readonly #requireAuth: boolean;
+  readonly #wsTickets = new Map<string, number>();
   readonly #release: string;
   readonly #port: number;
   readonly #allowPortFallback: boolean;
@@ -257,7 +316,10 @@ export class NodeApplicationServer {
   readonly #products = new Map<string, NodeApplicationProductAdapter>();
   readonly #home: NodeApplicationHomeAdapter | undefined;
   readonly #executionAdapter: NodeApplicationExecutionAdapter | undefined;
-  readonly #assertMediaUnused: ((project: ProjectHost, asset: MediaAssetReference) => Promise<void>) | undefined;
+  readonly #renderStageAdapter: NodeApplicationRenderStageAdapter | undefined;
+  readonly #renderWorkerAdapter: NodeApplicationRenderWorkerAdapter | undefined;
+  readonly #offeringDetails: OpenNodeApplicationServerOptions["offeringDetails"];
+  readonly #assertMediaUnused: ((project: ProjectHost, asset: { readonly path: string }) => Promise<void>) | undefined;
   readonly #server: Server;
   readonly #socketServer: Server | undefined;
   readonly #shutdown = new AbortController();
@@ -279,6 +341,7 @@ export class NodeApplicationServer {
     this.instance = `application_${randomUUID()}`;
     this.#hostname = options.hostname ?? "127.0.0.1";
     const isLoopbackBind = this.#hostname === "127.0.0.1" || this.#hostname === "localhost" || this.#hostname === "::1";
+    this.#isLoopbackBind = isLoopbackBind;
     this.#requireAuth = options.requireAuth === true || !isLoopbackBind;
     this.#release = options.release;
     this.#port = options.port ?? 0;
@@ -291,6 +354,9 @@ export class NodeApplicationServer {
     this.token = options.token ?? randomBytes(32).toString("base64url");
     this.#home = options.home;
     this.#executionAdapter = options.executionAdapter;
+    this.#renderStageAdapter = options.renderStageAdapter;
+    this.#renderWorkerAdapter = options.renderWorkerAdapter;
+    this.#offeringDetails = options.offeringDetails;
     this.#assertMediaUnused = options.assertMediaUnused;
     if (this.token.length < 32) throw new Error("Application server token is too short.");
     for (const product of options.products) {
@@ -325,22 +391,51 @@ export class NodeApplicationServer {
     this.#server = createServer(dispatch(false));
     this.#socketServer = this.#socketPath === undefined ? undefined : createServer(dispatch(true));
     const handleUpgrade = (trustedSocket: boolean) => (request: IncomingMessage, socket: import("node:stream").Duplex, head: Buffer) => {
-      if (!trustedSocket && !isLoopbackHost(request.headers.host)) {
+      if (!trustedSocket && !this.#isAllowedHost(request.headers.host)) {
         socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
       }
       const hostHeader = trustedSocket ? "127.0.0.1" : (request.headers.host ?? this.#hostname);
       const url = new URL(request.url ?? "/", `http://${hostHeader}`);
-      if (url.pathname !== "/api/application/ws") {
+      if (url.pathname !== "/api/application/ws" && url.pathname !== "/api/render-worker") {
         socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
       }
-      if (!this.#authorized(request, trustedSocket, true)) {
+      const selectedProtocol = this.#extractWsBearerProtocol(request);
+      if (!this.#authorized(request, trustedSocket, true, url, selectedProtocol)) {
         socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         return;
       }
       if (this.#draining) {
         socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        return;
+      }
+      if (url.pathname === "/api/render-worker") {
+        if (this.#renderWorkerAdapter === undefined) {
+          socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+          return;
+        }
+        this.#wsConnections += 1;
+        this.#clearIdleTimer();
+        const connection = upgradeJsonWebSocket({
+          request,
+          socket,
+          head,
+          maxMessageBytes: 32 * 1024 * 1024,
+          heartbeatIntervalMs: 15_000,
+          ...(selectedProtocol === undefined ? {} : { selectedProtocol }),
+          signal: this.#shutdown.signal,
+          onDisconnect: () => {
+            this.#wsConnections = Math.max(0, this.#wsConnections - 1);
+            this.#scheduleIdleCheck();
+          },
+        });
+        if (connection === undefined) {
+          this.#wsConnections = Math.max(0, this.#wsConnections - 1);
+          this.#scheduleIdleCheck();
+          return;
+        }
+        this.#renderWorkerAdapter.handleConnection(connection, url);
         return;
       }
       const sinceRaw = url.searchParams.get("since");
@@ -356,6 +451,7 @@ export class NodeApplicationServer {
         release: this.#release,
         protocolVersion: applicationProtocolVersion,
         ...(sinceParsed === undefined ? {} : { since: sinceParsed }),
+        ...(selectedProtocol === undefined ? {} : { selectedProtocol }),
         signal: this.#shutdown.signal,
         onDisconnect: () => {
           this.#wsConnections = Math.max(0, this.#wsConnections - 1);
@@ -400,11 +496,80 @@ export class NodeApplicationServer {
     }, this.#idleTimeoutMs);
   }
 
+  #isAllowedHost(hostHeader: string | undefined): boolean {
+    return this.#isLoopbackBind ? isLoopbackHost(hostHeader) : isValidHostHeader(hostHeader);
+  }
+
   #hasBearerAuth(request: IncomingMessage, trustedSocket = false): boolean {
     if (trustedSocket) return true;
     const auth = request.headers.authorization;
     if (auth === undefined || !auth.startsWith("Bearer ")) return false;
     return secretsEqual(auth.slice("Bearer ".length), this.token);
+  }
+
+  #extractWsBearerProtocol(request: IncomingMessage): string | undefined {
+    const header = request.headers["sec-websocket-protocol"];
+    if (typeof header !== "string") return undefined;
+    for (const raw of header.split(",")) {
+      const token = raw.trim();
+      if (!token.startsWith(WS_BEARER_PROTOCOL_PREFIX)) continue;
+      const secret = token.slice(WS_BEARER_PROTOCOL_PREFIX.length);
+      if (secret.length > 0 && secretsEqual(secret, this.token)) {
+        return token;
+      }
+    }
+    return undefined;
+  }
+
+  #matchesRequestOrigin(request: IncomingMessage): boolean {
+    const origin = request.headers.origin;
+    const host = request.headers.host?.trim().toLowerCase();
+    if (typeof origin !== "string" || host === undefined || host.length === 0) return false;
+    try {
+      const parsed = new URL(origin);
+      return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.host.toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }
+
+  #hasCookieAuth(request: IncomingMessage, isWebSocket = false): boolean {
+    const cookieToken = readCookieValue(request.headers.cookie, "hypit_auth");
+    if (cookieToken === undefined || !secretsEqual(cookieToken, this.token)) return false;
+    const method = request.method ?? "GET";
+    if (isWebSocket || (method !== "GET" && method !== "HEAD" && method !== "OPTIONS")) {
+      const secFetchSite = request.headers["sec-fetch-site"];
+      if (typeof secFetchSite === "string" && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+        return false;
+      }
+      return this.#matchesRequestOrigin(request);
+    }
+    return true;
+  }
+
+  #issueWsTicket(): { readonly ticket: string; readonly expiresAt: number } {
+    const now = Date.now();
+    for (const [key, exp] of this.#wsTickets) {
+      if (exp <= now) this.#wsTickets.delete(key);
+    }
+    while (this.#wsTickets.size >= WS_TICKET_LIMIT) {
+      const oldest = this.#wsTickets.keys().next().value;
+      if (oldest === undefined) break;
+      this.#wsTickets.delete(oldest);
+    }
+    const ticket = randomBytes(24).toString("base64url");
+    const expiresAt = now + WS_TICKET_TTL_MS;
+    this.#wsTickets.set(ticket, expiresAt);
+    return { ticket, expiresAt };
+  }
+
+  #consumeWsTicket(url: URL): boolean {
+    const candidate = url.searchParams.get("ticket")?.trim();
+    if (candidate === undefined || candidate.length === 0) return false;
+    const exp = this.#wsTickets.get(candidate);
+    if (exp === undefined) return false;
+    this.#wsTickets.delete(candidate);
+    return exp > Date.now();
   }
 
   /**
@@ -435,8 +600,17 @@ export class NodeApplicationServer {
     return true;
   }
 
-  #authorized(request: IncomingMessage, trustedSocket = false, isWebSocket = false): boolean {
+  #authorized(
+    request: IncomingMessage,
+    trustedSocket = false,
+    isWebSocket = false,
+    url?: URL,
+    selectedProtocol?: string,
+  ): boolean {
     if (this.#hasBearerAuth(request, trustedSocket)) return true;
+    if (this.#hasCookieAuth(request, isWebSocket)) return true;
+    if (isWebSocket && selectedProtocol !== undefined) return true;
+    if (isWebSocket && url !== undefined && this.#consumeWsTicket(url)) return true;
     return this.#isTrustedLoopbackBrowser(request, isWebSocket);
   }
 
@@ -496,6 +670,7 @@ export class NodeApplicationServer {
         return true;
       }
       this.#draining = true;
+      this.#renderStageAdapter?.unbindOrigin();
       this.#clearIdleTimer();
       sendJson(response, 202, {
         status: "draining",
@@ -526,26 +701,6 @@ export class NodeApplicationServer {
         return true;
       }
       sendJson(response, 200, hardware);
-      return true;
-    }
-    if (request.method === "POST" && url.pathname === "/api/application/foreground-lease") {
-      const body = record(await jsonBody(request), "Application foreground lease");
-      const leaseId = typeof body.leaseId === "string" ? body.leaseId.trim().slice(0, 128) : "";
-      if (leaseId.length === 0) {
-        fail(response, "invalid-request", "invalid-foreground-lease", "Foreground lease requires a non-empty leaseId.");
-        return true;
-      }
-      if (body.release === true) {
-        this.application.runtime?.releaseForegroundLease?.(leaseId);
-      } else {
-        const busy = body.busy === true;
-        const cooldownMs = typeof body.cooldownMs === "number" && Number.isFinite(body.cooldownMs)
-          ? Math.max(0, Math.min(30_000, Math.floor(body.cooldownMs)))
-          : undefined;
-        const options = body.releaseAuxiliary === true ? { releaseAuxiliary: true } : undefined;
-        this.application.runtime?.setForegroundBusy?.(leaseId, busy, cooldownMs, options);
-      }
-      sendJson(response, 200, { ok: true });
       return true;
     }
     if (request.method === "GET" && url.pathname === "/api/application/jobs") {
@@ -629,68 +784,19 @@ export class NodeApplicationServer {
       sendJson(response, 200, { account });
       return true;
     }
-    if (request.method === "GET" && url.pathname === "/api/application/byok") {
-      sendJson(response, 200, { rules: this.application.listByokOverrides() });
-      return true;
-    }
-    if (request.method === "POST" && url.pathname === "/api/application/byok") {
-      const raw = await jsonBody(request);
-      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-        fail(response, "invalid-request", "invalid-request", "Expected a JSON object for BYOK rule.");
+    if (request.method === "GET" && url.pathname === "/api/application/execution/defaults") {
+      const protocolFilter = url.searchParams.get("protocol")?.trim();
+      if (protocolFilter !== undefined && !isCapabilityProtocolId(protocolFilter)) {
+        fail(response, "invalid-request", "invalid-request", `Unknown execution protocol "${protocolFilter}".`);
         return true;
       }
-      const body = raw as Record<string, unknown>;
-      if (typeof body.label !== "string" || typeof body.provider !== "string" || typeof body.baseUrl !== "string") {
-        fail(response, "invalid-request", "invalid-request", "label, provider, and baseUrl are required.");
-        return true;
-      }
-      const rule = await this.application.upsertByokOverride({
-        ...(typeof body.id === "string" ? { id: body.id } : {}),
-        label: body.label,
-        provider: body.provider as "hypihub" | "openai-compatible" | "fal" | "replicate" | "custom",
-        baseUrl: body.baseUrl,
-        ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
-        ...(Array.isArray(body.models) ? { models: body.models.filter((item): item is string => typeof item === "string") } : {}),
-        ...(typeof body.apiKey === "string" ? { apiKey: body.apiKey } : {}),
-        ...(body.clearApiKey === true ? { clearApiKey: true } : {}),
+      const defaults = await this.application.executionDefaults({
+        ...(protocolFilter === undefined ? {} : { protocol: protocolFilter }),
+        includeModels: url.searchParams.get("models") === "1",
+        signal: AbortSignal.timeout(3_000),
       });
-      sendJson(response, 201, rule);
+      sendJson(response, 200, defaults);
       return true;
-    }
-    const byokMatch = /^\/api\/application\/byok\/([^/]+)$/u.exec(url.pathname);
-    if (byokMatch !== null) {
-      const id = pathPart(byokMatch[1]!, "BYOK rule id");
-      if (request.method === "DELETE") {
-        await this.application.removeByokOverride(id);
-        response.statusCode = 204;
-        response.end();
-        return true;
-      }
-      if (request.method === "PATCH") {
-        const existing = this.application.listByokOverrides().find((item) => item.id === id);
-        if (existing === undefined) {
-          fail(response, "not-found", "byok-not-found", `BYOK rule ${id} does not exist.`);
-          return true;
-        }
-        const raw = await jsonBody(request);
-        if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-          fail(response, "invalid-request", "invalid-request", "Expected a JSON object for BYOK rule patch.");
-          return true;
-        }
-        const body = raw as Record<string, unknown>;
-        const updated = await this.application.upsertByokOverride({
-          id,
-          label: typeof body.label === "string" ? body.label : existing.label,
-          provider: (typeof body.provider === "string" ? body.provider : existing.provider) as "hypihub" | "openai-compatible" | "fal" | "replicate" | "custom",
-          baseUrl: typeof body.baseUrl === "string" ? body.baseUrl : existing.baseUrl,
-          enabled: typeof body.enabled === "boolean" ? body.enabled : existing.enabled,
-          models: Array.isArray(body.models) ? body.models.filter((item): item is string => typeof item === "string") : existing.models,
-          ...(typeof body.apiKey === "string" ? { apiKey: body.apiKey } : {}),
-          ...(body.clearApiKey === true ? { clearApiKey: true } : {}),
-        });
-        sendJson(response, 200, updated);
-        return true;
-      }
     }
     if (request.method === "POST" && url.pathname === "/api/application/execution/refresh") {
       const execution = await this.application.refreshExecution(AbortSignal.timeout(3_000));
@@ -714,17 +820,41 @@ export class NodeApplicationServer {
       if (body.locale !== undefined && parsedLocale === undefined) {
         throw new Error(`Unsupported application locale: ${String(body.locale)}.`);
       }
+      if (body.prerender !== undefined && typeof body.prerender !== "boolean") {
+        throw new Error("Application prerender setting must be a boolean.");
+      }
+      if (body.previewQuality !== undefined
+        && body.previewQuality !== "auto"
+        && body.previewQuality !== "full"
+        && body.previewQuality !== "half"
+        && body.previewQuality !== "quarter") {
+        throw new Error(`Unsupported application previewQuality setting: ${String(body.previewQuality)}.`);
+      }
+      if (body.previewTransport !== undefined
+        && body.previewTransport !== "realtime"
+        && body.previewTransport !== "render-locked") {
+        throw new Error(`Unsupported application previewTransport setting: ${String(body.previewTransport)}.`);
+      }
+      const defaultModels: Partial<Record<CapabilityProtocolId, string | null>> = {};
+      if (body.defaultModels !== undefined) {
+        for (const [key, value] of Object.entries(record(body.defaultModels, "defaultModels"))) {
+          if (!isCapabilityProtocolId(key) || (value !== null && (typeof value !== "string" || !value.trim()))) {
+            fail(response, "invalid-request", "invalid-request", `Expected a known protocol and a model ID or null for defaultModels.${key}.`);
+            return true;
+          }
+          defaultModels[key] = value;
+        }
+      }
       const updated = await this.application.updateSettings({
         ...(typeof body.defaultProjectsDir === "string" ? { defaultProjectsDir: body.defaultProjectsDir } : {}),
         ...(typeof body.preferredPort === "number" ? { preferredPort: body.preferredPort } : {}),
         ...(body.theme === "light" || body.theme === "dark" || body.theme === "system" ? { theme: body.theme } : {}),
         ...(parsedLocale !== undefined ? { locale: parsedLocale } : {}),
-        ...(typeof body.idlePrerender === "boolean" ? { idlePrerender: body.idlePrerender } : {}),
-        ...(body.previewQuality === "auto" || body.previewQuality === "full" || body.previewQuality === "half" || body.previewQuality === "quarter"
-          ? { previewQuality: body.previewQuality } : {}),
-        ...(body.previewTransport === "realtime" || body.previewTransport === "render-locked"
-          ? { previewTransport: body.previewTransport } : {}),
+        ...(typeof body.prerender === "boolean" ? { prerender: body.prerender } : {}),
+        ...(body.previewQuality !== undefined ? { previewQuality: body.previewQuality } : {}),
+        ...(body.previewTransport !== undefined ? { previewTransport: body.previewTransport } : {}),
         ...(typeof body.registryUrl === "string" ? { registryUrl: body.registryUrl } : {}),
+        ...(body.defaultModels !== undefined ? { defaultModels } : {}),
       });
       sendJson(response, 200, updated);
       return true;
@@ -1052,6 +1182,63 @@ export class NodeApplicationServer {
       return true;
     }
 
+    if (namespace === "reveal" && rest === "" && request.method === "POST") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const projection = this.application.observe();
+      if (!projection.capabilities.localFilesystem) {
+        fail(response, "unavailable", "local-filesystem-unavailable", "Revealing project paths requires local filesystem access.");
+        return true;
+      }
+      const entry = projection.projects.find((item) => item.id === projectId);
+      if (entry === undefined || !entry.exists) {
+        fail(response, "not-found", "project-not-found", `Project ${projectId} was not found.`);
+        return true;
+      }
+      const rawBody = await jsonBody(request).catch(() => ({}));
+      const body = rawBody === undefined || rawBody === null ? {} : record(rawBody, "Project reveal request");
+      const rootAbs = resolve(entry.root);
+      let relPath = "";
+      let targetAbs = rootAbs;
+      if (body.path !== undefined && body.path !== null && body.path !== "") {
+        if (typeof body.path !== "string") {
+          fail(response, "invalid-request", "invalid-project-path", "Project reveal path must be a string.");
+          return true;
+        }
+        try {
+          relPath = body.path.trim();
+          assertProjectRelativePath(relPath);
+        } catch (error) {
+          fail(response, "invalid-request", "invalid-project-path", error instanceof Error ? error.message : String(error));
+          return true;
+        }
+        targetAbs = resolve(rootAbs, relPath);
+        if (targetAbs !== rootAbs && !targetAbs.startsWith(`${rootAbs}${sep}`)) {
+          fail(response, "invalid-request", "invalid-project-path", "Project reveal path must remain inside the Project Boundary.");
+          return true;
+        }
+      }
+      const targetInfo = await stat(targetAbs).catch(() => undefined);
+      let revealTarget = targetAbs;
+      let revealAsFile = targetInfo?.isFile() === true;
+      if (targetInfo === undefined) {
+        const parentAbs = dirname(targetAbs);
+        const insideRoot = parentAbs === rootAbs || parentAbs.startsWith(`${rootAbs}${sep}`);
+        const parentInfo = insideRoot ? await stat(parentAbs).catch(() => undefined) : undefined;
+        if (parentInfo?.isDirectory() !== true) {
+          fail(response, "not-found", "project-path-not-found", `Project path ${relPath || "."} does not exist.`);
+          return true;
+        }
+        revealTarget = parentAbs;
+        revealAsFile = false;
+      }
+      await revealPathInFileManager(revealTarget, revealAsFile);
+      sendJson(response, 200, { ok: true, id: projectId, path: relPath });
+      return true;
+    }
+
     if (namespace === "manifest" && rest === "" && request.method === "PATCH") {
       if (!this.#authorized(request, trustedSocket)) {
         fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
@@ -1096,6 +1283,151 @@ export class NodeApplicationServer {
       return true;
     }
 
+    if (namespace === "assets" && rest === "/preview" && request.method === "GET") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const disconnected = new AbortController();
+      response.once("close", () => disconnected.abort());
+      const signal = AbortSignal.any([this.#shutdown.signal, disconnected.signal]);
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const result = await readProjectAssetPreview(lease.host, url.searchParams, signal);
+        if (signal.aborted || response.destroyed) return true;
+        response.writeHead(200, {
+          "content-type": "application/octet-stream",
+          "content-length": result.payload.byteLength,
+          "cache-control": result.immutable ? "public, max-age=31536000, immutable" : "no-store",
+          "x-content-type-options": "nosniff",
+        });
+        response.end(result.payload);
+      } catch (error) {
+        if (signal.aborted || response.destroyed) return true;
+        if (error instanceof ProjectMediaPreviewVersionMismatchError) {
+          fail(response, "conflict", "preview-version-mismatch", error.message);
+        } else {
+          fail(response, "invalid-request", "invalid-asset-preview", error instanceof Error ? error.message : String(error));
+        }
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "assets" && rest === "/media" && (request.method === "GET" || request.method === "HEAD")) {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const disconnected = new AbortController();
+      response.once("close", () => disconnected.abort());
+      const signal = AbortSignal.any([this.#shutdown.signal, disconnected.signal]);
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const result = await readProjectAssetMedia(lease.host, url.searchParams, signal);
+        if (signal.aborted || response.destroyed) return true;
+        if (!/^(image|audio|video)\/[a-z0-9.+-]+$/iu.test(result.mediaType)) {
+          fail(response, "invalid-request", "invalid-asset-media", "Asset is not playable media.");
+          return true;
+        }
+        const cacheControl = result.immutable ? "public, max-age=31536000, immutable" : "no-store";
+        const etagHeader = `"${result.etag}"`;
+        const metadataHeaders: Record<string, string> = result.kind === "buffered"
+          ? {
+              ...(result.width === undefined ? {} : { "x-hypit-media-width": String(result.width) }),
+              ...(result.height === undefined ? {} : { "x-hypit-media-height": String(result.height) }),
+              ...(result.durationSeconds === undefined ? {} : { "x-hypit-media-duration": String(result.durationSeconds) }),
+            }
+          : {};
+        const ifNoneMatch = request.headers["if-none-match"];
+        const matchedEtag = ifNoneMatch !== undefined && ifNoneMatch.split(",").some(token => {
+          const trimmed = token.trim();
+          return trimmed === "*" || trimmed === etagHeader || trimmed === `W/${etagHeader}`;
+        });
+        if (request.headers.range === undefined && matchedEtag) {
+          response.writeHead(304, { "cache-control": cacheControl, etag: etagHeader, ...metadataHeaders });
+          response.end();
+          return true;
+        }
+        const parseByteRange = (raw: string, totalSize: number): { readonly start: number; readonly end: number } | undefined => {
+          const parsed = /^bytes=(\d*)-(\d*)$/u.exec(raw);
+          if (parsed === null || totalSize <= 0) return undefined;
+          const first = parsed[1]!;
+          const last = parsed[2]!;
+          if (first === "") {
+            const suffix = Number(last);
+            return Number.isSafeInteger(suffix) && suffix > 0 ? { start: Math.max(0, totalSize - suffix), end: totalSize - 1 } : undefined;
+          }
+          const start = Number(first);
+          const end = last === "" ? totalSize - 1 : Math.min(Number(last), totalSize - 1);
+          return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start <= end ? { start, end } : undefined;
+        };
+        if (result.kind === "buffered") {
+          const size = result.bytes.byteLength;
+          const requested = request.headers.range;
+          const selected = requested === undefined ? undefined : parseByteRange(requested, size);
+          if (requested !== undefined && selected === undefined) {
+            response.writeHead(416, { "content-range": `bytes */${size}`, "cache-control": "no-store" });
+            response.end();
+            return true;
+          }
+          const payload = selected === undefined ? result.bytes : result.bytes.subarray(selected.start, selected.end + 1);
+          response.writeHead(selected === undefined ? 200 : 206, {
+            "content-type": result.mediaType,
+            "cache-control": cacheControl,
+            etag: etagHeader,
+            "accept-ranges": "bytes",
+            "content-length": payload.byteLength,
+            "content-security-policy": "default-src 'none'; sandbox",
+            "x-content-type-options": "nosniff",
+            ...metadataHeaders,
+            ...(selected === undefined ? {} : { "content-range": `bytes ${selected.start}-${selected.end}/${size}` }),
+          });
+          if (request.method === "HEAD") response.end();
+          else response.end(payload);
+          return true;
+        }
+        const size = result.size ?? (await stat(result.address)).size;
+        const requested = request.headers.range;
+        const selected = requested === undefined ? undefined : parseByteRange(requested, size);
+        if (requested !== undefined && selected === undefined) {
+          response.writeHead(416, { "content-range": `bytes */${size}`, "cache-control": "no-store" });
+          response.end();
+          return true;
+        }
+        response.writeHead(selected === undefined ? 200 : 206, {
+          "content-type": result.mediaType,
+          "cache-control": cacheControl,
+          etag: etagHeader,
+          "accept-ranges": "bytes",
+          "content-length": selected === undefined ? size : selected.end - selected.start + 1,
+          "content-security-policy": "default-src 'none'; sandbox",
+          "x-content-type-options": "nosniff",
+          ...(selected === undefined ? {} : { "content-range": `bytes ${selected.start}-${selected.end}/${size}` }),
+        });
+        if (request.method === "HEAD") {
+          response.end();
+        } else {
+          const stream = createReadStream(result.address, selected === undefined ? undefined : { start: selected.start, end: selected.end });
+          response.once("close", () => stream.destroy());
+          await pipeline(stream, response);
+        }
+      } catch (error) {
+        if (signal.aborted || response.destroyed) return true;
+        if (error instanceof ProjectMediaPreviewVersionMismatchError) {
+          fail(response, "conflict", "asset-version-mismatch", error.message);
+        } else if (error instanceof ProjectAssetNotFoundError) {
+          fail(response, "not-found", "missing-media", error.message);
+        } else {
+          fail(response, "invalid-request", "invalid-asset-media", error instanceof Error ? error.message : String(error));
+        }
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
     if (namespace === "assets" && rest === "/inspect" && request.method === "GET") {
       if (!this.#authorized(request, trustedSocket)) {
         fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
@@ -1114,6 +1446,25 @@ export class NodeApplicationServer {
           root: lease.host.boundary.root,
           ...inspected,
         });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "assets" && rest === "/reinterpret" && request.method === "POST") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const body = record(await jsonBody(request), "Asset reinterpret request");
+      if (typeof body.path !== "string" || body.path.trim().length === 0) {
+        throw new Error("Asset reinterpret requires path.");
+      }
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const updated = await reinterpretProjectAsset(lease.host, body.path.trim(), body.patch);
+        sendJson(response, 200, { id: projectId, root: lease.host.boundary.root, ...updated });
       } finally {
         await lease.close().catch(() => undefined);
       }
@@ -1147,39 +1498,35 @@ export class NodeApplicationServer {
         }
         return true;
       }
-      const sourceName = (url.searchParams.get("name") ?? "").trim();
+      const sourceName = url.searchParams.get("name")?.trim() ?? "";
       if (sourceName.length === 0) {
-        fail(response, "invalid-request", "missing-filename", "Media import requires a filename.");
+        fail(response, "invalid-request", "missing-filename", "Asset import requires a filename.");
         return true;
       }
-      const rawFolder = url.searchParams.get("folder");
-      const folder = rawFolder !== null && rawFolder.trim().length > 0 ? rawFolder.trim() : undefined;
-      const disconnected = new AbortController();
-      response.once("close", () => disconnected.abort());
-      const signal = AbortSignal.any([this.#shutdown.signal, disconnected.signal]);
-      const uploadDir = await mkdtemp(join(tmpdir(), "hypit-project-asset-upload-"));
-      const tempFile = join(uploadDir, "upload");
+      const folder = url.searchParams.get("folder") || undefined;
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      response.once("close", abort);
+      const directory = await mkdtemp(join(tmpdir(), "hypit-asset-upload-"));
+      const sourcePath = join(directory, "upload");
+      const lease = await this.application.openProject({ id: projectId });
       try {
-        await pipeline(request, createWriteStream(tempFile, { flags: "wx" }), { signal });
-        const info = await stat(tempFile);
-        if (info.size === 0) {
-          fail(response, "invalid-request", "empty-media", `The uploaded media file ${sourceName} is empty.`);
+        await pipeline(request, createWriteStream(sourcePath, { flags: "wx" }), { signal: controller.signal });
+        if ((await stat(sourcePath)).size === 0) {
+          fail(response, "invalid-request", "empty-media", `Uploaded file ${sourceName} is empty.`);
           return true;
         }
-        const lease = await this.application.openProject({ id: projectId });
-        try {
-          const nodeHost = lease.host as unknown as NodeProjectHost;
-          const imported = await importProjectAssetFile(nodeHost, {
-            sourcePath: tempFile,
-            sourceName,
-            ...(folder === undefined ? {} : { folder }),
-          }, { signal });
-          sendJson(response, 201, { id: projectId, root: lease.host.boundary.root, ...imported });
-        } finally {
-          await lease.close().catch(() => undefined);
-        }
+        const nodeHost = lease.host as unknown as NodeProjectHost;
+        const imported = await importProjectAssetFile(
+          nodeHost,
+          { sourcePath, sourceName, ...(folder === undefined ? {} : { folder }) },
+          { signal: controller.signal },
+        );
+        sendJson(response, 201, { id: projectId, root: lease.host.boundary.root, ...imported });
       } finally {
-        await rm(uploadDir, { recursive: true, force: true }).catch(() => undefined);
+        response.off("close", abort);
+        await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+        await lease.close().catch(() => undefined);
       }
       return true;
     }
@@ -1221,6 +1568,51 @@ export class NodeApplicationServer {
       return true;
     }
 
+    if (namespace === "assets" && rest === "/rename" && request.method === "POST") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const body = record(await jsonBody(request), "Asset rename request");
+      if (typeof body.path !== "string" || body.path.trim().length === 0) {
+        throw new Error("Asset rename requires path.");
+      }
+      if (typeof body.displayName !== "string" || body.displayName.trim().length === 0) {
+        throw new Error("Asset rename requires displayName.");
+      }
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const updated = await renameProjectAsset(lease.host, body.path.trim(), body.displayName.trim());
+        sendJson(response, 200, { id: projectId, root: lease.host.boundary.root, ...updated });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "assets" && rest === "/remove" && request.method === "POST") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      if (this.#assertMediaUnused === undefined) {
+        fail(response, "unavailable", "reference-check-unavailable", "Cross-document asset reference check is unavailable on this Host.");
+        return true;
+      }
+      const body = record(await jsonBody(request), "Asset remove request");
+      if (typeof body.path !== "string" || body.path.trim().length === 0) {
+        throw new Error("Asset remove requires path.");
+      }
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const removed = await removeProjectAsset(lease.host, body.path.trim(), this.#assertMediaUnused);
+        sendJson(response, 200, { id: projectId, root: lease.host.boundary.root, ...removed });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
     if (namespace === "components" && rest === "" && request.method === "GET") {
       if (!this.#authorized(request, trustedSocket)) {
         fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
@@ -1230,15 +1622,16 @@ export class NodeApplicationServer {
       try {
         const nodeHost = lease.host as unknown as NodeProjectHost;
         const refresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
-        const role = url.searchParams.get("role")?.trim() || undefined;
+        const kind = url.searchParams.get("kind")?.trim() || undefined;
         const rawScope = url.searchParams.get("scope")?.trim();
         const scope = rawScope === "local" || rawScope === "official" ? rawScope : "all";
         const query = url.searchParams.get("symbol")?.trim() || undefined;
         const locale = url.searchParams.get("locale")?.trim() || undefined;
         const inspected = await inspectProjectComponents(nodeHost, {
+          ...(this.#offeringDetails === undefined ? {} : { offeringDetails: this.#offeringDetails }),
           refresh,
           scope,
-          ...(role === undefined ? {} : { role }),
+          ...(kind === undefined ? {} : { kind }),
           ...(query === undefined ? {} : { query }),
           ...(locale === undefined ? {} : { locale }),
         });
@@ -1255,6 +1648,7 @@ export class NodeApplicationServer {
         return true;
       }
       const lease = await this.application.openProject({ id: projectId });
+      const includeRoot = this.application.observe().capabilities.localFilesystem;
       try {
         const feedback = await openNodeFeedback(lease.host);
         try {
@@ -1269,13 +1663,23 @@ export class NodeApplicationServer {
             if (comp !== undefined) comments = comments.filter(c => c.composition === comp);
             if (status === "open") comments = comments.filter(c => !c.resolved);
             else if (status === "resolved") comments = comments.filter(c => c.resolved);
-            sendJson(response, 200, { id: projectId, root: lease.host.boundary.root, comments });
+            sendJson(response, 200, {
+              id: projectId,
+              ...(includeRoot ? { root: lease.host.boundary.root } : {}),
+              comments,
+            });
           } else {
             const body = record(await jsonBody(request), "Project comments edit request");
             const document = typeof body.document === "string" && body.document.trim().length > 0 ? body.document.trim() : "timeline.svml";
             const composition = typeof body.composition === "string" && body.composition.trim().length > 0 ? body.composition.trim() : "main";
             const comments = await feedback.service.edit({ document, composition }, body.edit);
-            sendJson(response, 200, { id: projectId, root: lease.host.boundary.root, document, composition, comments });
+            sendJson(response, 200, {
+              id: projectId,
+              ...(includeRoot ? { root: lease.host.boundary.root } : {}),
+              document,
+              composition,
+              comments,
+            });
           }
         } finally {
           feedback.close();
@@ -1505,8 +1909,10 @@ export class NodeApplicationServer {
   }
 
   async #handle(request: IncomingMessage, response: ServerResponse, trustedSocket: boolean): Promise<void> {
-    if (!trustedSocket && !isLoopbackHost(request.headers.host)) {
-      fail(response, "invalid-request", "host-not-allowed", "Non-loopback Host header is rejected.");
+    if (!trustedSocket && !this.#isAllowedHost(request.headers.host)) {
+      fail(response, "invalid-request", "host-not-allowed", this.#isLoopbackBind
+        ? "Non-loopback Host header is rejected."
+        : "Invalid Host header is rejected.");
       return;
     }
     const hostHeader = trustedSocket ? "127.0.0.1" : (request.headers.host ?? this.#hostname);
@@ -1524,6 +1930,16 @@ export class NodeApplicationServer {
       fail(response, "unavailable", "host-draining", "Hypit Host is shutting down for handover.");
       return;
     }
+    if (request.method === "POST" && url.pathname === "/api/auth/ws-ticket") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return;
+      }
+      sendJson(response, 200, this.#issueWsTicket());
+      return;
+    }
+    if (url.pathname.startsWith("/__render-stage/") && this.#renderStageAdapter !== undefined
+      && await this.#renderStageAdapter.handle(request, response, url)) return;
     if (!trustedSocket && request.method === "GET" && url.hostname === "localhost"
       && !url.pathname.startsWith("/api/") && this.#address !== undefined && this.#hostname === "127.0.0.1") {
       sendRedirect(response, `${this.#address.origin}${url.pathname}${url.search}`);
@@ -1622,6 +2038,7 @@ export class NodeApplicationServer {
                   home: `${origin}/new-tab`,
                 }),
               };
+              this.#renderStageAdapter?.bindOrigin(origin);
               this.#scheduleIdleCheck();
               resolveListen(this.#address);
             };
@@ -1653,6 +2070,7 @@ export class NodeApplicationServer {
   close(): Promise<void> {
     this.#closePromise ??= (async () => {
       this.#draining = true;
+      this.#renderStageAdapter?.unbindOrigin();
       this.#clearIdleTimer();
       this.#unsubscribeIdle?.();
       this.#shutdown.abort();
@@ -1689,4 +2107,44 @@ export class NodeApplicationServer {
 
 export function openNodeApplicationServer(options: OpenNodeApplicationServerOptions): NodeApplicationServer {
   return new NodeApplicationServer(options);
+}
+
+async function revealPathInFileManager(targetPath: string, revealAsFile: boolean): Promise<void> {
+  const folderPath = revealAsFile ? dirname(targetPath) : targetPath;
+  const spec = process.platform === "darwin"
+    ? {
+        command: "open",
+        args: revealAsFile ? ["-R", targetPath] : [folderPath],
+        windowsVerbatimArguments: false,
+      }
+    : process.platform === "win32"
+      ? (revealAsFile
+          ? {
+              command: "explorer.exe",
+              args: [`/select,"${win32.resolve(targetPath)}"`],
+              windowsVerbatimArguments: true,
+            }
+          : {
+              command: "explorer.exe",
+              args: [win32.resolve(folderPath)],
+              windowsVerbatimArguments: false,
+            })
+      : {
+          command: "xdg-open",
+          args: [folderPath],
+          windowsVerbatimArguments: false,
+        };
+  await new Promise<void>((resolveSpawn, rejectSpawn) => {
+    const child = spawn(spec.command, spec.args, {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: false,
+      ...(spec.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    });
+    child.once("error", error => rejectSpawn(error));
+    child.once("spawn", () => {
+      child.unref();
+      resolveSpawn();
+    });
+  });
 }

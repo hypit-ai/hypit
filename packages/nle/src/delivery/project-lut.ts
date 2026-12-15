@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
-import { htmlLut3dMaximumSize, type HtmlLut3d } from "@hypit/picture-program";
+import { pictureLut3dMaximumSize, type PictureLut3d } from "@hypit/picture-program";
 import type { ProjectAssetCatalog } from "@hypit/media/asset/service";
 import { ProjectFileReads, type ProjectFiles } from "@hypit/project";
 import type { NleCompilationCache } from "./compilation-cache.js";
 
 type Rgb = readonly [number, number, number];
 
-function readCube(text: string): HtmlLut3d {
+function readCube(text: string): PictureLut3d {
   let size: number | undefined;
   let minimum: Rgb = [0, 0, 0];
   let maximum: Rgb = [1, 1, 1];
@@ -26,8 +26,8 @@ function readCube(text: string): HtmlLut3d {
       const values = parseNumbers(rest);
       if (first === "LUT_3D_SIZE") {
         const side = values[0]!;
-        if (values.length !== 1 || !Number.isInteger(side) || side < 2 || side > htmlLut3dMaximumSize) {
-          fail(`requires LUT_3D_SIZE between 2 and ${htmlLut3dMaximumSize}.`);
+        if (values.length !== 1 || !Number.isInteger(side) || side < 2 || side > pictureLut3dMaximumSize) {
+          fail(`requires LUT_3D_SIZE between 2 and ${pictureLut3dMaximumSize}.`);
         }
         size = side;
       } else if (first === "LUT_3D_INPUT_RANGE") {
@@ -62,7 +62,7 @@ function parseNumbers(values: readonly string[]): number[] {
   return numbers.every(Number.isFinite) ? numbers : [];
 }
 
-export type ResolveNleLut = (path: string, ownerPackage?: string) => HtmlLut3d;
+export type ResolveNleLut = (path: string, ownerPackage?: string) => PictureLut3d;
 
 /** Close a project-owned or component-bundled .cube LUT to a 3D table once per prepared NLE compilation. */
 export function createProjectLutResolver(
@@ -75,7 +75,7 @@ export function createProjectLutResolver(
     readonly size?: number;
   },
 ): ResolveNleLut {
-  const tables = new Map<string, HtmlLut3d>();
+  const tables = new Map<string, PictureLut3d>();
   const fileReads = cache !== undefined && files instanceof ProjectFileReads ? files : undefined;
   const indexedLuts = new Set(
     (assets?.entries ?? [])

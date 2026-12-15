@@ -24,7 +24,7 @@ export type AudioAutomationTrack = {
 };
 
 export type AudioFilterProgram = {
-  /** One filter graph fragment using `{{input:name}}`, `{{control:name}}` and `{{output}}`. */
+  /** One filter graph fragment using `{{input:name}}`, `{{control:name}}`, `{{sendcmd:name}}`, `{{local:name}}`, `{{sampleRate}}`, `{{instance}}` and `{{output}}`. */
   readonly filter: string;
   readonly controls: Readonly<Record<string, TemporalMap>>;
 };

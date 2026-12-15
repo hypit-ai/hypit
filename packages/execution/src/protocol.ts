@@ -65,13 +65,13 @@ const choice = { kind: "choice" } as const;
 const flag = { kind: "boolean" } as const;
 const number = { kind: "number" } as const;
 
-export const capabilityProtocols: Readonly<Record<string, CapabilityProtocol>> = Object.freeze({
+const protocols = {
   "video-generation.v1": {
     id: "video-generation.v1",
     fields: {
-      mode: { kind: "choice", choices: ["text", "frames", "references"] },
-      prompt: text, duration: number, resolution: choice, aspectRatio: choice,
-      generateAudio: flag, webSearch: flag, seed: number,
+      mode: { kind: "choice", choices: ["text", "frames", "references", "edit", "extend"] },
+      prompt: text, duration: number, resolution: choice, aspectRatio: choice, outputFormat: choice,
+      generateAudio: flag, watermark: flag, webSearch: flag, seed: number,
       firstFrame: { kind: "resource", media: "image" },
       lastFrame: { kind: "resource", media: "image" },
       referenceImages: { kind: "resources", media: "image" },
@@ -93,22 +93,60 @@ export const capabilityProtocols: Readonly<Record<string, CapabilityProtocol>> =
     required: ["mode", "prompt"],
     outputs: generatedMedia("image"),
   },
-  "speech-synthesis.v1": {
-    id: "speech-synthesis.v1",
-    fields: { text, voice: text, format: choice },
-    required: ["text"],
+  "speech-generation.v1": {
+    id: "speech-generation.v1",
+    fields: {
+      mode: { kind: "choice", choices: ["voice", "design", "clone"] },
+      text,
+      voice: text,
+      description: text,
+      referenceImage: { kind: "resource", media: "image" },
+      references: { kind: "resources", media: "audio" },
+      title: text,
+      language: text,
+      autoGenerateText: flag,
+      format: choice,
+      sampleRate: number,
+      bitrate: number,
+      speed: number,
+      volume: number,
+      enhanceAudio: flag,
+      n: number,
+      guidanceScale: number,
+      seed: number,
+    },
+    required: ["mode"],
     outputs: generatedMedia("audio"),
   },
-  "voice-design.v1": {
-    id: "voice-design.v1",
-    fields: { description: text, text, language: text, autoGenerateText: flag, format: choice },
-    required: ["description"],
+  "music-generation.v1": {
+    id: "music-generation.v1",
+    fields: {
+      mode: { kind: "choice", choices: ["text", "cover"] },
+      prompt: text,
+      lyrics: text,
+      instrumental: flag,
+      referenceAudios: { kind: "resources", media: "audio" },
+      duration: number,
+      n: number,
+      title: text,
+      language: text,
+      format: choice,
+      seed: number,
+    },
+    required: ["mode"],
     outputs: generatedMedia("audio"),
   },
-  "voice-clone.v1": {
-    id: "voice-clone.v1",
-    fields: { references: { kind: "resources", media: "audio" }, text, title: text, format: choice },
-    required: ["references", "text"],
+  "sound-effect.v1": {
+    id: "sound-effect.v1",
+    fields: {
+      prompt: text,
+      duration: number,
+      loop: flag,
+      promptInfluence: number,
+      format: choice,
+      seed: number,
+    },
+    required: ["prompt"],
     outputs: generatedMedia("audio"),
   },
   "video-matting.v1": {
@@ -119,11 +157,26 @@ export const capabilityProtocols: Readonly<Record<string, CapabilityProtocol>> =
   },
   "transcription.v1": {
     id: "transcription.v1",
-    fields: { audio: { kind: "resource", media: "audio" }, language: text, prompt: text },
+    fields: {
+      audio: { kind: "resource", media: "audio" },
+      language: text,
+      prompt: text,
+      temperature: number,
+      diarization: flag,
+      minSpeakers: number,
+      maxSpeakers: number,
+    },
     required: ["audio"],
     outputs: transcriptOutput,
   },
-});
+} satisfies Record<string, CapabilityProtocol>;
+
+export type CapabilityProtocolId = keyof typeof protocols;
+export const capabilityProtocols: Readonly<Record<string, CapabilityProtocol>> = Object.freeze(protocols);
+
+export function isCapabilityProtocolId(value: string): value is CapabilityProtocolId {
+  return Object.hasOwn(capabilityProtocols, value);
+}
 
 /** The single media kind a protocol generates, when it generates media. */
 export function protocolMedia(protocol: CapabilityProtocol): MediaKind | undefined {
@@ -132,12 +185,14 @@ export function protocolMedia(protocol: CapabilityProtocol): MediaKind | undefin
 }
 
 export type VideoGenerationRequest = {
-  readonly mode: "text" | "frames" | "references";
+  readonly mode: "text" | "frames" | "references" | "edit" | "extend";
   readonly prompt: string;
   readonly duration?: number;
   readonly resolution?: string;
   readonly aspectRatio?: string;
+  readonly outputFormat?: string;
   readonly generateAudio?: boolean;
+  readonly watermark?: boolean;
   readonly webSearch?: boolean;
   readonly seed?: number;
   readonly firstFrame?: ModelReference;
@@ -162,19 +217,56 @@ export type ImageGenerationRequest = {
   readonly mask?: ModelReference;
 };
 
-export type SpeechSynthesisRequest = { readonly text: string; readonly voice?: string; readonly format?: string };
-export type VoiceDesignRequest = {
-  readonly description: string;
+export type SpeechGenerationRequest = {
+  readonly mode: "voice" | "design" | "clone";
   readonly text?: string;
+  readonly voice?: string;
+  readonly description?: string;
+  readonly referenceImage?: ModelReference;
+  readonly references?: readonly ModelReference[];
+  readonly title?: string;
   readonly language?: string;
   readonly autoGenerateText?: boolean;
   readonly format?: string;
+  readonly sampleRate?: number;
+  readonly bitrate?: number;
+  readonly speed?: number;
+  readonly volume?: number;
+  readonly enhanceAudio?: boolean;
+  readonly n?: number;
+  readonly guidanceScale?: number;
+  readonly seed?: number;
 };
-export type VoiceCloneRequest = {
-  readonly references: readonly ModelReference[];
-  readonly text: string;
+
+export type MusicGenerationRequest = {
+  readonly mode: "text" | "cover";
+  readonly prompt?: string;
+  readonly lyrics?: string;
+  readonly instrumental?: boolean;
+  readonly referenceAudios?: readonly ModelReference[];
+  readonly duration?: number;
+  readonly n?: number;
   readonly title?: string;
+  readonly language?: string;
   readonly format?: string;
+  readonly seed?: number;
+};
+
+export type SoundEffectRequest = {
+  readonly prompt: string;
+  readonly duration?: number;
+  readonly loop?: boolean;
+  readonly promptInfluence?: number;
+  readonly format?: string;
+  readonly seed?: number;
 };
 export type VideoMattingRequest = { readonly source: ModelReference; readonly format?: string; readonly backgroundColor?: string };
-export type TranscriptionRequest = { readonly audio: ModelReference; readonly language?: string; readonly prompt?: string };
+export type TranscriptionRequest = {
+  readonly audio: ModelReference;
+  readonly language?: string;
+  readonly prompt?: string;
+  readonly temperature?: number;
+  readonly diarization?: boolean;
+  readonly minSpeakers?: number;
+  readonly maxSpeakers?: number;
+};

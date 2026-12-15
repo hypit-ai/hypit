@@ -3,16 +3,17 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { VideoPackedAlpha } from "@hypit/media";
 import {
   DEFAULT_PICTURE_OUTPUT_COLORIMETRY,
-  type HtmlRasterRequest,
   type PictureOutputColorimetry,
+  type PictureRasterRequest,
 } from "@hypit/picture-program";
 import { computeH264TargetBitrate } from "@hypit/picture-program/video";
 import type {
-  HtmlFrameCaptureWorker,
-  StagedHtmlProgram,
-  WebCodecsWorkerExportResult,
+  PictureFrameCaptureWorker,
+  StagedPictureProgram,
+  WorkerVisualExportResult,
 } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -91,15 +92,17 @@ export async function remuxAnnexBToMp4(input: {
 }
 
 export type EncodeWebCodecsH264ChunkInput = {
-  readonly worker: HtmlFrameCaptureWorker;
-  readonly staged: StagedHtmlProgram;
+  readonly worker: PictureFrameCaptureWorker;
+  readonly staged: StagedPictureProgram;
   readonly startFrame: number;
   readonly endFrameExclusive: number;
   readonly width: number;
   readonly height: number;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
-  readonly quality: HtmlRasterRequest["quality"];
+  readonly quality: PictureRasterRequest["quality"];
+  readonly bitrate?: number;
   readonly gopFrames: number;
+  readonly packedAlpha?: VideoPackedAlpha;
   readonly destination: string;
   readonly h264Path?: string;
   readonly keepRawH264?: boolean;
@@ -108,43 +111,42 @@ export type EncodeWebCodecsH264ChunkInput = {
   readonly audioPathPromise?: Promise<string | undefined>;
   readonly onAudioMuxed?: () => void;
   readonly onProgress?: (progress: { readonly completedFrames: number; readonly totalFrames: number }) => void;
-  readonly validateSummary?: (summary: WebCodecsWorkerExportResult) => void;
-  readonly remux?: typeof remuxAnnexBToMp4;
+  readonly validateSummary?: (summary: WorkerVisualExportResult) => void;
   readonly signal: AbortSignal;
 };
 
 export type EncodeWebCodecsH264ChunkResult = {
-  readonly summary: WebCodecsWorkerExportResult;
+  readonly summary: WorkerVisualExportResult;
   readonly bitrate: number;
   readonly outputPath: string;
-  readonly tierCSpawns: number;
 };
 
 /**
- * Single-owner WebCodecs H.264 encode + Annex-B remux executor shared by both
- * foreground video delivery (`render.ts`) and background segment prerendering (`segment-store.ts`).
+ * Single-owner WebCodecs H.264 encode + Annex-B remux executor shared across
+ * foreground video delivery (`render.ts`) and background segment/subtree prerendering (`segment-store.ts`).
  */
 export async function encodeWebCodecsH264Chunk(
   input: EncodeWebCodecsH264ChunkInput,
 ): Promise<EncodeWebCodecsH264ChunkResult> {
   const fps = input.frameRate.numerator / input.frameRate.denominator;
-  const bitrate = computeH264TargetBitrate(input.quality, input.width, input.height, fps);
+  const bitrate = input.bitrate ?? computeH264TargetBitrate(input.quality, input.width, input.height, fps);
   const token = randomUUID();
   const keepRawH264 = input.keepRawH264 === true;
   const h264Path = input.h264Path ?? join(input.staged.directory, `export-${token}.h264`);
-  const stream = input.staged.registerExportStream(token, h264Path, input.onProgress);
-  const tierCSpawnsBefore = input.staged.tierCSpawns?.() ?? 0;
-  const remux = input.remux ?? remuxAnnexBToMp4;
+  const stream = input.staged.registerExportStream(token, { kind: "file", path: h264Path }, input.onProgress);
 
   try {
-    const summary = await input.worker.exportWebCodecs({
+    const summary = await input.worker.exportVisualRange({
+      sink: "encoded-h264",
       startFrame: input.startFrame,
       endFrameExclusive: input.endFrameExclusive,
       width: input.width,
       height: input.height,
       fps,
+      frameRate: input.frameRate,
       bitrate,
       gopFrames: input.gopFrames,
+      ...(input.packedAlpha === undefined ? {} : { packedAlpha: input.packedAlpha }),
       uploadChunkUrl: stream.uploadChunkUrl,
       progressUrl: stream.progressUrl,
     }, input.signal);
@@ -155,7 +157,7 @@ export async function encodeWebCodecsH264Chunk(
     if (!keepRawH264) {
       const audioPath = input.audioPathPromise === undefined ? undefined : await input.audioPathPromise;
       input.signal.throwIfAborted();
-      await remux({
+      await remuxAnnexBToMp4({
         h264Path,
         destination: input.destination,
         frameRate: input.frameRate,
@@ -168,12 +170,10 @@ export async function encodeWebCodecsH264Chunk(
       if (audioPath !== undefined) input.onAudioMuxed?.();
     }
 
-    const tierCSpawns = Math.max(0, (input.staged.tierCSpawns?.() ?? 0) - tierCSpawnsBefore);
     return {
       summary,
       bitrate,
       outputPath: keepRawH264 ? h264Path : input.destination,
-      tierCSpawns,
     };
   } catch (error) {
     stream.abort();

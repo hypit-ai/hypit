@@ -1,17 +1,17 @@
-import {
-  mediaPreviewSampleRate, picturePreviewRates, waveformPeaksPerBlock, waveformPreviewResolution,
-  type PicturePreviewRate,
-} from "@hypit/media";
+import { picturePreviewRates, type PicturePreviewRate } from "@hypit/media";
 import { AudioLines, Film, Images } from "lucide-react";
 import {
   useEffect, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from "react";
 import { createTransparencyPattern, usePreviewThemeRevision } from "../shared/preview-theme.js";
-import { previewImageSize, sourceBlock, useSourcePreview, type PreviewSource } from "../shared/source-preview.js";
-import { rasterizeWaveform, selectWaveformTier } from "../shared/waveform.js";
+import {
+  previewImageSize, sourceBlock, useSourcePreview,
+  type PreviewSource,
+} from "../shared/source-preview.js";
+import { fullClipWaveformSelection, rasterizeWaveform, selectWaveformTier } from "../shared/waveform.js";
 import { mediaSeconds, sampleTime, type ExactTime, type PresentMediaEntry } from "./libraryMedia.js";
-import { canvasMediaUrl } from "./session.js";
+import { useCanvasSessionClient } from "./session.js";
 
 // ============================================================================
 // Middle-truncating Media Name (keeps last 6 stem graphemes + file extension)
@@ -55,13 +55,10 @@ export function DerivedWaveform({ source, duration, active, placeholder }: {
   }, []);
 
   const { columns, rows } = size;
-  const secondsPerPixel = duration / Math.max(1, columns);
-  const samplesPerPeak = waveformPreviewResolution(secondsPerPixel / 2);
-  const blockSamples = samplesPerPeak * waveformPeaksPerBlock;
-  const blockCount = Math.min(64, Math.ceil(Math.round(duration * mediaPreviewSampleRate) / blockSamples));
-  const selection = useMemo(() => active && columns > 0 && duration > 0 && blockCount > 0
-    ? { preset: "waveform" as const, samplesPerPeak, blocks: Array.from({ length: blockCount }, (_, i) => i) }
-    : undefined, [active, columns, duration, samplesPerPeak, blockCount]);
+  const selection = useMemo(
+    () => (active ? fullClipWaveformSelection(duration, columns) : undefined),
+    [active, columns, duration],
+  );
 
   const blocks = useSourcePreview(source, selection, active, "waveform");
   const tier = useMemo(() => selectWaveformTier(blocks, 0, duration), [blocks, duration]);
@@ -244,11 +241,12 @@ function FittedPicture({ path, version, initialAspect, active }: {
   readonly initialAspect?: number | undefined;
   readonly active: boolean;
 }) {
+  const session = useCanvasSessionClient();
   const [aspect, setAspect] = useState<number | undefined>(initialAspect);
   useEffect(() => { setAspect(initialAspect); }, [initialAspect, path]);
 
   if (!active) return null;
-  const url = canvasMediaUrl({ kind: "media", path, version, variant: "poster" });
+  const url = session.assetMediaUrl({ path, version, variant: "poster" });
   const frameStyle = aspect !== undefined && aspect > 0
     ? { className: "canvas-thumb-picture", style: { "--thumb-aspect": aspect } as CSSProperties }
     : { className: "canvas-thumb-picture-pending" };
@@ -271,6 +269,7 @@ export function LibraryMediaThumbnail({ entry, mediaGeneration, derivedViews, st
   readonly strip?: boolean;
   readonly children?: ReactNode;
 }) {
+  const { projectId } = useCanvasSessionClient();
   const host = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
 
@@ -293,15 +292,17 @@ export function LibraryMediaThumbnail({ entry, mediaGeneration, derivedViews, st
   const fallback = isAudio ? <AudioLines size={22}/> : isImage ? <Images size={22}/> : <Film size={22}/>;
 
   const pictureSource = useMemo(() => ({
+    projectId,
     media: available ? entry.reference.path : undefined,
     generation: mediaGeneration,
     version: entry.picture?.version,
-  }), [available, entry.picture?.version, entry.reference.path, mediaGeneration]);
+  }), [available, entry.picture?.version, entry.reference.path, mediaGeneration, projectId]);
   const audioSource = useMemo(() => ({
+    projectId,
     media: available && entry.duration !== undefined ? entry.reference.path : undefined,
     generation: mediaGeneration,
     version: entry.audioVersion,
-  }), [available, entry.audioVersion, entry.duration, entry.reference.path, mediaGeneration]);
+  }), [available, entry.audioVersion, entry.duration, entry.reference.path, mediaGeneration, projectId]);
 
   return <span ref={host} className="canvas-media-thumb">
     {isAudio && available && derivedViews && entry.duration !== undefined
@@ -316,7 +317,7 @@ export function LibraryMediaThumbnail({ entry, mediaGeneration, derivedViews, st
         : available && (isImage || isVideo)
           ? <FittedPicture
               path={entry.reference.path}
-              version={entry.picture?.version}
+              version={entry.picture?.version ?? entry.audioVersion}
               initialAspect={entry.picture?.displayAspectRatio}
               active={visible}/>
           : fallback}

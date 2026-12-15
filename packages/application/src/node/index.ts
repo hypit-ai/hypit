@@ -1,10 +1,9 @@
-export { openNodeApplicationByokStore } from "./byok.js";
 export {
   createNodeApplicationProjectProvider,
   type NodeApplicationProjectMediaRuntime,
   type NodeApplicationProjectProviderOptions,
 } from "./project-provider.js";
-export { serveApplicationEventStream } from "./event-stream.js";
+export { serveApplicationEventStream, type ApplicationEventStreamOptions } from "./event-stream.js";
 export { defaultGlobalLibraryCatalogSnapshot } from "./default-catalog.js";
 export {
   defaultGlobalLibraryCatalogUrl,
@@ -33,6 +32,9 @@ export {
   type NodeApplicationProductAdapter,
   type NodeApplicationProjectHttpRequest,
   type NodeApplicationProductRequest,
+  type NodeApplicationRenderStageAdapter,
+  type NodeApplicationRenderWorkerAdapter,
   type NodeApplicationServerAddress,
   type OpenNodeApplicationServerOptions,
 } from "./server.js";
+export type { JsonWebSocketConnection } from "./ws.js";

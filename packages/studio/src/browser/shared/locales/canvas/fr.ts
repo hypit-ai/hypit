@@ -39,6 +39,9 @@ const fr: CanvasMessages = {
   "media.image": "Image",
   "media.video": "Vidéo",
   "media.audio": "Audio",
+  "protocol.speech": "Voix",
+  "protocol.music": "Musique",
+  "protocol.soundEffect": "Effet sonore",
   "media.asset": "Média",
   "media.images": "Images",
   "media.videos": "Vidéos",
@@ -55,13 +58,9 @@ const fr: CanvasMessages = {
   "phase.unavailable": "Indisponible",
 
   // Edges & connectors
-  "edge.disconnect": "Déconnecter la référence",
-  "node.connectOutput": "Connecter une sortie",
-  "node.connectInput": "Connecter une entrée",
 
   // Object node card & toolbar
   "node.renameInputAria": "Renommer le nœud",
-  "node.doubleClickRename": "Double-cliquer pour renommer",
   "node.actionsAria": "Actions du nœud",
   "node.replaceMedia": "Remplacer le média",
   "node.preview": "Aperçu",
@@ -129,12 +128,9 @@ const fr: CanvasMessages = {
   "pricing.dependsOn": "Dépend de",
   "pricing.balance": "Solde",
   "pricing.free": "Gratuit",
+  "pricing.unavailable": "Tarif indisponible",
   "actions.submitting": "Envoi…",
   "actions.generate": "Générer",
-  "actions.environment": "Environnement d'exécution",
-  "actions.endpoint": "Point de terminaison",
-  "actions.signInTitle": "Connectez-vous à Hypit pour lancer la génération IA",
-  "actions.signInToGenerate": "Se connecter pour générer",
 
   // Composer
   "composer.tooManyReferences": "Trop de références pour cette entrée.",
@@ -154,6 +150,9 @@ const fr: CanvasMessages = {
   "composer.addFirst": "Ajoutez d'abord {names}",
   "composer.imageGeneration": "Génération d'image",
   "composer.audioGeneration": "Génération audio",
+  "composer.speechGeneration": "Génération vocale",
+  "composer.musicGeneration": "Génération musicale",
+  "composer.soundEffectGeneration": "Génération d'effets sonores",
   "composer.videoGeneration": "Génération vidéo",
   "composer.invalidNumber": "Saisissez un nombre valide.",
   "composer.followVideo": "Suivre la vidéo",

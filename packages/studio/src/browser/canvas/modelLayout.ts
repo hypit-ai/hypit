@@ -1,6 +1,7 @@
+import type { CanvasNode } from "@hypit/canvas";
+import { activeFields, type CanvasBoardCatalog, type CanvasModelField as Field } from "@hypit/canvas/board";
 import type { CanvasModel } from "@hypit/canvas/session/protocol";
 import { canvasT } from "./i18n.js";
-import type { Field } from "./wiring.js";
 
 export type SettingControlKind = "select" | "number" | "text" | "color";
 
@@ -25,7 +26,6 @@ export type ResolvedModelLayout = {
 };
 
 const contentTextNames = new Set(["prompt", "negativePrompt", "description", "text", "lyrics", "lyricsPrompt"]);
-const primaryBarKeys = new Set(["aspectRatio", "duration", "resolution", "size"]);
 
 function isDegenerate(field: Field): boolean {
   if (field.kind === "choice") return (field.choices?.length ?? 0) <= 1;
@@ -108,54 +108,126 @@ export function resolveModelLayout(model: CanvasModel | undefined, activeFields:
     };
   });
 
-  // 3. Controlling fields referenced by any field's `when` or `overrides`.
-  const controllingFields = new Set<string>();
+  // Primary creative specs shown on the quiet footer bar.
+  // Music duration stays in "More" because lyrics and musical structure drive length by default.
+  const barSpecKeys = new Set(
+    model.protocol === "music-generation.v1"
+      ? ["aspectRatio", "resolution", "size"]
+      : ["aspectRatio", "duration", "resolution", "size"],
+  );
+
+  // 3. Controlling fields that govern primary structure (media slots, content blocks, or bar specs).
+  // Fields that only govern secondary parameters inside "More" (e.g. `format` -> `sampleRate`/`bitrate`)
+  // remain in "More" beside their dependents instead of leaking onto the primary bar.
+  const barControllingFields = new Set<string>();
+  const isPrimarySubject = (field: CanvasModel["authoring"][number]) =>
+    field.kind === "resource"
+    || field.kind === "resources"
+    || field.kind === "text"
+    || barSpecKeys.has(field.name);
   for (const field of model.authoring) {
-    if (field.when !== undefined) controllingFields.add(field.when.field);
-    for (const override of field.overrides ?? []) controllingFields.add(override.when.field);
+    if (!isPrimarySubject(field)) continue;
+    if (field.when !== undefined) barControllingFields.add(field.when.field);
+    for (const override of field.overrides ?? []) barControllingFields.add(override.when.field);
   }
 
   // `quality` acts as the resolution tier when a model has no `resolution` field (e.g. Seedream 5 Lite 2K/3K/4K).
   const hasResolution = activeByName.has("resolution");
 
   // 4. Split remaining scalar fields into primary bar vs collapsible extra row.
-  // Primary creative specs (aspectRatio, resolution, duration, size) stay visible in a locked/disabled
-  // state when narrowed to a single value or emptied by a mode override (e.g. frames mode following first frame),
-  // rather than vanishing and making the bar jump.
+  // Primary creative specs stay visible in a locked/disabled state when narrowed to a single value or
+  // withdrawn by a mode gate/override (e.g. frames mode following first frame, or video edit following
+  // source video duration), rather than vanishing and making the bar jump.
   const bar: ResolvedSettingField[] = [];
   const extra: ResolvedSettingField[] = [];
 
   for (const raw of model.authoring) {
     const active = activeByName.get(raw.name);
     if (active === undefined) {
-      if (primaryBarKeys.has(raw.name) && raw.kind === "choice" && raw.overrides?.some(item => item.choices?.length === 0)) {
-        const { when: _when, disabledWhen: _disabledWhen, overrides: _overrides, ...base } = raw;
-        const lockedField: Field = {
-          ...base,
-          choices: ["adaptive"],
-          default: "adaptive",
-          choiceLabels: { ...(base.choiceLabels ?? {}), adaptive: base.choiceLabels?.adaptive ?? canvasT("setting.adaptive") },
-        };
-        bar.push({ field: lockedField, control: "select", locked: true });
+      if (barSpecKeys.has(raw.name)) {
+        if (raw.kind === "choice" && raw.overrides?.some(item => item.choices?.length === 0)) {
+          const { when: _when, disabledWhen: _disabledWhen, overrides: _overrides, ...base } = raw;
+          const lockedField: Field = {
+            ...base,
+            choices: ["adaptive"],
+            default: "adaptive",
+            choiceLabels: { ...(base.choiceLabels ?? {}), adaptive: base.choiceLabels?.adaptive ?? canvasT("setting.adaptive") },
+          };
+          bar.push({ field: lockedField, control: "select", locked: true });
+        } else if (raw.name === "duration" && raw.when !== undefined) {
+          const { when: _when, disabledWhen: _disabledWhen, overrides: _overrides, ...base } = raw;
+          const lockedField: Field = {
+            ...base,
+            kind: "choice",
+            choices: ["follow"],
+            default: "follow",
+            choiceLabels: { follow: canvasT("composer.followVideo") },
+          };
+          bar.push({ field: lockedField, control: "select", locked: true });
+        }
       }
       continue;
     }
     if (claimed.has(active.name)) continue;
     const degenerate = isDegenerate(active);
-    if (degenerate && !primaryBarKeys.has(active.name)) continue;
+    if (degenerate && !barSpecKeys.has(active.name)) continue;
     const resolved: ResolvedSettingField = {
       field: active,
       ...controlForField(active),
       ...(degenerate ? { locked: true } : {}),
     };
     const goesToBar = active.name === "mode"
-      || controllingFields.has(active.name)
+      || barControllingFields.has(active.name)
       || (active.required === true && (active.kind === "choice" || active.kind === "number"))
-      || primaryBarKeys.has(active.name)
+      || barSpecKeys.has(active.name)
       || (active.name === "quality" && !hasResolution);
     if (goesToBar) bar.push(resolved);
     else extra.push(resolved);
   }
 
   return { media, content, bar, extra };
+}
+
+export function nodeSpecHint(node: CanvasNode, catalog: CanvasBoardCatalog): string | undefined {
+  if (!("recipe" in node)) return undefined;
+  const model = catalog.models.find(item => item.id === node.recipe.model);
+  if (!model) return undefined;
+  const fields = activeFields(node, model);
+  const layout = resolveModelLayout(model, fields);
+  const parts: string[] = [model.title];
+  let specs = 0;
+  for (const { field } of layout.bar) {
+    if (specs >= 2) break;
+    if (field.kind === "boolean" || (field.name === "mode" && node.media !== "audio")) continue;
+    const binding = node.recipe.inputs[field.name];
+    const raw = binding && "value" in binding ? binding.value : field.default;
+    if (raw === undefined || raw === null || raw === "") continue;
+    const str = String(raw);
+    const formatted = field.choiceLabels?.[str]
+      ?? (field.name === "format" || field.name === "outputFormat" ? str.toUpperCase() : field.unit ? `${str} ${field.unit}` : str);
+    parts.push(formatted);
+    specs += 1;
+  }
+  return parts.join(" / ");
+}
+
+export function nodeAudioCaption(node: CanvasNode, catalog: CanvasBoardCatalog): string | undefined {
+  if (!("recipe" in node) || node.media !== "audio") return undefined;
+  const model = catalog.models.find(item => item.id === node.recipe.model);
+  const fields = model ? activeFields(node, model) : [];
+  const layout = resolveModelLayout(model, fields);
+  const contentFields = layout.content.map(block => block.field);
+  const preferred = [
+    ...contentFields.filter(field => field.name === "text" || field.name === "prompt"),
+    ...contentFields.filter(field => field.name !== "text" && field.name !== "prompt"),
+  ];
+  for (const field of preferred) {
+    if (field.disabled) continue;
+    const binding = node.recipe.inputs[field.name];
+    if (binding && "value" in binding && typeof binding.value === "string") {
+      const cleaned = binding.value.replace(/\s+/gu, " ").trim();
+      if (cleaned) return cleaned;
+    }
+  }
+  return undefined;
 }
