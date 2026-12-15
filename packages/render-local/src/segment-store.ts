@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { Writable } from "node:stream";
 import type { OpfsSegmentMetaWire, PictureOutputColorimetry } from "@hypit/picture-program";
 import type {
   PictureRenderForegroundPressure,
@@ -1171,10 +1172,19 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     const slotIndex = options?.slotIndex ?? 0;
     const isEphemeral = options?.ephemeralDestination !== undefined;
     const timeoutController = isEphemeral ? undefined : new AbortController();
-    const sliceCount = Math.max(1, job.slices?.length ?? 1);
-    const timer = timeoutController === undefined ? undefined : setTimeout(() => {
-      timeoutController.abort(new Error(`Render segment ${job.signature} timed out.`));
-    }, DEFAULT_SEGMENT_TIMEOUT_MS * sliceCount).unref();
+    // Stall watchdog (resets on every compilation/prepare/frame progress event): aborts a
+    // genuinely hung worker after `DEFAULT_SEGMENT_TIMEOUT_MS` of zero progress without killing
+    // long heavy segments that are actively rendering frames on integrated GPUs.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const resetWatchdog = () => {
+      if (timeoutController === undefined || timeoutController.signal.aborted) return;
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timeoutController.abort(new Error(`Render segment ${job.signature} stalled without progress.`));
+      }, DEFAULT_SEGMENT_TIMEOUT_MS);
+      timer.unref();
+    };
+    resetWatchdog();
     const runSignal = timeoutController === undefined
       ? signal
       : AbortSignal.any([signal, timeoutController.signal]);
@@ -1182,8 +1192,10 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     try {
       const program = await job.compileProgram(runSignal);
       runSignal.throwIfAborted();
+      resetWatchdog();
       const { worker, stage } = await this.#warmWorker.prepareInsideSlot(slotIndex, program, runSignal);
       runSignal.throwIfAborted();
+      resetWatchdog();
       // Once slot 0 observes host GPU info, immediately fan out auxiliary slots if more segments are queued.
       if (slotIndex === 0 && !isEphemeral && this.#queued.size > 0 && this.#canRunBackground()) {
         this.#pump();
@@ -1191,7 +1203,18 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
 
       const targetDir = isEphemeral ? dirname(options!.ephemeralDestination!) : this.#scopeDir(job.scope);
       await mkdir(targetDir, { recursive: true });
-      return await this.#renderClosedGopMp4(job, targetDir, program, worker, stage, runSignal, options);
+      const watchdogOptions = {
+        ...options,
+        onProgress: (completedFrames: number) => {
+          resetWatchdog();
+          options?.onProgress?.(completedFrames);
+        },
+        onSliceClean: (artifact: PictureRenderSegmentArtifact) => {
+          resetWatchdog();
+          options?.onSliceClean?.(artifact);
+        },
+      };
+      return await this.#renderClosedGopMp4(job, targetDir, program, worker, stage, runSignal, watchdogOptions);
     } catch (error) {
       if (!isAbortError(error)) {
         await this.#warmWorker.resetInsideSlot(slotIndex).catch(() => undefined);
@@ -1243,19 +1266,32 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       const colorSpace: "srgb" | "linear-srgb" = program.document.compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
       if (useClientOpfs && activeClient !== undefined) {
         const opfsKey = this.#segmentOpfsKey(job.scope, slice.signature);
-        const summary = await worker.exportVisualRange({
-          sink: "encoded-h264",
-          startFrame: slice.startFrame,
-          endFrameExclusive: slice.startFrame + slice.frameCount,
-          width,
-          height,
-          fps,
-          frameRate: program.frameRate,
-          bitrate: targetBitrate,
-          gopFrames,
-          opfsKey,
-          ...(isBackgroundPrerender ? { preemptible: true } : {}),
-        }, signal);
+        const progressStream = stage.registerExportStream(
+          randomUUID(),
+          { kind: "pipe", writable: new Writable({ write(_chunk, _enc, cb) { cb(); } }), frameBytes: 1 },
+          (progress) => {
+            options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
+          },
+        );
+        let summary: Awaited<ReturnType<PictureFrameCaptureWorker["exportVisualRange"]>>;
+        try {
+          summary = await worker.exportVisualRange({
+            sink: "encoded-h264",
+            startFrame: slice.startFrame,
+            endFrameExclusive: slice.startFrame + slice.frameCount,
+            width,
+            height,
+            fps,
+            frameRate: program.frameRate,
+            bitrate: targetBitrate,
+            gopFrames,
+            opfsKey,
+            progressUrl: progressStream.progressUrl,
+            ...(isBackgroundPrerender ? { preemptible: true } : {}),
+          }, signal);
+        } finally {
+          progressStream.abort();
+        }
         signal.throwIfAborted();
         if ((options?.slotIndex ?? 0) > 0 && this.#warmWorker.gpuInfo?.hardwareAccelerated === true && !summary.hardwareEncoder) {
           throw new Error("Auxiliary WebCodecs encoder fell back to software.");

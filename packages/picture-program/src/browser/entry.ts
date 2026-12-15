@@ -367,11 +367,24 @@ function createPictureRuntime(input: {
       (canvas as unknown as { getContext: (type: string, ...args: unknown[]) => unknown }).getContext = (type, ...args) => {
         const isWebGl = type === "webgl2" || type === "webgl" || type === "experimental-webgl";
         if (contextKind === null && isWebGl) evictWebGlBudget(lastActiveCanvasIds, 1);
-        const ctx = rawGetContext(type, ...args);
+        let ctxArgs = args;
+        if (type === "2d") {
+          // 2D canvas leaves are immediately uploaded to WebGPU textures every rendered frame.
+          // Hinting `willReadFrequently: true` keeps the 2D backing store in CPU memory for direct
+          // `getImageData -> writeTexture`, avoiding GPU 2D-to-WebGPU cross-API shared-image churn.
+          const first = args[0];
+          if (first === undefined || first === null) {
+            ctxArgs = [{ willReadFrequently: true }];
+          } else if (typeof first === "object" && !("willReadFrequently" in first)) {
+            ctxArgs = [{ ...(first as Record<string, unknown>), willReadFrequently: true }, ...args.slice(1)];
+          }
+        }
+        const ctx = rawGetContext(type, ...ctxArgs);
         if (ctx && contextKind === null) {
           contextKind = isWebGl ? "webgl" : (type === "webgpu" ? "webgpu" : String(type));
           activeContext = ctx;
           runtime.canvasContextKind = contextKind;
+          if (type === "2d") runtime.canvas2dContext = ctx as OffscreenCanvasRenderingContext2D;
           if (contextKind === "webgl") recordWebGlPeak(runtime);
         }
         return ctx;
@@ -385,6 +398,7 @@ function createPictureRuntime(input: {
           }
         } catch {}
         activeContext = null;
+        runtime.canvas2dContext = null;
         canvas.width = 0;
         canvas.height = 0;
       };

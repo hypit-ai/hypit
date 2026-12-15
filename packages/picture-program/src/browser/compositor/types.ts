@@ -136,6 +136,7 @@ export type RuntimeVisualEntry = {
   readonly temporal?: PictureTemporalSemantics;
   readonly outset?: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number };
   readonly canvas?: OffscreenCanvas;
+  canvas2dContext?: OffscreenCanvasRenderingContext2D | null;
   ready: boolean;
   state?: "preparing" | "ready" | "failed";
   error?: unknown;

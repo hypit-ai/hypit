@@ -294,7 +294,11 @@ export type GpuContext = {
   uploadTexture(
     entry: { readonly tex: GpuTexture; readonly width: number; readonly height: number },
     source: VideoSourceLike,
-    opts?: { readonly opaque?: boolean; readonly premultiplied?: boolean },
+    opts?: {
+      readonly opaque?: boolean;
+      readonly premultiplied?: boolean;
+      readonly ctx2d?: OffscreenCanvasRenderingContext2D | null;
+    },
   ): void;
   detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null;
   clearTarget(target: RenderTarget, rgba: readonly [number, number, number, number]): void;
@@ -1088,20 +1092,34 @@ export async function createGpuContext(
     nv12PackSurf = { yTex, yView: yTex.createView(), uvTex, uvView: uvTex.createView(), width, height };
     return nv12PackSurf;
   }
+  function detachAndDestroySlotBuffer(slot: {
+    buf: GpuBuffer | null;
+    byteLength: number;
+    mapPromise: Promise<void> | null;
+  }): void {
+    const stale = slot.buf;
+    slot.buf = null;
+    slot.byteLength = 0;
+    slot.mapPromise = null;
+    if (stale) {
+      // Destroying the GPUBuffer synchronously aborts any in-flight `mapAsync` and prevents the
+      // next readback on this slot from reusing a buffer still in `pending` or `mapped` state.
+      try { stale.destroy(); } catch {}
+    }
+  }
   function discardPackedSlot(slotIndex: 0 | 1): void {
     const slot = readbackSlots[slotIndex];
     if (!slot) return;
-    const p = slot.mapPromise;
-    slot.mapPromise = null;
-    if (p) {
-      const buf = slot.buf;
-      void p.then(() => { try { buf?.unmap(); } catch {} }, () => {});
+    if (slot.mapPromise !== null || (slot.buf !== null && slot.buf.mapState !== undefined && slot.buf.mapState !== "unmapped")) {
+      detachAndDestroySlotBuffer(slot);
     }
   }
   function startReadbackSlot(slotIndex: 0 | 1, srcTex: GpuTexture, width: number, height: number): void {
     const slot = readbackSlots[slotIndex];
     if (!slot) throw new Error("Invalid readback slot " + slotIndex);
-    if (slot.mapPromise) discardPackedSlot(slotIndex);
+    if (slot.mapPromise !== null || (slot.buf !== null && slot.buf.mapState !== undefined && slot.buf.mapState !== "unmapped")) {
+      detachAndDestroySlotBuffer(slot);
+    }
     const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
     const byteLength = bytesPerRow * height;
     if (!slot.buf || slot.byteLength < byteLength) {
@@ -1135,7 +1153,9 @@ export async function createGpuContext(
     if (!nv12PackSurf || nv12PackSurf.width !== width || nv12PackSurf.height !== height) {
       throw new Error("NV12 pack surfaces not prepared for " + width + "x" + height);
     }
-    if (slot.mapPromise) discardPackedSlot(slotIndex);
+    if (slot.mapPromise !== null || (slot.buf !== null && slot.buf.mapState !== undefined && slot.buf.mapState !== "unmapped")) {
+      detachAndDestroySlotBuffer(slot);
+    }
     const cw = Math.max(1, width >> 1);
     const ch = Math.max(1, height >> 1);
     // Both Y (width * 1 byte/px) and UV (cw * 2 bytes/px = width bytes/row) share identical 256B-aligned stride.
@@ -1186,22 +1206,24 @@ export async function createGpuContext(
     try {
       await host.waitForFrame(p, signal);
     } catch (err) {
-      slot.mapPromise = null;
-      void p.then(() => { try { slot.buf?.unmap(); } catch {} }, () => {});
+      detachAndDestroySlotBuffer(slot);
       throw err;
     }
     slot.mapPromise = null;
     assertAlive("readPackedSlot");
     const mapped = new Uint8Array(slot.buf.getMappedRange(0, needed));
-    if (bytesPerRow === tightRow) {
-      dst.set(mapped.subarray(0, tightTotal));
-    } else {
-      for (let y = 0; y < height; y++) {
-        dst.set(mapped.subarray(y * bytesPerRow, y * bytesPerRow + tightRow), y * tightRow);
+    try {
+      if (bytesPerRow === tightRow) {
+        dst.set(mapped.subarray(0, tightTotal));
+      } else {
+        for (let y = 0; y < height; y++) {
+          dst.set(mapped.subarray(y * bytesPerRow, y * bytesPerRow + tightRow), y * tightRow);
+        }
       }
+      return tightTotal;
+    } finally {
+      slot.buf.unmap();
     }
-    slot.buf.unmap();
-    return tightTotal;
   }
 
   let packTightScratch: Uint8Array | null = null;
@@ -1225,8 +1247,7 @@ export async function createGpuContext(
     try {
       await host.waitForFrame(p, signal);
     } catch (err) {
-      slot.mapPromise = null;
-      void p.then(() => { try { slot.buf?.unmap(); } catch {} }, () => {});
+      detachAndDestroySlotBuffer(slot);
       throw err;
     }
     slot.mapPromise = null;
@@ -1512,6 +1533,10 @@ export async function createGpuContext(
     detachedTexLru.length = 0;
     detachedTexBuckets.clear();
     for (const entry of pendingDetachedRecycle.splice(0)) destroyResource(entry.tex);
+    if (uploadScratchCanvas) {
+      uploadScratchCanvas.width = 0;
+      uploadScratchCanvas.height = 0;
+    }
   }
 
   function createUploadTexture(w: number, h: number, mipLevelCount = 1): UploadTextureEntry {
@@ -1613,13 +1638,39 @@ export async function createGpuContext(
   function uploadTexture(
     entry: { readonly tex: GpuTexture; readonly width: number; readonly height: number },
     source: VideoSourceLike,
-    opts?: { readonly opaque?: boolean; readonly premultiplied?: boolean },
+    opts?: {
+      readonly opaque?: boolean;
+      readonly premultiplied?: boolean;
+      readonly ctx2d?: OffscreenCanvasRenderingContext2D | null;
+    },
   ): void {
     if (currentEncoder) flushEncoder();
     const opaque = opts?.opaque === true;
     const premultiplied = opts?.premultiplied === true;
+    const src2d = opts?.ctx2d ?? null;
+    if (src2d && src2d.canvas.width === entry.width && src2d.canvas.height === entry.height) {
+      let imgData: ImageData;
+      try {
+        imgData = src2d.getImageData(0, 0, entry.width, entry.height);
+      } catch (error) {
+        if (error && typeof error === "object" && "name" in error && (error as { name: string }).name === "SecurityError") {
+          throw new Error('Canvas visual was tainted by a cross-origin image; use context.input(name) or context.loadImage(id).', { cause: error });
+        }
+        throw error;
+      }
+      uploadRgbaToTexture(
+        entry,
+        { width: entry.width, height: entry.height, pixels: new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength) },
+        { opaque, premultiplied },
+      );
+      return;
+    }
     const imgSource = source as CanvasImageSource;
-    if (brokenCopyExternalImage) {
+    const isImageBitmap = typeof ImageBitmap !== "undefined" && source instanceof ImageBitmap;
+    // Upload `ImageBitmap` via a CPU-backed (`willReadFrequently: true`) 2D staging canvas +
+    // `writeTexture` instead of `copyExternalImageToTexture`: avoids cross-API shared-image
+    // allocations that Chromium's GPU process does not reclaim after `ImageBitmap.close()`.
+    if (brokenCopyExternalImage || isImageBitmap) {
       const w = entry.width;
       const h = entry.height;
       if (!uploadScratchCanvas) {
