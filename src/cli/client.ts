@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { homedir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
@@ -185,7 +186,7 @@ export async function connectLocalHost(options: NodeHypitApplicationEndpointOpti
   }
   const entry = fileURLToPath(new URL("../cli.js", import.meta.url));
   const child = spawn(process.execPath, [entry, "host", "start", ...(options.path === undefined ? [] : ["--endpoint-file", options.path])],
-    { detached: true, stdio: "ignore", windowsHide: true });
+    { cwd: homedir(), detached: true, stdio: "ignore", windowsHide: true });
   const failed = new Promise<never>((_resolve, reject) => { child.once("error", reject); });
   child.unref();
   const started = await Promise.race([failed, waitForLocalApplication(options, signal)]);

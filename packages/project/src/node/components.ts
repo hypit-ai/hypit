@@ -460,6 +460,7 @@ async function compileCodeComponent(options: {
   await esbuild({
     entryPoints: [options.entryFile],
     outfile: outFile,
+    absWorkingDir: options.root,
     bundle: true,
     platform: "node",
     format: "esm",
@@ -480,6 +481,7 @@ async function compileCodeComponent(options: {
     await esbuild({
       entryPoints: [options.browserEntryFile],
       outfile: clientOut,
+      absWorkingDir: options.root,
       bundle: true,
       platform: "browser",
       format: "esm",
