@@ -19,6 +19,7 @@ import {
   NO_RENDER_CLIENT_CONNECTED_CODE,
   NoRenderClientError,
   RemoteRawRgbaDisallowedError,
+  resolveRawRgbaPictureBackend,
   type PictureFrameCaptureWorker,
   type LocalPictureRenderOptions,
   type PictureWorkerBackend,
@@ -145,6 +146,10 @@ export type RemoteBrowserBridgeOptions = {
 export class RemoteBrowserBridge implements PictureWorkerBackend {
   readonly id = "hypit.picture.browser-remote";
   readonly locality = "remote" as const;
+
+  resolveRawRgbaBackend(): PictureWorkerBackend | undefined {
+    return undefined;
+  }
 
   readonly #gpuGate: RenderClientGpuGate | undefined;
   readonly #onGpuObserved: ((info: GpuRendererInfo) => void) | undefined;
@@ -877,6 +882,9 @@ export function createRoutingPictureBackend(options: {
     },
     get locality(): "loopback" | "remote" {
       return active()?.locality ?? (options.local === undefined ? "remote" : options.local.locality);
+    },
+    resolveRawRgbaBackend(): PictureWorkerBackend | undefined {
+      return resolveRawRgbaPictureBackend(options.local);
     },
     async observeAvailability(): Promise<PictureWorkerBackendAvailability> {
       const target = active();

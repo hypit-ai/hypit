@@ -183,6 +183,16 @@ export type PictureWorkerBackend = {
   readonly locality: "loopback" | "remote";
   observeAvailability(): Promise<PictureWorkerBackendAvailability>;
   clientProfile(): RenderClientProfile | undefined;
+  /**
+   * Optional capability resolver returning a loopback backend capable of streaming
+   * uncompressed `raw-rgba` frames (HEVC, ProRes, VP9, GIF/WebP, straight alpha, and
+   * H.264 raw-rgba fallback).
+   * - Loopback backends return themselves.
+   * - Remote WebSocket bridges return `undefined`.
+   * - Composite routers resolve to their configured loopback backend (if any) without
+   *   perturbing default remote-browser routing for WebCodecs / OPFS preview & MP4.
+   */
+  resolveRawRgbaBackend?(): PictureWorkerBackend | undefined;
   createWorker(
     request: PictureRasterRequest | PictureFrameRequest,
     staged: StagedPictureProgram,
@@ -207,3 +217,12 @@ export type PictureWorkerBackend = {
   onTopologyChanged?(listener: () => void): () => void;
   close?(): Promise<void>;
 };
+
+/** Resolve the single loopback backend capable of uncompressed `raw-rgba` delivery, if any. */
+export function resolveRawRgbaPictureBackend(
+  backend: PictureWorkerBackend | undefined,
+): PictureWorkerBackend | undefined {
+  if (backend === undefined) return undefined;
+  if (backend.resolveRawRgbaBackend !== undefined) return backend.resolveRawRgbaBackend();
+  return backend.locality === "loopback" ? backend : undefined;
+}
