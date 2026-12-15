@@ -111,7 +111,8 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
 
   const maxAutoRecoveries = 2;
   const recoveryWindowMs = 30_000;
-  const restoreTimeoutMs = 1_200;
+  const initialRecoveryDelayMs = 600;
+  const recoveryRetryDelaysMs = [1_000, 1_500, 2_000, 2_500] as const;
   const silentNoticeDelayMs = 1_200;
 
   function notify(detail: DisplaySurfaceEvent): void {
@@ -147,18 +148,29 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     deps.onInvalidate();
   }
 
-  function formatUnavailableMessage(error: unknown): string {
+  function isNonRecoverableWebGpuError(error: unknown): boolean {
+    const text = error instanceof Error ? error.message : String(error ?? "");
+    return /secure context|navigator\.gpu/i.test(text);
+  }
+
+  function formatUnavailableMessage(error: unknown, recovered: boolean): string {
     const text = error instanceof Error ? error.message : String(error ?? "");
     if (/secure context|navigator\.gpu/i.test(text)) {
       return "当前浏览器上下文不支持 WebGPU（请使用 localhost / HTTPS 及支持 WebGPU 的现代浏览器）。";
     }
     if (/adapter/i.test(text)) {
-      return "无法初始化 WebGPU 图形适配器，请检查浏览器硬件加速设置。";
+      return recovered
+        ? "GPU 进程重启后未能恢复 WebGPU 图形适配器，请点击重新加载预览。"
+        : "无法初始化 WebGPU 图形适配器，请检查浏览器硬件加速设置。";
     }
     return "预览画面暂时中断，请点击重新加载预览。";
   }
 
-  function tryRebuild(replaceCanvas: boolean, recovered: boolean): Promise<PictureCompositorHandle | null> {
+  function tryRebuild(
+    replaceCanvas: boolean,
+    recovered: boolean,
+    recoveryAttempt = 0,
+  ): Promise<PictureCompositorHandle | null> {
     if (disposed) return Promise.resolve(null);
     if (pendingBuild !== null) return pendingBuild;
     const run = (async (): Promise<PictureCompositorHandle | null> => {
@@ -198,7 +210,26 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
             shouldReplace = true;
             continue;
           }
-          const message = formatUnavailableMessage(error);
+          // During GPU process respawn, requestAdapter() transiently returns null until the new GPU
+          // process finishes initializing (~1.5–3s). Keep recovering with bounded backoff before failing.
+          if (
+            recovered
+            && !isNonRecoverableWebGpuError(error)
+            && recoveryAttempt < recoveryRetryDelaysMs.length
+          ) {
+            const delayMs = recoveryRetryDelaysMs[recoveryAttempt]!;
+            deviceState = "recovering";
+            lastError = null;
+            notify({ state: "recovering", silent: false, gpuBusy: true, epoch, message: "正在恢复预览画面…" });
+            recoveryTimer = setTimeout(() => {
+              recoveryTimer = null;
+              if (!disposed && deviceState === "recovering" && epoch === targetEpoch) {
+                void tryRebuild(true, true, recoveryAttempt + 1);
+              }
+            }, delayMs);
+            return null;
+          }
+          const message = formatUnavailableMessage(error, recovered);
           deviceState = "failed";
           lastError = message;
           notify({ state: "failed", silent: false, gpuBusy: true, epoch, message });
@@ -207,10 +238,11 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
       }
       return null;
     })();
-    pendingBuild = run.finally(() => {
-      if (pendingBuild === run) pendingBuild = null;
+    const tracked: Promise<PictureCompositorHandle | null> = run.finally(() => {
+      if (pendingBuild === tracked) pendingBuild = null;
     });
-    return pendingBuild;
+    pendingBuild = tracked;
+    return tracked;
   }
 
   function markLost(reason: string): void {
@@ -254,9 +286,9 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     recoveryTimer = setTimeout(() => {
       recoveryTimer = null;
       if (!disposed && deviceState === "recovering" && epoch === targetEpoch) {
-        void tryRebuild(true, true);
+        void tryRebuild(true, true, 0);
       }
-    }, restoreTimeoutMs);
+    }, initialRecoveryDelayMs);
   }
 
   function ensureCompositor(): PictureCompositorHandle {
