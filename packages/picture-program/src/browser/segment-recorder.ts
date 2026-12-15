@@ -19,6 +19,9 @@ export type H264EncoderSelectionOptions = {
   readonly signal?: AbortSignal;
 };
 
+const MAX_H264_CANDIDATE_CACHE = 32;
+const h264CandidateCache = new Map<string, readonly H264EncoderCandidate[]>();
+
 /**
  * Single-owner WebCodecs H.264 encoder candidate selection shared identically by
  * headless export/prerender (`visual-exporter.ts`) and foreground live segment capture
@@ -32,6 +35,14 @@ export async function selectH264EncoderCandidates(
   const { width: encWidth, height: encHeight } = options;
   if (encWidth < 2 || encHeight < 2 || (encWidth & 1) !== 0 || (encHeight & 1) !== 0) {
     return [];
+  }
+  const canUseCache = !options.rejectedStrategies || options.rejectedStrategies.size === 0;
+  const cacheKey = canUseCache
+    ? `${encWidth}x${encHeight}@${Math.round(options.fps * 1000)}:${options.bitrate}:${options.requireHardware === true ? 1 : 0}`
+    : "";
+  if (canUseCache) {
+    const cached = h264CandidateCache.get(cacheKey);
+    if (cached !== undefined) return [...cached];
   }
   const pixels = encWidth * encHeight;
   const codecCandidates = pixels <= 1920 * 1080
@@ -117,6 +128,15 @@ export async function selectH264EncoderCandidates(
     }
     if (tierRealtimeFallback !== undefined) {
       supported.push(tierRealtimeFallback);
+    }
+  }
+  if (canUseCache && supported.length > 0) {
+    h264CandidateCache.delete(cacheKey);
+    h264CandidateCache.set(cacheKey, [...supported]);
+    while (h264CandidateCache.size > MAX_H264_CANDIDATE_CACHE) {
+      const oldest = h264CandidateCache.keys().next().value;
+      if (oldest === undefined) break;
+      h264CandidateCache.delete(oldest);
     }
   }
   return supported;
@@ -300,7 +320,11 @@ export class ClosedGopSegmentRecorder {
     this.#encoder.configure(selected.config);
   }
 
-  static async create(options: ClosedGopSegmentRecorderOptions): Promise<ClosedGopSegmentRecorder | null> {
+  static async create(
+    options: ClosedGopSegmentRecorderOptions,
+    signal?: AbortSignal,
+  ): Promise<ClosedGopSegmentRecorder | null> {
+    signal?.throwIfAborted();
     if (options.frameCount <= 0) return null;
     const candidates = await selectH264EncoderCandidates({
       width: options.width,
@@ -308,7 +332,9 @@ export class ClosedGopSegmentRecorder {
       fps: options.fps,
       bitrate: options.bitrate,
       requireHardware: options.requireHardwareEncoder,
+      ...(signal === undefined ? {} : { signal }),
     });
+    signal?.throwIfAborted();
     if (candidates.length === 0) return null;
     for (const candidate of candidates) {
       try {

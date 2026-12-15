@@ -181,6 +181,7 @@ export type UploadTextureEntry = {
   readonly view: GpuTextureView;
   readonly width: number;
   readonly height: number;
+  readonly mipLevelCount?: number;
   format?: OffscreenSurfaceFormat;
   key?: string | null;
 };
@@ -188,10 +189,12 @@ export type UploadTextureEntry = {
 export type CompositorSurface = {
   readonly tex: GpuTexture | null;
   readonly view?: GpuTextureView | null;
+  readonly renderView?: GpuTextureView | null;
   readonly externalSource?: VideoFrame | null;
   readonly uvRot?: number;
   readonly width: number;
   readonly height: number;
+  readonly mipLevelCount?: number;
   readonly format?: OffscreenSurfaceFormat;
   readonly bytes?: number;
   region: PictureRect;

@@ -1,5 +1,6 @@
 import type { PictureBlendMode, PictureCompositorNode } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
+import { mat4Multiply } from "../../space-math.js";
 import { BLEND_MODES } from "../animation-eval.js";
 import type { GpuRenderPassEncoder, GpuTexture } from "../webgpu-types.js";
 import { surfTarget, type GpuContext } from "./gpu-context.js";
@@ -14,6 +15,7 @@ export type Space3dSurfaceEval = {
   readonly height: number;
   readonly blendMode?: PictureBlendMode;
   readonly backfaceVisible?: boolean;
+  readonly mirrored?: boolean;
 };
 
 export type Space3dEvaluation = {
@@ -84,9 +86,11 @@ type BspPoly = {
   readonly trackOrder: number;
   readonly opacity: number;
   readonly blendMode: PictureBlendMode;
+  readonly edgeAa: boolean;
   readonly normal: readonly [number, number, number];
   readonly d: number;
   readonly verts: readonly Vertex5[];
+  readonly aaVerts?: readonly Vertex5[];
 };
 
 const EPS = 1e-3;
@@ -178,6 +182,7 @@ export function space3dShutterIsStationary(
     readonly opacity: number;
     readonly blendMode: string;
     readonly backfaceVisible: boolean;
+    readonly mirrored: boolean;
     readonly corners: readonly number[] | null;
   };
   let baseline: SurfaceSampleRef[] | null = null;
@@ -200,7 +205,7 @@ export function space3dShutterIsStationary(
       const s = ev.surfaces[idx];
       const visible = Boolean(s && s.opacity > 1e-5 && Array.isArray(s.matrix) && s.matrix.length === 16);
       if (!visible) {
-        current.push({ visible: false, opacity: 0, blendMode: "normal", backfaceVisible: true, corners: null });
+        current.push({ visible: false, opacity: 0, blendMode: "normal", backfaceVisible: true, mirrored: false, corners: null });
         continue;
       }
       const m = s!.matrix;
@@ -224,6 +229,7 @@ export function space3dShutterIsStationary(
         opacity: s!.opacity,
         blendMode: s!.blendMode ?? slot.blendMode ?? "normal",
         backfaceVisible: s!.backfaceVisible ?? slot.backfaceVisible ?? true,
+        mirrored: s!.mirrored === true,
         corners: projected,
       });
     }
@@ -238,7 +244,7 @@ export function space3dShutterIsStationary(
       if (a.visible !== b.visible) return false;
       if (!a.visible) continue;
       if (Math.abs(a.opacity - b.opacity) > 0.002) return false;
-      if (a.blendMode !== b.blendMode || a.backfaceVisible !== b.backfaceVisible) return false;
+      if (a.blendMode !== b.blendMode || a.backfaceVisible !== b.backfaceVisible || a.mirrored !== b.mirrored) return false;
       const ca = a.corners!, cb = b.corners!;
       for (let j = 0; j < 8; j += 2) {
         if (Math.hypot(cb[j]! - ca[j]!, cb[j + 1]! - ca[j + 1]!) >= 0.25) return false;
@@ -593,6 +599,74 @@ function clipWorldVertsToCamera(
   return out.length >= 3 ? out : [];
 }
 
+function expandQuadForEdgeAa(
+  m: readonly number[],
+  vpArr: readonly number[],
+  near: number,
+  qW: number,
+  qH: number,
+  rx: number,
+  ry: number,
+  rw: number,
+  rh: number,
+  xform: (lx: number, ly: number, u: number, v: number) => Vertex5,
+  baseVerts: readonly Vertex5[],
+): { readonly verts: readonly Vertex5[]; readonly edgeAa: boolean } {
+  const mvp3d = mat4Multiply(vpArr, m);
+  const halfW = qW * 0.5;
+  const halfH = qH * 0.5;
+  let minScaleX = Infinity;
+  let minScaleY = Infinity;
+  const cornerCoords: readonly (readonly [number, number])[] = [
+    [rx, ry],
+    [rx + rw, ry],
+    [rx + rw, ry + rh],
+    [rx, ry + rh],
+  ];
+  for (let c = 0; c < 4; c++) {
+    const lx = cornerCoords[c]![0], ly = cornerCoords[c]![1];
+    const cx = mvp3d[0]! * lx + mvp3d[4]! * ly + mvp3d[12]!;
+    const cy = mvp3d[1]! * lx + mvp3d[5]! * ly + mvp3d[13]!;
+    const cw = mvp3d[3]! * lx + mvp3d[7]! * ly + mvp3d[15]!;
+    if (!(cw > near * 0.5)) continue;
+    const invW2 = 1 / (cw * cw);
+    const dxdx = (mvp3d[0]! * cw - cx * mvp3d[3]!) * invW2 * halfW;
+    const dydx = (mvp3d[1]! * cw - cy * mvp3d[3]!) * invW2 * halfH;
+    const dxdy = (mvp3d[4]! * cw - cx * mvp3d[7]!) * invW2 * halfW;
+    const dydy = (mvp3d[5]! * cw - cy * mvp3d[7]!) * invW2 * halfH;
+    const sx = Math.hypot(dxdx, dydx);
+    const sy = Math.hypot(dxdy, dydy);
+    if (sx > 1e-5 && sx < minScaleX) minScaleX = sx;
+    if (sy > 1e-5 && sy < minScaleY) minScaleY = sy;
+  }
+  const padX = Number.isFinite(minScaleX) ? Math.min(rw * 0.25, 1.5 / minScaleX) : 0;
+  const padY = Number.isFinite(minScaleY) ? Math.min(rh * 0.25, 1.5 / minScaleY) : 0;
+  if (!(padX > 0 && padY > 0)) {
+    return { verts: baseVerts, edgeAa: false };
+  }
+  const du = padX / rw;
+  const dv = padY / rh;
+  return {
+    verts: [
+      xform(rx - padX, ry - padY, -du, -dv),
+      xform(rx + rw + padX, ry - padY, 1 + du, -dv),
+      xform(rx + rw + padX, ry + rh + padY, 1 + du, 1 + dv),
+      xform(rx - padX, ry + rh + padY, -du, 1 + dv),
+    ],
+    edgeAa: true,
+  };
+}
+
+function isUnsplitOuterQuad(verts: readonly Vertex5[]): boolean {
+  if (verts.length !== 4) return false;
+  for (let i = 0; i < 4; i++) {
+    const u = verts[i]![3];
+    const v = verts[i]![4];
+    if ((u > 1e-5 && u < 1 - 1e-5) || (v > 1e-5 && v < 1 - 1e-5)) return false;
+  }
+  return true;
+}
+
 export async function renderSpace3dNode(params: {
   readonly gpu: GpuContext;
   readonly nodeId?: string;
@@ -615,6 +689,7 @@ export async function renderSpace3dNode(params: {
   }
   const ref = node.reference;
   const vp = buildSpace3dViewProj(ref, qFull.region, ev.viewProj);
+  const vpArr = Array.from(vp);
   const camPos: readonly [number, number, number] = ev.cameraPos ?? [ref.x + ref.width * 0.5, ref.y + ref.height * 0.5, 1200];
   const forward: readonly [number, number, number] = ev.forward ?? [0, 0, -1];
   const near = Math.max(1e-3, ev.near ?? 1);
@@ -626,9 +701,11 @@ export async function renderSpace3dNode(params: {
     readonly opacity: number;
     readonly blendMode: PictureBlendMode;
     readonly backfaceCulled: boolean;
+    readonly edgeAa: boolean;
     readonly normal: readonly [number, number, number];
     readonly d: number;
     readonly worldVerts: readonly Vertex5[];
+    readonly aaVerts: readonly Vertex5[];
   };
 
   const ownedSurfaces: CompositorSurface[] = [];
@@ -641,14 +718,25 @@ export async function renderSpace3dNode(params: {
       if (!s || !(s.opacity > 0) || !Array.isArray(s.matrix) || s.matrix.length !== 16) continue;
       const cid = node.inputs[slot.id];
       if (!cid) continue;
+      const m = s.matrix;
+      const sign = s.mirrored ? -1 : 1;
+      const m0x = m[0]! * sign, m0y = m[1]! * sign, m0z = m[2]! * sign;
+      const m1x = m[4]!, m1y = m[5]!, m1z = m[6]!;
+      const nxRaw = m0y * m1z - m0z * m1y;
+      const nyRaw = m0z * m1x - m0x * m1z;
+      const nzRaw = m0x * m1y - m0y * m1x;
+      const nLen = Math.hypot(nxRaw, nyRaw, nzRaw);
+      if (!(nLen > 1e-12)) continue;
+      const nx = nxRaw / nLen, ny = nyRaw / nLen, nz = nzRaw / nLen;
+
       const texDensity = estimateSpace3dSurfaceDensity(s, vp, near, qFull.width, qFull.height, density);
       let surf = await evalChildSurface(cid, texDensity, f);
       if (!surf) continue;
       if (surf.externalSource) surf = materializeExternalSurface(surf);
       ownedSurfaces.push(surf);
 
-      const m = s.matrix;
       const rx = surf.region.x, ry = surf.region.y, rw = surf.region.width, rh = surf.region.height;
+      if (!(rw > 1e-6 && rh > 1e-6)) continue;
       const xform = (lx: number, ly: number, u: number, v: number): Vertex5 => [
         m[0]! * lx + m[4]! * ly + m[12]!,
         m[1]! * lx + m[5]! * ly + m[13]!,
@@ -660,20 +748,15 @@ export async function renderSpace3dNode(params: {
       const v1 = xform(rx + rw, ry, 1, 0);
       const v2 = xform(rx + rw, ry + rh, 1, 1);
       const v3 = xform(rx, ry + rh, 0, 1);
-
-      const e1x = v1[0] - v0[0], e1y = v1[1] - v0[1], e1z = v1[2] - v0[2];
-      const e2x = v3[0] - v0[0], e2y = v3[1] - v0[1], e2z = v3[2] - v0[2];
-      const nxRaw = e1y * e2z - e1z * e2y;
-      const nyRaw = e1z * e2x - e1x * e2z;
-      const nzRaw = e1x * e2y - e1y * e2x;
-      const nLen = Math.hypot(nxRaw, nyRaw, nzRaw);
-      if (!(nLen > 1e-8)) continue;
-      const nx = nxRaw / nLen, ny = nyRaw / nLen, nz = nzRaw / nLen;
+      const worldVerts: readonly Vertex5[] = [v0, v1, v2, v3];
       const planeD = -(nx * v0[0] + ny * v0[1] + nz * v0[2]);
 
       const backfaceVisible = s.backfaceVisible ?? slot.backfaceVisible ?? true;
-      const backfaceCulled = !backfaceVisible
-        && (nx * (camPos[0] - v0[0]) + ny * (camPos[1] - v0[1]) + nz * (camPos[2] - v0[2]) < 0);
+      const vx = camPos[0] - v0[0], vy = camPos[1] - v0[1], vz = camPos[2] - v0[2];
+      const vLen = Math.hypot(vx, vy, vz);
+      const backfaceCulled = !backfaceVisible && (nx * vx + ny * vy + nz * vz <= 1e-6 * Math.max(1, vLen));
+
+      const expanded = expandQuadForEdgeAa(m, vpArr, near, qFull.width, qFull.height, rx, ry, rw, rh, xform, worldVerts);
 
       liveSurfaces.push({
         surf,
@@ -681,13 +764,16 @@ export async function renderSpace3dNode(params: {
         opacity: Math.max(0, Math.min(1, s.opacity)),
         blendMode: s.blendMode ?? slot.blendMode ?? "normal",
         backfaceCulled,
+        edgeAa: expanded.edgeAa,
         normal: [nx, ny, nz],
         d: planeD,
-        worldVerts: [v0, v1, v2, v3],
+        worldVerts,
+        aaVerts: expanded.verts,
       });
       if (bspCache) {
         worldKeyParts.push(
           idx + ":"
+          + (s.mirrored ? "m:" : "")
           + rx.toFixed(3) + "," + ry.toFixed(3) + "," + rw.toFixed(3) + "," + rh.toFixed(3) + ":"
           + m[0]!.toFixed(5) + "," + m[1]!.toFixed(5) + "," + m[2]!.toFixed(5) + ","
           + m[4]!.toFixed(5) + "," + m[5]!.toFixed(5) + "," + m[6]!.toFixed(5) + ","
@@ -700,26 +786,32 @@ export async function renderSpace3dNode(params: {
       let ordered: BspPoly[];
       const worldKey = bspCache ? worldKeyParts.join("|") : "";
       const cachedBsp = bspCache ? bspCache.get(worldKey) : undefined;
-      if (cachedBsp !== undefined) {
-        const worldCollected: WorldBspPoly[] = [];
-        collectWorldBackToFront(cachedBsp, camPos, worldCollected);
-        ordered = [];
+      const collectFromWorld = (worldCollected: readonly WorldBspPoly[]): BspPoly[] => {
+        const list: BspPoly[] = [];
         for (let i = 0; i < worldCollected.length; i++) {
           const frag = worldCollected[i]!;
           const live = liveSurfaces[frag.surfaceIndex]!;
           if (live.backfaceCulled) continue;
-          const clipped = clipWorldVertsToCamera(frag.verts, camPos, forward, near, far);
+          const useExpanded = live.edgeAa && isUnsplitOuterQuad(frag.verts);
+          const clipped = clipWorldVertsToCamera(useExpanded ? live.aaVerts : frag.verts, camPos, forward, near, far);
           if (clipped.length < 3) continue;
-          ordered.push({
+          list.push({
             surf: live.surf,
             trackOrder: live.trackOrder,
             opacity: live.opacity,
             blendMode: live.blendMode,
+            edgeAa: live.edgeAa,
             normal: live.normal,
             d: live.d,
             verts: clipped,
           });
         }
+        return list;
+      };
+      if (cachedBsp !== undefined) {
+        const worldCollected: WorldBspPoly[] = [];
+        collectWorldBackToFront(cachedBsp, camPos, worldCollected);
+        ordered = collectFromWorld(worldCollected);
         gpu.stats.space3dFastDraws += 1;
       } else {
         const visiblePolys: BspPoly[] = [];
@@ -728,19 +820,22 @@ export async function renderSpace3dNode(params: {
           if (live.backfaceCulled) continue;
           const clipped = clipWorldVertsToCamera(live.worldVerts, camPos, forward, near, far);
           if (clipped.length < 3) continue;
+          const clippedAa = live.edgeAa ? clipWorldVertsToCamera(live.aaVerts, camPos, forward, near, far) : clipped;
           visiblePolys.push({
             surf: live.surf,
             trackOrder: live.trackOrder,
             opacity: live.opacity,
             blendMode: live.blendMode,
+            edgeAa: live.edgeAa && clippedAa.length >= 3,
             normal: live.normal,
             d: live.d,
             verts: clipped,
+            ...(clippedAa.length >= 3 ? { aaVerts: clippedAa } : {}),
           });
         }
         const fastOrdered = visiblePolys.length > 0 ? tryFastPainterOrder(visiblePolys, camPos, forward) : [];
         if (fastOrdered !== null) {
-          ordered = fastOrdered;
+          ordered = fastOrdered.map(p => (p.aaVerts ? { ...p, verts: p.aaVerts } : p));
           gpu.stats.space3dFastDraws += 1;
         } else {
           const worldPolys: WorldBspPoly[] = liveSurfaces.map((live, surfaceIndex) => ({
@@ -754,23 +849,7 @@ export async function renderSpace3dNode(params: {
           bspCache?.set(worldKey, bspRoot);
           const worldCollected: WorldBspPoly[] = [];
           collectWorldBackToFront(bspRoot, camPos, worldCollected);
-          ordered = [];
-          for (let i = 0; i < worldCollected.length; i++) {
-            const frag = worldCollected[i]!;
-            const live = liveSurfaces[frag.surfaceIndex]!;
-            if (live.backfaceCulled) continue;
-            const clipped = clipWorldVertsToCamera(frag.verts, camPos, forward, near, far);
-            if (clipped.length < 3) continue;
-            ordered.push({
-              surf: live.surf,
-              trackOrder: live.trackOrder,
-              opacity: live.opacity,
-              blendMode: live.blendMode,
-              normal: live.normal,
-              d: live.d,
-              verts: clipped,
-            });
-          }
+          ordered = collectFromWorld(worldCollected);
           gpu.stats.space3dBspDraws += 1;
         }
       }
@@ -835,7 +914,7 @@ export async function renderSpace3dNode(params: {
           const poly = item.poly;
           if (poly.blendMode === "normal") {
             gpu.poly3dU[16] = poly.opacity;
-            gpu.poly3dU[17] = 0;
+            gpu.poly3dU[17] = poly.edgeAa ? 1 : 0;
             gpu.poly3dU[18] = 0;
             gpu.poly3dU[19] = 0;
             const uBinding = gpu.writeUniformFloats(gpu.poly3dU);
@@ -843,7 +922,7 @@ export async function renderSpace3dNode(params: {
               layout: gpu.bglPoly3d,
               entries: [
                 { binding: 0, resource: uBinding },
-                { binding: 1, resource: gpu.linearSampler },
+                { binding: 1, resource: gpu.mipSampler },
                 { binding: 2, resource: poly.surf.view! },
               ],
             });
@@ -858,7 +937,7 @@ export async function renderSpace3dNode(params: {
             try {
               const enc = gpu.ensureEncoder();
               gpu.poly3dU[16] = 1;
-              gpu.poly3dU[17] = 0;
+              gpu.poly3dU[17] = poly.edgeAa ? 1 : 0;
               gpu.poly3dU[18] = 0;
               gpu.poly3dU[19] = 0;
               const uBinding = gpu.writeUniformFloats(gpu.poly3dU);
@@ -866,7 +945,7 @@ export async function renderSpace3dNode(params: {
                 layout: gpu.bglPoly3d,
                 entries: [
                   { binding: 0, resource: uBinding },
-                  { binding: 1, resource: gpu.linearSampler },
+                  { binding: 1, resource: gpu.mipSampler },
                   { binding: 2, resource: poly.surf.view! },
                 ],
               });

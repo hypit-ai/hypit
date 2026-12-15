@@ -18,7 +18,11 @@ export interface GpuTextureView {
 }
 
 export interface GpuTexture extends GpuDestroyable {
-  createView(descriptor?: { readonly dimension?: "2d" | "3d" }): GpuTextureView;
+  createView(descriptor?: {
+    readonly dimension?: "2d" | "3d";
+    readonly baseMipLevel?: number;
+    readonly mipLevelCount?: number;
+  }): GpuTextureView;
 }
 
 export interface GpuExternalTexture {
@@ -201,13 +205,16 @@ export interface GpuDevice extends GpuDestroyable {
     readonly dimension?: "2d" | "3d";
     readonly format: GpuTextureFormat;
     readonly usage: number;
+    readonly mipLevelCount?: number;
   }): GpuTexture;
   createSampler(descriptor: {
     readonly magFilter: "linear" | "nearest";
     readonly minFilter: "linear" | "nearest";
+    readonly mipmapFilter?: "linear" | "nearest";
     readonly addressModeU: string;
     readonly addressModeV: string;
     readonly addressModeW: string;
+    readonly maxAnisotropy?: number;
   }): GpuSampler;
   createShaderModule(descriptor: { readonly label?: string; readonly code: string }): GpuShaderModule;
   createBindGroupLayout(descriptor: { readonly entries: readonly GpuBindGroupLayoutEntry[] }): GpuBindGroupLayout;

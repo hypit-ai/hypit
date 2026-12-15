@@ -98,8 +98,22 @@ fn corrCompressSrgb(lab: vec3<f32>, rgb: vec3<f32>) -> vec3<f32> {
   return corrToLinearSrgb(vec3<f32>(lab.x, low * lab.yz));
 }
 
-fn correctSrgb(inputRgb: vec3<f32>) -> vec3<f32> {
-  var rgb = corrDecodeSigned(inputRgb);
+fn applyHighlightRolloff(rgbIn: vec3<f32>, rolloff: f32) -> vec3<f32> {
+  if (rolloff <= 0.0) { return rgbIn; }
+  let rgb = max(rgbIn, vec3<f32>(0.0));
+  let m = max(rgb.r, max(rgb.g, rgb.b));
+  let t = mix(0.95, 0.72, clamp(rolloff, 0.0, 1.0));
+  if (m <= t) { return rgb; }
+  let headroom = 1.0 - t;
+  let excess = m - t;
+  let compressed = t + headroom * (excess / (excess + headroom));
+  let scaled = rgb * (compressed / m);
+  let desat = clamp((m - 1.0) / (m + 1.5), 0.0, 0.55) * rolloff;
+  return mix(scaled, vec3<f32>(compressed), desat);
+}
+
+fn correctSrgb(inputRgb: vec3<f32>, inIsLinear: bool) -> vec3<f32> {
+  var rgb = select(corrDecodeSigned(inputRgb), inputRgb, inIsLinear);
   if (u.useLinear != 0) {
     rgb = vec3<f32>(u.pivot) + (rgb * u.gains - vec3<f32>(u.pivot)) * u.contrast;
   }
@@ -111,6 +125,9 @@ fn correctSrgb(inputRgb: vec3<f32>) -> vec3<f32> {
   if (u.useLinear != 0) {
     let y = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     rgb = vec3<f32>(y) + (rgb - vec3<f32>(y)) * u.saturation;
+  }
+  if (u.highlightRolloff > 0.0) {
+    rgb = applyHighlightRolloff(rgb, u.highlightRolloff);
   }
   var lab = corrToOklab(rgb);
   lab = vec3<f32>(lab.x, lab.yz * boost);

@@ -331,7 +331,9 @@ export function isNlePictureBackfaceCulled(
     const vx = canvas.width * 0.5 - cpx;
     const vy = canvas.height * 0.5 - cpy;
     const vz = persp - cpz;
-    return nx * vx + ny * vy + nz * vz <= 1e-6;
+    const nLen = Math.hypot(nx, ny, nz);
+    const vLen = Math.hypot(vx, vy, vz);
+    return nLen <= 1e-12 || nx * vx + ny * vy + nz * vz <= 1e-6 * nLen * vLen;
   }
   const rx = ((transform.rotationX ?? 0) * Math.PI) / 180;
   const ry = ((transform.rotationY ?? 0) * Math.PI) / 180;

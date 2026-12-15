@@ -10,6 +10,7 @@ import {
   wgslDetailSource,
   wgslDissolveSource,
   wgslGaussianBlurSource,
+  wgslMipDownsampleSource,
   wgslPoly3dSource,
   wgslRgbTransferSource,
   wgslRgbaPackSource,
@@ -76,7 +77,8 @@ export type FullPipelineName =
   | "dissolve"
   | "rgbTransfer"
   | "detailBlur"
-  | "detail";
+  | "detail"
+  | "mipDownsample";
 
 export type BlitBlendMode = "over" | "add" | "max" | "none";
 
@@ -155,10 +157,16 @@ export function surfTex(s: CompositorSurface | null | undefined): GpuTexture | n
   return s.tex;
 }
 
+export function computeMipLevelCount(width: number, height: number): number {
+  const maxDim = Math.max(width | 0, height | 0);
+  if (maxDim <= 1) return 1;
+  return Math.min(8, Math.floor(Math.log2(maxDim)) + 1);
+}
+
 export function surfTarget(s: CompositorSurface): RenderTarget {
   return {
     tex: surfTex(s),
-    view: surfView(s)!,
+    view: s.renderView ?? surfView(s)!,
     format: s.format || OFFSCREEN_FORMAT,
     isScreen: false,
   };
@@ -175,6 +183,7 @@ export type GpuContext = {
   readonly maxCubeSize: number;
   currentFrameProvisional: boolean;
   readonly linearSampler: GpuSampler;
+  readonly mipSampler: GpuSampler;
   readonly bglPoly3d: GpuBindGroupLayout;
   readonly bglU1Tex1Samp: GpuBindGroupLayout;
   readonly bglU1Tex2Samp: GpuBindGroupLayout;
@@ -239,10 +248,24 @@ export type GpuContext = {
   startReadbackSlot(slotIndex: 0 | 1, srcTex: GpuTexture, width: number, height: number): void;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
   discardPackedSlot(slotIndex: 0 | 1): void;
-  acquireSurface(width: number, height: number, region: PictureRect, format?: OffscreenSurfaceFormat): CompositorSurface;
+  acquireSurface(
+    width: number,
+    height: number,
+    region: PictureRect,
+    format?: OffscreenSurfaceFormat,
+    mipmapped?: boolean,
+  ): CompositorSurface;
   releaseSurface(surface: CompositorSurface | null | undefined): void;
   clearSurfacePool(): void;
-  createUploadTexture(w: number, h: number): UploadTextureEntry;
+  createUploadTexture(w: number, h: number, mipLevelCount?: number): UploadTextureEntry;
+  generateMipmaps(
+    tex: GpuTexture,
+    width: number,
+    height: number,
+    format: OffscreenSurfaceFormat,
+    mipLevelCount: number,
+    baseRenderView?: GpuTextureView,
+  ): void;
   uploadTexture(
     entry: { readonly tex: GpuTexture; readonly width: number; readonly height: number },
     source: VideoSourceLike,
@@ -467,6 +490,15 @@ export async function createGpuContext(
     addressModeV: "clamp-to-edge",
     addressModeW: "clamp-to-edge",
   });
+  const mipSampler = device.createSampler({
+    magFilter: "linear",
+    minFilter: "linear",
+    mipmapFilter: "linear",
+    addressModeU: "clamp-to-edge",
+    addressModeV: "clamp-to-edge",
+    addressModeW: "clamp-to-edge",
+    maxAnisotropy: 8,
+  });
 
   const pendingDestroy: GpuDestroyable[] = [];
   const pendingClears = new Map<GpuTextureView, readonly [number, number, number, number]>();
@@ -664,6 +696,7 @@ export async function createGpuContext(
   const modRgbTransfer = device.createShaderModule({ label: "rgbTransfer", code: wgslRgbTransferSource });
   const modDetailBlur = device.createShaderModule({ label: "detailBlur", code: wgslDetailBlurSource });
   const modDetail = device.createShaderModule({ label: "detail", code: wgslDetailSource });
+  const modMipDownsample = device.createShaderModule({ label: "mipDownsample", code: wgslMipDownsampleSource });
 
   const bglBlit2d = device.createBindGroupLayout({
     entries: [
@@ -744,6 +777,12 @@ export async function createGpuContext(
   const customGroup1Bgl = device.createBindGroupLayout({
     entries: [{ binding: 0, visibility: GPU_SHADER_STAGE.FRAGMENT, buffer: { type: "uniform" } }],
   });
+  const bglMipDownsample = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPU_SHADER_STAGE.FRAGMENT, sampler: { type: "filtering" } },
+      { binding: 1, visibility: GPU_SHADER_STAGE.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
+    ],
+  });
 
   const createPipeAsync = typeof device.createRenderPipelineAsync === "function"
     ? (desc: GpuRenderPipelineDescriptor): Promise<GpuRenderPipeline> => device.createRenderPipelineAsync!(desc)
@@ -779,6 +818,7 @@ export async function createGpuContext(
     rgbTransfer: { module: modRgbTransfer, entry: "fs_rgb_transfer", bgl: bglRgbTransfer },
     detailBlur: { module: modDetailBlur, entry: "fs_detail_blur", bgl: bglU1Tex1Samp },
     detail: { module: modDetail, entry: "fs_detail", bgl: bglU1Tex3Samp },
+    mipDownsample: { module: modMipDownsample, entry: "fs_mip_downsample", bgl: bglMipDownsample },
   };
   const fullPipeNames = Object.keys(fullPipeSpecs) as FullPipelineName[];
   const fullPipeCache = new Map<string, GpuRenderPipeline>();
@@ -920,7 +960,7 @@ export async function createGpuContext(
         layout: bglBlit2d,
         entries: [
           { binding: 0, resource: { buffer: buf, offset: 0, size: 144 } },
-          { binding: 1, resource: linearSampler },
+          { binding: 1, resource: mipSampler },
           { binding: 2, resource: srcView },
         ],
       });
@@ -939,7 +979,7 @@ export async function createGpuContext(
   const borderU = new Float32Array(16);
   const shadowCompU = new Float32Array(12);
   const dissolveU = new Float32Array(4);
-  const rgbTransferBuf = new ArrayBuffer(144);
+  const rgbTransferBuf = new ArrayBuffer(160);
   const rgbTransferF32 = new Float32Array(rgbTransferBuf);
   const rgbTransferI32 = new Int32Array(rgbTransferBuf);
   const rgbTransferU32 = new Uint32Array(rgbTransferBuf);
@@ -1071,13 +1111,15 @@ export async function createGpuContext(
     height: number,
     region: PictureRect,
     format: OffscreenSurfaceFormat = OFFSCREEN_FORMAT,
+    mipmapped = false,
   ): CompositorSurface {
     assertAlive("acquireSurface");
     const w = Math.max(1, Math.min(maxTexSize, width | 0));
     const h = Math.max(1, Math.min(maxTexSize, height | 0));
     const fmt: OffscreenSurfaceFormat = format === FLOAT16_FORMAT ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+    const mipLevelCount = mipmapped ? computeMipLevelCount(w, h) : 1;
     if (fmt === FLOAT16_FORMAT) stats.float16Surfaces += 1;
-    const key = fmt + ":" + w + "x" + h;
+    const key = fmt + ":" + w + "x" + h + (mipLevelCount > 1 ? ":mip" : "");
     const bucket = surfaceBuckets.get(key);
     if (bucket && bucket.length > 0) {
       const s = bucket.pop()!;
@@ -1091,27 +1133,46 @@ export async function createGpuContext(
     const tex = device.createTexture({
       size: [w, h, 1],
       format: fmt,
+      ...(mipLevelCount > 1 ? { mipLevelCount } : {}),
       usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_SRC | GPU_TEXTURE_USAGE.COPY_DST,
     });
-    return { tex, view: tex.createView(), width: w, height: h, format: fmt, bytes: w * h * bpp, region, pooled: true };
+    const view = tex.createView();
+    const renderView = mipLevelCount > 1 ? tex.createView({ baseMipLevel: 0, mipLevelCount: 1 }) : undefined;
+    const bytes = mipLevelCount > 1 ? Math.ceil((w * h * bpp * 4) / 3) : w * h * bpp;
+    return {
+      tex,
+      view,
+      ...(renderView ? { renderView } : {}),
+      width: w,
+      height: h,
+      mipLevelCount,
+      format: fmt,
+      bytes,
+      region,
+      pooled: true,
+    };
   }
 
   function releaseSurface(surface: CompositorSurface | null | undefined): void {
     if (!surface) return;
-    if (activePassView !== null && activePassView === surface.view) endActivePass();
+    if (activePassView !== null && (activePassView === surface.view || (surface.renderView != null && activePassView === surface.renderView))) {
+      endActivePass();
+    }
     if (typeof surface.__consumeDag === "function") {
       surface.__consumeDag();
       return;
     }
     if (!surface.pooled) return;
     if (surface.view) pendingClears.delete(surface.view);
+    if (surface.renderView) pendingClears.delete(surface.renderView);
     const rawTex = surfTex(surface);
     if (disposed || deviceLost) {
       destroyResource(rawTex);
       return;
     }
     const fmt = surface.format || OFFSCREEN_FORMAT;
-    const key = fmt + ":" + surface.width + "x" + surface.height;
+    const mipSuffix = (surface.mipLevelCount ?? 1) > 1 ? ":mip" : "";
+    const key = fmt + ":" + surface.width + "x" + surface.height + mipSuffix;
     let bucket = surfaceBuckets.get(key);
     if (!bucket) {
       bucket = [];
@@ -1122,7 +1183,8 @@ export async function createGpuContext(
     surfacePoolBytes += surface.bytes ?? 0;
     while ((surfacePoolBytes > maxSurfacePoolBytes || surfaceLru.length > maxSurfacePoolCount) && surfaceLru.length > 0) {
       const old = surfaceLru.shift()!;
-      const oldKey = (old.format || OFFSCREEN_FORMAT) + ":" + old.width + "x" + old.height;
+      const oldMipSuffix = (old.mipLevelCount ?? 1) > 1 ? ":mip" : "";
+      const oldKey = (old.format || OFFSCREEN_FORMAT) + ":" + old.width + "x" + old.height + oldMipSuffix;
       const ob = surfaceBuckets.get(oldKey);
       if (ob) {
         const idx = ob.indexOf(old);
@@ -1141,13 +1203,55 @@ export async function createGpuContext(
     surfacePoolBytes = 0;
   }
 
-  function createUploadTexture(w: number, h: number): UploadTextureEntry {
+  function createUploadTexture(w: number, h: number, mipLevelCount = 1): UploadTextureEntry {
+    const texW = Math.max(1, w);
+    const texH = Math.max(1, h);
+    const mips = Math.max(1, Math.min(mipLevelCount | 0, computeMipLevelCount(texW, texH)));
     const tex = device.createTexture({
-      size: [Math.max(1, w), Math.max(1, h), 1],
+      size: [texW, texH, 1],
       format: OFFSCREEN_FORMAT,
+      ...(mips > 1 ? { mipLevelCount: mips } : {}),
       usage: GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST | GPU_TEXTURE_USAGE.RENDER_ATTACHMENT,
     });
-    return { tex, view: tex.createView(), width: w, height: h };
+    return { tex, view: tex.createView(), width: texW, height: texH, mipLevelCount: mips };
+  }
+
+  function generateMipmaps(
+    tex: GpuTexture,
+    width: number,
+    height: number,
+    format: OffscreenSurfaceFormat,
+    mipLevelCount: number,
+    baseRenderView?: GpuTextureView,
+  ): void {
+    if (mipLevelCount <= 1 || !isAlive()) return;
+    if (baseRenderView) flushPendingClear(baseRenderView);
+    const enc = ensureEncoder();
+    const pipe = getFullPipeline("mipDownsample", format);
+    let prevView = baseRenderView ?? tex.createView({ baseMipLevel: 0, mipLevelCount: 1 });
+    let mw = width;
+    let mh = height;
+    for (let level = 1; level < mipLevelCount; level++) {
+      mw = Math.max(1, mw >> 1);
+      mh = Math.max(1, mh >> 1);
+      const dstView = tex.createView({ baseMipLevel: level, mipLevelCount: 1 });
+      const bg = device.createBindGroup({
+        layout: bglMipDownsample,
+        entries: [
+          { binding: 0, resource: linearSampler },
+          { binding: 1, resource: prevView },
+        ],
+      });
+      const pass = enc.beginRenderPass({
+        colorAttachments: [{ view: dstView, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
+      });
+      pass.setViewport(0, 0, mw, mh, 0, 1);
+      pass.setPipeline(pipe);
+      pass.setBindGroup(0, bg);
+      pass.draw(3);
+      pass.end();
+      prevView = dstView;
+    }
   }
 
   let rgbaUploadScratch: Uint8Array | null = null;
@@ -1302,10 +1406,58 @@ export async function createGpuContext(
     blitU[29] = uvRot || 0;
     blitU[30] = clipRect ? 1 : 0;
     blitU[31] = isExternal && needsUndoBt709Apple(externalSource) ? 1 : 0;
+    const isAxisAlignedOrFlip = Math.abs(worldMatrix[1]!) < 1e-6 && Math.abs(worldMatrix[2]!) < 1e-6 && Math.abs(worldMatrix[3]!) < 1e-6
+      && Math.abs(worldMatrix[4]!) < 1e-6 && Math.abs(worldMatrix[6]!) < 1e-6 && Math.abs(worldMatrix[7]!) < 1e-6
+      && Math.abs(worldMatrix[15]! - 1) < 1e-6;
+    let padX = 0;
+    let padY = 0;
+    let edgeAa = 0;
+    if (blendMode !== "none" && !isAxisAlignedOrFlip && quadRect.width > 0 && quadRect.height > 0) {
+      const qx0 = quadRect.x, qy0 = quadRect.y;
+      const qx1 = qx0 + quadRect.width, qy1 = qy0 + quadRect.height;
+      const halfW = targetW * 0.5;
+      const halfH = targetH * 0.5;
+      let minScaleX = Infinity;
+      let minScaleY = Infinity;
+      let minW = Infinity;
+      const corners: readonly (readonly [number, number])[] = [
+        [qx0, qy0],
+        [qx1, qy0],
+        [qx1, qy1],
+        [qx0, qy1],
+      ];
+      for (let i = 0; i < 4; i++) {
+        const lx = corners[i]![0], ly = corners[i]![1];
+        const cx = mvp[0]! * lx + mvp[4]! * ly + mvp[12]!;
+        const cy = mvp[1]! * lx + mvp[5]! * ly + mvp[13]!;
+        const cw = mvp[3]! * lx + mvp[7]! * ly + mvp[15]!;
+        if (cw < minW) minW = cw;
+        if (!(cw > 1e-3)) continue;
+        const invW2 = 1 / (cw * cw);
+        const dxdx = (mvp[0]! * cw - cx * mvp[3]!) * invW2 * halfW;
+        const dydx = (mvp[1]! * cw - cy * mvp[3]!) * invW2 * halfH;
+        const dxdy = (mvp[4]! * cw - cx * mvp[7]!) * invW2 * halfW;
+        const dydy = (mvp[5]! * cw - cy * mvp[7]!) * invW2 * halfH;
+        const sx = Math.hypot(dxdx, dydx);
+        const sy = Math.hypot(dxdy, dydy);
+        if (sx > 1e-5 && sx < minScaleX) minScaleX = sx;
+        if (sy > 1e-5 && sy < minScaleY) minScaleY = sy;
+      }
+      if (minW > 0.05 && Number.isFinite(minScaleX) && Number.isFinite(minScaleY)) {
+        const rawPadX = Math.min(quadRect.width * 0.1, 1.5 / minScaleX);
+        const rawPadY = Math.min(quadRect.height * 0.1, 1.5 / minScaleY);
+        const maxDw = Math.abs(mvp[3]!) * rawPadX + Math.abs(mvp[7]!) * rawPadY;
+        if (minW - maxDw > 0.02) {
+          padX = rawPadX;
+          padY = rawPadY;
+          edgeAa = 1;
+        }
+      }
+    }
     blitU[32] = clipRect && clipRadius > 0 ? clipRadius : 0;
-    blitU[33] = 0;
-    blitU[34] = 0;
-    blitU[35] = 0;
+    blitU[33] = padX;
+    blitU[34] = padY;
+    blitU[35] = edgeAa;
 
     if (srcView) flushPendingClear(srcView);
     const uBinding = writeUniformFloats(blitU);
@@ -1822,6 +1974,7 @@ export async function createGpuContext(
     maxCubeSize,
     currentFrameProvisional: false,
     linearSampler,
+    mipSampler,
     bglPoly3d,
     bglU1Tex1Samp,
     bglU1Tex2Samp,
@@ -1872,6 +2025,7 @@ export async function createGpuContext(
     releaseSurface,
     clearSurfacePool,
     createUploadTexture,
+    generateMipmaps,
     uploadTexture,
     detachVideoFrame,
     clearTarget,

@@ -41,12 +41,15 @@ struct BlitOut {
     vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), vec2<f32>(0.0, 1.0)
   );
   let c = corners[vid];
-  let pos = u.quadRect.xy + c * u.quadRect.zw;
-  var rc = c;
+  let pad = u.clipExtra.yz;
+  let ext = (c * 2.0 - vec2<f32>(1.0)) * pad;
+  let pos = u.quadRect.xy + c * u.quadRect.zw + ext;
+  let cNorm = (pos - u.quadRect.xy) / max(u.quadRect.zw, vec2<f32>(1e-6));
+  var rc = cNorm;
   let rot = i32(round(u.params.y));
-  if (rot == 1) { rc = vec2<f32>(c.y, 1.0 - c.x); }
-  else if (rot == 2) { rc = vec2<f32>(1.0 - c.x, 1.0 - c.y); }
-  else if (rot == 3) { rc = vec2<f32>(1.0 - c.y, c.x); }
+  if (rot == 1) { rc = vec2<f32>(cNorm.y, 1.0 - cNorm.x); }
+  else if (rot == 2) { rc = vec2<f32>(1.0 - cNorm.x, 1.0 - cNorm.y); }
+  else if (rot == 3) { rc = vec2<f32>(1.0 - cNorm.y, cNorm.x); }
   let clip = u.mvp * vec4<f32>(pos, 0.0, 1.0);
   var out: BlitOut;
   // Keep clip z strictly inside WebGPU [0, w] so perspective transforms never clip on z without a depth buffer.
@@ -56,20 +59,42 @@ struct BlitOut {
   return out;
 }
 
-fn evalBlitClipMask(localPos: vec2<f32>, pxWidth: f32) -> f32 {
-  if (u.params.z <= 0.5) { return 1.0; }
-  if (u.clipExtra.x > 0.0) {
+fn evalRectMask(localPos: vec2<f32>, rMin: vec2<f32>, rMax: vec2<f32>, fw: vec2<f32>) -> f32 {
+  if (rMin.x >= rMax.x || rMin.y >= rMax.y) { return 0.0; }
+  let dist = min(localPos - rMin, rMax - localPos);
+  let halfPx = max(fw * 0.5, vec2<f32>(1e-4));
+  let cov = smoothstep(-halfPx, halfPx, dist);
+  return cov.x * cov.y;
+}
+
+fn evalBlitMask(localPos: vec2<f32>, pxWidth: f32, fw: vec2<f32>) -> f32 {
+  let hasClip = u.params.z > 0.5;
+  let edgeAa = u.clipExtra.w > 0.5;
+  let quadMin = u.quadRect.xy;
+  let quadMax = u.quadRect.xy + u.quadRect.zw;
+  if (hasClip && u.clipExtra.x > 0.0) {
     let halfSize = (u.clipRect.zw - u.clipRect.xy) * 0.5;
     let center = u.clipRect.xy + halfSize;
     let r = clamp(u.clipExtra.x, 0.0, min(halfSize.x, halfSize.y));
     let q = abs(localPos - center) - (halfSize - vec2<f32>(r));
     let d = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
     let halfPx = max(pxWidth * 0.5, 1e-4);
-    return 1.0 - smoothstep(-halfPx, halfPx, d);
+    let clipCov = 1.0 - smoothstep(-halfPx, halfPx, d);
+    if (edgeAa) {
+      return min(clipCov, evalRectMask(localPos, quadMin, quadMax, fw));
+    }
+    return clipCov;
   }
-  if (localPos.x < u.clipRect.x || localPos.y < u.clipRect.y
-    || localPos.x > u.clipRect.z || localPos.y > u.clipRect.w) {
-    return 0.0;
+  if (edgeAa) {
+    let rMin = select(quadMin, max(quadMin, u.clipRect.xy), hasClip);
+    let rMax = select(quadMax, min(quadMax, u.clipRect.zw), hasClip);
+    return evalRectMask(localPos, rMin, rMax, fw);
+  }
+  if (hasClip) {
+    if (localPos.x < u.clipRect.x || localPos.y < u.clipRect.y
+      || localPos.x > u.clipRect.z || localPos.y > u.clipRect.w) {
+      return 0.0;
+    }
   }
   return 1.0;
 }
@@ -79,10 +104,26 @@ export const wgslBlit2dSource = `${wgslBlitCommon}
 @group(0) @binding(2) var tex: texture_2d<f32>;
 
 @fragment fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
-  let pxWidth = max(length(dpdx(in.localPos)), length(dpdy(in.localPos)));
-  let clipMask = evalBlitClipMask(in.localPos, pxWidth);
-  if (clipMask <= 0.0) { discard; }
-  return textureSampleLevel(tex, samp, in.uv, 0.0) * (u.params.x * clipMask);
+  let dx = dpdx(in.localPos);
+  let dy = dpdy(in.localPos);
+  let fw = vec2<f32>(length(vec2<f32>(dx.x, dy.x)), length(vec2<f32>(dx.y, dy.y)));
+  let pxWidth = max(length(dx), length(dy));
+  let uvMin = min(u.uvRect.xy, u.uvRect.zw);
+  let uvMax = max(u.uvRect.xy, u.uvRect.zw);
+  // Sample in uniform control flow so hardware mipmap + anisotropic derivatives remain valid.
+  let px = textureSample(tex, samp, clamp(in.uv, uvMin, uvMax));
+  let mask = evalBlitMask(in.localPos, pxWidth, fw);
+  if (mask <= 0.0) { discard; }
+  return px * (u.params.x * mask);
+}
+`;
+
+export const wgslMipDownsampleSource = `${wgslFullscreenVertex}
+@group(0) @binding(0) var samp: sampler;
+@group(0) @binding(1) var srcTex: texture_2d<f32>;
+
+@fragment fn fs_mip_downsample(in: FullOut) -> @location(0) vec4<f32> {
+  return textureSampleLevel(srcTex, samp, in.uv, 0.0);
 }
 `;
 
@@ -115,7 +156,21 @@ struct Poly3dOut {
 }
 
 @fragment fn fs_poly3d(in: Poly3dOut) -> @location(0) vec4<f32> {
-  return textureSampleLevel(tex, samp, clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0) * u.params.x;
+  let dx = dpdx(in.uv);
+  let dy = dpdy(in.uv);
+  // Sample in uniform control flow so hardware mipmaps + anisotropic filtering stay active.
+  let px = textureSample(tex, samp, clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0)));
+  var edgeCov = 1.0;
+  if (u.params.y > 0.5) {
+    // Analytical 1px edge AA only on the original outer [0, 1]^2 card border; interior BSP split lines stay hard and seam-free.
+    let fw = vec2<f32>(length(vec2<f32>(dx.x, dy.x)), length(vec2<f32>(dx.y, dy.y)));
+    let dist = min(in.uv, vec2<f32>(1.0) - in.uv);
+    let halfPx = max(fw * 0.5, vec2<f32>(1e-5));
+    let cov = smoothstep(-halfPx, halfPx, dist);
+    edgeCov = cov.x * cov.y;
+  }
+  if (edgeCov <= 0.0) { discard; }
+  return px * (u.params.x * edgeCov);
 }
 `;
 
@@ -127,15 +182,20 @@ fn srgbToLinearExt(c: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
-  let pxWidth = max(length(dpdx(in.localPos)), length(dpdy(in.localPos)));
-  let clipMask = evalBlitClipMask(in.localPos, pxWidth);
-  if (clipMask <= 0.0) { discard; }
-  var px = textureSampleBaseClampToEdge(tex, samp, in.uv);
+  let dx = dpdx(in.localPos);
+  let dy = dpdy(in.localPos);
+  let fw = vec2<f32>(length(vec2<f32>(dx.x, dy.x)), length(vec2<f32>(dx.y, dy.y)));
+  let pxWidth = max(length(dx), length(dy));
+  let mask = evalBlitMask(in.localPos, pxWidth, fw);
+  if (mask <= 0.0) { discard; }
+  let uvMin = min(u.uvRect.xy, u.uvRect.zw);
+  let uvMax = max(u.uvRect.xy, u.uvRect.zw);
+  var px = textureSampleBaseClampToEdge(tex, samp, clamp(in.uv, uvMin, uvMax));
   if (u.params.w > 0.5) {
     let lin = srgbToLinearExt(clamp(px.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
     px = vec4<f32>(pow(max(lin, vec3<f32>(0.0)), vec3<f32>(1.0 / 1.9609375)), px.a);
   }
-  return px * (u.params.x * clipMask);
+  return px * (u.params.x * mask);
 }
 `;
 
@@ -650,6 +710,10 @@ struct RgbTransferUniforms {
   grainSeed: u32,
   hdrInput: u32,
   hdrOutput: u32,
+  highlightRolloff: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
 };
 @group(0) @binding(0) var<uniform> u: RgbTransferUniforms;
 @group(0) @binding(1) var lutSamp: sampler;
@@ -692,7 +756,11 @@ fn transferLinear(rgbIn: vec3<f32>, inIsLinear: bool, outIsLinear: bool, allowHd
   rgb = vec3<f32>(u.pivot) + (rgb * u.gains - vec3<f32>(u.pivot)) * u.contrast;
   let luminance = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
   let satRgb = vec3<f32>(luminance) + (rgb - vec3<f32>(luminance)) * u.saturation;
-  rgb = select(clamp(satRgb, vec3<f32>(0.0), vec3<f32>(1.0)), max(satRgb, vec3<f32>(0.0)), allowHdrOut);
+  var graded = max(satRgb, vec3<f32>(0.0));
+  if (u.highlightRolloff > 0.0) {
+    graded = applyHighlightRolloff(graded, u.highlightRolloff);
+  }
+  rgb = select(clamp(graded, vec3<f32>(0.0), vec3<f32>(1.0)), graded, allowHdrOut);
   return select(linearToSrgbTr(rgb), rgb, outIsLinear);
 }
 
@@ -708,8 +776,12 @@ fn transferLinear(rgbIn: vec3<f32>, inIsLinear: bool, outIsLinear: bool, allowHd
   let straight = select(clamp(rawStraight, vec3<f32>(0.0), vec3<f32>(1.0)), max(rawStraight, vec3<f32>(0.0)), allowHdrIn);
   var rgb = straight;
   if (u.useCorrection != 0) {
-    let corrIn = select(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0)), linearToSrgbTr(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0))), inIsLinear);
-    let corrOut = correctSrgb(corrIn);
+    let corrIn = select(
+      clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0)),
+      select(clamp(straight, vec3<f32>(0.0), vec3<f32>(1.0)), straight, u.highlightRolloff > 0.0),
+      inIsLinear,
+    );
+    let corrOut = correctSrgb(corrIn, inIsLinear);
     rgb = select(corrOut, srgbToLinearTr(corrOut), outIsLinear);
   } else if (u.useLinear != 0) {
     rgb = transferLinear(straight, inIsLinear, outIsLinear, allowHdrOut);
