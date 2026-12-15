@@ -13,8 +13,10 @@ import {
   getWebGpuContext,
   type GpuBuffer,
   type GpuCanvasContext,
+  type GpuTexture,
 } from "../webgpu-types.js";
 import {
+  computeMipLevelCount,
   isOpaqueVideoSource,
   needsUndoBt709Apple,
   surfView,
@@ -77,7 +79,7 @@ type VideoNode = Extract<PictureCompositorNode, { readonly kind: "video" }>;
 export type MediaSurfaces = {
   videoNormalizationPlan(videoEntry: RuntimeVideoEntry, src: VideoSourceLike): VideoNormalizationPlan | null;
   getImageSurface(nodeId: string, node: ImageNode, outputLinear?: boolean): CompositorSurface | null;
-  materializeExternalSurface(surf: CompositorSurface): CompositorSurface;
+  materializeExternalSurface(surf: CompositorSurface, mipmapped?: boolean): CompositorSurface;
   getVideoSurface(
     nodeId: string,
     node: VideoNode,
@@ -163,6 +165,7 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
     let entry = imageTextures.get(nodeId);
     if (!entry || entry.key !== key || entry.width !== bitmap.width || entry.height !== bitmap.height) {
       if (entry) gpu.destroyResource(entry.tex);
+      const mipLevels = computeMipLevelCount(bitmap.width, bitmap.height);
       if (cst !== null || outputLinear) {
         const raw = gpu.createUploadTexture(bitmap.width, bitmap.height);
         gpu.uploadTexture(raw, bitmap, { opaque, premultiplied });
@@ -170,11 +173,13 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
         const dstTex = gpu.device.createTexture({
           size: [bitmap.width, bitmap.height, 1],
           format: dstFmt,
+          ...(mipLevels > 1 ? { mipLevelCount: mipLevels } : {}),
           usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_SRC,
         });
         const dstView = dstTex.createView();
+        const dstRenderView = mipLevels > 1 ? dstTex.createView({ baseMipLevel: 0, mipLevelCount: 1 }) : dstView;
         gpu.runVideoNormPass(
-          { view: dstView, width: bitmap.width, height: bitmap.height, format: dstFmt },
+          { view: dstRenderView, width: bitmap.width, height: bitmap.height, format: dstFmt },
           raw.view,
           false,
           0,
@@ -184,13 +189,20 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
           false,
           outputLinear,
         );
+        if (mipLevels > 1) {
+          gpu.generateMipmaps(dstTex, bitmap.width, bitmap.height, dstFmt, mipLevels, dstRenderView);
+        }
         gpu.flushEncoder();
         gpu.destroyResource(raw.tex);
-        entry = { tex: dstTex, view: dstView, key, width: bitmap.width, height: bitmap.height, format: dstFmt };
+        entry = { tex: dstTex, view: dstView, key, width: bitmap.width, height: bitmap.height, mipLevelCount: mipLevels, format: dstFmt };
         imageTextures.set(nodeId, entry);
       } else {
-        const created = gpu.createUploadTexture(bitmap.width, bitmap.height);
+        const created = gpu.createUploadTexture(bitmap.width, bitmap.height, mipLevels);
         gpu.uploadTexture(created, bitmap, { opaque, premultiplied });
+        if (mipLevels > 1) {
+          gpu.generateMipmaps(created.tex, created.width, created.height, OFFSCREEN_FORMAT, mipLevels);
+          gpu.flushEncoder();
+        }
         entry = { ...created, key, format: OFFSCREEN_FORMAT };
         imageTextures.set(nodeId, entry);
       }
@@ -200,6 +212,7 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
       view: entry.view,
       width: entry.width,
       height: entry.height,
+      mipLevelCount: entry.mipLevelCount ?? 1,
       region: node.reference,
       format: entry.format || OFFSCREEN_FORMAT,
       pooled: false,
@@ -289,13 +302,14 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
     return { rot, sar, nonSquareSar, colorRemap, cst, forceOpaque };
   }
 
-  function materializeExternalSurface(surf: CompositorSurface): CompositorSurface {
+  function materializeExternalSurface(surf: CompositorSurface, mipmapped = false): CompositorSurface {
     if (!surf || !surf.externalSource) return surf;
-    const out = gpu.acquireSurface(surf.width, surf.height, surf.region);
+    const out = gpu.acquireSurface(surf.width, surf.height, surf.region, OFFSCREEN_FORMAT, mipmapped);
+    const mip0View = out.renderView ?? out.view!;
     const rotDeg = surf.uvRot === 1 ? 90 : surf.uvRot === 2 ? 180 : surf.uvRot === 3 ? 270 : 0;
     const ext = gpu.device.importExternalTexture({ source: surf.externalSource });
     gpu.runVideoNormPass(
-      { view: out.view!, width: out.width, height: out.height, format: out.format ?? OFFSCREEN_FORMAT },
+      { view: mip0View, width: out.width, height: out.height, format: out.format ?? OFFSCREEN_FORMAT },
       ext,
       true,
       rotDeg,
@@ -304,6 +318,9 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
       true,
       needsUndoBt709Apple(surf.externalSource),
     );
+    if ((out.mipLevelCount ?? 1) > 1 && out.tex) {
+      gpu.generateMipmaps(out.tex as GpuTexture, out.width, out.height, out.format ?? OFFSCREEN_FORMAT, out.mipLevelCount!, mip0View);
+    }
     return out;
   }
 

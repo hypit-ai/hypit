@@ -12,7 +12,7 @@ export { PictureCompilation } from "./picture-program.js";
 export { PictureProgramMaterializer } from "./program.js";
 
 export * from "./picture-space.js";
-export { isIdentityMat4, rectContains } from "./space-math.js";
+export { isIdentityMat4, projectPicture, rectContains } from "./space-math.js";
 export * from "./wgsl-params.js";
 export * from "./gpu-compositor.js";
 export * from "./time-map.js";

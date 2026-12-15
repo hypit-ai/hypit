@@ -548,8 +548,8 @@ export function createFrameRenderer(
       return inv;
     }
 
-    async function acquireSubframeInvariantSurface(nodeId: string, density: number): Promise<CompositorSurface | null> {
-      const key = nodeId + "@" + Math.round(density * 1000);
+    async function acquireSubframeInvariantSurface(nodeId: string, density: number, mipmapped = false): Promise<CompositorSurface | null> {
+      const key = nodeId + "@" + Math.round(density * 1000) + (mipmapped ? ":mip" : "");
       const hit = subframeInvariantCache!.get(key);
       if (hit !== undefined) {
         gpu.stats.temporalInvariantHits += 1;
@@ -559,7 +559,7 @@ export function createFrameRenderer(
       subframeInvariantCache = null;
       let surf: CompositorSurface | null;
       try {
-        surf = await evalToSurface(nodeId, density, null, shutterHostSampleFrame!, true);
+        surf = await evalToSurface(nodeId, density, null, shutterHostSampleFrame!, true, mipmapped);
       } finally {
         subframeInvariantCache = prevCache;
       }
@@ -567,7 +567,7 @@ export function createFrameRenderer(
         subframeInvariantCache!.set(key, null);
         return null;
       }
-      if (surf.externalSource) surf = media.materializeExternalSurface(surf);
+      if (surf.externalSource) surf = media.materializeExternalSurface(surf, mipmapped);
       subframeInvariantCache!.set(key, { surf });
       return { ...surf, pooled: false };
     }
@@ -1120,6 +1120,7 @@ export function createFrameRenderer(
       requestedRegion: PictureRect | null,
       f = frame,
       bypassShared = false,
+      mipmapped = false,
     ): Promise<CompositorSurface | null> {
       signal?.throwIfAborted();
       const node = compNodes[nodeId];
@@ -1133,7 +1134,7 @@ export function createFrameRenderer(
         shutterHostFrame !== null && subframeInvariantCache !== null && isRuntimeSubframeInvariant(nodeId)
         && !(node.kind === "box" && node.blendMode && node.blendMode !== "normal")
       ) {
-        return await acquireSubframeInvariantSurface(nodeId, density);
+        return await acquireSubframeInvariantSurface(nodeId, density, mipmapped);
       }
       if (!bypassShared && sharedNodeSet !== null && sharedNodeSet.has(nodeId) && (dagUseCountsFor(df).get(nodeId) || 0) > 1) {
         const entry = await acquireSharedSurface(nodeId, density, f);
@@ -2078,18 +2079,22 @@ export function createFrameRenderer(
           density,
           f,
           bspCache: space3dBspCache,
-          evalChildSurface: (cid, texDensity, cf) => evalToSurface(cid, texDensity, null, cf),
-          materializeExternalSurface: surf => media.materializeExternalSurface(surf),
+          evalChildSurface: (cid, texDensity, cf) => evalToSurface(cid, texDensity, null, cf, false, true),
+          materializeExternalSurface: surf => media.materializeExternalSurface(surf, true),
         });
       }
 
       // General fallback: render node into a tight pooled surface
       const q = quantizeRegion(target, density);
-      const out = gpu.acquireSurface(q.width, q.height, q.region, surfaceFormatFor(nodeId));
+      const outFmt = surfaceFormatFor(nodeId);
+      const out = gpu.acquireSurface(q.width, q.height, q.region, outFmt, mipmapped);
       try {
         const t = surfTarget(out);
         gpu.clearTarget(t, [0, 0, 0, 0]);
         await renderIntoTarget(nodeId, t, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, f, true);
+        if ((out.mipLevelCount ?? 1) > 1 && out.tex) {
+          gpu.generateMipmaps(out.tex, out.width, out.height, outFmt, out.mipLevelCount!, out.renderView ?? undefined);
+        }
         return out;
       } catch (err) {
         gpu.releaseSurface(out);

@@ -6,14 +6,14 @@ const unit = { minimum: 0, maximum: 1 } as const;
 
 export const colorFineNumbers = {
   exposure: { minimum: -4, maximum: 4 },
-  contrast: signed, highlights: signed, shadows: signed, whites: signed, blacks: signed,
+  contrast: signed, highlights: signed, shadows: signed, whites: signed, blacks: signed, rolloff: unit,
   temperature: signed, tint: signed, saturation: signed, vibrance: signed,
   sharpen: unit, grain: unit, fade: unit, clarity: signed, vignette: signed,
 } as const;
 export type ColorFineNumber = keyof typeof colorFineNumbers;
 
 export const colorFineAnimatedProperties = [
-  "exposure", "contrast", "temperature", "tint", "saturation", "sharpen", "clarity", "vignette", "grain", "lut.amount",
+  "exposure", "contrast", "rolloff", "temperature", "tint", "saturation", "sharpen", "clarity", "vignette", "grain", "lut.amount",
 ] as const;
 export const colorFineAnimatablePaths = colorFineAnimatedProperties.map(path => {
   const bounds = path === "lut.amount" ? unit : colorFineNumbers[path];

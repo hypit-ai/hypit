@@ -420,6 +420,7 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
     rgbTransferU32[33] = inlineDetail ? (Math.imul((grain ? host.grainFrameAt(frame) : 0) + 1, 0x9e3779b1) >>> 0) : 0;
     rgbTransferU32[34] = (inputSurf.format === FLOAT16_FORMAT ? 1 : 0) | (inputLinearSpace ? 2 : 0);
     rgbTransferU32[35] = (gradedFmt === FLOAT16_FORMAT ? 1 : 0) | (isLinearSpace ? 2 : 0);
+    rgbTransferF32[36] = linear?.highlightRolloff ?? 0;
 
     const uBinding = gpu.writeUniformBytes(new Uint8Array(rgbTransferBuf));
     const bg = gpu.device.createBindGroup({

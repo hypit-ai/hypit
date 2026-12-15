@@ -2,7 +2,7 @@
 
 Bundled official baseline color-grading filter package running on `@hypit/picture-program`'s native single-pass GPU `rgbTransfer` + hardware trilinear 3D LUT pipeline.
 
-- **Offerings (`./hypit`)**: `grade` (`adjust` + `process`, 8 collapsible grading sections: light, color, detail, `.cube` LUT via `p.asset`, HSL, curves, selective curves, color wheels).
+- **Offerings (`./hypit`)**: `grade` (`adjust` + `process`, 8 collapsible grading sections: light including linear-light piecewise C¹ soft-shoulder highlight `rolloff`, color, detail, `.cube` LUT via `p.asset`, HSL, curves, selective curves, color wheels).
 - **Exports**: `./hypit`.
 
 Use `hypit component inspect '@hypit/color-fine#grade' --compact --json` to see both adjustment-layer

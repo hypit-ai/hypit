@@ -26,13 +26,13 @@ import {
 type Text = (key: string, fallback: string) => string;
 
 const areaFields = {
-  light: ["exposure", "contrast", "highlights", "shadows", "whites", "blacks"],
+  light: ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "rolloff"],
   color: ["temperature", "tint", "saturation", "vibrance"],
   detail: ["sharpen", "clarity", "vignette", "grain", "fade"],
 } as const satisfies Readonly<Record<string, readonly ColorFineNumber[]>>;
 
 const fieldFallbacks: Readonly<Record<ColorFineNumber, string>> = {
-  exposure: "Exposure", contrast: "Contrast", highlights: "Highlights", shadows: "Shadows", whites: "Whites", blacks: "Blacks",
+  exposure: "Exposure", contrast: "Contrast", highlights: "Highlights", shadows: "Shadows", whites: "Whites", blacks: "Blacks", rolloff: "Highlight rolloff",
   temperature: "Temperature", tint: "Tint", saturation: "Saturation", vibrance: "Vibrance",
   sharpen: "Sharpen", grain: "Grain", fade: "Fade", clarity: "Clarity", vignette: "Vignette",
 };

@@ -107,6 +107,7 @@ function createPictureRuntime(input: {
   readonly baseUrl: string;
   readonly mode?: DisplaySurfaceMode;
   readonly canvas?: OffscreenCanvas;
+  readonly maxActiveDecoders?: number;
   readonly onDeviceState?: (event: PictureWorkerDeviceStateEvent) => void;
   readonly onSegmentCaptureDone?: (receipt: PictureRenderSegmentCaptureReceipt) => void;
 }) {
@@ -1035,6 +1036,11 @@ function createPictureRuntime(input: {
   };
 
   let videoPool!: WebCodecsVideoPool;
+  let prefetchedCapture: {
+    readonly frame: number;
+    readonly controller: AbortController;
+    readonly promise: Promise<{ readonly values: AcquiredVideoSample[] }>;
+  } | null = null;
 
   const gpuDevice = createDisplaySurface({
     getCanvasSize: () => state.canvas,
@@ -1043,9 +1049,10 @@ function createPictureRuntime(input: {
     createCompositor: (canvas, epoch, onDeviceLost) => createPictureCompositor(canvas, epoch, onDeviceLost, compositorHostDeps),
     createDeviceLostError: stage => createDeviceLostError(stage),
     onInvalidate: () => {
+      clearCapturePrefetch();
       videoPool?.resetDecoders();
       releaseInteractiveFrame();
-      abortLiveCapture();
+      abortAllLiveCaptures();
       disposeCanvasLeaves();
     },
   });
@@ -1071,7 +1078,21 @@ function createPictureRuntime(input: {
       const comp = gpuDevice.getCurrentCompositor();
       return comp?.detachVideoFrame ? (comp.detachVideoFrame(frame) as DetachedGpuVideoFrame | null) : null;
     },
+    maxActiveDecoders: input.maxActiveDecoders ?? (input.mode === "headless" ? 4 : 6),
   });
+
+  // Serialize frame presentation so aborted rapid-scrub requests never interleave
+  // `applyVideoBatch` or `comp.renderFrame` on the shared command encoder.
+  let presentSerial: Promise<void> = Promise.resolve();
+  function runSerializedPresent<T>(signal: AbortSignal, task: () => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      signal.throwIfAborted();
+      return await task();
+    };
+    const next = presentSerial.then(run, run);
+    presentSerial = next.then(() => undefined, () => undefined);
+    return next;
+  }
 
   async function prepare(selection?: readonly PictureFrameSpan[], signal?: AbortSignal): Promise<void> {
     const firstFrame = selection?.[0]?.startFrame ?? 0;
@@ -1099,12 +1120,33 @@ function createPictureRuntime(input: {
   let activeLiveCapture: ActiveLiveCapture | null = null;
   let activeSequentialSpanKey: string | null = null;
   let lastSequentialGlobalFrame = -2;
+  const inFlightLiveFinishes = new Set<ClosedGopSegmentRecorder>();
+  const abortedRealtimeTicketIds = new Set<string>();
+  const MAX_ABORTED_REALTIME_TICKETS = 64;
 
-  function abortLiveCapture(): void {
+  function rememberAbortedRealtimeTicket(ticketId: string): void {
+    abortedRealtimeTicketIds.add(ticketId);
+    if (abortedRealtimeTicketIds.size > MAX_ABORTED_REALTIME_TICKETS) {
+      const oldest = abortedRealtimeTicketIds.values().next().value;
+      if (oldest !== undefined) abortedRealtimeTicketIds.delete(oldest);
+    }
+  }
+
+  function abortLiveCapture(markRealtimeBackoff = false): void {
     if (activeLiveCapture !== null) {
+      if (markRealtimeBackoff && activeLiveCapture.mode === "realtime") {
+        rememberAbortedRealtimeTicket(activeLiveCapture.ticket.ticketId);
+      }
       activeLiveCapture.recorder.abort();
       activeLiveCapture = null;
     }
+  }
+
+  function abortAllLiveCaptures(): void {
+    abortLiveCapture(false);
+    for (const rec of inFlightLiveFinishes) rec.abort();
+    inFlightLiveFinishes.clear();
+    abortedRealtimeTicketIds.clear();
   }
 
   async function presentFrame(
@@ -1120,7 +1162,7 @@ function createPictureRuntime(input: {
     checkActiveEntries(activeEntries);
     const pendingCanvas = activeEntries.filter(entry => !entry.ready);
     if (playing && pendingCanvas.length > 0) {
-      abortLiveCapture();
+      abortLiveCapture(false);
       checkVisual();
       warmDecoder(frame, options);
       return { hit: "hold", provisional: true, cached: false, presented: false };
@@ -1141,13 +1183,19 @@ function createPictureRuntime(input: {
         || ticket!.ticketId !== activeLiveCapture.ticket.ticketId
         || globalFrame !== activeLiveCapture.expectedGlobalFrame
       ) {
-        abortLiveCapture();
+        // Only apply realtime backoff when playback actually dropped frames mid-segment within the same ticket.
+        const droppedMidSegment = activeLiveCapture.mode === "realtime"
+          && baseCaptureEligible
+          && ticket!.ticketId === activeLiveCapture.ticket.ticketId
+          && globalFrame! > activeLiveCapture.expectedGlobalFrame;
+        abortLiveCapture(droppedMidSegment);
       }
     }
 
     const canStartSequential = !ticket?.requiresSpanStart
       || (ticket.spanKey !== undefined && activeSequentialSpanKey === ticket.spanKey && lastSequentialGlobalFrame === (globalFrame ?? -10) - 1);
-    const willAttemptCapture = baseCaptureEligible && (
+    const realtimeBackedOff = captureMode === "realtime" && ticket !== undefined && abortedRealtimeTicketIds.has(ticket.ticketId);
+    const willAttemptCapture = baseCaptureEligible && !realtimeBackedOff && (
       activeLiveCapture !== null
       || (globalFrame === ticket!.startFrame && canStartSequential)
     );
@@ -1161,7 +1209,7 @@ function createPictureRuntime(input: {
         : playing ? { holdOnProvisional: true } : null;
     try {
       if (nodeOverrides && interactiveFrame?.frame === frame && interactiveFrame.comp === comp) {
-        abortLiveCapture();
+        abortLiveCapture(false);
         signal.throwIfAborted();
         const result = await comp.renderFrame(frame, signal, density, framePolicy, true);
         if (!nodeOverrides.length) releaseInteractiveFrame();
@@ -1209,44 +1257,56 @@ function createPictureRuntime(input: {
         // Prepare the live-capture VideoEncoder BEFORE rendering the segment's first frame so
         // renderFrame -> appendCanvasFrame runs synchronously within the same turn without yielding
         // across an async boundary after the WebGPU swapchain texture is presented.
-        if (
-          !usedLossyProxy
-          && willAttemptCapture
+        if (usedLossyProxy) {
+          abortLiveCapture(false);
+        } else if (
+          willAttemptCapture
           && ticket !== undefined
           && captureMode !== undefined
           && globalFrame === ticket.startFrame
           && activeLiveCapture === null
         ) {
-          const recorder = await ClosedGopSegmentRecorder.create({
-            width: ticket.width,
-            height: ticket.height,
-            fps: ticket.fps,
-            frameRate: ticket.frameRate,
-            bitrate: ticket.bitrate,
-            gopFrames: ticket.gopFrames,
-            frameCount: ticket.frameCount,
-            opfsKey: ticket.opfsKey,
-            requireHardwareEncoder: captureMode === "realtime",
-            maxQueueDepth: captureMode === "realtime" ? 4 : 6,
-          });
-          if (recorder !== null && !signal.aborted) {
-            activeLiveCapture = {
-              ticket,
-              mode: captureMode,
-              recorder,
-              expectedGlobalFrame: ticket.startFrame,
-            };
-          } else {
-            recorder?.abort();
+          const requestedDensity = (typeof density === "number" && Number.isFinite(density) && density > 0)
+            ? Math.max(0.05, Math.min(4, density))
+            : 1;
+          const expectedW = Math.abs(requestedDensity - 1) < 1e-6
+            ? state.canvas.width
+            : Math.max(2, Math.floor((state.canvas.width * requestedDensity) / 2) * 2);
+          const expectedH = Math.abs(requestedDensity - 1) < 1e-6
+            ? state.canvas.height
+            : Math.max(2, Math.floor((state.canvas.height * requestedDensity) / 2) * 2);
+          if (expectedW === ticket.width && expectedH === ticket.height) {
+            const recorder = await ClosedGopSegmentRecorder.create({
+              width: ticket.width,
+              height: ticket.height,
+              fps: ticket.fps,
+              frameRate: ticket.frameRate,
+              bitrate: ticket.bitrate,
+              gopFrames: ticket.gopFrames,
+              frameCount: ticket.frameCount,
+              opfsKey: ticket.opfsKey,
+              requireHardwareEncoder: captureMode === "realtime",
+              maxQueueDepth: captureMode === "realtime" ? 4 : 6,
+            }, signal);
+            if (recorder !== null && !signal.aborted) {
+              activeLiveCapture = {
+                ticket,
+                mode: captureMode,
+                recorder,
+                expectedGlobalFrame: ticket.startFrame,
+              };
+            } else {
+              recorder?.abort();
+            }
+            signal.throwIfAborted();
           }
-          signal.throwIfAborted();
         }
         const rendered = await comp.renderFrame(frame, signal, density, framePolicy, true);
         if (nodeOverrides?.length && !signal.aborted && comp === gpuDevice.getCurrentCompositor()) {
           interactiveFrame = { frame, comp, values: prepared };
         }
         if (rendered.presented === false) {
-          abortLiveCapture();
+          abortLiveCapture(false);
         } else if (globalFrame !== undefined) {
           if (ticket?.spanKey !== undefined) {
             if (activeSequentialSpanKey === ticket.spanKey && lastSequentialGlobalFrame === globalFrame - 1) {
@@ -1264,14 +1324,14 @@ function createPictureRuntime(input: {
           }
 
           if (usedLossyProxy) {
-            abortLiveCapture();
+            abortLiveCapture(false);
           } else if (willAttemptCapture && ticket !== undefined && captureMode !== undefined) {
             const outputCanvas = comp.getOutputCanvas?.() ?? gpuDevice.getPresentationCanvas();
             const dimsMatch = outputCanvas !== null
               && outputCanvas.width === ticket.width
               && outputCanvas.height === ticket.height;
             if (!dimsMatch) {
-              abortLiveCapture();
+              abortLiveCapture(false);
             } else if (
               activeLiveCapture !== null
               && activeLiveCapture.ticket.ticketId === ticket.ticketId
@@ -1284,12 +1344,13 @@ function createPictureRuntime(input: {
                 comp.isCpuReadbackOutput?.() === true,
               );
               if (!appended) {
-                abortLiveCapture();
+                abortLiveCapture(activeLiveCapture.mode === "realtime");
               } else {
                 activeLiveCapture.expectedGlobalFrame += 1;
                 if (activeLiveCapture.expectedGlobalFrame === ticket.endFrameExclusive) {
                   const completed = activeLiveCapture;
                   activeLiveCapture = null;
+                  inFlightLiveFinishes.add(completed.recorder);
                   void completed.recorder.finish().then((summary) => {
                     input.onSegmentCaptureDone?.({
                       ticketId: completed.ticket.ticketId,
@@ -1300,6 +1361,8 @@ function createPictureRuntime(input: {
                     });
                   }).catch(() => {
                     // Discard failed opportunistic live capture without disrupting playback.
+                  }).finally(() => {
+                    inFlightLiveFinishes.delete(completed.recorder);
                   });
                 }
               }
@@ -1311,7 +1374,7 @@ function createPictureRuntime(input: {
         if (interactiveFrame?.values !== prepared) releaseVideoBatch({ values: prepared });
       }
     } catch (error) {
-      abortLiveCapture();
+      abortLiveCapture(false);
       releaseInteractiveFrame();
       if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST") {
         gpuDevice.markLost((error as Error).message || "present");
@@ -1331,6 +1394,7 @@ function createPictureRuntime(input: {
     if (typeof nextBaseUrl === "string" && nextBaseUrl.length > 0) baseUrl = nextBaseUrl;
     releaseInteractiveFrame();
     clearCapturePrefetch();
+    abortAllLiveCaptures();
     const nodeSpans: Record<string, readonly PictureFrameSpan[]> = { ...state.document.spans, ...update.spans.upsert };
     for (const id of update.spans.remove) delete nodeSpans[id];
     const transfers = state.document.transfers.slice(0, update.transfers.length) as Record<string, unknown>[];
@@ -1439,6 +1503,7 @@ function createPictureRuntime(input: {
     refreshVideoTemporalSpecs();
     const liveVideoUrls = new Set(videos.map(entry => entry.url ? resolveRuntimeUrl(entry.url) : "").filter(Boolean));
     for (const entry of oldVideos.values()) {
+      videoPool.releaseStream(entry.id);
       const resolved = entry.url ? resolveRuntimeUrl(entry.url) : "";
       if (resolved && !liveVideoUrls.has(resolved)) videoPool.releaseUrl(resolved);
     }
@@ -1455,12 +1520,6 @@ function createPictureRuntime(input: {
     installedRevision = update.revision;
     return { revision: installedRevision };
   }
-
-  let prefetchedCapture: {
-    readonly frame: number;
-    readonly controller: AbortController;
-    readonly promise: Promise<{ readonly values: AcquiredVideoSample[] }>;
-  } | null = null;
 
   function releaseVideoBatch(batch: { readonly values: readonly AcquiredVideoSample[] } | undefined): void {
     if (!batch) return;
@@ -1740,7 +1799,7 @@ function createPictureRuntime(input: {
   function dispose(): void {
     releaseInteractiveFrame();
     clearCapturePrefetch();
-    abortLiveCapture();
+    abortAllLiveCaptures();
     disposeCanvasLeaves();
     for (const rec of imageNodes.values()) disposeImageRecord(rec);
     imageNodes.clear();
@@ -1772,20 +1831,21 @@ function createPictureRuntime(input: {
       warmDecoder(Math.max(0, frame - 1), options);
     },
     seekFrame: (frame: number, options: PictureWorkerPresentOptions | undefined, signal: AbortSignal) =>
-      presentFrame(frame, options, signal, false),
+      runSerializedPresent(signal, () => presentFrame(frame, options, signal, false)),
     playFrame: (frame: number, options: PictureWorkerPresentOptions | undefined, signal: AbortSignal) =>
-      presentFrame(frame, options, signal, true),
+      runSerializedPresent(signal, () => presentFrame(frame, options, signal, true)),
     prefetchSegment: (_signature: string, url: string) => videoPool.prefetch(resolveRuntimeUrl(url)),
     // Cached prerender segments are already decoded at full composition resolution; always present
     // them at native density 1 so lower live-render preview tiers never blur cached segments
     // (DisplaySurface still applies its own degradedScale rescue factor when needed).
-    presentSegmentFrame: (_signature: string, url: string, localFrame: number, signal: AbortSignal) => {
-      abortLiveCapture();
-      releaseInteractiveFrame();
-      return videoPool.presentAtIndex(resolveRuntimeUrl(url), localFrame, 1, signal);
-    },
+    presentSegmentFrame: (_signature: string, url: string, localFrame: number, signal: AbortSignal) =>
+      runSerializedPresent(signal, () => {
+        abortLiveCapture(false);
+        releaseInteractiveFrame();
+        return videoPool.presentAtIndex(resolveRuntimeUrl(url), localFrame, 1, signal);
+      }),
     clearSegmentDecoders: () => {
-      abortLiveCapture();
+      abortAllLiveCaptures();
       videoPool.clear();
     },
     captureFrame,
@@ -1855,6 +1915,7 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
           baseUrl: req.baseUrl,
           ...(req.mode === undefined ? {} : { mode: req.mode }),
           ...(req.canvas instanceof OffscreenCanvas ? { canvas: req.canvas } : {}),
+          ...(req.maxActiveDecoders === undefined ? {} : { maxActiveDecoders: req.maxActiveDecoders }),
           onDeviceState(detail) {
             postWorkerMessage({ kind: "device-state", detail });
           },

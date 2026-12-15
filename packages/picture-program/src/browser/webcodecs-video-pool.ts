@@ -115,6 +115,7 @@ export type WebCodecsVideoPoolDeps = {
    * frame remains cached in `ring` for multi-frame consumers (reverse playback, echo, frame-blend).
    */
   readonly detachFrame?: (frame: VideoFrame) => DetachedGpuVideoFrame | null;
+  readonly maxActiveDecoders?: number;
 };
 
 export type WebCodecsAcquiredFrame = {
@@ -160,6 +161,7 @@ export type WebCodecsVideoPool = {
   resetStats(): void;
   /** Close all active VideoDecoders and ring frames (e.g. on GPU device loss / GPU process restart) while preserving parsed tracks. */
   resetDecoders(): void;
+  releaseStream(streamKey: string): void;
   releaseUrl(url: string): void;
   clear(): void;
 };
@@ -170,7 +172,7 @@ export type WebCodecsVideoPool = {
  * Shared identically by Export (Headless Chromium), Segment Cache, and Interactive Preview (Studio).
  */
 export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodecsVideoPool {
-  const MAX_ACTIVE_DECODERS = 6;
+  const MAX_ACTIVE_DECODERS = Math.max(1, Math.min(12, Math.floor(deps.maxActiveDecoders ?? 6)));
   const MAX_RANGE_CACHE_BYTES = 8 * 1024 * 1024;
   /** Pool-wide VRAM byte budget for detached GPU texture frames (matches compositor surface pool). */
   const MAX_DETACHED_RING_BYTES = 256 * 1024 * 1024;
@@ -1228,15 +1230,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return best ? best.frame : null;
   }
 
-  function closeDecoderOnly(handle: SourceHandle): void {
+  function closeDecoderOnly(handle: SourceHandle, resetForRecovery = false): void {
     activeDecoders.delete(handle);
     if (handle.decoder) {
       handle.decoder.ondequeue = null;
       try { handle.decoder.close(); } catch { /* ignore */ }
       handle.decoder = null;
     }
+    const rejectReason = resetForRecovery
+      ? Object.assign(new Error("WebCodecs decoder reset."), { name: "WebCodecsDecoderResetError" })
+      : new DOMException("Decoder closed.", "AbortError");
     for (const waiter of handle.waiters) {
-      waiter.reject(new DOMException("Decoder closed.", "AbortError"));
+      waiter.reject(rejectReason);
     }
     handle.waiters.clear();
     handle.progressListeners.clear();
@@ -1308,8 +1313,21 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           }
         }
         if (matched || frame.timestamp >= handle.minKeepPtsUs) {
+          const multiFrameRetention = handle.retainBehindUs > 0 || handle.ringCapOverride > 0;
           const shouldDetach = deps.detachFrame !== undefined
-            && (handle.reverseAccess || handle.scrubMode || handle.retainBehindUs > 0 || handle.ringCapOverride > 0);
+            && (handle.reverseAccess || handle.scrubMode || multiFrameRetention);
+          if (matched && !multiFrameRetention) {
+            for (const waiter of [...handle.waiters]) {
+              if (Math.abs(frame.timestamp - waiter.targetPtsUs) <= waiter.toleranceUs) {
+                handle.waiters.delete(waiter);
+                try {
+                  waiter.resolve(frame.clone());
+                } catch (cloneErr) {
+                  waiter.reject(cloneErr);
+                }
+              }
+            }
+          }
           let stored: WebCodecsDecodedFrame = frame;
           if (shouldDetach) {
             const detached = deps.detachFrame!(frame);
@@ -2066,9 +2084,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       } catch (error) {
         if (signal?.aborted) throw error;
         const minWin = minWindowFor(track);
-        // Fast clean recovery if a continued stream flushed without emitting the target PTS:
-        // reset to the target keyframe without downgrading hardware acceleration.
-        if (error instanceof Error && error.name === "WebCodecsDecoderMissError") {
+        // Fast clean recovery if a continued stream flushed without emitting the target PTS
+        // or the pool was reset during GPU device recovery: restart from the target keyframe
+        // without downgrading hardware acceleration.
+        if (error instanceof Error && (error.name === "WebCodecsDecoderMissError" || error.name === "WebCodecsDecoderResetError")) {
           closeDecoderOnly(handle);
           try {
             return await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
@@ -2245,7 +2264,16 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     },
     resetDecoders() {
       for (const handle of sources.values()) {
+        closeDecoderOnly(handle, true);
+      }
+    },
+    releaseStream(streamKey) {
+      if (!streamKey) return;
+      const prefix = `${streamKey}\u0000`;
+      for (const [key, handle] of [...sources.entries()]) {
+        if (!key.startsWith(prefix)) continue;
         closeDecoderOnly(handle);
+        sources.delete(key);
       }
     },
     releaseUrl(url) {

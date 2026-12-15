@@ -1,11 +1,13 @@
 import type { PictureLut3d } from "./lut3d.js";
 
-/** Coefficients for an SDR sRGB transfer in linear light. */
+/** Coefficients for an SDR/HDR RGB transfer in linear light. */
 export type PictureLinearRgbTransfer = {
   readonly gains: readonly [number, number, number];
   readonly contrast: number;
   readonly pivot: number;
   readonly saturation: number;
+  /** Optional piecewise C1 soft-shoulder highlight rolloff in [0, 1] (0 = identity/off). */
+  readonly highlightRolloff?: number;
 };
 
 export const pictureRgbCurveNames = [
@@ -50,7 +52,9 @@ export function assertPictureRgbTransfer(transfer: PictureRgbTransfer): void {
     || !linear.gains.every(value => Number.isFinite(Math.fround(value)) && value > 0)
     || !Number.isFinite(Math.fround(linear.contrast)) || linear.contrast <= 0
     || !Number.isFinite(linear.pivot) || linear.pivot < 0 || linear.pivot > 1
-    || !Number.isFinite(Math.fround(linear.saturation)) || linear.saturation < 0)) {
+    || !Number.isFinite(Math.fround(linear.saturation)) || linear.saturation < 0
+    || (linear.highlightRolloff !== undefined && (!Number.isFinite(Math.fround(linear.highlightRolloff))
+      || linear.highlightRolloff < 0 || linear.highlightRolloff > 1)))) {
     throw new Error("Picture RGB transfer has invalid linear coefficients.");
   }
   if (correction !== undefined) {

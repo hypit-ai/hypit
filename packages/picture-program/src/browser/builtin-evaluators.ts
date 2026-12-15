@@ -505,7 +505,9 @@ export function createBuiltinEvaluator(
           const cpy = world[1]! * px + world[5]! * py + world[13]!;
           const cpz = world[2]! * px + world[6]! * py + world[14]!;
           const vx = canvasCx - cpx, vy = canvasCy - cpy, vz = persp - cpz;
-          if (nx * vx + ny * vy + nz * vz <= 1e-6) {
+          const nLen = Math.hypot(nx, ny, nz);
+          const vLen = Math.hypot(vx, vy, vz);
+          if (nLen <= 1e-12 || nx * vx + ny * vy + nz * vz <= 1e-6 * nLen * vLen) {
             return { opacity: 0 };
           }
         }
@@ -669,6 +671,7 @@ export function createBuiltinEvaluator(
             opacity,
             blendMode: s.blendMode,
             backfaceVisible: s.backfaceVisible,
+            mirrored: Boolean(s.mirrored),
           });
         }
         return { viewProj, cameraPos: camPos, forward, near, far, surfaces };
@@ -689,7 +692,8 @@ export function createBuiltinEvaluator(
           const temperature = val("temperature", -1, 1);
           const tint = val("tint", -1, 1);
           const saturation = val("saturation", -1, 1);
-          if (exposure === 0 && contrast === 0 && temperature === 0 && tint === 0 && saturation === 0) {
+          const rolloff = val("rolloff", 0, 1);
+          if (exposure === 0 && contrast === 0 && temperature === 0 && tint === 0 && saturation === 0 && rolloff === 0) {
             out.linear = undefined;
           } else {
             const red = Math.pow(2, temperature / 2);
@@ -701,6 +705,7 @@ export function createBuiltinEvaluator(
               contrast: Math.pow(2, contrast),
               pivot: 0.18,
               saturation: 1 + saturation,
+              ...(rolloff === 0 ? {} : { highlightRolloff: rolloff }),
             };
           }
         }

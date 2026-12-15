@@ -30,14 +30,20 @@ const selectiveRows = {
 
 function closeTransfer(grade: ColorFineParameters, lutPath?: string): RgbTransfer {
   const {
-    exposure = 0, contrast = 0, highlights = 0, shadows = 0, whites = 0, blacks = 0,
+    exposure = 0, contrast = 0, highlights = 0, shadows = 0, whites = 0, blacks = 0, rolloff = 0,
     temperature = 0, tint = 0, saturation = 0, vibrance = 0,
     sharpen = 0, grain = 0, fade = 0, clarity = 0, vignette = 0,
   } = grade;
   const red = 2 ** (temperature / 2), green = 2 ** (-tint / 2), blue = 2 ** (-temperature / 2);
   const gain = 2 ** exposure / (0.2126 * red + 0.7152 * green + 0.0722 * blue);
-  const linear = exposure === 0 && contrast === 0 && temperature === 0 && tint === 0 && saturation === 0 ? undefined
-    : { gains: [red * gain, green * gain, blue * gain] as const, contrast: 2 ** contrast, pivot: 0.18, saturation: 1 + saturation };
+  const linear = exposure === 0 && contrast === 0 && temperature === 0 && tint === 0 && saturation === 0 && rolloff === 0 ? undefined
+    : {
+        gains: [red * gain, green * gain, blue * gain] as const,
+        contrast: 2 ** contrast,
+        pivot: 0.18,
+        saturation: 1 + saturation,
+        ...(rolloff === 0 ? {} : { highlightRolloff: rolloff }),
+      };
 
   const rows: Partial<Record<PictureRgbCurveName, readonly number[]>> = {};
   const sampleRow = (name: PictureRgbCurveName, sample: (x: number) => number) => {
@@ -137,13 +143,14 @@ export function renderColorFine(
     animatedParams,
     data: {
       base: {
-        exposure: parameters.exposure ?? 0, contrast: parameters.contrast ?? 0, temperature: parameters.temperature ?? 0,
+        exposure: parameters.exposure ?? 0, contrast: parameters.contrast ?? 0, rolloff: parameters.rolloff ?? 0,
+        temperature: parameters.temperature ?? 0,
         tint: parameters.tint ?? 0, saturation: parameters.saturation ?? 0, sharpen: parameters.sharpen ?? 0,
         clarity: parameters.clarity ?? 0, vignette: parameters.vignette ?? 0, grain: parameters.grain ?? 0,
         "lut.amount": lutPath === undefined ? 0 : (parameters.lut?.amount ?? 1),
       },
       animated: {
-        linear: Boolean(animatedParams.exposure || animatedParams.contrast || animatedParams.temperature || animatedParams.tint || animatedParams.saturation),
+        linear: Boolean(animatedParams.exposure || animatedParams.contrast || animatedParams.rolloff || animatedParams.temperature || animatedParams.tint || animatedParams.saturation),
         detail: Boolean(animatedParams.sharpen || animatedParams.clarity || animatedParams.vignette || animatedParams.grain),
         lutAmount: Boolean(animatedParams["lut.amount"]),
       },
