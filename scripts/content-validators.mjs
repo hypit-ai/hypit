@@ -10,12 +10,16 @@ import {
   resolveLibraryPackageEntry,
   safeLibraryPackageDirName,
 } from "../packages/project/src/node/library-package.ts";
+import { parseProjectManifest } from "../packages/project/src/manifest.ts";
+import { readNleProject } from "../packages/nle/src/project.ts";
 
 export {
   isCapabilityId,
   isCapabilityProtocolId,
   parseCatalogIndex,
+  parseProjectManifest,
   readCapabilityDescriptor,
+  readNleProject,
   resolveLibraryPackageEntry,
   safeLibraryPackageDirName,
 };
@@ -237,4 +241,95 @@ export function validateTemplatesSnapshot(value) {
     };
   });
   return { format: templatesSnapshotFormat, categories, templates };
+}
+
+const FORBIDDEN_WORKER_DOM_PATTERNS = [
+  { label: "document.* DOM API", pattern: /\bdocument\s*\./u },
+  { label: "window.* DOM API", pattern: /\bwindow\s*\./u },
+  { label: "querySelector DOM API", pattern: /\bquerySelector(?:All)?\s*\(/u },
+  { label: "getComputedStyle DOM API", pattern: /\bgetComputedStyle\s*\(/u },
+  { label: "getBoundingClientRect DOM API", pattern: /\bgetBoundingClientRect\s*\(/u },
+  { label: "HTMLImageElement/HTMLVideoElement DOM API", pattern: /\bHTML(?:Image|Video|Canvas)Element\b/u },
+  { label: "legacy HTML visual declaration", pattern: /(?:^|[{,\s])html\s*:/mu },
+];
+
+const FORBIDDEN_LEGACY_PACKAGE_PATTERNS = [
+  { label: "legacy component/operator role field", pattern: /(?:^|[{,\s])role\s*:\s*["'](?:sticker|subtitle|text|effect|filter|component)["']/mu },
+  { label: "legacy catalog layout field", pattern: /(?:^|[{,\s])layout\s*:\s*(?:canvas|\(\s*(?:canvas|\{))/mu },
+];
+
+function stripCommentsAndStringsForDomCheck(code) {
+  // Keep string literals intact because canvas-leaf setup strings can themselves contain forbidden DOM calls;
+  // strip only line and block comments so documentation comments do not trigger false positives.
+  return code.replace(/\/\*[\s\S]*?\*\//gu, " ").replace(/(^|[^:\\])\/\/[^\n]*/gu, "$1");
+}
+
+/**
+ * Strictly validate an official remote library package's manifest and JS/TS source files
+ * against Hypit's pure-Worker + `@hypit/sdk` contract.
+ * `sourceFiles` is an array of `{ relPath: string, content: string }` excluding `previews/`.
+ */
+export function validateLibraryPackageSources(pkgName, pkgJson, sourceFiles) {
+  if (!pkgName.startsWith("@hypit-library/")) {
+    throw new Error(`Official library package "${pkgName}" must use the "@hypit-library/*" namespace.`);
+  }
+  if (pkgJson?.type !== "module") {
+    throw new Error(`Package "${pkgName}" must declare "type": "module" in package.json.`);
+  }
+  if (Array.isArray(pkgJson.files) && pkgJson.files.some(entry => String(entry).replace(/^\.\//u, "").replace(/\/$/u, "") === "previews")) {
+    throw new Error(`Package "${pkgName}" must not include "previews" in package.json "files" (previews are served separately from objects/previews/).`);
+  }
+  let hasSdkImport = false;
+  for (const { relPath, content } of sourceFiles) {
+    if (!/\.(?:[cm]?js|[cm]?ts|tsx)$/u.test(relPath)) continue;
+    const cleaned = stripCommentsAndStringsForDomCheck(content);
+    if (/from\s+["']@hypit\/(?:sdk|nle\/sdk)["']/u.test(cleaned)) {
+      hasSdkImport = true;
+    }
+    for (const rule of FORBIDDEN_WORKER_DOM_PATTERNS) {
+      if (rule.pattern.test(cleaned)) {
+        throw new Error(`Package "${pkgName}" (${relPath}) violates pure-Worker contract: found ${rule.label}.`);
+      }
+    }
+    for (const rule of FORBIDDEN_LEGACY_PACKAGE_PATTERNS) {
+      if (rule.pattern.test(cleaned)) {
+        throw new Error(`Package "${pkgName}" (${relPath}) contains discarded legacy schema: found ${rule.label}.`);
+      }
+    }
+  }
+  if (!hasSdkImport) {
+    throw new Error(`Package "${pkgName}" must author its offerings with "@hypit/sdk" (defineComponent/defineProcess/defineTransition/definePack).`);
+  }
+}
+
+/**
+ * Strictly validate a template directory's project layout, manifests, SVML files, and component code.
+ * `files` is an array of `{ relPath: string, content?: string }` (text files populate `content`).
+ */
+export function validateTemplateProjectSources(templateId, files) {
+  for (const file of files) {
+    const rel = file.relPath;
+    if (rel === "pnpm-workspace.yaml" || rel.endsWith("/pnpm-workspace.yaml")) {
+      throw new Error(`Template "${templateId}" contains legacy "${rel}"; use zero-node_modules components/ instead.`);
+    }
+    if (/(?:^|\/)packages\//u.test(rel)) {
+      throw new Error(`Template "${templateId}" contains legacy "${rel}"; migrate project components to components/.`);
+    }
+    if (rel === "hypit.project.json" || rel.endsWith("/hypit.project.json")) {
+      if (typeof file.content !== "string") throw new Error(`Template "${templateId}" missing content for ${rel}.`);
+      parseProjectManifest(file.content);
+    }
+    if (rel.endsWith(".svml")) {
+      if (typeof file.content !== "string") throw new Error(`Template "${templateId}" missing content for ${rel}.`);
+      readNleProject(file.content);
+    }
+    if (/(?:^|\/)components\/.+\.(?:[cm]?js|[cm]?ts|tsx)$/u.test(rel) && typeof file.content === "string") {
+      const cleaned = stripCommentsAndStringsForDomCheck(file.content);
+      for (const rule of FORBIDDEN_WORKER_DOM_PATTERNS) {
+        if (rule.pattern.test(cleaned)) {
+          throw new Error(`Template "${templateId}" (${rel}) violates pure-Worker contract: found ${rule.label}.`);
+        }
+      }
+    }
+  }
 }
