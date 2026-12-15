@@ -1921,7 +1921,17 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     },
     prefetch(url) {
       if (!supported || !url) return;
-      getOrCreateTrack(url);
+      const existing = sources.get(url);
+      if (existing !== undefined && existing.lastFedDecodeIndex >= 0 && existing.decoder?.state === "configured") {
+        return;
+      }
+      const tc = getOrCreateTrack(url);
+      if (tc.unsupported) return;
+      // Pre-decode frame 0 into the sequential ring so crossing a green segment boundary
+      // hits RAM in <1ms instead of incurring a 30-50ms VideoDecoder cold-start stall.
+      void this.decodeAtIndex(url, 0, undefined, undefined, "sequential")
+        .then((acquired) => { acquired?.release(); })
+        .catch(() => undefined);
     },
     async decodeAtTime(url, targetSeconds, side, reconstruction, signal, streamKey, mode = "scrub", retainBehindUs = 0, requiredRingFrames = 0) {
       if (reconstruction === "frame-blend") {

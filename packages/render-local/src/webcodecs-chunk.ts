@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { VideoPackedAlpha } from "@hypit/media";
 import {
+  computeCanonicalVideoTiming,
   DEFAULT_PICTURE_OUTPUT_COLORIMETRY,
   type PictureOutputColorimetry,
   type PictureRasterRequest,
@@ -34,6 +35,7 @@ export async function remuxAnnexBToMp4(input: {
   readonly signal?: AbortSignal;
 }): Promise<void> {
   const { numerator, denominator } = input.frameRate;
+  const timing = computeCanonicalVideoTiming(input.frameRate);
   const colorimetry = input.colorimetry ?? DEFAULT_PICTURE_OUTPUT_COLORIMETRY;
   const primariesTag = "bt709";
   const primariesCode = 1;
@@ -55,23 +57,24 @@ export async function remuxAnnexBToMp4(input: {
     ...(input.audioPath === undefined ? [] : ["-i", input.audioPath]),
     ...audioArgs,
     "-c:v", "copy",
-    "-video_track_timescale", String(numerator),
+    "-video_track_timescale", String(timing.timescale),
     "-colorspace", matrixTag,
     "-color_primaries", primariesTag,
     "-color_trc", transferTag,
     "-color_range", rangeTag,
     ...(faststart ? ["-movflags", "+faststart"] : []),
   ];
+  const settsExpr = `setts=pts=N:dts=N:duration=1:time_base=${denominator}/${numerator}`;
   const withVui = [
     ...baseArgs,
     "-bsf:v",
-    `h264_metadata=colour_primaries=${primariesCode}:transfer_characteristics=${transferCode}:matrix_coefficients=${matrixCode}:video_full_range_flag=${fullRangeFlag},setts=pts=N:dts=N:duration=1:time_base=${denominator}/${numerator}`,
+    `h264_metadata=colour_primaries=${primariesCode}:transfer_characteristics=${transferCode}:matrix_coefficients=${matrixCode}:video_full_range_flag=${fullRangeFlag},${settsExpr}`,
     input.destination,
   ];
   const withoutVui = [
     ...baseArgs,
     "-bsf:v",
-    `setts=pts=N:dts=N:duration=1:time_base=${denominator}/${numerator}`,
+    settsExpr,
     input.destination,
   ];
   try {

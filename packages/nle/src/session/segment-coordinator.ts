@@ -657,6 +657,15 @@ export class ProjectSegmentCoordinator {
         }
         return materialized.resource;
       }
+      // OPFS segment could not be materialized (evicted or client lost it):
+      // remove the stale clean artifact and notify subscribers so UI does not stay stuck green.
+      this.#artifacts.delete(signature);
+      this.#statusBySignature.delete(signature);
+      for (const state of this.#states.values()) {
+        if (state.satisfiedBySignatures.some(sigs => sigs.includes(signature))) {
+          this.#publish(state.documentPath, state.composition, state);
+        }
+      }
       return undefined;
     }
     if (this.#store === undefined) return undefined;

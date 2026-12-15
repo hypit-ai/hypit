@@ -670,6 +670,7 @@ async function executeDeliveryPlan(input: {
           segmentPaths: partPaths,
           destination,
           ffmpegPath,
+          frameRate: request.program.frameRate,
           ...(audioPath === undefined ? {} : { audioPath }),
           signal,
         });
@@ -716,6 +717,7 @@ async function executeDeliveryPlan(input: {
       segmentPaths,
       destination,
       ffmpegPath,
+      frameRate: request.program.frameRate,
       ...(audioPath === undefined ? {} : { audioPath }),
       signal,
     });
@@ -1260,6 +1262,7 @@ async function executeDeliveryPlan(input: {
           segmentPaths,
           destination,
           ffmpegPath,
+          frameRate: request.program.frameRate,
           ...(audioPath === undefined ? {} : { audioPath }),
           signal,
         });
@@ -1301,6 +1304,7 @@ async function executeDeliveryPlan(input: {
         segmentPaths: orderedChunkPaths,
         destination,
         ffmpegPath,
+        frameRate: request.program.frameRate,
         ...(audioPath === undefined ? {} : { audioPath }),
         signal,
       });
