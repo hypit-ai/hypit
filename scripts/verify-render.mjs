@@ -5072,18 +5072,35 @@ export const hypitPackage = {
       assert(q4Copy3_f0[1] < 60 && q4Copy3_f0[2] < 90, `27 Q4 f0 copy 3 absent expected navy bg, got ${JSON.stringify(q4Copy3_f0)}`);
       assert(q4Copy3_f29[1] > 180 && q4Copy3_f29[2] > 190, `27 Q4 f29 copy 3 expected cyan, got ${JSON.stringify(q4Copy3_f29)}`);
 
-      // Preview vs Export parity at frame 15 across all 4 quadrants
-      const probe27Coords = [[160, 90], [260, 140], [380, 90], [580, 90], [204, 226], [355, 270], [495, 270]];
-      let maxPeDiff27 = 0;
-      for (const [x, y] of probe27Coords) {
+      // Preview vs Export parity at frame 15 across all 4 quadrants.
+      // Flat interior probes stay tightly bounded; the thin ~5.6px diagonal yellow-on-navy stroke at
+      // (204, 226) sits inside a single 4:2:0 8x8 chroma block where software OpenH264's VBR rate
+      // control (~220 kbps on synthetic graphics) introduces 13..19 units of Cb/Blue DCT ringing,
+      // so we guard full-frame PSNR alongside the per-quadrant point checks.
+      const flatProbe27Coords = [[160, 90], [260, 140], [380, 90], [580, 90], [355, 270], [495, 270]];
+      let maxFlatPeDiff27 = 0;
+      for (const [x, y] of flatProbe27Coords) {
         const d = rgbDist27(pxAt27(prevRgb27, x, y), pxAt27(f15, x, y));
-        if (d > maxPeDiff27) maxPeDiff27 = d;
+        if (d > maxFlatPeDiff27) maxFlatPeDiff27 = d;
       }
-      const maxPeLimit27 = res27.execution.hardwareEncoder ? 10 : 18;
-      assert(maxPeDiff27 <= maxPeLimit27, `27-path-mask preview/export mismatch maxDiff=${maxPeDiff27} (limit=${maxPeLimit27})`);
+      const thinStrokePeDiff27 = rgbDist27(pxAt27(prevRgb27, 204, 226), pxAt27(f15, 204, 226));
+      const maxPeDiff27 = Math.max(maxFlatPeDiff27, thinStrokePeDiff27);
+      const maxFlatLimit27 = res27.execution.hardwareEncoder ? 10 : 14;
+      const maxStrokeLimit27 = res27.execution.hardwareEncoder ? 10 : 24;
+      assert(maxFlatPeDiff27 <= maxFlatLimit27, `27-path-mask preview/export flat mismatch maxDiff=${maxFlatPeDiff27} (limit=${maxFlatLimit27})`);
+      assert(thinStrokePeDiff27 <= maxStrokeLimit27, `27-path-mask preview/export stroke mismatch diff=${thinStrokePeDiff27} (limit=${maxStrokeLimit27})`);
+      let mse27 = 0;
+      for (let i = 0; i < prevRgb27.length; i += 1) {
+        const d = prevRgb27[i] - f15[i];
+        mse27 += d * d;
+      }
+      mse27 /= prevRgb27.length;
+      const psnr27 = mse27 === 0 ? 99.99 : Number((10 * Math.log10((255 * 255) / mse27)).toFixed(2));
+      const minPsnr27 = res27.execution.hardwareEncoder ? 35 : 33;
+      assert(psnr27 >= minPsnr27, `27-path-mask preview/export PSNR too low (${psnr27} dB, min=${minPsnr27})`);
 
       const c27WallMs = Math.round(performance.now() - c27T0);
-      console.log(`  PASS 27-path-mask-media-matte-and-vector-modifiers | 30f | morph=${JSON.stringify(q1Corner0)}->${JSON.stringify(q1Corner29)} hole=${JSON.stringify(q1Hole29)} | matte=${JSON.stringify(q2Left)}/${JSON.stringify(q2Right)} | trim=${JSON.stringify(q3Bl0)}->${JSON.stringify(q3Bl29)} | rep=${JSON.stringify(q4Copy3_f0)}->${JSON.stringify(q4Copy3_f29)} | P-E=${maxPeDiff27} | ${(c27WallMs / 1000).toFixed(2)}s`);
+      console.log(`  PASS 27-path-mask-media-matte-and-vector-modifiers | 30f | morph=${JSON.stringify(q1Corner0)}->${JSON.stringify(q1Corner29)} hole=${JSON.stringify(q1Hole29)} | matte=${JSON.stringify(q2Left)}/${JSON.stringify(q2Right)} | trim=${JSON.stringify(q3Bl0)}->${JSON.stringify(q3Bl29)} | rep=${JSON.stringify(q4Copy3_f0)}->${JSON.stringify(q4Copy3_f29)} | P-E=${maxPeDiff27}(flat=${maxFlatPeDiff27},psnr=${psnr27}dB) | ${(c27WallMs / 1000).toFixed(2)}s`);
       results.push({
         name: "27-path-mask-media-matte-and-vector-modifiers",
         frames: 30, wallMs: c27WallMs, fps: res27.execution.throughputFps ?? 0,
