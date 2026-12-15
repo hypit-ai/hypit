@@ -2,8 +2,11 @@ import {
   clearOpfsScope,
   deleteOpfsFile,
   isOpfsAvailable,
+  listOpfsMetaEntries,
   readOpfsFileBytes,
   RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
+  writeOpfsMeta,
+  type OpfsSegmentMetaWire,
   type PictureWorkerRpcMessage,
   type PictureOutputColorimetry,
   type RemoteRenderClientProfileWire,
@@ -219,8 +222,9 @@ export function getActiveStudioRenderClientId(): string | undefined {
 }
 
 /**
- * Notify the active Studio Render Worker host that foreground UI interaction, live playback,
- * scrubbing, or local browser download is active so `RenderClientGpuGate` yields background GPU work.
+ * Notify the active Studio Render Worker host that a foreground GPU consumer (live playback,
+ * scrubbing, local browser download, or GPU recovery) is active so `RenderClientGpuGate` yields
+ * background GPU work on this client.
  */
 export function reportStudioRenderForegroundBusy(
   leaseId: string,
@@ -435,7 +439,8 @@ export function startStudioRenderWorkerHost(options: {
         disposeWorker(workerId, event.message || "Picture Worker crashed.");
       });
 
-      await callManagedWorker(entry, "init", { state, baseUrl, mode: "headless" });
+      const maxActiveDecoders = Math.max(2, Math.floor(6 / Math.max(1, workers.size)));
+      await callManagedWorker(entry, "init", { state, baseUrl, mode: "headless", maxActiveDecoders });
       await callManagedWorker(entry, "prepare", { selection });
       const rawGpuInfo = await callManagedWorker<unknown>(entry, "ensureGpuReady", {}).catch(() => undefined);
       const gpuInfo: RemoteWorkerGpuInfoWire | undefined =
@@ -571,10 +576,46 @@ export function startStudioRenderWorkerHost(options: {
     }
   };
 
+  const syncOpfsInventory = async () => {
+    if (disposed || !isOpfsAvailable()) return;
+    try {
+      const entries = await listOpfsMetaEntries<OpfsSegmentMetaWire>();
+      if (disposed || socket === undefined || socket.readyState !== WebSocket.OPEN) return;
+      const valid: OpfsSegmentMetaWire[] = [];
+      for (const entry of entries) {
+        const meta = entry.meta;
+        if (
+          typeof meta.scope === "string" && meta.scope.length > 0
+          && typeof meta.signature === "string" && meta.signature.length > 0
+          && typeof meta.opfsKey === "string" && meta.opfsKey.length > 0
+          && typeof meta.width === "number" && meta.width > 0
+          && typeof meta.height === "number" && meta.height > 0
+          && typeof meta.frameCount === "number" && meta.frameCount > 0
+          && typeof meta.bytesWritten === "number" && meta.bytesWritten === entry.size
+          && meta.frameRate !== undefined
+          && typeof meta.frameRate.numerator === "number" && meta.frameRate.numerator > 0
+          && typeof meta.frameRate.denominator === "number" && meta.frameRate.denominator > 0
+        ) {
+          valid.push(meta);
+        }
+      }
+      const batchSize = 200;
+      for (let i = 0; i < valid.length; i += batchSize) {
+        sendMessage({
+          type: "opfs.inventory",
+          segments: valid.slice(i, i + batchSize),
+        });
+      }
+    } catch {
+      // Ignore transient OPFS enumeration errors.
+    }
+  };
+
   const handleHostMessage = (msg: RenderWorkerHostMessage) => {
     switch (msg.type) {
       case "welcome":
         reconnectAttempts = 0;
+        void syncOpfsInventory();
         return;
       case "ping":
         sendMessage({ type: "pong", timestamp: msg.timestamp });
@@ -607,6 +648,11 @@ export function startStudioRenderWorkerHost(options: {
           void deleteOpfsFile(msg.opfsKey);
         } else if (typeof msg.scopePrefix === "string" && msg.scopePrefix.length > 0) {
           void clearOpfsScope(msg.scopePrefix);
+        }
+        return;
+      case "opfs.meta":
+        if (typeof msg.opfsKey === "string" && msg.opfsKey.length > 0 && msg.meta !== undefined) {
+          void writeOpfsMeta(msg.opfsKey, msg.meta).catch(() => undefined);
         }
         return;
     }

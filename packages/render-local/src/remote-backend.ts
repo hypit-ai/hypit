@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
+  type OpfsSegmentMetaWire,
   type PictureFrameRequest,
   type PictureFrameSpan,
   type PictureProgramUpdate,
@@ -154,6 +155,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
   readonly #gpuGate: RenderClientGpuGate | undefined;
   readonly #onGpuObserved: ((info: GpuRendererInfo) => void) | undefined;
   #onSegmentCaptureDone: ((clientId: string, receipt: PictureRenderSegmentCaptureReceipt) => void) | undefined;
+  #onOpfsInventory: ((clientId: string, segments: readonly OpfsSegmentMetaWire[]) => void) | undefined;
   readonly #clients = new Map<string, ConnectedRemoteClient>();
   readonly #topologyListeners = new Set<() => void>();
   #closed = false;
@@ -167,6 +169,12 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
     handler: ((clientId: string, receipt: PictureRenderSegmentCaptureReceipt) => void) | undefined,
   ): void {
     this.#onSegmentCaptureDone = handler;
+  }
+
+  setOpfsInventoryHandler(
+    handler: ((clientId: string, segments: readonly OpfsSegmentMetaWire[]) => void) | undefined,
+  ): void {
+    this.#onOpfsInventory = handler;
   }
 
   hasConnectedClient(): boolean {
@@ -208,6 +216,21 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
       if (input.clientId !== undefined && client.profile.clientId !== input.clientId) continue;
       client.socket.send(msg);
     }
+  }
+
+  writeOpfsMeta(input: {
+    readonly clientId: string;
+    readonly opfsKey: string;
+    readonly meta: OpfsSegmentMetaWire;
+  }): void {
+    const client = this.#findClientById(input.clientId);
+    if (client === undefined) return;
+    const msg: RenderWorkerHostMessage = {
+      type: "opfs.meta",
+      opfsKey: input.opfsKey,
+      meta: input.meta,
+    };
+    client.socket.send(msg);
   }
 
   async uploadOpfsToFile(input: {
@@ -439,7 +462,13 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
                 this.#gpuGate?.releaseForegroundLease(scopedLease);
               } else {
                 client.foregroundLeases.add(scopedLease);
-                this.#gpuGate?.setForegroundBusy(scopedLease, msg.busy, cooldownMs, pressure);
+                this.#gpuGate?.setForegroundBusy(
+                  scopedLease,
+                  msg.busy,
+                  cooldownMs,
+                  pressure,
+                  client.profile.clientId,
+                );
               }
             }
           }
@@ -529,6 +558,53 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
           }));
           return;
         }
+        case "opfs.inventory": {
+          if (!Array.isArray(msg.segments)) return;
+          const valid: OpfsSegmentMetaWire[] = [];
+          for (const item of msg.segments) {
+            if (item === null || typeof item !== "object") continue;
+            const seg = item as Partial<OpfsSegmentMetaWire>;
+            if (
+              typeof seg.scope === "string" && seg.scope.length > 0
+              && typeof seg.signature === "string" && seg.signature.length > 0
+              && typeof seg.opfsKey === "string" && seg.opfsKey.length > 0
+              && typeof seg.width === "number" && Number.isFinite(seg.width) && seg.width > 0
+              && typeof seg.height === "number" && Number.isFinite(seg.height) && seg.height > 0
+              && typeof seg.frameCount === "number" && Number.isFinite(seg.frameCount) && seg.frameCount > 0
+              && typeof seg.bitrate === "number" && Number.isFinite(seg.bitrate) && seg.bitrate > 0
+              && typeof seg.bytesWritten === "number" && Number.isFinite(seg.bytesWritten) && seg.bytesWritten > 0
+              && (seg.quality === "draft" || seg.quality === "standard" || seg.quality === "high")
+              && (seg.colorSpace === "srgb" || seg.colorSpace === "linear-srgb")
+              && seg.frameRate !== undefined && typeof seg.frameRate === "object"
+              && typeof seg.frameRate.numerator === "number" && Number.isFinite(seg.frameRate.numerator) && seg.frameRate.numerator > 0
+              && typeof seg.frameRate.denominator === "number" && Number.isFinite(seg.frameRate.denominator) && seg.frameRate.denominator > 0
+            ) {
+              valid.push({
+                scope: seg.scope,
+                signature: seg.signature,
+                opfsKey: seg.opfsKey,
+                width: Math.floor(seg.width),
+                height: Math.floor(seg.height),
+                frameCount: Math.floor(seg.frameCount),
+                frameRate: {
+                  numerator: seg.frameRate.numerator,
+                  denominator: seg.frameRate.denominator,
+                },
+                quality: seg.quality,
+                bitrate: Math.floor(seg.bitrate),
+                colorSpace: seg.colorSpace,
+                bytesWritten: Math.floor(seg.bytesWritten),
+                ...(typeof seg.codec === "string" && seg.codec.length > 0 ? { codec: seg.codec } : {}),
+                ...(seg.colorimetry === undefined ? {} : { colorimetry: seg.colorimetry }),
+                hardwareEncoder: Boolean(seg.hardwareEncoder),
+              });
+            }
+          }
+          if (valid.length > 0) {
+            this.#onOpfsInventory?.(client.profile.clientId, valid);
+          }
+          return;
+        }
         default:
           return;
       }
@@ -541,6 +617,12 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
       if (!candidate.socket.isOpen) continue;
       if (best === undefined) {
         best = candidate;
+        continue;
+      }
+      const candIdle = this.#gpuGate?.canRunBackground(candidate.profile.clientId) !== false ? 1 : 0;
+      const bestIdle = this.#gpuGate?.canRunBackground(best.profile.clientId) !== false ? 1 : 0;
+      if (candIdle !== bestIdle) {
+        if (candIdle > bestIdle) best = candidate;
         continue;
       }
       const candHw = candidate.profile.hardwareGpu !== false ? 1 : 0;
@@ -916,6 +998,9 @@ export function createRoutingPictureBackend(options: {
     },
     deleteOpfs(input) {
       options.remote.deleteOpfs(input);
+    },
+    writeOpfsMeta(input) {
+      options.remote.writeOpfsMeta(input);
     },
     onTopologyChanged(listener: () => void): () => void {
       const unsubRemote = options.remote.onTopologyChanged(listener);
