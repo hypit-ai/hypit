@@ -29,6 +29,56 @@ type Space3dNode = Extract<PictureCompositorNode, { readonly kind: "space-3d" }>
 
 type Vertex5 = readonly [number, number, number, number, number];
 
+type WorldBspPoly = {
+  readonly surfaceIndex: number;
+  readonly trackOrder: number;
+  readonly normal: readonly [number, number, number];
+  readonly d: number;
+  readonly verts: readonly Vertex5[];
+};
+
+type WorldBspNode = {
+  readonly normal: readonly [number, number, number];
+  readonly d: number;
+  readonly coplanar: readonly WorldBspPoly[];
+  readonly front: WorldBspNode | null;
+  readonly back: WorldBspNode | null;
+};
+
+export type Space3dBspCache = {
+  get(key: string): WorldBspNode | null | undefined;
+  set(key: string, root: WorldBspNode | null): void;
+  clear(): void;
+};
+
+const MAX_BSP_CACHE_ENTRIES = 32;
+
+export function createSpace3dBspCache(): Space3dBspCache {
+  const entries = new Map<string, WorldBspNode | null>();
+  return {
+    get(key: string): WorldBspNode | null | undefined {
+      const hit = entries.get(key);
+      if (hit !== undefined) {
+        entries.delete(key);
+        entries.set(key, hit);
+      }
+      return hit;
+    },
+    set(key: string, root: WorldBspNode | null): void {
+      if (entries.has(key)) entries.delete(key);
+      entries.set(key, root);
+      while (entries.size > MAX_BSP_CACHE_ENTRIES) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+    clear(): void {
+      entries.clear();
+    },
+  };
+}
+
 type BspPoly = {
   readonly surf: CompositorSurface;
   readonly trackOrder: number;
@@ -37,14 +87,6 @@ type BspPoly = {
   readonly normal: readonly [number, number, number];
   readonly d: number;
   readonly verts: readonly Vertex5[];
-};
-
-type BspNode = {
-  readonly normal: readonly [number, number, number];
-  readonly d: number;
-  readonly coplanar: readonly BspPoly[];
-  readonly front: BspNode | null;
-  readonly back: BspNode | null;
 };
 
 const EPS = 1e-3;
@@ -242,15 +284,39 @@ function clipPolyByPlane(verts: readonly Vertex5[], distFn: (v: Vertex5) => numb
   return out;
 }
 
-function splitPolyByPlane(
-  poly: BspPoly,
+function classifyVertsAgainstPlane(
+  verts: readonly Vertex5[],
+  nx: number,
+  ny: number,
+  nz: number,
+  d: number,
+): "coplanar" | "front" | "back" | "split" {
+  let hasPos = false;
+  let hasNeg = false;
+  for (let i = 0; i < verts.length; i++) {
+    const v = verts[i]!;
+    const dist = nx * v[0] + ny * v[1] + nz * v[2] + d;
+    if (dist > EPS) {
+      hasPos = true;
+      if (hasNeg) return "split";
+    } else if (dist < -EPS) {
+      hasNeg = true;
+      if (hasPos) return "split";
+    }
+  }
+  if (!hasPos && !hasNeg) return "coplanar";
+  return hasPos ? "front" : "back";
+}
+
+function splitWorldPolyByPlane(
+  poly: WorldBspPoly,
   nx: number,
   ny: number,
   nz: number,
   d: number,
 ):
   | { readonly kind: "coplanar" | "front" | "back" }
-  | { readonly kind: "split"; readonly front: BspPoly | null; readonly back: BspPoly | null } {
+  | { readonly kind: "split"; readonly front: WorldBspPoly | null; readonly back: WorldBspPoly | null } {
   const verts = poly.verts;
   const n = verts.length;
   const dists = new Array<number>(n);
@@ -296,21 +362,54 @@ function splitPolyByPlane(
   };
 }
 
-function buildBsp(polys: readonly BspPoly[], depth: number): BspNode | null {
+function chooseMinSplitPivot(polys: readonly WorldBspPoly[]): number {
+  const n = polys.length;
+  if (n <= 1) return 0;
+  const maxCandidates = Math.min(n, 16);
+  let bestIdx = 0;
+  let bestScore = Infinity;
+  for (let c = 0; c < maxCandidates; c++) {
+    const idx = maxCandidates === n ? c : Math.floor((c * n) / maxCandidates);
+    const pivot = polys[idx]!;
+    const [nx, ny, nz] = pivot.normal;
+    const d = pivot.d;
+    let splits = 0;
+    let frontCount = 0;
+    let backCount = 0;
+    for (let i = 0; i < n; i++) {
+      if (i === idx) continue;
+      const cls = classifyVertsAgainstPlane(polys[i]!.verts, nx, ny, nz, d);
+      if (cls === "split") splits += 1;
+      else if (cls === "front") frontCount += 1;
+      else if (cls === "back") backCount += 1;
+    }
+    const score = splits * 8 + Math.abs(frontCount - backCount);
+    if (score < bestScore) {
+      bestScore = score;
+      bestIdx = idx;
+      if (score === 0) break;
+    }
+  }
+  return bestIdx;
+}
+
+function buildWorldBsp(polys: readonly WorldBspPoly[], depth: number): WorldBspNode | null {
   if (polys.length === 0) return null;
   if (polys.length === 1 || depth >= 64) {
     const coplanar = polys.slice().sort((a, b) => a.trackOrder - b.trackOrder);
     return { normal: coplanar[0]!.normal, d: coplanar[0]!.d, coplanar, front: null, back: null };
   }
-  const pivot = polys[0]!;
+  const pivotIdx = chooseMinSplitPivot(polys);
+  const pivot = polys[pivotIdx]!;
   const [nx, ny, nz] = pivot.normal;
   const d = pivot.d;
-  const coplanar: BspPoly[] = [pivot];
-  const front: BspPoly[] = [];
-  const back: BspPoly[] = [];
-  for (let i = 1; i < polys.length; i++) {
+  const coplanar: WorldBspPoly[] = [pivot];
+  const front: WorldBspPoly[] = [];
+  const back: WorldBspPoly[] = [];
+  for (let i = 0; i < polys.length; i++) {
+    if (i === pivotIdx) continue;
     const poly = polys[i]!;
-    const res = splitPolyByPlane(poly, nx, ny, nz, d);
+    const res = splitWorldPolyByPlane(poly, nx, ny, nz, d);
     if (res.kind === "coplanar") coplanar.push(poly);
     else if (res.kind === "front") front.push(poly);
     else if (res.kind === "back") back.push(poly);
@@ -324,22 +423,26 @@ function buildBsp(polys: readonly BspPoly[], depth: number): BspNode | null {
     normal: pivot.normal,
     d,
     coplanar,
-    front: buildBsp(front, depth + 1),
-    back: buildBsp(back, depth + 1),
+    front: buildWorldBsp(front, depth + 1),
+    back: buildWorldBsp(back, depth + 1),
   };
 }
 
-function collectBackToFront(bspNode: BspNode | null, camPos: readonly [number, number, number], out: BspPoly[]): void {
+function collectWorldBackToFront(
+  bspNode: WorldBspNode | null,
+  camPos: readonly [number, number, number],
+  out: WorldBspPoly[],
+): void {
   if (!bspNode) return;
   const side = bspNode.normal[0] * camPos[0] + bspNode.normal[1] * camPos[1] + bspNode.normal[2] * camPos[2] + bspNode.d;
   if (side >= 0) {
-    collectBackToFront(bspNode.back, camPos, out);
+    collectWorldBackToFront(bspNode.back, camPos, out);
     for (let i = 0; i < bspNode.coplanar.length; i++) out.push(bspNode.coplanar[i]!);
-    collectBackToFront(bspNode.front, camPos, out);
+    collectWorldBackToFront(bspNode.front, camPos, out);
   } else {
-    collectBackToFront(bspNode.front, camPos, out);
+    collectWorldBackToFront(bspNode.front, camPos, out);
     for (let i = 0; i < bspNode.coplanar.length; i++) out.push(bspNode.coplanar[i]!);
-    collectBackToFront(bspNode.back, camPos, out);
+    collectWorldBackToFront(bspNode.back, camPos, out);
   }
 }
 
@@ -400,24 +503,110 @@ function tryFastPainterOrder(
     const diff = b.minZ - a.minZ;
     return Math.abs(diff) > EPS ? diff : a.poly.trackOrder - b.poly.trackOrder;
   });
+  let depthDisjoint = true;
   for (let i = 0; i < spans.length - 1; i++) {
-    if (spans[i]!.minZ < spans[i + 1]!.maxZ - EPS) return null;
+    if (spans[i]!.minZ < spans[i + 1]!.maxZ - EPS) {
+      depthDisjoint = false;
+      break;
+    }
   }
-  return spans.map(entry => entry.poly);
+  if (depthDisjoint) return spans.map(entry => entry.poly);
+
+  // Fast check 3: exact pairwise half-space topological sort for non-intersecting oblique planes.
+  const n = polys.length;
+  if (n > 24) return null;
+  const camSide = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const p = polys[i]!;
+    camSide[i] = p.normal[0] * cx + p.normal[1] * cy + p.normal[2] * cz + p.d;
+  }
+  const adj: number[][] = Array.from({ length: n }, () => []);
+  const indeg = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    const pi = polys[i]!;
+    const csi = camSide[i]!;
+    for (let j = i + 1; j < n; j++) {
+      const pj = polys[j]!;
+      const csj = camSide[j]!;
+      const jVsI = classifyVertsAgainstPlane(pj.verts, pi.normal[0], pi.normal[1], pi.normal[2], pi.d);
+      let order = 0; // -1 => i behind j (i -> j), +1 => j behind i (j -> i)
+      if (jVsI === "coplanar") {
+        order = pi.trackOrder <= pj.trackOrder ? -1 : 1;
+      } else if (jVsI === "front" && Math.abs(csi) > EPS) {
+        order = csi > 0 ? -1 : 1;
+      } else if (jVsI === "back" && Math.abs(csi) > EPS) {
+        order = csi < 0 ? -1 : 1;
+      } else {
+        const iVsJ = classifyVertsAgainstPlane(pi.verts, pj.normal[0], pj.normal[1], pj.normal[2], pj.d);
+        if (iVsJ === "coplanar") {
+          order = pi.trackOrder <= pj.trackOrder ? -1 : 1;
+        } else if (iVsJ === "front" && Math.abs(csj) > EPS) {
+          order = csj > 0 ? 1 : -1;
+        } else if (iVsJ === "back" && Math.abs(csj) > EPS) {
+          order = csj < 0 ? 1 : -1;
+        } else {
+          return null;
+        }
+      }
+      if (order < 0) {
+        adj[i]!.push(j);
+        indeg[j] = indeg[j]! + 1;
+      } else {
+        adj[j]!.push(i);
+        indeg[i] = indeg[i]! + 1;
+      }
+    }
+  }
+  const ready: number[] = [];
+  for (let i = 0; i < n; i++) if (indeg[i] === 0) ready.push(i);
+  const result: BspPoly[] = [];
+  while (ready.length > 0) {
+    let bestPos = 0;
+    for (let k = 1; k < ready.length; k++) {
+      if (polys[ready[k]!]!.trackOrder < polys[ready[bestPos]!]!.trackOrder) bestPos = k;
+    }
+    const u = ready.splice(bestPos, 1)[0]!;
+    result.push(polys[u]!);
+    const nbrs = adj[u]!;
+    for (let k = 0; k < nbrs.length; k++) {
+      const v = nbrs[k]!;
+      const nextDeg = indeg[v]! - 1;
+      indeg[v] = nextDeg;
+      if (nextDeg === 0) ready.push(v);
+    }
+  }
+  return result.length === n ? result : null;
+}
+
+function clipWorldVertsToCamera(
+  verts: readonly Vertex5[],
+  camPos: readonly [number, number, number],
+  forward: readonly [number, number, number],
+  near: number,
+  far: number,
+): Vertex5[] {
+  let out = clipPolyByPlane(verts, v =>
+    (v[0] - camPos[0]) * forward[0] + (v[1] - camPos[1]) * forward[1] + (v[2] - camPos[2]) * forward[2] - near);
+  if (out.length < 3) return [];
+  out = clipPolyByPlane(out, v =>
+    far - ((v[0] - camPos[0]) * forward[0] + (v[1] - camPos[1]) * forward[1] + (v[2] - camPos[2]) * forward[2]));
+  return out.length >= 3 ? out : [];
 }
 
 export async function renderSpace3dNode(params: {
   readonly gpu: GpuContext;
+  readonly nodeId?: string;
   readonly node: Space3dNode;
   readonly ev: Space3dEvaluation | null;
   readonly qFull: { readonly region: PictureRect; readonly width: number; readonly height: number };
   readonly nodeFmt: OffscreenSurfaceFormat;
   readonly density: number;
   readonly f: number;
+  readonly bspCache?: Space3dBspCache;
   readonly evalChildSurface: (childId: string, texDensity: number, f: number) => Promise<CompositorSurface | null>;
   readonly materializeExternalSurface: (surf: CompositorSurface) => CompositorSurface;
 }): Promise<CompositorSurface> {
-  const { gpu, node, ev, qFull, nodeFmt, density, f, evalChildSurface, materializeExternalSurface } = params;
+  const { gpu, nodeId, node, ev, qFull, nodeFmt, density, f, bspCache, evalChildSurface, materializeExternalSurface } = params;
   const outSurf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, nodeFmt);
   const outTarget = surfTarget(outSurf);
   gpu.clearTarget(outTarget, [0, 0, 0, 0]);
@@ -431,9 +620,21 @@ export async function renderSpace3dNode(params: {
   const near = Math.max(1e-3, ev.near ?? 1);
   const far = Math.max(near + 1, ev.far ?? 100000);
 
+  type LiveSpace3dSurface = {
+    readonly surf: CompositorSurface;
+    readonly trackOrder: number;
+    readonly opacity: number;
+    readonly blendMode: PictureBlendMode;
+    readonly backfaceCulled: boolean;
+    readonly normal: readonly [number, number, number];
+    readonly d: number;
+    readonly worldVerts: readonly Vertex5[];
+  };
+
   const ownedSurfaces: CompositorSurface[] = [];
   try {
-    const polys: BspPoly[] = [];
+    const liveSurfaces: LiveSpace3dSurface[] = [];
+    const worldKeyParts: string[] = [nodeId ?? ""];
     for (let idx = 0; idx < node.surfaces.length; idx++) {
       const slot = node.surfaces[idx]!;
       const s = ev.surfaces[idx];
@@ -471,41 +672,107 @@ export async function renderSpace3dNode(params: {
       const planeD = -(nx * v0[0] + ny * v0[1] + nz * v0[2]);
 
       const backfaceVisible = s.backfaceVisible ?? slot.backfaceVisible ?? true;
-      if (!backfaceVisible) {
-        const side = nx * (camPos[0] - v0[0]) + ny * (camPos[1] - v0[1]) + nz * (camPos[2] - v0[2]);
-        if (side < 0) continue;
-      }
+      const backfaceCulled = !backfaceVisible
+        && (nx * (camPos[0] - v0[0]) + ny * (camPos[1] - v0[1]) + nz * (camPos[2] - v0[2]) < 0);
 
-      let verts: Vertex5[] = [v0, v1, v2, v3];
-      verts = clipPolyByPlane(verts, v =>
-        (v[0] - camPos[0]) * forward[0] + (v[1] - camPos[1]) * forward[1] + (v[2] - camPos[2]) * forward[2] - near);
-      if (verts.length < 3) continue;
-      verts = clipPolyByPlane(verts, v =>
-        far - ((v[0] - camPos[0]) * forward[0] + (v[1] - camPos[1]) * forward[1] + (v[2] - camPos[2]) * forward[2]));
-      if (verts.length < 3) continue;
-
-      polys.push({
+      liveSurfaces.push({
         surf,
         trackOrder: idx,
         opacity: Math.max(0, Math.min(1, s.opacity)),
         blendMode: s.blendMode ?? slot.blendMode ?? "normal",
+        backfaceCulled,
         normal: [nx, ny, nz],
         d: planeD,
-        verts,
+        worldVerts: [v0, v1, v2, v3],
       });
+      if (bspCache) {
+        worldKeyParts.push(
+          idx + ":"
+          + rx.toFixed(3) + "," + ry.toFixed(3) + "," + rw.toFixed(3) + "," + rh.toFixed(3) + ":"
+          + m[0]!.toFixed(5) + "," + m[1]!.toFixed(5) + "," + m[2]!.toFixed(5) + ","
+          + m[4]!.toFixed(5) + "," + m[5]!.toFixed(5) + "," + m[6]!.toFixed(5) + ","
+          + m[12]!.toFixed(3) + "," + m[13]!.toFixed(3) + "," + m[14]!.toFixed(3),
+        );
+      }
     }
 
-    if (polys.length > 0) {
-      const fastOrdered = tryFastPainterOrder(polys, camPos, forward);
+    if (liveSurfaces.length > 0) {
       let ordered: BspPoly[];
-      if (fastOrdered !== null) {
-        ordered = fastOrdered;
+      const worldKey = bspCache ? worldKeyParts.join("|") : "";
+      const cachedBsp = bspCache ? bspCache.get(worldKey) : undefined;
+      if (cachedBsp !== undefined) {
+        const worldCollected: WorldBspPoly[] = [];
+        collectWorldBackToFront(cachedBsp, camPos, worldCollected);
+        ordered = [];
+        for (let i = 0; i < worldCollected.length; i++) {
+          const frag = worldCollected[i]!;
+          const live = liveSurfaces[frag.surfaceIndex]!;
+          if (live.backfaceCulled) continue;
+          const clipped = clipWorldVertsToCamera(frag.verts, camPos, forward, near, far);
+          if (clipped.length < 3) continue;
+          ordered.push({
+            surf: live.surf,
+            trackOrder: live.trackOrder,
+            opacity: live.opacity,
+            blendMode: live.blendMode,
+            normal: live.normal,
+            d: live.d,
+            verts: clipped,
+          });
+        }
         gpu.stats.space3dFastDraws += 1;
       } else {
-        const bspRoot = buildBsp(polys, 0);
-        ordered = [];
-        collectBackToFront(bspRoot, camPos, ordered);
-        gpu.stats.space3dBspDraws += 1;
+        const visiblePolys: BspPoly[] = [];
+        for (let i = 0; i < liveSurfaces.length; i++) {
+          const live = liveSurfaces[i]!;
+          if (live.backfaceCulled) continue;
+          const clipped = clipWorldVertsToCamera(live.worldVerts, camPos, forward, near, far);
+          if (clipped.length < 3) continue;
+          visiblePolys.push({
+            surf: live.surf,
+            trackOrder: live.trackOrder,
+            opacity: live.opacity,
+            blendMode: live.blendMode,
+            normal: live.normal,
+            d: live.d,
+            verts: clipped,
+          });
+        }
+        const fastOrdered = visiblePolys.length > 0 ? tryFastPainterOrder(visiblePolys, camPos, forward) : [];
+        if (fastOrdered !== null) {
+          ordered = fastOrdered;
+          gpu.stats.space3dFastDraws += 1;
+        } else {
+          const worldPolys: WorldBspPoly[] = liveSurfaces.map((live, surfaceIndex) => ({
+            surfaceIndex,
+            trackOrder: live.trackOrder,
+            normal: live.normal,
+            d: live.d,
+            verts: live.worldVerts,
+          }));
+          const bspRoot = buildWorldBsp(worldPolys, 0);
+          bspCache?.set(worldKey, bspRoot);
+          const worldCollected: WorldBspPoly[] = [];
+          collectWorldBackToFront(bspRoot, camPos, worldCollected);
+          ordered = [];
+          for (let i = 0; i < worldCollected.length; i++) {
+            const frag = worldCollected[i]!;
+            const live = liveSurfaces[frag.surfaceIndex]!;
+            if (live.backfaceCulled) continue;
+            const clipped = clipWorldVertsToCamera(frag.verts, camPos, forward, near, far);
+            if (clipped.length < 3) continue;
+            ordered.push({
+              surf: live.surf,
+              trackOrder: live.trackOrder,
+              opacity: live.opacity,
+              blendMode: live.blendMode,
+              normal: live.normal,
+              d: live.d,
+              verts: clipped,
+            });
+          }
+          gpu.stats.space3dBspDraws += 1;
+        }
       }
 
       let totalVerts = 0;

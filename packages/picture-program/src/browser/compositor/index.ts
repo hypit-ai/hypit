@@ -40,11 +40,13 @@ export async function createPictureCompositor(
     leaves.invalidateNode(nodeId);
     media.invalidateNode(nodeId);
     passes.invalidateNode(nodeId);
+    frameRenderer.clearCaches(false);
   }
 
   function invalidateAllLeaves(): void {
     leaves.invalidateAll();
     media.invalidateAllCanvasInputs();
+    frameRenderer.clearCaches(false);
   }
 
   function saveCanvasCheckpoint(nodeId: string, leaf: unknown): void {
@@ -53,15 +55,18 @@ export async function createPictureCompositor(
 
   function clearTables(): void {
     passes.clearTables();
+    frameRenderer.clearCaches(false);
   }
 
   function pruneLive(liveNodeIds: Set<string>, liveSourceIds: Set<string>): void {
     leaves.pruneLive(liveNodeIds);
     media.pruneLive(liveNodeIds, liveSourceIds);
     passes.pruneLive(liveNodeIds);
+    frameRenderer.clearCaches(false);
   }
 
   function dispose(): void {
+    frameRenderer.clearCaches(true);
     leaves.dispose();
     media.dispose();
     passes.dispose();
@@ -89,7 +94,10 @@ export async function createPictureCompositor(
     saveCanvasCheckpoint,
     clearTables,
     pruneLive,
-    clearSurfacePool: () => gpu.clearSurfacePool(),
+    clearSurfacePool: () => {
+      frameRenderer.clearCaches(true);
+      gpu.clearSurfacePool();
+    },
     resetRenderStats: () => gpu.resetRenderStats(),
     getRenderStats: () => gpu.getRenderStats(),
   };
