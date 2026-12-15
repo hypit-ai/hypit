@@ -41,6 +41,8 @@ export type PictureWorkerExportRequest =
       /** Return the muxed faststart BT.709 MP4 inline as a transferable ArrayBuffer (for client local-download). */
       readonly returnInlineMp4?: boolean;
       readonly progressUrl?: string;
+      /** True only for Host-dispatched idle background prerender jobs that browser foreground activity may locally cancel with zero WS RTT. */
+      readonly preemptible?: boolean;
     }
   | {
       readonly sink: "raw-rgba";
@@ -53,6 +55,7 @@ export type PictureWorkerExportRequest =
       readonly background?: string;
       readonly uploadChunkUrl: string;
       readonly progressUrl?: string;
+      readonly preemptible?: boolean;
     };
 
 export type PictureWorkerStillExportRequest = {

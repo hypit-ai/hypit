@@ -1,4 +1,10 @@
 import { waveformPreviewResolution } from "@hypit/media";
+import { getTabSurfaceId } from "../api.js";
+import {
+  FOREGROUND_INTERACTION_COOLDOWN_MS,
+  releaseStudioRenderForegroundLease,
+  reportStudioRenderForegroundBusy,
+} from "../render-worker-host.js";
 import { nleLinkedItems } from "@hypit/nle";
 import type {
   NleStudioDropDestination,
@@ -246,6 +252,9 @@ export class TimelineSurfaceController {
   readonly #unsubscribeClock: () => void;
   readonly #unsubscribeCamera: () => void;
   readonly #unsubscribeCameraZoom: () => void;
+  readonly #unsubscribeCameraUserHorizontal: () => void;
+  readonly #viewportLeaseId = `nle-timeline-viewport:${getTabSurfaceId()}`;
+  #lastViewportLeasePulseAt = 0;
   #disposed = false;
 
   constructor(
@@ -295,6 +304,7 @@ export class TimelineSurfaceController {
     document.fonts.addEventListener("loadingdone", this.#onFontsDone);
     this.#unsubscribeClock = clock.subscribe(this.#onClockTick);
     this.#unsubscribeCameraZoom = camera.subscribeZoom(this.#onCameraZoom);
+    this.#unsubscribeCameraUserHorizontal = camera.subscribeUserHorizontalChange(this.#onCameraUserNavigate);
     this.#unsubscribeCamera = camera.subscribe(this.#onCameraChange);
 
     this.#syncHeaderScroll(this.#camera.getScrollTop(), this.#host.clientHeight);
@@ -384,6 +394,8 @@ export class TimelineSurfaceController {
     this.#unsubscribeClock();
     this.#unsubscribeCamera();
     this.#unsubscribeCameraZoom();
+    this.#unsubscribeCameraUserHorizontal();
+    releaseStudioRenderForegroundLease(this.#viewportLeaseId);
     this.#resizeObserver.disconnect();
     this.#host.removeEventListener("pointermove", this.#onHostPointerMove);
     this.#host.removeEventListener("pointerleave", this.#onHostPointerLeave);
@@ -1174,7 +1186,17 @@ export class TimelineSurfaceController {
 
   // --- Camera & DOM Event Handlers (directly bound to camera/host, zero React re-renders) ---
 
+  readonly #onCameraUserNavigate = (): void => {
+    const now = performance.now();
+    if (now - this.#lastViewportLeasePulseAt < 250) return;
+    this.#lastViewportLeasePulseAt = now;
+    reportStudioRenderForegroundBusy(this.#viewportLeaseId, false, {
+      cooldownMs: FOREGROUND_INTERACTION_COOLDOWN_MS,
+    });
+  };
+
   readonly #onCameraZoom = (): void => {
+    this.#onCameraUserNavigate();
     this.#interaction.cancel();
     this.#zoomInteracting = true;
     if (this.#zoomInteractingTimer !== undefined) clearTimeout(this.#zoomInteractingTimer);
