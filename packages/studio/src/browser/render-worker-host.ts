@@ -34,7 +34,7 @@ type ManagedWorker = {
 };
 
 /** Default idle cooldown after foreground scrubbing/timeline interaction before resuming background prerendering. */
-export const FOREGROUND_INTERACTION_COOLDOWN_MS = 2_000;
+export const FOREGROUND_INTERACTION_COOLDOWN_MS = 8_000;
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
