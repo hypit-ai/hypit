@@ -38,6 +38,13 @@ type SessionSlot = {
   readonly error?: string;
 };
 
+/** Only retry session re-attach when the Host is unreachable or transiently unavailable, never on 4xx or 500 internal errors. */
+function isTransientAttachFailure(cause: unknown): boolean {
+  if (!(cause instanceof ApplicationApiError)) return true;
+  if (cause.category === "unavailable") return true;
+  return cause.status === 429 || cause.status === 502 || cause.status === 503 || cause.status === 504;
+}
+
 function KeepAliveWorkspaceStage({
   projectId,
   surfaceId,
@@ -132,7 +139,7 @@ function KeepAliveWorkspaceStage({
         })
         .catch((cause) => {
           if (!alive) return;
-          if (isReconnect && (!(cause instanceof ApplicationApiError) || cause.status >= 500 || cause.status === 429)) {
+          if (isReconnect && isTransientAttachFailure(cause)) {
             retryTimer = setTimeout(() => {
               retryTimer = undefined;
               if (alive) attemptAttach(Math.min(4_000, delayMs * 2));

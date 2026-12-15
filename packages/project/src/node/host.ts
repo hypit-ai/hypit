@@ -8,6 +8,7 @@ import {
   type ProjectMediaInspector,
 } from "@hypit/media/asset/service/node";
 import {
+  HypitError,
   openProjectHost,
   openProjectResourceGateway,
   projectCanvasFile,
@@ -65,8 +66,18 @@ export type NodeProjectHost = ProjectHost & {
 
 export async function openNodeProjectHost(options: OpenNodeProjectHostOptions): Promise<NodeProjectHost> {
   const requested = resolve(options.root);
-  const information = await stat(requested);
-  if (!information.isDirectory()) throw new Error(`Project Boundary ${requested} is not a directory.`);
+  let information;
+  try {
+    information = await stat(requested);
+  } catch (cause) {
+    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
+      throw new HypitError("not-found", "project-not-found", `Project Boundary ${requested} does not exist.`, { cause });
+    }
+    throw cause;
+  }
+  if (!information.isDirectory()) {
+    throw new HypitError("invalid-request", "invalid-project-boundary", `Project Boundary ${requested} is not a directory.`);
+  }
   const root = await realpath(requested);
   const manifest = await readNodeProjectManifest(root);
   const components = await openNodeProjectComponentService({

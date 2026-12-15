@@ -1,3 +1,4 @@
+import { HypitError } from "@hypit/project";
 import { snapshotNleProject } from "./project-changes.js";
 import { assertNleProject, sealNleProject } from "./project.js";
 import { applyNleTransaction, type NleCommand } from "./transaction.js";
@@ -9,10 +10,9 @@ function assertRevision(value: number, label: string): void {
   }
 }
 
-export class NleRevisionConflict extends Error {
+export class NleRevisionConflict extends HypitError {
   constructor(readonly expected: number, readonly actual: number) {
-    super(`NLE Service changed: expected revision ${expected}, found ${actual}.`);
-    this.name = "NleRevisionConflict";
+    super("conflict", "revision-conflict", `NLE Service changed: expected revision ${expected}, found ${actual}.`);
   }
 }
 

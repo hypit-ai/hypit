@@ -12,6 +12,7 @@ import { allNleTimelineAffordances, resolveNleTimelineItemCapabilities } from ".
 import { assertNleProjectEditAllowed } from "./guard.js";
 import { createNleInspectorPresentationHost, type NleInspectorPackageMessage, type NleInspectorPresentationContribution } from "./inspector.js";
 import { mergeNleTimelineItemObservations, projectNleTimeline } from "./projection.js";
+import { HypitError } from "@hypit/project";
 import type { NleAuthoringHost } from "./authoring.js";
 import type { NleComponentDefinitions } from "./component-definition.js";
 import type { NleCanvasAffordancePolicy, NleTimelineAffordancePolicy, NleTimelineItemObservation } from "./projection-types.js";
@@ -27,13 +28,12 @@ import type {
   NleEditingSurfaceStatus,
 } from "./types.js";
 
-export class NleEditingSurfaceRevisionConflict extends Error {
+export class NleEditingSurfaceRevisionConflict extends HypitError {
   constructor(
     readonly expected: number,
     readonly actual: number,
   ) {
-    super(`NLE Project changed: expected revision ${expected}, found ${actual}.`);
-    this.name = "NleEditingSurfaceRevisionConflict";
+    super("conflict", "revision-conflict", `NLE Project changed: expected revision ${expected}, found ${actual}.`);
   }
 }
 
