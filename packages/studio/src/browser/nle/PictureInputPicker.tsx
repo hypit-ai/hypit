@@ -3,10 +3,9 @@ import type { NlePictureFit } from "@hypit/nle";
 import type { NleInspectorPictureInput, NleInspectorPictureInputEdit } from "@hypit/nle/surface";
 import { ArrowLeft, Check, ChevronDown, ChevronRight } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
-import { NumberField, Row } from "./controls.js";
+import { NumberField, Row, SelectField } from "./controls.js";
 import { useNleT } from "./i18n.js";
 import { ProjectAssetsContext } from "./draft-context.js";
-import { InspectorButtonGroup } from "./InspectorButtonGroup.js";
 
 type PickerView = "choose" | "adjust";
 
@@ -77,18 +76,18 @@ export function PictureInputPicker({
     if (current.source === "signal") {
       const match = input.signals.find(entry => entry.id === current.target);
       const name = match?.label ?? current.target;
-      return { display: name, title: `${t("inspector.pictureInput.group.signal")} · ${name}` };
+      return { display: name, title: name };
     }
     if (current.source === "media") {
       const match = mediaOptions.find(entry => entry.id === current.target);
       const name = match?.name ?? currentCatalogEntry?.name ?? current.target.split("/").at(-1) ?? current.target;
       return currentMissingMedia
-        ? { display: `${name} (${t("inspector.pictureInput.missing")})`, title: `${current.target} · ${t("inspector.pictureInput.missing")}` }
+        ? { display: `${name} (${t("inspector.pictureInput.missing")})`, title: `${current.target} (${t("inspector.pictureInput.missing")})` }
         : { display: name, title: current.target };
     }
     const match = input.compositions.find(entry => entry.id === current.target);
     const name = match?.label ?? current.target;
-    return { display: name, title: `${t("inspector.pictureInput.group.composition")} · ${name}` };
+    return { display: name, title: name };
   };
 
   const term = query.trim().toLowerCase();
@@ -198,13 +197,16 @@ export function PictureInputPicker({
             </button>
             <div className="nle-picture-input-adjust">
               <Row label={t("inspector.pictureInput.fit")}>
-                <InspectorButtonGroup label={t("inspector.pictureInput.fit")} disabled={busy}
-                  buttons={fitValues.map(fit => ({
-                    id: fit,
+                <SelectField
+                  label={t("inspector.pictureInput.fit")}
+                  value={currentFit}
+                  disabled={busy}
+                  options={fitValues.map(fit => ({
+                    value: fit,
                     label: t(`inspector.pictureInput.fit.${fit}`),
-                    pressed: currentFit === fit,
-                    onPress: () => { if (currentFit !== fit) void submit({ pictureAction: "update", fit }); },
-                  }))}/>
+                  }))}
+                  onChange={fit => { if (currentFit !== fit) void submit({ pictureAction: "update", fit: fit as NlePictureFit }); }}
+                />
               </Row>
               <Row label={t("inspector.cropHorizontal")}>
                 <div className="nle-field-pair" role="group" aria-label={t("inspector.cropHorizontal")}>

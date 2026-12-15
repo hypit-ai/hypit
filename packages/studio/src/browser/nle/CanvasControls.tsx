@@ -1,10 +1,10 @@
-import type { NleCanvasNonLocalReason, NleCanvasScene, NleCanvasSceneLayer } from "@hypit/nle/surface";
+import type { NleCanvasScene, NleCanvasSceneLayer } from "@hypit/nle/surface";
 import { normalizeNleRotation, type NlePictureExtent } from "@hypit/nle";
 import { RotateCw } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { canvasAlignments, canvasFramePivot, canvasFramePlacement, canvasFramePoint, canvasFrameProjectedQuad, canvasGestureDistance, canvasResizeCursor, evaluateCanvasLayerFrame, handlePosition, isCanvasFrame25d, isCanvasFrameBackfaceCulled, solveCanvasFrame,
   type CanvasDraft, type CanvasFrame, type CanvasGesture, type Guide } from "./canvas-geometry.js";
-import { useNleT, type NleMessageKey } from "./i18n.js";
+import { useNleT } from "./i18n.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 
 export type { CanvasDraft };
@@ -54,15 +54,6 @@ function resolveRotationPlacement(frame: CanvasFrame, canvas: NleCanvasScene["ca
   return { edge: "top", offset: -Math.min(visualHeight / 4, 20 * unit) };
 }
 
-function nonLocalReasonKey(reason: NleCanvasNonLocalReason): NleMessageKey {
-  switch (reason) {
-    case "space": return "canvas.nonLocal.space";
-    case "parent-rig": return "canvas.nonLocal.parentRig";
-    case "stack-transform": return "canvas.nonLocal.stackTransform";
-    case "project-space": return "canvas.nonLocal.projectSpace";
-  }
-}
-
 export function CanvasControls({ scene, active, selection, disabled, timeSeconds, pendingFrames, scope, sourceExtent, onGesture, onDraft, onSelect, onCommit }: {
   readonly scene: NleCanvasScene;
   readonly active: ReadonlySet<string>;
@@ -110,7 +101,6 @@ export function CanvasControls({ scene, active, selection, disabled, timeSeconds
   const activeLayers = scene.layers.filter(layer => active.has(layer.id) && layer.enabled && layer.trackEnabled && layer.frame !== undefined);
   const layers = activeLayers.filter(layer => layer.overlayMode !== "non-local");
   const selected = layers.find(layer => selection.includes(layer.id));
-  const selectedNonLocal = activeLayers.find(layer => layer.overlayMode === "non-local" && selection.includes(layer.id));
   const clear = () => {
     cancelDrag.current = undefined;
     gesture.current = undefined;
@@ -245,7 +235,7 @@ export function CanvasControls({ scene, active, selection, disabled, timeSeconds
     : gesture.current?.rotation?.placement ?? resolveRotationPlacement(frame, scene.canvas, handleUnit);
   const rotationCoords = frame === undefined || rotationPlacement === undefined ? undefined
     : rotationPlacementCoords(frame, rotationPlacement);
-  return <>
+  return (
     <svg ref={svg} className="nle-transform-controls" viewBox={`0 0 ${scene.canvas.width} ${scene.canvas.height}`}>
       <defs><clipPath id={hitClip}><rect width={scene.canvas.width} height={scene.canvas.height}/></clipPath></defs>
       {!disabled && <rect className="nle-transform-background" width={scene.canvas.width} height={scene.canvas.height}
@@ -329,10 +319,5 @@ export function CanvasControls({ scene, active, selection, disabled, timeSeconds
         x1={axis === "x" ? at : 0} x2={axis === "x" ? at : scene.canvas.width}
         y1={axis === "y" ? at : 0} y2={axis === "y" ? at : scene.canvas.height}/>)}
     </svg>
-    {selectedNonLocal?.nonLocalReason !== undefined && (
-      <div className="nle-canvas-nonlocal-badge" role="status">
-        {t(nonLocalReasonKey(selectedNonLocal.nonLocalReason))}
-      </div>
-    )}
-  </>;
+  );
 }

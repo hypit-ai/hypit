@@ -18,7 +18,6 @@ import type { NleSpatialEdit } from "../spatial-authoring.js";
 import { mergeNleTimelineItemObservations, resolveEffectiveLockedTracks } from "./projection.js";
 import type {
   NleCanvasAffordancePolicy,
-  NleCanvasNonLocalReason,
   NleCanvasScene,
   NleCanvasSceneLayer,
   NleSpatialItemCapabilities,
@@ -102,7 +101,7 @@ function resolveSpatialOverlayState(
   item: NlePicturePresentItem,
   trackCtx: Pick<CanvasTrackContext, "inSpace" | "hasAncestorStackTransform">,
 ): {
-  readonly nonLocalReason: NleCanvasNonLocalReason | undefined;
+  readonly nonLocal: boolean;
   readonly spatialAnimations: NlePictureAnimations | undefined;
   readonly canTranslate: boolean;
   readonly canResize: boolean;
@@ -112,18 +111,13 @@ function resolveSpatialOverlayState(
   const spatialAnimations = extractSpatialAnimations(anims);
   const hasProjectSpace = spatialAnimations !== undefined
     && Object.values(spatialAnimations).some(track => track !== undefined && isNlePointProjection3dTrack(track));
-  const nonLocalReason: NleCanvasNonLocalReason | undefined = trackCtx.inSpace
-    ? "space"
-    : item.picture.transform?.parent !== undefined
-      ? "parent-rig"
-      : trackCtx.hasAncestorStackTransform
-        ? "stack-transform"
-        : hasProjectSpace
-          ? "project-space"
-          : undefined;
-  if (nonLocalReason !== undefined) {
+  const nonLocal = trackCtx.inSpace
+    || item.picture.transform?.parent !== undefined
+    || trackCtx.hasAncestorStackTransform
+    || hasProjectSpace;
+  if (nonLocal) {
     return {
-      nonLocalReason,
+      nonLocal: true,
       spatialAnimations: undefined,
       canTranslate: false,
       canResize: false,
@@ -141,7 +135,7 @@ function resolveSpatialOverlayState(
     || anims?.perspective !== undefined || anims?.position?.type === "vec3";
   const is25d = isStatic25d || is25dAnimated;
   return {
-    nonLocalReason: undefined,
+    nonLocal: false,
     spatialAnimations,
     canTranslate: !positionAnimated && !is25d,
     canResize: !positionAnimated && !sizeAnimated && !is25d,
@@ -280,9 +274,7 @@ export function projectNleCanvas(
         frame,
         ...(transform === undefined ? {} : { transform }),
         ...(extent === undefined ? {} : { content: fitNlePictureContent(frame, cropNlePictureSource({ x: 0, y: 0, ...extent }, frame)) }),
-        ...(overlay.nonLocalReason === undefined
-          ? {}
-          : { overlayMode: "non-local" as const, nonLocalReason: overlay.nonLocalReason }),
+        ...(overlay.nonLocal ? { overlayMode: "non-local" as const } : {}),
         ...(overlay.spatialAnimations === undefined
           ? {}
           : {
@@ -292,9 +284,9 @@ export function projectNleCanvas(
             }),
         affordances: {
           select: true,
-          translate: overlay.nonLocalReason === undefined && overlay.canTranslate && capability?.translatePose === true && policy.translatePose,
-          rotate: overlay.nonLocalReason === undefined && overlay.canRotate && capability?.rotatePose === true && policy.rotatePose,
-          resize: overlay.nonLocalReason === undefined && overlay.canResize && capability?.resizePose === true && policy.resizePose ? {
+          translate: !overlay.nonLocal && overlay.canTranslate && capability?.translatePose === true && policy.translatePose,
+          rotate: !overlay.nonLocal && overlay.canRotate && capability?.rotatePose === true && policy.rotatePose,
+          resize: !overlay.nonLocal && overlay.canResize && capability?.resizePose === true && policy.resizePose ? {
             handles: ["n", "e", "s", "w", "nw", "ne", "se", "sw"],
             minimumWidth: 1,
             minimumHeight: 1,

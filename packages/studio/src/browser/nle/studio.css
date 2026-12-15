@@ -11,14 +11,23 @@
 .studio-programme-preview-canvas { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .studio-preview-device-overlay {
   position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
-  padding: 16px; text-align: center; background: rgb(10 10 12 / 72%); backdrop-filter: blur(4px); color: #f3f3f5;
+  padding: 16px; text-align: center; background: var(--media-scrim); backdrop-filter: blur(4px); color: var(--media-scrim-text);
   font-size: var(--font-size-caption);
 }
-.studio-preview-device-overlay > p { margin: 0; max-width: 520px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.studio-preview-error-frame { font-variant-numeric: tabular-nums; font-family: var(--font-mono, monospace); font-size: 11px; opacity: 0.78; }
+.studio-preview-device-overlay > p {
+  margin: 0; max-width: 520px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+  -webkit-user-select: text; user-select: text;
+}
+.studio-preview-error-frame {
+  font-variant-numeric: tabular-nums; font-family: var(--font-mono, monospace); font-size: 11px; opacity: 0.78;
+  -webkit-user-select: text; user-select: text;
+}
+.studio-preview-device-overlay::selection,
+.studio-preview-device-overlay ::selection {
+  background: var(--media-scrim-selection-bg);
+  color: var(--media-scrim-selection-ink);
+}
 .studio-preview-device-overlay[data-state="recovering"] { pointer-events: none; }
-
-.studio-library-thumbnail { color: var(--muted); }
 
 .nle-stage { position: relative; }
 .nle-programme-stage, .nle-source-stage { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; min-width: 0; min-height: 0; }
@@ -41,10 +50,10 @@
   padding: 6px; border-radius: 7px; background: var(--surface); color: var(--text);
   box-shadow: var(--shadow); pointer-events: none;
 }
-.nle-drag-card > :is(.library-thumbnail, .nle-drag-card-icon) {
+.nle-drag-card > :is(.nle-bin-thumb, .nle-drag-card-icon) {
   flex: 0 0 44px; width: 44px; height: 30px; aspect-ratio: auto; overflow: hidden; border-radius: 4px;
 }
-.nle-drag-card > .library-thumbnail > svg { width: 15px; height: 15px; }
+.nle-drag-card > .nle-bin-thumb > svg { width: 15px; height: 15px; }
 .nle-drag-card-icon { display: grid; place-items: center; background: var(--nle-media-bg); }
 .nle-drag-card-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-caption); }
 .nle-workspace[data-media-drop-blocked] .nle-timeline-scroll,

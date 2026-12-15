@@ -7,7 +7,7 @@ import { Row, Section, SelectField, Toggle } from "./controls.js";
 import { InspectorDraftContext } from "./draft-context.js";
 import { DrivenRangeField, FieldDriverBadge } from "./FieldDriverBadge.js";
 import { useNleT } from "./i18n.js";
-import { InspectorButtonGroup } from "./InspectorButtonGroup.js";
+import { inspectorNumberFormat } from "./number-format.js";
 import { PictureInputPicker } from "./PictureInputPicker.js";
 
 export function EffectMaskSection({
@@ -35,34 +35,27 @@ export function EffectMaskSection({
 
   return <Section title={t("inspector.mask.section")} nested defaultOpen={mask.kind !== "none"}>
     <Row label={t("inspector.mask.type")}>
-      <InspectorButtonGroup label={t("inspector.mask.type")} disabled={!editable} buttons={[
-        {
-          id: "none",
-          label: t("inspector.mask.type.none"),
-          pressed: activeKind === "none",
-          onPress: () => {
+      <SelectField
+        label={t("inspector.mask.type")}
+        value={activeKind}
+        disabled={!editable}
+        options={[
+          { value: "none", label: t("inspector.mask.type.none") },
+          { value: "picture", label: t("inspector.mask.type.picture") },
+          { value: "path", label: t("inspector.mask.type.path") },
+        ]}
+        onChange={next => {
+          if (next === "none") {
             setPickingPicture(false);
             if (mask.kind !== "none") void onEdit({ maskAction: "clear" });
-          },
-        },
-        {
-          id: "picture",
-          label: t("inspector.mask.type.picture"),
-          pressed: activeKind === "picture",
-          onPress: () => {
+          } else if (next === "picture") {
             if (mask.kind !== "picture") setPickingPicture(true);
-          },
-        },
-        {
-          id: "path",
-          label: t("inspector.mask.type.path"),
-          pressed: activeKind === "path",
-          onPress: () => {
+          } else if (next === "path") {
             setPickingPicture(false);
             if (mask.kind !== "path") void onEdit({ maskAction: "set-path" });
-          },
-        },
-      ]}/>
+          }
+        }}
+      />
     </Row>
 
     {pickingPicture && mask.kind !== "picture" && <>
@@ -87,7 +80,6 @@ export function EffectMaskSection({
           }}
         />
       </Row>
-      <p className="nle-inspector-readout">{t("inspector.mask.pickSourceHint")}</p>
     </>}
 
     {!pickingPicture && mask.kind === "picture" && <>
@@ -100,17 +92,18 @@ export function EffectMaskSection({
         />
       </Row>
       <Row label={t("inspector.mask.channel")}>
-        <InspectorButtonGroup label={t("inspector.mask.channel")} disabled={!editable} buttons={([
-          { value: "alpha" as NleEffectMaskChannel, label: t("inspector.mask.channel.alpha") },
-          { value: "luma" as NleEffectMaskChannel, label: t("inspector.mask.channel.luma") },
-        ]).map(option => ({
-          id: option.value,
-          label: option.label,
-          pressed: mask.channel === option.value,
-          onPress: () => {
-            if (mask.channel !== option.value) void onEdit({ maskAction: "update", channel: option.value });
-          },
-        }))}/>
+        <SelectField
+          label={t("inspector.mask.channel")}
+          value={mask.channel}
+          disabled={!editable}
+          options={[
+            { value: "alpha", label: t("inspector.mask.channel.alpha") },
+            { value: "luma", label: t("inspector.mask.channel.luma") },
+          ]}
+          onChange={channel => {
+            if (channel !== mask.channel) void onEdit({ maskAction: "update", channel: channel as NleEffectMaskChannel });
+          }}
+        />
       </Row>
       <DrivenRangeField
         driver={mask.drivers?.feather}
@@ -182,10 +175,33 @@ export function EffectMaskSection({
         <Toggle label={t("inspector.mask.invert")} checked={mask.invert} disabled={!editable}
           onChange={invert => void onEdit({ maskAction: "update", invert })}/>
       </Row>
-      {mask.paths.map(entry => (
-        <div className="nle-audio-send-row nle-mask-path-row" key={entry.id}>
-          <Row label={entry.id}>
-            <div className="nle-audio-send-target">
+      {mask.paths.map((entry, index) => {
+        const pathTitle = `${t("inspector.mask.type.path")} ${inspectorNumberFormat().display(index + 1)}`;
+        const pathDriver = mask.drivers?.[`paths.${entry.id}.path`];
+        return (
+          <Section
+            key={entry.id}
+            title={pathTitle}
+            nested
+            defaultOpen={mask.paths.length === 1}
+            actions={(
+              <div className="nle-inspector-repeat-actions">
+                {pathDriver !== undefined && (
+                  <FieldDriverBadge driver={pathDriver} label={pathTitle} disabled={!editable} inline/>
+                )}
+                {mask.paths.length > 1 && (
+                  <IconButton
+                    label={t("inspector.mask.removePath", { id: pathTitle })}
+                    disabled={!editable}
+                    onClick={() => void onEdit({ maskAction: "path-remove", id: entry.id })}
+                  >
+                    <Trash2 size={14}/>
+                  </IconButton>
+                )}
+              </div>
+            )}
+          >
+            <Row label={t("inspector.mask.pathMode")}>
               <SelectField
                 label={t("inspector.mask.pathMode")}
                 value={entry.mode}
@@ -197,45 +213,25 @@ export function EffectMaskSection({
                 ]}
                 onChange={mode => void onEdit({ maskAction: "path-update", id: entry.id, mode: mode as NlePathEffectMaskMode })}
               />
-              <IconButton
-                label={t("inspector.mask.removePath", { id: entry.id })}
-                disabled={!editable || mask.paths.length <= 1}
-                onClick={() => void onEdit({ maskAction: "path-remove", id: entry.id })}
-              >
-                <Trash2 size={14}/>
-              </IconButton>
-            </div>
-          </Row>
-          <DrivenRangeField
-            driver={mask.drivers?.[`paths.${entry.id}.opacity`]}
-            label={t("inspector.mask.opacity")}
-            value={entry.opacity}
-            unit="%"
-            step={1}
-            range={{ minimum: 0, maximum: 100 }}
-            disabled={!editable}
-            onPreview={opacity => previewMask(opacity === undefined ? undefined : { maskAction: "path-update", id: entry.id, opacity })}
-            onCommit={opacity => onEdit({ maskAction: "path-update", id: entry.id, opacity })}
-          />
-          <Row label={t("inspector.mask.invert")}>
-            <Toggle label={t("inspector.mask.invert")} checked={entry.invert} disabled={!editable}
-              onChange={invert => void onEdit({ maskAction: "path-update", id: entry.id, invert })}/>
-          </Row>
-          <div className="nle-driver-wrap">
-            <p className="nle-inspector-readout nle-mask-path-summary" title={entry.summary}>
-              {t(entry.closed ? "inspector.mask.pathClosedPoints" : "inspector.mask.pathOpenPoints", { count: entry.pointCount })}
-            </p>
-            {mask.drivers?.[`paths.${entry.id}.path`] !== undefined && (
-              <FieldDriverBadge
-                driver={mask.drivers[`paths.${entry.id}.path`]!}
-                label={entry.id}
-                disabled={!editable}
-                inline
-              />
-            )}
-          </div>
-        </div>
-      ))}
+            </Row>
+            <DrivenRangeField
+              driver={mask.drivers?.[`paths.${entry.id}.opacity`]}
+              label={t("inspector.mask.opacity")}
+              value={entry.opacity}
+              unit="%"
+              step={1}
+              range={{ minimum: 0, maximum: 100 }}
+              disabled={!editable}
+              onPreview={opacity => previewMask(opacity === undefined ? undefined : { maskAction: "path-update", id: entry.id, opacity })}
+              onCommit={opacity => onEdit({ maskAction: "path-update", id: entry.id, opacity })}
+            />
+            <Row label={t("inspector.mask.invert")}>
+              <Toggle label={t("inspector.mask.invert")} checked={entry.invert} disabled={!editable}
+                onChange={invert => void onEdit({ maskAction: "path-update", id: entry.id, invert })}/>
+            </Row>
+          </Section>
+        );
+      })}
     </>}
   </Section>;
 }

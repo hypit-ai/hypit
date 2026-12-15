@@ -66,7 +66,7 @@ export function MediaThumbnail({ entry, mediaGeneration, strip = false, children
     : entry.kind === "model-3d" ? <Box size={24}/>
     : entry.kind === "data" ? <FileCode size={24}/>
     : entry.mediaType?.startsWith("image/") ? <Images size={24}/> : <Film size={24}/>;
-  return <span ref={host} className="library-thumbnail studio-library-thumbnail">
+  return <span ref={host} className="nle-bin-thumb" aria-hidden="true">
     {audio ? <SourceWaveform source={audioSource} duration={seconds} active={visible} placeholder={fallback}/>
       : pictureKind !== undefined && mediaGeneration !== undefined
         ? <SourceFilmstrip source={pictureSource} active={visible} strip={strip}

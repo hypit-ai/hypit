@@ -228,7 +228,9 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
   const pointerFocus = useRef(false);
   const unitId = useId();
   const format = inspectorNumberFormat();
-  const precision = Math.min(12, Math.max(6, decimalParts(step).scale));
+  const precision = suffix !== undefined
+    ? Math.min(2, Math.max(1, decimalParts(step).scale))
+    : Math.min(12, Math.max(6, decimalParts(step).scale));
   const compactValue = format.display(value, precision);
   const fullValue = format.display(value);
   const clamp = (next: number) => Math.max(min, Math.min(max, next));

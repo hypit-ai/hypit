@@ -275,17 +275,17 @@ const inspectorMessages = {
     "mirrored": "镜像", "fit": "适配方式", "fit.fill": "拉伸填满", "fit.contain": "等比适应",
     "fit.cover": "等比铺满", "contentX": "内容水平对齐", "contentY": "内容垂直对齐", "opacity": "不透明度", "blend": "混合模式",
     "blend.normal": "正常", "blend.multiply": "正片叠底", "blend.screen": "滤色", "blend.overlay": "叠加", "blend.darken": "变暗",
-    "blend.lighten": "变亮", "blend.add": "线性减淡 (相加)", "blend.difference": "差值", "blend.soft-light": "柔光",
+    "blend.lighten": "变亮", "blend.add": "线性减淡", "blend.difference": "差值", "blend.soft-light": "柔光",
     "blend.hard-light": "强光", "blend.hue": "色相", "blend.saturation": "饱和度", "blend.color": "颜色", "blend.luminosity": "明度",
-    "blend.source-atop": "剪贴蒙版 (保留底层透明)", "blend.stencil-alpha": "模板 Alpha", "blend.silhouette-alpha": "轮廓镂空 Alpha",
+    "blend.source-atop": "剪贴蒙版", "blend.stencil-alpha": "模板 Alpha", "blend.silhouette-alpha": "轮廓镂空 Alpha",
     "blend.stencil-luma": "模板亮度", "blend.silhouette-luma": "轮廓镂空亮度",
     "crop": "裁剪", "crop.left": "左侧", "crop.top": "上侧", "crop.right": "右侧", "crop.bottom": "下侧", "audioBus.master": "主输出",
     "motionBlur": "运动模糊", "motionBlur.shutterAngle": "快门角度", "motionBlur.anchor": "快门对齐",
     "motionBlur.anchor.centered": "居中", "motionBlur.anchor.trailing": "拖尾", "motionBlur.anchor.leading": "前导",
     "audio": "声音", "audio.gain": "音量", "audio.pan": "声像", "audio.stream": "音轨流", "audio.stream.default": "默认", "audio.stream.track": "音轨",
     "timing": "时间", "timing.posterize": "抽帧率", "timing.posterize.off": "关闭", "timing.reconstruction": "帧重建", "timing.reconstruction.default": "默认", "timing.reconstruction.frameBlend": "帧混合",
-    "scaleZ": "缩放 Z", "camera": "镜头参数", "camera.targeting": "朝向模式", "camera.targeting.free": "自由朝向", "camera.targeting.lookAt": "目标注视",
-    "camera.targetX": "目标 X", "camera.targetY": "目标 Y", "camera.targetZ": "目标 Z", "camera.roll": "滚转", "camera.fov": "视场角", "camera.near": "近裁面", "camera.far": "远裁面",
+    "scaleZ": "缩放 Z", "position": "位置", "scale": "缩放", "rotationXY": "3D 旋转", "anchor": "锚点", "camera": "镜头参数", "camera.targeting": "朝向模式", "camera.targeting.free": "自由朝向", "camera.targeting.lookAt": "目标注视",
+    "camera.target": "目标", "camera.targetX": "目标 X", "camera.targetY": "目标 Y", "camera.targetZ": "目标 Z", "camera.roll": "滚转", "camera.fov": "视场角", "camera.near": "近裁面", "camera.far": "远裁面",
     "rig": "变换节点",
   },
   "zh-TW": {
@@ -295,17 +295,17 @@ const inspectorMessages = {
     "mirrored": "鏡像", "fit": "適配方式", "fit.fill": "拉伸填滿", "fit.contain": "等比適應",
     "fit.cover": "等比鋪滿", "contentX": "內容水平對齊", "contentY": "內容垂直對齊", "opacity": "不透明度", "blend": "混合模式",
     "blend.normal": "正常", "blend.multiply": "色彩增值", "blend.screen": "濾色", "blend.overlay": "覆蓋", "blend.darken": "變暗",
-    "blend.lighten": "變亮", "blend.add": "線性加亮 (相加)", "blend.difference": "差異化", "blend.soft-light": "柔光",
+    "blend.lighten": "變亮", "blend.add": "線性加亮", "blend.difference": "差異化", "blend.soft-light": "柔光",
     "blend.hard-light": "強光", "blend.hue": "色相", "blend.saturation": "飽和度", "blend.color": "顏色", "blend.luminosity": "明度",
-    "blend.source-atop": "剪裁遮色片 (保留底層透明)", "blend.stencil-alpha": "模板 Alpha", "blend.silhouette-alpha": "輪廓鏤空 Alpha",
+    "blend.source-atop": "剪裁遮色片", "blend.stencil-alpha": "模板 Alpha", "blend.silhouette-alpha": "輪廓鏤空 Alpha",
     "blend.stencil-luma": "模板亮度", "blend.silhouette-luma": "輪廓鏤空亮度",
     "crop": "裁切", "crop.left": "左側", "crop.top": "上側", "crop.right": "右側", "crop.bottom": "下側", "audioBus.master": "主輸出",
     "motionBlur": "動態模糊", "motionBlur.shutterAngle": "快門角度", "motionBlur.anchor": "快門對齊",
     "motionBlur.anchor.centered": "置中", "motionBlur.anchor.trailing": "拖尾", "motionBlur.anchor.leading": "前導",
     "audio": "聲音", "audio.gain": "音量", "audio.pan": "聲像", "audio.stream": "音訊流", "audio.stream.default": "預設", "audio.stream.track": "音軌",
     "timing": "時間", "timing.posterize": "抽幀率", "timing.posterize.off": "關閉", "timing.reconstruction": "幀重建", "timing.reconstruction.default": "預設", "timing.reconstruction.frameBlend": "幀混合",
-    "scaleZ": "縮放 Z", "camera": "鏡頭參數", "camera.targeting": "朝向模式", "camera.targeting.free": "自由朝向", "camera.targeting.lookAt": "目標注視",
-    "camera.targetX": "目標 X", "camera.targetY": "目標 Y", "camera.targetZ": "目標 Z", "camera.roll": "滾轉", "camera.fov": "視場角", "camera.near": "近裁面", "camera.far": "遠裁面",
+    "scaleZ": "縮放 Z", "position": "位置", "scale": "縮放", "rotationXY": "3D 旋轉", "anchor": "錨點", "camera": "鏡頭參數", "camera.targeting": "朝向模式", "camera.targeting.free": "自由朝向", "camera.targeting.lookAt": "目標注視",
+    "camera.target": "目標", "camera.targetX": "目標 X", "camera.targetY": "目標 Y", "camera.targetZ": "目標 Z", "camera.roll": "滾轉", "camera.fov": "視場角", "camera.near": "近裁面", "camera.far": "遠裁面",
     "rig": "變換節點",
   },
   en: {
@@ -315,18 +315,18 @@ const inspectorMessages = {
     "mirrored": "Mirror", "fit": "Fit", "fit.fill": "Stretch to fill", "fit.contain": "Fit inside",
     "fit.cover": "Fill and crop", "contentX": "Horizontal content alignment", "contentY": "Vertical content alignment",
     "opacity": "Opacity", "blend": "Blend mode", "blend.normal": "Normal", "blend.multiply": "Multiply", "blend.screen": "Screen",
-    "blend.overlay": "Overlay", "blend.darken": "Darken", "blend.lighten": "Lighten", "blend.add": "Linear dodge (add)",
+    "blend.overlay": "Overlay", "blend.darken": "Darken", "blend.lighten": "Lighten", "blend.add": "Linear dodge",
     "blend.difference": "Difference", "blend.soft-light": "Soft light", "blend.hard-light": "Hard light",
     "blend.hue": "Hue", "blend.saturation": "Saturation", "blend.color": "Color", "blend.luminosity": "Luminosity",
-    "blend.source-atop": "Source atop (clipping)", "blend.stencil-alpha": "Stencil alpha", "blend.silhouette-alpha": "Silhouette alpha",
+    "blend.source-atop": "Clipping mask", "blend.stencil-alpha": "Stencil alpha", "blend.silhouette-alpha": "Silhouette alpha",
     "blend.stencil-luma": "Stencil luma", "blend.silhouette-luma": "Silhouette luma", "crop": "Crop",
     "crop.left": "Left", "crop.top": "Top", "crop.right": "Right", "crop.bottom": "Bottom", "audioBus.master": "Master",
     "motionBlur": "Motion blur", "motionBlur.shutterAngle": "Shutter angle", "motionBlur.anchor": "Shutter alignment",
     "motionBlur.anchor.centered": "Centered", "motionBlur.anchor.trailing": "Trailing", "motionBlur.anchor.leading": "Leading",
     "audio": "Sound", "audio.gain": "Volume", "audio.pan": "Pan", "audio.stream": "Audio stream", "audio.stream.default": "Default", "audio.stream.track": "Track",
     "timing": "Timing", "timing.posterize": "Posterize rate", "timing.posterize.off": "Off", "timing.reconstruction": "Frame blending", "timing.reconstruction.default": "Default", "timing.reconstruction.frameBlend": "Frame blend",
-    "scaleZ": "Scale Z", "camera": "Camera shot", "camera.targeting": "Targeting", "camera.targeting.free": "Free rotation", "camera.targeting.lookAt": "Look at target",
-    "camera.targetX": "Target X", "camera.targetY": "Target Y", "camera.targetZ": "Target Z", "camera.roll": "Roll", "camera.fov": "Field of view", "camera.near": "Near clip", "camera.far": "Far clip",
+    "scaleZ": "Scale Z", "position": "Position", "scale": "Scale", "rotationXY": "3D rotation", "anchor": "Anchor", "camera": "Camera shot", "camera.targeting": "Targeting", "camera.targeting.free": "Free rotation", "camera.targeting.lookAt": "Look at target",
+    "camera.target": "Target", "camera.targetX": "Target X", "camera.targetY": "Target Y", "camera.targetZ": "Target Z", "camera.roll": "Roll", "camera.fov": "Field of view", "camera.near": "Near clip", "camera.far": "Far clip",
     "rig": "Rig transform",
   },
   ja: {
@@ -336,18 +336,18 @@ const inspectorMessages = {
     "mirrored": "反転", "fit": "フィット", "fit.fill": "引き伸ばして埋める", "fit.contain": "比率を維持して収める",
     "fit.cover": "比率を維持して埋める", "contentX": "コンテンツ水平位置", "contentY": "コンテンツ垂直位置",
     "opacity": "不透明度", "blend": "描画モード", "blend.normal": "通常", "blend.multiply": "乗算", "blend.screen": "スクリーン",
-    "blend.overlay": "オーバーレイ", "blend.darken": "比較 (暗)", "blend.lighten": "比較 (明)", "blend.add": "覆い焼きリニア (加算)",
+    "blend.overlay": "オーバーレイ", "blend.darken": "比較 (暗)", "blend.lighten": "比較 (明)", "blend.add": "覆い焼きリニア",
     "blend.difference": "差の絶対値", "blend.soft-light": "ソフトライト", "blend.hard-light": "ハードライト",
     "blend.hue": "色相", "blend.saturation": "彩度", "blend.color": "カラー", "blend.luminosity": "輝度",
-    "blend.source-atop": "クリッピング (下層透過保持)", "blend.stencil-alpha": "ステンシルアルファ", "blend.silhouette-alpha": "シルエットアルファ",
+    "blend.source-atop": "クリッピング", "blend.stencil-alpha": "ステンシルアルファ", "blend.silhouette-alpha": "シルエットアルファ",
     "blend.stencil-luma": "ステンシルルミナンス", "blend.silhouette-luma": "シルエットルミナンス", "crop": "クロップ",
     "crop.left": "左", "crop.top": "上", "crop.right": "右", "crop.bottom": "下", "audioBus.master": "マスター",
     "motionBlur": "モーションブラー", "motionBlur.shutterAngle": "シャッター角度", "motionBlur.anchor": "シャッター基準",
     "motionBlur.anchor.centered": "中央", "motionBlur.anchor.trailing": "後方", "motionBlur.anchor.leading": "前方",
     "audio": "サウンド", "audio.gain": "音量", "audio.pan": "パン", "audio.stream": "音声ストリーム", "audio.stream.default": "デフォルト", "audio.stream.track": "トラック",
     "timing": "タイミング", "timing.posterize": "ポスタライズ", "timing.posterize.off": "オフ", "timing.reconstruction": "フレーム補間", "timing.reconstruction.default": "デフォルト", "timing.reconstruction.frameBlend": "フレームブレンド",
-    "scaleZ": "スケール Z", "camera": "カメラショット", "camera.targeting": "向きモード", "camera.targeting.free": "自由回転", "camera.targeting.lookAt": "ターゲット注視",
-    "camera.targetX": "ターゲット X", "camera.targetY": "ターゲット Y", "camera.targetZ": "ターゲット Z", "camera.roll": "ロール", "camera.fov": "視野角", "camera.near": "ニアクリップ", "camera.far": "ファークリップ",
+    "scaleZ": "スケール Z", "position": "位置", "scale": "スケール", "rotationXY": "3D 回転", "anchor": "アンカー", "camera": "カメラショット", "camera.targeting": "向きモード", "camera.targeting.free": "自由回転", "camera.targeting.lookAt": "ターゲット注視",
+    "camera.target": "ターゲット", "camera.targetX": "ターゲット X", "camera.targetY": "ターゲット Y", "camera.targetZ": "ターゲット Z", "camera.roll": "ロール", "camera.fov": "視野角", "camera.near": "ニアクリップ", "camera.far": "ファークリップ",
     "rig": "リグ変形",
   },
   ko: {
@@ -357,18 +357,18 @@ const inspectorMessages = {
     "mirrored": "좌우 반전", "fit": "맞춤", "fit.fill": "늘려서 채우기", "fit.contain": "비율에 맞게 맞추기",
     "fit.cover": "채우고 자르기", "contentX": "콘텐츠 수평 정렬", "contentY": "콘텐츠 수직 정렬",
     "opacity": "불투명도", "blend": "블렌드 모드", "blend.normal": "표준", "blend.multiply": "곱하기", "blend.screen": "스크린",
-    "blend.overlay": "오버레이", "blend.darken": "어둡게", "blend.lighten": "밝게", "blend.add": "선형 닷지 (더하기)",
+    "blend.overlay": "오버레이", "blend.darken": "어둡게", "blend.lighten": "밝게", "blend.add": "선형 닷지",
     "blend.difference": "차이", "blend.soft-light": "소프트 라이트", "blend.hard-light": "하드 라이트",
     "blend.hue": "색조", "blend.saturation": "채도", "blend.color": "색상", "blend.luminosity": "광도",
-    "blend.source-atop": "클리핑 (하단 투명도 유지)", "blend.stencil-alpha": "스텐실 알파", "blend.silhouette-alpha": "실루엣 알파",
+    "blend.source-atop": "클리핑 마스크", "blend.stencil-alpha": "스텐실 알파", "blend.silhouette-alpha": "실루엣 알파",
     "blend.stencil-luma": "스텐실 루마", "blend.silhouette-luma": "실루엣 루마", "crop": "자르기",
     "crop.left": "왼쪽", "crop.top": "위쪽", "crop.right": "오른쪽", "crop.bottom": "아래쪽", "audioBus.master": "마스터",
     "motionBlur": "모션 블러", "motionBlur.shutterAngle": "셔터 각도", "motionBlur.anchor": "셔터 기준",
     "motionBlur.anchor.centered": "중앙", "motionBlur.anchor.trailing": "뒤쪽", "motionBlur.anchor.leading": "앞쪽",
     "audio": "사운드", "audio.gain": "볼륨", "audio.pan": "팬", "audio.stream": "오디오 스트림", "audio.stream.default": "기본값", "audio.stream.track": "트랙",
     "timing": "타이밍", "timing.posterize": "포스터라이즈", "timing.posterize.off": "끄기", "timing.reconstruction": "프레임 보간", "timing.reconstruction.default": "기본값", "timing.reconstruction.frameBlend": "프레임 블렌드",
-    "scaleZ": "크기 Z", "camera": "카메라 샷", "camera.targeting": "조준 모드", "camera.targeting.free": "자유 회전", "camera.targeting.lookAt": "대상 주시",
-    "camera.targetX": "대상 X", "camera.targetY": "대상 Y", "camera.targetZ": "대상 Z", "camera.roll": "롤", "camera.fov": "시야각", "camera.near": "근거리 클립", "camera.far": "원거리 클립",
+    "scaleZ": "크기 Z", "position": "위치", "scale": "크기", "rotationXY": "3D 회전", "anchor": "앵커", "camera": "카메라 샷", "camera.targeting": "조준 모드", "camera.targeting.free": "자유 회전", "camera.targeting.lookAt": "대상 주시",
+    "camera.target": "대상", "camera.targetX": "대상 X", "camera.targetY": "대상 Y", "camera.targetZ": "대상 Z", "camera.roll": "롤", "camera.fov": "시야각", "camera.near": "근거리 클립", "camera.far": "원거리 클립",
     "rig": "리그 변환",
   },
   es: {
@@ -378,18 +378,18 @@ const inspectorMessages = {
     "mirrored": "Reflejar", "fit": "Ajuste", "fit.fill": "Estirar para rellenar", "fit.contain": "Ajustar dentro",
     "fit.cover": "Rellenar y recortar", "contentX": "Alineación horizontal", "contentY": "Alineación vertical",
     "opacity": "Opacidad", "blend": "Modo de fusión", "blend.normal": "Normal", "blend.multiply": "Multiplicar", "blend.screen": "Trama",
-    "blend.overlay": "Superponer", "blend.darken": "Oscurecer", "blend.lighten": "Aclarar", "blend.add": "Sobreexponer lineal (añadir)",
+    "blend.overlay": "Superponer", "blend.darken": "Oscurecer", "blend.lighten": "Aclarar", "blend.add": "Sobreexponer lineal",
     "blend.difference": "Diferencia", "blend.soft-light": "Luz suave", "blend.hard-light": "Luz fuerte",
     "blend.hue": "Tono", "blend.saturation": "Saturación", "blend.color": "Color", "blend.luminosity": "Luminosidad",
-    "blend.source-atop": "Recorte (conservar transparencia)", "blend.stencil-alpha": "Esténcil alfa", "blend.silhouette-alpha": "Silueta alfa",
+    "blend.source-atop": "Máscara de recorte", "blend.stencil-alpha": "Esténcil alfa", "blend.silhouette-alpha": "Silueta alfa",
     "blend.stencil-luma": "Esténcil luma", "blend.silhouette-luma": "Silueta luma", "crop": "Recorte",
     "crop.left": "Izquierda", "crop.top": "Arriba", "crop.right": "Derecha", "crop.bottom": "Abajo", "audioBus.master": "Master",
     "motionBlur": "Desenfoque de movimiento", "motionBlur.shutterAngle": "Ángulo de obturación", "motionBlur.anchor": "Alineación del obturador",
     "motionBlur.anchor.centered": "Centrado", "motionBlur.anchor.trailing": "Estela", "motionBlur.anchor.leading": "Adelanto",
     "audio": "Sonido", "audio.gain": "Volumen", "audio.pan": "Balance", "audio.stream": "Pista de audio", "audio.stream.default": "Predeterminado", "audio.stream.track": "Pista",
     "timing": "Tiempo", "timing.posterize": "Posterizar", "timing.posterize.off": "Desactivado", "timing.reconstruction": "Mezcla de fotogramas", "timing.reconstruction.default": "Predeterminado", "timing.reconstruction.frameBlend": "Mezcla de fotogramas",
-    "scaleZ": "Escala Z", "camera": "Toma de cámara", "camera.targeting": "Enfoque", "camera.targeting.free": "Rotación libre", "camera.targeting.lookAt": "Mirar al objetivo",
-    "camera.targetX": "Objetivo X", "camera.targetY": "Objetivo Y", "camera.targetZ": "Objetivo Z", "camera.roll": "Alabeo", "camera.fov": "Campo de visión", "camera.near": "Plano cercano", "camera.far": "Plano lejano",
+    "scaleZ": "Escala Z", "position": "Posición", "scale": "Escala", "rotationXY": "Rotación 3D", "anchor": "Ancla", "camera": "Toma de cámara", "camera.targeting": "Enfoque", "camera.targeting.free": "Rotación libre", "camera.targeting.lookAt": "Mirar al objetivo",
+    "camera.target": "Objetivo", "camera.targetX": "Objetivo X", "camera.targetY": "Objetivo Y", "camera.targetZ": "Objetivo Z", "camera.roll": "Alabeo", "camera.fov": "Campo de visión", "camera.near": "Plano cercano", "camera.far": "Plano lejano",
     "rig": "Transformación de rig",
   },
   fr: {
@@ -399,7 +399,7 @@ const inspectorMessages = {
     "mirrored": "Miroir", "fit": "Ajustement", "fit.fill": "Étirer pour remplir", "fit.contain": "Adapter à l’intérieur",
     "fit.cover": "Remplir et recadrer", "contentX": "Alignement horizontal", "contentY": "Alignement vertical",
     "opacity": "Opacité", "blend": "Mode de fusion", "blend.normal": "Normal", "blend.multiply": "Produit", "blend.screen": "Superposition",
-    "blend.overlay": "Incrustation", "blend.darken": "Obscurcir", "blend.lighten": "Éclaircir", "blend.add": "Densité linéaire (ajout)",
+    "blend.overlay": "Incrustation", "blend.darken": "Obscurcir", "blend.lighten": "Éclaircir", "blend.add": "Densité linéaire",
     "blend.difference": "Différence", "blend.soft-light": "Lumière tamisée", "blend.hard-light": "Lumière crue",
     "blend.hue": "Teinte", "blend.saturation": "Saturation", "blend.color": "Couleur", "blend.luminosity": "Luminosité",
     "blend.source-atop": "Masque d’écrêtage", "blend.stencil-alpha": "Pochoir alpha", "blend.silhouette-alpha": "Silhouette alpha",
@@ -409,8 +409,8 @@ const inspectorMessages = {
     "motionBlur.anchor.centered": "Centré", "motionBlur.anchor.trailing": "Traînée", "motionBlur.anchor.leading": "Avant",
     "audio": "Son", "audio.gain": "Volume", "audio.pan": "Panoramique", "audio.stream": "Flux audio", "audio.stream.default": "Par défaut", "audio.stream.track": "Piste",
     "timing": "Temps", "timing.posterize": "Postériser", "timing.posterize.off": "Désactivé", "timing.reconstruction": "Fusion d’images", "timing.reconstruction.default": "Par défaut", "timing.reconstruction.frameBlend": "Fusion d’images",
-    "scaleZ": "Échelle Z", "camera": "Plan caméra", "camera.targeting": "Ciblage", "camera.targeting.free": "Rotation libre", "camera.targeting.lookAt": "Viser la cible",
-    "camera.targetX": "Cible X", "camera.targetY": "Cible Y", "camera.targetZ": "Cible Z", "camera.roll": "Roulis", "camera.fov": "Champ de vision", "camera.near": "Plan proche", "camera.far": "Plan lointain",
+    "scaleZ": "Échelle Z", "position": "Position", "scale": "Échelle", "rotationXY": "Rotation 3D", "anchor": "Ancrage", "camera": "Plan caméra", "camera.targeting": "Ciblage", "camera.targeting.free": "Rotation libre", "camera.targeting.lookAt": "Viser la cible",
+    "camera.target": "Cible", "camera.targetX": "Cible X", "camera.targetY": "Cible Y", "camera.targetZ": "Cible Z", "camera.roll": "Roulis", "camera.fov": "Champ de vision", "camera.near": "Plan proche", "camera.far": "Plan lointain",
     "rig": "Transformation du rig",
   },
   de: {
@@ -420,7 +420,7 @@ const inspectorMessages = {
     "mirrored": "Spiegeln", "fit": "Anpassung", "fit.fill": "Strecken", "fit.contain": "Einpassen",
     "fit.cover": "Ausfüllen & beschneiden", "contentX": "Horizontale Ausrichtung", "contentY": "Vertikale Ausrichtung",
     "opacity": "Deckkraft", "blend": "Mischmodus", "blend.normal": "Normal", "blend.multiply": "Multiplizieren", "blend.screen": "Negativ multiplizieren",
-    "blend.overlay": "Ineinanderkopieren", "blend.darken": "Abdunkeln", "blend.lighten": "Aufhellen", "blend.add": "Linear abwedeln (Addieren)",
+    "blend.overlay": "Ineinanderkopieren", "blend.darken": "Abdunkeln", "blend.lighten": "Aufhellen", "blend.add": "Linear abwedeln",
     "blend.difference": "Differenz", "blend.soft-light": "Weiches Licht", "blend.hard-light": "Hartes Licht",
     "blend.hue": "Farbton", "blend.saturation": "Sättigung", "blend.color": "Farbe", "blend.luminosity": "Luminanz",
     "blend.source-atop": "Schnittmaske", "blend.stencil-alpha": "Schablone Alpha", "blend.silhouette-alpha": "Silhouette Alpha",
@@ -430,8 +430,8 @@ const inspectorMessages = {
     "motionBlur.anchor.centered": "Zentriert", "motionBlur.anchor.trailing": "Nachlauf", "motionBlur.anchor.leading": "Vorlauf",
     "audio": "Ton", "audio.gain": "Lautstärke", "audio.pan": "Panorama", "audio.stream": "Audiostream", "audio.stream.default": "Standard", "audio.stream.track": "Spur",
     "timing": "Timing", "timing.posterize": "Posterisieren", "timing.posterize.off": "Aus", "timing.reconstruction": "Frame-Blending", "timing.reconstruction.default": "Standard", "timing.reconstruction.frameBlend": "Frame-Blending",
-    "scaleZ": "Skalierung Z", "camera": "Kamera-Shot", "camera.targeting": "Ausrichtung", "camera.targeting.free": "Freie Drehung", "camera.targeting.lookAt": "Ziel verfolgen",
-    "camera.targetX": "Ziel X", "camera.targetY": "Ziel Y", "camera.targetZ": "Ziel Z", "camera.roll": "Rollen", "camera.fov": "Sichtfeld", "camera.near": "Nah-Clip", "camera.far": "Fern-Clip",
+    "scaleZ": "Skalierung Z", "position": "Position", "scale": "Skalierung", "rotationXY": "3D-Drehung", "anchor": "Anker", "camera": "Kamera-Shot", "camera.targeting": "Ausrichtung", "camera.targeting.free": "Freie Drehung", "camera.targeting.lookAt": "Ziel verfolgen",
+    "camera.target": "Ziel", "camera.targetX": "Ziel X", "camera.targetY": "Ziel Y", "camera.targetZ": "Ziel Z", "camera.roll": "Rollen", "camera.fov": "Sichtfeld", "camera.near": "Nah-Clip", "camera.far": "Fern-Clip",
     "rig": "Rig-Transformation",
   },
   pt: {
@@ -441,7 +441,7 @@ const inspectorMessages = {
     "mirrored": "Espelhar", "fit": "Ajuste", "fit.fill": "Esticar para preencher", "fit.contain": "Ajustar dentro",
     "fit.cover": "Preencher e cortar", "contentX": "Alinhamento horizontal", "contentY": "Alinhamento vertical",
     "opacity": "Opacidade", "blend": "Modo de mesclagem", "blend.normal": "Normal", "blend.multiply": "Multiplicar", "blend.screen": "Divisão",
-    "blend.overlay": "Sobrepor", "blend.darken": "Escurecer", "blend.lighten": "Clarear", "blend.add": "Subexposição linear (adicionar)",
+    "blend.overlay": "Sobrepor", "blend.darken": "Escurecer", "blend.lighten": "Clarear", "blend.add": "Subexposição linear",
     "blend.difference": "Diferença", "blend.soft-light": "Luz indireta", "blend.hard-light": "Luz direta",
     "blend.hue": "Matiz", "blend.saturation": "Saturação", "blend.color": "Cor", "blend.luminosity": "Luminosidade",
     "blend.source-atop": "Máscara de corte", "blend.stencil-alpha": "Estêncil alfa", "blend.silhouette-alpha": "Silhueta alfa",
@@ -451,8 +451,8 @@ const inspectorMessages = {
     "motionBlur.anchor.centered": "Centralizado", "motionBlur.anchor.trailing": "Rastro", "motionBlur.anchor.leading": "Adiantado",
     "audio": "Som", "audio.gain": "Volume", "audio.pan": "Balanço", "audio.stream": "Faixa de áudio", "audio.stream.default": "Padrão", "audio.stream.track": "Faixa",
     "timing": "Tempo", "timing.posterize": "Posterizar", "timing.posterize.off": "Desativado", "timing.reconstruction": "Mesclagem de quadros", "timing.reconstruction.default": "Padrão", "timing.reconstruction.frameBlend": "Mesclagem de quadros",
-    "scaleZ": "Escala Z", "camera": "Plano de câmera", "camera.targeting": "Alvo", "camera.targeting.free": "Rotação livre", "camera.targeting.lookAt": "Mirar alvo",
-    "camera.targetX": "Alvo X", "camera.targetY": "Alvo Y", "camera.targetZ": "Alvo Z", "camera.roll": "Inclinação", "camera.fov": "Campo de visão", "camera.near": "Plano próximo", "camera.far": "Plano distante",
+    "scaleZ": "Escala Z", "position": "Posição", "scale": "Escala", "rotationXY": "Rotação 3D", "anchor": "Âncora", "camera": "Plano de câmera", "camera.targeting": "Alvo", "camera.targeting.free": "Rotação livre", "camera.targeting.lookAt": "Mirar alvo",
+    "camera.target": "Alvo", "camera.targetX": "Alvo X", "camera.targetY": "Alvo Y", "camera.targetZ": "Alvo Z", "camera.roll": "Inclinação", "camera.fov": "Campo de visão", "camera.near": "Plano próximo", "camera.far": "Plano distante",
     "rig": "Transformação do rig",
   },
 } as const;
@@ -1028,19 +1028,6 @@ function isRigParentAcyclic(
     for (const next of parents.get(current) ?? []) stack.push(next);
   }
   return true;
-}
-
-function isTrackInsideSpace(layers: readonly NlePictureLayer[], trackId: string, inSpace = false): boolean {
-  for (const layer of layers) {
-    if (isNlePictureStack(layer)) {
-      if (isTrackInsideSpace(layer.tracks, trackId, inSpace)) return true;
-    } else if (isNlePictureSpace(layer)) {
-      if (isTrackInsideSpace(layer.tracks, trackId, true)) return true;
-    } else if (layer.id === trackId) {
-      return inSpace;
-    }
-  }
-  return false;
 }
 
 function exactSeconds(value: ExactTemporalValue): number {
@@ -3241,14 +3228,12 @@ export function createNleInspectorPresentationHost(
       const pictureTrack = flattenNlePictureTracks(composition.picture.tracks).find(candidate => candidate.id === trackId);
       if (pictureTrack !== undefined) {
         const writable = !isLockedTrack(composition, editing, pictureTrack.id);
-        const inSpace = isTrackInsideSpace(composition.picture.tracks, pictureTrack.id);
         return {
           id: pictureTrack.id,
           ...(pictureTrack.name === undefined ? {} : { name: pictureTrack.name }),
           kind: "picture",
           enabled: pictureTrack.enabled,
           editable: writable,
-          ...(inSpace ? { inSpace: true } : {}),
         };
       }
       const stack = findNlePictureStack(composition.picture.tracks, trackId);
@@ -3364,30 +3349,40 @@ export function createNleInspectorPresentationHost(
           kind: "camera",
           enabled: camera.enabled,
           editable: writable,
-          shotCount: camera.items.length,
         };
       }
       const signalTrack = composition.picture.signals?.find(candidate => candidate.id === trackId);
       if (signalTrack !== undefined) {
         const writable = !isLockedTrack(composition, editing, signalTrack.id);
-        const referencedBy = enumerateNleCompositionSignalRefs(composition)
-          .filter(entry => entry.signal === signalTrack.id)
-          .map(({ owner }) => {
-            switch (owner.kind) {
-              case "component":
-                return { label: `${resolveNleItemTitle(project, owner.item)} · ${owner.port}` };
-              case "process":
-                return { label: `${resolveNleItemTitle(project, owner.item)} · ${owner.process.operator.symbol} (${owner.slot === "mask" ? "mask" : owner.port})` };
-              case "adjust":
-                return { label: `${resolveNleItemTitle(project, owner.item)} (mask)` };
-              case "stack":
-                return { label: `${owner.stack.name ?? owner.stack.id}${owner.process ? ` · ${owner.process.operator.symbol}` : ""} (${owner.slot === "mask" ? "mask" : owner.port})` };
-              case "space":
-                return { label: `${owner.space.name ?? owner.space.id} (mask)` };
-              case "transition":
-                return { label: `${owner.transition.operator.symbol} · ${owner.port}` };
+        const seenLabels = new Set<string>();
+        const referencedBy: { readonly label: string }[] = [];
+        for (const entry of enumerateNleCompositionSignalRefs(composition)) {
+          if (entry.signal !== signalTrack.id) continue;
+          const { owner } = entry;
+          let label: string;
+          switch (owner.kind) {
+            case "component":
+            case "process":
+            case "adjust":
+              label = resolveNleItemTitle(project, owner.item);
+              break;
+            case "stack":
+              label = owner.stack.name ?? owner.stack.id;
+              break;
+            case "space":
+              label = owner.space.name ?? owner.space.id;
+              break;
+            case "transition": {
+              const presentation = transitions.get(packageSymbolKey(owner.transition.operator));
+              label = titleFor(owner.transition.operator, presentation, locale) ?? owner.transition.operator.symbol;
+              break;
             }
-          });
+          }
+          if (!seenLabels.has(label)) {
+            seenLabels.add(label);
+            referencedBy.push({ label });
+          }
+        }
         return {
           id: signalTrack.id,
           ...(signalTrack.name === undefined ? {} : { name: signalTrack.name }),
@@ -3400,22 +3395,32 @@ export function createNleInspectorPresentationHost(
       const rigTrack = composition.picture.rigs?.find(candidate => candidate.id === trackId);
       if (rigTrack !== undefined) {
         const writable = !isLockedTrack(composition, editing, rigTrack.id);
-        const referencedBy = indexNleComposition(composition)
-          .rigUsers(rigTrack.id)
-          .map(entry => {
-            switch (entry.kind) {
-              case "item":
-                return { label: `${resolveNleItemTitle(project, entry.item)}` };
-              case "picture-stack":
-                return { label: `${entry.stack.name ?? entry.stack.id}` };
-              case "camera-item":
-                return { label: `${entry.item.name ?? entry.item.id} (${entry.space.name ?? entry.space.id})` };
-              case "rig-item":
-                return { label: `${entry.item.name ?? entry.item.id} (${entry.rig.name ?? entry.rig.id})` };
-              case "projection":
-                return { label: `${entry.owner.label} (3D projection)` };
-            }
-          });
+        const seenLabels = new Set<string>();
+        const referencedBy: { readonly label: string }[] = [];
+        for (const entry of indexNleComposition(composition).rigUsers(rigTrack.id)) {
+          let label: string;
+          switch (entry.kind) {
+            case "item":
+              label = resolveNleItemTitle(project, entry.item);
+              break;
+            case "picture-stack":
+              label = entry.stack.name ?? entry.stack.id;
+              break;
+            case "camera-item":
+              label = entry.item.name ?? entry.space.name ?? entry.item.id;
+              break;
+            case "rig-item":
+              label = entry.item.name ?? entry.rig.name ?? entry.item.id;
+              break;
+            case "projection":
+              label = entry.owner.label;
+              break;
+          }
+          if (!seenLabels.has(label)) {
+            seenLabels.add(label);
+            referencedBy.push({ label });
+          }
+        }
         return {
           id: rigTrack.id,
           ...(rigTrack.name === undefined ? {} : { name: rigTrack.name }),
@@ -3634,7 +3639,9 @@ export function createNleInspectorPresentationHost(
       const observedTitle = observations.find((observation) => observation.item === id)?.title;
       const displayedTitle = located.medium === "camera" || located.medium === "rig"
         ? (located.item.name?.trim() || located.item.id)
-        : resolveNleItemTitle(project, located.item, observedTitle);
+        : located.medium === "picture" && located.item.kind === "present" && located.item.source === "component"
+          ? (titleFor(located.item.component, components.get(packageSymbolKey(located.item.component)), locale) ?? located.item.component.symbol)
+          : resolveNleItemTitle(project, located.item, observedTitle);
       const sections: NleInspectorSection[] = [];
       const t = inspectorText(locale);
       if (located.medium === "camera") {
@@ -3667,9 +3674,9 @@ export function createNleInspectorPresentationHost(
         const defaultTargetX = located.composition.picture.canvas.width * 0.5;
         const defaultTargetY = located.composition.picture.canvas.height * 0.5;
         const cameraFields: NleInspectorField[] = [
-          { id: "x", label: "X", control: "number", value: cam.x, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
-          { id: "y", label: "Y", control: "number", value: cam.y, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
-          { id: "z", label: t("z"), control: "number", value: cam.z, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "x", label: "X", control: "number", value: cam.x, step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "y", label: "Y", control: "number", value: cam.y, step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "z", label: t("z"), control: "number", value: cam.z, step: 1, ...(writable ? { editable: true as const } : {}) },
           ...(rigs.length > 0 || rigParent !== undefined ? [
             { id: "parent", label: t("parent"), control: "select" as const, value: rigParent ?? "", options: rigOptions,
               ...(writable ? { editable: true as const } : {}) },
@@ -3686,9 +3693,9 @@ export function createNleInspectorPresentationHost(
             ...(targetingEditable ? { editable: true as const } : {}),
           },
           ...(lookAt ? [
-            { id: "targetX", label: t("camera.targetX"), control: "number" as const, value: cam.targetX ?? defaultTargetX, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
-            { id: "targetY", label: t("camera.targetY"), control: "number" as const, value: cam.targetY ?? defaultTargetY, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
-            { id: "targetZ", label: t("camera.targetZ"), control: "number" as const, value: cam.targetZ ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+            { id: "targetX", label: t("camera.targetX"), control: "number" as const, value: cam.targetX ?? defaultTargetX, step: 1, ...(writable ? { editable: true as const } : {}) },
+            { id: "targetY", label: t("camera.targetY"), control: "number" as const, value: cam.targetY ?? defaultTargetY, step: 1, ...(writable ? { editable: true as const } : {}) },
+            { id: "targetZ", label: t("camera.targetZ"), control: "number" as const, value: cam.targetZ ?? 0, step: 1, ...(writable ? { editable: true as const } : {}) },
             { id: "roll", label: t("camera.roll"), control: "number" as const, value: cam.roll ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
           ] : [
             { id: "rotationX", label: t("rotationX"), control: "number" as const, value: cam.rotationX ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
@@ -3705,6 +3712,12 @@ export function createNleInspectorPresentationHost(
           domain: "where",
           owner: { kind: "nle" },
           fields: cameraFields.map(field => withBuiltinDriver(field, camDrivers[field.id])),
+          pairs: [
+            { label: t("position"), fields: ["x", "y"], prefixes: ["X", "Y"] },
+            ...(lookAt
+              ? [{ label: t("camera.target"), fields: ["targetX", "targetY"] as const, prefixes: ["X", "Y"] as const }]
+              : [{ label: t("rotationXY"), fields: ["rotationX", "rotationY"] as const, prefixes: ["X", "Y"] as const }]),
+          ],
         });
         return { item: id, title: displayedTitle, sections, processes: [], ...compositionValues(located.composition) };
       }
@@ -3728,9 +3741,9 @@ export function createNleInspectorPresentationHost(
             ? [{ value: rigParent, label: rigParent }] : []),
         ];
         const rigFields: NleInspectorField[] = [
-          { id: "x", label: "X", control: "number", value: tf.x, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
-          { id: "y", label: "Y", control: "number", value: tf.y, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
-          { id: "z", label: t("z"), control: "number", value: tf.z ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "x", label: "X", control: "number", value: tf.x, step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "y", label: "Y", control: "number", value: tf.y, step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "z", label: t("z"), control: "number", value: tf.z ?? 0, step: 1, ...(writable ? { editable: true as const } : {}) },
           ...(validParents.length > 0 || rigParent !== undefined ? [
             { id: "parent", label: t("parent"), control: "select" as const, value: rigParent ?? "", options: rigOptions,
               ...(writable ? { editable: true as const } : {}) },
@@ -3741,8 +3754,8 @@ export function createNleInspectorPresentationHost(
           { id: "rotationX", label: t("rotationX"), control: "number", value: tf.rotationX ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
           { id: "rotationY", label: t("rotationY"), control: "number", value: tf.rotationY ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
           { id: "rotationZ", label: t("rotation"), control: "number", value: tf.rotationZ ?? 0, unit: "°", step: 1, ...(writable ? { editable: true as const } : {}) },
-          { id: "anchorX", label: t("anchorX"), control: "number", value: tf.anchorX ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
-          { id: "anchorY", label: t("anchorY"), control: "number", value: tf.anchorY ?? 0, unit: "px", step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "anchorX", label: t("anchorX"), control: "number", value: tf.anchorX ?? 0, step: 1, ...(writable ? { editable: true as const } : {}) },
+          { id: "anchorY", label: t("anchorY"), control: "number", value: tf.anchorY ?? 0, step: 1, ...(writable ? { editable: true as const } : {}) },
         ];
         sections.push({
           id: nlePictureInspectorSections.rig,
@@ -3750,6 +3763,12 @@ export function createNleInspectorPresentationHost(
           domain: "where",
           owner: { kind: "nle" },
           fields: rigFields.map(field => withBuiltinDriver(field, rigDrivers[field.id])),
+          pairs: [
+            { label: t("position"), fields: ["x", "y"], prefixes: ["X", "Y"] },
+            { label: t("scale"), fields: ["scaleX", "scaleY"], prefixes: ["X", "Y"] },
+            { label: t("rotationXY"), fields: ["rotationX", "rotationY"], prefixes: ["X", "Y"] },
+            { label: t("anchor"), fields: ["anchorX", "anchorY"], prefixes: ["X", "Y"] },
+          ],
         });
         return { item: id, title: displayedTitle, sections, processes: [], ...compositionValues(located.composition) };
       }
@@ -3760,10 +3779,12 @@ export function createNleInspectorPresentationHost(
             && frozenPiece.rate.numerator === 0 && frozenPiece.wrap === undefined && frozenPiece.holdSide === undefined) {
           const { numerator, denominator } = exactTemporalRational(frozenPiece.sourceAtStart);
           const time = denominator === 1n ? String(numerator) : `${numerator}/${denominator}`;
+          const assetDisplay = observedTitle
+            ?? located.item.asset.path.split("/").at(-1)!.replace(/\.media\.json$/u, "");
           sections.push({
             id: "nle-source-frame", label: t("frame"), domain: "when", owner: { kind: "nle" },
             fields: [
-              { id: "asset", label: t("frame.asset"), control: "readout", value: located.item.asset.path },
+              { id: "asset", label: t("frame.asset"), control: "readout", value: assetDisplay },
               { id: "sample", label: t("frame.sample"), control: "readout", value: `${time} s` },
             ],
           });
@@ -3862,7 +3883,7 @@ export function createNleInspectorPresentationHost(
             ...(writable ? { editable: true as const } : {}) },
           { id: "y", label: "Y", control: "number", value: transform?.y ?? 0, step: 1,
             ...(writable ? { editable: true as const } : {}) },
-          { id: "z", label: t("z"), control: "number", value: transform?.z ?? 0, unit: "px", step: 1,
+          { id: "z", label: t("z"), control: "number", value: transform?.z ?? 0, step: 1,
             ...(writable ? { editable: true as const } : {}) },
           ...(rigs.length > 0 || rigParent !== undefined ? [
             { id: "parent", label: t("parent"), control: "select" as const, value: rigParent ?? "", options: rigOptions,
@@ -3879,7 +3900,7 @@ export function createNleInspectorPresentationHost(
           { id: "rotationY", label: t("rotationY"), control: "number", value: transform?.rotationY ?? 0, unit: "°", step: 1,
             ...(writable ? { editable: true as const } : {}) },
           { id: "perspective", label: t("perspective"), control: "number", value: transform?.perspective ?? DEFAULT_NLE_PERSPECTIVE,
-            minimum: 100, maximum: 10000, unit: "px", step: 10,
+            minimum: 100, maximum: 10000, step: 10,
             ...(writable ? { editable: true as const } : {}) },
           { id: "backfaceVisible", label: t("backfaceVisible"), control: "boolean", value: transform?.backfaceVisible !== false,
             ...(writable ? { editable: true as const } : {}) },

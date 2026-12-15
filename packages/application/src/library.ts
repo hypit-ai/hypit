@@ -44,6 +44,14 @@ export type EnsureLibraryAssetResult = {
   readonly downloaded: boolean;
 };
 
+export type ResidentLibraryAsset = {
+  readonly id: string;
+  readonly filename: string;
+  readonly cachePath: string;
+  readonly mediaType: string;
+  readonly sha256?: string;
+};
+
 export type AdoptLibraryAssetOptions = {
   /** Optional localized display name (for example from an AssetCard title) with collision-safe deduplication. */
   readonly displayName?: string;
@@ -116,6 +124,7 @@ export interface ApplicationComponentLibraryService {
 /** Global distributed asset cache & project adopter owned by ApplicationHost. */
 export interface ApplicationAssetLibraryService {
   observe(options?: { readonly refresh?: boolean }): Promise<ApplicationAssetLibraryProjection>;
+  resolveResident(assetId: string): Promise<ResidentLibraryAsset | undefined>;
   ensure(assetId: string): Promise<EnsureLibraryAssetResult>;
   adoptToProject(
     assetId: string,

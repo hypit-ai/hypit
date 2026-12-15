@@ -1,9 +1,49 @@
 import { waveformPreviewResolution } from "@hypit/media";
-import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { prefersReducedMotion, readWaveformColor, usePreviewThemeRevision } from "../shared/preview-theme.js";
 import { useSourcePreview, type PreviewSource } from "../shared/source-preview.js";
 import { rasterizeWaveform, selectWaveformTier } from "../shared/waveform.js";
-import { buildWaveformSelection, paintRefinement, refineWaveform, type WaveformPaint } from "./waveform-sampling.js";
+import { buildWaveformSelection, drawWaveform, paintRefinement, refineWaveform, type WaveformPaint } from "./waveform-sampling.js";
+
+function useWaveformCanvasSize(canvas: RefObject<HTMLCanvasElement | null>): { readonly columns: number; readonly rows: number } {
+  const [measured, setMeasured] = useState({ columns: 0, rows: 0 });
+  useLayoutEffect(() => {
+    const element = canvas.current;
+    if (element === null) return;
+    const measure = () => {
+      const { width, height } = element.getBoundingClientRect();
+      const ratio = window.devicePixelRatio || 1;
+      const columns = Math.ceil(width * ratio);
+      const rows = Math.ceil(height * ratio);
+      setMeasured(old => (old.columns === columns && old.rows === rows ? old : { columns, rows }));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [canvas]);
+  return measured;
+}
+
+function paintWaveformSurface(
+  element: HTMLCanvasElement,
+  context: CanvasRenderingContext2D,
+  columns: number,
+  rows: number,
+  centered: boolean,
+  render: (ctx: CanvasRenderingContext2D) => void,
+): void {
+  if (element.width !== columns) element.width = columns;
+  if (element.height !== rows) element.height = rows;
+  const baseline = centered ? rows / 2 : rows;
+  context.clearRect(0, 0, columns, rows);
+  context.fillStyle = readWaveformColor(element);
+  context.save();
+  context.translate(0, baseline);
+  context.scale(1, baseline);
+  render(context);
+  context.restore();
+}
 
 export const SourceWaveform = memo(function SourceWaveform({ source, duration, active = true, centered = false, placeholder }: {
   readonly source: PreviewSource;
@@ -14,28 +54,12 @@ export const SourceWaveform = memo(function SourceWaveform({ source, duration, a
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const paint = useRef<{ identity: string; wave: WaveformPaint }>(undefined);
-  const [measured, setMeasured] = useState({ columns: 0, rows: 0 });
+  const { columns, rows } = useWaveformCanvasSize(canvas);
   const themeRev = usePreviewThemeRevision();
   const [painted, setPainted] = useState<string>();
   const identity = source.target === undefined ? JSON.stringify([source.media, source.version ?? source.generation, source.audioStream ?? null])
     : JSON.stringify(source.target);
-  useLayoutEffect(() => {
-    const element = canvas.current;
-    if (element === null) return;
-    const measure = () => {
-      const { width, height } = element.getBoundingClientRect();
-      const ratio = window.devicePixelRatio || 1;
-      const columns = Math.ceil(width * ratio);
-      const rows = Math.ceil(height * ratio);
-      setMeasured(old => old.columns === columns && old.rows === rows ? old : { columns, rows });
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
 
-  const { columns, rows } = measured;
   const selection = useMemo(() => columns && duration > 0
     ? buildWaveformSelection(duration, 0, duration, waveformPreviewResolution(duration / columns / 2)) : undefined,
     [columns, duration]);
@@ -55,18 +79,12 @@ export const SourceWaveform = memo(function SourceWaveform({ source, duration, a
     const now = performance.now();
     const wave = refineWaveform(current, tier.resolution, rasterizeWaveform(tier, 0, duration, columns), now);
     paint.current = { identity, wave };
-    if (element.width !== columns) element.width = columns;
-    if (element.height !== rows) element.height = rows;
-    context.fillStyle = readWaveformColor(element);
-    const baseline = centered ? rows / 2 : rows;
     let pending = 0;
     const draw = (at: number) => {
-      context.clearRect(0, 0, columns, rows);
-      context.save();
-      context.translate(0, baseline);
-      context.scale(1, baseline);
-      const refining = paintRefinement(context, wave, centered, at);
-      context.restore();
+      let refining = false;
+      paintWaveformSurface(element, context, columns, rows, centered, ctx => {
+        refining = paintRefinement(ctx, wave, centered, at);
+      });
       if (refining) pending = requestAnimationFrame(draw);
       else delete wave.transition;
     };
@@ -75,6 +93,124 @@ export const SourceWaveform = memo(function SourceWaveform({ source, duration, a
     return () => cancelAnimationFrame(pending);
   }, [active, centered, columns, duration, identity, rows, themeRev, tier]);
   const ready = painted === identity;
+  return <><canvas ref={canvas} className="media-waveform" style={{ visibility: ready ? "visible" : "hidden" }} aria-hidden="true"/>
+    {!ready && placeholder}</>;
+});
+
+const libraryWaveformBuckets = 1024;
+const libraryWaveformCacheLimit = 32;
+const libraryWaveformCache = new Map<string, Float32Array>();
+
+function cacheLibraryPeaks(url: string, peaks: Float32Array): void {
+  if (libraryWaveformCache.has(url)) libraryWaveformCache.delete(url);
+  libraryWaveformCache.set(url, peaks);
+  while (libraryWaveformCache.size > libraryWaveformCacheLimit) {
+    const oldest = libraryWaveformCache.keys().next().value;
+    if (oldest === undefined) break;
+    libraryWaveformCache.delete(oldest);
+  }
+}
+
+function extractLinearPeaks(buffer: AudioBuffer, bucketCount: number): Float32Array {
+  const totalSamples = buffer.length;
+  const peaks = new Float32Array(bucketCount);
+  if (totalSamples <= 0 || buffer.numberOfChannels <= 0) return peaks;
+  const channels: Float32Array[] = [];
+  for (let ch = 0; ch < buffer.numberOfChannels; ch += 1) channels.push(buffer.getChannelData(ch));
+  for (let b = 0; b < bucketCount; b += 1) {
+    const start = Math.floor((b * totalSamples) / bucketCount);
+    const end = Math.max(start + 1, Math.floor(((b + 1) * totalSamples) / bucketCount));
+    let peak = 0;
+    for (let ch = 0; ch < channels.length; ch += 1) {
+      const data = channels[ch]!;
+      for (let i = start; i < end && i < totalSamples; i += 1) {
+        const value = Math.abs(data[i]!);
+        if (value > peak) peak = value;
+      }
+    }
+    peaks[b] = Math.min(1, peak);
+  }
+  return peaks;
+}
+
+function resamplePeaks(source: Float32Array, columns: number): Float32Array {
+  const out = new Float32Array(columns);
+  const n = source.length;
+  if (n === 0 || columns === 0) return out;
+  for (let x = 0; x < columns; x += 1) {
+    const start = Math.floor((x * n) / columns);
+    const end = Math.max(start + 1, Math.floor(((x + 1) * n) / columns));
+    let peak = 0;
+    for (let i = start; i < end && i < n; i += 1) {
+      const v = source[i]!;
+      if (v > peak) peak = v;
+    }
+    out[x] = peak;
+  }
+  return out;
+}
+
+/** Client-side linear peak waveform for resident Global Library audio preview (outside ProjectAssetService). */
+export const LibraryAudioWaveform = memo(function LibraryAudioWaveform({ url, centered = false, placeholder }: {
+  readonly url: string;
+  readonly centered?: boolean;
+  readonly placeholder?: ReactNode;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const { columns, rows } = useWaveformCanvasSize(canvas);
+  const [loaded, setLoaded] = useState<{ readonly url: string; readonly peaks: Float32Array } | undefined>(() => {
+    const cached = libraryWaveformCache.get(url);
+    return cached === undefined ? undefined : { url, peaks: cached };
+  });
+  const themeRev = usePreviewThemeRevision();
+
+  useEffect(() => {
+    const cached = libraryWaveformCache.get(url);
+    if (cached !== undefined) {
+      setLoaded({ url, peaks: cached });
+      return;
+    }
+    const controller = new AbortController();
+    let stale = false;
+    void (async () => {
+      try {
+        const response = await fetch(url, { signal: controller.signal });
+        if (!response.ok) return;
+        const bytes = await response.arrayBuffer();
+        if (stale) return;
+        const decoder = new OfflineAudioContext(1, 1, 44100);
+        const audioBuffer = await decoder.decodeAudioData(bytes);
+        if (stale) return;
+        const peaks = extractLinearPeaks(audioBuffer, libraryWaveformBuckets);
+        cacheLibraryPeaks(url, peaks);
+        setLoaded({ url, peaks });
+      } catch {
+        // Ignore abort / unsupported decode; placeholder stays visible.
+      }
+    })();
+    return () => {
+      stale = true;
+      controller.abort();
+    };
+  }, [url]);
+
+  const activePeaks = loaded?.url === url ? loaded.peaks : undefined;
+
+  useLayoutEffect(() => {
+    const element = canvas.current;
+    const context = element?.getContext("2d");
+    if (!element || !context || columns === 0 || rows === 0) return;
+    if (activePeaks === undefined) {
+      context.clearRect(0, 0, element.width, element.height);
+      return;
+    }
+    const sampled = resamplePeaks(activePeaks, columns);
+    paintWaveformSurface(element, context, columns, rows, centered, ctx => {
+      drawWaveform(ctx, sampled, centered);
+    });
+  }, [activePeaks, centered, columns, rows, themeRev]);
+
+  const ready = activePeaks !== undefined && columns > 0 && rows > 0;
   return <><canvas ref={canvas} className="media-waveform" style={{ visibility: ready ? "visible" : "hidden" }} aria-hidden="true"/>
     {!ready && placeholder}</>;
 });

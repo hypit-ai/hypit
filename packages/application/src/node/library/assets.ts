@@ -9,6 +9,7 @@ import type {
   AdoptLibraryAssetResult,
   ApplicationAssetLibraryService,
   EnsureLibraryAssetResult,
+  ResidentLibraryAsset,
 } from "../../library.js";
 import type { GlobalLibraryAssetObject, GlobalLibraryProjectedAsset } from "../../types.js";
 import { fetchBytes, sha256Hex, type NodeCatalogSource } from "./catalog-source.js";
@@ -195,6 +196,21 @@ export function createNodeApplicationAssetLibrary(options: {
         source,
         ...(index.updatedAt === undefined ? {} : { updatedAt: index.updatedAt }),
         assets: projectedAssets,
+      };
+    },
+
+    async resolveResident(assetId): Promise<ResidentLibraryAsset | undefined> {
+      const loaded = await catalog.load(false);
+      const entry = loaded.index.assets[assetId];
+      if (entry === undefined) return undefined;
+      const cachePath = assetCacheFile(assetId, entry);
+      if (!existsSync(cachePath)) return undefined;
+      return {
+        id: assetId,
+        filename: entry.name,
+        cachePath: realpathSync(cachePath),
+        mediaType: inferAssetMediaType(entry.name, entry.mediaType),
+        ...(entry.sha256 === undefined ? {} : { sha256: entry.sha256 }),
       };
     },
 

@@ -40,6 +40,22 @@ type Mounted = {
   sent?: { readonly frame: number; readonly sequence: number; readonly transport?: number };
 };
 
+function isFrameCachedGreen(
+  segments: NleStudioRenderSegmentsProjection | undefined,
+  composition: string | undefined,
+  frame: number,
+): boolean {
+  if (segments === undefined || composition === undefined || segments.composition !== composition) {
+    return false;
+  }
+  for (const seg of segments.segments) {
+    if (frame >= seg.startFrame && frame < seg.endFrameExclusive) {
+      return seg.status === "clean";
+    }
+  }
+  return false;
+}
+
 export function useProgrammePreview(
   programme: NleStudioProgrammeProjection | undefined,
   canvas: NleCanvas | undefined,
@@ -93,8 +109,17 @@ export function useProgrammePreview(
   const lastPlayheadLeaseAt = useRef(0);
   const playheadLeaseTimer = useRef<number | undefined>(undefined);
   const pendingSendRaf = useRef<number | undefined>(undefined);
+  const [scrubNeedsGpu, setScrubNeedsGpu] = useState(false);
+  const scrubNeedsGpuRef = useRef(false);
   const latestSegmentsRef = useRef(renderSegments);
   latestSegmentsRef.current = renderSegments;
+  const markScrubFrame = useCallback((frame: number) => {
+    if (scrubNeedsGpuRef.current) return;
+    if (!isFrameCachedGreen(latestSegmentsRef.current, current.current.programme?.composition, frame)) {
+      scrubNeedsGpuRef.current = true;
+      setScrubNeedsGpu(true);
+    }
+  }, []);
   const emitProgress = useCallback((force = false) => {
     const now = performance.now();
     if (!force && now - lastProgressAt.current < 250) return;
@@ -478,16 +503,28 @@ export function useProgrammePreview(
   }, [generation, installation, target, seeking, from, scheduleSend]);
 
   useEffect(() => {
+    if (!scrubbing) {
+      if (scrubNeedsGpuRef.current) {
+        scrubNeedsGpuRef.current = false;
+        setScrubNeedsGpu(false);
+      }
+      return;
+    }
+    markScrubFrame(current.current.target);
+  }, [scrubbing, markScrubFrame]);
+
+  useEffect(() => {
     return playheadClock.subscribe(() => {
       const state = current.current;
       if (state.isPlaying) return;
       const nextTarget = clampPreviewTarget(playheadClock.read(), state.playbackEnd);
       if (nextTarget === state.target) return;
       state.target = nextTarget;
+      if (state.scrubbing) markScrubFrame(nextTarget);
       if (state.programme !== undefined && state.seeking) scheduleSend();
       schedulePlayheadLease(nextTarget);
     });
-  }, [playheadClock, scheduleSend, schedulePlayheadLease]);
+  }, [playheadClock, scheduleSend, schedulePlayheadLease, markScrubFrame]);
 
   useEffect(() => () => {
     if (pendingSendRaf.current !== undefined) cancelAnimationFrame(pendingSendRaf.current);
@@ -496,14 +533,16 @@ export function useProgrammePreview(
 
   // Foreground Busy Lease via single-owner `/api/render-worker` WS channel (auto-released on disconnect);
   // playhead prioritization reports separately via `POST /api/preview/playhead`.
+  // Single clicks and scrubbing purely inside cached (green) OPFS segments never preempt background prerendering.
   const previewLeaseId = `nle-preview:${getTabSurfaceId()}`;
+  const holdForegroundLease = isPlaying || deviceUnavailable || (scrubbing && scrubNeedsGpu);
   useEffect(() => {
     if (programme === undefined) return;
     if (playheadLeaseTimer.current !== undefined) {
       clearTimeout(playheadLeaseTimer.current);
       playheadLeaseTimer.current = undefined;
     }
-    if (isPlaying || scrubbing || deviceUnavailable) {
+    if (holdForegroundLease) {
       lastPlayheadLeaseAt.current = performance.now();
       reportStudioRenderForegroundBusy(previewLeaseId, true, {
         pressure: isPlaying || deviceUnavailable ? "sustained" : "interactive",
@@ -511,18 +550,18 @@ export function useProgrammePreview(
       client.reportPreviewPlayhead({ playheadFrame: current.current.target });
       return () => {
         lastPlayheadLeaseAt.current = performance.now();
-        reportStudioRenderForegroundBusy(previewLeaseId, false);
+        reportStudioRenderForegroundBusy(previewLeaseId, false, { cooldownMs: 400 });
         client.reportPreviewPlayhead({ playheadFrame: current.current.target });
       };
     }
     lastPlayheadLeaseAt.current = performance.now();
     client.reportPreviewPlayhead({ playheadFrame: current.current.target });
-  }, [client, programme?.generation, isPlaying, scrubbing, deviceUnavailable, previewLeaseId]);
+  }, [client, programme?.generation, holdForegroundLease, isPlaying, deviceUnavailable, previewLeaseId]);
 
   useEffect(() => {
-    if (programme === undefined || isPlaying || scrubbing || deviceUnavailable) return;
+    if (programme === undefined || holdForegroundLease) return;
     schedulePlayheadLease(target);
-  }, [programme?.generation, isPlaying, scrubbing, deviceUnavailable, target, schedulePlayheadLease]);
+  }, [programme?.generation, holdForegroundLease, target, schedulePlayheadLease]);
 
   useEffect(() => () => {
     releaseStudioRenderForegroundLease(previewLeaseId);

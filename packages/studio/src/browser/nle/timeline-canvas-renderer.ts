@@ -1,5 +1,4 @@
 import type { NleStudioRenderSegmentsProjection, NleStudioTimelineProjection } from "@hypit/nle/session/protocol";
-import { isTimelineBracketRowKind } from "@hypit/nle/surface";
 import {
   clipBadges,
   cutCoverage,
@@ -50,7 +49,6 @@ export type TimelinePaint = {
   readonly crossfadeLabel: string;
   readonly highlightedTrack: string | undefined;
   readonly highlightedRows: ReadonlySet<string>;
-  readonly bracketCaptions: ReadonlyMap<string, string>;
   readonly dropItem: string | undefined;
   readonly dropTransition: string | undefined;
   readonly reorder: { readonly trackIds: ReadonlySet<string>; readonly offset: number } | undefined;
@@ -362,7 +360,6 @@ export function paintRow(
   const { track, stripHeight: h } = row;
   const rowHeight = row.bottom - row.top;
   const y = top + row.contentTop - row.top + 1;
-  const isBracket = isTimelineBracketRowKind(track.kind);
   const reordering = paint.reorder?.trackIds.has(track.id) === true;
   const inHighlightedContainer = paint.highlightedRows.has(track.id);
   ctx.save();
@@ -378,18 +375,6 @@ export function paintRow(
   ctx.fillStyle = theme.borderFaint;
   if (row.contentTop - row.top === 4) ctx.fillRect(0, top, view.width, 1);
   ctx.fillRect(0, top + rowHeight - 1, view.width, 1);
-  if (isBracket) {
-    const caption = paint.bracketCaptions.get(track.id);
-    if (caption !== undefined && caption.length > 0 && view.width > 24) {
-      ctx.save();
-      ctx.font = `500 11px ${theme.fontFamily}`;
-      ctx.textBaseline = "middle";
-      ctx.fillStyle = theme.muted;
-      ctx.globalAlpha *= inHighlightedContainer ? 0.92 : 0.65;
-      ctx.fillText(caption, 12, top + rowHeight / 2 + 0.5, Math.max(0, view.width - 24));
-      ctx.restore();
-    }
-  }
   for (const clip of row.clips) {
     const { item, span } = clip;
     const x = view.origin + clip.left + 1;

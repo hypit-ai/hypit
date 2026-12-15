@@ -141,10 +141,10 @@ export function useExactTimeRange(value: NleInspectorTimeRange | null, disabled:
     },
     error: current?.error,
     errorId,
-    input(edge: "start" | "end", label: string) {
+    input(edge: "start" | "end", label: string, unit?: "s" | "f") {
       return <ExactTimeInput label={label} value={preview?.[edge] ?? null}
         text={current?.preview === undefined ? current?.[edge] : undefined}
-        places={places} disabled={disabled || current?.preview !== undefined}
+        places={places} {...(unit === undefined ? {} : { unit })} disabled={disabled || current?.preview !== undefined}
         errorId={current?.error === undefined ? undefined : errorId}
         onCancel={() => setDraft(undefined)}
         onCommit={text => {
@@ -165,8 +165,8 @@ export function ExactTimeRangeField({ label, value, disabled, onEdit }: {
   const range = useExactTimeRange(value, disabled, onEdit);
   return <Row label={label}>
     <div className="nle-field-pair" role="group" aria-label={label} onBlur={range.onBlur}>
-      <div data-exact-time-edge="">{range.input("start", t("inspector.time.startEdge", { label }))}</div>
-      <div data-exact-time-edge="">{range.input("end", t("inspector.time.endEdge", { label }))}</div>
+      <div data-exact-time-edge="">{range.input("start", t("inspector.time.startEdge", { label }), "s")}</div>
+      <div data-exact-time-edge="">{range.input("end", t("inspector.time.endEdge", { label }), "s")}</div>
     </div>
     {range.error !== undefined && <span id={range.errorId} className="nle-exact-time-error" role="alert">{range.error}</span>}
   </Row>;

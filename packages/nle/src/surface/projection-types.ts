@@ -100,12 +100,6 @@ export type NleTimelineSceneTrack = {
   readonly inSpace?: boolean;
   /** For `stack-open`: whether `<stack isolate="true">`. */
   readonly isolate?: boolean;
-  /** For `stack-open`: number of stack-level Picture Processes. */
-  readonly stackProcessCount?: number;
-  /** For `stack-open` / `space-open`: whether a container mask is authored. */
-  readonly hasMask?: boolean;
-  /** For `signal` / `rig`: total references targeting this offscreen track. */
-  readonly referenceCount?: number;
   readonly audioBus?: string;
   readonly audioGain?: number;
   readonly audioSendCount?: number;
@@ -184,8 +178,6 @@ export type NleCanvasAffordancePolicy = {
   readonly rotatePose: boolean;
 };
 
-export type NleCanvasNonLocalReason = "space" | "parent-rig" | "stack-transform" | "project-space";
-
 export type NleCanvasSceneLayer = {
   readonly id: string;
   readonly track: string;
@@ -199,7 +191,6 @@ export type NleCanvasSceneLayer = {
   readonly content?: NlePictureRect;
   /** Set when this layer is not in plain local 2D canvas space (e.g. inside `<space>`, parented to a `<rig>`, inheriting `<stack>` transform, or using 3D `project-space`). */
   readonly overlayMode?: "non-local";
-  readonly nonLocalReason?: NleCanvasNonLocalReason;
   /** Present only when `spatialAnimations` is attached for live playhead-tracking canvas overlays. */
   readonly startSeconds?: number;
   readonly durationSeconds?: number;
@@ -764,7 +755,6 @@ export type NlePictureTrackInspectorScene = {
   readonly kind: "picture";
   readonly enabled: boolean;
   readonly editable: boolean;
-  readonly inSpace?: boolean;
 };
 
 export type NleStackTrackInspectorScene = {
@@ -811,7 +801,6 @@ export type NleCameraTrackInspectorScene = {
   readonly kind: "camera";
   readonly enabled: boolean;
   readonly editable: boolean;
-  readonly shotCount: number;
 };
 
 export type NleSignalTrackInspectorScene = {

@@ -374,26 +374,6 @@ export function Timeline({
     return set;
   }, [selectedContainerId, bracketSliceEnd, visibleTracks]);
 
-  const bracketCaptions = useMemo<ReadonlyMap<string, string>>(() => {
-    const map = new Map<string, string>();
-    for (const track of visibleTracks) {
-      if (track.kind === "stack-open") {
-        const parts = [track.name ?? t("track.stack")];
-        if (track.isolate === true) parts.push(t("track.stack.isolated"));
-        if (track.stackProcessCount !== undefined && track.stackProcessCount > 0) {
-          parts.push(t("track.stack.processCount", { count: track.stackProcessCount }));
-        }
-        if (track.hasMask === true) parts.push(t("track.maskBadge"));
-        map.set(track.id, parts.join(" · "));
-      } else if (track.kind === "space-open") {
-        const parts = [track.name ?? t("track.space")];
-        if (track.hasMask === true) parts.push(t("track.maskBadge"));
-        map.set(track.id, parts.join(" · "));
-      }
-    }
-    return map;
-  }, [visibleTracks, t]);
-
   // Imperatively move dragged track or container-block DOM headers in lockstep with Canvas without React re-renders.
   const applyTrackReorderDom = useCallback((trackIds: readonly string[], offset: number) => {
     const nextSet = new Set(trackIds);
@@ -689,12 +669,11 @@ export function Timeline({
     transitionLabel,
     crossfadeLabel,
     highlightedRows,
-    bracketCaptions,
   }), [
     active, reduced, playing, index, session.timeline, session.status.projectRevision, editVersion,
     visibleTracks, selectionSet, selection, selectedTransition, selectedCrossfade, tool, snap, frameGrid,
     fps, seekEnd, frame, playheadTime, session.media.generation, pictureRoom, drop,
-    unifiedPendingSlots, renderSegments, transitionLabel, crossfadeLabel, highlightedRows, bracketCaptions,
+    unifiedPendingSlots, renderSegments, transitionLabel, crossfadeLabel, highlightedRows,
   ]);
 
   const controllerCallbacks: TimelineControllerCallbacks = {
@@ -798,37 +777,32 @@ export function Timeline({
                       const { Icon: TrackIcon, titleKey } = trackHeaderMeta(track);
                       const isAudio = track.kind === "audio";
                       const isCloseBracket = track.kind === "stack-close" || track.kind === "space-close";
+                      const isOpenBracket = track.kind === "stack-open" || track.kind === "space-open";
                       const adjustTrack = track.kind === "picture" && track.items.length > 0 && track.items.every(item => item.kind === "adjust");
                       const busName = isAudio && track.audioBus !== undefined
                         ? (audioBusById.get(track.audioBus) ?? track.audioBus)
                         : undefined;
                       const trackKindLabel = t(titleKey);
-                      const isNonStandardTrack = track.kind === "stack-open" || track.kind === "space-open"
+                      const isNonStandardTrack = isOpenBracket
                         || track.kind === "camera" || track.kind === "signal" || track.kind === "rig";
-                      const settingsLabel = isCloseBracket
-                        ? t("timeline.track.bracketEnd")
-                        : isAudio
-                          ? (busName !== undefined ? t("timeline.track.audioSettingsBus", { bus: busName }) : t("timeline.track.audioSettings"))
-                          : isNonStandardTrack
-                            ? t("timeline.track.settingsFor", { track: trackKindLabel })
-                            : t("timeline.track.settings");
-                      const enableLabel = isCloseBracket
-                        ? t("timeline.track.bracketEnd")
-                        : isAudio
-                          ? (track.enabled ? t("timeline.track.mute") : t("timeline.track.unmute"))
-                          : isNonStandardTrack
-                            ? (track.enabled ? t("timeline.track.disable", { track: trackKindLabel }) : t("timeline.track.enable", { track: trackKindLabel }))
-                            : adjustTrack
-                              ? (track.enabled ? t("timeline.track.disableEffects") : t("timeline.track.enableEffects"))
-                              : (track.enabled ? t("timeline.track.hidePicture") : t("timeline.track.showPicture"));
+                      const settingsLabel = isAudio
+                        ? (busName !== undefined ? t("timeline.track.audioSettingsBus", { bus: busName }) : t("timeline.track.audioSettings"))
+                        : isNonStandardTrack
+                          ? t("timeline.track.settingsFor", { track: trackKindLabel })
+                          : t("timeline.track.settings");
+                      const enableLabel = isAudio
+                        ? (track.enabled ? t("timeline.track.mute") : t("timeline.track.unmute"))
+                        : isNonStandardTrack
+                          ? (track.enabled ? t("timeline.track.disable", { track: trackKindLabel }) : t("timeline.track.enable", { track: trackKindLabel }))
+                          : adjustTrack
+                            ? (track.enabled ? t("timeline.track.disableEffects") : t("timeline.track.enableEffects"))
+                            : (track.enabled ? t("timeline.track.hidePicture") : t("timeline.track.showPicture"));
                       const trackTitle = track.name ?? trackKindLabel;
-                      const lockLabel = isCloseBracket
-                        ? t("timeline.track.bracketEnd")
-                        : track.lockedByAncestor === true
-                          ? t("timeline.track.lockedByAncestor")
-                          : track.locked
-                            ? t("timeline.track.unlock")
-                            : t("timeline.track.lock");
+                      const lockLabel = track.lockedByAncestor === true
+                        ? t("timeline.track.lockedByAncestor")
+                        : track.locked
+                          ? t("timeline.track.unlock")
+                          : t("timeline.track.lock");
                       const isDropTarget = !isCloseBracket && (
                         (isAudio && drop?.trackProcess === track.id)
                         || (track.kind === "stack-open" && track.isolate === true && drop?.stackProcess === track.id)
@@ -854,6 +828,7 @@ export function Timeline({
                           className={`nle-track${track.locked ? " locked" : ""}`}
                           data-track-id={track.id}
                           data-track-kind={track.kind}
+                          data-bracket-open={isOpenBracket ? "" : undefined}
                           data-bracket-close={isCloseBracket ? "" : undefined}
                           data-locked-by-ancestor={track.lockedByAncestor === true ? "" : undefined}
                           data-container-highlight={highlightedRows.has(track.id) ? "" : undefined}
@@ -865,39 +840,43 @@ export function Timeline({
                             data-reorderable={canReorderTimelineTrack(trackMetrics, track)}
                             data-drop-target={isDropTarget ? "" : undefined}
                             title={trackTitle}
+                            onClick={isCloseBracket && track.containerId !== undefined
+                              ? () => onSelectTrack?.(track.containerId!)
+                              : undefined}
                           >
                             <span className="nle-track-icons">
                               <span className="nle-track-kind">
                                 <TrackIcon size={14} strokeWidth={1.75} aria-hidden="true"/>
                               </span>
-                              <IconButton
-                                className="nle-track-signal"
-                                label={enableLabel}
-                                disabled={isCloseBracket || track.locked}
-                                data-slashed={!isCloseBracket && (!track.enabled || track.disabledByAncestor === true) ? "" : undefined}
-                                aria-pressed={!isCloseBracket ? !track.enabled : undefined}
-                                onClick={() => { if (!isCloseBracket) onTrackEnabled(track.id, !track.enabled); }}
-                              >
-                                {isAudio ? <Volume2 size={14} strokeWidth={1.75}/> : <Eye size={14} strokeWidth={1.75}/>}
-                              </IconButton>
-                              <IconButton
-                                className="nle-track-settings"
-                                label={settingsLabel}
-                                disabled={isCloseBracket}
-                                aria-pressed={!isCloseBracket && selectedTrack === track.id}
-                                onClick={() => { if (!isCloseBracket) onSelectTrack?.(track.id); }}
-                              >
-                                <TrackSettingsIcon size={14} strokeWidth={1.75}/>
-                              </IconButton>
-                              <IconButton
-                                label={lockLabel}
-                                className="nle-track-lock"
-                                disabled={isCloseBracket || track.lockedByAncestor === true}
-                                aria-pressed={!isCloseBracket && track.locked}
-                                onClick={() => { if (!isCloseBracket && track.lockedByAncestor !== true) onTrackLocked(track.id, !track.locked); }}
-                              >
-                                {track.locked ? <Lock size={14} strokeWidth={1.75}/> : <Unlock size={14} strokeWidth={1.75}/>}
-                              </IconButton>
+                              {!isCloseBracket && <>
+                                <IconButton
+                                  className="nle-track-signal"
+                                  label={enableLabel}
+                                  disabled={track.locked}
+                                  data-slashed={!track.enabled || track.disabledByAncestor === true ? "" : undefined}
+                                  aria-pressed={!track.enabled}
+                                  onClick={() => onTrackEnabled(track.id, !track.enabled)}
+                                >
+                                  {isAudio ? <Volume2 size={14} strokeWidth={1.75}/> : <Eye size={14} strokeWidth={1.75}/>}
+                                </IconButton>
+                                <IconButton
+                                  className="nle-track-settings"
+                                  label={settingsLabel}
+                                  aria-pressed={selectedTrack === track.id}
+                                  onClick={() => onSelectTrack?.(track.id)}
+                                >
+                                  <TrackSettingsIcon size={14} strokeWidth={1.75}/>
+                                </IconButton>
+                                <IconButton
+                                  label={lockLabel}
+                                  className="nle-track-lock"
+                                  disabled={track.lockedByAncestor === true}
+                                  aria-pressed={track.locked}
+                                  onClick={() => { if (track.lockedByAncestor !== true) onTrackLocked(track.id, !track.locked); }}
+                                >
+                                  {track.locked ? <Lock size={14} strokeWidth={1.75}/> : <Unlock size={14} strokeWidth={1.75}/>}
+                                </IconButton>
+                              </>}
                             </span>
                           </div>
                         </div>

@@ -137,7 +137,10 @@ function Field({ section, field, disabled, onEdit, onTextEdit, commitEqualInput 
       }))}/>)}
   </Row>;
   if ((!driven && field.editable !== true) || field.control === "readout") {
-    const rawDisplay = driven ? liveText : (typeof field.value === "number" ? inspectorNumberFormat().display(field.value) : String(field.value));
+    const rawValue = driven ? liveText : (typeof field.value === "number" ? inspectorNumberFormat().display(field.value) : String(field.value));
+    const rawDisplay = field.control === "select"
+      ? (field.options?.find(option => option.value === rawValue)?.label ?? rawValue)
+      : rawValue;
     return <Row label={field.label}>
       {wrapDriven(<output>{rawDisplay}{field.unit === undefined ? "" : ` ${field.unit}`}</output>)}</Row>;
   }
@@ -537,10 +540,19 @@ export function InspectorParameterSection({ title, actions, children, footer, se
   readonly footer?: ReactNode;
   readonly nested?: boolean | undefined;
 }) {
-  const t = useNleT();
+  const hasBody = children !== undefined || sections.length > 0 || footer !== undefined;
+  if (!hasBody) {
+    return (
+      <section className="nle-section" data-nested={nested || undefined}>
+        <header className="nle-section-header">
+          <span className="nle-section-title"><span>{title}</span></span>
+          {actions !== undefined && <div className="nle-section-actions">{actions}</div>}
+        </header>
+      </section>
+    );
+  }
   return <Section title={title} actions={actions} {...(nested === undefined ? {} : { nested })}>
     {children}
-    {children === undefined && sections.length === 0 && <p className="nle-inspector-readout">{t("inspector.noParameters")}</p>}
     {sections.map(section => {
       const key = `${writes.item}:${section.id}`;
       const body = <InspectorSectionFields section={section} {...writes}/>;

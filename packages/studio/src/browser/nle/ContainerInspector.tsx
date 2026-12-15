@@ -72,11 +72,6 @@ export function PictureTrackInspector({
             if (trimmed !== current) onUpdate({ name: trimmed.length === 0 ? null : trimmed });
           }}/>
       </Row>
-      {scene.inSpace === true && (
-        <Row label={t("container.spaceContext")}>
-          <span className="nle-readout">{t("container.inSpace")}</span>
-        </Row>
-      )}
     </Section>
   );
 }
@@ -103,6 +98,12 @@ export function StackInspector({
   const tf = scene.transform;
   const drivers = scene.drivers;
   const hasTransform = tf !== undefined || (drivers !== undefined && Object.keys(drivers).some(k => k !== "opacity"));
+  const has3dModified = (tf?.z ?? 0) !== 0 || (tf?.scaleZ ?? 1) !== 1
+    || (tf?.rotationX ?? 0) !== 0 || (tf?.rotationY ?? 0) !== 0
+    || (scene.isolate && tf?.perspective !== undefined && tf.perspective !== DEFAULT_NLE_PERSPECTIVE)
+    || drivers?.z !== undefined || drivers?.scaleZ !== undefined
+    || drivers?.rotationX !== undefined || drivers?.rotationY !== undefined || drivers?.perspective !== undefined;
+  const hasAnchorModified = (tf?.anchorX ?? 0) !== 0 || (tf?.anchorY ?? 0) !== 0;
   const rigParent = tf?.parent ?? "";
   const rigOptions = [
     { value: "", label: t("container.parentNone") },
@@ -146,9 +147,6 @@ export function StackInspector({
             if (trimmed !== current) onUpdate({ name: trimmed.length === 0 ? null : trimmed });
           }}/>
       </Row>
-      <Row label={t("container.isolation")}>
-        <span className="nle-readout">{scene.isolate ? t("container.isolation.isolated") : t("container.isolation.passThrough")}</span>
-      </Row>
     </Section>
 
     <Section title={t("container.transform")} defaultOpen={hasTransform}>
@@ -160,16 +158,6 @@ export function StackInspector({
             onCommit={y => updateTransform({ y: y === 0 ? null : y })}/>
         </div>
       </Row>
-      <Row label={t("container.depthZ")}>
-        <DrivenNumberField driver={drivers?.z} label={t("container.depthZ")} value={tf?.z ?? 0} unit="px" step={1} disabled={locked}
-          onCommit={z => updateTransform({ z: z === 0 ? null : z })}/>
-      </Row>
-      {(scene.rigs.length > 0 || rigParent !== "") && (
-        <Row label={t("container.parentRig")}>
-          <SelectField label={t("container.parentRig")} value={rigParent} options={rigOptions} disabled={locked}
-            onChange={value => updateTransform({ parent: value === "" ? null : value })}/>
-        </Row>
-      )}
       <Row label={t("inspector.scale")}>
         <div className="nle-field-pair" role="group" aria-label={t("inspector.scale")}>
           <DrivenNumberField driver={drivers?.scaleX} label="X" prefix="X" value={(tf?.scaleX ?? 1) * 100} min={0.01} unit="%" step={1} disabled={locked}
@@ -178,37 +166,51 @@ export function StackInspector({
             onCommit={scaleY => updateTransform({ scaleY: scaleY === 100 ? null : scaleY / 100 })}/>
         </div>
       </Row>
-      <Row label={t("container.scaleZ")}>
-        <DrivenNumberField driver={drivers?.scaleZ} label={t("container.scaleZ")} value={(tf?.scaleZ ?? 1) * 100} min={0.01} unit="%" step={1} disabled={locked}
-          onCommit={scaleZ => updateTransform({ scaleZ: scaleZ === 100 ? null : scaleZ / 100 })}/>
-      </Row>
       <Row label={t("container.rotationZ")}>
         <DrivenNumberField driver={drivers?.rotationZ} label={t("container.rotationZ")} value={tf?.rotationZ ?? 0} unit="°" step={1} disabled={locked}
           onCommit={rotationZ => updateTransform({ rotationZ: rotationZ === 0 ? null : rotationZ })}/>
       </Row>
-      <Row label={t("inspector.perspective3d")}>
-        <div className="nle-field-pair" role="group" aria-label={t("inspector.perspective3d")}>
-          <DrivenNumberField driver={drivers?.rotationX} label="X" prefix="X" value={tf?.rotationX ?? 0} unit="°" step={1} disabled={locked}
-            onCommit={rotationX => updateTransform({ rotationX: rotationX === 0 ? null : rotationX })}/>
-          <DrivenNumberField driver={drivers?.rotationY} label="Y" prefix="Y" value={tf?.rotationY ?? 0} unit="°" step={1} disabled={locked}
-            onCommit={rotationY => updateTransform({ rotationY: rotationY === 0 ? null : rotationY })}/>
-        </div>
-      </Row>
-      <Row label={t("inspector.anchor")}>
-        <div className="nle-field-pair" role="group" aria-label={t("inspector.anchor")}>
-          <NumberField label="X" prefix="X" value={tf?.anchorX ?? 0} unit="px" step={1} disabled={locked}
-            onCommit={anchorX => updateTransform({ anchorX: anchorX === 0 ? null : anchorX })}/>
-          <NumberField label="Y" prefix="Y" value={tf?.anchorY ?? 0} unit="px" step={1} disabled={locked}
-            onCommit={anchorY => updateTransform({ anchorY: anchorY === 0 ? null : anchorY })}/>
-        </div>
-      </Row>
-      {scene.isolate && (
-        <Row label={t("container.perspective")}>
-          <DrivenNumberField driver={drivers?.perspective} label={t("container.perspective")} value={tf?.perspective ?? DEFAULT_NLE_PERSPECTIVE}
-            min={100} max={10000} unit="px" step={10} disabled={locked}
-            onCommit={perspective => updateTransform({ perspective: perspective === DEFAULT_NLE_PERSPECTIVE ? null : perspective })}/>
+      {(scene.rigs.length > 0 || rigParent !== "") && (
+        <Row label={t("container.parentRig")}>
+          <SelectField label={t("container.parentRig")} value={rigParent} options={rigOptions} disabled={locked}
+            onChange={value => updateTransform({ parent: value === "" ? null : value })}/>
         </Row>
       )}
+      <Section title={t("inspector.perspective3d")} defaultOpen={has3dModified} nested>
+        <Row label={t("container.depthZ")}>
+          <DrivenNumberField driver={drivers?.z} label={t("container.depthZ")} value={tf?.z ?? 0} step={1} disabled={locked}
+            onCommit={z => updateTransform({ z: z === 0 ? null : z })}/>
+        </Row>
+        <Row label={t("inspector.perspective3d")}>
+          <div className="nle-field-pair" role="group" aria-label={t("inspector.perspective3d")}>
+            <DrivenNumberField driver={drivers?.rotationX} label="X" prefix="X" value={tf?.rotationX ?? 0} unit="°" step={1} disabled={locked}
+              onCommit={rotationX => updateTransform({ rotationX: rotationX === 0 ? null : rotationX })}/>
+            <DrivenNumberField driver={drivers?.rotationY} label="Y" prefix="Y" value={tf?.rotationY ?? 0} unit="°" step={1} disabled={locked}
+              onCommit={rotationY => updateTransform({ rotationY: rotationY === 0 ? null : rotationY })}/>
+          </div>
+        </Row>
+        <Row label={t("container.scaleZ")}>
+          <DrivenNumberField driver={drivers?.scaleZ} label={t("container.scaleZ")} value={(tf?.scaleZ ?? 1) * 100} min={0.01} unit="%" step={1} disabled={locked}
+            onCommit={scaleZ => updateTransform({ scaleZ: scaleZ === 100 ? null : scaleZ / 100 })}/>
+        </Row>
+        {scene.isolate && (
+          <Row label={t("container.perspective")}>
+            <DrivenNumberField driver={drivers?.perspective} label={t("container.perspective")} value={tf?.perspective ?? DEFAULT_NLE_PERSPECTIVE}
+              min={100} max={10000} step={10} disabled={locked}
+              onCommit={perspective => updateTransform({ perspective: perspective === DEFAULT_NLE_PERSPECTIVE ? null : perspective })}/>
+          </Row>
+        )}
+      </Section>
+      <Section title={t("inspector.anchor")} defaultOpen={hasAnchorModified} nested>
+        <Row label={t("inspector.pivot")}>
+          <div className="nle-field-pair" role="group" aria-label={t("inspector.anchor")}>
+            <NumberField label="X" prefix="X" value={tf?.anchorX ?? 0} step={1} disabled={locked}
+              onCommit={anchorX => updateTransform({ anchorX: anchorX === 0 ? null : anchorX })}/>
+            <NumberField label="Y" prefix="Y" value={tf?.anchorY ?? 0} step={1} disabled={locked}
+              onCommit={anchorY => updateTransform({ anchorY: anchorY === 0 ? null : anchorY })}/>
+          </div>
+        </Row>
+      </Section>
     </Section>
 
     {scene.isolate && (
@@ -476,20 +478,16 @@ export function CameraTrackInspector({
             if (trimmed !== current) onUpdate({ name: trimmed.length === 0 ? null : trimmed });
           }}/>
       </Row>
-      <Row label={t("container.shotCount")}>
-        <span className="nle-readout">{scene.shotCount}</span>
-      </Row>
     </Section>
   );
 }
 
 function ReferencedBySection({ referencedBy }: { readonly referencedBy: readonly { readonly label: string }[] }) {
   const t = useNleT();
+  if (referencedBy.length === 0) return null;
   return (
-    <Section title={t("container.referencedBy")} defaultOpen={referencedBy.length > 0}>
-      {referencedBy.length === 0
-        ? <p className="nle-inspector-readout">{t("container.unreferenced")}</p>
-        : <ul className="nle-ref-list">{referencedBy.map((entry, index) => <li key={index}>{entry.label}</li>)}</ul>}
+    <Section title={t("container.referencedBy")}>
+      <ul className="nle-ref-list">{referencedBy.map((entry, index) => <li key={index} title={entry.label}>{entry.label}</li>)}</ul>
     </Section>
   );
 }
