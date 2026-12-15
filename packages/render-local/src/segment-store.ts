@@ -684,6 +684,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           fileName,
           bytes: info.size,
           updatedAt: Date.now(),
+          ...(opfs.bitrate === undefined ? {} : { bitrate: opfs.bitrate }),
+          ...(opfs.colorSpace === undefined ? {} : { colorSpace: opfs.colorSpace }),
           ...(opfs.encoder === undefined ? {} : { encoder: opfs.encoder }),
           ...(opfs.codec === undefined ? {} : { codec: opfs.codec }),
           ...(opfs.colorimetry === undefined ? {} : { colorimetry: opfs.colorimetry }),

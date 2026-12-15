@@ -386,11 +386,62 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
     clearAudioNodes(sources, nodes);
   };
 
+  // Interpolate hardware AudioContext clock against `performance.now()` so rAF frame pacing
+  // is free of discrete 128/512-sample audio quantum stair-stepping, and track display vsync
+  // cadence so 30fps locks cleanly to 2:2 (60Hz) / 4:4 (120Hz) without 50ms/17ms judder.
+  const createClockPacer = () => {
+    let lastRafMs = 0;
+    let vsyncSec = 1 / 60;
+    let audioClockOffsetSec: number | undefined;
+    return {
+      updateVsync(rafNowMs: number): number {
+        if (lastRafMs > 0) {
+          const dtSec = (rafNowMs - lastRafMs) / 1000;
+          if (dtSec >= 0.004 && dtSec <= 0.025) {
+            vsyncSec = vsyncSec * 0.8 + dtSec * 0.2;
+          }
+        }
+        lastRafMs = rafNowMs;
+        // Lead by half a display vsync (capped below half a video frame) so a video frame boundary
+        // landing 1-2ms after a vsync never slips to the next vsync (eliminating 3:1 / 50ms-17ms judder).
+        return Math.min(0.45 / Math.max(1, fps), vsyncSec * 0.5);
+      },
+      sampleAudio(context: AudioContext, perfNowMs: number): number {
+        const rawCurrent = context.currentTime;
+        if (typeof context.getOutputTimestamp === "function") {
+          const ts = context.getOutputTimestamp();
+          if (
+            typeof ts.contextTime === "number"
+            && typeof ts.performanceTime === "number"
+            && Number.isFinite(ts.contextTime)
+            && Number.isFinite(ts.performanceTime)
+            && ts.performanceTime > 0
+          ) {
+            // `ts.contextTime` is at the speaker (behind `context.currentTime` by output latency);
+            // smooth the continuous offset once so `anchorTime` (scheduled in `context.currentTime`)
+            // stays aligned while eliminating discrete audio render-quantum stair-stepping.
+            const speakerNow = ts.contextTime + (perfNowMs - ts.performanceTime) / 1000;
+            const measuredOffset = rawCurrent - speakerNow;
+            if (Number.isFinite(measuredOffset) && Math.abs(measuredOffset) < 0.25) {
+              audioClockOffsetSec = audioClockOffsetSec === undefined
+                ? measuredOffset
+                : audioClockOffsetSec * 0.95 + measuredOffset * 0.05;
+              return speakerNow + audioClockOffsetSec;
+            }
+          }
+        }
+        return rawCurrent;
+      },
+    };
+  };
+
   const runSilentClock = () => {
+    const pacer = createClockPacer();
     const anchorTime = performance.now() / 1000;
-    const tick = () => {
+    const tick = (rafNowMs: number) => {
       if (controller.signal.aborted) return;
-      const frame = start + Math.floor((performance.now() / 1000 - anchorTime) * fps);
+      const leadSec = pacer.updateVsync(rafNowMs);
+      const frame = start + Math.floor((performance.now() / 1000 - anchorTime + leadSec) * fps);
       if (frame >= end) {
         stop();
         input.finish();
@@ -403,7 +454,7 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
       }
       animation = requestAnimationFrame(tick);
     };
-    tick();
+    animation = requestAnimationFrame(tick);
   };
 
   const runServerWavLoop = () => {
@@ -475,13 +526,19 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
       }
     }
 
-    const tick = () => {
+    const pacer = createClockPacer();
+    const tick = (rafNowMs: number) => {
       if (controller.signal.aborted) return;
-      const now = silent ? performance.now() / 1000 : audio?.context.currentTime ?? 0;
-      if (!silent && !loading && available < end && queuedThrough - now <= interval / fps) void enqueue(available);
+      const perfNowMs = performance.now();
+      const leadSec = pacer.updateVsync(rafNowMs);
+      const rawAudioNow = audio?.context.currentTime ?? 0;
+      const now = silent
+        ? perfNowMs / 1000
+        : (audio === undefined ? 0 : pacer.sampleAudio(audio.context, perfNowMs));
+      if (!silent && !loading && available < end && queuedThrough - rawAudioNow <= interval / fps) void enqueue(available);
       if (anchor !== undefined && now >= anchor.time) {
-        const buffered = silent || now < queuedThrough;
-        const frame = anchor.frame + Math.floor((now - anchor.time) * fps);
+        const buffered = silent || rawAudioNow < queuedThrough;
+        const frame = anchor.frame + Math.floor((now - anchor.time + leadSec) * fps);
         if (available === end && (silent ? frame >= end : !buffered)) {
           stop();
           input.finish();
@@ -497,7 +554,7 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
       }
       animation = requestAnimationFrame(tick);
     };
-    tick();
+    animation = requestAnimationFrame(tick);
   };
 
   const runWebAudioMix = (cues: readonly WebAudioCue[]) => {
@@ -530,11 +587,14 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
         nodes,
       });
 
-      const tick = () => {
+      const pacer = createClockPacer();
+      const tick = (rafNowMs: number) => {
         if (controller.signal.aborted) return;
-        const now = context.currentTime;
+        const perfNowMs = performance.now();
+        const leadSec = pacer.updateVsync(rafNowMs);
+        const now = pacer.sampleAudio(context, perfNowMs);
         if (now >= anchorTime) {
-          const frame = start + Math.floor((now - anchorTime) * fps);
+          const frame = start + Math.floor((now - anchorTime + leadSec) * fps);
           if (frame >= end) {
             stop();
             input.finish();
@@ -548,7 +608,7 @@ function playRealtime(input: ProgrammePlaybackInput): () => void {
         }
         animation = requestAnimationFrame(tick);
       };
-      tick();
+      animation = requestAnimationFrame(tick);
     };
 
     const buffers = new Map<string, AudioBuffer>();

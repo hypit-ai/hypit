@@ -99,6 +99,7 @@ export function createProgrammeWorkerHost(input: {
   let sequence = 0;
   let reportedSamples = false;
   let prefetched: number | undefined;
+  let lastPrefetchedSegmentKey: string | undefined;
   let prefetchController: AbortController | undefined;
   let lastPresentedFrame: number | undefined;
   let lastWasPlaying = false;
@@ -178,6 +179,7 @@ export function createProgrammeWorkerHost(input: {
     reportedSamples = false;
     prefetchController?.abort();
     prefetched = undefined;
+    lastPrefetchedSegmentKey = undefined;
   }
 
   function handleDeviceState(detail: PictureWorkerDeviceStateEvent): void {
@@ -430,10 +432,19 @@ export function createProgrammeWorkerHost(input: {
     if (currentSeg.endFrameExclusive - frame > Math.ceil(fps * 1.5)) return;
     const next = segmentMap.segments[currentSeg.index + 1];
     if (next && next.status === "clean" && (next.url || next.location?.kind === "client-opfs")) {
-      void callWorker("prefetchSegment", { signature: next.signature, url: resolveSegmentUrl(next) }).catch(() => undefined);
+      const url = resolveSegmentUrl(next);
+      const key = `${next.signature}\u0000${url}`;
+      if (lastPrefetchedSegmentKey === key) return;
+      lastPrefetchedSegmentKey = key;
+      void callWorker("prefetchSegment", { signature: next.signature, url }).catch(() => {
+        if (lastPrefetchedSegmentKey === key) lastPrefetchedSegmentKey = undefined;
+      });
     } else if (next) {
       const nextLocal = next.startFrame - coverage.start;
       if (nextLocal >= 0 && nextLocal < workerFrameCount) {
+        const key = `warm:${next.signature}:${nextLocal}`;
+        if (lastPrefetchedSegmentKey === key) return;
+        lastPrefetchedSegmentKey = key;
         void callWorker("warmFrame", { frame: nextLocal, options: presentOptions() }).catch(() => undefined);
       }
     }

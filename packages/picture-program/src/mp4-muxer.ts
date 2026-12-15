@@ -628,6 +628,34 @@ function iterateBoxes(bytes: Uint8Array, start: number, end: number): Mp4BoxSlic
 }
 
 /**
+ * Read the video track `mdhd` timescale from an MP4 buffer without unpacking sample tables.
+ * Returns `undefined` if `moov` or a `vide` track `mdhd` box is not present in the provided bytes.
+ */
+export function readMp4VideoTimescale(mp4Bytes: Uint8Array): number | undefined {
+  const top = iterateBoxes(mp4Bytes, 0, mp4Bytes.byteLength);
+  const moov = top.find((b) => b.type === "moov");
+  if (moov === undefined) return undefined;
+  for (const trak of iterateBoxes(mp4Bytes, moov.start + moov.headerSize, moov.end)) {
+    if (trak.type !== "trak") continue;
+    const mdia = iterateBoxes(mp4Bytes, trak.start + trak.headerSize, trak.end).find((b) => b.type === "mdia");
+    if (mdia === undefined) continue;
+    const mdiaChildren = iterateBoxes(mp4Bytes, mdia.start + mdia.headerSize, mdia.end);
+    const hdlr = mdiaChildren.find((b) => b.type === "hdlr");
+    if (hdlr === undefined) continue;
+    const hdlrBody = hdlr.start + hdlr.headerSize;
+    if (hdlrBody + 12 > hdlr.end || readFourcc(mp4Bytes, hdlrBody + 8) !== "vide") continue;
+    const mdhd = mdiaChildren.find((b) => b.type === "mdhd");
+    if (mdhd === undefined) return undefined;
+    const mdhdBody = mdhd.start + mdhd.headerSize;
+    if (mdhdBody + 24 > mdhd.end && (mdhdBody + 16 > mdhd.end || mp4Bytes[mdhdBody] === 1)) return undefined;
+    const mdhdVer = mp4Bytes[mdhdBody]!;
+    const timescale = mdhdVer === 1 ? readU32(mp4Bytes, mdhdBody + 20) : readU32(mp4Bytes, mdhdBody + 12);
+    return timescale > 0 ? timescale : undefined;
+  }
+  return undefined;
+}
+
+/**
  * Extract the H.264 (`avc1`/`avc3`) video track sample table and `avcC` records from an MP4 buffer.
  * Enables zero-reencode splicing of OPFS cached segments and passthrough clips into `Mp4Muxer`.
  */
@@ -822,7 +850,12 @@ type CompressedChunk = {
   readonly descIndex: number;
 };
 
-function computeRationalVideoTiming(frameRate: PictureFrameRate): {
+/**
+ * Single canonical rational MP4 video timing shared by browser `Mp4Muxer` OPFS segments,
+ * host `remuxAnnexBToMp4` gap/disk segments, and passthrough extraction so FFmpeg lossless
+ * concat always sees identical video track timescales.
+ */
+export function computeCanonicalVideoTiming(frameRate: PictureFrameRate): {
   readonly timescale: number;
   readonly frameDurationTicks: number;
 } {
@@ -1165,7 +1198,7 @@ export class Mp4Muxer {
     this.#width = Math.max(2, Math.round(options.video.width));
     this.#height = Math.max(2, Math.round(options.video.height));
     this.#colorimetry = options.video.colorimetry;
-    const timing = computeRationalVideoTiming(options.video.frameRate);
+    const timing = computeCanonicalVideoTiming(options.video.frameRate);
     this.#videoTimescale = timing.timescale;
     this.#videoFrameDurationTicks = timing.frameDurationTicks;
     if (options.video.avcC !== undefined && options.video.avcC.byteLength > 0) {

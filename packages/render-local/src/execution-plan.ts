@@ -2,13 +2,16 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, createWriteStream } from "node:fs";
-import { copyFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, open, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import {
+  computeCanonicalVideoTiming,
   isIdentityMat4,
   programTemporalMode,
+  readMp4VideoTimescale,
   rectContains,
+  type PictureFrameRate,
   type PictureFrameSpan,
   type PictureProgram,
   type PictureRasterRequest,
@@ -490,7 +493,7 @@ export async function extractPassthroughMp4Segment(input: {
   if (!segment.startAtOrigin) {
     args.push("-avoid_negative_ts", "make_zero");
   }
-  args.push("-video_track_timescale", String(frameRate.numerator));
+  args.push("-video_track_timescale", String(computeCanonicalVideoTiming(frameRate).timescale));
   if (faststart) {
     args.push("-movflags", "+faststart");
   }
@@ -662,15 +665,69 @@ export async function concatBinaryFiles(
   }
 }
 
+async function readMp4FileVideoTimescale(filePath: string): Promise<number | undefined> {
+  let fh;
+  try {
+    fh = await open(filePath, "r");
+    const info = await fh.stat();
+    const fileSize = info.size;
+    if (fileSize < 16) return undefined;
+    const headLen = Math.min(fileSize, 262_144);
+    const head = Buffer.allocUnsafe(headLen);
+    const { bytesRead } = await fh.read(head, 0, headLen, 0);
+    const headHit = readMp4VideoTimescale(head.subarray(0, bytesRead));
+    if (headHit !== undefined || bytesRead >= fileSize) return headHit;
+    // Trailing moov (non-faststart MP4): walk top-level box headers to locate moov in O(boxes).
+    let pos = 0;
+    const hdr = Buffer.allocUnsafe(16);
+    while (pos + 8 <= fileSize) {
+      const readRes = await fh.read(hdr, 0, Math.min(16, fileSize - pos), pos);
+      if (readRes.bytesRead < 8) break;
+      let size = hdr.readUInt32BE(0);
+      const type = hdr.toString("ascii", 4, 8);
+      if (size === 1) {
+        if (readRes.bytesRead < 16) break;
+        const hi = hdr.readUInt32BE(8);
+        const lo = hdr.readUInt32BE(12);
+        size = hi * 0x1_0000_0000 + lo;
+      } else if (size === 0) {
+        size = fileSize - pos;
+      }
+      if (size < 8 || pos + size > fileSize) break;
+      if (type === "moov") {
+        if (size > 32 * 1024 * 1024) return undefined;
+        const moovBuf = Buffer.allocUnsafe(size);
+        let filled = 0;
+        while (filled < size) {
+          const chunk = await fh.read(moovBuf, filled, size - filled, pos + filled);
+          if (chunk.bytesRead <= 0) break;
+          filled += chunk.bytesRead;
+        }
+        return readMp4VideoTimescale(moovBuf.subarray(0, filled));
+      }
+      pos += size;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await fh?.close().catch(() => undefined);
+  }
+}
+
 /**
  * Losslessly splice homogeneous closed-GOP/intra-frame video segments (MP4, ProRes 4444 MOV, or VP9 Alpha WebM)
  * via FFmpeg's concat demuxer (`-c:v copy`, zero re-encoding), optionally muxing audio in the same pass.
+ * For MP4, verifies all inputs share the same video track `mdhd` timescale (normalizing any mismatched
+ * legacy/source segment losslessly first) because FFmpeg's concat demuxer does not rescale packet ticks
+ * across heterogeneous MP4 timescales.
  */
 export async function concatMediaSegmentsLosslessly(input: {
   readonly format: PictureVideoFormat;
   readonly segmentPaths: readonly string[];
   readonly destination: string;
   readonly ffmpegPath: string;
+  readonly frameRate?: PictureFrameRate;
   readonly audioPath?: string;
   readonly signal?: AbortSignal;
 }): Promise<void> {
@@ -679,6 +736,9 @@ export async function concatMediaSegmentsLosslessly(input: {
   }
   input.signal?.throwIfAborted();
   const spec = videoDeliveryFormatSpec(input.format);
+  const canonicalTimescale = input.format === "mp4" && input.frameRate !== undefined
+    ? computeCanonicalVideoTiming(input.frameRate).timescale
+    : undefined;
   const audioArgs = input.audioPath === undefined || !spec.supportsAudio
     ? ["-an", "-c:v", "copy"]
     : spec.audioCodec === "pcm_s24le"
@@ -686,6 +746,9 @@ export async function concatMediaSegmentsLosslessly(input: {
       : spec.audioCodec === "libopus"
         ? ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "libopus", "-b:a", "192k"]
         : ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac"];
+  const timescaleArgs = canonicalTimescale !== undefined
+    ? ["-video_track_timescale", String(canonicalTimescale)]
+    : [];
   const containerArgs = spec.faststart ? ["-movflags", "+faststart"] : [];
   if (input.segmentPaths.length === 1) {
     if (input.audioPath === undefined) {
@@ -696,6 +759,7 @@ export async function concatMediaSegmentsLosslessly(input: {
       "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
       "-i", input.segmentPaths[0]!,
       ...audioArgs,
+      ...timescaleArgs,
       ...containerArgs,
       input.destination,
     ], {
@@ -705,15 +769,55 @@ export async function concatMediaSegmentsLosslessly(input: {
     });
     return;
   }
+
+  let effectiveSegmentPaths: readonly string[] = input.segmentPaths;
+  const normalizedTempPaths: string[] = [];
+  let targetTimescale = canonicalTimescale;
+  if (input.format === "mp4") {
+    const timescales = await Promise.all(input.segmentPaths.map((p) => readMp4FileVideoTimescale(p)));
+    if (targetTimescale === undefined) {
+      targetTimescale = timescales.find((ts) => ts !== undefined);
+    }
+    if (targetTimescale !== undefined && timescales.some((ts) => ts !== undefined && ts !== targetTimescale)) {
+      const resolvedPaths = [...input.segmentPaths];
+      const baseDir = dirname(input.destination);
+      const batchId = randomUUID();
+      await Promise.all(resolvedPaths.map(async (srcPath, idx) => {
+        const ts = timescales[idx];
+        if (ts === undefined || ts === targetTimescale) return;
+        input.signal?.throwIfAborted();
+        const normPath = join(baseDir, `.concat-ts-${batchId}-${idx}.mp4`);
+        normalizedTempPaths.push(normPath);
+        await execFileAsync(input.ffmpegPath, [
+          "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+          "-i", srcPath,
+          "-an", "-c:v", "copy",
+          "-video_track_timescale", String(targetTimescale),
+          normPath,
+        ], {
+          timeout: 120_000,
+          windowsHide: true,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        });
+        resolvedPaths[idx] = normPath;
+      }));
+      effectiveSegmentPaths = resolvedPaths;
+    }
+  }
+
   const listPath = join(dirname(input.destination), `.concat-${randomUUID()}.txt`);
-  const body = input.segmentPaths.map(filePath => `file '${escapeConcatPath(filePath)}'`).join("\n") + "\n";
+  const body = effectiveSegmentPaths.map(filePath => `file '${escapeConcatPath(filePath)}'`).join("\n") + "\n";
   await writeFile(listPath, body, "utf8");
   try {
+    const finalTimescaleArgs = input.format === "mp4" && targetTimescale !== undefined
+      ? ["-video_track_timescale", String(targetTimescale)]
+      : timescaleArgs;
     const args = [
       "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
       "-f", "concat", "-safe", "0",
       "-i", listPath,
       ...audioArgs,
+      ...finalTimescaleArgs,
       ...containerArgs,
       input.destination,
     ];
@@ -724,6 +828,7 @@ export async function concatMediaSegmentsLosslessly(input: {
     });
   } finally {
     await rm(listPath, { force: true }).catch(() => undefined);
+    await Promise.all(normalizedTempPaths.map((p) => rm(p, { force: true }).catch(() => undefined)));
   }
 }
 
