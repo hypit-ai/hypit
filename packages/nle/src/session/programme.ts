@@ -56,10 +56,10 @@ import {
 } from "@hypit/temporal/algebra";
 import { nleStudioPreviewTierScale, previewCanvasDimensions, programmeAudioFrames, programmeAudioSampleRate, programmePictureFrames, programmePictureWindowLimit, type NleStudioPreviewTier, type ProgrammePictureSample } from "./programme-transport.js";
 import {
-  sharedProjectSegmentCoordinator,
-  type ProjectSegmentCoordinator,
-  type SegmentPrerenderPreference,
-} from "./segment-coordinator.js";
+  sharedProjectPrerenderCoordinator,
+  type ProjectPrerenderCoordinator,
+  type ProjectPrerenderPreference,
+} from "./prerender-coordinator.js";
 import type {
   NleStudioProgrammeProjection,
   NleStudioPlacementBinding,
@@ -81,11 +81,11 @@ function sharedCompilationCache(host: ProjectHost): NleCompilationCache {
   return cache;
 }
 
-export type NleStudioProgrammeSegmentOptions = {
+export type NleStudioProgrammePrerenderOptions = {
   readonly store?: PictureRenderSegmentStore;
   readonly audioStore?: AudioMixdownStore;
   readonly scope?: string;
-  readonly prerender?: SegmentPrerenderPreference;
+  readonly prerender?: ProjectPrerenderPreference;
 };
 
 export type ProgrammeAudioBufferResult =
@@ -725,22 +725,22 @@ export class NleStudioProgramme {
   readonly #resources = new Map<string, { resource: MediaResource; owners: Set<PictureWindow> }>();
   #revision = 0;
   readonly #compilationCache: NleCompilationCache;
-  readonly segments: ProjectSegmentCoordinator;
+  readonly segments: ProjectPrerenderCoordinator;
   #materializer = new PictureProgramMaterializer();
   #fileCheck: ReturnType<typeof setTimeout> | undefined;
   readonly #retiring = new Set<Promise<unknown>>();
 
   constructor(readonly host: ProjectHost, readonly documentPath: string, readonly executor: PictureFrameExecutor,
     readonly mediaTools?: LocalMediaToolchainOptions, readonly onInputsChanged?: () => void,
-    readonly onProxyReady?: () => void, segmentOptions?: NleStudioProgrammeSegmentOptions) {
+    readonly onProxyReady?: () => void, prerenderOptions?: NleStudioProgrammePrerenderOptions) {
     this.#compilationCache = sharedCompilationCache(host);
-    this.segments = sharedProjectSegmentCoordinator(
+    this.segments = sharedProjectPrerenderCoordinator(
       host,
       this.#compilationCache,
-      segmentOptions?.store,
-      segmentOptions?.scope,
-      segmentOptions?.prerender,
-      segmentOptions?.audioStore,
+      prerenderOptions?.store,
+      prerenderOptions?.scope,
+      prerenderOptions?.prerender,
+      prerenderOptions?.audioStore,
     );
     this.#unsubscribeProxies = host.assets.proxies?.subscribe(change => {
       this.#scheduleProxyRefresh(change.reference, change.profile);

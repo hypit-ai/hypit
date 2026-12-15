@@ -245,7 +245,7 @@ export type OpenNleStudioProductSessionOptions = {
   readonly ownsDelivery?: boolean;
   readonly segmentStore?: PictureRenderSegmentStore;
   readonly audioMixdownStore?: import("@hypit/picture-program/audio").AudioMixdownStore;
-  readonly prerender?: import("./segment-coordinator.js").SegmentPrerenderPreference;
+  readonly prerender?: import("./prerender-coordinator.js").ProjectPrerenderPreference;
   readonly picturePreviewCacheDir?: string;
   readonly onPicturePreviewWrite?: () => void;
   readonly initialPreviewTier?: NleStudioPreviewTier;
@@ -397,7 +397,7 @@ export class NleStudioProductSession {
     ownsDelivery: boolean;
     segmentStore: PictureRenderSegmentStore | undefined;
     audioMixdownStore: import("@hypit/picture-program/audio").AudioMixdownStore | undefined;
-    prerender: import("./segment-coordinator.js").SegmentPrerenderPreference | undefined;
+    prerender: import("./prerender-coordinator.js").ProjectPrerenderPreference | undefined;
     picturePreviewCacheDir: string | undefined;
     onPicturePreviewWrite: (() => void) | undefined;
     initialPreviewTier: NleStudioPreviewTier | undefined;
@@ -5364,7 +5364,7 @@ export type NleStudioProductProviderOptions = {
   readonly deliveryExecutor?: PictureVideoExecutor;
   readonly segmentStore?: PictureRenderSegmentStore;
   readonly audioMixdownStore?: import("@hypit/picture-program/audio").AudioMixdownStore;
-  readonly prerender?: import("./segment-coordinator.js").SegmentPrerenderPreference;
+  readonly prerender?: import("./prerender-coordinator.js").ProjectPrerenderPreference;
   readonly picturePreviewCacheDir?: (project: ProjectHost) => string | undefined;
   readonly onPicturePreviewWrite?: () => void;
   readonly initialPreviewTier?: () => NleStudioPreviewTier;
