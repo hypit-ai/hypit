@@ -442,10 +442,12 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
 
         await withAudioGraph(program, 0, totalSamples, this.#ffmpegPath, controller.signal, async (graph) => {
           controller.signal.throwIfAborted();
+          const filterArgs = await graph.filterArguments();
+          controller.signal.throwIfAborted();
           const child = spawn(this.#ffmpegPath, [
             "-hide_banner", "-loglevel", "error", "-nostdin",
             ...graph.inputArguments,
-            "-filter_complex", graph.filter,
+            ...filterArgs,
             "-map", `[${graph.output}]`,
             "-c:a", "pcm_f32le",
             "-ar", String(program.sampleRate),

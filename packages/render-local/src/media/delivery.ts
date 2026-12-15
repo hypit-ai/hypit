@@ -484,6 +484,59 @@ function audioGraph(program: AudioProgram, start: number, end: number, directory
 type PreparedChildAudio = { readonly path: string; readonly ready: () => Promise<void> };
 type PrepareChildAudio = (program: AudioProgram) => PreparedChildAudio;
 
+const filterComplexFileFlagCache = new Map<string, Promise<"-/filter_complex" | "-filter_complex_script">>();
+
+function resolveFilterComplexFileFlag(ffmpegPath: string): Promise<"-/filter_complex" | "-filter_complex_script"> {
+  let cached = filterComplexFileFlagCache.get(ffmpegPath);
+  if (cached === undefined) {
+    cached = runBoundedMediaProcess({
+      executable: ffmpegPath,
+      argv: ["-hide_banner", "-version"],
+      timeoutMs: 10_000,
+      maxStdoutBytes: 64 * 1024,
+    }).then((bytes) => {
+      const firstLine = Buffer.from(bytes).toString("utf8").split(/\r?\n/u, 1)[0] ?? "";
+      const match = /ffmpeg version n?(\d+)\./iu.exec(firstLine);
+      const major = match === null ? 7 : Number(match[1]);
+      // FFmpeg 7.0+ supports `-/filter_complex <file>`; FFmpeg 8.0+ removed `-filter_complex_script`.
+      return major >= 7 ? "-/filter_complex" : "-filter_complex_script";
+    }, () => "-/filter_complex");
+    filterComplexFileFlagCache.set(ffmpegPath, cached);
+  }
+  return cached;
+}
+
+export type PreparedAudioGraph = ReturnType<typeof audioGraph> & {
+  /**
+   * Build the FFmpeg filtergraph arguments backed by a scratch file owned by this graph scope,
+   * avoiding OS command-line length limits (e.g. Windows 32 KiB `CreateProcessW`) on large mixes.
+   */
+  filterArguments(filter?: string): Promise<readonly [string, string]>;
+};
+
+function attachFilterArguments(
+  graph: ReturnType<typeof audioGraph>,
+  ensureDirectory: () => Promise<string>,
+  ffmpegPath: string,
+  signal: AbortSignal | undefined,
+): PreparedAudioGraph {
+  let scriptSerial = 0;
+  return {
+    ...graph,
+    async filterArguments(filter = graph.filter): Promise<readonly [string, string]> {
+      signal?.throwIfAborted();
+      const [dir, flag] = await Promise.all([
+        ensureDirectory(),
+        resolveFilterComplexFileFlag(ffmpegPath),
+      ]);
+      signal?.throwIfAborted();
+      const scriptPath = join(dir, `filtergraph-${++scriptSerial}.txt`);
+      await writeFile(scriptPath, filter, "utf8");
+      return [flag, scriptPath] as const;
+    },
+  };
+}
+
 export const previewChildAudioBytes = 256 * 1024 * 1024;
 
 /** One closed Audio Programme snapshot owns this directory and its child mixes. */
@@ -508,10 +561,15 @@ export function childAudioPreparation(directory: string, ffmpeg: string, signal:
           const scratch = await mkdtemp(join(directory, "child-"));
           const dependencies = childAudioPreparation(scratch, ffmpeg, signal);
           try {
-            const graph = await prepareAudioGraph(program, 0, frames, scratch, ffmpeg, signal,
-              child => select(child, dependencies.select));
+            const graph = attachFilterArguments(
+              await prepareAudioGraph(program, 0, frames, scratch, ffmpeg, signal,
+                child => select(child, dependencies.select)),
+              async () => scratch,
+              ffmpeg,
+              signal,
+            );
             await run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y", ...graph.inputArguments,
-              "-filter_complex", graph.filter, "-map", `[${graph.output}]`, "-c:a", "pcm_f32le",
+              ...(await graph.filterArguments()), "-map", `[${graph.output}]`, "-c:a", "pcm_f32le",
               "-ar", String(program.sampleRate), "-ac", String(program.channels), "-f", "f32le", path], signal);
           } finally {
             await dependencies.drain();
@@ -563,7 +621,7 @@ function awaitAudioPreparation(task: Promise<void>, signal: AbortSignal | undefi
 }
 
 export async function withAudioGraph<T>(program: AudioProgram, first: number, last: number, ffmpeg: string, signal: AbortSignal | undefined,
-  execute: (graph: ReturnType<typeof audioGraph>) => Promise<T>,
+  execute: (graph: PreparedAudioGraph) => Promise<T>,
   preview?: ReturnType<typeof childAudioPreparation>): Promise<T> {
   const requiresScratch = Object.values(program.nodes).some(node => node.kind === "composition"
     || (node.kind === "automation"
@@ -571,15 +629,26 @@ export async function withAudioGraph<T>(program: AudioProgram, first: number, la
         || (node.pan !== undefined && typeof node.pan !== "number")))
     || node.kind === "media" && (hasCurve(node.mapping)
       || (node.media.interpretation.audio !== undefined && hasCurve(node.media.interpretation.audio.map))));
-  if (!requiresScratch) return await execute(audioGraph(program, first, last));
-  const directory = await mkdtemp(join(tmpdir(), "hypit-audio-"));
-  const invocation = childAudioPreparation(directory, ffmpeg, signal);
+  let directory: string | undefined;
+  const ensureDirectory = async (): Promise<string> => {
+    if (directory === undefined) directory = await mkdtemp(join(tmpdir(), "hypit-audio-"));
+    return directory;
+  };
+  let invocation: ReturnType<typeof childAudioPreparation> | undefined;
   try {
-    const select: PrepareChildAudio = child => preview?.select(child, invocation.select) ?? invocation.select(child);
-    return await execute(await prepareAudioGraph(program, first, last, directory, ffmpeg, signal, select));
+    let rawGraph: ReturnType<typeof audioGraph>;
+    if (!requiresScratch) {
+      rawGraph = audioGraph(program, first, last);
+    } else {
+      const dir = await ensureDirectory();
+      invocation = childAudioPreparation(dir, ffmpeg, signal);
+      const select: PrepareChildAudio = child => preview?.select(child, invocation!.select) ?? invocation!.select(child);
+      rawGraph = await prepareAudioGraph(program, first, last, dir, ffmpeg, signal, select);
+    }
+    return await execute(attachFilterArguments(rawGraph, ensureDirectory, ffmpeg, signal));
   } finally {
-    await invocation.drain();
-    await rm(directory, { recursive: true, force: true });
+    await invocation?.drain();
+    if (directory !== undefined) await rm(directory, { recursive: true, force: true });
   }
 }
 
@@ -669,8 +738,8 @@ export async function renderAudioProgramLocally(input: {
   const { first, last } = audioInterval(input.program, input.range);
   const ffmpeg = input.ffmpegPath ?? "ffmpeg";
   const spec = resolveLocalAudioFormatSpec(input.format, input.destination, input.bitrateKbps);
-  await withAudioGraph(input.program, first, last, ffmpeg, input.signal, graph => run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y",
-    ...graph.inputArguments, "-filter_complex", graph.filter, "-map", `[${graph.output}]`,
+  await withAudioGraph(input.program, first, last, ffmpeg, input.signal, async graph => run(ffmpeg, ["-hide_banner", "-loglevel", "error", "-y",
+    ...graph.inputArguments, ...(await graph.filterArguments()), "-map", `[${graph.output}]`,
     ...spec.outputArgs, "-ar", String(input.program.sampleRate), "-ac", String(input.program.channels), input.destination], input.signal));
   const information = await stat(input.destination);
   return { resource: { address: input.destination, mediaType: spec.mediaType, size: information.size },
@@ -756,10 +825,10 @@ export function buildPcm16Wav(pcmSlice: Uint8Array, sampleRate: number, channels
 async function renderAudioBuffer(program: AudioProgram, range: TemporalRange, ffmpegPath: string, signal: AbortSignal): Promise<Uint8Array> {
   const { first, last } = audioInterval(program, range);
   if (last - first > 10 * program.sampleRate) throw new Error("Audio buffer range exceeds ten seconds.");
-  return await withAudioGraph(program, first, last, ffmpegPath, signal, graph => runBoundedMediaProcess({
+  return await withAudioGraph(program, first, last, ffmpegPath, signal, async graph => runBoundedMediaProcess({
     executable: ffmpegPath,
     argv: ["-hide_banner", "-loglevel", "error", "-nostdin", ...graph.inputArguments,
-      "-filter_complex", graph.filter, "-map", `[${graph.output}]`,
+      ...(await graph.filterArguments()), "-map", `[${graph.output}]`,
       "-c:a", "pcm_s16le", "-ar", String(program.sampleRate), "-ac", String(program.channels), "-f", "wav", "pipe:1"],
     timeoutMs: 15_000, maxStdoutBytes: (last - first) * program.channels * 2 + 4096, signal,
   }));
@@ -780,8 +849,8 @@ export async function readAudioProgramWaveformPeaksLocally(input: {
   return await withAudioGraph(program, first, last, ffmpegPath, signal, graph => readWaveformPeaks({
     executable: ffmpegPath, signal,
     sampleRate: program.sampleRate, sampleCount: last - first, samplesPerPeak,
-    argumentsForFilter: envelope => ["-hide_banner", "-loglevel", "error", "-nostdin", ...graph.inputArguments,
-      "-filter_complex", `${graph.filter};[${graph.output}]${envelope}[peaks]`, "-map", "[peaks]", "-f", "null", "-"],
+    argumentsForFilter: async envelope => ["-hide_banner", "-loglevel", "error", "-nostdin", ...graph.inputArguments,
+      ...(await graph.filterArguments(`${graph.filter};[${graph.output}]${envelope}[peaks]`)), "-map", "[peaks]", "-f", "null", "-"],
   }));
 }
 
@@ -798,10 +867,10 @@ export async function renderAudioProgramWaveformLocally(input: {
   if (last - first > 120 * input.program.sampleRate) throw new Error("Programme waveform range exceeds 120 seconds.");
   const waveform = peakWaveformFilter(input.width, input.height);
   const { ffmpegPath } = resolveLocalMediaToolchain(input.tools);
-  const bytes = await withAudioGraph(input.program, first, last, ffmpegPath, input.signal, graph => runBoundedMediaProcess({
+  const bytes = await withAudioGraph(input.program, first, last, ffmpegPath, input.signal, async graph => runBoundedMediaProcess({
     executable: ffmpegPath,
     argv: ["-hide_banner", "-loglevel", "error", "-nostdin", ...graph.inputArguments,
-      "-filter_complex", `${graph.filter};[${graph.output}]${waveform}[peaks]`, "-map", "[peaks]",
+      ...(await graph.filterArguments(`${graph.filter};[${graph.output}]${waveform}[peaks]`)), "-map", "[peaks]",
       "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"],
     timeoutMs: 90_000, maxStdoutBytes: 8 * 1024 * 1024,
     ...(input.signal === undefined ? {} : { signal: input.signal }),
