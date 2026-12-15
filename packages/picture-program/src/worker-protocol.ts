@@ -269,6 +269,7 @@ export type RenderWorkerClientMessage =
       readonly type: "worker.closed";
       readonly workerId: string;
       readonly reason?: string;
+      readonly code?: string;
     }
   | {
       readonly type: "opfs.result";
