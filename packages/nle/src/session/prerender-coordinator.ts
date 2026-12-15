@@ -26,14 +26,14 @@ import {
   type NleStudioPreviewTier,
 } from "./programme-transport.js";
 
-const coordinatorByProject = new WeakMap<ProjectHost, ProjectSegmentCoordinator>();
+const coordinatorByProject = new WeakMap<ProjectHost, ProjectPrerenderCoordinator>();
 
-export type SegmentCoordinatorListener = (
+export type PrerenderSegmentListener = (
   composition: string,
   projection: NleStudioRenderSegmentsProjection,
 ) => void;
 
-export type SegmentPrerenderPreference = {
+export type ProjectPrerenderPreference = {
   readonly enabled: () => boolean;
   readonly previewQuality?: () => NleStudioPreviewPreference;
   readonly subscribe?: (listener: (enabled: boolean) => void) => () => void;
@@ -164,11 +164,12 @@ type ActiveCompositionState = {
 };
 
 /**
- * ProjectHost-scoped singleton coordinating cut-aligned Lowered-IR segment plans,
- * idle pre-rendering against ApplicationHost's LocalRenderRuntime, and out-of-band
+ * ProjectHost-scoped singleton coordinating cut-aligned video render segment plans,
+ * idle pre-rendering for both video segments and server-rendered audio mixdowns against
+ * ApplicationHost's LocalRenderRuntime, unified cache clearing, and out-of-band
  * segment status fan-out to all attached Product Sessions on the same project.
  */
-export class ProjectSegmentCoordinator {
+export class ProjectPrerenderCoordinator {
   readonly #host: ProjectHost;
   readonly #compilationCache: NleCompilationCache;
   readonly #store: PictureRenderSegmentStore | undefined;
@@ -178,7 +179,7 @@ export class ProjectSegmentCoordinator {
   readonly #unsubscribeTopology: (() => void) | undefined;
   readonly #unsubscribePrerender: (() => void) | undefined;
   readonly #unsubscribePreviewQuality: (() => void) | undefined;
-  readonly #listeners = new Set<SegmentCoordinatorListener>();
+  readonly #listeners = new Set<PrerenderSegmentListener>();
 
   readonly #states = new Map<string, ActiveCompositionState>();
   readonly #published = new Map<string, NleStudioRenderSegmentsProjection>();
@@ -204,7 +205,7 @@ export class ProjectSegmentCoordinator {
     compilationCache: NleCompilationCache,
     store: PictureRenderSegmentStore | undefined,
     scope?: string,
-    prerender?: SegmentPrerenderPreference,
+    prerender?: ProjectPrerenderPreference,
     audioStore?: AudioMixdownStore,
   ) {
     this.#host = host;
@@ -330,7 +331,7 @@ export class ProjectSegmentCoordinator {
     }
   }
 
-  subscribe(listener: SegmentCoordinatorListener): () => void {
+  subscribe(listener: PrerenderSegmentListener): () => void {
     this.#listeners.add(listener);
     return () => { this.#listeners.delete(listener); };
   }
@@ -964,14 +965,14 @@ export class ProjectSegmentCoordinator {
   }
 }
 
-export function sharedProjectSegmentCoordinator(
+export function sharedProjectPrerenderCoordinator(
   host: ProjectHost,
   compilationCache: NleCompilationCache,
   store: PictureRenderSegmentStore | undefined,
   scope?: string,
-  prerender?: SegmentPrerenderPreference,
+  prerender?: ProjectPrerenderPreference,
   audioStore?: AudioMixdownStore,
-): ProjectSegmentCoordinator {
+): ProjectPrerenderCoordinator {
   let coordinator = coordinatorByProject.get(host);
   if (
     coordinator === undefined
@@ -979,7 +980,7 @@ export function sharedProjectSegmentCoordinator(
     || (coordinator.audioStore === undefined && audioStore !== undefined)
   ) {
     coordinator?.close();
-    coordinator = new ProjectSegmentCoordinator(host, compilationCache, store, scope, prerender, audioStore);
+    coordinator = new ProjectPrerenderCoordinator(host, compilationCache, store, scope, prerender, audioStore);
     coordinatorByProject.set(host, coordinator);
   }
   return coordinator;

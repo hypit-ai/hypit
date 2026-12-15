@@ -19,7 +19,7 @@ root to exercise MP4 delivery, sparse capture and retiming.
 
 The NLE Product Session caches recent programme generations and prepared audio keyed by
 `NleServiceSnapshot.stateId` (alongside a `WeakMap<NleProject>` `SegmentPlan` cache in
-`ProjectSegmentCoordinator`). Switching compositions or stepping undo/redo reuses matching
+`ProjectPrerenderCoordinator`). Switching compositions or stepping undo/redo reuses matching
 generations and segment plans without recompiling when project state, composition, edit rate,
 media, and file inputs match. Studio installs updates into one Dedicated Web Worker (`OffscreenCanvas`), drives 0-HTTP
 WebGPU `programme-override` patches for 2D/2.5D spatial and opacity edits plus zero-recompile
