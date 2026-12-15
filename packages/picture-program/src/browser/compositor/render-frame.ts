@@ -66,6 +66,7 @@ import {
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
+  isDetachedGpuVideoFrame,
   type CompositorHostDeps,
   type CompositorPolicy,
   type CompositorSurface,
@@ -1030,7 +1031,8 @@ export function createFrameRenderer(
             const activeInterp = videoEntry.activeInterpretation ?? videoEntry.interpretation;
             const packed = videoEntry.activePackedAlpha ?? videoEntry.packedAlpha;
             if (
-              !videoEntry.frameSources && !videoEntry.currentSecondarySource
+              !isDetachedGpuVideoFrame(src)
+              && !videoEntry.frameSources && !videoEntry.currentSecondarySource
               && packed === undefined
               && media.videoNormalizationPlan(videoEntry, src) === null
               && activeInterp?.picture?.alphaMode !== "premultiplied"

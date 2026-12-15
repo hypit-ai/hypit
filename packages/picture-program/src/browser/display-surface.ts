@@ -1,3 +1,5 @@
+import type { DetachedGpuVideoFrame } from "./compositor/types.js";
+
 export type DisplaySurfaceState = "idle" | "ready" | "recovering" | "failed";
 export type DisplaySurfaceMode = "interactive" | "headless";
 
@@ -22,7 +24,8 @@ export type PictureCompositorHandle = {
   precompileShaders?(): void;
   pruneLive(liveNodeIds: Set<string>, liveSourceIds: Set<string>): void;
   staticSignatureAt(frame: number): string | null;
-  presentExternalSource(source: CanvasImageSource, outputDensity?: number): boolean;
+  presentExternalSource(source: CanvasImageSource | DetachedGpuVideoFrame, outputDensity?: number): boolean;
+  detachVideoFrame?(frame: VideoFrame): unknown;
   waitSubmittedWorkDone?(): Promise<void>;
   getOutputCanvas?(): OffscreenCanvas;
   isCpuReadbackOutput?(): boolean;
@@ -79,7 +82,7 @@ export type DisplaySurface = {
   readonly getCurrentCompositor: () => PictureCompositorHandle | undefined;
   readonly ensureCompositor: () => PictureCompositorHandle;
   readonly ensureReady: (signal?: AbortSignal, timeoutMs?: number) => Promise<PictureCompositorHandle>;
-  readonly presentExternalFrame: (source: CanvasImageSource, requestedDensity: number) => boolean;
+  readonly presentExternalFrame: (source: CanvasImageSource | DetachedGpuVideoFrame, requestedDensity: number) => boolean;
   readonly markLost: (reason: string) => void;
   readonly recover: () => Promise<boolean>;
   readonly subscribe: (fn: (event: DisplaySurfaceEvent) => void) => () => void;
@@ -360,7 +363,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     }
   }
 
-  function presentExternalFrame(source: CanvasImageSource, requestedDensity: number): boolean {
+  function presentExternalFrame(source: CanvasImageSource | DetachedGpuVideoFrame, requestedDensity: number): boolean {
     if (deviceState === "recovering" || deviceState === "failed") {
       return false;
     }
