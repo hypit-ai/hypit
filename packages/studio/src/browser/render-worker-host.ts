@@ -5,6 +5,7 @@ import {
   readOpfsFileBytes,
   RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
   type PictureWorkerRpcMessage,
+  type PictureOutputColorimetry,
   type RemoteRenderClientProfileWire,
   type RemoteWorkerGpuInfoWire,
   type RenderWorkerBytesWire,
@@ -200,6 +201,13 @@ export type StudioRenderWorkerHost = {
     },
   ): void;
   releaseForegroundLease(leaseId: string): void;
+  reportSegmentCaptureDone(receipt: {
+    readonly ticketId: string;
+    readonly bytesWritten: number;
+    readonly codec: string;
+    readonly hardwareEncoder: boolean;
+    readonly colorimetry?: PictureOutputColorimetry;
+  }): void;
   dispose(): void;
 };
 
@@ -230,6 +238,17 @@ export function releaseStudioRenderForegroundLease(leaseId: string): void {
   activeStudioRenderWorkerHost?.releaseForegroundLease(leaseId);
 }
 
+/** Report a completed foreground OPFS segment capture ticket to Host `LocalRenderSegmentStore`. */
+export function reportStudioSegmentCaptureDone(receipt: {
+  readonly ticketId: string;
+  readonly bytesWritten: number;
+  readonly codec: string;
+  readonly hardwareEncoder: boolean;
+  readonly colorimetry?: PictureOutputColorimetry;
+}): void {
+  activeStudioRenderWorkerHost?.reportSegmentCaptureDone(receipt);
+}
+
 /**
  * Studio-side Dedicated Web Worker pool connecting over same-origin `/api/render-worker`.
  *
@@ -244,6 +263,7 @@ export function startStudioRenderWorkerHost(options: {
     clientId: options.clientId ?? `studio_${getTabSurfaceId()}`,
     reportForegroundBusy() {},
     releaseForegroundLease() {},
+    reportSegmentCaptureDone() {},
     dispose() {},
   };
   if (typeof window === "undefined" || typeof Worker === "undefined" || typeof WebSocket === "undefined") {
@@ -393,7 +413,7 @@ export function startStudioRenderWorkerHost(options: {
 
       worker.addEventListener("message", (event: MessageEvent<PictureWorkerRpcMessage>) => {
         const data = event.data;
-        if (!data || typeof data !== "object" || data.kind === "device-state") return;
+        if (!data || typeof data !== "object" || data.kind === "device-state" || data.kind === "segment-capture-done") return;
         const pending = entry.pending.get(data.id);
         if (pending === undefined) return;
         entry.pending.delete(data.id);
@@ -689,6 +709,16 @@ export function startStudioRenderWorkerHost(options: {
         type: "foreground",
         leaseId,
         release: true,
+      });
+    },
+    reportSegmentCaptureDone(receipt): void {
+      sendMessage({
+        type: "segment.capture-done",
+        ticketId: receipt.ticketId,
+        bytesWritten: receipt.bytesWritten,
+        codec: receipt.codec,
+        hardwareEncoder: receipt.hardwareEncoder,
+        ...(receipt.colorimetry === undefined ? {} : { colorimetry: receipt.colorimetry }),
       });
     },
     dispose(): void {

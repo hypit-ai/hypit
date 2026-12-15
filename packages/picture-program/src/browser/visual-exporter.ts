@@ -1,5 +1,4 @@
 import { computeContactSheetGeometry, ContactSheetPageBuffer } from "../contact-sheet.js";
-import { Mp4Muxer } from "../mp4-muxer.js";
 import type { PictureOutputColorimetry } from "../types.js";
 import type {
   PictureWorkerExportRequest,
@@ -9,6 +8,13 @@ import type {
   PictureWorkerTimings,
 } from "../worker-protocol.js";
 import { writeOpfsFile } from "./opfs-cache.js";
+import {
+  createVideoFrameFromCanvas as createSharedVideoFrameFromCanvas,
+  extractObservedColorimetry,
+  muxAnnexBFramesToMp4,
+  selectH264EncoderCandidates,
+  type H264EncoderCandidate,
+} from "./segment-recorder.js";
 
 export type BrowserVisualExportRequest = PictureWorkerExportRequest;
 export type BrowserVisualExportTimings = PictureWorkerTimings;
@@ -96,12 +102,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
   type EncodedH264Request = Extract<BrowserVisualExportRequest, { readonly sink: "encoded-h264" }>;
   type RawRgbaRequest = Extract<BrowserVisualExportRequest, { readonly sink: "raw-rgba" }>;
 
-  type EncoderCandidate = {
-    readonly config: VideoEncoderConfig;
-    readonly hardware: boolean;
-    readonly strategyKey: string;
-    readonly label: string;
-  };
+  type EncoderCandidate = H264EncoderCandidate;
 
   function buildTimings(
     totalFrames: number,
@@ -171,103 +172,15 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     input: EncodedH264Request,
     signal?: AbortSignal,
   ): Promise<EncoderCandidate[]> {
-    signal?.throwIfAborted();
-    if (typeof VideoEncoder !== "function" || typeof VideoFrame !== "function") return [];
     const { width: encWidth, height: encHeight } = encodeDims(input);
-    // H.264 4:2:0 requires even dimensions.
-    if (encWidth < 2 || encHeight < 2 || (encWidth & 1) !== 0 || (encHeight & 1) !== 0) {
-      return [];
-    }
-    const pixels = encWidth * encHeight;
-    // Main profile first for broader Windows MediaFoundation / Intel QSV / AMD AMF reliability,
-    // followed by High and Constrained Baseline profiles. H.264 Level 4.0 Main caps MaxBR at 20 Mbps,
-    // so bitrates above 20 Mbps step up to Level 4.2 (50 Mbps Main / 62.5 Mbps High).
-    const codecCandidates = pixels <= 1920 * 1080
-      ? (input.fps <= 30.5 && input.bitrate <= 20_000_000
-        ? ["avc1.4d4028", "avc1.640028", "avc1.42e028", "avc1.64002a", "avc1.640032"]
-        : ["avc1.4d402a", "avc1.64002a", "avc1.42e02a", "avc1.640032", "avc1.640034"])
-      : ["avc1.4d4033", "avc1.640033", "avc1.640034", "avc1.42e033"];
-
-    const accelOrder: readonly { readonly accel: HardwareAcceleration; readonly hardware: boolean; readonly tag: string }[] = [
-      { accel: "prefer-hardware", hardware: true, tag: "hw" },
-      { accel: "prefer-software", hardware: false, tag: "sw" },
-      { accel: "no-preference", hardware: false, tag: "auto" },
-    ];
-    const supported: EncoderCandidate[] = [];
-    for (const tier of accelOrder) {
-      let tierQualityCount = 0;
-      let tierRealtimeFallback: EncoderCandidate | undefined;
-      const vbrStrategyKey = `${tier.tag}:vbr`;
-      const realtimeStrategyKey = `${tier.tag}:realtime`;
-      const allowVbr = !rejectedStrategies.has(vbrStrategyKey);
-      for (const codec of codecCandidates) {
-        signal?.throwIfAborted();
-        let qualityAccepted = false;
-        if (allowVbr) {
-          // Prefer offline VBR quality mode over WebRTC-style realtime rate control, which uses a
-          // tight sliding VBV window that can starve frames (QP=51) after high-entropy/grain bursts.
-          const qualityConfig: VideoEncoderConfig = {
-            codec,
-            width: encWidth,
-            height: encHeight,
-            bitrate: input.bitrate,
-            bitrateMode: "variable",
-            framerate: input.fps,
-            latencyMode: "quality",
-            hardwareAcceleration: tier.accel,
-            avc: { format: "annexb" },
-          };
-          try {
-            const check = await VideoEncoder.isConfigSupported(qualityConfig);
-            if (check.supported) {
-              supported.push({
-                config: qualityConfig,
-                hardware: tier.hardware,
-                strategyKey: vbrStrategyKey,
-                label: `${tier.tag}:${codec}:quality`,
-              });
-              tierQualityCount += 1;
-              qualityAccepted = true;
-            }
-          } catch {
-            // Try realtime fallback / next codec candidate.
-          }
-        }
-        // Keep one realtime fallback per tier so drivers that reject quality mode or emit reordered
-        // B-frames under quality mode can fall back cleanly within the same acceleration tier.
-        if (tierRealtimeFallback === undefined) {
-          const realtimeConfig: VideoEncoderConfig = {
-            codec,
-            width: encWidth,
-            height: encHeight,
-            bitrate: input.bitrate,
-            framerate: input.fps,
-            latencyMode: "realtime",
-            hardwareAcceleration: tier.accel,
-            avc: { format: "annexb" },
-          };
-          try {
-            const check = await VideoEncoder.isConfigSupported(realtimeConfig);
-            if (check.supported) {
-              tierRealtimeFallback = {
-                config: realtimeConfig,
-                hardware: tier.hardware,
-                strategyKey: realtimeStrategyKey,
-                label: `${tier.tag}:${codec}:realtime`,
-              };
-            }
-          } catch {
-            // Try next codec candidate.
-          }
-        }
-        if (!tier.hardware && (tierQualityCount >= 1 || (!qualityAccepted && tierRealtimeFallback !== undefined))) break;
-        if (tier.hardware && (allowVbr ? tierQualityCount >= 2 : tierRealtimeFallback !== undefined)) break;
-      }
-      if (tierRealtimeFallback !== undefined) {
-        supported.push(tierRealtimeFallback);
-      }
-    }
-    return supported;
+    return selectH264EncoderCandidates({
+      width: encWidth,
+      height: encHeight,
+      fps: input.fps,
+      bitrate: input.bitrate,
+      rejectedStrategies,
+      ...(signal === undefined ? {} : { signal }),
+    });
   }
 
   async function runEncodedH264Attempt(
@@ -358,23 +271,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       output(chunk, metadata) {
         if (failure !== null) return;
         if (observedColorimetry === undefined) {
-          const cs = metadata?.decoderConfig?.colorSpace;
-          if (cs !== undefined && cs !== null) {
-            const rawMatrix = cs.matrix;
-            if (rawMatrix !== "rgb") {
-              const matrix: "bt709" | "bt601" =
-                rawMatrix === "smpte170m" || rawMatrix === "bt470bg" ? "bt601" : "bt709";
-              const range: "limited" | "full" =
-                selected.hardware && cs.fullRange === true ? "full" : "limited";
-              observedColorimetry = {
-                primaries: "bt709",
-                transfer: "bt709",
-                matrix,
-                range,
-                bitDepth: 8,
-              };
-            }
-          }
+          observedColorimetry = extractObservedColorimetry(metadata, selected.hardware);
         }
         // Guard against true B-frame reordering (non-monotonic timestamps), while tolerating
         // Windows MediaFoundation 100ns timestamp rounding (~few microseconds).
@@ -439,71 +336,19 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
 
     let lastStaticKey: string | null = null;
     let cachedStaticFrame: VideoFrame | null = null;
-    let i420Scratch: Uint8Array | null = null;
+    const i420ScratchHolder: { i420?: Uint8Array } = {};
     const createVideoFrameFromCanvas = (
       canvas: OffscreenCanvas,
       isReadback2d: boolean,
       timestamp: number,
       duration: number,
-    ): VideoFrame => {
-      // On bare-headless Linux SwiftShader, rendered.canvas is the CPU 2D readback OffscreenCanvas.
-      // Feeding a CPU 2D canvas directly to software OpenH264 encodes full-range (0..255) YUV,
-      // whereas remuxing emits standard limited-range BT.709 (tv). Packing the already-CPU RGBA
-      // pixels straight into limited-range BT.709 I420 yields exact broadcast colorimetry.
-      if (!selected.hardware && isReadback2d) {
-        const ctx2d = canvas.getContext("2d", { willReadFrequently: true });
-        if (ctx2d) {
-          const w = canvas.width;
-          const h = canvas.height;
-          const cw = (w + 1) >> 1;
-          const ch = (h + 1) >> 1;
-          const ySize = w * h;
-          const uSize = cw * ch;
-          const total = ySize + uSize * 2;
-          if (i420Scratch === null || i420Scratch.length !== total) {
-            i420Scratch = new Uint8Array(total);
-          }
-          const rgba = ctx2d.getImageData(0, 0, w, h).data;
-          for (let y = 0; y < h; y++) {
-            const row = y * w;
-            for (let x = 0; x < w; x++) {
-              const p = (row + x) * 4;
-              const r = rgba[p]!;
-              const g = rgba[p + 1]!;
-              const b = rgba[p + 2]!;
-              i420Scratch[row + x] = Math.round(16 + (0.182586 * r + 0.614231 * g + 0.062007 * b));
-            }
-          }
-          for (let y = 0; y < ch; y++) {
-            const y0 = y * 2;
-            const y1 = Math.min(h - 1, y0 + 1);
-            for (let x = 0; x < cw; x++) {
-              const x0 = x * 2;
-              const x1 = Math.min(w - 1, x0 + 1);
-              const p00 = (y0 * w + x0) * 4;
-              const p01 = (y0 * w + x1) * 4;
-              const p10 = (y1 * w + x0) * 4;
-              const p11 = (y1 * w + x1) * 4;
-              const r = (rgba[p00]! + rgba[p01]! + rgba[p10]! + rgba[p11]!) * 0.25;
-              const g = (rgba[p00 + 1]! + rgba[p01 + 1]! + rgba[p10 + 1]! + rgba[p11 + 1]!) * 0.25;
-              const b = (rgba[p00 + 2]! + rgba[p01 + 2]! + rgba[p10 + 2]! + rgba[p11 + 2]!) * 0.25;
-              const ci = y * cw + x;
-              i420Scratch[ySize + ci] = Math.round(128 + (-0.100644 * r - 0.338572 * g + 0.439216 * b));
-              i420Scratch[ySize + uSize + ci] = Math.round(128 + (0.439216 * r - 0.398942 * g - 0.040274 * b));
-            }
-          }
-          return new VideoFrame(i420Scratch, {
-            format: "I420",
-            codedWidth: w,
-            codedHeight: h,
-            timestamp,
-            duration,
-            colorSpace: { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false },
-          });
-        }
-      }
-      return new VideoFrame(canvas, { timestamp, duration, alpha: "discard" });
-    };
+    ): VideoFrame => createSharedVideoFrameFromCanvas(
+      canvas,
+      timestamp,
+      duration,
+      !selected.hardware && isReadback2d,
+      i420ScratchHolder,
+    );
     let totalDecodeMs = 0;
     let totalRenderMs = 0;
     let totalEncodeMs = 0;
@@ -642,19 +487,13 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       let inlineMp4: ArrayBuffer | undefined;
       if (localMp4Mode) {
         const frameRate = input.frameRate ?? { numerator: Math.round(input.fps * 1000), denominator: 1000 };
-        const muxer = new Mp4Muxer({
-          video: {
-            width: encWidth,
-            height: encHeight,
-            frameRate,
-            ...(observedColorimetry === undefined ? {} : { colorimetry: observedColorimetry }),
-          },
-          layout: "faststart",
+        const mp4Bytes = await muxAnnexBFramesToMp4({
+          width: encWidth,
+          height: encHeight,
+          frameRate,
+          ...(observedColorimetry === undefined ? {} : { colorimetry: observedColorimetry }),
+          frames: collectedLocalFrames,
         });
-        for (const frameItem of collectedLocalFrames) {
-          await muxer.addAnnexBVideoFrame({ data: frameItem.data, isKey: frameItem.isKey });
-        }
-        const mp4Bytes = (await muxer.finalize())!;
         bytesWritten = mp4Bytes.byteLength;
         if (input.opfsKey !== undefined) {
           await writeOpfsFile(input.opfsKey, mp4Bytes);

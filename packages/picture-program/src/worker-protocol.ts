@@ -2,6 +2,7 @@ import type { PictureProgramState, PictureProgramUpdate, PictureProgramVideoSour
 import type { PictureFrameRate, PictureFrameSpan, PictureOutputColorimetry } from "./types.js";
 import type { PictureNodeOverride } from "./gpu-compositor.js";
 import type { StillFrameMetadataLike } from "./contact-sheet.js";
+import type { PictureRenderSegmentCaptureTicket } from "./video/index.js";
 
 /**
  * Unified Stage 2 -> Stage 3 Dedicated Web Worker RPC contract shared identically by
@@ -15,6 +16,11 @@ export type PictureWorkerPresentOptions = {
   readonly policyMode?: string;
   readonly nodeOverrides?: readonly PictureNodeOverride[];
   readonly sourceRenditions?: Readonly<Record<string, PictureProgramVideoSourceOverride>>;
+  /** Backend-issued read-only ticket for opportunistic zero-drop live segment capture. */
+  readonly captureTicket?: PictureRenderSegmentCaptureTicket;
+  readonly captureMode?: "render-locked" | "realtime";
+  /** Authoritative global timeline frame corresponding to this present call. */
+  readonly captureGlobalFrame?: number;
 };
 
 export type PictureWorkerExportRequest =
@@ -149,7 +155,15 @@ export type PictureWorkerRpcRequest =
 export type PictureWorkerRpcMessage =
   | { readonly kind: "result"; readonly id: number; readonly value: unknown }
   | { readonly kind: "error"; readonly id: number; readonly message: string; readonly name?: string; readonly code?: string }
-  | { readonly kind: "device-state"; readonly detail: PictureWorkerDeviceStateEvent };
+  | { readonly kind: "device-state"; readonly detail: PictureWorkerDeviceStateEvent }
+  | {
+      readonly kind: "segment-capture-done";
+      readonly ticketId: string;
+      readonly bytesWritten: number;
+      readonly codec: string;
+      readonly hardwareEncoder: boolean;
+      readonly colorimetry?: PictureOutputColorimetry;
+    };
 
 // ---------------------------------------------------------------------------
 // Host <-> Remote Browser Render Worker Bridge Wire Protocol (`/api/render-worker`)
@@ -195,9 +209,25 @@ export type RenderWorkerClientMessage =
       readonly timestamp?: number;
     }
   | {
+      readonly type: "segment.capture-done";
+      readonly ticketId: string;
+      readonly bytesWritten: number;
+      readonly codec: string;
+      readonly hardwareEncoder: boolean;
+      readonly colorimetry?: PictureOutputColorimetry;
+    }
+  | {
       readonly type: "foreground";
       readonly leaseId: string;
       readonly release: true;
+    }
+  | {
+      readonly type: "segment.capture-done";
+      readonly ticketId: string;
+      readonly bytesWritten: number;
+      readonly codec: string;
+      readonly hardwareEncoder: boolean;
+      readonly colorimetry?: PictureOutputColorimetry;
     }
   | {
       readonly type: "foreground";

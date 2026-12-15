@@ -248,6 +248,9 @@ export class LocalRenderRuntime {
         onGpuObserved: recordObservedGpu,
       });
       this.segmentStore = this.#segmentStoreImpl;
+      this.remoteBridge.setSegmentCaptureHandler((clientId, receipt) => {
+        this.#segmentStoreImpl?.commitClientCaptureTicket(clientId, receipt);
+      });
     }
 
     this.#unsubTopology = this.#backend.onTopologyChanged?.(() => {

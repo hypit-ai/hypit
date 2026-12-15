@@ -121,6 +121,8 @@ export type NleStudioRenderSegmentEntry = {
   readonly location?:
     | { readonly kind: "host-disk" }
     | { readonly kind: "client-opfs"; readonly clientId: string; readonly opfsUrl: string };
+  /** Backend-issued read-only ticket enabling foreground zero-drop live capture into OPFS. */
+  readonly captureTicket?: import("@hypit/picture-program/video").PictureRenderSegmentCaptureTicket;
 };
 
 export type NleStudioRenderSegmentsProjection = {
@@ -183,6 +185,8 @@ export type NleStudioProgrammeSourceRendition = {
   readonly transport: VideoRenditionTransport;
   readonly interpretation: VideoPictureInterpretation;
   readonly packedAlpha?: VideoPackedAlpha;
+  /** True when the interactive preview rendition uses a lossy proxy instead of canonical delivery media. */
+  readonly proxy?: boolean;
 };
 
 export type NleStudioProgrammeStateResponse = {
