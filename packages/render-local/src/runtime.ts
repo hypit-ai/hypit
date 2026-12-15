@@ -1,7 +1,9 @@
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProjectMediaRemuxExecutor, ProjectMediaRemuxRequest } from "@hypit/media/asset/service";
+import type { AudioMixdownStore } from "@hypit/picture-program/audio";
 import type { PictureRenderSegmentStore, PictureVideoHardwareProfile } from "@hypit/picture-program/video";
+import { LocalAudioMixdownStore } from "./audio-mixdown-store.js";
 import { localChromiumPictureBackend } from "./chromium/index.js";
 import { LocalDiskCacheQuotaManager } from "./disk-cache-quota.js";
 import type { GpuRendererInfo, HostMediaProfile, RenderClientProfile } from "./hardware.js";
@@ -51,6 +53,9 @@ export type LocalRenderRuntimeOptions = LocalMediaToolchainOptions & {
   /** ApplicationHost-owned cache directory for content-addressed render segments (e.g. `<cacheRoot>/render-segments`). */
   readonly segmentCacheRoot?: string;
   readonly maxSegmentCacheBytes?: number;
+  /** ApplicationHost-owned cache directory for content-addressed f32le audio mixdowns (e.g. `<cacheRoot>/render-audio`). */
+  readonly audioCacheRoot?: string;
+  readonly maxAudioCacheBytes?: number;
   /** ApplicationHost-owned LRU cache directory for lossless container remuxes (e.g. `<cacheRoot>/render-remux`). */
   readonly remuxCacheRoot?: string;
   /** ApplicationHost-owned cache directory for derived media preview proxies (e.g. `<cacheRoot>/media-proxies`). */
@@ -81,6 +86,7 @@ export class LocalRenderRuntime {
   readonly picture: PictureExecutor;
   readonly video: LocalPictureVideoExecutorHandle;
   readonly segmentStore: PictureRenderSegmentStore | undefined;
+  readonly audioMixdownStore: AudioMixdownStore | undefined;
   readonly diskCacheQuota: LocalDiskCacheQuotaManager;
   readonly mediaProxyCacheRoot: string | undefined;
   readonly picturePreviewCacheRoot: string | undefined;
@@ -99,6 +105,7 @@ export class LocalRenderRuntime {
   readonly #ownsBackend: boolean;
   readonly #backend: PictureWorkerBackend;
   readonly #segmentStoreImpl: LocalRenderSegmentStore | undefined;
+  readonly #audioMixdownStoreImpl: LocalAudioMixdownStore | undefined;
   readonly #warmWorker: LocalWarmRenderWorker;
   readonly #unsubLoopbackPreempt: () => void;
   readonly #unsubLoopbackIdle: () => void;
@@ -110,6 +117,8 @@ export class LocalRenderRuntime {
     const baseCacheRoot = tools.cacheRoot?.trim() ? tools.cacheRoot.trim() : undefined;
     const segmentCacheRoot = tools.segmentCacheRoot?.trim()
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "render-segments"));
+    const audioCacheRoot = tools.audioCacheRoot?.trim()
+      || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "render-audio"));
     const remuxCacheRoot = tools.remuxCacheRoot?.trim()
       || (baseCacheRoot === undefined ? undefined : join(baseCacheRoot, "render-remux"));
     this.remuxCacheRoot = remuxCacheRoot;
@@ -124,6 +133,12 @@ export class LocalRenderRuntime {
         renderSegments: {
           directory: segmentCacheRoot,
           ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
+        },
+      }),
+      ...(audioCacheRoot === undefined ? {} : {
+        renderAudio: {
+          directory: audioCacheRoot,
+          ...(tools.maxAudioCacheBytes === undefined ? {} : { maxBytes: tools.maxAudioCacheBytes }),
         },
       }),
       ...(this.picturePreviewCacheRoot === undefined ? {} : {
@@ -192,7 +207,19 @@ export class LocalRenderRuntime {
       onProxyWrite: () => this.diskCacheQuota.notifyWrite("media-proxies"),
       onSourcePreviewWrite: () => this.diskCacheQuota.notifyWrite("source-previews"),
     });
-    this.audio = createLocalAudioExecutor({ media: this.media, cpuGate: this.cpuGate });
+    if (audioCacheRoot !== undefined) {
+      this.#audioMixdownStoreImpl = new LocalAudioMixdownStore({
+        directory: audioCacheRoot,
+        ffmpegPath: this.media.paths.ffmpegPath,
+        diskCacheQuota: this.diskCacheQuota,
+      });
+      this.audioMixdownStore = this.#audioMixdownStoreImpl;
+    }
+    this.audio = createLocalAudioExecutor({
+      media: this.media,
+      cpuGate: this.cpuGate,
+      ...(this.audioMixdownStore === undefined ? {} : { mixdownStore: this.audioMixdownStore }),
+    });
     this.muxer = createLocalContainerMuxer({ media: this.media });
 
     this.mediaProxyExecutor = {
@@ -343,6 +370,7 @@ export class LocalRenderRuntime {
   async clearProjectCache(projectId: string): Promise<void> {
     await Promise.all([
       this.segmentStore?.clearScope(projectId).catch(() => undefined),
+      this.audioMixdownStore?.clearScope(projectId).catch(() => undefined),
       this.mediaProxyCacheRoot === undefined
         ? Promise.resolve()
         : rm(join(this.mediaProxyCacheRoot, projectId), { recursive: true, force: true }).catch(() => undefined),
@@ -365,6 +393,7 @@ export class LocalRenderRuntime {
     if (this.#ownsCpuGate) this.cpuGate.close();
     await Promise.all([
       this.#segmentStoreImpl?.close(),
+      this.#audioMixdownStoreImpl?.close(),
       this.video.close(),
       this.picture.close(),
     ]);

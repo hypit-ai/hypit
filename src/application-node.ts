@@ -230,6 +230,9 @@ export function openNodeHypitApplication(
       ...(renderRuntime.segmentStore === undefined ? {} : {
         segmentStore: renderRuntime.segmentStore,
       }),
+      ...(renderRuntime.audioMixdownStore === undefined ? {} : {
+        audioMixdownStore: renderRuntime.audioMixdownStore,
+      }),
       prerender: {
         enabled: () => state.settings().prerender,
         previewQuality: () => state.settings().previewQuality,

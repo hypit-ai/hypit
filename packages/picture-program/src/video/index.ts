@@ -281,6 +281,8 @@ export type PictureAudioDeliveryPlan = {
   readonly format: PictureAudioFormat;
   readonly bitrateKbps?: number;
   readonly range?: TemporalRange;
+  /** Optional host cache scope for reusing persisted audio mixdown masters during delivery. */
+  readonly cache?: { readonly scope: string };
 };
 
 export type PictureAudioStemEntry = {
@@ -294,6 +296,8 @@ export type PictureAudioStemsDeliveryPlan = {
   readonly format: PictureAudioFormat;
   readonly bitrateKbps?: number;
   readonly range?: TemporalRange;
+  /** Optional host cache scope for reusing persisted audio mixdown masters during delivery. */
+  readonly cache?: { readonly scope: string };
 };
 
 export interface PictureFrameExecutor {

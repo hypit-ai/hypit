@@ -300,6 +300,35 @@ function fetchAudioChunk(
   return awaitWithAbort(pending, signal);
 }
 
+/**
+ * Speculative paused prewarm for a server-rendered audio chunk.
+ * Tags the request with `?prewarm=1` so the backend single-owner policy can serve
+ * existing disk/active cache immediately (`200`) or defer (`202`) when idle prerendering
+ * is disabled, without polluting the canonical chunk cache or blocking active playback.
+ */
+async function prewarmAudioChunk(
+  context: AudioContext,
+  chunkUrl: URL,
+  signal?: AbortSignal,
+): Promise<AudioBuffer | "silent" | undefined> {
+  const cached = readLru(audioChunkCache, chunkUrl.href);
+  if (cached !== undefined) return cached;
+  const active = inFlightAudioChunks.get(chunkUrl.href);
+  if (active !== undefined) return await awaitWithAbort(active, signal);
+  const prewarmUrl = new URL(chunkUrl.href);
+  prewarmUrl.searchParams.set("prewarm", "1");
+  const response = await fetch(prewarmUrl, signal === undefined ? undefined : { signal });
+  if (response.status === 202) return undefined;
+  if (response.status === 204) {
+    writeLru(audioChunkCache, audioChunkCacheLimit, chunkUrl.href, "silent");
+    return "silent";
+  }
+  if (!response.ok) return undefined;
+  const buffer = await context.decodeAudioData(await response.arrayBuffer());
+  writeLru(audioChunkCache, audioChunkCacheLimit, chunkUrl.href, buffer);
+  return buffer;
+}
+
 function decodeMediaAudio(
   context: AudioContext,
   url: string,
@@ -353,12 +382,12 @@ export async function prewarmProgrammeAudio(input: {
   const interval = programmeAudioFrames(fps);
   const chunkStart = Math.floor(frame / interval) * interval;
   const chunkUrl = new URL(`audio/${chunkStart}.wav`, documentUrl);
-  const first = await fetchAudioChunk(context, chunkUrl, signal).catch(() => undefined);
+  const first = await prewarmAudioChunk(context, chunkUrl, signal).catch(() => undefined);
   if (signal?.aborted || first === "silent" || first === undefined) return;
   const nextChunkStart = chunkStart + interval;
   if (nextChunkStart < end && nextChunkStart - frame <= Math.ceil(fps)) {
     const nextUrl = new URL(`audio/${nextChunkStart}.wav`, documentUrl);
-    await fetchAudioChunk(context, nextUrl, signal).catch(() => undefined);
+    await prewarmAudioChunk(context, nextUrl, signal).catch(() => undefined);
   }
 }
 

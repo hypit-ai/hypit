@@ -545,6 +545,7 @@ export async function prepareNleAudioDelivery(input: Omit<NleCompilationInput, "
   return {
     audio,
     format: input.profile.audio.format,
+    cache: { scope: projectRenderCacheScope(input.host) },
     ...(input.profile.audio.bitrateKbps === undefined ? {} : { bitrateKbps: input.profile.audio.bitrateKbps }),
     ...(input.range === undefined ? {} : { range: input.range }),
   };
@@ -593,6 +594,7 @@ export async function prepareNleAudioStemsDelivery(input: Omit<NleCompilationInp
   return {
     stems,
     format: input.profile.audio.format,
+    cache: { scope: projectRenderCacheScope(input.host) },
     ...(input.profile.audio.bitrateKbps === undefined ? {} : { bitrateKbps: input.profile.audio.bitrateKbps }),
     ...(input.range === undefined ? {} : { range: input.range }),
   };
