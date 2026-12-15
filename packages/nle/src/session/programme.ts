@@ -1469,7 +1469,13 @@ export class NleStudioProgramme {
     const audio = await shared.audio;
     signal.throwIfAborted();
     if (audio === undefined) return { kind: "silent" };
-    return buildWebAudioPlan(audio, (resource) => this.#leaseAudioResource(resource));
+    const plan = buildWebAudioPlan(audio, (resource) => this.#leaseAudioResource(resource));
+    // Eagerly kick off the single progressive master audio render as soon as the composition
+    // reports server-wav so clicking Play on any timeline position hits RAM immediately.
+    if (plan.kind === "server-wav" && this.mediaTools !== undefined) {
+      shared.buffer ??= openLocalAudioProgramBuffer(audio, this.mediaTools);
+    }
+    return plan;
   }
 
   async audioBuffer(generation: string, frame: number, requestSignal: AbortSignal): Promise<Uint8Array | undefined> {

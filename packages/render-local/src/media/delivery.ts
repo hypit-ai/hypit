@@ -693,20 +693,201 @@ export type LocalAudioProgramBuffer = {
   close(): Promise<void>;
 };
 
-/** Share child mixes between bounded reads of the same compiled programme. */
+/** Cap progressive in-memory master preview PCM buffer (~11 minutes at 48 kHz stereo s16le). */
+const MAX_STREAMED_MASTER_PCM_BYTES = 128 * 1024 * 1024;
+
+function buildPcm16Wav(pcmSlice: Uint8Array, sampleRate: number, channels: number): Uint8Array {
+  const dataBytes = pcmSlice.byteLength;
+  const out = new Uint8Array(44 + dataBytes);
+  const view = new DataView(out.buffer);
+  out.set([0x52, 0x49, 0x46, 0x46], 0); // "RIFF"
+  view.setUint32(4, 36 + dataBytes, true);
+  out.set([0x57, 0x41, 0x56, 0x45], 8); // "WAVE"
+  out.set([0x66, 0x6d, 0x74, 0x20], 12); // "fmt "
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * channels * 2, true);
+  view.setUint16(32, channels * 2, true);
+  view.setUint16(34, 16, true);
+  out.set([0x64, 0x61, 0x74, 0x61], 36); // "data"
+  view.setUint32(40, dataBytes, true);
+  out.set(pcmSlice, 44);
+  return out;
+}
+
+/**
+ * Share rendered master audio between bounded preview reads of the same compiled programme.
+ * For timelines fitting within `MAX_STREAMED_MASTER_PCM_BYTES`, runs ONE single progressive
+ * streaming FFmpeg pass (`0 -> duration`) into a shared PCM buffer so every subsequent chunk
+ * and seek resolves from RAM in <1ms instead of re-evaluating the full DSP graph per 4s chunk.
+ */
 export function openLocalAudioProgramBuffer(program: AudioProgram, tools: LocalMediaToolchainOptions): LocalAudioProgramBuffer {
   assertAudioProgram(program);
   const ffmpeg = resolveLocalMediaToolchain(tools).ffmpegPath;
   const lifetime = new AbortController();
   const readers = new Set<Promise<Uint8Array>>();
   const nested = Object.values(program.nodes).some(node => node.kind === "composition");
+  const bytesPerFrame = program.channels * 2;
+  const totalSamples = pcmSampleIndex(program.domain.duration, program.sampleRate);
+  const totalBytes = totalSamples * bytesPerFrame;
+  const useMasterStream = totalSamples > 0 && totalBytes <= MAX_STREAMED_MASTER_PCM_BYTES;
   let preview: Promise<{ directory: string; pool: ReturnType<typeof childAudioPreparation> }> | undefined;
   let closing: Promise<void> | undefined;
+
+  type StreamWaiter = {
+    readonly needBytes: number;
+    readonly resolve: () => void;
+    readonly reject: (error: unknown) => void;
+  };
+  let masterPcm: Uint8Array | undefined;
+  let masterWrittenBytes = 0;
+  let masterDone = false;
+  let masterError: unknown = null;
+  let masterTask: Promise<void> | undefined;
+  const streamWaiters = new Set<StreamWaiter>();
+
+  const flushWaiters = () => {
+    for (const waiter of [...streamWaiters]) {
+      if (masterError !== null) {
+        streamWaiters.delete(waiter);
+        waiter.reject(masterError);
+      } else if (masterDone || masterWrittenBytes >= waiter.needBytes) {
+        streamWaiters.delete(waiter);
+        waiter.resolve();
+      }
+    }
+  };
+
+  const ensureMasterStream = (): void => {
+    if (!useMasterStream || masterTask !== undefined || lifetime.signal.aborted) return;
+    masterPcm = new Uint8Array(totalBytes);
+    masterWrittenBytes = 0;
+    masterDone = false;
+    masterError = null;
+    const pcm = masterPcm;
+    const runTask = (async () => {
+      try {
+        if (nested) {
+          preview ??= mkdtemp(join(tmpdir(), "hypit-audio-preview-"))
+            .then(directory => ({ directory, pool: childAudioPreparation(directory, ffmpeg, lifetime.signal, previewChildAudioBytes) }))
+            .catch(error => { preview = undefined; throw error; });
+        }
+        const prepared = await preview;
+        lifetime.signal.throwIfAborted();
+        await withAudioGraph(program, 0, totalSamples, ffmpeg, lifetime.signal, async (graph) => {
+          lifetime.signal.throwIfAborted();
+          await new Promise<void>((resolve, reject) => {
+            const child = spawn(ffmpeg, [
+              "-hide_banner", "-loglevel", "error", "-nostdin",
+              ...graph.inputArguments,
+              "-filter_complex", graph.filter,
+              "-map", `[${graph.output}]`,
+              "-c:a", "pcm_s16le",
+              "-ar", String(program.sampleRate),
+              "-ac", String(program.channels),
+              "-f", "s16le",
+              "pipe:1",
+            ], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+            let diagnostic = "";
+            let settled = false;
+            const cleanup = () => { lifetime.signal.removeEventListener("abort", onAbort); };
+            const onAbort = () => {
+              try { child.kill("SIGTERM"); } catch { /* ignore */ }
+              if (!settled) {
+                settled = true;
+                cleanup();
+                reject(lifetime.signal.reason ?? new DOMException("Audio stream aborted.", "AbortError"));
+              }
+            };
+            lifetime.signal.addEventListener("abort", onAbort, { once: true });
+            if (lifetime.signal.aborted) { onAbort(); return; }
+            child.stdout.on("data", (chunk: Buffer) => {
+              if (settled || masterWrittenBytes >= pcm.byteLength) return;
+              const take = Math.min(chunk.byteLength, pcm.byteLength - masterWrittenBytes);
+              if (take > 0) {
+                pcm.set(chunk.subarray(0, take), masterWrittenBytes);
+                masterWrittenBytes += take;
+                flushWaiters();
+              }
+            });
+            child.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
+            child.once("error", (err) => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              reject(err);
+            });
+            child.once("close", (code) => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              if (lifetime.signal.aborted) {
+                reject(lifetime.signal.reason ?? new DOMException("Audio stream aborted.", "AbortError"));
+                return;
+              }
+              if (code !== 0) {
+                reject(new Error(`FFmpeg audio preview failed (${code ?? "signal"}): ${diagnostic.trim()}`));
+                return;
+              }
+              resolve();
+            });
+          });
+        }, prepared?.pool);
+        masterDone = true;
+        flushWaiters();
+      } catch (error) {
+        masterError = error;
+        masterDone = true;
+        flushWaiters();
+        if (!lifetime.signal.aborted) {
+          // Allow future read retries if a transient error occurred while lifetime is still open.
+          masterTask = undefined;
+        }
+      }
+    })();
+    masterTask = runTask;
+  };
+
+  if (useMasterStream) {
+    ensureMasterStream();
+  }
+
   return {
     read(range, request) {
       const signal = AbortSignal.any([lifetime.signal, request]);
       const task = (async () => {
         signal.throwIfAborted();
+        if (useMasterStream) {
+          const { first, last } = audioInterval(program, range);
+          if (last - first > 10 * program.sampleRate) throw new Error("Audio buffer range exceeds ten seconds.");
+          const startByte = first * bytesPerFrame;
+          const endByte = last * bytesPerFrame;
+          ensureMasterStream();
+          if (masterError !== null && !masterDone) throw masterError;
+          if (!masterDone && masterWrittenBytes < endByte) {
+            await new Promise<void>((resolve, reject) => {
+              if (masterError !== null) { reject(masterError); return; }
+              if (masterDone || masterWrittenBytes >= endByte) { resolve(); return; }
+              const waiter: StreamWaiter = {
+                needBytes: endByte,
+                resolve: () => { signal.removeEventListener("abort", onAbort); resolve(); },
+                reject: (err) => { signal.removeEventListener("abort", onAbort); reject(err); },
+              };
+              const onAbort = () => {
+                streamWaiters.delete(waiter);
+                reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+              };
+              signal.addEventListener("abort", onAbort, { once: true });
+              if (signal.aborted) { onAbort(); return; }
+              streamWaiters.add(waiter);
+            });
+          }
+          signal.throwIfAborted();
+          if (masterError !== null) throw masterError;
+          return buildPcm16Wav(masterPcm!.subarray(startByte, endByte), program.sampleRate, program.channels);
+        }
         if (nested) preview ??= mkdtemp(join(tmpdir(), "hypit-audio-preview-"))
           .then(directory => ({ directory, pool: childAudioPreparation(directory, ffmpeg, lifetime.signal, previewChildAudioBytes) }))
           .catch(error => { preview = undefined; throw error; });
@@ -721,7 +902,9 @@ export function openLocalAudioProgramBuffer(program: AudioProgram, tools: LocalM
     close() {
       return closing ??= (async () => {
         lifetime.abort();
-        await Promise.allSettled(readers);
+        flushWaiters();
+        await Promise.allSettled([...readers, ...(masterTask === undefined ? [] : [masterTask])]);
+        masterPcm = undefined;
         const prepared = await preview?.catch(() => undefined);
         if (prepared === undefined) return;
         await prepared.pool.drain();
