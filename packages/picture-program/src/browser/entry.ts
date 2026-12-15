@@ -1198,11 +1198,48 @@ function createPictureRuntime(input: {
         if (fontsDirty) await ensureFontsReady(signal);
         signal.throwIfAborted();
         checkVisual();
+        // Prepare the live-capture VideoEncoder BEFORE rendering the segment's first frame so
+        // renderFrame -> appendCanvasFrame runs synchronously within the same turn without yielding
+        // across an async boundary after the WebGPU swapchain texture is presented.
+        if (
+          !usedLossyProxy
+          && willAttemptCapture
+          && ticket !== undefined
+          && captureMode !== undefined
+          && globalFrame === ticket.startFrame
+          && activeLiveCapture === null
+        ) {
+          const recorder = await ClosedGopSegmentRecorder.create({
+            width: ticket.width,
+            height: ticket.height,
+            fps: ticket.fps,
+            frameRate: ticket.frameRate,
+            bitrate: ticket.bitrate,
+            gopFrames: ticket.gopFrames,
+            frameCount: ticket.frameCount,
+            opfsKey: ticket.opfsKey,
+            requireHardwareEncoder: captureMode === "realtime",
+            maxQueueDepth: captureMode === "realtime" ? 4 : 6,
+          });
+          if (recorder !== null && !signal.aborted) {
+            activeLiveCapture = {
+              ticket,
+              mode: captureMode,
+              recorder,
+              expectedGlobalFrame: ticket.startFrame,
+            };
+          } else {
+            recorder?.abort();
+          }
+          signal.throwIfAborted();
+        }
         const rendered = await comp.renderFrame(frame, signal, density, framePolicy, true);
         if (nodeOverrides?.length && !signal.aborted && comp === gpuDevice.getCurrentCompositor()) {
           interactiveFrame = { frame, comp, values: prepared };
         }
-        if (rendered.presented !== false && globalFrame !== undefined) {
+        if (rendered.presented === false) {
+          abortLiveCapture();
+        } else if (globalFrame !== undefined) {
           if (ticket?.spanKey !== undefined) {
             if (activeSequentialSpanKey === ticket.spanKey && lastSequentialGlobalFrame === globalFrame - 1) {
               lastSequentialGlobalFrame = globalFrame;
@@ -1227,61 +1264,35 @@ function createPictureRuntime(input: {
               && outputCanvas.height === ticket.height;
             if (!dimsMatch) {
               abortLiveCapture();
-            } else {
-              if (activeLiveCapture === null && globalFrame === ticket.startFrame) {
-                const recorder = await ClosedGopSegmentRecorder.create({
-                  width: ticket.width,
-                  height: ticket.height,
-                  fps: ticket.fps,
-                  frameRate: ticket.frameRate,
-                  bitrate: ticket.bitrate,
-                  gopFrames: ticket.gopFrames,
-                  frameCount: ticket.frameCount,
-                  opfsKey: ticket.opfsKey,
-                  requireHardwareEncoder: captureMode === "realtime",
-                  maxQueueDepth: captureMode === "realtime" ? 4 : 6,
-                });
-                if (recorder !== null && !signal.aborted) {
-                  activeLiveCapture = {
-                    ticket,
-                    mode: captureMode,
-                    recorder,
-                    expectedGlobalFrame: ticket.startFrame,
-                  };
-                } else {
-                  recorder?.abort();
-                }
-              }
-              if (
-                activeLiveCapture !== null
-                && activeLiveCapture.ticket.ticketId === ticket.ticketId
-                && globalFrame === activeLiveCapture.expectedGlobalFrame
-              ) {
-                const localCaptureFrame = globalFrame - ticket.startFrame;
-                const appended = activeLiveCapture.recorder.appendCanvasFrame(
-                  localCaptureFrame,
-                  outputCanvas,
-                  comp.isCpuReadbackOutput?.() === true,
-                );
-                if (!appended) {
-                  abortLiveCapture();
-                } else {
-                  activeLiveCapture.expectedGlobalFrame += 1;
-                  if (activeLiveCapture.expectedGlobalFrame === ticket.endFrameExclusive) {
-                    const completed = activeLiveCapture;
-                    activeLiveCapture = null;
-                    void completed.recorder.finish().then((summary) => {
-                      input.onSegmentCaptureDone?.({
-                        ticketId: completed.ticket.ticketId,
-                        bytesWritten: summary.bytesWritten,
-                        codec: summary.codec,
-                        hardwareEncoder: summary.hardwareEncoder,
-                        ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
-                      });
-                    }).catch(() => {
-                      // Discard failed opportunistic live capture without disrupting playback.
+            } else if (
+              activeLiveCapture !== null
+              && activeLiveCapture.ticket.ticketId === ticket.ticketId
+              && globalFrame === activeLiveCapture.expectedGlobalFrame
+            ) {
+              const localCaptureFrame = globalFrame - ticket.startFrame;
+              const appended = activeLiveCapture.recorder.appendCanvasFrame(
+                localCaptureFrame,
+                outputCanvas,
+                comp.isCpuReadbackOutput?.() === true,
+              );
+              if (!appended) {
+                abortLiveCapture();
+              } else {
+                activeLiveCapture.expectedGlobalFrame += 1;
+                if (activeLiveCapture.expectedGlobalFrame === ticket.endFrameExclusive) {
+                  const completed = activeLiveCapture;
+                  activeLiveCapture = null;
+                  void completed.recorder.finish().then((summary) => {
+                    input.onSegmentCaptureDone?.({
+                      ticketId: completed.ticket.ticketId,
+                      bytesWritten: summary.bytesWritten,
+                      codec: summary.codec,
+                      hardwareEncoder: summary.hardwareEncoder,
+                      ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
                     });
-                  }
+                  }).catch(() => {
+                    // Discard failed opportunistic live capture without disrupting playback.
+                  });
                 }
               }
             }
