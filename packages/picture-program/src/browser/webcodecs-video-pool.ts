@@ -165,6 +165,8 @@ export type WebCodecsVideoPool = {
   resetStats(): void;
   /** Close all active VideoDecoders and ring frames (e.g. on GPU device loss / GPU process restart) while preserving parsed tracks. */
   resetDecoders(): void;
+  /** Dynamically update the active VideoDecoder cap and evict idle decoders above the new limit. */
+  setMaxActiveDecoders(maxActiveDecoders: number): void;
   releaseStream(streamKey: string): void;
   releaseUrl(url: string): void;
   clear(): void;
@@ -176,7 +178,7 @@ export type WebCodecsVideoPool = {
  * Shared identically by Export (Headless Chromium), Segment Cache, and Interactive Preview (Studio).
  */
 export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodecsVideoPool {
-  const MAX_ACTIVE_DECODERS = Math.max(1, Math.min(12, Math.floor(deps.maxActiveDecoders ?? 6)));
+  let maxActiveDecoders = Math.max(1, Math.min(12, Math.floor(deps.maxActiveDecoders ?? 6)));
   const MAX_RANGE_CACHE_BYTES = 8 * 1024 * 1024;
   /** Pool-wide VRAM byte budget for detached GPU texture frames (matches compositor surface pool). */
   const MAX_DETACHED_RING_BYTES = 256 * 1024 * 1024;
@@ -1344,10 +1346,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
   }
 
-  function evictIdleDecoders(keep: SourceHandle): void {
-    if (activeDecoders.size <= MAX_ACTIVE_DECODERS) return;
+  function evictIdleDecoders(keep?: SourceHandle): void {
+    if (activeDecoders.size <= maxActiveDecoders) return;
     for (const handle of activeDecoders) {
-      if (activeDecoders.size <= MAX_ACTIVE_DECODERS) break;
+      if (activeDecoders.size <= maxActiveDecoders) break;
       if (handle === keep || handle.waiters.size > 0 || handle.inFlightOps > 0) continue;
       closeDecoderOnly(handle, false, true);
     }
@@ -2371,6 +2373,12 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       for (const handle of sources.values()) {
         closeDecoderOnly(handle, true, true);
       }
+    },
+    setMaxActiveDecoders(next) {
+      const clamped = Math.max(1, Math.min(12, Math.floor(next)));
+      if (clamped === maxActiveDecoders) return;
+      maxActiveDecoders = clamped;
+      evictIdleDecoders();
     },
     releaseStream(streamKey) {
       if (!streamKey) return;

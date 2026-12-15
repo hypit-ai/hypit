@@ -424,6 +424,18 @@ export function startStudioRenderWorkerHost(options: {
     });
   };
 
+  const syncWorkerDecoderBudgets = () => {
+    const count = workers.size;
+    if (count === 0) return;
+    const perWorker = Math.max(2, Math.floor(6 / count));
+    for (const entry of workers.values()) {
+      if (entry.disposed) continue;
+      try {
+        entry.worker.postMessage({ id: entry.nextRpcId++, kind: "setMaxActiveDecoders", maxActiveDecoders: perWorker });
+      } catch { /* ignore */ }
+    }
+  };
+
   const disposeWorker = (
     workerId: string,
     notifyHostReason?: string,
@@ -450,6 +462,7 @@ export function startStudioRenderWorkerHost(options: {
       immediate || notifyHostCode === "GPU_DEVICE_LOST",
     );
     syncKeepaliveLock();
+    syncWorkerDecoderBudgets();
     if (notifyHostReason !== undefined) {
       sendMessage({
         type: "worker.closed",
@@ -537,6 +550,7 @@ export function startStudioRenderWorkerHost(options: {
 
       const maxActiveDecoders = Math.max(2, Math.floor(6 / Math.max(1, workers.size)));
       await callManagedWorker(entry, "init", { state, baseUrl, mode: "headless", maxActiveDecoders });
+      syncWorkerDecoderBudgets();
       await callManagedWorker(entry, "prepare", { selection });
       const rawGpuInfo = await callManagedWorker<unknown>(entry, "ensureGpuReady", {}).catch(() => undefined);
       const gpuInfo: RemoteWorkerGpuInfoWire | undefined =
