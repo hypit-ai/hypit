@@ -7,6 +7,7 @@ const _tfScratchA = new OffscreenCanvas(1, 1);
 const _tfScratchACtx = _tfScratchA.getContext('2d');
 const _tfScratchB = new OffscreenCanvas(1, 1);
 const _tfScratchBCtx = _tfScratchB.getContext('2d');
+const _tfFontBoxCache = new Map();
 
 function tfParseColor(raw) {
   const s = String(raw || 'transparent').trim();
@@ -85,20 +86,49 @@ function tfApplyTypo(ctx, typo) {
   ctx.textBaseline = 'alphabetic';
 }
 
+function tfFontVisualBox(ctx, size) {
+  const key = ctx.font;
+  let cached = _tfFontBoxCache.get(key);
+  if (cached !== undefined) return cached;
+  const ref = ctx.measureText('Hlxgp');
+  const capAsc = (Number.isFinite(ref.actualBoundingBoxAscent) && ref.actualBoundingBoxAscent > 0)
+    ? ref.actualBoundingBoxAscent : size * 0.74;
+  const descBot = (Number.isFinite(ref.actualBoundingBoxDescent) && ref.actualBoundingBoxDescent >= 0)
+    ? ref.actualBoundingBoxDescent : size * 0.22;
+  const pad = Math.max(1.5, size * 0.08);
+  cached = { baseBoxAsc: capAsc + pad, baseBoxDesc: descBot + pad };
+  if (_tfFontBoxCache.size > 256) _tfFontBoxCache.clear();
+  _tfFontBoxCache.set(key, cached);
+  return cached;
+}
+
 function tfMeasureMetrics(ctx, text, typo, inlineAdvancePx) {
   const size = typo?.fontSizePx ?? 64;
   const lineMul = typo?.lineHeight ?? 1.2;
   const lineH = Math.max(1, size * lineMul);
   if (inlineAdvancePx !== undefined) {
-    return { text: '', width: inlineAdvancePx, ascent: size * 0.8, descent: size * 0.2, lineH, fontSize: size };
+    return {
+      text: '', width: inlineAdvancePx,
+      ascent: size * 0.8, descent: size * 0.2,
+      boxAscent: size * 0.82, boxDescent: size * 0.3,
+      lineH, fontSize: size,
+    };
   }
   tfApplyTypo(ctx, typo);
   const str = tfTransformText(text, typo);
+  const vis = tfFontVisualBox(ctx, size);
   const m = ctx.measureText(str.length > 0 ? str : 'Hg');
   const width = str.length > 0 ? m.width : 0;
   const ascent = (Number.isFinite(m.fontBoundingBoxAscent) && m.fontBoundingBoxAscent > 0) ? m.fontBoundingBoxAscent : size * 0.82;
   const descent = (Number.isFinite(m.fontBoundingBoxDescent) && m.fontBoundingBoxDescent > 0) ? m.fontBoundingBoxDescent : size * 0.22;
-  return { text: str, width, ascent, descent, lineH, fontSize: size };
+  const actualAsc = (str.length > 0 && Number.isFinite(m.actualBoundingBoxAscent) && m.actualBoundingBoxAscent > 0)
+    ? m.actualBoundingBoxAscent : 0;
+  const actualDesc = (str.length > 0 && Number.isFinite(m.actualBoundingBoxDescent) && m.actualBoundingBoxDescent > 0)
+    ? m.actualBoundingBoxDescent : 0;
+  const tightPad = Math.max(1.5, size * 0.06);
+  const boxAscent = Math.max(vis.baseBoxAsc, actualAsc > 0 ? actualAsc + tightPad : 0);
+  const boxDescent = Math.max(vis.baseBoxDesc, actualDesc > 0 ? actualDesc + tightPad : 0);
+  return { text: str, width, ascent, descent, boxAscent, boxDescent, lineH, fontSize: size };
 }
 
 function tfEnsureScratch(canvas, w, h) {
@@ -147,31 +177,63 @@ function tfDrawDecorationLine(ctx, x, y, w, thickness, style) {
   ctx.restore();
 }
 
+function tfDrawPathShadow(ctx, p2d, shCss, blur, ox, oy, spread, hollowStrokeWidth) {
+  const m = ctx.getTransform();
+  const effScale = Math.max(0.01, Math.hypot(m.a, m.b));
+  const sox = (ox || 0) * m.a + (oy || 0) * m.c;
+  const soy = (ox || 0) * m.b + (oy || 0) * m.d;
+  const BIG = 16384;
+  ctx.save();
+  if (hollowStrokeWidth > 0) {
+    // Hollow border-only box: cast shadow strictly from the stroked rim shifted off-canvas
+    ctx.translate(-BIG, 0);
+    ctx.shadowColor = shCss;
+    ctx.shadowBlur = (blur || 0) * effScale;
+    ctx.shadowOffsetX = sox + BIG * m.a;
+    ctx.shadowOffsetY = soy + BIG * m.b;
+    ctx.strokeStyle = shCss;
+    ctx.lineWidth = hollowStrokeWidth + (spread || 0) * 2;
+    ctx.lineJoin = 'round';
+    ctx.stroke(p2d);
+  } else {
+    // Filled or semi-transparent box: clip out interior via evenodd so exterior shadow never muddies inside
+    const clip = new Path2D();
+    clip.rect(-BIG, -BIG, BIG * 2, BIG * 2);
+    clip.addPath(p2d);
+    ctx.clip(clip, 'evenodd');
+    ctx.translate(-BIG, 0);
+    ctx.shadowColor = shCss;
+    ctx.shadowBlur = (blur || 0) * effScale;
+    ctx.shadowOffsetX = sox + BIG * m.a;
+    ctx.shadowOffsetY = soy + BIG * m.b;
+    ctx.fillStyle = shCss;
+    ctx.fill(p2d);
+    if (spread > 0) {
+      ctx.strokeStyle = shCss;
+      ctx.lineWidth = spread * 2;
+      ctx.lineJoin = 'round';
+      ctx.stroke(p2d);
+    }
+  }
+  ctx.restore();
+}
+
 function tfDrawBoxDecoration(ctx, dec, rect) {
   if (!dec) return;
   const pad = dec.paddingPx || { top: 0, right: 0, bottom: 0, left: 0 };
   const x = rect.x - pad.left, y = rect.y - pad.top;
   const w = rect.width + pad.left + pad.right, h = rect.height + pad.top + pad.bottom;
   const r = Math.min(dec.radiusPx ?? 0, w * 0.5, h * 0.5);
-  const m = ctx.getTransform();
-  const effScale = Math.max(0.01, Math.hypot(m.a, m.b));
   const path = new Path2D();
   path.roundRect(x, y, w, h, r);
-  if (dec.shadows && dec.shadows.length > 0) {
+  const hasFill = Boolean(dec.fill) && (dec.fill.kind !== 'solid' || tfParseColor(dec.fill.color).a > 1e-4);
+  const hasBorder = Boolean(dec.border && dec.border.widthPx > 0 && tfParseColor(dec.border.color).a > 1e-4);
+  const hollowW = !hasFill && hasBorder ? dec.border.widthPx : 0;
+  if (dec.shadows && dec.shadows.length > 0 && (hasFill || hasBorder)) {
     for (const sh of dec.shadows) {
       const col = tfParseColor(sh.color);
       if (col.a <= 1e-4) continue;
-      ctx.save();
-      const spread = sh.spreadPx || 0;
-      const sp = new Path2D();
-      sp.roundRect(x - spread, y - spread, w + spread * 2, h + spread * 2, Math.max(0, r + spread));
-      ctx.shadowColor = col.css;
-      ctx.shadowBlur = (sh.blurPx || 0) * effScale;
-      ctx.shadowOffsetX = (sh.offsetX || 0) * m.a + (sh.offsetY || 0) * m.c;
-      ctx.shadowOffsetY = (sh.offsetX || 0) * m.b + (sh.offsetY || 0) * m.d;
-      ctx.fillStyle = col.css;
-      ctx.fill(sp);
-      ctx.restore();
+      tfDrawPathShadow(ctx, path, col.css, sh.blurPx || 0, sh.offsetX || 0, sh.offsetY || 0, sh.spreadPx || 0, hollowW);
     }
   }
   if (dec.fill) {
@@ -200,24 +262,10 @@ function tfDrawCaptionBox(ctx, pathD, boxSpec) {
   const bg = tfParseColor(boxSpec.background);
   const bd = tfParseColor(boxSpec.borderColor);
   const sh = boxSpec.shadow;
-  const m = ctx.getTransform();
-  const effScale = Math.max(0.01, Math.hypot(m.a, m.b));
-  if (sh && sh.opacity > 1e-4) {
+  const hollowW = (bg.a <= 1e-4 && boxSpec.borderWidth > 0 && bd.a > 1e-4) ? boxSpec.borderWidth : 0;
+  if (sh && sh.opacity > 1e-4 && (bg.a > 1e-4 || hollowW > 0)) {
     const shCss = tfColorWithAlpha(sh.color, sh.opacity);
-    ctx.save();
-    ctx.shadowColor = shCss;
-    ctx.shadowBlur = (sh.blur || 0) * effScale;
-    ctx.shadowOffsetX = (sh.offsetX || 0) * m.a + (sh.offsetY || 0) * m.c;
-    ctx.shadowOffsetY = (sh.offsetX || 0) * m.b + (sh.offsetY || 0) * m.d;
-    ctx.fillStyle = shCss;
-    ctx.fill(p2d);
-    if (sh.spread > 0) {
-      ctx.strokeStyle = shCss;
-      ctx.lineWidth = sh.spread * 2;
-      ctx.lineJoin = 'round';
-      ctx.stroke(p2d);
-    }
-    ctx.restore();
+    tfDrawPathShadow(ctx, p2d, shCss, sh.blur || 0, sh.offsetX || 0, sh.offsetY || 0, sh.spread || 0, hollowW);
   }
   if (bg.a > 1e-4) {
     ctx.save();
@@ -253,7 +301,8 @@ function tfPaintRun(ctx, run, x, baselineY, box, opts) {
     for (let i = 0; i < paints.length; i++) {
       const layer = paints[i];
       if (layer.kind === 'box') {
-        tfDrawBoxDecoration(ctx, layer.decoration, box);
+        const decBox = { x: box.x, y: box.boxY ?? box.y, width: box.width, height: box.boxHeight ?? box.height };
+        tfDrawBoxDecoration(ctx, layer.decoration, decBox);
         tfApplyTypo(ctx, typo);
         continue;
       }
@@ -323,7 +372,19 @@ function tfPaintRun(ctx, run, x, baselineY, box, opts) {
           _tfScratchBCtx.filter = 'blur(' + (blur * 0.5 * sx) + 'px)';
           _tfScratchBCtx.drawImage(_tfScratchA, 0, 0);
           _tfScratchBCtx.filter = 'none';
-          drawSource = _tfScratchB;
+          if (layer.kind === 'glow') {
+            // Match SVG <feComposite in="blurred" in2="blurred" operator="in"/> (alpha^2 tight neon falloff)
+            _tfScratchACtx.setTransform(1, 0, 0, 1, 0, 0);
+            _tfScratchACtx.clearRect(0, 0, sw, sh);
+            _tfScratchACtx.globalCompositeOperation = 'source-over';
+            _tfScratchACtx.drawImage(_tfScratchB, 0, 0);
+            _tfScratchACtx.globalCompositeOperation = 'destination-in';
+            _tfScratchACtx.drawImage(_tfScratchB, 0, 0);
+            _tfScratchACtx.globalCompositeOperation = 'source-over';
+            drawSource = _tfScratchA;
+          } else {
+            drawSource = _tfScratchB;
+          }
         }
         ctx.save();
         ctx.globalAlpha *= col.a;
@@ -338,11 +399,20 @@ function tfPaintRun(ctx, run, x, baselineY, box, opts) {
       if (layer.kind === 'stroke') {
         if (layer.widthPx <= 0) continue;
         let hasLaterOpaqueFill = false;
-        for (let k = i + 1; k < paints.length; k++) {
-          const nxt = paints[k];
-          if (nxt.kind === 'fill' && nxt.paint.kind === 'solid' && tfParseColor(nxt.paint.color).a >= 0.995) {
-            hasLaterOpaqueFill = true;
-            break;
+        if (ctx.globalAlpha >= 0.995) {
+          for (let k = i + 1; k < paints.length; k++) {
+            const nxt = paints[k];
+            if (nxt.kind !== 'fill') continue;
+            if (nxt.paint.kind === 'solid' && tfParseColor(nxt.paint.color).a >= 0.995) {
+              hasLaterOpaqueFill = true;
+              break;
+            }
+            if ((nxt.paint.kind === 'linear-gradient' || nxt.paint.kind === 'radial-gradient')
+              && nxt.paint.stops.length > 0
+              && nxt.paint.stops.every(st => tfParseColor(st.color).a * (st.opacity ?? 1) >= 0.995)) {
+              hasLaterOpaqueFill = true;
+              break;
+            }
           }
         }
         if (layer.placement === 'outside' && !hasLaterOpaqueFill) {
@@ -500,14 +570,17 @@ function tfLineUnionOutline(rectangles, authoredRadius) {
   return contours.join(' ');
 }
 
-function tfFitRect(contentW, contentH, frame) {
+function tfFitRect(contentW, contentH, frame, noUpscale) {
   const fw = Math.max(1, frame.width), fh = Math.max(1, frame.height);
   const cw = Math.max(1e-3, contentW), ch = Math.max(1e-3, contentH);
   const fit = frame.fit || 'contain';
   let sx, sy;
   if (fit === 'fill') { sx = fw / cw; sy = fh / ch; }
   else if (fit === 'cover') { sx = sy = Math.max(fw / cw, fh / ch); }
-  else { sx = sy = Math.min(fw / cw, fh / ch); }
+  else {
+    const s = Math.min(fw / cw, fh / ch);
+    sx = sy = noUpscale ? Math.min(1, s) : s;
+  }
   const cx = frame.contentX ?? 0.5, cy = frame.contentY ?? 0.5;
   return { sx, sy, ox: (fw - cw * sx) * cx, oy: (fh - ch * sy) * cy };
 }
@@ -523,19 +596,22 @@ function tfLayoutLines(ctx, runs, align, rootTypo) {
   const lines = [];
   let maxW = 0, totalH = 0;
   for (const items of rawLines) {
-    let w = 0, ascent = defaultM.ascent, descent = defaultM.descent, lineH = defaultM.lineH;
+    let w = 0, ascent = defaultM.ascent, descent = defaultM.descent;
+    let boxAsc = defaultM.boxAscent, boxDesc = defaultM.boxDescent, lineH = defaultM.lineH;
     if (items.length > 0) {
-      ascent = 0; descent = 0; lineH = 0;
+      ascent = 0; descent = 0; boxAsc = 0; boxDesc = 0; lineH = 0;
       for (const it of items) {
         w += it.m.width;
         if (it.m.ascent > ascent) ascent = it.m.ascent;
         if (it.m.descent > descent) descent = it.m.descent;
+        if (it.m.boxAscent > boxAsc) boxAsc = it.m.boxAscent;
+        if (it.m.boxDescent > boxDesc) boxDesc = it.m.boxDescent;
         if (it.m.lineH > lineH) lineH = it.m.lineH;
       }
     }
-    const h = Math.max(lineH, ascent + descent);
-    const baseline = (h - (ascent + descent)) * 0.5 + ascent;
-    lines.push({ items, width: w, height: h, baseline, y: totalH });
+    const h = Math.max(lineH, boxAsc + boxDesc);
+    const baseline = (h - (boxAsc + boxDesc)) * 0.5 + boxAsc;
+    lines.push({ items, width: w, height: h, baseline, y: totalH, boxAsc, boxDesc });
     if (w > maxW) maxW = w;
     totalH += h;
   }
@@ -546,6 +622,7 @@ function tfLayoutLines(ctx, runs, align, rootTypo) {
     let cursorX = align === 'center' ? (contentW - line.width) * 0.5
       : align === 'right' ? (contentW - line.width) : 0;
     for (const it of line.items) {
+      const baselineY = line.y + line.baseline;
       placed.push({
         run: it.run,
         text: it.m.text,
@@ -553,9 +630,13 @@ function tfLayoutLines(ctx, runs, align, rootTypo) {
         y: line.y,
         width: it.m.width,
         height: line.height,
-        baselineY: line.y + line.baseline,
+        baselineY,
+        boxY: baselineY - it.m.boxAscent,
+        boxHeight: it.m.boxAscent + it.m.boxDescent,
         ascent: it.m.ascent,
         descent: it.m.descent,
+        boxAscent: it.m.boxAscent,
+        boxDescent: it.m.boxDescent,
         fontSize: it.m.fontSize,
       });
       cursorX += it.m.width;
@@ -686,18 +767,21 @@ function tfLayoutFlow(ctx, runs, placement, rootTypo) {
     let y = 0;
     const measuredCol = [];
     for (const ln of colLines) {
-      let w = 0, ascent = defaultM.ascent, descent = defaultM.descent, lineH = defaultM.lineH;
+      let w = 0, ascent = defaultM.ascent, descent = defaultM.descent;
+      let boxAsc = defaultM.boxAscent, boxDesc = defaultM.boxDescent, lineH = defaultM.lineH;
       if (ln.items.length > 0) {
-        ascent = 0; descent = 0; lineH = 0;
+        ascent = 0; descent = 0; boxAsc = 0; boxDesc = 0; lineH = 0;
         for (const it of ln.items) {
           w += it.m.width;
           if (it.m.ascent > ascent) ascent = it.m.ascent;
           if (it.m.descent > descent) descent = it.m.descent;
+          if (it.m.boxAscent > boxAsc) boxAsc = it.m.boxAscent;
+          if (it.m.boxDescent > boxDesc) boxDesc = it.m.boxDescent;
           if (it.m.lineH > lineH) lineH = it.m.lineH;
         }
       }
-      const h = Math.max(lineH, ascent + descent);
-      const baseline = (h - (ascent + descent)) * 0.5 + ascent;
+      const h = Math.max(lineH, boxAsc + boxDesc);
+      const baseline = (h - (boxAsc + boxDesc)) * 0.5 + boxAsc;
       measuredCol.push({ ln, w, h, baseline, y });
       if (w > maxUsedW) maxUsedW = w;
       y += h;
@@ -719,6 +803,7 @@ function tfLayoutFlow(ctx, runs, placement, rootTypo) {
       for (let i = 0; i < ml.ln.items.length; i++) {
         const it = ml.ln.items[i];
         const advance = it.m.width + (extraPerSpace > 0 && /^[\s]+$/u.test(it.text) ? extraPerSpace : 0);
+        const baselineY = blockOffY + ml.y + ml.baseline;
         placed.push({
           run: it.run,
           text: it.m.text,
@@ -726,9 +811,13 @@ function tfLayoutFlow(ctx, runs, placement, rootTypo) {
           y: blockOffY + ml.y,
           width: it.m.width,
           height: ml.h,
-          baselineY: blockOffY + ml.y + ml.baseline,
+          baselineY,
+          boxY: baselineY - it.m.boxAscent,
+          boxHeight: it.m.boxAscent + it.m.boxDescent,
           ascent: it.m.ascent,
           descent: it.m.descent,
+          boxAscent: it.m.boxAscent,
+          boxDescent: it.m.boxDescent,
           fontSize: it.m.fontSize,
         });
         cx += advance;

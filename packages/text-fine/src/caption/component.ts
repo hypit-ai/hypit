@@ -125,8 +125,37 @@ function underline(value: unknown, active: boolean, fallbackColor: string): Capt
   };
 }
 
+type AttributeFace = {
+  readonly attribute: string;
+  readonly value: string | number | boolean;
+  readonly typography: NleTextTypography;
+};
+
+function readAttributeFaces(value: unknown): readonly AttributeFace[] {
+  if (value === undefined) return [];
+  assert(Array.isArray(value), "Fine Caption attributeFaces must be an array.");
+  return value.map((item, index) => {
+    const input = record(item, `Fine Caption attributeFaces.${index}`);
+    exactKeys(input, ["attribute", "value", "typography"], `Fine Caption attributeFaces.${index}`);
+    assert(typeof input.attribute === "string" && input.attribute.trim().length > 0, `Fine Caption attributeFaces.${index}.attribute is invalid.`);
+    assert(typeof input.value === "string" || typeof input.value === "number" || typeof input.value === "boolean", `Fine Caption attributeFaces.${index}.value is invalid.`);
+    assertNleTextTypography(input.typography);
+    return { attribute: input.attribute, value: input.value, typography: input.typography };
+  });
+}
+
+function wordTypography(word: CaptionPart, faces: readonly AttributeFace[]): NleTextTypography | undefined {
+  let typography: NleTextTypography = {};
+  for (const face of faces) {
+    if (!(word.attributes ?? []).some(attribute => attribute.name === face.attribute && attribute.value === face.value)) continue;
+    typography = { ...typography, ...face.typography };
+  }
+  return Object.keys(typography).length === 0 ? undefined : typography;
+}
+
 function captionTextNodes(
   parts: readonly CaptionPart[],
+  faces: readonly AttributeFace[] = [],
   segments: readonly CaptionSegment[] = [],
 ) {
   const nodes: TextNode[] = [];
@@ -146,6 +175,7 @@ function captionTextNodes(
   };
   for (const [partIndex, part] of parts.entries()) {
     const { segment, text } = part;
+    const typography = wordTypography(part, faces);
     if (segment === undefined) {
       const ownerSegment = segmentForIntraSpace(partIndex);
       for (const space of text.split(/(\r\n|[\r\n\v\f\u0085\u2028\u2029])/u).filter(Boolean)) {
@@ -154,7 +184,7 @@ function captionTextNodes(
           const id = `caption-space-${nodes.length}`;
           nodes.push({
             kind: "text", id, text: space,
-            style: { paints: [] },
+            style: { paints: [], ...(typography === undefined ? {} : { typography }) },
           });
           if (ownerSegment !== undefined) {
             let owned = underlineSpaces.get(ownerSegment);
@@ -169,7 +199,7 @@ function captionTextNodes(
       continue;
     }
     const id = `caption-run-${nodes.length}`;
-    nodes.push({ kind: "text", id, text });
+    nodes.push({ kind: "text", id, text, ...(typography === undefined ? {} : { style: { typography } }) });
     let runs = paintRuns.get(segment);
     if (runs === undefined) {
       runs = [];
@@ -229,7 +259,7 @@ export function compileCaptionFine(
   const style = record(parameters.style, `Fine Caption ${source.id} style`);
   const item = { id: source.id };
   exactKeys(style, [
-    "color", "typography",
+    "color", "typography", "attributeFaces",
     "textAlign", "maxLines", "outlineColor", "outlineWidth",
     "shadowColor", "shadowBlur", "shadowOffsetX",
     "shadowOffsetY", "shadowSpread", "glow", "longShadow", "gradient", "opacity",
@@ -244,6 +274,7 @@ export function compileCaptionFine(
   const authoredTypography = style.typography ?? {};
   assertNleTextTypography(authoredTypography);
   const typography: NleTextTypography = { ...captionTypographyDefaults, ...authoredTypography };
+  const attributeFaces = readAttributeFaces(style.attributeFaces);
   const direction = typography.direction ?? "ltr";
   const textAlign = optionalChoice(style.textAlign, "center", ["left", "center", "right"] as const, "Fine Caption textAlign");
   const maxLines = style.maxLines === undefined ? undefined
@@ -422,7 +453,7 @@ export function compileCaptionFine(
     glow: activeGlow, longShadow: activeLongShadow,
   });
 
-  const { nodes: textNodes, paintRuns, underlineSpaces, lineCount } = captionTextNodes(parts, segments);
+  const { nodes: textNodes, paintRuns, underlineSpaces, lineCount } = captionTextNodes(parts, attributeFaces, segments);
   assertCaptionLineCount(lineCount, maxLines);
 
   const decoration = (value: CaptionUnderlineStyle): TextDecoration | undefined => value.mode === "off"
@@ -443,10 +474,15 @@ export function compileCaptionFine(
   }, resolveTextFont);
 
   const { borderWidth, background, shadow: cueShadow } = cueBox;
-  const targetFrame: NlePictureFrame = source.frame ?? { width: 1100, height: 144, fit: "contain", contentX: 0.5, contentY: 1 };
-  const fontSizePx = typography.fontSizePx ?? captionTypographyDefaults.fontSizePx;
+  const targetFrame: NlePictureFrame = source.frame ?? { width: 1100, height: 220, fit: "contain", contentX: 0.5, contentY: 1 };
+  const fontSizePx = Math.max(
+    typography.fontSizePx ?? captionTypographyDefaults.fontSizePx,
+    ...attributeFaces.map(face => face.typography.fontSizePx ?? 0),
+  );
   const lineHeight = typography.lineHeight ?? captionTypographyDefaults.lineHeight;
-  const outsetScale = Math.max(1, Math.min(8, targetFrame.height / Math.max(1, lineCount * fontSizePx * lineHeight)));
+  const outsetScale = targetFrame.fit === "contain"
+    ? 1
+    : Math.max(1, Math.min(8, targetFrame.height / Math.max(1, lineCount * fontSizePx * lineHeight)));
 
   let outLeft = 0, outRight = 0, outTop = 0, outBottom = 0;
   const expand = (left: number, right: number, top: number, bottom: number) => {

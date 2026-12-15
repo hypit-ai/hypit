@@ -69,9 +69,9 @@ const audioFilter = defineProcess({
       default: "highpass",
       display: "segments",
       options: [
-        { value: "highpass", label: msg("audio.filter.mode.highpass", "Low cut") },
-        { value: "lowpass", label: msg("audio.filter.mode.lowpass", "High cut") },
-        { value: "bandpass", label: msg("audio.filter.mode.bandpass", "Bandpass") },
+        { value: "highpass", label: msg("audio.filter.mode.highpass", "Low cut"), icon: { path: "M3 18 L9 10 Q11 7 14 7 H21" } },
+        { value: "lowpass", label: msg("audio.filter.mode.lowpass", "High cut"), icon: { path: "M3 7 H10 Q13 7 15 10 L21 18" } },
+        { value: "bandpass", label: msg("audio.filter.mode.bandpass", "Bandpass"), icon: { path: "M3 18 L8 10 Q12 4 16 10 L21 18" } },
       ],
     }),
     frequency: p.number({ label: msg("audio.filter.frequency", "Frequency"), default: 120, min: 20, max: 18000, step: 10, unit: "Hz", slider: true, animatable: true }),
@@ -302,9 +302,9 @@ const audioLoudness = defineProcess({
   scopes: ["item", "track", "bus"],
   processTiming: false,
   props: {
-    targetLufs: p.number({ label: msg("audio.loudness.target", "Target"), default: -14, min: -30, max: -8, step: 0.5, unit: "LUFS", slider: true }),
+    targetLufs: p.number({ label: msg("audio.loudness.target", "Target"), default: -14, min: -30, max: -8, step: 0.5, slider: true }),
     truePeakDb: p.number({ label: msg("audio.loudness.truePeak", "True peak"), default: -1, min: -6, max: -0.1, step: 0.1, unit: "dB", slider: true }),
-    lra: p.number({ label: msg("audio.loudness.lra", "Loudness range"), default: 11, min: 1, max: 20, step: 1, unit: "LU" }),
+    lra: p.number({ label: msg("audio.loudness.lra", "Loudness range"), default: 11, min: 1, max: 20, step: 1 }),
   },
   presets: [
     { id: "audio-loudness-web", title: msg("audio.loudness.preset.web", "Web Loudness (-14 LUFS)"), props: { targetLufs: -14, truePeakDb: -1, lra: 11 } },

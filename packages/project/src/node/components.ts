@@ -144,11 +144,18 @@ async function computeSourceSignature(targetPath: string, isSingleFile: boolean,
   return parts.join("\n");
 }
 
+type TrackedDependencySnapshot = {
+  readonly path: string;
+  readonly size: number;
+  readonly mtimeMs: number;
+};
+
 type CachedCompiledComponent = {
   readonly signature: string;
   readonly outFile: string;
   readonly module: HypitPackageModule;
   readonly clientBundlePath?: string;
+  readonly dependencies: readonly TrackedDependencySnapshot[];
 };
 
 const MAX_PROCESS_COMPILED_COMPONENT_CACHE = 512;
@@ -160,6 +167,59 @@ const MAX_PROCESS_COMPILED_COMPONENT_CACHE = 512;
  */
 const processCompiledComponentCache = new Map<string, CachedCompiledComponent>();
 const inFlightComponentCompilations = new Map<string, Promise<CachedCompiledComponent>>();
+
+function isVirtualEsbuildInput(inputPath: string): boolean {
+  // esbuild prefixes plugin-virtual inputs as `<namespace>:<path>`; exclude Windows drive letters (`C:\`).
+  return /^[a-zA-Z0-9_-]{2,}:/u.test(inputPath);
+}
+
+async function collectMetafileDependencies(
+  absWorkingDir: string,
+  shimPath: string,
+  metafiles: readonly ({ readonly inputs?: Readonly<Record<string, unknown>> } | undefined)[],
+): Promise<readonly TrackedDependencySnapshot[]> {
+  const uniquePaths = new Set<string>();
+  const normalizedShim = resolve(shimPath);
+  for (const metafile of metafiles) {
+    if (metafile?.inputs === undefined) continue;
+    for (const rawInput of Object.keys(metafile.inputs)) {
+      if (isVirtualEsbuildInput(rawInput)) continue;
+      const absPath = isAbsolute(rawInput) ? resolve(rawInput) : resolve(absWorkingDir, rawInput);
+      if (absPath === normalizedShim) continue;
+      uniquePaths.add(absPath);
+    }
+  }
+  const snapshots: TrackedDependencySnapshot[] = [];
+  for (const depPath of [...uniquePaths].sort((a, b) => a.localeCompare(b))) {
+    const info = await stat(depPath).catch(() => undefined);
+    if (info !== undefined && info.isFile()) {
+      snapshots.push({ path: depPath, size: info.size, mtimeMs: info.mtimeMs });
+    }
+  }
+  return snapshots;
+}
+
+async function computeDependencyFingerprint(
+  dependencies: readonly TrackedDependencySnapshot[],
+): Promise<{ readonly fresh: boolean; readonly fingerprint: string }> {
+  let fresh = true;
+  const hash = createHash("sha256");
+  for (const dep of dependencies) {
+    const info = await stat(dep.path).catch(() => undefined);
+    hash.update(dep.path);
+    hash.update("\0");
+    if (info === undefined || !info.isFile()) {
+      fresh = false;
+      hash.update("missing\0");
+    } else {
+      if (info.size !== dep.size || info.mtimeMs !== dep.mtimeMs) {
+        fresh = false;
+      }
+      hash.update(`${info.size}:${info.mtimeMs}\0`);
+    }
+  }
+  return { fresh, fingerprint: hash.digest("hex").slice(0, 16) };
+}
 
 function computeBridgeFingerprint(bridge: Readonly<Record<string, string>>): string {
   const hash = createHash("sha256");
@@ -173,21 +233,31 @@ function computeBridgeFingerprint(bridge: Readonly<Record<string, string>>): str
   return hash.digest("hex").slice(0, 16);
 }
 
-function readProcessCompiledComponent(key: string, signature: string): CachedCompiledComponent | undefined {
+async function readProcessCompiledComponent(
+  key: string,
+  signature: string,
+): Promise<{ readonly cached: CachedCompiledComponent | undefined; readonly depFingerprint: string }> {
   const cached = processCompiledComponentCache.get(key);
-  if (cached === undefined || cached.signature !== signature) return undefined;
+  if (cached === undefined || cached.signature !== signature) {
+    return { cached: undefined, depFingerprint: "" };
+  }
   if (!existsSync(cached.outFile)) {
     processCompiledComponentCache.delete(key);
-    return undefined;
+    return { cached: undefined, depFingerprint: "" };
   }
   if (cached.clientBundlePath !== undefined && !existsSync(cached.clientBundlePath)) {
     processCompiledComponentCache.delete(key);
-    return undefined;
+    return { cached: undefined, depFingerprint: "" };
+  }
+  const depCheck = await computeDependencyFingerprint(cached.dependencies);
+  if (!depCheck.fresh) {
+    processCompiledComponentCache.delete(key);
+    return { cached: undefined, depFingerprint: depCheck.fingerprint };
   }
   // Bump LRU recency.
   processCompiledComponentCache.delete(key);
   processCompiledComponentCache.set(key, cached);
-  return cached;
+  return { cached, depFingerprint: depCheck.fingerprint };
 }
 
 function writeProcessCompiledComponent(key: string, entry: CachedCompiledComponent): void {
@@ -498,7 +568,12 @@ async function compileCodeComponent(options: {
   readonly entryFile: string;
   readonly browserEntryFile?: string;
   readonly bridge: Readonly<Record<string, string>>;
-}): Promise<{ readonly module: HypitPackageModule; readonly outFile: string; readonly clientBundlePath?: string }> {
+}): Promise<{
+  readonly module: HypitPackageModule;
+  readonly outFile: string;
+  readonly clientBundlePath?: string;
+  readonly dependencies: readonly TrackedDependencySnapshot[];
+}> {
   const cacheDir = join(options.root, ".hypit", "cache", "components", options.cacheSubpath);
   await mkdir(cacheDir, { recursive: true });
   const shimPath = join(options.root, ".hypit", "cache", "components", "_jsx-shim.mjs");
@@ -516,6 +591,7 @@ async function compileCodeComponent(options: {
     outfile: outFile,
     absWorkingDir: options.root,
     bundle: true,
+    metafile: true,
     write: false,
     platform: "node",
     format: "esm",
@@ -539,6 +615,7 @@ async function compileCodeComponent(options: {
   await writeFileIfChanged(outFile, entryBytes);
 
   let clientBundlePath: string | undefined;
+  let clientMetafile: { readonly inputs?: Readonly<Record<string, unknown>> } | undefined;
   if (options.browserEntryFile !== undefined) {
     const clientOut = join(cacheDir, "client.mjs");
     const clientBuild = await esbuild({
@@ -546,6 +623,7 @@ async function compileCodeComponent(options: {
       outfile: clientOut,
       absWorkingDir: options.root,
       bundle: true,
+      metafile: true,
       write: false,
       platform: "browser",
       format: "esm",
@@ -559,7 +637,14 @@ async function compileCodeComponent(options: {
     }
     await writeFileIfChanged(clientOut, clientBytes);
     clientBundlePath = clientOut;
+    clientMetafile = clientBuild.metafile;
   }
+
+  const dependencies = await collectMetafileDependencies(
+    options.root,
+    shimPath,
+    [serverBuild.metafile, clientMetafile],
+  );
 
   const url = pathToFileURL(outFile);
   url.searchParams.set("hypit-v", contentHash);
@@ -569,6 +654,7 @@ async function compileCodeComponent(options: {
     module: mod,
     outFile,
     ...(clientBundlePath === undefined ? {} : { clientBundlePath }),
+    dependencies,
   };
 }
 
@@ -608,14 +694,14 @@ async function scanAndLoadComponents(options: {
       input.isSingleFile,
       `${input.entryFile}|${input.browserEntryFile ?? ""}`,
     );
-    const cached = readProcessCompiledComponent(key, signature);
+    const { cached, depFingerprint } = await readProcessCompiledComponent(key, signature);
     if (cached !== undefined) {
       return {
         module: cached.module,
         ...(cached.clientBundlePath === undefined ? {} : { clientBundlePath: cached.clientBundlePath }),
       };
     }
-    const flightKey = `${key}\0${signature}`;
+    const flightKey = `${key}\0${signature}\0${depFingerprint}`;
     let pending = inFlightComponentCompilations.get(flightKey);
     if (pending === undefined) {
       pending = (async () => {
@@ -632,6 +718,7 @@ async function scanAndLoadComponents(options: {
           outFile: compiled.outFile,
           module: compiled.module,
           ...(compiled.clientBundlePath === undefined ? {} : { clientBundlePath: compiled.clientBundlePath }),
+          dependencies: compiled.dependencies,
         };
         writeProcessCompiledComponent(key, entry);
         return entry;

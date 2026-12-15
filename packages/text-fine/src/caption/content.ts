@@ -4,9 +4,15 @@ const whitespace = /[\p{White_Space}\u200b\ufeff]/u;
 const onlyWhitespace = /^[\p{White_Space}\u200b\ufeff]+$/u;
 const whitespaceParts = /([\p{White_Space}\u200b\ufeff]+)/u;
 
+export type CaptionAttribute = {
+  readonly name: string;
+  readonly value: string | number | boolean;
+};
+
 export type CaptionPart = {
   readonly text: string;
   readonly segment?: string;
+  readonly attributes?: readonly CaptionAttribute[];
 };
 
 export type CaptionSegment = {
@@ -40,12 +46,13 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 export function captionPartsForRuns(
-  runs: readonly { readonly text: string }[],
+  runs: readonly { readonly text: string; readonly attributes?: readonly CaptionAttribute[] | undefined }[],
   segment: string,
 ): CaptionPart[] {
-  return runs.flatMap(({ text }) => text.split(whitespaceParts).filter(Boolean).map(chunk => ({
+  return runs.flatMap(({ text, attributes }) => text.split(whitespaceParts).filter(Boolean).map(chunk => ({
     text: chunk,
     ...(onlyWhitespace.test(chunk) ? {} : { segment }),
+    ...(attributes === undefined ? {} : { attributes }),
   })));
 }
 
@@ -67,9 +74,13 @@ export function readCaptionContent(caption: unknown, label: string): {
   const timings = caption.timings as Record<string, CaptionSegmentTiming>;
   for (const [index, part] of caption.parts.entries()) {
     const subject = `${label} text part ${index + 1}`;
-    if (!record(part) || !Object.keys(part).every(key => ["text", "segment"].includes(key))
-      || typeof part.text !== "string" || part.text === "") {
-      throw new Error(`${subject} requires literal text.`);
+    if (!record(part) || !Object.keys(part).every(key => ["text", "attributes", "segment"].includes(key))
+      || typeof part.text !== "string" || part.text === ""
+      || (part.attributes !== undefined && (!Array.isArray(part.attributes) || !part.attributes.every(attribute =>
+        record(attribute) && Object.keys(attribute).length === 2 && typeof attribute.name === "string"
+        && (["string", "boolean"].includes(typeof attribute.value)
+          || (typeof attribute.value === "number" && Number.isFinite(attribute.value))))))) {
+      throw new Error(`${subject} requires literal text and valid attributes.`);
     }
     if (part.segment === undefined) {
       if (!onlyWhitespace.test(part.text)) throw new Error(`${subject} requires a segment identity for visible text.`);
@@ -97,12 +108,12 @@ export function readCaptionContent(caption: unknown, label: string): {
   return { parts: caption.parts as CaptionPart[], segments };
 }
 
-/** Apply text replacements to one edited caption segment. */
+/** Preserve attributes of untouched text and apply replacements to the same edited segment. */
 export function editCaptionParts(parts: readonly CaptionPart[], segment: string, edit: unknown): CaptionPart[] {
   if (!record(edit) || edit.before !== captionText(parts) || !Array.isArray(edit.replacements)) {
     throw new Error(`Caption segment ${segment} has changed.`);
   }
-  let runs: { readonly text: string }[] = [...parts];
+  let runs: { readonly text: string; readonly attributes?: readonly CaptionAttribute[] | undefined }[] = [...parts];
   for (const replacement of edit.replacements) {
     if (!record(replacement)) throw new Error("Caption text replacement is invalid.");
     const { start, end, text } = replacement;
@@ -111,16 +122,17 @@ export function editCaptionParts(parts: readonly CaptionPart[], segment: string,
       || start < 0 || end < start || end > length || typeof text !== "string") {
       throw new Error("Caption text replacement is invalid.");
     }
-    const leading: { readonly text: string }[] = [];
-    const trailing: { readonly text: string }[] = [];
+    const leading: { readonly text: string; readonly attributes?: readonly CaptionAttribute[] | undefined }[] = [];
+    const trailing: { readonly text: string; readonly attributes?: readonly CaptionAttribute[] | undefined }[] = [];
     let position = 0;
     for (const run of runs) {
       const next = position + run.text.length;
-      if (position < start) leading.push({ text: run.text.slice(0, start - position) });
-      if (next > end) trailing.push({ text: run.text.slice(Math.max(0, end - position)) });
+      if (position < start) leading.push({ ...run, text: run.text.slice(0, start - position) });
+      if (next > end) trailing.push({ ...run, text: run.text.slice(Math.max(0, end - position)) });
       position = next;
     }
-    runs = [...leading, ...(text === "" ? [] : [{ text }]), ...trailing];
+    const attributes = leading.at(-1)?.attributes ?? trailing[0]?.attributes;
+    runs = [...leading, ...(text === "" ? [] : [{ text, attributes }]), ...trailing];
   }
   return captionPartsForRuns(runs, segment);
 }

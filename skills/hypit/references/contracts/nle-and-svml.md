@@ -214,9 +214,10 @@ pipe it straight into `hypit nle apply --input -`.
 
 Caption contract for `@hypit/text-fine` (`symbol: "caption"`, offerings `caption`, `caption-outline`,
 `caption-pill`, `caption-pop`, `caption-wipe`):
-- `parameters.caption` accepts **only** `{ "parts": [...], "timings": { ... } }`.
+- `parameters.caption` accepts **only** `{ "parts": [...], "timings": { ... } }`; each part may carry optional `"attributes": [{ "name": "...", "value": ... }]` matched by `style.attributeFaces` for per-word typography overrides.
 - Any part carrying `"segment"` **must not contain whitespace** — put spaces in separate plain
   parts without `"segment"` (e.g. `{ "text": "Build", "segment": "u1" }, { "text": " " }, { "text": "faster", "segment": "u2" }`).
+- `<frame fit="contain">` acts as a safe bounding box for captions: text lays out 1:1 at its authored `fontSizePx` and shrinks proportionally only when overflowing the frame.
 - When using `parameterRefs` + `replaceParameters: true`, supply the complete `style` object in the
   shared `<parameter-record>` (`group: "style"`), and pass only `"caption"` in each cue's local
   `parameters`.

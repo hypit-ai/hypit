@@ -495,16 +495,38 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
   }
 
   if (data.mode === "at") {
-    const pic = data.picture as readonly { readonly trackId: string; readonly itemId: string; readonly source?: string; readonly name?: string; readonly localSeconds: number }[];
+    const pic = data.picture as readonly {
+      readonly trackId: string; readonly itemId: string; readonly source?: string; readonly name?: string;
+      readonly localSeconds: number; readonly visible?: boolean; readonly backfaceCulled?: boolean;
+      readonly screenBounds?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+      readonly outOfBounds?: boolean;
+    }[];
+    const layout = data.layout as {
+      readonly visibleCount: number;
+      readonly outOfBounds: readonly { readonly itemId: string; readonly name?: string; readonly clippedRatio: number }[];
+      readonly overlaps: readonly { readonly a: string; readonly b: string; readonly aName?: string; readonly bName?: string; readonly iou: number; readonly minCoverage: number }[];
+    } | undefined;
     const adj = data.adjust as readonly { readonly trackId: string; readonly itemId: string; readonly name?: string; readonly processes: readonly { readonly id: string; readonly operator: { readonly package: string; readonly symbol: string }; readonly enabled: boolean }[] }[];
     const aud = data.audio as readonly { readonly trackId: string; readonly audioBus: string; readonly itemId: string; readonly name?: string; readonly localSeconds: number }[];
     const sigs = (data.signals as readonly { readonly signalId: string; readonly itemId: string; readonly source?: string; readonly name?: string; readonly localSeconds: number }[] | undefined) ?? [];
     const cams = (data.cameras as readonly { readonly spaceId: string; readonly cameraId: string; readonly itemId: string; readonly name?: string; readonly localSeconds: number }[] | undefined) ?? [];
     const rigs = (data.rigs as readonly { readonly rigId: string; readonly itemId: string; readonly name?: string; readonly localSeconds: number }[] | undefined) ?? [];
+    const fmtBounds = (p: typeof pic[number]): string => {
+      if (p.backfaceCulled) return " [backface-culled]";
+      if (p.visible === false) return " [hidden]";
+      if (p.screenBounds === undefined) return "";
+      const b = p.screenBounds;
+      return ` box=[${b.x},${b.y} ${b.width}x${b.height}]${p.outOfBounds ? " OOB" : ""}`;
+    };
     const lines = [
       `${head}  @ ${Number(data.atSeconds).toFixed(3)}s (f:${data.atFrame})`,
       `  picture (${pic.length}):` + (pic.length === 0 ? " none" : ""),
-      ...pic.map(p => `    [${p.trackId}] ${p.itemId} (${p.source ?? "present"}${p.name ? ` "${p.name}"` : ""}) local=${p.localSeconds.toFixed(2)}s`),
+      ...pic.map(p => `    [${p.trackId}] ${p.itemId} (${p.source ?? "present"}${p.name ? ` "${p.name}"` : ""}) local=${p.localSeconds.toFixed(2)}s${fmtBounds(p)}`),
+      ...(layout !== undefined && (layout.outOfBounds.length > 0 || layout.overlaps.length > 0) ? [
+        `  layout: visible=${layout.visibleCount} outOfBounds=${layout.outOfBounds.length} overlaps=${layout.overlaps.length}`,
+        ...layout.outOfBounds.map(o => `    OOB ${o.itemId}${o.name ? ` "${o.name}"` : ""} clipped=${Math.round(o.clippedRatio * 100)}%`),
+        ...layout.overlaps.slice(0, 8).map(o => `    OVERLAP ${o.a}${o.aName ? ` "${o.aName}"` : ""} <-> ${o.b}${o.bName ? ` "${o.bName}"` : ""} iou=${o.iou.toFixed(2)} cov=${Math.round(o.minCoverage * 100)}%`),
+      ] : []),
       ...(adj.length > 0 ? [`  adjust (${adj.length}):`, ...adj.map(a => `    [${a.trackId}] ${a.itemId}${a.name ? ` "${a.name}"` : ""} ${a.processes.map(p => `${p.operator.package}#${p.operator.symbol}${p.enabled ? "" : "(off)"}`).join(" + ")}`)] : []),
       ...(sigs.length > 0 ? [`  signals (${sigs.length}):`, ...sigs.map(s => `    [${s.signalId}] ${s.itemId} (${s.source ?? "present"}${s.name ? ` "${s.name}"` : ""}) local=${s.localSeconds.toFixed(2)}s`)] : []),
       ...(cams.length > 0 ? [`  cameras (${cams.length}):`, ...cams.map(c => `    [${c.spaceId}/${c.cameraId}] ${c.itemId}${c.name ? ` "${c.name}"` : ""} local=${c.localSeconds.toFixed(2)}s`)] : []),
