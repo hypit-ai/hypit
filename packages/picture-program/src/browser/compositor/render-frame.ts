@@ -938,6 +938,94 @@ export function createFrameRenderer(
       return { feather, opacity: Math.max(0, Math.min(1, rawOpacity)) };
     }
 
+    const DIRECT_SURFACE_PRODUCER_KINDS = new Set<string>([
+      "blur",
+      "border",
+      "shadow",
+      "rgb-transfer",
+      "color-space-convert",
+      "dissolve",
+      "alpha-mix",
+      "path-mask",
+      "shader",
+      "space-3d",
+      "temporal",
+      "video",
+      "image",
+      "canvas-leaf",
+    ]);
+
+    function rectsApproxEqual(a: PictureRect, b: PictureRect, eps = 1e-3): boolean {
+      return Math.abs(a.x - b.x) <= eps
+        && Math.abs(a.y - b.y) <= eps
+        && Math.abs(a.width - b.width) <= eps
+        && Math.abs(a.height - b.height) <= eps;
+    }
+
+    async function acquireInputSurfaceOrHandoff(
+      childId: string,
+      q: { readonly region: PictureRect; readonly width: number; readonly height: number },
+      requiredFmt: OffscreenSurfaceFormat,
+      density: number,
+      f: number,
+    ): Promise<CompositorSurface> {
+      const childNode = compNodes[childId];
+      if (childNode !== undefined && DIRECT_SURFACE_PRODUCER_KINDS.has(childNode.kind)) {
+        const childSup = nodeSupport(childId, f);
+        const childTarget = rectIntersect(childSup, q.region);
+        if (rectsApproxEqual(childTarget, q.region)) {
+          const direct = await evalToSurface(childId, density, q.region, f);
+          if (!direct) {
+            const empty = gpu.acquireSurface(q.width, q.height, q.region, requiredFmt);
+            gpu.clearTarget(surfTarget(empty), [0, 0, 0, 0]);
+            return empty;
+          }
+          const directFmt = direct.format ?? OFFSCREEN_FORMAT;
+          const fmtOk = requiredFmt === OFFSCREEN_FORMAT || directFmt === FLOAT16_FORMAT;
+          if (
+            !direct.externalSource
+            && !direct.uvRot
+            && direct.view != null
+            && fmtOk
+            && direct.width === q.width
+            && direct.height === q.height
+            && rectsApproxEqual(direct.region, q.region)
+          ) {
+            gpu.stats.directSurfaceHandoffs += 1;
+            return direct;
+          }
+          // Already evaluated `direct` — blit it once into the requested surface instead of re-evaluating `childId`.
+          const inp = gpu.acquireSurface(q.width, q.height, q.region, requiredFmt);
+          try {
+            const inpTarget = surfTarget(inp);
+            gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
+            gpu.drawQuad(
+              inpTarget, q.region, q.width, q.height,
+              direct.externalSource ? null : surfView(direct),
+              direct.region, mat4Identity(), 1, null, 0,
+              "over", null, direct.uvRot || 0, direct.externalSource || null,
+            );
+            return inp;
+          } catch (err) {
+            gpu.releaseSurface(inp);
+            throw err;
+          } finally {
+            gpu.releaseSurface(direct);
+          }
+        }
+      }
+      const inp = gpu.acquireSurface(q.width, q.height, q.region, requiredFmt);
+      try {
+        const inpTarget = surfTarget(inp);
+        gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
+        await renderIntoTarget(childId, inpTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, f);
+        return inp;
+      } catch (err) {
+        gpu.releaseSurface(inp);
+        throw err;
+      }
+    }
+
     function prepareMatteSurface(
       rawMatteSurf: CompositorSurface,
       mode: "alpha" | "luma" | undefined,
@@ -1385,11 +1473,8 @@ export function createFrameRenderer(
         const q = quantizeRegion(workRegion, density);
         const fmt = surfaceFormatFor(nodeId);
         const inpFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.input) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        const inp = gpu.acquireSurface(q.width, q.height, q.region, inpFmt);
+        const inp = await acquireInputSurfaceOrHandoff(node.input, q, inpFmt, density, f);
         try {
-          const inpTarget = surfTarget(inp);
-          gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
-          await renderIntoTarget(node.input, inpTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, f);
           const blurScale = radius > PICTURE_GAUSSIAN_BLUR.quarterScaleThresholdPx
             ? 0.25
             : radius > PICTURE_GAUSSIAN_BLUR.halfScaleThresholdPx ? 0.5 : 1;
@@ -1398,9 +1483,9 @@ export function createFrameRenderer(
           const blurX = gpu.acquireSurface(bw, bh, q.region, fmt);
           const out = gpu.acquireSurface(bw, bh, q.region, fmt);
           try {
+            gpu.flushPendingClear(inp.view);
             gpu.runGaussianBlurPass(blurX, inp.view!, 1, 0, q.region.width, q.region.height, radius, density * blurScale, 1, 0);
             gpu.runGaussianBlurPass(out, blurX.view!, 0, 1, q.region.width, q.region.height, radius, density * blurScale, 1, 0);
-            gpu.releaseSurface(inp);
             return out;
           } catch (err) {
             gpu.releaseSurface(out);
@@ -1408,9 +1493,8 @@ export function createFrameRenderer(
           } finally {
             gpu.releaseSurface(blurX);
           }
-        } catch (err) {
+        } finally {
           gpu.releaseSurface(inp);
-          throw err;
         }
       }
       if (node.kind === "border") {
@@ -1423,12 +1507,9 @@ export function createFrameRenderer(
         const q = quantizeRegion(target, density);
         const fmt = surfaceFormatFor(nodeId);
         const inpFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.input) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        const inp = gpu.acquireSurface(q.width, q.height, q.region, inpFmt);
+        const inp = await acquireInputSurfaceOrHandoff(node.input, q, inpFmt, density, f);
         const out = gpu.acquireSurface(q.width, q.height, q.region, fmt);
         try {
-          const inpTarget = surfTarget(inp);
-          gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
-          await renderIntoTarget(node.input, inpTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, f);
           const bRef = node.fitToInput ? nodeSupport(node.input, f) : node.reference;
           const bColor = nodeIsLinear(nodeId) ? srgbToLinearRgb(color) : color;
           gpu.borderU[0] = q.region.x; gpu.borderU[1] = q.region.y; gpu.borderU[2] = q.region.width; gpu.borderU[3] = q.region.height;
@@ -1493,14 +1574,12 @@ export function createFrameRenderer(
         const bh = Math.max(1, Math.min(gpu.maxTexSize, Math.round(q.height * blurScale)));
         const fmt = surfaceFormatFor(nodeId);
         const inpFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.input) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        const inp = gpu.acquireSurface(q.width, q.height, q.region, inpFmt);
+        const inp = await acquireInputSurfaceOrHandoff(node.input, q, inpFmt, density, f);
         const blurX = gpu.acquireSurface(bw, bh, q.region);
         const blurY = gpu.acquireSurface(bw, bh, q.region);
         const out = gpu.acquireSurface(q.width, q.height, q.region, fmt);
         try {
-          const inpTarget = surfTarget(inp);
-          gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
-          await renderIntoTarget(node.input, inpTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, f);
+          gpu.flushPendingClear(inp.view);
           gpu.runGaussianBlurPass(blurX, inp.view!, 1, 0, q.region.width, q.region.height, blur, density * blurScale, 1, 3);
           gpu.runGaussianBlurPass(blurY, blurX.view!, 0, 1, q.region.width, q.region.height, blur, density * blurScale, 1, 3);
           const sColor = nodeIsLinear(nodeId) ? srgbToLinearRgb(color) : color;
@@ -1558,16 +1637,13 @@ export function createFrameRenderer(
         const fmt = surfaceFormatFor(nodeId);
         const outFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.outgoing) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
         const inFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.incoming) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        const outSurf = gpu.acquireSurface(q.width, q.height, q.region, outFmt);
-        const inSurf = gpu.acquireSurface(q.width, q.height, q.region, inFmt);
-        const res = gpu.acquireSurface(q.width, q.height, q.region, fmt);
+        let outSurf: CompositorSurface | null = null;
+        let inSurf: CompositorSurface | null = null;
+        let res: CompositorSurface | null = null;
         try {
-          const outT = surfTarget(outSurf);
-          const inT = surfTarget(inSurf);
-          gpu.clearTarget(outT, [0, 0, 0, 0]);
-          gpu.clearTarget(inT, [0, 0, 0, 0]);
-          await renderIntoTarget(node.outgoing, outT, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, f);
-          await renderIntoTarget(node.incoming, inT, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, f);
+          outSurf = await acquireInputSurfaceOrHandoff(node.outgoing, q, outFmt, density, f);
+          inSurf = await acquireInputSurfaceOrHandoff(node.incoming, q, inFmt, density, f);
+          res = gpu.acquireSurface(q.width, q.height, q.region, fmt);
           gpu.dissolveU[0] = progress; gpu.dissolveU[1] = 0; gpu.dissolveU[2] = 0; gpu.dissolveU[3] = 0;
           const uBinding = gpu.writeUniformFloats(gpu.dissolveU);
           const bg = gpu.device.createBindGroup({
@@ -1590,11 +1666,11 @@ export function createFrameRenderer(
           pass.end();
           return res;
         } catch (err) {
-          gpu.releaseSurface(res);
+          if (res) gpu.releaseSurface(res);
           throw err;
         } finally {
-          gpu.releaseSurface(outSurf);
-          gpu.releaseSurface(inSurf);
+          if (outSurf) gpu.releaseSurface(outSurf);
+          if (inSurf) gpu.releaseSurface(inSurf);
         }
       }
       if (node.kind === "alpha-mix") {
@@ -1625,19 +1701,11 @@ export function createFrameRenderer(
         let preparedMatte: ReturnType<typeof prepareMatteSurface> | null = null;
         try {
           if (hasContent) {
-            contentSurf = gpu.acquireSurface(q.width, q.height, q.region, contentFmt);
-            const cTarget = surfTarget(contentSurf);
-            gpu.clearTarget(cTarget, [0, 0, 0, 0]);
-            await renderIntoTarget(node.content!, cTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, f);
+            contentSurf = await acquireInputSurfaceOrHandoff(node.content!, q, contentFmt, density, f);
           }
-          effectSurf = gpu.acquireSurface(q.width, q.height, q.region, effectFmt);
-          rawMatteSurf = gpu.acquireSurface(q.width, q.height, q.region, matteFmt);
-          const eTarget = surfTarget(effectSurf);
-          const mTarget = surfTarget(rawMatteSurf);
-          gpu.clearTarget(eTarget, [0, 0, 0, 0]);
-          gpu.clearTarget(mTarget, [0, 0, 0, 0]);
-          await renderIntoTarget(node.effect, eTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, f);
-          await renderIntoTarget(node.matte, mTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, f);
+          effectSurf = await acquireInputSurfaceOrHandoff(node.effect, q, effectFmt, density, f);
+          rawMatteSurf = await acquireInputSurfaceOrHandoff(node.matte, q, matteFmt, density, f);
+          gpu.flushPendingClear(rawMatteSurf.view);
           preparedMatte = prepareMatteSurface(rawMatteSurf, node.mode, feather, matteOp, q, density);
           const out = gpu.acquireSurface(q.width, q.height, q.region, fmt);
           gpu.matteU[0] = preparedMatte.effectiveMode;
@@ -1696,15 +1764,19 @@ export function createFrameRenderer(
         const qFull = quantizeRegion(currentRegion, density);
         const nodeFmt = surfaceFormatFor(nodeId);
         const buffers = new Map<string, CompositorSurface>();
-        const ownedBuffers: CompositorSurface[] = [];
+        const ownedBuffers = new Set<CompositorSurface>();
+        const lastUsePass = new Map<string, number>();
+        for (let pIdx = 0; pIdx < node.passes.length; pIdx++) {
+          const pass = node.passes[pIdx]!;
+          for (const sourceKey of Object.values(pass.inputs)) {
+            lastUsePass.set(sourceKey, pIdx);
+          }
+        }
         try {
           for (const [inputName, childId] of Object.entries(node.inputs)) {
-            const surf = gpu.acquireSurface(qFull.width, qFull.height, qFull.region, surfaceFormatFor(childId));
-            const t = surfTarget(surf);
-            gpu.clearTarget(t, [0, 0, 0, 0]);
-            await renderIntoTarget(childId, t, qFull.region, qFull.width, qFull.height, mat4Identity(), 1, null, 0, density, f);
+            const surf = await acquireInputSurfaceOrHandoff(childId, qFull, surfaceFormatFor(childId), density, f);
             buffers.set(inputName, surf);
-            ownedBuffers.push(surf);
+            ownedBuffers.add(surf);
           }
 
           let lastSurf: CompositorSurface | null = null;
@@ -1765,8 +1837,16 @@ export function createFrameRenderer(
             rPass.end();
 
             buffers.set(pass.id, outSurf);
-            ownedBuffers.push(outSurf);
+            ownedBuffers.add(outSurf);
             lastSurf = outSurf;
+            // Release any input or intermediate buffer that is no longer read by subsequent passes.
+            for (const [key, buf] of [...buffers.entries()]) {
+              if (buf === lastSurf) continue;
+              if ((lastUsePass.get(key) ?? -1) <= pIdx) {
+                buffers.delete(key);
+                if (ownedBuffers.delete(buf)) gpu.releaseSurface(buf);
+              }
+            }
           }
           for (const s of ownedBuffers) if (s !== lastSurf) gpu.releaseSurface(s);
           return lastSurf;
