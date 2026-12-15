@@ -2,12 +2,6 @@ import { ArrowUpRight, Brush, SquareDashed, Type } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useNleT } from "./i18n.js";
 import { usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
-import { getTabSurfaceId } from "../api.js";
-import {
-  FOREGROUND_INTERACTION_COOLDOWN_MS,
-  releaseStudioRenderForegroundLease,
-  reportStudioRenderForegroundBusy,
-} from "../render-worker-host.js";
 import { trackPointerGesture } from "./pointer-gesture.js";
 import {
   clusterReviewMarkers,
@@ -87,11 +81,7 @@ export function ReviewScrubber({
     return () => observer.disconnect();
   }, []);
 
-  const scrubLeaseId = `nle-review-scrubber:${getTabSurfaceId()}`;
-  useEffect(() => () => {
-    cancelDrag.current?.();
-    releaseStudioRenderForegroundLease(scrubLeaseId);
-  }, [scrubLeaseId]);
+  useEffect(() => () => cancelDrag.current?.(), []);
 
   const clusters = useMemo(
     () => clusterReviewMarkers(comments, end, trackWidth, selectedCommentId, hoveredCommentId),
@@ -136,7 +126,6 @@ export function ReviewScrubber({
 
     event.preventDefault();
     element.focus({ preventScroll: true });
-    reportStudioRenderForegroundBusy(scrubLeaseId, true, { pressure: "interactive" });
     setScrubbing(true);
 
     const apply = (pointer: { readonly clientX: number; readonly altKey: boolean }, phase: "scrub" | "commit") => {
@@ -156,14 +145,12 @@ export function ReviewScrubber({
       },
       release: releaseEvent => {
         cancelDrag.current = undefined;
-        reportStudioRenderForegroundBusy(scrubLeaseId, false, { cooldownMs: FOREGROUND_INTERACTION_COOLDOWN_MS });
         apply(releaseEvent, "commit");
         setScrubbing(false);
         setSnapped(false);
       },
       cancel: () => {
         cancelDrag.current = undefined;
-        reportStudioRenderForegroundBusy(scrubLeaseId, false, { cooldownMs: FOREGROUND_INTERACTION_COOLDOWN_MS });
         onSeek(playheadClock.read(), "commit");
         setScrubbing(false);
         setSnapped(false);

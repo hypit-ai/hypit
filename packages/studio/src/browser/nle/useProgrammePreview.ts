@@ -500,10 +500,10 @@ export function useProgrammePreview(
 
   // Foreground Busy Lease via single-owner `/api/render-worker` WS channel (auto-released on disconnect);
   // playhead prioritization reports separately via `POST /api/preview/playhead`.
-  // Scrubbing anywhere (both green cached and yellow uncached segments) immediately preempts background
-  // prerendering so Chromium's shared GPU process and hardware video decoders prioritize interactive UI.
+  // Interactive pointer/keyboard gestures are owned globally by `useForegroundActivityLease`; this
+  // hook only holds a sustained lease for continuous playback and GPU device recovery.
   const previewLeaseId = `nle-preview:${getTabSurfaceId()}`;
-  const holdForegroundLease = isPlaying || deviceUnavailable || scrubbing;
+  const holdForegroundLease = isPlaying || deviceUnavailable;
   useEffect(() => {
     if (programme === undefined) return;
     if (playheadLeaseTimer.current !== undefined) {
@@ -513,7 +513,7 @@ export function useProgrammePreview(
     if (holdForegroundLease) {
       lastPlayheadLeaseAt.current = performance.now();
       reportStudioRenderForegroundBusy(previewLeaseId, true, {
-        pressure: isPlaying || deviceUnavailable ? "sustained" : "interactive",
+        pressure: "sustained",
       });
       client.reportPreviewPlayhead({ playheadFrame: current.current.target });
       return () => {
@@ -524,7 +524,7 @@ export function useProgrammePreview(
     }
     lastPlayheadLeaseAt.current = performance.now();
     client.reportPreviewPlayhead({ playheadFrame: current.current.target });
-  }, [client, programme?.generation, holdForegroundLease, isPlaying, deviceUnavailable, previewLeaseId]);
+  }, [client, programme?.generation, holdForegroundLease, previewLeaseId]);
 
   useEffect(() => {
     if (programme === undefined || holdForegroundLease) return;
