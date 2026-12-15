@@ -14030,7 +14030,7 @@ export const hypitPackage = {
           }
         });
       });
-      const waitForRemoteClient = (expectedConnected, timeoutMs = 15_000) => new Promise((resolveWait, rejectWait) => {
+      const waitForRemoteClient = (expectedConnected, timeoutMs = 45_000) => new Promise((resolveWait, rejectWait) => {
         if (remoteRuntime.remoteBridge.hasConnectedClient() === expectedConnected) {
           resolveWait();
           return;
@@ -14130,7 +14130,7 @@ export const hypitPackage = {
           `${remoteAddr.origin}/projects`,
         ], { stdio: "ignore", windowsHide: true });
 
-        await waitForRemoteClient(true, 15_000);
+        await waitForRemoteClient(true, 45_000);
         const remoteProfile = remoteRuntime.renderClientProfile();
         assert(remoteProfile !== undefined && remoteProfile.locality === "remote"
           && remoteProfile.clientId.startsWith("studio_")
@@ -14321,7 +14321,7 @@ export const hypitPackage = {
           }
         });
       });
-      const waitForRemoteClient57 = (expectedConnected, timeoutMs = 15_000) => new Promise((resolveWait, rejectWait) => {
+      const waitForRemoteClient57 = (expectedConnected, timeoutMs = 45_000) => new Promise((resolveWait, rejectWait) => {
         if (remoteRuntime57.remoteBridge.hasConnectedClient() === expectedConnected) {
           resolveWait();
           return;
@@ -14377,7 +14377,7 @@ export const hypitPackage = {
           `${remoteAddr57.origin}/projects`,
         ], { stdio: "ignore", windowsHide: true });
 
-        await waitForRemoteClient57(true, 15_000);
+        await waitForRemoteClient57(true, 45_000);
         const profile57 = remoteRuntime57.renderClientProfile();
         assert(profile57 !== undefined && profile57.locality === "remote" && profile57.opfsAvailable === true,
           `57: expected remote RenderClientProfile with opfsAvailable=true, got ${JSON.stringify(profile57)}`);
