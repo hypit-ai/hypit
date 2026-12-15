@@ -21,6 +21,37 @@ export type H264EncoderSelectionOptions = {
 
 const MAX_H264_CANDIDATE_CACHE = 32;
 const h264CandidateCache = new Map<string, readonly H264EncoderCandidate[]>();
+const ENCODER_DRAIN_TIMEOUT_MS = 1_000;
+
+/**
+ * Drain any already-submitted GPU-backed frames in a WebCodecs `VideoEncoder` before closing it so
+ * hardware encoders (such as D3D12VideoEncodeAccelerator) finish consuming their queued SharedImage
+ * mailboxes before the owning worker or GPU context tears down.
+ */
+export async function closeVideoEncoderSafely(
+  encoder: VideoEncoder,
+  configured: boolean,
+): Promise<void> {
+  if (encoder.state === "closed") return;
+  if (configured && encoder.state === "configured" && encoder.encodeQueueSize > 0) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        encoder.flush().catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, ENCODER_DRAIN_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  try {
+    if ((encoder.state as CodecState) !== "closed") encoder.close();
+  } catch {
+    // Ignore close errors after abort/failure.
+  }
+}
 
 /**
  * Single-owner WebCodecs H.264 encoder candidate selection shared identically by
@@ -290,6 +321,7 @@ export class ClosedGopSegmentRecorder {
   #failure: unknown = null;
   #aborted = false;
   #finished = false;
+  #closePromise: Promise<void> | undefined;
 
   private constructor(
     options: ClosedGopSegmentRecorderOptions,
@@ -418,18 +450,20 @@ export class ClosedGopSegmentRecorder {
       };
     } finally {
       this.#frames.length = 0;
-      try {
-        if (this.#encoder.state !== "closed") this.#encoder.close();
-      } catch { /* ignore */ }
+      await this.#closeEncoder();
     }
   }
 
-  abort(): void {
-    if (this.#aborted) return;
+  #closeEncoder(): Promise<void> {
+    if (this.#closePromise === undefined) {
+      this.#closePromise = closeVideoEncoderSafely(this.#encoder, true);
+    }
+    return this.#closePromise;
+  }
+
+  abort(): Promise<void> {
     this.#aborted = true;
     this.#frames.length = 0;
-    try {
-      if (this.#encoder.state !== "closed") this.#encoder.close();
-    } catch { /* ignore */ }
+    return this.#closeEncoder();
   }
 }

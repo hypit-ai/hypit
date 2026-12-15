@@ -432,17 +432,6 @@ export class LocalWarmRenderWorker {
     return this.#slot(slotIndex).resetInsideLock();
   }
 
-  /**
-   * Release auxiliary worker slots (slots >= 1) as soon as any in-flight unwind completes,
-   * keeping slot 0 warm for fast resume while freeing GPU/RAM during foreground playback.
-   */
-  releaseAuxiliarySlots(): void {
-    if (this.#closed) return;
-    for (const [slotIndex, slot] of this.#slots) {
-      if (slotIndex > 0) slot.releaseWhenIdle();
-    }
-  }
-
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;

@@ -9,6 +9,7 @@ import type {
 } from "../worker-protocol.js";
 import { writeOpfsFile } from "./opfs-cache.js";
 import {
+  closeVideoEncoderSafely,
   createVideoFrameFromCanvas as createSharedVideoFrameFromCanvas,
   extractObservedColorimetry,
   muxAnnexBFramesToMp4,
@@ -56,6 +57,7 @@ export type BrowserVisualExportDeps = {
   ) => Promise<number>;
   readonly discardPackedSlot: (slot: 0 | 1) => void;
   readonly clearPrefetch?: () => void;
+  readonly waitSubmittedWorkDone?: () => Promise<void>;
   readonly getStaticSignature: (frame: number) => string | null;
   readonly resetDecodeStats?: () => void;
   readonly getDecodeStats?: () => {
@@ -527,11 +529,8 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       deps.clearPrefetch?.();
       signal.removeEventListener("abort", abortListener);
       encoder.removeEventListener("dequeue", notify);
-      try {
-        if (encoder.state !== "closed") encoder.close();
-      } catch {
-        // Ignore close errors after abort/failure.
-      }
+      await closeVideoEncoderSafely(encoder, encoderConfigured);
+      await deps.waitSubmittedWorkDone?.().catch(() => undefined);
       await uploadChain.catch(() => undefined);
     }
   }

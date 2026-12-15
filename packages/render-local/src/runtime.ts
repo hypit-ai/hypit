@@ -244,18 +244,15 @@ export class LocalRenderRuntime {
     });
 
     // Single-owner GPU preemption policy:
-    // 1. Sustained foreground consumers (live playback, local download, GPU recovery) shed auxiliary
-    //    warm slots to free VRAM/encoder sessions while transient UI interactions keep them warm.
-    // 2. Link GPU preemption to HostCpuGate only when the active backend runs loopback on this
-    //    physical machine; remote browser clients never stall host-side CPU proxies.
+    // Link GPU preemption to HostCpuGate only when the active backend runs loopback on this
+    // physical machine; remote browser clients never stall host-side CPU proxies.
+    // Idle auxiliary warm workers already release all VideoEncoder/VideoDecoder/surface resources
+    // on job preemption and are naturally reaped by their idle timeout without D3D12 churn.
     this.#unsubLoopbackPreempt = this.gpuGate.onPreempt((reason, detail) => {
       const activeClientId = this.#backend.clientProfile()?.clientId;
       const matchesActive = detail?.clientId === undefined
         || activeClientId === undefined
         || detail.clientId === activeClientId;
-      if (matchesActive && detail?.sustained === true && !this.gpuGate.isExporting(activeClientId)) {
-        this.#warmWorker.releaseAuxiliarySlots();
-      }
       if (this.#backend.locality === "loopback" && matchesActive) {
         this.cpuGate.setExternalBusy(true, reason);
       }
