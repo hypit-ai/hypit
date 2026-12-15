@@ -6,7 +6,6 @@ import {
   type CompiledNleAnimatedTrack,
   type NleAnimatedPath,
   type NleAnimatedValue,
-  type NleAnimationLoop,
   type NleValueChannel,
 } from "@hypit/nle";
 import type {
@@ -15,10 +14,10 @@ import type {
   NleInspectorFieldDriver,
   NleInspectorSlider,
 } from "@hypit/nle/surface";
-import { ArrowLeftRight, Crosshair, Diamond, Trash2 } from "lucide-react";
+import { Crosshair, Diamond, Link2, Trash2, Unlink2 } from "lucide-react";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
 import { NumberField, RangeField } from "./controls.js";
-import { useNleT, type NleMessageKey } from "./i18n.js";
+import { useNleT } from "./i18n.js";
 import { inspectorNumberFormat } from "./number-format.js";
 import type { PlayheadClock } from "./playhead-clock.js";
 import { timecode } from "./timecode.js";
@@ -149,31 +148,22 @@ export function useDrivenValue<T extends number | string | boolean>(
 function formatDisplayScalar(value: number | string | boolean | undefined, unit?: string): string {
   if (value === undefined) return "—";
   if (typeof value === "number") {
-    const formatted = inspectorNumberFormat().display(value, 2);
+    const formatted = inspectorNumberFormat().display(value, 1);
     return unit === undefined ? formatted : `${formatted}${unit}`;
   }
   if (typeof value === "boolean") return value ? "true" : "false";
-  return value.length > 24 ? `${value.slice(0, 21)}…` : value;
-}
-
-function loopLabelKey(loop: NleAnimationLoop): NleMessageKey {
-  switch (loop) {
-    case "cycle": return "driver.loop.cycle";
-    case "pingpong": return "driver.loop.pingpong";
-    case "offset": return "driver.loop.offset";
-    case "continue": return "driver.loop.continue";
-  }
+  return value.length > 20 ? `${value.slice(0, 17)}…` : value;
 }
 
 function DriverIcon({ kind }: { readonly kind: NleInspectorFieldDriver["kind"] }) {
   switch (kind) {
-    case "keyframes": return <Diamond size={11} strokeWidth={2.2} aria-hidden="true"/>;
-    case "val": return <ArrowLeftRight size={11} strokeWidth={2.2} aria-hidden="true"/>;
-    case "project-space": return <Crosshair size={11} strokeWidth={2.2} aria-hidden="true"/>;
+    case "keyframes": return <Diamond size={8} fill="currentColor" strokeWidth={0} aria-hidden="true"/>;
+    case "val": return <Link2 size={11} strokeWidth={1.85} aria-hidden="true"/>;
+    case "project-space": return <Crosshair size={11} strokeWidth={1.85} aria-hidden="true"/>;
   }
 }
 
-function DriverPopupBody({
+function DriverMenuBody({
   driver,
   unit,
   disabled,
@@ -189,33 +179,16 @@ function DriverPopupBody({
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string>();
   const compiled = useMemo(
-    () => (driver.kind === "project-space"
-      ? undefined
-      : compileDriverTrack(driver, ctx?.values, ctx?.compositionDurationSeconds)),
+    () => (driver.kind === "keyframes"
+      ? compileDriverTrack(driver, ctx?.values, ctx?.compositionDurationSeconds)
+      : undefined),
     [driver, ctx?.values, ctx?.compositionDurationSeconds],
   );
   const frame = useSyncExternalStore(
-    ctx !== undefined ? ctx.playheadClock.subscribe : noopSubscribe,
-    ctx !== undefined ? ctx.playheadClock.read : readZero,
+    driver.kind === "keyframes" && ctx !== undefined ? ctx.playheadClock.subscribe : noopSubscribe,
+    driver.kind === "keyframes" && ctx !== undefined ? ctx.playheadClock.read : readZero,
   );
   const fps = ctx?.fps ?? 30;
-  const compTimeSeconds = fps > 0 ? frame / fps : 0;
-  const liveValue = compiled === undefined ? undefined : evaluateCompiledDriver(driver, compiled, compTimeSeconds);
-
-  const rawKeyframes = "keyframes" in driver.track ? driver.track.keyframes : undefined;
-  const endAnchoredTimes = useMemo(() => {
-    if (rawKeyframes === undefined) return undefined;
-    const durSec = driver.durationSeconds ?? ctx?.compositionDurationSeconds ?? 0;
-    const times: number[] = [];
-    for (const kf of rawKeyframes) {
-      if ("edge" in kf && kf.edge === "end") {
-        const atSec = Number(BigInt(kf.at.ticks)) * kf.at.timeBase.numerator / kf.at.timeBase.denominator;
-        times.push(Math.max(0, durSec + atSec));
-      }
-    }
-    return times.length > 0 ? times : undefined;
-  }, [rawKeyframes, driver.durationSeconds, ctx?.compositionDurationSeconds]);
-
   const originSeconds = compiled?.control === "comp" || driver.clock === "comp" ? 0 : (driver.startSeconds ?? 0);
   const currentFrame = Math.floor(frame);
   const keyframeRows = driver.kind === "keyframes" && compiled !== undefined
@@ -223,32 +196,15 @@ function DriverPopupBody({
         const absSeconds = Math.max(0, originSeconds + kf.t);
         const targetFrame = Math.max(0, Math.round(absSeconds * fps));
         const value = extractDriverDisplayValue(kf.v, driver);
-        const roving = kf.rv === true;
-        const edgeEnd = !roving && endAnchoredTimes !== undefined
-          && endAnchoredTimes.some(time => Math.abs(time - kf.t) <= 1e-4);
-        return { index, targetFrame, tc: timecode(targetFrame, fps), value: formatDisplayScalar(value, unit), roving, edgeEnd };
+        return { index, targetFrame, tc: timecode(targetFrame, fps), value: formatDisplayScalar(value, unit) };
       })
     : undefined;
 
-  const valMapping = "ref" in driver.track ? driver.track : undefined;
-  const valChannel = valMapping !== undefined
-    ? ctx?.values?.find(entry => entry.id === valMapping.ref)
-    : undefined;
-  const trackLoop = "loop" in driver.track
-    ? driver.track.loop
-    : valChannel !== undefined && "loop" in valChannel.track
-      ? valChannel.track.loop
+  const sourceLabel = driver.kind === "val"
+    ? (driver.valName ?? ("ref" in driver.track ? driver.track.ref : ""))
+    : driver.kind === "project-space"
+      ? (driver.targetLabel ?? driver.spaceName ?? ("projectSpace" in driver.track ? driver.track.projectSpace : ""))
       : undefined;
-  const autoOrient = "autoOrient" in driver.track && (driver.track as { readonly autoOrient?: boolean }).autoOrient === true;
-  const projectSpec = "projectSpace" in driver.track ? driver.track : undefined;
-  const projectTargetKind = driver.targetKind
-    ?? (projectSpec?.projectRig !== undefined ? "rig" : projectSpec?.projectTarget !== undefined ? "item" : undefined);
-
-  const kindTitle = driver.kind === "keyframes"
-    ? t("driver.kind.keyframes")
-    : driver.kind === "val"
-      ? t("driver.kind.val")
-      : t("driver.kind.projectSpace");
 
   const canRemove = !disabled && !removing && driver.target !== undefined && ctx !== undefined;
   const handleRemove = async () => {
@@ -266,45 +222,21 @@ function DriverPopupBody({
   };
 
   return <>
-    <div className="nle-driver-header">
-      <span className="nle-driver-kind">
-        <DriverIcon kind={driver.kind}/>
-        <span>{kindTitle}</span>
-      </span>
-      <code className="nle-driver-prop">{driver.property}</code>
-    </div>
-    {(driver.compound !== undefined || trackLoop !== undefined || autoOrient) && (
-      <div className="nle-driver-tags">
-        {driver.compound !== undefined && (
-          <span className="nle-driver-tag">{t("driver.compound", { property: driver.property })}</span>
-        )}
-        {trackLoop !== undefined && (
-          <span className="nle-driver-tag">{t(loopLabelKey(trackLoop))}</span>
-        )}
-        {autoOrient && (
-          <span className="nle-driver-tag">{t("driver.autoOrient")}</span>
-        )}
-      </div>
-    )}
-
-    {keyframeRows !== undefined && (
-      <div className="nle-picker-scroll nle-driver-keyframes" role="group" aria-label={t("driver.keyframesList")}>
+    {keyframeRows !== undefined && keyframeRows.length > 0 && (
+      <div className="nle-driver-keyframes" role="group" aria-label={t("driver.keyframesList")}>
         {keyframeRows.map(row => {
           const active = row.targetFrame === currentFrame;
           return (
             <button
               type="button"
               key={row.index}
-              className="nle-picker-choice nle-driver-kf-row"
+              className="dropdown-item nle-driver-kf-row"
               aria-current={active || undefined}
               title={t("driver.seekToKeyframe", { timecode: row.tc })}
               onClick={() => ctx?.onSeekFrame(row.targetFrame)}
             >
-              <span className="nle-driver-kf-left">
-                <span className="nle-driver-kf-tc">{row.tc}</span>
-                {row.roving && <span className="nle-driver-kf-tag">{t("driver.roving")}</span>}
-                {row.edgeEnd && <span className="nle-driver-kf-tag">{t("driver.edgeEnd")}</span>}
-              </span>
+              <span className="nle-driver-kf-dot" aria-hidden="true"/>
+              <span className="nle-driver-kf-tc">{row.tc}</span>
               <span className="nle-driver-kf-val">{row.value}</span>
             </button>
           );
@@ -312,103 +244,33 @@ function DriverPopupBody({
       </div>
     )}
 
-    {valMapping !== undefined && (
-      <div className="nle-driver-meta">
-        <div className="nle-driver-meta-row">
-          <span>{t("driver.valChannel")}</span>
-          <strong>{driver.valName ?? valMapping.ref}</strong>
-        </div>
-        {valMapping.component !== undefined && (
-          <div className="nle-driver-meta-row">
-            <span>{t("driver.component")}</span>
-            <code>.{valMapping.component}</code>
-          </div>
-        )}
-        {valMapping.scale !== undefined && (
-          <div className="nle-driver-meta-row">
-            <span>{t("driver.scale")}</span>
-            <code>{Array.isArray(valMapping.scale) ? valMapping.scale.join(", ") : String(valMapping.scale)}</code>
-          </div>
-        )}
-        {valMapping.offset !== undefined && (
-          <div className="nle-driver-meta-row">
-            <span>{t("driver.offset")}</span>
-            <code>{Array.isArray(valMapping.offset) ? valMapping.offset.join(", ") : String(valMapping.offset)}</code>
-          </div>
-        )}
-        {(valMapping.min !== undefined || valMapping.max !== undefined) && (
-          <div className="nle-driver-meta-row">
-            <span>{t("driver.clamp")}</span>
-            <code>{valMapping.min ?? "−∞"} .. {valMapping.max ?? "+∞"}</code>
-          </div>
-        )}
-        <div className="nle-driver-meta-row">
-          <span>{t("driver.liveValue")}</span>
-          <code>{formatDisplayScalar(liveValue, unit)}</code>
-        </div>
-      </div>
-    )}
-
-    {projectSpec !== undefined && (
-      <div className="nle-driver-meta">
-        <div className="nle-driver-meta-row">
-          <span>{t("driver.space")}</span>
-          <strong>{driver.spaceName ?? projectSpec.projectSpace}</strong>
-        </div>
-        {driver.targetLabel !== undefined && (
-          <div className="nle-driver-meta-row">
-            <span>{projectTargetKind === "rig" ? t("driver.targetRig") : projectTargetKind === "item" ? t("driver.targetItem") : t("driver.target")}</span>
-            <strong>{driver.targetLabel}</strong>
-          </div>
-        )}
-        {projectSpec.projectPoint !== undefined && (
-          <div className="nle-driver-meta-row">
-            <span>{t("driver.point")}</span>
-            <code>[{projectSpec.projectPoint.join(", ")}]</code>
-          </div>
-        )}
-        {projectSpec.component !== undefined && (
-          <div className="nle-driver-meta-row">
-            <span>{t("driver.component")}</span>
-            <code>.{projectSpec.component}</code>
-          </div>
-        )}
-        {projectSpec.scale !== undefined && (
-          <div className="nle-driver-meta-row">
-            <span>{t("driver.scale")}</span>
-            <code>{Array.isArray(projectSpec.scale) ? projectSpec.scale.join(", ") : String(projectSpec.scale)}</code>
-          </div>
-        )}
-        {projectSpec.offset !== undefined && (
-          <div className="nle-driver-meta-row">
-            <span>{t("driver.offset")}</span>
-            <code>{Array.isArray(projectSpec.offset) ? projectSpec.offset.join(", ") : String(projectSpec.offset)}</code>
-          </div>
-        )}
-        {(projectSpec.min !== undefined || projectSpec.max !== undefined) && (
-          <div className="nle-driver-meta-row">
-            <span>{t("driver.clamp")}</span>
-            <code>{projectSpec.min ?? "−∞"} .. {projectSpec.max ?? "+∞"}</code>
-          </div>
-        )}
+    {sourceLabel !== undefined && sourceLabel.length > 0 && (
+      <div className="dropdown-group-label nle-driver-source" title={sourceLabel}>
+        {driver.kind === "val"
+          ? t("driver.tooltip.val", { name: sourceLabel })
+          : t("driver.tooltip.projectSpace", { space: sourceLabel })}
       </div>
     )}
 
     {error !== undefined && <p className="nle-parameter-source-error" role="alert">{error}</p>}
 
     {driver.target !== undefined && (
-      <div className="nle-picker-footer">
+      <>
+        {((keyframeRows !== undefined && keyframeRows.length > 0) || (sourceLabel !== undefined && sourceLabel.length > 0)) && (
+          <div className="dropdown-separator"/>
+        )}
         <button
           type="button"
-          className="nle-picker-action"
-          data-destructive
+          className="dropdown-item nle-driver-remove"
           disabled={!canRemove}
           onClick={() => void handleRemove()}
         >
-          <Trash2 size={13} aria-hidden="true"/>
+          {driver.kind === "keyframes"
+            ? <Trash2 size={13} aria-hidden="true"/>
+            : <Unlink2 size={13} aria-hidden="true"/>}
           <span>{driver.kind === "keyframes" ? t("driver.clearAnimation") : t("driver.unbind")}</span>
         </button>
-      </div>
+      </>
     )}
   </>;
 }
@@ -434,7 +296,7 @@ export function FieldDriverBadge({
       })
     : driver.kind === "val"
       ? t("driver.tooltip.val", { name: driver.valName ?? ("ref" in driver.track ? driver.track.ref : "") })
-      : t("driver.tooltip.projectSpace", { space: driver.spaceName ?? ("projectSpace" in driver.track ? driver.track.projectSpace : "") });
+      : t("driver.tooltip.projectSpace", { space: driver.targetLabel ?? driver.spaceName ?? ("projectSpace" in driver.track ? driver.track.projectSpace : "") });
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -449,8 +311,8 @@ export function FieldDriverBadge({
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner className="dropdown-positioner" align="end" sideOffset={6} collisionPadding={12}>
-          <Popover.Popup className="dropdown-content nle-picker-popup nle-driver-popup" aria-label={label} data-dropdown-content="">
-            {open && <DriverPopupBody driver={driver} unit={unit} disabled={disabled} onClose={() => setOpen(false)}/>}
+          <Popover.Popup className="dropdown-content dropdown-menu nle-driver-menu" aria-label={label} data-dropdown-content="">
+            {open && <DriverMenuBody driver={driver} unit={unit} disabled={disabled} onClose={() => setOpen(false)}/>}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

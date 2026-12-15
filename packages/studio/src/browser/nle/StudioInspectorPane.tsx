@@ -89,7 +89,7 @@ export type StudioInspectorPaneProps = {
   readonly trackInspector: { readonly scene: NleTrackInspectorScene; readonly revision: number } | undefined;
   readonly audioMixInspector: { readonly scene: NleAudioMixInspectorScene; readonly revision: number } | undefined;
   readonly inspector: { readonly scene: NleInspectorScene; readonly revision: number } | undefined;
-  readonly focusedBus: { readonly id: string; readonly token: number } | undefined;
+  readonly focusedBus: { readonly id: string; readonly revealToken?: number } | undefined;
   readonly inspectorTabRequest: { readonly id: string; readonly target: string; readonly token: number } | undefined;
   readonly highlightedBus: string | undefined;
   readonly editVersion: number;
@@ -430,14 +430,11 @@ export function StudioInspectorPane({
             colorSpace={currentComposition.colorSpace}
             endFrame={playbackEnd}
             editRate={scene.editRate}
-            values={session.timeline.values}
             disabled={false}
             onName={name => onOperateAndAccept({ ...operationContext, kind: "composition.update", name })}
             onCanvas={canvas => onOperateAndAccept({ ...operationContext, kind: "composition.update", width: canvas.width, height: canvas.height })}
             onColorSpace={colorSpace => onOperateAndAccept({ ...operationContext, kind: "composition.update", colorSpace })}
             onEditRate={editRate => onOperateAndAccept({ ...operationContext, kind: "project.update", editRate })}
-            onUpdateVal={(val, nextName) => onOperateAndAccept({ ...operationContext, kind: "val.update", val, name: nextName })}
-            onRemoveVal={val => onOperateAndAccept({ ...operationContext, kind: "val.remove", val })}
           />
         ),
       },

@@ -55,6 +55,7 @@ export type {
   PrepareLibraryCardInput,
   PrepareLibraryCardResult,
   PrepareLibraryPackageCardResult,
+  ResidentLibraryAsset,
 } from "./library.js";
 export type {
   AgentHandoffAnchors,

@@ -134,9 +134,15 @@ export function ReviewScrubber({
       onSeek(next.frame, phase);
     };
 
+    const startClientX = event.clientX;
+    let dragged = false;
     apply(event, "scrub");
     cancelDrag.current = trackPointerGesture(element, event.pointerId, {
-      move: moveEvent => apply(moveEvent, "scrub"),
+      move: moveEvent => {
+        if (!dragged && Math.abs(moveEvent.clientX - startClientX) < 3) return;
+        dragged = true;
+        apply(moveEvent, "scrub");
+      },
       release: releaseEvent => {
         cancelDrag.current = undefined;
         apply(releaseEvent, "commit");

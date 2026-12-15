@@ -75,7 +75,7 @@ export type CatalogAndMediaActionsOptions = {
   readonly activeCrossfade: string | undefined;
   readonly selectedTrack: string | undefined;
   readonly activeInspectorTab: string;
-  readonly focusedBus: { readonly id: string; readonly token: number } | undefined;
+  readonly focusedBus: { readonly id: string; readonly revealToken?: number } | undefined;
   readonly audioMixInspector: { readonly scene: NleAudioMixInspectorScene; readonly revision: number } | undefined;
   readonly perform: (
     operation: () => Promise<void>,
@@ -379,12 +379,13 @@ export function useCatalogAndMediaActions({
     });
   };
 
-  const downloadGlobalCard = (cardId: string) => {
+  const downloadGlobalCard = (cardId: string, onDownloaded?: () => void) => {
     void perform(async () => {
       setEnsuringKey(cardId);
       try {
         await prepareGlobalLibraryCard({ cardId, locale });
         await refreshGlobalLibrary();
+        onDownloaded?.();
       } finally {
         setEnsuringKey(prev => (prev === cardId ? undefined : prev));
       }

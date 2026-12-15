@@ -255,7 +255,6 @@ function AudioBusSection({
   busName,
   defaultOpen,
   openTrigger,
-  focused,
   highlighted,
   disabled,
   onFocus,
@@ -270,7 +269,6 @@ function AudioBusSection({
   readonly busName: (id: string) => string;
   readonly defaultOpen: boolean;
   readonly openTrigger?: number | undefined;
-  readonly focused: boolean;
   readonly highlighted: boolean;
   readonly disabled: boolean;
   readonly onFocus: () => void;
@@ -317,7 +315,6 @@ function AudioBusSection({
     onUpdate({ sends: next });
   };
   return <div ref={hostRef} className="nle-audio-bus-section" data-bus-process-drop={bus.id}
-    data-focused={focused ? "" : undefined}
     data-drop-target={highlighted ? "" : undefined} onPointerDownCapture={onFocus}>
     <Section title={title} defaultOpen={defaultOpen} openTrigger={openTrigger}
       actions={<div className="nle-process-actions">
@@ -427,7 +424,7 @@ export function AudioMixInspector({
   readonly scene: NleAudioMixInspectorScene;
   readonly disabled: boolean;
   readonly highlightedBus?: string | undefined;
-  readonly focusedBus?: { readonly id: string; readonly token: number } | undefined;
+  readonly focusedBus?: { readonly id: string; readonly revealToken?: number } | undefined;
   readonly onFocusBus: (busId: string) => void;
   readonly onUpdateBus: (bus: string, patch: {
     readonly name?: string;
@@ -449,16 +446,13 @@ export function AudioMixInspector({
     if (found === undefined) return id === defaultNleAudioBusId ? t("audio.masterBus") : id;
     return found.master ? t("audio.masterBus") : found.name;
   };
-  const activeBusId = focusedBus !== undefined && scene.buses.some(bus => bus.id === focusedBus.id)
-    ? focusedBus.id : defaultNleAudioBusId;
   return <>
     {scene.buses.map(bus => <AudioBusSection
       key={bus.id}
       bus={bus}
       busName={busName}
       defaultOpen={bus.master || focusedBus?.id === bus.id || scene.buses.length <= 3}
-      openTrigger={focusedBus?.id === bus.id ? focusedBus.token : undefined}
-      focused={scene.buses.length > 1 && activeBusId === bus.id}
+      openTrigger={focusedBus?.id === bus.id ? focusedBus.revealToken : undefined}
       highlighted={highlightedBus === bus.id}
       disabled={disabled}
       onFocus={() => onFocusBus(bus.id)}
@@ -489,12 +483,14 @@ export function AudioCrossfadeInspector({
           {
             id: "equal-power",
             label: t("timeline.crossfade.curve.equalPower"),
+            icon: { path: "M3 19 Q11 5 21 5 M3 5 Q13 5 21 19" },
             pressed: crossfade.curve === "equal-power",
             onPress: () => { if (crossfade.curve !== "equal-power") onUpdate({ curve: "equal-power" }); },
           },
           {
             id: "linear",
             label: t("timeline.crossfade.curve.linear"),
+            icon: { path: "M3 19 L21 5 M3 5 L21 19" },
             pressed: crossfade.curve === "linear",
             onPress: () => { if (crossfade.curve !== "linear") onUpdate({ curve: "linear" }); },
           },

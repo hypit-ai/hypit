@@ -6,7 +6,6 @@ import { createNleSessionClient, NleClientContext } from "./api.js";
 import { syncActiveLocale, useLocale } from "../shared/i18n.js";
 import { ensureNleLocaleLoaded } from "./i18n.js";
 import "./base.css";
-import "./library.css";
 import "./nle.css";
 import "./studio.css";
 

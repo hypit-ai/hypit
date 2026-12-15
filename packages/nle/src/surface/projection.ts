@@ -1,8 +1,6 @@
 import { resolveNleItemTitle } from "./item-title.js";
 import { findNleComposition, isNlePicturePresent, nleItemEnd } from "../project.js";
 import { resolveNleCompositionSignals } from "../composition-signals.js";
-import { indexNleComposition } from "../indexing.js";
-import { enumerateNleCompositionSignalRefs } from "../references.js";
 import { nleDirectAudioCrossfadeCuts, nleDirectPictureTransitionCuts, nleTransitionWindow } from "../transition-cut.js";
 import type { NleComponentDefinitions } from "./component-definition.js";
 import type { NleEditingContext } from "./types.js";
@@ -441,17 +439,6 @@ export function projectNleTimeline(
     capabilitiesByItem.set(capability.item, capability);
   }
 
-  const compIndex = indexNleComposition(composition);
-  const signalRefCounts = new Map<string, number>();
-  for (const ref of enumerateNleCompositionSignalRefs(composition)) {
-    signalRefCounts.set(ref.signal, (signalRefCounts.get(ref.signal) ?? 0) + 1);
-  }
-  const rigRefCounts = new Map<string, number>();
-  for (const rig of composition.picture.rigs ?? []) {
-    const count = compIndex.rigUsers(rig.id).length;
-    if (count > 0) rigRefCounts.set(rig.id, count);
-  }
-
   const projectStandardItem = (
     trackId: string,
     medium: "picture" | "audio",
@@ -554,11 +541,7 @@ export function projectNleTimeline(
           containerId: stack.id,
           enabled: stack.enabled,
           ...(entry.ancestorDisabled ? { disabledByAncestor: true } : {}),
-          ...(entry.kind === "stack-open" ? {
-            isolate: stack.isolate === true,
-            ...(stack.isolate && (stack.processes?.length ?? 0) > 0 ? { stackProcessCount: stack.processes!.length } : {}),
-            ...(stack.isolate && stack.mask !== undefined ? { hasMask: true } : {}),
-          } : {}),
+          ...(entry.kind === "stack-open" ? { isolate: stack.isolate === true } : {}),
           locked,
           ...(lockedByAncestor ? { lockedByAncestor: true } : {}),
           items: [],
@@ -579,7 +562,6 @@ export function projectNleTimeline(
           containerId: space.id,
           enabled: space.enabled,
           ...(entry.ancestorDisabled ? { disabledByAncestor: true } : {}),
-          ...(entry.kind === "space-open" && space.mask !== undefined ? { hasMask: true } : {}),
           locked,
           ...(lockedByAncestor ? { lockedByAncestor: true } : {}),
           items: [],
@@ -605,7 +587,6 @@ export function projectNleTimeline(
       }
       case "signal": {
         const locked = effectiveLocked.has(entry.signal.id);
-        const refCount = signalRefCounts.get(entry.signal.id) ?? 0;
         return {
           id: entry.signal.id,
           ...(entry.signal.name === undefined ? {} : { name: entry.signal.name }),
@@ -613,14 +594,12 @@ export function projectNleTimeline(
           zone: "offscreen",
           depth: 0,
           enabled: entry.signal.enabled,
-          ...(refCount > 0 ? { referenceCount: refCount } : {}),
           locked,
           items: entry.signal.items.map(item => projectStandardItem(entry.signal.id, "picture", locked, item)),
         };
       }
       case "rig": {
         const locked = effectiveLocked.has(entry.rig.id);
-        const refCount = rigRefCounts.get(entry.rig.id) ?? 0;
         return {
           id: entry.rig.id,
           ...(entry.rig.name === undefined ? {} : { name: entry.rig.name }),
@@ -628,7 +607,6 @@ export function projectNleTimeline(
           zone: "offscreen",
           depth: 0,
           enabled: entry.rig.enabled,
-          ...(refCount > 0 ? { referenceCount: refCount } : {}),
           locked,
           items: entry.rig.items.map(item => projectControlItem(entry.rig.id, locked, item)),
         };

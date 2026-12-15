@@ -172,7 +172,7 @@ export function useInspectorController({
     readonly revision: number;
   }>();
   const [inspector, setInspector] = useState<{ readonly scene: NleInspectorScene; readonly revision: number }>();
-  const [focusedBus, setFocusedBus] = useState<{ readonly id: string; readonly token: number }>();
+  const [focusedBus, setFocusedBus] = useState<{ readonly id: string; readonly revealToken?: number }>();
   const [inspectorTabRequest, setInspectorTabRequest] = useState<{ readonly id: string; readonly target: string; readonly token: number }>();
   const [activeInspectorTab, setActiveInspectorTab] = useState<string>("timeline");
   const focusToken = useRef(0);
@@ -210,13 +210,13 @@ export function useInspectorController({
     setInspectorTabRequest({ id, target, token });
   }, []);
 
-  const focusBus = useCallback((busId: string, bumpToken = true) => {
-    if (bumpToken) {
-      const token = ++focusToken.current;
-      setFocusedBus({ id: busId, token });
+  const focusBus = useCallback((busId: string, reveal = true) => {
+    if (reveal) {
+      const revealToken = ++focusToken.current;
+      setFocusedBus({ id: busId, revealToken });
       return;
     }
-    setFocusedBus(current => (current?.id === busId ? current : { id: busId, token: current?.token ?? 0 }));
+    setFocusedBus(current => (current?.id === busId ? current : { id: busId }));
   }, []);
 
   const refreshInspector = useCallback(async (current: NleStudioOpenProjection) => {

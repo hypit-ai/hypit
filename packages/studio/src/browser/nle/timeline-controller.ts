@@ -137,7 +137,6 @@ export type TimelineControllerModel = {
   readonly transitionLabel: string;
   readonly crossfadeLabel: string;
   readonly highlightedRows: ReadonlySet<string>;
-  readonly bracketCaptions: ReadonlyMap<string, string>;
 };
 
 export type TimelineControllerCallbacks = {
@@ -702,6 +701,7 @@ export class TimelineSurfaceController {
     this.#callbacks.onSeekActiveChange(true);
     document.documentElement.classList.add("nle-seeking");
     const host = this.#host;
+    const startClientX = event.clientX;
     let clientX = event.clientX;
     let last = -1;
     const grabOffsetPx = anchorFrame === undefined
@@ -752,7 +752,8 @@ export class TimelineSurfaceController {
 
     this.#interaction.start("seeking", host, event.pointerId, {
       move(next) {
-        dragged ||= clientX !== next.clientX;
+        if (!dragged && Math.abs(next.clientX - startClientX) < 3) return;
+        dragged = true;
         clientX = next.clientX;
         altKey = next.altKey;
         locate("scrub");
@@ -1565,7 +1566,6 @@ export class TimelineSurfaceController {
       crossfadeLabel: model.crossfadeLabel,
       highlightedTrack,
       highlightedRows: model.highlightedRows,
-      bracketCaptions: model.bracketCaptions,
       dropItem: model.drop?.item,
       dropTransition: transitionDrop?.transition,
       reorder: this.#reorder ? { trackIds: this.#reorder.trackIds, offset: this.#reorder.offset } : undefined,

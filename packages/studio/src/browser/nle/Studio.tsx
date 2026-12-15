@@ -13,9 +13,14 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getActiveLocale, subscribeActiveLocale } from "../shared/i18n.js";
 import { Notice } from "../shared/Notice.js";
-import { useNleClient } from "./api.js";
+import {
+  globalLibraryAssetMediaUrl,
+  resolveLibraryText,
+  useNleClient,
+  type StudioGlobalLibraryAssetCard,
+} from "./api.js";
 import { CanvasControls } from "./CanvasControls.js";
-import type { StudioCatalogActivation } from "./catalogDrag.js";
+import { findAdoptedLibraryAsset, type StudioCatalogActivation } from "./catalogDrag.js";
 import { InspectorDraftContext } from "./draft-context.js";
 import { ExportVideo } from "./ExportVideo.js";
 import { nleT, useNleT } from "./i18n.js";
@@ -25,7 +30,7 @@ import { enterMotion } from "./motion.js";
 import { minimumPanelWidths, PanelResizeHandle, TimelineResizeHandle } from "./PanelResizeHandle.js";
 import { createPlayheadClock, usePlayheadFrame, type PlayheadClock } from "./playhead-clock.js";
 import { usePreviewQuality } from "./preview-quality.js";
-import { PreviewMonitor } from "./PreviewMonitor.js";
+import { PreviewMonitor, type MonitorSource } from "./PreviewMonitor.js";
 import { ReviewOverlay } from "./ReviewOverlay.js";
 import { ReviewPanel } from "./ReviewPanel.js";
 import { studioIcons } from "./studio-icons.js";
@@ -178,7 +183,8 @@ export function Studio({
   };
   const [timelineReveal, setTimelineReveal] = useState<{ frame: number }>();
   const [scrubbing, setScrubbing] = useState(false);
-  const scrubOrigin = useRef<{ composition: string; frame: number; at: ExactTemporalValue } | undefined>(undefined);
+  const scrubbingRef = useRef(false);
+  const scrubOrigin = useRef<{ composition: string; frame: number; at: ExactTemporalValue; target: number } | undefined>(undefined);
   const frameRef = useRef(0);
   const playheadClock = useMemo(() => createPlayheadClock(0), []);
   const playheadTime = useRef<ExactTemporalValue>(exactTemporalZero());
@@ -194,8 +200,27 @@ export function Studio({
     updateFrame(next);
   }, [publishPlayhead]);
   const navigationFrame = useRef<number | undefined>(undefined);
-  const [sourceId, setSourceId] = useState<string>();
-  const showProgramme = useCallback(() => setSourceId(undefined), []);
+  const monitorIntentRef = useRef(0);
+  const sourceTokenRef = useRef(0);
+  type SourcePreviewRequest =
+    | { readonly kind: "project-media"; readonly id: string; readonly autoplay?: boolean | undefined; readonly token: number }
+    | {
+        readonly kind: "library-asset";
+        readonly cardId: string;
+        readonly assetId: string;
+        readonly mediaKind: "audio" | "video" | "image";
+        readonly title: string;
+        readonly resource: string;
+        readonly durationSeconds?: number | undefined;
+        readonly mediaType?: string | undefined;
+        readonly autoplay?: boolean | undefined;
+        readonly token: number;
+      };
+  const [sourcePreview, setSourcePreview] = useState<SourcePreviewRequest>();
+  const showProgramme = useCallback(() => {
+    monitorIntentRef.current += 1;
+    setSourcePreview(undefined);
+  }, []);
   const [playing, setPlaying] = useState(false);
   const [playFrom, setPlayFrom] = useState<{ generation: string; frame: number; composition: string; projectRevision: number }>();
   const [muted, setMuted] = useState(false);
@@ -240,7 +265,7 @@ export function Studio({
     setFrame,
     editTimeRef: resolveEditTime,
     navigationFrameRef: navigationFrame,
-    sourceVisible: sourceId === undefined,
+    sourceVisible: sourcePreview === undefined,
     showProgramme,
     stopPlayback,
     previewNodeOverridesRef,
@@ -249,9 +274,40 @@ export function Studio({
   });
 
   const { session, timelineIndex } = sync;
-  const source = sourceId === undefined
-    ? undefined
-    : session?.media.entries.find(entry => entry.id === sourceId && entry.state === "available");
+  const source: MonitorSource | undefined = useMemo(() => {
+    if (sourcePreview === undefined) return undefined;
+    if (sourcePreview.kind === "project-media") {
+      const entry = session?.media.entries.find(candidate => candidate.id === sourcePreview.id && candidate.state === "available");
+      if (entry === undefined) return undefined;
+      return {
+        kind: "project-media",
+        entry,
+        ...(sourcePreview.autoplay === undefined ? {} : { autoplay: sourcePreview.autoplay }),
+        requestToken: sourcePreview.token,
+      };
+    }
+    const adopted = session === undefined ? undefined : findAdoptedLibraryAsset(session.media.entries, sourcePreview.assetId);
+    if (adopted !== undefined && adopted.state === "available") {
+      return {
+        kind: "project-media",
+        entry: adopted,
+        ...(sourcePreview.autoplay === undefined ? {} : { autoplay: sourcePreview.autoplay }),
+        requestToken: sourcePreview.token,
+      };
+    }
+    return {
+      kind: "library-asset",
+      cardId: sourcePreview.cardId,
+      assetId: sourcePreview.assetId,
+      mediaKind: sourcePreview.mediaKind,
+      title: sourcePreview.title,
+      resource: sourcePreview.resource,
+      ...(sourcePreview.durationSeconds === undefined ? {} : { durationSeconds: sourcePreview.durationSeconds }),
+      ...(sourcePreview.mediaType === undefined ? {} : { mediaType: sourcePreview.mediaType }),
+      ...(sourcePreview.autoplay === undefined ? {} : { autoplay: sourcePreview.autoplay }),
+      requestToken: sourcePreview.token,
+    };
+  }, [session, sourcePreview]);
   const timelineInteraction = useTimelineInteraction(timelineIndex?.scene.composition, sync.editVersion, sync.busy);
   cancelTimelineInteractionRef.current = timelineInteraction.cancel;
   const editTime = (position: number): ExactTemporalValue => {
@@ -351,6 +407,7 @@ export function Studio({
   }, [active, playing, stopPlayback]);
 
   const togglePlayback = useCallback(() => {
+    monitorIntentRef.current += 1;
     if (playing) { stopPlayback(); return; }
     if (sync.editsInFlight.current > 0 || !canPreview || playbackEnd <= 0 || picture === undefined) return;
     const start = frameRef.current >= playbackEnd ? 0 : Math.floor(frameRef.current);
@@ -377,7 +434,10 @@ export function Studio({
     if (phase === "cancel") {
       const origin = scrubOrigin.current;
       scrubOrigin.current = undefined;
-      setScrubbing(false);
+      if (scrubbingRef.current) {
+        scrubbingRef.current = false;
+        setScrubbing(false);
+      }
       if (origin && activeScene !== undefined && origin.composition === activeScene.composition) {
         const position = Math.min(editEnd, studioFramePosition(origin.at, activeScene.editRate));
         setFrame(position, position === origin.frame ? origin.at : undefined);
@@ -389,10 +449,17 @@ export function Studio({
       setPlaying(false);
       setPlaybackProgress(undefined);
     }
-    if (sourceId !== undefined) showProgramme();
+    if (sourcePreview !== undefined) showProgramme();
     if (phase === "scrub") {
       if (!scrubOrigin.current && activeScene !== undefined) {
-        scrubOrigin.current = { composition: activeScene.composition, frame: frameRef.current, at: playheadTime.current };
+        scrubOrigin.current = {
+          composition: activeScene.composition,
+          frame: frameRef.current,
+          at: playheadTime.current,
+          target,
+        };
+      } else if (scrubOrigin.current !== undefined && !scrubbingRef.current && target !== scrubOrigin.current.target) {
+        scrubbingRef.current = true;
         setScrubbing(true);
       }
       publishPlayhead(target);
@@ -400,11 +467,14 @@ export function Studio({
     }
     if (scrubOrigin.current) {
       scrubOrigin.current = undefined;
-      setScrubbing(false);
+      if (scrubbingRef.current) {
+        scrubbingRef.current = false;
+        setScrubbing(false);
+      }
     }
     if (reveal) revealProgrammeFrame(target);
     else setFrame(target);
-  }, [editEnd, playing, publishPlayhead, revealProgrammeFrame, setFrame, showProgramme, sourceId]);
+  }, [editEnd, playing, publishPlayhead, revealProgrammeFrame, setFrame, showProgramme, sourcePreview]);
 
   const changeReviewMode = useCallback((next: boolean) => {
     if (next === reviewing) return;
@@ -480,7 +550,7 @@ export function Studio({
     currentGestureTimeline: sync.currentGestureTimeline,
     place: sync.place,
     showProgramme,
-    clearRemovedSource: path => setSourceId(previous => (previous === path ? undefined : previous)),
+    clearRemovedSource: path => setSourcePreview(previous => (previous?.kind === "project-media" && previous.id === path ? undefined : previous)),
     selectItems: inspectorCtrl.selectItems,
     setTrackSelection: inspectorCtrl.setTrackSelection,
     focusBus: inspectorCtrl.focusBus,
@@ -525,7 +595,59 @@ export function Studio({
     ? compositionBusOptions.find(bus => bus.id === inspectorCtrl.focusedBus!.id) ?? compositionBusOptions[0]
     : compositionBusOptions[0];
   const FloatingIcon = catalogCtrl.floatingDrag?.kind === "catalog" ? catalogDragIcon(catalogCtrl.floatingDrag.entry) : undefined;
-  const previewAsset = (entry: NleStudioMediaEntry) => { stopPlayback(); setSourceId(entry.id); };
+  const previewAsset = (entry: NleStudioMediaEntry) => {
+    stopPlayback();
+    monitorIntentRef.current += 1;
+    sourceTokenRef.current += 1;
+    setSourcePreview({
+      kind: "project-media",
+      id: entry.id,
+      autoplay: entry.kind === "audio",
+      token: sourceTokenRef.current,
+    });
+  };
+  const previewLibraryAsset = (card: StudioGlobalLibraryAssetCard) => {
+    if (card.assetKind !== "audio" && card.assetKind !== "video" && card.assetKind !== "image") return;
+    stopPlayback();
+    monitorIntentRef.current += 1;
+    sourceTokenRef.current += 1;
+    const adopted = findAdoptedLibraryAsset(sessionRef.current?.media.entries ?? [], card.asset);
+    if (adopted !== undefined && adopted.state === "available") {
+      setSourcePreview({
+        kind: "project-media",
+        id: adopted.id,
+        autoplay: card.assetKind === "audio",
+        token: sourceTokenRef.current,
+      });
+      return;
+    }
+    const assetEntry = catalogCtrl.globalLibrary?.assets?.[card.asset];
+    const title = resolveLibraryText(card.title, locale) || assetEntry?.name || card.asset;
+    setSourcePreview({
+      kind: "library-asset",
+      cardId: card.id,
+      assetId: card.asset,
+      mediaKind: card.assetKind,
+      title,
+      resource: globalLibraryAssetMediaUrl(card.asset),
+      ...(card.durationSeconds === undefined ? {} : { durationSeconds: card.durationSeconds }),
+      ...(assetEntry?.mediaType === undefined ? {} : { mediaType: assetEntry.mediaType }),
+      autoplay: card.assetKind === "audio",
+      token: sourceTokenRef.current,
+    });
+  };
+  const downloadGlobalCardWithGuard = (cardId: string, onDownloaded?: () => void) => {
+    if (onDownloaded === undefined) {
+      catalogCtrl.downloadGlobalCard(cardId);
+      return;
+    }
+    const capturedIntent = monitorIntentRef.current;
+    catalogCtrl.downloadGlobalCard(cardId, () => {
+      if (monitorIntentRef.current === capturedIntent) onDownloaded();
+    });
+  };
+  const activePreviewMediaId = source?.kind === "project-media" ? source.entry.id : undefined;
+  const activePreviewCardId = source?.kind === "library-asset" ? source.cardId : undefined;
   const selectTimeline = (ids: readonly string[]) => { showProgramme(); sync.select(ids); };
   const isTimelineFileTarget = (target: EventTarget | null) =>
     target instanceof Element && timelineRoot.current?.contains(target) === true && target.closest(".nle-timeline-scroll") !== null;
@@ -653,6 +775,8 @@ export function Studio({
                         usedMedia={session.project.usedMedia}
                         disabled={false}
                         folderDrop={catalogCtrl.assetDrag.drag?.folder}
+                        activePreviewMediaId={activePreviewMediaId}
+                        activePreviewCardId={activePreviewCardId}
                         processSignals={{
                           audio: inspectorCtrl.selection.length > 0 && catalogCtrl.processTargets("audio", inspectorCtrl.selection, ["item"]).length === inspectorCtrl.selection.length,
                           picture: inspectorCtrl.selection.length > 0 && catalogCtrl.processTargets("picture", inspectorCtrl.selection, ["item"]).length === inspectorCtrl.selection.length,
@@ -671,8 +795,9 @@ export function Studio({
                         onActivate={catalogCtrl.activateCatalogEntry}
                         onEnsureGlobalComponent={catalogCtrl.prepareAndActivateGlobalCard}
                         onEnsureGlobalAsset={catalogCtrl.ensureAndPlaceGlobalAsset}
-                        onDownloadGlobalCard={catalogCtrl.downloadGlobalCard}
+                        onDownloadGlobalCard={downloadGlobalCardWithGuard}
                         onPreviewMedia={previewAsset}
+                        onPreviewLibraryAsset={previewLibraryAsset}
                         onOpenMediaFolder={showProgramme}
                         onBeginMediaDrag={(event, entry, onClick) => catalogCtrl.assetDrag.start(event, { kind: "media", entry }, onClick)}
                         onBeginPresetDrag={(event, entry, onClick) => catalogCtrl.assetDrag.start(event, { kind: "catalog", entry }, onClick ?? (() => catalogCtrl.activateCatalogEntry(entry)))}
@@ -779,7 +904,7 @@ export function Studio({
                       >
                         {programme.deviceStatus === undefined && programme.failureFrame !== undefined && (
                           <span className="studio-preview-error-frame">
-                            {timecode(programme.failureFrame, fps)} · #{programme.failureFrame}
+                            {timecode(programme.failureFrame, fps)}
                           </span>
                         )}
                         <p>{programme.deviceStatus?.message ?? programme.failure}</p>

@@ -182,6 +182,7 @@
   --border-faint: color-mix(in srgb, var(--light-border-faint), var(--dark-border-faint) var(--studio-theme-weight));
   --border: color-mix(in srgb, var(--light-border), var(--dark-border) var(--studio-theme-weight));
   --border-strong: color-mix(in srgb, var(--light-border-strong), var(--dark-border-strong) var(--studio-theme-weight));
+  --card-selection: color-mix(in srgb, rgb(24 16 20 / 46%), rgb(255 245 248 / 48%) var(--studio-theme-weight));
   --control-focus: color-mix(in srgb, var(--light-ink-2), var(--dark-ink-2) var(--studio-theme-weight));
   --scrollbar: color-mix(in srgb, rgb(24 16 20 / 22%), rgb(255 245 248 / 18%) var(--studio-theme-weight));
 
@@ -192,6 +193,8 @@
   --media-scrim: color-mix(in srgb, rgb(14 11 12 / 74%), rgb(11 9 10 / 78%) var(--studio-theme-weight));
   --media-scrim-strong: color-mix(in srgb, rgb(14 11 12 / 86%), rgb(11 9 10 / 90%) var(--studio-theme-weight));
   --media-scrim-text: #f4eff1;
+  --media-scrim-selection-bg: #f4eff1;
+  --media-scrim-selection-ink: #141112;
   --shadow-lg: 0 22px 68px color-mix(in srgb, rgb(0 0 0 / 14%), rgb(0 0 0 / 68%) var(--studio-theme-weight));
   --shadow: 0 1px 3px color-mix(in srgb, rgb(0 0 0 / 5%), rgb(0 0 0 / 26%) var(--studio-theme-weight)),
     0 12px 32px color-mix(in srgb, rgb(0 0 0 / 9%), rgb(0 0 0 / 54%) var(--studio-theme-weight));
@@ -334,7 +337,7 @@
 
   --card-bg: var(--bg-well);
   --node-frame-hover: color-mix(in srgb, rgb(24 16 20 / 22%), rgb(255 245 248 / 22%) var(--studio-theme-weight));
-  --node-frame-selected: color-mix(in srgb, rgb(24 16 20 / 46%), rgb(255 245 248 / 48%) var(--studio-theme-weight));
+  --node-frame-selected: var(--card-selection);
   --canvas-dot: color-mix(in srgb, hsl(var(--tone-h) 2% 78%), hsl(var(--tone-h) 4% 18%) var(--studio-theme-weight));
   --canvas-media-bg: var(--alpha-checker-bg);
   --canvas-alpha-checker: var(--alpha-checker-tile);

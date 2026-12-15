@@ -165,6 +165,85 @@ function fail(response: ServerResponse, category: ErrorCategory, code: string, m
   sendJson(response, httpStatus(category), { error: message, category, code, owner: "host", message });
 }
 
+function parseByteRange(raw: string, totalSize: number): { readonly start: number; readonly end: number } | undefined {
+  const parsed = /^bytes=(\d*)-(\d*)$/u.exec(raw);
+  if (parsed === null || totalSize <= 0) return undefined;
+  const first = parsed[1]!;
+  const last = parsed[2]!;
+  if (first === "") {
+    const suffix = Number(last);
+    return Number.isSafeInteger(suffix) && suffix > 0 ? { start: Math.max(0, totalSize - suffix), end: totalSize - 1 } : undefined;
+  }
+  const start = Number(first);
+  const end = last === "" ? totalSize - 1 : Math.min(Number(last), totalSize - 1);
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start <= end ? { start, end } : undefined;
+}
+
+type RangeMediaPayload =
+  | { readonly kind: "buffered"; readonly bytes: Uint8Array }
+  | { readonly kind: "file"; readonly path: string; readonly size?: number };
+
+async function sendRangeMediaResponse(
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: {
+    readonly payload: RangeMediaPayload;
+    readonly mediaType: string;
+    readonly etagHeader: string;
+    readonly cacheControl: string;
+    readonly metadataHeaders?: Readonly<Record<string, string>>;
+  },
+): Promise<void> {
+  const { payload, mediaType, etagHeader, cacheControl, metadataHeaders } = options;
+  const ifNoneMatch = request.headers["if-none-match"];
+  const matchedEtag = ifNoneMatch !== undefined && ifNoneMatch.split(",").some(token => {
+    const trimmed = token.trim();
+    return trimmed === "*" || trimmed === etagHeader || trimmed === `W/${etagHeader}`;
+  });
+  if (request.headers.range === undefined && matchedEtag) {
+    response.writeHead(304, { "cache-control": cacheControl, etag: etagHeader, ...(metadataHeaders ?? {}) });
+    response.end();
+    return;
+  }
+  const size = payload.kind === "buffered"
+    ? payload.bytes.byteLength
+    : (payload.size ?? (await stat(payload.path)).size);
+  const requested = request.headers.range;
+  const selected = requested === undefined ? undefined : parseByteRange(requested, size);
+  if (requested !== undefined && selected === undefined) {
+    response.writeHead(416, { "content-range": `bytes */${size}`, "cache-control": "no-store" });
+    response.end();
+    return;
+  }
+  const contentLength = selected === undefined ? size : selected.end - selected.start + 1;
+  response.writeHead(selected === undefined ? 200 : 206, {
+    "content-type": mediaType,
+    "cache-control": cacheControl,
+    etag: etagHeader,
+    "accept-ranges": "bytes",
+    "content-length": contentLength,
+    "content-security-policy": "default-src 'none'; sandbox",
+    "x-content-type-options": "nosniff",
+    ...(metadataHeaders ?? {}),
+    ...(selected === undefined ? {} : { "content-range": `bytes ${selected.start}-${selected.end}/${size}` }),
+  });
+  if (request.method === "HEAD") {
+    response.end();
+    return;
+  }
+  if (payload.kind === "buffered") {
+    response.end(selected === undefined ? payload.bytes : payload.bytes.subarray(selected.start, selected.end + 1));
+    return;
+  }
+  const stream = createReadStream(payload.path, selected === undefined ? undefined : { start: selected.start, end: selected.end });
+  response.once("close", () => stream.destroy());
+  try {
+    await pipeline(stream, response);
+  } catch (error) {
+    if (!response.destroyed && !request.destroyed) throw error;
+  }
+}
+
 function sendRedirect(response: ServerResponse, location: string, headers: Record<string, string> = {}): void {
   response.writeHead(302, {
     location,
@@ -1336,86 +1415,22 @@ export class NodeApplicationServer {
         }
         const cacheControl = result.immutable ? "public, max-age=31536000, immutable" : "no-store";
         const etagHeader = `"${result.etag}"`;
-        const metadataHeaders: Record<string, string> = result.kind === "buffered"
+        const metadataHeaders: Record<string, string> | undefined = result.kind === "buffered"
           ? {
               ...(result.width === undefined ? {} : { "x-hypit-media-width": String(result.width) }),
               ...(result.height === undefined ? {} : { "x-hypit-media-height": String(result.height) }),
               ...(result.durationSeconds === undefined ? {} : { "x-hypit-media-duration": String(result.durationSeconds) }),
             }
-          : {};
-        const ifNoneMatch = request.headers["if-none-match"];
-        const matchedEtag = ifNoneMatch !== undefined && ifNoneMatch.split(",").some(token => {
-          const trimmed = token.trim();
-          return trimmed === "*" || trimmed === etagHeader || trimmed === `W/${etagHeader}`;
+          : undefined;
+        await sendRangeMediaResponse(request, response, {
+          payload: result.kind === "buffered"
+            ? { kind: "buffered", bytes: result.bytes }
+            : { kind: "file", path: result.address, ...(result.size === undefined ? {} : { size: result.size }) },
+          mediaType: result.mediaType,
+          etagHeader,
+          cacheControl,
+          ...(metadataHeaders === undefined ? {} : { metadataHeaders }),
         });
-        if (request.headers.range === undefined && matchedEtag) {
-          response.writeHead(304, { "cache-control": cacheControl, etag: etagHeader, ...metadataHeaders });
-          response.end();
-          return true;
-        }
-        const parseByteRange = (raw: string, totalSize: number): { readonly start: number; readonly end: number } | undefined => {
-          const parsed = /^bytes=(\d*)-(\d*)$/u.exec(raw);
-          if (parsed === null || totalSize <= 0) return undefined;
-          const first = parsed[1]!;
-          const last = parsed[2]!;
-          if (first === "") {
-            const suffix = Number(last);
-            return Number.isSafeInteger(suffix) && suffix > 0 ? { start: Math.max(0, totalSize - suffix), end: totalSize - 1 } : undefined;
-          }
-          const start = Number(first);
-          const end = last === "" ? totalSize - 1 : Math.min(Number(last), totalSize - 1);
-          return Number.isSafeInteger(start) && Number.isSafeInteger(end) && start <= end ? { start, end } : undefined;
-        };
-        if (result.kind === "buffered") {
-          const size = result.bytes.byteLength;
-          const requested = request.headers.range;
-          const selected = requested === undefined ? undefined : parseByteRange(requested, size);
-          if (requested !== undefined && selected === undefined) {
-            response.writeHead(416, { "content-range": `bytes */${size}`, "cache-control": "no-store" });
-            response.end();
-            return true;
-          }
-          const payload = selected === undefined ? result.bytes : result.bytes.subarray(selected.start, selected.end + 1);
-          response.writeHead(selected === undefined ? 200 : 206, {
-            "content-type": result.mediaType,
-            "cache-control": cacheControl,
-            etag: etagHeader,
-            "accept-ranges": "bytes",
-            "content-length": payload.byteLength,
-            "content-security-policy": "default-src 'none'; sandbox",
-            "x-content-type-options": "nosniff",
-            ...metadataHeaders,
-            ...(selected === undefined ? {} : { "content-range": `bytes ${selected.start}-${selected.end}/${size}` }),
-          });
-          if (request.method === "HEAD") response.end();
-          else response.end(payload);
-          return true;
-        }
-        const size = result.size ?? (await stat(result.address)).size;
-        const requested = request.headers.range;
-        const selected = requested === undefined ? undefined : parseByteRange(requested, size);
-        if (requested !== undefined && selected === undefined) {
-          response.writeHead(416, { "content-range": `bytes */${size}`, "cache-control": "no-store" });
-          response.end();
-          return true;
-        }
-        response.writeHead(selected === undefined ? 200 : 206, {
-          "content-type": result.mediaType,
-          "cache-control": cacheControl,
-          etag: etagHeader,
-          "accept-ranges": "bytes",
-          "content-length": selected === undefined ? size : selected.end - selected.start + 1,
-          "content-security-policy": "default-src 'none'; sandbox",
-          "x-content-type-options": "nosniff",
-          ...(selected === undefined ? {} : { "content-range": `bytes ${selected.start}-${selected.end}/${size}` }),
-        });
-        if (request.method === "HEAD") {
-          response.end();
-        } else {
-          const stream = createReadStream(result.address, selected === undefined ? undefined : { start: selected.start, end: selected.end });
-          response.once("close", () => stream.destroy());
-          await pipeline(stream, response);
-        }
       } catch (error) {
         if (signal.aborted || response.destroyed) return true;
         if (error instanceof ProjectMediaPreviewVersionMismatchError) {
@@ -1787,10 +1802,12 @@ export class NodeApplicationServer {
     url: URL,
     trustedSocket: boolean,
   ): Promise<boolean> {
+    const libraryAssetMediaMatch = /^\/api\/library\/assets\/([^/]+)\/media$/u.exec(url.pathname);
     if (
       url.pathname !== "/api/library/catalog"
       && url.pathname !== "/api/library/ensure"
       && url.pathname !== "/api/library/prepare-card"
+      && libraryAssetMediaMatch === null
     ) {
       return false;
     }
@@ -1801,6 +1818,38 @@ export class NodeApplicationServer {
     const library = this.application.library;
     if (library === undefined) {
       fail(response, "unavailable", "library-unavailable", "Global Library is unavailable on this Host.");
+      return true;
+    }
+    if (libraryAssetMediaMatch !== null && (request.method === "GET" || request.method === "HEAD")) {
+      let assetId: string;
+      try {
+        assetId = decodeURIComponent(libraryAssetMediaMatch[1]!).trim();
+      } catch {
+        fail(response, "invalid-request", "invalid-asset-id", "Malformed Global Library asset id.");
+        return true;
+      }
+      if (assetId.length === 0) {
+        fail(response, "invalid-request", "invalid-asset-id", "Global Library asset id is required.");
+        return true;
+      }
+      const resident = await library.assets.resolveResident(assetId);
+      if (resident === undefined) {
+        fail(response, "not-found", "library-asset-not-resident", "Global Library asset is not downloaded on this Host.");
+        return true;
+      }
+      const fileStat = await stat(resident.cachePath);
+      const etagHeader = resident.sha256 !== undefined
+        ? `"lib-${resident.sha256.slice(0, 16)}"`
+        : `"lib-${fileStat.size}-${Math.trunc(fileStat.mtimeMs)}"`;
+      const cacheControl = resident.sha256 !== undefined
+        ? "private, max-age=31536000, immutable"
+        : "private, max-age=3600";
+      await sendRangeMediaResponse(request, response, {
+        payload: { kind: "file", path: resident.cachePath, size: fileStat.size },
+        mediaType: resident.mediaType,
+        etagHeader,
+        cacheControl,
+      });
       return true;
     }
     if (request.method === "GET" && url.pathname === "/api/library/catalog") {

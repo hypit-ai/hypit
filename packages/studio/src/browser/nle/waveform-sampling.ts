@@ -16,7 +16,7 @@ export function buildWaveformSelection(duration: number, from: number, to: numbe
 }
 
 // X is in sample columns, Y in units of peak amplitude relative to the baseline.
-function drawWaveform(ctx: CanvasRenderingContext2D, amplitudes: Float32Array, centered: boolean,
+export function drawWaveform(ctx: CanvasRenderingContext2D, amplitudes: Float32Array, centered: boolean,
   previous?: Float32Array, mix = 1) {
   const columns = amplitudes.length;
   const peak = (x: number) => previous && mix < 1

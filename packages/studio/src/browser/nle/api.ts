@@ -156,6 +156,10 @@ export type StudioGlobalLibraryProjection = {
   readonly cards: readonly StudioGlobalLibraryCard[];
 };
 
+export function globalLibraryAssetMediaUrl(assetId: string): string {
+  return `/api/library/assets/${encodeURIComponent(assetId)}/media`;
+}
+
 export async function readGlobalLibrary(refresh = false): Promise<StudioGlobalLibraryProjection | undefined> {
   try {
     const response = await fetch(refresh ? "/api/library/catalog?refresh=1" : "/api/library/catalog");
