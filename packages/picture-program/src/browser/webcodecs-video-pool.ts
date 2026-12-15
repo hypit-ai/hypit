@@ -1508,7 +1508,13 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       triggerEofFlush(handle, dec);
       return;
     }
-    const room = handle.windowSize - (liveHardwareRingCount(handle) + dec.decodeQueueSize);
+    let futureRingCount = 0;
+    for (const entry of handle.ring.values()) {
+      if (entry.ptsUs > handle.lastRequestedPtsUs) futureRingCount += 1;
+    }
+    const hwRoom = handle.windowSize - (liveHardwareRingCount(handle) + dec.decodeQueueSize);
+    const futureRoom = handle.windowSize - (futureRingCount + dec.decodeQueueSize);
+    const room = Math.min(hwRoom, futureRoom);
     if (room <= 0) return;
     const nextStart = handle.lastFedDecodeIndex + 1;
     const nextEnd = Math.min(track.samples.length - 1, nextStart + room - 1);
@@ -1633,13 +1639,19 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
 
     // Track presentation access direction so reverse playback detaches a VRAM-budgeted window
     // of preceding GOP frames without holding hardware decoder DPB slots.
+    // Stepping back to an already-retained temporal tap (e.g. forward `echo` / `frame-blend`)
+    // is intra-window access, not reverse playback.
     const REVERSE_STEP_MAX_US = 5_000_000;
+    const alreadyInRing = findInRing(handle, target.ptsUs, toleranceUs) !== null;
     if (handle.lastRequestedPtsUs !== -Infinity) {
       if (target.ptsUs < handle.lastRequestedPtsUs - toleranceUs) {
         const backwardUs = handle.lastRequestedPtsUs - target.ptsUs;
-        handle.reverseAccess = backwardUs <= REVERSE_STEP_MAX_US
-          && (targetDecodeIndex > target.keyIndex || handle.reverseAccess);
-      } else if (target.ptsUs > handle.lastRequestedPtsUs + toleranceUs) {
+        if (handle.reverseAccess) {
+          handle.reverseAccess = backwardUs <= REVERSE_STEP_MAX_US;
+        } else if (!alreadyInRing && backwardUs <= REVERSE_STEP_MAX_US && targetDecodeIndex > target.keyIndex) {
+          handle.reverseAccess = true;
+        }
+      } else if (target.ptsUs > handle.lastRequestedPtsUs + toleranceUs + effectiveRetainUs) {
         handle.reverseAccess = false;
       }
     }

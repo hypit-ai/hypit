@@ -8636,16 +8636,18 @@ export const hypitPackage = {
     if (shouldRun("43-fss-budget-and-pipelining")) {
       const c43T0 = performance.now();
 
-      // 1. Verify published dual-constraint CPU + RAM + HW-encoder concurrency budget formula
+      // 1. Verify published dual-constraint CPU + RAM + universal auto ceiling (+ runtime learnedCeiling)
       //    computed strictly from RenderClientProfile (including remote browsers independent of host OS/RAM).
-      assert(parallelExportBudget({ client: { clientId: "c1", locality: "remote", platform: "darwin", arch: "arm64", hardwareConcurrency: 10, deviceMemoryGiB: 32 }, canvasPixels: 1920 * 1080 }) === 5,
-        "FSS budget: remote 10-core/32GiB Apple Silicon 1080p must yield min(5, 60, 6) = 5");
-      assert(parallelExportBudget({ client: { clientId: "c2", locality: "remote", platform: "darwin", arch: "arm64", hardwareConcurrency: 16, deviceMemoryGiB: 64 }, canvasPixels: 1920 * 1080 }) === 6,
-        "FSS budget: remote 16-core/64GiB Apple Silicon 1080p must cap at VideoToolbox ceiling 6");
-      assert(parallelExportBudget({ client: { clientId: "c3", locality: "remote", platform: "darwin", arch: "arm64", hardwareConcurrency: 16, deviceMemoryGiB: 4 }, canvasPixels: 3840 * 2160 }) === 2,
-        "FSS budget: remote 4GiB 4K client must cap by RAM floor((4096-2048)/768) = 2");
-      assert(parallelExportBudget({ client: { clientId: "c4", locality: "remote", platform: "win32", arch: "x64", gpuRenderer: "NVIDIA GeForce RTX 4080", hardwareConcurrency: 16, deviceMemoryGiB: 32 } }) === 3,
-        "FSS budget: remote consumer NVIDIA RTX must cap at 3 concurrent NVENC sessions");
+      assert(parallelExportBudget({ client: { clientId: "c1", locality: "remote", platform: "darwin", arch: "arm64", hardwareConcurrency: 10, deviceMemoryGiB: 32 }, canvasPixels: 1920 * 1080 }) === 4,
+        "FSS budget: remote 10-core/32GiB 1080p must yield min(5, 60, 4) = 4");
+      assert(parallelExportBudget({ client: { clientId: "c2", locality: "remote", platform: "darwin", arch: "arm64", hardwareConcurrency: 16, deviceMemoryGiB: 64 }, canvasPixels: 1920 * 1080 }) === 4,
+        "FSS budget: remote 16-core/64GiB 1080p must cap at universal auto ceiling 4");
+      assert(parallelExportBudget({ client: { clientId: "c3", locality: "remote", platform: "darwin", arch: "arm64", hardwareConcurrency: 16, deviceMemoryGiB: 4 }, canvasPixels: 3840 * 2160 }) === 1,
+        "FSS budget: remote 4GiB 4K client must cap by RAM floor((4096-2048)/1536) = 1");
+      assert(parallelExportBudget({ client: { clientId: "c3b", locality: "remote", platform: "darwin", arch: "arm64", hardwareConcurrency: 16, deviceMemoryGiB: 6 }, canvasPixels: 3840 * 2160 }) === 2,
+        "FSS budget: remote 6GiB 4K client must cap by RAM floor((6144-2048)/1536) = 2");
+      assert(parallelExportBudget({ client: { clientId: "c4", locality: "remote", platform: "win32", arch: "x64", gpuRenderer: "NVIDIA GeForce RTX 4080", hardwareConcurrency: 16, deviceMemoryGiB: 32 }, learnedCeiling: 3 }) === 3,
+        "FSS budget: runtime learnedCeiling=3 must bound auto budget to 3");
       assert(parallelExportBudget({ client: { clientId: "c5", locality: "remote", platform: "win32", arch: "x64", gpuRenderer: "NVIDIA GeForce RTX 4080", hardwareConcurrency: 4, deviceMemoryGiB: 16 } }) === 2,
         "FSS budget: remote 4-core client must cap by CPU floor(4/2) = 2");
       assert(parallelExportBudget({ client: { clientId: "c6", locality: "remote", platform: "linux", arch: "x64", gpuRenderer: "Google SwiftShader", hardwareConcurrency: 16, deviceMemoryGiB: 32 } }) === 1,
