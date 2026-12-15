@@ -23,6 +23,7 @@ export type PictureCompositorHandle = {
   saveCanvasCheckpoint?(nodeId: string, leaf: unknown): void;
   precompileShaders?(): void;
   pruneLive(liveNodeIds: Set<string>, liveSourceIds: Set<string>): void;
+  clearSurfacePool?(): void;
   staticSignatureAt(frame: number): string | null;
   presentExternalSource(source: CanvasImageSource | DetachedGpuVideoFrame, outputDensity?: number): boolean;
   detachVideoFrame?(frame: VideoFrame): unknown;

@@ -1,6 +1,5 @@
 import type { AudioProgram } from "../audio/index.js";
 import type {
-  CachedSubtreeReplacement,
   PictureFrameRequest,
   PictureRasterRequest,
   PictureOutputColorimetry,
@@ -404,7 +403,6 @@ export type PictureVideoExecutionTimings = {
   readonly directSurfaceHandoffs?: number;
   readonly builtinEvaluatorCalls?: number;
   readonly cachedSegmentFrames?: number;
-  readonly subtreeCacheHits?: number;
   readonly passthroughFrames?: number;
   readonly parallelWorkers?: number;
 };
@@ -612,18 +610,6 @@ export type PictureRenderSegmentJob = {
   readonly compileProgram: (signal: AbortSignal) => Promise<PictureFrameRequest["program"]>;
 };
 
-export type PictureRenderSubtreeJob = {
-  readonly scope: string;
-  readonly subtreeSignature: string;
-  readonly priority: PictureRenderSegmentPriority;
-  readonly order: number;
-  /** Lazy program & node producer invoked only when the idle subtree job actually runs. */
-  readonly compileSubtree: (signal: AbortSignal) => Promise<{
-    readonly program: PictureFrameRequest["program"];
-    readonly nodeId: string;
-  }>;
-};
-
 export type PictureRenderSegmentCaptureReceipt = {
   readonly ticketId: string;
   readonly bytesWritten: number;
@@ -674,23 +660,6 @@ export interface PictureRenderSegmentStore {
     signature: string,
     signal?: AbortSignal,
   ): Promise<PictureRenderSegmentArtifact | undefined>;
-  /** Look up a cached straight-alpha heavy subtree artifact by content-addressed `subtreeSignature`. */
-  lookupSubtree?(
-    scope: string,
-    subtreeSignature: string,
-    options?: { readonly targetClientId?: string; readonly requireHostDisk?: boolean },
-  ): Promise<CachedSubtreeReplacement | undefined>;
-  /** Render and persist a straight-alpha heavy subtree artifact for graph-level reuse across preview and export. */
-  cacheSubtree?(
-    scope: string,
-    program: PictureFrameRequest["program"],
-    nodeId: string,
-    signal?: AbortSignal,
-  ): Promise<CachedSubtreeReplacement>;
-  /** Enqueue a preemptible background idle render for a heavy closed subtree candidate. */
-  enqueueSubtree?(job: PictureRenderSubtreeJob): Promise<CachedSubtreeReplacement>;
-  /** Cancel a queued or in-flight background subtree cache job. */
-  cancelSubtree?(scope: string, subtreeSignature: string): void;
   /** Acquire the shared top-priority export lock on the host hardware gate (preempts background work). */
   beginExport?(): () => void;
   /** Render immediately for delivery (bypasses idle gate, preempts background work, writes atomically to store). */

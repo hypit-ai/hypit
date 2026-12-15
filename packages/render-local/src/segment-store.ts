@@ -1,15 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { VideoPackedAlpha } from "@hypit/media";
-import {
-  isolateSubtreeProgram,
-  type CachedSubtreeReplacement,
-  type PictureFrameRequest,
-  type PictureRect,
-  type PictureVideoSource,
-  type PictureOutputColorimetry,
-} from "@hypit/picture-program";
+import type { PictureOutputColorimetry } from "@hypit/picture-program";
 import type {
   PictureRenderForegroundPressure,
   PictureRenderSegmentArtifact,
@@ -21,7 +13,6 @@ import type {
   PictureRenderSegmentPriority,
   PictureRenderSegmentSlice,
   PictureRenderSegmentStore,
-  PictureRenderSubtreeJob,
   PictureVideoEncoder,
 } from "@hypit/picture-program/video";
 import { DEFAULT_RENDER_SEGMENTS_MAX_BYTES, LocalDiskCacheQuotaManager } from "./disk-cache-quota.js";
@@ -35,7 +26,7 @@ import {
   type PictureWorkerBackend,
 } from "./types.js";
 import { LocalWarmRenderWorker, type WarmLiveStage } from "./warm-worker.js";
-import { encodeWebCodecsH264Chunk, remuxAnnexBToMp4 } from "./webcodecs-chunk.js";
+import { encodeWebCodecsH264Chunk } from "./webcodecs-chunk.js";
 
 const PRIORITY_WEIGHT: Readonly<Record<PictureRenderSegmentPriority, number>> = {
   playhead: 0,
@@ -75,24 +66,9 @@ type AuthoritativeCaptureTicket = {
 };
 
 const MAX_CAPTURE_TICKETS = 1024;
-
-type SubtreeMetadataRecord = {
-  readonly subtreeSignature: string;
-  readonly fileName: string;
-  readonly mediaType: string;
-  readonly bytes: number;
-  readonly updatedAt: number;
-  readonly streamIndex: number;
-  readonly frameCount: number;
-  readonly frameRate: { readonly numerator: number; readonly denominator: number };
-  readonly startFrame: number;
-  readonly reference?: PictureRect;
-  readonly interpretation: PictureVideoSource["interpretation"];
-  readonly packedAlpha: VideoPackedAlpha;
-};
+const MAX_TRANSIENT_RETRIES = 1;
 
 type QueuedSegmentEntry = {
-  readonly kind: "segment";
   readonly key: string;
   job: PictureRenderSegmentJob;
   priorityWeight: number;
@@ -104,24 +80,8 @@ type QueuedSegmentEntry = {
   controller: AbortController;
   settled: boolean;
   preempted: boolean;
+  transientRetries: number;
 };
-
-type QueuedSubtreeEntry = {
-  readonly kind: "subtree";
-  readonly key: string;
-  job: PictureRenderSubtreeJob;
-  priorityWeight: number;
-  order: number;
-  enqueuedAt: number;
-  readonly promise: Promise<CachedSubtreeReplacement>;
-  readonly resolve: (value: CachedSubtreeReplacement) => void;
-  readonly reject: (reason: unknown) => void;
-  controller: AbortController;
-  settled: boolean;
-  preempted: boolean;
-};
-
-type QueuedEntry = QueuedSegmentEntry | QueuedSubtreeEntry;
 
 function sanitizeSegment(value: string): string {
   const clean = value.replace(/[^a-zA-Z0-9._-]+/gu, "_").slice(0, 96);
@@ -161,12 +121,11 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   readonly #diskCacheQuota: LocalDiskCacheQuotaManager;
   readonly #ownsDiskCacheQuota: boolean;
 
-  readonly #queued = new Map<string, QueuedEntry>();
-  readonly #activeBySlot = new Map<number, QueuedEntry>();
+  readonly #queued = new Map<string, QueuedSegmentEntry>();
+  readonly #activeBySlot = new Map<number, QueuedSegmentEntry>();
   readonly #pumpBySlot = new Map<number, Promise<void>>();
-  /** Single-authority in-memory index of remote browser `client-opfs(clientId)` segments & subtrees. */
+  /** Single-authority in-memory index of remote browser `client-opfs(clientId)` segments. */
   readonly #opfsSegments = new Map<string, PictureRenderSegmentArtifact>();
-  readonly #opfsSubtrees = new Map<string, Map<string, CachedSubtreeReplacement>>();
   /** Backend-authoritative tickets issued to foreground playback capture sessions. */
   readonly #captureTickets = new Map<string, AuthoritativeCaptureTicket>();
   readonly #captureTicketByKey = new Map<string, string>();
@@ -232,10 +191,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     return `${sanitizeSegment(scope)}__seg_${sanitizeSegment(signature)}`;
   }
 
-  #subtreeOpfsKey(scope: string, subtreeSignature: string): string {
-    return `${sanitizeSegment(scope)}__sub_${sanitizeSegment(subtreeSignature)}`;
-  }
-
   #isClientOpfsAlive(clientId: string): boolean {
     if (this.#warmWorker.backend.isClientConnected !== undefined) {
       return this.#warmWorker.backend.isClientConnected(clientId);
@@ -254,15 +209,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           this.#emit({ scope, signature: artifact.signature, status: "dirty" });
         }
       }
-    }
-    for (const [key, byClient] of [...this.#opfsSubtrees.entries()]) {
-      for (const [clientId, sub] of [...byClient.entries()]) {
-        const loc = sub.location;
-        if (loc?.kind === "client-opfs" && !this.#isClientOpfsAlive(loc.clientId)) {
-          byClient.delete(clientId);
-        }
-      }
-      if (byClient.size === 0) this.#opfsSubtrees.delete(key);
     }
     for (const [ticketId, entry] of [...this.#captureTickets.entries()]) {
       if (!this.#isClientOpfsAlive(entry.clientId)) {
@@ -454,18 +400,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     return join(this.#scopeDir(scope), `${sanitizeSegment(signature)}.json`);
   }
 
-  #subtreeDir(scope: string): string {
-    return join(this.#scopeDir(scope), "subtrees");
-  }
-
-  #subtreeMetaPath(scope: string, subtreeSignature: string): string {
-    return join(this.#subtreeDir(scope), `${sanitizeSegment(subtreeSignature)}.json`);
-  }
-
-  #subtreeEntryKey(scope: string, subtreeSignature: string): string {
-    return `${scope}\u0000subtree:${subtreeSignature}`;
-  }
-
   #entryKey(scope: string, signature: string): string {
     return `${scope}\u0000${signature}`;
   }
@@ -511,7 +445,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     return !this.#closed && this.#gpuGate.canRunBackground();
   }
 
-  #findActiveByKey(key: string): QueuedEntry | undefined {
+  #findActiveByKey(key: string): QueuedSegmentEntry | undefined {
     for (const active of this.#activeBySlot.values()) {
       if (active.key === key) return active;
     }
@@ -715,254 +649,11 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     return await task;
   }
 
-  async lookupSubtree(
-    scope: string,
-    subtreeSignature: string,
-    options?: { readonly targetClientId?: string; readonly requireHostDisk?: boolean },
-  ): Promise<CachedSubtreeReplacement | undefined> {
-    if (this.#closed) return undefined;
-    const metaPath = this.#subtreeMetaPath(scope, subtreeSignature);
-    try {
-      const raw = await readFile(metaPath, "utf8");
-      const meta = JSON.parse(raw) as SubtreeMetadataRecord;
-      if (
-        meta.subtreeSignature === subtreeSignature
-        && typeof meta.fileName === "string"
-        && meta.packedAlpha === "vertical-stack"
-      ) {
-        const address = join(this.#subtreeDir(scope), meta.fileName);
-        const info = await stat(address);
-        if (info.isFile() && info.size > 0) {
-          const now = new Date();
-          void utimes(metaPath, now, now).catch(() => undefined);
-          return {
-            subtreeSignature: meta.subtreeSignature,
-            resource: { address, mediaType: meta.mediaType, size: info.size },
-            streamIndex: meta.streamIndex,
-            frameCount: meta.frameCount,
-            frameRate: meta.frameRate,
-            interpretation: meta.interpretation,
-            startFrame: meta.startFrame,
-            ...(meta.reference === undefined ? {} : { reference: meta.reference }),
-            packedAlpha: meta.packedAlpha,
-            location: { kind: "host-disk", path: address },
-          };
-        }
-      }
-    } catch {
-      // Fall through to client-opfs lookup.
-    }
-    if (options?.requireHostDisk === true || options?.targetClientId === undefined) return undefined;
-    const key = this.#subtreeEntryKey(scope, subtreeSignature);
-    const byClient = this.#opfsSubtrees.get(key);
-    const opfs = byClient?.get(options.targetClientId);
-    if (opfs === undefined) return undefined;
-    if (opfs.location?.kind === "client-opfs") {
-      if (!this.#isClientOpfsAlive(opfs.location.clientId)) {
-        byClient!.delete(options.targetClientId);
-        if (byClient!.size === 0) this.#opfsSubtrees.delete(key);
-        return undefined;
-      }
-    }
-    return opfs;
-  }
-
-  async cacheSubtree(
-    scope: string,
-    program: PictureFrameRequest["program"],
-    nodeId: string,
-    signal?: AbortSignal,
-  ): Promise<CachedSubtreeReplacement> {
-    if (this.#closed) {
-      throw new DOMException("Render segment store is closed.", "AbortError");
-    }
-    signal?.throwIfAborted();
-    this.#preemptBackground("Preempted by subtree cache render.");
-    return await this.#renderAndCommitSubtree(scope, program, nodeId, signal);
-  }
-
-  async #renderAndCommitSubtree(
-    scope: string,
-    program: PictureFrameRequest["program"],
-    nodeId: string,
-    signal?: AbortSignal,
-  ): Promise<CachedSubtreeReplacement> {
-    const subtreeSignature = program.document.compositor.subtreeSignatures?.[nodeId];
-    if (subtreeSignature === undefined) {
-      throw new Error(`Compositor node ${nodeId} does not have a compiled subtreeSignature.`);
-    }
-    const activeClient = this.#warmWorker.backend.clientProfile();
-    const existing = await this.lookupSubtree(
-      scope,
-      subtreeSignature,
-      activeClient?.clientId === undefined ? { requireHostDisk: true } : { targetClientId: activeClient.clientId },
-    );
-    if (existing !== undefined) return existing;
-
-    const { program: isolated, startFrame, frameCount, reference } = isolateSubtreeProgram(program, nodeId);
-    const { width, height } = isolated.canvas;
-    if (width > 4096 || height * 2 > 4096) {
-      throw new Error(
-        `Subtree ${subtreeSignature} packed alpha extent ${width}x${height * 2} exceeds H.264 vertical-stack limit (4096px).`,
-      );
-    }
-    const fps = isolated.frameRate.numerator / isolated.frameRate.denominator;
-    const bitrate = computeH264TargetBitrate("high", width, height * 2, fps);
-    const gopFrames = Math.min(15, Math.max(1, frameCount));
-    const buildInterpretation = (
-      colorimetry: import("@hypit/picture-program").PictureOutputColorimetry | undefined,
-    ): PictureVideoSource["interpretation"] => ({
-      codedWidth: width,
-      codedHeight: height,
-      sampleAspectRatio: { numerator: 1, denominator: 1 },
-      rotationDegrees: 0,
-      picture: {
-        colorPrimaries: colorimetry?.primaries ?? "bt709",
-        colorTransfer: colorimetry?.transfer ?? "bt709",
-        colorMatrix: colorimetry?.matrix ?? "bt709",
-        colorRange: colorimetry?.range ?? "limited",
-        bitDepth: colorimetry?.bitDepth ?? 8,
-        alphaMode: "straight",
-      },
-    });
-    const runSignal = signal ?? new AbortController().signal;
-
-    // On remote browsers with OPFS, bake vertical-stack H.264 MP4 directly into browser OPFS (0 video upload).
-    const useClientOpfs = this.#warmWorker.backend.locality === "remote"
-      && activeClient?.opfsAvailable === true;
-
-    if (useClientOpfs && activeClient !== undefined) {
-      const opfsKey = this.#subtreeOpfsKey(scope, subtreeSignature);
-      const summary = await this.#warmWorker.run(isolated, runSignal, async ({ worker }) => {
-        return await worker.exportVisualRange({
-          sink: "encoded-h264",
-          startFrame,
-          endFrameExclusive: startFrame + frameCount,
-          width,
-          height,
-          fps,
-          frameRate: isolated.frameRate,
-          bitrate,
-          gopFrames,
-          packedAlpha: "vertical-stack",
-          opfsKey,
-        }, runSignal);
-      });
-      runSignal.throwIfAborted();
-      const interpretation = buildInterpretation(summary.colorimetry);
-      const opfsUrl = `hypit-opfs://${opfsKey}`;
-      const replacement: CachedSubtreeReplacement = {
-        subtreeSignature,
-        resource: { address: opfsUrl, mediaType: "video/mp4", size: summary.bytesWritten },
-        streamIndex: 0,
-        frameCount,
-        frameRate: isolated.frameRate,
-        interpretation,
-        startFrame,
-        reference,
-        packedAlpha: "vertical-stack",
-        location: { kind: "client-opfs", clientId: activeClient.clientId, opfsKey },
-      };
-      const subKey = this.#subtreeEntryKey(scope, subtreeSignature);
-      let byClient = this.#opfsSubtrees.get(subKey);
-      if (byClient === undefined) {
-        byClient = new Map();
-        this.#opfsSubtrees.set(subKey, byClient);
-      }
-      byClient.set(activeClient.clientId, replacement);
-      return replacement;
-    }
-
-    // Host-disk path: bake vertical-stack H.264 Annex-B via WebCodecs Sink A and remux losslessly to MP4.
-    const ffmpegPath = this.#options.ffmpegPath ?? "ffmpeg";
-    const dir = this.#subtreeDir(scope);
-    await mkdir(dir, { recursive: true });
-    const fileName = `${sanitizeSegment(subtreeSignature)}.mp4`;
-    const finalPath = join(dir, fileName);
-    const metaPath = this.#subtreeMetaPath(scope, subtreeSignature);
-    const nonce = randomUUID();
-    const tmpH264 = join(dir, `.${sanitizeSegment(subtreeSignature)}.${nonce}.tmp.h264`);
-    const tmpMedia = join(dir, `.${sanitizeSegment(subtreeSignature)}.${nonce}.tmp.mp4`);
-    const tmpMeta = join(dir, `.${sanitizeSegment(subtreeSignature)}.${nonce}.tmp.json`);
-
-    try {
-      const { summary } = await this.#warmWorker.run(isolated, runSignal, async ({ worker, stage }) =>
-        await encodeWebCodecsH264Chunk({
-          worker,
-          staged: stage,
-          startFrame,
-          endFrameExclusive: startFrame + frameCount,
-          width,
-          height,
-          frameRate: isolated.frameRate,
-          quality: "high",
-          bitrate,
-          gopFrames,
-          packedAlpha: "vertical-stack",
-          destination: tmpMedia,
-          h264Path: tmpH264,
-          keepRawH264: true,
-          signal: runSignal,
-        }),
-      );
-      runSignal.throwIfAborted();
-      const interpretation = buildInterpretation(summary.colorimetry);
-      await remuxAnnexBToMp4({
-        h264Path: tmpH264,
-        destination: tmpMedia,
-        frameRate: isolated.frameRate,
-        ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
-        ffmpegPath,
-        signal: runSignal,
-      });
-      const info = await stat(tmpMedia);
-      if (!info.isFile() || info.size <= 0) {
-        throw new Error(`Cached subtree ${subtreeSignature} rendered an empty file.`);
-      }
-      const record: SubtreeMetadataRecord = {
-        subtreeSignature,
-        fileName,
-        mediaType: "video/mp4",
-        bytes: info.size,
-        updatedAt: Date.now(),
-        streamIndex: 0,
-        frameCount,
-        frameRate: isolated.frameRate,
-        startFrame,
-        reference,
-        interpretation,
-        packedAlpha: "vertical-stack",
-      };
-      await writeFile(tmpMeta, JSON.stringify(record), "utf8");
-      await rename(tmpMedia, finalPath);
-      await rename(tmpMeta, metaPath);
-      this.#diskCacheQuota.notifyWrite("render-segments");
-      return {
-        subtreeSignature,
-        resource: { address: finalPath, mediaType: "video/mp4", size: info.size },
-        streamIndex: 0,
-        frameCount,
-        frameRate: isolated.frameRate,
-        interpretation,
-        startFrame,
-        reference,
-        packedAlpha: "vertical-stack",
-        location: { kind: "host-disk", path: finalPath },
-      };
-    } catch (error) {
-      await unlink(tmpMedia).catch(() => undefined);
-      await unlink(tmpMeta).catch(() => undefined);
-      throw error;
-    } finally {
-      await unlink(tmpH264).catch(() => undefined);
-    }
-  }
-
   #publishRenderedArtifacts(scope: string, artifacts: readonly PictureRenderSegmentArtifact[]): void {
     for (const artifact of artifacts) {
       const key = this.#entryKey(scope, artifact.signature);
       const queued = this.#queued.get(key);
-      if (queued !== undefined && queued.kind === "segment") {
+      if (queued !== undefined) {
         this.#queued.delete(key);
         this.#settleSegmentSuccess(queued, artifact);
       }
@@ -1048,23 +739,23 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     const key = this.#entryKey(job.scope, job.signature);
     const weight = PRIORITY_WEIGHT[job.priority];
     const active = this.#findActiveByKey(key);
-    if (active !== undefined && active.kind === "segment" && !active.settled) {
+    if (active !== undefined && !active.settled) {
       active.priorityWeight = weight;
       active.order = job.order;
       return active.promise;
     }
     const existing = this.#queued.get(key);
-    if (existing !== undefined && existing.kind === "segment" && !existing.settled) {
+    if (existing !== undefined && !existing.settled) {
       existing.priorityWeight = weight;
       existing.order = job.order;
       existing.job = job;
+      existing.transientRetries = 0;
       return existing.promise;
     }
     let resolve!: (value: PictureRenderSegmentArtifact) => void;
     let reject!: (reason: unknown) => void;
     const promise = new Promise<PictureRenderSegmentArtifact>((res, rej) => { resolve = res; reject = rej; });
     const entry: QueuedSegmentEntry = {
-      kind: "segment",
       key,
       job,
       priorityWeight: weight,
@@ -1076,67 +767,12 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       controller: new AbortController(),
       settled: false,
       preempted: false,
+      transientRetries: 0,
     };
     this.#queued.set(key, entry);
     this.#emit({ scope: job.scope, signature: job.signature, status: "queued" });
     if (this.#canRunBackground()) this.#pump();
     return promise;
-  }
-
-  enqueueSubtree(job: PictureRenderSubtreeJob): Promise<CachedSubtreeReplacement> {
-    if (this.#closed) {
-      return Promise.reject(new DOMException("Render segment store is closed.", "AbortError"));
-    }
-    const key = this.#subtreeEntryKey(job.scope, job.subtreeSignature);
-    // Schedule subtree pre-bakes behind full segments of the same tier so playhead playback warms first.
-    const weight = PRIORITY_WEIGHT[job.priority] + 3;
-    const active = this.#findActiveByKey(key);
-    if (active !== undefined && active.kind === "subtree" && !active.settled) {
-      active.priorityWeight = weight;
-      active.order = job.order;
-      return active.promise;
-    }
-    const existing = this.#queued.get(key);
-    if (existing !== undefined && existing.kind === "subtree" && !existing.settled) {
-      existing.priorityWeight = weight;
-      existing.order = job.order;
-      existing.job = job;
-      return existing.promise;
-    }
-    let resolve!: (value: CachedSubtreeReplacement) => void;
-    let reject!: (reason: unknown) => void;
-    const promise = new Promise<CachedSubtreeReplacement>((res, rej) => { resolve = res; reject = rej; });
-    const entry: QueuedSubtreeEntry = {
-      kind: "subtree",
-      key,
-      job,
-      priorityWeight: weight,
-      order: job.order,
-      enqueuedAt: Date.now(),
-      promise,
-      resolve,
-      reject,
-      controller: new AbortController(),
-      settled: false,
-      preempted: false,
-    };
-    this.#queued.set(key, entry);
-    if (this.#canRunBackground()) this.#pump();
-    return promise;
-  }
-
-  cancelSubtree(scope: string, subtreeSignature: string): void {
-    const key = this.#subtreeEntryKey(scope, subtreeSignature);
-    const queued = this.#queued.get(key);
-    if (queued !== undefined) {
-      this.#queued.delete(key);
-      this.#settleError(queued, new DOMException("Render subtree job cancelled.", "AbortError"));
-    }
-    const active = this.#findActiveByKey(key);
-    if (active !== undefined) {
-      active.preempted = false;
-      active.controller.abort(new DOMException("Render subtree job superseded.", "AbortError"));
-    }
   }
 
   cancel(scope: string, signature: string): void {
@@ -1145,7 +781,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     if (queued !== undefined) {
       this.#queued.delete(key);
       this.#settleError(queued, new DOMException("Render segment job cancelled.", "AbortError"));
-      if (queued.kind === "segment") this.#emitJobStatus(queued.job, "dirty");
+      this.#emitJobStatus(queued.job, "dirty");
     }
     const active = this.#findActiveByKey(key);
     if (active !== undefined) {
@@ -1160,7 +796,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       if (!key.startsWith(prefix)) continue;
       this.#queued.delete(key);
       this.#settleError(entry, new DOMException("Render segment scope cancelled.", "AbortError"));
-      if (entry.kind === "segment") this.#emitJobStatus(entry.job, "dirty");
+      this.#emitJobStatus(entry.job, "dirty");
     }
     for (const active of this.#activeBySlot.values()) {
       if (!active.key.startsWith(prefix)) continue;
@@ -1176,9 +812,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     for (const key of [...this.#opfsSegments.keys()]) {
       if (key.startsWith(prefix)) this.#opfsSegments.delete(key);
     }
-    for (const key of [...this.#opfsSubtrees.keys()]) {
-      if (key.startsWith(prefix)) this.#opfsSubtrees.delete(key);
-    }
     this.#warmWorker.backend.deleteOpfs?.({ scopePrefix: sanitizeSegment(scope) });
     await rm(this.#scopeDir(scope), { recursive: true, force: true }).catch(() => undefined);
   }
@@ -1191,7 +824,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     this.#unsubscribeIdle();
     this.#unsubscribeTopology?.();
     this.#opfsSegments.clear();
-    this.#opfsSubtrees.clear();
     this.#captureTickets.clear();
     this.#captureTicketByKey.clear();
     this.#topologyListeners.clear();
@@ -1217,23 +849,15 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     entry.resolve(artifact);
   }
 
-  #settleSubtreeSuccess(entry: QueuedSubtreeEntry, replacement: CachedSubtreeReplacement): void {
-    if (entry.settled) return;
-    entry.settled = true;
-    entry.resolve(replacement);
-  }
-
-  #settleError(entry: QueuedEntry, error: unknown): void {
+  #settleError(entry: QueuedSegmentEntry, error: unknown): void {
     if (entry.settled) return;
     entry.settled = true;
     entry.reject(error);
   }
 
-  #pickNext(slotIndex: number): QueuedEntry | undefined {
-    let best: QueuedEntry | undefined;
+  #pickNext(): QueuedSegmentEntry | undefined {
+    let best: QueuedSegmentEntry | undefined;
     for (const entry of this.#queued.values()) {
-      // Subtree bakes run through the primary warm-worker slot (slot 0) to avoid slot contention.
-      if (slotIndex > 0 && entry.kind === "subtree") continue;
       if (
         best === undefined
         || entry.priorityWeight < best.priorityWeight
@@ -1259,13 +883,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       this.#startSlotPump(0);
     }
     if (maxSlots <= 1) return;
-    // Auxiliary slots (`slot > 0`) only execute full segment jobs; subtree bakes are pinned to slot 0.
-    // Never spawn an auxiliary slot unless an eligible segment job is queued, or its empty loop would
-    // resolve synchronously and spin `#pump()` on the microtask queue.
-    let queuedSegments = 0;
-    for (const entry of this.#queued.values()) {
-      if (entry.kind === "segment") queuedSegments += 1;
-    }
+    const queuedSegments = this.#queued.size;
     if (queuedSegments === 0) return;
     let spawned = 0;
     for (let slot = 1; slot < maxSlots && spawned < queuedSegments; slot += 1) {
@@ -1281,38 +899,13 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     const loop = (async () => {
       while (this.#canRunBackground()) {
         if (slotIndex > 0 && (this.#softwareGpu || slotIndex >= this.#warmWorker.parallelBudget())) break;
-        const entry = this.#pickNext(slotIndex);
+        const entry = this.#pickNext();
         if (entry === undefined) break;
         didWork = true;
         entry.preempted = false;
         entry.controller = new AbortController();
         this.#activeBySlot.set(slotIndex, entry);
         try {
-          if (entry.kind === "subtree") {
-            const replacement = await (async () => {
-              entry.controller.signal.throwIfAborted();
-              if (!this.#canRunBackground()) {
-                entry.preempted = true;
-                throw new DOMException("Preempted before subtree start.", "AbortError");
-              }
-              const activeClient = this.#warmWorker.backend.clientProfile();
-              const existing = await this.lookupSubtree(
-                entry.job.scope,
-                entry.job.subtreeSignature,
-                activeClient?.clientId === undefined ? { requireHostDisk: true } : { targetClientId: activeClient.clientId },
-              );
-              if (existing !== undefined) return existing;
-              const { program, nodeId } = await entry.job.compileSubtree(entry.controller.signal);
-              entry.controller.signal.throwIfAborted();
-              if (!this.#canRunBackground()) {
-                entry.preempted = true;
-                throw new DOMException("Preempted before subtree render.", "AbortError");
-              }
-              return await this.#renderAndCommitSubtree(entry.job.scope, program, nodeId, entry.controller.signal);
-            })();
-            this.#settleSubtreeSuccess(entry, replacement);
-            continue;
-          }
           const result = await this.#warmWorker.serializeSlot(slotIndex, async () => {
             entry.controller.signal.throwIfAborted();
             if (!this.#canRunBackground()) {
@@ -1332,10 +925,9 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             entry.preempted = false;
             entry.controller = new AbortController();
             this.#queued.set(entry.key, entry);
-            if (entry.kind === "segment") this.#emitJobStatus(entry.job, "queued");
+            this.#emitJobStatus(entry.job, "queued");
           } else if (
             slotIndex > 0
-            && entry.kind === "segment"
             && !isAbortError(error)
             && !entry.controller.signal.aborted
             && !this.#closed
@@ -1349,18 +941,31 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             if (this.#activeBySlot.get(slotIndex) === entry) this.#activeBySlot.delete(slotIndex);
             this.#pump();
             break;
+          } else if (
+            !entry.controller.signal.aborted
+            && isAbortError(error)
+            && !this.#closed
+            && !entry.settled
+            && entry.transientRetries < MAX_TRANSIENT_RETRIES
+          ) {
+            // Downstream worker/transport interruption (not cancelled by the store): re-queue once.
+            entry.transientRetries += 1;
+            entry.controller = new AbortController();
+            this.#queued.set(entry.key, entry);
+            this.#emitJobStatus(entry.job, "queued");
+            if (this.#activeBySlot.get(slotIndex) === entry) this.#activeBySlot.delete(slotIndex);
+            if (this.#canRunBackground()) this.#pump();
+            break;
           } else {
             this.#settleError(entry, error);
-            if (entry.kind === "segment") {
-              if (isAbortError(error) || entry.controller.signal.aborted) {
-                this.#emitJobStatus(entry.job, "dirty");
-              } else {
-                this.#emitJobStatus(
-                  entry.job,
-                  "failed",
-                  error instanceof Error ? error.message : String(error),
-                );
-              }
+            if (isAbortError(error) || entry.controller.signal.aborted) {
+              this.#emitJobStatus(entry.job, "dirty");
+            } else {
+              this.#emitJobStatus(
+                entry.job,
+                "failed",
+                error instanceof Error ? error.message : String(error),
+              );
             }
           }
         } finally {

@@ -281,28 +281,6 @@ fn linearToSrgbPack(c: vec3<f32>) -> vec3<f32> {
 @fragment fn fs_pack(in: FullOut) -> @location(0) vec4<f32> {
   let alphaMode = i32(round(u.params.x));
   let encodeSrgb = u.params.y > 0.5;
-  if (alphaMode == 3) {
-    // Vertical-stack Color+Alpha packing for hardware WebCodecs 8-bit SDR H.264 alpha subtree caching:
-    // - Top half [0, srcH): straight RGB clamped to SDR [0, 1] (sRGB-transfer-encoded via linearToSrgbPack
-    //   when root is linear-srgb, inverted by srgbToLinearNorm in finishVideoNorm on decode), alpha=1.
-    //   Constraint: 8-bit SDR H.264 cannot preserve HDR (> 1.0), negative wide-gamut, or super-luminous
-    //   premultiplied (rgb > a) values; those clamp to [0, 1].
-    // - Bottom half [srcH, 2*srcH): raw linear alpha grayscale (A, A, A, 1) without sRGB transfer so
-    //   luma quantization is uniform across [0, 1] and reads back directly via aPx.g on decode.
-    let srcH = max(1, i32(round(u.params.z)));
-    let px = i32(in.pos.x);
-    let py = i32(in.pos.y);
-    let isAlphaHalf = py >= srcH;
-    let srcY = clamp(select(py, py - srcH, isAlphaHalf), 0, srcH - 1);
-    let fg = textureLoad(u_tex, vec2<i32>(px, srcY), 0);
-    let a = clamp(fg.a, 0.0, 1.0);
-    if (isAlphaHalf) {
-      return vec4<f32>(a, a, a, 1.0);
-    }
-    var straight = select(vec3<f32>(0.0), clamp(fg.rgb / max(a, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0)), a > 1e-6);
-    if (encodeSrgb) { straight = linearToSrgbPack(straight); }
-    return vec4<f32>(straight, 1.0);
-  }
   let p = vec2<i32>(in.pos.xy);
   let fg = textureLoad(u_tex, p, 0);
   let comp = fg + u.bgRgba * (1.0 - fg.a);

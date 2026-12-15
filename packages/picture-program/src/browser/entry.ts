@@ -1397,6 +1397,7 @@ function createPictureRuntime(input: {
         rendersById.delete(id);
       }
     }
+    const canvasResized = state.canvas.width !== next.canvas.width || state.canvas.height !== next.canvas.height;
     const oldVideos = new Map(videos.map(entry => [entry.id, entry]));
     state = next;
     entries = state.document.entries;
@@ -1449,6 +1450,7 @@ function createPictureRuntime(input: {
     if (didFontsChange) gpuDevice.getCurrentCompositor()?.invalidateAllLeaves();
     else for (const id of resetEntries) gpuDevice.getCurrentCompositor()?.invalidateLeaf(id);
     gpuDevice.getCurrentCompositor()?.pruneLive(liveCompIds, new Set(videos.map(entry => entry.id)));
+    if (canvasResized) gpuDevice.getCurrentCompositor()?.clearSurfacePool?.();
     gpuDevice.getCurrentCompositor()?.precompileShaders?.();
     installedRevision = update.revision;
     return { revision: installedRevision };
@@ -1564,14 +1566,13 @@ function createPictureRuntime(input: {
     presentToScreen: boolean | undefined,
     packOutput: { readonly alpha: "opaque" | "straight"; readonly background?: string; readonly readbackSlot: 0 | 1 } | null = null,
     allowRecover = true,
-    presentPackedAlpha: "vertical-stack" | null = null,
   ): Promise<void> {
     gpuDevice.setMode("headless");
     const maxAttempts = allowRecover ? 2 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const comp = (await gpuDevice.ensureReady(signal)) as PictureCompositor;
       try {
-        await comp.renderFrame(frame, signal, density, null, presentToScreen, null, null, packOutput, presentPackedAlpha);
+        await comp.renderFrame(frame, signal, density, null, presentToScreen, null, null, packOutput);
         return;
       } catch (error) {
         if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST" && attempt === 0 && allowRecover) {
@@ -1584,14 +1585,14 @@ function createPictureRuntime(input: {
   }
 
   const visualExporter = createBrowserVisualExporter({
-    async renderFrameToCanvas(frame, signal, nextPrefetchFrame, packedAlpha) {
+    async renderFrameToCanvas(frame, signal, nextPrefetchFrame) {
       const decodeStart = performance.now();
       const prepared = await prepareFrameForCapture(frame, signal);
       const decodeMs = performance.now() - decodeStart;
       if (nextPrefetchFrame !== undefined) startCapturePrefetch(nextPrefetchFrame, signal);
       try {
         const renderStart = performance.now();
-        await renderCompositorFrameForCapture(frame, signal, 1, true, null, true, packedAlpha ?? null);
+        await renderCompositorFrameForCapture(frame, signal, 1, true, null, true);
         const renderMs = performance.now() - renderStart;
         const comp = gpuDevice.getCurrentCompositor();
         return {
@@ -1708,7 +1709,10 @@ function createPictureRuntime(input: {
       throw error;
     } finally {
       clearCapturePrefetch();
-      if (signal.aborted) videoPool.resetDecoders();
+      // Release per-job transient GPU memory (decoded detached frame rings, echo surface cache,
+      // and offscreen surface pool) while keeping GPUDevice, compiled WGSL pipelines, and fonts warm.
+      videoPool.resetDecoders();
+      gpuDevice.getCurrentCompositor()?.clearSurfacePool?.();
       captureSequentialMode = false;
       activeCaptureCount -= 1;
     }
@@ -1726,7 +1730,8 @@ function createPictureRuntime(input: {
       throw error;
     } finally {
       clearCapturePrefetch();
-      if (signal.aborted) videoPool.resetDecoders();
+      videoPool.resetDecoders();
+      gpuDevice.getCurrentCompositor()?.clearSurfacePool?.();
       captureSequentialMode = false;
       activeCaptureCount -= 1;
     }

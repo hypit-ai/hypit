@@ -278,7 +278,6 @@ export type GpuContext = {
     bgRgba: readonly [number, number, number, number],
     alphaMode: number,
     encodeSrgb: boolean,
-    srcH?: number,
   ): void;
   runColorSpaceConvertPass(
     srcSurf: CompositorSurface,
@@ -1362,7 +1361,6 @@ export async function createGpuContext(
     bgRgba: readonly [number, number, number, number],
     alphaMode: number,
     encodeSrgb: boolean,
-    srcH = 0,
   ): void {
     packU[0] = bgRgba[0];
     packU[1] = bgRgba[1];
@@ -1370,7 +1368,7 @@ export async function createGpuContext(
     packU[3] = bgRgba[3];
     packU[4] = alphaMode;
     packU[5] = encodeSrgb ? 1 : 0;
-    packU[6] = srcH;
+    packU[6] = 0;
     packU[7] = 0;
     const uBinding = writeUniformFloats(packU);
     const bg = device.createBindGroup({

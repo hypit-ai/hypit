@@ -39,7 +39,6 @@ export type BrowserVisualExportDeps = {
     frame: number,
     signal: AbortSignal,
     nextPrefetchFrame?: number,
-    packedAlpha?: "vertical-stack",
   ) => Promise<BrowserCanvasRenderResult>;
   readonly renderFrameToPackSlot: (
     frame: number,
@@ -164,7 +163,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
   function encodeDims(input: EncodedH264Request): { readonly width: number; readonly height: number } {
     return {
       width: input.width,
-      height: input.packedAlpha === "vertical-stack" ? input.height * 2 : input.height,
+      height: input.height,
     };
   }
 
@@ -441,7 +440,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         const prefetchTarget = nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
           ? nextFrame
           : undefined;
-        const rendered = await deps.renderFrameToCanvas(frame, signal, prefetchTarget, input.packedAlpha);
+        const rendered = await deps.renderFrameToCanvas(frame, signal, prefetchTarget);
         totalDecodeMs += rendered.decodeMs;
         totalRenderMs += rendered.renderMs;
         lastStaticKey = staticKey;

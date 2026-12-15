@@ -1,6 +1,6 @@
 import type { MediaResource } from "@hypit/media";
 import type { AudioMixdownStore, AudioProgram } from "@hypit/picture-program/audio";
-import { DEFAULT_PICTURE_OUTPUT_BACKGROUND, selectCacheableSubtreeCandidates, type PictureProgram } from "@hypit/picture-program";
+import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import type { PictureRenderForegroundPressure, PictureRenderSegmentArtifact, PictureRenderSegmentEvent, PictureRenderSegmentPriority, PictureRenderSegmentStore } from "@hypit/picture-program/video";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
 import type { TemporalRate } from "@hypit/temporal/algebra";
@@ -188,7 +188,6 @@ export class ProjectPrerenderCoordinator {
   readonly #artifacts = new Map<string, PictureRenderSegmentArtifact>();
   readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
   readonly #runtimeHeavy = new Set<string>();
-  readonly #scheduledSubtrees = new Set<string>();
   readonly #planAbortByKey = new Map<string, AbortController>();
   readonly #planTimerByKey = new Map<string, ReturnType<typeof setTimeout>>();
   #prerenderEnabled = true;
@@ -217,6 +216,10 @@ export class ProjectPrerenderCoordinator {
     this.#targetTier = resolvePrerenderTier(prerender?.previewQuality?.() ?? "auto");
     this.#unsubscribeStore = store?.subscribe(event => this.#onStoreEvent(event));
     this.#unsubscribeTopology = store?.subscribeTopology?.(() => {
+      if (this.#listeners.size > 0 && this.#activeKey !== undefined) {
+        const active = this.#states.get(this.#activeKey);
+        if (active !== undefined) this.#enqueueEligible(active);
+      }
       for (const state of this.#states.values()) {
         this.#publish(state.documentPath, state.composition, state);
       }
@@ -310,7 +313,6 @@ export class ProjectPrerenderCoordinator {
     if (!enabled) {
       this.#store?.cancelScope(this.#scope);
       void this.#audioStore?.cancelIdle(this.#scope).catch(() => undefined);
-      this.#scheduledSubtrees.clear();
       for (const [signature, status] of [...this.#statusBySignature]) {
         if (status === "queued" || status === "rendering") {
           this.#statusBySignature.delete(signature);
@@ -739,7 +741,6 @@ export class ProjectPrerenderCoordinator {
     this.#artifacts.clear();
     this.#statusBySignature.clear();
     this.#runtimeHeavy.clear();
-    this.#scheduledSubtrees.clear();
     await Promise.all([
       this.#store?.clearScope(this.#scope),
       this.#audioStore?.clearScope(this.#scope),
@@ -796,41 +797,6 @@ export class ProjectPrerenderCoordinator {
     }
   }
 
-  /**
-   * Schedule preemptible idle subtree pre-baking for high-value closed DAG boundaries
-   * (`shared-signal`, `space-3d`, `temporal`, `sequential`, `shader`, `heavy-stack`) in `program`.
-   * Returns the queued subtree signatures (bounded to 4 distinct subtrees per call).
-   */
-  enqueueSubtreeCandidates(
-    program: PictureProgram,
-    priority: PictureRenderSegmentPriority = "backward",
-    baseOrder = 0,
-  ): readonly string[] {
-    if (this.#store?.enqueueSubtree === undefined || !this.#prerenderEnabled) return [];
-    if (this.#store.isSoftwareGpu?.() === true) return [];
-    const candidates = selectCacheableSubtreeCandidates(program).slice(0, 4);
-    const queued: string[] = [];
-    for (let i = 0; i < candidates.length; i += 1) {
-      const cand = candidates[i]!;
-      if (this.#scheduledSubtrees.has(cand.subtreeSignature)) continue;
-      this.#scheduledSubtrees.add(cand.subtreeSignature);
-      queued.push(cand.subtreeSignature);
-      void this.#store.enqueueSubtree({
-        scope: this.#scope,
-        subtreeSignature: cand.subtreeSignature,
-        priority,
-        order: baseOrder + i,
-        compileSubtree: async signal => {
-          signal.throwIfAborted();
-          return { program, nodeId: cand.nodeId };
-        },
-      }).catch(() => {
-        this.#scheduledSubtrees.delete(cand.subtreeSignature);
-      });
-    }
-    return queued;
-  }
-
   #enqueueSequentialSpan(
     state: ActiveCompositionState,
     group: readonly NleRenderSegmentDescriptor[],
@@ -864,14 +830,12 @@ export class ProjectPrerenderCoordinator {
       slices,
       compileProgram: async signal => {
         signal.throwIfAborted();
-        const compiled = compilation.compilePicture({
+        return compilation.compilePicture({
           frameRate: plan.frameRate,
           frames,
           canvas: plan.canvas,
           quality: plan.quality,
         });
-        this.enqueueSubtreeCandidates(compiled, priority, order);
-        return compiled;
       },
     }).catch(() => undefined);
   }
@@ -900,16 +864,12 @@ export class ProjectPrerenderCoordinator {
       spanKey: seg.spanKey,
       compileProgram: async signal => {
         signal.throwIfAborted();
-        const compiled = compilation.compilePicture({
+        return compilation.compilePicture({
           frameRate: plan.frameRate,
           frames,
           canvas: plan.canvas,
           quality: plan.quality,
         });
-        if (seg.kind === "heavy") {
-          this.enqueueSubtreeCandidates(compiled, priority, order);
-        }
-        return compiled;
       },
     }).catch(() => undefined);
   }

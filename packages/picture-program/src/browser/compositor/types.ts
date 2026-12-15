@@ -331,7 +331,6 @@ export type PictureCompositor = Omit<
     overrideTargetSurf?: CompositorSurface | null,
     overrideBgRgba?: readonly [number, number, number, number] | null,
     packOutput?: PackOutputRequest | null,
-    presentPackedAlpha?: "vertical-stack" | null,
   ): Promise<RenderFrameResult>;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
   discardPackedSlot(slotIndex: 0 | 1): void;
