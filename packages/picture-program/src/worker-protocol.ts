@@ -34,8 +34,6 @@ export type PictureWorkerExportRequest =
       readonly frameRate?: PictureFrameRate;
       readonly bitrate: number;
       readonly gopFrames: number;
-      /** Optional vertical-stack Color+Alpha packing (encodes W x 2H opaque H.264 for alpha subtree cache). */
-      readonly packedAlpha?: "vertical-stack";
       /** HTTP upload endpoint for streaming Annex-B chunks to Host (omit when writing directly to OPFS or inline MP4). */
       readonly uploadChunkUrl?: string;
       /** Write a faststart BT.709 MP4 directly into browser OPFS under this key with zero video upload. */

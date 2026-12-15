@@ -114,7 +114,6 @@ export type FrameRenderer = {
     overrideTargetSurf?: CompositorSurface | null,
     overrideBgRgba?: readonly [number, number, number, number] | null,
     packOutput?: PackOutputRequest | null,
-    presentPackedAlpha?: "vertical-stack" | null,
   ): Promise<RenderFrameResult>;
 };
 
@@ -326,7 +325,6 @@ export function createFrameRenderer(
     overrideTargetSurf: CompositorSurface | null = null,
     overrideBgRgba: readonly [number, number, number, number] | null = null,
     packOutput: PackOutputRequest | null = null,
-    presentPackedAlpha: "vertical-stack" | null = null,
   ): Promise<RenderFrameResult> {
     gpu.assertAlive("renderFrame-enter");
     const state = host.getState();
@@ -2555,14 +2553,13 @@ export function createFrameRenderer(
       }
     }
 
-    const isVerticalStackPresent = Boolean(presentToScreen) && presentPackedAlpha === "vertical-stack";
-    const effectiveAlpha = packOutput ? packOutput.alpha : (isVerticalStackPresent ? "straight" : alpha);
+    const effectiveAlpha = packOutput ? packOutput.alpha : alpha;
     const effectiveBackground = packOutput?.background ?? background;
     const bgRgba = overrideBgRgba ?? (effectiveAlpha === "straight" ? [0, 0, 0, 0] as const : parseCssColor(effectiveBackground));
     const workingBgRgba = rootIsLinear ? srgbToLinearRgba(bgRgba) : bgRgba;
     const rootFormat: OffscreenSurfaceFormat = rootIsLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
-    const directFastPath = !rootIsLinear && !isVerticalStackPresent && presentToScreen && !gpu.brokenCanvasSwapchain && comp.canRenderDirectToScreen === true;
+    const directFastPath = !rootIsLinear && presentToScreen && !gpu.brokenCanvasSwapchain && comp.canRenderDirectToScreen === true;
 
     if (directFastPath && policy?.holdOnProvisional) {
       const seen = new Set<string>();
@@ -2683,31 +2680,26 @@ export function createFrameRenderer(
             if (gpu.currentFrameProvisional && policy?.holdOnProvisional) {
               return { hit: "hold", provisional: true, cached: false, presented: false };
             }
-            const outH = isVerticalStackPresent ? pixelH * 2 : pixelH;
             if (gpu.brokenCanvasSwapchain) {
-              const presentSurf = gpu.acquireSurface(pixelW, outH, canvasRegion);
+              const presentSurf = gpu.acquireSurface(pixelW, pixelH, canvasRegion);
               try {
-                if (isVerticalStackPresent) {
-                  gpu.runPackPass(presentSurf.view!, OFFSCREEN_FORMAT, pixelW, outH, rootSurf.view!, [0, 0, 0, 0], 3, rootIsLinear, pixelH);
-                } else if (rootIsLinear) {
+                if (rootIsLinear) {
                   gpu.runPackPass(presentSurf.view!, OFFSCREEN_FORMAT, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 2 : 0, true);
                 } else {
                   const presentT = surfTarget(presentSurf);
                   gpu.clearTarget(presentT, bgRgba);
                   gpu.drawQuad(presentT, canvasRegion, pixelW, pixelH, rootSurf.view!, canvasRegion, mat4Identity(), 1, null, 0);
                 }
-                await gpu.presentTextureViaReadback(presentSurf.tex as GpuTexture, pixelW, outH, !isVerticalStackPresent && alpha === "straight", signal);
+                await gpu.presentTextureViaReadback(presentSurf.tex as GpuTexture, pixelW, pixelH, alpha === "straight", signal);
               } finally {
                 gpu.releaseSurface(presentSurf);
               }
             } else {
               if (gpu.canvas.width !== pixelW) gpu.canvas.width = pixelW;
-              if (gpu.canvas.height !== outH) gpu.canvas.height = outH;
+              if (gpu.canvas.height !== pixelH) gpu.canvas.height = pixelH;
               const screenTex = gpu.ctx!.getCurrentTexture();
               const screenTarget: RenderTarget = { tex: screenTex, view: screenTex.createView(), format: gpu.presentationFormat, isScreen: true };
-              if (isVerticalStackPresent) {
-                gpu.runPackPass(screenTarget.view, gpu.presentationFormat, pixelW, outH, rootSurf.view!, [0, 0, 0, 0], 3, rootIsLinear, pixelH);
-              } else if (rootIsLinear) {
+              if (rootIsLinear) {
                 gpu.runPackPass(screenTarget.view, gpu.presentationFormat, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 2 : 0, true);
               } else {
                 gpu.clearTarget(screenTarget, bgRgba);

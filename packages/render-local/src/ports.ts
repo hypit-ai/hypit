@@ -5,8 +5,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ProjectMediaRemuxRequest, ProjectMediaRemuxResult } from "@hypit/media/asset/service";
 import {
-  substituteCachedSubtrees,
-  type CachedSubtreeReplacement,
   type PictureFrameRequest,
   type PictureProgramState,
   type PictureRasterRequest,
@@ -882,7 +880,6 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           + `${execution.timings.peakSurfaces !== undefined && execution.timings.peakSurfaces > 0 ? ` surf=${execution.timings.peakSurfaces}` : ""}`
           + `${execution.timings.leafRasterizations !== undefined && execution.timings.leafRasterizations > 0 ? ` leafRast=${execution.timings.leafRasterizations}` : ""}`
           + `${execution.timings.cachedSegmentFrames !== undefined && execution.timings.cachedSegmentFrames > 0 ? ` cached=${execution.timings.cachedSegmentFrames}f` : ""}`
-          + `${execution.timings.subtreeCacheHits !== undefined && execution.timings.subtreeCacheHits > 0 ? ` subtreeHits=${execution.timings.subtreeCacheHits}` : ""}`
           + `${execution.timings.passthroughFrames !== undefined && execution.timings.passthroughFrames > 0 ? ` copy=${execution.timings.passthroughFrames}f` : ""}`
           + `${execution.timings.parallelWorkers !== undefined && execution.timings.parallelWorkers > 1 ? ` workers=${execution.timings.parallelWorkers}` : ""}`;
       const encSummary = `${execution.encoder}(${execution.hardwareEncoder ? "hw" : "sw"}${execution.codec ? `:${execution.codec}` : ""})`;
@@ -1089,34 +1086,9 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           seg => seg.kind === "cached-segment" && seg.artifact.location?.kind === "client-opfs",
         );
         if (needsGpuStage) {
-          let effectiveProgram = program;
-          if (segmentStore?.lookupSubtree !== undefined && plan.cache?.scope !== undefined) {
-            const sigs = program.document.compositor.subtreeSignatures;
-            const nodes = program.document.compositor.nodes;
-            if (sigs !== undefined) {
-              const candidateSigs = new Set<string>();
-              for (const [id, sig] of Object.entries(sigs)) {
-                const node = nodes[id];
-                if (node !== undefined && node.kind !== "video" && node.kind !== "image") {
-                  candidateSigs.add(sig);
-                }
-              }
-              const replacements = new Map<string, CachedSubtreeReplacement>();
-              await Promise.all([...candidateSigs].map(async (sig) => {
-                signal?.throwIfAborted();
-                const hit = await segmentStore.lookupSubtree!(plan.cache!.scope, sig, {
-                  ...(dlOptions.clientId === undefined ? { requireHostDisk: true } : { targetClientId: dlOptions.clientId }),
-                });
-                if (hit !== undefined) replacements.set(sig, hit);
-              }));
-              if (replacements.size > 0) {
-                effectiveProgram = substituteCachedSubtrees(program, replacements).program;
-              }
-            }
-          }
           const stageDir = join(workDir, "stage");
           const stagedFiles = await stagePictureProgram(
-            effectiveProgram,
+            program,
             stageDir,
             [range],
             "reference",

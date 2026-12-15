@@ -23,7 +23,7 @@ import {
 
 /**
  * Canonical Stage 2 compositor DAG traversal, hashing, and static analysis passes
- * (shared across optimize-graph, picture-program, subtree-substitution, and Stage 4 browser compositor).
+ * (shared across optimize-graph, picture-program, and Stage 4 browser compositor).
  */
 
 export type WorkingColorSpace = "srgb" | "linear-srgb";

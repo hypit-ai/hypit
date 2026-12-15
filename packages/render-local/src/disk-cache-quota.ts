@@ -84,9 +84,7 @@ async function scanSegmentEntries(root: string): Promise<EvictableEntry[]> {
 
   for (const dir of scopes) {
     if (!dir.isDirectory()) continue;
-    const scopeDir = join(root, dir.name);
-    await scanDir(scopeDir);
-    await scanDir(join(scopeDir, "subtrees"));
+    await scanDir(join(root, dir.name));
   }
   return entries;
 }

@@ -5,8 +5,6 @@ import {
   PictureProgramMaterializer,
   pictureElementId,
   diffPictureProgramState,
-  substituteCachedSubtrees,
-  type CachedSubtreeReplacement,
   type PictureProgramState,
   type PictureProgram,
   type PictureNodeOverride,
@@ -1168,41 +1166,8 @@ export class NleStudioProgramme {
         const elements = window.placementElements.get(part.item) ?? [];
         elements.push({ ...part, element }); window.placementElements.set(part.item, elements);
       } });
-      let finalProgram = compiled;
-      const lookupSubtree = value.projection.draft === undefined ? this.segments.store?.lookupSubtree : undefined;
-      if (lookupSubtree !== undefined) {
-        const comp = compiled.document.compositor;
-        const sigs = comp.subtreeSignatures;
-        if (sigs !== undefined) {
-          const uniqueSigs = new Set<string>();
-          for (const [nodeId, sig] of Object.entries(sigs)) {
-            if (nodeId === comp.root) continue;
-            const node = comp.nodes[nodeId];
-            if (node === undefined || node.kind === "video" || node.kind === "image") continue;
-            uniqueSigs.add(sig);
-          }
-          if (uniqueSigs.size > 0) {
-            const scope = this.segments.scope;
-            const lookupOpts = window.clientId === undefined
-              ? { requireHostDisk: true }
-              : { targetClientId: window.clientId };
-            const replacements = new Map<string, CachedSubtreeReplacement>();
-            await Promise.all([...uniqueSigs].map(async sig => {
-              const hit = await this.segments.store!.lookupSubtree!(scope, sig, lookupOpts);
-              if (hit !== undefined) replacements.set(sig, hit);
-            }));
-            signal.throwIfAborted();
-            if (replacements.size > 0) {
-              const substituted = substituteCachedSubtrees(compiled, replacements);
-              if (substituted.substitutedNodeIds.length > 0) {
-                finalProgram = substituted.program;
-              }
-            }
-          }
-        }
-      }
-      window.compiledProgram = finalProgram;
-      return finalProgram;
+      window.compiledProgram = compiled;
+      return compiled;
     }).catch(error => {
       if (window.program === pending) delete window.program;
       throw error;

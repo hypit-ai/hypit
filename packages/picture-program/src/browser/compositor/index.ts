@@ -77,8 +77,8 @@ export async function createPictureCompositor(
     epoch,
     isAlive: () => gpu.isAlive(),
     dispose,
-    renderFrame: (frame, signal, outputDensity, policy, presentToScreen, overrideTargetSurf, overrideBgRgba, packOutput, presentPackedAlpha) =>
-      frameRenderer.renderFrame(frame, signal, outputDensity, policy, presentToScreen, overrideTargetSurf, overrideBgRgba, packOutput, presentPackedAlpha),
+    renderFrame: (frame, signal, outputDensity, policy, presentToScreen, overrideTargetSurf, overrideBgRgba, packOutput) =>
+      frameRenderer.renderFrame(frame, signal, outputDensity, policy, presentToScreen, overrideTargetSurf, overrideBgRgba, packOutput),
     readPackedSlot: (slotIndex, dst, signal) => gpu.readPackedSlot(slotIndex, dst, signal),
     discardPackedSlot: slotIndex => gpu.discardPackedSlot(slotIndex),
     getGpuInfo: () => gpu.getGpuInfo(),

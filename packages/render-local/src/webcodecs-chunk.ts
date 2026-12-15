@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { VideoPackedAlpha } from "@hypit/media";
 import {
   computeCanonicalVideoTiming,
   DEFAULT_PICTURE_OUTPUT_COLORIMETRY,
@@ -105,7 +104,6 @@ export type EncodeWebCodecsH264ChunkInput = {
   readonly quality: PictureRasterRequest["quality"];
   readonly bitrate?: number;
   readonly gopFrames: number;
-  readonly packedAlpha?: VideoPackedAlpha;
   readonly destination: string;
   readonly h264Path?: string;
   readonly keepRawH264?: boolean;
@@ -149,7 +147,6 @@ export async function encodeWebCodecsH264Chunk(
       frameRate: input.frameRate,
       bitrate,
       gopFrames: input.gopFrames,
-      ...(input.packedAlpha === undefined ? {} : { packedAlpha: input.packedAlpha }),
       uploadChunkUrl: stream.uploadChunkUrl,
       progressUrl: stream.progressUrl,
     }, input.signal);

@@ -7,8 +7,6 @@ import { join } from "node:path";
 import {
   computeContactSheetGeometry,
   programTemporalMode,
-  substituteCachedSubtrees,
-  type CachedSubtreeReplacement,
   type PictureFrameSpan,
   type PictureFrameRequest,
   type PictureRasterRequest,
@@ -164,7 +162,6 @@ function mergeExecutionTimings(
   chunks: readonly { readonly frames: number; readonly timings?: PictureVideoExecutionTimings }[],
   extras: {
     readonly cachedSegmentFrames?: number;
-    readonly subtreeCacheHits?: number;
     readonly passthroughFrames?: number;
     readonly parallelWorkers?: number;
   },
@@ -299,8 +296,6 @@ function mergeExecutionTimings(
     ...(hasBuiltinEvaluatorCalls ? { builtinEvaluatorCalls } : {}),
     ...(extras.cachedSegmentFrames !== undefined && extras.cachedSegmentFrames > 0
       ? { cachedSegmentFrames: extras.cachedSegmentFrames } : {}),
-    ...(extras.subtreeCacheHits !== undefined && extras.subtreeCacheHits > 0
-      ? { subtreeCacheHits: extras.subtreeCacheHits } : {}),
     ...(extras.passthroughFrames !== undefined && extras.passthroughFrames > 0
       ? { passthroughFrames: extras.passthroughFrames } : {}),
     ...(extras.parallelWorkers !== undefined && extras.parallelWorkers > 1
@@ -545,44 +540,6 @@ export async function runRawRgbaExportChunk(input: {
   }
 }
 
-async function applyCachedSubtreeSubstitutions(
-  request: PictureRasterRequest,
-  options: LocalPictureRenderOptions,
-  targetClientId?: string,
-): Promise<{ readonly request: PictureRasterRequest; readonly hits: number }> {
-  const store = options.segmentStore;
-  const scope = options.cache?.scope;
-  if (store?.lookupSubtree === undefined || scope === undefined) return { request, hits: 0 };
-  const sigs = request.program.document.compositor.subtreeSignatures;
-  if (sigs === undefined) return { request, hits: 0 };
-  const nodes = request.program.document.compositor.nodes;
-  const candidateSigs = new Set<string>();
-  for (const [id, sig] of Object.entries(sigs)) {
-    const node = nodes[id];
-    if (node !== undefined && node.kind !== "video" && node.kind !== "image") {
-      candidateSigs.add(sig);
-    }
-  }
-  if (candidateSigs.size === 0) return { request, hits: 0 };
-
-  const replacements = new Map<string, CachedSubtreeReplacement>();
-  await Promise.all([...candidateSigs].map(async (sig) => {
-    options.signal?.throwIfAborted();
-    const hit = await store.lookupSubtree!(scope, sig, {
-      ...(targetClientId === undefined ? { requireHostDisk: true } : { targetClientId }),
-    });
-    if (hit !== undefined) replacements.set(sig, hit);
-  }));
-  if (replacements.size === 0) return { request, hits: 0 };
-
-  const { program, substitutedNodeIds } = substituteCachedSubtrees(request.program, replacements);
-  if (substitutedNodeIds.length === 0) return { request, hits: 0 };
-  return {
-    request: { ...request, program },
-    hits: substitutedNodeIds.length,
-  };
-}
-
 type DeliverySinkSpec =
   | { readonly kind: "encoded-h264" }
   | {
@@ -612,10 +569,9 @@ async function executeDeliveryPlan(input: {
   readonly sink: DeliverySinkSpec;
   readonly destination: string;
   readonly options: LocalPictureRenderOptions;
-  readonly subtreeCacheHits: number;
   readonly signal: AbortSignal;
 }): Promise<DeliveryPlanOutcome> {
-  const { backend, request, plan, format, sink, destination, options, subtreeCacheHits, signal } = input;
+  const { backend, request, plan, format, sink, destination, options, signal } = input;
   const totalFrames = plan.range.endFrameExclusive - plan.range.startFrame;
   const ffmpegPath = options.ffmpegPath ?? "ffmpeg";
 
@@ -731,7 +687,6 @@ async function executeDeliveryPlan(input: {
       hardwareEncoder: firstCached.artifact.hardwareEncoder ?? true,
       timings: mergeExecutionTimings([], {
         cachedSegmentFrames: plan.cachedFrames,
-        subtreeCacheHits,
       }),
     });
     const info = await stat(destination);
@@ -1191,13 +1146,7 @@ async function executeDeliveryPlan(input: {
     // Fast path: single GPU task wrote straight to destination (zero concat pass).
     if (directSingleOutput) {
       const only = outputs[0]!.res;
-      const mergedTimings = only.detail.timings === undefined
-        ? (subtreeCacheHits > 0 ? mergeExecutionTimings([], { subtreeCacheHits }) : undefined)
-        : (subtreeCacheHits > 0 ? { ...only.detail.timings, subtreeCacheHits } : only.detail.timings);
-      options.onExecutionDetail?.({
-        ...only.detail,
-        ...(mergedTimings === undefined ? {} : { timings: mergedTimings }),
-      });
+      options.onExecutionDetail?.(only.detail);
       return { status: "ok", rendered: only.rendered };
     }
 
@@ -1318,7 +1267,6 @@ async function executeDeliveryPlan(input: {
           })),
           {
             cachedSegmentFrames: plan.cachedFrames,
-            subtreeCacheHits,
             parallelWorkers: activeWorkerCount,
           },
         ),
@@ -1350,7 +1298,6 @@ async function executeDeliveryPlan(input: {
             ...(out.res.detail.timings === undefined ? {} : { timings: out.res.detail.timings }),
           })),
           {
-            subtreeCacheHits,
             parallelWorkers: activeWorkerCount,
           },
         ),
@@ -1427,13 +1374,7 @@ export async function renderPictureStillDeliveryLocally(input: {
     : AbortSignal.any([controller.signal, baseOptions.signal]);
   signal.throwIfAborted();
 
-  const { request: effectiveRequest, hits: subtreeCacheHits } = await applyCachedSubtreeSubstitutions(
-    input.request,
-    baseOptions,
-    input.backend.clientProfile()?.clientId,
-  );
-  signal.throwIfAborted();
-
+  const effectiveRequest = input.request;
   const { width, height, background } = effectiveRequest.program.canvas;
   const ext = extensionForFormat(input.format);
   const mediaType = mediaTypeForFormat(input.format);
@@ -1483,12 +1424,7 @@ export async function renderPictureStillDeliveryLocally(input: {
         throw new Error(`Still-image Worker produced ${summary.encodedOutputs} of ${outputCount} expected output(s).`);
       }
       const gpuInfo = worker.gpuInfo;
-      const timings = summary.timings === undefined
-        ? (subtreeCacheHits > 0 ? mergeExecutionTimings([], { subtreeCacheHits }) : undefined)
-        : {
-            ...summary.timings,
-            ...(subtreeCacheHits > 0 ? { subtreeCacheHits } : {}),
-          };
+      const timings = summary.timings;
       baseOptions.onExecutionDetail?.({
         capture: "frame-buffer",
         encoder: formatEncoder,
@@ -1611,7 +1547,6 @@ export async function renderPictureVisualLocally(input: {
         sink: { kind: "encoded-h264" },
         destination: input.destination,
         options: baseOptions,
-        subtreeCacheHits: 0,
         signal,
       });
       if (outcome.status === "ok") return outcome.rendered;
@@ -1629,44 +1564,30 @@ export async function renderPictureVisualLocally(input: {
 
   // Stage 3b + 3c: Unified execution over `encoded-h264` (opaque MP4) with clean `raw-rgba` fallback.
   let webcodecsFallbackReason: string | undefined;
-  let webcodecsSubtree: { readonly request: PictureRasterRequest; readonly hits: number } | undefined;
   if (preferWebCodecs) {
-    webcodecsSubtree = await applyCachedSubtreeSubstitutions(
-      input.request,
-      baseOptions,
-      backend.clientProfile()?.clientId,
-    );
-    const effectiveRequest = webcodecsSubtree.request;
-    const subtreeCacheHits = webcodecsSubtree.hits;
-    if (subtreeCacheHits > 0 && plan.cachedFrames === 0) {
-      // Re-evaluate temporal mode after subtree substitution (e.g. cached sequential canvas -> pure video leaf).
-      plan = buildFullGpuPlan(effectiveRequest.program, range);
-    }
     try {
       const outcome = await executeDeliveryPlan({
         backend,
-        request: effectiveRequest,
+        request: input.request,
         plan,
         format,
         sink: { kind: "encoded-h264" },
         destination: input.destination,
         options: baseOptions,
-        subtreeCacheHits,
         signal,
       });
       if (outcome.status === "ok") return outcome.rendered;
       if (outcome.status === "homogeneity-mismatch" && plan.cachedFrames > 0) {
         await rm(input.destination, { force: true }).catch(() => undefined);
-        const fullGpu = buildFullGpuPlan(effectiveRequest.program, range);
+        const fullGpu = buildFullGpuPlan(input.request.program, range);
         const retry = await executeDeliveryPlan({
           backend,
-          request: effectiveRequest,
+          request: input.request,
           plan: fullGpu,
           format,
           sink: { kind: "encoded-h264" },
           destination: input.destination,
           options: baseOptions,
-          subtreeCacheHits,
           signal,
         });
         if (retry.status === "ok") return retry.rendered;
@@ -1694,12 +1615,8 @@ export async function renderPictureVisualLocally(input: {
       : `REMOTE_RAW_RGBA_DISALLOWED: Delivery format "${format}"${alpha === "straight" ? " (straight alpha)" : ""} requires uncompressed raw-rgba streaming, which is disabled on remote render clients. Use opaque "mp4", "png", "jpg", contact sheets, pure audio, or Smart Render passthrough.`;
     throw new RemoteRawRgbaDisallowedError(detail);
   }
-  const rawSubtree = rawRgbaBackend === backend && webcodecsSubtree !== undefined
-    ? webcodecsSubtree
-    : await applyCachedSubtreeSubstitutions(input.request, baseOptions, undefined);
-  const rawRequest = rawSubtree.request;
-  const rawSubtreeHits = rawSubtree.hits;
-  const rawPlan = (plan.cachedFrames > 0 || rawRequest !== input.request)
+  const rawRequest = input.request;
+  const rawPlan = plan.cachedFrames > 0
     ? buildFullGpuPlan(rawRequest.program, range)
     : plan;
   const ffmpegPath = baseOptions.ffmpegPath ?? "ffmpeg";
@@ -1723,7 +1640,6 @@ export async function renderPictureVisualLocally(input: {
           },
           destination: input.destination,
           options: baseOptions,
-          subtreeCacheHits: rawSubtreeHits,
           signal,
         });
         if (outcome.status === "ok") return outcome.rendered;
@@ -1748,7 +1664,6 @@ export async function renderPictureVisualLocally(input: {
           },
           destination: input.destination,
           options: baseOptions,
-          subtreeCacheHits: rawSubtreeHits,
           signal,
         });
         if (retry.status === "ok") return retry.rendered;
@@ -1782,7 +1697,6 @@ export async function renderPictureVisualLocally(input: {
       },
       destination: input.destination,
       options: baseOptions,
-      subtreeCacheHits: rawSubtreeHits,
       signal,
     });
     if (outcome.status === "ok") return outcome.rendered;
@@ -1807,7 +1721,6 @@ export async function renderPictureVisualLocally(input: {
       },
       destination: input.destination,
       options: baseOptions,
-      subtreeCacheHits: rawSubtreeHits,
       signal,
     });
     if (outcome.status === "ok") return outcome.rendered;
@@ -1832,7 +1745,6 @@ export async function renderPictureVisualLocally(input: {
       },
       destination: input.destination,
       options: baseOptions,
-      subtreeCacheHits: rawSubtreeHits,
       signal,
     });
     if (retry.status === "ok") return retry.rendered;

@@ -17,7 +17,6 @@ export * from "./wgsl-params.js";
 export * from "./gpu-compositor.js";
 export * from "./time-map.js";
 export * from "./optimize-graph.js";
-export * from "./subtree-substitution.js";
 export * from "./contact-sheet.js";
 export * from "./mp4-muxer.js";
 export * from "./browser/opfs-cache.js";

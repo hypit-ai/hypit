@@ -54,7 +54,7 @@ const CASE_CATALOG = [
   { id: "20-reference-oracle-color-geometry", media: ["oracle"] },
   { id: "21-picture-node-contract", aliases: ["21a-utime-shader-and-dag-mask", "21b-sequential-alpha-single-worker"] },
   { id: "22-lut-inline-detail-and-clarity", media: ["oracle"] },
-  { id: "23-render-cache-checkpoints-sequential-and-subtree", media: ["overlayPng"] },
+  { id: "23-render-cache-checkpoints-sequential", media: ["overlayPng"] },
   { id: "24-parallel-webcodecs-and-smart-render", media: ["classicAv"] },
   { id: "25-enabled-programme-bounds", media: ["classicAv"] },
   { id: "26-blend-modes-hsl-clipping-stencil" },
@@ -84,11 +84,11 @@ const CASE_CATALOG = [
   { id: "50-s3-adjust-rig-stack-space" },
   { id: "51-s4-val-framing-time-linear" },
   { id: "52-c2-dag-cse-dod-roi-and-precision" },
-  { id: "53-c3-c4-subtree-ring-smart-render-and-3d-fusion", media: ["classicAv"] },
-  { id: "54-c5-idle-subtree-declarative-eval-and-batch-pass" },
+  { id: "53-c3-c4-ring-smart-render-and-3d-fusion", media: ["classicAv"] },
+  { id: "54-c5-declarative-eval-and-batch-pass" },
   { id: "55-stage4-ports-same-origin-and-headless-isolation", media: ["classicAv"] },
   { id: "56-remote-browser-backend-and-studio-worker-pool", media: ["classicAv"] },
-  { id: "57-w5-opfs-cache-alpha-subtree-and-client-download", media: ["classicAv"] },
+  { id: "57-w5-opfs-cache-and-client-download", media: ["classicAv"] },
 ];
 
 if (listCasesOnly) {
@@ -199,7 +199,6 @@ const {
   extractMp4H264Track,
   Mp4Muxer,
   parseAdtsStream,
-  selectCacheableSubtreeCandidates,
 } = await import(pathToFileURL(join(repoRoot, "packages/picture-program/dist/index.js")).href);
 const { openNleDeliveryService, prepareNleCompilation, projectRenderCacheScope } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/delivery/index.js")).href);
 const { openNleStudioProductSession } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/host.js")).href);
@@ -3752,7 +3751,7 @@ export const hypitPackage = {
     // (a) Checkpointable sequential backward-scrub parity across preroll limit
     // (b) Multi-slice continuous sequential segment rollout + lossless cached-segment export reuse
     // (c) Straight-alpha heavy subtree cache surviving upper-track edits
-    if (shouldRun("23-render-cache-checkpoints-sequential-and-subtree")) {
+    if (shouldRun("23-render-cache-checkpoints-sequential")) {
       const c23T0 = performance.now();
       const cacheScope = projectRenderCacheScope(host);
       const decodeRaw = async (file, frameIndex, pixFmt) => {
@@ -3928,78 +3927,57 @@ export const hypitPackage = {
       assert(Math.abs(rollExpF120Width - 484) <= 3 && Math.abs(rollExpF149Width - 600) <= 3,
         `23b-reused-cached: unexpected spliced bar widths f120=${rollExpF120Width} f149=${rollExpF149Width}`);
 
-      // 23c. Heavy straight-alpha subtree cache surviving an upper-track overlay edit
-      const canvasNodeEntry = Object.entries(cpProg.document.compositor.nodes)
-        .find(([, node]) => node.kind === "canvas-leaf");
-      assert(canvasNodeEntry !== undefined, "23c-subtree-cache: missing canvas-leaf node");
-      const [canvasNodeId] = canvasNodeEntry;
-      const warmBeforeSubtree = renderRuntime.warmWorkerStats();
-      const subtreeHit = await renderRuntime.segmentStore.cacheSubtree(cacheScope, cpProg, canvasNodeId);
-      const warmAfterSubtree = renderRuntime.warmWorkerStats();
-      assertWarmWorkerReused(warmBeforeSubtree, warmAfterSubtree, 1, "23c-subtree-cache");
-      assert(subtreeHit.frameCount === 60
-        && subtreeHit.interpretation.picture.alphaMode === "straight"
-        && subtreeHit.packedAlpha === "vertical-stack"
-        && subtreeHit.resource.mediaType === "video/mp4",
-        `23c-subtree-cache: unexpected cached subtree metadata ${JSON.stringify(subtreeHit)}`);
-
-      const editedProject = {
-        ...cpProject,
-        compositions: [{
-          ...cpProject.compositions[0],
-          picture: {
-            ...cpProject.compositions[0].picture,
-            tracks: [
-              cpProject.compositions[0].picture.tracks[0],
-              {
-                id: "v2", kind: "picture", enabled: true,
-                items: [mediaItem("c23-upper", assets.overlayPng, 0, 2, {
-                  frame: { width: 180, height: 80, fit: "fill" }, transform: { x: 420, y: 20 },
-                })],
-              },
-            ],
-          },
-        }],
-      };
-      await writeFile(join(projRoot, "timeline.svml"), serializeNleProject(editedProject), "utf8");
-      const subExpHandle = await delivery.start({
-        document: "timeline.svml",
-        destination: "exports/23c-subtree-reused.mp4",
-        profile: {
-          picture: {
-            width: 640, height: 360,
-            frameRate: { numerator: 30, denominator: 1 },
-            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
-            quality: "standard",
-          },
-        },
+      // 23c. Downstream transient AbortError (not store-cancelled) re-queues once and completes clean
+      const transientSig = "case-23c-transient-abort-recovery";
+      let transientAttempts = 0;
+      const transientStatuses = [];
+      const unsubTransient = renderRuntime.segmentStore.subscribe((ev) => {
+        if (ev.scope === cacheScope && ev.signature === transientSig) transientStatuses.push(ev.status);
       });
-      const subExpRes = await awaitDelivery(subExpHandle, "23c-subtree-reused");
-      assert((subExpRes.execution.timings?.subtreeCacheHits ?? 0) >= 1,
-        `23c-subtree-reused: expected subtreeCacheHits >= 1, got ${subExpRes.execution.timings?.subtreeCacheHits}`);
-      assert((subExpRes.execution.timings?.cachedSegmentFrames ?? 0) === 0,
-        `23c-subtree-reused: upper-track edit should invalidate full segment cache, got ${subExpRes.execution.timings?.cachedSegmentFrames}`);
-      const subExpF47Rgb = await decodeRaw(subExpRes.resource.address, 47, "rgb24");
-      const subExpF47Width = measureGreenBarWidth(subExpF47Rgb, 640);
-      assert(Math.abs(subExpF47Width - (47 + 1) * 4) <= 3,
-        `23c-subtree-reused: expected cached subtree bar width ~192px at f47, got ${subExpF47Width}px`);
-      const upperOff = (60 * 640 + 510) * 3;
-      const upperLuma = subExpF47Rgb[upperOff] + subExpF47Rgb[upperOff + 1] + subExpF47Rgb[upperOff + 2];
-      assert(upperLuma > 60,
-        `23c-subtree-reused: expected upper overlay composited above cached subtree, got rgb=[${subExpF47Rgb[upperOff]},${subExpF47Rgb[upperOff + 1]},${subExpF47Rgb[upperOff + 2]}]`);
+      try {
+        const recoveredArt = await renderRuntime.segmentStore.enqueue({
+          scope: cacheScope,
+          signature: transientSig,
+          kind: "video",
+          priority: "playhead",
+          order: 0,
+          width: 640,
+          height: 360,
+          frameCount: 15,
+          frameRate: { numerator: 30, denominator: 1 },
+          quality: "standard",
+          compileProgram: async () => {
+            transientAttempts += 1;
+            if (transientAttempts === 1) {
+              throw new DOMException("Remote render worker closed.", "AbortError");
+            }
+            return cpComp.compilePicture({
+              frameRate: { numerator: 30, denominator: 1 },
+              frames: Array.from({ length: 15 }, (_, idx) => idx),
+              canvas: { width: 640, height: 360, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+            });
+          },
+        });
+        assert(transientAttempts === 2 && recoveredArt.signature === transientSig,
+          `23c-transient-abort: expected 2 attempts & clean artifact, got attempts=${transientAttempts}`);
+        assert(transientStatuses.at(-1) === "clean" && !transientStatuses.includes("dirty"),
+          `23c-transient-abort: expected recovery without permanent dirty, got ${JSON.stringify(transientStatuses)}`);
+      } finally {
+        unsubTransient();
+      }
 
       const c23WallMs = Math.round(performance.now() - c23T0);
-      console.log(`  PASS 23-render-cache-checkpoints-sequential-and-subtree | scrub=${JSON.stringify(scrubWidths)} | rollout f120=${seg1F0Width}px | cachedSeg=150f | subtreeHits=${subExpRes.execution.timings?.subtreeCacheHits} f47=${subExpF47Width}px | ${(c23WallMs / 1000).toFixed(2)}s`);
+      console.log(`  PASS 23-render-cache-checkpoints-sequential | scrub=${JSON.stringify(scrubWidths)} | rollout f120=${seg1F0Width}px | cachedSeg=150f | transientRetry=${transientAttempts} | ${(c23WallMs / 1000).toFixed(2)}s`);
       results.push({
-        name: "23-render-cache-checkpoints-sequential-and-subtree",
-        frames: 210, wallMs: c23WallMs, fps: rollExpRes.execution.throughputFps ?? 0,
+        name: "23-render-cache-checkpoints-sequential",
+        frames: 150, wallMs: c23WallMs, fps: rollExpRes.execution.throughputFps ?? 0,
         capture: rollExpRes.execution.capture, encoder: "cache+webcodecs",
-        decMode: subExpRes.execution.timings?.decoderMode ?? "-",
-        decodeMs: subExpRes.execution.timings?.decodeMs ?? 0,
-        renderMs: subExpRes.execution.timings?.renderMs ?? 0,
-        encodeMs: subExpRes.execution.timings?.encodeMs ?? 0,
-        resets: subExpRes.execution.timings?.decoderResets ?? 0,
-        surf: subExpRes.execution.timings?.peakSurfaces ?? 0,
+        decMode: rollExpRes.execution.timings?.decoderMode ?? "-",
+        decodeMs: rollExpRes.execution.timings?.decodeMs ?? 0,
+        renderMs: rollExpRes.execution.timings?.renderMs ?? 0,
+        encodeMs: rollExpRes.execution.timings?.encodeMs ?? 0,
+        resets: rollExpRes.execution.timings?.decoderResets ?? 0,
+        surf: rollExpRes.execution.timings?.peakSurfaces ?? 0,
         leafRast: 0,
         staticReuse: 0,
         minYavg: 0, maxYdif: 0,
@@ -12925,10 +12903,8 @@ export const hypitPackage = {
 
     // Case 53: C3 (DOD/linear-aware Stage 3 Subtree Cache + Stage 2 Temporal Ring Budget + Smart Render S3 stack)
     //          & C4 (Stage 4 3D <space> Non-Intersecting Fast Path + color-space-convert <-> rgb-transfer Fusion)
-    if (shouldRun("53-c3-c4-subtree-ring-smart-render-and-3d-fusion")) {
+    if (shouldRun("53-c3-c4-ring-smart-render-and-3d-fusion")) {
       const c53T0 = performance.now();
-      const cacheScope53 = projectRenderCacheScope(host);
-      const doc53a = "case-53a-subtree-dod-linear.svml";
       const doc53b1 = "case-53b1-temporal-ring.svml";
       const doc53b2 = "case-53b2-smart-stack.svml";
       const doc53c1 = "case-53c1-space3d-fast.svml";
@@ -12962,108 +12938,6 @@ export const hypitPackage = {
         },
       });
       try {
-        // --- 53a (C3-A): DOD-aware & linear-srgb-aware Stage 3 Subtree Cache (vertical-stack H.264 MP4) ---
-        const base53a = createNleProject({ id: "case-53a-subtree-dod", name: "53a-subtree-dod", canvas: { width: 320, height: 180 } });
-        const proj53a = {
-          ...base53a,
-          compositions: [{
-            ...base53a.compositions[0],
-            picture: {
-              ...base53a.compositions[0].picture,
-              colorSpace: "linear-srgb",
-              tracks: [
-                {
-                  id: "stk-53a",
-                  kind: "stack",
-                  enabled: true,
-                  isolate: true,
-                  tracks: [
-                    {
-                      id: "v-53a-card",
-                      kind: "picture",
-                      enabled: true,
-                      items: [
-                        shapeRect53(
-                          "card-53a",
-                          "#ff0000",
-                          { x: 80, y: 40, width: 100, height: 100 },
-                          [{
-                            id: "p-shadow-53a",
-                            operator: { package: "@hypit/motion-fine", symbol: "shadow" },
-                            enabled: true,
-                            parameters: { color: "#00ff44", opacity: 100, offset: [48, 0], blur: 10 },
-                          }],
-                        ),
-                      ],
-                    },
-                    {
-                      id: "v-53a-badge",
-                      kind: "picture",
-                      enabled: true,
-                      items: [shapeRect53("badge-53a", "#ffff00", { x: 88, y: 48, width: 16, height: 16 }, undefined, { blendMode: "screen" })],
-                    },
-                  ],
-                },
-                {
-                  id: "v-53a-corner",
-                  kind: "picture",
-                  enabled: true,
-                  items: [shapeRect53("corner-53a", "#0044ff", { x: 8, y: 8, width: 20, height: 20 })],
-                },
-              ],
-            },
-          }],
-        };
-        await writeFile(join(projRoot, doc53a), serializeNleProject(proj53a), "utf8");
-        const prep53a = await prepareNleCompilation({ host, document: doc53a, snapshot: proj53a, pictureOnly: true });
-        const prog53a = prep53a.compilePicture({
-          frameRate: { numerator: 30, denominator: 1 },
-          canvas: { width: 320, height: 180, background: "#000000" },
-        });
-        const candidates53a = selectCacheableSubtreeCandidates(prog53a);
-        assert(candidates53a.some(c => c.reason === "heavy-stack"),
-          `53a: expected selectCacheableSubtreeCandidates to identify isolated heavy stack, got ${JSON.stringify(candidates53a)}`);
-        const shadowEntry53a = Object.entries(prog53a.document.compositor.nodes).find(([, n]) => n.kind === "shadow");
-        assert(shadowEntry53a !== undefined, "53a: missing shadow node in compiled compositor graph");
-        const [shadowNodeId53a, shadowNode53a] = shadowEntry53a;
-
-        const res53aUncached = await awaitDelivery(await delivery.start({
-          document: doc53a,
-          destination: "exports/53a-uncached.mp4",
-          profile: { picture: { width: 320, height: 180, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "standard" } },
-        }), "53a-uncached");
-        const rgb53aUncached = await extractFrameRgb24(res53aUncached.resource.address, 2);
-        const refCard53a = sampleRgb53(rgb53aUncached, 320, 180, 130, 90);
-        const refShadow53a = sampleRgb53(rgb53aUncached, 320, 180, 200, 90);
-        assert(refCard53a[0] >= 200 && refCard53a[1] < 40 && refShadow53a[1] >= 180 && refShadow53a[0] < 40,
-          `53a: unexpected baseline pixels card=${JSON.stringify(refCard53a)} shadow=${JSON.stringify(refShadow53a)}`);
-
-        const hit53a = await renderRuntime.segmentStore.cacheSubtree(cacheScope53, prog53a, shadowNodeId53a);
-        assert(hit53a.interpretation.picture.bitDepth === 8
-          && hit53a.interpretation.picture.alphaMode === "straight"
-          && hit53a.packedAlpha === "vertical-stack"
-          && hit53a.resource.mediaType === "video/mp4",
-          `53a: expected 8-bit vertical-stack H.264 MP4 straight-alpha subtree cache, got ${JSON.stringify(hit53a)}`);
-        assert(hit53a.reference !== undefined && hit53a.reference.width > shadowNode53a.reference.width + 50,
-          `53a: expected DOD-expanded subtree reference (> ${shadowNode53a.reference.width + 50}px), got ${JSON.stringify(hit53a.reference)} vs node.reference ${JSON.stringify(shadowNode53a.reference)}`);
-
-        const res53aCached = await awaitDelivery(await delivery.start({
-          document: doc53a,
-          destination: "exports/53a-cached.mp4",
-          profile: { picture: { width: 320, height: 180, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "standard" } },
-        }), "53a-cached");
-        assert((res53aCached.execution.timings?.subtreeCacheHits ?? 0) >= 1,
-          `53a: expected subtreeCacheHits >= 1, got ${res53aCached.execution.timings?.subtreeCacheHits}`);
-        const rgb53aCached = await extractFrameRgb24(res53aCached.resource.address, 2);
-        const cachedCard53a = sampleRgb53(rgb53aCached, 320, 180, 130, 90);
-        const cachedShadow53a = sampleRgb53(rgb53aCached, 320, 180, 200, 90);
-        assert(
-          Math.abs(cachedCard53a[0] - refCard53a[0]) <= 14
-          && Math.abs(cachedShadow53a[1] - refShadow53a[1]) <= 14
-          && cachedShadow53a[1] >= 180,
-          `53a: DOD/linear subtree cache parity mismatch ref(card=${JSON.stringify(refCard53a)},shadow=${JSON.stringify(refShadow53a)}) vs cached(card=${JSON.stringify(cachedCard53a)},shadow=${JSON.stringify(cachedShadow53a)})`,
-        );
-
         // --- 53b1 (C3-B): Stage 2 videoTemporalBudgets + dynamic WebCodecs ring sizing (24f echo, 0 resets) ---
         const base53b1 = createNleProject({ id: "case-53b1-ring", name: "53b1-ring", canvas: { width: 320, height: 180 } });
         const proj53b1 = {
@@ -13295,10 +13169,10 @@ export const hypitPackage = {
         );
 
         const c53WallMs = Math.round(performance.now() - c53T0);
-        console.log(`  PASS 53-c3-c4-subtree-ring-smart-render-and-3d-fusion | 53a(dodW=${hit53a.reference.width},vstack-h264,hits=${res53aCached.execution.timings?.subtreeCacheHits},shadowG=${cachedShadow53a[1]}) 53b(ring=${budgets53b1[0].requiredRingFrames},resets=0,smartStack=60f) 53c(fast3d=${fastDraws53c1}/bsp=0,fusedCsc=${fused53c2},L=${fuseLeft53[0]}/R=${fuseRight53[0]}) | ${(c53WallMs / 1000).toFixed(2)}s`);
+        console.log(`  PASS 53-c3-c4-ring-smart-render-and-3d-fusion | 53b(ring=${budgets53b1[0].requiredRingFrames},resets=0,smartStack=60f) 53c(fast3d=${fastDraws53c1}/bsp=0,fusedCsc=${fused53c2},L=${fuseLeft53[0]}/R=${fuseRight53[0]}) | ${(c53WallMs / 1000).toFixed(2)}s`);
         results.push({
-          name: "53-c3-c4-subtree-ring-smart-render-and-3d-fusion",
-          frames: 144, wallMs: c53WallMs, fps: res53b1.execution.throughputFps ?? 0,
+          name: "53-c3-c4-ring-smart-render-and-3d-fusion",
+          frames: 132, wallMs: c53WallMs, fps: res53b1.execution.throughputFps ?? 0,
           capture: res53b1.execution.capture, encoder: "c3+c4",
           decMode: res53b1.execution.timings?.decoderMode ?? "-",
           decodeMs: res53b1.execution.timings?.decodeMs ?? 0,
@@ -13309,7 +13183,6 @@ export const hypitPackage = {
           leafRast: 0, staticReuse: 0, minYavg: 0, maxYdif: 0,
         });
       } finally {
-        await rm(join(projRoot, doc53a), { force: true });
         await rm(join(projRoot, doc53b1), { force: true });
         await rm(join(projRoot, doc53b2), { force: true });
         await rm(join(projRoot, doc53c1), { force: true });
@@ -13319,10 +13192,8 @@ export const hypitPackage = {
 
     // Case 54: C5 (Idle Subtree Pre-rendering + Preview Subtree Reuse, Native Typed Built-in Evaluators with
     //          Zero JS eval & nle-opacity Static DOD Culling, Stage 4 Deferred clearTarget Fusion & Direct rgb-transfer Handoff)
-    if (shouldRun("54-c5-idle-subtree-declarative-eval-and-batch-pass")) {
+    if (shouldRun("54-c5-declarative-eval-and-batch-pass")) {
       const c54T0 = performance.now();
-      const cacheScope54 = projectRenderCacheScope(host);
-      const doc54a = "case-54a-idle-subtree.svml";
       const doc54b = "case-54b-builtin-eval.svml";
       const doc54c = "case-54c-clear-direct-handoff.svml";
       const dur54 = sec(6, 30);
@@ -13355,102 +13226,6 @@ export const hypitPackage = {
         },
       });
       try {
-        // --- 54a (C5-A): Background idle enqueueSubtree + automatic Preview & Export subtree cache reuse ---
-        const base54a = createNleProject({ id: "case-54a-idle-sub", name: "54a-idle-sub", canvas: { width: 320, height: 180 } });
-        const proj54a = {
-          ...base54a,
-          compositions: [{
-            ...base54a.compositions[0],
-            picture: {
-              ...base54a.compositions[0].picture,
-              tracks: [
-                {
-                  id: "stk-54a",
-                  kind: "stack",
-                  enabled: true,
-                  isolate: true,
-                  tracks: [
-                    {
-                      id: "v-54a-card",
-                      kind: "picture",
-                      enabled: true,
-                      items: [
-                        shapeRect54(
-                          "card-54a",
-                          "#dd2222",
-                          { x: 60, y: 40, width: 120, height: 100 },
-                          [{
-                            id: "p-shadow-54a",
-                            operator: { package: "@hypit/motion-fine", symbol: "shadow" },
-                            enabled: true,
-                            parameters: { color: "#22ff66", opacity: 100, offset: [36, 0], blur: 8 },
-                          }],
-                        ),
-                      ],
-                    },
-                    {
-                      id: "v-54a-accent",
-                      kind: "picture",
-                      enabled: true,
-                      items: [shapeRect54("accent-54a", "#ffff00", { x: 70, y: 50, width: 20, height: 20 }, undefined, { blendMode: "screen" })],
-                    },
-                  ],
-                },
-                {
-                  id: "v-54a-corner",
-                  kind: "picture",
-                  enabled: true,
-                  items: [shapeRect54("corner-54a", "#0066ff", { x: 8, y: 8, width: 20, height: 20 })],
-                },
-              ],
-            },
-          }],
-        };
-        await writeFile(join(projRoot, doc54a), serializeNleProject(proj54a), "utf8");
-        const prep54a = await prepareNleCompilation({ host, document: doc54a, snapshot: proj54a, pictureOnly: true });
-        const prog54a = prep54a.compilePicture({
-          frameRate: { numerator: 30, denominator: 1 },
-          canvas: { width: 320, height: 180, background: "#000000" },
-        });
-        const cands54a = selectCacheableSubtreeCandidates(prog54a);
-        const stackCand54a = cands54a.find(c => c.reason === "heavy-stack");
-        assert(stackCand54a !== undefined, `54a: expected heavy-stack candidate, got ${JSON.stringify(cands54a)}`);
-
-        const idleHit54a = await renderRuntime.segmentStore.enqueueSubtree({
-          scope: cacheScope54,
-          subtreeSignature: stackCand54a.subtreeSignature,
-          priority: "playhead",
-          order: 0,
-          compileSubtree: async () => ({ program: prog54a, nodeId: stackCand54a.nodeId }),
-        });
-        assert(idleHit54a.interpretation.picture.bitDepth === 8
-          && idleHit54a.packedAlpha === "vertical-stack"
-          && idleHit54a.resource.mediaType === "video/mp4"
-          && idleHit54a.frameCount === 6,
-          `54a: unexpected idle-baked subtree artifact ${JSON.stringify(idleHit54a)}`);
-
-        // Verify Preview NleStudioProgramme automatically substitutes the cached subtree without needing to re-bake!
-        const preview54a = new NleStudioProgramme(host, doc54a, renderRuntime.video, undefined, undefined, undefined, {
-          store: renderRuntime.segmentStore,
-          scope: cacheScope54,
-        });
-        try {
-          const synced54a = preview54a.select("c54a-key", proj54a.compositions[0].id, proj54a, { numerator: 30, denominator: 1 }, 1, undefined, "full");
-          const state54a = await preview54a.state(synced54a.generation, 0);
-          assert(JSON.stringify(state54a.state).includes("source-sub-"),
-            "54a: expected NleStudioProgramme preview to automatically substitute cached subtree video leaf");
-        } finally {
-          await preview54a.close();
-        }
-
-        const res54a = await awaitDelivery(await delivery.start({
-          document: doc54a,
-          destination: "exports/54a-idle-subtree-reuse.mp4",
-          profile: { picture: { width: 320, height: 180, frameRate: { numerator: 30, denominator: 1 }, background: "#000000", quality: "standard" } },
-        }), "54a-idle-subtree-reuse");
-        assert((res54a.execution.timings?.subtreeCacheHits ?? 0) >= 1,
-          `54a: expected export subtreeCacheHits >= 1 from idle-baked subtree, got ${res54a.execution.timings?.subtreeCacheHits}`);
-
         // --- 54b (C5-B): Native typed built-in evaluators (0 JS evaluators[]) + nle-opacity static DOD ROI culling ---
         const base54b = createNleProject({ id: "case-54b-builtin-eval", name: "54b-builtin-eval", canvas: { width: 320, height: 180 } });
         const proj54b = {
@@ -13674,11 +13449,11 @@ export const hypitPackage = {
           `54c: blurred +1/-1 EV linear recovery mismatch L=${JSON.stringify(leftRed54c)} seam=${JSON.stringify(seam54c)} R=${JSON.stringify(rightBlue54c)}`);
 
         const c54WallMs = Math.round(performance.now() - c54T0);
-        console.log(`  PASS 54-c5-idle-subtree-declarative-eval-and-batch-pass | 54a(idleSub=vstack-h264,previewSub=ok,hits=${res54a.execution.timings?.subtreeCacheHits}) 54b(jsEval=0,builtinCalls=${builtinCalls54b},grade=${moverF0[0]}->${moverF5[0]},fade=${fadeF0[1]}->${fadeF5[1]},culledFadeSlide=ok) 54c(fusedClears=${fusedClears54c},directHandoffs=${directHandoffs54c},seam=${seam54c[0]}/${seam54c[2]}) | ${(c54WallMs / 1000).toFixed(2)}s`);
+        console.log(`  PASS 54-c5-declarative-eval-and-batch-pass | 54b(jsEval=0,builtinCalls=${builtinCalls54b},grade=${moverF0[0]}->${moverF5[0]},fade=${fadeF0[1]}->${fadeF5[1]},culledFadeSlide=ok) 54c(fusedClears=${fusedClears54c},directHandoffs=${directHandoffs54c},seam=${seam54c[0]}/${seam54c[2]}) | ${(c54WallMs / 1000).toFixed(2)}s`);
         results.push({
-          name: "54-c5-idle-subtree-declarative-eval-and-batch-pass",
-          frames: 18, wallMs: c54WallMs, fps: res54c.execution.throughputFps ?? 0,
-          capture: res54c.execution.capture, encoder: "c5-sub+eval+batch",
+          name: "54-c5-declarative-eval-and-batch-pass",
+          frames: 12, wallMs: c54WallMs, fps: res54c.execution.throughputFps ?? 0,
+          capture: res54c.execution.capture, encoder: "c5-eval+batch",
           decMode: "-", decodeMs: 0,
           renderMs: res54c.execution.timings?.renderMs ?? 0,
           encodeMs: res54c.execution.timings?.encodeMs ?? 0,
@@ -13687,7 +13462,6 @@ export const hypitPackage = {
           staticReuse: res54c.execution.timings?.staticReuseFrames ?? 0, minYavg: 0, maxYdif: 0,
         });
       } finally {
-        await rm(join(projRoot, doc54a), { force: true });
         await rm(join(projRoot, doc54b), { force: true });
         await rm(join(projRoot, doc54c), { force: true });
       }
@@ -14281,9 +14055,8 @@ export const hypitPackage = {
     // (57b) Single-authority client-opfs segment cache + HTTP `POST/DELETE /api/delivery/client-download`
     // + zero-dependency `Mp4Muxer` (`faststart` & O(1)-RAM `streaming` layouts) with mixed OPFS/passthrough/GPU + ADTS AAC,
     // (57c) On-demand `opfs.upload` materialization for Host/CLI export, and (57d) disconnect eviction without split-brain.
-    if (shouldRun("57-w5-opfs-cache-alpha-subtree-and-client-download")) {
+    if (shouldRun("57-w5-opfs-cache-and-client-download")) {
       const c57T0 = performance.now();
-      const doc57Sub = "timeline-57a-remote-subtree.svml";
       const doc57Av = "timeline-57b-opfs-client-download.svml";
       const doc57Pass = "timeline-57b2-passthrough-download.svml";
       const remoteCacheDir57 = join(workDir, "cache-57-w5");
@@ -14383,113 +14156,6 @@ export const hypitPackage = {
         const profile57 = remoteRuntime57.renderClientProfile();
         assert(profile57 !== undefined && profile57.locality === "remote" && profile57.opfsAvailable === true,
           `57: expected remote RenderClientProfile with opfsAvailable=true, got ${JSON.stringify(profile57)}`);
-
-        // --- 57a (W5b): Remote compressed vertical-stack H.264 Alpha subtree cache in browser OPFS ---
-        const dur57a = sec(6, 30);
-        const shapeRect57 = (id, color, rect, processes) => ({
-          id,
-          kind: "present",
-          source: "component",
-          component: { package: "@hypit/picture-elements", symbol: "shape" },
-          start: sec(0),
-          duration: dur57a,
-          enabled: true,
-          sourceTime: linearMap(6, 30, 0, 1, 1, 1),
-          parameters: { kind: "rectangle", fill: { color, opacity: 1 }, stroke: { color: "#000000", width: 0 } },
-          picture: {
-            frame: { width: rect.width, height: rect.height, fit: "fill" },
-            transform: { x: rect.x, y: rect.y },
-            ...(processes === undefined ? {} : { processes }),
-          },
-        });
-        const base57a = createNleProject({ id: "case-57a-sub", name: "57a-sub", canvas: { width: 320, height: 180 } });
-        const proj57a = {
-          ...base57a,
-          compositions: [{
-            ...base57a.compositions[0],
-            picture: {
-              ...base57a.compositions[0].picture,
-              colorSpace: "linear-srgb",
-              tracks: [
-                {
-                  id: "stk-57a",
-                  kind: "stack",
-                  enabled: true,
-                  isolate: true,
-                  tracks: [{
-                    id: "v-57a-card",
-                    kind: "picture",
-                    enabled: true,
-                    items: [shapeRect57(
-                      "card-57a",
-                      "#ff0000",
-                      { x: 80, y: 40, width: 100, height: 100 },
-                      [{
-                        id: "p-shadow-57a",
-                        operator: { package: "@hypit/motion-fine", symbol: "shadow" },
-                        enabled: true,
-                        parameters: { color: "#00ff44", opacity: 100, offset: [48, 0], blur: 10 },
-                      }],
-                    )],
-                  }],
-                },
-                {
-                  id: "v-57a-upper",
-                  kind: "picture",
-                  enabled: true,
-                  items: [shapeRect57("corner-57a", "#0066ff", { x: 10, y: 10, width: 32, height: 32 })],
-                },
-              ],
-            },
-          }],
-        };
-        await writeFile(join(projRoot, doc57Sub), serializeNleProject(proj57a), "utf8");
-        const prep57a = await prepareNleCompilation({ host, document: doc57Sub, snapshot: proj57a, pictureOnly: true });
-        const prog57a = prep57a.compilePicture({
-          frameRate: { numerator: 30, denominator: 1 },
-          canvas: { width: 320, height: 180, background: "#000000" },
-        });
-        const shadowEntry57a = Object.entries(prog57a.document.compositor.nodes).find(([, n]) => n.kind === "shadow");
-        assert(shadowEntry57a !== undefined, "57a: missing shadow node in compiled graph");
-        const [shadowNodeId57a] = shadowEntry57a;
-        const shadowSig57a = prog57a.document.compositor.subtreeSignatures?.[shadowNodeId57a];
-        assert(typeof shadowSig57a === "string", "57a: missing shadow subtree signature");
-
-        const subHit57a = await remoteRuntime57.segmentStore.cacheSubtree(scope57, prog57a, shadowNodeId57a);
-        assert(subHit57a.packedAlpha === "vertical-stack"
-          && subHit57a.interpretation.picture.alphaMode === "straight"
-          && subHit57a.interpretation.picture.bitDepth === 8
-          && subHit57a.location?.kind === "client-opfs"
-          && subHit57a.location.clientId === profile57.clientId
-          && subHit57a.resource.address.startsWith("hypit-opfs://"),
-          `57a: expected remote client-opfs vertical-stack H.264 subtree cache, got ${JSON.stringify(subHit57a)}`);
-        const hostDiskFilesAfter57a = await countMediaFilesRecursive(join(remoteCacheDir57, "render-segments"));
-        assert(hostDiskFilesAfter57a === 0,
-          `57a: expected 0 host-disk media files after remote OPFS subtree bake, found ${hostDiskFilesAfter57a}`);
-
-        const subExpObs57a = await awaitRemoteObs57(await remoteDelivery57.start({
-          document: doc57Sub,
-          destination: "exports/57a-remote-opfs-subtree.mp4",
-          profile: {
-            picture: {
-              width: 320, height: 180,
-              frameRate: { numerator: 30, denominator: 1 },
-              background: "#000000",
-              quality: "standard",
-            },
-          },
-        }));
-        assert(subExpObs57a.state === "complete", `57a: remote subtree export failed: ${JSON.stringify(subExpObs57a)}`);
-        assert((subExpObs57a.result.execution.timings?.subtreeCacheHits ?? 0) >= 1,
-          `57a: expected subtreeCacheHits >= 1 from client-opfs, got ${subExpObs57a.result.execution.timings?.subtreeCacheHits}`);
-        const rgb57a = await extractFrameRgb24(subExpObs57a.result.resource.address, 2);
-        const card57a = sampleRgb57(rgb57a, 320, 180, 130, 90);
-        const shadow57a = sampleRgb57(rgb57a, 320, 180, 200, 90);
-        const corner57a = sampleRgb57(rgb57a, 320, 180, 24, 24);
-        assert(card57a[0] >= 200 && card57a[1] < 40
-          && shadow57a[1] >= 180 && shadow57a[0] < 40
-          && corner57a[2] >= 180 && corner57a[0] < 50,
-          `57a: remote OPFS vertical-stack alpha compositing mismatch card=${JSON.stringify(card57a)} shadow=${JSON.stringify(shadow57a)} corner=${JSON.stringify(corner57a)}`);
 
         // --- 57b (W5a + W5c): 210f 1280x720 AV timeline (60f OPFS + 90f passthrough + 60f GPU + 7s stereo AAC) ---
         const base57b = createNleProject({ id: "case-57b-av", name: "57b-av", canvas: { width: 1280, height: 720 } });
@@ -14883,24 +14549,46 @@ export const hypitPackage = {
           `57c: invalid Host/CLI export signalstats ${JSON.stringify(stats57c)}`);
 
         // --- 57d (W5a disconnect eviction without split-brain) ---
-        // Unmaterialized OPFS subtree entry MUST vanish on browser disconnect, while Host-materialized seg0 persists on host-disk!
+        // Enqueue an unmaterialized OPFS segment (`seg2`) before disconnecting; it MUST vanish on browser
+        // disconnect, while Host-materialized `seg0` persists on host-disk!
+        const seg2Plan57 = segPlan57b.segments.find(s => s.startFrame === 150 && s.frameCount === 60);
+        assert(seg2Plan57 !== undefined, `57d: expected [150..210) segment in planSegments`);
+        const opfsSeg2 = await remoteRuntime57.segmentStore.enqueue({
+          scope: scope57,
+          signature: seg2Plan57.signature,
+          priority: "playhead",
+          order: 0,
+          kind: "video",
+          width: 1280,
+          height: 720,
+          frameCount: 60,
+          frameRate: { numerator: 30, denominator: 1 },
+          quality: "standard",
+          spanKey: seg2Plan57.spanKey,
+          compileProgram: async () => comp57b.compilePicture({
+            frameRate: { numerator: 30, denominator: 1 },
+            frames: Array.from({ length: 60 }, (_, idx) => 150 + idx),
+            canvas: { width: 1280, height: 720, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+          }),
+        });
+        assert(opfsSeg2.location?.kind === "client-opfs",
+          `57d: expected unmaterialized client-opfs seg2 before disconnect, got ${JSON.stringify(opfsSeg2)}`);
+
         externalBrowser57.kill("SIGTERM");
         await waitForRemoteClient57(false, 10_000);
-        const subtreeAfterDisconnect = await remoteRuntime57.segmentStore.lookupSubtree(scope57, shadowSig57a, {
-          targetClientId: profile57.clientId,
-        });
-        assert(subtreeAfterDisconnect === undefined,
-          `57d: expected unmaterialized client-opfs subtree to be evicted on disconnect, got ${JSON.stringify(subtreeAfterDisconnect)}`);
+        const seg2AfterDisconnect = await remoteRuntime57.segmentStore.lookup(scope57, seg2Plan57.signature);
+        assert(seg2AfterDisconnect === undefined,
+          `57d: expected unmaterialized client-opfs segment to be evicted on disconnect, got ${JSON.stringify(seg2AfterDisconnect)}`);
         const materializedSeg0 = await remoteRuntime57.segmentStore.lookup(scope57, seg0Plan57.signature);
         assert(materializedSeg0 !== undefined && materializedSeg0.location?.kind === "host-disk",
           `57d: expected Host-materialized seg0 to remain available on host-disk after disconnect, got ${JSON.stringify(materializedSeg0)}`);
 
         const c57WallMs = Math.round(performance.now() - c57T0);
-        console.log(`  PASS 57-w5-opfs-cache-alpha-subtree-and-client-download | 57a(remoteVStackSub=opfs,hits=1,shadowG=${shadow57a[1]}) 57b(clientDl=60opfs+150gpu,passBf=90f,faststart+streaming=210f,aac=${parsedAac57.frames.length}f) 57c(opfsUpload=60f) 57d(disconnectEvict=ok) | ${(c57WallMs / 1000).toFixed(2)}s`);
+        console.log(`  PASS 57-w5-opfs-cache-and-client-download | 57b(clientDl=60opfs+150gpu,passBf=90f,faststart+streaming=210f,aac=${parsedAac57.frames.length}f) 57c(opfsUpload=60f) 57d(disconnectEvict=ok) | ${(c57WallMs / 1000).toFixed(2)}s`);
         results.push({
-          name: "57-w5-opfs-cache-alpha-subtree-and-client-download",
-          frames: 426, wallMs: c57WallMs, fps: hostRes57.execution.throughputFps ?? 0,
-          capture: hostRes57.execution.capture, encoder: "w5(opfs+vstack+mux)",
+          name: "57-w5-opfs-cache-and-client-download",
+          frames: 420, wallMs: c57WallMs, fps: hostRes57.execution.throughputFps ?? 0,
+          capture: hostRes57.execution.capture, encoder: "w5(opfs+mux)",
           decMode: hostRes57.execution.timings?.decoderMode ?? "-",
           decodeMs: hostRes57.execution.timings?.decodeMs ?? 0,
           renderMs: hostRes57.execution.timings?.renderMs ?? 0,
@@ -14921,7 +14609,6 @@ export const hypitPackage = {
         await remoteServer57.close().catch(() => undefined);
         await remoteApp57.close().catch(() => undefined);
         await remoteRuntime57.close().catch(() => undefined);
-        await rm(join(projRoot, doc57Sub), { force: true });
         await rm(join(projRoot, doc57Av), { force: true });
         await rm(join(projRoot, doc57Pass), { force: true });
         await rm(externalProfileDir57, { recursive: true, force: true }).catch(() => undefined);

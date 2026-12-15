@@ -2,7 +2,7 @@
  * DOM-free Origin Private File System (OPFS) cache helper shared by Dedicated Web Workers
  * and Studio main-thread hosts (`hypit-opfs://<key>`).
  *
- * Stores content-addressed closed-GOP MP4 segments and vertical-stack alpha subtrees locally
+ * Stores content-addressed closed-GOP MP4 segments locally
  * in the executing browser with bounded LRU quota eviction, enabling 0ms local preview hits
  * and zero-video-upload remote pre-rendering.
  */
