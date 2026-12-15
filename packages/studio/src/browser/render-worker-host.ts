@@ -353,7 +353,7 @@ export function startStudioRenderWorkerHost(options: {
     });
   };
 
-  const disposeWorker = (workerId: string, notifyHostReason?: string) => {
+  const disposeWorker = (workerId: string, notifyHostReason?: string, notifyHostCode?: string) => {
     const pendingOpen = pendingOpens.get(workerId);
     if (pendingOpen !== undefined) {
       pendingOpens.delete(workerId);
@@ -373,7 +373,12 @@ export function startStudioRenderWorkerHost(options: {
     entry.worker.terminate();
     syncKeepaliveLock();
     if (notifyHostReason !== undefined) {
-      sendMessage({ type: "worker.closed", workerId, reason: notifyHostReason });
+      sendMessage({
+        type: "worker.closed",
+        workerId,
+        reason: notifyHostReason,
+        ...(notifyHostCode === undefined ? {} : { code: notifyHostCode }),
+      });
     }
   };
 
@@ -417,7 +422,19 @@ export function startStudioRenderWorkerHost(options: {
 
       worker.addEventListener("message", (event: MessageEvent<PictureWorkerRpcMessage>) => {
         const data = event.data;
-        if (!data || typeof data !== "object" || data.kind === "device-state" || data.kind === "segment-capture-done") return;
+        if (!data || typeof data !== "object" || data.kind === "segment-capture-done") return;
+        if (data.kind === "device-state") {
+          if (data.detail.state === "recovering" || data.detail.state === "failed") {
+            // Immediately terminate headless background workers whose GPU device was lost so
+            // zombie workers do not keep hammering a rebooting GPU process; Host owns re-opening.
+            disposeWorker(
+              workerId,
+              data.detail.reason || data.detail.message || "WebGPU device lost in render worker.",
+              "GPU_DEVICE_LOST",
+            );
+          }
+          return;
+        }
         const pending = entry.pending.get(data.id);
         if (pending === undefined) return;
         entry.pending.delete(data.id);
@@ -530,12 +547,16 @@ export function startStudioRenderWorkerHost(options: {
         value: wireValue,
       });
     } catch (error) {
+      const normalized = normalizeErrorPayload(error);
       sendMessage({
         type: "worker.error",
         requestId,
         workerId,
-        ...normalizeErrorPayload(error),
+        ...normalized,
       });
+      if (normalized.code === "GPU_DEVICE_LOST") {
+        disposeWorker(workerId, normalized.message, "GPU_DEVICE_LOST");
+      }
     }
   };
 

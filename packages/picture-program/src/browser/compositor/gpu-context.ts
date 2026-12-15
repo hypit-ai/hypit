@@ -1846,6 +1846,11 @@ export async function createGpuContext(
     return true;
   }
 
+  const detachNormU = new Float32Array(36);
+  let detachUniformBuf: GpuBuffer | null = null;
+  let detachScratchCanvas: OffscreenCanvas | null = null;
+  let detachScratchCtx: OffscreenCanvasRenderingContext2D | null = null;
+
   function detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null {
     if (!isAlive()) return null;
     const w = Math.min(maxTexSize, frame.visibleRect?.width || frame.codedWidth || frame.displayWidth || 0);
@@ -1855,7 +1860,10 @@ export async function createGpuContext(
     const opaque = isOpaqueVideoSource(frame);
     const rawFmt = typeof frame.format === "string" ? frame.format : "";
     const transfer: string | null = frame.colorSpace?.transfer ?? null;
-    const highPrecision = rawFmt.includes("10") || rawFmt.includes("12") || transfer === "pq" || transfer === "hlg";
+    // `NV12` is 8-bit 4:2:0 (12 bits per pixel, NOT 12-bit per channel); match only true 10/12-bit formats.
+    const highPrecision = /(?:P10|P12|P010|P012|P210|P410)/i.test(rawFmt)
+      || transfer === "pq"
+      || transfer === "hlg";
     const fmt: OffscreenSurfaceFormat = highPrecision ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     const bpp = fmt === FLOAT16_FORMAT ? 8 : 4;
 
@@ -1866,23 +1874,63 @@ export async function createGpuContext(
     });
     const view = tex.createView();
     try {
+      // `detachVideoFrame` runs asynchronously from `VideoDecoder.output()` callbacks (including
+      // during `startCapturePrefetch` while `renderFrame` is mid-frame across `await` points).
+      // Use a self-contained command encoder and dedicated uniform buffer so it NEVER touches,
+      // flushes, or destroys resources belonging to the compositor's active `currentEncoder`.
       if (!brokenCopyExternalImage && opaque) {
+        if (!detachUniformBuf) {
+          detachUniformBuf = device.createBuffer({
+            size: 144,
+            usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
+          });
+        }
+        detachNormU.fill(0);
+        detachNormU[0] = 1; detachNormU[5] = 1; detachNormU[10] = 1;
+        detachNormU[16] = 1; detachNormU[21] = 1; detachNormU[26] = 1;
+        detachNormU[31] = 1; // forceOpaque
+        detachNormU[32] = needsUndoBt709Apple(frame) ? 1 : 0;
+        device.queue.writeBuffer(detachUniformBuf, 0, detachNormU);
         const ext = device.importExternalTexture({ source: frame });
-        runVideoNormPass(
-          { view, width: w, height: h, format: fmt },
-          ext,
-          true,
-          0,
-          null,
-          null,
-          true,
-          needsUndoBt709Apple(frame),
-          false,
-          0,
-          0,
+        const bg = device.createBindGroup({
+          layout: bglU1ExtSamp,
+          entries: [
+            { binding: 0, resource: { buffer: detachUniformBuf, offset: 0, size: 144 } },
+            { binding: 1, resource: linearSampler },
+            { binding: 2, resource: ext },
+          ],
+        });
+        const enc = device.createCommandEncoder();
+        const pass = enc.beginRenderPass({
+          colorAttachments: [{ view, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
+        });
+        pass.setViewport(0, 0, w, h, 0, 1);
+        pass.setPipeline(getFullPipeline("videoNormExt", fmt));
+        pass.setBindGroup(0, bg);
+        pass.draw(3);
+        pass.end();
+        device.queue.submit([enc.finish()]);
+      } else if (!brokenCopyExternalImage) {
+        device.queue.copyExternalImageToTexture(
+          { source: frame as unknown as CanvasImageSource, flipY: false },
+          { texture: tex, premultipliedAlpha: !opaque },
+          [w, h],
         );
       } else {
-        uploadTexture({ tex, width: w, height: h }, frame, { opaque, premultiplied: false });
+        if (!detachScratchCanvas) {
+          detachScratchCanvas = new OffscreenCanvas(w, h);
+          detachScratchCtx = detachScratchCanvas.getContext("2d", { willReadFrequently: true });
+        }
+        if (detachScratchCanvas.width !== w) detachScratchCanvas.width = w;
+        if (detachScratchCanvas.height !== h) detachScratchCanvas.height = h;
+        detachScratchCtx!.globalCompositeOperation = "copy";
+        detachScratchCtx!.drawImage(frame as unknown as CanvasImageSource, 0, 0, w, h);
+        const imgData = detachScratchCtx!.getImageData(0, 0, w, h);
+        uploadRgbaToTexture(
+          { tex },
+          { width: w, height: h, pixels: new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength) },
+          { opaque, premultiplied: false },
+        );
       }
     } catch {
       destroyResource(tex);
@@ -2072,6 +2120,7 @@ export async function createGpuContext(
       }
       for (const ch of uniformChunks) { try { ch.gpuBuf.destroy(); } catch {} }
       uniformChunks.length = 0;
+      if (detachUniformBuf) { try { detachUniformBuf.destroy(); } catch {} detachUniformBuf = null; }
       for (const ch of vertexChunks) { try { ch.gpuBuf.destroy(); } catch {} }
       vertexChunks.length = 0;
       poly3dPipeCache.clear();
@@ -2086,6 +2135,8 @@ export async function createGpuContext(
       readbackCtx = null;
       uploadScratchCanvas = null;
       uploadScratchCtx = null;
+      detachScratchCanvas = null;
+      detachScratchCtx = null;
       try { ctx?.unconfigure(); } catch {}
       try { device.destroy(); } catch {}
     },

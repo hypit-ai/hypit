@@ -523,11 +523,12 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
         case "worker.closed": {
           if (typeof msg.workerId !== "string") return;
           client.activeWorkers.delete(msg.workerId);
-          const closedErr = new Error(
-            typeof msg.reason === "string" && msg.reason.length > 0
-              ? msg.reason
-              : "Remote render worker closed unexpectedly.",
-          );
+          const closedMessage = typeof msg.reason === "string" && msg.reason.length > 0
+            ? msg.reason
+            : "Remote render worker closed unexpectedly.";
+          const closedErr = typeof msg.code === "string" && msg.code.length > 0
+            ? hydrateRemoteError({ message: closedMessage, code: msg.code })
+            : new Error(closedMessage);
           for (const [reqId, entry] of [...client.pending.entries()]) {
             if (entry.workerId === msg.workerId) {
               client.pending.delete(reqId);

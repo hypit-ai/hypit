@@ -91,6 +91,8 @@ type SourceHandle = {
   maxEmittedPtsUs: number;
   /** Last presentation timestamp requested from this source handle, used for access-direction tracking. */
   lastRequestedPtsUs: number;
+  /** Forward playhead high-water PTS so multi-tap echo reads (`[f-K..f]`) keep the full active window protected. */
+  highWaterPtsUs: number;
   /** True while this source handle is stepping backward through presentation timestamps (reverse playback). */
   reverseAccess: boolean;
   /** True while this source handle is servicing interactive scrub requests. */
@@ -103,6 +105,8 @@ type SourceHandle = {
   readonly ring: Map<number, DecodedRingEntry>;
   readonly waiters: Set<FrameWaiter>;
   readonly progressListeners: Set<() => void>;
+  /** Monotonic access sequence for LRU ordering when reclaiming detached VRAM across sources. */
+  lastAccessSeq: number;
   inFlightOps: number;
 };
 
@@ -185,6 +189,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   const sources = new Map<string, SourceHandle>();
   const activeDecoders = new Set<SourceHandle>();
   let totalDetachedRingBytes = 0;
+  let accessSeq = 0;
 
   let statDecoderResets = 0;
   let statPeakInFlight = 0;
@@ -1137,16 +1142,78 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
   }
 
-  function evictOldestDetachedIn(handle: SourceHandle, skipPtsUs?: number): boolean {
+  function shouldDetachHandle(handle: SourceHandle): boolean {
+    return deps.detachFrame !== undefined
+      && (handle.reverseAccess || handle.scrubMode || handle.retainBehindUs > 0 || handle.ringCapOverride > 0);
+  }
+
+  function activeWindowBounds(handle: SourceHandle): readonly [number, number] | null {
+    if (!Number.isFinite(handle.lastRequestedPtsUs)) return null;
+    const padUs = 100_000;
+    if (handle.reverseAccess) {
+      const lo = Number.isFinite(handle.minKeepPtsUs)
+        ? handle.minKeepPtsUs
+        : handle.lastRequestedPtsUs - handle.retainBehindUs - padUs;
+      return [lo, handle.lastRequestedPtsUs + handle.retainBehindUs + padUs];
+    }
+    const playhead = Math.max(handle.lastRequestedPtsUs, handle.highWaterPtsUs);
+    return [
+      playhead - handle.retainBehindUs - padUs,
+      playhead + padUs,
+    ];
+  }
+
+  function evictDetachedIn(
+    handle: SourceHandle,
+    mode: "out-of-window" | "furthest",
+    skipPtsUs?: number,
+  ): boolean {
     let evictKey: number | undefined;
-    for (const [k, entry] of handle.ring.entries()) {
-      if (!isDetachedGpuVideoFrame(entry.frame)) continue;
-      if (skipPtsUs !== undefined && k === skipPtsUs) continue;
-      if (evictKey === undefined || k < evictKey) evictKey = k;
+    if (mode === "out-of-window") {
+      const bounds = activeWindowBounds(handle);
+      if (bounds === null) {
+        for (const [k, entry] of handle.ring.entries()) {
+          if (!isDetachedGpuVideoFrame(entry.frame)) continue;
+          if (skipPtsUs !== undefined && k === skipPtsUs) continue;
+          if (evictKey === undefined || k < evictKey) evictKey = k;
+        }
+      } else {
+        const [winLo, winHi] = bounds;
+        // 1. Prefer already-consumed past frames strictly below the active window (oldest first).
+        for (const [k, entry] of handle.ring.entries()) {
+          if (!isDetachedGpuVideoFrame(entry.frame)) continue;
+          if (skipPtsUs !== undefined && k === skipPtsUs) continue;
+          if (k < winLo && (evictKey === undefined || k < evictKey)) evictKey = k;
+        }
+        // 2. Next prefer speculative future frames strictly beyond the active window (furthest first,
+        //    preserving the immediate next playhead frame).
+        if (evictKey === undefined) {
+          for (const [k, entry] of handle.ring.entries()) {
+            if (!isDetachedGpuVideoFrame(entry.frame)) continue;
+            if (skipPtsUs !== undefined && k === skipPtsUs) continue;
+            if (k > winHi && (evictKey === undefined || k > evictKey)) evictKey = k;
+          }
+        }
+      }
+    } else {
+      const anchor = Number.isFinite(handle.lastRequestedPtsUs) ? handle.lastRequestedPtsUs : 0;
+      let bestDist = -1;
+      for (const [k, entry] of handle.ring.entries()) {
+        if (!isDetachedGpuVideoFrame(entry.frame)) continue;
+        if (skipPtsUs !== undefined && k === skipPtsUs) continue;
+        const dist = Math.abs(k - anchor);
+        if (dist > bestDist || (dist === bestDist && (evictKey === undefined || k < evictKey))) {
+          bestDist = dist;
+          evictKey = k;
+        }
+      }
     }
     if (evictKey === undefined) return false;
     deleteRingEntry(handle, evictKey);
-    if (evictKey + 1 > handle.minRetainedPtsUs) {
+    // Only advance `minRetainedPtsUs` when evicting at or behind the playhead;
+    // evicting speculative far-future frames must not invalidate historical continuity checks.
+    if ((!Number.isFinite(handle.lastRequestedPtsUs) || evictKey <= handle.lastRequestedPtsUs)
+      && evictKey + 1 > handle.minRetainedPtsUs) {
       handle.minRetainedPtsUs = evictKey + 1;
     }
     return true;
@@ -1154,23 +1221,28 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
 
   function evictDetachedOverBudget(keepHandle: SourceHandle, keepPtsUs: number): void {
     if (totalDetachedRingBytes <= MAX_DETACHED_RING_BYTES) return;
-    // Prefer reclaiming detached textures from idle/other sources first.
-    for (const other of sources.values()) {
-      if (totalDetachedRingBytes <= MAX_DETACHED_RING_BYTES) return;
-      if (other === keepHandle || other.ringDetachedBytes <= 0 || other.inFlightOps > 0) continue;
-      while (totalDetachedRingBytes > MAX_DETACHED_RING_BYTES && evictOldestDetachedIn(other)) {
-        // continue reclaiming
+    const others = [...sources.values()]
+      .filter((s) => s !== keepHandle && s.ringDetachedBytes > 0)
+      .sort((a, b) => a.lastAccessSeq - b.lastAccessSeq);
+    // Tiers 1-3: reclaim frames outside active working sets (LRU source first) before ever touching a live playhead window.
+    for (const mode of ["out-of-window", "furthest"] as const) {
+      for (const other of others) {
+        if (totalDetachedRingBytes <= MAX_DETACHED_RING_BYTES) return;
+        if (other.ringDetachedBytes <= 0 || other.inFlightOps > 0) continue;
+        while (totalDetachedRingBytes > MAX_DETACHED_RING_BYTES && evictDetachedIn(other, mode)) {
+          // continue reclaiming
+        }
       }
-    }
-    for (const other of sources.values()) {
-      if (totalDetachedRingBytes <= MAX_DETACHED_RING_BYTES) return;
-      if (other === keepHandle || other.ringDetachedBytes <= 0) continue;
-      while (totalDetachedRingBytes > MAX_DETACHED_RING_BYTES && evictOldestDetachedIn(other)) {
-        // continue reclaiming
+      for (const other of others) {
+        if (totalDetachedRingBytes <= MAX_DETACHED_RING_BYTES) return;
+        if (other.ringDetachedBytes <= 0) continue;
+        while (totalDetachedRingBytes > MAX_DETACHED_RING_BYTES && evictDetachedIn(other, mode)) {
+          // continue reclaiming
+        }
       }
-    }
-    while (totalDetachedRingBytes > MAX_DETACHED_RING_BYTES && evictOldestDetachedIn(keepHandle, keepPtsUs)) {
-      // keep the newly inserted frame; evict oldest detached entries
+      while (totalDetachedRingBytes > MAX_DETACHED_RING_BYTES && evictDetachedIn(keepHandle, mode, keepPtsUs)) {
+        // keep the newly inserted frame; reclaim out-of-window / furthest entries first
+      }
     }
   }
 
@@ -1230,7 +1302,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return best ? best.frame : null;
   }
 
-  function closeDecoderOnly(handle: SourceHandle, resetForRecovery = false): void {
+  function closeDecoderOnly(handle: SourceHandle, resetForRecovery = false, resetSession = false): void {
     activeDecoders.delete(handle);
     if (handle.decoder) {
       handle.decoder.ondequeue = null;
@@ -1256,6 +1328,14 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     handle.minRetainedPtsUs = -Infinity;
     handle.maxEmittedPtsUs = -Infinity;
     handle.lastOutputAt = 0;
+    if (resetSession) {
+      handle.lastRequestedPtsUs = -Infinity;
+      handle.highWaterPtsUs = -Infinity;
+      handle.reverseAccess = false;
+      handle.scrubMode = false;
+      handle.retainBehindUs = 0;
+      handle.ringCapOverride = 0;
+    }
   }
 
   function notifyProgress(handle: SourceHandle): void {
@@ -1269,7 +1349,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     for (const handle of activeDecoders) {
       if (activeDecoders.size <= MAX_ACTIVE_DECODERS) break;
       if (handle === keep || handle.waiters.size > 0 || handle.inFlightOps > 0) continue;
-      closeDecoderOnly(handle);
+      closeDecoderOnly(handle, false, true);
     }
   }
 
@@ -1314,8 +1394,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         }
         if (matched || frame.timestamp >= handle.minKeepPtsUs) {
           const multiFrameRetention = handle.retainBehindUs > 0 || handle.ringCapOverride > 0;
-          const shouldDetach = deps.detachFrame !== undefined
-            && (handle.reverseAccess || handle.scrubMode || multiFrameRetention);
+          const shouldDetach = shouldDetachHandle(handle);
           if (matched && !multiFrameRetention) {
             for (const waiter of [...handle.waiters]) {
               if (Math.abs(frame.timestamp - waiter.targetPtsUs) <= waiter.toleranceUs) {
@@ -1531,8 +1610,20 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       if (entry.ptsUs > handle.lastRequestedPtsUs) futureRingCount += 1;
     }
     const hwRoom = handle.windowSize - (liveHardwareRingCount(handle) + dec.decodeQueueSize);
-    const futureRoom = handle.windowSize - (futureRingCount + dec.decodeQueueSize);
-    const room = Math.min(hwRoom, futureRoom);
+    const detaching = shouldDetachHandle(handle);
+    const maxSpeculativeFuture = detaching
+      ? Math.min(handle.windowSize, minWindowFor(track) + 1)
+      : handle.windowSize;
+    const futureRoom = maxSpeculativeFuture - (futureRingCount + dec.decodeQueueSize);
+    let room = Math.min(hwRoom, futureRoom);
+    if (detaching) {
+      // Admission backpressure: never let speculative read-ahead push detached VRAM over budget
+      // and evict live working-set frames from this or other active sources.
+      const frameBytes = Math.max(1, estimatedDetachedFrameBytes(track));
+      const headroomBytes = Math.max(0, MAX_DETACHED_RING_BYTES - totalDetachedRingBytes);
+      const budgetRoom = Math.floor(headroomBytes / frameBytes) - dec.decodeQueueSize;
+      room = Math.min(room, budgetRoom);
+    }
     if (room <= 0) return;
     const nextStart = handle.lastFedDecodeIndex + 1;
     const nextEnd = Math.min(track.samples.length - 1, nextStart + room - 1);
@@ -1649,6 +1740,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   ): Promise<WebCodecsDecodedFrame> {
     signal?.throwIfAborted();
     const target = track.samples[targetDecodeIndex]!;
+    handle.lastAccessSeq = ++accessSeq;
     const toleranceUs = Math.max(1000, Math.floor(target.durationUs * 0.4));
     const effectiveRetainUs = Math.max(0, retainBehindUs);
     if (effectiveRetainUs > handle.retainBehindUs) {
@@ -1661,19 +1753,27 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     // is intra-window access, not reverse playback.
     const REVERSE_STEP_MAX_US = 5_000_000;
     const alreadyInRing = findInRing(handle, target.ptsUs, toleranceUs) !== null;
-    if (handle.lastRequestedPtsUs !== -Infinity) {
-      if (target.ptsUs < handle.lastRequestedPtsUs - toleranceUs) {
-        const backwardUs = handle.lastRequestedPtsUs - target.ptsUs;
+    const prevRequestedPtsUs = handle.lastRequestedPtsUs;
+    const isStationaryRead = prevRequestedPtsUs !== -Infinity
+      && Math.abs(target.ptsUs - prevRequestedPtsUs) <= toleranceUs;
+    if (prevRequestedPtsUs !== -Infinity) {
+      if (target.ptsUs < prevRequestedPtsUs - toleranceUs) {
+        const backwardUs = prevRequestedPtsUs - target.ptsUs;
         if (handle.reverseAccess) {
           handle.reverseAccess = backwardUs <= REVERSE_STEP_MAX_US;
         } else if (!alreadyInRing && backwardUs <= REVERSE_STEP_MAX_US && targetDecodeIndex > target.keyIndex) {
           handle.reverseAccess = true;
         }
-      } else if (target.ptsUs > handle.lastRequestedPtsUs + toleranceUs + effectiveRetainUs) {
+      } else if (target.ptsUs > prevRequestedPtsUs + toleranceUs + effectiveRetainUs) {
         handle.reverseAccess = false;
       }
     }
     handle.lastRequestedPtsUs = target.ptsUs;
+    if (handle.reverseAccess) {
+      handle.highWaterPtsUs = target.ptsUs;
+    } else if (target.ptsUs > handle.highWaterPtsUs) {
+      handle.highWaterPtsUs = target.ptsUs;
+    }
 
     handle.scrubMode = mode === "scrub";
     const canRetainWindow = (handle.reverseAccess || handle.scrubMode) && deps.detachFrame !== undefined;
@@ -1709,7 +1809,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       // Retain/clone synchronously before `feedSyncTopUp` / async return so ring eviction cannot close it.
       const owned = cloneOrRetainFrame(cached);
       // Zero consumer wait: do NOT inflate windowSize, just keep decoder pipelined in background.
-      if (mode === "sequential" && !handle.reverseAccess) feedSyncTopUp(handle, track);
+      // Skip speculative top-up on stationary/freeze-frame reads so future frames are not decoded into VRAM.
+      if (mode === "sequential" && !handle.reverseAccess && !isStationaryRead) feedSyncTopUp(handle, track);
       return owned;
     }
 
@@ -1754,6 +1855,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       handle.minRetainedPtsUs = -Infinity;
       handle.maxEmittedPtsUs = -Infinity;
       handle.minKeepPtsUs = keepCutoff;
+      handle.highWaterPtsUs = target.ptsUs;
     }
 
     const activeDec = ensureDecoder(handle, track);
@@ -1978,7 +2080,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           pruneRingAfter(handle, target.ptsUs + toleranceUs + effectiveRetainUs);
         } else {
           pruneRingBefore(handle, keepCutoff);
-          feedSyncTopUp(handle, track);
+          if (!isStationaryRead) feedSyncTopUp(handle, track);
         }
       }
       return frame;
@@ -2043,6 +2145,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       minRetainedPtsUs: -Infinity,
       maxEmittedPtsUs: -Infinity,
       lastRequestedPtsUs: -Infinity,
+      highWaterPtsUs: -Infinity,
       reverseAccess: false,
       scrubMode: false,
       ringDetachedBytes: 0,
@@ -2051,6 +2154,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       ring: new Map(),
       waiters: new Set(),
       progressListeners: new Set(),
+      lastAccessSeq: 0,
       inFlightOps: 0,
     };
     sources.set(key, created);
@@ -2077,6 +2181,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     signal?.throwIfAborted();
     if (!track) return null;
     const decodeIdx = Math.max(0, Math.min(track.samples.length - 1, getDecodeIndex(track)));
+    handle.lastAccessSeq = ++accessSeq;
     handle.inFlightOps += 1;
     const op = handle.serial.then(async () => {
       try {
@@ -2264,7 +2369,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     },
     resetDecoders() {
       for (const handle of sources.values()) {
-        closeDecoderOnly(handle, true);
+        closeDecoderOnly(handle, true, true);
       }
     },
     releaseStream(streamKey) {

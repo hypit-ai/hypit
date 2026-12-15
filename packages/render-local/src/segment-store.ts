@@ -95,6 +95,12 @@ function isAbortError(error: unknown): boolean {
     : error instanceof Error && error.name === "AbortError";
 }
 
+function isGpuDeviceLostError(error: unknown): boolean {
+  return error !== null
+    && typeof error === "object"
+    && (error as { readonly code?: unknown }).code === "GPU_DEVICE_LOST";
+}
+
 export type LocalRenderSegmentStoreOptions = LocalPictureRenderOptions & {
   readonly directory: string;
   readonly chromePath?: string;
@@ -1119,12 +1125,12 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             break;
           } else if (
             !entry.controller.signal.aborted
-            && isAbortError(error)
+            && (isAbortError(error) || isGpuDeviceLostError(error))
             && !this.#closed
             && !entry.settled
             && entry.transientRetries < MAX_TRANSIENT_RETRIES
           ) {
-            // Downstream worker/transport interruption (not cancelled by the store): re-queue once.
+            // Downstream worker/transport or GPU device interruption (not cancelled by the store): re-queue once.
             entry.transientRetries += 1;
             entry.controller = new AbortController();
             this.#queued.set(entry.key, entry);

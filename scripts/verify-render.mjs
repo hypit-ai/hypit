@@ -3966,6 +3966,47 @@ export const hypitPackage = {
         unsubTransient();
       }
 
+      // 23d. Downstream GPU_DEVICE_LOST resets worker slot, re-queues once, and completes clean
+      const gpuLostSig = "case-23d-gpu-device-lost-recovery";
+      let gpuLostAttempts = 0;
+      const gpuLostStatuses = [];
+      const unsubGpuLost = renderRuntime.segmentStore.subscribe((ev) => {
+        if (ev.scope === cacheScope && ev.signature === gpuLostSig) gpuLostStatuses.push(ev.status);
+      });
+      try {
+        const recoveredGpuArt = await renderRuntime.segmentStore.enqueue({
+          scope: cacheScope,
+          signature: gpuLostSig,
+          kind: "video",
+          priority: "playhead",
+          order: 0,
+          width: 640,
+          height: 360,
+          frameCount: 15,
+          frameRate: { numerator: 30, denominator: 1 },
+          quality: "standard",
+          compileProgram: async () => {
+            gpuLostAttempts += 1;
+            if (gpuLostAttempts === 1) {
+              const err = new Error("WebGPU device lost in render worker.");
+              err.code = "GPU_DEVICE_LOST";
+              throw err;
+            }
+            return cpComp.compilePicture({
+              frameRate: { numerator: 30, denominator: 1 },
+              frames: Array.from({ length: 15 }, (_, idx) => idx),
+              canvas: { width: 640, height: 360, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+            });
+          },
+        });
+        assert(gpuLostAttempts === 2 && recoveredGpuArt.signature === gpuLostSig,
+          `23d-gpu-device-lost: expected 2 attempts & clean artifact, got attempts=${gpuLostAttempts}`);
+        assert(gpuLostStatuses.at(-1) === "clean" && !gpuLostStatuses.includes("failed"),
+          `23d-gpu-device-lost: expected clean recovery without failed status, got ${JSON.stringify(gpuLostStatuses)}`);
+      } finally {
+        unsubGpuLost();
+      }
+
       const c23WallMs = Math.round(performance.now() - c23T0);
       console.log(`  PASS 23-render-cache-checkpoints-sequential | scrub=${JSON.stringify(scrubWidths)} | rollout f120=${seg1F0Width}px | cachedSeg=150f | transientRetry=${transientAttempts} | ${(c23WallMs / 1000).toFixed(2)}s`);
       results.push({

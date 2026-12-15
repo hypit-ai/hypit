@@ -164,7 +164,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     }
     if (/adapter/i.test(text)) {
       return recovered
-        ? "GPU 进程重启后未能恢复 WebGPU 图形适配器，请点击重新加载预览。"
+        ? "GPU 进程重启后未能恢复 WebGPU 图形适配器，请点击重新加载预览；若浏览器已限制当前站点使用 WebGPU，请重启浏览器。"
         : "无法初始化 WebGPU 图形适配器，请检查浏览器硬件加速设置。";
     }
     return "预览画面暂时中断，请点击重新加载预览。";
@@ -256,6 +256,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
       deviceState = "recovering";
       lastError = null;
       clearTimers();
+      notify({ state: "recovering", silent: true, gpuBusy: true, epoch, reason });
       return;
     }
     const now = Date.now();
