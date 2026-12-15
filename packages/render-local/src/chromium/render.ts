@@ -70,9 +70,12 @@ export function localChromiumPictureBackend(
     );
     return ownedBrowser;
   };
-  return {
+  const backend: PictureWorkerBackend = {
     id: "hypit.picture.chromium-local",
     locality: "loopback",
+    resolveRawRgbaBackend() {
+      return backend;
+    },
     async observeAvailability() {
       try {
         await inspectChromiumExecutable(options.chromePath);
@@ -115,4 +118,5 @@ export function localChromiumPictureBackend(
       await current?.close();
     },
   };
+  return backend;
 }

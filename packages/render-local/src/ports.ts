@@ -73,6 +73,7 @@ import { stagePictureProgram } from "./stage.js";
 import {
   NO_RENDER_CLIENT_CONNECTED_CODE,
   NoRenderClientError,
+  resolveRawRgbaPictureBackend,
   type PictureSourceFrameIndexReader,
   type PictureVisualExecutionTelemetry,
   type PictureWorkerBackend,
@@ -605,7 +606,12 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     const renderers = [availability];
     const defaultRenderer = renderers.find(option => option.state === "available")?.renderer;
     const hardware = host === undefined ? undefined : buildHardwareProfile(host, clientProfile());
-    const supportsRawRgba = backend?.locality !== "remote";
+    const rawRgbaBackend = resolveRawRgbaPictureBackend(backend);
+    const supportsRawRgba = rawRgbaBackend === undefined
+      ? false
+      : rawRgbaBackend === backend
+        ? availability.state === "available"
+        : (await rawRgbaBackend.observeAvailability()).available;
     return {
       renderers,
       ...(defaultRenderer === undefined ? {} : { defaultRenderer }),

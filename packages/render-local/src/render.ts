@@ -46,6 +46,7 @@ import { stagePictureProgram } from "./stage.js";
 import {
   NoRenderClientError,
   RemoteRawRgbaDisallowedError,
+  resolveRawRgbaPictureBackend,
   type PictureFrameCaptureWorker,
   type PictureVisualExecutionTelemetry,
   type LocalPictureRenderOptions,
@@ -1594,20 +1595,21 @@ export async function renderPictureVisualLocally(input: {
   }
   const backend = input.backend;
 
-  // Stage 3b: Apply straight-alpha heavy subtree cache substitutions before launching GPU work.
-  const { request: effectiveRequest, hits: subtreeCacheHits } = await applyCachedSubtreeSubstitutions(
-    input.request,
-    baseOptions,
-    backend.clientProfile()?.clientId,
-  );
-  if (subtreeCacheHits > 0 && plan.cachedFrames === 0) {
-    // Re-evaluate temporal mode after subtree substitution (e.g. cached sequential canvas -> pure video leaf).
-    plan = buildFullGpuPlan(effectiveRequest.program, range);
-  }
-
-  // Stage 3c + Stage 4: Unified execution over `encoded-h264` (opaque MP4) with clean `raw-rgba` fallback.
+  // Stage 3b + 3c: Unified execution over `encoded-h264` (opaque MP4) with clean `raw-rgba` fallback.
   let webcodecsFallbackReason: string | undefined;
+  let webcodecsSubtree: { readonly request: PictureRasterRequest; readonly hits: number } | undefined;
   if (preferWebCodecs) {
+    webcodecsSubtree = await applyCachedSubtreeSubstitutions(
+      input.request,
+      baseOptions,
+      backend.clientProfile()?.clientId,
+    );
+    const effectiveRequest = webcodecsSubtree.request;
+    const subtreeCacheHits = webcodecsSubtree.hits;
+    if (subtreeCacheHits > 0 && plan.cachedFrames === 0) {
+      // Re-evaluate temporal mode after subtree substitution (e.g. cached sequential canvas -> pure video leaf).
+      plan = buildFullGpuPlan(effectiveRequest.program, range);
+    }
     try {
       const outcome = await executeDeliveryPlan({
         backend,
@@ -1648,13 +1650,26 @@ export async function renderPictureVisualLocally(input: {
   }
 
   // Stage 4 Sink B (`raw-rgba`): all non-H.264 formats (HEVC, ProRes 422 HQ / 4444, VP9, GIF, WebP, PNG, JPG) + H.264 fallback.
-  if (backend.locality === "remote") {
+  // Route strictly through the capability-resolved loopback backend so local Studio hosts with a connected
+  // browser render worker still support local HEVC/ProRes/VP9/alpha exports, while remote-only hosts cleanly reject raw-rgba.
+  const rawRgbaBackend = resolveRawRgbaPictureBackend(backend);
+  if (
+    rawRgbaBackend === undefined
+    || (rawRgbaBackend !== backend && !(await rawRgbaBackend.observeAvailability()).available)
+  ) {
     const detail = format === "mp4" && webcodecsFallbackReason !== undefined
       ? `REMOTE_RAW_RGBA_DISALLOWED: Remote browser WebCodecs H.264 encoding failed (${webcodecsFallbackReason}); raw-rgba fallback over network is disabled.`
       : `REMOTE_RAW_RGBA_DISALLOWED: Delivery format "${format}"${alpha === "straight" ? " (straight alpha)" : ""} requires uncompressed raw-rgba streaming, which is disabled on remote render clients. Use opaque "mp4", "png", "jpg", contact sheets, pure audio, or Smart Render passthrough.`;
     throw new RemoteRawRgbaDisallowedError(detail);
   }
-  const rawPlan = plan.cachedFrames > 0 ? buildFullGpuPlan(effectiveRequest.program, range) : plan;
+  const rawSubtree = rawRgbaBackend === backend && webcodecsSubtree !== undefined
+    ? webcodecsSubtree
+    : await applyCachedSubtreeSubstitutions(input.request, baseOptions, undefined);
+  const rawRequest = rawSubtree.request;
+  const rawSubtreeHits = rawSubtree.hits;
+  const rawPlan = (plan.cachedFrames > 0 || rawRequest !== input.request)
+    ? buildFullGpuPlan(rawRequest.program, range)
+    : plan;
   const ffmpegPath = baseOptions.ffmpegPath ?? "ffmpeg";
   if (format !== "mp4") {
     if (format === "mp4-hevc") {
@@ -1664,8 +1679,8 @@ export async function renderPictureVisualLocally(input: {
       }
       try {
         const outcome = await executeDeliveryPlan({
-          backend,
-          request: effectiveRequest,
+          backend: rawRgbaBackend,
+          request: rawRequest,
           plan: rawPlan,
           format,
           sink: {
@@ -1676,7 +1691,7 @@ export async function renderPictureVisualLocally(input: {
           },
           destination: input.destination,
           options: baseOptions,
-          subtreeCacheHits,
+          subtreeCacheHits: rawSubtreeHits,
           signal,
         });
         if (outcome.status === "ok") return outcome.rendered;
@@ -1688,8 +1703,8 @@ export async function renderPictureVisualLocally(input: {
         const reason = error instanceof Error ? error.message : String(error);
         await rm(input.destination, { force: true }).catch(() => undefined);
         const retry = await executeDeliveryPlan({
-          backend,
-          request: effectiveRequest,
+          backend: rawRgbaBackend,
+          request: rawRequest,
           plan: rawPlan,
           format,
           sink: {
@@ -1701,7 +1716,7 @@ export async function renderPictureVisualLocally(input: {
           },
           destination: input.destination,
           options: baseOptions,
-          subtreeCacheHits,
+          subtreeCacheHits: rawSubtreeHits,
           signal,
         });
         if (retry.status === "ok") return retry.rendered;
@@ -1723,8 +1738,8 @@ export async function renderPictureVisualLocally(input: {
               ? "png"
               : "mjpeg";
     const outcome = await executeDeliveryPlan({
-      backend,
-      request: effectiveRequest,
+      backend: rawRgbaBackend,
+      request: rawRequest,
       plan: rawPlan,
       format,
       sink: {
@@ -1735,7 +1750,7 @@ export async function renderPictureVisualLocally(input: {
       },
       destination: input.destination,
       options: baseOptions,
-      subtreeCacheHits,
+      subtreeCacheHits: rawSubtreeHits,
       signal,
     });
     if (outcome.status === "ok") return outcome.rendered;
@@ -1747,8 +1762,8 @@ export async function renderPictureVisualLocally(input: {
     : await probeLocalVideoEncoder(ffmpegPath);
   try {
     const outcome = await executeDeliveryPlan({
-      backend,
-      request: effectiveRequest,
+      backend: rawRgbaBackend,
+      request: rawRequest,
       plan: rawPlan,
       format: "mp4",
       sink: {
@@ -1760,7 +1775,7 @@ export async function renderPictureVisualLocally(input: {
       },
       destination: input.destination,
       options: baseOptions,
-      subtreeCacheHits,
+      subtreeCacheHits: rawSubtreeHits,
       signal,
     });
     if (outcome.status === "ok") return outcome.rendered;
@@ -1772,8 +1787,8 @@ export async function renderPictureVisualLocally(input: {
     const combinedReason = [webcodecsFallbackReason, `${probed.encoder} failed, fell back to libx264: ${reason}`]
       .filter(Boolean).join(" | ");
     const retry = await executeDeliveryPlan({
-      backend,
-      request: effectiveRequest,
+      backend: rawRgbaBackend,
+      request: rawRequest,
       plan: rawPlan,
       format: "mp4",
       sink: {
@@ -1785,7 +1800,7 @@ export async function renderPictureVisualLocally(input: {
       },
       destination: input.destination,
       options: baseOptions,
-      subtreeCacheHits,
+      subtreeCacheHits: rawSubtreeHits,
       signal,
     });
     if (retry.status === "ok") return retry.rendered;
