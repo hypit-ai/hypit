@@ -5,6 +5,7 @@ import { applySettingsPatch, InvalidDefaultModel } from "./settings.js";
 import {
   createProjectManifest,
   defaultProjectWorkspaceMode,
+  HypitError,
   parseLocalePreference,
   type ProjectHost,
   type ProjectManifest,
@@ -82,9 +83,9 @@ type SessionEntry = {
 const browserReconnectMs = 60_000;
 const maxHandoffEntries = 200;
 
-export class ApplicationHandoffError extends Error {
+export class ApplicationHandoffError extends HypitError {
   constructor(message: string, readonly kind: "not-found" | "conflict") {
-    super(message);
+    super(kind, `handoff-${kind}`, message);
   }
 }
 
@@ -222,7 +223,7 @@ function createMemoryStateStore(): ApplicationStateStore {
     },
     async updateProject(id, patch) {
       const existing = projects.get(id);
-      if (existing === undefined) throw new Error(`Project ${id} is not registered.`);
+      if (existing === undefined) throw new HypitError("not-found", "project-not-found", `Project ${id} is not registered.`);
       const updated: PersistedApplicationProject = {
         ...existing,
         ...(patch.pinned === undefined ? {} : { pinned: patch.pinned }),
@@ -274,7 +275,7 @@ function normalizeSurfaceId(surfaceId?: string): string | undefined {
   if (surfaceId === undefined) return undefined;
   const trimmed = surfaceId.trim();
   if (trimmed.length === 0 || trimmed.length > 128 || !/^[A-Za-z0-9._-]+$/u.test(trimmed)) {
-    throw new Error("Surface id must be 1–128 URL-safe characters.");
+    throw new HypitError("invalid-request", "invalid-surface-id", "Surface id must be 1–128 URL-safe characters.");
   }
   return trimmed;
 }
@@ -392,7 +393,7 @@ export class ApplicationHost {
   }
 
   #assertOpen(): void {
-    if (this.#closed) throw new Error("ApplicationHost is closed.");
+    if (this.#closed) throw new HypitError("unavailable", "host-closed", "ApplicationHost is closed.");
   }
 
   generation(): number {
@@ -648,7 +649,7 @@ export class ApplicationHost {
   async renameProject(id: ApplicationProjectId, name: string): Promise<ProjectManifest> {
     this.#assertOpen();
     const trimmed = name.trim();
-    if (trimmed.length === 0) throw new Error("Project name must be non-empty text.");
+    if (trimmed.length === 0) throw new HypitError("invalid-request", "invalid-project-name", "Project name must be non-empty text.");
     const lease = await this.openProject({ id });
     try {
       const updated = await lease.host.updateManifest(() => createProjectManifest({
@@ -667,22 +668,22 @@ export class ApplicationHost {
 
   async #releaseIdleProjectForRemoval(id: ApplicationProjectId): Promise<void> {
     if (this.jobs.observe().some((job) => job.projectId === id)) {
-      throw new Error("Wait for active background jobs on this project to finish before removing it.");
+      throw new HypitError("conflict", "project-busy", "Wait for active background jobs on this project to finish before removing it.");
     }
     const entry = this.#projectsById.get(id);
     if (entry === undefined) return;
     if (entry.leases.size > 0) {
-      throw new Error("Close active sessions for this project before removing it.");
+      throw new HypitError("conflict", "project-busy", "Close active sessions for this project before removing it.");
     }
     const idleHandles: ApplicationProductSessionHandle[] = [];
     for (const handle of entry.sessions) {
       const session = this.#sessions.get(handle);
       if (session === undefined) continue;
       if (session.browser === undefined || session.browser.connections > 0) {
-        throw new Error("Close open tabs or sessions for this project before removing it.");
+        throw new HypitError("conflict", "project-busy", "Close open tabs or sessions for this project before removing it.");
       }
       if (session.session.retainWhenDisconnected?.() === true) {
-        throw new Error("Resolve unsaved changes or running work on this project before removing it.");
+        throw new HypitError("conflict", "project-busy", "Resolve unsaved changes or running work on this project before removing it.");
       }
       idleHandles.push(handle);
     }
@@ -691,7 +692,7 @@ export class ApplicationHost {
     }
     await this.#closingProjects.get(entry.key);
     if (this.#projectsById.has(id)) {
-      throw new Error("Close active sessions for this project before removing it.");
+      throw new HypitError("conflict", "project-busy", "Close active sessions for this project before removing it.");
     }
   }
 
@@ -699,7 +700,7 @@ export class ApplicationHost {
     this.#assertOpen();
     const existing = this.#state.projectById(id);
     if (existing !== undefined && existing.managed && existing.exists) {
-      throw new Error("Projects inside the default projects directory must be moved to Trash rather than only removed from the list.");
+      throw new HypitError("invalid-request", "managed-project-unregister", "Projects inside the default projects directory must be moved to Trash rather than only removed from the list.");
     }
     await this.#releaseIdleProjectForRemoval(id);
     await this.#state.removeProject(id);
@@ -711,13 +712,13 @@ export class ApplicationHost {
     this.#assertOpen();
     const existing = this.#state.projectById(id);
     if (existing === undefined) {
-      throw new Error(`Project ${id} is not registered.`);
+      throw new HypitError("not-found", "project-not-found", `Project ${id} is not registered.`);
     }
     if (!existing.managed) {
-      throw new Error("Only projects inside the default projects directory can be moved to Trash. Remove external projects from the list instead.");
+      throw new HypitError("invalid-request", "external-project-trash", "Only projects inside the default projects directory can be moved to Trash. Remove external projects from the list instead.");
     }
     if (existing.exists && this.#projectProvider.trash === undefined) {
-      throw new Error("Moving projects to Trash is unavailable on this ApplicationHost.");
+      throw new HypitError("unavailable", "trash-unavailable", "Moving projects to Trash is unavailable on this ApplicationHost.");
     }
     await this.#releaseIdleProjectForRemoval(id);
     if (existing.exists) {
@@ -762,7 +763,7 @@ export class ApplicationHost {
         }
         if (this.#closed) {
           await host.close();
-          throw new Error("ApplicationHost closed while opening a Project Boundary.");
+          throw new HypitError("unavailable", "host-closed", "ApplicationHost closed while opening a Project Boundary.");
         }
         const unsubscribe = host.subscribe((event) => {
           if (event.kind === "feedback.changed") {
@@ -794,10 +795,10 @@ export class ApplicationHost {
     if (input !== null && typeof input === "object" && !Array.isArray(input) && "id" in input) {
       const id = (input as { readonly id?: unknown }).id;
       if (typeof id !== "string" || id.trim().length === 0) {
-        throw new Error("Application Project id must be a non-empty string.");
+        throw new HypitError("invalid-request", "invalid-project-id", "Application Project id must be a non-empty string.");
       }
       const root = this.#state.projectById(id)?.root;
-      if (root === undefined) throw new Error(`Project ${id} is not registered.`);
+      if (root === undefined) throw new HypitError("not-found", "project-not-found", `Project ${id} is not registered.`);
       return { root };
     }
     return input;
@@ -815,7 +816,7 @@ export class ApplicationHost {
   retainProject(handle: ApplicationProjectLeaseHandle): ApplicationProjectLease {
     this.#assertOpen();
     const entry = this.#projectLeases.get(handle);
-    if (entry === undefined) throw new Error(`Application Project lease ${handle} is not open.`);
+    if (entry === undefined) throw new HypitError("not-found", "project-lease-not-found", `Application Project lease ${handle} is not open.`);
     return this.#leaseProject(entry);
   }
 
@@ -861,7 +862,7 @@ export class ApplicationHost {
 
   project(handle: ApplicationProjectLeaseHandle): ProjectHost {
     const project = this.#projectLeases.get(handle);
-    if (project === undefined) throw new Error(`Application Project lease ${handle} is not open.`);
+    if (project === undefined) throw new HypitError("not-found", "project-lease-not-found", `Application Project lease ${handle} is not open.`);
     return project.host;
   }
 
@@ -874,9 +875,9 @@ export class ApplicationHost {
   }): Promise<ApplicationProductSessionLease<Session>> {
     this.#assertOpen();
     const project = this.#projectLeases.get(input.project);
-    if (project === undefined) throw new Error(`Application Project lease ${input.project} is not open.`);
+    if (project === undefined) throw new HypitError("not-found", "project-lease-not-found", `Application Project lease ${input.project} is not open.`);
     const provider = this.#products.get(input.product);
-    if (provider === undefined) throw new Error(`Application Product Provider ${input.product} is not registered.`);
+    if (provider === undefined) throw new HypitError("not-found", "product-not-found", `Application Product Provider ${input.product} is not registered.`);
     const normalizedSurfaceId = normalizeSurfaceId(input.surfaceId);
     const document = extractDocumentInput(input.input);
     if (document !== undefined && this.#ensureDocument !== undefined) {
@@ -888,11 +889,11 @@ export class ApplicationHost {
     }
     if (this.#closed) {
       await session.close();
-      throw new Error("ApplicationHost closed while opening a Product Session.");
+      throw new HypitError("unavailable", "host-closed", "ApplicationHost closed while opening a Product Session.");
     }
     if (!this.#projectsById.has(project.id)) {
       await session.close();
-      throw new Error("Application Project closed while opening a Product Session.");
+      throw new HypitError("unavailable", "project-closed", "Application Project closed while opening a Product Session.");
     }
     const handle = `session_${randomUUID()}`;
     const surfaceId = normalizedSurfaceId ?? `surface_${randomUUID()}`;
@@ -991,7 +992,7 @@ export class ApplicationHost {
   focusSurface(handle: ApplicationProductSessionHandle): SurfaceContextObservation {
     this.#assertOpen();
     const entry = this.#sessions.get(handle);
-    if (entry === undefined) throw new Error(`Application Product Session ${handle} is not open.`);
+    if (entry === undefined) throw new HypitError("not-found", "session-not-found", `Application Product Session ${handle} is not open.`);
     for (const other of this.#sessions.values()) other.focused = false;
     entry.focused = true;
     entry.updatedAt = new Date().toISOString();
@@ -1145,7 +1146,7 @@ export class ApplicationHost {
   /** Keep browser sessions available while a transport connection or request is open. */
   connectProduct(handle: ApplicationProductSessionHandle): () => void {
     const entry = this.#sessions.get(handle);
-    if (entry === undefined) throw new Error(`Application Product Session ${handle} is not open.`);
+    if (entry === undefined) throw new HypitError("not-found", "session-not-found", `Application Product Session ${handle} is not open.`);
     const browser = entry.browser;
     if (browser === undefined) return () => {};
     browser.connections += 1;
@@ -1164,7 +1165,7 @@ export class ApplicationHost {
     handle: ApplicationProductSessionHandle,
   ): ApplicationProductSessionLease<Session> {
     const entry = this.#sessions.get(handle);
-    if (entry === undefined) throw new Error(`Application Product Session ${handle} is not open.`);
+    if (entry === undefined) throw new HypitError("not-found", "session-not-found", `Application Product Session ${handle} is not open.`);
     return {
       handle,
       surfaceId: entry.surfaceId,

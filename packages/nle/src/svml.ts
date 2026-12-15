@@ -1,3 +1,4 @@
+import { NleDocumentError } from "./document-error.js";
 import {
   exactTemporalRational,
   type ExactTemporalValue,
@@ -121,7 +122,7 @@ type XmlElement = {
 };
 
 function fail(message: string): never {
-  throw new Error(`SVML ${message}`);
+  throw new NleDocumentError(`SVML ${message}`, { code: "invalid-svml" });
 }
 
 class XmlReader {

@@ -1,6 +1,7 @@
 import type { ProjectPackageEnvironment } from "@hypit/project";
 import { assertExactTemporalValue, assertTemporalMapPieces, compareExactTemporalValues, exactTemporalZero,
   sealLocalTemporalDomain } from "@hypit/temporal/algebra";
+import { NleDocumentError } from "../document-error.js";
 import { type PackageSymbol } from "../implementation.js";
 import { assertNleParameterGroups, resolveNleComponentItem } from "../managed-parameters.js";
 import type { NleSourceTimeBounds } from "../source-time.js";
@@ -129,7 +130,10 @@ export function createNleComponentDefinitions(
     if (record.target === "operator") return;
     const group = definition(record.component).parameterGroups?.find(group => group.id === record.group);
     if (group === undefined || !Object.keys(record.parameters).every(key => group.keys.includes(key))) {
-      throw new Error(`NLE parameter record ${record.id} does not match declared group ${record.group}.`);
+      throw new NleDocumentError(
+        `NLE parameter record ${record.id} does not match declared group ${record.group}.`,
+        { code: "invalid-component-binding" },
+      );
     }
   };
   return {
@@ -146,7 +150,10 @@ export function createNleComponentDefinitions(
             if (item.kind === "present" && item.source === "component") {
               try { resolve(project, item); }
               catch (cause) {
-                throw new Error(`NLE Item ${item.id}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+                throw new NleDocumentError(
+                  `NLE Item ${item.id}: ${cause instanceof Error ? cause.message : String(cause)}`,
+                  { code: "invalid-component-binding", cause },
+                );
               }
             }
           }
@@ -156,7 +163,10 @@ export function createNleComponentDefinitions(
             if (item.source === "component") {
               try { resolve(project, item); }
               catch (cause) {
-                throw new Error(`NLE Item ${item.id}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+                throw new NleDocumentError(
+                  `NLE Item ${item.id}: ${cause instanceof Error ? cause.message : String(cause)}`,
+                  { code: "invalid-component-binding", cause },
+                );
               }
             }
           }

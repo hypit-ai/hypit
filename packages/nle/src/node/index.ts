@@ -9,17 +9,24 @@ import {
   type NleServiceSnapshot,
   NleProjectService,
 } from "../index.js";
-import type {
-  ProjectHost,
-  ProjectHostContext,
-  ProjectOwnerProvider,
+import {
+  HypitError,
+  type ProjectHost,
+  type ProjectHostContext,
+  type ProjectOwnerProvider,
 } from "@hypit/project";
 import { resolveNodeProjectFile } from "@hypit/project/node";
 import { resolveNleComponentDefinitions } from "../surface/component-definition.js";
 
-async function projectFile(context: ProjectHostContext, path: string): Promise<string> {
+async function projectFile(context: ProjectHostContext, path: string, missingAsConflict = false): Promise<string> {
   const file = await resolveNodeProjectFile(context.boundary.root, path, "NLE document").catch(error => {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") throw new NleDocumentConflict(path);
+    if (
+      missingAsConflict
+      && ((error instanceof Error && "code" in error && error.code === "ENOENT")
+        || (error instanceof HypitError && error.category === "not-found"))
+    ) {
+      throw new NleDocumentConflict(path);
+    }
     throw error;
   });
   if (file.path !== path) throw new NleDocumentConflict(path);
@@ -60,8 +67,8 @@ export function nodeNleProjectSavedAt(service: NleProjectService): number {
   return savedFile(service).modifiedAt;
 }
 
-async function readDocumentFile(context: ProjectHostContext, path: string): Promise<SavedFile> {
-  const address = await projectFile(context, path);
+async function readDocumentFile(context: ProjectHostContext, path: string, missingAsConflict = false): Promise<SavedFile> {
+  const address = await projectFile(context, path, missingAsConflict);
   const file = await open(address, "r");
   try {
     const contents = await file.readFile("utf8");
@@ -82,10 +89,9 @@ function acceptReload(service: NleProjectService, file: SavedFile, reload: () =>
   }
 }
 
-export class NleDocumentConflict extends Error {
+export class NleDocumentConflict extends HypitError {
   constructor(readonly path: string, message = `NLE document changed on disk: ${path}`) {
-    super(message);
-    this.name = "NleDocumentConflict";
+    super("conflict", "document-conflict", message);
   }
 }
 
@@ -102,14 +108,14 @@ async function saveDocument(
   snapshot: NleServiceSnapshot,
   contents: string,
 ): Promise<void> {
-  const path = await projectFile(context, file);
+  const path = await projectFile(context, file, true);
   const temporary = resolve(dirname(path), `.${basename(path)}.${randomUUID()}.writing`);
   try {
     const output = await open(temporary, "wx");
     try { await output.writeFile(contents, "utf8"); await output.sync(); }
     finally { await output.close(); }
     const { mtimeMs } = await stat(temporary);
-    const current = await projectFile(context, file);
+    const current = await projectFile(context, file, true);
     if (current !== path || await readFile(current, "utf8") !== savedFile(service).contents) {
       throw new NleDocumentConflict(file);
     }
@@ -176,7 +182,7 @@ export const nleProjectOwnerProvider: NleProjectOwnerProvider = {
         );
       }
       await context.components?.refresh();
-      const file = await readDocumentFile(context, path);
+      const file = await readDocumentFile(context, path, true);
       const project = readNleProject(file.contents);
       acceptReload(service, file, () => service.reload(project, snapshot.revision));
     });

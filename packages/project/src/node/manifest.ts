@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
+  HypitError,
   parseProjectManifest,
   serializeProjectManifest,
   type ProjectManifest,
@@ -9,7 +10,16 @@ import {
 import { projectManifestFile } from "./boundary.js";
 
 export async function readNodeProjectManifest(root: string): Promise<ProjectManifest> {
-  return parseProjectManifest(await readFile(resolve(root, projectManifestFile), "utf8"));
+  let raw: string;
+  try {
+    raw = await readFile(resolve(root, projectManifestFile), "utf8");
+  } catch (cause) {
+    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
+      throw new HypitError("not-found", "project-manifest-not-found", `Project manifest ${projectManifestFile} does not exist.`, { cause });
+    }
+    throw cause;
+  }
+  return parseProjectManifest(raw);
 }
 
 export async function writeNodeProjectManifest(root: string, manifest: ProjectManifest): Promise<void> {

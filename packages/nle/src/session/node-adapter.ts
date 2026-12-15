@@ -14,12 +14,10 @@ import { encodePreviewBlocks, isPicturePreviewRate, isWaveformPreviewResolution,
 import { pictureWorkerRuntime } from "@hypit/picture-program";
 import { PICTURE_AUDIO_FORMATS, PICTURE_VIDEO_FORMATS } from "@hypit/picture-program/video";
 import { assertNlePictureCropInsets } from "../index.js";
-import { NleDocumentConflict } from "../node/index.js";
 import type { NleEditingSurfaceCommand } from "../surface/index.js";
 import { maximumProjectFontBytes } from "@hypit/project/node";
 import { assertExactTemporalValue } from "@hypit/temporal/algebra";
 import {
-  NleStudioPreviewVersionMismatchError,
   NleStudioProductSession,
   nleStudioProduct,
   type NleStudioRenderedPreviewResult,
@@ -882,13 +880,14 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
       if ((pathname.startsWith("/api/programme/") || pathname.startsWith("/api/programme-assets/") || pathname.startsWith("/api/programme-segments/") || pathname === "/api/programme-runtime/picture-worker.js") && await sendProgramme(studio, request, response, url, pathname)) return true;
       return false;
     } catch (error) {
-      const documentConflict = error instanceof NleDocumentConflict;
-      const conflict = documentConflict || error instanceof Error && error.name.includes("RevisionConflict");
-      const { message, ...failure } = hypitError(error, "nle", conflict ? "conflict" :
-        error instanceof TypeError || error instanceof ReferenceError ? "internal" : "invalid-request");
+      const { message, ...failure } = hypitError(
+        error,
+        "nle",
+        error instanceof TypeError || error instanceof ReferenceError ? "internal" : "invalid-request",
+      );
       sendJson(response, httpStatus(failure.category), {
-        ...failure, error: message,
-        ...(conflict ? { code: documentConflict ? "document-conflict" : "revision-conflict" } : {}),
+        ...failure,
+        error: message,
       } satisfies NleStudioErrorResponse);
       return true;
     }
@@ -998,12 +997,10 @@ async function sendPreviewBinary(
     response.end(payload);
   } catch (error) {
     if (signal.aborted || response.destroyed) return;
-    const conflict = error instanceof NleStudioPreviewVersionMismatchError;
-    const { message, ...failure } = hypitError(error, "nle", conflict ? "conflict" : "invalid-request");
-    sendJson(response, conflict ? 409 : 400, {
+    const { message, ...failure } = hypitError(error, "nle", "invalid-request");
+    sendJson(response, httpStatus(failure.category), {
       ...failure,
       error: message,
-      ...(conflict ? { code: "preview-version-mismatch" } : {}),
     } satisfies NleStudioErrorResponse);
   }
 }

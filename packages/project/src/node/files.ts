@@ -3,6 +3,7 @@ import type { ProjectFiles } from "../files.js";
 import { lstat, mkdir, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { assertProjectRelativePath } from "../document-registry.js";
+import { HypitError } from "../errors.js";
 
 /** Address of a file on the Node host, with a portable identity inside one canonical Project root. */
 export type NodeProjectFile = { readonly path: string; readonly address: string };
@@ -10,7 +11,7 @@ export type NodeProjectFile = { readonly path: string; readonly address: string 
 function within(root: string, address: string, label: string): string {
   const local = relative(root, address);
   if (isAbsolute(local) || local === ".." || local.startsWith(`..${sep}`)) {
-    throw new Error(`${label} leaves the Project Boundary.`);
+    throw new HypitError("invalid-request", "invalid-project-path", `${label} leaves the Project Boundary.`);
   }
   return local.split(sep).join("/");
 }
@@ -21,9 +22,19 @@ function missing(error: unknown): boolean {
 
 export async function resolveNodeProjectFile(root: string, path: string, label = "Project file"): Promise<NodeProjectFile> {
   assertProjectRelativePath(path, label);
-  const address = await realpath(resolve(root, path));
+  let address: string;
+  try {
+    address = await realpath(resolve(root, path));
+  } catch (cause) {
+    if (missing(cause)) {
+      throw new HypitError("not-found", "project-file-not-found", `${label} ${path} does not exist.`, { cause });
+    }
+    throw cause;
+  }
   const canonical = within(root, address, label);
-  if (!(await stat(address)).isFile()) throw new Error(`${label} ${path} is not a regular file.`);
+  if (!(await stat(address)).isFile()) {
+    throw new HypitError("invalid-request", "invalid-project-path", `${label} ${path} is not a regular file.`);
+  }
   return { path: canonical, address };
 }
 

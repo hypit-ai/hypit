@@ -1,5 +1,7 @@
+import { HypitError } from "./errors.js";
+
 function assert(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(message);
+  if (!condition) throw new HypitError("invalid-request", "invalid-project-path", message);
 }
 
 function ownerKind(value: string): void {
@@ -56,7 +58,7 @@ export class ProjectDocumentRegistry<Context> {
   }
 
   #assertOpen(): void {
-    if (this.#closed) throw new Error("Project document registry is closed.");
+    if (this.#closed) throw new HypitError("unavailable", "project-closed", "Project document registry is closed.");
   }
 
   async open<Service>(
@@ -75,7 +77,7 @@ export class ProjectDocumentRegistry<Context> {
         opening = Promise.resolve(provider.open(this.#context, path)).then(async (service) => {
           if (this.#closed) {
             await provider.close(service);
-            throw new Error("Project document registry closed while opening a document.");
+            throw new HypitError("unavailable", "project-closed", "Project document registry closed while opening a document.");
           }
           const created: Entry<Context> = { provider: providerForEntry, service, leases: 0 };
           this.#entries.set(key, created);

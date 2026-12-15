@@ -29,6 +29,32 @@ export function errorCategory(value: unknown): ErrorCategory | undefined {
 export function httpStatus(category: ErrorCategory): number { return httpStatuses[category]; }
 export function exitStatus(category: ErrorCategory): number { return exitStatuses[category]; }
 
+/** Categorized owner or host failure carrying the fields `hypitError` maps directly to a transport status. */
+export class HypitError extends Error {
+  readonly category: ErrorCategory;
+  readonly code: string;
+  readonly subject?: Readonly<Record<string, string>>;
+  readonly retryAfterMs?: number;
+
+  constructor(
+    category: ErrorCategory,
+    code: string,
+    message: string,
+    options?: {
+      readonly subject?: Readonly<Record<string, string>>;
+      readonly retryAfterMs?: number;
+      readonly cause?: unknown;
+    },
+  ) {
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
+    this.name = new.target.name;
+    this.category = category;
+    this.code = code;
+    if (options?.subject !== undefined) this.subject = options.subject;
+    if (options?.retryAfterMs !== undefined) this.retryAfterMs = options.retryAfterMs;
+  }
+}
+
 /** An owner error as its envelope. An error that declares no category is a defect of its owner. */
 export function hypitError(error: unknown, owner: string, fallback: ErrorCategory = "internal"): HypitErrorEnvelope {
   const fields = error !== null && typeof error === "object" ? error as {

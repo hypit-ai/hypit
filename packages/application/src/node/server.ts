@@ -10,7 +10,6 @@ import { dirname, extname, join, resolve, sep, win32 } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import {
-  ApplicationHandoffError,
   workspaceRoute,
   workspaceSurfaceDescriptor,
   type AgentHandoffKind,
@@ -24,6 +23,7 @@ import {
   assertProjectRelativePath,
   defaultProjectWorkspaceMode,
   httpStatus,
+  HypitError,
   hypitError,
   parseLocalePreference,
   type ErrorCategory,
@@ -180,26 +180,33 @@ async function jsonBody(request: IncomingMessage): Promise<unknown> {
   for await (const chunk of request) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += bytes.length;
-    if (size > 1024 * 1024) throw new Error("Application request exceeds one megabyte.");
+    if (size > 1024 * 1024) throw new HypitError("invalid-request", "payload-too-large", "Application request exceeds one megabyte.");
     chunks.push(bytes);
   }
   try {
     return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
-  } catch {
-    throw new Error("Application request body must be JSON.");
+  } catch (cause) {
+    throw new HypitError("invalid-request", "invalid-json", "Application request body must be JSON.", { cause });
   }
 }
 
 function record(value: unknown, subject: string): Readonly<Record<string, unknown>> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`${subject} must be an object.`);
+    throw new HypitError("invalid-request", "invalid-request", `${subject} must be an object.`);
   }
   return value as Readonly<Record<string, unknown>>;
 }
 
 function pathPart(value: string, subject: string): string {
-  const decoded = decodeURIComponent(value);
-  if (decoded.length === 0 || decoded.includes("/")) throw new Error(`${subject} is invalid.`);
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch (cause) {
+    throw new HypitError("invalid-request", "invalid-request", `${subject} is invalid.`, { cause });
+  }
+  if (decoded.length === 0 || decoded.includes("/")) {
+    throw new HypitError("invalid-request", "invalid-request", `${subject} is invalid.`);
+  }
   return decoded;
 }
 
@@ -975,10 +982,12 @@ export class NodeApplicationServer {
     if (request.method === "POST" && url.pathname === "/api/application/sessions/attach") {
       const body = record(await jsonBody(request), "Attach Product Session request");
       if (typeof body.projectId !== "string" || typeof body.product !== "string" || typeof body.document !== "string") {
-        throw new Error("Attach Product Session requires projectId, product and document.");
+        throw new HypitError("invalid-request", "invalid-request", "Attach Product Session requires projectId, product and document.");
       }
       const provider = this.application.productByRouteSegment(body.product);
-      if (provider === undefined) throw new Error(`Product route ${body.product} is unavailable.`);
+      if (provider === undefined) {
+        throw new HypitError("not-found", "product-not-found", `Product route ${body.product} is unavailable.`);
+      }
       const surfaceId = typeof body.surfaceId === "string" && body.surfaceId.trim().length > 0
         ? body.surfaceId.trim()
         : undefined;
@@ -1030,10 +1039,10 @@ export class NodeApplicationServer {
       const body = record(await jsonBody(request), "Agent Handoff request");
       const kind = body.kind;
       if (kind !== "selection" && kind !== "feedback" && kind !== "template" && kind !== "diagnostic" && kind !== "custom") {
-        throw new Error("Handoff kind must be selection, feedback, template, diagnostic or custom.");
+        throw new HypitError("invalid-request", "invalid-request", "Handoff kind must be selection, feedback, template, diagnostic or custom.");
       }
       if (typeof body.route !== "string" || !body.route.trim().startsWith("/")) {
-        throw new Error("Handoff requires a hostless semantic route starting with '/'.");
+        throw new HypitError("invalid-request", "invalid-request", "Handoff requires a hostless semantic route starting with '/'.");
       }
       const created = this.application.createHandoff({
         kind: kind as AgentHandoffKind,
@@ -1052,33 +1061,27 @@ export class NodeApplicationServer {
     if (url.pathname.startsWith(handoffPrefix)) {
       const parts = url.pathname.slice(handoffPrefix.length).split("/");
       const handoffId = pathPart(parts[0]!, "Handoff id");
-      try {
-        if (parts.length === 2 && parts[1] === "claim" && request.method === "POST") {
-          const raw = await jsonBody(request).catch(() => ({}));
-          const claimedBy = raw !== null && typeof raw === "object" && !Array.isArray(raw) && typeof (raw as { claimedBy?: unknown }).claimedBy === "string"
-            ? (raw as { claimedBy: string }).claimedBy
-            : undefined;
-          sendJson(response, 200, this.application.claimHandoff(handoffId, claimedBy));
-          return true;
-        }
-        if (parts.length === 1 && request.method === "DELETE") {
-          sendJson(response, 200, this.application.dismissHandoff(handoffId));
-          return true;
-        }
-      } catch (error) {
-        if (error instanceof ApplicationHandoffError) {
-          fail(response, error.kind === "not-found" ? "not-found" : "conflict", `handoff-${error.kind}`, error.message);
-          return true;
-        }
-        throw error;
+      if (parts.length === 2 && parts[1] === "claim" && request.method === "POST") {
+        const raw = await jsonBody(request).catch(() => ({}));
+        const claimedBy = raw !== null && typeof raw === "object" && !Array.isArray(raw) && typeof (raw as { claimedBy?: unknown }).claimedBy === "string"
+          ? (raw as { claimedBy: string }).claimedBy
+          : undefined;
+        sendJson(response, 200, this.application.claimHandoff(handoffId, claimedBy));
+        return true;
+      }
+      if (parts.length === 1 && request.method === "DELETE") {
+        sendJson(response, 200, this.application.dismissHandoff(handoffId));
+        return true;
       }
     }
     if (request.method === "POST" && url.pathname === "/api/application/sessions") {
       const body = record(await jsonBody(request), "Product Session request");
       if (typeof body.project !== "string" || typeof body.product !== "string") {
-        throw new Error("Product Session request requires project and product handles.");
+        throw new HypitError("invalid-request", "invalid-request", "Product Session request requires project and product handles.");
       }
-      if (body.browser !== undefined && typeof body.browser !== "boolean") throw new Error("Product Session browser mode must be boolean.");
+      if (body.browser !== undefined && typeof body.browser !== "boolean") {
+        throw new HypitError("invalid-request", "invalid-request", "Product Session browser mode must be boolean.");
+      }
       const session = await this.application.launchProduct({
         project: body.project,
         product: body.product,

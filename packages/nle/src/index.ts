@@ -254,6 +254,7 @@ export {
   type NleCommand,
   type NleTransaction,
 } from "./transaction.js";
+export { NleDocumentError } from "./document-error.js";
 export {
   NleProjectService,
   NleRevisionConflict,

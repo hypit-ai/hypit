@@ -1,7 +1,8 @@
+import { HypitError } from "./errors.js";
 import { projectManifestFormat, type ProjectManifest } from "./types.js";
 
 function assert(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(message);
+  if (!condition) throw new HypitError("invalid-request", "invalid-project-manifest", message);
 }
 
 function record(value: unknown, label: string): asserts value is Readonly<Record<string, unknown>> {
@@ -50,7 +51,13 @@ export function createProjectManifest(value: {
 }
 
 export function parseProjectManifest(text: string): ProjectManifest {
-  return sealProjectManifest(JSON.parse(text) as ProjectManifest);
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (cause) {
+    throw new HypitError("invalid-request", "invalid-project-manifest", "Project manifest must be valid JSON.", { cause });
+  }
+  return sealProjectManifest(value as ProjectManifest);
 }
 
 export function serializeProjectManifest(value: ProjectManifest): string {

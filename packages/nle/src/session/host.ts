@@ -126,6 +126,7 @@ import {
   type NleEditingSurfaceReceipt,
 } from "../surface/index.js";
 import {
+  HypitError,
   type ProjectDocumentLease,
   type ProjectHost,
   type ProjectHostContext,
@@ -309,10 +310,9 @@ const projectFileOperations = new WeakMap<NleProjectService, Promise<void>>();
 
 type NestedVisit = { readonly parent: string; readonly child: string; readonly at: ExactTemporalValue };
 
-export class NleStudioPreviewVersionMismatchError extends Error {
+export class NleStudioPreviewVersionMismatchError extends HypitError {
   constructor(message: string) {
-    super(message);
-    this.name = "NleStudioPreviewVersionMismatchError";
+    super("conflict", "preview-version-mismatch", message);
   }
 }
 

@@ -14,7 +14,8 @@ import {
 } from "./animated.js";
 import { snapshotNleProject } from "./project-changes.js";
 import { resolveNleCompositionSignals } from "./composition-signals.js";
-import { assertProjectRelativePath } from "@hypit/project";
+import { assertProjectRelativePath, HypitError } from "@hypit/project";
+import { NleDocumentError } from "./document-error.js";
 import { assertImplementationBinding, assertPackageSymbol } from "./implementation.js";
 import {
   addExactTemporalValues,
@@ -112,7 +113,7 @@ import {
 } from "./types.js";
 
 function assert(condition: unknown, message: string): asserts condition {
-  if (!condition) throw new Error(message);
+  if (!condition) throw new NleDocumentError(message);
 }
 
 function record(value: unknown, label: string): asserts value is Record<string, unknown> {
@@ -2162,9 +2163,15 @@ export function createNleProject(value: {
 }
 
 export function readNleProject(source: string): NleProject {
-  const value = parseSvml(source);
-  assertNleProject(value);
-  return snapshotNleProject(value);
+  try {
+    const value = parseSvml(source);
+    assertNleProject(value);
+    return snapshotNleProject(value);
+  } catch (cause) {
+    if (cause instanceof HypitError) throw cause;
+    if (cause instanceof TypeError || cause instanceof ReferenceError) throw cause;
+    throw new NleDocumentError(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
 }
 
 export function serializeNleProject(value: NleProject): string {
