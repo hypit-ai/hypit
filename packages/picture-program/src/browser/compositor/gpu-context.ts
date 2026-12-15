@@ -49,9 +49,11 @@ import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
   createDeviceLostError,
+  isDetachedGpuVideoFrame,
   type CompositorHostDeps,
   type CompositorRenderStats,
   type CompositorSurface,
+  type DetachedGpuVideoFrame,
   type GpuInfo,
   type OffscreenSurfaceFormat,
   type RenderTarget,
@@ -124,6 +126,7 @@ export function needsUndoBt709Apple(source: unknown): boolean {
 
 export function isOpaqueVideoSource(source: unknown): boolean {
   if (!source || typeof source !== "object") return false;
+  if (isDetachedGpuVideoFrame(source)) return source.opaque;
   const s = source as { readonly format?: string };
   if (typeof s.format === "string") return !s.format.includes("A");
   return false;
@@ -245,6 +248,7 @@ export type GpuContext = {
     source: VideoSourceLike,
     opts?: { readonly opaque?: boolean; readonly premultiplied?: boolean },
   ): void;
+  detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null;
   clearTarget(target: RenderTarget, rgba: readonly [number, number, number, number]): void;
   consumePendingClear(view: GpuTextureView): readonly [number, number, number, number] | null;
   flushPendingClear(view: GpuTextureView | null | undefined): void;
@@ -306,7 +310,7 @@ export type GpuContext = {
     opacity: number,
     mode: number,
   ): void;
-  presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity?: number): boolean;
+  presentExternalSource(source: CanvasImageSource | VideoFrame | DetachedGpuVideoFrame, outputDensity?: number): boolean;
   presentTextureViaReadback(tex: GpuTexture, w: number, h: number, unpremultiply: boolean, signal?: AbortSignal): Promise<void>;
   getOutputCanvas(): OffscreenCanvas;
   isCpuReadbackOutput(): boolean;
@@ -1632,9 +1636,10 @@ export async function createGpuContext(
     }
   }
 
-  function presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity = 1): boolean {
+  function presentExternalSource(source: CanvasImageSource | VideoFrame | DetachedGpuVideoFrame, outputDensity = 1): boolean {
     assertAlive("presentExternalSource-enter");
     if (!source) return false;
+    const detached = isDetachedGpuVideoFrame(source);
     const s = source as {
       readonly displayWidth?: number;
       readonly codedWidth?: number;
@@ -1647,8 +1652,8 @@ export async function createGpuContext(
       readonly naturalHeight?: number;
       readonly height?: number;
     };
-    const srcW = s.displayWidth || s.codedWidth || s.videoWidth || s.naturalWidth || s.width || 0;
-    const srcH = s.displayHeight || s.codedHeight || s.videoHeight || s.naturalHeight || s.height || 0;
+    const srcW = detached ? source.width : (s.displayWidth || s.codedWidth || s.videoWidth || s.naturalWidth || s.width || 0);
+    const srcH = detached ? source.height : (s.displayHeight || s.codedHeight || s.videoHeight || s.naturalHeight || s.height || 0);
     if (srcW <= 0 || srcH <= 0) return false;
     const state = host.getState();
     const canvasW = state.canvas.width;
@@ -1658,6 +1663,7 @@ export async function createGpuContext(
     const pixelW = Math.abs(requestedDensity - 1) < 1e-6 ? canvasW : Math.max(2, Math.floor(canvasW * requestedDensity / 2) * 2);
     const pixelH = Math.abs(requestedDensity - 1) < 1e-6 ? canvasH : Math.max(2, Math.floor(canvasH * requestedDensity / 2) * 2);
     if (brokenCanvasSwapchain) {
+      if (detached) return false;
       ensureReadbackCanvas(pixelW, pixelH);
       readbackCtx!.globalCompositeOperation = "copy";
       readbackCtx!.drawImage(source as CanvasImageSource, 0, 0, pixelW, pixelH);
@@ -1669,20 +1675,108 @@ export async function createGpuContext(
     const screenTarget: RenderTarget = { tex: screenTex, view: screenTex.createView(), format: presentationFormat, isScreen: true };
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
     clearTarget(screenTarget, [0, 0, 0, 0]);
-    const canImportExt = typeof VideoFrame === "function" && source instanceof VideoFrame && isOpaqueVideoSource(source);
-    if (canImportExt) {
-      drawQuad(screenTarget, canvasRegion, pixelW, pixelH, null, canvasRegion, mat4Identity(), 1, null, 0, "none", null, 0, source as VideoFrame);
-    } else {
-      if (!externalUploadTex || externalUploadTex.width !== srcW || externalUploadTex.height !== srcH) {
-        if (externalUploadTex) destroyResource(externalUploadTex.tex);
-        externalUploadTex = createUploadTexture(srcW, srcH);
-      }
-      uploadTexture(externalUploadTex, source as VideoSourceLike, { opaque: isOpaqueVideoSource(source) });
-      drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
+    if (detached) {
+      drawQuad(screenTarget, canvasRegion, pixelW, pixelH, source.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
       flushEncoder();
+    } else {
+      const canImportExt = typeof VideoFrame === "function" && source instanceof VideoFrame && isOpaqueVideoSource(source);
+      if (canImportExt) {
+        drawQuad(screenTarget, canvasRegion, pixelW, pixelH, null, canvasRegion, mat4Identity(), 1, null, 0, "none", null, 0, source as VideoFrame);
+      } else {
+        if (!externalUploadTex || externalUploadTex.width !== srcW || externalUploadTex.height !== srcH) {
+          if (externalUploadTex) destroyResource(externalUploadTex.tex);
+          externalUploadTex = createUploadTexture(srcW, srcH);
+        }
+        uploadTexture(externalUploadTex, source as VideoSourceLike, { opaque: isOpaqueVideoSource(source) });
+        drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
+        flushEncoder();
+      }
     }
     assertAlive("presentExternalSource-commit");
     return true;
+  }
+
+  function detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null {
+    if (!isAlive()) return null;
+    const w = Math.min(maxTexSize, frame.visibleRect?.width || frame.codedWidth || frame.displayWidth || 0);
+    const h = Math.min(maxTexSize, frame.visibleRect?.height || frame.codedHeight || frame.displayHeight || 0);
+    if (w <= 0 || h <= 0) return null;
+
+    const opaque = isOpaqueVideoSource(frame);
+    const rawFmt = typeof frame.format === "string" ? frame.format : "";
+    const transfer: string | null = frame.colorSpace?.transfer ?? null;
+    const highPrecision = rawFmt.includes("10") || rawFmt.includes("12") || transfer === "pq" || transfer === "hlg";
+    const fmt: OffscreenSurfaceFormat = highPrecision ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+    const bpp = fmt === FLOAT16_FORMAT ? 8 : 4;
+
+    const tex = device.createTexture({
+      size: [w, h, 1],
+      format: fmt,
+      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
+    });
+    const view = tex.createView();
+    try {
+      if (!brokenCopyExternalImage && opaque) {
+        const ext = device.importExternalTexture({ source: frame });
+        runVideoNormPass(
+          { view, width: w, height: h, format: fmt },
+          ext,
+          true,
+          0,
+          null,
+          null,
+          true,
+          needsUndoBt709Apple(frame),
+          false,
+          0,
+          0,
+        );
+      } else {
+        uploadTexture({ tex, width: w, height: h }, frame, { opaque, premultiplied: false });
+      }
+    } catch {
+      destroyResource(tex);
+      return null;
+    }
+
+    const cs = frame.colorSpace;
+    const colorSpace: VideoColorSpaceInit | undefined = cs
+      ? {
+          ...(cs.primaries != null ? { primaries: cs.primaries } : {}),
+          ...(cs.transfer != null ? { transfer: cs.transfer } : {}),
+          ...(cs.matrix != null ? { matrix: cs.matrix } : {}),
+          ...(cs.fullRange != null ? { fullRange: cs.fullRange } : {}),
+        }
+      : undefined;
+
+    let refCount = 1;
+    const detached: DetachedGpuVideoFrame = {
+      kind: "gpu-texture",
+      texture: tex,
+      view,
+      format: fmt,
+      width: w,
+      height: h,
+      timestamp: frame.timestamp,
+      byteSize: w * h * bpp,
+      opaque,
+      colorSpace,
+      retain(): DetachedGpuVideoFrame {
+        if (refCount <= 0) {
+          throw new Error("Cannot retain closed DetachedGpuVideoFrame.");
+        }
+        refCount += 1;
+        return detached;
+      },
+      close(): void {
+        if (refCount <= 0) return;
+        refCount -= 1;
+        if (refCount === 0) {
+          destroyResource(tex);
+        }
+      },
+    };
+    return detached;
   }
 
   function getOutputCanvas(): OffscreenCanvas {
@@ -1781,6 +1875,7 @@ export async function createGpuContext(
     clearSurfacePool,
     createUploadTexture,
     uploadTexture,
+    detachVideoFrame,
     clearTarget,
     consumePendingClear,
     flushPendingClear,

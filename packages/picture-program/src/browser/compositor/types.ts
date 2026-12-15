@@ -30,10 +30,37 @@ export function createDeviceLostError(stage?: string): DeviceLostError {
   return err;
 }
 
+/**
+ * Ref-counted standalone WebGPU texture detached from a hardware VideoDecoder's DPB pool.
+ * Allows multi-frame video caches (reverse playback, echo, frame-blend) to retain decoded frames
+ * in general VRAM under an explicit byte budget without pinning hardware decoder output surfaces.
+ */
+export type DetachedGpuVideoFrame = {
+  readonly kind: "gpu-texture";
+  readonly texture: GpuTexture;
+  readonly view: GpuTextureView;
+  readonly format: OffscreenSurfaceFormat;
+  readonly width: number;
+  readonly height: number;
+  readonly timestamp: number;
+  readonly byteSize: number;
+  readonly opaque: boolean;
+  readonly colorSpace: VideoColorSpaceInit | undefined;
+  retain(): DetachedGpuVideoFrame;
+  close(): void;
+};
+
+export function isDetachedGpuVideoFrame(value: unknown): value is DetachedGpuVideoFrame {
+  return value !== null
+    && typeof value === "object"
+    && (value as { readonly kind?: unknown }).kind === "gpu-texture";
+}
+
 export type VideoSourceLike =
   | VideoFrame
   | OffscreenCanvas
-  | ImageBitmap;
+  | ImageBitmap
+  | DetachedGpuVideoFrame;
 
 export type VideoFrameSlot = {
   readonly source: VideoSourceLike | null;
@@ -289,10 +316,11 @@ export type CompositorHostDeps = {
 
 export type PictureCompositor = Omit<
   PictureCompositorHandle,
-  "getGpuInfo" | "renderFrame" | "readPackedSlot" | "discardPackedSlot" | "getRenderStats"
+  "getGpuInfo" | "renderFrame" | "readPackedSlot" | "discardPackedSlot" | "getRenderStats" | "detachVideoFrame"
 > & {
   readonly epoch: number;
   getGpuInfo(): GpuInfo;
+  detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null;
   clearSurfacePool(): void;
   renderFrame(
     frame: number,

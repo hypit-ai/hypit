@@ -25,6 +25,7 @@ import {
   type CompositorHostDeps,
   type CompositorNodeOverride,
   type CompositorPolicy,
+  type DetachedGpuVideoFrame,
   type LutTableEntry,
   type PictureCompositor,
   type RenderFrameResult,
@@ -1033,6 +1034,8 @@ function createPictureRuntime(input: {
     formatComponentError,
   };
 
+  let videoPool!: WebCodecsVideoPool;
+
   const gpuDevice = createDisplaySurface({
     getCanvasSize: () => state.canvas,
     ...(input.canvas === undefined ? {} : { externalCanvas: input.canvas }),
@@ -1040,9 +1043,10 @@ function createPictureRuntime(input: {
     createCompositor: (canvas, epoch, onDeviceLost) => createPictureCompositor(canvas, epoch, onDeviceLost, compositorHostDeps),
     createDeviceLostError: stage => createDeviceLostError(stage),
     onInvalidate: () => {
+      videoPool?.resetDecoders();
       releaseInteractiveFrame();
       abortLiveCapture();
-    disposeCanvasLeaves();
+      disposeCanvasLeaves();
     },
   });
 
@@ -1060,9 +1064,13 @@ function createPictureRuntime(input: {
 
   const getCompositor = (): PictureCompositor => gpuDevice.ensureCompositor() as PictureCompositor;
 
-  const videoPool: WebCodecsVideoPool = createWebCodecsVideoPool({
+  videoPool = createWebCodecsVideoPool({
     waitForFrame,
     presentExternalFrame: (source, density) => gpuDevice.presentExternalFrame(source, density),
+    detachFrame: (frame) => {
+      const comp = gpuDevice.getCurrentCompositor();
+      return comp?.detachVideoFrame ? (comp.detachVideoFrame(frame) as DetachedGpuVideoFrame | null) : null;
+    },
   });
 
   async function prepare(selection?: readonly PictureFrameSpan[], signal?: AbortSignal): Promise<void> {

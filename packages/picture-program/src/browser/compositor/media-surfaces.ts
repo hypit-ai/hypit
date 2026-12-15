@@ -25,6 +25,7 @@ import {
 import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
+  isDetachedGpuVideoFrame,
   type CompositorHostDeps,
   type CompositorSurface,
   type OffscreenSurfaceFormat,
@@ -98,6 +99,9 @@ export type MediaSurfaces = {
 };
 
 function getVideoSourceDims(src: VideoSourceLike, isCoded: boolean): { readonly w: number; readonly h: number } {
+  if (isDetachedGpuVideoFrame(src)) {
+    return { w: src.width, h: src.height };
+  }
   const s = src as {
     readonly visibleRect?: { readonly width: number; readonly height: number };
     readonly codedWidth?: number;
@@ -365,6 +369,42 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
         norm ? norm.cst : null,
         isStackedAlpha ? false : (norm ? norm.forceOpaque : true),
         needsUndoBt709Apple(src),
+        outputLinear,
+        packedAlphaMode,
+        halfPixelV,
+      );
+      return out;
+    }
+
+    if (isDetachedGpuVideoFrame(src)) {
+      if (norm === null && !outputLinear && !isStackedAlpha && (!opaque || src.opaque)) {
+        return {
+          tex: src.texture,
+          view: src.view,
+          format: src.format,
+          width: src.width,
+          height: src.height,
+          region: node.reference,
+          pooled: false,
+        };
+      }
+      const rot = norm ? norm.rot : 0;
+      const sarRatio = norm && norm.nonSquareSar && norm.sar ? (norm.sar.numerator / norm.sar.denominator) : 1;
+      const rawW = w * sarRatio;
+      const rawH = logicalH;
+      const rotated = rot === 90 || rot === 270;
+      const outW = Math.max(1, Math.min(gpu.maxTexSize, Math.round(rotated ? rawH : rawW)));
+      const outH = Math.max(1, Math.min(gpu.maxTexSize, Math.round(rotated ? rawW : rawH)));
+      const out = gpu.acquireSurface(outW, outH, node.reference, outFmt);
+      gpu.runVideoNormPass(
+        { view: out.view!, width: out.width, height: out.height, format: outFmt },
+        src.view,
+        false,
+        rot,
+        norm ? norm.colorRemap : null,
+        norm ? norm.cst : null,
+        isStackedAlpha ? false : (opaque || Boolean(norm?.forceOpaque)),
+        false,
         outputLinear,
         packedAlphaMode,
         halfPixelV,
