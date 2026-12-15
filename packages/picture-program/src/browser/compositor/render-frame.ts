@@ -1375,6 +1375,9 @@ export function createFrameRenderer(
       if (node.kind === "blur") {
         const pf = pFrameAt(f);
         const radius = Math.max(0, node.radiusParam ? evalAnimatedParamOn<number>(host.timeEval, node, node.radiusParam, pf, node.radius) : node.radius);
+        if (radius <= PICTURE_GAUSSIAN_BLUR.zeroEpsilon) {
+          return await evalToSurface(node.input, density, target, f);
+        }
         const blurMargin = gaussianSupportMargin(radius);
         const workRegion = requestedRegion && blurMargin > 0
           ? rectIntersect(sup, rectExpandUniform(target, blurMargin))
@@ -1387,7 +1390,6 @@ export function createFrameRenderer(
           const inpTarget = surfTarget(inp);
           gpu.clearTarget(inpTarget, [0, 0, 0, 0]);
           await renderIntoTarget(node.input, inpTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, f);
-          if (radius <= PICTURE_GAUSSIAN_BLUR.zeroEpsilon) return inp;
           const blurScale = radius > PICTURE_GAUSSIAN_BLUR.quarterScaleThresholdPx
             ? 0.25
             : radius > PICTURE_GAUSSIAN_BLUR.halfScaleThresholdPx ? 0.5 : 1;
@@ -1414,6 +1416,9 @@ export function createFrameRenderer(
       if (node.kind === "border") {
         const pf = pFrameAt(f);
         const width = Math.max(0, node.widthParam ? evalAnimatedParamOn<number>(host.timeEval, node, node.widthParam, pf, node.width) : node.width);
+        if (width <= 1e-6) {
+          return await evalToSurface(node.input, density, target, f);
+        }
         const color = node.colorParam ? parseColorRgb(evalAnimatedParamOn(host.timeEval, node, node.colorParam, pf, null), node.color) : node.color;
         const q = quantizeRegion(target, density);
         const fmt = surfaceFormatFor(nodeId);
@@ -1462,6 +1467,9 @@ export function createFrameRenderer(
           ? evalAnimatedParamOn<number>(host.timeEval, node, node.opacityParam, pf, node.opacity) * (node.opacityScale ?? 1)
           : node.opacity;
         const shadowOpacity = Math.max(0, Math.min(1, rawOp));
+        if (shadowOpacity <= 1e-6) {
+          return await evalToSurface(node.input, density, target, f);
+        }
         let ox = node.offset[0], oy = node.offset[1];
         if (node.offsetParam) {
           const v = evalAnimatedParamOn<readonly [number, number]>(host.timeEval, node, node.offsetParam, pf, node.offset);
@@ -1540,6 +1548,12 @@ export function createFrameRenderer(
           const rawP = Math.max(0, Math.min(1, tSec / Math.max(1e-6, node.durationSeconds ?? 1)));
           progress = evalDissolveEasing(rawP, node.easing ?? "linear");
         }
+        if (progress <= 1e-6) {
+          return await evalToSurface(node.outgoing, density, target, f);
+        }
+        if (progress >= 1 - 1e-6) {
+          return await evalToSurface(node.incoming, density, target, f);
+        }
         const q = quantizeRegion(target, density);
         const fmt = surfaceFormatFor(nodeId);
         const outFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.outgoing) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
@@ -1586,16 +1600,25 @@ export function createFrameRenderer(
       if (node.kind === "alpha-mix") {
         const pf = pFrameAt(f);
         const { feather, opacity: matteOp } = evalMatteControl(node, pf);
+        const hasContent = node.content !== undefined;
+        if (matteOp <= 1e-6) {
+          if (node.invert) return await evalToSurface(node.effect, density, target, f);
+          return hasContent ? await evalToSurface(node.content!, density, target, f) : null;
+        }
         const featherMargin = gaussianSupportMargin(feather);
         const workRegion = requestedRegion && featherMargin > 0
           ? rectIntersect(sup, rectExpandUniform(target, featherMargin))
           : target;
         const q = quantizeRegion(workRegion, density);
         const fmt = surfaceFormatFor(nodeId);
-        const hasContent = node.content !== undefined;
         const contentFmt: OffscreenSurfaceFormat = (hasContent && (surfaceFormatFor(node.content!) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT)) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
         const effectFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.effect) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-        const matteFmt: OffscreenSurfaceFormat = (surfaceFormatFor(node.matte) === FLOAT16_FORMAT || fmt === FLOAT16_FORMAT) ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+        const matteNode = compNodes[node.matte];
+        // Path-masks and 8-bit mattes always supply [0, 1] scalar coverage weights;
+        // preserve float16 precision when a linear-light matte source requires high dynamic range / dark-tone precision.
+        const matteNeedsFloat16 = matteNode?.kind !== "path-mask"
+          && surfaceFormatFor(node.matte) === FLOAT16_FORMAT;
+        const matteFmt: OffscreenSurfaceFormat = matteNeedsFloat16 ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
         let contentSurf: CompositorSurface | null = null;
         let effectSurf: CompositorSurface | null = null;
         let rawMatteSurf: CompositorSurface | null = null;

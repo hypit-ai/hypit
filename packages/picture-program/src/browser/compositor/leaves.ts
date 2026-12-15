@@ -11,9 +11,10 @@ import {
 } from "../animation-eval.js";
 import { mat4Identity, mat4Multiply } from "../../space-math.js";
 import { ratToExact } from "../time-map-eval.js";
-import type { GpuTexture, GpuTextureView } from "../webgpu-types.js";
+import { GPU_TEXTURE_USAGE, type GpuTexture, type GpuTextureView } from "../webgpu-types.js";
 import { surfTarget, type GpuContext } from "./gpu-context.js";
 import {
+  OFFSCREEN_FORMAT,
   type CanvasLeafRenderContext,
   type CompositorHostDeps,
   type CompositorSurface,
@@ -140,6 +141,7 @@ function spriteAffineMat4(spec: SpriteTransformSpec, ox: number, oy: number): nu
 export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): LeafRenderer {
   const canvasTextures = new Map<string, UploadTextureEntry>();
   const pathMaskTextures = new Map<string, UploadTextureEntry>();
+  const pathMaskFinalTextures = new Map<string, UploadTextureEntry>();
   const spriteAtlasCache = new Map<string, SpriteAtlasBuilt>();
   const canvasCheckpoints = new Map<string, CheckpointEntry[]>();
   const maxCheckpointsPerNode = 64;
@@ -652,10 +654,38 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     const pw = q.width;
     const ph = q.height;
     const isStatic = node.contract?.temporal === "static";
-    const cached = pathMaskTextures.get(nodeId);
+    const subtreeSig = isStatic ? (host.getState().document.compositor?.subtreeSignatures?.[nodeId] ?? "") : "";
     const staticKey = isStatic
-      ? (pw + "x" + ph + "@" + q.region.x.toFixed(2) + "," + q.region.y.toFixed(2) + "," + q.region.width.toFixed(2) + "," + q.region.height.toFixed(2))
+      ? (subtreeSig + "|" + pw + "x" + ph + "@" + q.region.x.toFixed(2) + "," + q.region.y.toFixed(2) + "," + q.region.width.toFixed(2) + "," + q.region.height.toFixed(2) + "|e=" + st.expansion.toFixed(3))
       : null;
+
+    const needsFeather = st.feather > PICTURE_GAUSSIAN_BLUR.zeroEpsilon;
+    const needsOpacity = Math.abs(st.opacity - 1) > PATH_MASK_OPACITY_EPSILON;
+    const blurScale = needsFeather
+      ? (st.feather > PICTURE_GAUSSIAN_BLUR.quarterScaleThresholdPx
+          ? 0.25
+          : st.feather > PICTURE_GAUSSIAN_BLUR.halfScaleThresholdPx ? 0.5 : 1)
+      : 1;
+    const finalKey = isStatic && (needsFeather || needsOpacity)
+      ? (staticKey! + "|f=" + st.feather.toFixed(4) + "|o=" + st.opacity.toFixed(4) + "|d=" + density.toFixed(4) + "|s=" + blurScale)
+      : null;
+
+    if (finalKey !== null) {
+      const cachedFinal = pathMaskFinalTextures.get(nodeId);
+      if (cachedFinal && cachedFinal.key === finalKey) {
+        return {
+          tex: cachedFinal.tex,
+          view: cachedFinal.view,
+          format: OFFSCREEN_FORMAT,
+          width: cachedFinal.width,
+          height: cachedFinal.height,
+          region: q.region,
+          pooled: false,
+        };
+      }
+    }
+
+    const cached = pathMaskTextures.get(nodeId);
 
     let rawEntry: UploadTextureEntry | undefined;
     if (isStatic && cached && cached.key === staticKey) {
@@ -744,21 +774,53 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       pathMaskTextures.set(nodeId, rawEntry);
     }
 
-    if (st.feather <= PICTURE_GAUSSIAN_BLUR.zeroEpsilon && Math.abs(st.opacity - 1) <= PATH_MASK_OPACITY_EPSILON) {
-      return { tex: rawEntry.tex, view: rawEntry.view, width: pw, height: ph, region: q.region, pooled: false };
+    if (!needsFeather && !needsOpacity) {
+      return { tex: rawEntry.tex, view: rawEntry.view, format: OFFSCREEN_FORMAT, width: pw, height: ph, region: q.region, pooled: false };
     }
-    if (st.feather <= PICTURE_GAUSSIAN_BLUR.zeroEpsilon) {
+
+    const acquirePersistentFinal = (fw: number, fh: number): UploadTextureEntry => {
+      let entry = pathMaskFinalTextures.get(nodeId);
+      if (!entry || entry.width !== fw || entry.height !== fh) {
+        if (entry) gpu.destroyResource(entry.tex);
+        const tex = gpu.device.createTexture({
+          size: [fw, fh, 1],
+          format: OFFSCREEN_FORMAT,
+          usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING,
+        });
+        entry = { tex, view: tex.createView(), width: fw, height: fh, format: OFFSCREEN_FORMAT, key: null };
+        pathMaskFinalTextures.set(nodeId, entry);
+      }
+      return entry;
+    };
+
+    if (!needsFeather) {
+      if (finalKey !== null) {
+        const entry = acquirePersistentFinal(pw, ph);
+        const surf: CompositorSurface = { tex: entry.tex, view: entry.view, format: OFFSCREEN_FORMAT, width: pw, height: ph, region: q.region, pooled: false };
+        gpu.runGaussianBlurPass(surf, rawEntry.view, 1, 0, q.region.width, q.region.height, 0, density, st.opacity, 1);
+        entry.key = finalKey;
+        return surf;
+      }
       const out = gpu.acquireSurface(pw, ph, q.region);
       gpu.runGaussianBlurPass(out, rawEntry.view, 1, 0, q.region.width, q.region.height, 0, density, st.opacity, 1);
       return out;
     }
 
-    const blurScale = st.feather > PICTURE_GAUSSIAN_BLUR.quarterScaleThresholdPx
-      ? 0.25
-      : st.feather > PICTURE_GAUSSIAN_BLUR.halfScaleThresholdPx ? 0.5 : 1;
     const bw = Math.max(1, Math.min(gpu.maxTexSize, Math.round(pw * blurScale)));
     const bh = Math.max(1, Math.min(gpu.maxTexSize, Math.round(ph * blurScale)));
     const blurX = gpu.acquireSurface(bw, bh, q.region);
+    if (finalKey !== null) {
+      const entry = acquirePersistentFinal(bw, bh);
+      const surf: CompositorSurface = { tex: entry.tex, view: entry.view, format: OFFSCREEN_FORMAT, width: bw, height: bh, region: q.region, pooled: false };
+      try {
+        gpu.runGaussianBlurPass(blurX, rawEntry.view, 1, 0, q.region.width, q.region.height, st.feather, density * blurScale, 1, 1);
+        gpu.runGaussianBlurPass(surf, blurX.view!, 0, 1, q.region.width, q.region.height, st.feather, density * blurScale, st.opacity, 1);
+        entry.key = finalKey;
+        return surf;
+      } finally {
+        gpu.releaseSurface(blurX);
+      }
+    }
     const out = gpu.acquireSurface(bw, bh, q.region);
     try {
       gpu.runGaussianBlurPass(blurX, rawEntry.view, 1, 0, q.region.width, q.region.height, st.feather, density * blurScale, 1, 1);
@@ -797,6 +859,11 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
         gpu.destroyResource(maskEntry.tex);
         pathMaskTextures.delete(nodeId);
       }
+      const maskFinalEntry = pathMaskFinalTextures.get(nodeId);
+      if (maskFinalEntry) {
+        gpu.destroyResource(maskFinalEntry.tex);
+        pathMaskFinalTextures.delete(nodeId);
+      }
     },
     invalidateAll(): void {
       for (const id of [...spriteAtlasCache.keys()]) deleteSpriteAtlas(id);
@@ -804,6 +871,8 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       canvasTextures.clear();
       for (const entry of pathMaskTextures.values()) gpu.destroyResource(entry.tex);
       pathMaskTextures.clear();
+      for (const entry of pathMaskFinalTextures.values()) gpu.destroyResource(entry.tex);
+      pathMaskFinalTextures.clear();
       canvasCheckpoints.clear();
     },
     pruneLive(liveNodeIds: ReadonlySet<string>): void {
@@ -820,6 +889,12 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
           pathMaskTextures.delete(id);
         }
       }
+      for (const [id, entry] of [...pathMaskFinalTextures]) {
+        if (!liveNodeIds.has(id)) {
+          gpu.destroyResource(entry.tex);
+          pathMaskFinalTextures.delete(id);
+        }
+      }
       const liveSigs = new Set(Object.values(host.getState().document.compositor?.subtreeSignatures ?? {}));
       for (const key of [...canvasCheckpoints.keys()]) {
         if (!liveNodeIds.has(key) && !liveSigs.has(key)) canvasCheckpoints.delete(key);
@@ -829,9 +904,11 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       for (const entry of spriteAtlasCache.values()) for (const page of entry.pages) { try { page.tex.destroy(); } catch {} }
       for (const entry of canvasTextures.values()) { try { entry.tex.destroy(); } catch {} }
       for (const entry of pathMaskTextures.values()) { try { entry.tex.destroy(); } catch {} }
+      for (const entry of pathMaskFinalTextures.values()) { try { entry.tex.destroy(); } catch {} }
       spriteAtlasCache.clear();
       canvasTextures.clear();
       pathMaskTextures.clear();
+      pathMaskFinalTextures.clear();
       pathMaskCanvasA = null;
       pathMaskCanvasB = null;
       canvasCheckpoints.clear();
