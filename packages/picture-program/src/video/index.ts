@@ -620,6 +620,30 @@ export type PictureRenderSubtreeJob = {
   }>;
 };
 
+export type PictureRenderSegmentCaptureReceipt = {
+  readonly ticketId: string;
+  readonly bytesWritten: number;
+  readonly codec: string;
+  readonly hardwareEncoder: boolean;
+  readonly colorimetry?: PictureOutputColorimetry;
+};
+
+export type PictureRenderSegmentCaptureIssueRequest = {
+  readonly scope: string;
+  readonly signature: string;
+  readonly startFrame: number;
+  readonly endFrameExclusive: number;
+  readonly frameCount: number;
+  readonly width: number;
+  readonly height: number;
+  readonly frameRate: { readonly numerator: number; readonly denominator: number };
+  readonly quality: PictureRasterRequest["quality"];
+  readonly bitrate: number;
+  readonly colorSpace: "srgb" | "linear-srgb";
+  readonly requiresSpanStart?: boolean;
+  readonly spanKey?: string;
+};
+
 export type PictureRenderSegmentEvent = {
   readonly scope: string;
   readonly signature: string;
@@ -694,6 +718,14 @@ export interface PictureRenderSegmentStore {
     pressure?: PictureRenderForegroundPressure,
   ): void;
   releaseForegroundLease(leaseId: string): void;
+  /** Issue a backend-authoritative read-only ticket for foreground live segment capture into OPFS. */
+  issueCaptureTicket?(request: PictureRenderSegmentCaptureIssueRequest): PictureRenderSegmentCaptureTicket | undefined;
+  /** Validate and commit a completed foreground OPFS capture ticket through the store's single commit path. */
+  commitClientCaptureTicket?(clientId: string, receipt: PictureRenderSegmentCaptureReceipt): boolean;
+  /** Invalidate all capture tickets issued for a scope (e.g. on cache clear). */
+  invalidateCaptureTickets?(scope: string): void;
+  /** Subscribe to render-client topology changes (e.g. OPFS client connect/disconnect). */
+  subscribeTopology?(listener: () => void): () => void;
   /** True when the host render worker has observed a software fallback GPU adapter (WARP / SwiftShader). */
   isSoftwareGpu?(): boolean;
   subscribe(listener: (event: PictureRenderSegmentEvent) => void): () => void;

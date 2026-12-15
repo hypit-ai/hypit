@@ -855,6 +855,7 @@ export class NleStudioProgramme {
           transport: resolved.transport,
           interpretation: resolved.interpretation,
           ...(resolved.packedAlpha === undefined ? {} : { packedAlpha: resolved.packedAlpha }),
+          ...(resolved.origin === "proxy" ? { proxy: true } : {}),
         };
       } else {
         sourceRenditions[source.id] = {

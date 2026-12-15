@@ -11,6 +11,7 @@ import {
   type RenderWorkerClientMessage,
   type RenderWorkerHostMessage,
 } from "@hypit/picture-program";
+import type { PictureRenderSegmentCaptureReceipt } from "@hypit/picture-program/video";
 import type { GpuRendererInfo, RenderClientProfile } from "./hardware.js";
 import type { RenderClientGpuGate } from "./hardware-gate.js";
 import type { RenderStageRegistry } from "./server.js";
@@ -147,6 +148,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
 
   readonly #gpuGate: RenderClientGpuGate | undefined;
   readonly #onGpuObserved: ((info: GpuRendererInfo) => void) | undefined;
+  #onSegmentCaptureDone: ((clientId: string, receipt: PictureRenderSegmentCaptureReceipt) => void) | undefined;
   readonly #clients = new Map<string, ConnectedRemoteClient>();
   readonly #topologyListeners = new Set<() => void>();
   #closed = false;
@@ -154,6 +156,12 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
   constructor(options: RemoteBrowserBridgeOptions = {}) {
     this.#gpuGate = options.gpuGate;
     this.#onGpuObserved = options.onGpuObserved;
+  }
+
+  setSegmentCaptureHandler(
+    handler: ((clientId: string, receipt: PictureRenderSegmentCaptureReceipt) => void) | undefined,
+  ): void {
+    this.#onSegmentCaptureDone = handler;
   }
 
   hasConnectedClient(): boolean {
@@ -390,6 +398,26 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
       switch (msg.type) {
         case "pong":
           return;
+        case "segment.capture-done": {
+          if (
+            typeof msg.ticketId === "string"
+            && msg.ticketId.length > 0
+            && typeof msg.bytesWritten === "number"
+            && Number.isFinite(msg.bytesWritten)
+            && msg.bytesWritten > 0
+            && typeof msg.codec === "string"
+            && msg.codec.length > 0
+          ) {
+            this.#onSegmentCaptureDone?.(client.profile.clientId, {
+              ticketId: msg.ticketId,
+              bytesWritten: msg.bytesWritten,
+              codec: msg.codec,
+              hardwareEncoder: Boolean(msg.hardwareEncoder),
+              ...(msg.colorimetry === undefined ? {} : { colorimetry: msg.colorimetry }),
+            });
+          }
+          return;
+        }
         case "foreground": {
           if (typeof msg.leaseId === "string" && msg.leaseId.length > 0) {
             const scopedLease = `remote:${client.profile.clientId}:${msg.leaseId}`;

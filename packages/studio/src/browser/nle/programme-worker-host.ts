@@ -17,7 +17,8 @@ import type {
   ParentToProgrammeMessage,
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
-import { getActiveStudioRenderClientId } from "../render-worker-host.js";
+import { nleStudioPreviewTierScale } from "@hypit/nle/session/shared";
+import { getActiveStudioRenderClientId, reportStudioSegmentCaptureDone } from "../render-worker-host.js";
 
 type FrameRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-seek" | "programme-play" }>;
 type OverrideRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-override" }>;
@@ -263,6 +264,16 @@ export function createProgrammeWorkerHost(input: {
       handleDeviceState(msg.detail);
       return;
     }
+    if (msg.kind === "segment-capture-done") {
+      reportStudioSegmentCaptureDone({
+        ticketId: msg.ticketId,
+        bytesWritten: msg.bytesWritten,
+        codec: msg.codec,
+        hardwareEncoder: msg.hardwareEncoder,
+        ...(msg.colorimetry === undefined ? {} : { colorimetry: msg.colorimetry }),
+      });
+      return;
+    }
     const entry = pendingRpc.get(msg.id);
     if (!entry) return;
     pendingRpc.delete(msg.id);
@@ -397,6 +408,9 @@ export function createProgrammeWorkerHost(input: {
   function presentOptions(extra?: {
     readonly policyMode?: "realtime" | "paused" | "render-locked";
     readonly nodeOverrides?: readonly PictureNodeOverride[];
+    readonly captureTicket?: NleStudioRenderSegmentEntry["captureTicket"];
+    readonly captureMode?: "render-locked" | "realtime";
+    readonly captureGlobalFrame?: number;
   }): PictureWorkerPresentOptions {
     return {
       density: options.density,
@@ -405,6 +419,9 @@ export function createProgrammeWorkerHost(input: {
       sourceRenditions: options.sourceRenditions,
       ...(extra?.policyMode === undefined ? {} : { policyMode: extra.policyMode }),
       ...(extra?.nodeOverrides === undefined ? {} : { nodeOverrides: extra.nodeOverrides }),
+      ...(extra?.captureTicket === undefined ? {} : { captureTicket: extra.captureTicket }),
+      ...(extra?.captureMode === undefined ? {} : { captureMode: extra.captureMode }),
+      ...(extra?.captureGlobalFrame === undefined ? {} : { captureGlobalFrame: extra.captureGlobalFrame }),
     };
   }
 
@@ -532,7 +549,7 @@ export function createProgrammeWorkerHost(input: {
     }
 
     const clampedFrame = Math.max(0, Math.min(request.frame, coverage.frameCount - 1));
-    const seg = request.transforms !== undefined || request.nodeOverrides !== undefined || options.draft || request.policyMode === "render-locked"
+    const seg = request.transforms !== undefined || request.nodeOverrides !== undefined || options.draft
       ? null : segmentAt(clampedFrame);
     const canSegmentFallbackDuringRecovery = seg !== null && seg.status === "clean" && Boolean(seg.url || seg.location?.kind === "client-opfs") && supportsSegmentDecode;
 
@@ -583,9 +600,25 @@ export function createProgrammeWorkerHost(input: {
             });
           }
         }
+        const expectedDensity = segmentMap?.tier === undefined ? 1 : nleStudioPreviewTierScale[segmentMap.tier];
+        const liveCaptureMode = request.policyMode === "render-locked" || request.policyMode === "realtime"
+          ? request.policyMode
+          : undefined;
+        const captureTicket = liveCaptureMode !== undefined
+          && seg !== null
+          && seg.status !== "clean"
+          && seg.captureTicket !== undefined
+          && nodeOverrides === undefined
+          && !options.draft
+          && Math.abs(options.density - expectedDensity) < 1e-3
+          ? seg.captureTicket
+          : undefined;
         const callOpts = presentOptions({
           ...(request.policyMode === undefined ? {} : { policyMode: request.policyMode }),
           ...(nodeOverrides === undefined ? {} : { nodeOverrides }),
+          ...(captureTicket === undefined || liveCaptureMode === undefined
+            ? {}
+            : { captureTicket, captureMode: liveCaptureMode, captureGlobalFrame: frame }),
         });
         const renderStart = performance.now();
         const presentResult = await callWorker<{ readonly presented?: boolean } | undefined>(

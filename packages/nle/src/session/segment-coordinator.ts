@@ -173,6 +173,7 @@ export class ProjectSegmentCoordinator {
   readonly #store: PictureRenderSegmentStore | undefined;
   readonly #scope: string;
   readonly #unsubscribeStore: (() => void) | undefined;
+  readonly #unsubscribeTopology: (() => void) | undefined;
   readonly #unsubscribePrerender: (() => void) | undefined;
   readonly #unsubscribePreviewQuality: (() => void) | undefined;
   readonly #listeners = new Set<SegmentCoordinatorListener>();
@@ -209,6 +210,11 @@ export class ProjectSegmentCoordinator {
     this.#prerenderEnabled = prerender?.enabled() ?? true;
     this.#targetTier = resolvePrerenderTier(prerender?.previewQuality?.() ?? "auto");
     this.#unsubscribeStore = store?.subscribe(event => this.#onStoreEvent(event));
+    this.#unsubscribeTopology = store?.subscribeTopology?.(() => {
+      for (const state of this.#states.values()) {
+        this.#publish(state.documentPath, state.composition, state);
+      }
+    });
     if (prerender?.subscribe !== undefined) {
       const weak = new WeakRef(this);
       let unsubscribe: (() => void) | undefined;
@@ -586,6 +592,24 @@ export class ProjectSegmentCoordinator {
       const status: NleStudioRenderSegmentStatus = tracked !== undefined
         ? tracked
         : this.#needsBackgroundCache(seg) ? "dirty" : "light";
+      const requiresSpanStart = seg.hasSequential
+        && index > 0
+        && state.plan.segments[index - 1]?.spanKey === seg.spanKey;
+      const captureTicket = this.#store?.issueCaptureTicket?.({
+        scope: this.#scope,
+        signature: seg.signature,
+        startFrame: seg.startFrame,
+        endFrameExclusive: seg.endFrameExclusive,
+        frameCount: seg.frameCount,
+        width: state.plan.canvas.width,
+        height: state.plan.canvas.height,
+        frameRate: { numerator: state.plan.frameRate.numerator, denominator: state.plan.frameRate.denominator },
+        quality: state.plan.quality,
+        bitrate: state.plan.bitrate,
+        colorSpace: state.plan.colorSpace,
+        ...(requiresSpanStart ? { requiresSpanStart: true } : {}),
+        ...(seg.hasSequential ? { spanKey: seg.spanKey } : {}),
+      });
       return {
         index: seg.index,
         startFrame: seg.startFrame,
@@ -593,6 +617,7 @@ export class ProjectSegmentCoordinator {
         signature: seg.signature,
         kind: seg.kind,
         status,
+        ...(captureTicket === undefined ? {} : { captureTicket }),
       };
     });
     return {
@@ -879,6 +904,7 @@ export class ProjectSegmentCoordinator {
 
   close(): void {
     this.#unsubscribeStore?.();
+    this.#unsubscribeTopology?.();
     this.#unsubscribePrerender?.();
     this.#unsubscribePreviewQuality?.();
     if (this.#notifyTimer !== undefined) {

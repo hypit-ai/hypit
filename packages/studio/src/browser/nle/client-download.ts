@@ -83,7 +83,7 @@ function spawnLocalPictureWorker(
 
   worker.addEventListener("message", (event: MessageEvent<PictureWorkerRpcMessage>) => {
     const data = event.data;
-    if (!data || typeof data !== "object" || data.kind === "device-state") return;
+    if (!data || typeof data !== "object" || data.kind === "device-state" || data.kind === "segment-capture-done") return;
     const entry = pending.get(data.id);
     if (entry === undefined) return;
     pending.delete(data.id);

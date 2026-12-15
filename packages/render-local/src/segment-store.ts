@@ -13,6 +13,9 @@ import {
 import type {
   PictureRenderForegroundPressure,
   PictureRenderSegmentArtifact,
+  PictureRenderSegmentCaptureIssueRequest,
+  PictureRenderSegmentCaptureReceipt,
+  PictureRenderSegmentCaptureTicket,
   PictureRenderSegmentEvent,
   PictureRenderSegmentJob,
   PictureRenderSegmentPriority,
@@ -62,6 +65,16 @@ type SegmentMetadataRecord = {
   readonly colorimetry?: PictureOutputColorimetry;
   readonly hardwareEncoder?: boolean;
 };
+
+type AuthoritativeCaptureTicket = {
+  readonly ticket: PictureRenderSegmentCaptureTicket;
+  readonly scope: string;
+  readonly quality: PictureRenderSegmentArtifact["quality"];
+  readonly colorSpace: "srgb" | "linear-srgb";
+  readonly clientId: string;
+};
+
+const MAX_CAPTURE_TICKETS = 1024;
 
 type SubtreeMetadataRecord = {
   readonly subtreeSignature: string;
@@ -154,6 +167,10 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   /** Single-authority in-memory index of remote browser `client-opfs(clientId)` segments & subtrees. */
   readonly #opfsSegments = new Map<string, PictureRenderSegmentArtifact>();
   readonly #opfsSubtrees = new Map<string, Map<string, CachedSubtreeReplacement>>();
+  /** Backend-authoritative tickets issued to foreground playback capture sessions. */
+  readonly #captureTickets = new Map<string, AuthoritativeCaptureTicket>();
+  readonly #captureTicketByKey = new Map<string, string>();
+  readonly #topologyListeners = new Set<() => void>();
   readonly #materializing = new Map<string, Promise<PictureRenderSegmentArtifact | undefined>>();
   #closed = false;
   readonly #listeners = new Set<(event: PictureRenderSegmentEvent) => void>();
@@ -205,6 +222,9 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     });
     this.#unsubscribeTopology = this.#warmWorker.backend.onTopologyChanged?.(() => {
       this.#pruneDisconnectedOpfsEntries();
+      for (const listener of this.#topologyListeners) {
+        try { listener(); } catch { /* ignore */ }
+      }
     });
   }
 
@@ -243,6 +263,186 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
         }
       }
       if (byClient.size === 0) this.#opfsSubtrees.delete(key);
+    }
+    for (const [ticketId, entry] of [...this.#captureTickets.entries()]) {
+      if (!this.#isClientOpfsAlive(entry.clientId)) {
+        this.#captureTickets.delete(ticketId);
+        const key = this.#entryKey(entry.scope, entry.ticket.signature);
+        if (this.#captureTicketByKey.get(key) === ticketId) {
+          this.#captureTicketByKey.delete(key);
+        }
+      }
+    }
+  }
+
+  subscribeTopology(listener: () => void): () => void {
+    this.#topologyListeners.add(listener);
+    return () => { this.#topologyListeners.delete(listener); };
+  }
+
+  /**
+   * Single internal commit path for all browser OPFS segments (both headless background
+   * `render-worker` completions and foreground `programme-worker` live capture receipts).
+   */
+  #commitOpfsSegment(input: {
+    readonly scope: string;
+    readonly signature: string;
+    readonly opfsKey: string;
+    readonly clientId: string;
+    readonly width: number;
+    readonly height: number;
+    readonly frameCount: number;
+    readonly frameRate: { readonly numerator: number; readonly denominator: number };
+    readonly quality: PictureRenderSegmentArtifact["quality"];
+    readonly bitrate: number;
+    readonly colorSpace: "srgb" | "linear-srgb";
+    readonly bytesWritten: number;
+    readonly codec?: string;
+    readonly colorimetry?: PictureOutputColorimetry;
+    readonly hardwareEncoder: boolean;
+  }): PictureRenderSegmentArtifact {
+    const key = this.#entryKey(input.scope, input.signature);
+    const opfsUrl = `hypit-opfs://${input.opfsKey}`;
+    const artifact: PictureRenderSegmentArtifact = {
+      signature: input.signature,
+      resource: { address: opfsUrl, mediaType: "video/mp4", size: input.bytesWritten },
+      width: input.width,
+      height: input.height,
+      frameCount: input.frameCount,
+      frameRate: input.frameRate,
+      quality: input.quality,
+      bitrate: input.bitrate,
+      colorSpace: input.colorSpace,
+      encoder: "webcodecs",
+      ...(input.codec === undefined ? {} : { codec: input.codec }),
+      ...(input.colorimetry === undefined ? {} : { colorimetry: input.colorimetry }),
+      hardwareEncoder: input.hardwareEncoder,
+      location: { kind: "client-opfs", clientId: input.clientId, opfsKey: input.opfsKey },
+    };
+    this.#opfsSegments.set(key, artifact);
+    return artifact;
+  }
+
+  issueCaptureTicket(request: PictureRenderSegmentCaptureIssueRequest): PictureRenderSegmentCaptureTicket | undefined {
+    if (this.#closed || request.frameCount <= 0) return undefined;
+    const activeClient = this.#warmWorker.backend.clientProfile();
+    if (activeClient === undefined || activeClient.opfsAvailable !== true) return undefined;
+    const key = this.#entryKey(request.scope, request.signature);
+    if (this.#opfsSegments.has(key)) return undefined;
+
+    const existingId = this.#captureTicketByKey.get(key);
+    if (existingId !== undefined) {
+      const existing = this.#captureTickets.get(existingId);
+      if (
+        existing !== undefined
+        && existing.clientId === activeClient.clientId
+        && existing.ticket.width === request.width
+        && existing.ticket.height === request.height
+        && existing.ticket.bitrate === request.bitrate
+        && existing.ticket.startFrame === request.startFrame
+        && existing.ticket.endFrameExclusive === request.endFrameExclusive
+        && existing.ticket.requiresSpanStart === request.requiresSpanStart
+      ) {
+        return existing.ticket;
+      }
+      this.#captureTickets.delete(existingId);
+      this.#captureTicketByKey.delete(key);
+    }
+
+    const fps = Math.max(1, request.frameRate.numerator / request.frameRate.denominator);
+    const gopFrames = Math.max(1, Math.min(request.frameCount, Math.round(fps * 2)));
+    const ticketId = randomUUID();
+    const ticket: PictureRenderSegmentCaptureTicket = {
+      ticketId,
+      signature: request.signature,
+      startFrame: request.startFrame,
+      endFrameExclusive: request.endFrameExclusive,
+      frameCount: request.frameCount,
+      width: request.width,
+      height: request.height,
+      fps,
+      frameRate: { numerator: request.frameRate.numerator, denominator: request.frameRate.denominator },
+      bitrate: request.bitrate,
+      gopFrames,
+      codec: "h264",
+      opfsKey: this.#segmentOpfsKey(request.scope, request.signature),
+      ...(request.requiresSpanStart === true ? { requiresSpanStart: true } : {}),
+      ...(request.spanKey === undefined ? {} : { spanKey: request.spanKey }),
+    };
+
+    while (this.#captureTickets.size >= MAX_CAPTURE_TICKETS) {
+      const oldestId = this.#captureTickets.keys().next().value;
+      if (oldestId === undefined) break;
+      const oldest = this.#captureTickets.get(oldestId);
+      this.#captureTickets.delete(oldestId);
+      if (oldest !== undefined) {
+        const oldKey = this.#entryKey(oldest.scope, oldest.ticket.signature);
+        if (this.#captureTicketByKey.get(oldKey) === oldestId) this.#captureTicketByKey.delete(oldKey);
+      }
+    }
+
+    this.#captureTickets.set(ticketId, {
+      ticket,
+      scope: request.scope,
+      quality: request.quality,
+      colorSpace: request.colorSpace,
+      clientId: activeClient.clientId,
+    });
+    this.#captureTicketByKey.set(key, ticketId);
+    return ticket;
+  }
+
+  commitClientCaptureTicket(clientId: string, receipt: PictureRenderSegmentCaptureReceipt): boolean {
+    if (this.#closed) return false;
+    const entry = this.#captureTickets.get(receipt.ticketId);
+    if (entry === undefined) return false;
+    if (entry.clientId !== clientId || !this.#isClientOpfsAlive(clientId)) return false;
+    if (!Number.isFinite(receipt.bytesWritten) || receipt.bytesWritten <= 0) return false;
+    if (typeof receipt.codec !== "string" || receipt.codec.length === 0) return false;
+
+    this.#captureTickets.delete(receipt.ticketId);
+    const key = this.#entryKey(entry.scope, entry.ticket.signature);
+    if (this.#captureTicketByKey.get(key) === receipt.ticketId) {
+      this.#captureTicketByKey.delete(key);
+    }
+
+    if (this.#opfsSegments.has(key)) return true;
+
+    const artifact = this.#commitOpfsSegment({
+      scope: entry.scope,
+      signature: entry.ticket.signature,
+      opfsKey: entry.ticket.opfsKey,
+      clientId,
+      width: entry.ticket.width,
+      height: entry.ticket.height,
+      frameCount: entry.ticket.frameCount,
+      frameRate: entry.ticket.frameRate,
+      quality: entry.quality,
+      bitrate: entry.ticket.bitrate,
+      colorSpace: entry.colorSpace,
+      bytesWritten: Math.floor(receipt.bytesWritten),
+      codec: receipt.codec,
+      ...(receipt.colorimetry === undefined ? {} : { colorimetry: receipt.colorimetry }),
+      hardwareEncoder: Boolean(receipt.hardwareEncoder),
+    });
+
+    this.cancel(entry.scope, entry.ticket.signature);
+    this.#emit({
+      scope: entry.scope,
+      signature: entry.ticket.signature,
+      status: "clean",
+      artifact,
+    });
+    return true;
+  }
+
+  invalidateCaptureTickets(scope: string): void {
+    for (const [ticketId, entry] of [...this.#captureTickets.entries()]) {
+      if (entry.scope === scope) {
+        this.#captureTickets.delete(ticketId);
+        const key = this.#entryKey(entry.scope, entry.ticket.signature);
+        if (this.#captureTicketByKey.get(key) === ticketId) this.#captureTicketByKey.delete(key);
+      }
     }
   }
 
@@ -969,6 +1169,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
 
   async clearScope(scope: string): Promise<void> {
     this.cancelScope(scope);
+    this.invalidateCaptureTickets(scope);
     const prefix = `${scope}\u0000`;
     for (const key of [...this.#opfsSegments.keys()]) {
       if (key.startsWith(prefix)) this.#opfsSegments.delete(key);
@@ -989,6 +1190,9 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     this.#unsubscribeTopology?.();
     this.#opfsSegments.clear();
     this.#opfsSubtrees.clear();
+    this.#captureTickets.clear();
+    this.#captureTicketByKey.clear();
+    this.#topologyListeners.clear();
     if (this.#ownsDiskCacheQuota) this.#diskCacheQuota.close();
     if (this.#ownsGpuGate) this.#gpuGate.close();
     for (const entry of [...this.#queued.values()]) {
@@ -1269,10 +1473,11 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
         if ((options?.slotIndex ?? 0) > 0 && this.#warmWorker.gpuInfo?.hardwareAccelerated === true && !summary.hardwareEncoder) {
           throw new Error("Auxiliary WebCodecs encoder fell back to software.");
         }
-        const opfsUrl = `hypit-opfs://${opfsKey}`;
-        const artifact: PictureRenderSegmentArtifact = {
+        const artifact = this.#commitOpfsSegment({
+          scope: job.scope,
           signature: slice.signature,
-          resource: { address: opfsUrl, mediaType: "video/mp4", size: summary.bytesWritten },
+          opfsKey,
+          clientId: activeClient.clientId,
           width: program.canvas.width,
           height: program.canvas.height,
           frameCount: slice.frameCount,
@@ -1280,13 +1485,11 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           quality: job.quality,
           bitrate: targetBitrate,
           colorSpace,
-          encoder: "webcodecs",
+          bytesWritten: summary.bytesWritten,
           ...(summary.codec === undefined ? {} : { codec: summary.codec }),
           ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
           hardwareEncoder: summary.hardwareEncoder,
-          location: { kind: "client-opfs", clientId: activeClient.clientId, opfsKey },
-        };
-        this.#opfsSegments.set(this.#entryKey(job.scope, slice.signature), artifact);
+        });
         artifacts.push(artifact);
         completedFramesPrefix += slice.frameCount;
         continue;

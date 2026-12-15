@@ -186,6 +186,8 @@ export type PictureProgramVideoSourceOverride = {
   readonly presentationStart?: ExactTemporalValue;
   readonly interpretation?: PictureVideoSource["interpretation"];
   readonly packedAlpha?: VideoPackedAlpha;
+  /** True when the interactive preview rendition uses a lossy proxy instead of canonical delivery media. */
+  readonly proxy?: boolean;
 };
 
 export type PictureProgramState = {
