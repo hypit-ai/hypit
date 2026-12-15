@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { AudioAutomationTrack, AudioProgram } from "@hypit/picture-program/audio";
+import type { AudioAutomationTrack, AudioMixdownStore, AudioProgram } from "@hypit/picture-program/audio";
 import {
   DEFAULT_PICTURE_OUTPUT_BACKGROUND,
   PictureProgramMaterializer,
@@ -13,8 +13,11 @@ import {
 } from "@hypit/picture-program";
 import type { PictureFrameExecutor, PictureRenderSegmentStore } from "@hypit/picture-program/video";
 import type { MediaProxyProfile, MediaResource } from "@hypit/media";
-import { assertLocalAudioProgramExecutable, openLocalAudioProgramBuffer, type LocalAudioProgramBuffer,
-  type LocalMediaToolchainOptions } from "@hypit/render-local/media";
+import {
+  assertLocalAudioProgramExecutable,
+  renderAudioProgramBufferLocally,
+  type LocalMediaToolchainOptions,
+} from "@hypit/render-local/media";
 import {
   findNlePictureStack,
   flattenNlePictureTracks,
@@ -80,9 +83,15 @@ function sharedCompilationCache(host: ProjectHost): NleCompilationCache {
 
 export type NleStudioProgrammeSegmentOptions = {
   readonly store?: PictureRenderSegmentStore;
+  readonly audioStore?: AudioMixdownStore;
   readonly scope?: string;
   readonly prerender?: SegmentPrerenderPreference;
 };
+
+export type ProgrammeAudioBufferResult =
+  | { readonly kind: "wav"; readonly bytes: Uint8Array }
+  | { readonly kind: "silent" }
+  | { readonly kind: "deferred" };
 
 export type ProgrammeWebAudioCue = {
   readonly url: string;
@@ -255,7 +264,6 @@ type SharedAudio = {
   readonly files: ProjectFileReads;
   readonly controller: AbortController;
   readonly audio: ReturnType<typeof prepareNleCompositionAudio>;
-  buffer?: LocalAudioProgramBuffer;
 };
 
 const programmeRecentLimit = 8;
@@ -732,6 +740,7 @@ export class NleStudioProgramme {
       segmentOptions?.store,
       segmentOptions?.scope,
       segmentOptions?.prerender,
+      segmentOptions?.audioStore,
     );
     this.#unsubscribeProxies = host.assets.proxies?.subscribe(change => {
       this.#scheduleProxyRefresh(change.reference, change.profile);
@@ -911,10 +920,7 @@ export class NleStudioProgramme {
   #retireAudio(value: SharedAudio | undefined): void {
     if (value === undefined) return;
     value.controller.abort();
-    const closed = (async () => {
-      await Promise.allSettled([value.audio]);
-      await value.buffer?.close();
-    })();
+    const closed = Promise.allSettled([value.audio]);
     this.#retiring.add(closed);
     void closed.finally(() => this.#retiring.delete(closed)).catch(() => undefined);
   }
@@ -1468,17 +1474,24 @@ export class NleStudioProgramme {
     signal.throwIfAborted();
     const audio = await shared.audio;
     signal.throwIfAborted();
-    if (audio === undefined) return { kind: "silent" };
-    const plan = buildWebAudioPlan(audio, (resource) => this.#leaseAudioResource(resource));
-    // Eagerly kick off the single progressive master audio render as soon as the composition
-    // reports server-wav so clicking Play on any timeline position hits RAM immediately.
-    if (plan.kind === "server-wav" && this.mediaTools !== undefined) {
-      shared.buffer ??= openLocalAudioProgramBuffer(audio, this.mediaTools);
+    if (audio === undefined) {
+      this.segments.syncAudioProgram(value.projection.composition, undefined);
+      return { kind: "silent" };
     }
+    const plan = buildWebAudioPlan(audio, (resource) => this.#leaseAudioResource(resource));
+    this.segments.syncAudioProgram(
+      value.projection.composition,
+      plan.kind === "server-wav" ? audio : undefined,
+    );
     return plan;
   }
 
-  async audioBuffer(generation: string, frame: number, requestSignal: AbortSignal): Promise<Uint8Array | undefined> {
+  async audioBuffer(
+    generation: string,
+    frame: number,
+    requestSignal: AbortSignal,
+    options?: { readonly prewarm?: boolean },
+  ): Promise<ProgrammeAudioBufferResult> {
     const value = this.#find(generation);
     const composition = value.snapshot.compositions.find(entry => entry.id === value.projection.composition)!;
     const duration = nleCompositionDuration(value.snapshot, composition);
@@ -1488,13 +1501,30 @@ export class NleStudioProgramme {
     if (!Number.isSafeInteger(frame) || frame < 0 || frame >= exactTemporalFrameCount(duration, value.rate)) throw new Error("Studio Programme audio frame is outside the Programme.");
     const audio = await shared.audio;
     signal.throwIfAborted();
-    if (audio === undefined) return undefined;
-    if (this.mediaTools === undefined) throw new Error("Studio Programme audio playback is unavailable.");
+    if (audio === undefined) return { kind: "silent" };
     const { rate } = value;
     const start = studioFrameTime(frame, rate);
     const desired = studioFrameTime(frame + programmeAudioFrames(rate.numerator / rate.denominator), rate);
     const end = compareExactTemporalValues(desired, duration) > 0 ? duration : desired;
-    const buffer = shared.buffer ??= openLocalAudioProgramBuffer(audio, this.mediaTools);
-    return await buffer.read({ start, end }, signal);
+    const cacheOnly = options?.prewarm === true && !this.segments.prerenderEnabled;
+    if (this.segments.audioStore !== undefined) {
+      const bytes = await this.segments.audioStore.readWav16Slice(
+        this.segments.scope,
+        audio,
+        { start, end },
+        { signal, cacheOnly },
+      );
+      if (bytes === undefined) return { kind: "deferred" };
+      return { kind: "wav", bytes };
+    }
+    if (this.mediaTools === undefined) throw new Error("Studio Programme audio playback is unavailable.");
+    if (cacheOnly) return { kind: "deferred" };
+    const bytes = await renderAudioProgramBufferLocally({
+      program: audio,
+      range: { start, end },
+      tools: this.mediaTools,
+      signal,
+    });
+    return { kind: "wav", bytes };
   }
 }

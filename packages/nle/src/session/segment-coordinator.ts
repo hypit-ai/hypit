@@ -1,4 +1,5 @@
 import type { MediaResource } from "@hypit/media";
+import type { AudioMixdownStore, AudioProgram } from "@hypit/picture-program/audio";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND, selectCacheableSubtreeCandidates, type PictureProgram } from "@hypit/picture-program";
 import type { PictureRenderForegroundPressure, PictureRenderSegmentArtifact, PictureRenderSegmentEvent, PictureRenderSegmentPriority, PictureRenderSegmentStore } from "@hypit/picture-program/video";
 import { ProjectFileReads, type ProjectHost } from "@hypit/project";
@@ -171,6 +172,7 @@ export class ProjectSegmentCoordinator {
   readonly #host: ProjectHost;
   readonly #compilationCache: NleCompilationCache;
   readonly #store: PictureRenderSegmentStore | undefined;
+  readonly #audioStore: AudioMixdownStore | undefined;
   readonly #scope: string;
   readonly #unsubscribeStore: (() => void) | undefined;
   readonly #unsubscribeTopology: (() => void) | undefined;
@@ -192,6 +194,7 @@ export class ProjectSegmentCoordinator {
   #targetTier: NleStudioPreviewTier = "full";
   #playheadFrame = 0;
   #activeKey: string | undefined;
+  #activeAudio: { readonly composition: string; readonly program: AudioProgram } | undefined;
   #revision = 0;
   #notifyTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #pendingNotifyKeys = new Set<string>();
@@ -202,10 +205,12 @@ export class ProjectSegmentCoordinator {
     store: PictureRenderSegmentStore | undefined,
     scope?: string,
     prerender?: SegmentPrerenderPreference,
+    audioStore?: AudioMixdownStore,
   ) {
     this.#host = host;
     this.#compilationCache = compilationCache;
     this.#store = store;
+    this.#audioStore = audioStore;
     this.#scope = scope ?? projectRenderCacheScope(host);
     this.#prerenderEnabled = prerender?.enabled() ?? true;
     this.#targetTier = resolvePrerenderTier(prerender?.previewQuality?.() ?? "auto");
@@ -251,8 +256,27 @@ export class ProjectSegmentCoordinator {
     return this.#store;
   }
 
+  get audioStore(): AudioMixdownStore | undefined {
+    return this.#audioStore;
+  }
+
   get prerenderEnabled(): boolean {
     return this.#prerenderEnabled;
+  }
+
+  /**
+   * Synchronize the active composition's server-rendered audio program with the unified
+   * idle-prerender coordinator. Starts background prewarm only when `idlePrerender` is enabled;
+   * cancels idle-only background audio streams when disabled or when switching to silent/WebAudio.
+   */
+  syncAudioProgram(composition: string, program: AudioProgram | undefined): void {
+    this.#activeAudio = program === undefined ? undefined : { composition, program };
+    if (this.#audioStore === undefined) return;
+    if (program === undefined || !this.#prerenderEnabled) {
+      void this.#audioStore.cancelIdle(this.#scope).catch(() => undefined);
+      return;
+    }
+    this.#audioStore.prewarm(this.#scope, program);
   }
 
   targetTier(): NleStudioPreviewTier {
@@ -284,6 +308,7 @@ export class ProjectSegmentCoordinator {
     this.#prerenderEnabled = enabled;
     if (!enabled) {
       this.#store?.cancelScope(this.#scope);
+      void this.#audioStore?.cancelIdle(this.#scope).catch(() => undefined);
       this.#scheduledSubtrees.clear();
       for (const [signature, status] of [...this.#statusBySignature]) {
         if (status === "queued" || status === "rendering") {
@@ -299,6 +324,9 @@ export class ProjectSegmentCoordinator {
     if (active !== undefined) {
       this.#enqueueEligible(active);
       this.#publish(active.documentPath, active.composition, active);
+    }
+    if (this.#activeAudio !== undefined) {
+      this.#audioStore?.prewarm(this.#scope, this.#activeAudio.program);
     }
   }
 
@@ -711,10 +739,16 @@ export class ProjectSegmentCoordinator {
     this.#statusBySignature.clear();
     this.#runtimeHeavy.clear();
     this.#scheduledSubtrees.clear();
-    await this.#store?.clearScope(this.#scope);
+    await Promise.all([
+      this.#store?.clearScope(this.#scope),
+      this.#audioStore?.clearScope(this.#scope),
+    ]);
     const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
     if (active !== undefined) {
       this.#enqueueEligible(active);
+    }
+    if (this.#prerenderEnabled && this.#activeAudio !== undefined) {
+      this.#audioStore?.prewarm(this.#scope, this.#activeAudio.program);
     }
     for (const state of this.#states.values()) {
       this.#publish(state.documentPath, state.composition, state);
@@ -936,11 +970,16 @@ export function sharedProjectSegmentCoordinator(
   store: PictureRenderSegmentStore | undefined,
   scope?: string,
   prerender?: SegmentPrerenderPreference,
+  audioStore?: AudioMixdownStore,
 ): ProjectSegmentCoordinator {
   let coordinator = coordinatorByProject.get(host);
-  if (coordinator === undefined || (coordinator.store === undefined && store !== undefined)) {
+  if (
+    coordinator === undefined
+    || (coordinator.store === undefined && store !== undefined)
+    || (coordinator.audioStore === undefined && audioStore !== undefined)
+  ) {
     coordinator?.close();
-    coordinator = new ProjectSegmentCoordinator(host, compilationCache, store, scope, prerender);
+    coordinator = new ProjectSegmentCoordinator(host, compilationCache, store, scope, prerender, audioStore);
     coordinatorByProject.set(host, coordinator);
   }
   return coordinator;

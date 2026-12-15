@@ -244,6 +244,7 @@ export type OpenNleStudioProductSessionOptions = {
   /** True only when the session exclusively owns the delivery service lifetime (default false for shared project delivery). */
   readonly ownsDelivery?: boolean;
   readonly segmentStore?: PictureRenderSegmentStore;
+  readonly audioMixdownStore?: import("@hypit/picture-program/audio").AudioMixdownStore;
   readonly prerender?: import("./segment-coordinator.js").SegmentPrerenderPreference;
   readonly picturePreviewCacheDir?: string;
   readonly onPicturePreviewWrite?: () => void;
@@ -395,6 +396,7 @@ export class NleStudioProductSession {
     delivery: NleDeliveryService | undefined;
     ownsDelivery: boolean;
     segmentStore: PictureRenderSegmentStore | undefined;
+    audioMixdownStore: import("@hypit/picture-program/audio").AudioMixdownStore | undefined;
     prerender: import("./segment-coordinator.js").SegmentPrerenderPreference | undefined;
     picturePreviewCacheDir: string | undefined;
     onPicturePreviewWrite: (() => void) | undefined;
@@ -417,6 +419,7 @@ export class NleStudioProductSession {
         this.#emit({ scope: "product", kind: "preview.proxy-ready", status: this.#status(), invalidated: ["preview"] });
       }, {
         ...(value.segmentStore === undefined ? {} : { store: value.segmentStore }),
+        ...(value.audioMixdownStore === undefined ? {} : { audioStore: value.audioMixdownStore }),
         ...(value.prerender === undefined ? {} : { prerender: value.prerender }),
       });
     this.#unsubscribeSegments = this.programme?.segments.subscribe((composition, segments) => {
@@ -530,6 +533,7 @@ export class NleStudioProductSession {
         delivery: options.delivery,
         ownsDelivery: options.ownsDelivery === true,
         segmentStore: options.segmentStore,
+        audioMixdownStore: options.audioMixdownStore,
         prerender: options.prerender,
         picturePreviewCacheDir: options.picturePreviewCacheDir,
         onPicturePreviewWrite: options.onPicturePreviewWrite,
@@ -5285,6 +5289,7 @@ export class NleStudioProductSession {
 
   async clearPreviewCache(): Promise<void> {
     this.#assertOpen();
+    this.programme?.invalidateAudio();
     const coordinator = this.programme?.segments;
     if (coordinator === undefined) return;
     await coordinator.clearCache(this.#foregroundLeaseId);
@@ -5358,6 +5363,7 @@ export type NleStudioProductProviderOptions = {
   readonly frameExecutor?: PictureFrameExecutor;
   readonly deliveryExecutor?: PictureVideoExecutor;
   readonly segmentStore?: PictureRenderSegmentStore;
+  readonly audioMixdownStore?: import("@hypit/picture-program/audio").AudioMixdownStore;
   readonly prerender?: import("./segment-coordinator.js").SegmentPrerenderPreference;
   readonly picturePreviewCacheDir?: (project: ProjectHost) => string | undefined;
   readonly onPicturePreviewWrite?: () => void;
@@ -5396,6 +5402,7 @@ export function createNleStudioProductProvider(
         ...(options.removeAssets === true ? { removeAssets: true } : {}),
         ...(delivery === undefined ? {} : { delivery, ownsDelivery: false }),
         ...(options.segmentStore === undefined ? {} : { segmentStore: options.segmentStore }),
+        ...(options.audioMixdownStore === undefined ? {} : { audioMixdownStore: options.audioMixdownStore }),
         ...(options.prerender === undefined ? {} : { prerender: options.prerender }),
         ...(picturePreviewCacheDir === undefined ? {} : { picturePreviewCacheDir }),
         ...(options.onPicturePreviewWrite === undefined ? {} : { onPicturePreviewWrite: options.onPicturePreviewWrite }),

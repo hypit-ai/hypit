@@ -3,12 +3,14 @@ import { join } from "node:path";
 
 export type DiskCacheKind =
   | "render-segments"
+  | "render-audio"
   | "picture-previews"
   | "media-proxies"
   | "render-remux"
   | "source-previews";
 
 export const DEFAULT_RENDER_SEGMENTS_MAX_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB
+export const DEFAULT_RENDER_AUDIO_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 export const DEFAULT_PICTURE_PREVIEWS_MAX_BYTES = 512 * 1024 * 1024; // 512 MiB
 export const DEFAULT_MEDIA_PROXIES_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 export const DEFAULT_RENDER_REMUX_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
@@ -34,6 +36,7 @@ type CacheRootSpec = {
 
 export type LocalDiskCacheQuotaOptions = {
   readonly renderSegments?: { readonly directory: string; readonly maxBytes?: number };
+  readonly renderAudio?: { readonly directory: string; readonly maxBytes?: number };
   readonly picturePreviews?: { readonly directory: string; readonly maxBytes?: number };
   readonly mediaProxies?: { readonly directory: string; readonly maxBytes?: number };
   readonly renderRemux?: { readonly directory: string; readonly maxBytes?: number };
@@ -197,6 +200,14 @@ export class LocalDiskCacheQuotaManager {
         targetRatio: 0.85,
       });
     }
+    if (options.renderAudio !== undefined) {
+      this.#specs.set("render-audio", {
+        kind: "render-audio",
+        directory: options.renderAudio.directory,
+        maxBytes: clampBudget(options.renderAudio.maxBytes ?? DEFAULT_RENDER_AUDIO_MAX_BYTES),
+        targetRatio: 0.85,
+      });
+    }
     if (options.picturePreviews !== undefined) {
       this.#specs.set("picture-previews", {
         kind: "picture-previews",
@@ -265,7 +276,7 @@ export class LocalDiskCacheQuotaManager {
 
     const run = (async () => {
       try {
-        const entries = kind === "render-segments"
+        const entries = kind === "render-segments" || kind === "render-audio"
           ? await scanSegmentEntries(spec.directory)
           : kind === "media-proxies"
             ? await scanMediaProxyBundles(spec.directory)

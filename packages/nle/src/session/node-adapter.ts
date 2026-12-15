@@ -680,14 +680,23 @@ async function sendProgramme(
   if (request.method === "GET" && audio !== null) {
     const frame = Number(audio[1]);
     if (!Number.isSafeInteger(frame)) throw new Error("Invalid Programme audio frame.");
+    const prewarm = url.searchParams.get("prewarm") === "1";
     const controller = new AbortController();
     const abort = () => controller.abort();
     response.once("close", abort);
     try {
-      const bytes = await programme.audioBuffer(generation, frame, controller.signal);
-      if (bytes === undefined) response.writeHead(204, { "cache-control": "no-store" }).end();
-      else response.writeHead(200, { "content-type": "audio/wav", "content-length": bytes.byteLength,
-        "cache-control": "no-store" }).end(bytes);
+      const result = await programme.audioBuffer(generation, frame, controller.signal, { prewarm });
+      if (result.kind === "deferred") {
+        response.writeHead(202, { "cache-control": "no-store" }).end();
+      } else if (result.kind === "silent") {
+        response.writeHead(204, { "cache-control": "no-store" }).end();
+      } else {
+        response.writeHead(200, {
+          "content-type": "audio/wav",
+          "content-length": result.bytes.byteLength,
+          "cache-control": "no-store",
+        }).end(result.bytes);
+      }
     } catch (error) {
       if (!controller.signal.aborted) throw error;
     } finally {

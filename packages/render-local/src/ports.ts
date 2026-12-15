@@ -11,6 +11,7 @@ import {
   type PictureProgramState,
   type PictureRasterRequest,
 } from "@hypit/picture-program";
+import type { AudioMixdownStore } from "@hypit/picture-program/audio";
 import {
   videoDeliveryFormatSpec,
   type PictureAudioDeliveryPlan,
@@ -279,7 +280,9 @@ export function createLocalMediaToolchain(options: LocalMediaToolchainPortOption
 export type AudioExecutor = {
   readonly validateAudio: typeof assertLocalAudioProgramExecutable;
   renderAudio(
-    input: Omit<Parameters<typeof renderAudioProgramLocally>[0], "ffmpegPath">,
+    input: Omit<Parameters<typeof renderAudioProgramLocally>[0], "ffmpegPath"> & {
+      readonly cacheScope?: string;
+    },
   ): ReturnType<typeof renderAudioProgramLocally>;
   executeAudio(
     plan: PictureAudioDeliveryPlan,
@@ -294,11 +297,25 @@ export type AudioExecutor = {
 export function createLocalAudioExecutor(input: {
   readonly media: MediaToolchain;
   readonly cpuGate: HostCpuGate;
+  readonly mixdownStore?: AudioMixdownStore;
 }): AudioExecutor {
-  const { media, cpuGate } = input;
+  const { media, cpuGate, mixdownStore } = input;
 
-  const renderAudio: AudioExecutor["renderAudio"] = (req) =>
-    renderAudioProgramLocally({ ...req, ffmpegPath: media.paths.ffmpegPath });
+  const renderAudio: AudioExecutor["renderAudio"] = (req) => {
+    const { cacheScope, ...renderReq } = req;
+    if (mixdownStore !== undefined && cacheScope !== undefined) {
+      return mixdownStore.materializeAudioFile({
+        scope: cacheScope,
+        program: renderReq.program,
+        destination: renderReq.destination,
+        ...(renderReq.format === undefined ? {} : { format: renderReq.format }),
+        ...(renderReq.bitrateKbps === undefined ? {} : { bitrateKbps: renderReq.bitrateKbps }),
+        ...(renderReq.range === undefined ? {} : { range: renderReq.range }),
+        ...(renderReq.signal === undefined ? {} : { signal: renderReq.signal }),
+      });
+    }
+    return renderAudioProgramLocally({ ...renderReq, ffmpegPath: media.paths.ffmpegPath });
+  };
 
   return {
     validateAudio: assertLocalAudioProgramExecutable,
@@ -329,6 +346,7 @@ export function createLocalAudioExecutor(input: {
           program: plan.audio,
           destination: tempOutput,
           format: plan.format,
+          ...(plan.cache?.scope === undefined ? {} : { cacheScope: plan.cache.scope }),
           ...(plan.bitrateKbps === undefined ? {} : { bitrateKbps: plan.bitrateKbps }),
           ...(plan.range === undefined ? {} : { range: plan.range }),
           ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -408,6 +426,7 @@ export function createLocalAudioExecutor(input: {
             program: stem.program,
             destination: tempPath,
             format: plan.format,
+            ...(plan.cache?.scope === undefined ? {} : { cacheScope: plan.cache.scope }),
             ...(plan.bitrateKbps === undefined ? {} : { bitrateKbps: plan.bitrateKbps }),
             ...(plan.range === undefined ? {} : { range: plan.range }),
             ...(options.signal === undefined ? {} : { signal: options.signal }),
@@ -793,6 +812,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           program: effectiveAudio,
           destination: audioPath,
           format: formatSpec.audioFormat ?? "wav-16",
+          ...(plan.cache?.scope === undefined ? {} : { cacheScope: plan.cache.scope }),
           ...(plan.range === undefined ? {} : { range: plan.range }),
           signal: combinedSignal,
         }).then(value => {
