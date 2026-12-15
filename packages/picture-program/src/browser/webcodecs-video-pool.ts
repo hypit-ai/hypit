@@ -90,6 +90,8 @@ type SourceHandle = {
   lastRequestedPtsUs: number;
   /** True while this source handle is stepping backward through presentation timestamps (reverse playback). */
   reverseAccess: boolean;
+  /** AIMD-bounded maximum number of preceding GOP frames retained in `ring` during reverse playback. */
+  reverseRingCap: number;
   /** EWMA of inter-output decode duration (ms) for adaptive stall detection. */
   ewmaDecodeMs: number;
   lastOutputAt: number;
@@ -182,11 +184,12 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return Math.max(minWindowFor(track) + 4, Math.min(16, track.reorderDepth + 12));
   }
 
-  function reverseRingCapFor(track: WebCodecsParsedTrack): number {
-    // Pixel-bounded reverse GOP retention window: keeps preceding frames within the hardware DPB budget
-    // so reverse playback decodes each GOP segment O(G/W) times instead of O(G^2).
+  function defaultReverseRingCapFor(track: WebCodecsParsedTrack): number {
+    // Start conservatively inside typical hardware DPB output pools (e.g. D3D11/DXVA ~10-14 surfaces);
+    // AIMD multiplicative decrease shrinks this automatically down to 0 if a driver stalls.
     const pixels = (track.config.codedWidth ?? 1920) * (track.config.codedHeight ?? 1080);
-    return pixels > 1920 * 1080 ? 16 : 24;
+    const maxReverse = pixels > 1920 * 1080 ? 4 : 6;
+    return Math.max(2, Math.min(maxReverse, Math.max(2, maxWindowFor(track) - minWindowFor(track) - 2)));
   }
 
   function readBoxType(view: DataView, offset: number): string {
@@ -1543,9 +1546,12 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
     handle.lastRequestedPtsUs = target.ptsUs;
 
-    const reverseCap = reverseRingCapFor(track);
+    if (handle.reverseRingCap < 0) {
+      handle.reverseRingCap = defaultReverseRingCapFor(track);
+    }
+    const reverseCap = handle.reverseRingCap;
     let keepCutoff = target.ptsUs - toleranceUs - effectiveRetainUs;
-    if (handle.reverseAccess) {
+    if (handle.reverseAccess && reverseCap > 0) {
       const pIdx = findPresentIndexForSample(track, targetDecodeIndex);
       const startP = Math.max(0, pIdx - reverseCap + 1);
       const windowStartPts = track.samples[track.presentOrder[startP]!]!.ptsUs;
@@ -1561,7 +1567,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     // Release surfaces on the already-consumed side of the playhead so hardware DPB pools stay lean.
     if (mode === "sequential") {
       handle.minKeepPtsUs = keepCutoff;
-      if (handle.reverseAccess) {
+      if (handle.reverseAccess && reverseCap > 0) {
         pruneRingAfter(handle, target.ptsUs + toleranceUs + effectiveRetainUs);
       } else {
         pruneRingBefore(handle, keepCutoff);
@@ -1759,7 +1765,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
               if (pts >= target.ptsUs - toleranceUs) futureRingCount++;
               if (pts >= keepCutoff) retainedRingCount++;
             }
-            const ringBudget = handle.reverseAccess
+            const ringBudget = handle.reverseAccess && reverseCap > 0
               ? Math.max(handle.windowSize, reverseCap)
               : effectiveRetainUs > 0 ? Math.max(handle.windowSize, 48) : handle.windowSize;
             // In scrub mode (or with echo retention), trim only frames strictly older than keepCutoff
@@ -1782,9 +1788,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
               }
             }
             const starvingForTarget = futureRingCount === 0;
-            const rawRoom = starvingForTarget
-              ? handle.windowSize - activeDec.decodeQueueSize
-              : handle.windowSize - (futureRingCount + activeDec.decodeQueueSize);
+            const rawRoom = handle.reverseAccess && reverseCap > 0
+              ? Math.min(maxWin, Math.max(handle.windowSize, reverseCap + minWin)) - (handle.ring.size + activeDec.decodeQueueSize)
+              : starvingForTarget
+                ? handle.windowSize - activeDec.decodeQueueSize
+                : handle.windowSize - (futureRingCount + activeDec.decodeQueueSize);
             // If the decoder is completely idle (decodeQueueSize === 0) and we still haven't seen the target,
             // feed at least 1 more sample (up to MAX_INTERNAL_PIPELINE_AHEAD -> flush) instead of deadlocking.
             const room = rawRoom <= 0 && activeDec.decodeQueueSize === 0 ? 1 : rawRoom;
@@ -1839,7 +1847,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         handle.windowSize += 1;
       }
       if (mode === "sequential") {
-        if (handle.reverseAccess) {
+        if (handle.reverseAccess && reverseCap > 0) {
           pruneRingAfter(handle, target.ptsUs + toleranceUs + effectiveRetainUs);
         } else {
           pruneRingBefore(handle, keepCutoff);
@@ -1909,6 +1917,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       maxEmittedPtsUs: -Infinity,
       lastRequestedPtsUs: -Infinity,
       reverseAccess: false,
+      reverseRingCap: -1,
       ewmaDecodeMs: 0,
       lastOutputAt: 0,
       ring: new Map(),
@@ -1959,8 +1968,17 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           }
         }
         // AIMD Multiplicative Decrease on stall before falling back to software decoding.
-        if (error instanceof Error && error.name === "WebCodecsDecoderStallError" && handle.windowSize > minWin) {
-          handle.windowSize = Math.max(minWin, Math.floor(handle.windowSize / 2));
+        if (
+          error instanceof Error
+          && error.name === "WebCodecsDecoderStallError"
+          && (handle.windowSize > minWin || (handle.reverseAccess && handle.reverseRingCap > 0))
+        ) {
+          if (handle.reverseAccess && handle.reverseRingCap > 0) {
+            handle.reverseRingCap = handle.reverseRingCap <= 2 ? 0 : Math.floor(handle.reverseRingCap / 2);
+          }
+          if (handle.windowSize > minWin) {
+            handle.windowSize = Math.max(minWin, Math.floor(handle.windowSize / 2));
+          }
           closeDecoderOnly(handle);
           try {
             return await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
