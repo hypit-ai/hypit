@@ -6,6 +6,7 @@ import {
   type PictureWorkerRpcMessage,
 } from "@hypit/picture-program";
 import type { PictureClientDownloadPlan, PictureClientDownloadSegment } from "@hypit/picture-program/video";
+import { terminatePictureWorkerGracefully } from "../render-worker-host.js";
 
 export type LocalSaveWritableLike = {
   write(data: Uint8Array | { readonly type: "write"; readonly position: number; readonly data: Uint8Array }): Promise<void>;
@@ -71,14 +72,13 @@ function spawnLocalPictureWorker(
   let disposed = false;
   const pending = new Map<number, { readonly resolve: (v: unknown) => void; readonly reject: (e: unknown) => void }>();
 
-  const dispose = () => {
+  const dispose = (immediate = false) => {
     if (disposed) return;
     disposed = true;
     const err = new DOMException("Local download worker disposed.", "AbortError");
     for (const p of pending.values()) p.reject(err);
     pending.clear();
-    try { worker.postMessage({ id: nextRpcId++, kind: "dispose" }); } catch { /* ignore */ }
-    worker.terminate();
+    terminatePictureWorkerGracefully(worker, nextRpcId++, immediate);
   };
 
   worker.addEventListener("message", (event: MessageEvent<PictureWorkerRpcMessage>) => {
@@ -101,7 +101,7 @@ function spawnLocalPictureWorker(
     const err = new Error(event.message || "Local download worker crashed.");
     for (const p of pending.values()) p.reject(err);
     pending.clear();
-    dispose();
+    dispose(true);
   });
 
   const call = <T>(kind: string, payload: Record<string, unknown>, callSignal?: AbortSignal): Promise<T> => {

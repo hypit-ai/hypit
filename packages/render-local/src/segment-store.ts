@@ -175,13 +175,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     this.#ownsGpuGate = options.gpuGate === undefined;
     this.#gpuGate = options.gpuGate ?? new RenderClientGpuGate("local");
     this.#unsubscribePreempt = this.#gpuGate.onPreempt((reason, detail) => {
-      const activeClientId = this.#activeClientId();
-      const matchesActive = detail?.clientId === undefined
-        || activeClientId === undefined
-        || detail.clientId === activeClientId;
-      if (matchesActive && this.#ownsWarmWorker && detail?.sustained === true && !this.#gpuGate.isExporting(activeClientId)) {
-        this.#warmWorker.releaseAuxiliarySlots();
-      }
       this.#preemptBackground(reason, detail?.clientId);
     });
     this.#unsubscribeIdle = this.#gpuGate.onIdle(() => {

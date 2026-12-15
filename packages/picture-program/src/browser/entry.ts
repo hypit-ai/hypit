@@ -1132,21 +1132,24 @@ function createPictureRuntime(input: {
     }
   }
 
-  function abortLiveCapture(markRealtimeBackoff = false): void {
+  function abortLiveCapture(markRealtimeBackoff = false): Promise<void> {
     if (activeLiveCapture !== null) {
       if (markRealtimeBackoff && activeLiveCapture.mode === "realtime") {
         rememberAbortedRealtimeTicket(activeLiveCapture.ticket.ticketId);
       }
-      activeLiveCapture.recorder.abort();
+      const closing = activeLiveCapture.recorder.abort();
       activeLiveCapture = null;
+      return closing;
     }
+    return Promise.resolve();
   }
 
-  function abortAllLiveCaptures(): void {
-    abortLiveCapture(false);
-    for (const rec of inFlightLiveFinishes) rec.abort();
+  function abortAllLiveCaptures(): Promise<void> {
+    const closings: Promise<void>[] = [abortLiveCapture(false)];
+    for (const rec of inFlightLiveFinishes) closings.push(rec.abort());
     inFlightLiveFinishes.clear();
     abortedRealtimeTicketIds.clear();
+    return Promise.allSettled(closings).then(() => undefined);
   }
 
   async function presentFrame(
@@ -1692,6 +1695,9 @@ function createPictureRuntime(input: {
       try { gpuDevice.getCurrentCompositor()?.discardPackedSlot?.(slot); } catch {}
     },
     clearPrefetch() { clearCapturePrefetch(); },
+    waitSubmittedWorkDone() {
+      return gpuDevice.getCurrentCompositor()?.waitSubmittedWorkDone?.() ?? Promise.resolve();
+    },
     getStaticSignature(frame) {
       try { return getCompositor().staticSignatureAt(frame); } catch { return null; }
     },
@@ -1796,10 +1802,26 @@ function createPictureRuntime(input: {
     }
   }
 
+  async function waitGpuQueueIdle(timeoutMs = 1_000): Promise<void> {
+    const pending = gpuDevice.getCurrentCompositor()?.waitSubmittedWorkDone?.();
+    if (pending === undefined) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        pending.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   function dispose(): void {
     releaseInteractiveFrame();
     clearCapturePrefetch();
-    abortAllLiveCaptures();
+    void abortAllLiveCaptures();
     disposeCanvasLeaves();
     for (const rec of imageNodes.values()) disposeImageRecord(rec);
     imageNodes.clear();
@@ -1810,6 +1832,12 @@ function createPictureRuntime(input: {
     loadedFonts.clear();
     videoPool.clear();
     gpuDevice.dispose();
+  }
+
+  async function disposeAsync(): Promise<void> {
+    await abortAllLiveCaptures();
+    await waitGpuQueueIdle();
+    dispose();
   }
 
   return {
@@ -1852,6 +1880,7 @@ function createPictureRuntime(input: {
     exportVisualRange,
     exportStills,
     dispose,
+    disposeAsync,
   };
 }
 
@@ -1866,6 +1895,7 @@ type PictureWorkerScope = {
 const workerScope = globalThis as unknown as PictureWorkerScope;
 let runtime: PictureRuntimeInstance | null = null;
 const activeControllers = new Map<number, AbortController>();
+const activeTasks = new Set<Promise<void>>();
 
 function postWorkerMessage(message: PictureWorkerRpcMessage, transfer?: Transferable[]): void {
   if (transfer && transfer.length > 0) workerScope.postMessage(message, transfer);
@@ -1903,11 +1933,11 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
   const controller = new AbortController();
   activeControllers.set(req.id, controller);
 
-  void (async () => {
+  const task = (async () => {
     try {
       if (req.kind === "init") {
         if (runtime !== null) {
-          runtime.dispose();
+          await runtime.disposeAsync();
           runtime = null;
         }
         runtime = createPictureRuntime({
@@ -1939,8 +1969,11 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
         for (const [id, ctrl] of activeControllers) {
           if (id !== req.id) ctrl.abort(new DOMException("Picture Worker disposed.", "AbortError"));
         }
+        if (activeTasks.size > 0) {
+          await Promise.allSettled([...activeTasks]);
+        }
         if (runtime !== null) {
-          runtime.dispose();
+          await runtime.disposeAsync();
           runtime = null;
         }
         postWorkerMessage({ kind: "result", id: req.id, value: true });
@@ -2038,4 +2071,10 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
       activeControllers.delete(req.id);
     }
   })();
+  if (req.kind !== "dispose") {
+    activeTasks.add(task);
+    void task.finally(() => {
+      activeTasks.delete(task);
+    });
+  }
 });

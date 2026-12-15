@@ -18,7 +18,11 @@ import type {
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
 import { nleStudioPreviewTierScale } from "@hypit/nle/session/shared";
-import { getActiveStudioRenderClientId, reportStudioSegmentCaptureDone } from "../render-worker-host.js";
+import {
+  getActiveStudioRenderClientId,
+  reportStudioSegmentCaptureDone,
+  terminatePictureWorkerGracefully,
+} from "../render-worker-host.js";
 
 type FrameRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-seek" | "programme-play" }>;
 type OverrideRequest = Extract<ParentToProgrammeMessage, { readonly kind: "programme-override" }>;
@@ -818,7 +822,7 @@ export function createProgrammeWorkerHost(input: {
       const abortErr = new DOMException("Programme Worker disposed.", "AbortError");
       for (const entry of pendingRpc.values()) entry.reject(abortErr);
       pendingRpc.clear();
-      worker.terminate();
+      terminatePictureWorkerGracefully(worker, nextRpcId++);
       canvas.remove();
     },
   };

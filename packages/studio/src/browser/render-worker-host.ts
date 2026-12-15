@@ -36,6 +36,53 @@ type ManagedWorker = {
 /** Default idle cooldown after foreground scrubbing/timeline interaction before resuming background prerendering. */
 export const FOREGROUND_INTERACTION_COOLDOWN_MS = 8_000;
 
+const WORKER_GRACEFUL_DISPOSE_TIMEOUT_MS = 2_000;
+
+/**
+ * Gracefully shut down a Picture Worker by letting its `dispose` RPC drain any in-flight
+ * VideoEncoder/VideoDecoder/GPUQueue work before calling `worker.terminate()`.
+ * Pass `immediate = true` only when the worker has already crashed or lost its GPU device.
+ */
+export function terminatePictureWorkerGracefully(
+  worker: Worker,
+  disposeRpcId: number,
+  immediate = false,
+): void {
+  if (immediate) {
+    try { worker.terminate(); } catch { /* ignore */ }
+    return;
+  }
+  let finished = false;
+  let timer: number | undefined;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+    worker.removeEventListener("message", onMessage);
+    worker.removeEventListener("error", onError);
+    try { worker.terminate(); } catch { /* ignore */ }
+  };
+  const onMessage = (event: MessageEvent<PictureWorkerRpcMessage>) => {
+    const data = event.data;
+    if (!data || typeof data !== "object") return;
+    if ((data.kind === "result" || data.kind === "error") && data.id === disposeRpcId) {
+      finish();
+    }
+  };
+  const onError = () => finish();
+  worker.addEventListener("message", onMessage);
+  worker.addEventListener("error", onError);
+  timer = window.setTimeout(finish, WORKER_GRACEFUL_DISPOSE_TIMEOUT_MS);
+  try {
+    worker.postMessage({ id: disposeRpcId, kind: "dispose" });
+  } catch {
+    finish();
+  }
+}
+
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   const chunk = 0x8000;
@@ -377,7 +424,12 @@ export function startStudioRenderWorkerHost(options: {
     });
   };
 
-  const disposeWorker = (workerId: string, notifyHostReason?: string, notifyHostCode?: string) => {
+  const disposeWorker = (
+    workerId: string,
+    notifyHostReason?: string,
+    notifyHostCode?: string,
+    immediate = false,
+  ) => {
     const pendingOpen = pendingOpens.get(workerId);
     if (pendingOpen !== undefined) {
       pendingOpens.delete(workerId);
@@ -392,10 +444,11 @@ export function startStudioRenderWorkerHost(options: {
     entry.pending.clear();
     entry.hostRequestToRpcId.clear();
     entry.preemptibleRpcIds.clear();
-    try {
-      entry.worker.postMessage({ id: entry.nextRpcId++, kind: "dispose" });
-    } catch { /* ignore */ }
-    entry.worker.terminate();
+    terminatePictureWorkerGracefully(
+      entry.worker,
+      entry.nextRpcId++,
+      immediate || notifyHostCode === "GPU_DEVICE_LOST",
+    );
     syncKeepaliveLock();
     if (notifyHostReason !== undefined) {
       sendMessage({
@@ -479,7 +532,7 @@ export function startStudioRenderWorkerHost(options: {
       });
 
       worker.addEventListener("error", (event) => {
-        disposeWorker(workerId, event.message || "Picture Worker crashed.");
+        disposeWorker(workerId, event.message || "Picture Worker crashed.", undefined, true);
       });
 
       const maxActiveDecoders = Math.max(2, Math.floor(6 / Math.max(1, workers.size)));
