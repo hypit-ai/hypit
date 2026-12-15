@@ -1708,7 +1708,7 @@ function createPictureRuntime(input: {
       throw error;
     } finally {
       clearCapturePrefetch();
-      if (signal.aborted) videoPool.clear();
+      if (signal.aborted) videoPool.resetDecoders();
       captureSequentialMode = false;
       activeCaptureCount -= 1;
     }
@@ -1726,7 +1726,7 @@ function createPictureRuntime(input: {
       throw error;
     } finally {
       clearCapturePrefetch();
-      if (signal.aborted) videoPool.clear();
+      if (signal.aborted) videoPool.resetDecoders();
       captureSequentialMode = false;
       activeCaptureCount -= 1;
     }
