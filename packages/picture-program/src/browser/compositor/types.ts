@@ -252,6 +252,7 @@ export type PackOutputRequest = {
   readonly alpha: "opaque" | "straight";
   readonly background?: string;
   readonly readbackSlot: 0 | 1;
+  readonly format?: "rgba" | "nv12";
 };
 
 export type RenderFrameResult = {
@@ -319,12 +320,12 @@ export type CompositorHostDeps = {
 
 export type PictureCompositor = Omit<
   PictureCompositorHandle,
-  "getGpuInfo" | "renderFrame" | "readPackedSlot" | "discardPackedSlot" | "getRenderStats" | "detachVideoFrame"
+  "getGpuInfo" | "renderFrame" | "readPackedSlot" | "readPackedSlotToVideoFrame" | "discardPackedSlot" | "getRenderStats" | "detachVideoFrame" | "clearSurfacePool"
 > & {
   readonly epoch: number;
   getGpuInfo(): GpuInfo;
   detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null;
-  clearSurfacePool(): void;
+  clearSurfacePool(releaseCachedAssets?: boolean): void;
   renderFrame(
     frame: number,
     signal: AbortSignal | undefined,
@@ -336,6 +337,13 @@ export type PictureCompositor = Omit<
     packOutput?: PackOutputRequest | null,
   ): Promise<RenderFrameResult>;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
+  readPackedSlotToVideoFrame(
+    slotIndex: 0 | 1,
+    timestamp: number,
+    duration: number,
+    convertToI420: boolean,
+    signal?: AbortSignal,
+  ): Promise<VideoFrame>;
   discardPackedSlot(slotIndex: 0 | 1): void;
   getRenderStats(): CompositorRenderStats;
 };

@@ -2564,7 +2564,7 @@ export function createFrameRenderer(
     const workingBgRgba = rootIsLinear ? srgbToLinearRgba(bgRgba) : bgRgba;
     const rootFormat: OffscreenSurfaceFormat = rootIsLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
-    const directFastPath = !rootIsLinear && presentToScreen && !gpu.brokenCanvasSwapchain && comp.canRenderDirectToScreen === true;
+    const directFastPath = !rootIsLinear && presentToScreen && packOutput === null && !gpu.brokenCanvasSwapchain && comp.canRenderDirectToScreen === true;
 
     if (directFastPath && policy?.holdOnProvisional) {
       const seen = new Set<string>();
@@ -2624,6 +2624,7 @@ export function createFrameRenderer(
       if (gpu.canvas.width !== pixelW) gpu.canvas.width = pixelW;
       if (gpu.canvas.height !== pixelH) gpu.canvas.height = pixelH;
     }
+    gpu.beginFrame();
     try {
       if (overrideTargetSurf !== null) {
         if (rootIsLinear && overrideTargetSurf.format !== FLOAT16_FORMAT) {
@@ -2647,7 +2648,7 @@ export function createFrameRenderer(
         gpu.assertAlive("renderFrame-override-commit");
         return { hit: "miss", provisional: gpu.currentFrameProvisional, cached: false, presented: false };
       }
-      if (packOutput !== null) {
+      if (packOutput !== null && !presentToScreen) {
         const rootSurf = gpu.acquireSurface(pixelW, pixelH, canvasRegion, rootFormat);
         try {
           const rootT = surfTarget(rootSurf);
@@ -2655,9 +2656,14 @@ export function createFrameRenderer(
           await renderIntoTarget(comp.root, rootT, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, 0, rootDensity);
           signal?.throwIfAborted();
           gpu.assertAlive("renderFrame-pack-post-render");
-          const pack = gpu.ensurePackSurface(pixelW, pixelH);
-          gpu.runPackPass(pack.view, OFFSCREEN_FORMAT, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 1 : 0, rootIsLinear);
-          gpu.startReadbackSlot(packOutput.readbackSlot, pack.tex, pixelW, pixelH);
+          if (packOutput.format === "nv12") {
+            gpu.runNv12PackPasses(pixelW, pixelH, rootSurf.view!, workingBgRgba, rootIsLinear);
+            gpu.startNv12ReadbackSlot(packOutput.readbackSlot, pixelW, pixelH);
+          } else {
+            const pack = gpu.ensurePackSurface(pixelW, pixelH);
+            gpu.runPackPass(pack.view, OFFSCREEN_FORMAT, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 1 : 0, rootIsLinear);
+            gpu.startReadbackSlot(packOutput.readbackSlot, pack.tex, pixelW, pixelH);
+          }
         } finally {
           gpu.releaseSurface(rootSurf);
         }
@@ -2710,6 +2716,17 @@ export function createFrameRenderer(
                 gpu.clearTarget(screenTarget, bgRgba);
                 gpu.drawQuad(screenTarget, canvasRegion, pixelW, pixelH, rootSurf.view!, canvasRegion, mat4Identity(), 1, null, 0);
               }
+            }
+            if (packOutput !== null) {
+              if (packOutput.format === "nv12") {
+                gpu.runNv12PackPasses(pixelW, pixelH, rootSurf.view!, workingBgRgba, rootIsLinear);
+                gpu.startNv12ReadbackSlot(packOutput.readbackSlot, pixelW, pixelH);
+              } else {
+                const pack = gpu.ensurePackSurface(pixelW, pixelH);
+                gpu.runPackPass(pack.view, OFFSCREEN_FORMAT, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 1 : 0, rootIsLinear);
+                gpu.startReadbackSlot(packOutput.readbackSlot, pack.tex, pixelW, pixelH);
+              }
+            } else if (!gpu.brokenCanvasSwapchain) {
               gpu.flushEncoder();
             }
           } else {
@@ -2722,6 +2739,7 @@ export function createFrameRenderer(
     } finally {
       gpu.discardPendingEncoder();
       releaseDagCache();
+      gpu.endFrame();
     }
     gpu.assertAlive("renderFrame-commit");
     return { hit: "miss", provisional: gpu.currentFrameProvisional, cached: false, presented: Boolean(presentToScreen) };

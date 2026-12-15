@@ -80,6 +80,8 @@ export async function createPictureCompositor(
     renderFrame: (frame, signal, outputDensity, policy, presentToScreen, overrideTargetSurf, overrideBgRgba, packOutput) =>
       frameRenderer.renderFrame(frame, signal, outputDensity, policy, presentToScreen, overrideTargetSurf, overrideBgRgba, packOutput),
     readPackedSlot: (slotIndex, dst, signal) => gpu.readPackedSlot(slotIndex, dst, signal),
+    readPackedSlotToVideoFrame: (slotIndex, timestamp, duration, convertToI420, signal) =>
+      gpu.readPackedSlotToVideoFrame(slotIndex, timestamp, duration, convertToI420, signal),
     discardPackedSlot: slotIndex => gpu.discardPackedSlot(slotIndex),
     getGpuInfo: () => gpu.getGpuInfo(),
     staticSignatureAt: frame => frameRenderer.staticSignatureAt(frame),
@@ -94,8 +96,12 @@ export async function createPictureCompositor(
     saveCanvasCheckpoint,
     clearTables,
     pruneLive,
-    clearSurfacePool: () => {
+    clearSurfacePool: (releaseCachedAssets = false) => {
       frameRenderer.clearCaches(true);
+      if (releaseCachedAssets) {
+        leaves.clearCachedTextures();
+        media.clearCachedTextures();
+      }
       gpu.clearSurfacePool();
     },
     resetRenderStats: () => gpu.resetRenderStats(),

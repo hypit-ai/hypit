@@ -359,6 +359,68 @@ fn linearToSrgbPack(c: vec3<f32>) -> vec3<f32> {
 }
 `;
 
+export const wgslNv12YPackSource = `${wgslFullscreenVertex}
+struct PackUniforms {
+  bgRgba: vec4<f32>,
+  params: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: PackUniforms;
+@group(0) @binding(1) var u_tex: texture_2d<f32>;
+
+fn linearToSrgbPack(c: vec3<f32>) -> vec3<f32> {
+  let p = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(1.055 * pow(p, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), p * 12.92, p <= vec3<f32>(0.0031308));
+}
+
+@fragment fn fs_nv12_y(in: FullOut) -> @location(0) vec4<f32> {
+  let encodeSrgb = u.params.y > 0.5;
+  let p = vec2<i32>(in.pos.xy);
+  let fg = textureLoad(u_tex, p, 0);
+  var rgb = clamp((fg + u.bgRgba * (1.0 - fg.a)).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+  if (encodeSrgb) { rgb = linearToSrgbPack(rgb); }
+  // ITU-R BT.709 limited-range (16..235) luma
+  let y = (16.0 + 219.0 * (0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b)) / 255.0;
+  return vec4<f32>(y, 0.0, 0.0, 1.0);
+}
+`;
+
+export const wgslNv12UvPackSource = `${wgslFullscreenVertex}
+struct PackUniforms {
+  bgRgba: vec4<f32>,
+  params: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: PackUniforms;
+@group(0) @binding(1) var u_tex: texture_2d<f32>;
+
+fn linearToSrgbPack(c: vec3<f32>) -> vec3<f32> {
+  let p = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(1.055 * pow(p, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), p * 12.92, p <= vec3<f32>(0.0031308));
+}
+
+fn evalMattedRgb(p: vec2<i32>, encodeSrgb: bool) -> vec3<f32> {
+  let fg = textureLoad(u_tex, p, 0);
+  var rgb = clamp((fg + u.bgRgba * (1.0 - fg.a)).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+  if (encodeSrgb) { rgb = linearToSrgbPack(rgb); }
+  return rgb;
+}
+
+@fragment fn fs_nv12_uv(in: FullOut) -> @location(0) vec4<f32> {
+  let encodeSrgb = u.params.y > 0.5;
+  let maxCoord = vec2<i32>(textureDimensions(u_tex, 0)) - vec2<i32>(1);
+  let base = vec2<i32>(in.pos.xy) * 2;
+  let rgb = (
+    evalMattedRgb(min(base, maxCoord), encodeSrgb)
+    + evalMattedRgb(min(base + vec2<i32>(1, 0), maxCoord), encodeSrgb)
+    + evalMattedRgb(min(base + vec2<i32>(0, 1), maxCoord), encodeSrgb)
+    + evalMattedRgb(min(base + vec2<i32>(1, 1), maxCoord), encodeSrgb)
+  ) * 0.25;
+  // ITU-R BT.709 limited-range (16..240) chroma
+  let cb = (128.0 + 224.0 * (-0.114572106 * rgb.r - 0.385427894 * rgb.g + 0.5 * rgb.b)) / 255.0;
+  let cr = (128.0 + 224.0 * ( 0.5 * rgb.r - 0.454152908 * rgb.g - 0.045847092 * rgb.b)) / 255.0;
+  return vec4<f32>(cb, cr, 0.0, 1.0);
+}
+`;
+
 export const wgslColorSpaceConvertSource = `${wgslFullscreenVertex}
 struct CsConvertUniforms {
   params: vec4<f32>,

@@ -332,11 +332,28 @@ export function useProgrammePreview(
       }
       if (data.kind === "programme-device-state" && typeof data.generation === "string") {
         if (data.state === "ready") {
-          if (data.recovered === true) invalidatePreviewImageBitmaps();
           if (typeof data.hardwareGpu === "boolean") callbacks.current.onHardwareGpu?.(data.hardwareGpu);
           setGpuBusyGeneration(current => (current === data.generation ? undefined : current));
           setDeviceStatus(current => (current?.generation === data.generation ? undefined : current));
           setError(current => (current?.generation === data.generation ? undefined : current));
+          if (data.recovered === true) {
+            invalidatePreviewImageBitmaps();
+            // After a Chromium GPU process restart, an already-transferred OffscreenCanvas can
+            // stay black even after the worker creates a new GPUDevice. Remount a fresh <canvas>
+            // (the same path as manual reload) so the display swapchain rebinds cleanly.
+            const latest = current.current.programme;
+            if (latest !== undefined && latest.generation === data.generation) {
+              const safeFrame = clampPreviewTarget(current.current.target, current.current.playbackEnd);
+              mounted.current = undefined;
+              updating.current = undefined;
+              setActive(undefined);
+              presentedRef.current = undefined;
+              setPresented(undefined);
+              setSurface({ ...latest, document: `${client.resolveUrl(latest.document)}?frame=${safeFrame}` });
+              setMountRevision(value => value + 1);
+              setInstallation(value => value + 1);
+            }
+          }
           return;
         }
         if (data.state === "recovering" || data.state === "failed") {

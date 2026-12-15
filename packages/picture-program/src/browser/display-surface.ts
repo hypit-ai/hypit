@@ -23,7 +23,7 @@ export type PictureCompositorHandle = {
   saveCanvasCheckpoint?(nodeId: string, leaf: unknown): void;
   precompileShaders?(): void;
   pruneLive(liveNodeIds: Set<string>, liveSourceIds: Set<string>): void;
-  clearSurfacePool?(): void;
+  clearSurfacePool?(releaseCachedAssets?: boolean): void;
   staticSignatureAt(frame: number): string | null;
   presentExternalSource(source: CanvasImageSource | DetachedGpuVideoFrame, outputDensity?: number): boolean;
   detachVideoFrame?(frame: VideoFrame): unknown;
@@ -38,9 +38,21 @@ export type PictureCompositorHandle = {
     presentToScreen?: boolean,
     overrideTargetSurf?: unknown,
     overrideBgRgba?: readonly [number, number, number, number] | null,
-    packOutput?: { readonly alpha: "opaque" | "straight"; readonly background?: string; readonly readbackSlot: 0 | 1 } | null,
+    packOutput?: {
+      readonly alpha: "opaque" | "straight";
+      readonly background?: string;
+      readonly readbackSlot: 0 | 1;
+      readonly format?: "rgba" | "nv12";
+    } | null,
   ): Promise<unknown>;
-  readPackedSlot?(slotIndex: 0 | 1, dst: Uint8Array, signal: AbortSignal): Promise<number>;
+  readPackedSlot?(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
+  readPackedSlotToVideoFrame?(
+    slotIndex: 0 | 1,
+    timestamp: number,
+    duration: number,
+    convertToI420: boolean,
+    signal?: AbortSignal,
+  ): Promise<VideoFrame>;
   discardPackedSlot?(slotIndex: 0 | 1): void;
   resetRenderStats?(): void;
   getRenderStats?(): {
@@ -110,6 +122,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   let recoveryTimestamps: number[] = [];
   let degradedScale = 1;
   let triedDegradedRescue = false;
+  let hasBeenReady = false;
   let disposed = false;
   const listeners = new Set<(event: DisplaySurfaceEvent) => void>();
 
@@ -195,7 +208,9 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
           compositor = nextComp;
           deviceState = "ready";
           lastError = null;
-          notify({ state: "ready", recovered: Boolean(recovered), gpuBusy: false, epoch });
+          const wasRecovered = Boolean(recovered && hasBeenReady);
+          hasBeenReady = true;
+          notify({ state: "ready", recovered: wasRecovered, gpuBusy: false, epoch });
           return compositor;
         } catch (error) {
           if (disposed || targetEpoch !== epoch) return null;

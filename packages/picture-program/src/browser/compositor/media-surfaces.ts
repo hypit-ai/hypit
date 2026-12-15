@@ -96,6 +96,7 @@ export type MediaSurfaces = {
   ): Promise<OffscreenCanvas>;
   invalidateNode(nodeId: string): void;
   invalidateAllCanvasInputs(): void;
+  clearCachedTextures(): void;
   pruneLive(liveNodeIds: ReadonlySet<string>, liveSourceIds: ReadonlySet<string>): void;
   dispose(): void;
 };
@@ -709,6 +710,16 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
       }
     },
     invalidateAllCanvasInputs(): void {
+      for (const entry of canvasInputCanvases.values()) disposeCanvasInputEntry(entry);
+      canvasInputCanvases.clear();
+    },
+    clearCachedTextures(): void {
+      for (const entry of imageTextures.values()) gpu.destroyResource(entry.tex);
+      for (const entry of videoTextures.values()) gpu.destroyResource(entry.tex);
+      for (const entry of videoSecondaryTextures.values()) gpu.destroyResource(entry.tex);
+      imageTextures.clear();
+      videoTextures.clear();
+      videoSecondaryTextures.clear();
       for (const entry of canvasInputCanvases.values()) disposeCanvasInputEntry(entry);
       canvasInputCanvases.clear();
     },
