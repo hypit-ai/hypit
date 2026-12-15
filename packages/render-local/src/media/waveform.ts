@@ -17,7 +17,7 @@ export async function readWaveformPeaks(input: {
   readonly sampleRate: number;
   readonly sampleCount: number;
   readonly samplesPerPeak: number;
-  readonly argumentsForFilter: (filter: string) => readonly string[];
+  readonly argumentsForFilter: (filter: string) => readonly string[] | Promise<readonly string[]>;
 }): Promise<MediaAudioPeaks> {
   const { sampleRate, sampleCount, samplesPerPeak } = input;
   const frameSamples = Math.min(samplesPerPeak, 65_536, sampleCount);
@@ -31,7 +31,7 @@ export async function readWaveformPeaks(input: {
     "ametadata=mode=print:key=lavfi.astats.Overall.Peak_level:file='pipe\\:1'",
   ].join(",");
   await runMediaProcessLines({
-    executable: input.executable, signal: input.signal, argv: input.argumentsForFilter(filter),
+    executable: input.executable, signal: input.signal, argv: await input.argumentsForFilter(filter),
     timeoutMs: 120_000,
     maxLineBytes: 256,
     onLine(line) {
