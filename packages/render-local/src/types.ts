@@ -1,4 +1,5 @@
 import type {
+  OpfsSegmentMetaWire,
   PictureFrameRequest,
   PictureProgramState,
   PictureProgramUpdate,
@@ -213,6 +214,12 @@ export type PictureWorkerBackend = {
     readonly clientId?: string;
     readonly opfsKey?: string;
     readonly scopePrefix?: string;
+  }): void;
+  /** Optional best-effort persistence of OPFS segment metadata sidecars for cross-reload recovery. */
+  writeOpfsMeta?(input: {
+    readonly clientId: string;
+    readonly opfsKey: string;
+    readonly meta: OpfsSegmentMetaWire;
   }): void;
   onTopologyChanged?(listener: () => void): () => void;
   close?(): Promise<void>;

@@ -53,6 +53,8 @@ function sanitizeOpfsKey(rawKey: string): string {
   return cleaned;
 }
 
+const OPFS_META_SUFFIX = ".meta.json";
+
 function keyToFileName(key: string): string {
   const safe = sanitizeOpfsKey(key);
   return safe.endsWith(".mp4") ? safe : `${safe}.mp4`;
@@ -60,6 +62,43 @@ function keyToFileName(key: string): string {
 
 function fileNameToKey(fileName: string): string {
   return fileName.endsWith(".mp4") ? fileName.slice(0, -4) : fileName;
+}
+
+function keyToMetaFileName(key: string): string {
+  return `${fileNameToKey(keyToFileName(key))}${OPFS_META_SUFFIX}`;
+}
+
+function metaFileNameToKey(fileName: string): string {
+  return fileName.endsWith(OPFS_META_SUFFIX)
+    ? fileName.slice(0, -OPFS_META_SUFFIX.length)
+    : fileName;
+}
+
+async function writeHandleBytes(handle: OpfsFileHandleLike, data: Uint8Array): Promise<void> {
+  const payload = data.buffer instanceof ArrayBuffer
+    ? (data as Uint8Array<ArrayBuffer>)
+    : new Uint8Array(data);
+  if (typeof handle.createWritable === "function") {
+    const writable = await handle.createWritable();
+    try {
+      await writable.write(payload);
+      await writable.close();
+    } catch (error) {
+      await writable.abort?.().catch(() => undefined);
+      throw error;
+    }
+  } else if (typeof handle.createSyncAccessHandle === "function") {
+    const access = await handle.createSyncAccessHandle();
+    try {
+      access.truncate(0);
+      access.write(payload, { at: 0 });
+      access.flush();
+    } finally {
+      access.close();
+    }
+  } else {
+    throw new Error("OPFS file handle supports neither createWritable nor createSyncAccessHandle.");
+  }
 }
 
 export function isOpfsUrl(url: string): boolean {
@@ -163,24 +202,40 @@ async function enforceOpfsQuota(dir: OpfsDirectoryHandleLike, maxBytes: number):
             })()
           : undefined;
       if (iter === undefined) return;
-      const files: { readonly name: string; readonly size: number; readonly lastModified: number }[] = [];
+      const mp4Files: { readonly name: string; readonly key: string; readonly size: number; readonly lastModified: number }[] = [];
+      const metaFiles = new Map<string, string>();
       let total = 0;
       for await (const entry of iter) {
         if (entry.kind !== "file") continue;
+        if (entry.name.endsWith(OPFS_META_SUFFIX)) {
+          metaFiles.set(metaFileNameToKey(entry.name), entry.name);
+          continue;
+        }
         try {
           const f = await entry.getFile();
-          files.push({ name: entry.name, size: f.size, lastModified: f.lastModified });
+          const key = fileNameToKey(entry.name);
+          mp4Files.push({ name: entry.name, key, size: f.size, lastModified: f.lastModified });
           total += f.size;
         } catch {
           // Ignore concurrently removed entries.
         }
       }
+      const liveKeys = new Set(mp4Files.map(file => file.key));
+      for (const [key, metaName] of metaFiles) {
+        if (!liveKeys.has(key)) {
+          await dir.removeEntry(metaName).catch(() => undefined);
+        }
+      }
       if (total <= maxBytes) return;
       const target = Math.floor(maxBytes * 0.8);
-      files.sort((a, b) => a.lastModified - b.lastModified);
-      for (const file of files) {
+      mp4Files.sort((a, b) => a.lastModified - b.lastModified);
+      for (const file of mp4Files) {
         if (total <= target) break;
         await dir.removeEntry(file.name).catch(() => undefined);
+        const pairedMeta = metaFiles.get(file.key);
+        if (pairedMeta !== undefined) {
+          await dir.removeEntry(pairedMeta).catch(() => undefined);
+        }
         total -= file.size;
       }
     } finally {
@@ -201,38 +256,26 @@ export async function writeOpfsFile(
   }
   const fileName = keyToFileName(key);
   const handle = await dir.getFileHandle(fileName, { create: true });
-  const payload = data.buffer instanceof ArrayBuffer
-    ? (data as Uint8Array<ArrayBuffer>)
-    : new Uint8Array(data);
-  if (typeof handle.createWritable === "function") {
-    const writable = await handle.createWritable();
-    try {
-      await writable.write(payload);
-      await writable.close();
-    } catch (error) {
-      await writable.abort?.().catch(() => undefined);
-      throw error;
-    }
-  } else if (typeof handle.createSyncAccessHandle === "function") {
-    const access = await handle.createSyncAccessHandle();
-    try {
-      access.truncate(0);
-      access.write(payload, { at: 0 });
-      access.flush();
-    } finally {
-      access.close();
-    }
-  } else {
-    throw new Error("OPFS file handle supports neither createWritable nor createSyncAccessHandle.");
-  }
+  await writeHandleBytes(handle, data);
   void enforceOpfsQuota(dir, maxQuotaBytes);
   return data.byteLength;
+}
+
+export async function writeOpfsMeta(key: string, meta: unknown): Promise<void> {
+  const dir = await openCacheDir(true);
+  if (dir === null) return;
+  const handle = await dir.getFileHandle(keyToMetaFileName(key), { create: true });
+  const encoded = new TextEncoder().encode(JSON.stringify(meta));
+  await writeHandleBytes(handle, encoded);
 }
 
 export async function deleteOpfsFile(key: string): Promise<void> {
   const dir = await openCacheDir(false);
   if (dir === null) return;
-  await dir.removeEntry(keyToFileName(key)).catch(() => undefined);
+  await Promise.all([
+    dir.removeEntry(keyToFileName(key)).catch(() => undefined),
+    dir.removeEntry(keyToMetaFileName(key)).catch(() => undefined),
+  ]);
 }
 
 export async function clearOpfsScope(scopePrefix: string): Promise<void> {
@@ -283,6 +326,62 @@ export async function listOpfsEntries(
       }
     } catch {
       // Ignore concurrently deleted files.
+    }
+  }
+  return out;
+}
+
+/**
+ * Scan OPFS for persisted `.meta.json` sidecars whose paired `.mp4` exists and is non-empty.
+ * Automatically removes orphaned or malformed `.meta.json` files.
+ */
+export async function listOpfsMetaEntries<T = unknown>(
+  scopePrefix?: string,
+): Promise<readonly { readonly key: string; readonly size: number; readonly meta: T }[]> {
+  const dir = await openCacheDir(false);
+  if (dir === null) return [];
+  const safePrefix = scopePrefix === undefined ? undefined : `${sanitizeOpfsKey(scopePrefix)}__`;
+  const iter = typeof dir.values === "function"
+    ? dir.values()
+    : typeof dir.entries === "function"
+      ? (async function* () {
+          for await (const [, h] of dir.entries!()) yield h;
+        })()
+      : undefined;
+  if (iter === undefined) return [];
+  const mp4Sizes = new Map<string, number>();
+  const metaHandles = new Map<string, OpfsFileHandleLike>();
+  for await (const entry of iter) {
+    if (entry.kind !== "file") continue;
+    if (safePrefix !== undefined && !entry.name.startsWith(safePrefix)) continue;
+    if (entry.name.endsWith(".mp4")) {
+      try {
+        const file = await entry.getFile();
+        if (file.size > 0) mp4Sizes.set(fileNameToKey(entry.name), file.size);
+      } catch {
+        // Ignore concurrently removed files.
+      }
+    } else if (entry.name.endsWith(OPFS_META_SUFFIX)) {
+      metaHandles.set(metaFileNameToKey(entry.name), entry);
+    }
+  }
+  const out: { readonly key: string; readonly size: number; readonly meta: T }[] = [];
+  for (const [key, handle] of metaHandles) {
+    const size = mp4Sizes.get(key);
+    if (size === undefined || size <= 0) {
+      void dir.removeEntry(handle.name).catch(() => undefined);
+      continue;
+    }
+    try {
+      const file = await handle.getFile();
+      const parsed = JSON.parse(await file.text()) as T;
+      if (parsed !== null && typeof parsed === "object") {
+        out.push({ key, size, meta: parsed });
+      } else {
+        void dir.removeEntry(handle.name).catch(() => undefined);
+      }
+    } catch {
+      void dir.removeEntry(handle.name).catch(() => undefined);
     }
   }
   return out;

@@ -249,15 +249,24 @@ export class LocalRenderRuntime {
     // 2. Link GPU preemption to HostCpuGate only when the active backend runs loopback on this
     //    physical machine; remote browser clients never stall host-side CPU proxies.
     this.#unsubLoopbackPreempt = this.gpuGate.onPreempt((reason, detail) => {
-      if (detail?.sustained === true && !this.gpuGate.isExporting()) {
+      const activeClientId = this.#backend.clientProfile()?.clientId;
+      const matchesActive = detail?.clientId === undefined
+        || activeClientId === undefined
+        || detail.clientId === activeClientId;
+      if (matchesActive && detail?.sustained === true && !this.gpuGate.isExporting(activeClientId)) {
         this.#warmWorker.releaseAuxiliarySlots();
       }
-      if (this.#backend.locality === "loopback") {
+      if (this.#backend.locality === "loopback" && matchesActive) {
         this.cpuGate.setExternalBusy(true, reason);
       }
     });
     this.#unsubLoopbackIdle = this.gpuGate.onIdle(() => {
-      this.cpuGate.setExternalBusy(false);
+      if (
+        this.#backend.locality !== "loopback"
+        || this.gpuGate.canRunBackground(this.#backend.clientProfile()?.clientId)
+      ) {
+        this.cpuGate.setExternalBusy(false);
+      }
     });
 
     if (segmentCacheRoot !== undefined) {
@@ -278,6 +287,9 @@ export class LocalRenderRuntime {
       this.segmentStore = this.#segmentStoreImpl;
       this.remoteBridge.setSegmentCaptureHandler((clientId, receipt) => {
         this.#segmentStoreImpl?.commitClientCaptureTicket(clientId, receipt);
+      });
+      this.remoteBridge.setOpfsInventoryHandler((clientId, segments) => {
+        this.#segmentStoreImpl?.hydrateClientOpfs(clientId, segments);
       });
     }
 

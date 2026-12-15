@@ -683,7 +683,10 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     await mkdir(parentDir, { recursive: true });
     const directory = await mkdtemp(join(parentDir, ".hypit-picture-still-"));
     const releaseCpu = cpuGate.beginPriorityWork("Preempted by still-image export.");
-    const releaseGpu = gpuGate.beginExport("Preempted by still-image export.");
+    const releaseGpu = gpuGate.beginExport(
+      "Preempted by still-image export.",
+      activeBackend.clientProfile()?.clientId,
+    );
     const exportStartedAt = performance.now();
     const publishedPaths: string[] = [];
     let detail: PictureVisualExecutionTelemetry | undefined;

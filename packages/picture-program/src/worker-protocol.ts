@@ -2,7 +2,7 @@ import type { PictureProgramState, PictureProgramUpdate, PictureProgramVideoSour
 import type { PictureFrameRate, PictureFrameSpan, PictureOutputColorimetry } from "./types.js";
 import type { PictureNodeOverride } from "./gpu-compositor.js";
 import type { StillFrameMetadataLike } from "./contact-sheet.js";
-import type { PictureRenderSegmentCaptureTicket } from "./video/index.js";
+import type { PictureRenderSegmentArtifact, PictureRenderSegmentCaptureTicket } from "./video/index.js";
 
 /**
  * Unified Stage 2 -> Stage 3 Dedicated Web Worker RPC contract shared identically by
@@ -131,7 +131,7 @@ export type PictureWorkerDeviceStateEvent = {
 };
 
 export type PictureWorkerRpcRequest =
-  | { readonly id: number; readonly kind: "init"; readonly state: PictureProgramState; readonly baseUrl: string; readonly mode?: "interactive" | "headless"; readonly canvas?: unknown }
+  | { readonly id: number; readonly kind: "init"; readonly state: PictureProgramState; readonly baseUrl: string; readonly mode?: "interactive" | "headless"; readonly canvas?: unknown; readonly maxActiveDecoders?: number }
   | { readonly id: number; readonly kind: "prepare"; readonly selection?: readonly PictureFrameSpan[] }
   | { readonly id: number; readonly kind: "update"; readonly update: PictureProgramUpdate; readonly baseUrl?: string }
   | { readonly id: number; readonly kind: "ensureGpuReady" }
@@ -195,6 +195,24 @@ export type RenderWorkerBytesWire = {
 
 export type RenderWorkerForegroundPressure = "interactive" | "sustained";
 
+/** Persisted OPFS segment metadata sidecar synced from browser to Host on `/api/render-worker` reconnect. */
+export type OpfsSegmentMetaWire = {
+  readonly scope: string;
+  readonly signature: string;
+  readonly opfsKey: string;
+  readonly width: number;
+  readonly height: number;
+  readonly frameCount: number;
+  readonly frameRate: { readonly numerator: number; readonly denominator: number };
+  readonly quality: PictureRenderSegmentArtifact["quality"];
+  readonly bitrate: number;
+  readonly colorSpace: "srgb" | "linear-srgb";
+  readonly bytesWritten: number;
+  readonly codec?: string;
+  readonly colorimetry?: PictureOutputColorimetry;
+  readonly hardwareEncoder: boolean;
+};
+
 /** Messages sent from Browser (`StudioRenderWorkerHost`) to Host (`RemoteBrowserBridge`). */
 export type RenderWorkerClientMessage =
   | {
@@ -218,14 +236,6 @@ export type RenderWorkerClientMessage =
       readonly type: "foreground";
       readonly leaseId: string;
       readonly release: true;
-    }
-  | {
-      readonly type: "segment.capture-done";
-      readonly ticketId: string;
-      readonly bytesWritten: number;
-      readonly codec: string;
-      readonly hardwareEncoder: boolean;
-      readonly colorimetry?: PictureOutputColorimetry;
     }
   | {
       readonly type: "foreground";
@@ -270,6 +280,10 @@ export type RenderWorkerClientMessage =
       readonly requestId: string;
       readonly message: string;
       readonly code?: string;
+    }
+  | {
+      readonly type: "opfs.inventory";
+      readonly segments: readonly OpfsSegmentMetaWire[];
     };
 
 /** Messages sent from Host (`RemoteBrowserBridge`) to Browser (`StudioRenderWorkerHost`). */
@@ -320,4 +334,9 @@ export type RenderWorkerHostMessage =
       readonly type: "opfs.delete";
       readonly opfsKey?: string;
       readonly scopePrefix?: string;
+    }
+  | {
+      readonly type: "opfs.meta";
+      readonly opfsKey: string;
+      readonly meta: OpfsSegmentMetaWire;
     };
