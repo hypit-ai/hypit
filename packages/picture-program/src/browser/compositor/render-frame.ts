@@ -59,6 +59,7 @@ import { PATH_MASK_AA_MARGIN_PX, type LeafRenderer } from "./leaves.js";
 import type { MediaSurfaces } from "./media-surfaces.js";
 import type { ShaderAndGradePasses } from "./passes.js";
 import {
+  createSpace3dBspCache,
   renderSpace3dNode,
   space3dShutterIsStationary,
   type Space3dEvaluation,
@@ -103,6 +104,7 @@ type DagCacheEntry = {
 export type FrameRenderer = {
   segmentAt(frame: number): PictureSegment | null;
   staticSignatureAt(frame: number): string | null;
+  clearCaches(destroy?: boolean): void;
   renderFrame(
     frame: number,
     signal: AbortSignal | undefined,
@@ -153,6 +155,63 @@ export function createFrameRenderer(
   leaves: LeafRenderer,
   passes: ShaderAndGradePasses,
 ): FrameRenderer {
+  type EchoCacheEntry = {
+    readonly key: string;
+    readonly surf: CompositorSurface;
+    readonly byteSize: number;
+  };
+  const MAX_ECHO_CACHE_BYTES = 192 * 1024 * 1024;
+  const MAX_ECHO_CACHE_ENTRIES = 16;
+  const echoCache = new Map<string, EchoCacheEntry>();
+  let echoCacheBytes = 0;
+  let lastEchoComp: PictureCompositorDocument | null = null;
+  const space3dBspCache = createSpace3dBspCache();
+
+  function releaseEchoEntry(entry: EchoCacheEntry, destroy: boolean): void {
+    echoCacheBytes = Math.max(0, echoCacheBytes - entry.byteSize);
+    if (!destroy && gpu.isAlive() && entry.surf.tex) {
+      gpu.releaseSurface({ ...entry.surf, pooled: true });
+    } else if (entry.surf.tex) {
+      gpu.destroyResource(entry.surf.tex);
+    }
+  }
+
+  function clearEchoCache(destroy = false): void {
+    for (const entry of echoCache.values()) {
+      releaseEchoEntry(entry, destroy);
+    }
+    echoCache.clear();
+    echoCacheBytes = 0;
+  }
+
+  function putEchoCache(key: string, surf: CompositorSurface): CompositorSurface {
+    const owned: CompositorSurface = { ...surf, pooled: false };
+    const bpp = owned.format === FLOAT16_FORMAT ? 8 : 4;
+    const byteSize = Math.max(1, owned.width) * Math.max(1, owned.height) * bpp;
+    if (byteSize > MAX_ECHO_CACHE_BYTES) {
+      return surf;
+    }
+    const existing = echoCache.get(key);
+    if (existing) {
+      echoCache.delete(key);
+      releaseEchoEntry(existing, false);
+    }
+    echoCache.set(key, { key, surf: owned, byteSize });
+    echoCacheBytes += byteSize;
+    while (echoCache.size > MAX_ECHO_CACHE_ENTRIES || echoCacheBytes > MAX_ECHO_CACHE_BYTES) {
+      const oldest = echoCache.values().next().value;
+      if (!oldest || oldest.key === key) break;
+      echoCache.delete(oldest.key);
+      releaseEchoEntry(oldest, false);
+    }
+    return owned;
+  }
+
+  function clearCaches(destroy = false): void {
+    clearEchoCache(destroy);
+    space3dBspCache.clear();
+  }
+
   function segmentAt(frame: number): PictureSegment | null {
     const segs = host.getState().document.segments;
     if (!Array.isArray(segs) || segs.length === 0) return null;
@@ -383,6 +442,10 @@ export function createFrameRenderer(
       };
     }
 
+    if (lastEchoComp !== installed) {
+      if (lastEchoComp !== null) clearCaches(false);
+      lastEchoComp = installed;
+    }
     const rootSpace: WorkingColorSpace = (state.document.workingSpace?.colorSpace ?? installed.workingSpace?.colorSpace) === "linear-srgb"
       ? "linear-srgb"
       : "srgb";
@@ -1244,8 +1307,95 @@ export function createFrameRenderer(
         }
         const q = quantizeRegion(target, density);
         const directInput = isDirectSurfaceTemporalInput(node.input);
+        const inputNode = compNodes[node.input];
+        const subtreeSig = comp.subtreeSignatures?.[node.input];
+        const hasSequentialDescendant = (rootId: string): boolean => {
+          const visited = new Set<string>();
+          const stack = [rootId];
+          while (stack.length > 0) {
+            const cur = stack.pop()!;
+            if (visited.has(cur)) continue;
+            visited.add(cur);
+            const n = compNodes[cur];
+            if (!n) continue;
+            if (n.kind === "canvas-leaf") {
+              const leaf = rendersById.get(cur);
+              const tm = leaf?.temporal ?? n.temporal;
+              if (tm?.mode === "sequential") return true;
+            }
+            for (const cid of compositorChildIds(n)) stack.push(cid);
+          }
+          return false;
+        };
+        const collectDescendantVideos = (rootId: string): readonly string[] => {
+          const visited = new Set<string>();
+          const found: string[] = [];
+          const stack = [rootId];
+          while (stack.length > 0) {
+            const cur = stack.pop()!;
+            if (visited.has(cur)) continue;
+            visited.add(cur);
+            const n = compNodes[cur];
+            if (!n) continue;
+            if (n.kind === "video") found.push(n.sourceId);
+            for (const cid of compositorChildIds(n)) stack.push(cid);
+          }
+          return found;
+        };
+        const echoCacheEnabled = !isShutter
+          && subtreeSig !== undefined
+          && inputNode !== undefined
+          && inputNode.kind !== "image"
+          && !(policy?.nodeOverrides?.length)
+          && !hasSequentialDescendant(node.input);
+        const echoDescendantVideoIds = echoCacheEnabled ? collectDescendantVideos(node.input) : [];
+        const echoMbCap = policy && typeof policy.motionBlurSamplesCap === "number"
+          ? Math.floor(policy.motionBlurSamplesCap)
+          : 0;
+        const echoFontKey = echoCacheEnabled ? (host.getFontCatalogKey?.() ?? "") : "";
+        const echoInputFmt = surfaceFormatFor(node.input);
+        const echoInputLinear = nodeIsLinear(node.input) ? 1 : 0;
+        const echoDensityKey = Math.round(density * 10000);
+
+        const echoInputIsVideo = inputNode?.kind === "video";
+        const buildEchoSampleKey = (sampleFrame: number, clipRegion: PictureRect | null): string => {
+          const sampleKey = echoInputIsVideo
+            ? String(activeDiscreteFrame(sampleFrame))
+            : Number.isInteger(sampleFrame) ? String(sampleFrame) : String(Math.round(sampleFrame * 10000));
+          const clipKey = echoInputIsVideo || !clipRegion
+            ? "*"
+            : `${clipRegion.x.toFixed(3)},${clipRegion.y.toFixed(3)},${clipRegion.width.toFixed(3)},${clipRegion.height.toFixed(3)}`;
+          let vidKey = "";
+          if (echoDescendantVideoIds.length > 0) {
+            const df = activeDiscreteFrame(sampleFrame);
+            const parts: string[] = [];
+            for (let i = 0; i < echoDescendantVideoIds.length; i++) {
+              const sid = echoDescendantVideoIds[i]!;
+              const ve = videosById.get(sid);
+              if (!ve) { parts.push(sid + ":none"); continue; }
+              const slot = ve.frameSources?.get(df);
+              const src = slot?.source ?? ve.currentFrameSource;
+              let dims = "";
+              if (src) {
+                const s = src as {
+                  readonly timestamp?: number;
+                  readonly codedWidth?: number; readonly codedHeight?: number;
+                  readonly width?: number; readonly height?: number;
+                };
+                dims = `${s.codedWidth ?? s.width ?? 0}x${s.codedHeight ?? s.height ?? 0}@${s.timestamp ?? -1}`;
+              }
+              const interp = slot?.interpretation ?? ve.activeInterpretation;
+              const interpKey = interp ? JSON.stringify(interp) : "";
+              parts.push(`${sid}:${slot?.origin ?? ve.currentFrameOrigin}:${interpKey}:${slot?.packedAlpha ?? ve.activePackedAlpha ?? ""}:${dims}`);
+            }
+            vidKey = parts.join(",");
+          }
+          const dKey = echoInputIsVideo ? 0 : echoDensityKey;
+          return `${subtreeSig}|${sampleKey}|${clipKey}|${dKey}|${echoInputFmt}|${echoInputLinear}|${echoMbCap}|${echoFontKey}|${vidKey}`;
+        };
+
         const acc = gpu.acquireSurface(q.width, q.height, q.region, surfaceFormatFor(nodeId));
-        const sampleSurf = directInput ? null : gpu.acquireSurface(q.width, q.height, q.region, surfaceFormatFor(node.input));
+        const sampleSurf = (directInput || echoCacheEnabled) ? null : gpu.acquireSurface(q.width, q.height, q.region, echoInputFmt);
         const accTarget = surfTarget(acc);
         const sampleTarget = sampleSurf ? surfTarget(sampleSurf) : null;
         const blend = node.mode === "max" ? "max" : "add";
@@ -1268,6 +1418,66 @@ export function createFrameRenderer(
             signal?.throwIfAborted();
             if (weight <= 0) continue;
             const sampleOpacity = node.mode === "max" ? 1 : weight;
+            if (echoCacheEnabled) {
+              const sampleSup = nodeSupport(node.input, sampleFrame);
+              if (sampleSup.width <= 0 || sampleSup.height <= 0) continue;
+              const sampleClipRegion = rectContains(q.region, sampleSup) ? null : q.region;
+              const cacheKey = buildEchoSampleKey(sampleFrame, sampleClipRegion);
+              const hit = echoCache.get(cacheKey);
+              if (hit !== undefined) {
+                echoCache.delete(cacheKey);
+                echoCache.set(cacheKey, hit);
+                gpu.stats.temporalInvariantHits += 1;
+                gpu.drawQuad(
+                  accTarget, q.region, q.width, q.height,
+                  surfView(hit.surf), hit.surf.region, mat4Identity(), sampleOpacity, null, 0, blend,
+                );
+                continue;
+              }
+              const provBefore = gpu.currentFrameProvisional;
+              if (directInput) {
+                const s = await evalToSurface(node.input, density, sampleClipRegion, sampleFrame);
+                if (s) {
+                  let cached = false;
+                  try {
+                    gpu.drawQuad(
+                      accTarget, q.region, q.width, q.height,
+                      s.externalSource ? null : surfView(s),
+                      s.region, mat4Identity(), sampleOpacity, null, 0, blend,
+                      null, s.uvRot || 0, s.externalSource || null,
+                    );
+                    if (
+                      s.pooled && !s.externalSource && !s.uvRot && s.tex && s.view
+                      && !provBefore && !gpu.currentFrameProvisional
+                    ) {
+                      const stored = putEchoCache(cacheKey, s);
+                      cached = !stored.pooled;
+                    }
+                  } finally {
+                    if (!cached) gpu.releaseSurface(s);
+                  }
+                }
+              } else {
+                const effRegion = sampleClipRegion ? rectIntersect(sampleSup, sampleClipRegion) : sampleSup;
+                if (effRegion.width <= 0 || effRegion.height <= 0) continue;
+                const sq = quantizeRegion(effRegion, density);
+                const s = gpu.acquireSurface(sq.width, sq.height, sq.region, echoInputFmt);
+                let cached = false;
+                try {
+                  const st = surfTarget(s);
+                  gpu.clearTarget(st, [0, 0, 0, 0]);
+                  await renderIntoTarget(node.input, st, sq.region, sq.width, sq.height, mat4Identity(), 1, null, 0, density, sampleFrame);
+                  gpu.drawQuad(accTarget, q.region, q.width, q.height, s.view!, sq.region, mat4Identity(), sampleOpacity, null, 0, blend);
+                  if (s.tex && s.view && !provBefore && !gpu.currentFrameProvisional) {
+                    const stored = putEchoCache(cacheKey, s);
+                    cached = !stored.pooled;
+                  }
+                } finally {
+                  if (!cached) gpu.releaseSurface(s);
+                }
+              }
+              continue;
+            }
             if (directInput) {
               const s = await evalToSurface(node.input, density, q.region, sampleFrame);
               if (s) {
@@ -1862,12 +2072,14 @@ export function createFrameRenderer(
         const nodeFmt = surfaceFormatFor(nodeId);
         return await renderSpace3dNode({
           gpu,
+          nodeId,
           node,
           ev,
           qFull,
           nodeFmt,
           density,
           f,
+          bspCache: space3dBspCache,
           evalChildSurface: (cid, texDensity, cf) => evalToSurface(cid, texDensity, null, cf),
           materializeExternalSurface: surf => media.materializeExternalSurface(surf),
         });
@@ -2521,6 +2733,7 @@ export function createFrameRenderer(
   return {
     segmentAt,
     staticSignatureAt,
+    clearCaches,
     renderFrame,
   };
 }
