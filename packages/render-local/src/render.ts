@@ -976,13 +976,16 @@ async function executeDeliveryPlan(input: {
             options: taskOptions,
             signal,
           });
-      if (
-        lane > 0
-        && sink.kind === "encoded-h264"
-        && laneWorker.gpuInfo?.hardwareAccelerated === true
-        && !res.detail.hardwareEncoder
-      ) {
-        throw new Error("Auxiliary WebCodecs encoder fell back to software.");
+      if (sink.kind === "encoded-h264") {
+        if (res.detail.hardwareEncoder) {
+          sawHardwareEncoder = true;
+          hardwareLanes.add(lane);
+        } else if (lane > 0 && sawHardwareEncoder) {
+          // A hardware encoder is active on another lane while this auxiliary lane fell back to
+          // software — hardware encoder sessions are saturated. Retire this lane so its task is
+          // re-encoded homogeneously on surviving hardware lanes and the ceiling is learned.
+          throw new Error("Auxiliary WebCodecs encoder fell back to software.");
+        }
       }
       perTaskCompleted[task.taskId] = task.span.endFrameExclusive - task.span.startFrame;
       reportProgress();
@@ -991,6 +994,8 @@ async function executeDeliveryPlan(input: {
 
     let survivingLanes = activeWorkerCount;
     let retiredAny = false;
+    let sawHardwareEncoder = false;
+    const hardwareLanes = new Set<number>();
 
     const runLane = async (
       lane: number,
@@ -1116,6 +1121,24 @@ async function executeDeliveryPlan(input: {
         const task = claimNextParallel(0);
         if (task === undefined) break;
         await executeGpuTask(task, primaryWorker, primaryStage);
+      }
+      // If an auxiliary lane finished a software chunk before any hardware lane reported in,
+      // re-encode only those mismatched chunks on lane 0 and learn the true hardware lane ceiling.
+      if (sink.kind === "encoded-h264" && sawHardwareEncoder && !signal.aborted) {
+        let hadLateSwMismatch = false;
+        for (let i = 0; i < totalTaskCount; i += 1) {
+          const out = taskOutputs[i];
+          if (out !== undefined && !out.res.detail.hardwareEncoder) {
+            hadLateSwMismatch = true;
+            await rm(out.task.path, { force: true }).catch(() => undefined);
+            taskOutputs[i] = undefined;
+            await executeGpuTask(out.task, primaryWorker, primaryStage, 0);
+          }
+        }
+        if (hadLateSwMismatch) {
+          survivingLanes = Math.min(survivingLanes, Math.max(1, hardwareLanes.size));
+          retiredAny = true;
+        }
       }
       if (retiredAny && !signal.aborted) {
         options.warmWorker?.recordParallelCeiling(survivingLanes);

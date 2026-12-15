@@ -26,6 +26,11 @@ const CORS_HEADERS = {
   "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges",
 } as const;
 
+const CLOSE_CORS_HEADERS = {
+  ...CORS_HEADERS,
+  Connection: "close",
+} as const;
+
 // Relative URLs (`./picture-worker.js`, `./state.json`, `new URL("../", location.href)`) allow the
 // identical host page to execute seamlessly both when mounted same-origin under
 // `/__render-stage/:stageId/__hypit_runtime/host.html` and when served standalone on loopback.
@@ -252,8 +257,8 @@ export function createRenderStageHandler(
         const chunkMatch = /^\/__hypit_export\/chunk\/([^/]+)$/u.exec(pathname);
         if (chunkMatch !== null) {
           const entry = exportStreams.get(chunkMatch[1]!);
-          if (entry === undefined || entry.closed) { response.writeHead(404, CORS_HEADERS).end(); return; }
-          if (entry.error !== undefined) { response.writeHead(500, CORS_HEADERS).end(); return; }
+          if (entry === undefined || entry.closed) { response.writeHead(404, CLOSE_CORS_HEADERS).end(); return; }
+          if (entry.error !== undefined) { response.writeHead(500, CLOSE_CORS_HEADERS).end(); return; }
           if (parsedUrl.searchParams.get("reset") === "1") {
             if (entry.target.kind !== "file") {
               for await (const _chunk of request) { /* drain */ }
@@ -299,7 +304,7 @@ export function createRenderStageHandler(
           const expectedFrameBytes = entry.target.kind === "pipe" ? entry.target.frameBytes : 0;
           try {
             for await (const chunk of request) {
-              if (entry.closed || entry.error !== undefined) { response.writeHead(499, CORS_HEADERS).end(); return; }
+              if (entry.closed || entry.error !== undefined) { response.writeHead(499, CLOSE_CORS_HEADERS).end(); return; }
               const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
               if (captureFrame !== undefined && copied + buf.byteLength <= expectedFrameBytes) {
                 buf.copy(captureFrame, copied);
@@ -308,7 +313,7 @@ export function createRenderStageHandler(
               await writeChunkWithBackpressure(entry, buf);
             }
           } catch {
-            if (!response.destroyed) response.writeHead(500, CORS_HEADERS).end();
+            if (!response.destroyed) response.writeHead(500, CLOSE_CORS_HEADERS).end();
             return;
           }
           if (captureFrame !== undefined && copied === expectedFrameBytes) {
@@ -321,8 +326,8 @@ export function createRenderStageHandler(
         const stillMatch = /^\/__hypit_export\/still\/([^/]+)$/u.exec(pathname);
         if (stillMatch !== null) {
           const entry = stillStreams.get(stillMatch[1]!);
-          if (entry === undefined || entry.closed) { response.writeHead(404, CORS_HEADERS).end(); return; }
-          if (entry.error !== undefined) { response.writeHead(500, CORS_HEADERS).end(); return; }
+          if (entry === undefined || entry.closed) { response.writeHead(404, CLOSE_CORS_HEADERS).end(); return; }
+          if (entry.error !== undefined) { response.writeHead(500, CLOSE_CORS_HEADERS).end(); return; }
           const index = Number(parsedUrl.searchParams.get("index"));
           if (!Number.isSafeInteger(index) || index < 0) {
             for await (const _chunk of request) { /* drain */ }
@@ -331,7 +336,7 @@ export function createRenderStageHandler(
           }
           const chunks: Buffer[] = [];
           for await (const chunk of request) {
-            if (entry.closed || entry.error !== undefined) { response.writeHead(499, CORS_HEADERS).end(); return; }
+            if (entry.closed || entry.error !== undefined) { response.writeHead(499, CLOSE_CORS_HEADERS).end(); return; }
             chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
           }
           const targetPath = entry.target.singleFile
