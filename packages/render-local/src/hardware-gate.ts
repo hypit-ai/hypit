@@ -21,6 +21,8 @@ export class HostCpuGate {
   #priorityWork = 0;
   #externalBusy = false;
   readonly #preemptListeners = new Set<GatePreemptListener>();
+  readonly #priorityPreemptListeners = new Set<GatePreemptListener>();
+  readonly #priorityIdleListeners = new Set<GateIdleListener>();
   readonly #idleWaiters = new Set<() => void>();
 
   // 1-slot FIFO lock for background media proxy encoding so multi-file imports never storm host CPU/RAM.
@@ -35,16 +37,30 @@ export class HostCpuGate {
     return !this.#closed && this.#priorityWork === 0 && !this.#externalBusy;
   }
 
-  /** Acquire host priority CPU work (audio export, FFmpeg encoding/muxing). Immediately preempts background proxies. */
+  onPriorityPreempt(listener: GatePreemptListener): () => void {
+    this.#priorityPreemptListeners.add(listener);
+    return () => { this.#priorityPreemptListeners.delete(listener); };
+  }
+
+  onPriorityIdle(listener: GateIdleListener): () => void {
+    this.#priorityIdleListeners.add(listener);
+    return () => { this.#priorityIdleListeners.delete(listener); };
+  }
+
+  /** Acquire host priority CPU work (audio export, FFmpeg encoding/muxing). Immediately preempts background CPU work. */
   beginPriorityWork(reason = "Preempted by host priority media work."): () => void {
     if (this.#closed) return () => {};
     this.#priorityWork += 1;
     this.#notifyPreempt(reason);
+    this.#notifyPriorityPreempt(reason);
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.#priorityWork = Math.max(0, this.#priorityWork - 1);
+      if (this.#priorityWork === 0 && !this.#closed) {
+        this.#notifyPriorityIdle();
+      }
       if (this.canRunBackground()) this.#wakeIdle();
     };
   }
@@ -146,11 +162,25 @@ export class HostCpuGate {
     this.#idleWaiters.clear();
     while (this.#proxyQueue.length > 0) this.#proxyQueue.shift()?.();
     this.#preemptListeners.clear();
+    this.#priorityPreemptListeners.clear();
+    this.#priorityIdleListeners.clear();
   }
 
   #notifyPreempt(reason: string, detail?: GatePreemptDetail): void {
     for (const listener of this.#preemptListeners) {
       try { listener(reason, detail); } catch { /* Ignore listener errors. */ }
+    }
+  }
+
+  #notifyPriorityPreempt(reason: string): void {
+    for (const listener of this.#priorityPreemptListeners) {
+      try { listener(reason); } catch { /* Ignore listener errors. */ }
+    }
+  }
+
+  #notifyPriorityIdle(): void {
+    for (const listener of this.#priorityIdleListeners) {
+      try { listener(); } catch { /* Ignore listener errors. */ }
     }
   }
 

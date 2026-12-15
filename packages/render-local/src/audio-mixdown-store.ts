@@ -13,6 +13,7 @@ import {
 } from "@hypit/picture-program/audio";
 import type { TemporalRange } from "@hypit/temporal";
 import { LocalDiskCacheQuotaManager } from "./disk-cache-quota.js";
+import type { HostCpuGate } from "./hardware-gate.js";
 import {
   audioInterval,
   buildPcm16Wav,
@@ -60,6 +61,7 @@ type ActiveMixdownStream = {
   readonly key: string;
   readonly scope: string;
   readonly signature: string;
+  readonly irKey: string;
   readonly sampleRate: number;
   readonly channels: 1 | 2;
   readonly totalSamples: number;
@@ -71,6 +73,7 @@ type ActiveMixdownStream = {
   readonly controller: AbortController;
   readonly waiters: Set<StreamWaiter>;
   demanded: boolean;
+  preempted: boolean;
   writtenBytes: number;
   done: boolean;
   flushing: boolean;
@@ -83,10 +86,16 @@ type ActiveMixdownStream = {
   task: Promise<void>;
 };
 
+type PendingAudioPrewarm = {
+  readonly program: AudioProgram;
+  readonly irKey: string;
+};
+
 export type LocalAudioMixdownStoreOptions = {
   readonly directory: string;
   readonly tools?: LocalMediaToolchainOptions;
   readonly ffmpegPath?: string;
+  readonly cpuGate?: HostCpuGate;
   readonly diskCacheQuota?: LocalDiskCacheQuotaManager;
 };
 
@@ -204,6 +213,12 @@ function canonicalizeAudioProgram(program: AudioProgram, mediaAddresses: Set<str
   };
 }
 
+function computeAudioProgramIrKey(program: AudioProgram): string {
+  assertAudioProgram(program);
+  const graph = canonicalizeAudioProgram(program, new Set<string>());
+  return createHash("sha256").update(JSON.stringify(graph)).digest("hex").slice(0, 32);
+}
+
 /**
  * Compute a deterministic content-addressed SHA-256 signature for a compiled `AudioProgram`.
  * Covers DAG-canonicalized IR (independent of node ID naming or object key order),
@@ -290,16 +305,65 @@ async function writeExactToHandle(handle: FileHandle, bytes: Uint8Array, positio
 export class LocalAudioMixdownStore implements AudioMixdownStore {
   readonly #root: string;
   readonly #ffmpegPath: string;
+  readonly #cpuGate: HostCpuGate | undefined;
   readonly #diskCacheQuota: LocalDiskCacheQuotaManager | undefined;
   readonly #activeByKey = new Map<string, ActiveMixdownStream>();
+  readonly #pendingPrewarm = new Map<string, PendingAudioPrewarm>();
   readonly #clearingScopes = new Map<string, Promise<void>>();
+  readonly #unsubscribePriorityPreempt: (() => void) | undefined;
+  readonly #unsubscribePriorityIdle: (() => void) | undefined;
   #ffmpegFingerprintPromise: Promise<string> | undefined;
   #closed = false;
 
   constructor(options: LocalAudioMixdownStoreOptions) {
     this.#root = options.directory;
     this.#ffmpegPath = options.ffmpegPath ?? resolveLocalMediaToolchain(options.tools).ffmpegPath;
+    this.#cpuGate = options.cpuGate;
     this.#diskCacheQuota = options.diskCacheQuota;
+    this.#unsubscribePriorityPreempt = this.#cpuGate?.onPriorityPreempt((reason) => {
+      // Defer preemption to the microtask boundary so priority exports that acquire `cpuGate`
+      // and immediately invoke `materializeAudioFile` in the same turn can claim & reuse an
+      // already-running prewarm of the exact same composition before idle-only streams abort.
+      queueMicrotask(() => {
+        if (this.#closed || this.#cpuGate?.isPriorityBusy() !== true) return;
+        this.#preemptIdleStreams(reason);
+      });
+    });
+    this.#unsubscribePriorityIdle = this.#cpuGate?.onPriorityIdle(() => {
+      this.#drainPendingPrewarms();
+    });
+  }
+
+  #claimMatchingIdleStream(scope: string, program: AudioProgram): void {
+    if (this.#activeByKey.size === 0) return;
+    let irKey: string;
+    try {
+      irKey = computeAudioProgramIrKey(program);
+    } catch {
+      return;
+    }
+    for (const stream of this.#activeByKey.values()) {
+      if (stream.scope === scope && stream.irKey === irKey) {
+        stream.demanded = true;
+      }
+    }
+  }
+
+  #preemptIdleStreams(reason: string): void {
+    for (const stream of [...this.#activeByKey.values()]) {
+      if (stream.demanded || stream.done || stream.flushing || stream.writtenBytes >= stream.expectedBytes) {
+        continue;
+      }
+      stream.preempted = true;
+      stream.controller.abort(new DOMException(reason, "AbortError"));
+    }
+  }
+
+  #drainPendingPrewarms(): void {
+    if (this.#closed || this.#cpuGate?.isPriorityBusy() === true) return;
+    for (const [scope, entry] of [...this.#pendingPrewarm.entries()]) {
+      void this.#resolveSource(scope, entry.program, "prewarm", undefined, entry.irKey).catch(() => undefined);
+    }
   }
 
   get directory(): string {
@@ -380,10 +444,12 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
     const finalMetaPath = join(scopeDir, `${signature}.json`);
     const controller = new AbortController();
 
+    const irKey = computeAudioProgramIrKey(program);
     const stream: ActiveMixdownStream = {
       key,
       scope,
       signature,
+      irKey,
       sampleRate: program.sampleRate,
       channels: program.channels,
       totalSamples,
@@ -395,6 +461,7 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
       controller,
       waiters: new Set(),
       demanded,
+      preempted: false,
       writtenBytes: 0,
       done: false,
       flushing: false,
@@ -535,10 +602,16 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
         committed = true;
         stream.committedPath = finalPcmPath;
         stream.done = true;
+        if (this.#pendingPrewarm.get(scope)?.irKey === irKey) {
+          this.#pendingPrewarm.delete(scope);
+        }
         this.#diskCacheQuota?.notifyWrite("render-audio");
       } catch (error) {
         stream.error = error;
         stream.done = true;
+        if (!stream.preempted && this.#pendingPrewarm.get(scope)?.irKey === irKey) {
+          this.#pendingPrewarm.delete(scope);
+        }
       } finally {
         stream.flushing = true;
         await waitForActiveReadsToDrain();
@@ -659,6 +732,7 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
     program: AudioProgram,
     mode: "prewarm" | "demand" | "cache-only",
     signal?: AbortSignal,
+    expectedPrewarmIrKey?: string,
   ): Promise<{ readonly kind: "disk"; readonly hit: DiskMixdownHit } | { readonly kind: "stream"; readonly stream: ActiveMixdownStream } | undefined> {
     if (this.#closed) throw new Error("Audio mixdown store is closed.");
     const pendingClear = this.#clearingScopes.get(scope);
@@ -680,6 +754,9 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
     const hit = await this.#probeDisk(scope, signature, program);
     signal?.throwIfAborted();
     if (hit !== undefined) {
+      if (expectedPrewarmIrKey !== undefined && this.#pendingPrewarm.get(scope)?.irKey === expectedPrewarmIrKey) {
+        this.#pendingPrewarm.delete(scope);
+      }
       return { kind: "disk", hit };
     }
 
@@ -688,8 +765,20 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
     }
 
     if (mode === "prewarm") {
+      if (
+        this.#cpuGate?.isPriorityBusy() === true
+        || (expectedPrewarmIrKey !== undefined && this.#pendingPrewarm.get(scope)?.irKey !== expectedPrewarmIrKey)
+      ) {
+        return undefined;
+      }
       await this.cancelIdle(scope, signature);
-      if (this.#closed) return undefined;
+      if (
+        this.#closed
+        || this.#cpuGate?.isPriorityBusy() === true
+        || (expectedPrewarmIrKey !== undefined && this.#pendingPrewarm.get(scope)?.irKey !== expectedPrewarmIrKey)
+      ) {
+        return undefined;
+      }
     }
 
     const stream = this.#startStream(scope, signature, program, mode === "demand");
@@ -699,11 +788,27 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
   prewarm(scope: string, program: AudioProgram): void {
     if (this.#closed) return;
     const totalSamples = pcmSampleIndex(program.domain.duration, program.sampleRate);
-    if (totalSamples <= 0) return;
-    void this.#resolveSource(scope, program, "prewarm").catch(() => undefined);
+    if (totalSamples <= 0) {
+      this.#pendingPrewarm.delete(scope);
+      return;
+    }
+    let irKey: string;
+    try {
+      irKey = computeAudioProgramIrKey(program);
+    } catch {
+      return;
+    }
+    this.#pendingPrewarm.set(scope, { program, irKey });
+    if (this.#cpuGate?.isPriorityBusy() === true) {
+      return;
+    }
+    void this.#resolveSource(scope, program, "prewarm", undefined, irKey).catch(() => undefined);
   }
 
   async cancelIdle(scope: string, keepSignature?: string): Promise<void> {
+    if (keepSignature === undefined) {
+      this.#pendingPrewarm.delete(scope);
+    }
     const tasks: Promise<void>[] = [];
     for (const stream of [...this.#activeByKey.values()]) {
       if (stream.scope !== scope) continue;
@@ -725,6 +830,9 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
   ): Promise<Uint8Array | undefined> {
     const signal = options?.signal;
     signal?.throwIfAborted();
+    if (options?.cacheOnly !== true) {
+      this.#claimMatchingIdleStream(scope, program);
+    }
     const { first, last } = audioInterval(program, range);
     if (last - first > 10 * program.sampleRate) {
       throw new Error("Audio buffer range exceeds ten seconds.");
@@ -761,6 +869,7 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
   async materializeAudioFile(request: AudioMixdownMaterializeRequest): Promise<RenderedAudio> {
     const { scope, program, destination, format = "wav-16", bitrateKbps, range, signal } = request;
     signal?.throwIfAborted();
+    this.#claimMatchingIdleStream(scope, program);
     const { first, last } = audioInterval(program, range);
     const sampleFrames = last - first;
     const bytesPerFrame = program.channels * 4;
@@ -910,6 +1019,7 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
   }
 
   async clearScope(scope: string): Promise<void> {
+    this.#pendingPrewarm.delete(scope);
     const existing = this.#clearingScopes.get(scope);
     if (existing !== undefined) {
       await existing;
@@ -937,6 +1047,9 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
 
   async close(): Promise<void> {
     this.#closed = true;
+    this.#unsubscribePriorityPreempt?.();
+    this.#unsubscribePriorityIdle?.();
+    this.#pendingPrewarm.clear();
     const tasks: Promise<void>[] = [];
     for (const stream of [...this.#activeByKey.values()]) {
       if (stream.flushing || stream.writtenBytes >= stream.expectedBytes) {
