@@ -92,6 +92,7 @@ type SourceHandle = {
   readonly ring: Map<number, DecodedRingEntry>;
   readonly waiters: Set<FrameWaiter>;
   readonly progressListeners: Set<() => void>;
+  inFlightOps: number;
 };
 
 export type WebCodecsVideoPoolDeps = {
@@ -1150,7 +1151,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     if (activeDecoders.size <= MAX_ACTIVE_DECODERS) return;
     for (const handle of activeDecoders) {
       if (activeDecoders.size <= MAX_ACTIVE_DECODERS) break;
-      if (handle === keep || handle.waiters.size > 0) continue;
+      if (handle === keep || handle.waiters.size > 0 || handle.inFlightOps > 0) continue;
       closeDecoderOnly(handle);
     }
   }
@@ -1206,7 +1207,13 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           for (const waiter of [...handle.waiters]) {
             if (Math.abs(frame.timestamp - waiter.targetPtsUs) <= waiter.toleranceUs) {
               handle.waiters.delete(waiter);
-              waiter.resolve(frame);
+              // Clone synchronously while `frame` is guaranteed alive so subsequent ring
+              // eviction or decoder close before the microtask resumes can never close it.
+              try {
+                waiter.resolve(frame.clone());
+              } catch (cloneErr) {
+                waiter.reject(cloneErr);
+              }
             }
           }
         } else {
@@ -1499,9 +1506,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
 
     const cached = findInRing(handle, target.ptsUs, toleranceUs);
     if (cached) {
+      // Clone synchronously before `feedSyncTopUp` / async return so ring eviction cannot close it.
+      const owned = cached.clone();
       // Zero consumer wait: do NOT inflate windowSize, just keep decoder pipelined in background.
       if (mode === "sequential") feedSyncTopUp(handle, track);
-      return cached;
+      return owned;
     }
 
     const waitStart = performance.now();
@@ -1623,7 +1632,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         const late = findInRing(handle, target.ptsUs, toleranceUs);
         if (late) {
           handle.waiters.delete(waiter);
-          waiter.resolve(late);
+          try {
+            waiter.resolve(late.clone());
+          } catch (cloneErr) {
+            waiter.reject(cloneErr);
+          }
           return;
         }
         handle.waiters.delete(waiter);
@@ -1657,7 +1670,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             if (found) {
               if (waiter && handle.waiters.has(waiter)) {
                 handle.waiters.delete(waiter);
-                waiter.resolve(found);
+                try {
+                  waiter.resolve(found.clone());
+                } catch (cloneErr) {
+                  waiter.reject(cloneErr);
+                }
               }
               return;
             }
@@ -1760,6 +1777,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       return frame;
     } catch (error) {
       if (waiter) handle.waiters.delete(waiter);
+      // If `framePromise` resolved with a caller-owned clone right as `signal` aborted, close it to avoid leaks.
+      void framePromise.then((owned) => { try { owned.close(); } catch { /* ignore */ } }, () => undefined);
       clearStallTimer();
       if (!signal?.aborted) closeDecoderOnly(handle);
       throw error;
@@ -1821,6 +1840,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       ring: new Map(),
       waiters: new Set(),
       progressListeners: new Set(),
+      inFlightOps: 0,
     };
     sources.set(key, created);
     return created;
@@ -1846,10 +1866,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     signal?.throwIfAborted();
     if (!track) return null;
     const decodeIdx = Math.max(0, Math.min(track.samples.length - 1, getDecodeIndex(track)));
+    handle.inFlightOps += 1;
     const op = handle.serial.then(async () => {
-      let ringFrame: VideoFrame;
       try {
-        ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
+        return await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
       } catch (error) {
         if (signal?.aborted) throw error;
         const minWin = minWindowFor(track);
@@ -1858,8 +1878,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         if (error instanceof Error && error.name === "WebCodecsDecoderMissError") {
           closeDecoderOnly(handle);
           try {
-            ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
-            return ringFrame.clone();
+            return await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
           } catch (retryError) {
             if (signal?.aborted || track.hardwareAcceleration !== "prefer-hardware") throw retryError;
             error = retryError;
@@ -1870,8 +1889,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
           handle.windowSize = Math.max(minWin, Math.floor(handle.windowSize / 2));
           closeDecoderOnly(handle);
           try {
-            ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
-            return ringFrame.clone();
+            return await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
           } catch (retryError) {
             if (signal?.aborted || track.hardwareAcceleration !== "prefer-hardware") throw retryError;
             error = retryError;
@@ -1892,10 +1910,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         track.hardwareAcceleration = "prefer-software";
         handle.windowSize = minWin;
         closeDecoderOnly(handle);
-        ringFrame = await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
+        return await decodeDecodeIndex(handle, track, decodeIdx, mode, signal, retainBehindUs);
       }
-      // Clone for caller ownership so ring eviction/pruning never invalidates an in-flight GPU upload.
-      return ringFrame.clone();
+    }).finally(() => {
+      handle.inFlightOps = Math.max(0, handle.inFlightOps - 1);
     });
     handle.serial = op.then(() => undefined, () => undefined);
     const frame = await op;
