@@ -86,6 +86,10 @@ type SourceHandle = {
   minRetainedPtsUs: number;
   /** Highest presentation timestamp already emitted by the current decoder instance. */
   maxEmittedPtsUs: number;
+  /** Last presentation timestamp requested from this source handle, used for access-direction tracking. */
+  lastRequestedPtsUs: number;
+  /** True while this source handle is stepping backward through presentation timestamps (reverse playback). */
+  reverseAccess: boolean;
   /** EWMA of inter-output decode duration (ms) for adaptive stall detection. */
   ewmaDecodeMs: number;
   lastOutputAt: number;
@@ -176,6 +180,13 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   function maxWindowFor(track: WebCodecsParsedTrack): number {
     // Bounded safely inside D3D11 / MediaFoundation hardware DPB pools while leaving headroom for B-frames.
     return Math.max(minWindowFor(track) + 4, Math.min(16, track.reorderDepth + 12));
+  }
+
+  function reverseRingCapFor(track: WebCodecsParsedTrack): number {
+    // Pixel-bounded reverse GOP retention window: keeps preceding frames within the hardware DPB budget
+    // so reverse playback decodes each GOP segment O(G/W) times instead of O(G^2).
+    const pixels = (track.config.codedWidth ?? 1920) * (track.config.codedHeight ?? 1080);
+    return pixels > 1920 * 1080 ? 16 : 24;
   }
 
   function readBoxType(view: DataView, offset: number): string {
@@ -1064,6 +1075,15 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
   }
 
+  function pruneRingAfter(handle: SourceHandle, cutoffPtsUs: number): void {
+    for (const [ptsUs, entry] of [...handle.ring.entries()]) {
+      if (ptsUs > cutoffPtsUs) {
+        handle.ring.delete(ptsUs);
+        try { entry.frame.close(); } catch { /* ignore */ }
+      }
+    }
+  }
+
   function putRingFrame(handle: SourceHandle, frame: VideoFrame, ringLimit: number): void {
     const ptsUs = frame.timestamp;
     if (ptsUs < handle.minKeepPtsUs) {
@@ -1476,6 +1496,23 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return { primaryIndex: lower, secondaryIndex: upper, alpha, spanUs };
   }
 
+  function findPresentIndexForSample(track: WebCodecsParsedTrack, decodeIndex: number): number {
+    if (!track.hasBFrames) return decodeIndex;
+    const pts = track.samples[decodeIndex]!.ptsUs;
+    const order = track.presentOrder;
+    let low = 0;
+    let high = order.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (track.samples[order[mid]!]!.ptsUs < pts) low = mid + 1;
+      else high = mid;
+    }
+    for (let i = low; i < order.length && track.samples[order[i]!]!.ptsUs === pts; i++) {
+      if (order[i] === decodeIndex) return i;
+    }
+    return Math.min(low, Math.max(0, order.length - 1));
+  }
+
   async function decodeDecodeIndex(
     handle: SourceHandle,
     track: WebCodecsParsedTrack,
@@ -1491,15 +1528,44 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     if (effectiveRetainUs > handle.retainBehindUs) {
       handle.retainBehindUs = effectiveRetainUs;
     }
-    const keepCutoff = target.ptsUs - toleranceUs - effectiveRetainUs;
+
+    // Track presentation access direction so reverse playback retains a bounded window of
+    // preceding GOP frames instead of pruning them before each backward step.
+    const REVERSE_STEP_MAX_US = 5_000_000;
+    if (handle.lastRequestedPtsUs !== -Infinity) {
+      if (target.ptsUs < handle.lastRequestedPtsUs - toleranceUs) {
+        const backwardUs = handle.lastRequestedPtsUs - target.ptsUs;
+        handle.reverseAccess = backwardUs <= REVERSE_STEP_MAX_US
+          && (targetDecodeIndex > target.keyIndex || handle.reverseAccess);
+      } else if (target.ptsUs > handle.lastRequestedPtsUs + toleranceUs) {
+        handle.reverseAccess = false;
+      }
+    }
+    handle.lastRequestedPtsUs = target.ptsUs;
+
+    const reverseCap = reverseRingCapFor(track);
+    let keepCutoff = target.ptsUs - toleranceUs - effectiveRetainUs;
+    if (handle.reverseAccess) {
+      const pIdx = findPresentIndexForSample(track, targetDecodeIndex);
+      const startP = Math.max(0, pIdx - reverseCap + 1);
+      const windowStartPts = track.samples[track.presentOrder[startP]!]!.ptsUs;
+      const keyPts = track.samples[target.keyIndex]!.ptsUs;
+      const reverseKeepCutoff = Math.max(keyPts, windowStartPts) - toleranceUs;
+      keepCutoff = Math.min(reverseKeepCutoff, keepCutoff);
+    }
+
     const minWin = minWindowFor(track);
     const maxWin = maxWindowFor(track);
     if (handle.windowSize < minWin) handle.windowSize = minWin;
 
-    // In sequential mode, release strictly older surfaces immediately so D3D11/DXVA pools stay lean.
+    // Release surfaces on the already-consumed side of the playhead so hardware DPB pools stay lean.
     if (mode === "sequential") {
       handle.minKeepPtsUs = keepCutoff;
-      pruneRingBefore(handle, keepCutoff);
+      if (handle.reverseAccess) {
+        pruneRingAfter(handle, target.ptsUs + toleranceUs + effectiveRetainUs);
+      } else {
+        pruneRingBefore(handle, keepCutoff);
+      }
     } else {
       handle.minKeepPtsUs = -Infinity;
     }
@@ -1509,7 +1575,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       // Clone synchronously before `feedSyncTopUp` / async return so ring eviction cannot close it.
       const owned = cached.clone();
       // Zero consumer wait: do NOT inflate windowSize, just keep decoder pipelined in background.
-      if (mode === "sequential") feedSyncTopUp(handle, track);
+      if (mode === "sequential" && !handle.reverseAccess) feedSyncTopUp(handle, track);
       return owned;
     }
 
@@ -1693,7 +1759,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
               if (pts >= target.ptsUs - toleranceUs) futureRingCount++;
               if (pts >= keepCutoff) retainedRingCount++;
             }
-            const ringBudget = effectiveRetainUs > 0 ? Math.max(handle.windowSize, 48) : handle.windowSize;
+            const ringBudget = handle.reverseAccess
+              ? Math.max(handle.windowSize, reverseCap)
+              : effectiveRetainUs > 0 ? Math.max(handle.windowSize, 48) : handle.windowSize;
             // In scrub mode (or with echo retention), trim only frames strictly older than keepCutoff
             // so hardware surface count stays bounded without evicting retained temporal samples.
             while (handle.ring.size + activeDec.decodeQueueSize >= ringBudget && retainedRingCount < handle.ring.size) {
@@ -1771,8 +1839,12 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         handle.windowSize += 1;
       }
       if (mode === "sequential") {
-        pruneRingBefore(handle, keepCutoff);
-        feedSyncTopUp(handle, track);
+        if (handle.reverseAccess) {
+          pruneRingAfter(handle, target.ptsUs + toleranceUs + effectiveRetainUs);
+        } else {
+          pruneRingBefore(handle, keepCutoff);
+          feedSyncTopUp(handle, track);
+        }
       }
       return frame;
     } catch (error) {
@@ -1835,6 +1907,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       ringCapOverride: 0,
       minRetainedPtsUs: -Infinity,
       maxEmittedPtsUs: -Infinity,
+      lastRequestedPtsUs: -Infinity,
+      reverseAccess: false,
       ewmaDecodeMs: 0,
       lastOutputAt: 0,
       ring: new Map(),
