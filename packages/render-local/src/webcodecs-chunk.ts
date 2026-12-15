@@ -113,6 +113,7 @@ export type EncodeWebCodecsH264ChunkInput = {
   readonly onAudioMuxed?: () => void;
   readonly onProgress?: (progress: { readonly completedFrames: number; readonly totalFrames: number }) => void;
   readonly validateSummary?: (summary: WorkerVisualExportResult) => void;
+  readonly preemptible?: boolean;
   readonly signal: AbortSignal;
 };
 
@@ -149,6 +150,7 @@ export async function encodeWebCodecsH264Chunk(
       gopFrames: input.gopFrames,
       uploadChunkUrl: stream.uploadChunkUrl,
       progressUrl: stream.progressUrl,
+      ...(input.preemptible === true ? { preemptible: true } : {}),
     }, input.signal);
     await stream.close();
     input.signal.throwIfAborted();

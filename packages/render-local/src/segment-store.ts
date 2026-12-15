@@ -1226,6 +1226,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   ): Promise<{ readonly primary: PictureRenderSegmentArtifact; readonly artifacts: readonly PictureRenderSegmentArtifact[] }> {
     const ffmpegPath = this.#options.ffmpegPath ?? "ffmpeg";
     const isEphemeral = options?.ephemeralDestination !== undefined;
+    const isBackgroundPrerender = !isEphemeral && options?.forceHostDisk !== true;
     const activeClient = this.#warmWorker.backend.clientProfile();
     const useClientOpfs = !isEphemeral
       && options?.forceHostDisk !== true
@@ -1260,6 +1261,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           bitrate: targetBitrate,
           gopFrames,
           opfsKey,
+          ...(isBackgroundPrerender ? { preemptible: true } : {}),
         }, signal);
         signal.throwIfAborted();
         if ((options?.slotIndex ?? 0) > 0 && this.#warmWorker.gpuInfo?.hardwareAccelerated === true && !summary.hardwareEncoder) {
@@ -1350,6 +1352,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
                 throw new Error("Auxiliary WebCodecs encoder fell back to software.");
               }
             },
+            ...(isBackgroundPrerender ? { preemptible: true } : {}),
             signal,
           });
           usedEncoder = "webcodecs";
