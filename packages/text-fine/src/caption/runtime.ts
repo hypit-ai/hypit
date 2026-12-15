@@ -7,6 +7,10 @@
  */
 export const captionFineCanvasRuntime = String.raw`
 const ctx = canvas.getContext('2d');
+const _tfCapScratch = new OffscreenCanvas(1, 1);
+const _tfCapScratchCtx = _tfCapScratch.getContext('2d');
+const _tfCapBlurScratch = new OffscreenCanvas(1, 1);
+const _tfCapBlurScratchCtx = _tfCapBlurScratch.getContext('2d');
 const rational = value => [BigInt(value.ticks) * BigInt(value.timeBase.numerator), BigInt(value.timeBase.denominator)];
 const seconds = value => Number(value[0]) / Number(value[1]);
 const before = (left, right) => left[0] * right[1] < right[0] * left[1];
@@ -31,7 +35,7 @@ const easeOutElastic = value => value === 0 || value === 1 ? value
 const segmenter = data.atom.reveal === 'typewriter'
   ? new Intl.Segmenter(data.language || 'und', { granularity: 'grapheme' }) : undefined;
 
-const neutral = { opacity: 1, tx: 0, ty: 0, sx: 1, sy: 1, rotateDeg: 0, blur: 0, glow: null, clipInset: null, unsupported: false };
+const neutral = { opacity: 1, tx: 0, ty: 0, sx: 1, sy: 1, rotateDeg: 0, flipXDeg: 0, flipYDeg: 0, blur: 0, glow: null, clipInset: null, unsupported: false };
 const oneShotEval = (kind, progress, startScale, forGpu) => {
   const value = clamp(progress), eased = easeOut(value), distance = data.slideDistance;
   const sVal = (fallback, pos) => {
@@ -53,14 +57,12 @@ const oneShotEval = (kind, progress, startScale, forGpu) => {
   if (kind === 'flip-x') {
     if (forGpu) return { ...neutral, unsupported: true };
     const s = sVal(0.92, eased);
-    const cos = Math.max(0.02, Math.cos(((1 - eased) * 88 * Math.PI) / 180));
-    return { ...neutral, opacity: eased, sx: s, sy: s * cos };
+    return { ...neutral, opacity: eased, sx: s, sy: s, flipXDeg: (1 - eased) * 88 };
   }
   if (kind === 'flip-y') {
     if (forGpu) return { ...neutral, unsupported: true };
     const s = sVal(0.92, eased);
-    const cos = Math.max(0.02, Math.cos(((1 - eased) * 88 * Math.PI) / 180));
-    return { ...neutral, opacity: eased, sx: s * cos, sy: s };
+    return { ...neutral, opacity: eased, sx: s, sy: s, flipYDeg: (1 - eased) * -88 };
   }
   if (kind === 'fade') { const s = optS(eased); return { ...neutral, opacity: eased, sx: s, sy: s }; }
   if (kind === 'pop') { const s = sVal(0.6, easeOutBack(value)); return { ...neutral, opacity: eased, sx: s, sy: s }; }
@@ -116,27 +118,56 @@ const loopEval = (localFrame, startFrame, activePaint, forGpu) => {
 };
 
 const composeStates = states => {
-  let opacity = 1, tx = 0, ty = 0, sx = 1, sy = 1, rotateDeg = 0, blur = 0, glow = null, clipInset = null;
+  let opacity = 1, tx = 0, ty = 0, sx = 1, sy = 1, rotateDeg = 0, flipXDeg = 0, flipYDeg = 0, blur = 0, glow = null, clipInset = null;
   for (const st of states) {
+    if (!st) continue;
     if (st.unsupported) return null;
     opacity *= st.opacity;
     tx += st.tx; ty += st.ty;
     sx *= st.sx; sy *= st.sy;
     rotateDeg += st.rotateDeg;
+    flipXDeg += st.flipXDeg || 0;
+    flipYDeg += st.flipYDeg || 0;
     blur += st.blur || 0;
     if (st.glow) glow = st.glow;
-    if (st.clipInset !== null) clipInset = st.clipInset;
+    if (st.clipInset !== null) {
+      clipInset = clipInset === null
+        ? st.clipInset
+        : [
+            Math.max(clipInset[0], st.clipInset[0]),
+            Math.max(clipInset[1], st.clipInset[1]),
+            Math.max(clipInset[2], st.clipInset[2]),
+            Math.max(clipInset[3], st.clipInset[3]),
+          ];
+    }
   }
-  return { opacity, tx, ty, sx, sy, rotateDeg, blur, glow, clipInset };
+  if (clipInset !== null && (clipInset[0] + clipInset[2] >= 1 - 1e-6 || clipInset[1] + clipInset[3] >= 1 - 1e-6)) {
+    opacity = 0;
+  }
+  return { opacity, tx, ty, sx, sy, rotateDeg, flipXDeg, flipYDeg, blur, glow, clipInset };
+};
+
+const baseSuppressForKaraoke = km => {
+  if (!km || km.opacity <= 1e-5) return neutral;
+  if (km.clipInset === null) return km.opacity >= 0.999 ? { ...neutral, opacity: 0 } : neutral;
+  const [ct, cr, cb, cl] = km.clipInset;
+  if (cr > 1e-6 && cl <= 1e-6) return { ...neutral, clipInset: [ct, 0, cb, 1 - cr] };
+  if (cl > 1e-6 && cr <= 1e-6) return { ...neutral, clipInset: [ct, 1 - cl, cb, 0] };
+  return neutral;
 };
 
 let cachedState = null;
 const ensureState = () => {
   if (cachedState !== null) return cachedState;
   const layout = tfLayoutLines(_tfScratchACtx, data.runs, data.textAlign, data.typography);
-  const fit = tfFitRect(layout.contentW, layout.contentH, data.frame);
+  const fit = tfFitRect(layout.contentW, layout.contentH, data.frame, true);
   const placedById = new Map(layout.placed.map(p => [p.run.id, p]));
-  const rectOf = p => ({ left: p.x, right: p.x + p.width, top: p.y, bottom: p.y + p.height });
+  const boxOf = p => ({ x: p.x, y: p.boxY ?? p.y, width: p.width, height: p.boxHeight ?? p.height });
+  const rectOf = p => {
+    const top = p.boxY ?? p.y;
+    const height = p.boxHeight ?? p.height;
+    return { left: p.x, right: p.x + p.width, top, bottom: top + height };
+  };
   const unionBounds = rects => {
     if (rects.length === 0) return null;
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
@@ -173,7 +204,8 @@ const ensureState = () => {
       const clusters = [];
       for (let idx = 0; idx < base.length; idx += 1) {
         const p = base[idx];
-        const entry = { index: idx, left: p.x, right: p.x + p.width, top: p.y, bottom: p.y + p.height };
+        const b = boxOf(p);
+        const entry = { index: idx, left: b.x, right: b.x + b.width, top: b.y, bottom: b.y + b.height };
         let cluster;
         for (const cand of clusters) {
           const overlap = Math.min(cand.bottom, entry.bottom) - Math.max(cand.top, entry.top);
@@ -196,6 +228,17 @@ const ensureState = () => {
       }
     }
     const runGraphemes = segmenter ? base.map(p => [...segmenter.segment(p.text)].map(s => s.segment)) : null;
+    const runPrefixFracs = runGraphemes ? base.map((p, idx) => {
+      const gs = runGraphemes[idx];
+      const invW = p.width > 1e-3 ? 1 / p.width : 0;
+      const fracs = [0];
+      for (let k = 1; k < gs.length; k += 1) {
+        const prefixW = tfMeasureMetrics(_tfScratchACtx, gs.slice(0, k).join(''), p.run.typography, p.run.inlineAdvancePx).width;
+        fracs.push(clamp(prefixW * invW));
+      }
+      fracs.push(1);
+      return fracs;
+    }) : null;
     const totalGraphemes = runGraphemes ? runGraphemes.reduce((s, arr) => s + arr.length, 0) : 0;
     return {
       start, end, activationEnd,
@@ -203,7 +246,7 @@ const ensureState = () => {
       endFrame: seconds(end) * fps,
       activationEndFrame: seconds(activationEnd) * fps,
       base, underlineExtras, wipeSlices, originCoords,
-      runGraphemes, totalGraphemes,
+      runGraphemes, runPrefixFracs, totalGraphemes,
       currentPath: '', currentBounds: null,
       trailPath: '', trailBounds: null,
     };
@@ -211,8 +254,9 @@ const ensureState = () => {
 
   const captionEndFrame = records.reduce((m, r) => Math.max(m, r.endFrame), 0);
   const allBaseRuns = layout.placed.filter(p => p.run.id.startsWith('caption-run-'));
+  const visualCueRect = unionBounds(allBaseRuns.map(rectOf)) || { x: 0, y: 0, width: layout.contentW, height: layout.contentH };
   let cuePath = '';
-  let cueBounds = { x: 0, y: 0, width: layout.contentW, height: layout.contentH };
+  let cueBounds = visualCueRect;
   if (data.cueVisible) {
     if (data.cueBox.continuity === 'joined') {
       const pb = pathAndBounds(allBaseRuns, data.cueBox);
@@ -222,10 +266,10 @@ const ensureState = () => {
       const b = data.cueBox;
       const bw = b.borderWidth * 0.5;
       const rect = {
-        left: -b.paddingX - bw,
-        right: layout.contentW + b.paddingX + bw,
-        top: -b.paddingY - bw,
-        bottom: layout.contentH + b.paddingY + bw,
+        left: visualCueRect.x - b.paddingX - bw,
+        right: visualCueRect.x + visualCueRect.width + b.paddingX + bw,
+        top: visualCueRect.y - b.paddingY - bw,
+        bottom: visualCueRect.y + visualCueRect.height + b.paddingY + bw,
       };
       cuePath = tfLineUnionOutline([rect], b.borderRadius);
       cueBounds = { x: rect.left, y: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top };
@@ -251,9 +295,9 @@ const ensureState = () => {
   const staticBase = allBaseRuns.filter(p => !claimedIds.has(p.run.id));
 
   cachedState = {
-    layout, fit, records, captionEndFrame,
+    layout, fit, records, captionEndFrame, boxOf,
     cuePath, cueBounds, staticBase,
-    cueRect: { x: 0, y: 0, width: layout.contentW, height: layout.contentH },
+    cueRect: visualCueRect,
   };
   return cachedState;
 };
@@ -325,32 +369,151 @@ const activationAt = (rec, localFrame, started, current, mode, wipe, slice) => {
   return { ...neutral, clipInset: data.direction === 'rtl' ? [0, 0, 0, hidden] : [0, hidden, 0, 0] };
 };
 
-const applyCanvasMotion = (targetCtx, m, rect, origin) => {
+const applyClipInset = (targetCtx, clipInset, rect, pad) => {
+  if (!clipInset) return;
+  const [ct, cr, cb, cl] = clipInset;
+  const pL = pad ? (pad.left || 0) : 0;
+  const pR = pad ? (pad.right || 0) : 0;
+  const pT = pad ? (pad.top || 0) : 0;
+  const pB = pad ? (pad.bottom || 0) : 0;
+  const x0 = rect.x + cl * rect.width - (cl <= 1e-6 ? pL : 0);
+  const y0 = rect.y + ct * rect.height - (ct <= 1e-6 ? pT : 0);
+  const x1 = rect.x + (1 - cr) * rect.width + (cr <= 1e-6 ? pR : 0);
+  const y1 = rect.y + (1 - cb) * rect.height + (cb <= 1e-6 ? pB : 0);
+  targetCtx.beginPath();
+  targetCtx.rect(x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+  targetCtx.clip();
+};
+
+const drawWithMotion = (targetCtx, m, rect, origin, pad, drawContent) => {
+  if (!m || m.opacity <= 1e-5) return;
   const ox = origin ? (rect.x + origin[0]) : (rect.x + rect.width * 0.5);
   const oy = origin ? (rect.y + origin[1]) : (rect.y + rect.height * 0.5);
+  const hasBlur = m.blur > 1e-4;
+  const hasGlow = Boolean(m.glow && m.glow.blur > 1e-4);
+  const hasFlipX = Math.abs(m.flipXDeg || 0) > 0.1;
+  const hasFlipY = Math.abs(m.flipYDeg || 0) > 0.1;
+
+  targetCtx.save();
   targetCtx.globalAlpha *= m.opacity;
   targetCtx.translate(ox + m.tx, oy + m.ty);
   if (m.rotateDeg) targetCtx.rotate((m.rotateDeg * Math.PI) / 180);
   if (m.sx !== 1 || m.sy !== 1) targetCtx.scale(m.sx, m.sy);
   targetCtx.translate(-ox, -oy);
-  if (m.blur > 1e-4 && 'filter' in targetCtx) {
-    targetCtx.filter = 'blur(' + m.blur + 'px)';
-  } else if (m.glow && m.glow.blur > 1e-4) {
-    const tr = targetCtx.getTransform();
-    const sc = Math.max(0.01, Math.hypot(tr.a, tr.b));
+
+  if (!hasBlur && !hasGlow && !hasFlipX && !hasFlipY) {
+    applyClipInset(targetCtx, m.clipInset, rect, pad);
+    drawContent(targetCtx);
+    targetCtx.restore();
+    return;
+  }
+
+  // Offscreen single-composition scratch so glow-pulse never multiplies onto individual paint layers,
+  // blur scales identically across densities, and flip-x/flip-y render with true 3D perspective strips.
+  const blurPad = hasBlur ? Math.ceil(m.blur * 2.5) : 0;
+  const pL = Math.max(4, (pad?.left || 0) + blurPad);
+  const pR = Math.max(4, (pad?.right || 0) + blurPad);
+  const pT = Math.max(4, (pad?.top || 0) + blurPad);
+  const pB = Math.max(4, (pad?.bottom || 0) + blurPad);
+  const x0 = rect.x - pL, y0 = rect.y - pT;
+  const rw = Math.max(1, rect.width + pL + pR);
+  const rh = Math.max(1, rect.height + pT + pB);
+  const tr = targetCtx.getTransform();
+  const effScale = Math.max(0.25, Math.hypot(tr.a, tr.b));
+  const [sw, sh] = tfEnsureScratch(_tfCapScratch, rw * effScale, rh * effScale);
+  const sx = sw / rw, sy = sh / rh;
+
+  _tfCapScratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+  _tfCapScratchCtx.clearRect(0, 0, sw, sh);
+  _tfCapScratchCtx.save();
+  _tfCapScratchCtx.scale(sx, sy);
+  _tfCapScratchCtx.translate(-x0, -y0);
+  applyClipInset(_tfCapScratchCtx, m.clipInset, rect, pad);
+  drawContent(_tfCapScratchCtx);
+  _tfCapScratchCtx.restore();
+
+  let srcCanvas = _tfCapScratch;
+  if (hasBlur && 'filter' in _tfCapBlurScratchCtx) {
+    tfEnsureScratch(_tfCapBlurScratch, sw, sh);
+    _tfCapBlurScratchCtx.setTransform(1, 0, 0, 1, 0, 0);
+    _tfCapBlurScratchCtx.clearRect(0, 0, sw, sh);
+    _tfCapBlurScratchCtx.filter = 'blur(' + (m.blur * sx) + 'px)';
+    _tfCapBlurScratchCtx.drawImage(_tfCapScratch, 0, 0);
+    _tfCapBlurScratchCtx.filter = 'none';
+    srcCanvas = _tfCapBlurScratch;
+  }
+
+  if (hasGlow) {
     targetCtx.shadowColor = m.glow.color;
-    targetCtx.shadowBlur = m.glow.blur * sc;
+    targetCtx.shadowBlur = m.glow.blur * effScale;
+    targetCtx.shadowOffsetX = 0;
+    targetCtx.shadowOffsetY = 0;
   }
-  if (m.clipInset) {
-    const [ct, cr, cb, cl] = m.clipInset;
-    const cx = rect.x + cl * rect.width;
-    const cy = rect.y + ct * rect.height;
-    const cw = Math.max(0, rect.width * (1 - cl - cr));
-    const ch = Math.max(0, rect.height * (1 - ct - cb));
-    targetCtx.beginPath();
-    targetCtx.rect(cx, cy, cw, ch);
-    targetCtx.clip();
+
+  if (hasFlipX || hasFlipY) {
+    const d = 600;
+    const overlap = 0.45 / effScale;
+    if (hasFlipX) {
+      const rad = (m.flipXDeg * Math.PI) / 180;
+      const cos = Math.cos(rad), sin = Math.sin(rad);
+      const strips = Math.max(24, Math.min(160, Math.ceil(sh / 2)));
+      const srcStep = sh / strips;
+      const locStep = rh / strips;
+      for (let k = 0; k < strips; k += 1) {
+        const sy0 = k * srcStep;
+        const dy0 = (y0 + k * locStep) - oy;
+        const dy1 = dy0 + locStep;
+        const dym = (dy0 + dy1) * 0.5;
+        const denom0 = Math.max(d * 0.15, d - dy0 * sin);
+        const denom1 = Math.max(d * 0.15, d - dy1 * sin);
+        const py0 = oy + (d * dy0 * cos) / denom0;
+        const py1 = oy + (d * dy1 * cos) / denom1;
+        const scX = d / Math.max(d * 0.15, d - dym * sin);
+        const dx0 = ox + (x0 - ox) * scX;
+        const dw = rw * scX;
+        const top = Math.min(py0, py1);
+        const dh = Math.abs(py1 - py0) + overlap;
+        targetCtx.drawImage(srcCanvas, 0, sy0, sw, Math.max(0.5, srcStep), dx0, top, dw, dh);
+      }
+    } else {
+      const rad = (m.flipYDeg * Math.PI) / 180;
+      const cos = Math.cos(rad), sin = Math.sin(rad);
+      const strips = Math.max(24, Math.min(180, Math.ceil(sw / 2)));
+      const srcStep = sw / strips;
+      const locStep = rw / strips;
+      for (let k = 0; k < strips; k += 1) {
+        const sx0 = k * srcStep;
+        const dx0Rel = (x0 + k * locStep) - ox;
+        const dx1Rel = dx0Rel + locStep;
+        const dxm = (dx0Rel + dx1Rel) * 0.5;
+        const denom0 = Math.max(d * 0.15, d + dx0Rel * sin);
+        const denom1 = Math.max(d * 0.15, d + dx1Rel * sin);
+        const px0 = ox + (d * dx0Rel * cos) / denom0;
+        const px1 = ox + (d * dx1Rel * cos) / denom1;
+        const scY = d / Math.max(d * 0.15, d + dxm * sin);
+        const dy0 = oy + (y0 - oy) * scY;
+        const dh = rh * scY;
+        const left = Math.min(px0, px1);
+        const dw = Math.abs(px1 - px0) + overlap;
+        targetCtx.drawImage(srcCanvas, sx0, 0, Math.max(0.5, srcStep), sh, left, dy0, dw, dh);
+      }
+    }
+  } else {
+    targetCtx.drawImage(srcCanvas, x0, y0, rw, rh);
   }
+  targetCtx.restore();
+};
+
+const localBoxPad = b => {
+  const s = b.shadow && b.shadow.opacity > 0 ? b.shadow : null;
+  const sb = s ? s.blur * 2 + s.spread : 0;
+  const bw = (b.borderWidth || 0) * 0.5 + 4;
+  return {
+    left: bw + (s ? Math.max(0, sb - s.offsetX) : 0),
+    right: bw + (s ? Math.max(0, sb + s.offsetX) : 0),
+    top: bw + (s ? Math.max(0, sb - s.offsetY) : 0),
+    bottom: bw + (s ? Math.max(0, sb + s.offsetY) : 0),
+  };
 };
 
 const renderCanvas = (sourceTime, density, renderCtx) => {
@@ -359,6 +522,7 @@ const renderCanvas = (sourceTime, density, renderCtx) => {
   const localFrame = seconds(source) * fps;
   const padL = renderCtx?.outset?.left ?? 0;
   const padT = renderCtx?.outset?.top ?? 0;
+  const activeBoxLocalPad = localBoxPad(data.activeBox);
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -368,8 +532,15 @@ const renderCanvas = (sourceTime, density, renderCtx) => {
   ctx.scale(st.fit.sx, st.fit.sy);
 
   const cueLoop = data.loop.target === 'cue' ? loopEval(localFrame, 0, false, false) : neutral;
+  const cueGlowState = cueLoop.glow ? { ...neutral, glow: cueLoop.glow } : neutral;
   ctx.save();
-  applyCanvasMotion(ctx, cueLoop, st.cueRect, null);
+  const cueOx = st.cueRect.x + st.cueRect.width * 0.5;
+  const cueOy = st.cueRect.y + st.cueRect.height * 0.5;
+  ctx.globalAlpha *= cueLoop.opacity;
+  ctx.translate(cueOx + cueLoop.tx, cueOy + cueLoop.ty);
+  if (cueLoop.rotateDeg) ctx.rotate((cueLoop.rotateDeg * Math.PI) / 180);
+  if (cueLoop.sx !== 1 || cueLoop.sy !== 1) ctx.scale(cueLoop.sx, cueLoop.sy);
+  ctx.translate(-cueOx, -cueOy);
 
   if (data.cueVisible && st.cuePath) {
     tfDrawCaptionBox(ctx, st.cuePath, data.cueBox);
@@ -386,10 +557,7 @@ const renderCanvas = (sourceTime, density, renderCtx) => {
         ? { active: false, motion: { ...neutral, opacity: 0 } }
         : activeBoxAt(st, localFrame, rec.startFrame, data.activeBox.mode === 'current' ? rec.activationEndFrame : st.captionEndFrame, false);
       if (data.activeBox.continuity === 'isolated' && bx.motion.opacity > 1e-5 && rec.currentPath && rec.currentBounds) {
-        ctx.save();
-        applyCanvasMotion(ctx, bx.motion, rec.currentBounds, null);
-        tfDrawCaptionBox(ctx, rec.currentPath, data.activeBox);
-        ctx.restore();
+        drawWithMotion(ctx, bx.motion, rec.currentBounds, null, activeBoxLocalPad, c => tfDrawCaptionBox(c, rec.currentPath, data.activeBox));
       } else if (data.activeBox.continuity === 'joined' && bx.active) {
         joinedPath = data.activeBox.mode === 'trail' ? rec.trailPath : rec.currentPath;
         joinedBounds = (data.activeBox.mode === 'trail' ? rec.trailBounds : rec.currentBounds) || st.cueRect;
@@ -398,14 +566,12 @@ const renderCanvas = (sourceTime, density, renderCtx) => {
     }
   }
   if (joinedPath && joinedMotion.opacity > 1e-5) {
-    ctx.save();
-    applyCanvasMotion(ctx, joinedMotion, joinedBounds, null);
-    tfDrawCaptionBox(ctx, joinedPath, data.activeBox);
-    ctx.restore();
+    drawWithMotion(ctx, joinedMotion, joinedBounds, null, activeBoxLocalPad, c => tfDrawCaptionBox(c, joinedPath, data.activeBox));
   }
 
   for (const p of st.staticBase) {
-    tfPaintRun(ctx, p.run, p.x, p.baselineY, p, { text: p.text, paints: data.basePaints, decoration: data.baseDecoration, opacity: data.baseOpacity });
+    drawWithMotion(ctx, cueGlowState, st.boxOf(p), null, data.paintPad, c =>
+      tfPaintRun(c, p.run, p.x, p.baselineY, p, { text: p.text, paints: data.basePaints, decoration: data.baseDecoration, opacity: data.baseOpacity }));
   }
 
   const wipe = data.karaoke.transition === 'wipe';
@@ -428,50 +594,44 @@ const renderCanvas = (sourceTime, density, renderCtx) => {
       let graphemeCursor = 0;
       for (let j = 0; j < rec.base.length; j += 1) {
         const p = rec.base[j];
-        let textStr = p.text;
+        let typewriterState = neutral;
         if (rec.runGraphemes) {
           const gs = rec.runGraphemes[j];
           const show = Math.max(0, Math.min(gs.length, revealLimit - graphemeCursor));
           graphemeCursor += gs.length;
           if (show <= 0) continue;
-          if (show < gs.length) textStr = gs.slice(0, show).join('');
+          if (show < gs.length) {
+            const frac = rec.runPrefixFracs ? rec.runPrefixFracs[j][show] : show / gs.length;
+            const hidden = 1 - frac;
+            typewriterState = { ...neutral, clipInset: data.direction === 'rtl' ? [0, 0, 0, hidden] : [0, hidden, 0, 0] };
+          }
         }
         const origin = rec.originCoords[j];
+        const pBox = st.boxOf(p);
+        const km = data.karaoke.mode !== 'off'
+          ? activationAt(rec, localFrame, started, current, data.karaoke.mode, wipe, rec.wipeSlices[j])
+          : null;
         if (layerKind === 'base') {
-          const m = composeStates([lifecycle, response, atomLoop]);
-          if (m && m.opacity > 1e-5) {
-            ctx.save();
-            applyCanvasMotion(ctx, m, p, origin);
-            tfPaintRun(ctx, p.run, p.x, p.baselineY, p, { text: textStr, paints: data.basePaints, decoration: data.baseDecoration, opacity: data.baseOpacity });
-            ctx.restore();
-          }
+          const suppress = km ? baseSuppressForKaraoke(km) : neutral;
+          const m = composeStates([lifecycle, response, atomLoop, cueGlowState, typewriterState, suppress]);
+          drawWithMotion(ctx, m, pBox, origin, data.paintPad, c =>
+            tfPaintRun(c, p.run, p.x, p.baselineY, p, { text: p.text, paints: data.basePaints, decoration: data.baseDecoration, opacity: data.baseOpacity }));
         } else if (layerKind === 'active' && data.karaoke.mode !== 'off') {
-          const km = activationAt(rec, localFrame, started, current, data.karaoke.mode, wipe, rec.wipeSlices[j]);
-          const m = composeStates([lifecycle, response, atomLoop, km]);
-          if (m && m.opacity > 1e-5) {
-            ctx.save();
-            applyCanvasMotion(ctx, m, p, origin);
-            tfPaintRun(ctx, p.run, p.x, p.baselineY, p, { text: textStr, paints: data.activePaints, decoration: undefined, opacity: data.activeOpacity });
-            ctx.restore();
-          }
+          const m = composeStates([lifecycle, response, atomLoop, cueGlowState, typewriterState, km]);
+          drawWithMotion(ctx, m, pBox, origin, data.paintPad, c =>
+            tfPaintRun(c, p.run, p.x, p.baselineY, p, { text: p.text, paints: data.activePaints, decoration: data.baseDecoration, opacity: data.activeOpacity }));
         } else if (layerKind === 'underline' && data.activeUnderline.mode !== 'off') {
-          const m = composeStates([lifecycle, response, atomLoop, underlineM]);
-          if (m && m.opacity > 1e-5) {
-            ctx.save();
-            applyCanvasMotion(ctx, m, p, origin);
-            tfPaintRun(ctx, p.run, p.x, p.baselineY, p, { text: textStr, paints: [], decoration: data.activeUnderlineDecoration });
-            ctx.restore();
-          }
+          const m = composeStates([lifecycle, response, atomLoop, typewriterState, underlineM]);
+          drawWithMotion(ctx, m, pBox, origin, data.paintPad, c =>
+            tfPaintRun(c, p.run, p.x, p.baselineY, p, { text: p.text, paints: [], decoration: data.activeUnderlineDecoration }));
         }
       }
       if (layerKind === 'underline' && data.activeUnderline.mode !== 'off' && rec.underlineExtras.length > 0) {
         const spM = composeStates([lifecycle, underlineM]);
         if (spM && spM.opacity > 1e-5) {
           for (const sp of rec.underlineExtras) {
-            ctx.save();
-            applyCanvasMotion(ctx, spM, sp, null);
-            tfPaintRun(ctx, sp.run, sp.x, sp.baselineY, sp, { text: sp.text, paints: [], decoration: data.activeUnderlineDecoration });
-            ctx.restore();
+            drawWithMotion(ctx, spM, st.boxOf(sp), null, data.paintPad, c =>
+              tfPaintRun(c, sp.run, sp.x, sp.baselineY, sp, { text: sp.text, paints: [], decoration: data.activeUnderlineDecoration }));
           }
         }
       }
@@ -557,8 +717,9 @@ const buildAtlas = () => {
     const rec = st.records[i];
     for (let j = 0; j < rec.base.length; j += 1) {
       const p = rec.base[j];
-      if (p.width <= 0 || p.height <= 0) continue;
-      const regRect = toReg(p);
+      const pBox = st.boxOf(p);
+      if (pBox.width <= 0 || pBox.height <= 0) continue;
+      const regRect = toReg(pBox);
       items.push({
         id: 'base-' + i + '-' + j,
         rect: regRect,
@@ -577,7 +738,7 @@ const buildAtlas = () => {
           paint(pctx) {
             pctx.translate(-regRect.x + fit.ox, -regRect.y + fit.oy);
             pctx.scale(fit.sx, fit.sy);
-            tfPaintRun(pctx, p.run, p.x, p.baselineY, p, { text: p.text, paints: data.activePaints, decoration: undefined, opacity: data.activeOpacity });
+            tfPaintRun(pctx, p.run, p.x, p.baselineY, p, { text: p.text, paints: data.activePaints, decoration: data.baseDecoration, opacity: data.activeOpacity });
           },
         });
       }
@@ -597,8 +758,9 @@ const buildAtlas = () => {
     if (data.activeUnderline.mode !== 'off') {
       for (let k = 0; k < rec.underlineExtras.length; k += 1) {
         const sp = rec.underlineExtras[k];
-        if (sp.width <= 0 || sp.height <= 0) continue;
-        const regRect = toReg(sp);
+        const spBox = st.boxOf(sp);
+        if (spBox.width <= 0 || spBox.height <= 0) continue;
+        const regRect = toReg(spBox);
         items.push({
           id: 'undsp-' + i + '-' + k,
           rect: regRect,
@@ -616,10 +778,11 @@ const buildAtlas = () => {
   if (st.staticBase.length > 0) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const p of st.staticBase) {
-      if (p.x < minX) minX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.x + p.width > maxX) maxX = p.x + p.width;
-      if (p.y + p.height > maxY) maxY = p.y + p.height;
+      const b = st.boxOf(p);
+      if (b.x < minX) minX = b.x;
+      if (b.y < minY) minY = b.y;
+      if (b.x + b.width > maxX) maxX = b.x + b.width;
+      if (b.y + b.height > maxY) maxY = b.y + b.height;
     }
     if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
       const regRect = toReg({ x: minX, y: minY, width: maxX - minX, height: maxY - minY });
@@ -679,7 +842,11 @@ const drawSprites = sourceTime => {
     for (let j = 0; j < rec.base.length; j += 1) {
       const origin = rec.originCoords[j];
       const oxProp = origin ? { originX: origin[0] * fsx, originY: origin[1] * fsy } : {};
-      const baseM = composeStates([lifecycle, response, atomLoop]);
+      const karaoke = data.karaoke.mode !== 'off'
+        ? activationAt(rec, localFrame, started, current, data.karaoke.mode, wipe, rec.wipeSlices[j])
+        : null;
+      const suppress = karaoke ? baseSuppressForKaraoke(karaoke) : neutral;
+      const baseM = composeStates([lifecycle, response, atomLoop, suppress]);
       if (baseM === null) return null;
       if (baseM.opacity > 1e-5) {
         baseSprites.push({
@@ -691,7 +858,6 @@ const drawSprites = sourceTime => {
         });
       }
       if (data.karaoke.mode !== 'off') {
-        const karaoke = activationAt(rec, localFrame, started, current, data.karaoke.mode, wipe, rec.wipeSlices[j]);
         const actM = composeStates([lifecycle, response, atomLoop, karaoke]);
         if (actM === null) return null;
         if (actM.opacity > 1e-5) {

@@ -225,7 +225,7 @@ export function renderCaption(item: NleComponentPreparation): NleComponentPictur
 
 function captionDefaultPlacement({ width, height }: NleCanvas) {
   const boxWidth = width * 0.86;
-  const boxHeight = Math.min(width, height) * 0.1;
+  const boxHeight = Math.round(Math.min(width, height) * 0.22);
   return {
     frame: {
       width: boxWidth,

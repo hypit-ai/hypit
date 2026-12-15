@@ -1,6 +1,7 @@
 import type { NleDraftRequest } from "../surface/index.js";
 import { isNleSessionOnlyKind, type NleStudioDraftResponse } from "./protocol.js";
 import { mediaFileLabel } from "./media-label.js";
+import { evaluateNleCompositionLayoutAt } from "./stage1-layout.js";
 import { NleAnimationInputError, checkItemAnimations, describeItemAnimations, describeItemParameters } from "../surface/animation-authoring.js";
 import { inputField, NleOperationError } from "./input-error.js";
 import type { DefinedKind, DefinedOperation, DefinedResult } from "./operations.js";
@@ -451,7 +452,6 @@ export class NleStudioProductSession {
     this.#unsubscribeSurface = this.#surface.subscribe((change) => {
       if (change.kind !== "savepoint") {
         this.#updateEditingContext(this.#projectLease.service.snapshot().project);
-        this.programme?.segments.setForegroundBusy(this.#foregroundLeaseId, false);
       }
       const invalidated: NleStudioInvalidation[] = change.kind === "savepoint" ? []
         : ["project", "timeline", "canvas", "inspector", "preview", "delivery"];
@@ -1833,7 +1833,13 @@ export class NleStudioProductSession {
 
   draft(request: NleDraftRequest): NleStudioDraftResponse {
     this.#assertOpen();
-    this.programme?.segments.setForegroundBusy(this.#foregroundLeaseId, request.kind === "begin" || request.kind === "replace");
+    if (request.kind === "begin" || request.kind === "replace") {
+      this.programme?.segments.setForegroundBusy(this.#foregroundLeaseId, true);
+    } else if (request.kind === "commit") {
+      this.programme?.segments.setForegroundBusy(this.#foregroundLeaseId, false, 300);
+    } else {
+      this.programme?.segments.releaseForegroundLease(this.#foregroundLeaseId);
+    }
     let draft: NleStudioDraftResponse["draft"];
     let receipt: NleStudioOperationReceipt | undefined;
     let liveOverrides: NleStudioDraftResponse["liveOverrides"];
@@ -2550,6 +2556,7 @@ export class NleStudioProductSession {
 
       // mode === "at"
       const at = request.at;
+      const stage1Layout = evaluateNleCompositionLayoutAt(composition, at, compDuration);
       const picture: Record<string, unknown>[] = [];
       const adjust: Record<string, unknown>[] = [];
       const signals: Record<string, unknown>[] = [];
@@ -2591,6 +2598,7 @@ export class NleStudioProductSession {
               blendMode: item.blendMode ?? "normal",
             });
           } else {
+            const layout = stage1Layout.byItemId.get(item.id);
             picture.push({
               ...common,
               ...(item.source === "media" ? { asset: item.asset.path } : {}),
@@ -2600,6 +2608,15 @@ export class NleStudioProductSession {
               ...(item.picture.transform === undefined ? {} : { transform: item.picture.transform }),
               opacity: item.picture.opacity ?? 1,
               blendMode: item.picture.blendMode ?? "normal",
+              ...(layout === undefined ? {} : {
+                effectiveOpacity: layout.effectiveOpacity,
+                visible: layout.visible,
+                ...(layout.backfaceCulled ? { backfaceCulled: true } : {}),
+                screenBounds: layout.screenBounds,
+                coverage: layout.coverage,
+                ...(layout.clippedRatio > 0 ? { clippedRatio: layout.clippedRatio } : {}),
+                ...(layout.outOfBounds ? { outOfBounds: true } : {}),
+              }),
             });
           }
         }
@@ -2741,6 +2758,7 @@ export class NleStudioProductSession {
         atSeconds: toSeconds(at),
         atFrame: toFrame(at),
         picture,
+        layout: stage1Layout.summary,
         adjust,
         signals,
         cameras,
