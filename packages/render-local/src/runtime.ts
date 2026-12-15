@@ -211,6 +211,7 @@ export class LocalRenderRuntime {
       this.#audioMixdownStoreImpl = new LocalAudioMixdownStore({
         directory: audioCacheRoot,
         ffmpegPath: this.media.paths.ffmpegPath,
+        cpuGate: this.cpuGate,
         diskCacheQuota: this.diskCacheQuota,
       });
       this.audioMixdownStore = this.#audioMixdownStoreImpl;
