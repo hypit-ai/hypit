@@ -17,6 +17,7 @@ import {
   type PictureOutputColorimetry,
 } from "@hypit/picture-program";
 import {
+  computeH264TargetBitrate,
   videoDeliveryFormatSpec,
   type PictureRenderSegmentArtifact,
   type PictureRenderSegmentStore,
@@ -779,6 +780,9 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
       )
       .sort((a, b) => a.startFrame - b.startFrame);
 
+    const targetFps = program.frameRate.numerator / program.frameRate.denominator;
+    const targetBitrate = computeH264TargetBitrate(quality, program.canvas.width, program.canvas.height, targetFps);
+    const targetColorSpace: "srgb" | "linear-srgb" = program.document.compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
     let cursor = range.startFrame;
     for (const candidate of candidates) {
       signal?.throwIfAborted();
@@ -792,6 +796,8 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
         && artifact.frameRate.numerator === program.frameRate.numerator
         && artifact.frameRate.denominator === program.frameRate.denominator
         && artifact.quality === quality
+        && (artifact.bitrate === undefined || artifact.bitrate === targetBitrate)
+        && (artifact.colorSpace === undefined || artifact.colorSpace === targetColorSpace)
         && artifact.encoder === "webcodecs";
       if (!matchesSpec) continue;
       if (hits.length === 0) {

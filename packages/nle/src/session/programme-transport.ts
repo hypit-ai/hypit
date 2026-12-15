@@ -34,6 +34,44 @@ export function previewTierFor(preference: NleStudioPreviewPreference): NleStudi
   return preference === "auto" ? "half" : preference;
 }
 
+/**
+ * Single-owner resolution policy for background prerendering & segment caching (Option A):
+ * explicit `full`/`half`/`quarter` drives prerender resolution directly; `auto` anchors
+ * prerendering to `full` so multi-tab sessions never race over shared project cache state
+ * and transient playback downsteps never cancel full-resolution prerendering.
+ */
+export function resolvePrerenderTier(preference: NleStudioPreviewPreference): NleStudioPreviewTier {
+  return preference === "half" || preference === "quarter" ? preference : "full";
+}
+
+/**
+ * Ordered list of prerender tiers whose cached segments satisfy `targetTier`
+ * (highest resolution first: `full > half > quarter`). A higher-resolution cached
+ * segment always satisfies a lower-resolution preview without redundant re-rendering.
+ */
+export function satisfyingPrerenderTiers(targetTier: NleStudioPreviewTier): readonly NleStudioPreviewTier[] {
+  const index = nleStudioPreviewTiers.indexOf(targetTier);
+  return index < 0 ? ["full"] : nleStudioPreviewTiers.slice(0, index + 1);
+}
+
+/**
+ * Single-owner even-pixel canvas scaling shared by preview rendering, segment planning,
+ * and foreground capture so output dimensions are pixel-identical across all paths.
+ */
+export function previewCanvasDimensions(
+  source: { readonly width: number; readonly height: number },
+  tier: NleStudioPreviewTier = "full",
+): { readonly width: number; readonly height: number } {
+  const even = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
+  const maxWidth = even(source.width);
+  const maxHeight = even(source.height);
+  const boundedScale = Math.min(1, Math.max(0, nleStudioPreviewTierScale[tier]));
+  return {
+    width: Math.min(maxWidth, even(source.width * boundedScale)),
+    height: Math.min(maxHeight, even(source.height * boundedScale)),
+  };
+}
+
 export function previewTierBelow(tier: NleStudioPreviewTier): NleStudioPreviewTier | undefined {
   const index = nleStudioPreviewTiers.indexOf(tier);
   return index < nleStudioPreviewTiers.length - 1 ? nleStudioPreviewTiers[index + 1] : undefined;

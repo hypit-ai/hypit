@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isPictureCanvasVisual, shaderUsesTimeUniforms, type PictureCanvas, type PictureRasterRequest } from "@hypit/picture-program";
+import { computeH264TargetBitrate } from "@hypit/picture-program/video";
 import {
   addExactTemporalValues,
   addRational,
@@ -18,7 +19,7 @@ import {
 import { occurrenceParentRange } from "./compiler/occurrence.js";
 import type { CompilationGraph, PictureNode, PictureNodeId, PictureOccurrence } from "./compiler/types.js";
 
-const SEGMENT_SIGNATURE_VERSION = 9;
+const SEGMENT_SIGNATURE_VERSION = 10;
 
 export type NleRenderSegmentKind = "still" | "light" | "heavy";
 
@@ -41,6 +42,9 @@ export type NleRenderSegmentPlan = {
   readonly frameRate: TemporalRate;
   readonly canvas: { readonly width: number; readonly height: number; readonly background: string };
   readonly quality: PictureRasterRequest["quality"];
+  readonly codec: "h264";
+  readonly bitrate: number;
+  readonly colorSpace: "srgb" | "linear-srgb";
   readonly totalFrames: number;
   readonly segments: readonly NleRenderSegmentDescriptor[];
 };
@@ -50,6 +54,10 @@ export type PlanNleRenderSegmentsOptions = {
   readonly frameRate: TemporalRate;
   readonly canvas: PictureCanvas;
   readonly quality: PictureRasterRequest["quality"];
+  /** Target video codec (defaults to "h264"). */
+  readonly codec?: "h264";
+  /** Target video bitrate in bits/sec (defaults to `computeH264TargetBitrate`). */
+  readonly bitrate?: number;
   /** Host-owned resource version resolver (e.g. `ProjectHost.files.resourceVersion`). */
   readonly resourceVersion: (address: string) => string | undefined;
 };
@@ -339,6 +347,8 @@ function normalizeSegmentFromGraph(
   rate: TemporalRate,
   canvas: PictureCanvas,
   quality: PictureRasterRequest["quality"],
+  codec: "h264",
+  bitrate: number,
   fingerprint: (address: string) => string,
 ): { readonly signature: string; readonly kind: NleRenderSegmentKind; readonly hasSequential: boolean } {
   const frameCount = endFrameExclusive - startFrame;
@@ -889,6 +899,8 @@ function normalizeSegmentFromGraph(
     frameRate: rate,
     canvas,
     quality,
+    codec,
+    bitrate,
     colorSpace: graph.picture?.colorSpace ?? "srgb",
     tree,
   };
@@ -922,12 +934,19 @@ export function planNleRenderSegments(
     height: options.canvas.height,
     background: options.canvas.background,
   };
+  const fps = Math.max(1, options.frameRate.numerator / options.frameRate.denominator);
+  const codec = options.codec ?? "h264";
+  const bitrate = options.bitrate ?? computeH264TargetBitrate(options.quality, canvas.width, canvas.height, fps);
+  const colorSpace: "srgb" | "linear-srgb" = graph.picture?.colorSpace ?? "srgb";
   if (totalFrames <= 0) {
     return {
       composition: options.composition,
       frameRate: options.frameRate,
       canvas,
       quality: options.quality,
+      codec,
+      bitrate,
+      colorSpace,
       totalFrames: 0,
       segments: [],
     };
@@ -935,7 +954,6 @@ export function planNleRenderSegments(
   const fingerprint = (address: string): string => options.resourceVersion(address) ?? "missing";
   const boundaries = collectBoundaryFrames(graph, options.frameRate, totalFrames);
   const naturalSpans = buildNaturalSpans(boundaries, options.frameRate);
-  const fps = Math.max(1, options.frameRate.numerator / options.frameRate.denominator);
   const maxHeavyFrames = Math.max(1, Math.round(4 * fps));
   const segments: NleRenderSegmentDescriptor[] = [];
 
@@ -949,6 +967,8 @@ export function planNleRenderSegments(
       options.frameRate,
       canvas,
       options.quality,
+      codec,
+      bitrate,
       fingerprint,
     );
     // Keep plain `light` video and `still` spans unfragmented regardless of duration;
@@ -975,6 +995,8 @@ export function planNleRenderSegments(
         options.frameRate,
         canvas,
         options.quality,
+        codec,
+        bitrate,
         fingerprint,
       );
       segments.push({
@@ -994,6 +1016,9 @@ export function planNleRenderSegments(
     frameRate: options.frameRate,
     canvas,
     quality: options.quality,
+    codec,
+    bitrate,
+    colorSpace,
     totalFrames,
     segments,
   };

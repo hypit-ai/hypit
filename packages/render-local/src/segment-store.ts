@@ -51,6 +51,8 @@ type SegmentMetadataRecord = {
   readonly frameCount: number;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly quality: PictureRenderSegmentArtifact["quality"];
+  readonly bitrate?: number;
+  readonly colorSpace?: "srgb" | "linear-srgb";
   readonly mediaType: string;
   readonly fileName: string;
   readonly bytes: number;
@@ -395,6 +397,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
         frameCount: meta.frameCount,
         frameRate: meta.frameRate,
         quality: meta.quality,
+        ...(meta.bitrate === undefined ? {} : { bitrate: meta.bitrate }),
+        ...(meta.colorSpace === undefined ? {} : { colorSpace: meta.colorSpace }),
         ...(meta.encoder === undefined ? {} : { encoder: meta.encoder }),
         ...(meta.codec === undefined ? {} : { codec: meta.codec }),
         ...(meta.colorimetry === undefined ? {} : { colorimetry: meta.colorimetry }),
@@ -1245,6 +1249,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       const gopFrames = Math.min(15, Math.max(1, slice.frameCount));
 
       // W5a remote browser OPFS path: render, encode, and mux faststart BT.709 MP4 locally in browser OPFS (0 video upload).
+      const targetBitrate = job.bitrate ?? computeH264TargetBitrate(job.quality, width, height, fps);
+      const colorSpace: "srgb" | "linear-srgb" = program.document.compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
       if (useClientOpfs && activeClient !== undefined) {
         const opfsKey = this.#segmentOpfsKey(job.scope, slice.signature);
         const summary = await worker.exportVisualRange({
@@ -1255,7 +1261,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           height,
           fps,
           frameRate: program.frameRate,
-          bitrate: computeH264TargetBitrate(job.quality, width, height, fps),
+          bitrate: targetBitrate,
           gopFrames,
           opfsKey,
         }, signal);
@@ -1272,6 +1278,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           frameCount: slice.frameCount,
           frameRate: program.frameRate,
           quality: job.quality,
+          bitrate: targetBitrate,
+          colorSpace,
           encoder: "webcodecs",
           ...(summary.codec === undefined ? {} : { codec: summary.codec }),
           ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
@@ -1333,6 +1341,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             height,
             frameRate: program.frameRate,
             quality: job.quality,
+            bitrate: targetBitrate,
             gopFrames,
             destination: tmpMedia,
             h264Path: tmpH264,
@@ -1389,6 +1398,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             frameCount: slice.frameCount,
             frameRate: program.frameRate,
             quality: job.quality,
+            bitrate: targetBitrate,
+            colorSpace,
             mediaType: "video/mp4",
             fileName,
             bytes: info.size,
@@ -1410,6 +1421,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           frameCount: slice.frameCount,
           frameRate: program.frameRate,
           quality: job.quality,
+          bitrate: targetBitrate,
+          colorSpace,
           encoder: usedEncoder,
           ...(usedCodec === undefined ? {} : { codec: usedCodec }),
           ...(usedColorimetry === undefined ? {} : { colorimetry: usedColorimetry }),

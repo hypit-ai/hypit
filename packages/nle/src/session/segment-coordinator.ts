@@ -17,6 +17,13 @@ import type {
   NleStudioRenderSegmentsProjection,
   NleStudioRenderSegmentStatus,
 } from "./protocol.js";
+import {
+  previewCanvasDimensions,
+  resolvePrerenderTier,
+  satisfyingPrerenderTiers,
+  type NleStudioPreviewPreference,
+  type NleStudioPreviewTier,
+} from "./programme-transport.js";
 
 const coordinatorByProject = new WeakMap<ProjectHost, ProjectSegmentCoordinator>();
 
@@ -27,7 +34,9 @@ export type SegmentCoordinatorListener = (
 
 export type SegmentPrerenderPreference = {
   readonly enabled: () => boolean;
+  readonly previewQuality?: () => NleStudioPreviewPreference;
   readonly subscribe?: (listener: (enabled: boolean) => void) => () => void;
+  readonly subscribePreviewQuality?: (listener: (preference: NleStudioPreviewPreference) => void) => () => void;
 };
 
 const segmentPlanDeferMs = 150;
@@ -140,9 +149,17 @@ type ActiveCompositionState = {
   readonly composition: string;
   readonly snapshot: NleProject;
   readonly rate: TemporalRate;
+  readonly tier: NleStudioPreviewTier;
   readonly canvasKey: string;
   readonly compilation: PreparedNleCompilation;
   readonly plan: NleRenderSegmentPlan;
+  /**
+   * Per-segment ordered list of content-addressed signatures at tiers `>= tier` (highest resolution first).
+   * A cached artifact at any signature in `satisfiedBySignatures[i]` marks segment `i` clean without
+   * re-rendering at a lower resolution.
+   */
+  readonly satisfiedBySignatures: readonly (readonly string[])[];
+  readonly targetSignatureToIndex: ReadonlyMap<string, number>;
 };
 
 /**
@@ -157,6 +174,7 @@ export class ProjectSegmentCoordinator {
   readonly #scope: string;
   readonly #unsubscribeStore: (() => void) | undefined;
   readonly #unsubscribePrerender: (() => void) | undefined;
+  readonly #unsubscribePreviewQuality: (() => void) | undefined;
   readonly #listeners = new Set<SegmentCoordinatorListener>();
 
   readonly #states = new Map<string, ActiveCompositionState>();
@@ -170,6 +188,7 @@ export class ProjectSegmentCoordinator {
   readonly #planAbortByKey = new Map<string, AbortController>();
   readonly #planTimerByKey = new Map<string, ReturnType<typeof setTimeout>>();
   #prerenderEnabled = true;
+  #targetTier: NleStudioPreviewTier = "full";
   #playheadFrame = 0;
   #activeKey: string | undefined;
   #revision = 0;
@@ -188,6 +207,7 @@ export class ProjectSegmentCoordinator {
     this.#store = store;
     this.#scope = scope ?? projectRenderCacheScope(host);
     this.#prerenderEnabled = prerender?.enabled() ?? true;
+    this.#targetTier = resolvePrerenderTier(prerender?.previewQuality?.() ?? "auto");
     this.#unsubscribeStore = store?.subscribe(event => this.#onStoreEvent(event));
     if (prerender?.subscribe !== undefined) {
       const weak = new WeakRef(this);
@@ -202,6 +222,19 @@ export class ProjectSegmentCoordinator {
       });
       this.#unsubscribePrerender = unsubscribe;
     }
+    if (prerender?.subscribePreviewQuality !== undefined) {
+      const weak = new WeakRef(this);
+      let unsubscribeQuality: (() => void) | undefined;
+      unsubscribeQuality = prerender.subscribePreviewQuality((preference) => {
+        const target = weak.deref();
+        if (target === undefined) {
+          unsubscribeQuality?.();
+          return;
+        }
+        target.setPreviewQuality(preference);
+      });
+      this.#unsubscribePreviewQuality = unsubscribeQuality;
+    }
   }
 
   get scope(): string {
@@ -214,6 +247,30 @@ export class ProjectSegmentCoordinator {
 
   get prerenderEnabled(): boolean {
     return this.#prerenderEnabled;
+  }
+
+  targetTier(): NleStudioPreviewTier {
+    return this.#targetTier;
+  }
+
+  setPreviewQuality(preference: NleStudioPreviewPreference): void {
+    const nextTier = resolvePrerenderTier(preference);
+    if (this.#targetTier === nextTier) return;
+    this.#targetTier = nextTier;
+    const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
+    if (active === undefined) return;
+    const comp = active.snapshot.compositions.find(entry => entry.id === active.composition);
+    const canvas = comp === undefined
+      ? { width: 1920, height: 1080 }
+      : previewCanvasDimensions(comp.picture.canvas, nextTier);
+    this.syncComposition({
+      documentPath: active.documentPath,
+      composition: active.composition,
+      snapshot: active.snapshot,
+      rate: active.rate,
+      canvas,
+      tier: nextTier,
+    });
   }
 
   setPrerenderEnabled(enabled: boolean): void {
@@ -284,9 +341,11 @@ export class ProjectSegmentCoordinator {
     readonly snapshot: NleProject;
     readonly rate: TemporalRate;
     readonly canvas: { readonly width: number; readonly height: number };
+    readonly tier?: NleStudioPreviewTier;
   }): void {
+    const tier = input.tier ?? this.#targetTier;
     const key = `${input.documentPath}\u0000${input.composition}`;
-    const canvasKey = `${input.canvas.width}x${input.canvas.height}:${input.rate.numerator}/${input.rate.denominator}:standard`;
+    const canvasKey = `${tier}:${input.canvas.width}x${input.canvas.height}:${input.rate.numerator}/${input.rate.denominator}:standard`;
     this.#activeKey = key;
 
     const previous = this.#states.get(key);
@@ -305,19 +364,27 @@ export class ProjectSegmentCoordinator {
     const applyState = async (nextState: ActiveCompositionState, signal: AbortSignal): Promise<void> => {
       const probedHits = new Map<string, PictureRenderSegmentArtifact>();
       if (this.#store !== undefined) {
-        const candidates = nextState.plan.segments.filter(
-          seg => !this.#artifacts.has(seg.signature) && (seg.kind !== "light" || this.#runtimeHeavy.has(seg.signature)),
-        );
+        const candidates: { readonly seg: NleRenderSegmentDescriptor; readonly sigs: readonly string[] }[] = [];
+        for (let i = 0; i < nextState.plan.segments.length; i += 1) {
+          const seg = nextState.plan.segments[i]!;
+          const sigs = nextState.satisfiedBySignatures[i] ?? [seg.signature];
+          if (sigs.some(sig => this.#artifacts.has(sig))) continue;
+          candidates.push({ seg, sigs });
+        }
         if (candidates.length > 0) {
           const concurrency = Math.min(16, candidates.length);
           let cursor = 0;
           await Promise.all(Array.from({ length: concurrency }, async () => {
             while (!signal.aborted) {
-              const seg = candidates[cursor++];
-              if (seg === undefined) break;
-              const hit = await this.#store!.lookup(this.#scope, seg.signature);
-              if (hit !== undefined && !signal.aborted) {
-                probedHits.set(seg.signature, hit);
+              const entry = candidates[cursor++];
+              if (entry === undefined) break;
+              for (const sig of entry.sigs) {
+                if (signal.aborted) return;
+                const hit = await this.#store!.lookup(this.#scope, sig);
+                if (hit !== undefined && !signal.aborted) {
+                  probedHits.set(sig, hit);
+                  break;
+                }
               }
             }
           }));
@@ -401,14 +468,51 @@ export class ProjectSegmentCoordinator {
             quality: "standard",
           });
 
+          const comp = input.snapshot.compositions.find(entry => entry.id === input.composition);
+          const higherPlans: NleRenderSegmentPlan[] = [];
+          if (comp !== undefined) {
+            for (const higherTier of satisfyingPrerenderTiers(tier)) {
+              if (higherTier === tier) continue;
+              const higherDims = previewCanvasDimensions(comp.picture.canvas, higherTier);
+              if (higherDims.width === plan.canvas.width && higherDims.height === plan.canvas.height) continue;
+              higherPlans.push(compilation.planSegments({
+                composition: input.composition,
+                frameRate: input.rate,
+                canvas: { width: higherDims.width, height: higherDims.height, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+                quality: "standard",
+              }));
+            }
+          }
+          const targetSignatureToIndex = new Map<string, number>();
+          const satisfiedBySignatures: readonly (readonly string[])[] = plan.segments.map((seg, index) => {
+            targetSignatureToIndex.set(seg.signature, index);
+            const sigs: string[] = [];
+            for (const higherPlan of higherPlans) {
+              const matched = higherPlan.segments[index];
+              if (
+                matched !== undefined
+                && matched.startFrame === seg.startFrame
+                && matched.endFrameExclusive === seg.endFrameExclusive
+                && !sigs.includes(matched.signature)
+              ) {
+                sigs.push(matched.signature);
+              }
+            }
+            if (!sigs.includes(seg.signature)) sigs.push(seg.signature);
+            return sigs;
+          });
+
           const nextState: ActiveCompositionState = {
             documentPath: input.documentPath,
             composition: input.composition,
             snapshot: input.snapshot,
             rate: input.rate,
+            tier,
             canvasKey,
             compilation,
             plan,
+            satisfiedBySignatures,
+            targetSignatureToIndex,
           };
           let bySnapshot = this.#cachedStates.get(input.snapshot);
           if (bySnapshot === undefined) {
@@ -448,25 +552,33 @@ export class ProjectSegmentCoordinator {
     if (state === undefined) {
       return { composition, totalFrames: 0, revision, segments: [] };
     }
-    const entries: NleStudioRenderSegmentEntry[] = state.plan.segments.map(seg => {
-      const artifact = this.#artifacts.get(seg.signature);
-      if (artifact !== undefined) {
+    const entries: NleStudioRenderSegmentEntry[] = state.plan.segments.map((seg, index) => {
+      const sigs = state.satisfiedBySignatures[index] ?? [seg.signature];
+      let resolvedArtifact: PictureRenderSegmentArtifact | undefined;
+      for (const candidateSig of sigs) {
+        const hit = this.#artifacts.get(candidateSig);
+        if (hit !== undefined) {
+          resolvedArtifact = hit;
+          break;
+        }
+      }
+      if (resolvedArtifact !== undefined) {
         const location: NleStudioRenderSegmentEntry["location"] =
-          artifact.location?.kind === "client-opfs"
+          resolvedArtifact.location?.kind === "client-opfs"
             ? {
                 kind: "client-opfs",
-                clientId: artifact.location.clientId,
-                opfsUrl: artifact.resource.address,
+                clientId: resolvedArtifact.location.clientId,
+                opfsUrl: resolvedArtifact.resource.address,
               }
             : { kind: "host-disk" };
         return {
           index: seg.index,
           startFrame: seg.startFrame,
           endFrameExclusive: seg.endFrameExclusive,
-          signature: seg.signature,
+          signature: resolvedArtifact.signature,
           kind: seg.kind,
           status: "clean",
-          url: `api/programme-segments/${seg.signature}.mp4`,
+          url: `api/programme-segments/${resolvedArtifact.signature}.mp4`,
           location,
         };
       }
@@ -487,6 +599,10 @@ export class ProjectSegmentCoordinator {
       composition,
       totalFrames: state.plan.totalFrames,
       revision,
+      tier: state.tier,
+      width: state.plan.canvas.width,
+      height: state.plan.canvas.height,
+      bitrate: state.plan.bitrate,
       segments: entries,
     };
   }
@@ -510,7 +626,7 @@ export class ProjectSegmentCoordinator {
       if (materialized !== undefined) {
         this.#artifacts.set(signature, materialized);
         for (const state of this.#states.values()) {
-          if (state.plan.segments.some(seg => seg.signature === signature)) {
+          if (state.satisfiedBySignatures.some(sigs => sigs.includes(signature))) {
             this.#publish(state.documentPath, state.composition, state);
           }
         }
@@ -542,7 +658,7 @@ export class ProjectSegmentCoordinator {
     const budgetMs = 1000 / Math.max(1, fps);
     if (durationMs <= budgetMs * 0.7) return;
     const seg = state.plan.segments.find(s => frame >= s.startFrame && frame < s.endFrameExclusive);
-    if (seg === undefined || this.#artifacts.has(seg.signature)) return;
+    if (seg === undefined || this.#isSatisfiedByCachedArtifact(state, seg.signature)) return;
     // Never auto-promote a long unfragmented plain video span into a background cache render on one slow frame.
     const maxPromotableFrames = Math.max(1, Math.round(fps * 12));
     if (seg.kind === "light" && seg.frameCount > maxPromotableFrames) return;
@@ -579,6 +695,14 @@ export class ProjectSegmentCoordinator {
     this.#enqueueEligible(state);
   }
 
+  #isSatisfiedByCachedArtifact(state: ActiveCompositionState, targetSignature: string): boolean {
+    const index = state.targetSignatureToIndex.get(targetSignature);
+    if (index === undefined) return this.#artifacts.has(targetSignature);
+    const sigs = state.satisfiedBySignatures[index];
+    if (sigs === undefined) return this.#artifacts.has(targetSignature);
+    return sigs.some(sig => this.#artifacts.has(sig));
+  }
+
   #enqueueEligible(state: ActiveCompositionState): void {
     if (this.#store === undefined || !this.#prerenderEnabled) return;
     // On software-GPU hosts (WARP / SwiftShader), skip automatic idle background pre-rendering
@@ -588,7 +712,7 @@ export class ProjectSegmentCoordinator {
       segments: state.plan.segments,
       playheadFrame: this.#playheadFrame,
       fps: state.rate.numerator / state.rate.denominator,
-      cachedSignatures: this.#artifacts,
+      cachedSignatures: { has: sig => this.#isSatisfiedByCachedArtifact(state, sig) },
       runtimeHeavySignatures: this.#runtimeHeavy,
     });
     for (const signature of cancelSignatures) {
@@ -666,6 +790,7 @@ export class ProjectSegmentCoordinator {
       frameCount: totalFrames,
       frameRate: { numerator: plan.frameRate.numerator, denominator: plan.frameRate.denominator },
       quality: plan.quality,
+      bitrate: plan.bitrate,
       spanKey: first.spanKey,
       slices,
       compileProgram: async signal => {
@@ -702,6 +827,7 @@ export class ProjectSegmentCoordinator {
       frameCount: seg.frameCount,
       frameRate: { numerator: plan.frameRate.numerator, denominator: plan.frameRate.denominator },
       quality: plan.quality,
+      bitrate: plan.bitrate,
       spanKey: seg.spanKey,
       compileProgram: async signal => {
         signal.throwIfAborted();
@@ -728,7 +854,7 @@ export class ProjectSegmentCoordinator {
     }
     this.#statusBySignature.set(event.signature, event.status);
     for (const state of this.#states.values()) {
-      if (state.plan.segments.some(seg => seg.signature === event.signature)) {
+      if (state.satisfiedBySignatures.some(sigs => sigs.includes(event.signature))) {
         this.#publish(state.documentPath, state.composition, state);
       }
     }
@@ -754,6 +880,7 @@ export class ProjectSegmentCoordinator {
   close(): void {
     this.#unsubscribeStore?.();
     this.#unsubscribePrerender?.();
+    this.#unsubscribePreviewQuality?.();
     if (this.#notifyTimer !== undefined) {
       clearTimeout(this.#notifyTimer);
       this.#notifyTimer = undefined;

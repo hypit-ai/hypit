@@ -127,6 +127,11 @@ export type NleStudioRenderSegmentsProjection = {
   readonly composition: string;
   readonly totalFrames: number;
   readonly revision: number;
+  /** Authoritative prerender tier (`full` / `half` / `quarter`) for these segment signatures. */
+  readonly tier?: NleStudioPreviewTier;
+  readonly width?: number;
+  readonly height?: number;
+  readonly bitrate?: number;
   readonly segments: readonly NleStudioRenderSegmentEntry[];
 };
 
