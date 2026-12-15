@@ -70,6 +70,16 @@ export function buildSpace3dViewProj(
   return vp;
 }
 
+function quantizeSpace3dDensityRatio(ratio: number): number {
+  if (!Number.isFinite(ratio) || ratio <= 0.55) return 0.5;
+  if (ratio <= 0.78) return 0.75;
+  if (ratio <= 1.05) return 1.0;
+  if (ratio <= 1.5) return 1.5;
+  if (ratio <= 2.2) return 2.2;
+  if (ratio <= 3.0) return 3.0;
+  return 4.0;
+}
+
 export function estimateSpace3dSurfaceDensity(
   s: Space3dSurfaceEval,
   vp: Float32Array,
@@ -102,7 +112,98 @@ export function estimateSpace3dSurfaceDensity(
   const sxEst = s.width > 0 ? Math.max(topPx, botPx) / s.width : baseDensity;
   const syEst = s.height > 0 ? Math.max(leftPx, rightPx) / s.height : baseDensity;
   const est = Math.max(sxEst, syEst);
-  return Number.isFinite(est) && est > 0 ? Math.max(baseDensity * 0.5, Math.min(baseDensity * 4, est)) : baseDensity;
+  if (!Number.isFinite(est) || !(est > 0) || !(baseDensity > 0)) return baseDensity;
+  return baseDensity * quantizeSpace3dDensityRatio(est / baseDensity);
+}
+
+/**
+ * Returns true when every active 3D surface across all evaluated shutter subframes projects
+ * within `< 0.25 px` in screen space and matches opacity/blend/culling state (symmetric with
+ * 2D `shutterChainIsStationary`).
+ */
+export function space3dShutterIsStationary(
+  node: Space3dNode,
+  evaluations: readonly (Space3dEvaluation | null)[],
+  density: number,
+): boolean {
+  if (evaluations.length <= 1) return true;
+  const ref = node.reference;
+  const outW = Math.max(1, ref.width * density);
+  const outH = Math.max(1, ref.height * density);
+
+  type SurfaceSampleRef = {
+    readonly visible: boolean;
+    readonly opacity: number;
+    readonly blendMode: string;
+    readonly backfaceVisible: boolean;
+    readonly corners: readonly number[] | null;
+  };
+  let baseline: SurfaceSampleRef[] | null = null;
+
+  for (let i = 0; i < evaluations.length; i++) {
+    const ev = evaluations[i];
+    if (!ev || !ev.viewProj || !Array.isArray(ev.surfaces)) {
+      if (baseline === null) {
+        baseline = [];
+      } else if (baseline.length !== 0) {
+        return false;
+      }
+      continue;
+    }
+    const vp = buildSpace3dViewProj(ref, ref, ev.viewProj);
+    const near = Math.max(1e-3, ev.near ?? 1);
+    const current: SurfaceSampleRef[] = [];
+    for (let idx = 0; idx < node.surfaces.length; idx++) {
+      const slot = node.surfaces[idx]!;
+      const s = ev.surfaces[idx];
+      const visible = Boolean(s && s.opacity > 1e-5 && Array.isArray(s.matrix) && s.matrix.length === 16);
+      if (!visible) {
+        current.push({ visible: false, opacity: 0, blendMode: "normal", backfaceVisible: true, corners: null });
+        continue;
+      }
+      const m = s!.matrix;
+      const rw = s!.width;
+      const rh = s!.height;
+      const localCorners: readonly (readonly [number, number])[] = [[0, 0], [rw, 0], [rw, rh], [0, rh]];
+      const projected: number[] = [];
+      for (let c = 0; c < 4; c++) {
+        const lx = localCorners[c]![0], ly = localCorners[c]![1];
+        const wx = m[0]! * lx + m[4]! * ly + m[12]!;
+        const wy = m[1]! * lx + m[5]! * ly + m[13]!;
+        const wz = m[2]! * lx + m[6]! * ly + m[14]!;
+        const cw = vp[3]! * wx + vp[7]! * wy + vp[11]! * wz + vp[15]!;
+        if (!(cw > near * 0.5)) return false;
+        const cx = (vp[0]! * wx + vp[4]! * wy + vp[8]! * wz + vp[12]!) / cw;
+        const cy = (vp[1]! * wx + vp[5]! * wy + vp[9]! * wz + vp[13]!) / cw;
+        projected.push((cx * 0.5 + 0.5) * outW, (0.5 - cy * 0.5) * outH);
+      }
+      current.push({
+        visible: true,
+        opacity: s!.opacity,
+        blendMode: s!.blendMode ?? slot.blendMode ?? "normal",
+        backfaceVisible: s!.backfaceVisible ?? slot.backfaceVisible ?? true,
+        corners: projected,
+      });
+    }
+    if (baseline === null) {
+      baseline = current;
+      continue;
+    }
+    if (baseline.length !== current.length) return false;
+    for (let idx = 0; idx < baseline.length; idx++) {
+      const a = baseline[idx]!;
+      const b = current[idx]!;
+      if (a.visible !== b.visible) return false;
+      if (!a.visible) continue;
+      if (Math.abs(a.opacity - b.opacity) > 0.002) return false;
+      if (a.blendMode !== b.blendMode || a.backfaceVisible !== b.backfaceVisible) return false;
+      const ca = a.corners!, cb = b.corners!;
+      for (let j = 0; j < 8; j += 2) {
+        if (Math.hypot(cb[j]! - ca[j]!, cb[j + 1]! - ca[j + 1]!) >= 0.25) return false;
+      }
+    }
+  }
+  return true;
 }
 
 function clipPolyByPlane(verts: readonly Vertex5[], distFn: (v: Vertex5) => number): Vertex5[] {

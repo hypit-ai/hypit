@@ -60,6 +60,7 @@ import type { MediaSurfaces } from "./media-surfaces.js";
 import type { ShaderAndGradePasses } from "./passes.js";
 import {
   renderSpace3dNode,
+  space3dShutterIsStationary,
   type Space3dEvaluation,
 } from "./space3d-bsp.js";
 import {
@@ -435,7 +436,10 @@ export function createFrameRenderer(
         case "canvas-leaf": {
           const leaf = rendersById.get(nodeId);
           const tm = leaf?.temporal ?? node.temporal;
-          const selfInv = node.contract?.temporal === "static" || tm?.mode === "sequential";
+          const hasAnimParams = Boolean(leaf?.animatedParams && Object.keys(leaf.animatedParams).length > 0);
+          const selfInv = node.contract?.temporal === "static"
+            || tm?.mode === "sequential"
+            || (tm?.mode === "static" && !hasAnimParams);
           inv = selfInv && (!node.inputs || Object.values(node.inputs).every(isRuntimeSubframeInvariant));
           break;
         }
@@ -609,6 +613,68 @@ export function createFrameRenderer(
         }
       }
       return true;
+    }
+
+    function tryCheckSpace3dShutterStationary(
+      inputId: string,
+      schedule: readonly { readonly sampleFrame: number; readonly weight: number }[],
+      hostDf: number,
+      hostSampleFrame: number,
+      density: number,
+    ): boolean {
+      const s3d = compNodes[inputId];
+      if (!s3d || s3d.kind !== "space-3d") return false;
+      const prevHost = shutterHostFrame;
+      const prevSample = shutterHostSampleFrame;
+      shutterHostFrame = hostDf;
+      shutterHostSampleFrame = hostSampleFrame;
+      const evaluations: (Space3dEvaluation | null)[] = [];
+      try {
+        for (const cid of Object.values(s3d.inputs)) {
+          if (!isNodeActive(cid, hostDf)) continue;
+          if (isRuntimeSubframeInvariant(cid)) continue;
+          const analyzed = tryAnalyzeShutterTransformChain(cid, hostDf);
+          if (!analyzed) return false;
+          const evaluated: { readonly mat: Mat4; readonly op: number }[] = [];
+          for (let i = 0; i < schedule.length; i++) {
+            const ev = evalShutterTransformSample(analyzed.chain, schedule[i]!.sampleFrame);
+            if (!ev) return false;
+            evaluated.push(ev);
+          }
+          const baseSup = nodeSupport(analyzed.baseId, hostSampleFrame);
+          if (baseSup.width > 0 && baseSup.height > 0 && !shutterChainIsStationary(baseSup, evaluated)) {
+            return false;
+          }
+        }
+        for (let i = 0; i < schedule.length; i++) {
+          evaluations.push(evalDynamic(inputId, s3d, schedule[i]!.sampleFrame) as Space3dEvaluation | null);
+        }
+      } finally {
+        shutterHostFrame = prevHost;
+        shutterHostSampleFrame = prevSample;
+      }
+      return space3dShutterIsStationary(s3d, evaluations, density);
+    }
+
+    function isDirectSurfaceTemporalInput(inputId: string): boolean {
+      const inputNode = compNodes[inputId];
+      if (!inputNode) return false;
+      switch (inputNode.kind) {
+        case "space-3d":
+        case "blur":
+        case "border":
+        case "shadow":
+        case "rgb-transfer":
+        case "color-space-convert":
+        case "dissolve":
+        case "alpha-mix":
+        case "video":
+        case "image":
+        case "canvas-leaf":
+          return true;
+        default:
+          return false;
+      }
     }
 
     function dagUseCountsFor(df: number): Map<string, number> {
@@ -1022,6 +1088,10 @@ export function createFrameRenderer(
         }
         if (isShutter && node.mode !== "max") {
           const hostDf = nearestDiscrete(f);
+          if (tryCheckSpace3dShutterStationary(node.input, schedule, hostDf, f, density)) {
+            gpu.stats.temporalShutterBypassed += 1;
+            return await evalToSurface(node.input, density, requestedRegion, f);
+          }
           const analyzed = tryAnalyzeShutterTransformChain(node.input, hostDf);
           if (analyzed) {
             const prevHost = shutterHostFrame;
@@ -1083,10 +1153,11 @@ export function createFrameRenderer(
           }
         }
         const q = quantizeRegion(target, density);
+        const directInput = isDirectSurfaceTemporalInput(node.input);
         const acc = gpu.acquireSurface(q.width, q.height, q.region, surfaceFormatFor(nodeId));
-        const sampleSurf = gpu.acquireSurface(q.width, q.height, q.region, surfaceFormatFor(node.input));
+        const sampleSurf = directInput ? null : gpu.acquireSurface(q.width, q.height, q.region, surfaceFormatFor(node.input));
         const accTarget = surfTarget(acc);
-        const sampleTarget = surfTarget(sampleSurf);
+        const sampleTarget = sampleSurf ? surfTarget(sampleSurf) : null;
         const blend = node.mode === "max" ? "max" : "add";
         const prevHost = shutterHostFrame;
         const prevSample = shutterHostSampleFrame;
@@ -1106,10 +1177,26 @@ export function createFrameRenderer(
           for (const { sampleFrame, weight } of schedule) {
             signal?.throwIfAborted();
             if (weight <= 0) continue;
-            gpu.clearTarget(sampleTarget, [0, 0, 0, 0]);
-            await renderIntoTarget(node.input, sampleTarget, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, sampleFrame);
-            gpu.drawQuad(accTarget, q.region, q.width, q.height, sampleSurf.view!, q.region, mat4Identity(), node.mode === "max" ? 1 : weight, null, 0, blend);
-            gpu.flushEncoder();
+            const sampleOpacity = node.mode === "max" ? 1 : weight;
+            if (directInput) {
+              const s = await evalToSurface(node.input, density, q.region, sampleFrame);
+              if (s) {
+                try {
+                  gpu.drawQuad(
+                    accTarget, q.region, q.width, q.height,
+                    s.externalSource ? null : surfView(s),
+                    s.region, mat4Identity(), sampleOpacity, null, 0, blend,
+                    null, s.uvRot || 0, s.externalSource || null,
+                  );
+                } finally {
+                  gpu.releaseSurface(s);
+                }
+              }
+            } else {
+              gpu.clearTarget(sampleTarget!, [0, 0, 0, 0]);
+              await renderIntoTarget(node.input, sampleTarget!, q.region, q.width, q.height, mat4Identity(), 1, null, 0, density, sampleFrame);
+              gpu.drawQuad(accTarget, q.region, q.width, q.height, sampleSurf!.view!, q.region, mat4Identity(), sampleOpacity, null, 0, blend);
+            }
           }
           return acc;
         } catch (err) {
@@ -1120,7 +1207,7 @@ export function createFrameRenderer(
           shutterHostSampleFrame = prevSample;
           subframeInvariantCache = prevInvCache;
           releaseSubframeInvariantCache(localInvCache);
-          gpu.releaseSurface(sampleSurf);
+          if (sampleSurf) gpu.releaseSurface(sampleSurf);
         }
       }
       if (node.kind === "color-space-convert") {
@@ -1725,6 +1812,11 @@ export function createFrameRenderer(
         }
         if (node.mode !== "max") {
           const hostDf = nearestDiscrete(f);
+          if (tryCheckSpace3dShutterStationary(node.input, schedule, hostDf, f, density)) {
+            gpu.stats.temporalShutterBypassed += 1;
+            await renderIntoTarget(node.input, target, targetRegion, targetW, targetH, worldMatrix, opacity, clipRect, clipRadius, density, f, bypassShared);
+            return;
+          }
           const analyzed = tryAnalyzeShutterTransformChain(node.input, hostDf);
           if (analyzed) {
             const prevHost = shutterHostFrame;
