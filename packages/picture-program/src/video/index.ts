@@ -541,12 +541,40 @@ export type PictureRenderSegmentArtifact = {
   readonly frameCount: number;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly quality: PictureRasterRequest["quality"];
+  /** Target video bitrate in bits/sec used when encoding this segment. */
+  readonly bitrate?: number;
+  /** Working compositor color space ("srgb" | "linear-srgb"). */
+  readonly colorSpace?: "srgb" | "linear-srgb";
   readonly encoder?: PictureVideoEncoder;
   readonly codec?: string;
   readonly colorimetry?: PictureOutputColorimetry;
   readonly hardwareEncoder?: boolean;
   /** Explicit physical storage location (`host-disk` vs `client-opfs(clientId)`). */
   readonly location?: PictureRenderSegmentLocation;
+};
+
+/**
+ * Authoritative read-only capture ticket issued exclusively by Host `LocalRenderSegmentStore`
+ * for foreground playback render-and-cache execution. Frontends never invent signatures,
+ * bitrates, or OPFS keys.
+ */
+export type PictureRenderSegmentCaptureTicket = {
+  readonly ticketId: string;
+  readonly signature: string;
+  readonly startFrame: number;
+  readonly endFrameExclusive: number;
+  readonly frameCount: number;
+  readonly width: number;
+  readonly height: number;
+  readonly fps: number;
+  readonly frameRate: { readonly numerator: number; readonly denominator: number };
+  readonly bitrate: number;
+  readonly gopFrames: number;
+  readonly codec: "h264";
+  readonly opfsKey: string;
+  /** True when the segment belongs to a stateful sequential span that must be entered at span frame 0. */
+  readonly requiresSpanStart?: boolean;
+  readonly spanKey?: string;
 };
 
 export type PictureRenderSegmentSlice = {
@@ -567,6 +595,8 @@ export type PictureRenderSegmentJob = {
   readonly frameCount: number;
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly quality: PictureRasterRequest["quality"];
+  /** Optional explicit target bitrate in bits/sec (defaults to `computeH264TargetBitrate`). */
+  readonly bitrate?: number;
   /** Optional span identity so consecutive sequential sub-segments retain live component instances. */
   readonly spanKey?: string;
   /**

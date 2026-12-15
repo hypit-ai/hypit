@@ -51,7 +51,7 @@ import {
   type ExactTemporalValue,
   type TemporalRate,
 } from "@hypit/temporal/algebra";
-import { nleStudioPreviewTierScale, programmeAudioFrames, programmeAudioSampleRate, programmePictureFrames, programmePictureWindowLimit, type NleStudioPreviewTier, type ProgrammePictureSample } from "./programme-transport.js";
+import { nleStudioPreviewTierScale, previewCanvasDimensions, programmeAudioFrames, programmeAudioSampleRate, programmePictureFrames, programmePictureWindowLimit, type NleStudioPreviewTier, type ProgrammePictureSample } from "./programme-transport.js";
 import {
   sharedProjectSegmentCoordinator,
   type ProjectSegmentCoordinator,
@@ -361,7 +361,12 @@ function audioSignature(project: NleProject, compositionId: string, rate: Tempor
  */
 export function previewCanvas(source: { readonly width: number; readonly height: number },
   tier: NleStudioPreviewTier = "full") {
-  return previewCanvasAtScale(source, nleStudioPreviewTierScale[tier]);
+  const dims = previewCanvasDimensions(source, tier);
+  return {
+    width: dims.width,
+    height: dims.height,
+    background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+  };
 }
 
 /** Scale a Composition canvas so its longest edge does not exceed the given extent. */
@@ -918,13 +923,15 @@ export class NleStudioProgramme {
     const syncSegments = () => {
       if (draft !== undefined) return;
       const comp = snapshot.compositions.find(entry => entry.id === composition);
-      const canvas = comp === undefined ? { width: 1920, height: 1080 } : previewCanvas(comp.picture.canvas, "full");
+      const targetTier = this.segments.targetTier();
+      const canvas = comp === undefined ? { width: 1920, height: 1080 } : previewCanvas(comp.picture.canvas, targetTier);
       this.segments.syncComposition({
         documentPath: this.documentPath,
         composition,
         snapshot,
         rate,
         canvas: { width: canvas.width, height: canvas.height },
+        tier: targetTier,
       });
     };
     const refreshMetadata = (entry: Programme, bumpRevision: boolean): NleStudioProgrammeProjection => {

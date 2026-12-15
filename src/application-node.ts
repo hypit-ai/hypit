@@ -200,6 +200,7 @@ export function openNodeHypitApplication(
     },
   };
   const prerenderListeners = new Set<(enabled: boolean) => void>();
+  const previewQualityListeners = new Set<(quality: "auto" | "full" | "half" | "quarter") => void>();
   const host = openApplicationHost({
     state,
     async agentModelCatalog() {
@@ -231,9 +232,14 @@ export function openNodeHypitApplication(
       }),
       prerender: {
         enabled: () => state.settings().prerender,
+        previewQuality: () => state.settings().previewQuality,
         subscribe: (listener) => {
           prerenderListeners.add(listener);
           return () => { prerenderListeners.delete(listener); };
+        },
+        subscribePreviewQuality: (listener) => {
+          previewQualityListeners.add(listener);
+          return () => { previewQualityListeners.delete(listener); };
         },
       },
       ...(renderRuntime.picturePreviewCacheRoot === undefined ? {} : {
@@ -253,13 +259,23 @@ export function openNodeHypitApplication(
     ...(options.closeExecution === undefined ? {} : { closeExecution: options.closeExecution }),
   });
   let lastPrerender = state.settings().prerender;
+  let lastPreviewQuality = state.settings().previewQuality;
   host.subscribe((event) => {
     if (event.kind !== "settings.changed") return;
-    const next = host.settings().prerender;
-    if (next === lastPrerender) return;
-    lastPrerender = next;
-    for (const listener of [...prerenderListeners]) {
-      try { listener(next); } catch { /* Ignore listener errors. */ }
+    const settings = host.settings();
+    const nextPrerender = settings.prerender;
+    if (nextPrerender !== lastPrerender) {
+      lastPrerender = nextPrerender;
+      for (const listener of [...prerenderListeners]) {
+        try { listener(nextPrerender); } catch { /* Ignore listener errors. */ }
+      }
+    }
+    const nextQuality = settings.previewQuality;
+    if (nextQuality !== lastPreviewQuality) {
+      lastPreviewQuality = nextQuality;
+      for (const listener of [...previewQualityListeners]) {
+        try { listener(nextQuality); } catch { /* Ignore listener errors. */ }
+      }
     }
   });
   applicationRenderStageAdapters.set(host, renderRuntime.stageRegistry);
