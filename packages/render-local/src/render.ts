@@ -938,6 +938,7 @@ async function executeDeliveryPlan(input: {
       task: GpuTask,
       laneWorker: PictureFrameCaptureWorker,
       laneStage: StagedPictureProgram,
+      lane = 0,
     ): Promise<void> => {
       signal.throwIfAborted();
       const taskRequest: PictureRasterRequest = { ...request, range: task.span };
@@ -975,6 +976,14 @@ async function executeDeliveryPlan(input: {
             options: taskOptions,
             signal,
           });
+      if (
+        lane > 0
+        && sink.kind === "encoded-h264"
+        && laneWorker.gpuInfo?.hardwareAccelerated === true
+        && !res.detail.hardwareEncoder
+      ) {
+        throw new Error("Auxiliary WebCodecs encoder fell back to software.");
+      }
       perTaskCompleted[task.taskId] = task.span.endFrameExclusive - task.span.startFrame;
       reportProgress();
       taskOutputs[task.taskId] = { task, res };
@@ -990,7 +999,7 @@ async function executeDeliveryPlan(input: {
     ): Promise<void> => {
       if (lane === 0) {
         for (const seqTask of sequentialTasks) {
-          await executeGpuTask(seqTask, laneWorker, laneStage);
+          await executeGpuTask(seqTask, laneWorker, laneStage, 0);
         }
       }
       while (true) {
@@ -998,7 +1007,7 @@ async function executeDeliveryPlan(input: {
         const task = claimNextParallel(lane);
         if (task === undefined) break;
         try {
-          await executeGpuTask(task, laneWorker, laneStage);
+          await executeGpuTask(task, laneWorker, laneStage, lane);
         } catch (error) {
           const isTransportCrash = error instanceof Error
             && (error.message.includes("DevTools connection closed") || error.message.includes("Remote render client disconnected"));

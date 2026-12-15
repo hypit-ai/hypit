@@ -284,81 +284,33 @@ export function localRenderClientProfile(gpuInfo?: GpuRendererInfo, clientId = "
 }
 
 const OS_AND_HOST_MEMORY_RESERVE_MIB = 2048;
-const PER_RENDERER_CONTEXT_MIB_1080P = 512;
-const PER_RENDERER_CONTEXT_MIB_4K = 768;
+const PER_RENDERER_CONTEXT_MIB_1080P = 1024;
+const PER_RENDERER_CONTEXT_MIB_4K = 1536;
 const PIXELS_4K = 3840 * 2160;
+const MAX_AUTO_PARALLEL_WORKERS = 4;
 const MAX_EXPLICIT_PARALLEL_WORKERS = 8;
 const DEFAULT_REMOTE_CORES = 4;
 const DEFAULT_REMOTE_MEMORY_GIB = 8;
 
-function normalizePlatformFamily(platform: string | undefined): "darwin" | "win32" | "linux" | "unknown" {
-  if (platform === undefined) return "unknown";
-  const lower = platform.toLowerCase();
-  if (lower === "darwin" || lower.includes("mac")) return "darwin";
-  if (lower === "win32" || lower.includes("win")) return "win32";
-  if (lower === "linux") return "linux";
-  return "unknown";
-}
-
-function hardwareEncoderSessionCeiling(options: {
-  readonly platform?: string;
-  readonly arch?: string;
-  readonly gpuRenderer?: string;
-  readonly hardwareEncoder?: PictureVideoEncoder;
-}): number {
-  const renderer = options.gpuRenderer;
-  if (renderer !== undefined && /(swiftshader|llvmpipe|softpipe|software|basic render)/iu.test(renderer)) {
-    return 1;
-  }
-  const family = normalizePlatformFamily(options.platform);
-  const arch = options.arch?.toLowerCase();
-  if (family === "darwin") {
-    return arch === "arm64" || (renderer !== undefined && /apple|metal/iu.test(renderer)) ? 6 : 3;
-  }
-  if (renderer !== undefined) {
-    if (/(quadro|tesla|a100|h100|l40|rtx\s*a\d|rtx\s*\d{4}\s*ada)/iu.test(renderer)) {
-      return 6;
-    }
-    if (/(nvidia|geforce|rtx|gtx)/iu.test(renderer)) {
-      return 3;
-    }
-    if (/(radeon|amd|intel|iris|arc|uhd)/iu.test(renderer)) {
-      return 4;
-    }
-    if (/(apple|metal)/iu.test(renderer)) {
-      return 6;
-    }
-  }
-  switch (options.hardwareEncoder) {
-    case "h264_videotoolbox":
-      return arch === "arm64" ? 6 : 3;
-    case "h264_nvenc":
-      return 3;
-    case "h264_amf":
-    case "h264_qsv":
-    case "h264_mf":
-    case "h264_vaapi":
-      return 4;
-    default:
-      return 1;
-  }
+function isSoftwareGpuRenderer(renderer: string | undefined): boolean {
+  return renderer !== undefined && /(swiftshader|llvmpipe|softpipe|software|basic render)/iu.test(renderer);
 }
 
 /**
- * Determine the safe concurrent visual export multi-worker budget strictly from the
- * executing render client's profile (`RenderClientProfile`) using the dual CPU+RAM+HW ceiling:
- *   P = min(P_cpu, P_mem, P_hw)
+ * Determine the safe concurrent visual export / prerender worker budget strictly from the
+ * executing render client's measurable resources and runtime-learned ceiling:
+ *   P = min(P_cpu, P_mem, MAX_AUTO_PARALLEL_WORKERS, learnedCeiling)
  * where:
- *   - P_cpu = max(1, floor(clientCores / 2))
- *   - P_mem = max(1, floor((clientMemMiB - 2048) / perContextMiB))  (512 MiB <= 1080p, 768 MiB >= 4K)
- *   - P_hw  = client platform / GPU / hardware-encoder concurrent session ceiling.
+ *   - software GPUs always return 1;
+ *   - P_cpu = max(1, floor(clientCores / 2));
+ *   - P_mem = max(1, floor((clientMemMiB - 2048) / perContextMiB)) (1024 MiB <= 1080p, 1536 MiB >= 4K);
+ *   - learnedCeiling is recorded dynamically when an auxiliary lane hits a driver/encoder session limit.
  *
  * When `client.locality === "remote"`, host OS CPU/RAM/platform are never consulted.
  */
 export function parallelExportBudget(options: {
   readonly requested?: number | "auto";
   readonly client?: RenderClientProfile;
-  readonly hardwareEncoder?: PictureVideoEncoder;
   readonly learnedCeiling?: number;
   readonly canvasPixels?: number;
 } = {}): number {
@@ -366,19 +318,9 @@ export function parallelExportBudget(options: {
     return Math.max(1, Math.min(MAX_EXPLICIT_PARALLEL_WORKERS, Math.floor(options.requested)));
   }
   const client = options.client ?? localRenderClientProfile();
-  if (client.hardwareGpu === false) return 1;
+  if (client.hardwareGpu === false || isSoftwareGpuRenderer(client.gpuRenderer)) return 1;
 
   const isRemote = client.locality === "remote";
-  const platform = client.platform ?? (isRemote ? undefined : process.platform);
-  const arch = client.arch ?? (isRemote ? undefined : process.arch);
-  const hwCeiling = hardwareEncoderSessionCeiling({
-    ...(platform === undefined ? {} : { platform }),
-    ...(arch === undefined ? {} : { arch }),
-    ...(client.gpuRenderer === undefined ? {} : { gpuRenderer: client.gpuRenderer }),
-    ...(!isRemote && options.hardwareEncoder !== undefined ? { hardwareEncoder: options.hardwareEncoder } : {}),
-  });
-  if (hwCeiling <= 1) return 1;
-
   const logicalCores = Math.max(1, Math.floor(
     client.hardwareConcurrency ?? (isRemote ? DEFAULT_REMOTE_CORES : availableParallelism()),
   ));
@@ -391,7 +333,7 @@ export function parallelExportBudget(options: {
     : PER_RENDERER_CONTEXT_MIB_1080P;
   const memBudget = Math.max(1, Math.floor(Math.max(0, totalMemMiB - OS_AND_HOST_MEMORY_RESERVE_MIB) / perContextMiB));
 
-  let budget = Math.min(cpuBudget, memBudget, hwCeiling);
+  let budget = Math.min(cpuBudget, memBudget, MAX_AUTO_PARALLEL_WORKERS);
   if (options.learnedCeiling !== undefined && Number.isFinite(options.learnedCeiling)) {
     budget = Math.min(budget, Math.max(1, Math.floor(options.learnedCeiling)));
   }
