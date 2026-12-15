@@ -153,7 +153,18 @@ function setCachedBlocks(key: string, blocks: readonly SourcePreviewBlock[]): vo
   cachedTotalBytes += nextBytes - prevBytes;
 }
 
+function closeBlockImages(blocks: readonly SourcePreviewBlock[] | undefined): void {
+  if (blocks === undefined || typeof ImageBitmap === "undefined") return;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const img = blocks[i]?.image;
+    if (img instanceof ImageBitmap) {
+      try { img.close(); } catch { /* ignore */ }
+    }
+  }
+}
+
 function deleteCachedBlocks(key: string): void {
+  closeBlockImages(cache.get(key));
   const prevBytes = cachedKeyBytes.get(key);
   if (prevBytes !== undefined) {
     cachedTotalBytes -= prevBytes;
@@ -164,6 +175,37 @@ function deleteCachedBlocks(key: string): void {
   for (const id of [...backgroundAttemptedById.keys()]) {
     if (id.startsWith(bgPrefix)) backgroundAttemptedById.delete(id);
   }
+}
+
+/**
+ * Invalidate all GPU-backed `ImageBitmap` preview blocks after a Chromium GPU process restart so
+ * main-thread 2D canvases never keep drawing dead Skia SharedImage mailboxes. Pure audio waveform
+ * blocks remain cached untouched; visible picture subscribers re-decode fresh bitmaps from HTTP cache.
+ */
+export function invalidatePreviewImageBitmaps(): void {
+  if (typeof ImageBitmap === "undefined") return;
+  const invalidatedKeys = new Set<string>();
+  for (const [key, blocks] of [...cache.entries()]) {
+    if (blocks.some(b => b.image instanceof ImageBitmap)) {
+      invalidatedKeys.add(key);
+      deleteCachedBlocks(key);
+    }
+  }
+  if (invalidatedKeys.size === 0) return;
+  for (const demands of demandsByJob.values()) {
+    for (const demand of demands.values()) {
+      if (invalidatedKeys.has(demand.key)) demand.attempted.clear();
+    }
+  }
+  for (const key of invalidatedKeys) {
+    const owners = listeners.get(key);
+    if (owners !== undefined) {
+      for (const fn of [...owners]) {
+        try { fn(); } catch { /* ignore */ }
+      }
+    }
+  }
+  schedulePump();
 }
 
 function trim(): void {

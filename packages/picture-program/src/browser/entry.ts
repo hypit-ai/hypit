@@ -1775,8 +1775,10 @@ function createPictureRuntime(input: {
     } finally {
       clearCapturePrefetch();
       // Release per-job transient GPU memory (decoded detached frame rings, echo surface cache,
-      // and offscreen surface pool) while keeping GPUDevice, compiled WGSL pipelines, and fonts warm.
+      // canvas leaf OffscreenCanvases, and offscreen surface pool) while keeping GPUDevice,
+      // compiled WGSL pipelines, and fonts warm.
       videoPool.resetDecoders();
+      disposeCanvasLeaves();
       gpuDevice.getCurrentCompositor()?.clearSurfacePool?.();
       captureSequentialMode = false;
       activeCaptureCount -= 1;
@@ -1796,6 +1798,7 @@ function createPictureRuntime(input: {
     } finally {
       clearCapturePrefetch();
       videoPool.resetDecoders();
+      disposeCanvasLeaves();
       gpuDevice.getCurrentCompositor()?.clearSurfacePool?.();
       captureSequentialMode = false;
       activeCaptureCount -= 1;
@@ -1875,6 +1878,9 @@ function createPictureRuntime(input: {
     clearSegmentDecoders: () => {
       abortAllLiveCaptures();
       videoPool.clear();
+    },
+    setMaxActiveDecoders: (maxActiveDecoders: number) => {
+      videoPool.setMaxActiveDecoders(maxActiveDecoders);
     },
     captureFrame,
     exportVisualRange,
@@ -2039,6 +2045,10 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
         }
         case "clearSegmentDecoders":
           runtime.clearSegmentDecoders();
+          postWorkerMessage({ kind: "result", id: req.id, value: true });
+          return;
+        case "setMaxActiveDecoders":
+          runtime.setMaxActiveDecoders(req.maxActiveDecoders);
           postWorkerMessage({ kind: "result", id: req.id, value: true });
           return;
         case "captureFrame": {

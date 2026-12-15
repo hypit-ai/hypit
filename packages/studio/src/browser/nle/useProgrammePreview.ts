@@ -20,6 +20,7 @@ import {
   releaseStudioRenderForegroundLease,
   reportStudioRenderForegroundBusy,
 } from "../render-worker-host.js";
+import { invalidatePreviewImageBitmaps } from "../shared/source-preview.js";
 import { useNleClient } from "./api.js";
 import { nleT } from "./i18n.js";
 import type { PlayheadClock } from "./playhead-clock.js";
@@ -331,6 +332,7 @@ export function useProgrammePreview(
       }
       if (data.kind === "programme-device-state" && typeof data.generation === "string") {
         if (data.state === "ready") {
+          if (data.recovered === true) invalidatePreviewImageBitmaps();
           if (typeof data.hardwareGpu === "boolean") callbacks.current.onHardwareGpu?.(data.hardwareGpu);
           setGpuBusyGeneration(current => (current === data.generation ? undefined : current));
           setDeviceStatus(current => (current?.generation === data.generation ? undefined : current));

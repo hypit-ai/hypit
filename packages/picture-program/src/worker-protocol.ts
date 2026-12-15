@@ -147,6 +147,7 @@ export type PictureWorkerRpcRequest =
   | { readonly id: number; readonly kind: "prefetchSegment"; readonly signature: string; readonly url: string }
   | { readonly id: number; readonly kind: "presentSegmentFrame"; readonly signature: string; readonly url: string; readonly localFrame: number }
   | { readonly id: number; readonly kind: "clearSegmentDecoders" }
+  | { readonly id: number; readonly kind: "setMaxActiveDecoders"; readonly maxActiveDecoders: number }
   | { readonly id: number; readonly kind: "captureFrame"; readonly frame: number; readonly transparent: boolean; readonly format?: "png" | "jpg"; readonly quality?: number }
   | { readonly id: number; readonly kind: "exportVisualRange"; readonly request: PictureWorkerExportRequest }
   | { readonly id: number; readonly kind: "exportStills"; readonly request: PictureWorkerStillExportRequest }
