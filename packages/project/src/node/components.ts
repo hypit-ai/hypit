@@ -1,6 +1,6 @@
 import { build as esbuild } from "esbuild";
 import { createHash, randomUUID } from "node:crypto";
-import { watch, type FSWatcher, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { watch, type FSWatcher, existsSync, readFileSync, realpathSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -146,9 +146,69 @@ async function computeSourceSignature(targetPath: string, isSingleFile: boolean,
 
 type CachedCompiledComponent = {
   readonly signature: string;
+  readonly outFile: string;
   readonly module: HypitPackageModule;
   readonly clientBundlePath?: string;
 };
+
+const MAX_PROCESS_COMPILED_COMPONENT_CACHE = 512;
+
+/**
+ * Single-owner process-wide LRU cache of compiled project components.
+ * Shared across `ProjectHost` open/close cycles so reopening a project with unchanged
+ * component sources skips esbuild and never leaks duplicate ESM modules in V8.
+ */
+const processCompiledComponentCache = new Map<string, CachedCompiledComponent>();
+const inFlightComponentCompilations = new Map<string, Promise<CachedCompiledComponent>>();
+
+function computeBridgeFingerprint(bridge: Readonly<Record<string, string>>): string {
+  const hash = createHash("sha256");
+  const entries = Object.entries(bridge).sort(([a], [b]) => a.localeCompare(b));
+  for (const [specifier, resolvedPath] of entries) {
+    hash.update(specifier);
+    hash.update("\0");
+    hash.update(resolvedPath);
+    hash.update("\0");
+  }
+  return hash.digest("hex").slice(0, 16);
+}
+
+function readProcessCompiledComponent(key: string, signature: string): CachedCompiledComponent | undefined {
+  const cached = processCompiledComponentCache.get(key);
+  if (cached === undefined || cached.signature !== signature) return undefined;
+  if (!existsSync(cached.outFile)) {
+    processCompiledComponentCache.delete(key);
+    return undefined;
+  }
+  if (cached.clientBundlePath !== undefined && !existsSync(cached.clientBundlePath)) {
+    processCompiledComponentCache.delete(key);
+    return undefined;
+  }
+  // Bump LRU recency.
+  processCompiledComponentCache.delete(key);
+  processCompiledComponentCache.set(key, cached);
+  return cached;
+}
+
+function writeProcessCompiledComponent(key: string, entry: CachedCompiledComponent): void {
+  processCompiledComponentCache.delete(key);
+  processCompiledComponentCache.set(key, entry);
+  while (processCompiledComponentCache.size > MAX_PROCESS_COMPILED_COMPONENT_CACHE) {
+    const oldest = processCompiledComponentCache.keys().next().value;
+    if (oldest === undefined) break;
+    processCompiledComponentCache.delete(oldest);
+  }
+}
+
+async function writeFileIfChanged(filePath: string, bytes: Uint8Array): Promise<void> {
+  try {
+    const existing = await readFile(filePath);
+    if (existing.byteLength === bytes.byteLength && existing.equals(bytes)) return;
+  } catch {
+    // Target does not exist yet or cannot be read; write fresh output below.
+  }
+  await writeFile(filePath, bytes);
+}
 
 class NodeProjectComponentServiceImpl implements ProjectComponentService {
   readonly #root: string;
@@ -160,7 +220,6 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
   #localRecords: readonly ProjectLocalComponentRecord[] = [];
   #packageDirectories = new Map<string, string>();
   #clientBundles = new Map<string, string>();
-  readonly #compileCache: Map<string, CachedCompiledComponent>;
   readonly #adoptions = new Map<string, Promise<AdoptLibraryPackageResult>>();
   readonly #listeners = new Set<ProjectComponentListener>();
   #componentsWatcher: FSWatcher | undefined;
@@ -179,7 +238,6 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
     initialLocalRecords: readonly ProjectLocalComponentRecord[];
     initialPackageDirectories: Map<string, string>;
     initialClientBundles: Map<string, string>;
-    initialCompileCache: Map<string, CachedCompiledComponent>;
     watchEnabled: boolean;
   }) {
     this.#root = options.root;
@@ -190,7 +248,6 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
     this.#localRecords = options.initialLocalRecords;
     this.#packageDirectories = options.initialPackageDirectories;
     this.#clientBundles = options.initialClientBundles;
-    this.#compileCache = options.initialCompileCache;
     if (options.watchEnabled) this.#startWatchers();
   }
 
@@ -351,8 +408,6 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
             root: this.#root,
             manifest: this.#manifest,
             bridge: this.#bridge,
-            generation: nextGeneration,
-            compileCache: this.#compileCache,
           });
           if (this.#closed) return;
           this.#generation = nextGeneration;
@@ -443,8 +498,7 @@ async function compileCodeComponent(options: {
   readonly entryFile: string;
   readonly browserEntryFile?: string;
   readonly bridge: Readonly<Record<string, string>>;
-  readonly generation: number;
-}): Promise<{ readonly module: HypitPackageModule; readonly clientBundlePath?: string }> {
+}): Promise<{ readonly module: HypitPackageModule; readonly outFile: string; readonly clientBundlePath?: string }> {
   const cacheDir = join(options.root, ".hypit", "cache", "components", options.cacheSubpath);
   await mkdir(cacheDir, { recursive: true });
   const shimPath = join(options.root, ".hypit", "cache", "components", "_jsx-shim.mjs");
@@ -457,11 +511,12 @@ async function compileCodeComponent(options: {
   }
   const outFile = join(cacheDir, "entry.mjs");
   const isTsx = options.entryFile.endsWith(".tsx") || options.entryFile.endsWith(".jsx");
-  await esbuild({
+  const serverBuild = await esbuild({
     entryPoints: [options.entryFile],
     outfile: outFile,
     absWorkingDir: options.root,
     bundle: true,
+    write: false,
     platform: "node",
     format: "esm",
     target: "node22",
@@ -474,31 +529,45 @@ async function compileCodeComponent(options: {
       inject: [shimPath],
     } : {}),
   });
+  const entryBytes = serverBuild.outputFiles[0]?.contents;
+  if (entryBytes === undefined) {
+    throw new Error(`esbuild produced no output for component ${options.packageName}.`);
+  }
+  // Content-address the ESM import URL by compiled bundle SHA-256 so unchanged component code
+  // always hits Node's existing ESM module record instead of leaking a new V8 module per open.
+  const contentHash = createHash("sha256").update(entryBytes).digest("hex").slice(0, 24);
+  await writeFileIfChanged(outFile, entryBytes);
 
   let clientBundlePath: string | undefined;
   if (options.browserEntryFile !== undefined) {
     const clientOut = join(cacheDir, "client.mjs");
-    await esbuild({
+    const clientBuild = await esbuild({
       entryPoints: [options.browserEntryFile],
       outfile: clientOut,
       absWorkingDir: options.root,
       bundle: true,
+      write: false,
       platform: "browser",
       format: "esm",
       target: "es2022",
       logLevel: "silent",
       nodePaths: [join(options.root, "node_modules")],
     });
+    const clientBytes = clientBuild.outputFiles[0]?.contents;
+    if (clientBytes === undefined) {
+      throw new Error(`esbuild produced no client output for component ${options.packageName}.`);
+    }
+    await writeFileIfChanged(clientOut, clientBytes);
     clientBundlePath = clientOut;
   }
 
-  const info = statSync(outFile, { bigint: true });
   const url = pathToFileURL(outFile);
-  url.searchParams.set("hypit-v", `${info.mtimeNs}-${info.size}-${options.generation}`);
+  url.searchParams.set("hypit-v", contentHash);
   const imported = await import(url.href) as Readonly<Record<string, unknown>>;
   const mod = extractHypitModule(options.packageName, imported);
   return {
     module: mod,
+    outFile,
     ...(clientBundlePath === undefined ? {} : { clientBundlePath }),
   };
 }
@@ -507,8 +576,6 @@ async function scanAndLoadComponents(options: {
   readonly root: string;
   readonly manifest: ProjectManifest;
   readonly bridge: Readonly<Record<string, string>>;
-  readonly generation: number;
-  readonly compileCache: Map<string, CachedCompiledComponent>;
 }): Promise<{
   readonly environment: ProjectPackageEnvironment;
   readonly diagnostics: readonly ProjectComponentDiagnostic[];
@@ -523,6 +590,8 @@ async function scanAndLoadComponents(options: {
   const packageDirectories = new Map<string, string>();
   const clientBundles = new Map<string, string>();
   const activeCacheKeys = new Set<string>();
+  const bridgeFingerprint = computeBridgeFingerprint(options.bridge);
+  const rootPrefix = `${options.root}\0`;
 
   const loadCachedOrCompile = async (input: {
     readonly cacheSubpath: string;
@@ -532,35 +601,52 @@ async function scanAndLoadComponents(options: {
     readonly entryFile: string;
     readonly browserEntryFile?: string;
   }): Promise<{ readonly module: HypitPackageModule; readonly clientBundlePath?: string }> => {
-    const key = `${input.cacheSubpath}::${input.packageName}`;
+    const key = `${rootPrefix}${input.cacheSubpath}\0${input.packageName}\0${bridgeFingerprint}`;
     activeCacheKeys.add(key);
     const signature = await computeSourceSignature(
       input.sourcePath,
       input.isSingleFile,
       `${input.entryFile}|${input.browserEntryFile ?? ""}`,
     );
-    const cached = options.compileCache.get(key);
-    if (cached !== undefined && cached.signature === signature) {
+    const cached = readProcessCompiledComponent(key, signature);
+    if (cached !== undefined) {
       return {
         module: cached.module,
         ...(cached.clientBundlePath === undefined ? {} : { clientBundlePath: cached.clientBundlePath }),
       };
     }
-    const compiled = await compileCodeComponent({
-      root: options.root,
-      cacheSubpath: input.cacheSubpath,
-      packageName: input.packageName,
-      entryFile: input.entryFile,
-      ...(input.browserEntryFile === undefined ? {} : { browserEntryFile: input.browserEntryFile }),
-      bridge: options.bridge,
-      generation: options.generation,
-    });
-    options.compileCache.set(key, {
-      signature,
-      module: compiled.module,
-      ...(compiled.clientBundlePath === undefined ? {} : { clientBundlePath: compiled.clientBundlePath }),
-    });
-    return compiled;
+    const flightKey = `${key}\0${signature}`;
+    let pending = inFlightComponentCompilations.get(flightKey);
+    if (pending === undefined) {
+      pending = (async () => {
+        const compiled = await compileCodeComponent({
+          root: options.root,
+          cacheSubpath: input.cacheSubpath,
+          packageName: input.packageName,
+          entryFile: input.entryFile,
+          ...(input.browserEntryFile === undefined ? {} : { browserEntryFile: input.browserEntryFile }),
+          bridge: options.bridge,
+        });
+        const entry: CachedCompiledComponent = {
+          signature,
+          outFile: compiled.outFile,
+          module: compiled.module,
+          ...(compiled.clientBundlePath === undefined ? {} : { clientBundlePath: compiled.clientBundlePath }),
+        };
+        writeProcessCompiledComponent(key, entry);
+        return entry;
+      })().finally(() => {
+        if (inFlightComponentCompilations.get(flightKey) === pending) {
+          inFlightComponentCompilations.delete(flightKey);
+        }
+      });
+      inFlightComponentCompilations.set(flightKey, pending);
+    }
+    const resolved = await pending;
+    return {
+      module: resolved.module,
+      ...(resolved.clientBundlePath === undefined ? {} : { clientBundlePath: resolved.clientBundlePath }),
+    };
   };
 
   const componentsRoot = join(options.root, "components");
@@ -779,8 +865,10 @@ async function scanAndLoadComponents(options: {
     }
   }
 
-  for (const key of [...options.compileCache.keys()]) {
-    if (!activeCacheKeys.has(key)) options.compileCache.delete(key);
+  for (const key of [...processCompiledComponentCache.keys()]) {
+    if (key.startsWith(rootPrefix) && !activeCacheKeys.has(key)) {
+      processCompiledComponentCache.delete(key);
+    }
   }
   const environment = createProjectPackageEnvironment(options.manifest, loadedModules);
   return { environment, diagnostics, localRecords, packageDirectories, clientBundles };
@@ -799,13 +887,10 @@ export async function openNodeProjectComponentService(
     ...discoverDefaultHypitModuleBridge(),
     ...(options.moduleBridge ?? {}),
   };
-  const compileCache = new Map<string, CachedCompiledComponent>();
   const initial = await scanAndLoadComponents({
     root,
     manifest: options.manifest,
     bridge,
-    generation: 0,
-    compileCache,
   });
   return new NodeProjectComponentServiceImpl({
     root,
@@ -816,7 +901,6 @@ export async function openNodeProjectComponentService(
     initialLocalRecords: initial.localRecords,
     initialPackageDirectories: initial.packageDirectories,
     initialClientBundles: initial.clientBundles,
-    initialCompileCache: compileCache,
     watchEnabled: options.watch !== false,
   });
 }
