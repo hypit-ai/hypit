@@ -143,7 +143,7 @@ export interface GpuCommandEncoder {
   beginRenderPass(descriptor: { readonly colorAttachments: readonly GpuRenderPassColorAttachment[] }): GpuRenderPassEncoder;
   copyTextureToBuffer(
     source: { readonly texture: GpuTexture },
-    destination: { readonly buffer: GpuBuffer; readonly bytesPerRow: number; readonly rowsPerImage: number },
+    destination: { readonly buffer: GpuBuffer; readonly offset?: number; readonly bytesPerRow: number; readonly rowsPerImage: number },
     copySize: readonly [number, number, number],
   ): void;
   copyTextureToTexture(

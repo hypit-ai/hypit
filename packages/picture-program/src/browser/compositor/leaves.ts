@@ -98,6 +98,7 @@ export type LeafRenderer = {
   saveCanvasCheckpoint(nodeId: string, leaf: RuntimeVisualEntry | null | undefined): void;
   invalidateNode(nodeId: string): void;
   invalidateAll(): void;
+  clearCachedTextures(): void;
   pruneLive(liveNodeIds: ReadonlySet<string>): void;
   dispose(): void;
 };
@@ -864,6 +865,15 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
         gpu.destroyResource(maskFinalEntry.tex);
         pathMaskFinalTextures.delete(nodeId);
       }
+    },
+    clearCachedTextures(): void {
+      for (const id of [...spriteAtlasCache.keys()]) deleteSpriteAtlas(id);
+      for (const entry of canvasTextures.values()) gpu.destroyResource(entry.tex);
+      canvasTextures.clear();
+      for (const entry of pathMaskTextures.values()) gpu.destroyResource(entry.tex);
+      pathMaskTextures.clear();
+      for (const entry of pathMaskFinalTextures.values()) gpu.destroyResource(entry.tex);
+      pathMaskFinalTextures.clear();
     },
     invalidateAll(): void {
       for (const id of [...spriteAtlasCache.keys()]) deleteSpriteAtlas(id);

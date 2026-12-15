@@ -193,6 +193,77 @@ export function extractObservedColorimetry(
   };
 }
 
+/**
+ * Create a CPU-backed `VideoFrame` from a tightly packed RGBA8 buffer.
+ * Hardware encoders consume `"RGBA"` directly via their internal pooled staging buffers
+ * (avoiding Chromium Windows D3D12/MF VEA GPU-SharedImage handle leaks); software encoders
+ * that require planar YUV can opt into BT.709 limited-range `"I420"` conversion.
+ */
+export function createVideoFrameFromRgbaBuffer(
+  rgba: Uint8Array,
+  width: number,
+  height: number,
+  timestamp: number,
+  duration: number,
+  convertToI420: boolean,
+  scratchHolder: { i420?: Uint8Array },
+): VideoFrame {
+  if (convertToI420) {
+    const cw = width >> 1;
+    const ch = height >> 1;
+    const ySize = width * height;
+    const uSize = cw * ch;
+    const total = ySize + uSize * 2;
+    if (scratchHolder.i420 === undefined || scratchHolder.i420.byteLength !== total) {
+      scratchHolder.i420 = new Uint8Array(total);
+    }
+    const i420 = scratchHolder.i420;
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const p = (row + x) * 4;
+        const r = rgba[p]!;
+        const g = rgba[p + 1]!;
+        const b = rgba[p + 2]!;
+        i420[row + x] = Math.round(16 + (0.182586 * r + 0.614231 * g + 0.062007 * b));
+      }
+    }
+    for (let y = 0; y < ch; y++) {
+      const y0 = y * 2;
+      const y1 = Math.min(height - 1, y0 + 1);
+      for (let x = 0; x < cw; x++) {
+        const x0 = x * 2;
+        const x1 = Math.min(width - 1, x0 + 1);
+        const p00 = (y0 * width + x0) * 4;
+        const p01 = (y0 * width + x1) * 4;
+        const p10 = (y1 * width + x0) * 4;
+        const p11 = (y1 * width + x1) * 4;
+        const r = (rgba[p00]! + rgba[p01]! + rgba[p10]! + rgba[p11]!) * 0.25;
+        const g = (rgba[p00 + 1]! + rgba[p01 + 1]! + rgba[p10 + 1]! + rgba[p11 + 1]!) * 0.25;
+        const b = (rgba[p00 + 2]! + rgba[p01 + 2]! + rgba[p10 + 2]! + rgba[p11 + 2]!) * 0.25;
+        const ci = y * cw + x;
+        i420[ySize + ci] = Math.round(128 + (-0.100644 * r - 0.338572 * g + 0.439216 * b));
+        i420[ySize + uSize + ci] = Math.round(128 + (0.439216 * r - 0.398942 * g - 0.040274 * b));
+      }
+    }
+    return new VideoFrame(i420, {
+      format: "I420",
+      codedWidth: width,
+      codedHeight: height,
+      timestamp,
+      duration,
+      colorSpace: { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false },
+    });
+  }
+  return new VideoFrame(rgba, {
+    format: "RGBA",
+    codedWidth: width,
+    codedHeight: height,
+    timestamp,
+    duration,
+  });
+}
+
 export function createVideoFrameFromCanvas(
   canvas: OffscreenCanvas,
   timestamp: number,
@@ -205,52 +276,16 @@ export function createVideoFrameFromCanvas(
     if (ctx2d !== null) {
       const w = canvas.width;
       const h = canvas.height;
-      const rgba = ctx2d.getImageData(0, 0, w, h).data;
-      const cw = w >> 1;
-      const ch = h >> 1;
-      const ySize = w * h;
-      const uSize = cw * ch;
-      const total = ySize + uSize * 2;
-      if (scratchHolder.i420 === undefined || scratchHolder.i420.byteLength !== total) {
-        scratchHolder.i420 = new Uint8Array(total);
-      }
-      const i420 = scratchHolder.i420;
-      for (let y = 0; y < h; y++) {
-        const row = y * w;
-        for (let x = 0; x < w; x++) {
-          const p = (row + x) * 4;
-          const r = rgba[p]!;
-          const g = rgba[p + 1]!;
-          const b = rgba[p + 2]!;
-          i420[row + x] = Math.round(16 + (0.182586 * r + 0.614231 * g + 0.062007 * b));
-        }
-      }
-      for (let y = 0; y < ch; y++) {
-        const y0 = y * 2;
-        const y1 = Math.min(h - 1, y0 + 1);
-        for (let x = 0; x < cw; x++) {
-          const x0 = x * 2;
-          const x1 = Math.min(w - 1, x0 + 1);
-          const p00 = (y0 * w + x0) * 4;
-          const p01 = (y0 * w + x1) * 4;
-          const p10 = (y1 * w + x0) * 4;
-          const p11 = (y1 * w + x1) * 4;
-          const r = (rgba[p00]! + rgba[p01]! + rgba[p10]! + rgba[p11]!) * 0.25;
-          const g = (rgba[p00 + 1]! + rgba[p01 + 1]! + rgba[p10 + 1]! + rgba[p11 + 1]!) * 0.25;
-          const b = (rgba[p00 + 2]! + rgba[p01 + 2]! + rgba[p10 + 2]! + rgba[p11 + 2]!) * 0.25;
-          const ci = y * cw + x;
-          i420[ySize + ci] = Math.round(128 + (-0.100644 * r - 0.338572 * g + 0.439216 * b));
-          i420[ySize + uSize + ci] = Math.round(128 + (0.439216 * r - 0.398942 * g - 0.040274 * b));
-        }
-      }
-      return new VideoFrame(i420, {
-        format: "I420",
-        codedWidth: w,
-        codedHeight: h,
+      const img = ctx2d.getImageData(0, 0, w, h);
+      return createVideoFrameFromRgbaBuffer(
+        new Uint8Array(img.data.buffer, img.data.byteOffset, img.data.byteLength),
+        w,
+        h,
         timestamp,
         duration,
-        colorSpace: { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false },
-      });
+        true,
+        scratchHolder,
+      );
     }
   }
   return new VideoFrame(canvas, { timestamp, duration, alpha: "discard" });
@@ -384,6 +419,39 @@ export class ClosedGopSegmentRecorder {
 
   get hasError(): boolean {
     return this.#aborted || this.#failure !== null;
+  }
+
+  get isHardwareEncoder(): boolean {
+    return this.#selected.hardware;
+  }
+
+  frameTiming(localFrame: number): { readonly timestamp: number; readonly duration: number } {
+    const timestamp = Math.round((localFrame * 1e6) / this.#options.fps);
+    const nextTimestamp = Math.round(((localFrame + 1) * 1e6) / this.#options.fps);
+    return { timestamp, duration: Math.max(1, nextTimestamp - timestamp) };
+  }
+
+  /**
+   * Append a CPU-backed `VideoFrame` for `localFrame` (must equal `submittedCount`).
+   * Takes ownership of `vf` and always closes it.
+   */
+  appendVideoFrame(localFrame: number, vf: VideoFrame): boolean {
+    try {
+      if (this.#aborted || this.#finished || this.#failure !== null) return false;
+      if (localFrame !== this.#submittedCount || localFrame < 0 || localFrame >= this.#options.frameCount) return false;
+      if (vf.codedWidth !== this.#options.width || vf.codedHeight !== this.#options.height) return false;
+      if (this.#encoder.state !== "configured") return false;
+      if (this.#encoder.encodeQueueSize > this.#options.maxQueueDepth) return false;
+      const gop = Math.max(1, Math.round(this.#options.gopFrames));
+      this.#encoder.encode(vf, { keyFrame: localFrame % gop === 0 });
+      this.#submittedCount += 1;
+      return true;
+    } catch (err) {
+      this.#failure = err;
+      return false;
+    } finally {
+      try { vf.close(); } catch { /* ignore */ }
+    }
   }
 
   /**
