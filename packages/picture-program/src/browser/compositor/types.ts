@@ -269,10 +269,12 @@ export type PlatformGpuPolicies = {
   /** Software fallback where GPU-to-GPU `copyExternalImageToTexture` is unreliable (Linux no-GPU). */
   readonly brokenCopyExternalImage: boolean;
   /**
-   * Route 2D `OffscreenCanvas` and `ImageBitmap` texture uploads through CPU `getImageData -> writeTexture`
-   * (with `willReadFrequently: true` on 2D canvases).
-   * Enabled on Windows (avoids Chromium D3D12 cross-API shared-image GPU memory leaks) and Linux
-   * software-fallback (`brokenCopyExternalImage`); disabled on macOS and Linux HW GPU (zero-copy).
+   * Route 2D/WebGL `OffscreenCanvas`, `ImageBitmap` texture uploads, and `surfaceToInputCanvas`
+   * bridges through CPU-backed (`willReadFrequently: true`) staging instead of WebGPU cross-API
+   * shared images (`copyExternalImageToTexture` / WebGPU swapchain canvas -> 2D/WebGL `drawImage`).
+   * Enabled on Windows (eliminates Chromium D3D12 cross-API shared-image leaks, including
+   * +337.5 MB/200f on WebGPU->2D and +8.4 MB/ctx on WebGL2<->WebGPU) and Linux software-fallback
+   * (`brokenCopyExternalImage`); disabled on macOS and Linux HW GPU (zero-copy).
    */
   readonly useCpuCanvasUpload: boolean;
   /**

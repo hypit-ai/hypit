@@ -8490,9 +8490,12 @@ export const hypitPackage = {
         },
       });
       const res42a = await awaitDelivery(handle42a, "42a-canvas-bridge");
-      if (res42a.execution.hardwareGpu) {
+      if (res42a.execution.hardwareGpu && process.platform !== "win32") {
         assert((res42a.execution.timings?.canvasInputCpuReadbacks ?? 0) === 0,
           `42a-canvas-bridge: expected zero CPU readbacks on hardware WebGPU, got ${res42a.execution.timings?.canvasInputCpuReadbacks}`);
+      } else if (res42a.execution.hardwareGpu && process.platform === "win32") {
+        assert((res42a.execution.timings?.canvasInputCpuReadbacks ?? 0) > 0,
+          `42a-canvas-bridge: expected Windows D3D12 leak-mitigated CPU readback bridge, got ${res42a.execution.timings?.canvasInputCpuReadbacks}`);
       }
       assert((res42a.execution.timings?.float16Surfaces ?? 0) > 0,
         `42a-canvas-bridge: expected float16Surfaces > 0 from rgba16f offscreen layer, got ${res42a.execution.timings?.float16Surfaces}`);
