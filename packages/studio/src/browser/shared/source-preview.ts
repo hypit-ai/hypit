@@ -5,6 +5,7 @@ import {
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
 import type { NleStudioRenderedPictureTarget } from "@hypit/nle/session/protocol";
+import { registerGpuCacheInvalidator } from "./gpu-context-recovery.js";
 
 function resolveAssetPreviewUrl(projectId: string, params: URLSearchParams): string | undefined {
   if (projectId.length === 0) return undefined;
@@ -207,6 +208,8 @@ export function invalidatePreviewImageBitmaps(): void {
   }
   schedulePump();
 }
+
+registerGpuCacheInvalidator(invalidatePreviewImageBitmaps);
 
 function trim(): void {
   if (cachedTotalBytes <= maxCacheBytes && cache.size <= maxCacheKeys) return;

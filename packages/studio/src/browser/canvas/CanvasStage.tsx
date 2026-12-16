@@ -36,6 +36,7 @@ import type {
   ReceivingFeedbackKind,
   XYPosition,
 } from "@hypit/canvas/board";
+import { useGpuContextRecoveryRevision } from "../shared/gpu-context-recovery.js";
 import { usePreviewThemeRevision } from "../shared/preview-theme.js";
 import type { CanvasCameraStore } from "./canvas-camera.js";
 import type { CanvasRenderLabels } from "./canvas-renderer.js";
@@ -205,6 +206,7 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
   const t = useCanvasT();
   const reduced = useReducedMotion();
   const themeRevision = usePreviewThemeRevision();
+  const gpuRecoveryRev = useGpuContextRecoveryRevision();
 
   const stageElRef = useRef<HTMLDivElement>(null);
   const canvasElRef = useRef<HTMLCanvasElement>(null);
@@ -386,7 +388,7 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
       controllerRef.current = undefined;
       controller.dispose();
     };
-  }, [camera]);
+  }, [camera, gpuRecoveryRev]);
 
   useLayoutEffect(() => {
     controllerRef.current?.sync(model);
@@ -431,7 +433,7 @@ export const CanvasStage = forwardRef<CanvasStageHandle, CanvasStageProps>(funct
       onDoubleClick={event => controllerRef.current?.handleDoubleClick(event.nativeEvent)}
       onContextMenu={event => controllerRef.current?.handleContextMenu(event.nativeEvent)}
     >
-      <canvas ref={canvasElRef} className="canvas-stage-canvas" aria-hidden="true" />
+      <canvas key={gpuRecoveryRev} ref={canvasElRef} className="canvas-stage-canvas" aria-hidden="true" />
 
       <div className="canvas-stage-overlay-layer">
         {overlaidCards.map(card => {

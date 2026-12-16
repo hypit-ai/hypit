@@ -1,11 +1,15 @@
 import { waveformPreviewResolution } from "@hypit/media";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { attachCanvas2dContextRecovery, useGpuContextRecoveryRevision } from "../shared/gpu-context-recovery.js";
 import { prefersReducedMotion, readWaveformColor, usePreviewThemeRevision } from "../shared/preview-theme.js";
 import { useSourcePreview, type PreviewSource } from "../shared/source-preview.js";
 import { rasterizeWaveform, selectWaveformTier } from "../shared/waveform.js";
 import { buildWaveformSelection, drawWaveform, paintRefinement, refineWaveform, type WaveformPaint } from "./waveform-sampling.js";
 
-function useWaveformCanvasSize(canvas: RefObject<HTMLCanvasElement | null>): { readonly columns: number; readonly rows: number } {
+function useWaveformCanvasSize(
+  canvas: RefObject<HTMLCanvasElement | null>,
+  gpuRecoveryRev: number,
+): { readonly columns: number; readonly rows: number } {
   const [measured, setMeasured] = useState({ columns: 0, rows: 0 });
   useLayoutEffect(() => {
     const element = canvas.current;
@@ -20,8 +24,12 @@ function useWaveformCanvasSize(canvas: RefObject<HTMLCanvasElement | null>): { r
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    return () => observer.disconnect();
-  }, [canvas]);
+    const detachRecovery = attachCanvas2dContextRecovery(element);
+    return () => {
+      detachRecovery();
+      observer.disconnect();
+    };
+  }, [canvas, gpuRecoveryRev]);
   return measured;
 }
 
@@ -54,8 +62,9 @@ export const SourceWaveform = memo(function SourceWaveform({ source, duration, a
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const paint = useRef<{ identity: string; wave: WaveformPaint }>(undefined);
-  const { columns, rows } = useWaveformCanvasSize(canvas);
   const themeRev = usePreviewThemeRevision();
+  const gpuRecoveryRev = useGpuContextRecoveryRevision();
+  const { columns, rows } = useWaveformCanvasSize(canvas, gpuRecoveryRev);
   const [painted, setPainted] = useState<string>();
   const identity = source.target === undefined ? JSON.stringify([source.media, source.version ?? source.generation, source.audioStream ?? null])
     : JSON.stringify(source.target);
@@ -91,9 +100,9 @@ export const SourceWaveform = memo(function SourceWaveform({ source, duration, a
     draw(now);
     setPainted(identity);
     return () => cancelAnimationFrame(pending);
-  }, [active, centered, columns, duration, identity, rows, themeRev, tier]);
+  }, [active, centered, columns, duration, gpuRecoveryRev, identity, rows, themeRev, tier]);
   const ready = painted === identity;
-  return <><canvas ref={canvas} className="media-waveform" style={{ visibility: ready ? "visible" : "hidden" }} aria-hidden="true"/>
+  return <><canvas key={gpuRecoveryRev} ref={canvas} className="media-waveform" style={{ visibility: ready ? "visible" : "hidden" }} aria-hidden="true"/>
     {!ready && placeholder}</>;
 });
 
@@ -157,12 +166,13 @@ export const LibraryAudioWaveform = memo(function LibraryAudioWaveform({ url, ce
   readonly placeholder?: ReactNode;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const { columns, rows } = useWaveformCanvasSize(canvas);
+  const themeRev = usePreviewThemeRevision();
+  const gpuRecoveryRev = useGpuContextRecoveryRevision();
+  const { columns, rows } = useWaveformCanvasSize(canvas, gpuRecoveryRev);
   const [loaded, setLoaded] = useState<{ readonly url: string; readonly peaks: Float32Array } | undefined>(() => {
     const cached = libraryWaveformCache.get(url);
     return cached === undefined ? undefined : { url, peaks: cached };
   });
-  const themeRev = usePreviewThemeRevision();
 
   useEffect(() => {
     const cached = libraryWaveformCache.get(url);
@@ -208,9 +218,9 @@ export const LibraryAudioWaveform = memo(function LibraryAudioWaveform({ url, ce
     paintWaveformSurface(element, context, columns, rows, centered, ctx => {
       drawWaveform(ctx, sampled, centered);
     });
-  }, [activePeaks, centered, columns, rows, themeRev]);
+  }, [activePeaks, centered, columns, gpuRecoveryRev, rows, themeRev]);
 
   const ready = activePeaks !== undefined && columns > 0 && rows > 0;
-  return <><canvas ref={canvas} className="media-waveform" style={{ visibility: ready ? "visible" : "hidden" }} aria-hidden="true"/>
+  return <><canvas key={gpuRecoveryRev} ref={canvas} className="media-waveform" style={{ visibility: ready ? "visible" : "hidden" }} aria-hidden="true"/>
     {!ready && placeholder}</>;
 });

@@ -541,12 +541,25 @@ export class CanvasRenderer {
   }
 
   dispose(): void {
+    if (this.#offscreenCard !== null) {
+      this.#offscreenCard.width = 0;
+      this.#offscreenCard.height = 0;
+    }
+    if (this.#dotTile !== null) {
+      this.#dotTile.width = 0;
+      this.#dotTile.height = 0;
+    }
+    for (const sprite of this.#iconSprites.values()) {
+      sprite.width = 0;
+      sprite.height = 0;
+    }
     this.#offscreenCard = null;
     this.#dotTile = null;
     this.#dotTileKey = "";
     this.#dotPattern = null;
     this.#dotPatternCtx = null;
     this.#frameCheckerPattern = null;
+    this.#imagePatterns = new WeakMap();
     this.#iconSprites.clear();
     this.#textCacheFont = "";
     this.#titleTruncCache.clear();

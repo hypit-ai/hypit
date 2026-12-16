@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { registerGpuCacheInvalidator } from "./gpu-context-recovery.js";
 
 let themeRevision = 0;
 let observerStarted = false;
@@ -29,7 +30,7 @@ let reducedMotionStarted = false;
 let cachedReducedMotion = false;
 
 const checkerSize = 6;
-const checkerPatterns = new WeakMap<CanvasRenderingContext2D, {
+let checkerPatterns = new WeakMap<CanvasRenderingContext2D, {
   tile: HTMLCanvasElement;
   base: string;
   contrast: string;
@@ -37,6 +38,18 @@ const checkerPatterns = new WeakMap<CanvasRenderingContext2D, {
   scaleY: number;
   pattern: CanvasPattern;
 }>();
+
+/** Drop cached GPU-backed checkerboard `<canvas>` tiles & `CanvasPattern`s after GPU recovery. */
+export function invalidatePreviewThemeSurfaces(): void {
+  for (const tile of checkerTileCache.values()) {
+    tile.canvas.width = 0;
+    tile.canvas.height = 0;
+  }
+  checkerTileCache.clear();
+  checkerPatterns = new WeakMap();
+}
+
+registerGpuCacheInvalidator(invalidatePreviewThemeSurfaces);
 
 /** True while `applyStudioTheme` is actively animating `--studio-theme-weight` over 160ms. */
 export function isStudioThemeSwitching(): boolean {

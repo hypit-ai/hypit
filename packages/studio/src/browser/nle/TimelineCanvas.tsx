@@ -1,4 +1,5 @@
 import { memo, useImperativeHandle, useLayoutEffect, useRef, type Ref, type RefObject } from "react";
+import { useGpuContextRecoveryRevision } from "../shared/gpu-context-recovery.js";
 import { usePreviewThemeRevision } from "../shared/preview-theme.js";
 import { useNleClient } from "./api.js";
 import type { PlayheadClock } from "./playhead-clock.js";
@@ -52,6 +53,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   const latestModelRef = useRef(model);
   latestModelRef.current = model;
   const revision = usePreviewThemeRevision();
+  const gpuRecoveryRev = useGpuContextRecoveryRevision();
 
   useImperativeHandle(ref, () => ({
     resolveContextMenu: (event: Event) => controllerRef.current?.resolveContextMenu(event),
@@ -96,7 +98,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
       controllerRef.current = undefined;
       controller.dispose();
     };
-  }, [client, camera, clock, interaction]);
+  }, [client, camera, clock, interaction, gpuRecoveryRev]);
 
   useLayoutEffect(() => {
     controllerRef.current?.sync(model);
@@ -109,7 +111,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
   return (
     <div className="nle-timeline-layer">
       <div className="nle-timeline-viewport">
-        <canvas ref={canvasRef} aria-hidden="true" />
+        <canvas key={gpuRecoveryRev} ref={canvasRef} aria-hidden="true" />
         {emptyHint !== undefined && (
           <div className={`nle-timeline-empty${emptyVisible ? " visible" : ""}`}>{emptyHint}</div>
         )}
