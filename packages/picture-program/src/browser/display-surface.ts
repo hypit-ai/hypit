@@ -115,8 +115,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
   let recoveryTimestamps: number[] = [];
-  let degradedScale = 1;
-  let triedDegradedRescue = false;
   let hasBeenReady = false;
   let disposed = false;
   const listeners = new Set<(event: DisplaySurfaceEvent) => void>();
@@ -218,12 +216,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
             lastError = error instanceof Error ? error.message : String(error ?? "");
             return null;
           }
-          if (!triedDegradedRescue && (error as { code?: string } | null)?.code === "GPU_DEVICE_LOST") {
-            triedDegradedRescue = true;
-            degradedScale = 0.5;
-            shouldReplace = true;
-            continue;
-          }
           // During GPU process respawn, requestAdapter() transiently returns null until the new GPU
           // process finishes initializing (~1.5–3s). Keep recovering with bounded backoff before failing.
           if (
@@ -272,19 +264,12 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     const now = Date.now();
     recoveryTimestamps = recoveryTimestamps.filter(ts => now - ts < recoveryWindowMs);
     if (recoveryTimestamps.length >= maxAutoRecoveries) {
-      if (!triedDegradedRescue) {
-        triedDegradedRescue = true;
-        degradedScale = 0.5;
-        recoveryTimestamps = [now];
-      } else {
-        deviceState = "failed";
-        lastError = "预览画面暂时中断，请点击重新加载预览。";
-        notify({ state: "failed", silent: false, gpuBusy: true, epoch, message: lastError });
-        return;
-      }
-    } else {
-      recoveryTimestamps.push(now);
+      deviceState = "failed";
+      lastError = "预览画面暂时中断，请点击重新加载预览。";
+      notify({ state: "failed", silent: false, gpuBusy: true, epoch, message: lastError });
+      return;
     }
+    recoveryTimestamps.push(now);
 
     deviceState = "recovering";
     lastError = null;
@@ -323,8 +308,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     mode = nextMode;
     if (nextMode === "headless") {
       clearTimers();
-      degradedScale = 1;
-      triedDegradedRescue = false;
       if (deviceState === "failed") {
         deviceState = "recovering";
         lastError = null;
@@ -384,7 +367,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
       return false;
     }
     try {
-      return compositor.presentExternalSource(source, Math.max(MIN_RENDER_DENSITY, requestedDensity * degradedScale));
+      return compositor.presentExternalSource(source, Math.max(MIN_RENDER_DENSITY, requestedDensity));
     } catch (error) {
       const err = error as { code?: string; message?: string } | null;
       if (err?.code === "GPU_DEVICE_LOST") {
@@ -397,8 +380,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
 
   async function recover(): Promise<boolean> {
     recoveryTimestamps = [];
-    triedDegradedRescue = false;
-    degradedScale = 1;
     invalidateEpoch();
     deviceState = "recovering";
     lastError = null;
@@ -411,7 +392,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     getState: () => deviceState,
     getError: () => lastError,
     setMode,
-    getEffectiveDensity: (requestedDensity: number) => Math.max(MIN_RENDER_DENSITY, Math.min(MAX_RENDER_DENSITY, requestedDensity * degradedScale)),
+    getEffectiveDensity: (requestedDensity: number) => Math.max(MIN_RENDER_DENSITY, Math.min(MAX_RENDER_DENSITY, requestedDensity)),
     getPresentationCanvas: () => presentation,
     getCurrentCompositor: () => compositor,
     ensureCompositor,

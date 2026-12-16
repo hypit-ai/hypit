@@ -1885,8 +1885,7 @@ function createPictureRuntime(input: {
       runSerializedPresent(signal, () => presentFrame(frame, options, signal, true)),
     prefetchSegment: (_signature: string, url: string) => videoPool.prefetch(resolveRuntimeUrl(url)),
     // Cached prerender segments are already decoded at full composition resolution; always present
-    // them at native density 1 so lower live-render preview tiers never blur cached segments
-    // (DisplaySurface still applies its own degradedScale rescue factor when needed).
+    // them at native density 1 so lower live-render preview tiers never blur cached segments.
     presentSegmentFrame: (_signature: string, url: string, localFrame: number, signal: AbortSignal) =>
       runSerializedPresent(signal, () => {
         abortLiveCapture(false);
