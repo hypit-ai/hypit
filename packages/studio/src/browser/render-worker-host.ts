@@ -30,7 +30,6 @@ type ManagedWorker = {
   readonly pending: Map<number, PendingWorkerRpc>;
   readonly hostRequestToRpcId: Map<string, number>;
   readonly preemptibleRpcIds: Set<number>;
-  releaseDecoderBudget?: (() => void) | undefined;
   disposed: boolean;
 };
 
@@ -38,94 +37,6 @@ type ManagedWorker = {
 export const FOREGROUND_INTERACTION_COOLDOWN_MS = 8_000;
 
 const WORKER_GRACEFUL_DISPOSE_TIMEOUT_MS = 2_000;
-
-/**
- * Single authoritative owner of the browser-tab hardware `VideoDecoder` budget across ALL
- * Picture Workers in this tab (foreground interactive preview, remote background prerender /
- * thumbnail capture workers, and local download export workers).
- * Keeps total active hardware decoders strictly within `TAB_HARDWARE_DECODER_BUDGET` (6)
- * so concurrent workers cannot exhaust D3D11/DXVA hardware decoder sessions.
- */
-const TAB_HARDWARE_DECODER_BUDGET = 6;
-
-type DecoderBudgetRole = "foreground" | "background";
-type DecoderBudgetConsumer = {
-  readonly role: DecoderBudgetRole;
-  readonly sendBudget: (maxActiveDecoders: number) => void;
-  initialized: boolean;
-  targetBudget: number;
-  lastSentBudget: number | undefined;
-};
-
-const activeDecoderBudgetConsumers = new Set<DecoderBudgetConsumer>();
-
-function computeTabDecoderBudgets(fgCount: number, bgCount: number): { readonly fg: number; readonly bg: number } {
-  if (bgCount <= 0) {
-    return { fg: Math.max(1, Math.floor(TAB_HARDWARE_DECODER_BUDGET / Math.max(1, fgCount))), bg: TAB_HARDWARE_DECODER_BUDGET };
-  }
-  if (fgCount <= 0) {
-    return { fg: TAB_HARDWARE_DECODER_BUDGET, bg: Math.max(1, Math.floor(TAB_HARDWARE_DECODER_BUDGET / bgCount)) };
-  }
-  const fg = Math.max(1, Math.min(2, Math.floor((TAB_HARDWARE_DECODER_BUDGET - bgCount) / fgCount)));
-  const bg = Math.max(1, Math.floor((TAB_HARDWARE_DECODER_BUDGET - fg * fgCount) / bgCount));
-  return { fg, bg };
-}
-
-function rebalanceTabDecoderBudgets(): void {
-  let fgCount = 0;
-  let bgCount = 0;
-  for (const consumer of activeDecoderBudgetConsumers) {
-    if (consumer.role === "foreground") fgCount += 1;
-    else bgCount += 1;
-  }
-  const budgets = computeTabDecoderBudgets(fgCount, bgCount);
-  for (const consumer of activeDecoderBudgetConsumers) {
-    const next = consumer.role === "foreground" ? budgets.fg : budgets.bg;
-    consumer.targetBudget = next;
-    if (!consumer.initialized || consumer.lastSentBudget === next) continue;
-    consumer.lastSentBudget = next;
-    try { consumer.sendBudget(next); } catch { /* ignore */ }
-  }
-}
-
-export function registerPictureWorkerDecoderConsumer(
-  role: DecoderBudgetRole,
-  sendBudget: (maxActiveDecoders: number) => void,
-): {
-  readonly currentBudget: () => number;
-  readonly markInitialized: (appliedBudget: number) => void;
-  readonly dispose: () => void;
-} {
-  const consumer: DecoderBudgetConsumer = {
-    role,
-    sendBudget,
-    initialized: false,
-    targetBudget: TAB_HARDWARE_DECODER_BUDGET,
-    lastSentBudget: undefined,
-  };
-  activeDecoderBudgetConsumers.add(consumer);
-  rebalanceTabDecoderBudgets();
-  let released = false;
-  return {
-    currentBudget: () => consumer.targetBudget,
-    markInitialized(appliedBudget: number) {
-      if (released || consumer.initialized) return;
-      consumer.initialized = true;
-      consumer.lastSentBudget = appliedBudget;
-      if (consumer.targetBudget !== appliedBudget) {
-        consumer.lastSentBudget = consumer.targetBudget;
-        try { consumer.sendBudget(consumer.targetBudget); } catch { /* ignore */ }
-      }
-    },
-    dispose() {
-      if (released) return;
-      released = true;
-      if (activeDecoderBudgetConsumers.delete(consumer)) {
-        rebalanceTabDecoderBudgets();
-      }
-    },
-  };
-}
 
 /**
  * Gracefully shut down a Picture Worker by letting its `dispose` RPC drain any in-flight
@@ -539,8 +450,6 @@ export function startStudioRenderWorkerHost(options: {
       immediate || notifyHostCode === "GPU_DEVICE_LOST",
     );
     syncKeepaliveLock();
-    entry.releaseDecoderBudget?.();
-    entry.releaseDecoderBudget = undefined;
     if (notifyHostReason !== undefined) {
       sendMessage({
         type: "worker.closed",
@@ -626,16 +535,7 @@ export function startStudioRenderWorkerHost(options: {
         disposeWorker(workerId, event.message || "Picture Worker crashed.", undefined, true);
       });
 
-      const decoderBudget = registerPictureWorkerDecoderConsumer("background", (perWorker) => {
-        if (entry.disposed) return;
-        try {
-          entry.worker.postMessage({ id: entry.nextRpcId++, kind: "setMaxActiveDecoders", maxActiveDecoders: perWorker });
-        } catch { /* ignore */ }
-      });
-      entry.releaseDecoderBudget = decoderBudget.dispose;
-      const initBudget = decoderBudget.currentBudget();
-      await callManagedWorker(entry, "init", { state, baseUrl, mode: "headless", maxActiveDecoders: initBudget });
-      decoderBudget.markInitialized(initBudget);
+      await callManagedWorker(entry, "init", { state, baseUrl, mode: "headless" });
       await callManagedWorker(entry, "prepare", { selection });
       const rawGpuInfo = await callManagedWorker<unknown>(entry, "ensureGpuReady", {}).catch(() => undefined);
       const gpuInfo: RemoteWorkerGpuInfoWire | undefined =

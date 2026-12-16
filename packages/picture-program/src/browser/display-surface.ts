@@ -1,6 +1,9 @@
-import type { DetachedGpuVideoFrame, PlatformGpuPolicies } from "./compositor/types.js";
+import type { DetachedGpuVideoFrame } from "./compositor/types.js";
 
 export type DisplaySurfaceState = "idle" | "ready" | "recovering" | "failed";
+export const MIN_RENDER_DENSITY = 0.25;
+export const MAX_RENDER_DENSITY = 4;
+
 export type DisplaySurfaceMode = "interactive" | "headless";
 
 export type DisplaySurfaceEvent = {
@@ -14,7 +17,6 @@ export type DisplaySurfaceEvent = {
 };
 
 export type PictureCompositorHandle = {
-  readonly platformPolicies?: PlatformGpuPolicies;
   isAlive(): boolean;
   dispose(): void;
   getGpuInfo(): unknown;
@@ -43,17 +45,9 @@ export type PictureCompositorHandle = {
       readonly alpha: "opaque" | "straight";
       readonly background?: string;
       readonly readbackSlot: 0 | 1;
-      readonly format?: "rgba" | "nv12";
     } | null,
   ): Promise<unknown>;
   readPackedSlot?(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
-  readPackedSlotToVideoFrame?(
-    slotIndex: 0 | 1,
-    timestamp: number,
-    duration: number,
-    convertToI420: boolean,
-    signal?: AbortSignal,
-  ): Promise<VideoFrame>;
   discardPackedSlot?(slotIndex: 0 | 1): void;
   resetRenderStats?(): void;
   getRenderStats?(): {
@@ -390,7 +384,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
       return false;
     }
     try {
-      return compositor.presentExternalSource(source, Math.max(0.25, requestedDensity * degradedScale));
+      return compositor.presentExternalSource(source, Math.max(MIN_RENDER_DENSITY, requestedDensity * degradedScale));
     } catch (error) {
       const err = error as { code?: string; message?: string } | null;
       if (err?.code === "GPU_DEVICE_LOST") {
@@ -417,7 +411,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     getState: () => deviceState,
     getError: () => lastError,
     setMode,
-    getEffectiveDensity: (requestedDensity: number) => Math.max(0.25, Math.min(4, requestedDensity * degradedScale)),
+    getEffectiveDensity: (requestedDensity: number) => Math.max(MIN_RENDER_DENSITY, Math.min(MAX_RENDER_DENSITY, requestedDensity * degradedScale)),
     getPresentationCanvas: () => presentation,
     getCurrentCompositor: () => compositor,
     ensureCompositor,

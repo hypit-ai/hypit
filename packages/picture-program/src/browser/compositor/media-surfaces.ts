@@ -16,6 +16,7 @@ import {
   type GpuTexture,
 } from "../webgpu-types.js";
 import {
+  GPU_CACHE_POOL_BUDGET_BYTES,
   computeMipLevelCount,
   isOpaqueVideoSource,
   needsUndoBt709Apple,
@@ -125,13 +126,45 @@ function getVideoSourceDims(src: VideoSourceLike, isCoded: boolean): { readonly 
   return { w, h };
 }
 
+type CachedImageTextureEntry = UploadTextureEntry & {
+  readonly bytes: number;
+  lastUsedFrame: number;
+};
+
 export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): MediaSurfaces {
-  const imageTextures = new Map<string, UploadTextureEntry>();
+  // Key static image GPU textures by content (`url|cst|format|wxh`) rather than `nodeId` so
+  // multiple clips/nodes sharing one high-res image share a single GPU texture, and enforce
+  // bounded LRU eviction against the shared per-worker GPU texture cache ceiling.
+  const imageTextures = new Map<string, CachedImageTextureEntry>();
+  const nodeImageKeys = new Map<string, string>();
+  let imageTextureBytes = 0;
   const videoTextures = new Map<string, UploadTextureEntry>();
   const videoSecondaryTextures = new Map<string, UploadTextureEntry>();
   const cstGamutFloatCache = new Map<string, Float32Array>();
   const videoColorRemapCache = new Map<string, VideoColorRemap>();
   const canvasInputCanvases = new Map<string, CanvasInputEntry>();
+
+  function deleteImageTextureKey(key: string): void {
+    const entry = imageTextures.get(key);
+    if (!entry) return;
+    imageTextures.delete(key);
+    imageTextureBytes = Math.max(0, imageTextureBytes - entry.bytes);
+    gpu.destroyResource(entry.tex);
+    for (const [nid, k] of nodeImageKeys) {
+      if (k === key) nodeImageKeys.delete(nid);
+    }
+  }
+
+  function evictImageTexturesOverBudget(keepKey?: string): void {
+    if (imageTextureBytes <= GPU_CACHE_POOL_BUDGET_BYTES) return;
+    const currentFrame = gpu.getFrameSerial();
+    // Pass 1: evict LRU entries not touched during the current frame.
+    for (const [k, entry] of [...imageTextures]) {
+      if (imageTextureBytes <= GPU_CACHE_POOL_BUDGET_BYTES) return;
+      if (k === keepKey || entry.lastUsedFrame >= currentFrame) continue;
+      deleteImageTextureKey(k);
+    }
+  }
 
   function pictureCstPlan(picture: PictureInterpretation | null | undefined): PictureCstPlan | null {
     if (!picture) return null;
@@ -162,15 +195,23 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
     const opaque = pic?.alphaMode === "opaque";
     const key = loaded.url
       + "|" + (pic ? (pic.colorPrimaries + ":" + pic.colorTransfer + ":" + pic.alphaMode) : "")
-      + (outputLinear ? "|lin" : "|srgb");
-    let entry = imageTextures.get(nodeId);
-    if (!entry || entry.key !== key || entry.width !== bitmap.width || entry.height !== bitmap.height) {
-      if (entry) gpu.destroyResource(entry.tex);
+      + (outputLinear ? "|lin" : "|srgb")
+      + "|" + bitmap.width + "x" + bitmap.height;
+    const currentFrame = gpu.getFrameSerial();
+    let entry = imageTextures.get(key);
+    if (entry) {
+      imageTextures.delete(key);
+      entry.lastUsedFrame = currentFrame;
+      imageTextures.set(key, entry);
+      nodeImageKeys.set(nodeId, key);
+    } else {
       const mipLevels = computeMipLevelCount(bitmap.width, bitmap.height);
+      const dstFmt: OffscreenSurfaceFormat = (cst !== null || outputLinear) && outputLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
+      const bpp = dstFmt === FLOAT16_FORMAT ? 8 : 4;
+      const texBytes = mipLevels > 1 ? Math.ceil((bitmap.width * bitmap.height * bpp * 4) / 3) : bitmap.width * bitmap.height * bpp;
       if (cst !== null || outputLinear) {
         const raw = gpu.createUploadTexture(bitmap.width, bitmap.height);
         gpu.uploadTexture(raw, bitmap, { opaque, premultiplied });
-        const dstFmt: OffscreenSurfaceFormat = outputLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
         const dstTex = gpu.device.createTexture({
           size: [bitmap.width, bitmap.height, 1],
           format: dstFmt,
@@ -195,8 +236,17 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
         }
         gpu.flushEncoder();
         gpu.destroyResource(raw.tex);
-        entry = { tex: dstTex, view: dstView, key, width: bitmap.width, height: bitmap.height, mipLevelCount: mipLevels, format: dstFmt };
-        imageTextures.set(nodeId, entry);
+        entry = {
+          tex: dstTex,
+          view: dstView,
+          key,
+          width: bitmap.width,
+          height: bitmap.height,
+          mipLevelCount: mipLevels,
+          format: dstFmt,
+          bytes: texBytes,
+          lastUsedFrame: currentFrame,
+        };
       } else {
         const created = gpu.createUploadTexture(bitmap.width, bitmap.height, mipLevels);
         gpu.uploadTexture(created, bitmap, { opaque, premultiplied });
@@ -204,9 +254,12 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
           gpu.generateMipmaps(created.tex, created.width, created.height, OFFSCREEN_FORMAT, mipLevels);
           gpu.flushEncoder();
         }
-        entry = { ...created, key, format: OFFSCREEN_FORMAT };
-        imageTextures.set(nodeId, entry);
+        entry = { ...created, key, format: OFFSCREEN_FORMAT, bytes: texBytes, lastUsedFrame: currentFrame };
       }
+      imageTextures.set(key, entry);
+      imageTextureBytes += texBytes;
+      nodeImageKeys.set(nodeId, key);
+      evictImageTexturesOverBudget(key);
     }
     return {
       tex: entry.tex,
@@ -351,7 +404,7 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
     const opaque = !isStackedAlpha && (activeInterp?.picture?.alphaMode === "opaque" || isOpaqueVideoSource(src));
     const premultiplied = !isStackedAlpha && activeInterp?.picture?.alphaMode === "premultiplied" && isCoded;
     const norm = videoNormalizationPlan(videoEntry, src);
-    const isExternalVf = !gpu.platformPolicies.useCpuVideoUpload
+    const isExternalVf = !gpu.brokenCopyExternalImage
       && typeof VideoFrame === "function"
       && src instanceof VideoFrame
       && (opaque || isStackedAlpha);
@@ -579,10 +632,7 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
     gpu.assertAlive("surfaceToInputCanvas-enter");
     const width = Math.max(1, surface.width | 0);
     const height = Math.max(1, surface.height | 0);
-    // On Windows (`useCpuCanvasUpload`), handing a WebGPU swapchain canvas to 2D `drawImage` or
-    // WebGL `texImage2D` leaks D3D12 cross-API shared images (+337.5 MB/200f on 2D, +8.5 MB/ctx on
-    // WebGL2), so route through the CPU readback -> CPU-backed 2D canvas bridge instead.
-    if (!gpu.brokenCanvasSwapchain && !gpu.platformPolicies.useCpuCanvasUpload) {
+    if (!gpu.brokenCanvasSwapchain) {
       let entry = canvasInputCanvases.get(key);
       if (!entry || entry.mode !== "webgpu") {
         if (entry) disposeCanvasInputEntry(entry);
@@ -706,10 +756,14 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
     surfaceToInputCanvas,
     invalidateNode(nodeId: string): void {
       pruneCanvasInputsForOwner(nodeId);
-      const img = imageTextures.get(nodeId);
-      if (img) {
-        gpu.destroyResource(img.tex);
-        imageTextures.delete(nodeId);
+      const key = nodeImageKeys.get(nodeId);
+      if (key !== undefined) {
+        nodeImageKeys.delete(nodeId);
+        let stillReferenced = false;
+        for (const k of nodeImageKeys.values()) {
+          if (k === key) { stillReferenced = true; break; }
+        }
+        if (!stillReferenced) deleteImageTextureKey(key);
       }
     },
     invalidateAllCanvasInputs(): void {
@@ -721,6 +775,8 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
       for (const entry of videoTextures.values()) gpu.destroyResource(entry.tex);
       for (const entry of videoSecondaryTextures.values()) gpu.destroyResource(entry.tex);
       imageTextures.clear();
+      nodeImageKeys.clear();
+      imageTextureBytes = 0;
       videoTextures.clear();
       videoSecondaryTextures.clear();
       for (const entry of canvasInputCanvases.values()) disposeCanvasInputEntry(entry);
@@ -733,11 +789,16 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
           canvasInputCanvases.delete(k);
         }
       }
-      for (const [id, entry] of [...imageTextures]) {
-        if (!liveNodeIds.has(id)) {
-          gpu.destroyResource(entry.tex);
-          imageTextures.delete(id);
+      const liveKeys = new Set<string>();
+      for (const [nid, key] of [...nodeImageKeys]) {
+        if (!liveNodeIds.has(nid)) {
+          nodeImageKeys.delete(nid);
+        } else {
+          liveKeys.add(key);
         }
+      }
+      for (const key of [...imageTextures.keys()]) {
+        if (!liveKeys.has(key)) deleteImageTextureKey(key);
       }
       for (const [id, entry] of [...videoTextures]) {
         if (!liveSourceIds.has(id)) {
@@ -757,6 +818,8 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
       for (const entry of videoTextures.values()) { try { entry.tex.destroy(); } catch {} }
       for (const entry of videoSecondaryTextures.values()) { try { entry.tex.destroy(); } catch {} }
       imageTextures.clear();
+      nodeImageKeys.clear();
+      imageTextureBytes = 0;
       videoTextures.clear();
       videoSecondaryTextures.clear();
       for (const entry of canvasInputCanvases.values()) disposeCanvasInputEntry(entry);

@@ -1,3 +1,4 @@
+import { GPU_CACHE_POOL_BUDGET_BYTES } from "./compositor/gpu-context.js";
 import { isDetachedGpuVideoFrame, type DetachedGpuVideoFrame } from "./compositor/types.js";
 import { isOpfsUrl, parseOpfsKey, readOpfsFileRange } from "./opfs-cache.js";
 
@@ -165,8 +166,6 @@ export type WebCodecsVideoPool = {
   resetStats(): void;
   /** Close all active VideoDecoders and ring frames (e.g. on GPU device loss / GPU process restart) while preserving parsed tracks. */
   resetDecoders(): void;
-  /** Dynamically update the active VideoDecoder cap and evict idle decoders above the new limit. */
-  setMaxActiveDecoders(maxActiveDecoders: number): void;
   releaseStream(streamKey: string): void;
   releaseUrl(url: string): void;
   clear(): void;
@@ -178,10 +177,10 @@ export type WebCodecsVideoPool = {
  * Shared identically by Export (Headless Chromium), Segment Cache, and Interactive Preview (Studio).
  */
 export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodecsVideoPool {
-  let maxActiveDecoders = Math.max(1, Math.min(12, Math.floor(deps.maxActiveDecoders ?? 6)));
+  const maxActiveDecoders = Math.max(1, Math.min(12, Math.floor(deps.maxActiveDecoders ?? 6)));
   const MAX_RANGE_CACHE_BYTES = 8 * 1024 * 1024;
-  /** Pool-wide VRAM byte budget for detached GPU texture frames (matches compositor surface pool). */
-  const MAX_DETACHED_RING_BYTES = 256 * 1024 * 1024;
+  /** Pool-wide VRAM byte budget for detached GPU texture frames (shared with compositor caches). */
+  const MAX_DETACHED_RING_BYTES = GPU_CACHE_POOL_BUDGET_BYTES;
   const INITIAL_PROBE_BYTES = 65536;
   const GOP_READ_BYTES = 1024 * 1024;
   const MAX_INTERNAL_PIPELINE_AHEAD = 48;
@@ -190,6 +189,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   const tracks = new Map<string, TrackCache>();
   const sources = new Map<string, SourceHandle>();
   const activeDecoders = new Set<SourceHandle>();
+  const pendingDecoderSlots = new Set<SourceHandle>();
+  const decoderSlotWaiters = new Set<() => void>();
   let totalDetachedRingBytes = 0;
   let accessSeq = 0;
 
@@ -1304,8 +1305,46 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return best ? best.frame : null;
   }
 
+  function notifyDecoderSlotWaiters(): void {
+    if (decoderSlotWaiters.size === 0) return;
+    for (const wake of [...decoderSlotWaiters]) {
+      decoderSlotWaiters.delete(wake);
+      wake();
+    }
+  }
+
+  async function acquireDecoderSlot(handle: SourceHandle, signal?: AbortSignal): Promise<void> {
+    while (true) {
+      signal?.throwIfAborted();
+      if (handle.decoder && handle.decoder.state === "configured" && !handle.decoderError) return;
+      if (activeDecoders.has(handle) || pendingDecoderSlots.has(handle)) return;
+      evictIdleDecoders(handle, Math.max(0, maxActiveDecoders - 1 - pendingDecoderSlots.size));
+      if (activeDecoders.size + pendingDecoderSlots.size < maxActiveDecoders) {
+        pendingDecoderSlots.add(handle);
+        return;
+      }
+      await new Promise<void>((resolve, reject) => {
+        const wake = () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        const onAbort = () => {
+          decoderSlotWaiters.delete(wake);
+          reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+        };
+        decoderSlotWaiters.add(wake);
+        if (signal?.aborted) {
+          onAbort();
+        } else {
+          signal?.addEventListener("abort", onAbort, { once: true });
+        }
+      });
+    }
+  }
+
   function closeDecoderOnly(handle: SourceHandle, resetForRecovery = false, resetSession = false): void {
-    activeDecoders.delete(handle);
+    const removedActive = activeDecoders.delete(handle);
+    const removedPending = pendingDecoderSlots.delete(handle);
     if (handle.decoder) {
       handle.decoder.ondequeue = null;
       try { handle.decoder.close(); } catch { /* ignore */ }
@@ -1338,6 +1377,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       handle.retainBehindUs = 0;
       handle.ringCapOverride = 0;
     }
+    if (removedActive || removedPending) notifyDecoderSlotWaiters();
   }
 
   function notifyProgress(handle: SourceHandle): void {
@@ -1364,19 +1404,19 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   }
 
   function ensureDecoder(handle: SourceHandle, track: WebCodecsParsedTrack): VideoDecoder {
-    if (handle.windowSize <= 0) {
-      handle.windowSize = minWindowFor(track);
-    }
-    if (handle.decoder && handle.decoder.state === "configured" && !handle.decoderError) {
-      activeDecoders.delete(handle);
-      activeDecoders.add(handle);
-      return handle.decoder;
-    }
-    closeDecoderOnly(handle);
-    // Evict idle decoders BEFORE creating/configuring the new hardware VideoDecoder so the
-    // worker never transiently exceeds `maxActiveDecoders` (prevents Windows D3D11 DXVA
-    // session exhaustion / `DecoderStatus::202` during clip switches).
-    evictIdleDecoders(handle, Math.max(0, maxActiveDecoders - 1));
+    try {
+      if (handle.windowSize <= 0) {
+        handle.windowSize = minWindowFor(track);
+      }
+      if (handle.decoder && handle.decoder.state === "configured" && !handle.decoderError) {
+        activeDecoders.delete(handle);
+        activeDecoders.add(handle);
+        return handle.decoder;
+      }
+      closeDecoderOnly(handle);
+      // Evict idle decoders BEFORE creating/configuring the new VideoDecoder so the
+      // worker never transiently exceeds `maxActiveDecoders`.
+      evictIdleDecoders(handle, Math.max(0, maxActiveDecoders - 1));
     const ringHardCap = Math.max(maxWindowFor(track) + 8, 24);
     const dec = new VideoDecoder({
       output(frame) {
@@ -1474,9 +1514,14 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     handle.minRetainedPtsUs = -Infinity;
     handle.maxEmittedPtsUs = -Infinity;
     handle.lastOutputAt = 0;
-    activeDecoders.add(handle);
-    evictIdleDecoders(handle);
-    return dec;
+      activeDecoders.add(handle);
+      evictIdleDecoders(handle);
+      return dec;
+    } finally {
+      if (pendingDecoderSlots.delete(handle) && !activeDecoders.has(handle)) {
+        notifyDecoderSlotWaiters();
+      }
+    }
   }
 
   function tryReadSampleBytesSync(
@@ -1822,6 +1867,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
 
     const waitStart = performance.now();
+    await acquireDecoderSlot(handle, signal);
     const dec = ensureDecoder(handle, track);
     const inCurrentGopOrAhead = targetDecodeIndex > handle.lastFedDecodeIndex
       && (targetDecodeIndex <= handle.lastFedDecodeIndex + 96 || target.keyIndex <= handle.lastFedDecodeIndex + 1);
@@ -2238,6 +2284,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       }
     }).finally(() => {
       handle.inFlightOps = Math.max(0, handle.inFlightOps - 1);
+      if (handle.inFlightOps === 0) notifyDecoderSlotWaiters();
     });
     handle.serial = op.then(() => undefined, () => undefined);
     const frame = await op;
@@ -2378,12 +2425,6 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       for (const handle of sources.values()) {
         closeDecoderOnly(handle, true, true);
       }
-    },
-    setMaxActiveDecoders(next) {
-      const clamped = Math.max(1, Math.min(12, Math.floor(next)));
-      if (clamped === maxActiveDecoders) return;
-      maxActiveDecoders = clamped;
-      evictIdleDecoders();
     },
     releaseStream(streamKey) {
       if (!streamKey) return;
