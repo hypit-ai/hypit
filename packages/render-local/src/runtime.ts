@@ -41,6 +41,8 @@ export type LocalRenderRuntimeOptions = LocalMediaToolchainOptions & {
   readonly chromePath?: string;
   /** Explicit transport-agnostic GPU PictureWorkerBackend (overrides default routing backend). */
   readonly backend?: PictureWorkerBackend;
+  /** Optional custom loopback PictureWorkerBackend (e.g. Electron WebContents) replacing headless Chrome fallback. */
+  readonly localBackend?: PictureWorkerBackend;
   /** Optional shared RemoteBrowserBridge for `/api/render-worker` browser connections. */
   readonly remoteBridge?: RemoteBrowserBridge;
   /** Prefer connected remote browsers over local headless Chromium fallback (defaults to true). */
@@ -182,6 +184,7 @@ export class LocalRenderRuntime {
     this.remoteBridge = tools.remoteBridge ?? createRemoteBrowserBridge({
       gpuGate: this.gpuGate,
       onGpuObserved: recordObservedGpu,
+      allowLoopbackClients: tools.disableLocalBrowser !== true,
     });
 
     if (tools.backend !== undefined) {
@@ -191,9 +194,9 @@ export class LocalRenderRuntime {
       this.#ownsBackend = true;
       const localBackend = tools.disableLocalBrowser === true
         ? undefined
-        : localChromiumPictureBackend(
+        : (tools.localBackend ?? localChromiumPictureBackend(
             tools.chromePath === undefined ? {} : { chromePath: tools.chromePath },
-          );
+          ));
       this.#backend = createRoutingPictureBackend({
         remote: this.remoteBridge,
         ...(localBackend === undefined ? {} : { local: localBackend }),

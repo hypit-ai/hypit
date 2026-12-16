@@ -41,6 +41,7 @@ import { prepareNodeProjectFile } from "@hypit/project/node";
 import {
   openLocalRenderRuntime,
   type LocalRenderRuntime,
+  type PictureWorkerBackend,
 } from "@hypit/render-local";
 import { type LocalPictureVideoTools } from "@hypit/render-local/video";
 
@@ -71,6 +72,8 @@ export type OpenNodeHypitApplicationOptions = {
   readonly closeExecution?: boolean;
   /** Local audiovisual tools supplied to the default NLE Studio executors. */
   readonly localPictureVideo?: LocalPictureVideoTools;
+  /** Optional custom loopback PictureWorkerBackend (e.g. Electron WebContents) replacing headless Chrome fallback. */
+  readonly localPictureBackend?: PictureWorkerBackend;
   /** Disable local headless Chromium fallback (cloud/headless host mode). */
   readonly disableLocalBrowser?: boolean;
   /** Optional shared host-scoped local render runtime. */
@@ -175,6 +178,7 @@ export function openNodeHypitApplication(
   const ownsRenderRuntime = options.renderRuntime === undefined;
   const renderRuntime = options.renderRuntime ?? openLocalRenderRuntime({
     ...(options.localPictureVideo ?? {}),
+    ...(options.localPictureBackend === undefined ? {} : { localBackend: options.localPictureBackend }),
     ...(options.disableLocalBrowser === undefined ? {} : { disableLocalBrowser: options.disableLocalBrowser }),
     cacheRoot,
   });

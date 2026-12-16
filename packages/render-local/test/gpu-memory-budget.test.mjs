@@ -6,9 +6,11 @@ import { describe, it } from "node:test";
 import {
   buildHardwareProfile,
   createLocalGpuMemoryBudgetProber,
+  createRemoteBrowserBridge,
   LocalRenderSegmentStore,
   LocalWarmRenderWorker,
   matchLocalGpuAdapterBudget,
+  openLocalRenderRuntime,
   parallelExportBudget,
   parseLinuxVulkanAdaptersJson,
   parseNvidiaSmiCsv,
@@ -18,6 +20,7 @@ import {
   renderPictureVisualLocally,
   resolveLocalGpuMemoryBudgetMiB,
 } from "../dist/index.js";
+import { RENDER_WORKER_BRIDGE_PROTOCOL_VERSION } from "@hypit/picture-program";
 
 const HOST_PROFILE_STUB = {
   platform: process.platform,
@@ -531,5 +534,118 @@ describe("runtime worker concurrency enforcement", () => {
       await warmWorker.close();
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+function createMockRenderWorkerSocket() {
+  const messageListeners = new Set();
+  const closeListeners = new Set();
+  const sent = [];
+  let open = true;
+  return {
+    sent,
+    get isOpen() { return open; },
+    send(value) { sent.push(value); },
+    onMessage(fn) { messageListeners.add(fn); return () => messageListeners.delete(fn); },
+    onClose(fn) { closeListeners.add(fn); return () => closeListeners.delete(fn); },
+    emitMessage(value) { for (const fn of messageListeners) fn(value); },
+    close() {
+      if (!open) return;
+      open = false;
+      for (const fn of closeListeners) fn();
+    },
+  };
+}
+
+describe("RemoteBrowserBridge loopback classification and custom localBackend injection", () => {
+  it("classifies loopback Studio WebSocket clients as loopback when enabled, while keeping remote and cloud clients strictly remote", async () => {
+    const localBridge = createRemoteBrowserBridge({ allowLoopbackClients: true });
+    const cloudBridge = createRemoteBrowserBridge({ allowLoopbackClients: false });
+    try {
+      // 1. Direct loopback client on local Host / Desktop -> locality: "loopback"
+      const loopbackSocket = createMockRenderWorkerSocket();
+      localBridge.handleConnection(loopbackSocket, new URL("http://127.0.0.1:41730/api/render-worker"), { isLoopback: true });
+      loopbackSocket.emitMessage({
+        type: "hello",
+        protocolVersion: RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
+        profile: { clientId: "electron-studio-1", hardwareConcurrency: 12, deviceMemoryGiB: 16, hardwareGpu: true },
+      });
+      assert.equal(localBridge.locality, "loopback");
+      assert.equal(localBridge.clientProfile()?.locality, "loopback");
+      loopbackSocket.close();
+
+      // 2. Non-loopback client on local Host -> locality: "remote"
+      const lanSocket = createMockRenderWorkerSocket();
+      localBridge.handleConnection(lanSocket, new URL("http://192.168.1.10:41730/api/render-worker"), { isLoopback: false });
+      lanSocket.emitMessage({
+        type: "hello",
+        protocolVersion: RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
+        profile: { clientId: "lan-browser-1", hardwareConcurrency: 8, deviceMemoryGiB: 16, hardwareGpu: true },
+      });
+      assert.equal(localBridge.locality, "remote");
+      assert.equal(localBridge.clientProfile()?.locality, "remote");
+      assert.equal(buildHardwareProfile(HOST_PROFILE_STUB, localBridge.clientProfile()).gpuMemoryBudgetMiB, undefined);
+      lanSocket.close();
+
+      // 3. Cloud Host (allowLoopbackClients: false) keeps even loopback socket strictly "remote"
+      const cloudSocket = createMockRenderWorkerSocket();
+      cloudBridge.handleConnection(cloudSocket, new URL("http://127.0.0.1:41730/api/render-worker"), { isLoopback: true });
+      cloudSocket.emitMessage({
+        type: "hello",
+        protocolVersion: RENDER_WORKER_BRIDGE_PROTOCOL_VERSION,
+        profile: { clientId: "proxied-client-1", hardwareConcurrency: 8, deviceMemoryGiB: 16, hardwareGpu: true },
+      });
+      assert.equal(cloudBridge.locality, "remote");
+      assert.equal(cloudBridge.clientProfile()?.locality, "remote");
+      assert.equal(buildHardwareProfile(HOST_PROFILE_STUB, cloudBridge.clientProfile()).gpuMemoryBudgetMiB, undefined);
+      cloudSocket.close();
+    } finally {
+      await Promise.all([localBridge.close(), cloudBridge.close()]);
+    }
+  });
+
+  it("routes offline and raw-rgba checks through injected localBackend without invoking system Chromium", async () => {
+    let availabilityCalls = 0;
+    let closed = false;
+    const fakeElectronBackend = {
+      id: "hypit.picture.electron-local",
+      locality: "loopback",
+      resolveRawRgbaBackend() {
+        return fakeElectronBackend;
+      },
+      async observeAvailability() {
+        availabilityCalls += 1;
+        return { available: true };
+      },
+      clientProfile() {
+        return {
+          clientId: "electron-local",
+          locality: "loopback",
+          platform: process.platform,
+          arch: process.arch,
+          hardwareConcurrency: 8,
+          deviceMemoryGiB: 16,
+          hardwareGpu: true,
+        };
+      },
+      async createWorker() {
+        throw new Error("not called in availability test");
+      },
+      async close() {
+        closed = true;
+      },
+    };
+    const runtime = openLocalRenderRuntime({ localBackend: fakeElectronBackend });
+    try {
+      const caps = await runtime.video.observeCapabilities();
+      assert.equal(caps.defaultRenderer, "chromium");
+      assert.equal(caps.supportsRawRgba, true);
+      assert.ok(availabilityCalls >= 1);
+      assert.equal(runtime.picture.clientProfile()?.clientId, "electron-local");
+      assert.equal(runtime.picture.clientProfile()?.locality, "loopback");
+    } finally {
+      await runtime.close();
+    }
+    assert.equal(closed, true);
   });
 });
