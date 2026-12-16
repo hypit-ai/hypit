@@ -6,7 +6,7 @@ import {
   type PictureWorkerRpcMessage,
 } from "@hypit/picture-program";
 import type { PictureClientDownloadPlan, PictureClientDownloadSegment } from "@hypit/picture-program/video";
-import { registerPictureWorkerDecoderConsumer, terminatePictureWorkerGracefully } from "../render-worker-host.js";
+import { terminatePictureWorkerGracefully } from "../render-worker-host.js";
 
 export type LocalSaveWritableLike = {
   write(data: Uint8Array | { readonly type: "write"; readonly position: number; readonly data: Uint8Array }): Promise<void>;
@@ -71,12 +71,6 @@ function spawnLocalPictureWorker(
   let nextRpcId = 1;
   let disposed = false;
   const pending = new Map<number, { readonly resolve: (v: unknown) => void; readonly reject: (e: unknown) => void }>();
-  const decoderBudget = registerPictureWorkerDecoderConsumer("background", (maxActiveDecoders) => {
-    if (disposed) return;
-    try {
-      worker.postMessage({ id: nextRpcId++, kind: "setMaxActiveDecoders", maxActiveDecoders });
-    } catch { /* ignore */ }
-  });
 
   const dispose = (immediate = false) => {
     if (disposed) return;
@@ -84,7 +78,6 @@ function spawnLocalPictureWorker(
     const err = new DOMException("Local download worker disposed.", "AbortError");
     for (const p of pending.values()) p.reject(err);
     pending.clear();
-    decoderBudget.dispose();
     terminatePictureWorkerGracefully(worker, nextRpcId++, immediate);
   };
 
@@ -138,9 +131,7 @@ function spawnLocalPictureWorker(
 
   return (async (): Promise<LocalWorkerSlot> => {
     try {
-      const initBudget = decoderBudget.currentBudget();
-      await call("init", { state, baseUrl, mode: "headless", maxActiveDecoders: initBudget }, signal);
-      decoderBudget.markInitialized(initBudget);
+      await call("init", { state, baseUrl, mode: "headless" }, signal);
       await call("prepare", { selection }, signal);
       await call("ensureGpuReady", {}, signal);
       return { call, dispose };

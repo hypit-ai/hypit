@@ -22,7 +22,6 @@ import {
 import {
   createDeviceLostError,
   createPictureCompositor,
-  resolvePlatformGpuPolicies,
   type CompositorHostDeps,
   type CompositorNodeOverride,
   type CompositorPolicy,
@@ -108,7 +107,6 @@ function createPictureRuntime(input: {
   readonly baseUrl: string;
   readonly mode?: DisplaySurfaceMode;
   readonly canvas?: OffscreenCanvas;
-  readonly maxActiveDecoders?: number;
   readonly onDeviceState?: (event: PictureWorkerDeviceStateEvent) => void;
   readonly onSegmentCaptureDone?: (receipt: PictureRenderSegmentCaptureReceipt) => void;
 }) {
@@ -368,25 +366,11 @@ function createPictureRuntime(input: {
       (canvas as unknown as { getContext: (type: string, ...args: unknown[]) => unknown }).getContext = (type, ...args) => {
         const isWebGl = type === "webgl2" || type === "webgl" || type === "experimental-webgl";
         if (contextKind === null && isWebGl) evictWebGlBudget(lastActiveCanvasIds, 1);
-        let ctxArgs = args;
-        const useCpuCanvas = (gpuDevice.getCurrentCompositor()?.platformPolicies ?? resolvePlatformGpuPolicies(false)).useCpuCanvasUpload;
-        if (type === "2d" && useCpuCanvas) {
-          // On platforms governed by `useCpuCanvasUpload` (Windows D3D12 leak mitigation or Linux
-          // software fallback), hint `willReadFrequently: true` for direct `getImageData -> writeTexture`.
-          // On macOS and Linux HW GPU, leave 2D canvases GPU-backed for zero-copy `copyExternalImageToTexture`.
-          const first = args[0];
-          if (first === undefined || first === null) {
-            ctxArgs = [{ willReadFrequently: true }];
-          } else if (typeof first === "object" && !("willReadFrequently" in first)) {
-            ctxArgs = [{ ...(first as Record<string, unknown>), willReadFrequently: true }, ...args.slice(1)];
-          }
-        }
-        const ctx = rawGetContext(type, ...ctxArgs);
+        const ctx = rawGetContext(type, ...args);
         if (ctx && contextKind === null) {
           contextKind = isWebGl ? "webgl" : (type === "webgpu" ? "webgpu" : String(type));
           activeContext = ctx;
           runtime.canvasContextKind = contextKind;
-          if (type === "2d") runtime.canvas2dContext = ctx as OffscreenCanvasRenderingContext2D;
           if (contextKind === "webgl") recordWebGlPeak(runtime);
         }
         return ctx;
@@ -400,7 +384,6 @@ function createPictureRuntime(input: {
           }
         } catch {}
         activeContext = null;
-        runtime.canvas2dContext = null;
         canvas.width = 0;
         canvas.height = 0;
       };
@@ -1094,7 +1077,7 @@ function createPictureRuntime(input: {
       const comp = gpuDevice.getCurrentCompositor();
       return comp?.detachVideoFrame ? (comp.detachVideoFrame(frame) as DetachedGpuVideoFrame | null) : null;
     },
-    maxActiveDecoders: input.maxActiveDecoders ?? (input.mode === "headless" ? 4 : 6),
+    maxActiveDecoders: input.mode === "headless" ? 4 : 6,
   });
 
   // Serialize frame presentation so aborted rapid-scrub requests never interleave
@@ -1132,8 +1115,6 @@ function createPictureRuntime(input: {
     readonly mode: "render-locked" | "realtime";
     readonly recorder: ClosedGopSegmentRecorder;
     expectedGlobalFrame: number;
-    nextSlot: 0 | 1;
-    pendingSlot: { readonly slot: 0 | 1; readonly localFrame: number } | null;
   };
   let activeLiveCapture: ActiveLiveCapture | null = null;
   let activeSequentialSpanKey: string | null = null;
@@ -1152,10 +1133,6 @@ function createPictureRuntime(input: {
 
   function abortLiveCapture(markRealtimeBackoff = false): Promise<void> {
     if (activeLiveCapture !== null) {
-      if (activeLiveCapture.pendingSlot !== null) {
-        try { gpuDevice.getCurrentCompositor()?.discardPackedSlot?.(activeLiveCapture.pendingSlot.slot); } catch {}
-        activeLiveCapture.pendingSlot = null;
-      }
       if (markRealtimeBackoff && activeLiveCapture.mode === "realtime") {
         rememberAbortedRealtimeTicket(activeLiveCapture.ticket.ticketId);
       }
@@ -1319,8 +1296,6 @@ function createPictureRuntime(input: {
                 mode: captureMode,
                 recorder,
                 expectedGlobalFrame: ticket.startFrame,
-                nextSlot: 0,
-                pendingSlot: null,
               };
             } else {
               recorder?.abort();
@@ -1328,7 +1303,6 @@ function createPictureRuntime(input: {
             signal.throwIfAborted();
           }
         }
-        const useCpuStaging = comp.platformPolicies.useCpuStagingEncode;
         const captureThisFrame = !usedLossyProxy
           && willAttemptCapture
           && ticket !== undefined
@@ -1336,28 +1310,17 @@ function createPictureRuntime(input: {
           && activeLiveCapture !== null
           && activeLiveCapture.ticket.ticketId === ticket.ticketId
           && globalFrame === activeLiveCapture.expectedGlobalFrame;
-        let captureSlot: (0 | 1) | null = null;
-        if (useCpuStaging && captureThisFrame && activeLiveCapture !== null) {
-          captureSlot = activeLiveCapture.nextSlot;
-          activeLiveCapture.nextSlot = captureSlot === 0 ? 1 : 0;
-        }
         const rendered = await comp.renderFrame(
           frame,
           signal,
           density,
           framePolicy,
           true,
-          null,
-          null,
-          captureSlot !== null ? { alpha: "opaque", readbackSlot: captureSlot, format: "nv12" } : null,
         );
         if (nodeOverrides?.length && !signal.aborted && comp === gpuDevice.getCurrentCompositor()) {
           interactiveFrame = { frame, comp, values: prepared };
         }
         if (rendered.presented === false) {
-          if (captureSlot !== null) {
-            try { comp.discardPackedSlot(captureSlot); } catch {}
-          }
           abortLiveCapture(false);
         } else if (globalFrame !== undefined) {
           if (ticket?.spanKey !== undefined) {
@@ -1376,68 +1339,9 @@ function createPictureRuntime(input: {
           }
 
           if (usedLossyProxy) {
-            if (captureSlot !== null) {
-              try { comp.discardPackedSlot(captureSlot); } catch {}
-            }
             abortLiveCapture(false);
           } else if (
-            useCpuStaging
-            && captureSlot !== null
-            && activeLiveCapture !== null
-            && ticket !== undefined
-            && activeLiveCapture.ticket.ticketId === ticket.ticketId
-            && globalFrame === activeLiveCapture.expectedGlobalFrame
-          ) {
-            const drainLiveSlot = async (cap: ActiveLiveCapture): Promise<boolean> => {
-              if (cap.pendingSlot === null) return true;
-              const pendingItem = cap.pendingSlot;
-              cap.pendingSlot = null;
-              const timing = cap.recorder.frameTiming(pendingItem.localFrame);
-              const convertToI420 = !cap.recorder.isHardwareEncoder && comp.isCpuReadbackOutput?.() === true;
-              const vf = await comp.readPackedSlotToVideoFrame(
-                pendingItem.slot,
-                timing.timestamp,
-                timing.duration,
-                convertToI420,
-                signal,
-              );
-              return cap.recorder.appendVideoFrame(pendingItem.localFrame, vf);
-            };
-            const prevOk = await drainLiveSlot(activeLiveCapture);
-            if (!prevOk) {
-              try { comp.discardPackedSlot(captureSlot); } catch {}
-              abortLiveCapture(activeLiveCapture.mode === "realtime");
-            } else {
-              const localCaptureFrame = globalFrame - ticket.startFrame;
-              activeLiveCapture.pendingSlot = { slot: captureSlot, localFrame: localCaptureFrame };
-              activeLiveCapture.expectedGlobalFrame += 1;
-              if (activeLiveCapture.expectedGlobalFrame === ticket.endFrameExclusive) {
-                const lastOk = await drainLiveSlot(activeLiveCapture);
-                if (!lastOk) {
-                  abortLiveCapture(activeLiveCapture.mode === "realtime");
-                } else {
-                  const completed = activeLiveCapture;
-                  activeLiveCapture = null;
-                  inFlightLiveFinishes.add(completed.recorder);
-                  void completed.recorder.finish().then((summary) => {
-                    input.onSegmentCaptureDone?.({
-                      ticketId: completed.ticket.ticketId,
-                      bytesWritten: summary.bytesWritten,
-                      codec: summary.codec,
-                      hardwareEncoder: summary.hardwareEncoder,
-                      ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
-                    });
-                  }).catch(() => {
-                    // Discard failed opportunistic live capture without disrupting playback.
-                  }).finally(() => {
-                    inFlightLiveFinishes.delete(completed.recorder);
-                  });
-                }
-              }
-            }
-          } else if (
-            !useCpuStaging
-            && captureThisFrame
+            captureThisFrame
             && activeLiveCapture !== null
             && ticket !== undefined
             && activeLiveCapture.ticket.ticketId === ticket.ticketId
@@ -1777,7 +1681,7 @@ function createPictureRuntime(input: {
         prepared.release();
       }
     },
-    async renderFrameToPackSlot(frame, slot, alpha, background, allowRecover, signal, nextPrefetchFrame, format) {
+    async renderFrameToPackSlot(frame, slot, alpha, background, allowRecover, signal, nextPrefetchFrame) {
       const decodeStart = performance.now();
       const prepared = await prepareFrameForCapture(frame, signal);
       const decodeMs = performance.now() - decodeStart;
@@ -1793,7 +1697,6 @@ function createPictureRuntime(input: {
             alpha,
             ...(background !== undefined ? { background } : {}),
             readbackSlot: slot,
-            ...(format !== undefined ? { format } : {}),
           },
           allowRecover,
         );
@@ -1805,15 +1708,6 @@ function createPictureRuntime(input: {
     },
     readPackedSlot(slot, dst, signal) {
       return getCompositor().readPackedSlot(slot, dst, signal);
-    },
-    readPackedSlotToVideoFrame(slot, timestamp, duration, convertToI420, signal) {
-      return getCompositor().readPackedSlotToVideoFrame(slot, timestamp, duration, convertToI420, signal);
-    },
-    isCpuReadbackOutput() {
-      return gpuDevice.getCurrentCompositor()?.isCpuReadbackOutput?.() === true;
-    },
-    useCpuStagingEncode() {
-      return gpuDevice.getCurrentCompositor()?.platformPolicies?.useCpuStagingEncode === true;
     },
     discardPackedSlot(slot) {
       try { gpuDevice.getCurrentCompositor()?.discardPackedSlot?.(slot); } catch {}
@@ -2003,9 +1897,6 @@ function createPictureRuntime(input: {
       abortAllLiveCaptures();
       videoPool.clear();
     },
-    setMaxActiveDecoders: (maxActiveDecoders: number) => {
-      videoPool.setMaxActiveDecoders(maxActiveDecoders);
-    },
     captureFrame,
     exportVisualRange,
     exportStills,
@@ -2075,7 +1966,6 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
           baseUrl: req.baseUrl,
           ...(req.mode === undefined ? {} : { mode: req.mode }),
           ...(req.canvas instanceof OffscreenCanvas ? { canvas: req.canvas } : {}),
-          ...(req.maxActiveDecoders === undefined ? {} : { maxActiveDecoders: req.maxActiveDecoders }),
           onDeviceState(detail) {
             postWorkerMessage({ kind: "device-state", detail });
           },
@@ -2169,10 +2059,6 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
         }
         case "clearSegmentDecoders":
           runtime.clearSegmentDecoders();
-          postWorkerMessage({ kind: "result", id: req.id, value: true });
-          return;
-        case "setMaxActiveDecoders":
-          runtime.setMaxActiveDecoders(req.maxActiveDecoders);
           postWorkerMessage({ kind: "result", id: req.id, value: true });
           return;
         case "captureFrame": {

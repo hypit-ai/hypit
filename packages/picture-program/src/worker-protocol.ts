@@ -134,7 +134,7 @@ export type PictureWorkerDeviceStateEvent = {
 };
 
 export type PictureWorkerRpcRequest =
-  | { readonly id: number; readonly kind: "init"; readonly state: PictureProgramState; readonly baseUrl: string; readonly mode?: "interactive" | "headless"; readonly canvas?: unknown; readonly maxActiveDecoders?: number }
+  | { readonly id: number; readonly kind: "init"; readonly state: PictureProgramState; readonly baseUrl: string; readonly mode?: "interactive" | "headless"; readonly canvas?: unknown }
   | { readonly id: number; readonly kind: "prepare"; readonly selection?: readonly PictureFrameSpan[] }
   | { readonly id: number; readonly kind: "update"; readonly update: PictureProgramUpdate; readonly baseUrl?: string }
   | { readonly id: number; readonly kind: "ensureGpuReady" }
@@ -147,7 +147,6 @@ export type PictureWorkerRpcRequest =
   | { readonly id: number; readonly kind: "prefetchSegment"; readonly signature: string; readonly url: string }
   | { readonly id: number; readonly kind: "presentSegmentFrame"; readonly signature: string; readonly url: string; readonly localFrame: number }
   | { readonly id: number; readonly kind: "clearSegmentDecoders" }
-  | { readonly id: number; readonly kind: "setMaxActiveDecoders"; readonly maxActiveDecoders: number }
   | { readonly id: number; readonly kind: "captureFrame"; readonly frame: number; readonly transparent: boolean; readonly format?: "png" | "jpg"; readonly quality?: number }
   | { readonly id: number; readonly kind: "exportVisualRange"; readonly request: PictureWorkerExportRequest }
   | { readonly id: number; readonly kind: "exportStills"; readonly request: PictureWorkerStillExportRequest }

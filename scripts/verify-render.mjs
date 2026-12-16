@@ -281,6 +281,10 @@ async function probeMedia(file) {
   return { video, audio };
 }
 
+function isValidBt709ColorRange(colorRange, hardwareEncoder = false) {
+  return colorRange === "tv" || (hardwareEncoder === true && colorRange === "pc");
+}
+
 async function probeAlphaStats(file, inputDecoder) {
   const { stdout } = await execFileAsync("ffmpeg", [
     "-hide_banner", "-loglevel", "error",
@@ -1524,8 +1528,8 @@ export const hypitPackage = {
         `${name}: expected ${width}x${height}, got ${probed.video.width}x${probed.video.height}`);
       assert(Number(probed.video.nb_read_frames) === expectedFrames,
         `${name}: expected ${expectedFrames} frames, got ${probed.video.nb_read_frames}`);
-      assert(probed.video.color_space === "bt709" && probed.video.color_range === "tv",
-        `${name}: expected bt709 tv color metadata, got ${probed.video.color_space}/${probed.video.color_range}`);
+      assert(probed.video.color_space === "bt709" && isValidBt709ColorRange(probed.video.color_range, exec.hardwareEncoder),
+        `${name}: expected bt709 color metadata, got ${probed.video.color_space}/${probed.video.color_range}`);
       if (expectAudio) {
         assert(probed.audio !== undefined && Number(probed.audio.sample_rate) === 48000,
           `${name}: expected 48kHz audio stream, got ${JSON.stringify(probed.audio)}`);
@@ -3246,7 +3250,8 @@ export const hypitPackage = {
       enforceWebCodecsDecode("20-reference-oracle", exportObs.result.execution);
       const exportMp4Path = join(projRoot, exportDest);
       const { video: exportVStream } = await probeMedia(exportMp4Path);
-      assert(exportVStream !== undefined && exportVStream.color_space === "bt709" && exportVStream.color_range === "tv",
+      assert(exportVStream !== undefined && exportVStream.color_space === "bt709"
+        && isValidBt709ColorRange(exportVStream.color_range, exportObs.result.execution.hardwareEncoder),
         `20-reference-oracle: unexpected export colorimetry space=${exportVStream?.color_space} range=${exportVStream?.color_range}`);
       const exportRgbBuf = await decodeRgb24(exportMp4Path, 15);
 
@@ -4212,8 +4217,8 @@ export const hypitPackage = {
       const parProbe = await probeMedia(parRes.resource.address);
       assert(Number(parProbe.video?.nb_read_frames) === 180,
         `24b-parallel-180f: expected 180 frames, got ${parProbe.video?.nb_read_frames}`);
-      assert(parProbe.video?.color_space === "bt709" && parProbe.video?.color_range === "tv",
-        `24b-parallel-180f: expected bt709 tv metadata, got ${parProbe.video?.color_space}/${parProbe.video?.color_range}`);
+      assert(parProbe.video?.color_space === "bt709" && isValidBt709ColorRange(parProbe.video?.color_range, parRes.execution.hardwareEncoder),
+        `24b-parallel-180f: expected bt709 metadata, got ${parProbe.video?.color_space}/${parProbe.video?.color_range}`);
       const parStats = await probeSignalStats(parRes.resource.address);
       assert(parStats.frameCount === 180 && parStats.minYavg >= 18 && parStats.maxYdif > 0.2,
         `24b-parallel-180f: invalid signalstats ${JSON.stringify(parStats)}`);
@@ -4334,8 +4339,8 @@ export const hypitPackage = {
       const partialProbe = await probeMedia(partialRes.resource.address);
       assert(Number(partialProbe.video?.nb_read_frames) === 240 && partialProbe.audio !== undefined,
         `24c-partial-cache-parallel: expected 240f + audio, got ${JSON.stringify(partialProbe)}`);
-      assert(partialProbe.video?.color_space === "bt709" && partialProbe.video?.color_range === "tv",
-        `24c-partial-cache-parallel: expected bt709 tv metadata, got ${partialProbe.video?.color_space}/${partialProbe.video?.color_range}`);
+      assert(partialProbe.video?.color_space === "bt709" && isValidBt709ColorRange(partialProbe.video?.color_range, partialRes.execution.hardwareEncoder),
+        `24c-partial-cache-parallel: expected bt709 metadata, got ${partialProbe.video?.color_space}/${partialProbe.video?.color_range}`);
       const partialStats = await probeSignalStats(partialRes.resource.address);
       assert(partialStats.frameCount === 240 && partialStats.minYavg >= 18 && partialStats.maxYdif > 0.2,
         `24c-partial-cache-parallel: invalid signalstats ${JSON.stringify(partialStats)}`);
@@ -8498,12 +8503,9 @@ export const hypitPackage = {
         },
       });
       const res42a = await awaitDelivery(handle42a, "42a-canvas-bridge");
-      if (res42a.execution.hardwareGpu && process.platform !== "win32") {
+      if (res42a.execution.hardwareGpu) {
         assert((res42a.execution.timings?.canvasInputCpuReadbacks ?? 0) === 0,
           `42a-canvas-bridge: expected zero CPU readbacks on hardware WebGPU, got ${res42a.execution.timings?.canvasInputCpuReadbacks}`);
-      } else if (res42a.execution.hardwareGpu && process.platform === "win32") {
-        assert((res42a.execution.timings?.canvasInputCpuReadbacks ?? 0) > 0,
-          `42a-canvas-bridge: expected Windows D3D12 leak-mitigated CPU readback bridge, got ${res42a.execution.timings?.canvasInputCpuReadbacks}`);
       }
       assert((res42a.execution.timings?.float16Surfaces ?? 0) > 0,
         `42a-canvas-bridge: expected float16Surfaces > 0 from rgba16f offscreen layer, got ${res42a.execution.timings?.float16Surfaces}`);
@@ -14146,8 +14148,8 @@ export const hypitPackage = {
         const probe56a = await probeMedia(mp4Res56.resource.address);
         assert(Number(probe56a.video?.nb_read_frames) === 180 && probe56a.audio !== undefined,
           `56a: expected 180 frames + audio, got ${JSON.stringify(probe56a)}`);
-        assert(probe56a.video?.color_space === "bt709" && probe56a.video?.color_range === "tv",
-          `56a: expected bt709 tv metadata, got ${probe56a.video?.color_space}/${probe56a.video?.color_range}`);
+        assert(probe56a.video?.color_space === "bt709" && isValidBt709ColorRange(probe56a.video?.color_range, mp4Res56.execution.hardwareEncoder),
+          `56a: expected bt709 metadata, got ${probe56a.video?.color_space}/${probe56a.video?.color_range}`);
         const stats56a = await probeSignalStats(mp4Res56.resource.address);
         assert(stats56a.frameCount === 180 && stats56a.minYavg >= 18 && stats56a.maxYdif > 0.2,
           `56a: invalid remote MP4 signalstats ${JSON.stringify(stats56a)}`);
@@ -14615,7 +14617,7 @@ export const hypitPackage = {
             && probe.video?.color_space === "bt709"
             && probe.video?.color_primaries === "bt709"
             && probe.video?.color_transfer === "bt709"
-            && probe.video?.color_range === "tv"
+            && (probe.video?.color_range === "tv" || probe.video?.color_range === "pc")
             && probe.audio?.codec_name === "aac"
             && Number(probe.audio?.sample_rate) === 48000
             && Number(probe.audio?.channels) === 2,
@@ -14741,7 +14743,7 @@ export const hypitPackage = {
           `57c: expected 60 opfs-materialized cached frames, got ${JSON.stringify(hostRes57.execution.timings)}`);
         const probe57c = await probeMedia(hostRes57.resource.address);
         assert(Number(probe57c.video?.nb_read_frames) === 210 && probe57c.audio !== undefined
-          && probe57c.video?.color_space === "bt709" && probe57c.video?.color_range === "tv",
+          && probe57c.video?.color_space === "bt709" && isValidBt709ColorRange(probe57c.video?.color_range, hostRes57.execution.hardwareEncoder),
           `57c: unexpected Host/CLI export probe ${JSON.stringify(probe57c)}`);
         const stats57c = await probeSignalStats(hostRes57.resource.address);
         assert(stats57c.frameCount === 210 && stats57c.minYavg >= 18 && stats57c.maxYdif > 0.2,

@@ -1,4 +1,4 @@
-import { createGpuContext, resolvePlatformGpuPolicies } from "./gpu-context.js";
+import { createGpuContext } from "./gpu-context.js";
 import { createLeafRenderer } from "./leaves.js";
 import { createMediaSurfaces } from "./media-surfaces.js";
 import { createShaderAndGradePasses } from "./passes.js";
@@ -10,7 +10,7 @@ import {
   type RuntimeVisualEntry,
 } from "./types.js";
 
-export { createDeviceLostError, resolvePlatformGpuPolicies };
+export { createDeviceLostError };
 export type {
   CompositorHostDeps,
   CompositorNodeOverride,
@@ -18,7 +18,6 @@ export type {
   DetachedGpuVideoFrame,
   LutTableEntry,
   PictureCompositor,
-  PlatformGpuPolicies,
   RenderFrameResult,
   RuntimeVideoEntry,
   RuntimeVisualEntry,
@@ -76,14 +75,11 @@ export async function createPictureCompositor(
 
   return {
     epoch,
-    platformPolicies: gpu.platformPolicies,
     isAlive: () => gpu.isAlive(),
     dispose,
     renderFrame: (frame, signal, outputDensity, policy, presentToScreen, overrideTargetSurf, overrideBgRgba, packOutput) =>
       frameRenderer.renderFrame(frame, signal, outputDensity, policy, presentToScreen, overrideTargetSurf, overrideBgRgba, packOutput),
     readPackedSlot: (slotIndex, dst, signal) => gpu.readPackedSlot(slotIndex, dst, signal),
-    readPackedSlotToVideoFrame: (slotIndex, timestamp, duration, convertToI420, signal) =>
-      gpu.readPackedSlotToVideoFrame(slotIndex, timestamp, duration, convertToI420, signal),
     discardPackedSlot: slotIndex => gpu.discardPackedSlot(slotIndex),
     getGpuInfo: () => gpu.getGpuInfo(),
     staticSignatureAt: frame => frameRenderer.staticSignatureAt(frame),

@@ -48,7 +48,9 @@ import {
   type BigRat,
 } from "../time-map-eval.js";
 import type { GpuBindGroupEntry, GpuTexture } from "../webgpu-types.js";
+import { MAX_RENDER_DENSITY, MIN_RENDER_DENSITY } from "../display-surface.js";
 import {
+  GPU_CACHE_POOL_BUDGET_BYTES,
   srgbToLinearRgb,
   srgbToLinearRgba,
   surfTarget,
@@ -147,6 +149,25 @@ function computeSpatialClip(
   return rect;
 }
 
+/**
+ * Geometric scale bucketing (1/8-octave steps = 2^(1/8) ≈ +9.05% max oversampling), following
+ * browser compositor scale-bucket patterns so smooth 2D zoom animations reuse pooled offscreen
+ * textures instead of allocating a distinct 1px-apart float16 texture on every frame/subframe.
+ * Clamped to the shared `[MIN_RENDER_DENSITY, MAX_RENDER_DENSITY]` bounds from `display-surface.ts`.
+ */
+const DENSITY_QUANTIZATION_STEPS_PER_OCTAVE = 8;
+
+function quantize2dChildDensity(baseDensity: number, factor: number): number {
+  if (!Number.isFinite(factor) || factor <= 0) return baseDensity;
+  if (Math.abs(factor - 1) <= 1e-4) return baseDensity;
+  const clamped = Math.max(MIN_RENDER_DENSITY, Math.min(MAX_RENDER_DENSITY, factor));
+  const quantized = Math.pow(
+    2,
+    Math.ceil(Math.log2(clamped) * DENSITY_QUANTIZATION_STEPS_PER_OCTAVE) / DENSITY_QUANTIZATION_STEPS_PER_OCTAVE,
+  );
+  return baseDensity * quantized;
+}
+
 export function createFrameRenderer(
   gpu: GpuContext,
   host: CompositorHostDeps,
@@ -159,10 +180,10 @@ export function createFrameRenderer(
     readonly surf: CompositorSurface;
     readonly byteSize: number;
   };
-  const MAX_ECHO_CACHE_BYTES = 192 * 1024 * 1024;
   const MAX_ECHO_CACHE_ENTRIES = 16;
   const echoCache = new Map<string, EchoCacheEntry>();
   let echoCacheBytes = 0;
+  let echoTouchedThisFrame = false;
   let lastEchoComp: PictureCompositorDocument | null = null;
   const space3dBspCache = createSpace3dBspCache();
 
@@ -183,11 +204,20 @@ export function createFrameRenderer(
     echoCacheBytes = 0;
   }
 
+  function trimEchoCacheToBudget(keepKey?: string): void {
+    while (echoCache.size > MAX_ECHO_CACHE_ENTRIES || echoCacheBytes > GPU_CACHE_POOL_BUDGET_BYTES) {
+      const oldest = echoCache.values().next().value;
+      if (!oldest || oldest.key === keepKey) break;
+      echoCache.delete(oldest.key);
+      releaseEchoEntry(oldest, false);
+    }
+  }
+
   function putEchoCache(key: string, surf: CompositorSurface): CompositorSurface {
     const owned: CompositorSurface = { ...surf, pooled: false };
     const bpp = owned.format === FLOAT16_FORMAT ? 8 : 4;
     const byteSize = Math.max(1, owned.width) * Math.max(1, owned.height) * bpp;
-    if (byteSize > MAX_ECHO_CACHE_BYTES) {
+    if (byteSize > GPU_CACHE_POOL_BUDGET_BYTES) {
       return surf;
     }
     const existing = echoCache.get(key);
@@ -197,12 +227,7 @@ export function createFrameRenderer(
     }
     echoCache.set(key, { key, surf: owned, byteSize });
     echoCacheBytes += byteSize;
-    while (echoCache.size > MAX_ECHO_CACHE_ENTRIES || echoCacheBytes > MAX_ECHO_CACHE_BYTES) {
-      const oldest = echoCache.values().next().value;
-      if (!oldest || oldest.key === key) break;
-      echoCache.delete(oldest.key);
-      releaseEchoEntry(oldest, false);
-    }
+    trimEchoCacheToBudget(key);
     return owned;
   }
 
@@ -1275,7 +1300,7 @@ export function createFrameRenderer(
                 const mag = pictureMagnification(baseSup, evaluated[i]!.mat);
                 if (mag > maxMag) maxMag = mag;
               }
-              const baseDensity = Math.min(density * Math.min(4, maxMag), gpu.maxTexSize / Math.max(1, Math.max(baseSup.width, baseSup.height)));
+              const baseDensity = Math.min(density * Math.min(MAX_RENDER_DENSITY, maxMag), gpu.maxTexSize / Math.max(1, Math.max(baseSup.width, baseSup.height)));
               const baseSurf = await evalToSurface(analyzed.baseId, Math.max(1e-3, baseDensity), null, f, true);
               if (!baseSurf) return null;
               let ownedBase = baseSurf;
@@ -1418,6 +1443,7 @@ export function createFrameRenderer(
             if (weight <= 0) continue;
             const sampleOpacity = node.mode === "max" ? 1 : weight;
             if (echoCacheEnabled) {
+              echoTouchedThisFrame = true;
               const sampleSup = nodeSupport(node.input, sampleFrame);
               if (sampleSup.width <= 0 || sampleSup.height <= 0) continue;
               const sampleClipRegion = rectContains(q.region, sampleSup) ? null : q.region;
@@ -2217,12 +2243,12 @@ export function createFrameRenderer(
         let childDensity = density;
         if (node.matrix) {
           localMatrix = node.matrix;
-          childDensity = density * pictureMagnification(sup, node.matrix);
+          childDensity = quantize2dChildDensity(density, pictureMagnification(sup, node.matrix));
         } else if (node.scale !== undefined || node.offset !== undefined) {
           const s = node.scale ?? 1;
           const [ox, oy] = node.offset ?? [0, 0];
           localMatrix = mat4TranslateScale(ox, oy, s, s);
-          childDensity = density * Math.abs(s);
+          childDensity = quantize2dChildDensity(density, Math.abs(s));
         }
         const nextWorld = mat4Multiply(worldMatrix, localMatrix);
 
@@ -2354,7 +2380,7 @@ export function createFrameRenderer(
         if (remapOpacity <= 0) return;
         const nextOpacity = opacity * remapOpacity;
         const nextWorld = mat4Multiply(worldMatrix, node.matrix);
-        const childDensity = density * pictureMagnification(nodeSupport(node.input, f), node.matrix);
+        const childDensity = quantize2dChildDensity(density, pictureMagnification(nodeSupport(node.input, f), node.matrix));
         const inputNode = compNodes[node.input];
         const isGroup = inputNode?.kind === "box" && inputNode.children.length > 1;
         if (nextOpacity < 1 && isGroup) {
@@ -2440,7 +2466,7 @@ export function createFrameRenderer(
         if (op <= 0) return;
         const m = ev.transform ?? mat4Identity();
         const nextWorld = mat4Multiply(worldMatrix, m);
-        const childDensity = ev.transform ? density * pictureMagnification(nodeSupport(node.input, f), m) : density;
+        const childDensity = ev.transform ? quantize2dChildDensity(density, pictureMagnification(nodeSupport(node.input, f), m)) : density;
         const localClip = computeSpatialClip(node.reference, ev.clip, ev.clipInset);
         const localClipRadius = (localClip && ev.clipRadius && ev.clipRadius > 0) ? ev.clipRadius : 0;
         const inputNode = compNodes[node.input];
@@ -2511,7 +2537,7 @@ export function createFrameRenderer(
         const sp = ev?.spatial ?? {};
         const m = sp.transform ?? mat4Identity();
         const nextWorld = mat4Multiply(worldMatrix, m);
-        const childDensity = sp.transform ? density * pictureMagnification(sup, m) : density;
+        const childDensity = sp.transform ? quantize2dChildDensity(density, pictureMagnification(sup, m)) : density;
         const surf = await evalToSurface(nodeId, childDensity, null, f);
         if (!surf) return;
         try {
@@ -2625,6 +2651,7 @@ export function createFrameRenderer(
       if (gpu.canvas.height !== pixelH) gpu.canvas.height = pixelH;
     }
     gpu.beginFrame();
+    echoTouchedThisFrame = false;
     try {
       if (overrideTargetSurf !== null) {
         if (rootIsLinear && overrideTargetSurf.format !== FLOAT16_FORMAT) {
@@ -2656,14 +2683,9 @@ export function createFrameRenderer(
           await renderIntoTarget(comp.root, rootT, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, 0, rootDensity);
           signal?.throwIfAborted();
           gpu.assertAlive("renderFrame-pack-post-render");
-          if (packOutput.format === "nv12") {
-            gpu.runNv12PackPasses(pixelW, pixelH, rootSurf.view!, workingBgRgba, rootIsLinear);
-            gpu.startNv12ReadbackSlot(packOutput.readbackSlot, pixelW, pixelH);
-          } else {
-            const pack = gpu.ensurePackSurface(pixelW, pixelH);
-            gpu.runPackPass(pack.view, OFFSCREEN_FORMAT, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 1 : 0, rootIsLinear);
-            gpu.startReadbackSlot(packOutput.readbackSlot, pack.tex, pixelW, pixelH);
-          }
+          const pack = gpu.ensurePackSurface(pixelW, pixelH);
+          gpu.runPackPass(pack.view, OFFSCREEN_FORMAT, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 1 : 0, rootIsLinear);
+          gpu.startReadbackSlot(packOutput.readbackSlot, pack.tex, pixelW, pixelH);
         } finally {
           gpu.releaseSurface(rootSurf);
         }
@@ -2718,14 +2740,9 @@ export function createFrameRenderer(
               }
             }
             if (packOutput !== null) {
-              if (packOutput.format === "nv12") {
-                gpu.runNv12PackPasses(pixelW, pixelH, rootSurf.view!, workingBgRgba, rootIsLinear);
-                gpu.startNv12ReadbackSlot(packOutput.readbackSlot, pixelW, pixelH);
-              } else {
-                const pack = gpu.ensurePackSurface(pixelW, pixelH);
-                gpu.runPackPass(pack.view, OFFSCREEN_FORMAT, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 1 : 0, rootIsLinear);
-                gpu.startReadbackSlot(packOutput.readbackSlot, pack.tex, pixelW, pixelH);
-              }
+              const pack = gpu.ensurePackSurface(pixelW, pixelH);
+              gpu.runPackPass(pack.view, OFFSCREEN_FORMAT, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 1 : 0, rootIsLinear);
+              gpu.startReadbackSlot(packOutput.readbackSlot, pack.tex, pixelW, pixelH);
             } else if (!gpu.brokenCanvasSwapchain) {
               gpu.flushEncoder();
             }
@@ -2739,6 +2756,11 @@ export function createFrameRenderer(
     } finally {
       gpu.discardPendingEncoder();
       releaseDagCache();
+      // Drop cross-frame echo textures immediately once the playhead leaves echo clips
+      // so idle float16 echo buffers do not stay resident in VRAM for the rest of the timeline.
+      if (!echoTouchedThisFrame && echoCache.size > 0) {
+        clearEchoCache(true);
+      }
       gpu.endFrame();
     }
     gpu.assertAlive("renderFrame-commit");

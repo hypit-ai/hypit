@@ -136,7 +136,6 @@ export type RuntimeVisualEntry = {
   readonly temporal?: PictureTemporalSemantics;
   readonly outset?: { readonly top: number; readonly right: number; readonly bottom: number; readonly left: number };
   readonly canvas?: OffscreenCanvas;
-  canvas2dContext?: OffscreenCanvasRenderingContext2D | null;
   ready: boolean;
   state?: "preparing" | "ready" | "failed";
   error?: unknown;
@@ -253,7 +252,6 @@ export type PackOutputRequest = {
   readonly alpha: "opaque" | "straight";
   readonly background?: string;
   readonly readbackSlot: 0 | 1;
-  readonly format?: "rgba" | "nv12";
 };
 
 export type RenderFrameResult = {
@@ -261,37 +259,6 @@ export type RenderFrameResult = {
   readonly provisional: boolean;
   readonly cached: boolean;
   readonly presented: boolean;
-};
-
-export type PlatformGpuPolicies = {
-  /** Software fallback on Linux (SwiftShader/llvmpipe) lacks a working WebGPU canvas swapchain. */
-  readonly brokenCanvasSwapchain: boolean;
-  /** Software fallback where GPU-to-GPU `copyExternalImageToTexture` is unreliable (Linux no-GPU). */
-  readonly brokenCopyExternalImage: boolean;
-  /**
-   * Route 2D/WebGL `OffscreenCanvas`, `ImageBitmap` texture uploads, and `surfaceToInputCanvas`
-   * bridges through CPU-backed (`willReadFrequently: true`) staging instead of WebGPU cross-API
-   * shared images (`copyExternalImageToTexture` / WebGPU swapchain canvas -> 2D/WebGL `drawImage`).
-   * Enabled on Windows (eliminates Chromium D3D12 cross-API shared-image leaks, including
-   * +337.5 MB/200f on WebGPU->2D and +8.4 MB/ctx on WebGL2<->WebGPU) and Linux software-fallback
-   * (`brokenCopyExternalImage`); disabled on macOS and Linux HW GPU (zero-copy).
-   */
-  readonly useCpuCanvasUpload: boolean;
-  /**
-   * Route `VideoFrame` uploads (`detachVideoFrame`, `materializeVideoSample`, `uploadTexture`,
-   * `presentExternalSource`) through a CPU-backed 2D staging canvas + `device.queue.writeTexture`
-   * instead of `device.importExternalTexture` / `device.queue.copyExternalImageToTexture`.
-   * Enabled on Windows (eliminates Chromium D3D12 `importExternalTexture` +8.44 MiB shared-image
-   * leaks that survive `VideoFrame.close()`, `VideoDecoder.close()`, and `worker.terminate()`) and
-   * Linux software-fallback (`brokenCopyExternalImage`); disabled on macOS and Linux HW GPU (zero-copy).
-   */
-  readonly useCpuVideoUpload: boolean;
-  /**
-   * Route `VideoEncoder` input through GPU-packed BT.709 limited-range NV12 staging readback -> CPU `VideoFrame`.
-   * Enabled on Windows (avoids Chromium `D3D12VideoEncodeAccelerator` GPU Shared Memory leaks) and Linux
-   * software-fallback (`brokenCanvasSwapchain`); disabled on macOS and Linux HW GPU (zero-copy `VideoFrame(canvas)`).
-   */
-  readonly useCpuStagingEncode: boolean;
 };
 
 export type GpuInfo = {
@@ -352,10 +319,9 @@ export type CompositorHostDeps = {
 
 export type PictureCompositor = Omit<
   PictureCompositorHandle,
-  "platformPolicies" | "getGpuInfo" | "renderFrame" | "readPackedSlot" | "readPackedSlotToVideoFrame" | "discardPackedSlot" | "getRenderStats" | "detachVideoFrame" | "clearSurfacePool"
+  "getGpuInfo" | "renderFrame" | "readPackedSlot" | "discardPackedSlot" | "getRenderStats" | "detachVideoFrame" | "clearSurfacePool"
 > & {
   readonly epoch: number;
-  readonly platformPolicies: PlatformGpuPolicies;
   getGpuInfo(): GpuInfo;
   detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null;
   clearSurfacePool(releaseCachedAssets?: boolean): void;
@@ -370,13 +336,6 @@ export type PictureCompositor = Omit<
     packOutput?: PackOutputRequest | null,
   ): Promise<RenderFrameResult>;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
-  readPackedSlotToVideoFrame(
-    slotIndex: 0 | 1,
-    timestamp: number,
-    duration: number,
-    convertToI420: boolean,
-    signal?: AbortSignal,
-  ): Promise<VideoFrame>;
   discardPackedSlot(slotIndex: 0 | 1): void;
   getRenderStats(): CompositorRenderStats;
 };

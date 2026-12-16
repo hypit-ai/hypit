@@ -11,8 +11,6 @@ import {
   wgslDissolveSource,
   wgslGaussianBlurSource,
   wgslMipDownsampleSource,
-  wgslNv12UvPackSource,
-  wgslNv12YPackSource,
   wgslPoly3dSource,
   wgslRgbTransferSource,
   wgslRgbaPackSource,
@@ -21,7 +19,6 @@ import {
   wgslVideoNormExternalSource,
 } from "../../webgpu-shaders.js";
 import { createCorrectionTextures, type CorrectionTextureResolver } from "../rgb-correction.js";
-import { createVideoFrameFromRgbaBuffer } from "../segment-recorder.js";
 import { mat4Identity, mat4Multiply, mat4Ortho, type Mat4 } from "../../space-math.js";
 import {
   GPU_BUFFER_USAGE,
@@ -60,7 +57,6 @@ import {
   type DetachedGpuVideoFrame,
   type GpuInfo,
   type OffscreenSurfaceFormat,
-  type PlatformGpuPolicies,
   type RenderTarget,
   type UploadTextureEntry,
   type VideoSourceLike,
@@ -68,12 +64,16 @@ import {
 
 /** WebGPU device, ring buffers, pipeline caches, surface pool, and core GPU pass helpers. */
 
+/**
+ * Single authoritative byte ceiling shared by all per-worker GPU texture caches
+ * (`surfacePool`, `imageTextures`, `echoCache`, and `webcodecs-video-pool` detached ring).
+ */
+export const GPU_CACHE_POOL_BUDGET_BYTES = 256 * 1024 * 1024;
+
 export type FullPipelineName =
   | "videoNorm2d"
   | "videoNormExt"
   | "rgbaPack"
-  | "nv12YPack"
-  | "nv12UvPack"
   | "colorSpaceConvert"
   | "blend"
   | "alphaMix"
@@ -110,22 +110,12 @@ type ReadbackSlot = {
   bytesPerRow: number;
   width: number;
   height: number;
-  format: "rgba" | "nv12";
   mapPromise: Promise<void> | null;
 };
 
 type PackSurface = {
   readonly tex: GpuTexture;
   readonly view: GpuTextureView;
-  readonly width: number;
-  readonly height: number;
-};
-
-type Nv12PackSurfaces = {
-  readonly yTex: GpuTexture;
-  readonly yView: GpuTextureView;
-  readonly uvTex: GpuTexture;
-  readonly uvView: GpuTextureView;
   readonly width: number;
   readonly height: number;
 };
@@ -188,38 +178,11 @@ export function surfTarget(s: CompositorSurface): RenderTarget {
   };
 }
 
-/**
- * Single authoritative owner of host-platform GPU/CPU staging policies.
- * - macOS and Linux with hardware GPU: full GPU zero-copy (`copyExternalImageToTexture` and `VideoFrame(canvas)`).
- * - Linux without hardware GPU (`isFallback`, e.g. SwiftShader/llvmpipe): CPU staging for upload & encode.
- * - Windows (any GPU): CPU staging for 2D/WebGL/ImageBitmap/VideoFrame uploads,
- *   `surfaceToInputCanvas`, and NV12 staging encode, preventing Chromium D3D12 cross-API
- *   shared-image & `D3D12VideoEncodeAccelerator` GPU Shared Memory leaks.
- */
-export function resolvePlatformGpuPolicies(isFallback: boolean, forceOffscreen = false): PlatformGpuPolicies {
-  const ua = typeof navigator !== "undefined" ? (navigator.userAgent || "") : "";
-  const plat = typeof navigator !== "undefined"
-    ? ((navigator as { readonly userAgentData?: { readonly platform?: string }; readonly platform?: string }).userAgentData?.platform ?? navigator.platform ?? "")
-    : "";
-  const isWindows = /windows|win32|win64/i.test(plat) || /windows/i.test(ua);
-  const isLinux = /linux/i.test(plat) || /linux/i.test(ua);
-  const brokenCanvasSwapchain = forceOffscreen || (isFallback && isLinux);
-  const brokenCopyExternalImage = brokenCanvasSwapchain;
-  return {
-    brokenCanvasSwapchain,
-    brokenCopyExternalImage,
-    useCpuCanvasUpload: brokenCopyExternalImage || isWindows,
-    useCpuVideoUpload: brokenCopyExternalImage || isWindows,
-    useCpuStagingEncode: brokenCanvasSwapchain || isWindows,
-  };
-}
-
 export type GpuContext = {
   readonly canvas: OffscreenCanvas;
   readonly device: GpuDevice;
   readonly ctx: GpuCanvasContext | null;
   readonly presentationFormat: GpuTextureFormat;
-  readonly platformPolicies: PlatformGpuPolicies;
   readonly brokenCanvasSwapchain: boolean;
   readonly brokenCopyExternalImage: boolean;
   readonly maxTexSize: number;
@@ -289,18 +252,11 @@ export type GpuContext = {
   getPoly3dPipeline(targetFmt?: GpuTextureFormat, blendMode?: BlitBlendMode): GpuRenderPipeline;
   ensurePackSurface(width: number, height: number): PackSurface;
   startReadbackSlot(slotIndex: 0 | 1, srcTex: GpuTexture, width: number, height: number): void;
-  startNv12ReadbackSlot(slotIndex: 0 | 1, width: number, height: number): void;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;
-  readPackedSlotToVideoFrame(
-    slotIndex: 0 | 1,
-    timestamp: number,
-    duration: number,
-    convertToI420: boolean,
-    signal?: AbortSignal,
-  ): Promise<VideoFrame>;
   discardPackedSlot(slotIndex: 0 | 1): void;
   beginFrame(): void;
   endFrame(): void;
+  getFrameSerial(): number;
   acquireSurface(
     width: number,
     height: number,
@@ -325,7 +281,6 @@ export type GpuContext = {
     opts?: {
       readonly opaque?: boolean;
       readonly premultiplied?: boolean;
-      readonly ctx2d?: OffscreenCanvasRenderingContext2D | null;
     },
   ): void;
   detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null;
@@ -357,13 +312,6 @@ export type GpuContext = {
     srcView: GpuTextureView,
     bgRgba: readonly [number, number, number, number],
     alphaMode: number,
-    encodeSrgb: boolean,
-  ): void;
-  runNv12PackPasses(
-    width: number,
-    height: number,
-    srcView: GpuTextureView,
-    bgRgba: readonly [number, number, number, number],
     encodeSrgb: boolean,
   ): void;
   runColorSpaceConvertPass(
@@ -454,8 +402,13 @@ export async function createGpuContext(
   const forceOffscreen = Boolean(
     (globalThis as unknown as { readonly __hypitForceWebGpuOffscreenReadback?: boolean }).__hypitForceWebGpuOffscreenReadback === true,
   );
-  const platformPolicies = resolvePlatformGpuPolicies(isFallback, forceOffscreen);
-  const { brokenCanvasSwapchain, brokenCopyExternalImage, useCpuCanvasUpload, useCpuVideoUpload } = platformPolicies;
+  const ua = typeof navigator !== "undefined" ? (navigator.userAgent || "") : "";
+  const plat = typeof navigator !== "undefined"
+    ? ((navigator as { readonly userAgentData?: { readonly platform?: string }; readonly platform?: string }).userAgentData?.platform ?? navigator.platform ?? "")
+    : "";
+  const isLinux = /linux/i.test(plat) || /linux/i.test(ua);
+  const brokenCanvasSwapchain = forceOffscreen || (isFallback && isLinux);
+  const brokenCopyExternalImage = brokenCanvasSwapchain;
 
   const presentationFormat: GpuTextureFormat = typeof gpu.getPreferredCanvasFormat === "function"
     ? gpu.getPreferredCanvasFormat()
@@ -751,8 +704,6 @@ export async function createGpuContext(
   const modVideoNorm2d = device.createShaderModule({ label: "videoNorm2d", code: wgslVideoNorm2dSource });
   const modVideoNormExt = device.createShaderModule({ label: "videoNormExt", code: wgslVideoNormExternalSource });
   const modRgbaPack = device.createShaderModule({ label: "rgbaPack", code: wgslRgbaPackSource });
-  const modNv12YPack = device.createShaderModule({ label: "nv12YPack", code: wgslNv12YPackSource });
-  const modNv12UvPack = device.createShaderModule({ label: "nv12UvPack", code: wgslNv12UvPackSource });
   const modColorSpaceConvert = device.createShaderModule({ label: "colorSpaceConvert", code: wgslColorSpaceConvertSource });
   const modBlend = device.createShaderModule({ label: "blend", code: wgslBlendSource });
   const modAlphaMix = device.createShaderModule({ label: "alphaMix", code: wgslAlphaMixSource });
@@ -875,8 +826,6 @@ export async function createGpuContext(
     videoNorm2d: { module: modVideoNorm2d, entry: "fs_video_norm", bgl: bglU1Tex1Samp },
     videoNormExt: { module: modVideoNormExt, entry: "fs_video_norm", bgl: bglU1ExtSamp },
     rgbaPack: { module: modRgbaPack, entry: "fs_pack", bgl: bglPack },
-    nv12YPack: { module: modNv12YPack, entry: "fs_nv12_y", bgl: bglPack },
-    nv12UvPack: { module: modNv12UvPack, entry: "fs_nv12_uv", bgl: bglPack },
     colorSpaceConvert: { module: modColorSpaceConvert, entry: "fs_cs_convert", bgl: bglU1Tex1Samp },
     blend: { module: modBlend, entry: "fs_blend", bgl: bglBlend },
     alphaMix: { module: modAlphaMix, entry: "fs_alpha_mix", bgl: bglU1Tex3Samp },
@@ -1078,10 +1027,9 @@ export async function createGpuContext(
 
   // Double-buffered Sink B readback slots
   let packSurf: PackSurface | null = null;
-  let nv12PackSurf: Nv12PackSurfaces | null = null;
   const readbackSlots: [ReadbackSlot, ReadbackSlot] = [
-    { buf: null, byteLength: 0, bytesPerRow: 0, width: 0, height: 0, format: "rgba", mapPromise: null },
-    { buf: null, byteLength: 0, bytesPerRow: 0, width: 0, height: 0, format: "rgba", mapPromise: null },
+    { buf: null, byteLength: 0, bytesPerRow: 0, width: 0, height: 0, mapPromise: null },
+    { buf: null, byteLength: 0, bytesPerRow: 0, width: 0, height: 0, mapPromise: null },
   ];
   function ensurePackSurface(width: number, height: number): PackSurface {
     if (packSurf && packSurf.width === width && packSurf.height === height) return packSurf;
@@ -1096,28 +1044,6 @@ export async function createGpuContext(
     });
     packSurf = { tex, view: tex.createView(), width, height };
     return packSurf;
-  }
-  function ensureNv12PackSurfaces(width: number, height: number): Nv12PackSurfaces {
-    if (nv12PackSurf && nv12PackSurf.width === width && nv12PackSurf.height === height) return nv12PackSurf;
-    if (nv12PackSurf) {
-      destroyResource(nv12PackSurf.yTex);
-      destroyResource(nv12PackSurf.uvTex);
-      nv12PackSurf = null;
-    }
-    const cw = Math.max(1, width >> 1);
-    const ch = Math.max(1, height >> 1);
-    const yTex = device.createTexture({
-      size: [width, height, 1],
-      format: "r8unorm",
-      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.COPY_SRC,
-    });
-    const uvTex = device.createTexture({
-      size: [cw, ch, 1],
-      format: "rg8unorm",
-      usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.COPY_SRC,
-    });
-    nv12PackSurf = { yTex, yView: yTex.createView(), uvTex, uvView: uvTex.createView(), width, height };
-    return nv12PackSurf;
   }
   function detachAndDestroySlotBuffer(slot: {
     buf: GpuBuffer | null;
@@ -1160,7 +1086,6 @@ export async function createGpuContext(
     slot.bytesPerRow = bytesPerRow;
     slot.width = width;
     slot.height = height;
-    slot.format = "rgba";
     flushAllPendingClears();
     const enc = ensureEncoder();
     enc.copyTextureToBuffer(
@@ -1173,51 +1098,6 @@ export async function createGpuContext(
     p.catch(() => {});
     slot.mapPromise = p;
     assertAlive("startReadbackSlot");
-  }
-  function startNv12ReadbackSlot(slotIndex: 0 | 1, width: number, height: number): void {
-    const slot = readbackSlots[slotIndex];
-    if (!slot) throw new Error("Invalid readback slot " + slotIndex);
-    if (!nv12PackSurf || nv12PackSurf.width !== width || nv12PackSurf.height !== height) {
-      throw new Error("NV12 pack surfaces not prepared for " + width + "x" + height);
-    }
-    if (slot.mapPromise !== null || (slot.buf !== null && slot.buf.mapState !== undefined && slot.buf.mapState !== "unmapped")) {
-      detachAndDestroySlotBuffer(slot);
-    }
-    const cw = Math.max(1, width >> 1);
-    const ch = Math.max(1, height >> 1);
-    // Both Y (width * 1 byte/px) and UV (cw * 2 bytes/px = width bytes/row) share identical 256B-aligned stride.
-    const bytesPerRow = Math.ceil(width / 256) * 256;
-    const yByteLength = bytesPerRow * height;
-    const byteLength = yByteLength + bytesPerRow * ch;
-    if (!slot.buf || slot.byteLength < byteLength) {
-      if (slot.buf) { try { slot.buf.destroy(); } catch {} }
-      slot.buf = device.createBuffer({
-        size: byteLength,
-        usage: GPU_BUFFER_USAGE.COPY_DST | GPU_BUFFER_USAGE.MAP_READ,
-      });
-      slot.byteLength = byteLength;
-    }
-    slot.bytesPerRow = bytesPerRow;
-    slot.width = width;
-    slot.height = height;
-    slot.format = "nv12";
-    flushAllPendingClears();
-    const enc = ensureEncoder();
-    enc.copyTextureToBuffer(
-      { texture: nv12PackSurf.yTex },
-      { buffer: slot.buf, offset: 0, bytesPerRow, rowsPerImage: height },
-      [width, height, 1],
-    );
-    enc.copyTextureToBuffer(
-      { texture: nv12PackSurf.uvTex },
-      { buffer: slot.buf, offset: yByteLength, bytesPerRow, rowsPerImage: ch },
-      [cw, ch, 1],
-    );
-    flushEncoder();
-    const p = slot.buf.mapAsync(GPU_MAP_MODE.READ, 0, byteLength);
-    p.catch(() => {});
-    slot.mapPromise = p;
-    assertAlive("startNv12ReadbackSlot");
   }
   async function readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number> {
     const slot = readbackSlots[slotIndex];
@@ -1253,98 +1133,6 @@ export async function createGpuContext(
     }
   }
 
-  let packTightScratch: Uint8Array | null = null;
-  const packI420Scratch: { i420?: Uint8Array } = {};
-  async function readPackedSlotToVideoFrame(
-    slotIndex: 0 | 1,
-    timestamp: number,
-    duration: number,
-    convertToI420: boolean,
-    signal?: AbortSignal,
-  ): Promise<VideoFrame> {
-    const slot = readbackSlots[slotIndex];
-    if (!slot || !slot.buf || !slot.mapPromise) throw new Error("Readback slot " + slotIndex + " has no pending readback.");
-    const p = slot.mapPromise;
-    const width = slot.width;
-    const height = slot.height;
-    const bytesPerRow = slot.bytesPerRow;
-    const slotFormat = slot.format;
-    const ch = Math.max(1, height >> 1);
-    const needed = slotFormat === "nv12" ? bytesPerRow * (height + ch) : bytesPerRow * height;
-    try {
-      await host.waitForFrame(p, signal);
-    } catch (err) {
-      detachAndDestroySlotBuffer(slot);
-      throw err;
-    }
-    slot.mapPromise = null;
-    assertAlive("readPackedSlotToVideoFrame");
-    const mapped = new Uint8Array(slot.buf.getMappedRange(0, needed));
-    try {
-      if (slotFormat === "nv12") {
-        const yByteLength = bytesPerRow * height;
-        if (!convertToI420) {
-          return new VideoFrame(mapped, {
-            format: "NV12",
-            codedWidth: width,
-            codedHeight: height,
-            layout: [
-              { offset: 0, stride: bytesPerRow },
-              { offset: yByteLength, stride: bytesPerRow },
-            ],
-            timestamp,
-            duration,
-            colorSpace: { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false },
-          });
-        }
-        const cw = Math.max(1, width >> 1);
-        const ySize = width * height;
-        const uSize = cw * ch;
-        const total = ySize + uSize * 2;
-        if (!packI420Scratch.i420 || packI420Scratch.i420.byteLength !== total) {
-          packI420Scratch.i420 = new Uint8Array(total);
-        }
-        const i420 = packI420Scratch.i420;
-        for (let y = 0; y < height; y++) {
-          i420.set(mapped.subarray(y * bytesPerRow, y * bytesPerRow + width), y * width);
-        }
-        for (let y = 0; y < ch; y++) {
-          const uvRow = yByteLength + y * bytesPerRow;
-          const dstRow = y * cw;
-          for (let x = 0; x < cw; x++) {
-            i420[ySize + dstRow + x] = mapped[uvRow + x * 2]!;
-            i420[ySize + uSize + dstRow + x] = mapped[uvRow + x * 2 + 1]!;
-          }
-        }
-        return new VideoFrame(i420, {
-          format: "I420",
-          codedWidth: width,
-          codedHeight: height,
-          timestamp,
-          duration,
-          colorSpace: { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false },
-        });
-      }
-      const tightRow = width * 4;
-      const tightTotal = tightRow * height;
-      let src: Uint8Array;
-      if (bytesPerRow === tightRow) {
-        src = mapped.subarray(0, tightTotal);
-      } else {
-        if (!packTightScratch || packTightScratch.byteLength !== tightTotal) {
-          packTightScratch = new Uint8Array(tightTotal);
-        }
-        for (let y = 0; y < height; y++) {
-          packTightScratch.set(mapped.subarray(y * bytesPerRow, y * bytesPerRow + tightRow), y * tightRow);
-        }
-        src = packTightScratch;
-      }
-      return createVideoFrameFromRgbaBuffer(src, width, height, timestamp, duration, convertToI420, packI420Scratch);
-    } finally {
-      slot.buf.unmap();
-    }
-  }
-
   // Pooled offscreen GPUTexture surfaces with frame-generation retention
   // (Chromium viz::ResourcePool / Unreal FRenderTargetPool pattern):
   // - Surfaces used in the current frame (`lastUsedFrame === frameSerial`) are never evicted
@@ -1356,7 +1144,7 @@ export async function createGpuContext(
   const surfaceLru: CompositorSurface[] = [];
   const surfaceLastUsed = new WeakMap<CompositorSurface, number>();
   let surfacePoolBytes = 0;
-  const maxSurfacePoolBytes = 256 * 1024 * 1024;
+  const maxSurfacePoolBytes = GPU_CACHE_POOL_BUDGET_BYTES;
   const maxSurfacePoolCount = 48;
   let frameSerial = 0;
 
@@ -1672,37 +1460,13 @@ export async function createGpuContext(
     opts?: {
       readonly opaque?: boolean;
       readonly premultiplied?: boolean;
-      readonly ctx2d?: OffscreenCanvasRenderingContext2D | null;
     },
   ): void {
     if (currentEncoder) flushEncoder();
     const opaque = opts?.opaque === true;
     const premultiplied = opts?.premultiplied === true;
-    const src2d = opts?.ctx2d ?? null;
-    if (useCpuCanvasUpload && src2d && src2d.canvas.width === entry.width && src2d.canvas.height === entry.height) {
-      let imgData: ImageData;
-      try {
-        imgData = src2d.getImageData(0, 0, entry.width, entry.height);
-      } catch (error) {
-        if (error && typeof error === "object" && "name" in error && (error as { name: string }).name === "SecurityError") {
-          throw new Error('Canvas visual was tainted by a cross-origin image; use context.input(name) or context.loadImage(id).', { cause: error });
-        }
-        throw error;
-      }
-      uploadRgbaToTexture(
-        entry,
-        { width: entry.width, height: entry.height, pixels: new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength) },
-        { opaque, premultiplied },
-      );
-      return;
-    }
     const imgSource = source as CanvasImageSource;
-    const isVideoFrame = typeof VideoFrame !== "undefined" && source instanceof VideoFrame;
-    // When `useCpuCanvasUpload` / `useCpuVideoUpload` is enabled (Windows D3D12 leak mitigation or
-    // Linux software fallback), upload `VideoFrame`, `ImageBitmap`, and 2D/WebGL `OffscreenCanvas`
-    // via a CPU-backed (`willReadFrequently: true`) 2D staging canvas + `writeTexture` instead of
-    // `copyExternalImageToTexture`. On macOS and Linux HW GPU, stay GPU zero-copy.
-    if (brokenCopyExternalImage || (useCpuVideoUpload && isVideoFrame) || (useCpuCanvasUpload && !isVideoFrame)) {
+    if (brokenCopyExternalImage) {
       const w = entry.width;
       const h = entry.height;
       if (!uploadScratchCanvas) {
@@ -1937,52 +1701,6 @@ export async function createGpuContext(
     pass.end();
   }
 
-  function runNv12PackPasses(
-    width: number,
-    height: number,
-    srcView: GpuTextureView,
-    bgRgba: readonly [number, number, number, number],
-    encodeSrgb: boolean,
-  ): void {
-    const surfaces = ensureNv12PackSurfaces(width, height);
-    const cw = Math.max(1, width >> 1);
-    const ch = Math.max(1, height >> 1);
-    packU[0] = bgRgba[0];
-    packU[1] = bgRgba[1];
-    packU[2] = bgRgba[2];
-    packU[3] = bgRgba[3];
-    packU[4] = 0;
-    packU[5] = encodeSrgb ? 1 : 0;
-    packU[6] = 0;
-    packU[7] = 0;
-    const uBinding = writeUniformFloats(packU);
-    const bg = device.createBindGroup({
-      layout: bglPack,
-      entries: [
-        { binding: 0, resource: uBinding },
-        { binding: 1, resource: srcView },
-      ],
-    });
-    flushPendingClear(srcView);
-    const enc = ensureEncoder();
-    const yPass = enc.beginRenderPass({
-      colorAttachments: [{ view: surfaces.yView, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-    });
-    yPass.setViewport(0, 0, width, height, 0, 1);
-    yPass.setPipeline(getFullPipeline("nv12YPack", "r8unorm"));
-    yPass.setBindGroup(0, bg);
-    yPass.draw(3);
-    yPass.end();
-    const uvPass = enc.beginRenderPass({
-      colorAttachments: [{ view: surfaces.uvView, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-    });
-    uvPass.setViewport(0, 0, cw, ch, 0, 1);
-    uvPass.setPipeline(getFullPipeline("nv12UvPack", "rg8unorm"));
-    uvPass.setBindGroup(0, bg);
-    uvPass.draw(3);
-    uvPass.end();
-  }
-
   function runColorSpaceConvertPass(
     srcSurf: CompositorSurface,
     direction: "srgb-to-linear" | "linear-to-srgb",
@@ -2146,8 +1864,6 @@ export async function createGpuContext(
       readbackCanvas.width = w;
       readbackCanvas.height = h;
       readbackImageData = null;
-      packTightScratch = null;
-      delete packI420Scratch.i420;
     }
     if (!readbackImageData) {
       readbackImageData = readbackCtx!.createImageData(w, h);
@@ -2271,8 +1987,7 @@ export async function createGpuContext(
       drawQuad(screenTarget, canvasRegion, pixelW, pixelH, source.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
       flushEncoder();
     } else {
-      const canImportExt = !useCpuVideoUpload
-        && typeof VideoFrame === "function"
+      const canImportExt = typeof VideoFrame === "function"
         && source instanceof VideoFrame
         && isOpaqueVideoSource(source);
       if (canImportExt) {
@@ -2332,7 +2047,7 @@ export async function createGpuContext(
       // during `startCapturePrefetch` while `renderFrame` is mid-frame across `await` points).
       // Use a self-contained command encoder and dedicated uniform buffer so it NEVER touches,
       // flushes, or destroys resources belonging to the compositor's active `currentEncoder`.
-      if (!useCpuVideoUpload && opaque) {
+      if (!brokenCopyExternalImage && opaque) {
         if (!detachUniformBuf) {
           detachUniformBuf = device.createBuffer({
             size: 144,
@@ -2364,7 +2079,7 @@ export async function createGpuContext(
         pass.draw(3);
         pass.end();
         device.queue.submit([enc.finish()]);
-      } else if (!useCpuVideoUpload) {
+      } else if (!brokenCopyExternalImage) {
         device.queue.copyExternalImageToTexture(
           { source: frame as unknown as CanvasImageSource, flipY: false },
           { texture: tex, premultipliedAlpha: !opaque },
@@ -2477,7 +2192,6 @@ export async function createGpuContext(
     device,
     ctx,
     presentationFormat,
-    platformPolicies,
     brokenCanvasSwapchain,
     brokenCopyExternalImage,
     maxTexSize,
@@ -2529,12 +2243,11 @@ export async function createGpuContext(
     getPoly3dPipeline,
     ensurePackSurface,
     startReadbackSlot,
-    startNv12ReadbackSlot,
     readPackedSlot,
-    readPackedSlotToVideoFrame,
     discardPackedSlot,
     beginFrame,
     endFrame,
+    getFrameSerial: () => frameSerial,
     acquireSurface,
     releaseSurface,
     clearSurfacePool,
@@ -2548,7 +2261,6 @@ export async function createGpuContext(
     flushAllPendingClears,
     drawQuad,
     runPackPass,
-    runNv12PackPasses,
     runColorSpaceConvertPass,
     runVideoNormPass,
     runGaussianBlurPass,
@@ -2576,8 +2288,6 @@ export async function createGpuContext(
       currentEncoder = null;
       if (readbackBuffer) { try { readbackBuffer.destroy(); } catch {} readbackBuffer = null; readbackBufferSize = 0; }
       readbackImageData = null;
-      packTightScratch = null;
-      delete packI420Scratch.i420;
       if (externalUploadTex) { try { externalUploadTex.tex.destroy(); } catch {} externalUploadTex = null; }
       for (const s of surfaceLru) { try { surfTex(s)?.destroy(); } catch {} }
       for (const entry of detachedTexLru) { try { entry.tex.destroy(); } catch {} }
@@ -2586,11 +2296,6 @@ export async function createGpuContext(
       for (const entry of pendingDetachedRecycle.splice(0)) { try { entry.tex.destroy(); } catch {} }
       for (const res of pendingDestroy.splice(0)) { try { res.destroy(); } catch {} }
       if (packSurf) { try { packSurf.tex.destroy(); } catch {} packSurf = null; }
-      if (nv12PackSurf) {
-        try { nv12PackSurf.yTex.destroy(); } catch {}
-        try { nv12PackSurf.uvTex.destroy(); } catch {}
-        nv12PackSurf = null;
-      }
       for (const slot of readbackSlots) {
         slot.mapPromise = null;
         if (slot.buf) { try { slot.buf.destroy(); } catch {} slot.buf = null; }
