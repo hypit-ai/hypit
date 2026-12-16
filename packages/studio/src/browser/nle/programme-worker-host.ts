@@ -76,6 +76,7 @@ export function createProgrammeWorkerHost(input: {
   let workerRevision = 0;
   let supportsSegmentDecode = false;
   let workerDeviceState: "idle" | "ready" | "recovering" | "failed" = "idle";
+  const currentDeviceState = (): "idle" | "ready" | "recovering" | "failed" => workerDeviceState;
 
   let coverage = { key: "", start: 0, end: 0, frameCount: 0 };
   let options: {
@@ -566,10 +567,10 @@ export function createProgrammeWorkerHost(input: {
     const clampedFrame = Math.max(0, Math.min(request.frame, coverage.frameCount - 1));
     const seg = request.transforms !== undefined || request.nodeOverrides !== undefined || options.draft
       ? null : segmentAt(clampedFrame);
-    const canSegmentFallbackDuringRecovery = seg !== null && seg.status === "clean" && Boolean(seg.url || seg.location?.kind === "client-opfs") && supportsSegmentDecode;
-
-    if (workerDeviceState === "recovering" && !canSegmentFallbackDuringRecovery) {
-      if (request.kind === "programme-seek" && !request.internal) deferredRequest = request;
+    if (workerDeviceState === "recovering" || workerDeviceState === "failed") {
+      if (workerDeviceState === "recovering" && request.kind === "programme-seek" && !request.internal) {
+        deferredRequest = request;
+      }
       return;
     }
 
@@ -714,8 +715,11 @@ export function createProgrammeWorkerHost(input: {
       }
     } catch (error) {
       const err = error as { code?: string; message?: string } | null;
-      if (err?.code === "GPU_DEVICE_LOST" && workerDeviceState === "recovering") {
-        if (request.kind === "programme-seek" && !request.internal) deferredRequest = request;
+      const stateNow = currentDeviceState();
+      if (err?.code === "GPU_DEVICE_LOST" && (stateNow === "recovering" || stateNow === "failed")) {
+        if (stateNow === "recovering" && request.kind === "programme-seek" && !request.internal) {
+          deferredRequest = request;
+        }
       } else if (!controller.signal.aborted && request.internal && (request.transforms !== undefined || request.nodeOverrides !== undefined)) {
         pendingOverride = undefined;
         report({ kind: "programme-override-error", generation, sequence: request.sequence, message: String(err?.message ?? error) });
