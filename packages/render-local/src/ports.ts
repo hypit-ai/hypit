@@ -40,6 +40,8 @@ import {
 import {
   computeH264TargetBitrate,
   probeHostMediaProfile,
+  probeLocalGpuMemoryBudgets,
+  resolveLocalGpuMemoryBudgetMiB,
   type GpuRendererInfo,
   type HostMediaProfile,
   type RenderClientProfile,
@@ -108,12 +110,17 @@ export function buildHardwareProfile(
   host: HostMediaProfile,
   client?: RenderClientProfile,
 ): PictureVideoHardwareProfile {
+  const gpuMemoryBudgetMiB = client === undefined
+    ? undefined
+    : client.gpuMemoryBudgetMiB
+      ?? (client.locality === "loopback" ? resolveLocalGpuMemoryBudgetMiB(client) : undefined);
   return {
     platform: host.platform,
     videoEncoder: host.videoEncoder,
     hardwareEncoder: host.hardwareEncoder,
     ...(client?.gpuRenderer === undefined ? {} : { gpuRenderer: client.gpuRenderer }),
     ...(client?.hardwareGpu === undefined ? {} : { hardwareGpu: client.hardwareGpu }),
+    ...(gpuMemoryBudgetMiB === undefined ? {} : { gpuMemoryBudgetMiB }),
     host: {
       platform: host.platform,
       arch: host.arch,
@@ -133,6 +140,7 @@ export function buildHardwareProfile(
         ...(client.hardwareGpu === undefined ? {} : { hardwareGpu: client.hardwareGpu }),
         ...(client.hardwareConcurrency === undefined ? {} : { hardwareConcurrency: client.hardwareConcurrency }),
         ...(client.deviceMemoryGiB === undefined ? {} : { deviceMemoryGiB: client.deviceMemoryGiB }),
+        ...(gpuMemoryBudgetMiB === undefined ? {} : { gpuMemoryBudgetMiB }),
         ...(client.supportedVideoEncoders === undefined ? {} : { supportedVideoEncoders: client.supportedVideoEncoders }),
         ...(client.opfsAvailable === undefined ? {} : { opfsAvailable: client.opfsAvailable }),
       },
@@ -566,13 +574,17 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     const base = backend.clientProfile();
     if (base === undefined) return undefined;
     const gpu = warmWorker?.gpuInfo ?? observedGpu;
-    if (gpu === undefined) return base;
-    return {
-      ...base,
-      gpuVendor: gpu.vendor,
-      gpuRenderer: gpu.renderer,
-      hardwareGpu: gpu.hardwareAccelerated,
-    };
+    const merged: RenderClientProfile = gpu === undefined
+      ? base
+      : {
+          ...base,
+          gpuVendor: gpu.vendor,
+          gpuRenderer: gpu.renderer,
+          hardwareGpu: gpu.hardwareAccelerated,
+        };
+    if (merged.locality !== "loopback" || merged.gpuMemoryBudgetMiB !== undefined) return merged;
+    const gpuMemoryBudgetMiB = resolveLocalGpuMemoryBudgetMiB(merged);
+    return gpuMemoryBudgetMiB === undefined ? merged : { ...merged, gpuMemoryBudgetMiB };
   };
 
   const requireBackend = (): PictureWorkerBackend => {
@@ -603,6 +615,10 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
 
     const renderers = [availability];
     const defaultRenderer = renderers.find(option => option.state === "available")?.renderer;
+    const currentClient = clientProfile();
+    if (currentClient?.locality === "loopback") {
+      await probeLocalGpuMemoryBudgets(currentClient);
+    }
     const hardware = host === undefined ? undefined : buildHardwareProfile(host, clientProfile());
     const rawRgbaBackend = resolveRawRgbaPictureBackend(backend);
     const supportsRawRgba = rawRgbaBackend === undefined

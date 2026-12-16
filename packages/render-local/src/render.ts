@@ -35,8 +35,10 @@ import {
   buildLocalVideoFormatEncoderArgs,
   parallelExportBudget,
   probeLocalFfmpegEncoderAvailable,
+  probeLocalGpuMemoryBudgets,
   probeLocalHevcEncoder,
   probeLocalVideoEncoder,
+  resolveLocalGpuMemoryBudgetMiB,
   type GpuRendererInfo,
 } from "./hardware.js";
 import { servePictureProgram } from "./server.js";
@@ -739,7 +741,19 @@ async function executeDeliveryPlan(input: {
     0,
   );
   const canvasPixels = request.program.canvas.width * request.program.canvas.height;
-  const backendClient = backend.clientProfile();
+  const initialClient = backend.clientProfile();
+  if (initialClient === undefined || initialClient.locality === "loopback") {
+    await probeLocalGpuMemoryBudgets(initialClient);
+  }
+  const rawBackendClient = backend.clientProfile();
+  const probedBudget = rawBackendClient !== undefined
+    && rawBackendClient.locality === "loopback"
+    && rawBackendClient.gpuMemoryBudgetMiB === undefined
+    ? resolveLocalGpuMemoryBudgetMiB(rawBackendClient)
+    : undefined;
+  const backendClient = rawBackendClient === undefined || probedBudget === undefined
+    ? rawBackendClient
+    : { ...rawBackendClient, gpuMemoryBudgetMiB: probedBudget };
   const requestedBudget = options.warmWorker !== undefined
     ? options.warmWorker.parallelBudget({
         ...(options.parallelExportWorkers === undefined ? {} : { requested: options.parallelExportWorkers }),

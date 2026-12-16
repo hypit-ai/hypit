@@ -1,6 +1,12 @@
 import { diffPictureProgramState, type PictureProgram, type PictureProgramState } from "@hypit/picture-program";
 import { localChromiumPictureBackend } from "./chromium/index.js";
-import { parallelExportBudget, type GpuRendererInfo, type RenderClientProfile } from "./hardware.js";
+import {
+  parallelExportBudget,
+  probeLocalGpuMemoryBudgets,
+  resolveLocalGpuMemoryBudgetMiB,
+  type GpuRendererInfo,
+  type RenderClientProfile,
+} from "./hardware.js";
 import { openLiveStage } from "./live-stage.js";
 import type { PictureFrameCaptureWorker, LocalPictureRenderOptions, PictureWorkerBackend } from "./types.js";
 
@@ -284,6 +290,8 @@ export class LocalWarmRenderWorker {
       this.#learnedParallelCeiling = undefined;
       for (const slot of this.#slots.values()) slot.releaseWhenIdle();
     });
+    // Non-blocking startup warmup: probe host DEVICE_LOCAL GPU memory budget once per process.
+    void probeLocalGpuMemoryBudgets();
   }
 
   get backend(): PictureWorkerBackend {
@@ -314,7 +322,7 @@ export class LocalWarmRenderWorker {
     const canvasPixels = typeof options === "object" ? options.canvasPixels : undefined;
     const baseClient = this.#backend.clientProfile();
     const observed = this.gpuInfo;
-    const client: RenderClientProfile | undefined = baseClient === undefined
+    const mergedClient: RenderClientProfile | undefined = baseClient === undefined
       ? undefined
       : observed === undefined
         ? baseClient
@@ -324,6 +332,14 @@ export class LocalWarmRenderWorker {
             gpuRenderer: observed.renderer,
             hardwareGpu: observed.hardwareAccelerated,
           };
+    const probedBudget = mergedClient !== undefined
+      && mergedClient.locality === "loopback"
+      && mergedClient.gpuMemoryBudgetMiB === undefined
+      ? resolveLocalGpuMemoryBudgetMiB(mergedClient)
+      : undefined;
+    const client: RenderClientProfile | undefined = mergedClient === undefined || probedBudget === undefined
+      ? mergedClient
+      : { ...mergedClient, gpuMemoryBudgetMiB: probedBudget };
     return parallelExportBudget({
       ...(requested === undefined ? {} : { requested }),
       ...(client === undefined ? {} : { client }),
@@ -358,6 +374,13 @@ export class LocalWarmRenderWorker {
         backend: this.#backend,
         onGpuObserved: (info) => {
           this.#observedGpu = info;
+          if (this.#backend.clientProfile()?.locality === "loopback") {
+            void probeLocalGpuMemoryBudgets({
+              locality: "loopback",
+              gpuVendor: info.vendor,
+              gpuRenderer: info.renderer,
+            });
+          }
           this.#onGpuObserved?.(info);
         },
         onLaunch: () => {
