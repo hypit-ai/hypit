@@ -272,7 +272,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
         const scaleY = ph / pageH;
         const effectiveDensity = Math.min(scaleX, scaleY);
         const pageCanvas = new OffscreenCanvas(pw, ph);
-        const pctx = pageCanvas.getContext("2d", { willReadFrequently: true });
+        const pctx = pageCanvas.getContext("2d", gpu.platformPolicies.useCpuCanvasUpload ? { willReadFrequently: true } : undefined);
         if (!pctx) throw new Error("Unable to acquire 2D context for OffscreenCanvas sprite atlas.");
         pctx.clearRect(0, 0, pw, ph);
         for (const entry of page.entries) {
@@ -293,7 +293,11 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
         signal?.throwIfAborted();
         gpu.assertAlive("sprite-atlas-upload");
         const created = gpu.createUploadTexture(pw, ph);
-        gpu.uploadTexture(created, pageCanvas, { opaque: false, premultiplied: false, ctx2d: pctx });
+        gpu.uploadTexture(created, pageCanvas, {
+          opaque: false,
+          premultiplied: false,
+          ctx2d: gpu.platformPolicies.useCpuCanvasUpload ? pctx : null,
+        });
         gpu.stats.leafRasterizations += 1;
         builtPages.push({ tex: created.tex, view: created.view, width: pageW, height: pageH, pixelW: pw, pixelH: ph });
       }
@@ -573,7 +577,11 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       if (entry) gpu.destroyResource(entry.tex);
       entry = gpu.createUploadTexture(pw, ph);
     }
-    gpu.uploadTexture(entry, c, { opaque: false, premultiplied: false, ctx2d: leaf.canvas2dContext ?? null });
+    gpu.uploadTexture(entry, c, {
+      opaque: false,
+      premultiplied: false,
+      ctx2d: gpu.platformPolicies.useCpuCanvasUpload ? (leaf.canvas2dContext ?? null) : null,
+    });
     gpu.stats.leafRasterizations += 1;
     entry.key = cacheKey;
     canvasTextures.set(nodeId, entry);
@@ -697,7 +705,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
         pathMaskCanvasA.width = pw;
         pathMaskCanvasA.height = ph;
       }
-      const mctx = pathMaskCanvasA.getContext("2d", { willReadFrequently: true })!;
+      const mctx = pathMaskCanvasA.getContext("2d", gpu.platformPolicies.useCpuCanvasUpload ? { willReadFrequently: true } : undefined)!;
       mctx.setTransform(1, 0, 0, 1, 0, 0);
       mctx.globalCompositeOperation = "source-over";
       mctx.globalAlpha = 1;
@@ -719,7 +727,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
           pathMaskCanvasB.width = pw;
           pathMaskCanvasB.height = ph;
         }
-        const sctx = pathMaskCanvasB.getContext("2d", { willReadFrequently: true })!;
+        const sctx = pathMaskCanvasB.getContext("2d", gpu.platformPolicies.useCpuCanvasUpload ? { willReadFrequently: true } : undefined)!;
         for (const sh of st.shapes) {
           const p2d = buildPathMaskPath2D(sh.path, node.reference, q.region, pw, ph);
           sctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -770,7 +778,11 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
         if (rawEntry) gpu.destroyResource(rawEntry.tex);
         rawEntry = gpu.createUploadTexture(pw, ph);
       }
-      gpu.uploadTexture(rawEntry, pathMaskCanvasA, { opaque: false, premultiplied: false, ctx2d: mctx });
+      gpu.uploadTexture(rawEntry, pathMaskCanvasA, {
+        opaque: false,
+        premultiplied: false,
+        ctx2d: gpu.platformPolicies.useCpuCanvasUpload ? mctx : null,
+      });
       rawEntry.key = staticKey;
       pathMaskTextures.set(nodeId, rawEntry);
     }

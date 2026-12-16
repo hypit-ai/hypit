@@ -263,6 +263,26 @@ export type RenderFrameResult = {
   readonly presented: boolean;
 };
 
+export type PlatformGpuPolicies = {
+  /** Software fallback on Linux (SwiftShader/llvmpipe) lacks a working WebGPU canvas swapchain. */
+  readonly brokenCanvasSwapchain: boolean;
+  /** Software fallback where GPU-to-GPU `copyExternalImageToTexture` is unreliable (Linux no-GPU). */
+  readonly brokenCopyExternalImage: boolean;
+  /**
+   * Route 2D `OffscreenCanvas` and `ImageBitmap` texture uploads through CPU `getImageData -> writeTexture`
+   * (with `willReadFrequently: true` on 2D canvases).
+   * Enabled on Windows (avoids Chromium D3D12 cross-API shared-image GPU memory leaks) and Linux
+   * software-fallback (`brokenCopyExternalImage`); disabled on macOS and Linux HW GPU (zero-copy).
+   */
+  readonly useCpuCanvasUpload: boolean;
+  /**
+   * Route `VideoEncoder` input through GPU-packed BT.709 limited-range NV12 staging readback -> CPU `VideoFrame`.
+   * Enabled on Windows (avoids Chromium `D3D12VideoEncodeAccelerator` GPU Shared Memory leaks) and Linux
+   * software-fallback (`brokenCanvasSwapchain`); disabled on macOS and Linux HW GPU (zero-copy `VideoFrame(canvas)`).
+   */
+  readonly useCpuStagingEncode: boolean;
+};
+
 export type GpuInfo = {
   readonly backend: "webgpu";
   readonly vendor: string;
@@ -321,9 +341,10 @@ export type CompositorHostDeps = {
 
 export type PictureCompositor = Omit<
   PictureCompositorHandle,
-  "getGpuInfo" | "renderFrame" | "readPackedSlot" | "readPackedSlotToVideoFrame" | "discardPackedSlot" | "getRenderStats" | "detachVideoFrame" | "clearSurfacePool"
+  "platformPolicies" | "getGpuInfo" | "renderFrame" | "readPackedSlot" | "readPackedSlotToVideoFrame" | "discardPackedSlot" | "getRenderStats" | "detachVideoFrame" | "clearSurfacePool"
 > & {
   readonly epoch: number;
+  readonly platformPolicies: PlatformGpuPolicies;
   getGpuInfo(): GpuInfo;
   detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null;
   clearSurfacePool(releaseCachedAssets?: boolean): void;

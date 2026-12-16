@@ -1,4 +1,4 @@
-import { createGpuContext } from "./gpu-context.js";
+import { createGpuContext, resolvePlatformGpuPolicies } from "./gpu-context.js";
 import { createLeafRenderer } from "./leaves.js";
 import { createMediaSurfaces } from "./media-surfaces.js";
 import { createShaderAndGradePasses } from "./passes.js";
@@ -10,7 +10,7 @@ import {
   type RuntimeVisualEntry,
 } from "./types.js";
 
-export { createDeviceLostError };
+export { createDeviceLostError, resolvePlatformGpuPolicies };
 export type {
   CompositorHostDeps,
   CompositorNodeOverride,
@@ -18,6 +18,7 @@ export type {
   DetachedGpuVideoFrame,
   LutTableEntry,
   PictureCompositor,
+  PlatformGpuPolicies,
   RenderFrameResult,
   RuntimeVideoEntry,
   RuntimeVisualEntry,
@@ -75,6 +76,7 @@ export async function createPictureCompositor(
 
   return {
     epoch,
+    platformPolicies: gpu.platformPolicies,
     isAlive: () => gpu.isAlive(),
     dispose,
     renderFrame: (frame, signal, outputDensity, policy, presentToScreen, overrideTargetSurf, overrideBgRgba, packOutput) =>

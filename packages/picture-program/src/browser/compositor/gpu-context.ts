@@ -60,6 +60,7 @@ import {
   type DetachedGpuVideoFrame,
   type GpuInfo,
   type OffscreenSurfaceFormat,
+  type PlatformGpuPolicies,
   type RenderTarget,
   type UploadTextureEntry,
   type VideoSourceLike,
@@ -187,11 +188,36 @@ export function surfTarget(s: CompositorSurface): RenderTarget {
   };
 }
 
+/**
+ * Single authoritative owner of host-platform GPU/CPU staging policies.
+ * - macOS and Linux with hardware GPU: full GPU zero-copy (`copyExternalImageToTexture` and `VideoFrame(canvas)`).
+ * - Linux without hardware GPU (`isFallback`, e.g. SwiftShader/llvmpipe): CPU staging for upload & encode.
+ * - Windows (any GPU): CPU staging for 2D/ImageBitmap upload and NV12 staging encode, preventing
+ *   Chromium D3D12 cross-API shared-image & `D3D12VideoEncodeAccelerator` GPU Shared Memory leaks.
+ */
+export function resolvePlatformGpuPolicies(isFallback: boolean, forceOffscreen = false): PlatformGpuPolicies {
+  const ua = typeof navigator !== "undefined" ? (navigator.userAgent || "") : "";
+  const plat = typeof navigator !== "undefined"
+    ? ((navigator as { readonly userAgentData?: { readonly platform?: string }; readonly platform?: string }).userAgentData?.platform ?? navigator.platform ?? "")
+    : "";
+  const isWindows = /windows|win32|win64/i.test(plat) || /windows/i.test(ua);
+  const isLinux = /linux/i.test(plat) || /linux/i.test(ua);
+  const brokenCanvasSwapchain = forceOffscreen || (isFallback && isLinux);
+  const brokenCopyExternalImage = brokenCanvasSwapchain;
+  return {
+    brokenCanvasSwapchain,
+    brokenCopyExternalImage,
+    useCpuCanvasUpload: brokenCopyExternalImage || isWindows,
+    useCpuStagingEncode: brokenCanvasSwapchain || isWindows,
+  };
+}
+
 export type GpuContext = {
   readonly canvas: OffscreenCanvas;
   readonly device: GpuDevice;
   readonly ctx: GpuCanvasContext | null;
   readonly presentationFormat: GpuTextureFormat;
+  readonly platformPolicies: PlatformGpuPolicies;
   readonly brokenCanvasSwapchain: boolean;
   readonly brokenCopyExternalImage: boolean;
   readonly maxTexSize: number;
@@ -423,12 +449,11 @@ export async function createGpuContext(
     device = await adapter.requestDevice();
   }
 
-  const isLinux = typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent || "");
   const forceOffscreen = Boolean(
     (globalThis as unknown as { readonly __hypitForceWebGpuOffscreenReadback?: boolean }).__hypitForceWebGpuOffscreenReadback === true,
   );
-  const brokenCanvasSwapchain = forceOffscreen || (isFallback && isLinux);
-  const brokenCopyExternalImage = brokenCanvasSwapchain;
+  const platformPolicies = resolvePlatformGpuPolicies(isFallback, forceOffscreen);
+  const { brokenCanvasSwapchain, brokenCopyExternalImage, useCpuCanvasUpload } = platformPolicies;
 
   const presentationFormat: GpuTextureFormat = typeof gpu.getPreferredCanvasFormat === "function"
     ? gpu.getPreferredCanvasFormat()
@@ -1648,7 +1673,7 @@ export async function createGpuContext(
     const opaque = opts?.opaque === true;
     const premultiplied = opts?.premultiplied === true;
     const src2d = opts?.ctx2d ?? null;
-    if (src2d && src2d.canvas.width === entry.width && src2d.canvas.height === entry.height) {
+    if (useCpuCanvasUpload && src2d && src2d.canvas.width === entry.width && src2d.canvas.height === entry.height) {
       let imgData: ImageData;
       try {
         imgData = src2d.getImageData(0, 0, entry.width, entry.height);
@@ -1667,10 +1692,10 @@ export async function createGpuContext(
     }
     const imgSource = source as CanvasImageSource;
     const isImageBitmap = typeof ImageBitmap !== "undefined" && source instanceof ImageBitmap;
-    // Upload `ImageBitmap` via a CPU-backed (`willReadFrequently: true`) 2D staging canvas +
-    // `writeTexture` instead of `copyExternalImageToTexture`: avoids cross-API shared-image
-    // allocations that Chromium's GPU process does not reclaim after `ImageBitmap.close()`.
-    if (brokenCopyExternalImage || isImageBitmap) {
+    // When `useCpuCanvasUpload` is enabled (Windows D3D12 leak mitigation or Linux software fallback),
+    // upload `ImageBitmap` via a CPU-backed (`willReadFrequently: true`) 2D staging canvas + `writeTexture`
+    // instead of `copyExternalImageToTexture`. On macOS and Linux HW GPU, stay GPU zero-copy.
+    if (brokenCopyExternalImage || (useCpuCanvasUpload && isImageBitmap)) {
       const w = entry.width;
       const h = entry.height;
       if (!uploadScratchCanvas) {
@@ -2442,6 +2467,7 @@ export async function createGpuContext(
     device,
     ctx,
     presentationFormat,
+    platformPolicies,
     brokenCanvasSwapchain,
     brokenCopyExternalImage,
     maxTexSize,

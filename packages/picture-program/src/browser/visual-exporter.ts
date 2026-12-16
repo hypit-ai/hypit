@@ -10,6 +10,7 @@ import type {
 import { writeOpfsFile } from "./opfs-cache.js";
 import {
   closeVideoEncoderSafely,
+  createVideoFrameFromCanvas,
   extractObservedColorimetry,
   muxAnnexBFramesToMp4,
   selectH264EncoderCandidates,
@@ -63,6 +64,7 @@ export type BrowserVisualExportDeps = {
     signal: AbortSignal,
   ) => Promise<VideoFrame>;
   readonly isCpuReadbackOutput?: () => boolean;
+  readonly useCpuStagingEncode?: () => boolean;
   readonly discardPackedSlot: (slot: 0 | 1) => void;
   readonly clearPrefetch?: () => void;
   readonly waitSubmittedWorkDone?: () => Promise<void>;
@@ -351,7 +353,9 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         staticCache.frame = null;
       }
     };
+    const useCpuStaging = deps.useCpuStagingEncode?.() === true;
     const convertToI420 = !selected.hardware && deps.isCpuReadbackOutput?.() === true;
+    const i420Scratch: { i420?: Uint8Array } = {};
     type PendingPackedFrame = {
       readonly slot: 0 | 1;
       readonly ordinal: number;
@@ -489,37 +493,68 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         const prefetchTarget = nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
           ? nextFrame
           : undefined;
-        const slot: 0 | 1 = nextSlot;
-        nextSlot = slot === 0 ? 1 : 0;
-        const rendered = await deps.renderFrameToPackSlot(
-          frame,
-          slot,
-          "opaque",
-          undefined,
-          pendingSlot === null,
-          signal,
-          prefetchTarget,
-          "nv12",
-        );
-        totalDecodeMs += rendered.decodeMs;
-        totalRenderMs += rendered.renderMs;
-        if (failure !== null) throw failure;
-        if (pumpError !== null) throw pumpError;
-        signal.throwIfAborted();
+        if (useCpuStaging) {
+          const slot: 0 | 1 = nextSlot;
+          nextSlot = slot === 0 ? 1 : 0;
+          const rendered = await deps.renderFrameToPackSlot(
+            frame,
+            slot,
+            "opaque",
+            undefined,
+            pendingSlot === null,
+            signal,
+            prefetchTarget,
+            "nv12",
+          );
+          totalDecodeMs += rendered.decodeMs;
+          totalRenderMs += rendered.renderMs;
+          if (failure !== null) throw failure;
+          if (pumpError !== null) throw pumpError;
+          signal.throwIfAborted();
 
-        // Previous frame's GPU staging readback ran concurrently with this frame's decode + draw.
-        if (pendingSlot !== null) {
-          await drainPendingSlot();
+          // Previous frame's GPU staging readback ran concurrently with this frame's decode + draw.
+          if (pendingSlot !== null) {
+            await drainPendingSlot();
+          }
+          pendingSlot = {
+            slot,
+            ordinal,
+            timestamp,
+            duration,
+            keyFrame: ordinal % gop === 0,
+            cacheStatic: staticKey !== null && nextStatic === staticKey,
+          };
+          lastStaticKey = staticKey;
+        } else {
+          const rendered = await deps.renderFrameToCanvas(frame, signal, prefetchTarget);
+          totalDecodeMs += rendered.decodeMs;
+          totalRenderMs += rendered.renderMs;
+          if (failure !== null) throw failure;
+          if (pumpError !== null) throw pumpError;
+          signal.throwIfAborted();
+
+          const vf = createVideoFrameFromCanvas(
+            rendered.canvas,
+            timestamp,
+            duration,
+            rendered.isReadback2d === true,
+            i420Scratch,
+          );
+          if (staticKey !== null && nextStatic === staticKey) {
+            staticCache.frame = vf;
+            try {
+              const queued = new VideoFrame(staticCache.frame, { timestamp, duration });
+              pendingEncode.push({ ordinal, frame: queued, keyFrame: ordinal % gop === 0 });
+            } catch (err) {
+              closeCachedStatic();
+              throw err;
+            }
+          } else {
+            pendingEncode.push({ ordinal, frame: vf, keyFrame: ordinal % gop === 0 });
+          }
+          lastStaticKey = staticKey;
+          notify();
         }
-        pendingSlot = {
-          slot,
-          ordinal,
-          timestamp,
-          duration,
-          keyFrame: ordinal % gop === 0,
-          cacheStatic: staticKey !== null && nextStatic === staticKey,
-        };
-        lastStaticKey = staticKey;
       }
 
       if (pendingSlot !== null) {

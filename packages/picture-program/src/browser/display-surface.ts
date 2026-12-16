@@ -1,4 +1,4 @@
-import type { DetachedGpuVideoFrame } from "./compositor/types.js";
+import type { DetachedGpuVideoFrame, PlatformGpuPolicies } from "./compositor/types.js";
 
 export type DisplaySurfaceState = "idle" | "ready" | "recovering" | "failed";
 export type DisplaySurfaceMode = "interactive" | "headless";
@@ -14,6 +14,7 @@ export type DisplaySurfaceEvent = {
 };
 
 export type PictureCompositorHandle = {
+  readonly platformPolicies?: PlatformGpuPolicies;
   isAlive(): boolean;
   dispose(): void;
   getGpuInfo(): unknown;
