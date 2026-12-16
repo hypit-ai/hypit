@@ -1,5 +1,6 @@
 import { waveformPreviewResolution } from "@hypit/media";
 import { nleLinkedItems } from "@hypit/nle";
+import { attachCanvas2dContextRecovery } from "../shared/gpu-context-recovery.js";
 import type {
   NleStudioDropDestination,
   NleStudioRenderSegmentsProjection,
@@ -193,6 +194,8 @@ export class TimelineSurfaceController {
   readonly #backing: HTMLCanvasElement;
   readonly #base: CanvasRenderingContext2D;
   readonly #front: CanvasRenderingContext2D;
+  readonly #detachFrontRecovery: () => void;
+  readonly #detachBackingRecovery: () => void;
   readonly #rowSessions = new Map<string, ReturnType<typeof createPreviewDemandSession>>();
   readonly #overlaySession: ReturnType<typeof createPreviewDemandSession>;
   readonly #prefetch = createPreviewPrefetchOwner();
@@ -274,6 +277,8 @@ export class TimelineSurfaceController {
     this.#backing = document.createElement("canvas");
     this.#base = this.#backing.getContext("2d")!;
     this.#front = canvas.getContext("2d")!;
+    this.#detachFrontRecovery = attachCanvas2dContextRecovery(canvas);
+    this.#detachBackingRecovery = attachCanvas2dContextRecovery(this.#backing);
     this.#theme = readTimelineCanvasTheme(canvas);
     this.#overlaySession = createPreviewDemandSession(() => {
       this.#overlayDirty = true;
@@ -384,6 +389,8 @@ export class TimelineSurfaceController {
     this.#unsubscribeClock();
     this.#unsubscribeCamera();
     this.#unsubscribeCameraZoom();
+    this.#detachFrontRecovery();
+    this.#detachBackingRecovery();
     this.#resizeObserver.disconnect();
     this.#host.removeEventListener("pointermove", this.#onHostPointerMove);
     this.#host.removeEventListener("pointerleave", this.#onHostPointerLeave);

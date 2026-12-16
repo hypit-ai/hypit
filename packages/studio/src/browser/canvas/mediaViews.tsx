@@ -4,6 +4,7 @@ import {
   useEffect, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from "react";
+import { attachCanvas2dContextRecovery, useGpuContextRecoveryRevision } from "../shared/gpu-context-recovery.js";
 import { createTransparencyPattern, usePreviewThemeRevision } from "../shared/preview-theme.js";
 import {
   previewImageSize, sourceBlock, useSourcePreview,
@@ -36,6 +37,7 @@ export function DerivedWaveform({ source, duration, active, placeholder }: {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ columns: 0, rows: 0 });
   const themeRev = usePreviewThemeRevision();
+  const gpuRecoveryRev = useGpuContextRecoveryRevision();
   const [painted, setPainted] = useState(false);
 
   useLayoutEffect(() => {
@@ -51,8 +53,12 @@ export function DerivedWaveform({ source, duration, active, placeholder }: {
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+    const detachRecovery = attachCanvas2dContextRecovery(element);
+    return () => {
+      detachRecovery();
+      observer.disconnect();
+    };
+  }, [gpuRecoveryRev]);
 
   const { columns, rows } = size;
   const selection = useMemo(
@@ -81,10 +87,10 @@ export function DerivedWaveform({ source, duration, active, placeholder }: {
     ctx.closePath();
     ctx.fill();
     setPainted(true);
-  }, [active, columns, rows, tier, duration, themeRev]);
+  }, [active, columns, rows, tier, duration, themeRev, gpuRecoveryRev]);
 
   return <>
-    <canvas ref={canvas} className="canvas-media-waveform" style={{ visibility: painted ? "visible" : "hidden" }} aria-hidden="true"/>
+    <canvas key={gpuRecoveryRev} ref={canvas} className="canvas-media-waveform" style={{ visibility: painted ? "visible" : "hidden" }} aria-hidden="true"/>
     {!painted && placeholder}
   </>;
 }
@@ -110,6 +116,7 @@ function DerivedFilmstrip({ source, duration, timed, fit = "cover", active, plac
   const canvas = useRef<HTMLCanvasElement>(null);
   const [measured, setMeasured] = useState({ width: 0, height: 0 });
   const themeRev = usePreviewThemeRevision();
+  const gpuRecoveryRev = useGpuContextRecoveryRevision();
   const [painted, setPainted] = useState(false);
   const tileRatio = 3 / 4;
 
@@ -123,8 +130,12 @@ function DerivedFilmstrip({ source, duration, timed, fit = "cover", active, plac
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+    const detachRecovery = attachCanvas2dContextRecovery(element);
+    return () => {
+      detachRecovery();
+      observer.disconnect();
+    };
+  }, [gpuRecoveryRev]);
 
   const { width: spanWidth, height: spanHeight } = measured;
   const tileWidth = fit === "contain" ? spanWidth : spanHeight * tileRatio;
@@ -224,10 +235,10 @@ function DerivedFilmstrip({ source, duration, timed, fit = "cover", active, plac
       didPaint = true;
     }
     if (didPaint) setPainted(true);
-  }, [active, blocks, cells, density, fit, spanWidth, spanHeight, tileWidth, themeRev]);
+  }, [active, blocks, cells, density, fit, spanWidth, spanHeight, tileWidth, themeRev, gpuRecoveryRev]);
 
   return <>
-    <canvas ref={canvas} className="canvas-media-filmstrip" aria-hidden="true"/>
+    <canvas key={gpuRecoveryRev} ref={canvas} className="canvas-media-filmstrip" aria-hidden="true"/>
     {!painted && placeholder}
   </>;
 }

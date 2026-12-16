@@ -44,6 +44,7 @@ import {
   type XYPosition,
 } from "@hypit/canvas/board";
 import { isStudioThemeSwitching } from "../shared/preview-theme.js";
+import { attachCanvas2dContextRecovery } from "../shared/gpu-context-recovery.js";
 import { createPreviewDemandSession, type PreviewDemandSpec } from "../shared/source-preview.js";
 import { fullClipWaveformSelection } from "../shared/waveform.js";
 import type { CanvasCameraStore } from "./canvas-camera.js";
@@ -174,6 +175,7 @@ export class CanvasSurfaceController {
   readonly #waveformDemand: ReturnType<typeof createPreviewDemandSession>;
   readonly #resizeObserver: ResizeObserver;
   readonly #unsubscribeCamera: () => void;
+  readonly #detachCanvasRecovery: () => void;
 
   #model: CanvasSurfaceModel;
   #liveScene: CanvasSceneSnapshot;
@@ -245,6 +247,7 @@ export class CanvasSurfaceController {
       this.#syncDomOverlayPositions();
       this.scheduleDraw();
     });
+    this.#detachCanvasRecovery = attachCanvas2dContextRecovery(canvasEl);
 
     this.#camera.setCardBoxes(toCardBoxes(this.#liveScene));
     this.#syncDomOverlayPositions();
@@ -534,6 +537,7 @@ export class CanvasSurfaceController {
     window.removeEventListener("blur", this.#onWindowBlur);
     this.#stageEl.removeEventListener("wheel", this.#onWheel);
     this.#unsubscribeCamera();
+    this.#detachCanvasRecovery();
     this.#waveformDemand.dispose();
     this.#images.dispose();
     this.#renderer.dispose();

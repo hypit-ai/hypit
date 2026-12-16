@@ -20,7 +20,7 @@ import {
   releaseStudioRenderForegroundLease,
   reportStudioRenderForegroundBusy,
 } from "../render-worker-host.js";
-import { invalidatePreviewImageBitmaps } from "../shared/source-preview.js";
+import { notifyGpuContextRestored } from "../shared/gpu-context-recovery.js";
 import { useNleClient } from "./api.js";
 import { nleT } from "./i18n.js";
 import type { PlayheadClock } from "./playhead-clock.js";
@@ -337,7 +337,7 @@ export function useProgrammePreview(
           setDeviceStatus(current => (current?.generation === data.generation ? undefined : current));
           setError(current => (current?.generation === data.generation ? undefined : current));
           if (data.recovered === true) {
-            invalidatePreviewImageBitmaps();
+            notifyGpuContextRestored();
             // After a Chromium GPU process restart, an already-transferred OffscreenCanvas can
             // stay black even after the worker creates a new GPUDevice. Remount a fresh <canvas>
             // (the same path as manual reload) so the display swapchain rebinds cleanly.
@@ -520,9 +520,14 @@ export function useProgrammePreview(
   // Foreground Busy Lease via single-owner `/api/render-worker` WS channel (auto-released on disconnect);
   // playhead prioritization reports separately via `POST /api/preview/playhead`.
   // Interactive pointer/keyboard gestures are owned globally by `useForegroundActivityLease`; this
-  // hook only holds a sustained lease for continuous playback and GPU device recovery.
+  // hook holds a sustained lease for initial programme mount/first-frame render, continuous playback,
+  // and GPU device recovery so 4-worker background prerendering never collides with initial page load.
   const previewLeaseId = `nle-preview:${getTabSurfaceId()}`;
-  const holdForegroundLease = isPlaying || deviceUnavailable;
+  const initializingProgramme = seeking
+    && generation !== undefined
+    && presented?.generation !== generation
+    && error?.generation !== generation;
+  const holdForegroundLease = isPlaying || deviceUnavailable || initializingProgramme;
   useEffect(() => {
     if (programme === undefined) return;
     if (playheadLeaseTimer.current !== undefined) {
