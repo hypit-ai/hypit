@@ -20,6 +20,7 @@ import type {
 import { nleStudioPreviewTierScale } from "@hypit/nle/session/shared";
 import {
   getActiveStudioRenderClientId,
+  registerPictureWorkerDecoderConsumer,
   reportStudioSegmentCaptureDone,
   terminatePictureWorkerGracefully,
 } from "../render-worker-host.js";
@@ -65,6 +66,12 @@ export function createProgrammeWorkerHost(input: {
 
   let disposed = false;
   let initialized = false;
+  const decoderBudget = registerPictureWorkerDecoderConsumer("foreground", (maxActiveDecoders) => {
+    if (disposed) return;
+    try {
+      worker.postMessage({ id: nextRpcId++, kind: "setMaxActiveDecoders", maxActiveDecoders });
+    } catch { /* ignore */ }
+  });
   let initFailure: string | undefined;
   let nextRpcId = 1;
   const pendingRpc = new Map<number, PendingRpc>();
@@ -822,6 +829,7 @@ export function createProgrammeWorkerHost(input: {
       const abortErr = new DOMException("Programme Worker disposed.", "AbortError");
       for (const entry of pendingRpc.values()) entry.reject(abortErr);
       pendingRpc.clear();
+      decoderBudget.dispose();
       terminatePictureWorkerGracefully(worker, nextRpcId++);
       canvas.remove();
     },
@@ -841,13 +849,20 @@ export function createProgrammeWorkerHost(input: {
       if (disposed) return;
       generation = payload.generation;
       applyPresentation(payload.presentation, true);
+      const initBudget = decoderBudget.currentBudget();
       const initResult = await callWorker<{
         readonly frameCount: number;
         readonly revision: number;
         readonly supportsSegmentDecode: boolean;
       }>(
         "init",
-        { state: payload.state, baseUrl: base, mode: "interactive", canvas: offscreen },
+        {
+          state: payload.state,
+          baseUrl: base,
+          mode: "interactive",
+          canvas: offscreen,
+          maxActiveDecoders: initBudget,
+        },
         initController.signal,
         [offscreen],
       );
@@ -856,6 +871,7 @@ export function createProgrammeWorkerHost(input: {
       workerRevision = initResult.revision;
       supportsSegmentDecode = Boolean(initResult.supportsSegmentDecode);
       initialized = true;
+      decoderBudget.markInitialized(initBudget);
       input.onReady(host);
     } catch (error) {
       if (disposed) return;
