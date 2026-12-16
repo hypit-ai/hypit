@@ -815,6 +815,28 @@ export function resolveLocalGpuMemoryBudgetMiB(
   return defaultLocalGpuMemoryBudgetProber.resolve(client);
 }
 
+/**
+ * Single owner for merging observed worker GPU identity and loopback Host GPU memory budget
+ * onto a `RenderClientProfile` while strictly preserving `locality === "remote"` isolation.
+ */
+export function enrichRenderClientProfile(
+  client: RenderClientProfile | undefined,
+  observedGpu?: GpuRendererInfo,
+): RenderClientProfile | undefined {
+  if (client === undefined) return undefined;
+  const merged: RenderClientProfile = observedGpu === undefined
+    ? client
+    : {
+        ...client,
+        gpuVendor: observedGpu.vendor,
+        gpuRenderer: observedGpu.renderer,
+        hardwareGpu: observedGpu.hardwareAccelerated,
+      };
+  if (merged.locality !== "loopback" || merged.gpuMemoryBudgetMiB !== undefined) return merged;
+  const gpuMemoryBudgetMiB = resolveLocalGpuMemoryBudgetMiB(merged);
+  return gpuMemoryBudgetMiB === undefined ? merged : { ...merged, gpuMemoryBudgetMiB };
+}
+
 /** Build a RenderClientProfile for a co-located loopback Chromium render client on this machine. */
 export function localRenderClientProfile(gpuInfo?: GpuRendererInfo, clientId = "local"): RenderClientProfile {
   const gpuMemoryBudgetMiB = resolveLocalGpuMemoryBudgetMiB({

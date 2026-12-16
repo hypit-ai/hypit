@@ -1,11 +1,10 @@
 import { diffPictureProgramState, type PictureProgram, type PictureProgramState } from "@hypit/picture-program";
 import { localChromiumPictureBackend } from "./chromium/index.js";
 import {
+  enrichRenderClientProfile,
   parallelExportBudget,
   probeLocalGpuMemoryBudgets,
-  resolveLocalGpuMemoryBudgetMiB,
   type GpuRendererInfo,
-  type RenderClientProfile,
 } from "./hardware.js";
 import { openLiveStage } from "./live-stage.js";
 import type { PictureFrameCaptureWorker, LocalPictureRenderOptions, PictureWorkerBackend } from "./types.js";
@@ -320,26 +319,7 @@ export class LocalWarmRenderWorker {
   }): number {
     const requested = typeof options === "object" ? options.requested : options;
     const canvasPixels = typeof options === "object" ? options.canvasPixels : undefined;
-    const baseClient = this.#backend.clientProfile();
-    const observed = this.gpuInfo;
-    const mergedClient: RenderClientProfile | undefined = baseClient === undefined
-      ? undefined
-      : observed === undefined
-        ? baseClient
-        : {
-            ...baseClient,
-            gpuVendor: observed.vendor,
-            gpuRenderer: observed.renderer,
-            hardwareGpu: observed.hardwareAccelerated,
-          };
-    const probedBudget = mergedClient !== undefined
-      && mergedClient.locality === "loopback"
-      && mergedClient.gpuMemoryBudgetMiB === undefined
-      ? resolveLocalGpuMemoryBudgetMiB(mergedClient)
-      : undefined;
-    const client: RenderClientProfile | undefined = mergedClient === undefined || probedBudget === undefined
-      ? mergedClient
-      : { ...mergedClient, gpuMemoryBudgetMiB: probedBudget };
+    const client = enrichRenderClientProfile(this.#backend.clientProfile(), this.gpuInfo);
     return parallelExportBudget({
       ...(requested === undefined ? {} : { requested }),
       ...(client === undefined ? {} : { client }),

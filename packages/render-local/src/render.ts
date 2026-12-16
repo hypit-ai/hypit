@@ -33,12 +33,12 @@ import {
 import {
   buildLocalH264EncoderArgs,
   buildLocalVideoFormatEncoderArgs,
+  enrichRenderClientProfile,
   parallelExportBudget,
   probeLocalFfmpegEncoderAvailable,
   probeLocalGpuMemoryBudgets,
   probeLocalHevcEncoder,
   probeLocalVideoEncoder,
-  resolveLocalGpuMemoryBudgetMiB,
   type GpuRendererInfo,
 } from "./hardware.js";
 import { servePictureProgram } from "./server.js";
@@ -745,15 +745,7 @@ async function executeDeliveryPlan(input: {
   if (initialClient === undefined || initialClient.locality === "loopback") {
     await probeLocalGpuMemoryBudgets(initialClient);
   }
-  const rawBackendClient = backend.clientProfile();
-  const probedBudget = rawBackendClient !== undefined
-    && rawBackendClient.locality === "loopback"
-    && rawBackendClient.gpuMemoryBudgetMiB === undefined
-    ? resolveLocalGpuMemoryBudgetMiB(rawBackendClient)
-    : undefined;
-  const backendClient = rawBackendClient === undefined || probedBudget === undefined
-    ? rawBackendClient
-    : { ...rawBackendClient, gpuMemoryBudgetMiB: probedBudget };
+  const backendClient = enrichRenderClientProfile(backend.clientProfile());
   const requestedBudget = options.warmWorker !== undefined
     ? options.warmWorker.parallelBudget({
         ...(options.parallelExportWorkers === undefined ? {} : { requested: options.parallelExportWorkers }),
@@ -1027,21 +1019,7 @@ async function executeDeliveryPlan(input: {
         const observedBudget = options.warmWorker !== undefined
           ? options.warmWorker.parallelBudget({ canvasPixels })
           : (() => {
-              const latest = backend.clientProfile();
-              const merged = latest === undefined
-                ? undefined
-                : {
-                    ...latest,
-                    gpuVendor: primaryWorker.gpuInfo!.vendor,
-                    gpuRenderer: primaryWorker.gpuInfo!.renderer,
-                    hardwareGpu: primaryWorker.gpuInfo!.hardwareAccelerated,
-                  };
-              const vram = merged !== undefined && merged.locality === "loopback" && merged.gpuMemoryBudgetMiB === undefined
-                ? resolveLocalGpuMemoryBudgetMiB(merged)
-                : undefined;
-              const resolvedClient = merged === undefined || vram === undefined
-                ? merged
-                : { ...merged, gpuMemoryBudgetMiB: vram };
+              const resolvedClient = enrichRenderClientProfile(backend.clientProfile(), primaryWorker.gpuInfo);
               return parallelExportBudget({
                 ...(resolvedClient === undefined ? {} : { client: resolvedClient }),
                 canvasPixels,
