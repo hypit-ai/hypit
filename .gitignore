@@ -108,7 +108,13 @@ Desktop.ini
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
-.claude/
-.codex/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/hypit
+.codex/*
+!.codex/skills/
+.codex/skills/*
+!.codex/skills/hypit
 .cursor/
 .antigravity/
