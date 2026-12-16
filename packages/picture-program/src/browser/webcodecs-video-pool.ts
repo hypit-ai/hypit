@@ -1346,10 +1346,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
   }
 
-  function evictIdleDecoders(keep?: SourceHandle): void {
-    if (activeDecoders.size <= maxActiveDecoders) return;
+  function evictIdleDecoders(keep?: SourceHandle, targetLimit = maxActiveDecoders): void {
+    const limit = Math.max(0, targetLimit);
+    if (activeDecoders.size <= limit) return;
     for (const handle of activeDecoders) {
-      if (activeDecoders.size <= maxActiveDecoders) break;
+      if (activeDecoders.size <= limit) break;
       if (handle === keep || handle.waiters.size > 0 || handle.inFlightOps > 0) continue;
       closeDecoderOnly(handle, false, true);
     }
@@ -1372,6 +1373,10 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       return handle.decoder;
     }
     closeDecoderOnly(handle);
+    // Evict idle decoders BEFORE creating/configuring the new hardware VideoDecoder so the
+    // worker never transiently exceeds `maxActiveDecoders` (prevents Windows D3D11 DXVA
+    // session exhaustion / `DecoderStatus::202` during clip switches).
+    evictIdleDecoders(handle, Math.max(0, maxActiveDecoders - 1));
     const ringHardCap = Math.max(maxWindowFor(track) + 8, 24);
     const dec = new VideoDecoder({
       output(frame) {

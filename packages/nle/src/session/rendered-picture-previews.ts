@@ -53,8 +53,11 @@ export type RenderedPictureReadRequest = {
 const cacheBudget = 128 * 1024 * 1024;
 const pageSamples = 120;
 const pageLimit = 16;
-const openPageLimit = 3;
-const idleMs = 90_000;
+// `#captureQueue` strictly serializes cold captures one page at a time, so keep at most one live
+// WebGPU/VideoDecoder capture worker and close it promptly when idle so it never stacks extra
+// GPU contexts or hardware decoder sessions on top of background prerendering.
+const openPageLimit = 1;
+const idleMs = 15_000;
 
 function sampleGrid(range: TemporalRange, rate: NleProject["editRate"], samplesPerSecond: bigint): SampleGrid {
   const frame = (time: ExactTemporalValue, ceil: boolean) => {
