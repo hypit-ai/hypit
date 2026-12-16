@@ -112,33 +112,13 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   let mode: DisplaySurfaceMode = deps.initialMode ?? (isExternalCanvas ? "interactive" : "headless");
   let deviceState: DisplaySurfaceState = "idle";
   let lastError: string | null = null;
-  let recoveryTimer: ReturnType<typeof setTimeout> | null = null;
-  let noticeTimer: ReturnType<typeof setTimeout> | null = null;
-  let recoveryTimestamps: number[] = [];
   let hasBeenReady = false;
   let disposed = false;
   const listeners = new Set<(event: DisplaySurfaceEvent) => void>();
 
-  const maxAutoRecoveries = 2;
-  const recoveryWindowMs = 30_000;
-  const initialRecoveryDelayMs = 600;
-  const recoveryRetryDelaysMs = [1_000, 1_500, 2_000, 2_500] as const;
-  const silentNoticeDelayMs = 1_200;
-
   function notify(detail: DisplaySurfaceEvent): void {
     for (const fn of [...listeners]) {
       try { fn(detail); } catch { /* ignore listener failure */ }
-    }
-  }
-
-  function clearTimers(): void {
-    if (recoveryTimer !== null) {
-      clearTimeout(recoveryTimer);
-      recoveryTimer = null;
-    }
-    if (noticeTimer !== null) {
-      clearTimeout(noticeTimer);
-      noticeTimer = null;
     }
   }
 
@@ -158,11 +138,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     deps.onInvalidate();
   }
 
-  function isNonRecoverableWebGpuError(error: unknown): boolean {
-    const text = error instanceof Error ? error.message : String(error ?? "");
-    return /secure context|navigator\.gpu/i.test(text);
-  }
-
   function formatUnavailableMessage(error: unknown, recovered: boolean): string {
     const text = error instanceof Error ? error.message : String(error ?? "");
     if (/secure context|navigator\.gpu/i.test(text)) {
@@ -179,70 +154,40 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   function tryRebuild(
     replaceCanvas: boolean,
     recovered: boolean,
-    recoveryAttempt = 0,
   ): Promise<PictureCompositorHandle | null> {
     if (disposed) return Promise.resolve(null);
     if (pendingBuild !== null) return pendingBuild;
     const run = (async (): Promise<PictureCompositorHandle | null> => {
-      clearTimers();
-      let shouldReplace = replaceCanvas;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (disposed) return null;
-        if (shouldReplace) replacePresentationCanvas();
-        const targetEpoch = epoch;
-        try {
-          const nextComp = await deps.createCompositor(presentation, targetEpoch, (reason) => {
-            if (targetEpoch === epoch) markLost(reason);
-          });
-          if (disposed || targetEpoch !== epoch || !nextComp.isAlive()) {
-            try { nextComp.dispose(); } catch { /* ignore */ }
-            throw deps.createDeviceLostError("rebuild-raced");
-          }
-          compositor = nextComp;
-          deviceState = "ready";
-          lastError = null;
-          const wasRecovered = Boolean(recovered && hasBeenReady);
-          hasBeenReady = true;
-          notify({ state: "ready", recovered: wasRecovered, gpuBusy: false, epoch });
-          return compositor;
-        } catch (error) {
-          if (disposed || targetEpoch !== epoch) return null;
-          if (!shouldReplace) {
-            shouldReplace = true;
-            continue;
-          }
-          if (mode === "headless") {
-            deviceState = "recovering";
-            lastError = error instanceof Error ? error.message : String(error ?? "");
-            return null;
-          }
-          // During GPU process respawn, requestAdapter() transiently returns null until the new GPU
-          // process finishes initializing (~1.5–3s). Keep recovering with bounded backoff before failing.
-          if (
-            recovered
-            && !isNonRecoverableWebGpuError(error)
-            && recoveryAttempt < recoveryRetryDelaysMs.length
-          ) {
-            const delayMs = recoveryRetryDelaysMs[recoveryAttempt]!;
-            deviceState = "recovering";
-            lastError = null;
-            notify({ state: "recovering", silent: false, gpuBusy: true, epoch, message: "正在恢复预览画面…" });
-            recoveryTimer = setTimeout(() => {
-              recoveryTimer = null;
-              if (!disposed && deviceState === "recovering" && epoch === targetEpoch) {
-                void tryRebuild(true, true, recoveryAttempt + 1);
-              }
-            }, delayMs);
-            return null;
-          }
-          const message = formatUnavailableMessage(error, recovered);
-          deviceState = "failed";
-          lastError = message;
-          notify({ state: "failed", silent: false, gpuBusy: true, epoch, message });
+      if (replaceCanvas) replacePresentationCanvas();
+      const targetEpoch = epoch;
+      try {
+        const nextComp = await deps.createCompositor(presentation, targetEpoch, (reason) => {
+          if (targetEpoch === epoch) markLost(reason);
+        });
+        if (disposed || targetEpoch !== epoch || !nextComp.isAlive()) {
+          try { nextComp.dispose(); } catch { /* ignore */ }
+          throw deps.createDeviceLostError("rebuild-raced");
+        }
+        compositor = nextComp;
+        deviceState = "ready";
+        lastError = null;
+        const wasRecovered = Boolean(recovered && hasBeenReady);
+        hasBeenReady = true;
+        notify({ state: "ready", recovered: wasRecovered, gpuBusy: false, epoch });
+        return compositor;
+      } catch (error) {
+        if (disposed || targetEpoch !== epoch) return null;
+        if (mode === "headless") {
+          deviceState = "recovering";
+          lastError = error instanceof Error ? error.message : String(error ?? "");
           return null;
         }
+        const message = formatUnavailableMessage(error, recovered);
+        deviceState = "failed";
+        lastError = message;
+        notify({ state: "failed", silent: false, gpuBusy: true, epoch, message });
+        return null;
       }
-      return null;
     })();
     const tracked: Promise<PictureCompositorHandle | null> = run.finally(() => {
       if (pendingBuild === tracked) pendingBuild = null;
@@ -257,38 +202,12 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     if (mode === "headless") {
       deviceState = "recovering";
       lastError = null;
-      clearTimers();
       notify({ state: "recovering", silent: true, gpuBusy: true, epoch, reason });
       return;
     }
-    const now = Date.now();
-    recoveryTimestamps = recoveryTimestamps.filter(ts => now - ts < recoveryWindowMs);
-    if (recoveryTimestamps.length >= maxAutoRecoveries) {
-      deviceState = "failed";
-      lastError = "预览画面暂时中断，请点击重新加载预览。";
-      notify({ state: "failed", silent: false, gpuBusy: true, epoch, message: lastError });
-      return;
-    }
-    recoveryTimestamps.push(now);
-
-    deviceState = "recovering";
-    lastError = null;
-    notify({ state: "recovering", silent: true, gpuBusy: true, epoch, reason });
-
-    const targetEpoch = epoch;
-    clearTimers();
-    noticeTimer = setTimeout(() => {
-      noticeTimer = null;
-      if (!disposed && deviceState === "recovering" && epoch === targetEpoch) {
-        notify({ state: "recovering", silent: false, gpuBusy: true, epoch, reason, message: "正在恢复预览画面…" });
-      }
-    }, silentNoticeDelayMs);
-    recoveryTimer = setTimeout(() => {
-      recoveryTimer = null;
-      if (!disposed && deviceState === "recovering" && epoch === targetEpoch) {
-        void tryRebuild(true, true, 0);
-      }
-    }, initialRecoveryDelayMs);
+    deviceState = "failed";
+    lastError = "预览画面暂时中断，请点击重新加载预览。";
+    notify({ state: "failed", silent: false, gpuBusy: true, epoch, reason, message: lastError });
   }
 
   function ensureCompositor(): PictureCompositorHandle {
@@ -306,12 +225,9 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
 
   function setMode(nextMode: DisplaySurfaceMode): void {
     mode = nextMode;
-    if (nextMode === "headless") {
-      clearTimers();
-      if (deviceState === "failed") {
-        deviceState = "recovering";
-        lastError = null;
-      }
+    if (nextMode === "headless" && deviceState === "failed") {
+      deviceState = "recovering";
+      lastError = null;
     }
   }
 
@@ -379,7 +295,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   }
 
   async function recover(): Promise<boolean> {
-    recoveryTimestamps = [];
     invalidateEpoch();
     deviceState = "recovering";
     lastError = null;
@@ -406,7 +321,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     },
     dispose(): void {
       disposed = true;
-      clearTimers();
       invalidateEpoch();
       listeners.clear();
     },
