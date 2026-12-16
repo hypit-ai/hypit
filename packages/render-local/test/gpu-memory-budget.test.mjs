@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { totalmem } from "node:os";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir, totalmem } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   buildHardwareProfile,
   createLocalGpuMemoryBudgetProber,
+  LocalRenderSegmentStore,
   LocalWarmRenderWorker,
   matchLocalGpuAdapterBudget,
   parallelExportBudget,
@@ -11,6 +14,8 @@ import {
   parseNvidiaSmiCsv,
   parseWindowsDxgiAdaptersJson,
   probeLocalGpuMemoryBudgets,
+  RenderClientGpuGate,
+  renderPictureVisualLocally,
   resolveLocalGpuMemoryBudgetMiB,
 } from "../dist/index.js";
 
@@ -22,6 +27,36 @@ const HOST_PROFILE_STUB = {
   videoEncoder: "libx264",
   hardwareEncoder: false,
 };
+
+function makeSyntheticProgram(width, height, frameCount = 240) {
+  return {
+    frameRate: { numerator: 30, denominator: 1 },
+    frameCount,
+    canvas: { width, height, background: "#112233", alpha: "opaque" },
+    artifacts: [],
+    videoSources: [],
+    document: {
+      outputFrameCount: frameCount,
+      outputFrames: null,
+      spans: {},
+      fonts: [],
+      compositor: {
+        root: "root",
+        nodes: {
+          root: { kind: "empty" },
+        },
+        workingSpace: null,
+      },
+      workingSpace: null,
+      entries: [],
+      transfers: [],
+    },
+  };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 describe("parallelExportBudget GPU memory budget tiers", () => {
   const FHD = 1920 * 1080;
@@ -278,15 +313,12 @@ describe("prober caching, timeout/error handling, and platform dispatch", () => 
       },
     });
 
-    // Startup without client hint: only attempts python3/Vulkan
     assert.deepEqual(await prober.probe(), []);
     assert.deepEqual(invoked, ["python3"]);
 
-    // Non-NVIDIA client: does not run nvidia-smi
     assert.deepEqual(await prober.probe({ locality: "loopback", gpuVendor: "intel", gpuRenderer: "Mesa Intel" }), []);
     assert.deepEqual(invoked, ["python3"]);
 
-    // NVIDIA client: invokes nvidia-smi exactly once and caches
     const nv = await prober.probe({ locality: "loopback", gpuVendor: "nvidia", gpuRenderer: "NVIDIA GeForce RTX 3050" });
     assert.equal(nv.length, 1);
     assert.equal(prober.resolve({ locality: "loopback", gpuVendor: "nvidia", gpuRenderer: "NVIDIA GeForce RTX 3050" }), Math.floor(4096 * 0.85));
@@ -314,6 +346,190 @@ describe("prober caching, timeout/error handling, and platform dispatch", () => 
     if (process.platform === "darwin") {
       const expected = Math.floor((totalmem() / (1024 * 1024)) * 0.7);
       assert.equal(resolveLocalGpuMemoryBudgetMiB({ locality: "loopback" }), expected);
+    }
+  });
+});
+
+describe("runtime worker concurrency enforcement", () => {
+  async function measurePrerenderConcurrency({ width, height, gpuMemoryBudgetMiB, deviceMemoryGiB = 16, segmentCount = 8 }) {
+    const dir = await mkdtemp(join(tmpdir(), "hypit-vram-prerender-"));
+    let activeExports = 0;
+    let peakActiveExports = 0;
+    let totalWorkersCreated = 0;
+    const gpuInfo = { vendor: "nvidia", renderer: "Mock Hardware GPU", hardwareAccelerated: true };
+    const client = {
+      clientId: `prerender-${gpuMemoryBudgetMiB}-${width}x${height}`,
+      locality: "remote",
+      platform: "win32",
+      arch: "x64",
+      gpuVendor: gpuInfo.vendor,
+      gpuRenderer: gpuInfo.renderer,
+      hardwareGpu: true,
+      hardwareConcurrency: 16,
+      deviceMemoryGiB,
+      gpuMemoryBudgetMiB,
+      opfsAvailable: true,
+    };
+    const backend = {
+      id: `mock-prerender-${gpuMemoryBudgetMiB}`,
+      locality: "remote",
+      observeAvailability: async () => ({ available: true }),
+      clientProfile: () => client,
+      createWorker: async () => {
+        totalWorkersCreated += 1;
+        return {
+          gpuInfo,
+          update: async () => {},
+          captureFrame: async () => new Uint8Array(4),
+          exportVisualRange: async (req) => {
+            activeExports += 1;
+            if (activeExports > peakActiveExports) peakActiveExports = activeExports;
+            try {
+              await sleep(45);
+              return {
+                totalFrames: req.endFrameExclusive - req.startFrame,
+                bytesWritten: 1024,
+                hardwareEncoder: true,
+                codec: "avc1.4d4028",
+              };
+            } finally {
+              activeExports -= 1;
+            }
+          },
+          close: async () => {},
+        };
+      },
+    };
+    const gpuGate = new RenderClientGpuGate({ cooldownMs: 0 });
+    const store = new LocalRenderSegmentStore({
+      directory: dir,
+      backend,
+      gpuGate,
+      parallelExpandDelayMs: 0,
+    });
+    try {
+      const promises = [];
+      for (let i = 0; i < segmentCount; i += 1) {
+        promises.push(store.enqueue({
+          scope: "budget-enforce",
+          signature: `seg-${width}x${height}-${i}`,
+          kind: "video",
+          priority: "forward",
+          order: i,
+          width,
+          height,
+          frameCount: 30,
+          frameRate: { numerator: 30, denominator: 1 },
+          quality: "standard",
+          compileProgram: async () => makeSyntheticProgram(width, height, 30),
+        }));
+      }
+      await Promise.all(promises);
+      return { peakActiveExports, totalWorkersCreated };
+    } finally {
+      await store.close();
+      gpuGate.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("enforces exact background prerender concurrency caps for 4GB (1080p=1), 6GB (4K=2), 8GB (4K=3), and 32GB (1080p=4)", async () => {
+    const r4 = await measurePrerenderConcurrency({ width: 1920, height: 1080, gpuMemoryBudgetMiB: 3300, deviceMemoryGiB: 16 });
+    assert.equal(r4.peakActiveExports, 1);
+    assert.equal(r4.totalWorkersCreated, 1);
+
+    const r6_4k = await measurePrerenderConcurrency({ width: 3840, height: 2160, gpuMemoryBudgetMiB: 5200, deviceMemoryGiB: 16 });
+    assert.equal(r6_4k.peakActiveExports, 2);
+    assert.equal(r6_4k.totalWorkersCreated, 2);
+
+    const r8_4k = await measurePrerenderConcurrency({ width: 3840, height: 2160, gpuMemoryBudgetMiB: 7200, deviceMemoryGiB: 32 });
+    assert.equal(r8_4k.peakActiveExports, 3);
+    assert.equal(r8_4k.totalWorkersCreated, 3);
+
+    const r32 = await measurePrerenderConcurrency({ width: 1920, height: 1080, gpuMemoryBudgetMiB: 17579, deviceMemoryGiB: 32 });
+    assert.equal(r32.peakActiveExports, 4);
+    assert.equal(r32.totalWorkersCreated, 4);
+  });
+
+  it("clamps cold-start dual-GPU parallel export down to 1 worker once primaryWorker reveals 4GB dGPU", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "hypit-vram-export-clamp-"));
+    let gpuObserved = false;
+    let activeExports = 0;
+    let peakActiveExports = 0;
+    let totalWorkersCreated = 0;
+    let siblingOpens = 0;
+    const gpuInfo = { vendor: "nvidia", renderer: "NVIDIA GeForce RTX 3050 Laptop GPU", hardwareAccelerated: true };
+    const backend = {
+      id: "mock-dual-gpu-export",
+      locality: "remote",
+      observeAvailability: async () => ({ available: true }),
+      clientProfile: () => ({
+        clientId: "dual-gpu-cold-start",
+        locality: "remote",
+        platform: "win32",
+        arch: "x64",
+        hardwareGpu: true,
+        hardwareConcurrency: 16,
+        deviceMemoryGiB: 16,
+        // Before primaryWorker launches, dual-GPU adapter is ambiguous (undefined budget -> pre-launch estimate 4).
+        // Once primaryWorker observes RTX 3050, client resolves to 3300 MiB (budget 1).
+        ...(gpuObserved ? {
+          gpuVendor: gpuInfo.vendor,
+          gpuRenderer: gpuInfo.renderer,
+          gpuMemoryBudgetMiB: 3300,
+        } : {}),
+      }),
+      createWorker: async () => {
+        totalWorkersCreated += 1;
+        gpuObserved = true;
+        return {
+          gpuInfo,
+          update: async () => {},
+          captureFrame: async () => new Uint8Array(4),
+          openSibling: async () => {
+            siblingOpens += 1;
+            throw new Error("Auxiliary sibling worker must NOT be opened on 4GB dGPU");
+          },
+          exportVisualRange: async (req) => {
+            activeExports += 1;
+            if (activeExports > peakActiveExports) peakActiveExports = activeExports;
+            try {
+              await sleep(25);
+              await fetch(req.uploadChunkUrl, { method: "POST", body: new Uint8Array([0, 0, 0, 1, 0x67]) });
+              return {
+                totalFrames: req.endFrameExclusive - req.startFrame,
+                bytesWritten: 5,
+                hardwareEncoder: true,
+                codec: "avc1.4d4028",
+              };
+            } finally {
+              activeExports -= 1;
+            }
+          },
+          close: async () => {},
+        };
+      },
+    };
+    const warmWorker = new LocalWarmRenderWorker({ backend });
+    try {
+      // Export will run lane 0 cleanly and stop before final FFmpeg remux (mock H.264 bytes),
+      // so verify concurrency counters regardless of remux outcome.
+      await renderPictureVisualLocally({
+        backend,
+        request: {
+          program: makeSyntheticProgram(1920, 1080, 240),
+          picture: { alpha: "opaque", matte: "#000000" },
+          quality: "standard",
+        },
+        destination: join(dir, "out.mp4"),
+        options: { warmWorker },
+      }).catch(() => undefined);
+      assert.equal(totalWorkersCreated, 1, "Cold-start 4GB dGPU must create strictly 1 worker");
+      assert.equal(siblingOpens, 0, "Cold-start 4GB dGPU must open 0 sibling workers");
+      assert.equal(peakActiveExports, 1, "Cold-start 4GB dGPU peak concurrent exports must stay 1");
+    } finally {
+      await warmWorker.close();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

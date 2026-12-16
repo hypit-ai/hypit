@@ -1011,12 +1011,65 @@ async function executeDeliveryPlan(input: {
       useWarmPool: boolean,
     ): Promise<void> => {
       if (primaryWorker.gpuInfo !== undefined) options.onGpuObserved?.(primaryWorker.gpuInfo);
+      let effectiveWorkerCount = activeWorkerCount;
       const softwareGpuDowngrade = activeWorkerCount > 1
         && primaryWorker.gpuInfo?.hardwareAccelerated === false
         && typeof options.parallelExportWorkers !== "number";
-      if (activeWorkerCount === 1 || softwareGpuDowngrade) {
+      if (!softwareGpuDowngrade && activeWorkerCount > 1 && primaryWorker.gpuInfo !== undefined && typeof options.parallelExportWorkers !== "number") {
+        const currentClient = backend.clientProfile();
+        if (currentClient === undefined || currentClient.locality === "loopback") {
+          await probeLocalGpuMemoryBudgets({
+            locality: "loopback",
+            gpuVendor: primaryWorker.gpuInfo.vendor,
+            gpuRenderer: primaryWorker.gpuInfo.renderer,
+          });
+        }
+        const observedBudget = options.warmWorker !== undefined
+          ? options.warmWorker.parallelBudget({ canvasPixels })
+          : (() => {
+              const latest = backend.clientProfile();
+              const merged = latest === undefined
+                ? undefined
+                : {
+                    ...latest,
+                    gpuVendor: primaryWorker.gpuInfo!.vendor,
+                    gpuRenderer: primaryWorker.gpuInfo!.renderer,
+                    hardwareGpu: primaryWorker.gpuInfo!.hardwareAccelerated,
+                  };
+              const vram = merged !== undefined && merged.locality === "loopback" && merged.gpuMemoryBudgetMiB === undefined
+                ? resolveLocalGpuMemoryBudgetMiB(merged)
+                : undefined;
+              const resolvedClient = merged === undefined || vram === undefined
+                ? merged
+                : { ...merged, gpuMemoryBudgetMiB: vram };
+              return parallelExportBudget({
+                ...(resolvedClient === undefined ? {} : { client: resolvedClient }),
+                canvasPixels,
+              });
+            })();
+        if (observedBudget < effectiveWorkerCount) {
+          effectiveWorkerCount = Math.max(1, observedBudget);
+          survivingLanes = Math.min(survivingLanes, effectiveWorkerCount);
+          for (let w = 0; w < activeWorkerCount; w += 1) {
+            laneHead[w] = 0;
+            laneTail[w] = 0;
+          }
+          if (parallelTasks.length > 0 && effectiveWorkerCount > 1) {
+            const firstParallelLane = sequentialTasks.length > 0 ? 1 : 0;
+            const parallelLaneCount = effectiveWorkerCount - firstParallelLane;
+            for (let idx = 0; idx < parallelLaneCount; idx += 1) {
+              const lane = firstParallelLane + idx;
+              laneHead[lane] = Math.floor((idx * parallelTasks.length) / parallelLaneCount);
+              laneTail[lane] = Math.floor(((idx + 1) * parallelTasks.length) / parallelLaneCount);
+            }
+          }
+        }
+      }
+      if (effectiveWorkerCount === 1 || softwareGpuDowngrade) {
         if (softwareGpuDowngrade) {
           options.warmWorker?.recordParallelCeiling(1);
+        }
+        if (activeWorkerCount > 1) {
           for (const seqTask of sequentialTasks) {
             await executeGpuTask(seqTask, primaryWorker, primaryStage);
           }
@@ -1030,7 +1083,7 @@ async function executeDeliveryPlan(input: {
       }
       // Wait for every lane (including lane 0 primaryWorker unwind and auxiliary pool slots / sibling tabs)
       // to settle before propagating cancellation or failure so warm workers are never left mid-frame or leaking tabs.
-      const settled = await Promise.allSettled(Array.from({ length: activeWorkerCount }, async (_, lane) => {
+      const settled = await Promise.allSettled(Array.from({ length: effectiveWorkerCount }, async (_, lane) => {
         if (lane === 0) {
           await runLane(0, primaryWorker, primaryStage);
           return;

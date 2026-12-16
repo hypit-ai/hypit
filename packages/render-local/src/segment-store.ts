@@ -18,7 +18,12 @@ import type {
 } from "@hypit/picture-program/video";
 import { DEFAULT_RENDER_SEGMENTS_MAX_BYTES, LocalDiskCacheQuotaManager } from "./disk-cache-quota.js";
 import { RenderClientGpuGate } from "./hardware-gate.js";
-import { computeH264TargetBitrate, probeLocalVideoEncoder, type GpuRendererInfo } from "./hardware.js";
+import {
+  computeH264TargetBitrate,
+  probeLocalGpuMemoryBudgets,
+  probeLocalVideoEncoder,
+  type GpuRendererInfo,
+} from "./hardware.js";
 import { runRawRgbaExportChunk } from "./render.js";
 import { createPictureSourceFrameIndexReader } from "./source-frames.js";
 import {
@@ -150,6 +155,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   readonly #unsubscribeIdle: () => void;
   readonly #unsubscribeTopology: (() => void) | undefined;
   #parallelExpanded = false;
+  #parallelExpandPending = false;
   #parallelExpandTimer: ReturnType<typeof setTimeout> | undefined;
   #softwareGpu = false;
 
@@ -638,19 +644,52 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     }
   }
 
+  #maxActiveCanvasPixels(): number {
+    let maxPixels = 0;
+    for (const entry of this.#activeBySlot.values()) {
+      const px = entry.job.width * entry.job.height;
+      if (px > maxPixels) maxPixels = px;
+    }
+    for (const entry of this.#queued.values()) {
+      const px = entry.job.width * entry.job.height;
+      if (px > maxPixels) maxPixels = px;
+    }
+    return maxPixels > 0 ? maxPixels : 1920 * 1080;
+  }
+
   #scheduleParallelExpand(): void {
-    if (this.#closed || this.#parallelExpanded || this.#parallelExpandTimer !== undefined || !this.#canRunBackground()) {
+    if (
+      this.#closed
+      || this.#parallelExpanded
+      || this.#parallelExpandPending
+      || this.#parallelExpandTimer !== undefined
+      || !this.#canRunBackground()
+    ) {
       return;
     }
-    if (this.#parallelExpandDelayMs === 0) {
+    const finishExpand = (): void => {
+      if (this.#closed || this.#parallelExpanded || this.#parallelExpandPending || !this.#canRunBackground()) return;
+      const client = this.#warmWorker.backend.clientProfile();
+      if (client?.locality === "loopback") {
+        this.#parallelExpandPending = true;
+        void probeLocalGpuMemoryBudgets(client).finally(() => {
+          this.#parallelExpandPending = false;
+          if (this.#closed || !this.#canRunBackground()) return;
+          this.#parallelExpanded = true;
+          if (this.#queued.size > 0) this.#pump();
+        });
+        return;
+      }
       this.#parallelExpanded = true;
+      if (this.#queued.size > 0) this.#pump();
+    };
+    if (this.#parallelExpandDelayMs === 0) {
+      finishExpand();
       return;
     }
     this.#parallelExpandTimer = setTimeout(() => {
       this.#parallelExpandTimer = undefined;
-      if (this.#closed || !this.#canRunBackground()) return;
-      this.#parallelExpanded = true;
-      if (this.#queued.size > 0) this.#pump();
+      finishExpand();
     }, this.#parallelExpandDelayMs).unref();
   }
 
@@ -1042,7 +1081,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     // churn), and fan out auxiliary slots only after sustained idle AND observed hardware GPU info.
     const maxSlots = !this.#parallelExpanded || this.#softwareGpu || this.#warmWorker.gpuInfo === undefined
       ? 1
-      : this.#warmWorker.parallelBudget();
+      : this.#warmWorker.parallelBudget({ canvasPixels: this.#maxActiveCanvasPixels() });
     if (!this.#pumpBySlot.has(0)) {
       this.#startSlotPump(0);
     }
@@ -1062,7 +1101,10 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     let didWork = false;
     const loop = (async () => {
       while (this.#canRunBackground()) {
-        if (slotIndex > 0 && (this.#softwareGpu || slotIndex >= this.#warmWorker.parallelBudget())) break;
+        if (
+          slotIndex > 0
+          && (this.#softwareGpu || slotIndex >= this.#warmWorker.parallelBudget({ canvasPixels: this.#maxActiveCanvasPixels() }))
+        ) break;
         const entry = this.#pickNext();
         if (entry === undefined) break;
         didWork = true;

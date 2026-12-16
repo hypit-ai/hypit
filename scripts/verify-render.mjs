@@ -8876,6 +8876,75 @@ export const hypitPackage = {
         composition: proj43.compositions[0].id,
         pictureOnly: true,
       });
+      // 3b. Verify real Chromium parallel export strictly obeys VRAM concurrency cap (simulated 4GB dGPU -> peak 1 worker, 0 siblings).
+      {
+        const rawLocalBackend = localChromiumPictureBackend();
+        let peakWorkers4gb = 0;
+        let activeWorkers4gb = 0;
+        let totalWorkers4gb = 0;
+        let siblingOpens4gb = 0;
+        const wrapped4gbBackend = {
+          id: "verify-4gb-vram-cap",
+          locality: "loopback",
+          observeAvailability: () => rawLocalBackend.observeAvailability(),
+          clientProfile: () => ({
+            ...rawLocalBackend.clientProfile(),
+            hardwareConcurrency: 16,
+            deviceMemoryGiB: 16,
+            gpuMemoryBudgetMiB: 3300,
+          }),
+          createWorker: async (req, staged, opts) => {
+            totalWorkers4gb += 1;
+            activeWorkers4gb += 1;
+            if (activeWorkers4gb > peakWorkers4gb) peakWorkers4gb = activeWorkers4gb;
+            const inner = await rawLocalBackend.createWorker(req, staged, opts);
+            let closed = false;
+            return {
+              ...inner,
+              ...(inner.openSibling === undefined ? {} : {
+                openSibling: async (sibOpts) => {
+                  siblingOpens4gb += 1;
+                  return await inner.openSibling(sibOpts);
+                },
+              }),
+              close: async () => {
+                if (!closed) {
+                  closed = true;
+                  activeWorkers4gb = Math.max(0, activeWorkers4gb - 1);
+                }
+                await inner.close();
+              },
+            };
+          },
+        };
+        const out4gb = join(workDir, "43-vram-4gb-cap.mp4");
+        const prog4gb = comp43.compilePicture({
+          frameRate: { numerator: 30, denominator: 1 },
+          canvas: { width: 1280, height: 720, background: "#0b1120", alpha: "opaque" },
+        });
+        let detail4gb;
+        try {
+          await renderPictureVisualLocally({
+            backend: wrapped4gbBackend,
+            request: {
+              program: prog4gb,
+              range: { startFrame: 0, endFrameExclusive: 180 },
+              picture: { alpha: "opaque", matte: "#0b1120" },
+              quality: "draft",
+            },
+            destination: out4gb,
+            options: {
+              onExecutionDetail: (d) => { detail4gb = d; },
+            },
+          });
+        } finally {
+          await rawLocalBackend.close?.();
+        }
+        assert(totalWorkers4gb === 1 && peakWorkers4gb === 1 && siblingOpens4gb === 0,
+          `4GB dGPU real Chromium export must spawn strictly 1 worker (got total=${totalWorkers4gb} peak=${peakWorkers4gb} siblings=${siblingOpens4gb})`);
+        assert((detail4gb?.parallelWorkers ?? 1) === 1,
+          `4GB dGPU real Chromium export detail.parallelWorkers must be 1 (got ${detail4gb?.parallelWorkers})`);
+      }
       const prevProg43 = comp43.compilePicture({
         frameRate: { numerator: 30, denominator: 1 },
         frames: probeFrames43,
