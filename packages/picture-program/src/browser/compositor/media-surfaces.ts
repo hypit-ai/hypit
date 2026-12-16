@@ -579,7 +579,10 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
     gpu.assertAlive("surfaceToInputCanvas-enter");
     const width = Math.max(1, surface.width | 0);
     const height = Math.max(1, surface.height | 0);
-    if (!gpu.brokenCanvasSwapchain) {
+    // On Windows (`useCpuCanvasUpload`), handing a WebGPU swapchain canvas to 2D `drawImage` or
+    // WebGL `texImage2D` leaks D3D12 cross-API shared images (+337.5 MB/200f on 2D, +8.5 MB/ctx on
+    // WebGL2), so route through the CPU readback -> CPU-backed 2D canvas bridge instead.
+    if (!gpu.brokenCanvasSwapchain && !gpu.platformPolicies.useCpuCanvasUpload) {
       let entry = canvasInputCanvases.get(key);
       if (!entry || entry.mode !== "webgpu") {
         if (entry) disposeCanvasInputEntry(entry);
@@ -634,7 +637,7 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
     if (!existing || existing.mode !== "2d") {
       if (existing) disposeCanvasInputEntry(existing);
       const c = new OffscreenCanvas(width, height);
-      entry = { mode: "2d", ownerNodeId, canvas: c, ctx: c.getContext("2d")!, staging: null, stagingBytes: 0, imageData: null, width: 0, height: 0 };
+      entry = { mode: "2d", ownerNodeId, canvas: c, ctx: c.getContext("2d", { willReadFrequently: true })!, staging: null, stagingBytes: 0, imageData: null, width: 0, height: 0 };
       canvasInputCanvases.set(key, entry);
     } else {
       entry = existing;

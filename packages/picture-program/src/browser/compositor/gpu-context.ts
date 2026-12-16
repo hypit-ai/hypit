@@ -192,8 +192,9 @@ export function surfTarget(s: CompositorSurface): RenderTarget {
  * Single authoritative owner of host-platform GPU/CPU staging policies.
  * - macOS and Linux with hardware GPU: full GPU zero-copy (`copyExternalImageToTexture` and `VideoFrame(canvas)`).
  * - Linux without hardware GPU (`isFallback`, e.g. SwiftShader/llvmpipe): CPU staging for upload & encode.
- * - Windows (any GPU): CPU staging for 2D/ImageBitmap upload and NV12 staging encode, preventing
- *   Chromium D3D12 cross-API shared-image & `D3D12VideoEncodeAccelerator` GPU Shared Memory leaks.
+ * - Windows (any GPU): CPU staging for 2D/WebGL/ImageBitmap/VideoFrame uploads,
+ *   `surfaceToInputCanvas`, and NV12 staging encode, preventing Chromium D3D12 cross-API
+ *   shared-image & `D3D12VideoEncodeAccelerator` GPU Shared Memory leaks.
  */
 export function resolvePlatformGpuPolicies(isFallback: boolean, forceOffscreen = false): PlatformGpuPolicies {
   const ua = typeof navigator !== "undefined" ? (navigator.userAgent || "") : "";
@@ -1696,13 +1697,12 @@ export async function createGpuContext(
       return;
     }
     const imgSource = source as CanvasImageSource;
-    const isImageBitmap = typeof ImageBitmap !== "undefined" && source instanceof ImageBitmap;
     const isVideoFrame = typeof VideoFrame !== "undefined" && source instanceof VideoFrame;
     // When `useCpuCanvasUpload` / `useCpuVideoUpload` is enabled (Windows D3D12 leak mitigation or
-    // Linux software fallback), upload `ImageBitmap` / `VideoFrame` via a CPU-backed
-    // (`willReadFrequently: true`) 2D staging canvas + `writeTexture` instead of
+    // Linux software fallback), upload `VideoFrame`, `ImageBitmap`, and 2D/WebGL `OffscreenCanvas`
+    // via a CPU-backed (`willReadFrequently: true`) 2D staging canvas + `writeTexture` instead of
     // `copyExternalImageToTexture`. On macOS and Linux HW GPU, stay GPU zero-copy.
-    if (brokenCopyExternalImage || (useCpuCanvasUpload && isImageBitmap) || (useCpuVideoUpload && isVideoFrame)) {
+    if (brokenCopyExternalImage || (useCpuVideoUpload && isVideoFrame) || (useCpuCanvasUpload && !isVideoFrame)) {
       const w = entry.width;
       const h = entry.height;
       if (!uploadScratchCanvas) {
