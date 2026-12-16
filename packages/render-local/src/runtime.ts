@@ -6,7 +6,12 @@ import type { PictureRenderSegmentStore, PictureVideoHardwareProfile } from "@hy
 import { LocalAudioMixdownStore } from "./audio-mixdown-store.js";
 import { localChromiumPictureBackend } from "./chromium/index.js";
 import { LocalDiskCacheQuotaManager } from "./disk-cache-quota.js";
-import type { GpuRendererInfo, HostMediaProfile, RenderClientProfile } from "./hardware.js";
+import {
+  probeLocalGpuMemoryBudgets,
+  type GpuRendererInfo,
+  type HostMediaProfile,
+  type RenderClientProfile,
+} from "./hardware.js";
 import { HostCpuGate, RenderClientGpuGate } from "./hardware-gate.js";
 import type { generateLocalMediaProxy, LocalMediaToolchainOptions } from "./media/index.js";
 import {
@@ -338,7 +343,11 @@ export class LocalRenderRuntime {
   }
 
   async hardwareProfile(): Promise<PictureVideoHardwareProfile> {
-    const host = await this.media.hostProfile();
+    const currentClient = this.picture.clientProfile();
+    const [host] = await Promise.all([
+      this.media.hostProfile(),
+      currentClient?.locality === "loopback" ? probeLocalGpuMemoryBudgets(currentClient) : Promise.resolve([]),
+    ]);
     return buildHardwareProfile(host, this.picture.clientProfile());
   }
 

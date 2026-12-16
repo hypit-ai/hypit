@@ -1,6 +1,11 @@
 import { diffPictureProgramState, type PictureProgram, type PictureProgramState } from "@hypit/picture-program";
 import { localChromiumPictureBackend } from "./chromium/index.js";
-import { parallelExportBudget, type GpuRendererInfo, type RenderClientProfile } from "./hardware.js";
+import {
+  enrichRenderClientProfile,
+  parallelExportBudget,
+  probeLocalGpuMemoryBudgets,
+  type GpuRendererInfo,
+} from "./hardware.js";
 import { openLiveStage } from "./live-stage.js";
 import type { PictureFrameCaptureWorker, LocalPictureRenderOptions, PictureWorkerBackend } from "./types.js";
 
@@ -284,6 +289,8 @@ export class LocalWarmRenderWorker {
       this.#learnedParallelCeiling = undefined;
       for (const slot of this.#slots.values()) slot.releaseWhenIdle();
     });
+    // Non-blocking startup warmup: probe host DEVICE_LOCAL GPU memory budget once per process.
+    void probeLocalGpuMemoryBudgets();
   }
 
   get backend(): PictureWorkerBackend {
@@ -312,18 +319,7 @@ export class LocalWarmRenderWorker {
   }): number {
     const requested = typeof options === "object" ? options.requested : options;
     const canvasPixels = typeof options === "object" ? options.canvasPixels : undefined;
-    const baseClient = this.#backend.clientProfile();
-    const observed = this.gpuInfo;
-    const client: RenderClientProfile | undefined = baseClient === undefined
-      ? undefined
-      : observed === undefined
-        ? baseClient
-        : {
-            ...baseClient,
-            gpuVendor: observed.vendor,
-            gpuRenderer: observed.renderer,
-            hardwareGpu: observed.hardwareAccelerated,
-          };
+    const client = enrichRenderClientProfile(this.#backend.clientProfile(), this.gpuInfo);
     return parallelExportBudget({
       ...(requested === undefined ? {} : { requested }),
       ...(client === undefined ? {} : { client }),
@@ -358,6 +354,13 @@ export class LocalWarmRenderWorker {
         backend: this.#backend,
         onGpuObserved: (info) => {
           this.#observedGpu = info;
+          if (this.#backend.clientProfile()?.locality === "loopback") {
+            void probeLocalGpuMemoryBudgets({
+              locality: "loopback",
+              gpuVendor: info.vendor,
+              gpuRenderer: info.renderer,
+            });
+          }
           this.#onGpuObserved?.(info);
         },
         onLaunch: () => {

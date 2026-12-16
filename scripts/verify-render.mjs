@@ -205,16 +205,24 @@ const { openNleStudioProductSession } = await import(pathToFileURL(join(repoRoot
 const { nleStudioNodeProductAdapter } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/session/node-adapter.js")).href);
 const { applyNleTransaction, createNleProject, readNleProject, serializeNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
 const {
+  buildHardwareProfile,
   chromiumGpuLaunchArgs,
+  createLocalGpuMemoryBudgetProber,
   localRenderClientProfile,
   LocalWarmRenderWorker,
+  matchLocalGpuAdapterBudget,
   NO_RENDER_CLIENT_CONNECTED_CODE,
   openLocalRenderRuntime,
   parallelExportBudget,
+  parseLinuxVulkanAdaptersJson,
+  parseNvidiaSmiCsv,
+  parseWindowsDxgiAdaptersJson,
   planWorkStealingGopLanes,
+  probeLocalGpuMemoryBudgets,
   REMOTE_RAW_RGBA_DISALLOWED_CODE,
   renderPictureVisualLocally,
   resolveDefaultChromiumPath,
+  resolveLocalGpuMemoryBudgetMiB,
   splitWorkStealingGopChunks,
 } = await import(pathToFileURL(join(repoRoot, "packages/render-local/dist/index.js")).href);
 const { localChromiumPictureBackend } = await import(pathToFileURL(join(repoRoot, "packages/render-local/dist/chromium/index.js")).href);
@@ -8696,6 +8704,67 @@ export const hypitPackage = {
       assert(parallelExportBudget({ requested: 5 }) === 5 && parallelExportBudget({ requested: 99 }) === 8 && parallelExportBudget({ requested: 0 }) === 1,
         "FSS budget: explicit requested override must clamp to [1, 8]");
 
+      // 1b. Verify GPU DEVICE_LOCAL memory budget tiers, dual-GPU matching, remote isolation, parsers, and cached probing.
+      assert(parallelExportBudget({ client: { clientId: "v4", locality: "loopback", hardwareConcurrency: 16, deviceMemoryGiB: 16, gpuMemoryBudgetMiB: 3300 }, canvasPixels: 1920 * 1080 }) === 1,
+        "VRAM budget: 16GiB RAM + 4GB dGPU (3300 MiB) 1080p must cap at 1 worker");
+      assert(parallelExportBudget({ client: { clientId: "v4k", locality: "loopback", hardwareConcurrency: 16, deviceMemoryGiB: 16, gpuMemoryBudgetMiB: 3300 }, canvasPixels: 3840 * 2160 }) === 1,
+        "VRAM budget: 16GiB RAM + 4GB dGPU (3300 MiB) 4K must cap at 1 worker");
+      assert(parallelExportBudget({ client: { clientId: "v6", locality: "loopback", hardwareConcurrency: 16, deviceMemoryGiB: 16, gpuMemoryBudgetMiB: 5200 }, canvasPixels: 1920 * 1080 }) === 3,
+        "VRAM budget: 6GB dGPU (5200 MiB) 1080p must yield 3 workers");
+      assert(parallelExportBudget({ client: { clientId: "v6k", locality: "loopback", hardwareConcurrency: 16, deviceMemoryGiB: 16, gpuMemoryBudgetMiB: 5200 }, canvasPixels: 3840 * 2160 }) === 2,
+        "VRAM budget: 6GB dGPU (5200 MiB) 4K must yield 2 workers");
+      assert(parallelExportBudget({ client: { clientId: "v8", locality: "loopback", hardwareConcurrency: 16, deviceMemoryGiB: 32, gpuMemoryBudgetMiB: 7200 }, canvasPixels: 1920 * 1080 }) === 4,
+        "VRAM budget: 8GB dGPU (7200 MiB) 1080p must yield 4 workers");
+      assert(parallelExportBudget({ client: { clientId: "v8k", locality: "loopback", hardwareConcurrency: 16, deviceMemoryGiB: 32, gpuMemoryBudgetMiB: 7200 }, canvasPixels: 3840 * 2160 }) === 3,
+        "VRAM budget: 8GB dGPU (7200 MiB) 4K must yield 3 workers");
+      assert(parallelExportBudget({ client: { clientId: "v16", locality: "loopback", hardwareConcurrency: 16, deviceMemoryGiB: 16, gpuMemoryBudgetMiB: 7800 }, canvasPixels: 3840 * 2160 }) === 4,
+        "VRAM budget: 16GB UMA/iGPU (7800 MiB) 4K must yield 4 workers");
+
+      const dualAdapters = [
+        { name: "Intel(R) UHD Graphics", vendor: "intel", vendorId: 0x8086, budgetMiB: 7800 },
+        { name: "NVIDIA GeForce RTX 3050 Laptop GPU", vendor: "nvidia", vendorId: 0x10de, budgetMiB: 3328 },
+      ];
+      assert(matchLocalGpuAdapterBudget(dualAdapters, { locality: "loopback", gpuVendor: "nvidia", gpuRenderer: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3050 Laptop GPU Direct3D11, D3D11)" }) === 3328,
+        "Dual-GPU matching must pick NVIDIA 4GB dGPU over Intel iGPU");
+      assert(matchLocalGpuAdapterBudget(dualAdapters, { locality: "loopback" }) === undefined,
+        "Dual-GPU matching must return undefined when client GPU is unspecified");
+      assert(matchLocalGpuAdapterBudget(dualAdapters, { locality: "remote", gpuVendor: "nvidia", gpuRenderer: "NVIDIA GeForce RTX 3050 Laptop GPU" }) === undefined,
+        "Remote locality must never receive Host GPU memory budget");
+      assert(resolveLocalGpuMemoryBudgetMiB({ locality: "remote", gpuVendor: "apple", gpuRenderer: "Apple M3" }) === undefined,
+        "resolveLocalGpuMemoryBudgetMiB must strictly return undefined for remote clients");
+
+      const parsedDxgi = parseWindowsDxgiAdaptersJson(JSON.stringify([
+        { name: "Intel(R) Arc(TM) 130T GPU (16GB)", vendorId: 0x8086, budgetMiB: 15700, flags: 0 },
+        { name: "Microsoft Basic Render Driver", vendorId: 0x1414, budgetMiB: 16000, flags: 2 },
+      ]));
+      assert(parsedDxgi.length === 1 && parsedDxgi[0].budgetMiB === 15700, "DXGI parser must filter software adapters");
+
+      const parsedVk = parseLinuxVulkanAdaptersJson(JSON.stringify([
+        { name: "AMD Radeon 780M", vendorId: 0x1002, deviceType: 1, budgetMiB: 11200 },
+        { name: "llvmpipe (LLVM 18)", vendorId: 0x10005, deviceType: 4, budgetMiB: 13000 },
+      ]));
+      assert(parsedVk.length === 1 && parsedVk[0].budgetMiB === 11200, "Vulkan parser must filter deviceType===4 CPU rasterizers");
+
+      const parsedNv = parseNvidiaSmiCsv("NVIDIA GeForce RTX 3050, 4096\n");
+      assert(parsedNv.length === 1 && parsedNv[0].budgetMiB === Math.floor(4096 * 0.85), "nvidia-smi CSV parser must apply 0.85 budget ratio");
+
+      let failedProbeCalls = 0;
+      const failProber = createLocalGpuMemoryBudgetProber({
+        platform: "win32",
+        execFile: async () => { failedProbeCalls += 1; throw new Error("timeout"); },
+      });
+      assert((await failProber.probe()).length === 0 && (await failProber.probe()).length === 0 && failedProbeCalls === 1,
+        "Failed GPU budget probe must cache [] and never repeat subprocesses");
+
+      const liveProbed = await probeLocalGpuMemoryBudgets();
+      assert(Array.isArray(liveProbed), "Live host GPU budget probe must resolve to an array without throwing");
+      const remoteHwCheck = buildHardwareProfile(
+        { platform: process.platform, arch: process.arch, availableCores: 8, totalMemoryBytes: 16 * 1024 ** 3, videoEncoder: "libx264", hardwareEncoder: false },
+        { clientId: "remote-1", locality: "remote", hardwareConcurrency: 8, deviceMemoryGiB: 16 },
+      );
+      assert(remoteHwCheck.gpuMemoryBudgetMiB === undefined && remoteHwCheck.client?.gpuMemoryBudgetMiB === undefined,
+        "buildHardwareProfile must not leak Host gpuMemoryBudgetMiB to remote clients");
+
       // 2. Verify Factoring Self-Scheduling (Hummel et al. 1992) lane partition invariants.
       for (const [span, fps, workers] of [
         [{ startFrame: 0, endFrameExclusive: 240 }, 30, 4],
@@ -8807,6 +8876,75 @@ export const hypitPackage = {
         composition: proj43.compositions[0].id,
         pictureOnly: true,
       });
+      // 3b. Verify real Chromium parallel export strictly obeys VRAM concurrency cap (simulated 4GB dGPU -> peak 1 worker, 0 siblings).
+      {
+        const rawLocalBackend = localChromiumPictureBackend();
+        let peakWorkers4gb = 0;
+        let activeWorkers4gb = 0;
+        let totalWorkers4gb = 0;
+        let siblingOpens4gb = 0;
+        const wrapped4gbBackend = {
+          id: "verify-4gb-vram-cap",
+          locality: "loopback",
+          observeAvailability: () => rawLocalBackend.observeAvailability(),
+          clientProfile: () => ({
+            ...rawLocalBackend.clientProfile(),
+            hardwareConcurrency: 16,
+            deviceMemoryGiB: 16,
+            gpuMemoryBudgetMiB: 3300,
+          }),
+          createWorker: async (req, staged, opts) => {
+            totalWorkers4gb += 1;
+            activeWorkers4gb += 1;
+            if (activeWorkers4gb > peakWorkers4gb) peakWorkers4gb = activeWorkers4gb;
+            const inner = await rawLocalBackend.createWorker(req, staged, opts);
+            let closed = false;
+            return {
+              ...inner,
+              ...(inner.openSibling === undefined ? {} : {
+                openSibling: async (sibOpts) => {
+                  siblingOpens4gb += 1;
+                  return await inner.openSibling(sibOpts);
+                },
+              }),
+              close: async () => {
+                if (!closed) {
+                  closed = true;
+                  activeWorkers4gb = Math.max(0, activeWorkers4gb - 1);
+                }
+                await inner.close();
+              },
+            };
+          },
+        };
+        const out4gb = join(workDir, "43-vram-4gb-cap.mp4");
+        const prog4gb = comp43.compilePicture({
+          frameRate: { numerator: 30, denominator: 1 },
+          canvas: { width: 1280, height: 720, background: "#0b1120", alpha: "opaque" },
+        });
+        let detail4gb;
+        try {
+          await renderPictureVisualLocally({
+            backend: wrapped4gbBackend,
+            request: {
+              program: prog4gb,
+              range: { startFrame: 0, endFrameExclusive: 180 },
+              picture: { alpha: "opaque", matte: "#0b1120" },
+              quality: "draft",
+            },
+            destination: out4gb,
+            options: {
+              onExecutionDetail: (d) => { detail4gb = d; },
+            },
+          });
+        } finally {
+          await rawLocalBackend.close?.();
+        }
+        assert(totalWorkers4gb === 1 && peakWorkers4gb === 1 && siblingOpens4gb === 0,
+          `4GB dGPU real Chromium export must spawn strictly 1 worker (got total=${totalWorkers4gb} peak=${peakWorkers4gb} siblings=${siblingOpens4gb})`);
+        assert((detail4gb?.parallelWorkers ?? 1) === 1,
+          `4GB dGPU real Chromium export detail.parallelWorkers must be 1 (got ${detail4gb?.parallelWorkers})`);
+      }
       const prevProg43 = comp43.compilePicture({
         frameRate: { numerator: 30, denominator: 1 },
         frames: probeFrames43,
