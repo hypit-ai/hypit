@@ -581,12 +581,47 @@ export function useProgrammePreview(
     return audio.current.context;
   }, []);
 
-  const unlockAudio = useCallback(() => {
+  const resumeAudioContext = useCallback((): Promise<AudioContextState | undefined> => {
     const context = ensureAudioContext();
-    if (context === undefined || audio.current === undefined) return;
+    if (context === undefined || audio.current === undefined || context.state === "closed") {
+      return Promise.resolve(undefined);
+    }
     audio.current.output.gain.value = callbacks.current.muted ? 0 : 1;
-    void context.resume().catch(() => undefined);
+    if (context.state === "running") return Promise.resolve("running");
+    return context.resume().then(() => context.state).catch(() => undefined);
   }, [ensureAudioContext]);
+
+  const unlockAudio = useCallback(() => {
+    void resumeAudioContext();
+  }, [resumeAudioContext]);
+
+  // Silently wake the hardware audio device on the first trusted user gesture so cold OS
+  // audio-service startup (e.g. Windows WASAPI) finishes before the user presses Play.
+  useEffect(() => {
+    if (mode !== "realtime" || typeof window === "undefined" || typeof AudioContext === "undefined") return;
+    if (audio.current?.context.state === "running") return;
+    const controller = new AbortController();
+    let inFlight = false;
+    const onGesture = (event: Event) => {
+      if (!event.isTrusted || controller.signal.aborted || inFlight) return;
+      if (typeof navigator !== "undefined" && navigator.userActivation !== undefined && !navigator.userActivation.isActive) {
+        return;
+      }
+      if (audio.current?.context.state === "running") {
+        controller.abort();
+        return;
+      }
+      inFlight = true;
+      void resumeAudioContext().then(state => {
+        inFlight = false;
+        if (state === "running") controller.abort();
+      });
+    };
+    const options: AddEventListenerOptions = { capture: true, passive: true, signal: controller.signal };
+    window.addEventListener("pointerdown", onGesture, options);
+    window.addEventListener("keydown", onGesture, options);
+    return () => controller.abort();
+  }, [mode, resumeAudioContext]);
 
   useEffect(() => {
     const value = audio.current;
