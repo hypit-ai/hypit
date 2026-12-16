@@ -351,7 +351,7 @@ export function createMediaSurfaces(gpu: GpuContext, host: CompositorHostDeps): 
     const opaque = !isStackedAlpha && (activeInterp?.picture?.alphaMode === "opaque" || isOpaqueVideoSource(src));
     const premultiplied = !isStackedAlpha && activeInterp?.picture?.alphaMode === "premultiplied" && isCoded;
     const norm = videoNormalizationPlan(videoEntry, src);
-    const isExternalVf = !gpu.brokenCopyExternalImage
+    const isExternalVf = !gpu.platformPolicies.useCpuVideoUpload
       && typeof VideoFrame === "function"
       && src instanceof VideoFrame
       && (opaque || isStackedAlpha);

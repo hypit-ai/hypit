@@ -276,6 +276,15 @@ export type PlatformGpuPolicies = {
    */
   readonly useCpuCanvasUpload: boolean;
   /**
+   * Route `VideoFrame` uploads (`detachVideoFrame`, `materializeVideoSample`, `uploadTexture`,
+   * `presentExternalSource`) through a CPU-backed 2D staging canvas + `device.queue.writeTexture`
+   * instead of `device.importExternalTexture` / `device.queue.copyExternalImageToTexture`.
+   * Enabled on Windows (eliminates Chromium D3D12 `importExternalTexture` +8.44 MiB shared-image
+   * leaks that survive `VideoFrame.close()`, `VideoDecoder.close()`, and `worker.terminate()`) and
+   * Linux software-fallback (`brokenCopyExternalImage`); disabled on macOS and Linux HW GPU (zero-copy).
+   */
+  readonly useCpuVideoUpload: boolean;
+  /**
    * Route `VideoEncoder` input through GPU-packed BT.709 limited-range NV12 staging readback -> CPU `VideoFrame`.
    * Enabled on Windows (avoids Chromium `D3D12VideoEncodeAccelerator` GPU Shared Memory leaks) and Linux
    * software-fallback (`brokenCanvasSwapchain`); disabled on macOS and Linux HW GPU (zero-copy `VideoFrame(canvas)`).

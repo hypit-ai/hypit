@@ -208,6 +208,7 @@ export function resolvePlatformGpuPolicies(isFallback: boolean, forceOffscreen =
     brokenCanvasSwapchain,
     brokenCopyExternalImage,
     useCpuCanvasUpload: brokenCopyExternalImage || isWindows,
+    useCpuVideoUpload: brokenCopyExternalImage || isWindows,
     useCpuStagingEncode: brokenCanvasSwapchain || isWindows,
   };
 }
@@ -453,7 +454,7 @@ export async function createGpuContext(
     (globalThis as unknown as { readonly __hypitForceWebGpuOffscreenReadback?: boolean }).__hypitForceWebGpuOffscreenReadback === true,
   );
   const platformPolicies = resolvePlatformGpuPolicies(isFallback, forceOffscreen);
-  const { brokenCanvasSwapchain, brokenCopyExternalImage, useCpuCanvasUpload } = platformPolicies;
+  const { brokenCanvasSwapchain, brokenCopyExternalImage, useCpuCanvasUpload, useCpuVideoUpload } = platformPolicies;
 
   const presentationFormat: GpuTextureFormat = typeof gpu.getPreferredCanvasFormat === "function"
     ? gpu.getPreferredCanvasFormat()
@@ -1562,6 +1563,10 @@ export async function createGpuContext(
       uploadScratchCanvas.width = 0;
       uploadScratchCanvas.height = 0;
     }
+    if (detachScratchCanvas) {
+      detachScratchCanvas.width = 0;
+      detachScratchCanvas.height = 0;
+    }
   }
 
   function createUploadTexture(w: number, h: number, mipLevelCount = 1): UploadTextureEntry {
@@ -1692,10 +1697,12 @@ export async function createGpuContext(
     }
     const imgSource = source as CanvasImageSource;
     const isImageBitmap = typeof ImageBitmap !== "undefined" && source instanceof ImageBitmap;
-    // When `useCpuCanvasUpload` is enabled (Windows D3D12 leak mitigation or Linux software fallback),
-    // upload `ImageBitmap` via a CPU-backed (`willReadFrequently: true`) 2D staging canvas + `writeTexture`
-    // instead of `copyExternalImageToTexture`. On macOS and Linux HW GPU, stay GPU zero-copy.
-    if (brokenCopyExternalImage || (useCpuCanvasUpload && isImageBitmap)) {
+    const isVideoFrame = typeof VideoFrame !== "undefined" && source instanceof VideoFrame;
+    // When `useCpuCanvasUpload` / `useCpuVideoUpload` is enabled (Windows D3D12 leak mitigation or
+    // Linux software fallback), upload `ImageBitmap` / `VideoFrame` via a CPU-backed
+    // (`willReadFrequently: true`) 2D staging canvas + `writeTexture` instead of
+    // `copyExternalImageToTexture`. On macOS and Linux HW GPU, stay GPU zero-copy.
+    if (brokenCopyExternalImage || (useCpuCanvasUpload && isImageBitmap) || (useCpuVideoUpload && isVideoFrame)) {
       const w = entry.width;
       const h = entry.height;
       if (!uploadScratchCanvas) {
@@ -2264,7 +2271,10 @@ export async function createGpuContext(
       drawQuad(screenTarget, canvasRegion, pixelW, pixelH, source.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
       flushEncoder();
     } else {
-      const canImportExt = typeof VideoFrame === "function" && source instanceof VideoFrame && isOpaqueVideoSource(source);
+      const canImportExt = !useCpuVideoUpload
+        && typeof VideoFrame === "function"
+        && source instanceof VideoFrame
+        && isOpaqueVideoSource(source);
       if (canImportExt) {
         drawQuad(screenTarget, canvasRegion, pixelW, pixelH, null, canvasRegion, mat4Identity(), 1, null, 0, "none", null, 0, source as VideoFrame);
       } else {
@@ -2322,7 +2332,7 @@ export async function createGpuContext(
       // during `startCapturePrefetch` while `renderFrame` is mid-frame across `await` points).
       // Use a self-contained command encoder and dedicated uniform buffer so it NEVER touches,
       // flushes, or destroys resources belonging to the compositor's active `currentEncoder`.
-      if (!brokenCopyExternalImage && opaque) {
+      if (!useCpuVideoUpload && opaque) {
         if (!detachUniformBuf) {
           detachUniformBuf = device.createBuffer({
             size: 144,
@@ -2354,7 +2364,7 @@ export async function createGpuContext(
         pass.draw(3);
         pass.end();
         device.queue.submit([enc.finish()]);
-      } else if (!brokenCopyExternalImage) {
+      } else if (!useCpuVideoUpload) {
         device.queue.copyExternalImageToTexture(
           { source: frame as unknown as CanvasImageSource, flipY: false },
           { texture: tex, premultipliedAlpha: !opaque },
