@@ -60,6 +60,7 @@ import {
   type DetachedGpuVideoFrame,
   type GpuInfo,
   type OffscreenSurfaceFormat,
+  type PlatformGpuPolicies,
   type RenderTarget,
   type UploadTextureEntry,
   type VideoSourceLike,
@@ -187,11 +188,36 @@ export function surfTarget(s: CompositorSurface): RenderTarget {
   };
 }
 
+/**
+ * Single authoritative owner of host-platform GPU/CPU staging policies.
+ * - macOS and Linux with hardware GPU: full GPU zero-copy (`copyExternalImageToTexture` and `VideoFrame(canvas)`).
+ * - Linux without hardware GPU (`isFallback`, e.g. SwiftShader/llvmpipe): CPU staging for upload & encode.
+ * - Windows (any GPU): CPU staging for 2D/ImageBitmap upload and NV12 staging encode, preventing
+ *   Chromium D3D12 cross-API shared-image & `D3D12VideoEncodeAccelerator` GPU Shared Memory leaks.
+ */
+export function resolvePlatformGpuPolicies(isFallback: boolean, forceOffscreen = false): PlatformGpuPolicies {
+  const ua = typeof navigator !== "undefined" ? (navigator.userAgent || "") : "";
+  const plat = typeof navigator !== "undefined"
+    ? ((navigator as { readonly userAgentData?: { readonly platform?: string }; readonly platform?: string }).userAgentData?.platform ?? navigator.platform ?? "")
+    : "";
+  const isWindows = /windows|win32|win64/i.test(plat) || /windows/i.test(ua);
+  const isLinux = /linux/i.test(plat) || /linux/i.test(ua);
+  const brokenCanvasSwapchain = forceOffscreen || (isFallback && isLinux);
+  const brokenCopyExternalImage = brokenCanvasSwapchain;
+  return {
+    brokenCanvasSwapchain,
+    brokenCopyExternalImage,
+    useCpuCanvasUpload: brokenCopyExternalImage || isWindows,
+    useCpuStagingEncode: brokenCanvasSwapchain || isWindows,
+  };
+}
+
 export type GpuContext = {
   readonly canvas: OffscreenCanvas;
   readonly device: GpuDevice;
   readonly ctx: GpuCanvasContext | null;
   readonly presentationFormat: GpuTextureFormat;
+  readonly platformPolicies: PlatformGpuPolicies;
   readonly brokenCanvasSwapchain: boolean;
   readonly brokenCopyExternalImage: boolean;
   readonly maxTexSize: number;
@@ -294,7 +320,11 @@ export type GpuContext = {
   uploadTexture(
     entry: { readonly tex: GpuTexture; readonly width: number; readonly height: number },
     source: VideoSourceLike,
-    opts?: { readonly opaque?: boolean; readonly premultiplied?: boolean },
+    opts?: {
+      readonly opaque?: boolean;
+      readonly premultiplied?: boolean;
+      readonly ctx2d?: OffscreenCanvasRenderingContext2D | null;
+    },
   ): void;
   detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null;
   clearTarget(target: RenderTarget, rgba: readonly [number, number, number, number]): void;
@@ -419,12 +449,11 @@ export async function createGpuContext(
     device = await adapter.requestDevice();
   }
 
-  const isLinux = typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent || "");
   const forceOffscreen = Boolean(
     (globalThis as unknown as { readonly __hypitForceWebGpuOffscreenReadback?: boolean }).__hypitForceWebGpuOffscreenReadback === true,
   );
-  const brokenCanvasSwapchain = forceOffscreen || (isFallback && isLinux);
-  const brokenCopyExternalImage = brokenCanvasSwapchain;
+  const platformPolicies = resolvePlatformGpuPolicies(isFallback, forceOffscreen);
+  const { brokenCanvasSwapchain, brokenCopyExternalImage, useCpuCanvasUpload } = platformPolicies;
 
   const presentationFormat: GpuTextureFormat = typeof gpu.getPreferredCanvasFormat === "function"
     ? gpu.getPreferredCanvasFormat()
@@ -1088,20 +1117,34 @@ export async function createGpuContext(
     nv12PackSurf = { yTex, yView: yTex.createView(), uvTex, uvView: uvTex.createView(), width, height };
     return nv12PackSurf;
   }
+  function detachAndDestroySlotBuffer(slot: {
+    buf: GpuBuffer | null;
+    byteLength: number;
+    mapPromise: Promise<void> | null;
+  }): void {
+    const stale = slot.buf;
+    slot.buf = null;
+    slot.byteLength = 0;
+    slot.mapPromise = null;
+    if (stale) {
+      // Destroying the GPUBuffer synchronously aborts any in-flight `mapAsync` and prevents the
+      // next readback on this slot from reusing a buffer still in `pending` or `mapped` state.
+      try { stale.destroy(); } catch {}
+    }
+  }
   function discardPackedSlot(slotIndex: 0 | 1): void {
     const slot = readbackSlots[slotIndex];
     if (!slot) return;
-    const p = slot.mapPromise;
-    slot.mapPromise = null;
-    if (p) {
-      const buf = slot.buf;
-      void p.then(() => { try { buf?.unmap(); } catch {} }, () => {});
+    if (slot.mapPromise !== null || (slot.buf !== null && slot.buf.mapState !== undefined && slot.buf.mapState !== "unmapped")) {
+      detachAndDestroySlotBuffer(slot);
     }
   }
   function startReadbackSlot(slotIndex: 0 | 1, srcTex: GpuTexture, width: number, height: number): void {
     const slot = readbackSlots[slotIndex];
     if (!slot) throw new Error("Invalid readback slot " + slotIndex);
-    if (slot.mapPromise) discardPackedSlot(slotIndex);
+    if (slot.mapPromise !== null || (slot.buf !== null && slot.buf.mapState !== undefined && slot.buf.mapState !== "unmapped")) {
+      detachAndDestroySlotBuffer(slot);
+    }
     const bytesPerRow = Math.ceil((width * 4) / 256) * 256;
     const byteLength = bytesPerRow * height;
     if (!slot.buf || slot.byteLength < byteLength) {
@@ -1135,7 +1178,9 @@ export async function createGpuContext(
     if (!nv12PackSurf || nv12PackSurf.width !== width || nv12PackSurf.height !== height) {
       throw new Error("NV12 pack surfaces not prepared for " + width + "x" + height);
     }
-    if (slot.mapPromise) discardPackedSlot(slotIndex);
+    if (slot.mapPromise !== null || (slot.buf !== null && slot.buf.mapState !== undefined && slot.buf.mapState !== "unmapped")) {
+      detachAndDestroySlotBuffer(slot);
+    }
     const cw = Math.max(1, width >> 1);
     const ch = Math.max(1, height >> 1);
     // Both Y (width * 1 byte/px) and UV (cw * 2 bytes/px = width bytes/row) share identical 256B-aligned stride.
@@ -1186,22 +1231,24 @@ export async function createGpuContext(
     try {
       await host.waitForFrame(p, signal);
     } catch (err) {
-      slot.mapPromise = null;
-      void p.then(() => { try { slot.buf?.unmap(); } catch {} }, () => {});
+      detachAndDestroySlotBuffer(slot);
       throw err;
     }
     slot.mapPromise = null;
     assertAlive("readPackedSlot");
     const mapped = new Uint8Array(slot.buf.getMappedRange(0, needed));
-    if (bytesPerRow === tightRow) {
-      dst.set(mapped.subarray(0, tightTotal));
-    } else {
-      for (let y = 0; y < height; y++) {
-        dst.set(mapped.subarray(y * bytesPerRow, y * bytesPerRow + tightRow), y * tightRow);
+    try {
+      if (bytesPerRow === tightRow) {
+        dst.set(mapped.subarray(0, tightTotal));
+      } else {
+        for (let y = 0; y < height; y++) {
+          dst.set(mapped.subarray(y * bytesPerRow, y * bytesPerRow + tightRow), y * tightRow);
+        }
       }
+      return tightTotal;
+    } finally {
+      slot.buf.unmap();
     }
-    slot.buf.unmap();
-    return tightTotal;
   }
 
   let packTightScratch: Uint8Array | null = null;
@@ -1225,8 +1272,7 @@ export async function createGpuContext(
     try {
       await host.waitForFrame(p, signal);
     } catch (err) {
-      slot.mapPromise = null;
-      void p.then(() => { try { slot.buf?.unmap(); } catch {} }, () => {});
+      detachAndDestroySlotBuffer(slot);
       throw err;
     }
     slot.mapPromise = null;
@@ -1512,6 +1558,10 @@ export async function createGpuContext(
     detachedTexLru.length = 0;
     detachedTexBuckets.clear();
     for (const entry of pendingDetachedRecycle.splice(0)) destroyResource(entry.tex);
+    if (uploadScratchCanvas) {
+      uploadScratchCanvas.width = 0;
+      uploadScratchCanvas.height = 0;
+    }
   }
 
   function createUploadTexture(w: number, h: number, mipLevelCount = 1): UploadTextureEntry {
@@ -1613,13 +1663,39 @@ export async function createGpuContext(
   function uploadTexture(
     entry: { readonly tex: GpuTexture; readonly width: number; readonly height: number },
     source: VideoSourceLike,
-    opts?: { readonly opaque?: boolean; readonly premultiplied?: boolean },
+    opts?: {
+      readonly opaque?: boolean;
+      readonly premultiplied?: boolean;
+      readonly ctx2d?: OffscreenCanvasRenderingContext2D | null;
+    },
   ): void {
     if (currentEncoder) flushEncoder();
     const opaque = opts?.opaque === true;
     const premultiplied = opts?.premultiplied === true;
+    const src2d = opts?.ctx2d ?? null;
+    if (useCpuCanvasUpload && src2d && src2d.canvas.width === entry.width && src2d.canvas.height === entry.height) {
+      let imgData: ImageData;
+      try {
+        imgData = src2d.getImageData(0, 0, entry.width, entry.height);
+      } catch (error) {
+        if (error && typeof error === "object" && "name" in error && (error as { name: string }).name === "SecurityError") {
+          throw new Error('Canvas visual was tainted by a cross-origin image; use context.input(name) or context.loadImage(id).', { cause: error });
+        }
+        throw error;
+      }
+      uploadRgbaToTexture(
+        entry,
+        { width: entry.width, height: entry.height, pixels: new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength) },
+        { opaque, premultiplied },
+      );
+      return;
+    }
     const imgSource = source as CanvasImageSource;
-    if (brokenCopyExternalImage) {
+    const isImageBitmap = typeof ImageBitmap !== "undefined" && source instanceof ImageBitmap;
+    // When `useCpuCanvasUpload` is enabled (Windows D3D12 leak mitigation or Linux software fallback),
+    // upload `ImageBitmap` via a CPU-backed (`willReadFrequently: true`) 2D staging canvas + `writeTexture`
+    // instead of `copyExternalImageToTexture`. On macOS and Linux HW GPU, stay GPU zero-copy.
+    if (brokenCopyExternalImage || (useCpuCanvasUpload && isImageBitmap)) {
       const w = entry.width;
       const h = entry.height;
       if (!uploadScratchCanvas) {
@@ -2391,6 +2467,7 @@ export async function createGpuContext(
     device,
     ctx,
     presentationFormat,
+    platformPolicies,
     brokenCanvasSwapchain,
     brokenCopyExternalImage,
     maxTexSize,

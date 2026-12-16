@@ -22,6 +22,7 @@ import {
 import {
   createDeviceLostError,
   createPictureCompositor,
+  resolvePlatformGpuPolicies,
   type CompositorHostDeps,
   type CompositorNodeOverride,
   type CompositorPolicy,
@@ -367,11 +368,25 @@ function createPictureRuntime(input: {
       (canvas as unknown as { getContext: (type: string, ...args: unknown[]) => unknown }).getContext = (type, ...args) => {
         const isWebGl = type === "webgl2" || type === "webgl" || type === "experimental-webgl";
         if (contextKind === null && isWebGl) evictWebGlBudget(lastActiveCanvasIds, 1);
-        const ctx = rawGetContext(type, ...args);
+        let ctxArgs = args;
+        const useCpuCanvas = (gpuDevice.getCurrentCompositor()?.platformPolicies ?? resolvePlatformGpuPolicies(false)).useCpuCanvasUpload;
+        if (type === "2d" && useCpuCanvas) {
+          // On platforms governed by `useCpuCanvasUpload` (Windows D3D12 leak mitigation or Linux
+          // software fallback), hint `willReadFrequently: true` for direct `getImageData -> writeTexture`.
+          // On macOS and Linux HW GPU, leave 2D canvases GPU-backed for zero-copy `copyExternalImageToTexture`.
+          const first = args[0];
+          if (first === undefined || first === null) {
+            ctxArgs = [{ willReadFrequently: true }];
+          } else if (typeof first === "object" && !("willReadFrequently" in first)) {
+            ctxArgs = [{ ...(first as Record<string, unknown>), willReadFrequently: true }, ...args.slice(1)];
+          }
+        }
+        const ctx = rawGetContext(type, ...ctxArgs);
         if (ctx && contextKind === null) {
           contextKind = isWebGl ? "webgl" : (type === "webgpu" ? "webgpu" : String(type));
           activeContext = ctx;
           runtime.canvasContextKind = contextKind;
+          if (type === "2d") runtime.canvas2dContext = ctx as OffscreenCanvasRenderingContext2D;
           if (contextKind === "webgl") recordWebGlPeak(runtime);
         }
         return ctx;
@@ -385,6 +400,7 @@ function createPictureRuntime(input: {
           }
         } catch {}
         activeContext = null;
+        runtime.canvas2dContext = null;
         canvas.width = 0;
         canvas.height = 0;
       };
@@ -1312,6 +1328,7 @@ function createPictureRuntime(input: {
             signal.throwIfAborted();
           }
         }
+        const useCpuStaging = comp.platformPolicies.useCpuStagingEncode;
         const captureThisFrame = !usedLossyProxy
           && willAttemptCapture
           && ticket !== undefined
@@ -1320,7 +1337,7 @@ function createPictureRuntime(input: {
           && activeLiveCapture.ticket.ticketId === ticket.ticketId
           && globalFrame === activeLiveCapture.expectedGlobalFrame;
         let captureSlot: (0 | 1) | null = null;
-        if (captureThisFrame && activeLiveCapture !== null) {
+        if (useCpuStaging && captureThisFrame && activeLiveCapture !== null) {
           captureSlot = activeLiveCapture.nextSlot;
           activeLiveCapture.nextSlot = captureSlot === 0 ? 1 : 0;
         }
@@ -1364,7 +1381,8 @@ function createPictureRuntime(input: {
             }
             abortLiveCapture(false);
           } else if (
-            captureSlot !== null
+            useCpuStaging
+            && captureSlot !== null
             && activeLiveCapture !== null
             && ticket !== undefined
             && activeLiveCapture.ticket.ticketId === ticket.ticketId
@@ -1398,6 +1416,51 @@ function createPictureRuntime(input: {
                 if (!lastOk) {
                   abortLiveCapture(activeLiveCapture.mode === "realtime");
                 } else {
+                  const completed = activeLiveCapture;
+                  activeLiveCapture = null;
+                  inFlightLiveFinishes.add(completed.recorder);
+                  void completed.recorder.finish().then((summary) => {
+                    input.onSegmentCaptureDone?.({
+                      ticketId: completed.ticket.ticketId,
+                      bytesWritten: summary.bytesWritten,
+                      codec: summary.codec,
+                      hardwareEncoder: summary.hardwareEncoder,
+                      ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
+                    });
+                  }).catch(() => {
+                    // Discard failed opportunistic live capture without disrupting playback.
+                  }).finally(() => {
+                    inFlightLiveFinishes.delete(completed.recorder);
+                  });
+                }
+              }
+            }
+          } else if (
+            !useCpuStaging
+            && captureThisFrame
+            && activeLiveCapture !== null
+            && ticket !== undefined
+            && activeLiveCapture.ticket.ticketId === ticket.ticketId
+            && globalFrame === activeLiveCapture.expectedGlobalFrame
+          ) {
+            const outputCanvas = comp.getOutputCanvas?.() ?? gpuDevice.getPresentationCanvas();
+            const dimsMatch = outputCanvas !== null
+              && outputCanvas.width === ticket.width
+              && outputCanvas.height === ticket.height;
+            if (!dimsMatch) {
+              abortLiveCapture(false);
+            } else {
+              const localCaptureFrame = globalFrame - ticket.startFrame;
+              const appended = activeLiveCapture.recorder.appendCanvasFrame(
+                localCaptureFrame,
+                outputCanvas,
+                comp.isCpuReadbackOutput?.() === true,
+              );
+              if (!appended) {
+                abortLiveCapture(activeLiveCapture.mode === "realtime");
+              } else {
+                activeLiveCapture.expectedGlobalFrame += 1;
+                if (activeLiveCapture.expectedGlobalFrame === ticket.endFrameExclusive) {
                   const completed = activeLiveCapture;
                   activeLiveCapture = null;
                   inFlightLiveFinishes.add(completed.recorder);
@@ -1748,6 +1811,9 @@ function createPictureRuntime(input: {
     },
     isCpuReadbackOutput() {
       return gpuDevice.getCurrentCompositor()?.isCpuReadbackOutput?.() === true;
+    },
+    useCpuStagingEncode() {
+      return gpuDevice.getCurrentCompositor()?.platformPolicies?.useCpuStagingEncode === true;
     },
     discardPackedSlot(slot) {
       try { gpuDevice.getCurrentCompositor()?.discardPackedSlot?.(slot); } catch {}
