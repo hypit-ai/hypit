@@ -85,13 +85,16 @@ function toStageRelativeUrl(rawUrl: string): string {
   return `${parsed.pathname}${parsed.search}`;
 }
 
-function parseRemoteProfile(raw: RemoteRenderClientProfileWire): RenderClientProfile {
+function parseRemoteProfile(
+  raw: RemoteRenderClientProfileWire,
+  locality: "loopback" | "remote" = "remote",
+): RenderClientProfile {
   const clientId = typeof raw.clientId === "string" && raw.clientId.trim().length > 0
     ? raw.clientId.trim()
     : `remote_${randomUUID().slice(0, 12)}`;
   return {
     clientId,
-    locality: "remote",
+    locality,
     ...(typeof raw.platform === "string" ? { platform: raw.platform } : {}),
     ...(typeof raw.arch === "string" ? { arch: raw.arch } : {}),
     ...(typeof raw.gpuVendor === "string" ? { gpuVendor: raw.gpuVendor } : {}),
@@ -134,11 +137,18 @@ function hydrateRemoteError(msg: {
 export type RemoteBrowserBridgeOptions = {
   readonly gpuGate?: RenderClientGpuGate;
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
+  /**
+   * When true (local Host / Desktop mode), direct loopback WebSocket connections without
+   * `X-Forwarded-For` are classified as `locality: "loopback"` so startup Host GPU memory
+   * budget probing (`gpuMemoryBudgetMiB`) applies to the local Studio browser/Electron tab.
+   * Keep false on cloud / `disableLocalBrowser` hosts so clients stay strictly `"remote"`.
+   */
+  readonly allowLoopbackClients?: boolean;
 };
 
 /**
- * Host-side remote browser Render Worker bridge (`/api/render-worker`).
- * Implements both `PictureWorkerBackend` (`locality: "remote"`) and `NodeApplicationRenderWorkerAdapter`.
+ * Host-side browser Render Worker bridge (`/api/render-worker`).
+ * Implements both `PictureWorkerBackend` and `NodeApplicationRenderWorkerAdapter`.
  *
  * Control plane travels over JSON WebSocket RPC (`worker.open`/`call`/`cancel`/`close`), while
  * media reads and compressed H.264/PNG/JPG uploads travel strictly over same-origin
@@ -146,7 +156,9 @@ export type RemoteBrowserBridgeOptions = {
  */
 export class RemoteBrowserBridge implements PictureWorkerBackend {
   readonly id = "hypit.picture.browser-remote";
-  readonly locality = "remote" as const;
+  get locality(): "loopback" | "remote" {
+    return this.#selectClient()?.profile.locality ?? "remote";
+  }
 
   resolveRawRgbaBackend(): PictureWorkerBackend | undefined {
     return undefined;
@@ -154,6 +166,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
 
   readonly #gpuGate: RenderClientGpuGate | undefined;
   readonly #onGpuObserved: ((info: GpuRendererInfo) => void) | undefined;
+  readonly #allowLoopbackClients: boolean;
   #onSegmentCaptureDone: ((clientId: string, receipt: PictureRenderSegmentCaptureReceipt) => void) | undefined;
   #onOpfsInventory: ((clientId: string, segments: readonly OpfsSegmentMetaWire[]) => void) | undefined;
   readonly #clients = new Map<string, ConnectedRemoteClient>();
@@ -163,6 +176,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
   constructor(options: RemoteBrowserBridgeOptions = {}) {
     this.#gpuGate = options.gpuGate;
     this.#onGpuObserved = options.onGpuObserved;
+    this.#allowLoopbackClients = options.allowLoopbackClients === true;
   }
 
   setSegmentCaptureHandler(
@@ -317,11 +331,17 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
   }
 
   /** Handle an incoming upgraded WebSocket connection on `/api/render-worker`. */
-  handleConnection(socket: RenderWorkerSocket, _url: URL): void {
+  handleConnection(
+    socket: RenderWorkerSocket,
+    _url: URL,
+    context?: { readonly isLoopback?: boolean },
+  ): void {
     if (this.#closed || !socket.isOpen) {
       socket.close(1001);
       return;
     }
+    const connectionLocality: "loopback" | "remote" =
+      this.#allowLoopbackClients && context?.isLoopback === true ? "loopback" : "remote";
     let client: ConnectedRemoteClient | undefined;
     const handshakeTimer = setTimeout(() => {
       if (client === undefined && socket.isOpen) {
@@ -371,7 +391,7 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
           return;
         }
         clearTimeout(handshakeTimer);
-        const profile = parseRemoteProfile(msg.profile);
+        const profile = parseRemoteProfile(msg.profile, connectionLocality);
         // Replace any stale connection sharing the same clientId.
         for (const existing of [...this.#clients.values()]) {
           if (existing.profile.clientId === profile.clientId) {

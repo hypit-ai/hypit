@@ -1,5 +1,6 @@
 import { randomInt } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import type { PictureWorkerBackend } from "@hypit/render-local";
 import { openNodeHypitApplication, openNodeHypitApplicationServer } from "./application-node.js";
 import {
   findNodeHypitApplicationEndpoint, reserveNodeHypitApplicationEndpoint,
@@ -31,6 +32,7 @@ export async function startLocalApplication(
     readonly onShutdown?: (reason: "handover" | "stop" | "idle") => void;
     readonly executionEndpointFile?: string;
     readonly oauth?: OpenNodeHypiHubOAuthConnectionOptions;
+    readonly localPictureBackend?: PictureWorkerBackend;
   },
 ) {
   const deadline = Date.now() + 8_000;
@@ -63,6 +65,7 @@ export async function startLocalApplication(
     };
     application = openNodeHypitApplication({
       localPictureVideo,
+      ...(options.localPictureBackend === undefined ? {} : { localPictureBackend: options.localPictureBackend }),
       account: binding.account,
       execution: binding.execution,
       closeExecution: true,

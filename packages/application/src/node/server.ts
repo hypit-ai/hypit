@@ -105,8 +105,16 @@ export type NodeApplicationRenderStageAdapter = {
   handle(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean>;
 };
 
+export type NodeApplicationRenderWorkerConnectionContext = {
+  readonly isLoopback?: boolean;
+};
+
 export type NodeApplicationRenderWorkerAdapter = {
-  handleConnection(connection: JsonWebSocketConnection, url: URL): void;
+  handleConnection(
+    connection: JsonWebSocketConnection,
+    url: URL,
+    context?: NodeApplicationRenderWorkerConnectionContext,
+  ): void;
 };
 
 export type OpenNodeApplicationServerOptions = {
@@ -521,7 +529,16 @@ export class NodeApplicationServer {
           this.#scheduleIdleCheck();
           return;
         }
-        this.#renderWorkerAdapter.handleConnection(connection, url);
+        const remoteAddress = request.socket.remoteAddress ?? "";
+        const forwarded = typeof request.headers["x-forwarded-for"] === "string"
+          && request.headers["x-forwarded-for"].trim().length > 0;
+        const isLoopback = !forwarded && (
+          trustedSocket
+          || remoteAddress === "127.0.0.1"
+          || remoteAddress === "::1"
+          || remoteAddress === "::ffff:127.0.0.1"
+        );
+        this.#renderWorkerAdapter.handleConnection(connection, url, { isLoopback });
         return;
       }
       const sinceRaw = url.searchParams.get("since");
