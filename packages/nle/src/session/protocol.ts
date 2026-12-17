@@ -571,6 +571,7 @@ export type NleStudioOperationReceipt = {
   readonly status: NleStudioStatus;
   readonly projectChanged: boolean;
   readonly invalidated: readonly NleStudioInvalidation[];
+  readonly sessionChangeId?: number;
   readonly result?: Readonly<Record<string, string | number | boolean>>;
 };
 
@@ -579,6 +580,7 @@ export type NleStudioProjectionEvent = {
   readonly kind: string;
   readonly status: NleStudioStatus;
   readonly invalidated: readonly NleStudioInvalidation[];
+  readonly sessionChangeId?: number;
   readonly generation?: number;
   readonly draftId?: string;
 };

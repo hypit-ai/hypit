@@ -53,10 +53,12 @@ import {
   scaleExactTemporalValue,
   subtractExactTemporalValues,
   type ExactTemporalValue,
+  type TemporalRate,
 } from "@hypit/temporal/algebra";
-import type { NleStudioDropDestination, NleStudioTimelineDrop, NleStudioTimelineEdit } from "./protocol.js";
+import type { NleStudioClosableGap, NleStudioDropDestination, NleStudioTimelineDrop, NleStudioTimelineEdit } from "./protocol.js";
 import { equalSpeed, materializeSpeedCurve, projectSpeedCurve } from "./speed-curve.js";
-import { defaultMediaPlacementTime } from "./timeline-time.js";
+import { defaultMediaPlacementTime, studioFramePosition } from "./timeline-time.js";
+import { createNestedSourceEndGuard, type NestedSourceEndGuard } from "./trim-planning.js";
 import { nleSessionMessage } from "./messages.js";
 
 function overlapsAfterMove(item: NleTimelineItemBase, other: NleTimelineItemBase, delta: ExactTemporalValue): boolean {
@@ -519,6 +521,121 @@ export function planTimelineEdit(context: ActiveTimeline, edit: NleStudioTimelin
     }
   }
   return { commands, count };
+}
+
+/**
+ * Single-owner projection of all single-track gaps eligible for `timeline.close-gap`.
+ *
+ * Semantically identical to running `planTimelineEdit(..., "timeline.close-gap")` +
+ * `applyNleTransaction(project, { commands })` per gap on a valid `NleProject`, but evaluates in
+ * O(items) without cloning or re-validating the entire project per gap:
+ * - A single-track close-gap shifts a suffix `sorted[i..n-1]` left by `gapStart - gapEnd`, which
+ *   always keeps `start >= 0`, preserves intra-track disjointness, and preserves cut-window
+ *   transitions/crossfades (none can span a strict gap).
+ * - The only constraints that can reject it are:
+ *   1. `scopedTail` / `assertCompleteGroupMove`: any linked group partially overlapping `sorted[i..n-1]`
+ *      (including any group with a member on another track).
+ *   2. Nested composition `sourceEnd`: verified via the shared `NestedSourceEndGuard`.
+ */
+export function projectClosableGaps(
+  context: ActiveTimeline,
+  rate: TemporalRate,
+  nestedSourceEnd?: NestedSourceEndGuard,
+): Record<string, readonly NleStudioClosableGap[]> {
+  const { project, composition } = context;
+  const effectiveLocked = resolveEffectiveLockedTracks(composition, context.lockedTracks).effective;
+
+  const itemTrackId = new Map<string, string>();
+  const allTracks = flattenNleAllTracks(composition);
+  for (const track of allTracks) {
+    for (const item of track.items) itemTrackId.set(item.id, track.id);
+  }
+  const groupMembersByItem = new Map<string, readonly string[]>();
+  for (const group of composition.groups) {
+    for (const id of group.items) groupMembersByItem.set(id, group.items);
+  }
+
+  const guard = nestedSourceEnd ?? createNestedSourceEndGuard(project, composition);
+  const closableGaps: Record<string, readonly NleStudioClosableGap[]> = {};
+  for (const track of allTracks) {
+    if (effectiveLocked.has(track.id) || track.items.length === 0) continue;
+    const sorted = [...track.items].sort((left, right) => compareExactTemporalValues(left.start, right.start));
+    const n = sorted.length;
+    const indexById = new Map<string, number>();
+    for (let i = 0; i < n; i += 1) indexById.set(sorted[i]!.id, i);
+
+    const minRequiredIndex = new Int32Array(n);
+    let runningMin = n;
+    for (let i = n - 1; i >= 0; i -= 1) {
+      const members = groupMembersByItem.get(sorted[i]!.id);
+      if (members !== undefined) {
+        for (const member of members) {
+          if (itemTrackId.get(member) !== track.id) {
+            runningMin = -1;
+            break;
+          }
+          const memberIdx = indexById.get(member)!;
+          if (memberIdx < runningMin) runningMin = memberIdx;
+        }
+      }
+      minRequiredIndex[i] = runningMin;
+    }
+
+    const isSoleTopSourceTrack = guard.isSoleSourceEndTrack(track.id);
+    let prefixSourceEnd: ExactTemporalValue[] | undefined;
+    let suffixSourceEnd: ExactTemporalValue[] | undefined;
+    if (isSoleTopSourceTrack) {
+      prefixSourceEnd = new Array<ExactTemporalValue>(n);
+      suffixSourceEnd = new Array<ExactTemporalValue>(n);
+      let pre = exactTemporalZero();
+      for (let i = 0; i < n; i += 1) {
+        prefixSourceEnd[i] = pre;
+        const item = sorted[i]!;
+        if (item.kind !== "adjust") {
+          const end = nleItemEnd(item);
+          if (compareExactTemporalValues(end, pre) > 0) pre = end;
+        }
+      }
+      let suf = exactTemporalZero();
+      for (let i = n - 1; i >= 0; i -= 1) {
+        const item = sorted[i]!;
+        if (item.kind !== "adjust") {
+          const end = nleItemEnd(item);
+          if (compareExactTemporalValues(end, suf) > 0) suf = end;
+        }
+        suffixSourceEnd[i] = suf;
+      }
+    }
+
+    let cursor = exactTemporalZero();
+    const verified: NleStudioClosableGap[] = [];
+    for (let i = 0; i < n; i += 1) {
+      const item = sorted[i]!;
+      if (compareExactTemporalValues(cursor, item.start) < 0) {
+        let allowed = minRequiredIndex[i]! >= i;
+        if (allowed && isSoleTopSourceTrack && prefixSourceEnd !== undefined && suffixSourceEnd !== undefined) {
+          const sufMax = suffixSourceEnd[i]!;
+          const shiftedSufMax = compareExactTemporalValues(sufMax, exactTemporalZero()) > 0
+            ? addExactTemporalValues(sufMax, subtractExactTemporalValues(cursor, item.start))
+            : exactTemporalZero();
+          const preMax = prefixSourceEnd[i]!;
+          const newTrackEnd = compareExactTemporalValues(preMax, shiftedSufMax) >= 0 ? preMax : shiftedSufMax;
+          allowed = guard.acceptsTrackEnd(newTrackEnd);
+        }
+        if (allowed) {
+          verified.push({
+            startFrame: studioFramePosition(cursor, rate),
+            endFrame: studioFramePosition(item.start, rate),
+            at: structuredClone(cursor),
+          });
+        }
+      }
+      const itemEnd = nleItemEnd(item);
+      if (compareExactTemporalValues(itemEnd, cursor) > 0) cursor = itemEnd;
+    }
+    if (verified.length > 0) closableGaps[track.id] = verified;
+  }
+  return closableGaps;
 }
 
 function isTrackInsidePictureSpace(composition: NleComposition, trackId: string): boolean {

@@ -164,7 +164,7 @@ import {
 import {
   allocateTimelinePlacement, defaultMediaPlacementDuration, nleRetimeWindow, planMediaOnNewTracks, planTimelineCrossfadeMaterialization, planTimelineDrop, planTimelineEdit,
   planFreezeInsertion, planMediaDropPlacement, planTimelineInsertion, planTimelineTrackReorder, planTimelineTransitionMaterialization,
-  resolveAudioCrossfadeCut, resolvePictureTransitionCut, timelineCutItems,
+  projectClosableGaps, resolveAudioCrossfadeCut, resolvePictureTransitionCut, timelineCutItems,
 } from "./timeline-planning.js";
 import { isNleStudioPreviewTier, programmeAudioSampleRate, type NleStudioPreviewTier } from "./programme-transport.js";
 import { studioFramePosition, studioFrameTime, studioPointerTimeBase } from "./timeline-time.js";
@@ -172,7 +172,7 @@ import { projectSpeedCurve } from "./speed-curve.js";
 import { renderedPreviewVersion, timelinePreviewSources } from "./timeline-media.js";
 import { RenderedPicturePreviews } from "./rendered-picture-previews.js";
 import { RenderedAudioPreviews } from "./rendered-audio-previews.js";
-import { indexCutRelations, planTrimEdge, prepareOrdinaryTrims, prepareRoll, projectControlItemTrimRange, projectCrossfadeAudioRoom, projectRollRange, projectTrimRange, trimTrackNeighborLimits } from "./trim-planning.js";
+import { createNestedSourceEndGuard, indexCutRelations, planTrimEdge, prepareOrdinaryTrims, prepareRoll, projectControlItemTrimRange, projectCrossfadeAudioRoom, projectRollRange, projectTrimRange, trimTrackNeighborLimits } from "./trim-planning.js";
 import { NleStudioProgramme } from "./programme.js";
 import type {
   NleStudioActionObservation,
@@ -370,6 +370,7 @@ export class NleStudioProductSession {
   #programmeMediaGeneration = 0;
   #previewEffective: NleStudioPreviewTier = "full";
   #fileGeneration = 0;
+  #sessionChangeSeq = 0;
   #reloadingDocument = false;
   #pendingComponentGeneration: number | undefined;
   #liveOverrideDraftId: string | undefined;
@@ -1017,16 +1018,9 @@ export class NleStudioProductSession {
     const rigTracksById = new Map((composition.picture.rigs ?? []).map(rig => [rig.id, rig] as const));
     const compositionSourceEnd = new Map<string, ExactTemporalValue>();
     const sourceForItem = (item: NleItem) => this.#trimSource(project, item, entries, compositionSourceEnd);
-    const isNestedComposition = project.compositions.some(value => [
-      ...flattenNlePictureTracks(value.picture.tracks),
-      ...(value.picture.signals ?? []),
-      ...value.audio.tracks,
-    ].some(track =>
-      track.items.some(candidate => candidate.kind === "present" && candidate.source === "composition" && candidate.composition === composition.id)));
     const cutRelationIndex = indexCutRelations(composition);
-    const compositionMeta = isNestedComposition
-      ? { isNested: true as const, duration: nleCompositionDuration(project, composition), relations: cutRelationIndex }
-      : { isNested: false as const, relations: cutRelationIndex };
+    const nestedSourceEnd = createNestedSourceEndGuard(project, composition);
+    const compositionMeta = { nestedSourceEnd, relations: cutRelationIndex };
     const visit = this.#navigation.at(-1);
     const ranges: [string, NleStudioTimelineProjection["trimRanges"][string]][] = [];
     for (const track of observation.value.tracks) {
@@ -1117,43 +1111,11 @@ export class NleStudioProductSession {
         }
       }
     }
-    const closableGaps: Record<string, readonly NleStudioClosableGap[]> = {};
-    const rate = observation.value.editRate;
-    for (const track of flattenNleAllTracks(composition)) {
-      if (effectiveLocked.has(track.id) || track.items.length === 0) continue;
-      const sorted = [...track.items].sort((left, right) => compareExactTemporalValues(left.start, right.start));
-      let cursor = exactTemporalZero();
-      const verified: NleStudioClosableGap[] = [];
-      for (const item of sorted) {
-        if (compareExactTemporalValues(cursor, item.start) < 0) {
-          try {
-            const { commands } = planTimelineEdit(
-              { project, composition, lockedTracks: effectiveLocked },
-              {
-                composition: composition.id,
-                expectedProjectRevision: 0,
-                kind: "timeline.close-gap",
-                tracks: [track.id],
-                at: cursor,
-              },
-            );
-            if (commands.length > 0) {
-              applyNleTransaction(project, { commands });
-              verified.push({
-                startFrame: studioFramePosition(cursor, rate),
-                endFrame: studioFramePosition(item.start, rate),
-                at: structuredClone(cursor),
-              });
-            }
-          } catch {
-            // Gap is blocked by linked groups or track constraints; omit from closableGaps.
-          }
-        }
-        const itemEnd = nleItemEnd(item);
-        if (compareExactTemporalValues(itemEnd, cursor) > 0) cursor = itemEnd;
-      }
-      if (verified.length > 0) closableGaps[track.id] = verified;
-    }
+    const closableGaps = projectClosableGaps(
+      { project, composition, lockedTracks: effectiveLocked },
+      observation.value.editRate,
+      nestedSourceEnd,
+    );
     return {
       scene: observation.value,
       previewSources: timelinePreviewSources(project, composition, catalog,
@@ -1462,8 +1424,12 @@ export class NleStudioProductSession {
   #sessionChange(operation: string, invalidated: readonly NleStudioInvalidation[],
     result?: NleStudioOperationReceipt["result"],
   ): NleStudioOperationReceipt {
-    const receipt = this.#observationReceipt(operation, invalidated, result);
-    this.#emit({ scope: "product", kind: operation, status: receipt.status, invalidated });
+    const sessionChangeId = ++this.#sessionChangeSeq;
+    const receipt = {
+      ...this.#observationReceipt(operation, invalidated, result),
+      sessionChangeId,
+    };
+    this.#emit({ scope: "product", kind: operation, status: receipt.status, invalidated, sessionChangeId });
     return receipt;
   }
 
