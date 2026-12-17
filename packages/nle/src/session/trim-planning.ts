@@ -1,20 +1,22 @@
 import {
-  applyNleTransaction,
   flattenNleAllTracks,
+  flattenNlePictureTracks,
+  forEachNlePictureInput,
   indexNleComposition,
-  nleCompositionDuration,
   nleCompositionSourceMap,
   nleItemEnd,
   nleLinearTimeMapping,
+  nlePictureInputSourceMap,
   nleTransitionWindow,
-  projectCompositionParents,
   sliceNleCompositionTime,
   sliceNleProcessTime,
   sliceNleProcessWindow,
   sliceNleTimeMapping,
   type NleCommand,
   type NleComposition,
+  type NleCompositionItem,
   type NleItem,
+  type NlePictureInput,
   type NlePictureSignalTrack,
   type NleProject,
   type NleSourceTimeBounds,
@@ -469,13 +471,161 @@ export function projectControlItemTrimRange(
   return { minimum, maximum };
 }
 
+export type NestedSourceEndGuard = {
+  readonly hasReferrers: boolean;
+  isSoleSourceEndTrack(trackId: string): boolean;
+  isSoleSourceEndItem(itemId: string): boolean;
+  acceptsTrackEnd(newTrackEnd: ExactTemporalValue): boolean;
+  acceptsItemEnd(newItemEnd: ExactTemporalValue): boolean;
+};
+
+type NestedCompositionReferrers = {
+  readonly items: readonly NleCompositionItem[];
+  readonly pictureInputs: readonly {
+    readonly id: string;
+    readonly duration: ExactTemporalValue;
+    readonly input: Extract<NlePictureInput, { readonly source: "composition" }>;
+  }[];
+};
+
+function collectNestedCompositionReferrers(project: NleProject, targetId: string): NestedCompositionReferrers {
+  const items: NleCompositionItem[] = [];
+  const pictureInputs: {
+    readonly id: string;
+    readonly duration: ExactTemporalValue;
+    readonly input: Extract<NlePictureInput, { readonly source: "composition" }>;
+  }[] = [];
+  for (const comp of project.compositions) {
+    for (const track of flattenNlePictureTracks(comp.picture.tracks)) {
+      for (const item of track.items) {
+        if (item.kind === "present" && item.source === "composition" && item.composition === targetId) items.push(item);
+      }
+    }
+    for (const signal of comp.picture.signals ?? []) {
+      for (const item of signal.items) {
+        if (item.source === "composition" && item.composition === targetId) items.push(item);
+      }
+    }
+    for (const track of comp.audio.tracks) {
+      for (const item of track.items) {
+        if (item.source === "composition" && item.composition === targetId) items.push(item);
+      }
+    }
+    forEachNlePictureInput(comp, (entry) => {
+      if (entry.input.source !== "composition" || entry.input.composition !== targetId) return;
+      const id = entry.kind === "component"
+        ? `${entry.item.id}:picture-input:${entry.port}`
+        : entry.kind === "process"
+          ? `${entry.item.id}:${entry.process.id}:${entry.slot === "mask" ? "mask" : entry.port}`
+          : entry.kind === "adjust"
+            ? `${entry.item.id}:mask`
+            : entry.kind === "stack"
+              ? `${entry.stack.id}:${entry.process === undefined ? "mask" : `${entry.process.id}:${entry.slot === "mask" ? "mask" : entry.port}`}`
+              : entry.kind === "space"
+                ? `${entry.space.id}:mask`
+                : `${entry.transition.id}:picture-input:${entry.port}`;
+      const scopeDuration = entry.scopeDuration ?? entry.input.sourceTime.pieces.at(-1)?.target.end;
+      if (scopeDuration !== undefined) pictureInputs.push({ id, duration: scopeDuration, input: entry.input });
+    });
+  }
+  return { items, pictureInputs };
+}
+
+/**
+ * Single-owner validator for nested composition `sourceEnd` constraints (matching `assertNleProject`).
+ * Built once per composition observation and shared by `projectTrimRange` and `projectClosableGaps`
+ * so neither has to clone or re-validate the entire `NleProject` via `applyNleTransaction`.
+ */
+export function createNestedSourceEndGuard(
+  project: NleProject,
+  composition: NleComposition,
+): NestedSourceEndGuard {
+  const referrers = collectNestedCompositionReferrers(project, composition.id);
+  const hasReferrers = referrers.items.length > 0 || referrers.pictureInputs.length > 0;
+  if (!hasReferrers) {
+    return {
+      hasReferrers: false,
+      isSoleSourceEndTrack: () => false,
+      isSoleSourceEndItem: () => false,
+      acceptsTrackEnd: () => true,
+      acceptsItemEnd: () => true,
+    };
+  }
+
+  let currentSourceEnd = exactTemporalZero();
+  let topTrackCount = 0;
+  let topTrackId: string | undefined;
+  let secondTrackSourceEnd = exactTemporalZero();
+  let topItemCount = 0;
+  let topItemId: string | undefined;
+  let secondItemSourceEnd = exactTemporalZero();
+
+  const trackMaxEnds: { readonly id: string; readonly maxEnd: ExactTemporalValue }[] = [];
+  const collectTrack = (trackId: string, items: readonly NleItem[]) => {
+    let trackMax = exactTemporalZero();
+    for (const item of items) {
+      if ("kind" in item && item.kind === "adjust") continue;
+      const end = nleItemEnd(item);
+      if (compare(end, trackMax) > 0) trackMax = end;
+      const itemCmp = compare(end, currentSourceEnd);
+      if (itemCmp > 0) {
+        secondItemSourceEnd = currentSourceEnd;
+        currentSourceEnd = end;
+        topItemCount = 1;
+        topItemId = item.id;
+      } else if (itemCmp === 0) {
+        topItemCount += 1;
+        topItemId = undefined;
+      } else if (compare(end, secondItemSourceEnd) > 0) {
+        secondItemSourceEnd = end;
+      }
+    }
+    trackMaxEnds.push({ id: trackId, maxEnd: trackMax });
+  };
+  for (const track of flattenNlePictureTracks(composition.picture.tracks)) collectTrack(track.id, track.items);
+  for (const track of composition.audio.tracks) collectTrack(track.id, track.items);
+  for (const entry of trackMaxEnds) {
+    const cmp = compare(entry.maxEnd, currentSourceEnd);
+    if (cmp === 0) {
+      topTrackCount += 1;
+      topTrackId = topTrackCount === 1 ? entry.id : undefined;
+    } else if (compare(entry.maxEnd, secondTrackSourceEnd) > 0) {
+      secondTrackSourceEnd = entry.maxEnd;
+    }
+  }
+
+  const acceptsDuration = (duration: ExactTemporalValue): boolean => {
+    if (compare(duration, currentSourceEnd) >= 0) return true;
+    const domain = sealLocalTemporalDomain({ id: `${composition.id}:time`, duration });
+    try {
+      for (const item of referrers.items) nleCompositionSourceMap(item, domain);
+      for (const { id, duration: scopeDuration, input } of referrers.pictureInputs) {
+        if (input.sourceTime.pieces.length === 0) continue;
+        nlePictureInputSourceMap(input, scopeDuration, domain, id);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const soleTrackId = topTrackCount === 1 ? topTrackId : undefined;
+  const soleItemId = topItemCount === 1 ? topItemId : undefined;
+  return {
+    hasReferrers: true,
+    isSoleSourceEndTrack: (trackId) => soleTrackId !== undefined && soleTrackId === trackId,
+    isSoleSourceEndItem: (itemId) => soleItemId !== undefined && soleItemId === itemId,
+    acceptsTrackEnd: (newTrackEnd) => acceptsDuration(maxTime(secondTrackSourceEnd, newTrackEnd)),
+    acceptsItemEnd: (newItemEnd) => acceptsDuration(maxTime(secondItemSourceEnd, newItemEnd)),
+  };
+}
+
 /** Project the connected legal range around the current edge independently of the editing grid. */
 export function projectTrimRange(
   project: NleProject, composition: NleComposition, item: NleItem, edge: TrimEdge, rate: TemporalRate,
   source: NleSourceTimeBounds | undefined, neighbor: ExactTemporalValue | undefined,
   compositionMeta?: {
-    readonly isNested: boolean;
-    readonly duration?: ExactTemporalValue;
+    readonly nestedSourceEnd?: NestedSourceEndGuard;
     readonly relations?: CutRelationIndex;
   },
 ): NleStudioTimeRange | undefined {
@@ -494,18 +644,17 @@ export function projectTrimRange(
     if (edge === "start") minimum = maxTime(minimum, sourceLimit);
     else maximum = minTime(maximum, sourceLimit);
   }
-  const isNested = compositionMeta !== undefined
-    ? compositionMeta.isNested
-    : projectCompositionParents(project).has(composition.id);
-  const nestedTail = edge === "end" && isNested
-    && compare(end, compositionMeta?.duration ?? nleCompositionDuration(project, composition)) === 0;
+  const nestedGuard = edge === "end"
+    ? (compositionMeta?.nestedSourceEnd ?? createNestedSourceEndGuard(project, composition))
+    : undefined;
+  const checkNestedTail = nestedGuard !== undefined && nestedGuard.isSoleSourceEndItem(item.id);
   const accepts = (at: ExactTemporalValue): boolean => {
     try {
       if (compare(at, current) === 0) return true;
-      const prepare = planTrimEdge(item, edge, at, source);
-      if (nestedTail) applyNleTransaction(project, { commands: [
-        ...(prepare === undefined ? [] : [prepare]), { kind: "item.trim", id: item.id, edge, at },
-      ] });
+      planTrimEdge(item, edge, at, source);
+      if (checkNestedTail && compare(at, current) < 0 && !nestedGuard.acceptsItemEnd(at)) {
+        return false;
+      }
       return true;
     } catch {
       return false;

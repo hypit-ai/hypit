@@ -125,6 +125,7 @@ export function useNleSessionSync({
   const externalEdit = useRef(0);
   const editVersion = externalEdit.current;
   const work = useRef<Promise<void>>(Promise.resolve());
+  const handledSessionChanges = useRef<Set<number>>(new Set());
   const editsInFlight = useRef(0);
   const busyRef = useRef(false);
   const clipboardToken = useRef<string | undefined>(undefined);
@@ -266,6 +267,7 @@ export function useNleSessionSync({
     let open = false;
     let latestStatus: NleStudioOpenProjection["status"] | undefined;
     let pendingProject: { revision: number; invalidated: Set<NleStudioInvalidation> } | undefined;
+    const pendingSession = new Map<number, readonly NleStudioInvalidation[]>();
     const pendingOther = new Set<NleStudioInvalidation>();
     const schedule = () => {
       if (scheduled) return;
@@ -277,6 +279,12 @@ export function useNleSessionSync({
         pendingProject = undefined;
         const invalidatedSet = new Set(pendingOther);
         pendingOther.clear();
+        for (const [changeId, changeInvalidated] of pendingSession) {
+          if (!handledSessionChanges.current.has(changeId)) {
+            for (const projection of changeInvalidated) invalidatedSet.add(projection);
+          }
+        }
+        pendingSession.clear();
         const status = latestStatus;
         latestStatus = undefined;
         const previous = sessionRef.current;
@@ -348,6 +356,9 @@ export function useNleSessionSync({
           } else if (rev === pendingProject.revision) {
             for (const projection of event.invalidated) pendingProject.invalidated.add(projection);
           }
+        } else if (event.sessionChangeId !== undefined) {
+          if (handledSessionChanges.current.has(event.sessionChangeId)) return;
+          pendingSession.set(event.sessionChangeId, event.invalidated);
         } else {
           for (const projection of event.invalidated) pendingOther.add(projection);
         }
@@ -433,6 +444,14 @@ export function useNleSessionSync({
       preview === undefined ? {} : { preview },
     );
     if (recordHistory && receipt.projectChanged) editSteps.current += 1;
+    if (receipt.sessionChangeId !== undefined) {
+      handledSessionChanges.current.add(receipt.sessionChangeId);
+      while (handledSessionChanges.current.size > 64) {
+        const oldest = handledSessionChanges.current.values().next().value;
+        if (oldest === undefined) break;
+        handledSessionChanges.current.delete(oldest);
+      }
+    }
     storeSession(next);
     if (item !== undefined) selectItems([item]);
     if (batchPlan !== undefined) {
