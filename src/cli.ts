@@ -44,6 +44,9 @@ const usage = `Usage: hypit <command> [options]
   project rename <name> [--project <directory>]
   project unregister [directory-or-id]
   project trash [directory-or-id]
+  template list [query] [--category <id>] [--refresh]
+  template inspect <id>
+  template install <id>
   library list [--kind all|components|assets] [--refresh]
   library install <package[@version]> [--version <ver>] [--asset|--card] [--project <directory>]
   asset list [--project <directory>] [--kind <kind>]
@@ -105,6 +108,7 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "project" && action === "create" ? { dir: { type: "string" } } as const : {}),
     ...(group === "project" && action === "init" ? { name: { type: "string" } } as const : {}),
     ...(group === "project" && action === "rename" ? { project: { type: "string" } } as const : {}),
+    ...(group === "template" && action === "list" ? { category: { type: "string" }, refresh: { type: "boolean" } } as const : {}),
     ...(group === "library" && action === "list" ? { kind: { type: "string" }, refresh: { type: "boolean" } } as const : {}),
     ...(group === "library" && action === "install" ? {
       version: { type: "string" }, asset: { type: "boolean" }, card: { type: "boolean" }, project: { type: "string" },
@@ -236,6 +240,7 @@ async function command(args: string[]): Promise<void> {
     host: ["start", "status", "stop", "hardware"],
     jobs: ["list", "cancel"],
     project: ["list", "create", "init", "inspect", "rename", "unregister", "trash"],
+    template: ["list", "inspect", "install"],
     library: ["list", "install"],
     asset: ["list", "inspect", "reinterpret", "import", "remove"],
     component: ["list", "inspect", "check"],
@@ -263,6 +268,7 @@ async function command(args: string[]): Promise<void> {
     || (group === "component" && action !== "list")
     || (group === "comments" && !["list", "add"].includes(action))
     || (group === "project" && action !== "list")
+    || group === "template"
     || (group === "library" && action === "install")
     || (group === "execution" && !["start", "status", "environments", "defaults"].includes(action));
   if (positionals.length > (takesSubject ? 1 : 0)) throw new CliUsageError("Unexpected positional argument.");
@@ -284,6 +290,12 @@ async function command(args: string[]): Promise<void> {
   function output(result: CliResult) {
     process.stdout.write((!values.json && result.text !== undefined ? result.text : JSON.stringify(result.value, null, 2)) + "\n");
     if (result.failed) process.exitCode = 1;
+  }
+
+  if (group === "template") {
+    const { templateCommand } = await import("./cli/template.js");
+    output(await templateCommand(action, subject, text("category"), values.refresh === true));
+    return;
   }
 
   if (group === "doctor") {
