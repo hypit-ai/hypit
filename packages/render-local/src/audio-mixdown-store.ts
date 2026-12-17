@@ -829,8 +829,9 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
     options?: AudioMixdownReadOptions,
   ): Promise<Uint8Array | undefined> {
     const signal = options?.signal;
+    const mode = options?.mode ?? "demand";
     signal?.throwIfAborted();
-    if (options?.cacheOnly !== true) {
+    if (mode === "demand") {
       this.#claimMatchingIdleStream(scope, program);
     }
     const { first, last } = audioInterval(program, range);
@@ -844,7 +845,7 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
     const source = await this.#resolveSource(
       scope,
       program,
-      options?.cacheOnly === true ? "cache-only" : "demand",
+      mode,
       signal,
     );
     if (source === undefined) return undefined;

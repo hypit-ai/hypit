@@ -12,14 +12,17 @@ export type AudioMixdownMaterializeRequest = {
   readonly signal?: AbortSignal;
 };
 
+export type AudioMixdownReadMode = "demand" | "prewarm" | "cache-only";
+
 export type AudioMixdownReadOptions = {
   readonly signal?: AbortSignal;
   /**
-   * When true (speculative paused prewarm while idle prerendering is disabled),
-   * return the slice immediately if already cached on disk or already running,
-   * and otherwise return `undefined` without spawning a new FFmpeg render.
+   * Read scheduling policy (defaults to `"demand"` for active playback):
+   * - `"demand"`: claim any matching idle stream so `cancelIdle()` will not abort active playback.
+   * - `"prewarm"`: speculative paused prewarm — reuse or start a cancellable idle stream without marking it demanded.
+   * - `"cache-only"`: return immediately if already cached on disk or running; otherwise return `undefined`.
    */
-  readonly cacheOnly?: boolean;
+  readonly mode?: AudioMixdownReadMode;
 };
 
 /**
@@ -37,7 +40,8 @@ export interface AudioMixdownStore {
   cancelIdle(scope: string, keepSignature?: string): Promise<void>;
   /**
    * Read a bounded `[start, end)` preview chunk as a 16-bit PCM WAV buffer from the shared master mixdown.
-   * Returns `undefined` only when `options.cacheOnly` is true and no cached artifact or active stream exists.
+   * Returns `undefined` when `options.mode` is `"cache-only"` (or `"prewarm"` while priority CPU work is active)
+   * and no cached artifact or active stream is immediately available.
    */
   readWav16Slice(
     scope: string,
