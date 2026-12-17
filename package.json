@@ -117,7 +117,8 @@
     "@hypit/provider-hypihub": "workspace:^0.1.0",
     "@hypit/render-local": "workspace:^0.1.0",
     "@hypit/studio": "workspace:^0.1.0",
-    "@hypit/text-fine": "workspace:^0.1.0"
+    "@hypit/text-fine": "workspace:^0.1.0",
+    "fflate": "0.8.4"
   },
   "devDependencies": {
     "@types/node": "24.10.1",

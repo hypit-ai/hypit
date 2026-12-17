@@ -77,6 +77,9 @@ live Host (add `--json` when scripting or verifying). If `hypit` is not installe
 | Check what the user is viewing or handed off in Studio | `hypit context`, `hypit inbox list`, `hypit comments list` |
 | Check Host status, local GPU/encoder hardware, or active jobs | `hypit host status`, `hypit host hardware`, `hypit jobs list` |
 | Inspect project, accepted assets, or media metadata | `hypit project inspect`, `hypit asset list`, `hypit asset inspect <path>` |
+| Find a template by topic or category | `hypit template list [query] [--category <id>]` |
+| Check a template ID, preview and available entries | `hypit template inspect <id>` |
+| Use a template | `hypit template install <id> --json`. Read the returned `skill` file, then copy the project or follow the generator instructions. |
 | List Global Library cards/assets or project offerings | `hypit library list [--kind all\|components\|assets]`, `hypit component list` |
 | Read exact offerings, uses, asset slots, animatable paths & schema | `hypit component inspect <package#offering> [--compact]` |
 | Inspect timeline overview, item targets, mix buses, or stack at `t` | `hypit nle inspect [--item <id> [--compact]\|--track <id>\|--mix\|--at <t>]` |
