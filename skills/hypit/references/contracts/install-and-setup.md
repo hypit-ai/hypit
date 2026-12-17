@@ -26,7 +26,7 @@ Desktop never rewrites existing project documents, accepted `assets/`, or `compo
 
 | Tier | Capabilities | Policy |
 | --- | --- | --- |
-| **Tier 1 · Required once** (verified by `hypit doctor`) | **Node.js `>= 24.0.0`**, **`@hypit/hypit`**, **`ffmpeg` + `ffprobe`**, and **any Chromium-family browser** (Chrome, Edge, Brave, or Chromium) | Check first and install only what is missing. Desktop macOS/Windows machines usually already have Chrome or Microsoft Edge and need zero browser install. |
+| **Tier 1 · Required once** (verified by `hypit doctor`) | **Node.js `>= 24.0.0`**, **`@hypit/hypit`**, **`ffmpeg` + `ffprobe`**, and **any Chromium-family browser** (Chrome, Edge, Brave, or Chromium) | **Inside Hypit Desktop (`HYPIT_DESKTOP_MANAGED_HOST=1`), all Tier 1 dependencies are already bundled and managed by Desktop** (Node, pnpm, `hypit`, FFmpeg/FFprobe, `uv`/`uvx`, and Electron's built-in Chromium render engine) — never install external Chrome/Chromium, Playwright browsers, FFmpeg, or global `@hypit/hypit`. Outside Desktop, check first and install only what is missing. |
 | **Tier 2 · Cloud on-demand** (zero local install) | HypiHub auth (`hypit auth login`) for AIGC, **`transcription.v1`** (cloud WhisperX), and **`video-matting.v1`** | **Do not pre-install local Python/WhisperX.** Pure local-media or code-driven NLE editing needs no login at all; connect HypiHub only when the task calls a hosted capability. |
 | **Tier 3 · Optional craft tools** (never pre-install) | **Blender**, **Manim**, **Playwright/Puppeteer**, **VHS**, **`yt-dlp`**, Python/`uv` (CV/3DGS/audio), ComfyUI, or per-project JS libs (`three`, `lottie-web`, `@sparkjsdev/spark`) | **Never install upfront.** Prefer native Hypit capabilities first (NLE `<space>`/`<camera>`, `components/` WebGPU/WGSL). Only when a shot truly calls for an external tool, follow the detection & isolation rules in Section 5. |
 
@@ -43,6 +43,7 @@ hypit doctor --json   # Offline, read-only, never starts the Host
 ```
 
 - **Reuse before reinstalling**:
+  - **Inside Hypit Desktop (`HYPIT_DESKTOP_MANAGED_HOST=1`):** all Tier 1 tools (Node, pnpm, `hypit` CLI, `ffmpeg`, `ffprobe`, `uv`/`uvx`, and the built-in Electron Chromium render backend) are already bundled. Do **not** run `npm install -g @hypit/hypit`, `brew install ffmpeg`, `winget install ...`, `apt install chromium`, or `npx playwright install chromium`. For web browsing or page capture inside Desktop, prefer Desktop's built-in `browser` tool.
   - If `hypit` is already on `PATH` and `hypit doctor --json` returns `"ok": true`, proceed directly.
   - If you are already inside a Hypit contributor repository checkout with `dist/cli.js`, use the
     repository build (`node dist/cli.js ...`) rather than installing a second global copy unless the
