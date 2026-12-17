@@ -2,7 +2,7 @@ import type { WorkspaceMode } from "./api.js";
 import type { ResolvedStudioTheme } from "./shared/theme.js";
 
 export const DEFAULT_DISCOVER_URL = "https://cdn.hypit.ai/discover/";
-export const DISCOVER_READY_TIMEOUT_MS = 3500;
+export const DISCOVER_READY_TIMEOUT_MS = 30_000;
 
 const TABS_CACHE_KEY = "hypit:discover-tabs:v1";
 const MAX_CACHED_TABS = 16;
@@ -37,6 +37,7 @@ export type DiscoverAction =
 
 export type DiscoverToShellMessage =
   | { readonly type: "hypit:ready" }
+  | { readonly type: "hypit:error" }
   | { readonly type: "hypit:home-tabs"; readonly tabs: readonly DiscoverTab[]; readonly active: string | null }
   | ({ readonly type: "hypit:action" } & DiscoverAction);
 
@@ -176,7 +177,8 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
   const record = raw as Record<string, unknown>;
   switch (record.type) {
     case "hypit:ready":
-      return { type: "hypit:ready" };
+    case "hypit:error":
+      return { type: record.type };
     case "hypit:home-tabs": {
       const tabs = normalizeTabs(record.tabs);
       if (tabs === undefined) return undefined;

@@ -61,9 +61,7 @@ const ja: StudioMessages = {
   "discover.frameTitle": "Hypit ディスカバー",
   "discover.offlineBanner": "オフラインのためローカルプロジェクトを表示しています。",
   "discover.unavailableBanner": "ディスカバーを読み込めませんでした。ローカルプロジェクトを表示しています。",
-  "discover.reconnectedBanner": "接続が回復しました。いつでもディスカバーに戻れます。",
   "discover.retry": "再試行",
-  "discover.openDiscover": "ディスカバーを開く",
   "discover.copiedPrompt": "プロンプトをクリップボードにコピーしました。",
   "discover.defaultProjectName": "無題のプロジェクト",
 

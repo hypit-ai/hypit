@@ -61,9 +61,7 @@ const ko: StudioMessages = {
   "discover.frameTitle": "Hypit 탐색",
   "discover.offlineBanner": "오프라인 상태입니다. 로컬 프로젝트를 표시합니다.",
   "discover.unavailableBanner": "지금 탐색 페이지를 불러올 수 없어 로컬 프로젝트를 표시합니다.",
-  "discover.reconnectedBanner": "연결이 복구되었습니다. 언제든 탐색 페이지로 돌아갈 수 있습니다.",
   "discover.retry": "다시 시도",
-  "discover.openDiscover": "탐색 열기",
   "discover.copiedPrompt": "프롬프트가 클립보드에 복사되었습니다.",
   "discover.defaultProjectName": "제목 없는 프로젝트",
 

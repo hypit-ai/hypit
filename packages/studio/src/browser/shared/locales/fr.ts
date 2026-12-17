@@ -61,9 +61,7 @@ const fr: StudioMessages = {
   "discover.frameTitle": "Hypit Découvrir",
   "discover.offlineBanner": "Vous êtes hors ligne. Affichage des projets locaux.",
   "discover.unavailableBanner": "Impossible de charger Découvrir pour le moment. Affichage des projets locaux.",
-  "discover.reconnectedBanner": "Connexion rétablie. Revenez sur Découvrir à tout moment.",
   "discover.retry": "Réessayer",
-  "discover.openDiscover": "Ouvrir Découvrir",
   "discover.copiedPrompt": "Prompt copié dans le presse-papiers.",
   "discover.defaultProjectName": "Projet sans titre",
 

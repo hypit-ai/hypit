@@ -1019,10 +1019,42 @@ textarea,
 .discover-loading {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
-  color: var(--studio-text-3);
+  padding: 24px 16px;
   pointer-events: none;
+  transition: opacity 0.18s ease, visibility 0.18s;
+}
+.discover-loading[aria-hidden="true"] {
+  visibility: hidden;
+  opacity: 0;
+}
+.discover-loading > div {
+  display: grid;
+  grid-template-columns: repeat(3, max(260px, calc((100% - 24px) / 2.8)));
+  gap: 14px 12px;
+  margin-bottom: 36px;
+}
+.discover-loading > div::before,
+.discover-loading span {
+  border-radius: var(--radius-md);
+  background: var(--studio-border);
+}
+.discover-loading > div::before {
+  content: "";
+  grid-column: 1 / -1;
+  width: 11rem;
+  height: 1.25rem;
+}
+.discover-loading span {
+  aspect-ratio: 16 / 9;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .discover-loading[aria-hidden="false"] > div {
+    animation: discover-pulse 1.2s ease-in-out infinite alternate;
+  }
+}
+@keyframes discover-pulse {
+  from { opacity: 0.45; }
+  to { opacity: 1; }
 }
 .discover-fallback-banner {
   display: flex;
@@ -1036,12 +1068,6 @@ textarea,
   background: var(--studio-surface);
   color: var(--studio-text-2);
   font-size: 12.5px;
-}
-.discover-fallback-banner.is-reconnected {
-  border-color: color-mix(in srgb, var(--success) 42%, var(--studio-border));
-}
-.discover-fallback-banner.is-reconnected .discover-fallback-banner-copy svg {
-  color: var(--success);
 }
 .discover-fallback-banner-copy {
   display: inline-flex;

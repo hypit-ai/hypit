@@ -66,9 +66,7 @@ export const en = {
   "discover.frameTitle": "Hypit Discover",
   "discover.offlineBanner": "You're offline. Showing local projects.",
   "discover.unavailableBanner": "Discover couldn't load right now. Showing local projects.",
-  "discover.reconnectedBanner": "Connection restored. Return to Discover anytime.",
   "discover.retry": "Retry",
-  "discover.openDiscover": "Open Discover",
   "discover.copiedPrompt": "Prompt copied to clipboard.",
   "discover.defaultProjectName": "Untitled Project",
 
