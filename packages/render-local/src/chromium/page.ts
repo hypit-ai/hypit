@@ -27,6 +27,7 @@ type CdpTransport = {
 };
 
 const GRACEFUL_PIPE_EXIT_MS = 1_500;
+const WORKER_GRACEFUL_DISPOSE_TIMEOUT_MS = 2_000;
 const STDERR_DIAGNOSTIC_LIMIT = 4_096;
 
 /**
@@ -726,7 +727,35 @@ export class ChromiumPicturePage {
     }
   }
 
+  #closing: Promise<void> | undefined;
+
+  async #disposeWorkerGracefully(): Promise<void> {
+    if (!this.#transport.isOpen || this.#sessionId.length === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.#evaluate("window.__hypitWorkerHost?.dispose()", true).catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, WORKER_GRACEFUL_DISPOSE_TIMEOUT_MS);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   async close(): Promise<void> {
+    if (this.#closing !== undefined) {
+      await this.#closing;
+      return;
+    }
+    this.#closing = this.#closeOnce();
+    await this.#closing;
+  }
+
+  async #closeOnce(): Promise<void> {
+    await this.#disposeWorkerGracefully();
     if (!this.#ownsBrowser) {
       try {
         if (this.#transport.isOpen) {
@@ -815,6 +844,7 @@ export class SharedChromiumBrowser {
   #launchingExecutable: string | undefined;
   #gpuInfo: GpuRendererInfo | undefined;
   #activePages = 0;
+  readonly #openPages = new Set<ChromiumPicturePage>();
   #idleTimer: ReturnType<typeof setTimeout> | undefined;
   #closed = false;
 
@@ -911,7 +941,9 @@ export class SharedChromiumBrowser {
     this.#clearIdleTimer();
     this.#activePages += 1;
     let released = false;
+    let openedPage: ChromiumPicturePage | undefined;
     const release = () => {
+      if (openedPage !== undefined) this.#openPages.delete(openedPage);
       if (released) return;
       released = true;
       this.#activePages = Math.max(0, this.#activePages - 1);
@@ -930,6 +962,8 @@ export class SharedChromiumBrowser {
         ...(input.signal === undefined ? {} : { signal: input.signal }),
         onClosed: release,
       });
+      openedPage = page;
+      this.#openPages.add(page);
       if (page.gpuInfo !== undefined) this.#gpuInfo = page.gpuInfo;
       return page;
     } catch (error) {
@@ -944,6 +978,9 @@ export class SharedChromiumBrowser {
     const pending = this.#launching;
     if (pending !== undefined) {
       await pending.catch(() => undefined);
+    }
+    if (this.#openPages.size > 0) {
+      await Promise.allSettled([...this.#openPages].map((page) => page.close()));
     }
     await this.#closeCurrentBrowser();
   }

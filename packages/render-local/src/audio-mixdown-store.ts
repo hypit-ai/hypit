@@ -27,6 +27,7 @@ import {
 } from "./media/delivery.js";
 import { pcmSampleIndex } from "./media/pcm-clock.js";
 import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./media/toolchain.js";
+import { terminateLocalChildGracefully } from "./process-tree.js";
 
 /** Bump whenever audio mixdown hashing, filtergraph semantics, or f32le layout changes. */
 export const AUDIO_MIXDOWN_SIGNATURE_VERSION = 1;
@@ -527,7 +528,7 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
           child.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
 
           const onAbort = () => {
-            try { child.kill("SIGTERM"); } catch { /* ignore */ }
+            void terminateLocalChildGracefully(child);
           };
           controller.signal.addEventListener("abort", onAbort, { once: true });
 
@@ -556,9 +557,7 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
             }
           } finally {
             controller.signal.removeEventListener("abort", onAbort);
-            if (child.exitCode === null && child.signalCode === null) {
-              try { child.kill("SIGTERM"); } catch { /* ignore */ }
-            }
+            await terminateLocalChildGracefully(child);
             await exitPromise.catch(() => undefined);
           }
         }, childPreview?.pool);
@@ -919,18 +918,19 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
       // Lossless/compressed encoding (flac / mp3 / aac) directly from the cached f32le master stream.
       const diskHandle = source.kind === "disk" ? await open(source.hit.pcmPath, "r") : undefined;
       try {
+        const child = spawn(this.#ffmpegPath, [
+          "-hide_banner", "-loglevel", "error", "-y",
+          "-f", "f32le",
+          "-ar", String(program.sampleRate),
+          "-ac", String(program.channels),
+          "-i", "pipe:0",
+          ...spec.outputArgs,
+          "-ar", String(program.sampleRate),
+          "-ac", String(program.channels),
+          destination,
+        ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
+
         await new Promise<void>((resolve, reject) => {
-          const child = spawn(this.#ffmpegPath, [
-            "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "f32le",
-            "-ar", String(program.sampleRate),
-            "-ac", String(program.channels),
-            "-i", "pipe:0",
-            ...spec.outputArgs,
-            "-ar", String(program.sampleRate),
-            "-ac", String(program.channels),
-            destination,
-          ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
 
           let diagnostic = "";
           child.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
@@ -944,7 +944,8 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
             else resolve();
           };
           const onAbort = () => {
-            try { child.kill("SIGTERM"); } catch { /* ignore */ }
+            child.stdin.destroy();
+            void terminateLocalChildGracefully(child);
             finish(signal?.reason ?? new DOMException("Aborted", "AbortError"));
           };
           signal?.addEventListener("abort", onAbort, { once: true });
@@ -994,10 +995,13 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
               }
               child.stdin.end();
             } catch (error) {
-              try { child.kill("SIGTERM"); } catch { /* ignore */ }
+              child.stdin.destroy();
+              void terminateLocalChildGracefully(child);
               finish(error);
             }
           })();
+        }).finally(async () => {
+          await terminateLocalChildGracefully(child);
         });
       } catch (error) {
         await unlink(destination).catch(() => undefined);
