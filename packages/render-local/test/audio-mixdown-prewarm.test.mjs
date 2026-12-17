@@ -40,17 +40,18 @@ test("LocalAudioMixdownStore keeps mode=prewarm slices cancellable via cancelIdl
 
     // 1. Speculative prewarm read MUST NOT mark the background stream as demanded,
     // so switching timelines (`cancelIdle`) aborts it cleanly.
+    // Request a tail slice (58s..60s) so FFmpeg cannot finish writing it before cancelIdle() fires.
     const prewarmRead = store.readWav16Slice(
       "scope-a",
       program,
-      { start: sec(0), end: sec(2) },
+      { start: sec(58), end: sec(60) },
       { mode: "prewarm" },
     );
     const prewarmOutcome = prewarmRead.then(
       () => ({ ok: true }),
       (error) => ({ ok: false, error }),
     );
-    await new Promise(r => setTimeout(r, 120));
+    await new Promise(r => setTimeout(r, 50));
     await store.cancelIdle("scope-a");
     const prewarmResult = await prewarmOutcome;
     assert.equal(prewarmResult.ok, false, "mode=prewarm slice read must abort when cancelIdle() is called");

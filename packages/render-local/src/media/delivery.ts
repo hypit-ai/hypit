@@ -18,6 +18,7 @@ import {
   addExactTemporalValues, compareExactTemporalValues, composeTemporalMaps, exactTemporalZero,
   extrapolateTemporalAffineMapPiece, isAffineTemporalMapPiece, subtractExactTemporalValues, type ExactTemporalValue, type TemporalMap, type TemporalRange,
 } from "@hypit/temporal/algebra";
+import { terminateLocalChildGracefully } from "../process-tree.js";
 import { prepareAudioCurveRead, renderCurveAudio } from "./audio-curve.js";
 import { audioTempo, audioTimeSegments } from "./audio-time.js";
 import { pcmClockIndex, pcmSampleIndex } from "./pcm-clock.js";
@@ -654,16 +655,19 @@ export async function withAudioGraph<T>(program: AudioProgram, first: number, la
 
 async function run(executable: string, args: readonly string[], signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
-  const process = spawn(executable, [...args], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
+  const child = spawn(executable, [...args], { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
   let diagnostic = "";
-  process.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
-  const abort = () => process.kill("SIGTERM");
+  child.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
+  const abort = () => { void terminateLocalChildGracefully(child); };
   signal?.addEventListener("abort", abort, { once: true });
   try {
-    const [code] = await once(process, "exit") as [number | null];
+    const [code] = await once(child, "exit") as [number | null];
     signal?.throwIfAborted();
     if (code !== 0) throw new Error(`FFmpeg failed (${code ?? "signal"}): ${diagnostic.trim()}`);
-  } finally { signal?.removeEventListener("abort", abort); }
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    await terminateLocalChildGracefully(child);
+  }
 }
 
 export function audioInterval(program: AudioProgram, range?: TemporalRange) {

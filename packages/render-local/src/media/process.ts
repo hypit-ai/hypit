@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { terminateLocalChildGracefully } from "../process-tree.js";
 import { mediaProcessEnv } from "./process-env.js";
 
 type ProcessInput = Uint8Array | Iterable<Uint8Array> | AsyncIterable<Uint8Array>;
@@ -35,18 +36,25 @@ function run(
       if (error === undefined) resolveRun({ stdout: Buffer.concat(out), stderr: err });
       else reject(error);
     };
-    const abort = (): void => {
-      child.kill("SIGKILL");
-      finish(signal?.reason instanceof Error ? signal.reason : new Error("Media process was aborted."));
+    const terminateAndFinish = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      void terminateLocalChildGracefully(child).finally(() => reject(error));
     };
-    timer = setTimeout(() => { child.kill("SIGKILL"); finish(new Error(`${executable} timed out after ${timeoutMs} ms`)); }, timeoutMs);
+    const abort = (): void => {
+      terminateAndFinish(signal?.reason instanceof Error ? signal.reason : new Error("Media process was aborted."));
+    };
+    timer = setTimeout(() => {
+      terminateAndFinish(new Error(`${executable} timed out after ${timeoutMs} ms`));
+    }, timeoutMs);
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
     child.stdout?.on("data", (chunk: Buffer) => {
       stdoutBytes += chunk.byteLength;
       if (stdoutBytes > maxStdoutBytes) {
-        child.kill("SIGKILL");
-        finish(new Error(`${executable} output exceeded the configured limit`));
+        terminateAndFinish(new Error(`${executable} output exceeded the configured limit`));
         return;
       }
       out.push(chunk);
@@ -78,8 +86,7 @@ function run(
         child.stdin!.end();
       })().catch((error: unknown) => {
         if (!(error instanceof Error && "code" in error && error.code === "EPIPE")) {
-          child.kill("SIGKILL");
-          finish(error instanceof Error ? error : new Error(String(error)));
+          terminateAndFinish(error instanceof Error ? error : new Error(String(error)));
         }
       });
     }
@@ -137,29 +144,32 @@ export function runMediaProcessLines(options: {
       if (error === undefined) resolveRun();
       else reject(error);
     };
+    const terminateAndFinish = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      options.signal?.removeEventListener("abort", abort);
+      void terminateLocalChildGracefully(child).finally(() => reject(error));
+    };
     const abort = (): void => {
-      child.kill("SIGKILL");
-      finish(options.signal?.reason instanceof Error
+      terminateAndFinish(options.signal?.reason instanceof Error
         ? options.signal.reason : new Error("Media process was aborted."));
     };
     const emit = (line: Buffer): boolean => {
       if (line.byteLength > options.maxLineBytes) {
-        child.kill("SIGKILL");
-        finish(new Error(`${options.executable} output line exceeded the configured limit`));
+        terminateAndFinish(new Error(`${options.executable} output line exceeded the configured limit`));
         return false;
       }
       try {
         options.onLine(line.toString("utf8").replace(/\r$/u, ""));
         return true;
       } catch (error) {
-        child.kill("SIGKILL");
-        finish(error instanceof Error ? error : new Error(String(error)));
+        terminateAndFinish(error instanceof Error ? error : new Error(String(error)));
         return false;
       }
     };
     timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish(new Error(`${options.executable} timed out after ${options.timeoutMs} ms`));
+      terminateAndFinish(new Error(`${options.executable} timed out after ${options.timeoutMs} ms`));
     }, options.timeoutMs);
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
@@ -173,8 +183,7 @@ export function runMediaProcessLines(options: {
       }
       pending = Buffer.from(bytes);
       if (pending.byteLength > options.maxLineBytes) {
-        child.kill("SIGKILL");
-        finish(new Error(`${options.executable} output line exceeded the configured limit`));
+        terminateAndFinish(new Error(`${options.executable} output line exceeded the configured limit`));
       }
     });
     child.stderr?.on("data", (chunk: Buffer) => {

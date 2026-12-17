@@ -41,6 +41,7 @@ import {
   probeLocalVideoEncoder,
   type GpuRendererInfo,
 } from "./hardware.js";
+import { terminateLocalChildGracefully } from "./process-tree.js";
 import { servePictureProgram } from "./server.js";
 import { stagePictureProgram } from "./stage.js";
 import {
@@ -462,7 +463,7 @@ export async function runRawRgbaExportChunk(input: {
   ffmpeg.stderr.on("data", (chunk: Buffer) => { diagnostic += chunk.toString("utf8"); });
   const encoderExit = once(ffmpeg, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
   const abortFfmpeg = () => {
-    if (ffmpeg.exitCode === null && ffmpeg.signalCode === null) ffmpeg.kill("SIGTERM");
+    void terminateLocalChildGracefully(ffmpeg);
   };
   input.signal.addEventListener("abort", abortFfmpeg, { once: true });
 
@@ -538,7 +539,7 @@ export async function runRawRgbaExportChunk(input: {
     throw error;
   } finally {
     input.signal.removeEventListener("abort", abortFfmpeg);
-    if (ffmpeg.exitCode === null && ffmpeg.signalCode === null) ffmpeg.kill("SIGTERM");
+    await terminateLocalChildGracefully(ffmpeg);
   }
 }
 

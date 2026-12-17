@@ -1,9 +1,11 @@
-import { execFile } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const runFile = promisify(execFile);
 const cleanupMilliseconds = 5_000;
+const defaultGracefulStopMilliseconds = 2_000;
 
 function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ESRCH";
@@ -60,4 +62,50 @@ export async function terminateLocalProcessTree(pid: number): Promise<void> {
     }
     await delay(20);
   }
+}
+
+const inFlightTerminations = new WeakMap<ChildProcess, Promise<void>>();
+
+/**
+ * Single cross-platform graceful-then-forced shutdown path for spawned local children (e.g. FFmpeg).
+ * Sends `SIGTERM` first (immediate termination on Windows), waits up to `graceMs` for `exit`,
+ * and escalates to `terminateLocalProcessTree()` (`taskkill /T /F` on Windows, tree `SIGKILL` on POSIX)
+ * if the child does not exit in time. Safe to invoke multiple times concurrently for the same child.
+ */
+export async function terminateLocalChildGracefully(
+  child: ChildProcess,
+  graceMs = defaultGracefulStopMilliseconds,
+): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
+  const existing = inFlightTerminations.get(child);
+  if (existing !== undefined) {
+    await existing;
+    return;
+  }
+  const task = (async () => {
+    const exited = once(child, "exit").then(() => true, () => true);
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      /* Child may already have exited between the status check and kill(). */
+    }
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const exitedCleanly = await Promise.race([
+      exited,
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), Math.max(0, graceMs));
+        timer.unref();
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (!exitedCleanly && child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+      await terminateLocalProcessTree(child.pid).catch(() => undefined);
+      await exited;
+    }
+  })().finally(() => {
+    inFlightTerminations.delete(child);
+  });
+  inFlightTerminations.set(child, task);
+  await task;
 }
