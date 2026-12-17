@@ -24,9 +24,6 @@ function authorization(connection: HypiHubOAuthConnection, onAuthorizationChange
       }
       starting = true;
       try {
-        if ((await connection.status()).status !== "disconnected") {
-          throw new Error("Disconnect the current Hypit credential before authorizing this slot.");
-        }
         const transport = await beginNodeHypiHubAuthorization(connection, { manual });
         if (closed) { transport.cancel(); throw new Error("The authorization host is closing."); }
         const base = { id: randomUUID(), authorizationUrl: transport.authorizationUrl, expiresAt: transport.expiresAt };

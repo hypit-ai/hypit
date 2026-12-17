@@ -65,6 +65,7 @@ export function createNodeHypitAccountController(
   let cachedProfile: ApplicationAccountProfile | undefined;
   let cachedBalance: ApplicationAccountBalance | undefined;
   let cachedAvatar: { readonly url: string; readonly avatar: ApplicationAccountAvatar; readonly fetchedAt: number } | undefined;
+  let lastAccessToken: string | undefined;
   let lastMetadataFetchAt = 0;
   let refreshing: Promise<ApplicationAccountProjection> | undefined;
   const fetcher = options.fetch ?? globalThis.fetch;
@@ -139,6 +140,7 @@ export function createNodeHypitAccountController(
       }
       const mapped = mapAccountStatus(oauthStatus.status);
       if (mapped === "signed-out" || mapped === "reconnect") {
+        lastAccessToken = undefined;
         cachedProfile = undefined;
         cachedBalance = undefined;
         cachedAvatar = undefined;
@@ -152,8 +154,18 @@ export function createNodeHypitAccountController(
       }
       const nextStatus = mapAccountStatus(oauthStatus.status);
       if (nextStatus === "signed-in" || nextStatus === "needs-refresh") {
+        const access = await connection.inspectAccess().catch(() => undefined);
+        const currentToken = access?.status === "connected" ? access.token : undefined;
+        const tokenChanged = currentToken !== lastAccessToken;
+        if (tokenChanged) {
+          lastAccessToken = currentToken;
+          cachedProfile = undefined;
+          cachedBalance = undefined;
+          cachedAvatar = undefined;
+          lastMetadataFetchAt = 0;
+        }
         lastError = undefined;
-        await refreshMetadata(forceMetadata, signal).catch(() => undefined);
+        await refreshMetadata(forceMetadata || tokenChanged, signal).catch(() => undefined);
       }
       return updateProjection(buildProjection(
         nextStatus,
@@ -210,18 +222,13 @@ export function createNodeHypitAccountController(
       if (starting) throw new Error("Sign-in is already starting.");
       starting = true;
       try {
-        let oauthStatus: HypiHubOAuthStatus | undefined;
         try {
-          oauthStatus = await connection.status();
+          const oauthStatus = await connection.status();
+          if (oauthStatus.status === "reconnect") {
+            await connection.disconnect().catch(() => undefined);
+          }
         } catch {
           // Corrupted or unreadable local credential slot: wipe it before starting a fresh login.
-          await connection.disconnect().catch(() => undefined);
-          oauthStatus = { status: "disconnected" };
-        }
-        if (oauthStatus.status === "connected" || oauthStatus.status === "needs-refresh") {
-          throw new Error("Already signed in to a Hypit account. Sign out first to switch accounts.");
-        }
-        if (oauthStatus.status === "reconnect") {
           await connection.disconnect().catch(() => undefined);
         }
         if (activeAttempt !== undefined) {
