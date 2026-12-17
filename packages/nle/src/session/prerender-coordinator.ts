@@ -159,12 +159,12 @@ export class ProjectPrerenderCoordinator {
   readonly #states = new Map<string, ActiveCompositionState>();
   readonly #published = new Map<string, NleStudioRenderSegmentsProjection>();
   readonly #cachedStates = new WeakMap<NleProject, Map<string, ActiveCompositionState>>();
-  readonly #previousSignatures = new Map<string, readonly string[]>();
+  readonly #activeSignatures = new Set<string>();
   readonly #artifacts = new Map<string, PictureRenderSegmentArtifact>();
   readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
   readonly #runtimeHeavy = new Set<string>();
-  readonly #planAbortByKey = new Map<string, AbortController>();
-  readonly #planTimerByKey = new Map<string, ReturnType<typeof setTimeout>>();
+  #planAbort: AbortController | undefined;
+  #planTimer: ReturnType<typeof setTimeout> | undefined;
   #prerenderEnabled = true;
   #targetTier: NleStudioPreviewTier = "full";
   #playheadFrame = 0;
@@ -282,17 +282,58 @@ export class ProjectPrerenderCoordinator {
     });
   }
 
+  #cancelPendingPlan(): void {
+    if (this.#planTimer !== undefined) {
+      clearTimeout(this.#planTimer);
+      this.#planTimer = undefined;
+    }
+    if (this.#planAbort !== undefined) {
+      this.#planAbort.abort();
+      this.#planAbort = undefined;
+    }
+  }
+
+  /**
+   * Single cancellation authority for all idle background work in this project scope.
+   * Preserves already-clean cached artifacts while clearing pending/in-flight jobs.
+   */
+  #cancelBackgroundWork(options?: { readonly cancelPendingPlan?: boolean }): void {
+    if (options?.cancelPendingPlan !== false) {
+      this.#cancelPendingPlan();
+    }
+    this.#store?.cancelScope(this.#scope);
+    void this.#audioStore?.cancelIdle(this.#scope).catch(() => undefined);
+    this.#activeSignatures.clear();
+    for (const [signature, status] of [...this.#statusBySignature]) {
+      if (status === "queued" || status === "rendering") {
+        this.#statusBySignature.delete(signature);
+      }
+    }
+  }
+
+  #commitActiveSignatures(state: ActiveCompositionState): void {
+    const nextSignatures = new Set<string>();
+    for (const seg of state.plan.segments) {
+      nextSignatures.add(seg.signature);
+    }
+    if (this.#store !== undefined) {
+      for (const oldSig of this.#activeSignatures) {
+        if (!nextSignatures.has(oldSig)) {
+          this.#store.cancel(this.#scope, oldSig);
+        }
+      }
+    }
+    this.#activeSignatures.clear();
+    for (const sig of nextSignatures) {
+      this.#activeSignatures.add(sig);
+    }
+  }
+
   setPrerenderEnabled(enabled: boolean): void {
     if (this.#prerenderEnabled === enabled) return;
     this.#prerenderEnabled = enabled;
     if (!enabled) {
-      this.#store?.cancelScope(this.#scope);
-      void this.#audioStore?.cancelIdle(this.#scope).catch(() => undefined);
-      for (const [signature, status] of [...this.#statusBySignature]) {
-        if (status === "queued" || status === "rendering") {
-          this.#statusBySignature.delete(signature);
-        }
-      }
+      this.#cancelBackgroundWork({ cancelPendingPlan: false });
       for (const state of this.#states.values()) {
         this.#publish(state.documentPath, state.composition, state);
       }
@@ -300,6 +341,7 @@ export class ProjectPrerenderCoordinator {
     }
     const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
     if (active !== undefined) {
+      this.#commitActiveSignatures(active);
       this.#enqueueEligible(active);
       this.#publish(active.documentPath, active.composition, active);
     }
@@ -358,20 +400,30 @@ export class ProjectPrerenderCoordinator {
     const tier = input.tier ?? this.#targetTier;
     const key = `${input.documentPath}\u0000${input.composition}`;
     const canvasKey = `${tier}:${input.canvas.width}x${input.canvas.height}:${input.rate.numerator}/${input.rate.denominator}:standard`;
+    const previousActiveKey = this.#activeKey;
+    const switchedComposition = previousActiveKey !== undefined && previousActiveKey !== key;
     this.#activeKey = key;
+
+    if (switchedComposition) {
+      this.#activeAudio = undefined;
+      this.#cancelBackgroundWork();
+      const previousActive = this.#states.get(previousActiveKey);
+      if (previousActive !== undefined) {
+        this.#publish(previousActive.documentPath, previousActive.composition, previousActive);
+      }
+    }
 
     const previous = this.#states.get(key);
     if (previous !== undefined && previous.snapshot === input.snapshot && previous.canvasKey === canvasKey) {
+      if (switchedComposition) {
+        this.#commitActiveSignatures(previous);
+        this.#enqueueEligible(previous);
+        this.#publish(input.documentPath, input.composition, previous);
+      }
       return;
     }
 
-    const existingTimer = this.#planTimerByKey.get(key);
-    if (existingTimer !== undefined) {
-      clearTimeout(existingTimer);
-      this.#planTimerByKey.delete(key);
-    }
-    this.#planAbortByKey.get(key)?.abort();
-    this.#planAbortByKey.delete(key);
+    this.#cancelPendingPlan();
 
     const applyState = async (nextState: ActiveCompositionState, signal: AbortSignal): Promise<void> => {
       const probedHits = new Map<string, PictureRenderSegmentArtifact>();
@@ -402,7 +454,7 @@ export class ProjectPrerenderCoordinator {
           }));
         }
       }
-      if (signal.aborted) return;
+      if (signal.aborted || this.#activeKey !== key) return;
 
       // Atomically commit probed disk hits + segment plan so observers never see a half-probed state.
       for (const [signature, hit] of probedHits) {
@@ -410,21 +462,7 @@ export class ProjectPrerenderCoordinator {
         this.#statusBySignature.set(signature, "clean");
       }
       this.#states.set(key, nextState);
-      const priorSigs = this.#previousSignatures.get(key);
-      this.#previousSignatures.set(key, nextState.plan.segments.map(seg => seg.signature));
-
-      if (this.#store !== undefined && priorSigs !== undefined) {
-        const activeSigs = new Set<string>();
-        for (const st of this.#states.values()) {
-          for (const seg of st.plan.segments) activeSigs.add(seg.signature);
-        }
-        for (const oldSig of priorSigs) {
-          if (!activeSigs.has(oldSig)) {
-            this.#store.cancel(this.#scope, oldSig);
-          }
-        }
-      }
-
+      this.#commitActiveSignatures(nextState);
       this.#enqueueEligible(nextState);
       this.#publish(input.documentPath, input.composition, nextState);
     };
@@ -432,15 +470,15 @@ export class ProjectPrerenderCoordinator {
     const cachedState = this.#cachedStates.get(input.snapshot)?.get(`${key}\u0000${canvasKey}`);
     if (cachedState !== undefined) {
       const controller = new AbortController();
-      this.#planAbortByKey.set(key, controller);
+      this.#planAbort = controller;
       void (async () => {
         try {
           await applyState(cachedState, controller.signal);
         } catch {
           // Ignore aborted disk probes.
         } finally {
-          if (this.#planAbortByKey.get(key) === controller) {
-            this.#planAbortByKey.delete(key);
+          if (this.#planAbort === controller) {
+            this.#planAbort = undefined;
           }
         }
       })();
@@ -454,11 +492,11 @@ export class ProjectPrerenderCoordinator {
     }
 
     const controller = new AbortController();
-    this.#planAbortByKey.set(key, controller);
+    this.#planAbort = controller;
 
     const runPlan = () => {
-      this.#planTimerByKey.delete(key);
-      if (controller.signal.aborted) return;
+      if (this.#planTimer !== undefined) this.#planTimer = undefined;
+      if (controller.signal.aborted || this.#activeKey !== key) return;
       void (async () => {
         try {
           const compilation = await prepareNleCompilation({
@@ -471,7 +509,7 @@ export class ProjectPrerenderCoordinator {
             pictureOnly: true,
             cache: this.#compilationCache,
           });
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || this.#activeKey !== key) return;
 
           const plan = compilation.planSegments({
             composition: input.composition,
@@ -536,8 +574,8 @@ export class ProjectPrerenderCoordinator {
         } catch {
           // Ignore aborted or invalid intermediate snapshots during rapid edits.
         } finally {
-          if (this.#planAbortByKey.get(key) === controller) {
-            this.#planAbortByKey.delete(key);
+          if (this.#planAbort === controller) {
+            this.#planAbort = undefined;
           }
         }
       })();
@@ -547,7 +585,7 @@ export class ProjectPrerenderCoordinator {
     // and rapid edits/undos coalesce intermediate plans automatically.
     const timer = setTimeout(runPlan, segmentPlanDeferMs);
     timer.unref();
-    this.#planTimerByKey.set(key, timer);
+    this.#planTimer = timer;
   }
 
   projection(documentPath: string, composition: string): NleStudioRenderSegmentsProjection {
@@ -886,10 +924,7 @@ export class ProjectPrerenderCoordinator {
       clearTimeout(this.#notifyTimer);
       this.#notifyTimer = undefined;
     }
-    for (const timer of this.#planTimerByKey.values()) clearTimeout(timer);
-    this.#planTimerByKey.clear();
-    for (const controller of this.#planAbortByKey.values()) controller.abort();
-    this.#planAbortByKey.clear();
+    this.#cancelPendingPlan();
     this.#pendingNotifyKeys.clear();
     this.#published.clear();
     this.#listeners.clear();
