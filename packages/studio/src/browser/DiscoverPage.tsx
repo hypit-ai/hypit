@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { LoaderCircle, RefreshCw, Wifi, WifiOff } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { RefreshCw, WifiOff } from "lucide-react";
 import {
   createProject,
   type ApplicationProjection,
@@ -32,20 +32,10 @@ export type DiscoverPageProps = {
   readonly onSetTheme: (theme: ApplicationTheme) => void;
 };
 
-type DiscoverStatus = "loading" | "ready" | "fallback";
-type FallbackReason = "offline" | "timeout" | "error";
-type SessionReachability = "unknown" | "reachable" | "unreachable";
+type DiscoverStatus = "loading" | "ready" | "offline" | "error";
 
-/**
- * Process-session reachability memory so navigating `/new-tab (fallback)` -> `/settings` -> `/new-tab`
- * while offline or when Discover is unreachable returns to the local Projects fallback instantaneously
- * instead of stalling 3.5s on every route transition.
- */
-let sessionReachability: SessionReachability = "unknown";
-let sessionFallbackReason: FallbackReason | undefined;
-
-function isNavigatorOffline(): boolean {
-  return typeof navigator !== "undefined" && navigator.onLine === false;
+function initialStatus(): DiscoverStatus {
+  return typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "loading";
 }
 
 export function DiscoverPage(props: DiscoverPageProps) {
@@ -53,31 +43,10 @@ export function DiscoverPage(props: DiscoverPageProps) {
   const target = useMemo(() => resolveClientDiscoverTarget(), []);
 
   const [attempt, setAttempt] = useState(0);
-  const [status, setStatus] = useState<DiscoverStatus>(() => {
-    if (isNavigatorOffline()) {
-      sessionReachability = "unreachable";
-      sessionFallbackReason = "offline";
-      return "fallback";
-    }
-    if (sessionReachability === "unreachable") {
-      return "fallback";
-    }
-    return "loading";
-  });
-  const [fallbackReason, setFallbackReason] = useState<FallbackReason | undefined>(() => {
-    if (isNavigatorOffline()) return "offline";
-    if (sessionReachability === "unreachable") return sessionFallbackReason ?? "timeout";
-    return undefined;
-  });
-  const [reconnected, setReconnected] = useState(false);
-  const [showSpinner, setShowSpinner] = useState(false);
+  const [status, setStatus] = useState<DiscoverStatus>(initialStatus);
   const [topbarOverlayOpen, setTopbarOverlayOpen] = useState(false);
 
-  // Only pre-populate cached category tabs when Discover was already confirmed reachable in this session,
-  // avoiding a misleading flash of tabs that disappear on an offline/unreachable cold start.
-  const [tabs, setTabs] = useState<readonly DiscoverTab[]>(() =>
-    sessionReachability === "reachable" ? readCachedDiscoverTabs(target.origin) : [],
-  );
+  const [tabs, setTabs] = useState<readonly DiscoverTab[]>(() => readCachedDiscoverTabs(target.origin));
   const [activeTab, setActiveTab] = useState<string | null>(() =>
     typeof window !== "undefined" ? readDiscoverTabFromSearch(window.location.search) : null,
   );
@@ -92,15 +61,6 @@ export function DiscoverPage(props: DiscoverPageProps) {
     locale,
   });
   latestContextRef.current = { theme: props.resolvedTheme, locale };
-
-  const enterFallback = useCallback((reason: FallbackReason) => {
-    sessionReachability = "unreachable";
-    sessionFallbackReason = reason;
-    setReconnected(false);
-    setFallbackReason(reason);
-    setStatus("fallback");
-    setTopbarOverlayOpen(false);
-  }, []);
 
   const initialIframeSrc = useMemo(() => {
     const bg = resolveStudioBgHex(latestContextRef.current.theme);
@@ -121,61 +81,27 @@ export function DiscoverPage(props: DiscoverPageProps) {
   }, [target.origin]);
 
   const handleRetry = useCallback(() => {
-    if (isNavigatorOffline()) {
-      enterFallback("offline");
-      return;
-    }
-    sessionReachability = "unknown";
-    sessionFallbackReason = undefined;
-    setReconnected(false);
-    setFallbackReason(undefined);
-    setStatus("loading");
+    setTopbarOverlayOpen(false);
+    setStatus(initialStatus());
     setAttempt((value) => value + 1);
-  }, [enterFallback]);
+  }, []);
 
-  // Track connectivity changes gently: immediately fall back if connection drops while loading,
-  // and offer a one-click return banner (never yanking the user off Projects) when back online.
   useEffect(() => {
-    const onOffline = () => {
-      if (status === "loading") {
-        enterFallback("offline");
-      } else if (status === "fallback") {
-        sessionReachability = "unreachable";
-        sessionFallbackReason = "offline";
-        setFallbackReason("offline");
-        setReconnected(false);
-      }
-    };
-    const onOnline = () => {
-      if (status === "fallback") {
-        sessionReachability = "unknown";
-        sessionFallbackReason = undefined;
-        setReconnected(true);
-      }
-    };
+    if (status === "ready") return;
+    const onOffline = () => setStatus("offline");
     window.addEventListener("offline", onOffline);
-    window.addEventListener("online", onOnline);
+    window.addEventListener("online", handleRetry);
     return () => {
       window.removeEventListener("offline", onOffline);
-      window.removeEventListener("online", onOnline);
+      window.removeEventListener("online", handleRetry);
     };
-  }, [status, enterFallback]);
+  }, [status, handleRetry]);
 
-  // Arm load timeout and delayed spinner while waiting for `hypit:ready`.
   useEffect(() => {
-    if (status !== "loading") {
-      setShowSpinner(false);
-      return;
-    }
-    const spinnerTimer = window.setTimeout(() => setShowSpinner(true), 350);
-    const timeoutTimer = window.setTimeout(() => {
-      enterFallback(isNavigatorOffline() ? "offline" : "timeout");
-    }, DISCOVER_READY_TIMEOUT_MS);
-    return () => {
-      window.clearTimeout(spinnerTimer);
-      window.clearTimeout(timeoutTimer);
-    };
-  }, [status, attempt, enterFallback]);
+    if (status !== "loading") return;
+    const timer = window.setTimeout(() => setStatus("error"), DISCOVER_READY_TIMEOUT_MS);
+    return () => window.clearTimeout(timer);
+  }, [status, attempt]);
 
   // Live-sync theme, locale, and exact resolved background color to the loaded Discover embed.
   useEffect(() => {
@@ -195,8 +121,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  // Listen for validated messages from the Discover iframe.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== target.origin) return;
       if (iframeRef.current === null || event.source !== iframeRef.current.contentWindow) return;
@@ -204,12 +129,11 @@ export function DiscoverPage(props: DiscoverPageProps) {
       if (message === undefined) return;
 
       switch (message.type) {
+        case "hypit:error":
+          setStatus("error");
+          break;
         case "hypit:ready": {
-          sessionReachability = "reachable";
-          sessionFallbackReason = undefined;
-          setReconnected(false);
           setStatus("ready");
-          setFallbackReason(undefined);
           if (pendingTabRef.current !== undefined) {
             postToEmbed({ type: "hypit:select-tab", tab: pendingTabRef.current });
             pendingTabRef.current = undefined;
@@ -281,8 +205,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
     }
   }, [status, postToEmbed]);
 
-  const isFallback = status === "fallback";
-  const showRemoteTabs = !isFallback && tabs.length > 0;
+  const isFallback = status === "offline" || status === "error";
 
   return (
     <div className="home-shell">
@@ -297,11 +220,11 @@ export function DiscoverPage(props: DiscoverPageProps) {
         onOverlayOpenChange={setTopbarOverlayOpen}
         {...(isFallback
           ? {
-            onHomeClick: reconnected ? handleRetry : () => undefined,
+            onHomeClick: handleRetry,
           }
           : {
             home: {
-              tabs: showRemoteTabs ? tabs : [],
+              tabs,
               activeTab,
               onSelectTab: handleSelectTab,
             },
@@ -316,18 +239,10 @@ export function DiscoverPage(props: DiscoverPageProps) {
           onSetTheme={props.onSetTheme}
           embedded
           banner={(
-            <div className={`discover-fallback-banner${reconnected ? " is-reconnected" : ""}`} role="status">
+            <div className="discover-fallback-banner" role="status">
               <div className="discover-fallback-banner-copy">
-                {reconnected
-                  ? <Wifi size={14} strokeWidth={1.75} aria-hidden="true" />
-                  : <WifiOff size={14} strokeWidth={1.75} aria-hidden="true" />}
-                <span>
-                  {reconnected
-                    ? t("discover.reconnectedBanner")
-                    : fallbackReason === "offline"
-                      ? t("discover.offlineBanner")
-                      : t("discover.unavailableBanner")}
-                </span>
+                <WifiOff size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>{status === "offline" ? t("discover.offlineBanner") : t("discover.unavailableBanner")}</span>
               </div>
               <button
                 type="button"
@@ -335,7 +250,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
                 onClick={handleRetry}
               >
                 <RefreshCw size={13} strokeWidth={1.75} aria-hidden="true" />
-                <span>{reconnected ? t("discover.openDiscover") : t("discover.retry")}</span>
+                <span>{t("discover.retry")}</span>
               </button>
             </div>
           )}
@@ -349,13 +264,19 @@ export function DiscoverPage(props: DiscoverPageProps) {
             src={initialIframeSrc}
             title={t("discover.frameTitle")}
             allow="clipboard-write"
-            onError={() => enterFallback("error")}
+            onError={() => setStatus("error")}
+            inert={status !== "ready"}
           />
-          {status === "loading" && showSpinner && (
-            <div className="discover-loading" role="status" aria-label={t("discover.frameTitle")}>
-              <LoaderCircle size={20} className="spin" />
-            </div>
-          )}
+          <div
+            className="discover-loading"
+            role="status"
+            aria-label={t("discover.frameTitle")}
+            aria-hidden={status === "ready"}
+          >
+            {[0, 1, 2].map((row) => (
+              <div key={row}><span /><span /><span /></div>
+            ))}
+          </div>
         </main>
       )}
 

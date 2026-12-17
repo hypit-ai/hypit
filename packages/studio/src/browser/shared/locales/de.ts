@@ -61,9 +61,7 @@ const de: StudioMessages = {
   "discover.frameTitle": "Hypit Entdecken",
   "discover.offlineBanner": "Du bist offline. Lokale Projekte werden angezeigt.",
   "discover.unavailableBanner": "Entdecken konnte nicht geladen werden. Lokale Projekte werden angezeigt.",
-  "discover.reconnectedBanner": "Verbindung wiederhergestellt. Kehre jederzeit zu Entdecken zurück.",
   "discover.retry": "Erneut versuchen",
-  "discover.openDiscover": "Entdecken öffnen",
   "discover.copiedPrompt": "Prompt in die Zwischenablage kopiert.",
   "discover.defaultProjectName": "Unbenanntes Projekt",
 

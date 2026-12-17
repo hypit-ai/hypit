@@ -61,9 +61,7 @@ const zhCN: StudioMessages = {
   "discover.frameTitle": "Hypit 发现",
   "discover.offlineBanner": "当前处于离线状态，已展示本地项目。",
   "discover.unavailableBanner": "暂时无法加载发现页，已展示本地项目。",
-  "discover.reconnectedBanner": "网络已恢复，可随时返回发现页。",
   "discover.retry": "重试",
-  "discover.openDiscover": "打开发现页",
   "discover.copiedPrompt": "已复制提示词到剪贴板。",
   "discover.defaultProjectName": "未命名项目",
 

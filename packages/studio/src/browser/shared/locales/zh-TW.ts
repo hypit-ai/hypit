@@ -61,9 +61,7 @@ const zhTW: StudioMessages = {
   "discover.frameTitle": "Hypit 探索",
   "discover.offlineBanner": "目前處於離線狀態，已顯示本機專案。",
   "discover.unavailableBanner": "暫時無法載入探索頁，已顯示本機專案。",
-  "discover.reconnectedBanner": "網路已恢復，隨時可返回探索頁。",
   "discover.retry": "重試",
-  "discover.openDiscover": "開啟探索頁",
   "discover.copiedPrompt": "已複製提示詞到剪貼簿。",
   "discover.defaultProjectName": "未命名專案",
 
