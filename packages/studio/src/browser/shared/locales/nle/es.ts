@@ -519,6 +519,7 @@ const es: NleMessages = {
   "monitor.cache": "Caché",
   "monitor.prerender": "Prerrenderizado en inactividad",
   "monitor.clearCache": "Limpiar caché",
+  "monitor.backToTimeline": "Volver a la vista previa de la línea de tiempo",
   "monitor.restorePreview": "Restaurar vista previa",
   "monitor.expandPreview": "Ampliar vista previa",
   "monitor.cannotPreview": "No se puede previsualizar: {title}",

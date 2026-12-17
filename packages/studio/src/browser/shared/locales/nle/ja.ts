@@ -519,6 +519,7 @@ const ja: NleMessages = {
   "monitor.cache": "キャッシュ",
   "monitor.prerender": "アイドル時プリレンダー",
   "monitor.clearCache": "キャッシュをクリア",
+  "monitor.backToTimeline": "タイムラインプレビューに戻る",
   "monitor.restorePreview": "プレビューを戻す",
   "monitor.expandPreview": "プレビューを拡大",
   "monitor.cannotPreview": "メディアをプレビューできません：{title}",

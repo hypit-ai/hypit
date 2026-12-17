@@ -809,6 +809,7 @@ export function Studio({
                 <PreviewMonitor
                   projectName={projectName}
                   source={source}
+                  onCloseSource={showProgramme}
                   mediaGeneration={session.media.derivedViews ? session.media.generation : undefined}
                   canvas={currentComposition.canvas}
                   canvasDisabled={false}

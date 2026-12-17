@@ -519,6 +519,7 @@ const de: NleMessages = {
   "monitor.cache": "Cache",
   "monitor.prerender": "Leerlauf-Vorrendern",
   "monitor.clearCache": "Cache leeren",
+  "monitor.backToTimeline": "Zurück zur Timeline-Vorschau",
   "monitor.restorePreview": "Vorschau wiederherstellen",
   "monitor.expandPreview": "Vorschau vergrößern",
   "monitor.cannotPreview": "Medium kann nicht angezeigt werden: {title}",

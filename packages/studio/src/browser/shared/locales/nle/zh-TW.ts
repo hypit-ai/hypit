@@ -519,6 +519,7 @@ const zhTW: NleMessages = {
   "monitor.cache": "快取",
   "monitor.prerender": "閒時預算繪",
   "monitor.clearCache": "清除快取",
+  "monitor.backToTimeline": "返回時間軸預覽",
   "monitor.restorePreview": "恢復預覽",
   "monitor.expandPreview": "放大預覽",
   "monitor.cannotPreview": "無法預覽素材：{title}",

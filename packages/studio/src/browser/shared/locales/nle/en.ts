@@ -542,6 +542,7 @@ export const nleEn = {
   "monitor.cache": "Cache",
   "monitor.prerender": "Idle prerender",
   "monitor.clearCache": "Clear cache",
+  "monitor.backToTimeline": "Back to timeline preview",
   "monitor.restorePreview": "Restore preview",
   "monitor.expandPreview": "Expand preview",
   "monitor.cannotPreview": "Unable to preview media: {title}",
