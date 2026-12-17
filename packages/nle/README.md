@@ -12,8 +12,7 @@ through nested Compositions into exact piecewise [`PictureTimeMap`](../picture-p
 and carries each authored shutter angle as an exact frame ratio (`angle / 360`). The WebGPU compositor evaluates
 those maps directly in exact rational arithmetic at any subframe or echo sample without per-frame clock tables
 or quality-coupled precomputation. The [SVML specification](SVML.md) defines the authored shutter and which
-content is sampled. After building the workspace, run `node scripts/verify-shutter.mjs` from the repository
-root to exercise MP4 delivery, sparse capture and retiming.
+content is sampled.
 
 ## Studio playback & headless timeline
 
