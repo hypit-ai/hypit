@@ -202,8 +202,9 @@ test("ProjectPrerenderCoordinator cancels previous composition prerender work im
     };
 
     let audioCancelIdleCalls = 0;
+    const audioPrewarms = [];
     const stubAudioStore = {
-      prewarm() {},
+      prewarm(_scope, program) { audioPrewarms.push(program); },
       async cancelIdle() { audioCancelIdleCalls += 1; },
       async clearScope() {},
     };
@@ -239,6 +240,12 @@ test("ProjectPrerenderCoordinator cancels previous composition prerender work im
       await waitFor(() => enqueued.size >= 2);
       const compASigs = [...enqueued.keys()];
       assert.ok(compASigs.length >= 2, `expected >=2 heavy segments for comp-a, got ${compASigs.length}`);
+      assert.equal(coordinator.isActiveComposition("timeline.svml", "comp-a"), true);
+      assert.equal(coordinator.isActiveComposition("timeline.svml", "comp-b"), false);
+      const fakeAudioA = { id: "audio-a" };
+      coordinator.syncAudioProgram("comp-a", fakeAudioA);
+      assert.equal(audioPrewarms.length, 1);
+      assert.equal(audioPrewarms[0], fakeAudioA);
 
       // Mark Comp A's first segment clean (cached) while the remaining segments stay queued/rendering.
       const finishedSigA = compASigs[0];
@@ -271,6 +278,12 @@ test("ProjectPrerenderCoordinator cancels previous composition prerender work im
       assert.equal(eventsLog.filter(e => e.op === "cancelScope").length, cancelCallsBefore + 1);
       assert.equal(audioCancelIdleCalls, audioCancelsBefore + 1);
       assert.equal(enqueued.size, 0, "all queued/active Comp A jobs must be cancelled immediately on switch");
+      assert.equal(coordinator.isActiveComposition("timeline.svml", "comp-a"), false);
+      assert.equal(coordinator.isActiveComposition("timeline.svml", "comp-b"), true);
+
+      // Stale late audioPlan callback for Comp A must be ignored after switching to Comp B:
+      coordinator.syncAudioProgram("comp-a", fakeAudioA);
+      assert.equal(audioPrewarms.length, 1, "stale syncAudioProgram for previous composition must not restart audio prewarm");
 
       // Wait for Comp B to plan and enqueue ONLY Comp B's segments:
       await waitFor(() => enqueued.size >= 2);

@@ -1471,19 +1471,23 @@ export class NleStudioProgramme {
     const start = studioFrameTime(frame, rate);
     const desired = studioFrameTime(frame + programmeAudioFrames(rate.numerator / rate.denominator), rate);
     const end = compareExactTemporalValues(desired, duration) > 0 ? duration : desired;
-    const cacheOnly = options?.prewarm === true && !this.segments.prerenderEnabled;
+    const readMode = options?.prewarm === true
+      ? (this.segments.prerenderEnabled && this.segments.isActiveComposition(this.documentPath, value.projection.composition)
+          ? "prewarm"
+          : "cache-only")
+      : "demand";
     if (this.segments.audioStore !== undefined) {
       const bytes = await this.segments.audioStore.readWav16Slice(
         this.segments.scope,
         audio,
         { start, end },
-        { signal, cacheOnly },
+        { signal, mode: readMode },
       );
       if (bytes === undefined) return { kind: "deferred" };
       return { kind: "wav", bytes };
     }
     if (this.mediaTools === undefined) throw new Error("Studio Programme audio playback is unavailable.");
-    if (cacheOnly) return { kind: "deferred" };
+    if (readMode === "cache-only") return { kind: "deferred" };
     const bytes = await renderAudioProgramBufferLocally({
       program: audio,
       range: { start, end },

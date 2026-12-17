@@ -243,12 +243,24 @@ export class ProjectPrerenderCoordinator {
     return this.#prerenderEnabled;
   }
 
+  #activeComposition(): string | undefined {
+    if (this.#activeKey === undefined) return undefined;
+    const sep = this.#activeKey.indexOf("\u0000");
+    return sep >= 0 ? this.#activeKey.slice(sep + 1) : undefined;
+  }
+
+  isActiveComposition(documentPath: string, composition: string): boolean {
+    return this.#activeKey === undefined || this.#activeKey === `${documentPath}\u0000${composition}`;
+  }
+
   /**
    * Synchronize the active composition's server-rendered audio program with the unified
    * idle-prerender coordinator. Starts background prewarm only when `idlePrerender` is enabled;
    * cancels idle-only background audio streams when disabled or when switching to silent/WebAudio.
    */
   syncAudioProgram(composition: string, program: AudioProgram | undefined): void {
+    const activeComp = this.#activeComposition();
+    if (activeComp !== undefined && activeComp !== composition) return;
     this.#activeAudio = program === undefined ? undefined : { composition, program };
     if (this.#audioStore === undefined) return;
     if (program === undefined || !this.#prerenderEnabled) {
