@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
-  createHypiHubOAuthConnection,
+  createHypiHubOAuthConnection, DEFAULT_HYPIHUB_CLIENT_ID,
   type HypiHubOAuthAttempt, type HypiHubOAuthConnection, type HypiHubOAuthStatus, type HypiHubOAuthStore,
 } from "@hypit/provider-hypihub";
 import { openLocalHypiHubCredentialSlot } from "./hypihub-credential-node.js";
@@ -24,7 +24,9 @@ export function openNodeHypiHubOAuthConnection({
   if (!/^[a-z][a-z0-9.-]{0,191}$/u.test(id)) throw new Error("HypiHub OAuth credential slot id is invalid.");
   const origin = new URL(options.baseUrl ?? "https://hypit.ai").origin;
   const slot = createHash("sha256").update(JSON.stringify(
-    options.clientId === undefined ? [origin, id] : [origin, id, options.clientId],
+    options.clientId === undefined || options.clientId === DEFAULT_HYPIHUB_CLIENT_ID
+      ? [origin, id]
+      : [origin, id, options.clientId],
   )).digest("hex");
   return createHypiHubOAuthConnection({ ...options, id: `oauth:${slot}`, store: store ?? openLocalHypiHubCredentialSlot(slot) });
 }

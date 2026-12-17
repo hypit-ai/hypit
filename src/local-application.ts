@@ -30,6 +30,7 @@ export async function startLocalApplication(
     readonly socketPath?: string;
     readonly idleTimeoutMs?: number;
     readonly onShutdown?: (reason: "handover" | "stop" | "idle") => void;
+    readonly onAccountChanged?: () => void;
     readonly executionEndpointFile?: string;
     readonly oauth?: OpenNodeHypiHubOAuthConnectionOptions;
     readonly localPictureBackend?: PictureWorkerBackend;
@@ -49,6 +50,7 @@ export async function startLocalApplication(
   if (reservation === undefined) throw new Error("Hypit Host startup is busy. Try again when the running Host is ready.");
 
   let binding: LocalExecutionBinding | undefined;
+  let unsubscribeAccount: (() => void) | undefined;
   let application: ReturnType<typeof openNodeHypitApplication> | undefined;
   let server: ReturnType<typeof openNodeHypitApplicationServer> | undefined;
   const lifetime = new AbortController();
@@ -57,6 +59,9 @@ export async function startLocalApplication(
       ...(options.oauth === undefined ? {} : { oauth: options.oauth }),
       ...(options.executionEndpointFile === undefined ? {} : { executionEndpointFile: options.executionEndpointFile }),
     });
+    if (options.onAccountChanged !== undefined) {
+      unsubscribeAccount = binding.account.subscribe(() => options.onAccountChanged?.());
+    }
 
     const localPictureVideo = {
       ...(process.env.HYPIT_FFMPEG_PATH?.trim() ? { ffmpegPath: process.env.HYPIT_FFMPEG_PATH.trim() } : {}),
@@ -95,6 +100,8 @@ export async function startLocalApplication(
     const selectedBinding = binding;
     closeHost = async () => {
       lifetime.abort();
+      unsubscribeAccount?.();
+      unsubscribeAccount = undefined;
       try {
         await selectedServer.close();
         await selectedApplication.close();
@@ -115,6 +122,8 @@ export async function startLocalApplication(
     };
   } catch (error) {
     lifetime.abort();
+    unsubscribeAccount?.();
+    unsubscribeAccount = undefined;
     try {
       if (server !== undefined) await server.close();
       if (application !== undefined) await application.close();

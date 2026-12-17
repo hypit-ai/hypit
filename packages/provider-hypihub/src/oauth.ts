@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { hypiHubBaseUrl, type HypiHubCredentialSource } from "./authentication.js";
 
-const CLIENT_ID = "hyc_abd9210c5dd28c77ebe90a7b";
+export const DEFAULT_HYPIHUB_CLIENT_ID = "hyc_abd9210c5dd28c77ebe90a7b";
+const CLIENT_ID = DEFAULT_HYPIHUB_CLIENT_ID;
 // HypiHub's inference scope implies the modality scopes and user:jobs.
-const SCOPES = ["user:profile", "user:credits", "user:inference"];
+const SCOPES = ["user:profile", "user:credits", "user:inference", "user:subscription"];
 const REFRESH_SKEW_MS = 60_000;
 
 export type HypiHubOAuthRecord = {
@@ -218,13 +219,15 @@ export function createHypiHubOAuthConnection(options: {
                 await store.remove().catch(() => undefined);
                 previous = undefined;
               }
-              if (previous !== undefined && status(previous).status !== "reconnect") {
-                throw new Error("Disconnect this Hypit credential slot before authorizing it again.");
-              }
               const record = await exchange({
                 grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier,
               }, signal);
               await store.write(record);
+              if (previous !== undefined && previous.refreshToken !== record.refreshToken) {
+                await post("/oauth/revoke", { token: previous.refreshToken, token_type_hint: "refresh_token" })
+                  .then(res => res.body?.cancel().catch(() => undefined))
+                  .catch(() => undefined);
+              }
               return status(record);
             });
           } finally {
