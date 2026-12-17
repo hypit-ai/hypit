@@ -17,7 +17,7 @@
 html, body { overscroll-behavior-x: none; overflow-x: hidden; touch-action: pan-x pan-y; }
 html, body, #root { height: 100%; margin: 0; }
 body {
-  font-family: "Hanken Grotesk Variable", "PingFang SC", system-ui, -apple-system, sans-serif;
+  font-family: "Hanken Grotesk Variable", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
   font-size: 13px;
   line-height: 1.45;
   color: var(--studio-text);
@@ -1539,7 +1539,7 @@ textarea,
   min-width: 0;
 }
 .settings-mono-input {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
 }
 .settings-inline-saved {
@@ -1746,7 +1746,7 @@ a.dropdown-item {
   border-radius: 6px;
   background: var(--studio-bg);
   font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
 }
 
 .settings-row-actions {
