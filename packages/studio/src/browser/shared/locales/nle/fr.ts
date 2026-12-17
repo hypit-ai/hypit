@@ -519,6 +519,7 @@ const fr: NleMessages = {
   "monitor.cache": "Cache",
   "monitor.prerender": "Prerendu en veille",
   "monitor.clearCache": "Vider le cache",
+  "monitor.backToTimeline": "Revenir à l’aperçu de la timeline",
   "monitor.restorePreview": "Restaurer l’aperçu",
   "monitor.expandPreview": "Agrandir l’aperçu",
   "monitor.cannotPreview": "Impossible de prévisualiser : {title}",

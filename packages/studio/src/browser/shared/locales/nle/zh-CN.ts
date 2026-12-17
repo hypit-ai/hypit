@@ -519,6 +519,7 @@ const zhCN: NleMessages = {
   "monitor.cache": "缓存",
   "monitor.prerender": "闲时预渲染",
   "monitor.clearCache": "清除缓存",
+  "monitor.backToTimeline": "返回时间线预览",
   "monitor.restorePreview": "恢复预览",
   "monitor.expandPreview": "放大预览",
   "monitor.cannotPreview": "无法预览素材：{title}",

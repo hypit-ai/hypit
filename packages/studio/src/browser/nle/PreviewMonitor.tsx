@@ -2,7 +2,7 @@ import type { NleCanvas } from "@hypit/nle";
 import { mediaFileLabel } from "@hypit/nle/session/shared";
 import { Menu } from "@base-ui/react/menu";
 import {
-  ArrowLeftRight, ArrowUpRight, AudioLines, Brush, Check, ChevronDown, ChevronLeft, ChevronRight,
+  ArrowLeft, ArrowLeftRight, ArrowUpRight, AudioLines, Brush, Check, ChevronDown, ChevronLeft, ChevronRight,
   Gauge, Maximize2, Minimize2, MousePointer2, Pause, Play, Proportions, SquareDashed, StepBack,
   StepForward, Type, Undo2, Volume2, VolumeX, X,
 } from "lucide-react";
@@ -365,9 +365,10 @@ const reviewDrawTools = [
   { id: "text", labelKey: "review.tool.text", shortcut: "T", Icon: Type },
 ] as const;
 
-export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, canvasDisabled, onCanvas, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, prerenderEnabled, onPrerenderEnabled, onClearSegmentCache, progress, review, children }: {
+export function PreviewMonitor({ projectName, source, onCloseSource, mediaGeneration, canvas, canvasDisabled, onCanvas, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, prerenderEnabled, onPrerenderEnabled, onClearSegmentCache, progress, review, children }: {
   readonly projectName: string;
   readonly source: MonitorSource | undefined;
+  readonly onCloseSource?: () => void;
   readonly mediaGeneration: number | undefined;
   readonly canvas?: NleCanvas;
   readonly canvasDisabled?: boolean;
@@ -514,7 +515,14 @@ export function PreviewMonitor({ projectName, source, mediaGeneration, canvas, c
           </Menu.Portal>
         </Menu.Root>
       ) : (
-        <span title={headerTitle}>{headerTitle}</span>
+        <>
+          {source !== undefined && onCloseSource !== undefined && (
+            <IconButton className="nle-monitor-back" label={t("monitor.backToTimeline")} onClick={onCloseSource}>
+              <ArrowLeft size={15} strokeWidth={1.75} aria-hidden="true"/>
+            </IconButton>
+          )}
+          <span title={headerTitle}>{headerTitle}</span>
+        </>
       )}
       {source === undefined && (
         <span
