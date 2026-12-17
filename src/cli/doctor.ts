@@ -104,6 +104,7 @@ async function detectDesktopInstallation(platform: NodeJS.Platform): Promise<Des
           join(process.env.ProgramFiles ?? "C:\\Program Files", "Hypit", "Hypit.exe"),
         ]
       : [
+          "/usr/bin/hypit-app",
           "/usr/bin/hypit-desktop",
           "/opt/Hypit/hypit-desktop",
           join(home, ".local", "bin", "hypit-desktop"),
@@ -192,6 +193,7 @@ export async function doctorCommand(
   const explicitFfmpeg = process.env.HYPIT_FFMPEG_PATH?.trim() || undefined;
   const explicitFfprobe = process.env.HYPIT_FFPROBE_PATH?.trim() || undefined;
   const explicitChrome = process.env.HYPIT_CHROME_PATH?.trim() || undefined;
+  const managedByDesktop = process.env.HYPIT_DESKTOP_MANAGED_HOST === "1";
 
   const toolchain = resolveLocalMediaToolchain({
     ...(explicitFfmpeg === undefined ? {} : { ffmpegPath: explicitFfmpeg }),
@@ -203,12 +205,20 @@ export async function doctorCommand(
   const defaultProjectsDir = nodeHypitDefaultProjectsDir();
   const endpointFile = localServiceEndpointPath("application", endpoint);
 
+  type ChromiumDoctorResult =
+    | { readonly ok: true; readonly path: string; readonly managedByDesktop: boolean }
+    | { readonly ok: false; readonly diagnostic: string };
+
+  const chromiumPromise: Promise<ChromiumDoctorResult> = managedByDesktop && explicitChrome === undefined
+    ? Promise.resolve({ ok: true as const, path: "electron-builtin", managedByDesktop: true })
+    : inspectChromiumExecutable(explicitChrome).then(
+        (path) => ({ ok: true as const, path, managedByDesktop: false }),
+        (error) => ({ ok: false as const, diagnostic: error instanceof Error ? error.message : String(error) }),
+      );
+
   const [mediaInspection, chromiumResult, storageChecks, runningHost, desktop, updates] = await Promise.all([
     inspectLocalMediaToolchain(toolchain),
-    inspectChromiumExecutable(explicitChrome).then(
-      (path) => ({ ok: true as const, path }),
-      (error) => ({ ok: false as const, diagnostic: error instanceof Error ? error.message : String(error) }),
-    ),
+    chromiumPromise,
     Promise.all([
       checkWritablePath("dataRoot", dataRoot),
       checkWritablePath("cacheRoot", cacheRoot),
@@ -280,6 +290,7 @@ export async function doctorCommand(
             ok: true,
             path: chromiumResult.path,
             explicit: explicitChrome !== undefined,
+            ...(chromiumResult.managedByDesktop ? { managedByDesktop: true } : {}),
           }
         : {
             ok: false,
@@ -326,7 +337,9 @@ export async function doctorCommand(
       ? `OK   media     ${mediaInspection.ffmpegVersion}`
       : `FAIL media     ${mediaInspection.diagnostic}\n               ${ffmpegInstallHint(platform)}`,
     chromiumResult.ok
-      ? `OK   chromium  ${chromiumResult.path}`
+      ? (chromiumResult.managedByDesktop
+          ? "OK   chromium  built into Hypit Desktop (Electron)"
+          : `OK   chromium  ${chromiumResult.path}`)
       : `FAIL chromium  ${chromiumResult.diagnostic}\n               ${chromiumInstallHint(platform)}`,
     storageOk
       ? `OK   storage   dataRoot=${dataRoot} · cacheRoot=${cacheRoot}`
