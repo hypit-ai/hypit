@@ -17,12 +17,34 @@ export type DiscoverTarget = {
   readonly origin: string;
 };
 
+export type DiscoverPromptMode = "copy" | "use";
+
+export type HypitDesktopBridge = {
+  readonly insertPrompt: (text: string) => Promise<void> | void;
+};
+
+export function getHypitDesktopBridge(): HypitDesktopBridge | undefined {
+  if (typeof window === "undefined") return undefined;
+  const candidate = (window as Window & { hypitDesktop?: unknown }).hypitDesktop;
+  if (candidate === null || typeof candidate !== "object") return undefined;
+  const insertPrompt = (candidate as { readonly insertPrompt?: unknown }).insertPrompt;
+  if (typeof insertPrompt !== "function") return undefined;
+  return {
+    insertPrompt: (text: string) => (insertPrompt as (value: string) => Promise<void> | void).call(candidate, text),
+  };
+}
+
+export function resolveDiscoverPromptMode(): DiscoverPromptMode {
+  return getHypitDesktopBridge() ? "use" : "copy";
+}
+
 export type ShellToDiscoverMessage =
   | {
     readonly type: "hypit:context";
     readonly theme: ResolvedStudioTheme;
     readonly locale: string;
     readonly bg: string;
+    readonly promptMode: DiscoverPromptMode;
   }
   | {
     readonly type: "hypit:select-tab";
@@ -94,6 +116,7 @@ export function buildDiscoverIframeUrl(
     readonly locale: string;
     readonly bg: string;
     readonly tab?: string | null;
+    readonly promptMode?: DiscoverPromptMode;
   },
 ): string {
   const url = new URL(baseUrl);
@@ -104,6 +127,11 @@ export function buildDiscoverIframeUrl(
     url.searchParams.set("tab", context.tab);
   } else {
     url.searchParams.delete("tab");
+  }
+  if (context.promptMode === "use") {
+    url.searchParams.set("promptMode", "use");
+  } else {
+    url.searchParams.delete("promptMode");
   }
   return url.toString();
 }
