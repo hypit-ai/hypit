@@ -33,7 +33,8 @@
   --line-height-ui: 1.5;
   --line-height-label: 1.4;
   --line-height-description: 1.6;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+  /* Same stack as hypit.ai (apps/web/app/global.css --font-mono there). */
+  --font-mono: "DM Mono", "PingFang SC", "Noto Sans SC", ui-monospace, SFMono-Regular, Menlo, monospace;
   --space-detail: 4px;
   --space-label: 6px;
   --space-related: 8px;

@@ -101,7 +101,7 @@ function HomeFormatNav({
           title={t("nav.scrollLeft")}
           onClick={() => scrollNav(-1)}
         >
-          <ChevronsLeft size={13} strokeWidth={2} aria-hidden="true" />
+          <ChevronsLeft size={16} strokeWidth={2} aria-hidden="true" />
         </button>
       )}
       <nav className="home-nav-scroll" ref={scrollRef} aria-label={t("nav.discoverTabsAria")}>
@@ -125,7 +125,7 @@ function HomeFormatNav({
           title={t("nav.scrollRight")}
           onClick={() => scrollNav(1)}
         >
-          <ChevronsRight size={13} strokeWidth={2} aria-hidden="true" />
+          <ChevronsRight size={16} strokeWidth={2} aria-hidden="true" />
         </button>
       )}
     </div>
@@ -446,7 +446,7 @@ export function Topbar(props: TopbarProps) {
               title={resolvedDark ? t("theme.light") : t("theme.dark")}
               onClick={() => props.onSetTheme(resolvedDark ? "light" : "dark")}
             >
-              {resolvedDark ? <Sun size={16} strokeWidth={1.75} aria-hidden="true" /> : <Moon size={16} strokeWidth={1.75} aria-hidden="true" />}
+              {resolvedDark ? <Sun size={22} strokeWidth={1.75} aria-hidden="true" /> : <Moon size={22} strokeWidth={1.75} aria-hidden="true" />}
             </button>
           </div>
 
@@ -465,7 +465,7 @@ export function Topbar(props: TopbarProps) {
                 props.onNavigate("/projects");
               }}
             >
-              <FolderKanban size={16} strokeWidth={1.75} aria-hidden="true" />
+              <FolderKanban size={22} strokeWidth={1.75} aria-hidden="true" />
             </a>
 
             <Popover.Root open={accountOpen} onOpenChange={setAccountOpen}>
@@ -480,7 +480,7 @@ export function Topbar(props: TopbarProps) {
                 ) : summary.signedIn ? (
                   <span className="studio-avatar-initial" aria-hidden="true">{summary.initial}</span>
                 ) : (
-                  <User size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <User size={15} strokeWidth={1.75} aria-hidden="true" />
                 )}
               </Popover.Trigger>
             ) : (
@@ -495,7 +495,7 @@ export function Topbar(props: TopbarProps) {
                   ) : summary.signedIn ? (
                     <span className="studio-avatar-initial">{summary.initial}</span>
                   ) : (
-                    <User size={11} strokeWidth={1.85} />
+                    <User size={13} strokeWidth={1.85} />
                   )}
                 </span>
                 <span className="studio-account-pill-name">
