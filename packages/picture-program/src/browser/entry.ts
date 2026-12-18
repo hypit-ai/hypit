@@ -25,7 +25,6 @@ import {
   type CompositorHostDeps,
   type CompositorNodeOverride,
   type CompositorPolicy,
-  type DetachedGpuVideoFrame,
   type LutTableEntry,
   type PictureCompositor,
   type RenderFrameResult,
@@ -63,17 +62,23 @@ type TemporalVideoSpec = {
 
 type WorkerVideoEntry = RuntimeVideoEntry & {
   temporalSpecs: TemporalVideoSpec[][] | null;
+  outputColorMode: "srgb" | "linear" | "mixed";
 };
 
 type AcquiredVideoSample = {
   readonly entry: WorkerVideoEntry;
   readonly sampleFrame: number;
-  readonly source: VideoSourceLike;
+  readonly source: VideoSourceLike | null;
   readonly secondarySource: VideoSourceLike | null;
+  readonly gpuCacheKey: string | null;
+  readonly secondaryGpuCacheKey: string | null;
   readonly blendAlpha: number;
   readonly origin: "coded" | "normalized";
   readonly interpretation: PictureProgramVideoSourceState["interpretation"];
   readonly packedAlpha?: VideoPackedAlpha | undefined;
+  readonly renditionUrl?: string;
+  readonly primaryDecodeIndex?: number;
+  readonly secondaryDecodeIndex?: number;
   readonly release?: () => void;
 };
 
@@ -511,11 +516,14 @@ function createPictureRuntime(input: {
       ...plan,
       currentFrameSource: null,
       currentSecondarySource: null,
+      currentGpuCacheKey: null,
+      currentSecondaryGpuCacheKey: null,
       currentBlendAlpha: 0,
       currentFrameOrigin: "coded",
       activeInterpretation: plan.interpretation,
       activePackedAlpha: plan.packedAlpha,
       temporalSpecs: null,
+      outputColorMode: "srgb",
       frameSources: null,
     };
   }
@@ -526,6 +534,8 @@ function createPictureRuntime(input: {
   function refreshVideoTemporalSpecs(): void {
     const comp = state.document?.compositor;
     const bySource = new Map<string, TemporalVideoSpec[][]>();
+    const colorModeBySource = new Map<string, "srgb" | "linear" | "mixed">();
+    const rootIsLinear = (state.document?.workingSpace?.colorSpace ?? comp?.workingSpace?.colorSpace) === "linear-srgb";
     if (comp && comp.nodes && comp.root) {
       const visited = new Set<string>();
       const walk = (nodeId: string, stack: TemporalVideoSpec[], stackKey: string): void => {
@@ -535,6 +545,13 @@ function createPictureRuntime(input: {
         const node = comp.nodes[nodeId];
         if (!node) return;
         if (node.kind === "video") {
+          const isLinear = (comp.nodeColorSpaces?.[nodeId] ?? (rootIsLinear ? "linear-srgb" : "srgb")) === "linear-srgb";
+          const nextMode: "srgb" | "linear" = isLinear ? "linear" : "srgb";
+          const prevMode = colorModeBySource.get(node.sourceId);
+          colorModeBySource.set(
+            node.sourceId,
+            prevMode === undefined ? nextMode : (prevMode === nextMode ? prevMode : "mixed"),
+          );
           if (stack.length > 0) {
             let list = bySource.get(node.sourceId);
             if (!list) { list = []; bySource.set(node.sourceId, list); }
@@ -559,6 +576,7 @@ function createPictureRuntime(input: {
     }
     for (const entry of videos) {
       entry.temporalSpecs = bySource.get(entry.id) ?? null;
+      entry.outputColorMode = colorModeBySource.get(entry.id) ?? (rootIsLinear ? "linear" : "srgb");
     }
   }
 
@@ -774,6 +792,51 @@ function createPictureRuntime(input: {
     };
   }
 
+  function videoL2CacheKey(
+    url: string,
+    decodeIndex: number,
+    origin: "coded" | "normalized",
+    rendition: {
+      readonly interpretation: PictureProgramVideoSourceState["interpretation"];
+      readonly packedAlpha: VideoPackedAlpha | undefined;
+    },
+    outputLinear: boolean,
+  ): string {
+    const interp = rendition.interpretation;
+    const pic = interp?.picture;
+    const sar = interp?.sampleAspectRatio;
+    return `${url}\u0000${decodeIndex}\u0000${origin}\u0000${outputLinear ? "1" : "0"}\u0000${rendition.packedAlpha ?? ""}\u0000${interp?.rotationDegrees ?? 0}\u0000${sar ? `${sar.numerator}/${sar.denominator}` : "1/1"}\u0000${pic ? `${pic.colorPrimaries}:${pic.colorTransfer}:${pic.colorMatrix}:${pic.colorRange}:${pic.alphaMode}` : ""}`;
+  }
+
+  function shouldUseL2VideoCache(
+    entry: WorkerVideoEntry,
+    rendition: { readonly packedAlpha: VideoPackedAlpha | undefined },
+    _mode: WebCodecsDecodeMode,
+    isInteractiveOverride: boolean,
+    sharedUrlCount: number,
+  ): boolean {
+    if (entry.outputColorMode === "mixed") return false;
+    // Keep Preview and Export on identical GPU sampling paths:
+    // - Plain single-use sRGB videos stay on zero-copy `GPUExternalTexture` (no extra 8-bit quantization pass).
+    // - Linear-sRGB, temporal echo, frame-blend, vertical-stack alpha, shared-URL fan-out, and Tier-0
+    //   interactive overrides bake into L2 `GPUTexture` and close raw `VideoFrame`s immediately to free DPB.
+    return (
+      isInteractiveOverride
+      || entry.outputColorMode === "linear"
+      || entry.temporalSpecs !== null
+      || entry.reconstruction === "frame-blend"
+      || rendition.packedAlpha === "vertical-stack"
+      || sharedUrlCount > 1
+    );
+  }
+
+  type SingleDecodedPart = {
+    readonly source: VideoSourceLike | null;
+    readonly gpuCacheKey: string | null;
+    readonly decodeIndex?: number;
+    readonly release: () => void;
+  };
+
   async function readVideoFrame(
     entry: WorkerVideoEntry,
     frame: number,
@@ -781,6 +844,12 @@ function createPictureRuntime(input: {
     options: PictureWorkerPresentOptions | undefined,
     signal: AbortSignal,
     retainBehindUs = 0,
+    l2Options: {
+      readonly allowL2Read: boolean;
+      readonly allowL2Bake: boolean;
+      readonly isInteractiveOverride: boolean;
+      readonly sharedUrlCount: number;
+    } = { allowL2Read: false, allowL2Bake: false, isInteractiveOverride: false, sharedUrlCount: 1 },
   ): Promise<AcquiredVideoSample | undefined> {
     signal.throwIfAborted();
     const sample = entry.frames[frame];
@@ -791,30 +860,153 @@ function createPictureRuntime(input: {
     }
     const budget = state.document.compositor?.videoTemporalBudgets?.[entry.id];
     const effectiveRetainUs = Math.max(retainBehindUs, budget?.maxRetainBehindUs ?? 0);
-    const acquired = await videoPool.decodeAtTime(
-      rendition.url,
-      seconds(sample.position),
-      sample.side,
-      entry.reconstruction ?? "sided",
-      signal,
-      entry.id,
-      mode,
-      effectiveRetainUs,
-      budget?.requiredRingFrames ?? 0,
-    );
-    if (acquired === null) {
-      throw new Error("WebCodecs decoder cannot decode video source " + entry.id + " (" + rendition.url + ").");
+    const reconstruction = entry.reconstruction ?? "sided";
+    const targetSec = seconds(sample.position);
+    const outputLinear = entry.outputColorMode === "linear";
+    const useL2 = shouldUseL2VideoCache(entry, rendition, mode, l2Options.isInteractiveOverride, l2Options.sharedUrlCount);
+    const comp = useL2 && (l2Options.allowL2Read || l2Options.allowL2Bake) ? getCurrentCompositor() : null;
+    const canReadL2 = Boolean(useL2 && l2Options.allowL2Read && comp && comp.isAlive());
+    const canBakeL2 = Boolean(useL2 && l2Options.allowL2Bake && comp && comp.isAlive());
+
+    const acquireSinglePart = async (decodeIndex: number | null): Promise<SingleDecodedPart> => {
+      if (canReadL2 && decodeIndex !== null) {
+        const key = videoL2CacheKey(rendition.url, decodeIndex, "coded", rendition, outputLinear);
+        const hit = comp!.acquireCachedVideoFrame(key);
+        if (hit !== null) {
+          return { source: null, gpuCacheKey: hit.key, decodeIndex, release: hit.release };
+        }
+      }
+      const acquired = decodeIndex !== null
+        ? await videoPool.decodeAtDecodeIndex(rendition.url, decodeIndex, signal, entry.id, mode, effectiveRetainUs)
+        : await videoPool.decodeAtTime(
+            rendition.url,
+            targetSec,
+            sample.side,
+            reconstruction === "frame-blend" ? "sided" : reconstruction,
+            signal,
+            entry.id,
+            mode,
+            effectiveRetainUs,
+          );
+      if (acquired === null) {
+        throw new Error("WebCodecs decoder cannot decode video source " + entry.id + " (" + rendition.url + ").");
+      }
+      const resolvedIdx = decodeIndex ?? videoPool.resolveSampleAtTime(
+        rendition.url,
+        targetSec,
+        sample.side,
+        reconstruction === "frame-blend" ? "sided" : reconstruction,
+      )?.primaryDecodeIndex ?? null;
+      if (canBakeL2 && resolvedIdx !== null && comp!.isAlive()) {
+        const key = videoL2CacheKey(rendition.url, resolvedIdx, "coded", rendition, outputLinear);
+        try {
+          const baked = comp!.bakeVideoFrameToCache({
+            key,
+            url: rendition.url,
+            source: acquired.frame,
+            origin: "coded",
+            interpretation: rendition.interpretation,
+            packedAlpha: rendition.packedAlpha,
+            outputLinear,
+          });
+          if (baked !== null) {
+            // Hardware DPB surface is already submitted into L2 GPUTexture — release VideoFrame immediately.
+            acquired.release();
+            return { source: null, gpuCacheKey: baked.key, decodeIndex: resolvedIdx, release: baked.release };
+          }
+        } catch (bakeErr) {
+          if (bakeErr && typeof bakeErr === "object" && (bakeErr as { code?: string }).code === "GPU_DEVICE_LOST") {
+            acquired.release();
+            throw bakeErr;
+          }
+          // Fall back cleanly to keeping the owned VideoFrame for this render.
+        }
+      }
+      return {
+        source: acquired.frame,
+        gpuCacheKey: null,
+        ...(resolvedIdx === null ? {} : { decodeIndex: resolvedIdx }),
+        release: acquired.release,
+      };
+    };
+
+    if (reconstruction === "frame-blend") {
+      let resolved = videoPool.resolveSampleAtTime(rendition.url, targetSec, sample.side, "frame-blend");
+      if (resolved === null) {
+        const ok = await videoPool.probe(rendition.url, signal);
+        signal.throwIfAborted();
+        if (!ok) {
+          throw new Error("WebCodecs decoder cannot decode video source " + entry.id + " (" + rendition.url + ").");
+        }
+        resolved = videoPool.resolveSampleAtTime(rendition.url, targetSec, sample.side, "frame-blend");
+      }
+      if (resolved !== null) {
+        const partA = await acquireSinglePart(resolved.primaryDecodeIndex);
+        if (resolved.secondaryDecodeIndex === undefined || !(resolved.blendAlpha !== undefined && resolved.blendAlpha > 1e-4)) {
+          return {
+            entry,
+            sampleFrame: frame,
+            source: partA.source,
+            secondarySource: null,
+            gpuCacheKey: partA.gpuCacheKey,
+            secondaryGpuCacheKey: null,
+            blendAlpha: 0,
+            origin: "coded",
+            interpretation: rendition.interpretation,
+            ...(rendition.packedAlpha === undefined ? {} : { packedAlpha: rendition.packedAlpha }),
+            renditionUrl: rendition.url,
+            ...(partA.decodeIndex === undefined ? {} : { primaryDecodeIndex: partA.decodeIndex }),
+            release: partA.release,
+          };
+        }
+        let partB: SingleDecodedPart;
+        try {
+          partB = await acquireSinglePart(resolved.secondaryDecodeIndex);
+        } catch (err) {
+          partA.release();
+          throw err;
+        }
+        let released = false;
+        return {
+          entry,
+          sampleFrame: frame,
+          source: partA.source,
+          secondarySource: partB.source,
+          gpuCacheKey: partA.gpuCacheKey,
+          secondaryGpuCacheKey: partB.gpuCacheKey,
+          blendAlpha: resolved.blendAlpha,
+          origin: "coded",
+          interpretation: rendition.interpretation,
+          ...(rendition.packedAlpha === undefined ? {} : { packedAlpha: rendition.packedAlpha }),
+          renditionUrl: rendition.url,
+          ...(partA.decodeIndex === undefined ? {} : { primaryDecodeIndex: partA.decodeIndex }),
+          ...(partB.decodeIndex === undefined ? {} : { secondaryDecodeIndex: partB.decodeIndex }),
+          release() {
+            if (released) return;
+            released = true;
+            partA.release();
+            partB.release();
+          },
+        };
+      }
     }
+
+    const resolved = videoPool.resolveSampleAtTime(rendition.url, targetSec, sample.side, reconstruction);
+    const part = await acquireSinglePart(resolved?.primaryDecodeIndex ?? null);
     return {
       entry,
       sampleFrame: frame,
-      source: acquired.frame,
-      secondarySource: acquired.secondaryFrame ?? null,
-      blendAlpha: acquired.blendAlpha ?? 0,
+      source: part.source,
+      secondarySource: null,
+      gpuCacheKey: part.gpuCacheKey,
+      secondaryGpuCacheKey: null,
+      blendAlpha: 0,
       origin: "coded",
       interpretation: rendition.interpretation,
       ...(rendition.packedAlpha === undefined ? {} : { packedAlpha: rendition.packedAlpha }),
-      release: acquired.release,
+      renditionUrl: rendition.url,
+      ...(part.decodeIndex === undefined ? {} : { primaryDecodeIndex: part.decodeIndex }),
+      release: part.release,
     };
   }
 
@@ -824,10 +1016,16 @@ function createPictureRuntime(input: {
     mode: WebCodecsDecodeMode,
     options: PictureWorkerPresentOptions | undefined,
     signal: AbortSignal,
+    l2Options: {
+      readonly allowL2Read: boolean;
+      readonly allowL2Bake: boolean;
+      readonly isInteractiveOverride: boolean;
+      readonly sharedUrlCount: number;
+    },
   ): Promise<AcquiredVideoSample[]> {
     const temporal = videoTemporalSamplesFor(entry, frame);
     if (temporal === null) {
-      const single = await readVideoFrame(entry, frame, mode, options, signal, 0);
+      const single = await readVideoFrame(entry, frame, mode, options, signal, 0, l2Options);
       return single ? [single] : [];
     }
     if (temporal.frames.length === 0) return [];
@@ -835,7 +1033,7 @@ function createPictureRuntime(input: {
     try {
       for (const df of temporal.frames) {
         signal.throwIfAborted();
-        const val = await readVideoFrame(entry, df, mode, options, signal, temporal.retainBehindUs);
+        const val = await readVideoFrame(entry, df, mode, options, signal, temporal.retainBehindUs, l2Options);
         if (val) list.push(val);
       }
       return list;
@@ -845,10 +1043,129 @@ function createPictureRuntime(input: {
     }
   }
 
+  function countActiveVideoUrls(frame: number, options?: PictureWorkerPresentOptions): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const entry of videos) {
+      if (!entry.temporalSpecs && entry.frames[frame] == null) continue;
+      const rendition = effectiveVideoRendition(entry, options);
+      if (!rendition.url) continue;
+      counts.set(rendition.url, (counts.get(rendition.url) ?? 0) + 1);
+    }
+    return counts;
+  }
+
+  /**
+   * Promotes any eligible raw-VideoFrame items from a background-prefetched capture batch into L2 GPUTextures
+   * once the GPU command encoder is idle, immediately closing raw VideoFrames to free hardware DPB surfaces.
+   */
+  function promoteBatchToL2(
+    values: AcquiredVideoSample[],
+    mode: WebCodecsDecodeMode,
+    urlCounts: ReadonlyMap<string, number>,
+  ): void {
+    const comp = getCurrentCompositor();
+    if (!comp || !comp.isAlive()) return;
+    for (let i = 0; i < values.length; i++) {
+      const val = values[i]!;
+      if (!val.renditionUrl || (val.source === null && val.secondarySource === null)) continue;
+      const sharedUrlCount = urlCounts.get(val.renditionUrl) ?? 1;
+      if (!shouldUseL2VideoCache(val.entry, { packedAlpha: val.packedAlpha }, mode, false, sharedUrlCount)) continue;
+      const outputLinear = val.entry.outputColorMode === "linear";
+      let nextSource = val.source;
+      let nextSecondarySource = val.secondarySource;
+      let nextKey = val.gpuCacheKey;
+      let nextSecondaryKey = val.secondaryGpuCacheKey;
+      const cleanups: (() => void)[] = [];
+      let bakedAny = false;
+
+      if (val.source !== null && val.primaryDecodeIndex !== undefined) {
+        const key = videoL2CacheKey(val.renditionUrl, val.primaryDecodeIndex, val.origin, {
+          interpretation: val.interpretation,
+          packedAlpha: val.packedAlpha,
+        }, outputLinear);
+        try {
+          const baked = comp.bakeVideoFrameToCache({
+            key,
+            url: val.renditionUrl,
+            source: val.source,
+            origin: val.origin,
+            interpretation: val.interpretation,
+            packedAlpha: val.packedAlpha,
+            outputLinear,
+          });
+          if (baked !== null) {
+            nextSource = null;
+            nextKey = baked.key;
+            cleanups.push(baked.release);
+            bakedAny = true;
+          }
+        } catch { /* leave original source intact */ }
+      }
+      if (val.secondarySource !== null && val.secondaryDecodeIndex !== undefined) {
+        const key = videoL2CacheKey(val.renditionUrl, val.secondaryDecodeIndex, val.origin, {
+          interpretation: val.interpretation,
+          packedAlpha: val.packedAlpha,
+        }, outputLinear);
+        try {
+          const baked = comp.bakeVideoFrameToCache({
+            key,
+            url: val.renditionUrl,
+            source: val.secondarySource,
+            origin: val.origin,
+            interpretation: val.interpretation,
+            packedAlpha: val.packedAlpha,
+            outputLinear,
+          });
+          if (baked !== null) {
+            nextSecondarySource = null;
+            nextSecondaryKey = baked.key;
+            cleanups.push(baked.release);
+            bakedAny = true;
+          }
+        } catch { /* leave original secondarySource intact */ }
+      }
+      if (!bakedAny) continue;
+      if (nextSource === null && nextSecondarySource === null) {
+        try { val.release?.(); } catch {}
+        let released = false;
+        values[i] = {
+          ...val,
+          source: null,
+          secondarySource: null,
+          gpuCacheKey: nextKey,
+          secondaryGpuCacheKey: nextSecondaryKey,
+          release() {
+            if (released) return;
+            released = true;
+            for (const fn of cleanups) fn();
+          },
+        };
+      } else {
+        const origRelease = val.release;
+        let released = false;
+        values[i] = {
+          ...val,
+          source: nextSource,
+          secondarySource: nextSecondarySource,
+          gpuCacheKey: nextKey,
+          secondaryGpuCacheKey: nextSecondaryKey,
+          release() {
+            if (released) return;
+            released = true;
+            for (const fn of cleanups) fn();
+            origRelease?.();
+          },
+        };
+      }
+    }
+  }
+
   function applyVideoBatch(values: readonly AcquiredVideoSample[], frame: number): void {
     for (const entry of videos) {
       entry.currentFrameSource = null;
       entry.currentSecondarySource = null;
+      entry.currentGpuCacheKey = null;
+      entry.currentSecondaryGpuCacheKey = null;
       entry.currentBlendAlpha = 0;
       entry.frameSources = null;
     }
@@ -867,6 +1184,8 @@ function createPictureRuntime(input: {
         if (center) {
           entry.currentFrameSource = center.source;
           entry.currentSecondarySource = center.secondarySource ?? null;
+          entry.currentGpuCacheKey = center.gpuCacheKey ?? null;
+          entry.currentSecondaryGpuCacheKey = center.secondaryGpuCacheKey ?? null;
           entry.currentBlendAlpha = center.blendAlpha ?? 0;
           entry.currentFrameOrigin = center.origin;
           entry.activeInterpretation = center.interpretation;
@@ -876,6 +1195,8 @@ function createPictureRuntime(input: {
         const val = arr[0]!;
         entry.currentFrameSource = val.source;
         entry.currentSecondarySource = val.secondarySource ?? null;
+        entry.currentGpuCacheKey = val.gpuCacheKey ?? null;
+        entry.currentSecondaryGpuCacheKey = val.secondaryGpuCacheKey ?? null;
         entry.currentBlendAlpha = val.blendAlpha ?? 0;
         entry.currentFrameOrigin = val.origin;
         entry.activeInterpretation = val.interpretation;
@@ -1068,15 +1389,13 @@ function createPictureRuntime(input: {
     });
   }
 
+  const getCurrentCompositor = (): PictureCompositor | undefined =>
+    gpuDevice.getCurrentCompositor() as PictureCompositor | undefined;
   const getCompositor = (): PictureCompositor => gpuDevice.ensureCompositor() as PictureCompositor;
 
   videoPool = createWebCodecsVideoPool({
     waitForFrame,
     presentExternalFrame: (source, density) => gpuDevice.presentExternalFrame(source, density),
-    detachFrame: (frame) => {
-      const comp = gpuDevice.getCurrentCompositor();
-      return comp?.detachVideoFrame ? (comp.detachVideoFrame(frame) as DetachedGpuVideoFrame | null) : null;
-    },
     maxActiveDecoders: input.mode === "headless" ? 4 : 6,
   });
 
@@ -1224,10 +1543,15 @@ function createPictureRuntime(input: {
         const imgWait = decodeImages(frame, signal);
         const tasks: Promise<unknown>[] = [];
         if (imgWait) tasks.push(imgWait);
+        const urlCounts = countActiveVideoUrls(frame, options);
+        const decodeMode: WebCodecsDecodeMode = playing ? "sequential" : "scrub";
+        const isInteractiveOverride = Boolean(nodeOverrides?.length);
         for (const entry of videos) {
           if (!entry.temporalSpecs && entry.frames[frame] == null) {
             entry.currentFrameSource = null;
             entry.currentSecondarySource = null;
+            entry.currentGpuCacheKey = null;
+            entry.currentSecondaryGpuCacheKey = null;
             entry.currentBlendAlpha = 0;
             entry.frameSources = null;
             continue;
@@ -1235,8 +1559,15 @@ function createPictureRuntime(input: {
           if (options?.sourceRenditions?.[entry.id]?.proxy === true) {
             usedLossyProxy = true;
           }
+          const rendition = effectiveVideoRendition(entry, options);
+          const sharedUrlCount = rendition.url ? (urlCounts.get(rendition.url) ?? 1) : 1;
           tasks.push((async () => {
-            const list = await readVideoEntryForFrame(entry, frame, playing ? "sequential" : "scrub", options, signal);
+            const list = await readVideoEntryForFrame(entry, frame, decodeMode, options, signal, {
+              allowL2Read: true,
+              allowL2Bake: true,
+              isInteractiveOverride,
+              sharedUrlCount,
+            });
             for (const value of list) prepared.push(value);
           })());
         }
@@ -1522,9 +1853,15 @@ function createPictureRuntime(input: {
     for (const entry of oldVideos.values()) {
       videoPool.releaseStream(entry.id);
       const resolved = entry.url ? resolveRuntimeUrl(entry.url) : "";
-      if (resolved && !liveVideoUrls.has(resolved)) videoPool.releaseUrl(resolved);
+      if (resolved && !liveVideoUrls.has(resolved)) {
+        videoPool.releaseUrl(resolved);
+        getCurrentCompositor()?.releaseCachedVideoFramesForUrl(resolved);
+      }
     }
-    if (liveVideoUrls.size === 0) videoPool.clear();
+    if (liveVideoUrls.size === 0) {
+      videoPool.clear();
+      getCurrentCompositor()?.clearVideoFrameCache();
+    }
     const didFontsChange = syncFonts() || fontsChanged;
     syncImageNodes();
     renderEntries = entries.map(entry => ({ entry, spans: spansById(entry.id) }));
@@ -1542,9 +1879,14 @@ function createPictureRuntime(input: {
     if (!batch) return;
     for (const value of batch.values) {
       if (value && value.release) {
-        if (value.entry.currentFrameSource === value.source) {
+        if (
+          (value.source !== null && value.entry.currentFrameSource === value.source)
+          || (value.gpuCacheKey !== null && value.entry.currentGpuCacheKey === value.gpuCacheKey)
+        ) {
           value.entry.currentFrameSource = null;
           value.entry.currentSecondarySource = null;
+          value.entry.currentGpuCacheKey = null;
+          value.entry.currentSecondaryGpuCacheKey = null;
           value.entry.currentBlendAlpha = 0;
         }
         if (value.entry.frameSources && value.entry.frameSources.get(value.sampleFrame) === value) {
@@ -1563,10 +1905,24 @@ function createPictureRuntime(input: {
     void pending.promise.then(releaseVideoBatch, () => {});
   }
 
-  function decodeVideosBatch(frame: number, signal: AbortSignal): Promise<{ readonly values: AcquiredVideoSample[] }> {
+  function decodeVideosBatch(
+    frame: number,
+    signal: AbortSignal,
+    allowL2Bake: boolean,
+  ): Promise<{ readonly values: AcquiredVideoSample[] }> {
     if (videos.length === 0) return Promise.resolve({ values: [] });
     const mode: WebCodecsDecodeMode = captureSequentialMode ? "sequential" : "scrub";
-    return Promise.allSettled(videos.map(entry => readVideoEntryForFrame(entry, frame, mode, undefined, signal))).then(results => {
+    const urlCounts = countActiveVideoUrls(frame, undefined);
+    return Promise.allSettled(videos.map(entry => {
+      const rendition = effectiveVideoRendition(entry, undefined);
+      const sharedUrlCount = rendition.url ? (urlCounts.get(rendition.url) ?? 1) : 1;
+      return readVideoEntryForFrame(entry, frame, mode, undefined, signal, {
+        allowL2Read: true,
+        allowL2Bake,
+        isInteractiveOverride: false,
+        sharedUrlCount,
+      });
+    })).then(results => {
       const values: AcquiredVideoSample[] = [];
       let firstError: unknown = null;
       for (const res of results) {
@@ -1592,7 +1948,9 @@ function createPictureRuntime(input: {
     const onParentAbort = (): void => controller.abort(signal.reason);
     if (signal.aborted) { controller.abort(signal.reason); return; }
     signal.addEventListener("abort", onParentAbort, { once: true });
-    const promise = decodeVideosBatch(frame, controller.signal).finally(() => {
+    // Prefetch runs concurrently with the current frame's GPU render: read-only L2 lookup is safe,
+    // while L2 GPU baking is deferred until `prepareFrameForCapture` runs with the command encoder idle.
+    const promise = decodeVideosBatch(frame, controller.signal, false).finally(() => {
       signal.removeEventListener("abort", onParentAbort);
     });
     promise.catch(() => {});
@@ -1612,18 +1970,24 @@ function createPictureRuntime(input: {
     signal.throwIfAborted();
     checkActiveEntries(activeEntries);
     let videoPromise: Promise<{ readonly values: AcquiredVideoSample[] }>;
+    let fromPrefetch = false;
     if (prefetchedCapture && prefetchedCapture.frame === frame) {
       const hit = prefetchedCapture;
       prefetchedCapture = null;
+      fromPrefetch = true;
       videoPromise = waitForFrame(hit.promise, signal);
     } else {
       if (prefetchedCapture) clearCapturePrefetch();
-      videoPromise = decodeVideosBatch(frame, signal);
+      videoPromise = decodeVideosBatch(frame, signal, true);
     }
     const batch = await videoPromise;
     const releaseAll = (): void => releaseVideoBatch(batch);
     try {
       signal.throwIfAborted();
+      if (fromPrefetch && batch.values.length > 0) {
+        const mode: WebCodecsDecodeMode = captureSequentialMode ? "sequential" : "scrub";
+        promoteBatchToL2(batch.values, mode, countActiveVideoUrls(frame, undefined));
+      }
       applyVideoBatch(batch.values, frame);
       if (fontsDirty) await ensureFontsReady(signal);
       signal.throwIfAborted();
@@ -1716,6 +2080,12 @@ function createPictureRuntime(input: {
     waitSubmittedWorkDone() {
       return gpuDevice.getCurrentCompositor()?.waitSubmittedWorkDone?.() ?? Promise.resolve();
     },
+    isPaused() {
+      return backgroundPaused;
+    },
+    waitIfPaused(signal) {
+      return waitIfBackgroundPaused(signal);
+    },
     getStaticSignature(frame) {
       try { return getCompositor().staticSignatureAt(frame); } catch { return null; }
     },
@@ -1792,12 +2162,7 @@ function createPictureRuntime(input: {
       throw error;
     } finally {
       clearCapturePrefetch();
-      // Release per-job transient GPU memory (decoded detached frame rings, echo surface cache,
-      // canvas leaf OffscreenCanvases, and offscreen surface pool) while keeping GPUDevice,
-      // compiled WGSL pipelines, and fonts warm.
-      videoPool.resetDecoders();
       disposeCanvasLeaves();
-      gpuDevice.getCurrentCompositor()?.clearSurfacePool?.(true);
       captureSequentialMode = false;
       activeCaptureCount -= 1;
     }
@@ -1815,9 +2180,7 @@ function createPictureRuntime(input: {
       throw error;
     } finally {
       clearCapturePrefetch();
-      videoPool.resetDecoders();
       disposeCanvasLeaves();
-      gpuDevice.getCurrentCompositor()?.clearSurfacePool?.(true);
       captureSequentialMode = false;
       activeCaptureCount -= 1;
     }
@@ -1895,6 +2258,7 @@ function createPictureRuntime(input: {
     clearSegmentDecoders: () => {
       abortAllLiveCaptures();
       videoPool.clear();
+      getCurrentCompositor()?.clearVideoFrameCache();
     },
     captureFrame,
     exportVisualRange,
@@ -1916,6 +2280,35 @@ const workerScope = globalThis as unknown as PictureWorkerScope;
 let runtime: PictureRuntimeInstance | null = null;
 const activeControllers = new Map<number, AbortController>();
 const activeTasks = new Set<Promise<void>>();
+let backgroundPaused = false;
+const backgroundPauseWaiters = new Set<() => void>();
+
+function setBackgroundPaused(paused: boolean): void {
+  if (backgroundPaused === paused) return;
+  backgroundPaused = paused;
+  if (!paused) {
+    for (const wake of backgroundPauseWaiters) wake();
+    backgroundPauseWaiters.clear();
+  }
+}
+
+async function waitIfBackgroundPaused(signal: AbortSignal): Promise<void> {
+  while (backgroundPaused) {
+    signal.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+      const wake = () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        backgroundPauseWaiters.delete(wake);
+        reject(signal.reason ?? new DOMException("Picture Worker request aborted while paused.", "AbortError"));
+      };
+      backgroundPauseWaiters.add(wake);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+}
 
 function postWorkerMessage(message: PictureWorkerRpcMessage, transfer?: Transferable[]): void {
   if (transfer && transfer.length > 0) workerScope.postMessage(message, transfer);
@@ -1937,6 +2330,12 @@ function serializeError(error: unknown): { readonly message: string; readonly na
 workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcRequest>) => {
   const req = event.data;
   if (!req || typeof req !== "object") return;
+
+  if (req.kind === "setPaused") {
+    setBackgroundPaused(req.paused === true);
+    postWorkerMessage({ kind: "result", id: req.id, value: true });
+    return;
+  }
 
   if (req.kind === "cancel") {
     const reason = new DOMException("Picture Worker request cancelled.", "AbortError");
@@ -1985,6 +2384,7 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
       }
 
       if (req.kind === "dispose") {
+        setBackgroundPaused(false);
         for (const [id, ctrl] of activeControllers) {
           if (id !== req.id) ctrl.abort(new DOMException("Picture Worker disposed.", "AbortError"));
         }

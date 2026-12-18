@@ -3,9 +3,9 @@ import type { PictureFrameRate, PictureOutputColorimetry } from "./types.js";
 /**
  * Zero-dependency, DOM-free ISO-BMFF (MP4) muxer and H.264/AAC bitstream utilities.
  *
- * Shared identically by Dedicated Web Workers (W5a OPFS segment & vertical-stack alpha subtree
- * caching), Studio browser local-download muxing (W5c zero-video-upload streaming to
- * `FileSystemWritableFileStream`), and Node verification tools.
+ * Shared identically by Dedicated Web Workers (W5a OPFS segment caching), Studio browser
+ * local-download muxing (W5c zero-video-upload streaming to `FileSystemWritableFileStream`),
+ * and Node verification tools.
  *
  * Guarantees:
  * - Exact rational video timescale (`mdhd` / `stts`) with zero floating-point drift;

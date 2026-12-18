@@ -596,8 +596,6 @@ export type PictureVideoTemporalBudget = {
   readonly maxSampleSpanFrames: number;
   /** Recommended source PTS retention window in microseconds for zero-reset WebCodecs decoding. */
   readonly maxRetainBehindUs: number;
-  /** Recommended decoded VideoFrame ring capacity for this source (bounded to safe VRAM limits). */
-  readonly requiredRingFrames: number;
 };
 
 export type PictureCompositorDocument = {
@@ -623,8 +621,6 @@ export type PictureCompositorDocument = {
   readonly sharedNodes?: readonly string[];
   /** Sparse per-video-source temporal support budgets driving Stage 3/4 WebCodecs ring sizing (omitted when empty). */
   readonly videoTemporalBudgets?: Readonly<Record<string, PictureVideoTemporalBudget>>;
-  /** Deterministic content-addressed structural signatures per reachable node (for subtree caching & checkpoints). */
-  readonly subtreeSignatures?: Readonly<Record<string, string>>;
 };
 
 export function assertPictureOutset(outset: PictureOutset, label = "Picture outset"): void {

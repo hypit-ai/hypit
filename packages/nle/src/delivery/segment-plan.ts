@@ -19,7 +19,7 @@ import {
 import { occurrenceParentRange } from "./compiler/occurrence.js";
 import type { CompilationGraph, PictureNode, PictureNodeId, PictureOccurrence } from "./compiler/types.js";
 
-const SEGMENT_SIGNATURE_VERSION = 10;
+const SEGMENT_SIGNATURE_VERSION = 1;
 
 export type NleRenderSegmentKind = "still" | "light" | "heavy";
 
@@ -96,7 +96,11 @@ function digestNormalized(value: unknown): string {
 function rationalToFrame(r: Rational, rate: TemporalRate): number {
   const num = r.numerator * BigInt(rate.numerator);
   const den = r.denominator * BigInt(rate.denominator);
-  return Math.round(Number(num) / Number(den));
+  if (den === 0n) return 0;
+  const sign = (num < 0n) !== (den < 0n) ? -1n : 1n;
+  const absNum = num < 0n ? -num : num;
+  const absDen = den < 0n ? -den : den;
+  return Number(sign * ((absNum * 2n + absDen) / (absDen * 2n)));
 }
 
 function collectBoundaryFrames(
@@ -1050,7 +1054,7 @@ function normalizeSegmentFromGraph(
   const payload = {
     v: SEGMENT_SIGNATURE_VERSION,
     frameCount,
-    frameRate: rate,
+    frameRate: rationalKey(rational(BigInt(rate.numerator), BigInt(rate.denominator))),
     canvas,
     quality,
     codec,

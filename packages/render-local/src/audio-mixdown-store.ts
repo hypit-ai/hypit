@@ -22,6 +22,7 @@ import {
   previewChildAudioBytes,
   quantizeF32ToS16,
   quantizeF32ToS24,
+  renderAudioProgramBufferLocally,
   resolveLocalAudioFormatSpec,
   withAudioGraph,
 } from "./media/delivery.js";
@@ -830,9 +831,6 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
     const signal = options?.signal;
     const mode = options?.mode ?? "demand";
     signal?.throwIfAborted();
-    if (mode === "demand") {
-      this.#claimMatchingIdleStream(scope, program);
-    }
     const { first, last } = audioInterval(program, range);
     if (last - first > 10 * program.sampleRate) {
       throw new Error("Audio buffer range exceeds ten seconds.");
@@ -840,6 +838,44 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
     const bytesPerFrame = program.channels * 4;
     const startByte = first * bytesPerFrame;
     const byteLength = (last - first) * bytesPerFrame;
+    const farAheadBytes = 16 * program.sampleRate * bytesPerFrame;
+
+    // On long timelines, if interactive playback seeks far ahead of the progressive full-mixdown
+    // stream and the disk cache does not exist yet, render just the playhead slice immediately
+    // while continuing full-timeline prewarm in the background.
+    if (mode === "demand" && startByte > farAheadBytes) {
+      const existing = await this.#resolveSource(scope, program, "cache-only", signal);
+      if (existing?.kind === "disk") {
+        const fh = await open(existing.hit.pcmPath, "r");
+        try {
+          const f32Bytes = await readExactFromHandle(fh, startByte, byteLength);
+          signal?.throwIfAborted();
+          return buildPcm16Wav(quantizeF32ToS16(f32Bytes), program.sampleRate, program.channels);
+        } finally {
+          await fh.close().catch(() => undefined);
+        }
+      }
+      if (existing?.kind === "stream" && startByte <= existing.stream.writtenBytes + farAheadBytes) {
+        existing.stream.demanded = true;
+        const f32Bytes = await this.#readF32RangeFromStream(existing.stream, startByte, byteLength, signal);
+        signal?.throwIfAborted();
+        return buildPcm16Wav(quantizeF32ToS16(f32Bytes), program.sampleRate, program.channels);
+      }
+      if (existing === undefined) {
+        this.prewarm(scope, program);
+      }
+      const effectiveSignal = signal ?? new AbortController().signal;
+      return await renderAudioProgramBufferLocally({
+        program,
+        range,
+        tools: { ffmpegPath: this.#ffmpegPath },
+        signal: effectiveSignal,
+      });
+    }
+
+    if (mode === "demand") {
+      this.#claimMatchingIdleStream(scope, program);
+    }
 
     const source = await this.#resolveSource(
       scope,

@@ -57,7 +57,6 @@ type ConnectedRemoteClient = {
   lastActivityAt: number;
   readonly activeWorkers: Set<string>;
   readonly pending: Map<string, PendingRpc>;
-  readonly foregroundLeases: Set<string>;
   readonly pingTimer: ReturnType<typeof setInterval>;
 };
 
@@ -139,8 +138,7 @@ export type RemoteBrowserBridgeOptions = {
   readonly onGpuObserved?: (info: GpuRendererInfo) => void;
   /**
    * When true (local Host / Desktop mode), direct loopback WebSocket connections without
-   * `X-Forwarded-For` are classified as `locality: "loopback"` so startup Host GPU memory
-   * budget probing (`gpuMemoryBudgetMiB`) applies to the local Studio browser/Electron tab.
+   * `X-Forwarded-For` are classified as `locality: "loopback"` for the local Studio browser/Electron tab.
    * Keep false on cloud / `disableLocalBrowser` hosts so clients stay strictly `"remote"`.
    */
   readonly allowLoopbackClients?: boolean;
@@ -359,10 +357,6 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
       if (this.#clients.get(target.connectionId) === target) {
         this.#clients.delete(target.connectionId);
       }
-      for (const leaseId of target.foregroundLeases) {
-        this.#gpuGate?.releaseForegroundLease(leaseId);
-      }
-      target.foregroundLeases.clear();
       const disconnectError = new Error(reason);
       for (const entry of target.pending.values()) {
         entry.cleanup?.();
@@ -427,7 +421,6 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
           lastActivityAt: now,
           activeWorkers: new Set(),
           pending: new Map(),
-          foregroundLeases: new Set(),
           pingTimer,
         };
         this.#clients.set(connectionId, client);
@@ -463,34 +456,6 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
               hardwareEncoder: Boolean(msg.hardwareEncoder),
               ...(msg.colorimetry === undefined ? {} : { colorimetry: msg.colorimetry }),
             });
-          }
-          return;
-        }
-        case "foreground": {
-          if (typeof msg.leaseId === "string" && msg.leaseId.length > 0) {
-            const scopedLease = `remote:${client.profile.clientId}:${msg.leaseId}`;
-            if ("release" in msg && msg.release === true) {
-              client.foregroundLeases.delete(scopedLease);
-              this.#gpuGate?.releaseForegroundLease(scopedLease);
-            } else if ("busy" in msg && typeof msg.busy === "boolean") {
-              const cooldownMs = typeof msg.cooldownMs === "number" && Number.isFinite(msg.cooldownMs)
-                ? Math.max(0, Math.min(30_000, Math.floor(msg.cooldownMs)))
-                : undefined;
-              const pressure = msg.pressure === "sustained" ? "sustained" : "interactive";
-              if (!msg.busy && cooldownMs === 0) {
-                client.foregroundLeases.delete(scopedLease);
-                this.#gpuGate?.releaseForegroundLease(scopedLease);
-              } else {
-                client.foregroundLeases.add(scopedLease);
-                this.#gpuGate?.setForegroundBusy(
-                  scopedLease,
-                  msg.busy,
-                  cooldownMs,
-                  pressure,
-                  client.profile.clientId,
-                );
-              }
-            }
           }
           return;
         }

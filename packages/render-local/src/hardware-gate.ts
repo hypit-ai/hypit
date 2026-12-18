@@ -1,19 +1,9 @@
-export type RenderClientForegroundPressure = "interactive" | "sustained";
 export type GatePreemptDetail = {
-  readonly sustained?: boolean;
   /** Target render client ID affected by this preemption; omitted means all clients. */
   readonly clientId?: string;
 };
 export type GatePreemptListener = (reason: string, detail?: GatePreemptDetail) => void;
 export type GateIdleListener = (clientId?: string) => void;
-
-type ForegroundLease = {
-  busy: boolean;
-  cooldownUntil: number;
-  readonly clientId: string | undefined;
-};
-
-export const DEFAULT_FOREGROUND_COOLDOWN_MS = 500;
 
 /**
  * Host-scoped CPU/RAM gate governing background FFmpeg proxy transcoding on the host machine.
@@ -195,25 +185,17 @@ export class HostCpuGate {
   }
 }
 
-function leaseMatchesClient(leaseClientId: string | undefined, targetClientId: string | undefined): boolean {
-  if (targetClientId === undefined || leaseClientId === undefined) return true;
-  return leaseClientId === targetClientId;
-}
-
 /**
  * Per-render-client GPU & video-encoder gate isolated by `clientId`.
- * Priority: EXPORTING > FOREGROUND_BUSY > IDLE_BACKGROUND.
- * Coordinates interactive preview playback/scrubbing, active canvas/timeline drags,
- * background segment pre-rendering, and visual exports without coupling to host CPU/FFmpeg proxy work.
- * Foreground leases scoped to a `clientId` only preempt/gate that render client, so activity on
- * one connected browser tab never stalls another client or local fallback rendering.
+ * Priority: EXPORTING > IDLE_BACKGROUND.
+ * Coordinates explicit visual exports against background segment pre-rendering.
+ * Foreground interactive preview coordination runs locally inside the browser tab via frame-boundary
+ * pause/resume rather than host-side cancel round-trips or cooldown timers.
  */
 export class RenderClientGpuGate {
   readonly clientId: string;
   #closed = false;
   readonly #activeExports = new Map<string, number>();
-  readonly #foregroundLeases = new Map<string, ForegroundLease>();
-  #cooldownTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #preemptListeners = new Set<GatePreemptListener>();
   readonly #idleListeners = new Set<GateIdleListener>();
   readonly #idleWaiters = new Set<() => void>();
@@ -232,18 +214,8 @@ export class RenderClientGpuGate {
     return (this.#activeExports.get("*") ?? 0) > 0 || (this.#activeExports.get(clientId) ?? 0) > 0;
   }
 
-  isForegroundBusy(clientId?: string): boolean {
-    const now = Date.now();
-    for (const lease of this.#foregroundLeases.values()) {
-      if ((lease.busy || lease.cooldownUntil > now) && leaseMatchesClient(lease.clientId, clientId)) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   canRunBackground(clientId?: string): boolean {
-    return !this.#closed && !this.isExporting(clientId) && !this.isForegroundBusy(clientId);
+    return !this.#closed && !this.isExporting(clientId);
   }
 
   onPreempt(listener: GatePreemptListener): () => void {
@@ -273,68 +245,7 @@ export class RenderClientGpuGate {
     };
   }
 
-  /**
-   * Update a foreground interactive lease (live playback, scrubbing, active drag draft,
-   * local browser download, or GPU device recovery).
-   *
-   * Passing `busy: false` without `cooldownMs` applies the gate's single-authority default cooldown
-   * (`DEFAULT_FOREGROUND_COOLDOWN_MS`); pass `cooldownMs: 0` or call `releaseForegroundLease` to
-   * release immediately. `pressure: "sustained"` signals continuous foreground GPU consumers so
-   * the runtime can shed auxiliary warm worker slots while `pressure: "interactive"` preserves them.
-   * When `clientId` is provided, preemption and cooldown gating isolate strictly to that client.
-   */
-  setForegroundBusy(
-    leaseId: string,
-    busy: boolean,
-    cooldownMs?: number,
-    pressure: RenderClientForegroundPressure = "interactive",
-    clientId?: string,
-  ): void {
-    if (this.#closed) return;
-    const now = Date.now();
-    const resolvedCooldownMs = cooldownMs === undefined
-      ? DEFAULT_FOREGROUND_COOLDOWN_MS
-      : Math.max(0, cooldownMs);
-    const cooldown = busy
-      ? now + Math.max(DEFAULT_FOREGROUND_COOLDOWN_MS, resolvedCooldownMs)
-      : (resolvedCooldownMs > 0 ? now + resolvedCooldownMs : 0);
-    const existing = this.#foregroundLeases.get(leaseId);
-    const wasBusy = existing?.busy === true;
-    if (existing !== undefined && existing.clientId === clientId) {
-      existing.busy = busy;
-      existing.cooldownUntil = busy
-        ? Math.max(existing.cooldownUntil, cooldown)
-        : cooldown;
-    } else {
-      this.#foregroundLeases.set(leaseId, { busy, cooldownUntil: cooldown, clientId });
-    }
-    if (busy || (!wasBusy && cooldown > now)) {
-      const sustained = busy && pressure === "sustained";
-      const detail: GatePreemptDetail | undefined =
-        sustained || clientId !== undefined
-          ? {
-              ...(sustained ? { sustained: true } : {}),
-              ...(clientId === undefined ? {} : { clientId }),
-            }
-          : undefined;
-      this.#notifyPreempt(
-        sustained
-          ? "Preempted by sustained foreground media activity."
-          : "Preempted by foreground interactive activity.",
-        detail,
-      );
-    }
-    this.#scheduleCooldownCheck(clientId, clientId === undefined);
-  }
-
-  releaseForegroundLease(leaseId: string): void {
-    const existing = this.#foregroundLeases.get(leaseId);
-    if (existing === undefined) return;
-    this.#foregroundLeases.delete(leaseId);
-    this.#scheduleCooldownCheck(existing.clientId, existing.clientId === undefined);
-  }
-
-  /** Wait until neither export nor foreground interactive activity is holding this GPU client. */
+  /** Wait until no explicit export is holding this GPU client. */
   async waitForBackgroundWindow(signal?: AbortSignal, clientId?: string): Promise<void> {
     while (!this.canRunBackground(clientId)) {
       if (this.#closed) throw new DOMException("Render client GPU gate closed.", "AbortError");
@@ -356,12 +267,7 @@ export class RenderClientGpuGate {
 
   close(): void {
     this.#closed = true;
-    if (this.#cooldownTimer !== undefined) {
-      clearTimeout(this.#cooldownTimer);
-      this.#cooldownTimer = undefined;
-    }
     this.#activeExports.clear();
-    this.#foregroundLeases.clear();
     for (const wake of this.#idleWaiters) wake();
     this.#idleWaiters.clear();
     this.#preemptListeners.clear();
@@ -379,46 +285,6 @@ export class RenderClientGpuGate {
     this.#idleWaiters.clear();
     for (const listener of this.#idleListeners) {
       try { listener(clientId); } catch { /* Ignore listener errors. */ }
-    }
-  }
-
-  #scheduleCooldownCheck(affectedClientId?: string, checkGlobal = false): void {
-    if (this.#cooldownTimer !== undefined) {
-      clearTimeout(this.#cooldownTimer);
-      this.#cooldownTimer = undefined;
-    }
-    if (this.#closed) return;
-    const now = Date.now();
-    let nextExpiry = Number.POSITIVE_INFINITY;
-    let sawGlobalExpired = checkGlobal;
-    const idleCandidates = new Set<string>();
-    if (affectedClientId !== undefined) idleCandidates.add(affectedClientId);
-
-    for (const [id, lease] of [...this.#foregroundLeases.entries()]) {
-      if (lease.busy) continue;
-      if (lease.cooldownUntil <= now) {
-        this.#foregroundLeases.delete(id);
-        if (lease.clientId === undefined) sawGlobalExpired = true;
-        else idleCandidates.add(lease.clientId);
-      } else if (lease.cooldownUntil < nextExpiry) {
-        nextExpiry = lease.cooldownUntil;
-      }
-    }
-
-    if (sawGlobalExpired) {
-      this.#notifyIdle(undefined);
-    }
-    for (const cid of idleCandidates) {
-      if (this.canRunBackground(cid)) {
-        this.#notifyIdle(cid);
-      }
-    }
-
-    if (Number.isFinite(nextExpiry)) {
-      this.#cooldownTimer = setTimeout(() => {
-        this.#cooldownTimer = undefined;
-        this.#scheduleCooldownCheck();
-      }, Math.max(1, nextExpiry - now + 20)).unref();
     }
   }
 }

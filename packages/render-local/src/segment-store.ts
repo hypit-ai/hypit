@@ -4,7 +4,6 @@ import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
 import type { OpfsSegmentMetaWire, PictureOutputColorimetry } from "@hypit/picture-program";
 import type {
-  PictureRenderForegroundPressure,
   PictureRenderSegmentArtifact,
   PictureRenderSegmentCaptureIssueRequest,
   PictureRenderSegmentCaptureReceipt,
@@ -20,7 +19,6 @@ import { DEFAULT_RENDER_SEGMENTS_MAX_BYTES, LocalDiskCacheQuotaManager } from ".
 import { RenderClientGpuGate } from "./hardware-gate.js";
 import {
   computeH264TargetBitrate,
-  probeLocalGpuMemoryBudgets,
   probeLocalVideoEncoder,
   type GpuRendererInfo,
 } from "./hardware.js";
@@ -41,8 +39,6 @@ const PRIORITY_WEIGHT: Readonly<Record<PictureRenderSegmentPriority, number>> = 
 };
 
 const DEFAULT_SEGMENT_TIMEOUT_MS = 90_000;
-/** Sustained idle delay after cooldown before fanning out auxiliary prerender slots (0.5s + 1.5s = 2s). */
-export const DEFAULT_PARALLEL_EXPAND_DELAY_MS = 1_500;
 
 type SegmentMetadataRecord = {
   readonly signature: string;
@@ -72,7 +68,6 @@ type AuthoritativeCaptureTicket = {
 };
 
 const MAX_CAPTURE_TICKETS = 1024;
-const MAX_TRANSIENT_RETRIES = 1;
 
 type QueuedSegmentEntry = {
   readonly key: string;
@@ -86,7 +81,6 @@ type QueuedSegmentEntry = {
   controller: AbortController;
   settled: boolean;
   preempted: boolean;
-  transientRetries: number;
   clientId: string | undefined;
   readonly publishedSignatures: Set<string>;
 };
@@ -101,19 +95,11 @@ function isAbortError(error: unknown): boolean {
     : error instanceof Error && error.name === "AbortError";
 }
 
-function isGpuDeviceLostError(error: unknown): boolean {
-  return error !== null
-    && typeof error === "object"
-    && (error as { readonly code?: unknown }).code === "GPU_DEVICE_LOST";
-}
-
 export type LocalRenderSegmentStoreOptions = LocalPictureRenderOptions & {
   readonly directory: string;
   readonly chromePath?: string;
   readonly maxBytes?: number;
   readonly workerIdleTimeoutMs?: number;
-  /** Sustained idle delay after foreground cooldown before expanding auxiliary background slots. */
-  readonly parallelExpandDelayMs?: number;
   readonly backend?: PictureWorkerBackend;
   readonly gpuGate?: RenderClientGpuGate;
   readonly warmWorker?: LocalWarmRenderWorker;
@@ -122,9 +108,9 @@ export type LocalRenderSegmentStoreOptions = LocalPictureRenderOptions & {
 };
 
 /**
- * Host-owned content-addressed closed-GOP MP4 segment store & preemptible ResourceGovernor.
- * Priority hierarchy: EXPORTING (renderImmediate / active export) > FOREGROUND_BUSY > IDLE_CACHING.
- * Shares the host-owned multi-slot persistent WebGPU capture pool with full exports via LocalWarmRenderWorker.
+ * Host-owned content-addressed closed-GOP MP4 segment store & single-slot background prerender queue.
+ * Priority hierarchy: EXPORTING (renderImmediate / active export) > IDLE_CACHING (strictly 1 slot).
+ * Foreground interactive preview yields locally inside the browser tab via frame-boundary pause/resume.
  */
 export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   readonly #root: string;
@@ -147,16 +133,12 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   #closed = false;
   readonly #listeners = new Set<(event: PictureRenderSegmentEvent) => void>();
 
-  // Render-client GPU & encoder gate + two-stage idle ramp (warm slot 0 at cooldown, full parallel after sustained idle)
+  // Render-client GPU & encoder gate (EXPORTING > single-slot IDLE_BACKGROUND)
   readonly #gpuGate: RenderClientGpuGate;
   readonly #ownsGpuGate: boolean;
-  readonly #parallelExpandDelayMs: number;
   readonly #unsubscribePreempt: () => void;
   readonly #unsubscribeIdle: () => void;
   readonly #unsubscribeTopology: (() => void) | undefined;
-  #parallelExpanded = false;
-  #parallelExpandPending = false;
-  #parallelExpandTimer: ReturnType<typeof setTimeout> | undefined;
   #softwareGpu = false;
 
   constructor(options: LocalRenderSegmentStoreOptions) {
@@ -168,7 +150,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
         maxBytes: options.maxBytes ?? DEFAULT_RENDER_SEGMENTS_MAX_BYTES,
       },
     });
-    this.#parallelExpandDelayMs = Math.max(0, options.parallelExpandDelayMs ?? DEFAULT_PARALLEL_EXPAND_DELAY_MS);
     const indexVideoFrames = options.indexVideoFrames ?? createPictureSourceFrameIndexReader();
     this.#options = { ...options, indexVideoFrames };
     this.#ownsWarmWorker = options.warmWorker === undefined;
@@ -185,9 +166,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       this.#preemptBackground(reason, detail?.clientId);
     });
     this.#unsubscribeIdle = this.#gpuGate.onIdle(() => {
-      if (this.#canRunBackground()) {
-        this.#scheduleParallelExpand();
-        if (this.#queued.size > 0) this.#pump();
+      if (this.#canRunBackground() && this.#queued.size > 0) {
+        this.#pump();
       }
     });
     this.#unsubscribeTopology = this.#warmWorker.backend.onTopologyChanged?.(() => {
@@ -569,20 +549,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     return this.#gpuGate.beginExport();
   }
 
-  setForegroundBusy(
-    leaseId: string,
-    busy: boolean,
-    cooldownMs?: number,
-    pressure?: PictureRenderForegroundPressure,
-  ): void {
-    if (this.#closed) return;
-    this.#gpuGate.setForegroundBusy(leaseId, busy, cooldownMs, pressure);
-  }
-
-  releaseForegroundLease(leaseId: string): void {
-    this.#gpuGate.releaseForegroundLease(leaseId);
-  }
-
   setSoftwareGpu(software: boolean): void {
     this.#softwareGpu = software;
   }
@@ -637,68 +603,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     });
   }
 
-  #clearParallelExpandTimer(): void {
-    if (this.#parallelExpandTimer !== undefined) {
-      clearTimeout(this.#parallelExpandTimer);
-      this.#parallelExpandTimer = undefined;
-    }
-  }
-
-  #maxActiveCanvasPixels(): number {
-    let maxPixels = 0;
-    for (const entry of this.#activeBySlot.values()) {
-      const px = entry.job.width * entry.job.height;
-      if (px > maxPixels) maxPixels = px;
-    }
-    for (const entry of this.#queued.values()) {
-      const px = entry.job.width * entry.job.height;
-      if (px > maxPixels) maxPixels = px;
-    }
-    return maxPixels > 0 ? maxPixels : 1920 * 1080;
-  }
-
-  #scheduleParallelExpand(): void {
-    if (
-      this.#closed
-      || this.#parallelExpanded
-      || this.#parallelExpandPending
-      || this.#parallelExpandTimer !== undefined
-      || !this.#canRunBackground()
-    ) {
-      return;
-    }
-    const finishExpand = (): void => {
-      if (this.#closed || this.#parallelExpanded || this.#parallelExpandPending || !this.#canRunBackground()) return;
-      const client = this.#warmWorker.backend.clientProfile();
-      if (client?.locality === "loopback") {
-        this.#parallelExpandPending = true;
-        void probeLocalGpuMemoryBudgets(client).finally(() => {
-          this.#parallelExpandPending = false;
-          if (this.#closed || !this.#canRunBackground()) return;
-          this.#parallelExpanded = true;
-          if (this.#queued.size > 0) this.#pump();
-        });
-        return;
-      }
-      this.#parallelExpanded = true;
-      if (this.#queued.size > 0) this.#pump();
-    };
-    if (this.#parallelExpandDelayMs === 0) {
-      finishExpand();
-      return;
-    }
-    this.#parallelExpandTimer = setTimeout(() => {
-      this.#parallelExpandTimer = undefined;
-      finishExpand();
-    }, this.#parallelExpandDelayMs).unref();
-  }
-
   #preemptBackground(reason: string, targetClientId?: string): void {
-    const activeClientId = this.#activeClientId();
-    if (targetClientId === undefined || activeClientId === undefined || targetClientId === activeClientId) {
-      this.#clearParallelExpandTimer();
-      this.#parallelExpanded = false;
-    }
     for (const active of this.#activeBySlot.values()) {
       if (active.settled) continue;
       if (targetClientId !== undefined && active.clientId !== undefined && active.clientId !== targetClientId) {
@@ -950,7 +855,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       existing.priorityWeight = weight;
       existing.order = job.order;
       existing.job = job;
-      existing.transientRetries = 0;
       return existing.promise;
     }
     let resolve!: (value: PictureRenderSegmentArtifact) => void;
@@ -968,7 +872,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       controller: new AbortController(),
       settled: false,
       preempted: false,
-      transientRetries: 0,
       clientId: undefined,
       publishedSignatures: new Set(),
     };
@@ -1022,7 +925,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    this.#clearParallelExpandTimer();
     this.#unsubscribePreempt();
     this.#unsubscribeIdle();
     this.#unsubscribeTopology?.();
@@ -1076,24 +978,10 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
 
   #pump(): void {
     if (!this.#canRunBackground() || this.#queued.size === 0) return;
-    if (!this.#parallelExpanded) this.#scheduleParallelExpand();
-    // Two-stage idle ramp: run the already-warm slot 0 alone during short pauses (zero cold-start
-    // churn), and fan out auxiliary slots only after sustained idle AND observed hardware GPU info.
-    const maxSlots = !this.#parallelExpanded || this.#softwareGpu || this.#warmWorker.gpuInfo === undefined
-      ? 1
-      : this.#warmWorker.parallelBudget({ canvasPixels: this.#maxActiveCanvasPixels() });
+    // Background prerendering is strictly single-slot (slot 0) so it never competes for multiple
+    // GPUDevices, surface pools, or hardware encoder sessions with the interactive Studio tab.
     if (!this.#pumpBySlot.has(0)) {
       this.#startSlotPump(0);
-    }
-    if (maxSlots <= 1) return;
-    const queuedSegments = this.#queued.size;
-    if (queuedSegments === 0) return;
-    let spawned = 0;
-    for (let slot = 1; slot < maxSlots && spawned < queuedSegments; slot += 1) {
-      if (!this.#pumpBySlot.has(slot)) {
-        this.#startSlotPump(slot);
-        spawned += 1;
-      }
     }
   }
 
@@ -1101,10 +989,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     let didWork = false;
     const loop = (async () => {
       while (this.#canRunBackground()) {
-        if (
-          slotIndex > 0
-          && (this.#softwareGpu || slotIndex >= this.#warmWorker.parallelBudget({ canvasPixels: this.#maxActiveCanvasPixels() }))
-        ) break;
         const entry = this.#pickNext();
         if (entry === undefined) break;
         didWork = true;
@@ -1140,40 +1024,11 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           if (entry.settled) {
             // Already resolved cleanly (e.g. satisfied by hydrated client OPFS inventory).
           } else if (entry.preempted && !this.#closed) {
-            // Re-queue cleanly when preempted by foreground playback/scrubbing/export.
+            // Re-queue cleanly when preempted by an active export.
             entry.preempted = false;
             entry.controller = new AbortController();
             this.#queued.set(entry.key, entry);
             this.#emitJobStatus(entry.job, "queued", undefined, entry.publishedSignatures);
-          } else if (
-            slotIndex > 0
-            && !isAbortError(error)
-            && !entry.controller.signal.aborted
-            && !this.#closed
-          ) {
-            // Auxiliary slot hit a hardware encoder or runtime ceiling: retire this lane and re-queue.
-            this.#warmWorker.recordParallelCeiling(slotIndex);
-            entry.controller = new AbortController();
-            this.#queued.set(entry.key, entry);
-            this.#emitJobStatus(entry.job, "queued", undefined, entry.publishedSignatures);
-            if (this.#activeBySlot.get(slotIndex) === entry) this.#activeBySlot.delete(slotIndex);
-            this.#pump();
-            break;
-          } else if (
-            !entry.controller.signal.aborted
-            && (isAbortError(error) || isGpuDeviceLostError(error))
-            && !this.#closed
-            && !entry.settled
-            && entry.transientRetries < MAX_TRANSIENT_RETRIES
-          ) {
-            // Downstream worker/transport or GPU device interruption (not cancelled by the store): re-queue once.
-            entry.transientRetries += 1;
-            entry.controller = new AbortController();
-            this.#queued.set(entry.key, entry);
-            this.#emitJobStatus(entry.job, "queued", undefined, entry.publishedSignatures);
-            if (this.#activeBySlot.get(slotIndex) === entry) this.#activeBySlot.delete(slotIndex);
-            if (this.#canRunBackground()) this.#pump();
-            break;
           } else {
             this.#settleError(entry, error);
             if (isAbortError(error) || entry.controller.signal.aborted) {
@@ -1238,10 +1093,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       const { worker, stage } = await this.#warmWorker.prepareInsideSlot(slotIndex, program, runSignal);
       runSignal.throwIfAborted();
       resetWatchdog();
-      // Once slot 0 observes host GPU info, immediately fan out auxiliary slots if more segments are queued.
-      if (slotIndex === 0 && !isEphemeral && this.#queued.size > 0 && this.#canRunBackground()) {
-        this.#pump();
-      }
 
       const targetDir = isEphemeral ? dirname(options!.ephemeralDestination!) : this.#scopeDir(job.scope);
       await mkdir(targetDir, { recursive: true });
@@ -1329,15 +1180,12 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             gopFrames,
             opfsKey,
             progressUrl: progressStream.progressUrl,
-            ...(isBackgroundPrerender ? { preemptible: true } : {}),
+            ...(isBackgroundPrerender ? { pacing: "background" as const } : {}),
           }, signal);
         } finally {
           progressStream.abort();
         }
         signal.throwIfAborted();
-        if ((options?.slotIndex ?? 0) > 0 && this.#warmWorker.gpuInfo?.hardwareAccelerated === true && !summary.hardwareEncoder) {
-          throw new Error("Auxiliary WebCodecs encoder fell back to software.");
-        }
         const artifact = this.#commitOpfsSegment({
           scope: job.scope,
           signature: slice.signature,
@@ -1418,12 +1266,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             onProgress: (progress) => {
               options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
             },
-            validateSummary: (result) => {
-              if ((options?.slotIndex ?? 0) > 0 && this.#warmWorker.gpuInfo?.hardwareAccelerated === true && !result.hardwareEncoder) {
-                throw new Error("Auxiliary WebCodecs encoder fell back to software.");
-              }
-            },
-            ...(isBackgroundPrerender ? { preemptible: true } : {}),
+            ...(isBackgroundPrerender ? { pacing: "background" as const } : {}),
             signal,
           });
           usedEncoder = "webcodecs";
@@ -1434,7 +1277,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           if (
             signal.aborted
             || isAbortError(error)
-            || (options?.slotIndex ?? 0) > 0
             || this.#warmWorker.backend.locality === "remote"
           ) {
             throw error;

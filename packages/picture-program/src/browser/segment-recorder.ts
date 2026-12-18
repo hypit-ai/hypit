@@ -13,11 +13,20 @@ export type H264EncoderSelectionOptions = {
   readonly width: number;
   readonly height: number;
   readonly fps: number;
+  readonly frameRate?: PictureFrameRate;
   readonly bitrate: number;
   readonly requireHardware?: boolean;
   readonly rejectedStrategies?: ReadonlySet<string>;
   readonly signal?: AbortSignal;
 };
+
+/** Exact BigInt microsecond timestamp for `frameIndex` at rational `frameRate` (half-away-from-zero). */
+export function frameTimestampUs(frameIndex: number, frameRate: PictureFrameRate): number {
+  const num = BigInt(frameIndex) * 1_000_000n * BigInt(frameRate.denominator);
+  const den = BigInt(frameRate.numerator);
+  if (den === 0n) return 0;
+  return Number((num * 2n + den) / (den * 2n));
+}
 
 const MAX_H264_CANDIDATE_CACHE = 32;
 const h264CandidateCache = new Map<string, readonly H264EncoderCandidate[]>();
@@ -68,16 +77,22 @@ export async function selectH264EncoderCandidates(
     return [];
   }
   const canUseCache = !options.rejectedStrategies || options.rejectedStrategies.size === 0;
+  const rateKey = options.frameRate !== undefined
+    ? `${options.frameRate.numerator}/${options.frameRate.denominator}`
+    : `${Math.round(options.fps * 1000)}`;
   const cacheKey = canUseCache
-    ? `${encWidth}x${encHeight}@${Math.round(options.fps * 1000)}:${options.bitrate}:${options.requireHardware === true ? 1 : 0}`
+    ? `${encWidth}x${encHeight}@${rateKey}:${options.bitrate}:${options.requireHardware === true ? 1 : 0}`
     : "";
   if (canUseCache) {
     const cached = h264CandidateCache.get(cacheKey);
     if (cached !== undefined) return [...cached];
   }
   const pixels = encWidth * encHeight;
+  const isAtMost30Fps = options.frameRate !== undefined
+    ? BigInt(options.frameRate.numerator) <= 30n * BigInt(options.frameRate.denominator)
+    : options.fps <= 30;
   const codecCandidates = pixels <= 1920 * 1080
-    ? (options.fps <= 30.5 && options.bitrate <= 20_000_000
+    ? (isAtMost30Fps && options.bitrate <= 20_000_000
       ? ["avc1.4d4028", "avc1.640028", "avc1.42e028", "avc1.64002a", "avc1.640032"]
       : ["avc1.4d402a", "avc1.64002a", "avc1.42e02a", "avc1.640032", "avc1.640034"])
     : ["avc1.4d4033", "avc1.640033", "avc1.640034", "avc1.42e033"];
@@ -380,6 +395,7 @@ export class ClosedGopSegmentRecorder {
       width: options.width,
       height: options.height,
       fps: options.fps,
+      frameRate: options.frameRate,
       bitrate: options.bitrate,
       requireHardware: options.requireHardwareEncoder,
       ...(signal === undefined ? {} : { signal }),
@@ -415,8 +431,8 @@ export class ClosedGopSegmentRecorder {
     if (this.#encoder.state !== "configured") return false;
     if (this.#encoder.encodeQueueSize > this.#options.maxQueueDepth) return false;
 
-    const timestamp = Math.round((localFrame * 1e6) / this.#options.fps);
-    const nextTimestamp = Math.round(((localFrame + 1) * 1e6) / this.#options.fps);
+    const timestamp = frameTimestampUs(localFrame, this.#options.frameRate);
+    const nextTimestamp = frameTimestampUs(localFrame + 1, this.#options.frameRate);
     const duration = Math.max(1, nextTimestamp - timestamp);
     const gop = Math.max(1, Math.round(this.#options.gopFrames));
 

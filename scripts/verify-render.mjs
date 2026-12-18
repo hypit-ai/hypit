@@ -1594,6 +1594,26 @@ try {
         assert(mad < 6, `10a-smart-copy vs gpu-ref mismatch at f${fIdx}: MAD=${mad.toFixed(2)}`);
       }
 
+      // 10a-2. Exact rational cadence gate: 30/1 H.264 clip on 30000/1001 (29.97fps) timeline MUST NOT passthrough.
+      const ntscRes = await awaitDelivery(await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/10a-ntsc-resample.mp4",
+        profile: {
+          picture: {
+            width: 1280, height: 720,
+            frameRate: { numerator: 30000, denominator: 1001 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "standard",
+          },
+          audio: { sampleRate: 48000, channels: 2 },
+        },
+      }), "10a-ntsc-resample");
+      assert(ntscRes.execution.capture !== "stream-copy" && (ntscRes.execution.timings?.passthroughFrames ?? 0) === 0,
+        `10a-ntsc-resample: 30fps source on 29.97fps timeline must reject passthrough-copy, got capture=${ntscRes.execution.capture} passthroughFrames=${ntscRes.execution.timings?.passthroughFrames}`);
+      const ntscProbe = await probeMedia(ntscRes.resource.address);
+      assert(Number(ntscProbe.video?.nb_read_frames) === 90 && ntscProbe.audio !== undefined,
+        `10a-ntsc-resample: invalid stream ${JSON.stringify(ntscProbe)}`);
+
       // 10b. Partial segment cache hit (first 60f cached) + uncached 180f gap -> multi-worker parallel WebCodecs + audio splice
       const partialBase = createNleProject({
         id: "p10b-partial-cache-parallel",

@@ -41,8 +41,8 @@ export type PictureWorkerExportRequest =
       /** Return the muxed faststart BT.709 MP4 inline as a transferable ArrayBuffer (for client local-download). */
       readonly returnInlineMp4?: boolean;
       readonly progressUrl?: string;
-      /** True only for Host-dispatched idle background prerender jobs that browser foreground activity may locally cancel with zero WS RTT. */
-      readonly preemptible?: boolean;
+      /** Optional pacing profile: `"background"` yields GPU queue depth to 1 and honors worker `setPaused` gates. */
+      readonly pacing?: "background";
     }
   | {
       readonly sink: "raw-rgba";
@@ -55,7 +55,7 @@ export type PictureWorkerExportRequest =
       readonly background?: string;
       readonly uploadChunkUrl: string;
       readonly progressUrl?: string;
-      readonly preemptible?: boolean;
+      readonly pacing?: "background";
     };
 
 export type PictureWorkerStillExportRequest = {
@@ -150,6 +150,7 @@ export type PictureWorkerRpcRequest =
   | { readonly id: number; readonly kind: "captureFrame"; readonly frame: number; readonly transparent: boolean; readonly format?: "png" | "jpg"; readonly quality?: number }
   | { readonly id: number; readonly kind: "exportVisualRange"; readonly request: PictureWorkerExportRequest }
   | { readonly id: number; readonly kind: "exportStills"; readonly request: PictureWorkerStillExportRequest }
+  | { readonly id: number; readonly kind: "setPaused"; readonly paused: boolean }
   | { readonly id: number; readonly kind: "cancel"; readonly targetId?: number }
   | { readonly id: number; readonly kind: "dispose" };
 
@@ -196,8 +197,6 @@ export type RenderWorkerBytesWire = {
   readonly base64: string;
 };
 
-export type RenderWorkerForegroundPressure = "interactive" | "sustained";
-
 /** Persisted OPFS segment metadata sidecar synced from browser to Host on `/api/render-worker` reconnect. */
 export type OpfsSegmentMetaWire = {
   readonly scope: string;
@@ -234,19 +233,6 @@ export type RenderWorkerClientMessage =
       readonly codec: string;
       readonly hardwareEncoder: boolean;
       readonly colorimetry?: PictureOutputColorimetry;
-    }
-  | {
-      readonly type: "foreground";
-      readonly leaseId: string;
-      readonly release: true;
-    }
-  | {
-      readonly type: "foreground";
-      readonly leaseId: string;
-      readonly release?: false;
-      readonly busy: boolean;
-      readonly pressure?: RenderWorkerForegroundPressure;
-      readonly cooldownMs?: number;
     }
   | {
       readonly type: "worker.opened";

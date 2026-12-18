@@ -30,41 +30,31 @@ export function createDeviceLostError(stage?: string): DeviceLostError {
   return err;
 }
 
-/**
- * Ref-counted standalone WebGPU texture detached from a hardware VideoDecoder's DPB pool.
- * Allows multi-frame video caches (reverse playback, echo, frame-blend) to retain decoded frames
- * in general VRAM under an explicit byte budget without pinning hardware decoder output surfaces.
- */
-export type DetachedGpuVideoFrame = {
-  readonly kind: "gpu-texture";
-  readonly texture: GpuTexture;
-  readonly view: GpuTextureView;
-  readonly format: OffscreenSurfaceFormat;
-  readonly width: number;
-  readonly height: number;
-  readonly timestamp: number;
-  readonly byteSize: number;
-  readonly opaque: boolean;
-  readonly colorSpace: VideoColorSpaceInit | undefined;
-  retain(): DetachedGpuVideoFrame;
-  close(): void;
-};
-
-export function isDetachedGpuVideoFrame(value: unknown): value is DetachedGpuVideoFrame {
-  return value !== null
-    && typeof value === "object"
-    && (value as { readonly kind?: unknown }).kind === "gpu-texture";
-}
-
 export type VideoSourceLike =
   | VideoFrame
   | OffscreenCanvas
-  | ImageBitmap
-  | DetachedGpuVideoFrame;
+  | ImageBitmap;
+
+export type CachedVideoFrameHandle = {
+  readonly key: string;
+  readonly release: () => void;
+};
+
+export type BakeVideoFrameInput = {
+  readonly key: string;
+  readonly url: string;
+  readonly source: VideoSourceLike;
+  readonly origin: "coded" | "normalized";
+  readonly interpretation: PictureProgramVideoSourceState["interpretation"] | undefined;
+  readonly packedAlpha: VideoPackedAlpha | undefined;
+  readonly outputLinear: boolean;
+};
 
 export type VideoFrameSlot = {
   readonly source: VideoSourceLike | null;
   readonly secondarySource?: VideoSourceLike | null;
+  readonly gpuCacheKey?: string | null;
+  readonly secondaryGpuCacheKey?: string | null;
   readonly blendAlpha?: number;
   readonly origin: "coded" | "normalized";
   readonly interpretation?: PictureProgramVideoSourceState["interpretation"];
@@ -83,6 +73,8 @@ export type RuntimeVideoEntry = {
   readonly packedAlpha?: VideoPackedAlpha | undefined;
   currentFrameSource: VideoSourceLike | null;
   currentSecondarySource: VideoSourceLike | null;
+  currentGpuCacheKey: string | null;
+  currentSecondaryGpuCacheKey: string | null;
   currentBlendAlpha: number;
   currentFrameOrigin: "coded" | "normalized";
   activeInterpretation: PictureProgramVideoSourceState["interpretation"] | undefined;
@@ -319,11 +311,14 @@ export type CompositorHostDeps = {
 
 export type PictureCompositor = Omit<
   PictureCompositorHandle,
-  "getGpuInfo" | "renderFrame" | "readPackedSlot" | "discardPackedSlot" | "getRenderStats" | "detachVideoFrame" | "clearSurfacePool"
+  "getGpuInfo" | "renderFrame" | "readPackedSlot" | "discardPackedSlot" | "getRenderStats" | "clearSurfacePool"
 > & {
   readonly epoch: number;
   getGpuInfo(): GpuInfo;
-  detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null;
+  acquireCachedVideoFrame(key: string): CachedVideoFrameHandle | null;
+  bakeVideoFrameToCache(input: BakeVideoFrameInput): CachedVideoFrameHandle | null;
+  releaseCachedVideoFramesForUrl(url: string): void;
+  clearVideoFrameCache(): void;
   clearSurfacePool(releaseCachedAssets?: boolean): void;
   renderFrame(
     frame: number,

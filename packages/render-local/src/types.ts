@@ -65,7 +65,7 @@ export type LocalPictureRenderOptions = {
   readonly stageRegistry?: RenderStageRegistry;
   /** Optional host-owned warm Chromium/WebGPU/WebCodecs worker shared across segment caching and exports. */
   readonly warmWorker?: LocalWarmRenderWorker;
-  /** Optional host-owned RenderCache store for segment and subtree reuse during delivery. */
+  /** Optional host-owned RenderCache store for closed-GOP segment reuse during delivery. */
   readonly segmentStore?: PictureRenderSegmentStore;
   /** Optional delivery cache hint (scope + segment signatures) supplied by NLE compilation. */
   readonly cache?: PictureVideoDeliveryCacheHint;

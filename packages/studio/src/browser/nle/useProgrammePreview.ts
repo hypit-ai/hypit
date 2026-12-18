@@ -14,12 +14,7 @@ import type {
   ParentToProgrammeMessage,
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
-import { getTabSurfaceId } from "../api.js";
-import {
-  FOREGROUND_INTERACTION_COOLDOWN_MS,
-  releaseStudioRenderForegroundLease,
-  reportStudioRenderForegroundBusy,
-} from "../render-worker-host.js";
+import { acquireBackgroundPrerenderPause } from "../render-worker-host.js";
 import { notifyGpuContextRestored } from "../shared/gpu-context-recovery.js";
 import { useNleClient } from "./api.js";
 import { nleT } from "./i18n.js";
@@ -517,47 +512,30 @@ export function useProgrammePreview(
     if (playheadLeaseTimer.current !== undefined) clearTimeout(playheadLeaseTimer.current);
   }, []);
 
-  // Foreground Busy Lease via single-owner `/api/render-worker` WS channel (auto-released on disconnect);
-  // playhead prioritization reports separately via `POST /api/preview/playhead`.
-  // Interactive pointer/keyboard gestures are owned globally by `useForegroundActivityLease`; this
-  // hook holds a sustained lease for initial programme mount/first-frame render, continuous playback,
-  // and GPU device recovery so 4-worker background prerendering never collides with initial page load.
-  const previewLeaseId = `nle-preview:${getTabSurfaceId()}`;
-  const initializingProgramme = seeking
-    && generation !== undefined
-    && presented?.generation !== generation
-    && error?.generation !== generation;
-  const holdForegroundLease = isPlaying || deviceUnavailable || initializingProgramme;
+  // Hold the browser-local background prerender pause gate during continuous playback so
+  // background prerender stays smoothly paused across inter-frame gaps (live playback capture
+  // opportunistically caches uncached segments). Playhead prioritization reports separately.
   useEffect(() => {
     if (programme === undefined) return;
     if (playheadLeaseTimer.current !== undefined) {
       clearTimeout(playheadLeaseTimer.current);
       playheadLeaseTimer.current = undefined;
     }
-    if (holdForegroundLease) {
-      lastPlayheadLeaseAt.current = performance.now();
-      reportStudioRenderForegroundBusy(previewLeaseId, true, {
-        pressure: "sustained",
-      });
-      client.reportPreviewPlayhead({ playheadFrame: current.current.target });
-      return () => {
-        lastPlayheadLeaseAt.current = performance.now();
-        reportStudioRenderForegroundBusy(previewLeaseId, false, { cooldownMs: FOREGROUND_INTERACTION_COOLDOWN_MS });
-        client.reportPreviewPlayhead({ playheadFrame: current.current.target });
-      };
-    }
     lastPlayheadLeaseAt.current = performance.now();
     client.reportPreviewPlayhead({ playheadFrame: current.current.target });
-  }, [client, programme?.generation, holdForegroundLease, previewLeaseId]);
+    if (!isPlaying) return;
+    const releasePause = acquireBackgroundPrerenderPause();
+    return () => {
+      releasePause();
+      lastPlayheadLeaseAt.current = performance.now();
+      client.reportPreviewPlayhead({ playheadFrame: current.current.target });
+    };
+  }, [client, programme?.generation, isPlaying]);
 
   useEffect(() => {
-    if (programme === undefined || holdForegroundLease) return;
+    if (programme === undefined || isPlaying) return;
     schedulePlayheadLease(target);
-  }, [programme?.generation, holdForegroundLease, target, schedulePlayheadLease]);
-
-  useEffect(() => () => {
-    releaseStudioRenderForegroundLease(previewLeaseId);
-  }, [previewLeaseId]);
+  }, [programme?.generation, isPlaying, target, schedulePlayheadLease]);
 
   const sourceExtent = useCallback((item: string) => {
     const generation = current.current.visible?.generation;

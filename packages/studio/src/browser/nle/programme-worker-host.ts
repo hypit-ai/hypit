@@ -19,6 +19,7 @@ import type {
 } from "@hypit/nle/session/protocol";
 import { nleStudioPreviewTierScale } from "@hypit/nle/session/shared";
 import {
+  acquireBackgroundPrerenderPause,
   getActiveStudioRenderClientId,
   reportStudioSegmentCaptureDone,
   terminatePictureWorkerGracefully,
@@ -576,6 +577,7 @@ export function createProgrammeWorkerHost(input: {
 
     const controller = new AbortController();
     active = { controller, request };
+    const releaseBackgroundPause = acquireBackgroundPrerenderPause();
     try {
       await confirmInstallation(controller.signal);
       const frame = Math.max(0, Math.min(request.frame, coverage.frameCount - 1));
@@ -734,6 +736,7 @@ export function createProgrammeWorkerHost(input: {
         });
       }
     } finally {
+      releaseBackgroundPause();
       active = undefined;
       if (!disposed) {
         if (pending || pendingUpdate) void presentLatest();

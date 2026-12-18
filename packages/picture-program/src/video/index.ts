@@ -345,7 +345,6 @@ export type PictureVideoHardwareProfile = {
   readonly hardwareEncoder: boolean;
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
-  readonly gpuMemoryBudgetMiB?: number;
   readonly host?: {
     readonly platform: string;
     readonly arch: string;
@@ -364,7 +363,6 @@ export type PictureVideoHardwareProfile = {
     readonly hardwareGpu?: boolean;
     readonly hardwareConcurrency?: number;
     readonly deviceMemoryGiB?: number;
-    readonly gpuMemoryBudgetMiB?: number;
     readonly supportedVideoEncoders?: readonly string[];
     readonly opfsAvailable?: boolean;
   };
@@ -645,11 +643,9 @@ export type PictureRenderSegmentEvent = {
 };
 
 /**
- * Host-owned content-addressed closed-GOP MP4 segment store and preemptible idle render queue.
+ * Host-owned content-addressed closed-GOP MP4 segment store and single-slot background prerender queue.
  * Lives under ApplicationHost / LocalRenderRuntime (never inside ProjectHost or browser main thread).
  */
-export type PictureRenderForegroundPressure = "interactive" | "sustained";
-
 export interface PictureRenderSegmentStore {
   lookup(scope: string, signature: string): Promise<PictureRenderSegmentArtifact | undefined>;
   /**
@@ -685,14 +681,6 @@ export interface PictureRenderSegmentStore {
   cancel(scope: string, signature: string): void;
   cancelScope(scope: string): void;
   clearScope(scope: string): Promise<void>;
-  /** Update a session's foreground busy lease so background caching yields to live playback/scrubbing/edits. */
-  setForegroundBusy(
-    leaseId: string,
-    busy: boolean,
-    cooldownMs?: number,
-    pressure?: PictureRenderForegroundPressure,
-  ): void;
-  releaseForegroundLease(leaseId: string): void;
   /** Issue a backend-authoritative read-only ticket for foreground live segment capture into OPFS. */
   issueCaptureTicket?(request: PictureRenderSegmentCaptureIssueRequest): PictureRenderSegmentCaptureTicket | undefined;
   /** Validate and commit a completed foreground OPFS capture ticket through the store's single commit path. */

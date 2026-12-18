@@ -143,6 +143,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
   const canvasTextures = new Map<string, UploadTextureEntry>();
   const pathMaskTextures = new Map<string, UploadTextureEntry>();
   const pathMaskFinalTextures = new Map<string, UploadTextureEntry>();
+  const pathMaskShapeKeyCache = new WeakMap<PathMaskNode, string>();
   const spriteAtlasCache = new Map<string, SpriteAtlasBuilt>();
   const canvasCheckpoints = new Map<string, CheckpointEntry[]>();
   const maxCheckpointsPerNode = 64;
@@ -507,7 +508,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     leaf.currentInputs = resolvedInputs ?? null;
     leaf.currentFrame = pf;
     const canCheckpoint = typeof leaf.captureState === "function" && typeof leaf.restoreState === "function";
-    const cpKey = state.document.compositor?.subtreeSignatures?.[nodeId] ?? nodeId;
+    const cpKey = nodeId;
     const cpInterval = Math.max(1, Math.round((state.frameRate.numerator / state.frameRate.denominator) / 2));
     let renderResult: unknown = undefined;
     try {
@@ -655,9 +656,17 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     const pw = q.width;
     const ph = q.height;
     const isStatic = node.contract?.temporal === "static";
-    const subtreeSig = isStatic ? (host.getState().document.compositor?.subtreeSignatures?.[nodeId] ?? "") : "";
+    let shapeKey = "";
+    if (isStatic) {
+      let cachedShapeKey = pathMaskShapeKeyCache.get(node);
+      if (cachedShapeKey === undefined) {
+        cachedShapeKey = JSON.stringify(st.shapes);
+        pathMaskShapeKeyCache.set(node, cachedShapeKey);
+      }
+      shapeKey = cachedShapeKey;
+    }
     const staticKey = isStatic
-      ? (subtreeSig + "|" + pw + "x" + ph + "@" + q.region.x.toFixed(2) + "," + q.region.y.toFixed(2) + "," + q.region.width.toFixed(2) + "," + q.region.height.toFixed(2) + "|e=" + st.expansion.toFixed(3))
+      ? (shapeKey + "|" + pw + "x" + ph + "@" + q.region.x.toFixed(2) + "," + q.region.y.toFixed(2) + "," + q.region.width.toFixed(2) + "," + q.region.height.toFixed(2) + "|e=" + st.expansion.toFixed(3))
       : null;
 
     const needsFeather = st.feather > PICTURE_GAUSSIAN_BLUR.zeroEpsilon;
@@ -836,10 +845,9 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     if (!leaf || typeof leaf.captureState !== "function" || leaf.lastTimeSec === undefined) return;
     try {
       const state = host.getState();
-      const cpKey = state.document.compositor?.subtreeSignatures?.[nodeId] ?? nodeId;
       const dt = state.frameRate.denominator / state.frameRate.numerator;
       const frameIdx = typeof leaf.currentFrame === "number" ? Math.round(leaf.currentFrame) : 0;
-      saveCheckpoint(cpKey, frameIdx + 1, leaf.lastTimeSec + dt, leaf.captureState());
+      saveCheckpoint(nodeId, frameIdx + 1, leaf.lastTimeSec + dt, leaf.captureState());
     } catch {}
   }
 
@@ -865,6 +873,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
         gpu.destroyResource(maskFinalEntry.tex);
         pathMaskFinalTextures.delete(nodeId);
       }
+      canvasCheckpoints.delete(nodeId);
     },
     clearCachedTextures(): void {
       for (const id of [...spriteAtlasCache.keys()]) deleteSpriteAtlas(id);
@@ -905,9 +914,8 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
           pathMaskFinalTextures.delete(id);
         }
       }
-      const liveSigs = new Set(Object.values(host.getState().document.compositor?.subtreeSignatures ?? {}));
       for (const key of [...canvasCheckpoints.keys()]) {
-        if (!liveNodeIds.has(key) && !liveSigs.has(key)) canvasCheckpoints.delete(key);
+        if (!liveNodeIds.has(key)) canvasCheckpoints.delete(key);
       }
     },
     dispose(): void {

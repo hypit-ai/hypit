@@ -135,7 +135,7 @@ export type OptimizePictureGraphInput = {
  *    sharing the same working color space and frame spans into one canonical node.
  * 3. Bidirectional DOD / ROI static culling: prunes provably off-screen or completely clipped static subgraphs.
  * 4. Static execution metadata: precomputes `nodeColorSpaces`, `nodeSurfaceFormats`, `sharedNodes`,
- *    `usesBackdropBlend`, `canRenderDirectToScreen`, and per-node `subtreeSignatures`.
+ *    `usesBackdropBlend`, and `canRenderDirectToScreen`.
  */
 export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureCompositorDocument {
   const { compositor, spans, retainedNodes } = input;
@@ -435,7 +435,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
 
   let liveNodes = pruneReachable(nextRoot, working);
 
-  // Shared lookup tables for structural fingerprinting (used by both DAG CSE and subtreeSignatures).
+  // Shared lookup tables for Stage 2 DAG CSE structural fingerprinting.
   const artifactByUrl = new Map((input.artifacts ?? []).map(artifact => [
     pictureArtifactUrl(artifact.id),
     { address: artifact.resource.address, mediaType: artifact.resource.mediaType, size: artifact.resource.size },
@@ -637,57 +637,6 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     input.frameRate,
   );
 
-  // Content-addressed subtree signatures (bottom-up memoized across final pruned DAG).
-  // Transparently canonicalize retained interactive-override wrappers (pass-through box, identity/chained remap)
-  // so preview (`retainedNodes` present) and export (`retainedNodes` absent) share identical subtree cache keys.
-  const subtreeSignatures: Record<string, string> = {};
-  const sigVisiting = new Set<string>();
-  const computeSubtreeSig = (id: string): string => {
-    const cached = subtreeSignatures[id];
-    if (cached !== undefined) return cached;
-    if (sigVisiting.has(id)) return `cycle:${id}`;
-    const node = liveNodes[id];
-    if (node === undefined) return "missing";
-    sigVisiting.add(id);
-    let sig: string;
-    if (node.kind === "box" && isPassThroughBox(node) && spansCover(spans[id], spans[node.children[0]!])) {
-      sig = computeSubtreeSig(node.children[0]!);
-    } else if (node.kind === "remap") {
-      let matrix = node.matrix;
-      let innerId = node.input;
-      let outerSpanId = id;
-      const seenChain = new Set<string>([id]);
-      while (!seenChain.has(innerId)) {
-        const inner = liveNodes[innerId];
-        if (inner === undefined || inner.kind !== "remap" || !spansCover(spans[outerSpanId], spans[innerId])) break;
-        seenChain.add(innerId);
-        matrix = mat4Multiply(matrix, inner.matrix);
-        outerSpanId = innerId;
-        innerId = inner.input;
-      }
-      if (isIdentityMat4(matrix) && spansCover(spans[id], spans[innerId])) {
-        sig = computeSubtreeSig(innerId);
-      } else {
-        const canonicalRemap: PictureCompositorNode = innerId === node.input && matrix === node.matrix
-          ? node
-          : { ...node, input: innerId, matrix };
-        const cs = nodeColorSpaces[id] ?? "srgb";
-        const payload = buildNodeStructuralPayload(id, canonicalRemap, computeSubtreeSig, false);
-        const timingKeys = nodeTimingKeys(id, canonicalRemap);
-        sig = "sub-" + hash128(JSON.stringify(timingKeys.length ? [cs, payload, timingKeys] : [cs, payload]));
-      }
-    } else {
-      const cs = nodeColorSpaces[id] ?? "srgb";
-      const payload = buildNodeStructuralPayload(id, node, computeSubtreeSig, false);
-      const timingKeys = nodeTimingKeys(id, node);
-      sig = "sub-" + hash128(JSON.stringify(timingKeys.length ? [cs, payload, timingKeys] : [cs, payload]));
-    }
-    subtreeSignatures[id] = sig;
-    sigVisiting.delete(id);
-    return sig;
-  };
-  computeSubtreeSig(nextRoot);
-
   const rootIsLinear = compositor.workingSpace?.colorSpace === "linear-srgb";
 
   return {
@@ -700,6 +649,5 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     nodeSurfaceFormats,
     sharedNodes,
     ...(videoTemporalBudgets === undefined ? {} : { videoTemporalBudgets }),
-    subtreeSignatures,
   };
 }

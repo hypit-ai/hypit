@@ -3,7 +3,6 @@ import { localChromiumPictureBackend } from "./chromium/index.js";
 import {
   enrichRenderClientProfile,
   parallelExportBudget,
-  probeLocalGpuMemoryBudgets,
   type GpuRendererInfo,
 } from "./hardware.js";
 import { openLiveStage } from "./live-stage.js";
@@ -289,8 +288,6 @@ export class LocalWarmRenderWorker {
       this.#learnedParallelCeiling = undefined;
       for (const slot of this.#slots.values()) slot.releaseWhenIdle();
     });
-    // Non-blocking startup warmup: probe host DEVICE_LOCAL GPU memory budget once per process.
-    void probeLocalGpuMemoryBudgets();
   }
 
   get backend(): PictureWorkerBackend {
@@ -354,13 +351,6 @@ export class LocalWarmRenderWorker {
         backend: this.#backend,
         onGpuObserved: (info) => {
           this.#observedGpu = info;
-          if (this.#backend.clientProfile()?.locality === "loopback") {
-            void probeLocalGpuMemoryBudgets({
-              locality: "loopback",
-              gpuVendor: info.vendor,
-              gpuRenderer: info.renderer,
-            });
-          }
           this.#onGpuObserved?.(info);
         },
         onLaunch: () => {

@@ -114,6 +114,9 @@ function exactSeconds(value: ExactTemporalValue): number {
   return Number(value.ticks) * value.timeBase.numerator / value.timeBase.denominator;
 }
 
+const WEBAUDIO_DIRECT_FILE_MAX_BYTES = 32 * 1024 * 1024;
+const WEBAUDIO_DIRECT_TOTAL_MAX_BYTES = 64 * 1024 * 1024;
+
 function buildWebAudioPlan(
   program: AudioProgram,
   leaseResource: (resource: MediaResource) => string,
@@ -121,6 +124,8 @@ function buildWebAudioPlan(
   const durationSec = exactSeconds(program.domain.duration);
   if (!(durationSec > 0)) return { kind: "silent" };
   const cues: ProgrammeWebAudioCue[] = [];
+  const countedAddresses = new Set<string>();
+  let totalDirectBytes = 0;
 
   const visit = (
     nodeId: string,
@@ -179,6 +184,23 @@ function buildWebAudioPlan(
         return visit(node.inputs.signal!, clipStart, clipEnd, gain * factor, gainTracks, pan, panTrack);
       }
       case "media": {
+        // Browser `decodeAudioData` downloads and decodes the entire source file into browser RAM.
+        // Restrict direct WebAudio strictly to lightweight pure audio files; video containers and
+        // large audio assets stream sliced PCM through Host `server-wav` (`LocalAudioMixdownStore`).
+        const { mediaType, size, address } = node.media.resource;
+        if (
+          !mediaType.startsWith("audio/")
+          || typeof size !== "number"
+          || !Number.isFinite(size)
+          || size > WEBAUDIO_DIRECT_FILE_MAX_BYTES
+        ) {
+          return false;
+        }
+        if (!countedAddresses.has(address)) {
+          countedAddresses.add(address);
+          totalDirectBytes += size;
+          if (totalDirectBytes > WEBAUDIO_DIRECT_TOTAL_MAX_BYTES) return false;
+        }
         // Browser `decodeAudioData` decodes only the container's default audio track; fall back to server WAV when a non-primary stream is selected.
         const streams = node.media.interpretation.audioStreams;
         if (streams !== undefined && streams.length > 1 && node.media.interpretation.audio !== undefined

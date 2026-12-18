@@ -1,6 +1,6 @@
 import type { PictureRect } from "./picture-space.js";
 import { pictureNeedsColorSpaceTransform, type MediaResource, type PictureInterpretation } from "@hypit/media";
-import { addRational, assertExactTemporalValue, exactTemporalRational, multiplyRational, rational, type ExactTemporalValue } from "@hypit/temporal/algebra";
+import { addRational, assertExactTemporalValue, compareRational, exactTemporalRational, multiplyRational, rational, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   assertPictureAnimatedParams,
   assertPictureBlurProgram,
@@ -235,7 +235,7 @@ export type PictureSegment = {
   readonly startFrame: number;
   /** Exclusive end frame in this batch's local frame index. */
   readonly endFrameExclusive: number;
-  /** Frame-rate-independent deterministic signature of the active subtree and parameters in this segment. */
+  /** Deterministic signature of the active graph, timing, and parameters in this segment. */
   readonly signature: string;
   /** Authoritative temporal execution class across all active nodes in this segment. */
   readonly temporal: PictureNodeTemporalMode;
@@ -280,19 +280,16 @@ export type PictureDocument = {
   readonly lutTables: readonly ReturnType<typeof packPictureLut3d>[];
 };
 
-function exactTimeSec(value: ExactTemporalValue): number {
-  return Number(value.ticks) * value.timeBase.numerator / value.timeBase.denominator;
+function rationalStr(value: { readonly numerator: bigint; readonly denominator: bigint }): string {
+  return `${value.numerator.toString()}/${value.denominator.toString()}`;
 }
 
-/** Frame-rate-independent motion fingerprint (slope + intercept) for a sampled video frame series across [start, end). */
+/** Exact rational motion fingerprint for a sampled video frame series across [startFrame, endFrameExclusive). */
 function videoMotionFingerprint(
   startFrame: number,
   endFrameExclusive: number,
-  frameRate: { readonly numerator: number; readonly denominator: number },
-  outputFrames: readonly number[] | null,
   readAt: (frame: number) => ExactTemporalValue | null | undefined,
 ): { readonly constant: boolean; readonly key: unknown } {
-  const progSec = (frame: number) => (outputFrames === null ? frame : outputFrames[frame]!) * frameRate.denominator / frameRate.numerator;
   const first = readAt(startFrame);
   if (first == null) {
     for (let f = startFrame + 1; f < endFrameExclusive; f++) {
@@ -300,52 +297,24 @@ function videoMotionFingerprint(
     }
     return { constant: true, key: null };
   }
-  const s0 = exactTimeSec(first);
-  const t0 = progSec(startFrame);
+  const r0 = exactTemporalRational(first);
   const lastFrame = endFrameExclusive - 1;
-  if (lastFrame <= startFrame) return { constant: true, key: ["const", Math.round(s0 * 1e4)] };
-  const last = readAt(lastFrame);
-  if (last == null) return { constant: false, key: ["partial", Math.round(s0 * 1e4)] };
-  const s1 = exactTimeSec(last);
-  const t1 = progSec(lastFrame);
-  const dt = t1 - t0;
-  const slope = dt > 1e-9 ? (s1 - s0) / dt : 0;
-  const intercept = s0 - slope * t0;
-  let constant = Math.abs(s1 - s0) <= 1e-6;
-  let linear = true;
-  if (constant) {
-    for (let f = startFrame + 1; f < lastFrame; f++) {
-      const v = readAt(f);
-      if (v == null || Math.abs(exactTimeSec(v) - s0) > 1e-6) {
-        constant = false;
-        linear = false;
-        break;
-      }
-    }
-  } else {
-    const midFrame = (startFrame + lastFrame) >> 1;
-    if (midFrame > startFrame && midFrame < lastFrame) {
-      const mid = readAt(midFrame);
-      if (mid == null) { linear = false; }
-      else {
-        const sm = exactTimeSec(mid);
-        const expected = intercept + slope * progSec(midFrame);
-        if (Math.abs(sm - expected) > 1e-3) linear = false;
-      }
-    }
-  }
-  if (constant) return { constant: true, key: ["const", Math.round(s0 * 1e4)] };
-  if (linear) return { constant: false, key: ["affine", Math.round(slope * 1e5), Math.round(intercept * 1e4)] };
-  const samples: number[] = [];
-  const step = Math.max(1, Math.floor((lastFrame - startFrame) / 8));
-  for (let f = startFrame; f <= lastFrame; f += step) {
+  if (lastFrame <= startFrame) return { constant: true, key: ["const", rationalStr(r0)] };
+  let constant = true;
+  for (let f = startFrame + 1; f < endFrameExclusive; f++) {
     const v = readAt(f);
-    samples.push(v == null ? -1 : Math.round(exactTimeSec(v) * 1e4));
+    if (v == null || compareRational(exactTemporalRational(v), r0) !== 0) {
+      constant = false;
+      break;
+    }
   }
-  return { constant: false, key: ["curve", samples] };
+  if (constant) return { constant: true, key: ["const", rationalStr(r0)] };
+  const last = readAt(lastFrame);
+  const rLast = last == null ? null : rationalStr(exactTemporalRational(last));
+  return { constant: false, key: ["moving", rationalStr(r0), rLast, endFrameExclusive - startFrame] };
 }
 
-/** Partition a PictureProgram into frame-rate-independent continuous Segments with deterministic active-subtree signatures. */
+/** Partition a PictureProgram into continuous Segments with exact rational timing and deterministic signatures. */
 export function computePictureSegments(input: {
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly frameCount: number;
@@ -419,7 +388,7 @@ export function computePictureSegments(input: {
       if (node.kind === "video") {
         const src = videoById.get(node.sourceId);
         const motion = src === undefined ? { constant: true, key: null }
-          : videoMotionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => src.sourceFrames[f]?.position);
+          : videoMotionFingerprint(startFrame, endFrameExclusive, f => src.sourceFrames[f]?.position);
         temporal = joinPictureTemporalMode(temporal, motion.constant ? "static" : "pure");
       } else if (node.kind === "canvas-leaf") {
         let nodeTemporal: PictureNodeTemporalMode = node.contract.temporal;
@@ -466,13 +435,13 @@ export function computePictureSegments(input: {
         videoPayload: vNode => {
           const src = videoById.get(vNode.sourceId);
           const motion = src === undefined ? { constant: true, key: null }
-            : videoMotionFingerprint(startFrame, endFrameExclusive, frameRate, doc.outputFrames, f => src.sourceFrames[f]?.position);
+            : videoMotionFingerprint(startFrame, endFrameExclusive, f => src.sourceFrames[f]?.position);
           return [
             src?.assetPath ?? src?.resource.address, src?.streamIndex, src?.presentationStart,
             src?.interpretation, src?.reconstruction, motion.key,
           ];
         },
-        temporalShutterValue: tNode => Math.round((tNode.shutter * frameRate.denominator / frameRate.numerator) * 1e5),
+        temporalShutterValue: tNode => [tNode.shutter, rationalStr(dtRat)],
         ...(extraTiming === undefined ? {} : { extraTiming }),
       }));
       for (const childId of compositorChildIds(node)) visit(childId);
@@ -480,7 +449,8 @@ export function computePictureSegments(input: {
 
     visit(doc.compositor.root);
     const workingSpaceKey = doc.workingSpace ?? null;
-    const signature = "seg-" + hash128(JSON.stringify([canvas.width, canvas.height, canvas.background, workingSpaceKey, sharedFonts, activeParts]));
+    const rateKey = rationalStr(rational(BigInt(frameRate.numerator), BigInt(frameRate.denominator)));
+    const signature = "seg-" + hash128(JSON.stringify([canvas.width, canvas.height, canvas.background, rateKey, workingSpaceKey, sharedFonts, activeParts]));
     const prev = segments.at(-1);
     if (prev !== undefined && prev.endFrameExclusive === startFrame && prev.signature === signature && prev.temporal === temporal) {
       segments[segments.length - 1] = { ...prev, endFrameExclusive };
@@ -751,12 +721,12 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
   const hasEntries = (value: Readonly<Record<string, unknown>> | undefined): boolean =>
     value !== undefined && Object.keys(value).length > 0;
   const videoHasVaryingSamples = (frames: PictureVideoSource["sourceFrames"]): boolean => {
-    let firstSec: number | undefined;
+    let first: ReturnType<typeof exactTemporalRational> | undefined;
     for (const sample of frames) {
       if (sample === null) continue;
-      const t = exactTimeSec(sample.position);
-      if (firstSec === undefined) firstSec = t;
-      else if (Math.abs(t - firstSec) > 1e-6) return true;
+      const r = exactTemporalRational(sample.position);
+      if (first === undefined) first = r;
+      else if (compareRational(r, first) !== 0) return true;
     }
     return false;
   };

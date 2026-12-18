@@ -36,7 +36,6 @@ import {
   enrichRenderClientProfile,
   parallelExportBudget,
   probeLocalFfmpegEncoderAvailable,
-  probeLocalGpuMemoryBudgets,
   probeLocalHevcEncoder,
   probeLocalVideoEncoder,
   type GpuRendererInfo,
@@ -742,10 +741,6 @@ async function executeDeliveryPlan(input: {
     0,
   );
   const canvasPixels = request.program.canvas.width * request.program.canvas.height;
-  const initialClient = backend.clientProfile();
-  if (initialClient === undefined || initialClient.locality === "loopback") {
-    await probeLocalGpuMemoryBudgets(initialClient);
-  }
   const backendClient = enrichRenderClientProfile(backend.clientProfile());
   const requestedBudget = options.warmWorker !== undefined
     ? options.warmWorker.parallelBudget({
@@ -1009,14 +1004,6 @@ async function executeDeliveryPlan(input: {
         && primaryWorker.gpuInfo?.hardwareAccelerated === false
         && typeof options.parallelExportWorkers !== "number";
       if (!softwareGpuDowngrade && activeWorkerCount > 1 && primaryWorker.gpuInfo !== undefined && typeof options.parallelExportWorkers !== "number") {
-        const currentClient = backend.clientProfile();
-        if (currentClient === undefined || currentClient.locality === "loopback") {
-          await probeLocalGpuMemoryBudgets({
-            locality: "loopback",
-            gpuVendor: primaryWorker.gpuInfo.vendor,
-            gpuRenderer: primaryWorker.gpuInfo.renderer,
-          });
-        }
         const observedBudget = options.warmWorker !== undefined
           ? options.warmWorker.parallelBudget({ canvasPixels })
           : (() => {
@@ -1582,7 +1569,7 @@ export async function renderPictureVisualLocally(input: {
     signal,
   });
 
-  // Zero-GPU shortcut (100% passthrough or 100% cached-segment): skip subtree lookup & Chromium entirely.
+  // Zero-GPU shortcut (100% passthrough or 100% cached-segment): skip Chromium entirely.
   if (plan.gpuFrames === 0 && (plan.passthroughFrames > 0 || plan.cachedFrames > 0)) {
     try {
       const outcome = await executeDeliveryPlan({

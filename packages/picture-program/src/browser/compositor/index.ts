@@ -12,10 +12,11 @@ import {
 
 export { createDeviceLostError };
 export type {
+  BakeVideoFrameInput,
+  CachedVideoFrameHandle,
   CompositorHostDeps,
   CompositorNodeOverride,
   CompositorPolicy,
-  DetachedGpuVideoFrame,
   LutTableEntry,
   PictureCompositor,
   RenderFrameResult,
@@ -84,7 +85,10 @@ export async function createPictureCompositor(
     getGpuInfo: () => gpu.getGpuInfo(),
     staticSignatureAt: frame => frameRenderer.staticSignatureAt(frame),
     presentExternalSource: (source, outputDensity) => gpu.presentExternalSource(source, outputDensity),
-    detachVideoFrame: frame => gpu.detachVideoFrame(frame),
+    acquireCachedVideoFrame: key => media.acquireCachedVideoFrame(key),
+    bakeVideoFrameToCache: input => media.bakeVideoFrameToCache(input),
+    releaseCachedVideoFramesForUrl: url => media.releaseCachedVideoFramesForUrl(url),
+    clearVideoFrameCache: () => media.clearVideoFrameCache(),
     precompileShaders: () => passes.precompileShaders(),
     waitSubmittedWorkDone: () => gpu.waitSubmittedWorkDone(),
     getOutputCanvas: () => gpu.getOutputCanvas(),

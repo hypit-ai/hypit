@@ -206,6 +206,7 @@ type ProbedH264PassthroughSource = {
     readonly timestamps: readonly bigint[];
     readonly keyframes: readonly number[];
     readonly timeBase: { readonly numerator: bigint; readonly denominator: bigint };
+    readonly avgFrameRate?: { readonly numerator: bigint; readonly denominator: bigint };
   };
   readonly profileKey: string;
   readonly timeBaseKey: string;
@@ -227,7 +228,7 @@ async function probeH264PassthroughSource(
       "-v", "error",
       "-select_streams", String(streamIndex),
       "-show_data_hash", "sha256",
-      "-show_entries", "stream=index,codec_name,profile,level,pix_fmt,width,height,time_base,start_time,extradata_hash:packet=pts,flags",
+      "-show_entries", "stream=index,codec_name,profile,level,pix_fmt,width,height,time_base,avg_frame_rate,start_time,extradata_hash:packet=pts,flags",
       "-of", "compact=print_section=1:nokey=0",
       address,
     ], {
@@ -244,6 +245,7 @@ async function probeH264PassthroughSource(
     let width = 0;
     let height = 0;
     let timeBase: { readonly numerator: bigint; readonly denominator: bigint } | undefined;
+    let avgFrameRate: { readonly numerator: bigint; readonly denominator: bigint } | undefined;
     let timeBaseKey = "";
     let startTime = 0;
     let extradataHash = "";
@@ -291,6 +293,11 @@ async function probeH264PassthroughSource(
           timeBase = { numerator: BigInt(base[1]!), denominator: BigInt(base[2]!) };
           timeBaseKey = tbRaw;
         }
+        const afrRaw = fields.get("avg_frame_rate") ?? "";
+        const afr = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(afrRaw);
+        if (afr !== null) {
+          avgFrameRate = { numerator: BigInt(afr[1]!), denominator: BigInt(afr[2]!) };
+        }
       }
     }
 
@@ -322,7 +329,15 @@ async function probeH264PassthroughSource(
     if (keyframes.length === 0) return undefined;
 
     return {
-      index: { codec, width, height, timestamps, keyframes, timeBase },
+      index: {
+        codec,
+        width,
+        height,
+        timestamps,
+        keyframes,
+        timeBase,
+        ...(avgFrameRate === undefined ? {} : { avgFrameRate }),
+      },
       profileKey: `${codec}:${profile}:${level}:${pixFmt}:${width}x${height}:${extradataHash}`,
       timeBaseKey,
     };
@@ -390,7 +405,8 @@ async function tryPlanFullPassthrough(input: {
     probedBySource.set(k, probed);
   }
 
-  const expectedFrameDurSec = program.frameRate.denominator / program.frameRate.numerator;
+  const progNum = BigInt(program.frameRate.numerator);
+  const progDen = BigInt(program.frameRate.denominator);
   const segments: Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>[] = [];
 
   for (const span of rawSpans) {
@@ -433,16 +449,25 @@ async function tryPlanFullPassthrough(input: {
     const endAligned = ordEndExclusive === index.timestamps.length || keyframeSet.has(ordEndExclusive);
     if (!startAligned || !endAligned) return undefined;
 
-    // Verify source CFR cadence matches output frame rate within 0.5%.
-    const tbScale = Number(index.timeBase.numerator) / Number(index.timeBase.denominator);
+    // Verify exact rational CFR cadence against output frame rate with zero floating-point tolerance.
+    const tbNum = index.timeBase.numerator;
+    const tbDen = index.timeBase.denominator;
     if (frameCount > 1) {
-      const spanDurSec = Number(index.timestamps[ordEndExclusive - 1]! - index.timestamps[ordStart]!) * tbScale;
-      const avgStepSec = spanDurSec / (frameCount - 1);
-      if (Math.abs(avgStepSec - expectedFrameDurSec) > expectedFrameDurSec * 0.005) {
-        return undefined;
+      const expectedScaled = tbDen * progDen;
+      for (let ord = ordStart; ord + 1 < ordEndExclusive; ord += 1) {
+        const deltaPts = index.timestamps[ord + 1]! - index.timestamps[ord]!;
+        if (deltaPts * tbNum * progNum !== expectedScaled) {
+          return undefined;
+        }
       }
+    } else if (
+      index.avgFrameRate === undefined
+      || index.avgFrameRate.numerator * progDen !== index.avgFrameRate.denominator * progNum
+    ) {
+      return undefined;
     }
 
+    const tbScale = Number(tbNum) / Number(tbDen);
     const sourceStartSec = Math.max(0, Number(index.timestamps[ordStart]!) * tbScale);
     segments.push({
       kind: "passthrough-copy",

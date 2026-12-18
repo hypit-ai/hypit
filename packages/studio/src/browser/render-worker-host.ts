@@ -13,7 +13,6 @@ import {
   type RemoteWorkerGpuInfoWire,
   type RenderWorkerBytesWire,
   type RenderWorkerClientMessage,
-  type RenderWorkerForegroundPressure,
   type RenderWorkerHostMessage,
 } from "@hypit/picture-program";
 import { getTabSurfaceId } from "./api.js";
@@ -29,12 +28,8 @@ type ManagedWorker = {
   nextRpcId: number;
   readonly pending: Map<number, PendingWorkerRpc>;
   readonly hostRequestToRpcId: Map<string, number>;
-  readonly preemptibleRpcIds: Set<number>;
   disposed: boolean;
 };
-
-/** Default idle cooldown after foreground scrubbing/timeline interaction before resuming background prerendering. */
-export const FOREGROUND_INTERACTION_COOLDOWN_MS = 8_000;
 
 const WORKER_GRACEFUL_DISPOSE_TIMEOUT_MS = 2_000;
 
@@ -246,15 +241,7 @@ export async function probeBrowserRenderClientProfile(
 
 export type StudioRenderWorkerHost = {
   readonly clientId: string;
-  reportForegroundBusy(
-    leaseId: string,
-    busy: boolean,
-    options?: {
-      readonly cooldownMs?: number;
-      readonly pressure?: RenderWorkerForegroundPressure;
-    },
-  ): void;
-  releaseForegroundLease(leaseId: string): void;
+  setBackgroundPaused(paused: boolean): void;
   reportSegmentCaptureDone(receipt: {
     readonly ticketId: string;
     readonly bytesWritten: number;
@@ -266,31 +253,50 @@ export type StudioRenderWorkerHost = {
 };
 
 let activeStudioRenderWorkerHost: StudioRenderWorkerHost | undefined;
+let backgroundPauseHolders = 0;
+let backgroundPausedApplied = false;
+let backgroundResumeRaf: number | undefined;
+
+function applyBackgroundPaused(paused: boolean): void {
+  if (backgroundPausedApplied === paused) return;
+  backgroundPausedApplied = paused;
+  activeStudioRenderWorkerHost?.setBackgroundPaused(paused);
+}
+
+/**
+ * Browser-local frame-boundary pause gate for single-slot background prerender workers in this tab.
+ * Acquired exclusively by real foreground GPU consumers (active `ProgrammeWorkerHost` frame
+ * renders, continuous playback, and local browser download export). Resumes after one display
+ * refresh (`requestAnimationFrame`) with zero cooldown constants or WebSocket round-trips.
+ */
+export function acquireBackgroundPrerenderPause(): () => void {
+  backgroundPauseHolders += 1;
+  if (backgroundResumeRaf !== undefined) {
+    cancelAnimationFrame(backgroundResumeRaf);
+    backgroundResumeRaf = undefined;
+  }
+  applyBackgroundPaused(true);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    backgroundPauseHolders = Math.max(0, backgroundPauseHolders - 1);
+    if (backgroundPauseHolders === 0 && backgroundPausedApplied && backgroundResumeRaf === undefined) {
+      if (typeof requestAnimationFrame === "function") {
+        backgroundResumeRaf = requestAnimationFrame(() => {
+          backgroundResumeRaf = undefined;
+          if (backgroundPauseHolders === 0) applyBackgroundPaused(false);
+        });
+      } else {
+        applyBackgroundPaused(false);
+      }
+    }
+  };
+}
 
 /** Return the active Studio browser render client ID (matching `client-opfs` segment locations). */
 export function getActiveStudioRenderClientId(): string | undefined {
   return activeStudioRenderWorkerHost?.clientId;
-}
-
-/**
- * Notify the active Studio Render Worker host that a foreground GPU consumer (live playback,
- * scrubbing, local browser download, or GPU recovery) is active so `RenderClientGpuGate` yields
- * background GPU work on this client.
- */
-export function reportStudioRenderForegroundBusy(
-  leaseId: string,
-  busy: boolean,
-  options?: {
-    readonly cooldownMs?: number;
-    readonly pressure?: RenderWorkerForegroundPressure;
-  },
-): void {
-  activeStudioRenderWorkerHost?.reportForegroundBusy(leaseId, busy, options);
-}
-
-/** Immediately release a foreground lease on the active Studio Render Worker connection. */
-export function releaseStudioRenderForegroundLease(leaseId: string): void {
-  activeStudioRenderWorkerHost?.releaseForegroundLease(leaseId);
 }
 
 /** Report a completed foreground OPFS segment capture ticket to Host `LocalRenderSegmentStore`. */
@@ -316,8 +322,7 @@ export function startStudioRenderWorkerHost(options: {
 } = {}): StudioRenderWorkerHost {
   const noopHandle: StudioRenderWorkerHost = {
     clientId: options.clientId ?? `studio_${getTabSurfaceId()}`,
-    reportForegroundBusy() {},
-    releaseForegroundLease() {},
+    setBackgroundPaused() {},
     reportSegmentCaptureDone() {},
     dispose() {},
   };
@@ -335,7 +340,6 @@ export function startStudioRenderWorkerHost(options: {
   let cachedProfile: RemoteRenderClientProfileWire | undefined;
   const workers = new Map<string, ManagedWorker>();
   const pendingOpens = new Map<string, AbortController>();
-  const activeBusyLeases = new Set<string>();
   let lockClientId = options.clientId ?? `studio_${getTabSurfaceId()}`;
 
   // Hold a Web Lock while any render worker is active so browsers do not freeze background export tabs.
@@ -378,15 +382,12 @@ export function startStudioRenderWorkerHost(options: {
     return true;
   };
 
-  const preemptLocalBackgroundWorkers = () => {
+  const syncPauseToWorkers = (paused: boolean) => {
     for (const entry of workers.values()) {
-      if (entry.disposed || entry.preemptibleRpcIds.size === 0) continue;
-      for (const rpcId of [...entry.preemptibleRpcIds]) {
-        entry.preemptibleRpcIds.delete(rpcId);
-        try {
-          entry.worker.postMessage({ id: entry.nextRpcId++, kind: "cancel", targetId: rpcId });
-        } catch { /* ignore */ }
-      }
+      if (entry.disposed) continue;
+      try {
+        entry.worker.postMessage({ id: entry.nextRpcId++, kind: "setPaused", paused });
+      } catch { /* ignore */ }
     }
   };
 
@@ -395,7 +396,6 @@ export function startStudioRenderWorkerHost(options: {
     kind: string,
     payload: Record<string, unknown>,
     hostRequestId?: string,
-    preemptible = false,
   ): Promise<T> => {
     if (entry.disposed) {
       return Promise.reject(new DOMException("Remote render worker disposed.", "AbortError"));
@@ -404,19 +404,14 @@ export function startStudioRenderWorkerHost(options: {
     if (hostRequestId !== undefined) {
       entry.hostRequestToRpcId.set(hostRequestId, id);
     }
-    if (preemptible) {
-      entry.preemptibleRpcIds.add(id);
-    }
     return new Promise<T>((resolve, reject) => {
       entry.pending.set(id, {
         resolve: (value) => {
           if (hostRequestId !== undefined) entry.hostRequestToRpcId.delete(hostRequestId);
-          entry.preemptibleRpcIds.delete(id);
           resolve(value as T);
         },
         reject: (err) => {
           if (hostRequestId !== undefined) entry.hostRequestToRpcId.delete(hostRequestId);
-          entry.preemptibleRpcIds.delete(id);
           reject(err);
         },
       });
@@ -443,7 +438,6 @@ export function startStudioRenderWorkerHost(options: {
     for (const pending of entry.pending.values()) pending.reject(err);
     entry.pending.clear();
     entry.hostRequestToRpcId.clear();
-    entry.preemptibleRpcIds.clear();
     terminatePictureWorkerGracefully(
       entry.worker,
       entry.nextRpcId++,
@@ -492,7 +486,6 @@ export function startStudioRenderWorkerHost(options: {
         nextRpcId: 1,
         pending: new Map(),
         hostRequestToRpcId: new Map(),
-        preemptibleRpcIds: new Set(),
         disposed: false,
       };
       pendingOpens.delete(workerId);
@@ -536,6 +529,9 @@ export function startStudioRenderWorkerHost(options: {
       });
 
       await callManagedWorker(entry, "init", { state, baseUrl, mode: "headless" });
+      if (backgroundPausedApplied && !entry.disposed) {
+        try { entry.worker.postMessage({ id: entry.nextRpcId++, kind: "setPaused", paused: true }); } catch { /* ignore */ }
+      }
       await callManagedWorker(entry, "prepare", { selection });
       const rawGpuInfo = await callManagedWorker<unknown>(entry, "ensureGpuReady", {}).catch(() => undefined);
       const gpuInfo: RemoteWorkerGpuInfoWire | undefined =
@@ -583,10 +579,8 @@ export function startStudioRenderWorkerHost(options: {
     }
     try {
       let effectivePayload = payload;
-      let preemptible = false;
       if (kind === "exportVisualRange" && payload.request !== null && typeof payload.request === "object") {
         const req = payload.request as Record<string, unknown>;
-        preemptible = req.preemptible === true;
         effectivePayload = {
           request: {
             ...req,
@@ -611,20 +605,7 @@ export function startStudioRenderWorkerHost(options: {
         };
       }
 
-      if (preemptible && activeBusyLeases.size > 0) {
-        // A foreground busy lease was already transmitted over this WebSocket before this
-        // in-flight background prerender call arrived; reject immediately without starting GPU work.
-        sendMessage({
-          type: "worker.error",
-          requestId,
-          workerId,
-          name: "AbortError",
-          message: "Preempted by foreground interactive activity.",
-        });
-        return;
-      }
-
-      const rawValue = await callManagedWorker<unknown>(entry, kind, effectivePayload, requestId, preemptible);
+      const rawValue = await callManagedWorker<unknown>(entry, kind, effectivePayload, requestId);
       let wireValue: unknown = rawValue;
       if (kind === "captureFrame" && rawValue instanceof ArrayBuffer) {
         const bytesWire: RenderWorkerBytesWire = {
@@ -833,7 +814,6 @@ export function startStudioRenderWorkerHost(options: {
     ws.addEventListener("close", () => {
       if (socket === ws) socket = undefined;
       if (!opened) useWsTicket = true;
-      activeBusyLeases.clear();
       disposeAllWorkers();
       scheduleReconnect();
     });
@@ -849,40 +829,8 @@ export function startStudioRenderWorkerHost(options: {
     get clientId(): string {
       return lockClientId;
     },
-    reportForegroundBusy(
-      leaseId: string,
-      busy: boolean,
-      leaseOptions?: {
-        readonly cooldownMs?: number;
-        readonly pressure?: RenderWorkerForegroundPressure;
-      },
-    ): void {
-      // Send `foreground` FIRST on the single WebSocket so FIFO ordering guarantees Host marks
-      // active background entries as `preempted` before any locally cancelled `worker.error` arrives.
-      const sent = sendMessage({
-        type: "foreground",
-        leaseId,
-        busy,
-        ...(leaseOptions?.pressure === undefined ? {} : { pressure: leaseOptions.pressure }),
-        ...(leaseOptions?.cooldownMs === undefined ? {} : { cooldownMs: leaseOptions.cooldownMs }),
-      });
-      if (!sent) return;
-      const wasBusy = activeBusyLeases.has(leaseId);
-      if (busy) activeBusyLeases.add(leaseId);
-      else activeBusyLeases.delete(leaseId);
-      if (busy || (!wasBusy && (leaseOptions?.cooldownMs ?? 0) > 0)) {
-        // Zero-RTT local preemption: immediately cancel in-flight preemptible background prerender
-        // calls on local workers without waiting for the Host WS cancel round-trip.
-        preemptLocalBackgroundWorkers();
-      }
-    },
-    releaseForegroundLease(leaseId: string): void {
-      activeBusyLeases.delete(leaseId);
-      sendMessage({
-        type: "foreground",
-        leaseId,
-        release: true,
-      });
+    setBackgroundPaused(paused: boolean): void {
+      syncPauseToWorkers(paused);
     },
     reportSegmentCaptureDone(receipt): void {
       sendMessage({
@@ -902,7 +850,6 @@ export function startStudioRenderWorkerHost(options: {
         window.clearTimeout(reconnectTimer);
         reconnectTimer = undefined;
       }
-      activeBusyLeases.clear();
       disposeAllWorkers();
       syncKeepaliveLock();
       socket?.close(1000);
