@@ -17,7 +17,10 @@
 html, body { overscroll-behavior-x: none; overflow-x: hidden; touch-action: pan-x pan-y; }
 html, body, #root { height: 100%; margin: 0; }
 body {
-  font-family: "Hanken Grotesk Variable", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  /* Same stack as hypit.ai (apps/web/app/global.css --font-sans): the variable package
+     exposes the face as "Hanken Grotesk Variable", so the static name follows as fallback. */
+  font-family: "Hanken Grotesk Variable", "Hanken Grotesk", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
   font-size: 13px;
   line-height: 1.45;
   color: var(--studio-text);
@@ -41,7 +44,7 @@ textarea,
 /* ── Brand Lockup ─────────────────────────────────────────────────────────── */
 .hypit-brand { display: inline-flex; flex: none; align-items: center; color: var(--studio-text); }
 /* Offset vertically so the lowercase wordmark baseline (h/i/t at y≈325 of viewBox 130..371) aligns with adjacent topbar text. */
-.hypit-brand-svg { display: block; width: auto; height: 18px; transform: translateY(-1.25px); }
+.hypit-brand-svg { display: block; width: auto; height: 21px; transform: translateY(-2px); }
 
 /* ── Unified 42px Dual-Mode Workspace Topbar (evolved from svml 2209d49b) ── */
 .workspace-shell {
@@ -83,11 +86,11 @@ textarea,
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 12px;
-  flex: 0 0 42px;
+  flex: 0 0 64px;
   width: 100%;
-  height: 42px;
+  height: 64px;
   min-width: 0;
-  padding: 0 14px;
+  padding: 0 clamp(14px, 2vw, 24px);
   background: var(--studio-bg);
   border-bottom: 0;
   color: var(--studio-text);
@@ -105,12 +108,12 @@ textarea,
 .studio-topbar-left { justify-self: start; gap: 10px; max-width: 100%; }
 .studio-topbar-center { justify-self: center; }
 .studio-topbar-right { justify-self: end; gap: 0; }
-.studio-topbar-icons { display: flex; align-items: center; gap: 2px; }
-.studio-topbar-personal { display: flex; align-items: center; gap: 6px; }
+.studio-topbar-icons { display: flex; align-items: center; gap: 4px; }
+.studio-topbar-personal { display: flex; align-items: center; gap: 8px; }
 .studio-topbar-divider {
   width: 1px;
-  height: 15px;
-  margin-inline: 8px;
+  height: 22px;
+  margin-inline: 10px;
   flex: none;
   background: var(--studio-border);
 }
@@ -120,13 +123,13 @@ textarea,
   align-items: center;
   color: inherit;
   text-decoration: none;
-  padding: 4px 2px;
+  padding: 4px 0;
   border-radius: 5px;
 }
 .studio-brand-link:hover { opacity: 0.84; }
 
 .studio-topbar-crumb {
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--studio-text-2);
 }
@@ -134,14 +137,14 @@ textarea,
 .studio-project-title {
   display: inline-flex;
   align-items: center;
-  height: 26px;
+  height: 34px;
   max-width: min(28vw, 320px);
-  padding: 0 7px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 8px;
   color: var(--studio-text-2);
   background: transparent;
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   cursor: text;
 }
@@ -158,25 +161,25 @@ textarea,
   field-sizing: content;
   min-width: 72px;
   max-width: min(28vw, 320px);
-  height: 26px;
-  padding: 0 7px;
+  height: 34px;
+  padding: 0 10px;
   border: 1px solid var(--control-focus);
-  border-radius: 5px;
+  border-radius: 8px;
   background: var(--studio-surface);
   color: var(--studio-text);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
-  line-height: 24px;
+  line-height: 32px;
 }
 
 .studio-chrome-btn {
   display: grid;
-  width: 28px;
-  height: 28px;
+  width: 36px;
+  height: 36px;
   padding: 0;
   place-items: center;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   color: var(--studio-text-2);
   background: transparent;
   text-decoration: none;
@@ -199,14 +202,14 @@ textarea,
   position: relative;
   display: inline-flex;
   align-items: center;
-  height: 30px;
-  padding: 0 9px;
+  height: 36px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   color: var(--studio-text-3);
   background: transparent;
-  font-size: 12px;
-  font-weight: 520;
+  font-size: 14px;
+  font-weight: 500;
   text-decoration: none;
   transition: color 0.12s ease;
 }
@@ -214,9 +217,9 @@ textarea,
 .studio-mode-tab[aria-current="page"] { color: var(--studio-text); }
 .studio-mode-tab[aria-current="page"]::after {
   position: absolute;
-  right: 9px;
+  right: 12px;
   bottom: 2px;
-  left: 9px;
+  left: 12px;
   height: 1.5px;
   border-radius: 1px;
   background: currentColor;
@@ -228,44 +231,11 @@ textarea,
 .studio-topbar[data-surface="projects"],
 .studio-topbar[data-surface="settings"] {
   grid-template-columns: minmax(0, 1fr) auto;
-  flex: 0 0 64px;
-  height: 64px;
-  width: 100%;
-  padding: 0 clamp(14px, 2vw, 24px);
 }
 .studio-topbar[data-surface="home"] .studio-topbar-center,
 .studio-topbar[data-surface="projects"] .studio-topbar-center,
 .studio-topbar[data-surface="settings"] .studio-topbar-center {
   display: none;
-}
-.studio-topbar[data-surface="home"] .hypit-brand-svg,
-.studio-topbar[data-surface="projects"] .hypit-brand-svg,
-.studio-topbar[data-surface="settings"] .hypit-brand-svg {
-  height: 21px;
-  transform: translateY(-2px);
-}
-.studio-topbar[data-surface="home"] .studio-topbar-icons,
-.studio-topbar[data-surface="projects"] .studio-topbar-icons,
-.studio-topbar[data-surface="settings"] .studio-topbar-icons {
-  gap: 4px;
-}
-.studio-topbar[data-surface="home"] .studio-topbar-personal,
-.studio-topbar[data-surface="projects"] .studio-topbar-personal,
-.studio-topbar[data-surface="settings"] .studio-topbar-personal {
-  gap: 8px;
-}
-.studio-topbar[data-surface="home"] .studio-topbar-divider,
-.studio-topbar[data-surface="projects"] .studio-topbar-divider,
-.studio-topbar[data-surface="settings"] .studio-topbar-divider {
-  height: 18px;
-  margin-inline: 12px;
-}
-.studio-topbar[data-surface="home"] .studio-chrome-btn,
-.studio-topbar[data-surface="projects"] .studio-chrome-btn,
-.studio-topbar[data-surface="settings"] .studio-chrome-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
 }
 
 /* ── Home Discover Remote Format Tabs (colleague .home-nav, left of right cluster) ── */
@@ -307,13 +277,13 @@ textarea,
 }
 .home-nav-item {
   flex: none;
-  height: 28px;
-  padding: 0 10px;
+  height: 36px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   font-family: var(--font-mono);
-  font-size: 13px;
-  font-weight: 400;
+  font-size: 15px;
+  font-weight: 500;
   letter-spacing: -0.01em;
   white-space: nowrap;
   color: var(--studio-text-2);
@@ -338,11 +308,11 @@ textarea,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 8px;
   color: var(--studio-text-3);
   background: transparent;
   cursor: pointer;
@@ -356,15 +326,15 @@ textarea,
 .studio-account-pill {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
-  height: 36px;
-  padding: 0 13px 0 6px;
-  border-radius: 9px;
+  gap: 10px;
+  height: 40px;
+  padding: 0 14px 0 6px;
+  border-radius: 10px;
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--studio-border);
   color: var(--studio-text);
-  font-size: 13px;
-  font-weight: 520;
+  font-size: 15px;
+  font-weight: 500;
   transition: box-shadow 0.14s var(--ease-soft), background-color 0.14s var(--ease-soft);
 }
 .studio-account-pill:hover,
@@ -381,15 +351,15 @@ textarea,
 .studio-avatar-dot {
   position: relative;
   display: grid;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   flex: none;
   place-items: center;
   border-radius: 50%;
   overflow: hidden;
   color: var(--studio-text-2);
   background: var(--studio-surface-2);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
 }
 .studio-avatar-dot::after,
@@ -415,8 +385,8 @@ textarea,
 .studio-avatar-btn {
   position: relative;
   display: grid;
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   place-items: center;
   overflow: hidden;
@@ -424,7 +394,7 @@ textarea,
   border-radius: 50%;
   color: var(--studio-text-2);
   background: var(--studio-surface-2);
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.01em;
   transition: color 0.14s var(--ease-soft), background-color 0.14s var(--ease-soft), box-shadow 0.14s var(--ease-soft);

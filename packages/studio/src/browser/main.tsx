@@ -1,5 +1,7 @@
 import { createRoot } from "react-dom/client";
 import "@fontsource-variable/hanken-grotesk";
+import "@fontsource/dm-mono/latin-400.css";
+import "@fontsource/dm-mono/latin-500.css";
 import "./shared/theme.css";
 import "./shared/motion.css";
 import "./shared/controls.css";

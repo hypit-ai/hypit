@@ -7,7 +7,7 @@ type IconProps = SVGProps<SVGSVGElement>;
 
 export function GithubIcon(props: IconProps) {
   return (
-    <svg width={16} height={16} viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+    <svg width={22} height={22} viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
       <path
         fill="currentColor"
         fillRule="evenodd"
@@ -20,7 +20,7 @@ export function GithubIcon(props: IconProps) {
 
 export function DiscordIcon(props: IconProps) {
   return (
-    <svg width={17} height={17} viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
+    <svg width={22} height={22} viewBox="0 0 24 24" fill="none" aria-hidden="true" {...props}>
       <path
         fill="currentColor"
         d="M19.35 5.08a17.3 17.3 0 0 0-4.28-1.34l-.52 1.06a15.5 15.5 0 0 0-5.08 0l-.54-1.06a17.2 17.2 0 0 0-4.28 1.35C1.94 9.08 1.2 12.97 1.57 16.8a17.4 17.4 0 0 0 5.25 2.68c.42-.57.8-1.17 1.13-1.8a11 11 0 0 1-1.78-.85l.44-.34a12.5 12.5 0 0 0 10.79 0l.44.34c-.57.33-1.17.61-1.78.85.33.63.7 1.23 1.12 1.8a17.4 17.4 0 0 0 5.26-2.68c.44-4.44-.75-8.3-3.1-11.72zm-10.82 9.6c-1.03 0-1.87-.94-1.87-2.1 0-1.15.82-2.1 1.87-2.1s1.9.95 1.87 2.1c0 1.16-.82 2.1-1.87 2.1m6.99 0c-1.03 0-1.87-.94-1.87-2.1 0-1.15.82-2.1 1.87-2.1s1.89.95 1.87 2.1c0 1.16-.82 2.1-1.87 2.1"
