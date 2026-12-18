@@ -8,10 +8,12 @@ import {
 import {
   buildDiscoverIframeUrl,
   DISCOVER_READY_TIMEOUT_MS,
+  getHypitDesktopBridge,
   parseDiscoverMessage,
   readCachedDiscoverTabs,
   readDiscoverTabFromSearch,
   resolveClientDiscoverTarget,
+  resolveDiscoverPromptMode,
   resolveStudioBgHex,
   syncDiscoverTabToUrl,
   writeCachedDiscoverTabs,
@@ -41,6 +43,7 @@ function initialStatus(): DiscoverStatus {
 export function DiscoverPage(props: DiscoverPageProps) {
   const { locale, t } = useI18n();
   const target = useMemo(() => resolveClientDiscoverTarget(), []);
+  const promptMode = useMemo(() => resolveDiscoverPromptMode(), []);
 
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<DiscoverStatus>(initialStatus);
@@ -69,10 +72,11 @@ export function DiscoverPage(props: DiscoverPageProps) {
       locale: latestContextRef.current.locale,
       bg,
       tab: initialTabRef.current,
+      promptMode,
     });
     // Intentionally recomputed only when target URL or retry attempt changes;
     // subsequent theme/locale/tab updates sync live over postMessage without reloading the iframe.
-  }, [target.url, attempt]);
+  }, [target.url, attempt, promptMode]);
 
   const postToEmbed = useCallback((message: ShellToDiscoverMessage) => {
     const contentWindow = iframeRef.current?.contentWindow;
@@ -111,8 +115,9 @@ export function DiscoverPage(props: DiscoverPageProps) {
       theme: props.resolvedTheme,
       locale,
       bg: resolveStudioBgHex(props.resolvedTheme),
+      promptMode,
     });
-  }, [status, props.resolvedTheme, locale, postToEmbed]);
+  }, [status, props.resolvedTheme, locale, promptMode, postToEmbed]);
 
   // Auto-dismiss transient feedback notices (e.g. prompt copied).
   useEffect(() => {
@@ -153,9 +158,15 @@ export function DiscoverPage(props: DiscoverPageProps) {
         case "hypit:action": {
           switch (message.action) {
             case "copyPrompt": {
-              void navigator.clipboard.writeText(message.text)
-                .then(() => setNotice(t("discover.copiedPrompt")))
-                .catch((error) => setNotice(error instanceof Error ? error.message : String(error)));
+              const desktopBridge = getHypitDesktopBridge();
+              if (desktopBridge) {
+                void Promise.resolve(desktopBridge.insertPrompt(message.text))
+                  .catch((error) => setNotice(error instanceof Error ? error.message : String(error)));
+              } else {
+                void navigator.clipboard.writeText(message.text)
+                  .then(() => setNotice(t("discover.copiedPrompt")))
+                  .catch((error) => setNotice(error instanceof Error ? error.message : String(error)));
+              }
               break;
             }
             case "openExternal": {
