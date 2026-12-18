@@ -276,7 +276,8 @@ function glyphLayerCss(
   if (paint.kind === "stroke" && paint.placement === "outside") {
     // CSS centres a stroke on the glyph edge. Doubling the requested width and drawing the body
     // again in the following fill layer covers the inner half, leaving exactly the authored width
-    // outside without passing the descender through an SVG filter input box first.
+    // outside without passing the descender through an SVG filter input box first. That fill
+    // follows whatever order the Paint was written in: see cssGlyphPaintLayers.
     const color = solidPaint(paint.paint);
     if (color === undefined) {
       throw new Error("HTML renderer outside Text stroke requires solid color; materialize a gradient stroke as a Surface.");
@@ -300,12 +301,34 @@ function glyphLayerCss(
   ];
 }
 
+/**
+ * Stack the CSS glyph layers back to front, with every outside stroke beneath the glyph fills.
+ *
+ * An outside stroke only reaches outward from the glyph edge, so the order it was written in
+ * cannot change what it covers. Its CSS layer, though, floods the whole glyph body in the stroke
+ * colour and relies on a later fill to paint the body back. Written after a Fill — the order the
+ * Text Fine example uses — nothing does, and the letters come out solid in the stroke colour.
+ * Every other layer keeps its authored place.
+ */
+function cssGlyphPaintLayers(paints: readonly VisualTextPaintLayer[]): GlyphPaintLayer[] {
+  const layers = glyphPaintLayers(paints);
+  const firstFill = layers.findIndex((paint) => paint.kind === "fill");
+  if (firstFill < 0) return layers;
+  const isOutsideStroke = (paint: GlyphPaintLayer): boolean => paint.kind === "stroke" && paint.placement === "outside";
+  const later = layers.slice(firstFill);
+  return [
+    ...layers.slice(0, firstFill),
+    ...later.filter(isOutsideStroke),
+    ...later.filter((paint) => !isOutsideStroke(paint)),
+  ];
+}
+
 function renderGlyphPaint(
   value: string,
   paints: readonly VisualTextPaintLayer[],
   context: TextRenderContext,
 ): string {
-  const layers = glyphPaintLayers(paints);
+  const layers = cssGlyphPaintLayers(paints);
   if (layers.length === 0) return context.escape(value);
   const singleSolidFill = layers.length === 1 && layers[0]?.kind === "fill" && layers[0].paint.kind === "solid";
   return layers.map((paint, index) => `<span aria-hidden="${index === layers.length - 1 ? "false" : "true"}" data-hypit-text-paint-layer="${index}"${styleAttribute(glyphLayerCss(paint, singleSolidFill, context), context.escape)}>${context.escape(value)}</span>`).join("");

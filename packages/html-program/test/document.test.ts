@@ -176,6 +176,47 @@ test("shared glyph filter definitions live outside temporal Present capture root
   assert.equal((html.match(/filter:url\(#hypit-/gu) ?? []).length, 1);
 });
 
+/** Each glyph Paint layer of the fixture's text, back to front, named by what it paints. */
+function glyphLayers(paints: readonly unknown[]): string[] {
+  const { composition, timeline } = fixture();
+  const changed = structuredClone(composition);
+  const upper = changed.tracks.find(track => track.kind === "visual" && track.id === "upper");
+  assert.ok(upper?.kind === "visual");
+  const text = upper.presents[0]!.elements.find(element => element.kind === "text");
+  assert.ok(text?.kind === "text");
+  Object.assign(text, { paints });
+  const html = compileHtmlProgram(changed, timeline).html;
+  const layers = [...html.matchAll(/<span aria-hidden="(true|false)" data-hypit-text-paint-layer="(\d+)" style="([^"]*)"/gu)];
+  return layers.map(([, hidden, index, style], position) => {
+    assert.equal(Number(index), position);
+    // Assistive technology reads the text once, from the top layer.
+    assert.equal(hidden, position === layers.length - 1 ? "false" : "true");
+    const stroke = /-webkit-text-stroke:([\d.]+)px (#[0-9a-f]+)/u.exec(style!);
+    if (stroke !== null) return `outside-stroke ${stroke[2]}`;
+    if (/filter:url\(#hypit-/u.test(style!)) return "filter";
+    return `fill ${/(?:^|;)color:([^;]+)/u.exec(style!)?.[1]}`;
+  });
+}
+
+test("an outside stroke written after a fill lies beneath it instead of flooding the glyph", () => {
+  const fill = { kind: "fill", paint: { kind: "solid", color: "#ffffff" } };
+  const outside = (color: string) => ({ kind: "stroke", placement: "outside", widthPx: 6, paint: { kind: "solid", color } });
+  // The Text Fine Style example writes Fill, then Stroke placement="outside".
+  assert.deepEqual(glyphLayers([fill, outside("#e11d48")]), ["outside-stroke #e11d48", "fill #ffffff"]);
+  assert.deepEqual(glyphLayers([outside("#e11d48"), fill]), ["outside-stroke #e11d48", "fill #ffffff"]);
+  // Only outside strokes move: filter-drawn Paint keeps its authored place, and outside strokes
+  // keep their order among themselves.
+  assert.deepEqual(glyphLayers([
+    { kind: "shadow", paint: { kind: "solid", color: "#000000" }, blurPx: 4, spreadPx: 0, offsetX: 2, offsetY: 2 },
+    fill,
+    outside("#111111"),
+    { kind: "stroke", placement: "inside", widthPx: 2, paint: { kind: "solid", color: "#2563eb" } },
+    outside("#222222"),
+  ]), ["filter", "outside-stroke #111111", "outside-stroke #222222", "fill #ffffff", "filter"]);
+  // With no fill there is nothing to lie beneath.
+  assert.deepEqual(glyphLayers([outside("#e11d48")]), ["outside-stroke #e11d48"]);
+});
+
 test("Text shrink preserves authored hug sizing and trims metrics inside the content box", () => {
   const timeline = sealTimeline({
     id: "text-space",
