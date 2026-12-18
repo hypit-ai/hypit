@@ -317,7 +317,7 @@ export const textFineMarkupSurfaces = [
   <text:Box target="line" continuity="isolated" color="#2563eb" padding="5 10" radius="8"/>
 </text:Style>`,
         notes: [
-          "A Style requires at least one `<Fill>` or `<Stroke>`, so that the glyphs are visible; the Paint children paint in the order they are written.",
+          "A Style requires at least one `<Fill>` or `<Stroke>`, so that the glyphs are visible; the Paint children paint in the order they are written, except that a `<Stroke>` placed `outside` always lies beneath the glyph fill, since it only reaches outward from the glyph edge.",
           "The Recipe is refused when it carries a property name outside the table above.",
           "Every paint states itself as `color` or as one `<Linear angle>` or `<Radial x y>` child, never both; a gradient carries at least two `<Stop>` children, each requiring `offset` and `color` and accepting a normalized `opacity`, written empty and in ascending offset order.",
           "`<Box>` takes `padding`, `radius` and `border-width` as one, two or four non-negative numbers, and draws a border only when `border-color` and a non-zero `border-width` are written together.",
