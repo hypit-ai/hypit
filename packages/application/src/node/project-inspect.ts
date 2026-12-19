@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { extname, resolve } from "node:path";
+import { resolve } from "node:path";
 import {
   encodePreviewBlocks,
+  inferAudiovisualMediaType,
   isPicturePreviewRate,
   isWaveformPreviewResolution,
   type PicturePreviewRate,
@@ -167,32 +168,7 @@ export async function readProjectAssetPreview(
 
 type ProjectAssetCatalogEntry = Awaited<ReturnType<ProjectHost["assets"]["observe"]>>["entries"][number];
 
-const audiovisualMediaTypes: Readonly<Record<string, string>> = {
-  ".mp4": "video/mp4",
-  ".m4v": "video/mp4",
-  ".mov": "video/quicktime",
-  ".webm": "video/webm",
-  ".mkv": "video/x-matroska",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".avif": "image/avif",
-  ".svg": "image/svg+xml",
-  ".exr": "image/x-exr",
-  ".wav": "audio/wav",
-  ".mp3": "audio/mpeg",
-  ".opus": "audio/opus",
-  ".flac": "audio/flac",
-  ".aac": "audio/aac",
-  ".m4a": "audio/mp4",
-  ".ogg": "audio/ogg",
-};
-
-export function inferAudiovisualMediaType(filePath: string): string | undefined {
-  return audiovisualMediaTypes[extname(filePath).toLowerCase()];
-}
+export { inferAudiovisualMediaType };
 
 export async function inspectProjectAsset(
   host: ProjectHost,

@@ -85,6 +85,7 @@ export type InvocationPhase =
 
 export type InvocationFailure = { readonly code: string; readonly message: string };
 export type InvocationCancellation = "requested" | "accepted" | "confirmed" | "unsupported" | "too-late" | "failed";
+export type InvocationHandoff = "available" | "released" | "expired";
 
 export type InvocationObservation = {
   readonly address: InvocationAddress;
@@ -97,12 +98,15 @@ export type InvocationObservation = {
   readonly progress?: string;
   readonly failure?: InvocationFailure;
   readonly cancellation?: InvocationCancellation;
+  readonly handoff?: InvocationHandoff;
 };
 
 export type ExecutionResourceSource = {
   readonly mediaType: string;
   readonly size?: number;
   readonly bytes: AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
+  /** Release any underlying read lock if the caller decides not to consume `bytes`. */
+  readonly close?: () => void;
 };
 
 export type PublicationResource = {
@@ -164,6 +168,8 @@ export type ExecutionClient = {
   cancel(address: InvocationAddress): Promise<InvocationObservation>;
   publication(address: InvocationAddress): Promise<Publication | undefined>;
   openResource(address: InvocationAddress, output: string, resource: string): Promise<ExecutionResourceSource>;
+  /** Confirm consumption of a terminal Invocation and immediately delete its ephemeral Delivery Spool payload. */
+  release(address: InvocationAddress): Promise<boolean>;
 };
 
 export type ExecutionClientLease = {
@@ -174,6 +180,114 @@ export type ExecutionClientLease = {
 export type ExecutionEnvironment = {
   readonly projection: { readonly id: string; readonly kind: string; readonly title: string };
   connect(): ExecutionClientLease;
+  /** Snapshot currently active (non-terminal) Invocations for host job tracking and idle protection. */
+  activeInvocations?(): readonly InvocationObservation[];
+  /** Subscribe to Invocation lifecycle transitions (admission, progress, completion, release). */
+  subscribeInvocations?(listener: (observation: InvocationObservation) => void): () => void;
   doctor?(capability: string | undefined, signal: AbortSignal): Promise<readonly ExecutionFinding[]>;
   close(): void | Promise<void>;
 };
+
+export type RunAndCollectOptions = {
+  readonly inputs?: Readonly<Record<string, ExecutionResourceSource>>;
+  readonly invocation?: string;
+  readonly signal?: AbortSignal;
+  /** Keep the Delivery Spool payload after `collect` succeeds instead of releasing it immediately (default: `false`). */
+  readonly keep?: boolean;
+};
+
+export type RunAndCollectHandle = {
+  readonly address: InvocationAddress;
+  readonly observation: InvocationObservation;
+  readonly publication: Publication;
+  readonly openResource: (output: string, resource: string) => Promise<ExecutionResourceSource>;
+};
+
+export type RunAndCollectResult<Result> = {
+  readonly address: InvocationAddress;
+  readonly observation: InvocationObservation;
+  readonly publication: Publication;
+  readonly released: boolean;
+  readonly value: Result;
+};
+
+/**
+ * Thin TypeScript bracket helper around the atomic `start -> wait -> publication -> openResource -> release` lifecycle.
+ * Leaves the Delivery Spool intact if `collect` throws or is aborted so the caller can recover via `address`.
+ */
+export async function runAndCollect<Result>(
+  client: ExecutionClient,
+  request: InvocationRequest,
+  collect: (handle: RunAndCollectHandle) => Promise<Result> | Result,
+  options: RunAndCollectOptions = {},
+): Promise<RunAndCollectResult<Result>> {
+  const { inputs, invocation, signal, keep } = options;
+  signal?.throwIfAborted();
+  const address = await client.start(request, {
+    ...(inputs === undefined ? {} : { inputs }),
+    ...(invocation === undefined ? {} : { invocation }),
+    ...(signal === undefined ? {} : { signal }),
+  });
+  const observation = await client.wait(address, signal === undefined ? {} : { signal });
+  if (observation.phase === "failed") {
+    throw Object.assign(
+      new InvocationRejected(observation.failure?.message ?? `Invocation ${address.invocation} failed.`),
+      {
+        category: "rejected",
+        code: observation.failure?.code ?? "invocation-failed",
+        owner: "execution",
+        address,
+        observation,
+      },
+    );
+  }
+  if (observation.phase === "cancelled") {
+    throw Object.assign(new Error(`Invocation ${address.invocation} was cancelled.`), {
+      category: "conflict",
+      code: "invocation-cancelled",
+      owner: "execution",
+      address,
+      observation,
+    });
+  }
+  if (observation.phase !== "complete") {
+    throw Object.assign(new Error(`Invocation ${address.invocation} ended in unexpected phase ${observation.phase}.`), {
+      category: "internal",
+      code: "invocation-unexpected-phase",
+      owner: "execution",
+      address,
+      observation,
+    });
+  }
+  const publication = await client.publication(address);
+  if (publication === undefined) {
+    throw Object.assign(new Error(`Publication for Invocation ${address.invocation} is unavailable.`), {
+      category: "not-found",
+      code: "publication-unavailable",
+      owner: "execution",
+      address,
+      observation,
+    });
+  }
+
+  const opened: ExecutionResourceSource[] = [];
+  let value: Result;
+  try {
+    value = await collect({
+      address,
+      observation,
+      publication,
+      openResource: async (output, resource) => {
+        const source = await client.openResource(address, output, resource);
+        opened.push(source);
+        return source;
+      },
+    });
+  } finally {
+    for (const source of opened) source.close?.();
+  }
+
+  signal?.throwIfAborted();
+  const released = keep === true ? false : await client.release(address).catch(() => false);
+  return { address, observation, publication, released, value };
+}

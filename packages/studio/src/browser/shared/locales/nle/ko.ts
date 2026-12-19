@@ -313,6 +313,7 @@ const ko: NleMessages = {
   "bin.applyToSelected": "선택한 클립에 적용",
   "bin.applyTransition": "전환 적용",
   "bin.addToTimeline": "타임라인에 추가",
+  "bin.audio.canvas": "캔버스",
   "bin.audio.stock": "음악 및 효과음",
   "bin.audio.search": "오디오 검색",
   "bin.audio.noMatch": "일치하는 오디오 없음",

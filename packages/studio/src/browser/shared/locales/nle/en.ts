@@ -331,6 +331,7 @@ export const nleEn = {
   "bin.applyToSelected": "Apply to selected clips",
   "bin.applyTransition": "Apply transition",
   "bin.addToTimeline": "Add to timeline",
+  "bin.audio.canvas": "Canvas",
   "bin.audio.stock": "Music & SFX",
   "bin.audio.search": "Search audio",
   "bin.audio.noMatch": "No matching audio",

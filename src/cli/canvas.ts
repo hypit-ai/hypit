@@ -4,7 +4,6 @@ import type { InvocationAddress } from "@hypit/execution";
 import { projectCanvasFile } from "@hypit/project";
 import {
   canvasStudioProduct,
-  type CanvasAdoptionReceipt,
   type CanvasHistoryReceipt,
   type CanvasInvokeReceipt,
   type CanvasObservation,
@@ -20,7 +19,6 @@ import { projectRoot } from "./nle.js";
 type Options = {
   readonly project?: string;
   readonly node?: string;
-  readonly name?: string;
   readonly environment?: string;
   readonly input?: string;
   readonly expectedRevision?: string;
@@ -28,8 +26,6 @@ type Options = {
   readonly invocation?: string;
   readonly endpoint?: string;
   readonly steps?: string;
-  readonly to?: string;
-  readonly folder?: string;
 };
 
 type LaunchedSession = {
@@ -46,14 +42,6 @@ function parseAddressOption(raw: string, fallbackEnvironment?: string): Invocati
     return { environment: fallbackEnvironment.trim(), invocation: trimmed };
   }
   throw new CliUsageError("Specify --invocation-id as <environment>/<invocation> (or pass --environment <id>).");
-}
-
-function normalizeAdoptMediaTargetPath(raw: string): string {
-  const cleaned = raw.replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
-  const prefixed = cleaned.startsWith("assets/") ? cleaned : `assets/${cleaned}`;
-  if (prefixed.endsWith(".media.json")) return prefixed;
-  const stem = prefixed.slice(prefixed.lastIndexOf("/") + 1).replace(/\.[^.]+$/u, "");
-  return `${prefixed}/${stem}.media.json`;
 }
 
 function formatCanvasQuoteText(receipt: CanvasQuoteReceipt): string {
@@ -75,7 +63,7 @@ function formatCanvasQuoteText(receipt: CanvasQuoteReceipt): string {
 export async function canvasCommand(
   host: LocalHostClient, action: string, options: Options, signal: AbortSignal,
 ): Promise<CliResult> {
-  if (["history", "node", "quote", "invoke", "wait", "cancel", "adopt"].includes(action) && options.node === undefined) {
+  if (["history", "node", "quote", "invoke", "wait", "cancel"].includes(action) && options.node === undefined) {
     throw new CliUsageError("canvas " + action + " requires a node ID.");
   }
   if (action === "apply" && options.input === undefined) throw new CliUsageError("canvas apply requires --input (or --schema).");
@@ -203,11 +191,17 @@ export async function canvasCommand(
         const waitedRun = value.waited === undefined
           ? undefined
           : value.runs.find(run => run.address.environment === value.waited!.environment && run.address.invocation === value.waited!.invocation);
-        if (value.current?.kind === "resource") {
-          const sel = value.current;
+        if (value.current?.kind === "media" && value.lastFailure === undefined) {
           return {
             value,
-            text: `${node} · ready (${sel.address.environment}/${sel.address.invocation} -> ${sel.output}/${sel.resource})\nRevision ${value.revision}`,
+            text: `${node} · ready (${value.current.media.path})\nRevision ${value.revision}`,
+          };
+        }
+        if (value.lastFailure !== undefined) {
+          return {
+            value,
+            text: `${node} · ${value.lastFailure.phase}\n${value.lastFailure.message}`,
+            failed: true,
           };
         }
         const phase = waitedRun?.phase ?? (value.current?.kind === "invocation" ? "running" : "idle");
@@ -223,45 +217,15 @@ export async function canvasCommand(
         if (address === undefined) {
           const board = await post<CanvasObservation>("observe", { kind: "board" });
           if (board.kind !== "board") throw new Error("Canvas Host returned an unexpected observation.");
-          const current = board.document.results[node!]?.current;
-          if (current?.kind !== "invocation") {
-            throw new CliUsageError(`Node ${node} has no active in-flight invocation to cancel (pass --invocation-id <env>/<id> to cancel a specific attached run).`);
+          const result = board.document.results[node!];
+          const target = result?.current?.kind === "invocation" ? result.current.address : result?.pending?.at(-1);
+          if (target === undefined) {
+            throw new CliUsageError(`Node ${node} has no pending invocation to cancel (pass --invocation-id <env>/<id> to cancel a specific pending run).`);
           }
-          address = current.address;
+          address = target;
         }
         const value = await post<unknown>("invocations/cancel", { node, address });
         return { value, text: `Cancelled ${address.environment}/${address.invocation}` };
-      }
-      case "adopt": {
-        if (options.input !== undefined) {
-          const body = await readJsonInput(options.input);
-          if (body === null || typeof body !== "object" || Array.isArray(body)) {
-            throw new CliUsageError("Adoption input must contain selection and target.");
-          }
-          const value = await post<CanvasAdoptionReceipt>("adoptions", { ...body, node });
-          return { value, text: value.reference.path };
-        }
-        const board = await post<CanvasObservation>("observe", { kind: "board" });
-        if (board.kind !== "board") throw new Error("Canvas Host returned an unexpected observation.");
-        const current = board.document.results[node!]?.current;
-        if (current?.kind !== "resource") {
-          throw new CliUsageError(
-            current?.kind === "invocation"
-              ? `Node ${node} is still running (${current.address.environment}/${current.address.invocation}); run \`hypit canvas wait ${node}\` first.`
-              : `Node ${node} has no selected output to adopt (run \`hypit canvas invoke\` + \`wait\` or pass --input).`,
-          );
-        }
-        const value = await post<CanvasAdoptionReceipt>("adoptions", {
-          node,
-          selection: { address: current.address, output: current.output, resource: current.resource },
-          target: {
-            kind: "media",
-            ...(options.to === undefined ? {} : { path: normalizeAdoptMediaTargetPath(options.to) }),
-            ...(options.name === undefined ? {} : { displayName: options.name }),
-            ...(options.folder === undefined ? {} : { folder: options.folder }),
-          },
-        });
-        return { value, text: value.reference.path };
       }
       default: throw new CliUsageError("Unknown Canvas command.");
     }

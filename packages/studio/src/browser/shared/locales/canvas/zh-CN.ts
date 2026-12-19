@@ -29,7 +29,6 @@ const zhCN: CanvasMessages = {
   "session.cancelUnsupported": "该执行端点不支持中途停止。",
   "session.cancelTooLate": "结果已在收集，无法停止。",
   "session.cancelFailed": "停止请求失败。",
-  "session.addedToProjectMedia": "已加入项目素材 / {path}",
 
   // Draft field recovery
   "draft.apply": "应用草稿",
@@ -56,6 +55,7 @@ const zhCN: CanvasMessages = {
   "phase.cancelled": "已取消",
   "phase.unconfirmed": "待确认",
   "phase.unavailable": "暂不可用",
+  "phase.materializeFailed": "保存失败",
 
   // Edges & connectors
 
@@ -83,21 +83,16 @@ const zhCN: CanvasMessages = {
   "history.noPreview": "暂无可预览内容",
   "history.inUseClickToClear": "已选用（取消）",
   "history.useOutput": "设为当前输出",
-  "history.exportAsset": "导出素材",
-  "history.addToProjectMedia": "加入项目素材",
+  "history.exportAsset": "下载",
   "history.activeOutput": "当前输出",
   "history.clearSelection": "清空当前选用",
   "history.selectedUnavailable": "已选结果暂不可用",
   "history.shownOnCard": "当前正在卡片中展示",
   "history.clickToWatch": "点击切回此运行中任务",
   "history.clickToFollow": "点击在卡片中查看进度",
-  "history.removeRun": "移除记录",
+  "history.removeRun": "移出历史",
+  "history.dismissRun": "关闭提示",
   "history.empty": "生成后的结果会平铺在这里。",
-
-  // Adopt media dialog
-  "adopt.sourceNamePlaceholder": "源文件名称",
-  "adopt.folder": "文件夹",
-  "adopt.folderPlaceholder": "素材库根目录",
 
   // Model picker
   "modelPicker.model": "模型",

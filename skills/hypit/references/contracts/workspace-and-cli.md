@@ -46,8 +46,6 @@ author facts):
   falls back to the newest image under `assets/`.
 - `.hypit/review/` — conventional scratch folder inside the Project Boundary for temporary
   `hypit nle export` inspection stills and contact sheets.
-- `.hypit/scratch/` — conventional scratch folder for temporary `hypit execution resource` extracts
-  before `hypit asset import`.
 
 ### Multi-Project & Cross-Session Discipline
 
@@ -139,16 +137,22 @@ Supports `video`, `image`, `audio`, `lut` (`.cube`), `font`, `lottie`, `model-3d
 ```sh
 hypit asset list [--kind video|image|audio|lut|font|lottie|model-3d|data] --json
 hypit asset inspect assets/take-1/take-1.media.json --json   # Dimensions, averageFrameRate, colorimetry, alpha, audioStreams
-hypit asset import /path/to/clip.mp4 [--to assets/takes/take-1] [--name "Take 1"] [--link]
+hypit asset import /path/to/clip.mp4 [--to assets/takes/take-1] [--name "Take 1"] [--folder <id>] [--link]
 hypit asset import /path/to/look.cube --to assets/looks/film.cube
-hypit asset remove assets/unused/unused.media.json           # Refuses removal if still referenced by timeline.svml or canvas.json
+hypit asset adopt <invocation-id> [--wait] [--output <name>] [--resource <name>] [--to assets/shots/hero] [--name "Hero"] [--folder <id>|--folder-name <name>] [--keep] [--environment <id>]
+hypit asset remove assets/unused/unused.media.json           # Refuses removal if strongly referenced by timeline.svml or canvas.json
 ```
 
 For audiovisual media, `--to` sets the asset directory (e.g. `--to assets/takes/take-1` →
-`assets/takes/take-1/take-1.media.json`) or an explicit `.media.json` path; for non-AV files
+`assets/takes/take-1/take-1.media.json`) or an explicit `.media.json` path (multi-output
+`asset adopt` treats `--to` as a directory prefix under `assets/`); for non-AV files
 (`.cube`, fonts, `.glb`, `.json`), `--to` is the exact target file path. Use `--link` on
 `asset import` only when explicitly keeping a large external media file by link instead of copying
-into `assets/`.
+into `assets/`. `asset adopt` streams completed Execution outputs directly into `assets/` without
+scratch files and releases the Execution Delivery Spool by default (pass `--keep` only when
+another consumer still needs the same Invocation). `asset remove` protects all `timeline.svml`
+references plus `canvas.json` strong references (`media` nodes, wired inputs, and
+`results[id].current`), while allowing unselected `results[id].outputs` history to be removed.
 
 For HDR / 10-bit / P3 / camera Log / premultiplied alpha / multi-audio-stream footage, fix metadata
 non-destructively without touching timeline timing via `asset reinterpret`:
@@ -181,8 +185,8 @@ re-run without `--compact` only when you need the full default parameters or Ins
 
 | Root / Env override | Default OS path | Contents |
 | --- | --- | --- |
-| `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `runtime/{application,execution}.json` (active Host PID, UDS/Named Pipe, loopback origin, token)<br>`application/{settings,projects}.json` (shared settings, `defaultModels` preferences, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`library/` (Global Library cache)<br>`models/official/` (verified `cdn.hypit.ai/models/v1` SWR snapshot cache)<br>`execution/hypihub/` (durable Invocation/Publication journal & public rate cache) + optional `capabilities/` local descriptors |
-| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails & programme preview caches (safe to wipe) |
+| `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `runtime/{application,execution}.json` (active Host PID, UDS/Named Pipe, loopback origin, token)<br>`application/{settings,projects}.json` (shared settings, `defaultModels` preferences, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`library/` (Global Library cache)<br>`models/official/` (verified `cdn.hypit.ai/models/v1` SWR snapshot cache)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache) + optional `capabilities/` local descriptors |
+| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
 | `HYPIT_PROJECTS_DIR` | `~/Documents/Hypit/Projects` | Default parent directory for `hypit project create` |
 
 ### All Local Environment Overrides

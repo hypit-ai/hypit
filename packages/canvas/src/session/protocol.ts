@@ -1,20 +1,16 @@
 import type { InvocationAddress, JsonValue } from "@hypit/execution";
 import type {
-  CanvasChange, CanvasCurrent, CanvasHistoryState, CanvasMedia, CanvasPlacement, CanvasSelection, CanvasSource, CanvasTransaction,
+  CanvasChange, CanvasCurrent, CanvasFailureRecord, CanvasHistoryState, CanvasMedia, CanvasPlacement, CanvasSource, CanvasTransaction,
   CanvasValue, CanvasWire, MediaReference,
 } from "../index.js";
 import type {
-  CanvasAdoptionRequest, CanvasInvokeRequest, CanvasModel, CanvasObservation, CanvasQuoteRequest, NodeCanvas,
+  CanvasInvokeRequest, CanvasModel, CanvasObservation, CanvasQuoteRequest, NodeCanvas,
 } from "../node.js";
-import type {
-  ProjectMediaAssetEdit,
-  ProjectMediaLibraryEdit,
-  ProjectMediaLibrarySnapshot,
-} from "@hypit/media/asset/service";
+import type { ProjectMediaLibrarySnapshot } from "@hypit/media/asset/service";
 
 export type {
-  CanvasAdoptionRequest, CanvasInvokeRequest, CanvasModel, CanvasObservation, CanvasQuoteRequest, CanvasTransaction,
-  ProjectMediaAssetEdit, ProjectMediaLibraryEdit, ProjectMediaLibrarySnapshot,
+  CanvasInvokeRequest, CanvasModel, CanvasObservation, CanvasQuoteRequest, CanvasTransaction,
+  ProjectMediaLibrarySnapshot,
 };
 
 export const canvasStudioProduct = "hypit.canvas-studio";
@@ -22,19 +18,13 @@ export const canvasStudioProduct = "hypit.canvas-studio";
 export type CanvasObservationRequest =
   | { readonly kind: "board" }
   | { readonly kind: "catalog"; readonly refresh?: boolean }
+  | { readonly kind: "media"; readonly refresh?: boolean }
   | { readonly kind: "node" | "history"; readonly node: string }
   | { readonly kind: "histories"; readonly nodes: readonly string[] }
   | { readonly kind: "connection-models"; readonly node: string; readonly side: "source" | "target" }
   | { readonly kind: "model-change"; readonly node: string; readonly model: string };
 
 export type CanvasMediaVariant = "poster" | "original";
-
-export type CanvasOutputQuery = {
-  readonly node: string;
-  readonly selection: CanvasSelection;
-  readonly version?: string;
-  readonly variant: CanvasMediaVariant;
-};
 
 export type CanvasMediaLibraryProjection =
   | ({ readonly state: "available" } & ProjectMediaLibrarySnapshot)
@@ -43,12 +33,16 @@ export type CanvasMediaLibraryProjection =
 export type CanvasStudioCatalog = Extract<CanvasObservation, { readonly kind: "catalog" }> & {
   readonly mediaLibrary: CanvasMediaLibraryProjection;
   readonly derivedViews: boolean;
-  readonly removeAssets: boolean;
+};
+
+export type CanvasStudioMediaObservation = Extract<CanvasObservation, { readonly kind: "media" }> & {
+  readonly mediaLibrary: CanvasMediaLibraryProjection;
 };
 
 export type CanvasStudioObservation =
-  | Exclude<CanvasObservation, { readonly kind: "catalog" }>
-  | CanvasStudioCatalog;
+  | Exclude<CanvasObservation, { readonly kind: "catalog" | "media" }>
+  | CanvasStudioCatalog
+  | CanvasStudioMediaObservation;
 
 export type CanvasNodeCreateSpec =
   | { readonly kind: "media"; readonly media: MediaReference; readonly name?: string }
@@ -113,7 +107,8 @@ export type CanvasStudioOperation = CanvasOperationBase & (
   | { readonly kind: "wire.disconnect"; readonly wire: CanvasWire }
   | { readonly kind: "input.set-value"; readonly node: string; readonly input: string; readonly value?: JsonValue }
   | { readonly kind: "input.set-resource"; readonly node: string; readonly input: string; readonly mutation: CanvasResourceMutation }
-  | { readonly kind: "result.select"; readonly node: string; readonly selection: CanvasSelection }
+  | { readonly kind: "result.select"; readonly node: string; readonly media: MediaReference }
+  | { readonly kind: "result.remove"; readonly node: string; readonly media: MediaReference }
   | { readonly kind: "result.follow"; readonly node: string; readonly address: InvocationAddress }
   | { readonly kind: "result.detach"; readonly node: string; readonly address: InvocationAddress }
   | { readonly kind: "result.clear"; readonly node: string }
@@ -154,6 +149,7 @@ export type CanvasWaitReceipt = {
   readonly node: string;
   readonly waited?: InvocationAddress;
   readonly current?: CanvasCurrent;
+  readonly lastFailure?: CanvasFailureRecord;
   readonly runs: CanvasHistoryObservation["runs"];
   readonly files: CanvasHistoryObservation["files"];
 };
@@ -162,7 +158,6 @@ export type CanvasHistoryReceipt = Awaited<ReturnType<NodeCanvas["undo"]>>;
 export type { CanvasChange, CanvasHistoryState };
 export type CanvasQuoteReceipt = Awaited<ReturnType<NodeCanvas["quote"]>>;
 export type CanvasInvokeReceipt = Awaited<ReturnType<NodeCanvas["invoke"]>>;
-export type CanvasAdoptionReceipt = Awaited<ReturnType<NodeCanvas["adopt"]>>;
 export type CanvasCancelReceipt = Awaited<ReturnType<NodeCanvas["cancel"]>>;
 export type CanvasStudioEvent =
   | ({ readonly kind: "canvas" } & CanvasChange)

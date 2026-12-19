@@ -313,6 +313,7 @@ const de: NleMessages = {
   "bin.applyToSelected": "Auf ausgewählte Clips anwenden",
   "bin.applyTransition": "Übergang anwenden",
   "bin.addToTimeline": "Zur Zeitleiste hinzufügen",
+  "bin.audio.canvas": "Canvas",
   "bin.audio.stock": "Musik & SFX",
   "bin.audio.search": "Audio suchen",
   "bin.audio.noMatch": "Kein passendes Audio",

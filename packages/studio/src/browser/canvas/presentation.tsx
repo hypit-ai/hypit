@@ -1,5 +1,5 @@
 import { AudioLines, Box, Image, Mic, Music, Video } from "lucide-react";
-import type { CanvasNode, CanvasSelection } from "@hypit/canvas";
+import type { CanvasNode, MediaReference } from "@hypit/canvas";
 import {
   filename,
   type CanvasAudioWaveformRef,
@@ -9,7 +9,7 @@ import {
 } from "@hypit/canvas/board";
 import type { CanvasModel } from "@hypit/canvas/session/protocol";
 import { canvasT, type CanvasMessageKey } from "./i18n.js";
-import { assetMediaUrl, canvasOutputUrl, useCanvasSession, useCanvasSessionClient } from "./session.js";
+import { assetMediaUrl, useCanvasSession, useCanvasSessionClient } from "./session.js";
 
 export const categories = [
   { id: "image", icon: Image, get label() { return canvasT("media.image"); } },
@@ -105,6 +105,7 @@ const labelKeys: Readonly<Record<string, CanvasMessageKey>> = {
   cancelled: "phase.cancelled",
   unconfirmed: "phase.unconfirmed",
   unavailable: "phase.unavailable",
+  "materialize-failed": "phase.materializeFailed",
 };
 
 export function fieldLabel(name: string) {
@@ -161,29 +162,15 @@ export function resolveMediaAssetPreview(
   };
 }
 
-export function resolveOutputPreview(
-  projectId: string,
-  nodeId: string,
-  selection: CanvasSelection,
-  mediaTypeHint: string,
-): ResolvedCanvasMedia {
-  return {
-    posterUrl: canvasOutputUrl(projectId, { node: nodeId, selection, variant: "poster" }),
-    originalUrl: canvasOutputUrl(projectId, { node: nodeId, selection, variant: "original" }),
-    mediaType: mediaTypeHint,
-  };
-}
-
 export function resolveNodePreview(
   projectId: string,
   node: CanvasNode,
   catalog: Catalog | undefined,
-  selection?: CanvasSelection,
-  mediaTypeHint?: string,
+  selectedMedia?: MediaReference,
 ): ResolvedCanvasMedia | undefined {
-  if (!("recipe" in node)) return resolveMediaAssetPreview(projectId, node.media.path, catalog);
-  if (selection === undefined) return undefined;
-  return resolveOutputPreview(projectId, node.id, selection, mediaTypeHint ?? `${node.media}/*`);
+  const path = !("recipe" in node) ? node.media.path : selectedMedia?.path;
+  if (path === undefined) return undefined;
+  return resolveMediaAssetPreview(projectId, path, catalog);
 }
 
 export function MediaPreview({ resource, title, className, onAspect, onError }: {

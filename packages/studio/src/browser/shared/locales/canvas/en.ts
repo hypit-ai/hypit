@@ -27,7 +27,6 @@ export const canvasEn = {
   "session.cancelUnsupported": "This endpoint can't stop a running request.",
   "session.cancelTooLate": "The result is already being collected.",
   "session.cancelFailed": "The request could not be stopped.",
-  "session.addedToProjectMedia": "Added to Project Media / {path}",
 
   // Draft field recovery
   "draft.apply": "Apply draft",
@@ -54,6 +53,7 @@ export const canvasEn = {
   "phase.cancelled": "Cancelled",
   "phase.unconfirmed": "Unconfirmed",
   "phase.unavailable": "Unavailable",
+  "phase.materializeFailed": "Save failed",
 
   // Edges & connectors
 
@@ -81,8 +81,7 @@ export const canvasEn = {
   "history.noPreview": "No preview available",
   "history.inUseClickToClear": "In use (click to clear)",
   "history.useOutput": "Use output",
-  "history.exportAsset": "Export asset",
-  "history.addToProjectMedia": "Add to Project Media",
+  "history.exportAsset": "Download",
   "history.activeOutput": "Active output",
   "history.clearSelection": "Clear selection",
   "history.selectedUnavailable": "Selected result unavailable",
@@ -90,12 +89,8 @@ export const canvasEn = {
   "history.clickToWatch": "Click to watch on card",
   "history.clickToFollow": "Click to follow on card",
   "history.removeRun": "Remove from history",
+  "history.dismissRun": "Dismiss",
   "history.empty": "Generated results appear here.",
-
-  // Adopt media dialog
-  "adopt.sourceNamePlaceholder": "Source name",
-  "adopt.folder": "Folder",
-  "adopt.folderPlaceholder": "Library root",
 
   // Model picker
   "modelPicker.model": "Model",

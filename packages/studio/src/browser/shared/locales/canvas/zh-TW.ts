@@ -29,7 +29,6 @@ const zhTW: CanvasMessages = {
   "session.cancelUnsupported": "此執行端點不支援中途停止。",
   "session.cancelTooLate": "結果已在收集，無法停止。",
   "session.cancelFailed": "無法停止請求。",
-  "session.addedToProjectMedia": "已加入專案素材 / {path}",
 
   // Draft field recovery
   "draft.apply": "套用草稿",
@@ -56,6 +55,7 @@ const zhTW: CanvasMessages = {
   "phase.cancelled": "已取消",
   "phase.unconfirmed": "待確認",
   "phase.unavailable": "暫不可用",
+  "phase.materializeFailed": "儲存失敗",
 
   // Edges & connectors
 
@@ -83,21 +83,16 @@ const zhTW: CanvasMessages = {
   "history.noPreview": "暫無可預覽內容",
   "history.inUseClickToClear": "使用中（點擊取消）",
   "history.useOutput": "設為目前輸出",
-  "history.exportAsset": "匯出素材",
-  "history.addToProjectMedia": "加入專案素材",
+  "history.exportAsset": "下載",
   "history.activeOutput": "目前輸出",
   "history.clearSelection": "清除目前選用",
   "history.selectedUnavailable": "已選結果暫不可用",
   "history.shownOnCard": "目前正在卡片中顯示",
   "history.clickToWatch": "點擊切回此執行中任務",
   "history.clickToFollow": "點擊在卡片中查看進度",
-  "history.removeRun": "移除紀錄",
+  "history.removeRun": "移出歷史",
+  "history.dismissRun": "關閉提示",
   "history.empty": "生成的結果會顯示在這裡。",
-
-  // Adopt media dialog
-  "adopt.sourceNamePlaceholder": "來源檔案名稱",
-  "adopt.folder": "資料夾",
-  "adopt.folderPlaceholder": "素材庫根目錄",
 
   // Model picker
   "modelPicker.model": "模型",

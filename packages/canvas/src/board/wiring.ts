@@ -126,6 +126,11 @@ export function nodeSize(
     if (naturalAspect !== undefined && Number.isFinite(naturalAspect) && naturalAspect > 0) {
       return sizeForAspect(naturalAspect);
     }
+    const current = board?.results[node.id]?.current;
+    if (current?.kind === "media") {
+      const outputAspect = mediaAssetAspect(current.media.path, catalog);
+      if (outputAspect !== undefined) return sizeForAspect(outputAspect);
+    }
     const aspect = recipeAspect(node, catalog, board);
     if (aspect !== undefined) return sizeForAspect(aspect);
     if (node.media === "video") return sizeForAspect(16 / 9);
@@ -141,9 +146,11 @@ export function nodeSize(
   return aspect !== undefined ? sizeForAspect(aspect) : cardSize;
 }
 
-export function nodeMediaSpec(node: CanvasNode, catalog: CanvasBoardCatalog): string | undefined {
-  if ("recipe" in node) return undefined;
-  const asset = catalog.media.entries.find(entry => entry.reference.path === node.media.path);
+export function nodeMediaSpec(node: CanvasNode, catalog: CanvasBoardCatalog, board?: CanvasDocument): string | undefined {
+  const current = "recipe" in node ? board?.results[node.id]?.current : undefined;
+  const path = !("recipe" in node) ? node.media.path : current?.kind === "media" ? current.media.path : undefined;
+  if (path === undefined) return undefined;
+  const asset = catalog.media.entries.find(entry => entry.reference.path === path);
   if (!asset || asset.state !== "available" || asset.family === undefined) return undefined;
   const picture = asset.picture;
   if (picture && picture.codedWidth && picture.codedHeight) {
@@ -159,11 +166,22 @@ export function nodeTitle(node: CanvasNode, models: readonly CanvasModel[]): str
   return node.name ?? (!("recipe" in node) ? filename(node.media.path) : models.find(model => model.id === node.recipe.model)?.title ?? node.recipe.model);
 }
 
-export function nodeMediaMissing(node: CanvasNode, catalog: CanvasBoardCatalog): { readonly name: string; readonly reason?: string } | undefined {
-  if ("recipe" in node) return undefined;
-  const entry = catalog.media.entries.find(item => item.reference.path === node.media.path);
+export function nodeMediaMissing(
+  node: CanvasNode,
+  catalog: CanvasBoardCatalog,
+  board?: CanvasDocument,
+): { readonly name: string; readonly reason?: string } | undefined {
+  let path: string | undefined;
+  if (!("recipe" in node)) {
+    path = node.media.path;
+  } else {
+    const current = board?.results[node.id]?.current;
+    if (current?.kind === "media") path = current.media.path;
+  }
+  if (path === undefined) return undefined;
+  const entry = catalog.media.entries.find(item => item.reference.path === path);
   if (entry?.state === "available") return undefined;
-  return { name: filename(node.media.path), ...(entry?.diagnostic ? { reason: entry.diagnostic } : {}) };
+  return { name: filename(path), ...(entry?.diagnostic ? { reason: entry.diagnostic } : {}) };
 }
 
 /** Walk upstream dependencies of `root` across `links`. */

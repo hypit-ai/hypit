@@ -1,5 +1,5 @@
 # `@hypit/media`
 
-Internal workspace package owning execution-independent audiovisual `MediaInterpretation` (10-bit/HDR/P3/Log/premultiplied/multi-audio streams, analytical CST, framed binary preview wire codec) and the project-wide `ProjectAssetService` (`assets/` catalog, `asset.reinterpret`, content-addressed derived filmstrip/waveform previews `assets.views.sourcePreview`, and playable renditions).
+Internal workspace package owning execution-independent audiovisual `MediaInterpretation` (10-bit/HDR/P3/Log/premultiplied/multi-audio streams, analytical CST, framed binary preview wire codec), the single-source MIME ↔ extension registry (`normalizeMediaType`, `isAudiovisualMediaType`, `mediaFileExtension`, `inferAudiovisualMediaType`), and the project-wide `ProjectAssetService` (`assets/` catalog, neutral `adoptStream(...)` streaming adoption, `asset.reinterpret`, content-addressed derived filmstrip/waveform previews `assets.views.sourcePreview`, and playable renditions).
 
-- **Exports**: `.` (interpretation & CST math), `./asset`, `./asset/node`, `./asset/service`, `./asset/service/node`.
+- **Exports**: `.` (interpretation, CST math & MIME registry), `./asset`, `./asset/node`, `./asset/service`, `./asset/service/node`.

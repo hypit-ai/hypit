@@ -1,11 +1,8 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, extname } from "node:path";
 import { promisify } from "node:util";
-import type { NodeProjectAssetService } from "@hypit/media/asset/service/node";
 import { genericFontFamilies, readProjectFontSource, type ProjectFontEntry } from "../fonts.js";
 import type { ProjectHostContext } from "../host.js";
 import { createNodeProjectPackageResolver, declaredNodeProjectPackages } from "./packages.js";
@@ -133,8 +130,7 @@ export async function importNodeProjectFont(project: Pick<ProjectHostContext, "b
   const stem = basename(name, extname(name));
   if (!hasFontHeader(extension, bytes)) throw new Error("请选择有效的 WOFF、WOFF2、TTF 或 OTF 字体文件，最大 32 MiB。");
   if (name.includes("/") || name.includes("\\") || stem.trim() === "" || stem.startsWith(".")) throw new Error("字体文件名无效。");
-  const service = project.assets as Partial<NodeProjectAssetService>;
-  if (typeof service.adoptAsset !== "function") throw new Error("Project Asset Service does not support font adoption.");
+  if (typeof project.assets.adoptStream !== "function") throw new Error("Project Asset Service does not support font adoption.");
   const existingFonts = await project.assets.listAssets({ kinds: ["font"] });
   for (const entry of existingFonts) {
     if (entry.state !== "available" || entry.family !== undefined || entry.size !== bytes.byteLength) continue;
@@ -143,15 +139,8 @@ export async function importNodeProjectFont(project: Pick<ProjectHostContext, "b
       if (Buffer.from(current).equals(bytes)) return fileEntry(`./${entry.reference.path}`, "available", entry.displayName);
     } catch { /* Continue checking other indexed fonts. */ }
   }
-  const stage = await mkdtemp(join(tmpdir(), "hypit-font-import-"));
-  const stagingFile = join(stage, `${stem}${extension}`);
-  try {
-    await writeFile(stagingFile, bytes, { flag: "wx" });
-    const adopted = await service.adoptAsset({ sourcePath: stagingFile, sourceName: `${stem}${extension}` });
-    const entry = adopted.catalog.entries.find(item => item.state === "available" && item.reference.path === adopted.reference.path);
-    const label = entry !== undefined && entry.state === "available" ? entry.displayName : undefined;
-    return fileEntry(`./${adopted.reference.path}`, "available", label);
-  } finally {
-    await rm(stage, { recursive: true, force: true });
-  }
+  const adopted = await project.assets.adoptStream({ bytes: [bytes], sourceName: `${stem}${extension}` });
+  const entry = adopted.catalog.entries.find(item => item.state === "available" && item.reference.path === adopted.reference.path);
+  const label = entry !== undefined && entry.state === "available" ? entry.displayName : undefined;
+  return fileEntry(`./${adopted.reference.path}`, "available", label);
 }

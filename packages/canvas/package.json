@@ -49,7 +49,6 @@
     "@hypit/application": "workspace:^0.1.0",
     "@hypit/execution": "workspace:^0.1.0",
     "@hypit/media": "workspace:^0.1.0",
-    "@hypit/project": "workspace:^0.1.0",
-    "@hypit/render-local": "workspace:^0.1.0"
+    "@hypit/project": "workspace:^0.1.0"
   }
 }
