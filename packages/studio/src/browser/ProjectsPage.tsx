@@ -89,11 +89,11 @@ export function ProjectsPage(props: ProjectsPageProps) {
     return filtered;
   }, [projects, trimmedQuery, sort, locale]);
 
-  const openProjectWorkspace = (projectId: string, mode: WorkspaceMode = "timeline") => {
+  const openProjectWorkspace = (projectId: string, mode: WorkspaceMode = "comments") => {
     props.onNavigate(`/projects/${encodeURIComponent(projectId)}/${mode}`);
   };
 
-  // Direct create: immediately creates a new project and opens Timeline.
+  // Direct create: immediately creates a new project and opens Comments.
   const handleCreateDirect = async () => {
     if (createBusy) return;
     setCreateBusy(true);
@@ -101,7 +101,7 @@ export function ProjectsPage(props: ProjectsPageProps) {
     try {
       const created = await createProject({ name: t("discover.defaultProjectName") });
       await props.onRefresh();
-      openProjectWorkspace(created.id, "timeline");
+      openProjectWorkspace(created.id);
     } catch (error) {
       setProjectError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -120,7 +120,7 @@ export function ProjectsPage(props: ProjectsPageProps) {
       setOpenPathModal(false);
       setFolderPath("");
       await props.onRefresh();
-      openProjectWorkspace(result.id, "timeline");
+      openProjectWorkspace(result.id);
     } catch (error) {
       setOpenPathError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -288,7 +288,7 @@ export function ProjectsPage(props: ProjectsPageProps) {
                   project={project}
                   locale={locale}
                   t={t}
-                  onOpen={() => openProjectWorkspace(project.id, "timeline")}
+                  onOpen={() => openProjectWorkspace(project.id)}
                   onRename={async (name) => {
                     setProjectError(undefined);
                     try {

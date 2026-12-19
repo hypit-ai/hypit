@@ -62,7 +62,7 @@ export function ProjectCard({
   const [renaming, setRenaming] = useState(false);
   const [renameBusy, setRenameBusy] = useState(false);
   const renameInput = useRef<HTMLInputElement>(null);
-  const projectHref = `/projects/${encodeURIComponent(project.id)}/timeline`;
+  const projectHref = `/projects/${encodeURIComponent(project.id)}/comments`;
   const pinLabel = project.pinned ? t("home.project.unpin") : t("home.project.pin");
   const canTrashManaged = project.managed && project.exists;
 

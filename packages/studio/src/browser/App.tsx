@@ -35,7 +35,7 @@ function parseRoute(pathname: string): ParsedRoute {
     return {
       kind: "workspace",
       projectId: decodeURIComponent(match[1]!),
-      mode: (match[2] as WorkspaceMode | undefined) ?? "timeline",
+      mode: (match[2] as WorkspaceMode | undefined) ?? "comments",
     };
   }
   return { kind: "home" };

@@ -315,8 +315,8 @@ export function Topbar(props: TopbarProps) {
 
   const tabs: readonly { readonly id: WorkspaceMode; readonly label: string }[] = [
     { id: "canvas", label: t("nav.mode.canvas") },
-    { id: "timeline", label: t("nav.mode.timeline") },
     { id: "comments", label: t("nav.mode.comments") },
+    { id: "timeline", label: t("nav.mode.timeline") },
   ];
 
   return (

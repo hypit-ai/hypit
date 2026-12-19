@@ -32,7 +32,7 @@ import { openBrowser } from "./cli/terminal.js";
 const usage = `Usage: hypit <command> [options]
 
   doctor [--check-updates]
-  open [project] [--mode canvas|timeline|comments] [--no-open]
+  open [project] [--mode canvas|comments|timeline] [--no-open]
   context [--project <directory>] [--surface <id>]
   inbox [list|claim|dismiss] [<handoff-id>] [--project <directory>] [--all]
   host start|status|stop|hardware [--port <port>] [--force]
@@ -613,7 +613,7 @@ async function command(args: string[]): Promise<void> {
       let route = "/new-tab";
       const requestedMode = text("mode");
       if (requestedMode !== undefined && requestedMode !== "canvas" && requestedMode !== "timeline" && requestedMode !== "comments") {
-        throw new CliUsageError("hypit open --mode must be canvas, timeline or comments.");
+        throw new CliUsageError("hypit open --mode must be canvas, comments or timeline.");
       }
       if (subject !== undefined) {
         const resolvedTarget = await realpath(resolve(subject));

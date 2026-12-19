@@ -898,7 +898,7 @@ export class ApplicationHost {
     const handle = `session_${randomUUID()}`;
     const surfaceId = normalizedSurfaceId ?? `surface_${randomUUID()}`;
     const segment = productRouteSegment(provider);
-    const mode: ProjectWorkspaceMode = segment === "canvas" ? "canvas" : "timeline";
+    const mode: ProjectWorkspaceMode = segment === "canvas" ? "canvas" : defaultProjectWorkspaceMode;
     const route = workspaceRoute(project.id, mode);
     const surface = workspaceSurfaceDescriptor(project.id, mode, segment, document);
     const semanticKey = input.browser && document !== undefined
