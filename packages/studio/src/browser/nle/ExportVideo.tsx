@@ -8,11 +8,10 @@ import { ArrowUpFromLine, Check as CheckIcon, CircleAlert, Download, Link2, Load
 import { useEffect, useRef, useState } from "react";
 import type { NleStudioActionObservation, NleStudioDeliveryActionObservation, NleStudioOpenProjection } from "@hypit/nle/session/protocol";
 import { useNleClient } from "./api.js";
-import { getTabSurfaceId, revealProjectPath } from "../api.js";
+import { revealProjectPath } from "../api.js";
 import {
+  acquireBackgroundPrerenderPause,
   getActiveStudioRenderClientId,
-  releaseStudioRenderForegroundLease,
-  reportStudioRenderForegroundBusy,
 } from "../render-worker-host.js";
 import {
   executeClientLocalDownload,
@@ -507,8 +506,7 @@ export function ExportVideo({
 
     const controller = new AbortController();
     localDownloadAbortRef.current = controller;
-    const downloadLeaseId = `local-download:${getTabSurfaceId()}`;
-    reportStudioRenderForegroundBusy(downloadLeaseId, true, { pressure: "sustained" });
+    const releaseBackgroundPause = acquireBackgroundPrerenderPause();
     setLocalDownloadBusy(true);
     setLocalDownloadCancelling(false);
     setLocalDownloadDone(undefined);
@@ -549,7 +547,7 @@ export function ExportVideo({
         setFailure(error instanceof Error ? error.message : String(error));
       }
     } finally {
-      releaseStudioRenderForegroundLease(downloadLeaseId);
+      releaseBackgroundPause();
       if (sessionId !== undefined) void client.releaseClientDownload(sessionId);
       localDownloadAbortRef.current = null;
       setLocalDownloadBusy(false);

@@ -365,7 +365,6 @@ export class NleStudioProductSession {
   readonly #unsubscribeProxies: (() => void) | undefined;
   readonly #unsubscribeSegments: (() => void) | undefined;
   readonly #unsubscribeDeliveryCapabilities: (() => void) | undefined;
-  readonly #foregroundLeaseId = randomUUID();
   #mediaGeneration = -1;
   #programmeMediaGeneration = 0;
   #previewEffective: NleStudioPreviewTier = "full";
@@ -1799,13 +1798,6 @@ export class NleStudioProductSession {
 
   draft(request: NleDraftRequest): NleStudioDraftResponse {
     this.#assertOpen();
-    if (request.kind === "begin" || request.kind === "replace") {
-      this.programme?.segments.setForegroundBusy(this.#foregroundLeaseId, true);
-    } else if (request.kind === "commit") {
-      this.programme?.segments.setForegroundBusy(this.#foregroundLeaseId, false, 300);
-    } else {
-      this.programme?.segments.releaseForegroundLease(this.#foregroundLeaseId);
-    }
     let draft: NleStudioDraftResponse["draft"];
     let receipt: NleStudioOperationReceipt | undefined;
     let liveOverrides: NleStudioDraftResponse["liveOverrides"];
@@ -5276,7 +5268,7 @@ export class NleStudioProductSession {
     this.programme?.invalidateAudio();
     const coordinator = this.programme?.segments;
     if (coordinator === undefined) return;
-    await coordinator.clearCache(this.#foregroundLeaseId);
+    await coordinator.clearCache();
   }
 
   async close(): Promise<void> {
@@ -5295,7 +5287,6 @@ export class NleStudioProductSession {
     this.#unsubscribeProxies?.();
     this.#unsubscribeSegments?.();
     this.#unsubscribeDeliveryCapabilities?.();
-    this.programme?.segments.releaseForegroundLease(this.#foregroundLeaseId);
     for (const unsubscribe of this.#deliverySubscriptions.values()) unsubscribe();
     this.#deliverySubscriptions.clear();
     this.#deliveryHandles.clear();

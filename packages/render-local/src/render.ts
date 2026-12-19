@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
-import { availableParallelism, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   computeContactSheetGeometry,
@@ -23,20 +23,15 @@ import {
 } from "@hypit/picture-program/video";
 import { CaptureConcurrency, captureBatches, pictureWorkerPlan } from "./concurrency.js";
 import {
-  concatBinaryFiles,
   concatMediaSegmentsLosslessly,
   extractPassthroughMp4Segment,
   planDeliveryExecution,
-  planWorkStealingGopLanes,
   type DeliveryExecutionPlan,
 } from "./execution-plan.js";
 import {
   buildLocalH264EncoderArgs,
   buildLocalVideoFormatEncoderArgs,
-  enrichRenderClientProfile,
-  parallelExportBudget,
   probeLocalFfmpegEncoderAvailable,
-  probeLocalGpuMemoryBudgets,
   probeLocalHevcEncoder,
   probeLocalVideoEncoder,
   type GpuRendererInfo,
@@ -166,7 +161,6 @@ function mergeExecutionTimings(
   extras: {
     readonly cachedSegmentFrames?: number;
     readonly passthroughFrames?: number;
-    readonly parallelWorkers?: number;
   },
 ): PictureVideoExecutionTimings {
   let totalFrames = 0;
@@ -301,8 +295,6 @@ function mergeExecutionTimings(
       ? { cachedSegmentFrames: extras.cachedSegmentFrames } : {}),
     ...(extras.passthroughFrames !== undefined && extras.passthroughFrames > 0
       ? { passthroughFrames: extras.passthroughFrames } : {}),
-    ...(extras.parallelWorkers !== undefined && extras.parallelWorkers > 1
-      ? { parallelWorkers: extras.parallelWorkers } : {}),
   };
 }
 
@@ -560,9 +552,8 @@ type DeliveryPlanOutcome =
 
 /**
  * Stage 3 Unified Delivery Plan Executor: executes any `DeliveryExecutionPlan`
- * (`passthrough-copy` / `cached-segment` / `gpu-parallel-chunk` / `gpu-sequential-run`)
- * over one work-stealing multi-worker scheduler and one orthogonal Stage 4 output sink
- * (`encoded-h264` or `raw-rgba`).
+ * (`passthrough-copy` / `cached-segment` / `gpu-render`) over one persistent warm worker
+ * and one orthogonal Stage 4 output sink (`encoded-h264` or `raw-rgba`).
  */
 async function executeDeliveryPlan(input: {
   readonly backend?: PictureWorkerBackend;
@@ -705,15 +696,14 @@ async function executeDeliveryPlan(input: {
     };
   }
 
-  // Unified GPU execution: schedule all gpu-sequential-run and gpu-parallel-chunk segments
-  // over one work-stealing lane pool reusing the warm worker + isolated BrowserContext siblings.
+  // Unified single-worker GPU execution: render all uncached `gpu-render` spans sequentially
+  // on the persistent warm worker (one GPUDevice + one hardware encoder session, zero VRAM multiplication).
   if (backend === undefined) {
     throw new NoRenderClientError();
   }
   type GpuTask = {
     readonly taskId: number;
     readonly segIdx: number;
-    readonly subIdx: number;
     readonly span: PictureFrameSpan;
     readonly path: string;
   };
@@ -722,437 +712,90 @@ async function executeDeliveryPlan(input: {
     readonly res: VisualExportChunkResult;
   };
 
-  const fps = request.program.frameRate.numerator / request.program.frameRate.denominator;
-  const gopFrames = Math.max(1, Math.round(fps * 2));
-  const parallelGpuSegs: { readonly segIdx: number; readonly span: PictureFrameSpan }[] = [];
-  const sequentialGpuSegs: { readonly segIdx: number; readonly span: PictureFrameSpan }[] = [];
+  const gpuSegs: { readonly segIdx: number; readonly span: PictureFrameSpan }[] = [];
   for (let segIdx = 0; segIdx < plan.segments.length; segIdx += 1) {
     const seg = plan.segments[segIdx]!;
-    if (seg.kind === "gpu-parallel-chunk") {
-      parallelGpuSegs.push({ segIdx, span: { startFrame: seg.startFrame, endFrameExclusive: seg.endFrameExclusive } });
-    } else if (seg.kind === "gpu-sequential-run") {
-      sequentialGpuSegs.push({ segIdx, span: { startFrame: seg.startFrame, endFrameExclusive: seg.endFrameExclusive } });
+    if (seg.kind === "gpu-render") {
+      gpuSegs.push({ segIdx, span: { startFrame: seg.startFrame, endFrameExclusive: seg.endFrameExclusive } });
     } else if (seg.kind !== "cached-segment") {
       return { status: "homogeneity-mismatch" };
     }
   }
-
-  const totalParallelFrames = parallelGpuSegs.reduce(
-    (sum, item) => sum + (item.span.endFrameExclusive - item.span.startFrame),
-    0,
-  );
-  const canvasPixels = request.program.canvas.width * request.program.canvas.height;
-  const initialClient = backend.clientProfile();
-  if (initialClient === undefined || initialClient.locality === "loopback") {
-    await probeLocalGpuMemoryBudgets(initialClient);
-  }
-  const backendClient = enrichRenderClientProfile(backend.clientProfile());
-  const requestedBudget = options.warmWorker !== undefined
-    ? options.warmWorker.parallelBudget({
-        ...(options.parallelExportWorkers === undefined ? {} : { requested: options.parallelExportWorkers }),
-        canvasPixels,
-      })
-    : parallelExportBudget({
-        ...(options.parallelExportWorkers === undefined ? {} : { requested: options.parallelExportWorkers }),
-        ...(backendClient === undefined ? {} : { client: backendClient }),
-        canvasPixels,
-      });
-  // Parallelize whenever the span covers at least 3 closed GOPs so sibling BrowserContext
-  // cold-start is amortized and FSS work-stealing has tail slack (or >= 4 frames on explicit override).
-  const minParallelFrames = typeof options.parallelExportWorkers === "number" ? 4 : Math.max(3 * gopFrames, 144);
-  // Encoded H.264 (WebCodecs) and parallel-capable formats (ProRes 422 HQ / 4444 / VP9) splice losslessly across chunks;
-  // keep FFmpeg H.264 fallback, HEVC, animated images (GIF/WebP), and still images single-worker.
-  const sinkSupportsParallel = sink.kind === "encoded-h264"
-    || (format !== "mp4" && videoDeliveryFormatSpec(format).supportsParallel);
-  const allowParallel = sinkSupportsParallel && requestedBudget >= 2 && totalParallelFrames >= minParallelFrames;
+  if (gpuSegs.length === 0) return { status: "homogeneity-mismatch" };
 
   const tmpDir = await mkdtemp(join(tmpdir(), "hypit-delivery-"));
   try {
     const chunkExt = sink.kind === "encoded-h264" ? ".h264" : extensionForFormat(format);
-    let nextTaskId = 0;
-    const sequentialTasks: GpuTask[] = sequentialGpuSegs.map(({ segIdx, span }) => {
-      const taskId = nextTaskId++;
-      return { taskId, segIdx, subIdx: 0, span, path: join(tmpDir, `task-${taskId}${chunkExt}`) };
-    });
-    const parallelLaneBudget = sequentialTasks.length > 0 ? Math.max(1, requestedBudget - 1) : requestedBudget;
-    const parallelTasks: GpuTask[] = [];
-    let plannedParallelLanes: readonly { readonly head: number; readonly tail: number }[] | undefined;
-    if (allowParallel && parallelGpuSegs.length === 1) {
-      const { segIdx, span } = parallelGpuSegs[0]!;
-      const fssPlan = planWorkStealingGopLanes(span, fps, parallelLaneBudget);
-      for (let subIdx = 0; subIdx < fssPlan.chunks.length; subIdx += 1) {
-        const taskId = nextTaskId++;
-        parallelTasks.push({
-          taskId,
-          segIdx,
-          subIdx,
-          span: fssPlan.chunks[subIdx]!,
-          path: join(tmpDir, `task-${taskId}${chunkExt}`),
-        });
-      }
-      plannedParallelLanes = fssPlan.lanes;
-    } else {
-      for (const { segIdx, span } of parallelGpuSegs) {
-        const spanFrames = span.endFrameExclusive - span.startFrame;
-        const shouldSplitSpan = allowParallel && spanFrames >= gopFrames * 2;
-        const pieces = shouldSplitSpan ? planWorkStealingGopLanes(span, fps, parallelLaneBudget).chunks : [span];
-        for (let subIdx = 0; subIdx < pieces.length; subIdx += 1) {
-          const taskId = nextTaskId++;
-          parallelTasks.push({
-            taskId,
-            segIdx,
-            subIdx,
-            span: pieces[subIdx]!,
-            path: join(tmpDir, `task-${taskId}${chunkExt}`),
-          });
-        }
-      }
-    }
-
-    const totalTaskCount = sequentialTasks.length + parallelTasks.length;
-    if (totalTaskCount === 0) return { status: "homogeneity-mismatch" };
-
-    const activeWorkerCount = !allowParallel
-      ? 1
-      : sequentialTasks.length === 0
-        ? (plannedParallelLanes !== undefined
-            ? Math.min(requestedBudget, plannedParallelLanes.length)
-            : (parallelTasks.length >= 2 ? Math.min(requestedBudget, parallelTasks.length) : 1))
-        : (parallelTasks.length >= 1
-            ? Math.min(requestedBudget, (plannedParallelLanes?.length ?? parallelTasks.length) + 1)
-            : 1);
-
-    const directSingleOutput = plan.cachedFrames === 0 && totalTaskCount === 1;
-    const ffmpegThreads = sink.kind === "raw-rgba" && activeWorkerCount > 1
-      ? Math.max(2, Math.floor(availableParallelism() / activeWorkerCount))
-      : undefined;
-
-    const perTaskCompleted = new Array<number>(totalTaskCount).fill(0);
+    const gpuTasks: GpuTask[] = gpuSegs.map(({ segIdx, span }, taskId) => ({
+      taskId,
+      segIdx,
+      span,
+      path: join(tmpDir, `task-${taskId}${chunkExt}`),
+    }));
+    const directSingleOutput = plan.cachedFrames === 0 && gpuTasks.length === 1;
+    const perTaskCompleted = new Array<number>(gpuTasks.length).fill(0);
     const reportProgress = () => {
       const gpuCompleted = perTaskCompleted.reduce((sum, count) => sum + count, 0);
       options.onProgress?.({ completedFrames: Math.min(totalFrames, plan.cachedFrames + gpuCompleted), totalFrames });
     };
     if (plan.cachedFrames > 0) reportProgress();
 
-    const taskOutputs = new Array<GpuTaskOutput | undefined>(totalTaskCount);
-
-    // Contiguous-range FSS work-stealing deques over `parallelTasks`: each lane pops from its own head
-    // (largest FSS chunk first, preserving VideoDecoder sequential locality with zero seek resets)
-    // and steals the smallest tail chunk from the peer with the most remaining frames.
-    const laneHead = new Array<number>(activeWorkerCount).fill(0);
-    const laneTail = new Array<number>(activeWorkerCount).fill(0);
-    if (parallelTasks.length > 0) {
-      const firstParallelLane = sequentialTasks.length > 0 && activeWorkerCount > 1 ? 1 : 0;
-      const parallelLaneCount = activeWorkerCount - firstParallelLane;
-      if (plannedParallelLanes !== undefined && plannedParallelLanes.length === parallelLaneCount) {
-        for (let idx = 0; idx < parallelLaneCount; idx += 1) {
-          const lane = firstParallelLane + idx;
-          laneHead[lane] = plannedParallelLanes[idx]!.head;
-          laneTail[lane] = plannedParallelLanes[idx]!.tail;
-        }
-      } else {
-        for (let idx = 0; idx < parallelLaneCount; idx += 1) {
-          const lane = firstParallelLane + idx;
-          laneHead[lane] = Math.floor((idx * parallelTasks.length) / parallelLaneCount);
-          laneTail[lane] = Math.floor(((idx + 1) * parallelTasks.length) / parallelLaneCount);
-        }
-      }
-    }
-    const remainingFramesInLane = (lane: number): number => {
-      let frames = 0;
-      for (let i = laneHead[lane]!; i < laneTail[lane]!; i += 1) {
-        const span = parallelTasks[i]!.span;
-        frames += span.endFrameExclusive - span.startFrame;
-      }
-      return frames;
-    };
-    const retryQueue: GpuTask[] = [];
-    const hasRemainingParallel = (): boolean => {
-      if (retryQueue.length > 0) return true;
-      for (let w = 0; w < activeWorkerCount; w += 1) {
-        if (laneHead[w]! < laneTail[w]!) return true;
-      }
-      return false;
-    };
-    const claimNextParallel = (lane: number): GpuTask | undefined => {
-      if (retryQueue.length > 0) return retryQueue.shift();
-      if (laneHead[lane]! < laneTail[lane]!) {
-        const idx = laneHead[lane]!;
-        laneHead[lane] = idx + 1;
-        return parallelTasks[idx];
-      }
-      let victim = -1;
-      let bestRemainingFrames = 0;
-      for (let w = 0; w < activeWorkerCount; w += 1) {
-        const remFrames = remainingFramesInLane(w);
-        if (remFrames > bestRemainingFrames) {
-          bestRemainingFrames = remFrames;
-          victim = w;
-        }
-      }
-      if (victim < 0) return undefined;
-      const idx = laneTail[victim]! - 1;
-      laneTail[victim] = idx;
-      return parallelTasks[idx];
-    };
-
-    const executeGpuTask = async (
-      task: GpuTask,
-      laneWorker: PictureFrameCaptureWorker,
-      laneStage: StagedPictureProgram,
-      lane = 0,
+    const outputs: GpuTaskOutput[] = [];
+    const runTasksOnWorker = async (
+      worker: PictureFrameCaptureWorker,
+      stage: StagedPictureProgram,
     ): Promise<void> => {
-      signal.throwIfAborted();
-      const taskRequest: PictureRasterRequest = { ...request, range: task.span };
-      const taskOptions: LocalPictureRenderOptions = {
-        ...options,
-        onProgress: (p) => {
-          perTaskCompleted[task.taskId] = p.completedFrames;
-          reportProgress();
-        },
-      };
-      const res = sink.kind === "encoded-h264"
-        ? await runEncodedH264ExportChunk({
-            worker: laneWorker,
-            request: taskRequest,
-            staged: laneStage,
-            destination: directSingleOutput ? destination : task.path,
-            ...(directSingleOutput ? { muxAudio: true, faststart: true } : { rawH264Destination: task.path }),
-            options: taskOptions,
-            signal,
-          })
-        : await runRawRgbaExportChunk({
-            worker: laneWorker,
-            request: taskRequest,
-            staged: laneStage,
-            destination: directSingleOutput ? destination : task.path,
-            format: sink.format,
-            encoder: sink.encoder,
-            hardwareEncoder: sink.hardwareEncoder,
-            faststart: directSingleOutput,
-            ...(ffmpegThreads === undefined ? {} : { threads: ffmpegThreads }),
-            ...(directSingleOutput || (sink.format !== "mov-prores4444" && sink.format !== "mov-prores422hq")
-              ? {}
-              : { videoTrackTimescale: request.program.frameRate.numerator }),
-            ...(sink.fallbackReason === undefined ? {} : { fallbackReason: sink.fallbackReason }),
-            options: taskOptions,
-            signal,
-          });
-      if (sink.kind === "encoded-h264") {
-        if (res.detail.hardwareEncoder) {
-          sawHardwareEncoder = true;
-          hardwareLanes.add(lane);
-        } else if (lane > 0 && sawHardwareEncoder) {
-          // A hardware encoder is active on another lane while this auxiliary lane fell back to
-          // software — hardware encoder sessions are saturated. Retire this lane so its task is
-          // re-encoded homogeneously on surviving hardware lanes and the ceiling is learned.
-          throw new Error("Auxiliary WebCodecs encoder fell back to software.");
-        }
-      }
-      perTaskCompleted[task.taskId] = task.span.endFrameExclusive - task.span.startFrame;
-      reportProgress();
-      taskOutputs[task.taskId] = { task, res };
-    };
-
-    let survivingLanes = activeWorkerCount;
-    let retiredAny = false;
-    let sawHardwareEncoder = false;
-    const hardwareLanes = new Set<number>();
-
-    const runLane = async (
-      lane: number,
-      laneWorker: PictureFrameCaptureWorker,
-      laneStage: StagedPictureProgram,
-    ): Promise<void> => {
-      if (lane === 0) {
-        for (const seqTask of sequentialTasks) {
-          await executeGpuTask(seqTask, laneWorker, laneStage, 0);
-        }
-      }
-      while (true) {
+      if (worker.gpuInfo !== undefined) options.onGpuObserved?.(worker.gpuInfo);
+      for (const task of gpuTasks) {
         signal.throwIfAborted();
-        const task = claimNextParallel(lane);
-        if (task === undefined) break;
-        try {
-          await executeGpuTask(task, laneWorker, laneStage, lane);
-        } catch (error) {
-          const isTransportCrash = error instanceof Error
-            && (error.message.includes("DevTools connection closed") || error.message.includes("Remote render client disconnected"));
-          if (lane === 0 || signal.aborted || isTransportCrash) {
-            throw error;
-          }
-          // Gracefully retire auxiliary lane (e.g. hardware encoder session ceiling exceeded):
-          // return its unfinished task to the shared deque for surviving lanes to finish cleanly,
-          // and rethrow so the enclosing warm slot resets cleanly and records the retirement once.
-          perTaskCompleted[task.taskId] = 0;
-          reportProgress();
-          await rm(task.path, { force: true }).catch(() => undefined);
-          retryQueue.push(task);
-          throw error;
-        }
-      }
-    };
-
-    const gpuSelections: readonly PictureFrameSpan[] = [
-      ...sequentialGpuSegs.map(item => item.span),
-      ...parallelGpuSegs.map(item => item.span),
-    ];
-
-    const runAcrossWorkers = async (
-      primaryWorker: PictureFrameCaptureWorker,
-      primaryStage: StagedPictureProgram,
-      useWarmPool: boolean,
-    ): Promise<void> => {
-      if (primaryWorker.gpuInfo !== undefined) options.onGpuObserved?.(primaryWorker.gpuInfo);
-      let effectiveWorkerCount = activeWorkerCount;
-      const softwareGpuDowngrade = activeWorkerCount > 1
-        && primaryWorker.gpuInfo?.hardwareAccelerated === false
-        && typeof options.parallelExportWorkers !== "number";
-      if (!softwareGpuDowngrade && activeWorkerCount > 1 && primaryWorker.gpuInfo !== undefined && typeof options.parallelExportWorkers !== "number") {
-        const currentClient = backend.clientProfile();
-        if (currentClient === undefined || currentClient.locality === "loopback") {
-          await probeLocalGpuMemoryBudgets({
-            locality: "loopback",
-            gpuVendor: primaryWorker.gpuInfo.vendor,
-            gpuRenderer: primaryWorker.gpuInfo.renderer,
-          });
-        }
-        const observedBudget = options.warmWorker !== undefined
-          ? options.warmWorker.parallelBudget({ canvasPixels })
-          : (() => {
-              const resolvedClient = enrichRenderClientProfile(backend.clientProfile(), primaryWorker.gpuInfo);
-              return parallelExportBudget({
-                ...(resolvedClient === undefined ? {} : { client: resolvedClient }),
-                canvasPixels,
-              });
-            })();
-        if (observedBudget < effectiveWorkerCount) {
-          effectiveWorkerCount = Math.max(1, observedBudget);
-          survivingLanes = Math.min(survivingLanes, effectiveWorkerCount);
-          for (let w = 0; w < activeWorkerCount; w += 1) {
-            laneHead[w] = 0;
-            laneTail[w] = 0;
-          }
-          if (parallelTasks.length > 0 && effectiveWorkerCount > 1) {
-            const firstParallelLane = sequentialTasks.length > 0 ? 1 : 0;
-            const parallelLaneCount = effectiveWorkerCount - firstParallelLane;
-            for (let idx = 0; idx < parallelLaneCount; idx += 1) {
-              const lane = firstParallelLane + idx;
-              laneHead[lane] = Math.floor((idx * parallelTasks.length) / parallelLaneCount);
-              laneTail[lane] = Math.floor(((idx + 1) * parallelTasks.length) / parallelLaneCount);
-            }
-          }
-        }
-      }
-      if (effectiveWorkerCount === 1 || softwareGpuDowngrade) {
-        if (softwareGpuDowngrade) {
-          options.warmWorker?.recordParallelCeiling(1);
-        }
-        if (activeWorkerCount > 1) {
-          for (const seqTask of sequentialTasks) {
-            await executeGpuTask(seqTask, primaryWorker, primaryStage);
-          }
-          for (const task of parallelTasks) {
-            await executeGpuTask(task, primaryWorker, primaryStage);
-          }
-          return;
-        }
-        await runLane(0, primaryWorker, primaryStage);
-        return;
-      }
-      // Wait for every lane (including lane 0 primaryWorker unwind and auxiliary pool slots / sibling tabs)
-      // to settle before propagating cancellation or failure so warm workers are never left mid-frame or leaking tabs.
-      const settled = await Promise.allSettled(Array.from({ length: effectiveWorkerCount }, async (_, lane) => {
-        if (lane === 0) {
-          await runLane(0, primaryWorker, primaryStage);
-          return;
-        }
-        if (!hasRemainingParallel()) return;
-        try {
-          if (useWarmPool) {
-            await options.warmWorker!.runOnSlot(lane, request.program, signal, async ({ worker: laneWorker, stage: laneStage }) => {
-              await runLane(lane, laneWorker, laneStage);
-            });
-          } else if (primaryWorker.openSibling !== undefined) {
-            const sibling = await primaryWorker.openSibling({
-              url: primaryStage.url,
-              width: request.program.canvas.width,
-              height: request.program.canvas.height,
-              selection: gpuSelections,
+        const taskRequest: PictureRasterRequest = { ...request, range: task.span };
+        const taskOptions: LocalPictureRenderOptions = {
+          ...options,
+          onProgress: (p) => {
+            perTaskCompleted[task.taskId] = p.completedFrames;
+            reportProgress();
+          },
+        };
+        const res = sink.kind === "encoded-h264"
+          ? await runEncodedH264ExportChunk({
+              worker,
+              request: taskRequest,
+              staged: stage,
+              destination: directSingleOutput ? destination : task.path,
+              ...(directSingleOutput ? { muxAudio: true, faststart: true } : { rawH264Destination: task.path }),
+              options: taskOptions,
+              signal,
+            })
+          : await runRawRgbaExportChunk({
+              worker,
+              request: taskRequest,
+              staged: stage,
+              destination: directSingleOutput ? destination : task.path,
+              format: sink.format,
+              encoder: sink.encoder,
+              hardwareEncoder: sink.hardwareEncoder,
+              faststart: directSingleOutput,
+              ...(directSingleOutput || (sink.format !== "mov-prores4444" && sink.format !== "mov-prores422hq")
+                ? {}
+                : { videoTrackTimescale: request.program.frameRate.numerator }),
+              ...(sink.fallbackReason === undefined ? {} : { fallbackReason: sink.fallbackReason }),
+              options: taskOptions,
               signal,
             });
-            try {
-              await runLane(lane, sibling, primaryStage);
-            } finally {
-              await sibling.close().catch(() => undefined);
-            }
-          } else {
-            await staged(request.program, gpuSelections, options, async (files) => {
-              const extraWorker = await backend.createWorker({ ...request, range: plan.range }, files, { ...options, signal });
-              try {
-                await runLane(lane, extraWorker, files);
-              } finally {
-                await extraWorker.close().catch(() => undefined);
-              }
-            });
-          }
-        } catch (error) {
-          const isTransportCrash = error instanceof Error
-            && (error.message.includes("DevTools connection closed") || error.message.includes("Remote render client disconnected"));
-          if (signal.aborted || isTransportCrash) {
-            throw error;
-          }
-          survivingLanes = Math.max(1, survivingLanes - 1);
-          retiredAny = true;
-        }
-      }));
-      const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === "rejected");
-      if (rejected.length > 0) {
-        const transportCrash = rejected.find(r =>
-          r.reason instanceof Error
-          && (r.reason.message.includes("DevTools connection closed") || r.reason.message.includes("Remote render client disconnected")),
-        );
-        if (transportCrash !== undefined) throw transportCrash.reason;
-        if (signal.aborted) signal.throwIfAborted();
-        throw rejected[0]!.reason;
-      }
-      // Drain any tasks returned by a retired auxiliary lane after lane 0 exited its initial loop.
-      while (hasRemainingParallel()) {
-        signal.throwIfAborted();
-        const task = claimNextParallel(0);
-        if (task === undefined) break;
-        await executeGpuTask(task, primaryWorker, primaryStage);
-      }
-      // If an auxiliary lane finished a software chunk before any hardware lane reported in,
-      // re-encode only those mismatched chunks on lane 0 and learn the true hardware lane ceiling.
-      if (sink.kind === "encoded-h264" && sawHardwareEncoder && !signal.aborted) {
-        let hadLateSwMismatch = false;
-        for (let i = 0; i < totalTaskCount; i += 1) {
-          const out = taskOutputs[i];
-          if (out !== undefined && !out.res.detail.hardwareEncoder) {
-            hadLateSwMismatch = true;
-            await rm(out.task.path, { force: true }).catch(() => undefined);
-            taskOutputs[i] = undefined;
-            await executeGpuTask(out.task, primaryWorker, primaryStage, 0);
-          }
-        }
-        if (hadLateSwMismatch) {
-          survivingLanes = Math.min(survivingLanes, Math.max(1, hardwareLanes.size));
-          retiredAny = true;
-        }
-      }
-      if (retiredAny && !signal.aborted) {
-        options.warmWorker?.recordParallelCeiling(survivingLanes);
+        perTaskCompleted[task.taskId] = task.span.endFrameExclusive - task.span.startFrame;
+        reportProgress();
+        outputs.push({ task, res });
       }
     };
 
+    const gpuSelections: readonly PictureFrameSpan[] = gpuSegs.map(item => item.span);
     const canUseWarmWorker = options.warmWorker !== undefined
       && (backend === options.warmWorker.backend || backend.id === options.warmWorker.backend.id);
     let webcodecsUnavailableReason: string | undefined;
     if (canUseWarmWorker) {
-      await options.warmWorker!.runOnSlot(0, request.program, signal, async ({ worker, stage }) => {
+      await options.warmWorker!.run(request.program, signal, async ({ worker, stage }) => {
         try {
-          await runAcrossWorkers(worker, stage, true);
+          await runTasksOnWorker(worker, stage);
         } catch (error) {
           if (sink.kind === "encoded-h264" && !signal.aborted && isWebCodecsOnlyError(error)) {
             // Preserve the healthy warm Chromium/WebGPU tab for immediate raw-rgba fallback.
@@ -1166,7 +809,7 @@ async function executeDeliveryPlan(input: {
       await staged(request.program, gpuSelections, options, async (files) => {
         const primaryWorker = await backend.createWorker({ ...request, range: plan.range }, files, { ...options, signal });
         try {
-          await runAcrossWorkers(primaryWorker, files, false);
+          await runTasksOnWorker(primaryWorker, files);
         } catch (error) {
           if (sink.kind === "encoded-h264" && !signal.aborted && isWebCodecsOnlyError(error)) {
             webcodecsUnavailableReason = error instanceof Error ? error.message : String(error);
@@ -1181,36 +824,24 @@ async function executeDeliveryPlan(input: {
     if (webcodecsUnavailableReason !== undefined) {
       return { status: "webcodecs-unavailable", reason: webcodecsUnavailableReason };
     }
-
-    const outputs: GpuTaskOutput[] = [];
-    for (let i = 0; i < totalTaskCount; i += 1) {
-      const out = taskOutputs[i];
-      if (out === undefined) return { status: "homogeneity-mismatch" };
-      outputs.push(out);
+    if (outputs.length !== gpuTasks.length) {
+      return { status: "homogeneity-mismatch" };
     }
 
-    // Fast path: single GPU task wrote straight to destination (zero concat pass).
+    // Fast path: single contiguous GPU export wrote straight to destination (zero concat pass).
     if (directSingleOutput) {
       const only = outputs[0]!.res;
       options.onExecutionDetail?.(only.detail);
       return { status: "ok", rendered: only.rendered };
     }
 
-    // Multi-task and/or cached-segment packaging.
-    const outputsBySegment = new Map<number, GpuTaskOutput[]>();
-    for (const out of outputs) {
-      const list = outputsBySegment.get(out.task.segIdx);
-      if (list === undefined) outputsBySegment.set(out.task.segIdx, [out]);
-      else list.push(out);
-    }
-    for (const list of outputsBySegment.values()) {
-      list.sort((a, b) => a.task.subIdx - b.task.subIdx);
-    }
-
+    // Partial cache hit or multi-gap packaging.
+    const outputBySeg = new Map<number, GpuTaskOutput>();
+    for (const out of outputs) outputBySeg.set(out.task.segIdx, out);
     const firstOut = outputs[0]!.res;
 
     if (sink.kind === "encoded-h264") {
-      // Enforce strict codec, hardware tier, latency mode, and colorimetry homogeneity before any Annex-B or MP4 lossless splice.
+      // Enforce strict codec, hardware tier, latency mode, and colorimetry homogeneity before lossless MP4 splice.
       const requiredCodec = plan.expectedCodec ?? firstOut.detail.codec;
       const requiredHardware = firstOut.detail.hardwareEncoder;
       const requiredLatencyMode = firstOut.detail.latencyMode;
@@ -1228,74 +859,44 @@ async function executeDeliveryPlan(input: {
         }
       }
 
-      if (plan.cachedFrames === 0) {
-        // Pure uncached parallel H.264: binary-concat Annex-B streams + ONE single-pass MP4 + audio remux.
-        const orderedH264: string[] = [];
-        for (let segIdx = 0; segIdx < plan.segments.length; segIdx += 1) {
-          for (const out of outputsBySegment.get(segIdx) ?? []) orderedH264.push(out.task.path);
-        }
-        const combinedH264Path = join(tmpDir, "combined.h264");
-        await concatBinaryFiles(orderedH264, combinedH264Path, signal);
-        const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
+      const gapMp4BySeg = new Map<number, string>();
+      await Promise.all(outputs.map(async (out) => {
         signal.throwIfAborted();
+        const gapMp4Path = join(tmpDir, `gap-${out.task.segIdx}.mp4`);
         await remuxAnnexBToMp4({
-          h264Path: combinedH264Path,
-          destination,
+          h264Path: out.task.path,
+          destination: gapMp4Path,
           frameRate: request.program.frameRate,
           ...(firstOut.colorimetry === undefined ? {} : { colorimetry: firstOut.colorimetry }),
           ffmpegPath,
-          ...(audioPath === undefined ? {} : { audioPath }),
-          faststart: true,
+          faststart: false,
           signal,
         });
-        if (audioPath !== undefined) options.onAudioMuxed?.();
-      } else {
-        // Partial cache hit: merge each contiguous GPU gap's Annex-B sub-chunks -> 1 gap MP4 per gap,
-        // then splice all cached + gap MP4s losslessly with audio in one pass.
-        const gapMp4BySeg = new Map<number, string>();
-        await Promise.all([...outputsBySegment.entries()].map(async ([segIdx, segOuts]) => {
-          signal.throwIfAborted();
-          let gapH264Path = segOuts[0]!.task.path;
-          if (segOuts.length > 1) {
-            gapH264Path = join(tmpDir, `gap-${segIdx}.h264`);
-            await concatBinaryFiles(segOuts.map(item => item.task.path), gapH264Path, signal);
-          }
-          const gapMp4Path = join(tmpDir, `gap-${segIdx}.mp4`);
-          await remuxAnnexBToMp4({
-            h264Path: gapH264Path,
-            destination: gapMp4Path,
-            frameRate: request.program.frameRate,
-            ...(firstOut.colorimetry === undefined ? {} : { colorimetry: firstOut.colorimetry }),
-            ffmpegPath,
-            faststart: false,
-            signal,
-          });
-          gapMp4BySeg.set(segIdx, gapMp4Path);
-        }));
-        const segmentPaths: string[] = [];
-        for (let segIdx = 0; segIdx < plan.segments.length; segIdx += 1) {
-          const seg = plan.segments[segIdx]!;
-          if (seg.kind === "cached-segment") {
-            segmentPaths.push(seg.artifact.resource.address);
-          } else {
-            const gapPath = gapMp4BySeg.get(segIdx);
-            if (gapPath === undefined) return { status: "homogeneity-mismatch" };
-            segmentPaths.push(gapPath);
-          }
+        gapMp4BySeg.set(out.task.segIdx, gapMp4Path);
+      }));
+      const segmentPaths: string[] = [];
+      for (let segIdx = 0; segIdx < plan.segments.length; segIdx += 1) {
+        const seg = plan.segments[segIdx]!;
+        if (seg.kind === "cached-segment") {
+          segmentPaths.push(seg.artifact.resource.address);
+        } else {
+          const gapPath = gapMp4BySeg.get(segIdx);
+          if (gapPath === undefined) return { status: "homogeneity-mismatch" };
+          segmentPaths.push(gapPath);
         }
-        const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
-        signal.throwIfAborted();
-        await concatMediaSegmentsLosslessly({
-          format: "mp4",
-          segmentPaths,
-          destination,
-          ffmpegPath,
-          frameRate: request.program.frameRate,
-          ...(audioPath === undefined ? {} : { audioPath }),
-          signal,
-        });
-        if (audioPath !== undefined) options.onAudioMuxed?.();
       }
+      const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
+      signal.throwIfAborted();
+      await concatMediaSegmentsLosslessly({
+        format: "mp4",
+        segmentPaths,
+        destination,
+        ffmpegPath,
+        frameRate: request.program.frameRate,
+        ...(audioPath === undefined ? {} : { audioPath }),
+        signal,
+      });
+      if (audioPath !== undefined) options.onAudioMuxed?.();
 
       options.onExecutionDetail?.({
         capture: "webcodecs",
@@ -1313,16 +914,14 @@ async function executeDeliveryPlan(input: {
           })),
           {
             cachedSegmentFrames: plan.cachedFrames,
-            parallelWorkers: activeWorkerCount,
           },
         ),
       });
     } else {
-      // Multi-chunk raw-rgba (e.g. long parallel ProRes 4444 MOV or VP9 Alpha WebM):
-      // all chunks share identical codec/timescale/colorimetry -> single lossless concat + audio mux.
       const orderedChunkPaths: string[] = [];
       for (let segIdx = 0; segIdx < plan.segments.length; segIdx += 1) {
-        for (const out of outputsBySegment.get(segIdx) ?? []) orderedChunkPaths.push(out.task.path);
+        const out = outputBySeg.get(segIdx);
+        if (out !== undefined) orderedChunkPaths.push(out.task.path);
       }
       const audioPath = options.audioPathPromise === undefined ? undefined : await options.audioPathPromise;
       signal.throwIfAborted();
@@ -1343,9 +942,7 @@ async function executeDeliveryPlan(input: {
             frames: out.task.span.endFrameExclusive - out.task.span.startFrame,
             ...(out.res.detail.timings === undefined ? {} : { timings: out.res.detail.timings }),
           })),
-          {
-            parallelWorkers: activeWorkerCount,
-          },
+          {},
         ),
       });
     }
@@ -1366,14 +963,13 @@ async function executeDeliveryPlan(input: {
   }
 }
 
-function buildFullGpuPlan(program: PictureRasterRequest["program"], range: PictureFrameSpan): DeliveryExecutionPlan {
+function buildFullGpuPlan(_program: PictureRasterRequest["program"], range: PictureFrameSpan): DeliveryExecutionPlan {
   const frames = Math.max(0, range.endFrameExclusive - range.startFrame);
   if (frames === 0) return { range, segments: [], cachedFrames: 0, passthroughFrames: 0, gpuFrames: 0 };
-  const mode = programTemporalMode(program, range);
   return {
     range,
     segments: [{
-      kind: mode === "sequential" ? "gpu-sequential-run" : "gpu-parallel-chunk",
+      kind: "gpu-render",
       startFrame: range.startFrame,
       endFrameExclusive: range.endFrameExclusive,
     }],
@@ -1582,7 +1178,7 @@ export async function renderPictureVisualLocally(input: {
     signal,
   });
 
-  // Zero-GPU shortcut (100% passthrough or 100% cached-segment): skip subtree lookup & Chromium entirely.
+  // Zero-GPU shortcut (100% passthrough or 100% cached-segment): skip Chromium entirely.
   if (plan.gpuFrames === 0 && (plan.passthroughFrames > 0 || plan.cachedFrames > 0)) {
     try {
       const outcome = await executeDeliveryPlan({

@@ -41,7 +41,6 @@ import {
   computeH264TargetBitrate,
   enrichRenderClientProfile,
   probeHostMediaProfile,
-  probeLocalGpuMemoryBudgets,
   type GpuRendererInfo,
   type HostMediaProfile,
   type RenderClientProfile,
@@ -117,7 +116,6 @@ export function buildHardwareProfile(
     hardwareEncoder: host.hardwareEncoder,
     ...(resolved?.gpuRenderer === undefined ? {} : { gpuRenderer: resolved.gpuRenderer }),
     ...(resolved?.hardwareGpu === undefined ? {} : { hardwareGpu: resolved.hardwareGpu }),
-    ...(resolved?.gpuMemoryBudgetMiB === undefined ? {} : { gpuMemoryBudgetMiB: resolved.gpuMemoryBudgetMiB }),
     host: {
       platform: host.platform,
       arch: host.arch,
@@ -137,7 +135,6 @@ export function buildHardwareProfile(
         ...(resolved.hardwareGpu === undefined ? {} : { hardwareGpu: resolved.hardwareGpu }),
         ...(resolved.hardwareConcurrency === undefined ? {} : { hardwareConcurrency: resolved.hardwareConcurrency }),
         ...(resolved.deviceMemoryGiB === undefined ? {} : { deviceMemoryGiB: resolved.deviceMemoryGiB }),
-        ...(resolved.gpuMemoryBudgetMiB === undefined ? {} : { gpuMemoryBudgetMiB: resolved.gpuMemoryBudgetMiB }),
         ...(resolved.supportedVideoEncoders === undefined ? {} : { supportedVideoEncoders: resolved.supportedVideoEncoders }),
         ...(resolved.opfsAvailable === undefined ? {} : { opfsAvailable: resolved.opfsAvailable }),
       },
@@ -343,10 +340,12 @@ export function createLocalAudioExecutor(input: {
       const directory = await mkdtemp(join(dirname(options.destination), ".hypit-audio-"));
       const tempOutput = join(directory, `delivery${spec.extension}`);
       const startedAt = performance.now();
-      const releaseCpu = cpuGate.beginPriorityWork("Preempted by host audio export.");
+      let releaseCpu: (() => void) | undefined;
       try {
         options.onProgress?.({ phase: "audio" });
-        const rendered = await renderAudio({
+        // Start renderAudio synchronously before beginPriorityWork so materializeAudioFile claims
+        // any matching in-flight prewarm stream before synchronous CPU priority preemption runs.
+        const renderPromise = renderAudio({
           program: plan.audio,
           destination: tempOutput,
           format: plan.format,
@@ -355,6 +354,8 @@ export function createLocalAudioExecutor(input: {
           ...(plan.range === undefined ? {} : { range: plan.range }),
           ...(options.signal === undefined ? {} : { signal: options.signal }),
         });
+        releaseCpu = cpuGate.beginPriorityWork("Preempted by host audio export.");
+        const rendered = await renderPromise;
         options.signal?.throwIfAborted();
         await publishDeliveryFile(tempOutput, options.destination, options.overwrite === true);
         const elapsedSec = Math.max(0.001, (performance.now() - startedAt) / 1000);
@@ -372,7 +373,7 @@ export function createLocalAudioExecutor(input: {
           },
         };
       } finally {
-        releaseCpu();
+        releaseCpu?.();
         await rm(directory, { recursive: true, force: true });
       }
     },
@@ -599,10 +600,6 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
 
     const renderers = [availability];
     const defaultRenderer = renderers.find(option => option.state === "available")?.renderer;
-    const currentClient = clientProfile();
-    if (currentClient?.locality === "loopback") {
-      await probeLocalGpuMemoryBudgets(currentClient);
-    }
     const hardware = host === undefined ? undefined : buildHardwareProfile(host, clientProfile());
     const rawRgbaBackend = resolveRawRgbaPictureBackend(backend);
     const supportsRawRgba = rawRgbaBackend === undefined
@@ -803,8 +800,6 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     const visualPath = join(directory, `visual${videoExt}`);
     const audioPath = join(directory, "audio.wav");
     const outputPath = join(directory, `delivery${videoExt}`);
-    const releaseCpu = cpuGate.beginPriorityWork("Preempted by active video export.");
-    const releaseGpu = gpuGate.beginExport("Preempted by active video export.");
     const exportStartedAt = performance.now();
     const runController = new AbortController();
     const combinedSignal = execOptions.signal === undefined
@@ -813,6 +808,8 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
     let audioAlreadyMuxed = false;
     const effectiveAudio = formatSpec.supportsAudio ? plan.audio : undefined;
     let audioPending = effectiveAudio !== undefined;
+    // Start audioTask before beginPriorityWork so materializeAudioFile synchronously claims any
+    // matching in-flight prewarm stream before synchronous CPU priority preemption aborts idle streams.
     const audioTask = effectiveAudio === undefined
       ? Promise.resolve(undefined)
       : audio.renderAudio({
@@ -826,6 +823,8 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           audioPending = false;
           return value;
         });
+    const releaseCpu = cpuGate.beginPriorityWork("Preempted by active video export.");
+    const releaseGpu = gpuGate.beginExport("Preempted by active video export.");
     const audioPathPromise = effectiveAudio !== undefined
       ? audioTask.then(value => value?.resource.address)
       : undefined;
@@ -883,8 +882,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           + `${execution.timings.peakSurfaces !== undefined && execution.timings.peakSurfaces > 0 ? ` surf=${execution.timings.peakSurfaces}` : ""}`
           + `${execution.timings.leafRasterizations !== undefined && execution.timings.leafRasterizations > 0 ? ` leafRast=${execution.timings.leafRasterizations}` : ""}`
           + `${execution.timings.cachedSegmentFrames !== undefined && execution.timings.cachedSegmentFrames > 0 ? ` cached=${execution.timings.cachedSegmentFrames}f` : ""}`
-          + `${execution.timings.passthroughFrames !== undefined && execution.timings.passthroughFrames > 0 ? ` copy=${execution.timings.passthroughFrames}f` : ""}`
-          + `${execution.timings.parallelWorkers !== undefined && execution.timings.parallelWorkers > 1 ? ` workers=${execution.timings.parallelWorkers}` : ""}`;
+          + `${execution.timings.passthroughFrames !== undefined && execution.timings.passthroughFrames > 0 ? ` copy=${execution.timings.passthroughFrames}f` : ""}`;
       const encSummary = `${execution.encoder}(${execution.hardwareEncoder ? "hw" : "sw"}${execution.codec ? `:${execution.codec}` : ""})`;
       const gpuSummary = execution.gpuRenderer ? ` · gpu=${execution.gpuRenderer}` : "";
       const fallbackSummary = execution.fallbackReason ? ` · fallback=${execution.fallbackReason}` : "";
@@ -1115,7 +1113,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
         const rawSegments: (
           | { readonly kind: "client-opfs"; readonly startFrame: number; readonly endFrameExclusive: number; readonly signature: string; readonly clientId: string; readonly opfsKey: string }
           | { readonly kind: "host-mp4"; readonly startFrame: number; readonly endFrameExclusive: number; readonly subpath: string }
-          | { readonly kind: "gpu-render"; readonly startFrame: number; readonly endFrameExclusive: number; readonly sequential: boolean }
+          | { readonly kind: "gpu-render"; readonly startFrame: number; readonly endFrameExclusive: number }
         )[] = [];
         let cachedOpfsFrames = 0;
 
@@ -1152,7 +1150,6 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
                 kind: "gpu-render",
                 startFrame: seg.startFrame,
                 endFrameExclusive: seg.endFrameExclusive,
-                sequential: false,
               });
             }
           } else if (seg.kind === "passthrough-copy") {
@@ -1178,7 +1175,6 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
               kind: "gpu-render",
               startFrame: seg.startFrame,
               endFrameExclusive: seg.endFrameExclusive,
-              sequential: seg.kind === "gpu-sequential-run",
             });
           }
         }

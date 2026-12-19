@@ -673,60 +673,6 @@ export class ChromiumPicturePage {
     }
   }
 
-  /**
-   * Open a lightweight sibling tab in an isolated BrowserContext inside this already-warm
-   * Chromium process: shares GPU + hardware encoder daemon while guaranteeing a dedicated
-   * Blink renderer process and main thread so parallel workers never serialize on JS/DOM/SVG.
-   */
-  async openSibling(input: {
-    readonly url: string;
-    readonly width: number;
-    readonly height: number;
-    readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
-    readonly signal?: AbortSignal;
-  }): Promise<ChromiumPicturePage> {
-    input.signal?.throwIfAborted();
-    let browserContextId: string | undefined;
-    try {
-      // Keep disposeOnDetach: false (see openOnBrowser) so pipe EOF on parent crash cleanly exits Chrome.
-      const ctx = await this.#call("Target.createBrowserContext", { disposeOnDetach: false }) as { browserContextId?: string };
-      browserContextId = ctx.browserContextId;
-    } catch {
-      browserContextId = undefined;
-    }
-    let target: { targetId: string };
-    try {
-      target = await this.#call("Target.createTarget", {
-        url: "about:blank",
-        ...(browserContextId === undefined ? {} : { browserContextId, newWindow: true }),
-      }) as { targetId: string };
-    } catch (error) {
-      if (browserContextId !== undefined) {
-        await this.#call("Target.disposeBrowserContext", { browserContextId }).catch(() => undefined);
-      }
-      throw error;
-    }
-    const attached = await this.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
-    const sibling = new ChromiumPicturePage(
-      this.#process,
-      this.#transport,
-      this.#directory,
-      attached.sessionId,
-      target.targetId,
-      false,
-      this.gpuInfo,
-      browserContextId,
-    );
-    try {
-      await sibling.#initializeLoadedProgram(input.url, input.width, input.height, input.selection);
-      input.signal?.throwIfAborted();
-      return sibling;
-    } catch (error) {
-      await sibling.close().catch(() => undefined);
-      throw error;
-    }
-  }
-
   #closing: Promise<void> | undefined;
 
   async #disposeWorkerGracefully(): Promise<void> {

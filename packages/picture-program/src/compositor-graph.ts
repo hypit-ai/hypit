@@ -726,7 +726,7 @@ export type CanonicalNodePayloadContext = {
 
 /**
  * Single-source-of-truth canonical structural encoding for any `PictureCompositorNode`,
- * shared across Stage 2 DAG CSE, `subtreeSignatures`, and frame-level segment signatures (`seg-...`).
+ * shared across Stage 2 DAG CSE and frame-level segment signatures (`seg-...`).
  */
 export function canonicalCompositorNodePayload(
   id: string,
@@ -936,9 +936,7 @@ export function analyzeCompositorVideoTemporalBudgets(
     }
 
     const maxRetainBehindUs = Math.min(8_000_000, Math.max(300_000, Math.ceil(maxDeltaSec * 1e6) + 300_000));
-    const estSourceFrames = Math.ceil(maxDeltaSec * Math.max(24, outputFps));
-    const requiredRingFrames = Math.min(96, Math.max(16, Math.max(maxSampleSpanFrames, estSourceFrames) + 12));
-    budgets[src.id] = { maxSampleSpanFrames, maxRetainBehindUs, requiredRingFrames };
+    budgets[src.id] = { maxSampleSpanFrames, maxRetainBehindUs };
     count += 1;
   }
 

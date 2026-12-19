@@ -12,10 +12,11 @@ import {
   closeVideoEncoderSafely,
   createVideoFrameFromCanvas,
   extractObservedColorimetry,
+  frameTimestampUs,
   muxAnnexBFramesToMp4,
   selectH264EncoderCandidates,
   type H264EncoderCandidate,
-} from "./segment-recorder.js";
+} from "./h264-encoder.js";
 
 export type BrowserVisualExportRequest = PictureWorkerExportRequest;
 export type BrowserVisualExportTimings = PictureWorkerTimings;
@@ -58,6 +59,9 @@ export type BrowserVisualExportDeps = {
   readonly discardPackedSlot: (slot: 0 | 1) => void;
   readonly clearPrefetch?: () => void;
   readonly waitSubmittedWorkDone?: () => Promise<void>;
+  readonly isPaused?: () => boolean;
+  readonly waitIfPaused?: (signal: AbortSignal) => Promise<void>;
+  readonly preferSoftware?: () => boolean;
   readonly getStaticSignature: (frame: number) => string | null;
   readonly resetDecodeStats?: () => void;
   readonly getDecodeStats?: () => {
@@ -178,7 +182,9 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       width: encWidth,
       height: encHeight,
       fps: input.fps,
+      ...(input.frameRate === undefined ? {} : { frameRate: input.frameRate }),
       bitrate: input.bitrate,
+      ...(deps.preferSoftware?.() === true ? { preferSoftware: true } : {}),
       rejectedStrategies,
       ...(signal === undefined ? {} : { signal }),
     });
@@ -191,7 +197,10 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     signal: AbortSignal,
   ): Promise<BrowserVisualExportResult> {
     const totalFrames = input.endFrameExclusive - input.startFrame;
-    const timestampAt = (ordinal: number): number => Math.round((ordinal * 1e6) / input.fps);
+    const timestampAt = (ordinal: number): number =>
+      input.frameRate !== undefined
+        ? frameTimestampUs(ordinal, input.frameRate)
+        : Math.round((ordinal * 1e6) / input.fps);
     const gop = Math.max(1, Math.round(input.gopFrames));
     const localMp4Mode = input.opfsKey !== undefined || input.returnInlineMp4 === true;
     const { width: encWidth, height: encHeight } = encodeDims(input);
@@ -276,7 +285,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         }
         // Guard against true B-frame reordering (non-monotonic timestamps), while tolerating
         // Windows MediaFoundation 100ns timestamp rounding (~few microseconds).
-        if (lastChunkTimestamp !== null && chunk.timestamp <= lastChunkTimestamp) {
+        if (lastChunkTimestamp !== null && chunk.timestamp + 20 < lastChunkTimestamp) {
           const err = new Error(
             `WebCodecs encoder emitted out-of-order H.264 frame (prev ${lastChunkTimestamp}us, got ${chunk.timestamp}us).`,
           );
@@ -318,14 +327,17 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
     };
     signal.addEventListener("abort", abortListener, { once: true });
 
+    const isBackground = input.pacing === "background";
+    const maxEncodeQueue = isBackground ? 2 : MAX_ENCODE_QUEUE;
+    const maxDoubleBuffer = isBackground ? 1 : MAX_DOUBLE_BUFFER;
     const isRealtimeMode = selected.config.latencyMode === "realtime";
     const waitBackpressure = async (): Promise<void> => {
       // Under realtime latency mode, gate cold-start concurrency until frame 0 emits its first
       // chunk so OS media-service creation does not contend with VideoDecoder and broken drivers
       // fail fast. Quality mode encoders may buffer lookahead frames before emitting chunk 0, so
-      // allow up to MAX_ENCODE_QUEUE frames in flight to avoid deadlocking on lookahead.
+      // allow up to maxEncodeQueue frames in flight to avoid deadlocking on lookahead.
       while (failure === null && !signal.aborted
-        && (encoder.encodeQueueSize >= (isRealtimeMode && encodedCount === 0 ? 1 : MAX_ENCODE_QUEUE)
+        && (encoder.encodeQueueSize >= (isRealtimeMode && encodedCount === 0 ? 1 : maxEncodeQueue)
           || inFlightUploadBytes >= MAX_INFLIGHT_H264_BYTES)) {
         await new Promise<void>((resolve) => waiters.add(resolve));
       }
@@ -365,7 +377,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       while (failure === null && pumpError === null && !signal.aborted) {
         const coldStartBlocked = isRealtimeMode && encodedCount === 0
           && (pendingEncode.length > 0 || inFlightSubmit || encoder.encodeQueueSize >= 1);
-        const bufferFull = pendingEncode.length >= MAX_DOUBLE_BUFFER;
+        const bufferFull = pendingEncode.length >= maxDoubleBuffer;
         if (!coldStartBlocked && !bufferFull) break;
         await new Promise<void>((resolve) => waiters.add(resolve));
       }
@@ -412,8 +424,22 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       }
     })();
 
+    const waitBackgroundPauseIfNeeded = async (): Promise<void> => {
+      if (!isBackground || deps.waitIfPaused === undefined || deps.isPaused?.() !== true) return;
+      // Keep Host stall watchdog alive while legitimately paused during long foreground playback.
+      const heartbeat = input.progressUrl
+        ? setInterval(() => { reportProgress(encodedCount, true); }, 30_000)
+        : undefined;
+      try {
+        await deps.waitIfPaused(signal);
+      } finally {
+        if (heartbeat !== undefined) clearInterval(heartbeat);
+      }
+    };
+
     try {
       for (let ordinal = 0; ordinal < totalFrames; ordinal++) {
+        await waitBackgroundPauseIfNeeded();
         await waitProducerSlot();
 
         const frame = input.startFrame + ordinal;
@@ -430,7 +456,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         closeCachedStatic();
         const nextFrame = ordinal + 1 < totalFrames ? frame + 1 : undefined;
         const nextStatic = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
-        const prefetchTarget = nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
+        const prefetchTarget = !isBackground && nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
           ? nextFrame
           : undefined;
         const rendered = await deps.renderFrameToCanvas(frame, signal, prefetchTarget);
@@ -461,6 +487,10 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         }
         lastStaticKey = staticKey;
         notify();
+        if (isBackground) {
+          // Bound shared GPU queue depth to 1 frame so Chromium's UI/Timeline compositor never starves.
+          await deps.waitSubmittedWorkDone?.();
+        }
       }
 
       producerDone = true;
@@ -660,8 +690,19 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       reportProgress(submittedFrames, submittedFrames === totalFrames);
     };
 
+    const isBackground = input.pacing === "background";
     try {
       for (let ordinal = 0; ordinal < totalFrames; ordinal++) {
+        if (isBackground && deps.waitIfPaused !== undefined && deps.isPaused?.() === true) {
+          const heartbeat = input.progressUrl
+            ? setInterval(() => { reportProgress(submittedFrames, true); }, 30_000)
+            : undefined;
+          try {
+            await deps.waitIfPaused(signal);
+          } finally {
+            if (heartbeat !== undefined) clearInterval(heartbeat);
+          }
+        }
         if (failure !== null) throw failure;
         signal.throwIfAborted();
 
@@ -684,7 +725,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
 
         const nextFrame = ordinal + 1 < totalFrames ? frame + 1 : undefined;
         const nextStatic = nextFrame !== undefined ? deps.getStaticSignature(nextFrame) : null;
-        const prefetchTarget = nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
+        const prefetchTarget = !isBackground && nextFrame !== undefined && !(staticKey !== null && nextStatic === staticKey)
           ? nextFrame
           : undefined;
 
@@ -710,6 +751,9 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         }
         pendingSlot = slot;
         lastStaticKey = staticKey;
+        if (isBackground) {
+          await drainPendingSlot();
+        }
       }
 
       if (pendingSlot !== null) {

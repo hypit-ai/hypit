@@ -113,7 +113,7 @@ export type EncodeWebCodecsH264ChunkInput = {
   readonly onAudioMuxed?: () => void;
   readonly onProgress?: (progress: { readonly completedFrames: number; readonly totalFrames: number }) => void;
   readonly validateSummary?: (summary: WorkerVisualExportResult) => void;
-  readonly preemptible?: boolean;
+  readonly pacing?: "background";
   readonly signal: AbortSignal;
 };
 
@@ -125,7 +125,7 @@ export type EncodeWebCodecsH264ChunkResult = {
 
 /**
  * Single-owner WebCodecs H.264 encode + Annex-B remux executor shared across
- * foreground video delivery (`render.ts`) and background segment/subtree prerendering (`segment-store.ts`).
+ * foreground video delivery (`render.ts`) and background segment prerendering (`segment-store.ts`).
  */
 export async function encodeWebCodecsH264Chunk(
   input: EncodeWebCodecsH264ChunkInput,
@@ -150,7 +150,7 @@ export async function encodeWebCodecsH264Chunk(
       gopFrames: input.gopFrames,
       uploadChunkUrl: stream.uploadChunkUrl,
       progressUrl: stream.progressUrl,
-      ...(input.preemptible === true ? { preemptible: true } : {}),
+      ...(input.pacing === undefined ? {} : { pacing: input.pacing }),
     }, input.signal);
     await stream.close();
     input.signal.throwIfAborted();

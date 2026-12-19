@@ -52,7 +52,7 @@ function flushGpuContextRecovery(): void {
 
 /**
  * Single global entry point for GPU context recovery across Studio.
- * Triggered by any 2D `<canvas>` receiving `contextrestored` or by WebGPU worker `recovered: true`,
+ * Triggered by any 2D `<canvas>` receiving `contextrestored` or by manual preview recovery,
  * coalesced into one cache-invalidation + `<canvas>` remount pass.
  */
 export function notifyGpuContextRestored(): void {

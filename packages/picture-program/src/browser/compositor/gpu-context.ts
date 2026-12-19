@@ -50,11 +50,9 @@ import {
   FLOAT16_FORMAT,
   OFFSCREEN_FORMAT,
   createDeviceLostError,
-  isDetachedGpuVideoFrame,
   type CompositorHostDeps,
   type CompositorRenderStats,
   type CompositorSurface,
-  type DetachedGpuVideoFrame,
   type GpuInfo,
   type OffscreenSurfaceFormat,
   type RenderTarget,
@@ -65,10 +63,33 @@ import {
 /** WebGPU device, ring buffers, pipeline caches, surface pool, and core GPU pass helpers. */
 
 /**
- * Single authoritative byte ceiling shared by all per-worker GPU texture caches
- * (`surfacePool`, `imageTextures`, `echoCache`, and `webcodecs-video-pool` detached ring).
+ * Single authoritative per-worker GPU texture cache ceiling enforced across all 6 texture pools
+ * (`surfacePool`, `imageTextures`, normalized `videoFrameCache`, `canvasTextures`, `spriteAtlasCache`,
+ * and `pathMaskTextures`/`pathMaskFinalTextures`) via one shared `GpuTextureLedger`.
  */
-export const GPU_CACHE_POOL_BUDGET_BYTES = 256 * 1024 * 1024;
+export const GPU_CACHE_BUDGET_1080P_BYTES = 256 * 1024 * 1024;
+export const GPU_CACHE_BUDGET_4K_BYTES = 384 * 1024 * 1024;
+export const GPU_CACHE_BUDGET_4K_LINEAR_BYTES = 512 * 1024 * 1024;
+const GPU_CACHE_4K_PIXEL_THRESHOLD = 2560 * 1440;
+
+export type TextureLedgerHandle = {
+  touch(retainFrames?: number): void;
+  resize(bytes: number): void;
+  setPinned(pinned: boolean): void;
+  remove(): void;
+};
+
+export type GpuTextureLedger = {
+  readonly totalBytes: number;
+  readonly budgetBytes: number;
+  nextAccessSeq(): number;
+  register(input: {
+    readonly bytes: number;
+    readonly pinned?: boolean;
+    readonly evict: () => void;
+  }): TextureLedgerHandle;
+  enforceBudget(keepHandle?: TextureLedgerHandle, endOfFrame?: boolean): void;
+};
 
 export type FullPipelineName =
   | "videoNorm2d"
@@ -134,7 +155,6 @@ export function needsUndoBt709Apple(source: unknown): boolean {
 
 export function isOpaqueVideoSource(source: unknown): boolean {
   if (!source || typeof source !== "object") return false;
-  if (isDetachedGpuVideoFrame(source)) return source.opaque;
   const s = source as { readonly format?: string };
   if (typeof s.format === "string") return !s.format.includes("A");
   return false;
@@ -257,6 +277,7 @@ export type GpuContext = {
   beginFrame(): void;
   endFrame(): void;
   getFrameSerial(): number;
+  readonly textureLedger: GpuTextureLedger;
   acquireSurface(
     width: number,
     height: number,
@@ -283,7 +304,6 @@ export type GpuContext = {
       readonly premultiplied?: boolean;
     },
   ): void;
-  detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null;
   clearTarget(target: RenderTarget, rgba: readonly [number, number, number, number]): void;
   consumePendingClear(view: GpuTextureView): readonly [number, number, number, number] | null;
   flushPendingClear(view: GpuTextureView | null | undefined): void;
@@ -344,7 +364,7 @@ export type GpuContext = {
     opacity: number,
     mode: number,
   ): void;
-  presentExternalSource(source: CanvasImageSource | VideoFrame | DetachedGpuVideoFrame, outputDensity?: number): boolean;
+  presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity?: number): boolean;
   presentTextureViaReadback(tex: GpuTexture, w: number, h: number, unpremultiply: boolean, signal?: AbortSignal): Promise<void>;
   getOutputCanvas(): OffscreenCanvas;
   isCpuReadbackOutput(): boolean;
@@ -677,7 +697,6 @@ export async function createGpuContext(
       currentEncoder = null;
       device.queue.submit([cmd]);
     }
-    drainPendingDetachedRecycle();
     if (pendingDestroy.length > 0) {
       const list = pendingDestroy.splice(0);
       for (const res of list) { try { res.destroy(); } catch {} }
@@ -692,7 +711,6 @@ export async function createGpuContext(
       activeChunkIdx = 0;
       for (let i = 0; i <= activeVertexChunkIdx && i < vertexChunks.length; i++) vertexChunks[i]!.offset = 0;
       activeVertexChunkIdx = 0;
-      drainPendingDetachedRecycle();
       for (const res of pendingDestroy.splice(0)) { try { res.destroy(); } catch {} }
     }
   }
@@ -1133,61 +1151,149 @@ export async function createGpuContext(
     }
   }
 
+  // Unified single-worker GPU texture ledger shared across all 6 texture caches
+  // (`surfacePool`, `imageTextures`, `videoFrameCache`, `canvasTextures`, `spriteAtlasCache`,
+  // `pathMaskTextures`/`pathMaskFinalTextures`).
+  type LedgerEntry = {
+    bytes: number;
+    pinned: boolean;
+    lastAccessSeq: number;
+    lastUsedFrame: number;
+    removed: boolean;
+    readonly evict: () => void;
+  };
+  const ledgerEntries = new Set<LedgerEntry>();
+  const ledgerHandleToEntry = new WeakMap<TextureLedgerHandle, LedgerEntry>();
+  let ledgerTotalBytes = 0;
+  let ledgerAccessSeq = 0;
+  let ledgerEvicting = false;
+  let frameSerial = 0;
+  let inFrame = false;
+
+  function activeFrameSerial(): number {
+    // Textures registered/touched between frames (e.g. during `prepareFrameForCapture` before
+    // `beginFrame()`) belong to the upcoming frame `frameSerial + 1` so they are never evicted
+    // as "stale prior-frame" entries during the very frame they were prepared for.
+    return inFrame ? frameSerial : frameSerial + 1;
+  }
+
+  function currentLedgerBudgetBytes(): number {
+    const st = host.getState();
+    const is4k = st.canvas.width * st.canvas.height > GPU_CACHE_4K_PIXEL_THRESHOLD;
+    const isLinear = st.document.compositor.workingSpace?.colorSpace === "linear-srgb";
+    if (is4k) return isLinear ? GPU_CACHE_BUDGET_4K_LINEAR_BYTES : GPU_CACHE_BUDGET_4K_BYTES;
+    return isLinear ? GPU_CACHE_BUDGET_4K_BYTES : GPU_CACHE_BUDGET_1080P_BYTES;
+  }
+
+  function removeLedgerEntry(entry: LedgerEntry): void {
+    if (entry.removed) return;
+    entry.removed = true;
+    ledgerEntries.delete(entry);
+    ledgerTotalBytes = Math.max(0, ledgerTotalBytes - entry.bytes);
+  }
+
+  const textureLedger: GpuTextureLedger = {
+    get totalBytes(): number {
+      return ledgerTotalBytes;
+    },
+    get budgetBytes(): number {
+      return currentLedgerBudgetBytes();
+    },
+    nextAccessSeq(): number {
+      return ++ledgerAccessSeq;
+    },
+    register(input): TextureLedgerHandle {
+      const entry: LedgerEntry = {
+        bytes: Math.max(0, input.bytes | 0),
+        pinned: Boolean(input.pinned),
+        lastAccessSeq: ++ledgerAccessSeq,
+        lastUsedFrame: activeFrameSerial(),
+        removed: false,
+        evict: input.evict,
+      };
+      ledgerEntries.add(entry);
+      ledgerTotalBytes += entry.bytes;
+      const handle: TextureLedgerHandle = {
+        touch(retainFrames = 0): void {
+          if (entry.removed) return;
+          entry.lastAccessSeq = ++ledgerAccessSeq;
+          entry.lastUsedFrame = activeFrameSerial() + Math.max(0, retainFrames | 0);
+        },
+        resize(bytes: number): void {
+          if (entry.removed) return;
+          const next = Math.max(0, bytes | 0);
+          ledgerTotalBytes = Math.max(0, ledgerTotalBytes - entry.bytes + next);
+          entry.bytes = next;
+          entry.lastAccessSeq = ++ledgerAccessSeq;
+          entry.lastUsedFrame = activeFrameSerial();
+        },
+        setPinned(pinned: boolean): void {
+          if (entry.removed) return;
+          entry.pinned = pinned;
+        },
+        remove(): void {
+          removeLedgerEntry(entry);
+        },
+      };
+      ledgerHandleToEntry.set(handle, entry);
+      return handle;
+    },
+    enforceBudget(keepHandle?: TextureLedgerHandle, endOfFrame = false): void {
+      if (ledgerEvicting) return;
+      const budget = currentLedgerBudgetBytes();
+      if (ledgerTotalBytes <= budget) return;
+      const keepEntry = keepHandle ? ledgerHandleToEntry.get(keepHandle) : undefined;
+      // Mid-frame / pre-frame eviction protects both the current and immediately preceding frame
+      // so static canvas/image textures used later in the frame are never evicted before draw.
+      // At `endFrame()` (after all nodes ran), any entry untouched in `frameSerial` is eligible.
+      const protectedFloor = endOfFrame ? frameSerial : Math.max(0, activeFrameSerial() - 1);
+      ledgerEvicting = true;
+      try {
+        // Pass 1: Evict globally least-recently-used unpinned entries older than `protectedFloor`.
+        while (ledgerTotalBytes > budget) {
+          let victim: LedgerEntry | undefined;
+          let victimSeq = Infinity;
+          for (const e of ledgerEntries) {
+            if (e === keepEntry || e.pinned || e.lastUsedFrame >= protectedFloor) continue;
+            if (e.lastAccessSeq < victimSeq) {
+              victimSeq = e.lastAccessSeq;
+              victim = e;
+            }
+          }
+          if (!victim) break;
+          removeLedgerEntry(victim);
+          try { victim.evict(); } catch {}
+        }
+        // Pass 2: Hard burst ceiling (2x budget) prevents a single pathological frame from
+        // ballooning VRAM mid-frame (`destroyResource` defers actual `.destroy()` past submit).
+        const burstCeiling = budget * 2;
+        while (ledgerTotalBytes > burstCeiling) {
+          let victim: LedgerEntry | undefined;
+          let victimSeq = Infinity;
+          for (const e of ledgerEntries) {
+            if (e === keepEntry || e.pinned) continue;
+            if (e.lastAccessSeq < victimSeq) {
+              victimSeq = e.lastAccessSeq;
+              victim = e;
+            }
+          }
+          if (!victim) break;
+          removeLedgerEntry(victim);
+          try { victim.evict(); } catch {}
+        }
+      } finally {
+        ledgerEvicting = false;
+      }
+    },
+  };
+
   // Pooled offscreen GPUTexture surfaces with frame-generation retention
-  // (Chromium viz::ResourcePool / Unreal FRenderTargetPool pattern):
-  // - Surfaces used in the current frame (`lastUsedFrame === frameSerial`) are never evicted
-  //   mid-frame, preventing Belady cyclic thrashing when a heavy frame's working set exceeds
-  //   the steady-state soft cap.
-  // - At `endFrame()`, surfaces unused for > 1 frame are pruned immediately so VRAM drops back
-  //   as soon as the timeline leaves a heavy scene.
+  // (Chromium viz::ResourcePool / Unreal FRenderTargetPool pattern) accounted in `textureLedger`.
   const surfaceBuckets = new Map<string, CompositorSurface[]>();
   const surfaceLru: CompositorSurface[] = [];
   const surfaceLastUsed = new WeakMap<CompositorSurface, number>();
-  let surfacePoolBytes = 0;
-  const maxSurfacePoolBytes = GPU_CACHE_POOL_BUDGET_BYTES;
+  const surfaceLedgerHandles = new WeakMap<CompositorSurface, TextureLedgerHandle>();
   const maxSurfacePoolCount = 48;
-  let frameSerial = 0;
-
-  type DetachedTexEntry = {
-    readonly key: string;
-    readonly tex: GpuTexture;
-    readonly view: GpuTextureView;
-    lastUsedFrame: number;
-  };
-  const detachedTexBuckets = new Map<string, DetachedTexEntry[]>();
-  const detachedTexLru: DetachedTexEntry[] = [];
-  const pendingDetachedRecycle: DetachedTexEntry[] = [];
-  const maxDetachedPoolCount = 16;
-
-  function recycleDetachedEntry(entry: DetachedTexEntry): void {
-    if (disposed || deviceLost) {
-      try { entry.tex.destroy(); } catch {}
-      return;
-    }
-    entry.lastUsedFrame = frameSerial;
-    let bucket = detachedTexBuckets.get(entry.key);
-    if (!bucket) {
-      bucket = [];
-      detachedTexBuckets.set(entry.key, bucket);
-    }
-    bucket.push(entry);
-    detachedTexLru.push(entry);
-    while (detachedTexLru.length > maxDetachedPoolCount) {
-      const old = detachedTexLru.shift()!;
-      const ob = detachedTexBuckets.get(old.key);
-      if (ob) {
-        const idx = ob.indexOf(old);
-        if (idx >= 0) ob.splice(idx, 1);
-      }
-      try { old.tex.destroy(); } catch {}
-    }
-  }
-
-  function drainPendingDetachedRecycle(): void {
-    if (pendingDetachedRecycle.length === 0) return;
-    const list = pendingDetachedRecycle.splice(0);
-    for (const entry of list) recycleDetachedEntry(entry);
-  }
 
   function removePooledSurfaceAt(lruIdx: number): void {
     const old = surfaceLru.splice(lruIdx, 1)[0]!;
@@ -1198,14 +1304,25 @@ export async function createGpuContext(
       const idx = ob.indexOf(old);
       if (idx >= 0) ob.splice(idx, 1);
     }
-    surfacePoolBytes -= old.bytes ?? 0;
+    surfaceLedgerHandles.get(old)?.remove();
+    surfaceLedgerHandles.delete(old);
     destroyResource(surfTex(old));
   }
 
-  function evictStaleSurfaces(olderThanFrame: number, onlyWhileOverBudget: boolean): void {
+  function removePooledSurface(target: CompositorSurface): void {
+    const idx = surfaceLru.indexOf(target);
+    if (idx >= 0) {
+      removePooledSurfaceAt(idx);
+    } else {
+      surfaceLedgerHandles.get(target)?.remove();
+      surfaceLedgerHandles.delete(target);
+    }
+  }
+
+  function evictStaleSurfaces(olderThanFrame: number, onlyWhileOverCount: boolean): void {
     let i = 0;
     while (i < surfaceLru.length) {
-      if (onlyWhileOverBudget && surfacePoolBytes <= maxSurfacePoolBytes && surfaceLru.length <= maxSurfacePoolCount) {
+      if (onlyWhileOverCount && surfaceLru.length <= maxSurfacePoolCount) {
         break;
       }
       const s = surfaceLru[i]!;
@@ -1220,6 +1337,7 @@ export async function createGpuContext(
 
   function beginFrame(): void {
     frameSerial += 1;
+    inFrame = true;
   }
 
   function endFrame(): void {
@@ -1227,24 +1345,10 @@ export async function createGpuContext(
     const expiryCutoff = frameSerial - 1;
     if (expiryCutoff > 0) {
       evictStaleSurfaces(expiryCutoff, false);
-      let j = 0;
-      while (j < detachedTexLru.length) {
-        const entry = detachedTexLru[j]!;
-        if (entry.lastUsedFrame < expiryCutoff) {
-          detachedTexLru.splice(j, 1);
-          const ob = detachedTexBuckets.get(entry.key);
-          if (ob) {
-            const idx = ob.indexOf(entry);
-            if (idx >= 0) ob.splice(idx, 1);
-          }
-          try { entry.tex.destroy(); } catch {}
-        } else {
-          j += 1;
-        }
-      }
     }
-    // If still above steady-state budget, evict any surface not used in the just-completed frame.
     evictStaleSurfaces(frameSerial, true);
+    textureLedger.enforceBudget(undefined, true);
+    inFrame = false;
   }
 
   function acquireSurface(
@@ -1266,7 +1370,8 @@ export async function createGpuContext(
       const s = bucket.pop()!;
       const idx = surfaceLru.indexOf(s);
       if (idx >= 0) surfaceLru.splice(idx, 1);
-      surfacePoolBytes -= s.bytes ?? 0;
+      surfaceLedgerHandles.get(s)?.remove();
+      surfaceLedgerHandles.delete(s);
       s.region = region;
       surfaceLastUsed.set(s, frameSerial);
       return s;
@@ -1325,36 +1430,33 @@ export async function createGpuContext(
     surfaceLastUsed.set(surface, frameSerial);
     bucket.push(surface);
     surfaceLru.push(surface);
-    surfacePoolBytes += surface.bytes ?? 0;
-    if (surfacePoolBytes > maxSurfacePoolBytes || surfaceLru.length > maxSurfacePoolCount) {
+    const handle = textureLedger.register({
+      bytes: surface.bytes ?? 0,
+      evict: () => { removePooledSurface(surface); },
+    });
+    surfaceLedgerHandles.set(surface, handle);
+    if (surfaceLru.length > maxSurfacePoolCount) {
       evictStaleSurfaces(frameSerial - 1, true);
-      // Hard burst ceiling (2x soft budget) so multi-subframe motion-blur bursts with unique
-      // per-subframe sizes cannot balloon mid-frame VRAM before `endFrame()` runs.
-      const burstMaxBytes = maxSurfacePoolBytes * 2;
       const burstMaxCount = maxSurfacePoolCount * 2;
-      while ((surfacePoolBytes > burstMaxBytes || surfaceLru.length > burstMaxCount) && surfaceLru.length > 0) {
+      while (surfaceLru.length > burstMaxCount) {
         removePooledSurfaceAt(0);
       }
     }
+    textureLedger.enforceBudget(handle);
   }
 
   function clearSurfacePool(): void {
     pendingClears.clear();
-    for (const s of surfaceLru) destroyResource(surfTex(s));
+    for (const s of surfaceLru) {
+      surfaceLedgerHandles.get(s)?.remove();
+      surfaceLedgerHandles.delete(s);
+      destroyResource(surfTex(s));
+    }
     surfaceLru.length = 0;
     surfaceBuckets.clear();
-    surfacePoolBytes = 0;
-    for (const entry of detachedTexLru) destroyResource(entry.tex);
-    detachedTexLru.length = 0;
-    detachedTexBuckets.clear();
-    for (const entry of pendingDetachedRecycle.splice(0)) destroyResource(entry.tex);
     if (uploadScratchCanvas) {
       uploadScratchCanvas.width = 0;
       uploadScratchCanvas.height = 0;
-    }
-    if (detachScratchCanvas) {
-      detachScratchCanvas.width = 0;
-      detachScratchCanvas.height = 0;
     }
   }
 
@@ -1944,10 +2046,9 @@ export async function createGpuContext(
     }
   }
 
-  function presentExternalSource(source: CanvasImageSource | VideoFrame | DetachedGpuVideoFrame, outputDensity = 1): boolean {
+  function presentExternalSource(source: CanvasImageSource | VideoFrame, outputDensity = 1): boolean {
     assertAlive("presentExternalSource-enter");
     if (!source) return false;
-    const detached = isDetachedGpuVideoFrame(source);
     const s = source as {
       readonly displayWidth?: number;
       readonly codedWidth?: number;
@@ -1960,8 +2061,8 @@ export async function createGpuContext(
       readonly naturalHeight?: number;
       readonly height?: number;
     };
-    const srcW = detached ? source.width : (s.displayWidth || s.codedWidth || s.videoWidth || s.naturalWidth || s.width || 0);
-    const srcH = detached ? source.height : (s.displayHeight || s.codedHeight || s.videoHeight || s.naturalHeight || s.height || 0);
+    const srcW = s.displayWidth || s.codedWidth || s.videoWidth || s.naturalWidth || s.width || 0;
+    const srcH = s.displayHeight || s.codedHeight || s.videoHeight || s.naturalHeight || s.height || 0;
     if (srcW <= 0 || srcH <= 0) return false;
     const state = host.getState();
     const canvasW = state.canvas.width;
@@ -1971,7 +2072,6 @@ export async function createGpuContext(
     const pixelW = Math.abs(requestedDensity - 1) < 1e-6 ? canvasW : Math.max(2, Math.floor(canvasW * requestedDensity / 2) * 2);
     const pixelH = Math.abs(requestedDensity - 1) < 1e-6 ? canvasH : Math.max(2, Math.floor(canvasH * requestedDensity / 2) * 2);
     if (brokenCanvasSwapchain) {
-      if (detached) return false;
       ensureReadbackCanvas(pixelW, pixelH);
       readbackCtx!.globalCompositeOperation = "copy";
       readbackCtx!.drawImage(source as CanvasImageSource, 0, 0, pixelW, pixelH);
@@ -1983,174 +2083,22 @@ export async function createGpuContext(
     const screenTarget: RenderTarget = { tex: screenTex, view: screenTex.createView(), format: presentationFormat, isScreen: true };
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
     clearTarget(screenTarget, [0, 0, 0, 0]);
-    if (detached) {
-      drawQuad(screenTarget, canvasRegion, pixelW, pixelH, source.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
-      flushEncoder();
+    const canImportExt = typeof VideoFrame === "function"
+      && source instanceof VideoFrame
+      && isOpaqueVideoSource(source);
+    if (canImportExt) {
+      drawQuad(screenTarget, canvasRegion, pixelW, pixelH, null, canvasRegion, mat4Identity(), 1, null, 0, "none", null, 0, source as VideoFrame);
     } else {
-      const canImportExt = typeof VideoFrame === "function"
-        && source instanceof VideoFrame
-        && isOpaqueVideoSource(source);
-      if (canImportExt) {
-        drawQuad(screenTarget, canvasRegion, pixelW, pixelH, null, canvasRegion, mat4Identity(), 1, null, 0, "none", null, 0, source as VideoFrame);
-      } else {
-        if (!externalUploadTex || externalUploadTex.width !== srcW || externalUploadTex.height !== srcH) {
-          if (externalUploadTex) destroyResource(externalUploadTex.tex);
-          externalUploadTex = createUploadTexture(srcW, srcH);
-        }
-        uploadTexture(externalUploadTex, source as VideoSourceLike, { opaque: isOpaqueVideoSource(source) });
-        drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
-        flushEncoder();
+      if (!externalUploadTex || externalUploadTex.width !== srcW || externalUploadTex.height !== srcH) {
+        if (externalUploadTex) destroyResource(externalUploadTex.tex);
+        externalUploadTex = createUploadTexture(srcW, srcH);
       }
+      uploadTexture(externalUploadTex, source as VideoSourceLike, { opaque: isOpaqueVideoSource(source) });
+      drawQuad(screenTarget, canvasRegion, pixelW, pixelH, externalUploadTex.view, canvasRegion, mat4Identity(), 1, null, 0, "none");
+      flushEncoder();
     }
     assertAlive("presentExternalSource-commit");
     return true;
-  }
-
-  const detachNormU = new Float32Array(36);
-  let detachUniformBuf: GpuBuffer | null = null;
-  let detachScratchCanvas: OffscreenCanvas | null = null;
-  let detachScratchCtx: OffscreenCanvasRenderingContext2D | null = null;
-
-  function detachVideoFrame(frame: VideoFrame): DetachedGpuVideoFrame | null {
-    if (!isAlive()) return null;
-    const w = Math.min(maxTexSize, frame.visibleRect?.width || frame.codedWidth || frame.displayWidth || 0);
-    const h = Math.min(maxTexSize, frame.visibleRect?.height || frame.codedHeight || frame.displayHeight || 0);
-    if (w <= 0 || h <= 0) return null;
-
-    const opaque = isOpaqueVideoSource(frame);
-    const rawFmt = typeof frame.format === "string" ? frame.format : "";
-    const transfer: string | null = frame.colorSpace?.transfer ?? null;
-    // `NV12` is 8-bit 4:2:0 (12 bits per pixel, NOT 12-bit per channel); match only true 10/12-bit formats.
-    const highPrecision = /(?:P10|P12|P010|P012|P210|P410)/i.test(rawFmt)
-      || transfer === "pq"
-      || transfer === "hlg";
-    const fmt: OffscreenSurfaceFormat = highPrecision ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
-    const bpp = fmt === FLOAT16_FORMAT ? 8 : 4;
-    const detachKey = fmt + ":" + w + "x" + h;
-    let pooledEntry: DetachedTexEntry | undefined;
-    const detachBucket = detachedTexBuckets.get(detachKey);
-    if (detachBucket && detachBucket.length > 0) {
-      pooledEntry = detachBucket.pop()!;
-      const idx = detachedTexLru.indexOf(pooledEntry);
-      if (idx >= 0) detachedTexLru.splice(idx, 1);
-    }
-    const tex = pooledEntry
-      ? pooledEntry.tex
-      : device.createTexture({
-          size: [w, h, 1],
-          format: fmt,
-          usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING | GPU_TEXTURE_USAGE.COPY_DST,
-        });
-    const view = pooledEntry ? pooledEntry.view : tex.createView();
-    try {
-      // `detachVideoFrame` runs asynchronously from `VideoDecoder.output()` callbacks (including
-      // during `startCapturePrefetch` while `renderFrame` is mid-frame across `await` points).
-      // Use a self-contained command encoder and dedicated uniform buffer so it NEVER touches,
-      // flushes, or destroys resources belonging to the compositor's active `currentEncoder`.
-      if (!brokenCopyExternalImage && opaque) {
-        if (!detachUniformBuf) {
-          detachUniformBuf = device.createBuffer({
-            size: 144,
-            usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
-          });
-        }
-        detachNormU.fill(0);
-        detachNormU[0] = 1; detachNormU[5] = 1; detachNormU[10] = 1;
-        detachNormU[16] = 1; detachNormU[21] = 1; detachNormU[26] = 1;
-        detachNormU[31] = 1; // forceOpaque
-        detachNormU[32] = needsUndoBt709Apple(frame) ? 1 : 0;
-        device.queue.writeBuffer(detachUniformBuf, 0, detachNormU);
-        const ext = device.importExternalTexture({ source: frame });
-        const bg = device.createBindGroup({
-          layout: bglU1ExtSamp,
-          entries: [
-            { binding: 0, resource: { buffer: detachUniformBuf, offset: 0, size: 144 } },
-            { binding: 1, resource: linearSampler },
-            { binding: 2, resource: ext },
-          ],
-        });
-        const enc = device.createCommandEncoder();
-        const pass = enc.beginRenderPass({
-          colorAttachments: [{ view, loadOp: "clear", clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: "store" }],
-        });
-        pass.setViewport(0, 0, w, h, 0, 1);
-        pass.setPipeline(getFullPipeline("videoNormExt", fmt));
-        pass.setBindGroup(0, bg);
-        pass.draw(3);
-        pass.end();
-        device.queue.submit([enc.finish()]);
-      } else if (!brokenCopyExternalImage) {
-        device.queue.copyExternalImageToTexture(
-          { source: frame as unknown as CanvasImageSource, flipY: false },
-          { texture: tex, premultipliedAlpha: !opaque },
-          [w, h],
-        );
-      } else {
-        if (!detachScratchCanvas) {
-          detachScratchCanvas = new OffscreenCanvas(w, h);
-          detachScratchCtx = detachScratchCanvas.getContext("2d", { willReadFrequently: true });
-        }
-        if (detachScratchCanvas.width !== w) detachScratchCanvas.width = w;
-        if (detachScratchCanvas.height !== h) detachScratchCanvas.height = h;
-        detachScratchCtx!.globalCompositeOperation = "copy";
-        detachScratchCtx!.drawImage(frame as unknown as CanvasImageSource, 0, 0, w, h);
-        const imgData = detachScratchCtx!.getImageData(0, 0, w, h);
-        uploadRgbaToTexture(
-          { tex },
-          { width: w, height: h, pixels: new Uint8Array(imgData.data.buffer, imgData.data.byteOffset, imgData.data.byteLength) },
-          { opaque, premultiplied: false },
-        );
-      }
-    } catch {
-      destroyResource(tex);
-      return null;
-    }
-
-    const cs = frame.colorSpace;
-    const colorSpace: VideoColorSpaceInit | undefined = cs
-      ? {
-          ...(cs.primaries != null ? { primaries: cs.primaries } : {}),
-          ...(cs.transfer != null ? { transfer: cs.transfer } : {}),
-          ...(cs.matrix != null ? { matrix: cs.matrix } : {}),
-          ...(cs.fullRange != null ? { fullRange: cs.fullRange } : {}),
-        }
-      : undefined;
-
-    let refCount = 1;
-    const recycleEntry: DetachedTexEntry = { key: detachKey, tex, view, lastUsedFrame: frameSerial };
-    const detached: DetachedGpuVideoFrame = {
-      kind: "gpu-texture",
-      texture: tex,
-      view,
-      format: fmt,
-      width: w,
-      height: h,
-      timestamp: frame.timestamp,
-      byteSize: w * h * bpp,
-      opaque,
-      colorSpace,
-      retain(): DetachedGpuVideoFrame {
-        if (refCount <= 0) {
-          throw new Error("Cannot retain closed DetachedGpuVideoFrame.");
-        }
-        refCount += 1;
-        return detached;
-      },
-      close(): void {
-        if (refCount <= 0) return;
-        refCount -= 1;
-        if (refCount === 0) {
-          if (disposed || deviceLost) {
-            destroyResource(tex);
-          } else if (currentEncoder !== null) {
-            pendingDetachedRecycle.push(recycleEntry);
-          } else {
-            recycleDetachedEntry(recycleEntry);
-          }
-        }
-      },
-    };
-    return detached;
   }
 
   function getOutputCanvas(): OffscreenCanvas {
@@ -2248,13 +2196,13 @@ export async function createGpuContext(
     beginFrame,
     endFrame,
     getFrameSerial: () => frameSerial,
+    textureLedger,
     acquireSurface,
     releaseSurface,
     clearSurfacePool,
     createUploadTexture,
     generateMipmaps,
     uploadTexture,
-    detachVideoFrame,
     clearTarget,
     consumePendingClear,
     flushPendingClear,
@@ -2290,10 +2238,6 @@ export async function createGpuContext(
       readbackImageData = null;
       if (externalUploadTex) { try { externalUploadTex.tex.destroy(); } catch {} externalUploadTex = null; }
       for (const s of surfaceLru) { try { surfTex(s)?.destroy(); } catch {} }
-      for (const entry of detachedTexLru) { try { entry.tex.destroy(); } catch {} }
-      detachedTexLru.length = 0;
-      detachedTexBuckets.clear();
-      for (const entry of pendingDetachedRecycle.splice(0)) { try { entry.tex.destroy(); } catch {} }
       for (const res of pendingDestroy.splice(0)) { try { res.destroy(); } catch {} }
       if (packSurf) { try { packSurf.tex.destroy(); } catch {} packSurf = null; }
       for (const slot of readbackSlots) {
@@ -2303,7 +2247,6 @@ export async function createGpuContext(
       }
       for (const ch of uniformChunks) { try { ch.gpuBuf.destroy(); } catch {} }
       uniformChunks.length = 0;
-      if (detachUniformBuf) { try { detachUniformBuf.destroy(); } catch {} detachUniformBuf = null; }
       for (const ch of vertexChunks) { try { ch.gpuBuf.destroy(); } catch {} }
       vertexChunks.length = 0;
       poly3dPipeCache.clear();
@@ -2312,14 +2255,14 @@ export async function createGpuContext(
       resolveCorrection.dispose();
       surfaceLru.length = 0;
       surfaceBuckets.clear();
+      ledgerEntries.clear();
+      ledgerTotalBytes = 0;
       fullPipeCache.clear();
       blitPipeCache.clear();
       readbackCanvas = null;
       readbackCtx = null;
       uploadScratchCanvas = null;
       uploadScratchCtx = null;
-      detachScratchCanvas = null;
-      detachScratchCtx = null;
       try { ctx?.unconfigure(); } catch {}
       try { device.destroy(); } catch {}
     },

@@ -17,10 +17,9 @@ import type {
   ParentToProgrammeMessage,
   ProgrammeToParentMessage,
 } from "@hypit/nle/session/protocol";
-import { nleStudioPreviewTierScale } from "@hypit/nle/session/shared";
 import {
+  acquireBackgroundPrerenderPause,
   getActiveStudioRenderClientId,
-  reportStudioSegmentCaptureDone,
   terminatePictureWorkerGracefully,
 } from "../render-worker-host.js";
 
@@ -214,26 +213,14 @@ export function createProgrammeWorkerHost(input: {
         kind: "programme-device-state",
         generation,
         state: "ready",
-        recovered: Boolean(detail.recovered),
         gpuBusy: false,
         ...(typeof detail.hardwareGpu === "boolean" ? { hardwareGpu: detail.hardwareGpu } : {}),
       });
-      if (detail.recovered) {
-        if (deferredRequest) {
-          const resume = deferredRequest;
-          deferredRequest = undefined;
-          if (!pending) {
-            pending = resume;
-            void presentLatest();
-          }
-        } else if (!pending && lastPresentedFrame !== undefined) {
-          pending = {
-            kind: "programme-seek",
-            generation,
-            frame: lastPresentedFrame,
-            sequence,
-            internal: true,
-          };
+      if (deferredRequest) {
+        const resume = deferredRequest;
+        deferredRequest = undefined;
+        if (!pending) {
+          pending = resume;
           void presentLatest();
         }
       }
@@ -269,16 +256,6 @@ export function createProgrammeWorkerHost(input: {
     if (!msg || typeof msg !== "object") return;
     if (msg.kind === "device-state") {
       handleDeviceState(msg.detail);
-      return;
-    }
-    if (msg.kind === "segment-capture-done") {
-      reportStudioSegmentCaptureDone({
-        ticketId: msg.ticketId,
-        bytesWritten: msg.bytesWritten,
-        codec: msg.codec,
-        hardwareEncoder: msg.hardwareEncoder,
-        ...(msg.colorimetry === undefined ? {} : { colorimetry: msg.colorimetry }),
-      });
       return;
     }
     const entry = pendingRpc.get(msg.id);
@@ -415,9 +392,6 @@ export function createProgrammeWorkerHost(input: {
   function presentOptions(extra?: {
     readonly policyMode?: "realtime" | "paused" | "render-locked";
     readonly nodeOverrides?: readonly PictureNodeOverride[];
-    readonly captureTicket?: NleStudioRenderSegmentEntry["captureTicket"];
-    readonly captureMode?: "render-locked" | "realtime";
-    readonly captureGlobalFrame?: number;
   }): PictureWorkerPresentOptions {
     return {
       density: options.density,
@@ -426,9 +400,6 @@ export function createProgrammeWorkerHost(input: {
       sourceRenditions: options.sourceRenditions,
       ...(extra?.policyMode === undefined ? {} : { policyMode: extra.policyMode }),
       ...(extra?.nodeOverrides === undefined ? {} : { nodeOverrides: extra.nodeOverrides }),
-      ...(extra?.captureTicket === undefined ? {} : { captureTicket: extra.captureTicket }),
-      ...(extra?.captureMode === undefined ? {} : { captureMode: extra.captureMode }),
-      ...(extra?.captureGlobalFrame === undefined ? {} : { captureGlobalFrame: extra.captureGlobalFrame }),
     };
   }
 
@@ -576,6 +547,7 @@ export function createProgrammeWorkerHost(input: {
 
     const controller = new AbortController();
     active = { controller, request };
+    const releaseBackgroundPause = acquireBackgroundPrerenderPause();
     try {
       await confirmInstallation(controller.signal);
       const frame = Math.max(0, Math.min(request.frame, coverage.frameCount - 1));
@@ -616,25 +588,9 @@ export function createProgrammeWorkerHost(input: {
             });
           }
         }
-        const expectedDensity = segmentMap?.tier === undefined ? 1 : nleStudioPreviewTierScale[segmentMap.tier];
-        const liveCaptureMode = request.policyMode === "render-locked" || request.policyMode === "realtime"
-          ? request.policyMode
-          : undefined;
-        const captureTicket = liveCaptureMode !== undefined
-          && seg !== null
-          && seg.status !== "clean"
-          && seg.captureTicket !== undefined
-          && nodeOverrides === undefined
-          && !options.draft
-          && Math.abs(options.density - expectedDensity) < 1e-3
-          ? seg.captureTicket
-          : undefined;
         const callOpts = presentOptions({
           ...(request.policyMode === undefined ? {} : { policyMode: request.policyMode }),
           ...(nodeOverrides === undefined ? {} : { nodeOverrides }),
-          ...(captureTicket === undefined || liveCaptureMode === undefined
-            ? {}
-            : { captureTicket, captureMode: liveCaptureMode, captureGlobalFrame: frame }),
         });
         const renderStart = performance.now();
         const presentResult = await callWorker<{ readonly presented?: boolean } | undefined>(
@@ -734,6 +690,7 @@ export function createProgrammeWorkerHost(input: {
         });
       }
     } finally {
+      releaseBackgroundPause();
       active = undefined;
       if (!disposed) {
         if (pending || pendingUpdate) void presentLatest();
@@ -777,10 +734,6 @@ export function createProgrammeWorkerHost(input: {
       }
       if (request.kind === "programme-segments" && request.generation === generation) {
         segmentMap = request.segments ?? null;
-        return;
-      }
-      if (request.kind === "programme-recover" && request.generation === generation) {
-        void callWorker("recoverDevice", {}).catch(() => undefined);
         return;
       }
       if (request.generation !== generation) return;

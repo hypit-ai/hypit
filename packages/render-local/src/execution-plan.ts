@@ -8,7 +8,6 @@ import { promisify } from "node:util";
 import {
   computeCanonicalVideoTiming,
   isIdentityMat4,
-  programTemporalMode,
   readMp4VideoTimescale,
   rectContains,
   type PictureFrameRate,
@@ -54,12 +53,7 @@ export type DeliveryExecutionSegment =
       readonly timeBaseKey?: string;
     }
   | {
-      readonly kind: "gpu-parallel-chunk";
-      readonly startFrame: number;
-      readonly endFrameExclusive: number;
-    }
-  | {
-      readonly kind: "gpu-sequential-run";
+      readonly kind: "gpu-render";
       readonly startFrame: number;
       readonly endFrameExclusive: number;
     };
@@ -206,6 +200,7 @@ type ProbedH264PassthroughSource = {
     readonly timestamps: readonly bigint[];
     readonly keyframes: readonly number[];
     readonly timeBase: { readonly numerator: bigint; readonly denominator: bigint };
+    readonly avgFrameRate?: { readonly numerator: bigint; readonly denominator: bigint };
   };
   readonly profileKey: string;
   readonly timeBaseKey: string;
@@ -227,7 +222,7 @@ async function probeH264PassthroughSource(
       "-v", "error",
       "-select_streams", String(streamIndex),
       "-show_data_hash", "sha256",
-      "-show_entries", "stream=index,codec_name,profile,level,pix_fmt,width,height,time_base,start_time,extradata_hash:packet=pts,flags",
+      "-show_entries", "stream=index,codec_name,profile,level,pix_fmt,width,height,time_base,avg_frame_rate,start_time,extradata_hash:packet=pts,flags",
       "-of", "compact=print_section=1:nokey=0",
       address,
     ], {
@@ -244,6 +239,7 @@ async function probeH264PassthroughSource(
     let width = 0;
     let height = 0;
     let timeBase: { readonly numerator: bigint; readonly denominator: bigint } | undefined;
+    let avgFrameRate: { readonly numerator: bigint; readonly denominator: bigint } | undefined;
     let timeBaseKey = "";
     let startTime = 0;
     let extradataHash = "";
@@ -291,6 +287,11 @@ async function probeH264PassthroughSource(
           timeBase = { numerator: BigInt(base[1]!), denominator: BigInt(base[2]!) };
           timeBaseKey = tbRaw;
         }
+        const afrRaw = fields.get("avg_frame_rate") ?? "";
+        const afr = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(afrRaw);
+        if (afr !== null) {
+          avgFrameRate = { numerator: BigInt(afr[1]!), denominator: BigInt(afr[2]!) };
+        }
       }
     }
 
@@ -322,7 +323,15 @@ async function probeH264PassthroughSource(
     if (keyframes.length === 0) return undefined;
 
     return {
-      index: { codec, width, height, timestamps, keyframes, timeBase },
+      index: {
+        codec,
+        width,
+        height,
+        timestamps,
+        keyframes,
+        timeBase,
+        ...(avgFrameRate === undefined ? {} : { avgFrameRate }),
+      },
       profileKey: `${codec}:${profile}:${level}:${pixFmt}:${width}x${height}:${extradataHash}`,
       timeBaseKey,
     };
@@ -390,7 +399,8 @@ async function tryPlanFullPassthrough(input: {
     probedBySource.set(k, probed);
   }
 
-  const expectedFrameDurSec = program.frameRate.denominator / program.frameRate.numerator;
+  const progNum = BigInt(program.frameRate.numerator);
+  const progDen = BigInt(program.frameRate.denominator);
   const segments: Extract<DeliveryExecutionSegment, { readonly kind: "passthrough-copy" }>[] = [];
 
   for (const span of rawSpans) {
@@ -433,16 +443,25 @@ async function tryPlanFullPassthrough(input: {
     const endAligned = ordEndExclusive === index.timestamps.length || keyframeSet.has(ordEndExclusive);
     if (!startAligned || !endAligned) return undefined;
 
-    // Verify source CFR cadence matches output frame rate within 0.5%.
-    const tbScale = Number(index.timeBase.numerator) / Number(index.timeBase.denominator);
+    // Verify exact rational CFR cadence against output frame rate with zero floating-point tolerance.
+    const tbNum = index.timeBase.numerator;
+    const tbDen = index.timeBase.denominator;
     if (frameCount > 1) {
-      const spanDurSec = Number(index.timestamps[ordEndExclusive - 1]! - index.timestamps[ordStart]!) * tbScale;
-      const avgStepSec = spanDurSec / (frameCount - 1);
-      if (Math.abs(avgStepSec - expectedFrameDurSec) > expectedFrameDurSec * 0.005) {
-        return undefined;
+      const expectedScaled = tbDen * progDen;
+      for (let ord = ordStart; ord + 1 < ordEndExclusive; ord += 1) {
+        const deltaPts = index.timestamps[ord + 1]! - index.timestamps[ord]!;
+        if (deltaPts * tbNum * progNum !== expectedScaled) {
+          return undefined;
+        }
       }
+    } else if (
+      index.avgFrameRate === undefined
+      || index.avgFrameRate.numerator * progDen !== index.avgFrameRate.denominator * progNum
+    ) {
+      return undefined;
     }
 
+    const tbScale = Number(tbNum) / Number(tbDen);
     const sourceStartSec = Math.max(0, Number(index.timestamps[ordStart]!) * tbScale);
     segments.push({
       kind: "passthrough-copy",
@@ -503,118 +522,6 @@ export async function extractPassthroughMp4Segment(input: {
     windowsHide: true,
     ...(signal === undefined ? {} : { signal }),
   });
-}
-
-/**
- * Split a parallelizable GPU span into `workerCount` contiguous GOP-aligned sub-ranges for concurrent export.
- */
-export function splitParallelChunks(
-  span: PictureFrameSpan,
-  fps: number,
-  workerCount: number,
-): readonly PictureFrameSpan[] {
-  const total = span.endFrameExclusive - span.startFrame;
-  const count = Math.max(1, Math.min(workerCount, total));
-  if (count <= 1) return [span];
-  const gop = Math.max(1, Math.round(fps * 2));
-  const targetChunk = total / count;
-  const chunks: PictureFrameSpan[] = [];
-  let cursor = span.startFrame;
-  for (let i = 0; i < count; i += 1) {
-    if (i === count - 1) {
-      chunks.push({ startFrame: cursor, endFrameExclusive: span.endFrameExclusive });
-      break;
-    }
-    const idealEnd = span.startFrame + Math.round(targetChunk * (i + 1));
-    const alignedOffset = Math.max(gop, Math.round((idealEnd - span.startFrame) / gop) * gop);
-    const alignedEnd = span.startFrame + alignedOffset;
-    const minRemaining = count - 1 - i;
-    const end = (alignedEnd > cursor && span.endFrameExclusive - alignedEnd >= minRemaining)
-      ? alignedEnd
-      : Math.max(cursor + 1, Math.min(span.endFrameExclusive - minRemaining, idealEnd));
-    chunks.push({ startFrame: cursor, endFrameExclusive: end });
-    cursor = end;
-  }
-  return chunks;
-}
-
-export type WorkStealingLaneRange = {
-  readonly head: number;
-  readonly tail: number;
-};
-
-export type WorkStealingLanePlan = {
-  readonly chunks: readonly PictureFrameSpan[];
-  readonly lanes: readonly WorkStealingLaneRange[];
-};
-
-/**
- * Partition a parallelizable GPU span into contiguous per-worker lanes whose chunks follow
- * Factoring Self-Scheduling (FSS, Hummel, Schonberg & Flynn, CACM 1992, factor x = 2) in closed
- * 2-second GOP units:
- *   - Equal-duration contiguous lanes preserve monotonic forward VideoDecoder locality (zero
- *     seek resets on balanced timelines).
- *   - Within each lane of R remaining GOPs, chunks decay geometrically as K = max(1, ceil(R / 2)),
- *     bounding total chunks to O(P log(N_gop / P)) while guaranteeing 1-GOP tail chunks for
- *     fine-grained work stealing on uneven timelines.
- */
-export function planWorkStealingGopLanes(
-  span: PictureFrameSpan,
-  fps: number,
-  workerCount: number,
-): WorkStealingLanePlan {
-  const total = span.endFrameExclusive - span.startFrame;
-  const count = Math.max(1, Math.min(workerCount, total));
-  if (count <= 1) {
-    return { chunks: [span], lanes: [{ head: 0, tail: 1 }] };
-  }
-  const gop = Math.max(1, Math.round(fps * 2));
-  if (total < gop * 2) {
-    const chunks = splitParallelChunks(span, fps, count);
-    return {
-      chunks,
-      lanes: chunks.map((_, index) => ({ head: index, tail: index + 1 })),
-    };
-  }
-  const fullGops = Math.floor(total / gop);
-  const trailingFrames = total - fullGops * gop;
-  const totalGops = trailingFrames > Math.floor(gop / 2) ? fullGops + 1 : fullGops;
-  const activeLanes = Math.max(1, Math.min(count, totalGops));
-  const chunks: PictureFrameSpan[] = [];
-  const lanes: WorkStealingLaneRange[] = [];
-
-  for (let w = 0; w < activeLanes; w += 1) {
-    const startGop = Math.floor((w * totalGops) / activeLanes);
-    const endGop = Math.floor(((w + 1) * totalGops) / activeLanes);
-    const head = chunks.length;
-    let gopCursor = startGop;
-    let remaining = endGop - startGop;
-    while (remaining > 0) {
-      const k = remaining === 1 ? 1 : Math.max(1, Math.ceil(remaining / 2));
-      const isFinalChunk = w === activeLanes - 1 && remaining === k;
-      const chunkStart = span.startFrame + gopCursor * gop;
-      const chunkEnd = isFinalChunk
-        ? span.endFrameExclusive
-        : Math.min(span.endFrameExclusive, span.startFrame + (gopCursor + k) * gop);
-      chunks.push({ startFrame: chunkStart, endFrameExclusive: chunkEnd });
-      gopCursor += k;
-      remaining -= k;
-    }
-    lanes.push({ head, tail: chunks.length });
-  }
-  return { chunks, lanes };
-}
-
-/**
- * Split a parallelizable GPU span into GOP-aligned Factoring Self-Scheduling (FSS) chunks
- * for concurrent export.
- */
-export function splitWorkStealingGopChunks(
-  span: PictureFrameSpan,
-  fps: number,
-  workerCount: number,
-): readonly PictureFrameSpan[] {
-  return planWorkStealingGopLanes(span, fps, workerCount).chunks;
 }
 
 /**
@@ -834,7 +741,7 @@ export async function concatMediaSegmentsLosslessly(input: {
 
 /**
  * Stage 3 Execution Planner: maps any compiled PictureProgram + delivery range + RenderCache
- * into an ordered sequence of `passthrough-copy`, `cached-segment`, `gpu-sequential-run`, and `gpu-parallel-chunk` segments.
+ * into an ordered sequence of `passthrough-copy`, `cached-segment`, and `gpu-render` segments.
  */
 export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): Promise<DeliveryExecutionPlan> {
   const { program, range, quality, format, alpha, segmentStore, cache, signal } = input;
@@ -936,9 +843,8 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
 
   const pushGpuGap = (startFrame: number, endFrameExclusive: number): void => {
     if (endFrameExclusive <= startFrame) return;
-    const mode = programTemporalMode(program, { startFrame, endFrameExclusive });
     segments.push({
-      kind: mode === "sequential" ? "gpu-sequential-run" : "gpu-parallel-chunk",
+      kind: "gpu-render",
       startFrame,
       endFrameExclusive,
     });

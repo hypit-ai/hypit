@@ -4,11 +4,7 @@ import { dirname, join } from "node:path";
 import { Writable } from "node:stream";
 import type { OpfsSegmentMetaWire, PictureOutputColorimetry } from "@hypit/picture-program";
 import type {
-  PictureRenderForegroundPressure,
   PictureRenderSegmentArtifact,
-  PictureRenderSegmentCaptureIssueRequest,
-  PictureRenderSegmentCaptureReceipt,
-  PictureRenderSegmentCaptureTicket,
   PictureRenderSegmentEvent,
   PictureRenderSegmentJob,
   PictureRenderSegmentPriority,
@@ -20,13 +16,13 @@ import { DEFAULT_RENDER_SEGMENTS_MAX_BYTES, LocalDiskCacheQuotaManager } from ".
 import { RenderClientGpuGate } from "./hardware-gate.js";
 import {
   computeH264TargetBitrate,
-  probeLocalGpuMemoryBudgets,
   probeLocalVideoEncoder,
   type GpuRendererInfo,
 } from "./hardware.js";
 import { runRawRgbaExportChunk } from "./render.js";
 import { createPictureSourceFrameIndexReader } from "./source-frames.js";
 import {
+  activeBackendSupportsRawRgba,
   type PictureFrameCaptureWorker,
   type LocalPictureRenderOptions,
   type PictureWorkerBackend,
@@ -41,8 +37,6 @@ const PRIORITY_WEIGHT: Readonly<Record<PictureRenderSegmentPriority, number>> = 
 };
 
 const DEFAULT_SEGMENT_TIMEOUT_MS = 90_000;
-/** Sustained idle delay after cooldown before fanning out auxiliary prerender slots (0.5s + 1.5s = 2s). */
-export const DEFAULT_PARALLEL_EXPAND_DELAY_MS = 1_500;
 
 type SegmentMetadataRecord = {
   readonly signature: string;
@@ -63,17 +57,6 @@ type SegmentMetadataRecord = {
   readonly hardwareEncoder?: boolean;
 };
 
-type AuthoritativeCaptureTicket = {
-  readonly ticket: PictureRenderSegmentCaptureTicket;
-  readonly scope: string;
-  readonly quality: PictureRenderSegmentArtifact["quality"];
-  readonly colorSpace: "srgb" | "linear-srgb";
-  readonly clientId: string;
-};
-
-const MAX_CAPTURE_TICKETS = 1024;
-const MAX_TRANSIENT_RETRIES = 1;
-
 type QueuedSegmentEntry = {
   readonly key: string;
   job: PictureRenderSegmentJob;
@@ -86,7 +69,6 @@ type QueuedSegmentEntry = {
   controller: AbortController;
   settled: boolean;
   preempted: boolean;
-  transientRetries: number;
   clientId: string | undefined;
   readonly publishedSignatures: Set<string>;
 };
@@ -101,19 +83,11 @@ function isAbortError(error: unknown): boolean {
     : error instanceof Error && error.name === "AbortError";
 }
 
-function isGpuDeviceLostError(error: unknown): boolean {
-  return error !== null
-    && typeof error === "object"
-    && (error as { readonly code?: unknown }).code === "GPU_DEVICE_LOST";
-}
-
 export type LocalRenderSegmentStoreOptions = LocalPictureRenderOptions & {
   readonly directory: string;
   readonly chromePath?: string;
   readonly maxBytes?: number;
   readonly workerIdleTimeoutMs?: number;
-  /** Sustained idle delay after foreground cooldown before expanding auxiliary background slots. */
-  readonly parallelExpandDelayMs?: number;
   readonly backend?: PictureWorkerBackend;
   readonly gpuGate?: RenderClientGpuGate;
   readonly warmWorker?: LocalWarmRenderWorker;
@@ -122,9 +96,9 @@ export type LocalRenderSegmentStoreOptions = LocalPictureRenderOptions & {
 };
 
 /**
- * Host-owned content-addressed closed-GOP MP4 segment store & preemptible ResourceGovernor.
- * Priority hierarchy: EXPORTING (renderImmediate / active export) > FOREGROUND_BUSY > IDLE_CACHING.
- * Shares the host-owned multi-slot persistent WebGPU capture pool with full exports via LocalWarmRenderWorker.
+ * Host-owned content-addressed closed-GOP MP4 segment store & single-slot background prerender queue.
+ * Priority hierarchy: EXPORTING (renderImmediate / active export) > IDLE_CACHING (strictly 1 slot).
+ * Foreground interactive preview yields locally inside the browser tab via frame-boundary pause/resume.
  */
 export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   readonly #root: string;
@@ -135,28 +109,21 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   readonly #ownsDiskCacheQuota: boolean;
 
   readonly #queued = new Map<string, QueuedSegmentEntry>();
-  readonly #activeBySlot = new Map<number, QueuedSegmentEntry>();
-  readonly #pumpBySlot = new Map<number, Promise<void>>();
-  /** Single-authority in-memory index of remote browser `client-opfs(clientId)` segments. */
+  #active: QueuedSegmentEntry | undefined;
+  #pumpLoop: Promise<void> | undefined;
+  /** Single-authority in-memory index of browser `client-opfs(clientId)` segments. */
   readonly #opfsSegments = new Map<string, PictureRenderSegmentArtifact>();
-  /** Backend-authoritative tickets issued to foreground playback capture sessions. */
-  readonly #captureTickets = new Map<string, AuthoritativeCaptureTicket>();
-  readonly #captureTicketByKey = new Map<string, string>();
   readonly #topologyListeners = new Set<() => void>();
   readonly #materializing = new Map<string, Promise<PictureRenderSegmentArtifact | undefined>>();
   #closed = false;
   readonly #listeners = new Set<(event: PictureRenderSegmentEvent) => void>();
 
-  // Render-client GPU & encoder gate + two-stage idle ramp (warm slot 0 at cooldown, full parallel after sustained idle)
+  // Render-client GPU & encoder gate (EXPORTING > single-slot IDLE_BACKGROUND)
   readonly #gpuGate: RenderClientGpuGate;
   readonly #ownsGpuGate: boolean;
-  readonly #parallelExpandDelayMs: number;
   readonly #unsubscribePreempt: () => void;
   readonly #unsubscribeIdle: () => void;
   readonly #unsubscribeTopology: (() => void) | undefined;
-  #parallelExpanded = false;
-  #parallelExpandPending = false;
-  #parallelExpandTimer: ReturnType<typeof setTimeout> | undefined;
   #softwareGpu = false;
 
   constructor(options: LocalRenderSegmentStoreOptions) {
@@ -168,7 +135,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
         maxBytes: options.maxBytes ?? DEFAULT_RENDER_SEGMENTS_MAX_BYTES,
       },
     });
-    this.#parallelExpandDelayMs = Math.max(0, options.parallelExpandDelayMs ?? DEFAULT_PARALLEL_EXPAND_DELAY_MS);
     const indexVideoFrames = options.indexVideoFrames ?? createPictureSourceFrameIndexReader();
     this.#options = { ...options, indexVideoFrames };
     this.#ownsWarmWorker = options.warmWorker === undefined;
@@ -185,9 +151,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       this.#preemptBackground(reason, detail?.clientId);
     });
     this.#unsubscribeIdle = this.#gpuGate.onIdle(() => {
-      if (this.#canRunBackground()) {
-        this.#scheduleParallelExpand();
-        if (this.#queued.size > 0) this.#pump();
+      if (this.#canRunBackground() && this.#queued.size > 0) {
+        this.#pump();
       }
     });
     this.#unsubscribeTopology = this.#warmWorker.backend.onTopologyChanged?.(() => {
@@ -221,15 +186,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
         }
       }
     }
-    for (const [ticketId, entry] of [...this.#captureTickets.entries()]) {
-      if (!this.#isClientOpfsAlive(entry.clientId)) {
-        this.#captureTickets.delete(ticketId);
-        const key = this.#entryKey(entry.scope, entry.ticket.signature);
-        if (this.#captureTicketByKey.get(key) === ticketId) {
-          this.#captureTicketByKey.delete(key);
-        }
-      }
-    }
   }
 
   subscribeTopology(listener: () => void): () => void {
@@ -238,8 +194,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   }
 
   /**
-   * Single internal commit path for all browser OPFS segments (both headless background
-   * `render-worker` completions and foreground `programme-worker` live capture receipts).
+   * Single internal commit path for browser OPFS segments produced by background prerender workers.
    */
   #commitOpfsSegment(
     input: {
@@ -333,12 +288,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       const existing = this.#opfsSegments.get(key);
       if (existing?.location?.kind === "client-opfs" && existing.location.clientId === clientId) continue;
 
-      const ticketId = this.#captureTicketByKey.get(key);
-      if (ticketId !== undefined) {
-        this.#captureTicketByKey.delete(key);
-        this.#captureTickets.delete(ticketId);
-      }
-
       const artifact = this.#commitOpfsSegment(
         {
           scope: seg.scope,
@@ -393,23 +342,24 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       }
     }
 
-    for (const active of this.#activeBySlot.values()) {
-      if (active.settled) continue;
+    const active = this.#active;
+    if (active !== undefined && !active.settled) {
       const scopeSigs = hydratedByScope.get(active.job.scope);
-      if (scopeSigs === undefined) continue;
-      const slices = active.job.slices;
-      if (slices !== undefined && slices.length > 0) {
-        for (const slice of slices) {
-          if (scopeSigs.has(slice.signature)) active.publishedSignatures.add(slice.signature);
+      if (scopeSigs !== undefined) {
+        const slices = active.job.slices;
+        if (slices !== undefined && slices.length > 0) {
+          for (const slice of slices) {
+            if (scopeSigs.has(slice.signature)) active.publishedSignatures.add(slice.signature);
+          }
+        } else if (scopeSigs.has(active.job.signature)) {
+          active.publishedSignatures.add(active.job.signature);
         }
-      } else if (scopeSigs.has(active.job.signature)) {
-        active.publishedSignatures.add(active.job.signature);
-      }
-      const satisfiedPrimary = this.#allJobSlicesCachedInOpfs(active.job);
-      if (satisfiedPrimary !== undefined) {
-        active.preempted = false;
-        this.#settleSegmentSuccess(active, satisfiedPrimary);
-        active.controller.abort(new DOMException("Satisfied by hydrated client OPFS cache.", "AbortError"));
+        const satisfiedPrimary = this.#allJobSlicesCachedInOpfs(active.job);
+        if (satisfiedPrimary !== undefined) {
+          active.preempted = false;
+          this.#settleSegmentSuccess(active, satisfiedPrimary);
+          active.controller.abort(new DOMException("Satisfied by hydrated client OPFS cache.", "AbortError"));
+        }
       }
     }
 
@@ -417,129 +367,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       this.#emit({ scope, signature: artifact.signature, status: "clean", artifact });
     }
     return hydratedArtifacts.length;
-  }
-
-  issueCaptureTicket(request: PictureRenderSegmentCaptureIssueRequest): PictureRenderSegmentCaptureTicket | undefined {
-    if (this.#closed || request.frameCount <= 0) return undefined;
-    const activeClient = this.#warmWorker.backend.clientProfile();
-    if (activeClient === undefined || activeClient.opfsAvailable !== true) return undefined;
-    const key = this.#entryKey(request.scope, request.signature);
-    if (this.#opfsSegments.has(key)) return undefined;
-
-    const existingId = this.#captureTicketByKey.get(key);
-    if (existingId !== undefined) {
-      const existing = this.#captureTickets.get(existingId);
-      if (
-        existing !== undefined
-        && existing.clientId === activeClient.clientId
-        && existing.ticket.width === request.width
-        && existing.ticket.height === request.height
-        && existing.ticket.bitrate === request.bitrate
-        && existing.ticket.startFrame === request.startFrame
-        && existing.ticket.endFrameExclusive === request.endFrameExclusive
-        && existing.ticket.requiresSpanStart === request.requiresSpanStart
-      ) {
-        return existing.ticket;
-      }
-      this.#captureTickets.delete(existingId);
-      this.#captureTicketByKey.delete(key);
-    }
-
-    const fps = Math.max(1, request.frameRate.numerator / request.frameRate.denominator);
-    const gopFrames = Math.max(1, Math.min(request.frameCount, Math.round(fps * 2)));
-    const ticketId = randomUUID();
-    const ticket: PictureRenderSegmentCaptureTicket = {
-      ticketId,
-      signature: request.signature,
-      startFrame: request.startFrame,
-      endFrameExclusive: request.endFrameExclusive,
-      frameCount: request.frameCount,
-      width: request.width,
-      height: request.height,
-      fps,
-      frameRate: { numerator: request.frameRate.numerator, denominator: request.frameRate.denominator },
-      bitrate: request.bitrate,
-      gopFrames,
-      codec: "h264",
-      opfsKey: this.#segmentOpfsKey(request.scope, request.signature),
-      ...(request.requiresSpanStart === true ? { requiresSpanStart: true } : {}),
-      ...(request.spanKey === undefined ? {} : { spanKey: request.spanKey }),
-    };
-
-    while (this.#captureTickets.size >= MAX_CAPTURE_TICKETS) {
-      const oldestId = this.#captureTickets.keys().next().value;
-      if (oldestId === undefined) break;
-      const oldest = this.#captureTickets.get(oldestId);
-      this.#captureTickets.delete(oldestId);
-      if (oldest !== undefined) {
-        const oldKey = this.#entryKey(oldest.scope, oldest.ticket.signature);
-        if (this.#captureTicketByKey.get(oldKey) === oldestId) this.#captureTicketByKey.delete(oldKey);
-      }
-    }
-
-    this.#captureTickets.set(ticketId, {
-      ticket,
-      scope: request.scope,
-      quality: request.quality,
-      colorSpace: request.colorSpace,
-      clientId: activeClient.clientId,
-    });
-    this.#captureTicketByKey.set(key, ticketId);
-    return ticket;
-  }
-
-  commitClientCaptureTicket(clientId: string, receipt: PictureRenderSegmentCaptureReceipt): boolean {
-    if (this.#closed) return false;
-    const entry = this.#captureTickets.get(receipt.ticketId);
-    if (entry === undefined) return false;
-    if (entry.clientId !== clientId || !this.#isClientOpfsAlive(clientId)) return false;
-    if (!Number.isFinite(receipt.bytesWritten) || receipt.bytesWritten <= 0) return false;
-    if (typeof receipt.codec !== "string" || receipt.codec.length === 0) return false;
-
-    this.#captureTickets.delete(receipt.ticketId);
-    const key = this.#entryKey(entry.scope, entry.ticket.signature);
-    if (this.#captureTicketByKey.get(key) === receipt.ticketId) {
-      this.#captureTicketByKey.delete(key);
-    }
-
-    if (this.#opfsSegments.has(key)) return true;
-
-    const artifact = this.#commitOpfsSegment({
-      scope: entry.scope,
-      signature: entry.ticket.signature,
-      opfsKey: entry.ticket.opfsKey,
-      clientId,
-      width: entry.ticket.width,
-      height: entry.ticket.height,
-      frameCount: entry.ticket.frameCount,
-      frameRate: entry.ticket.frameRate,
-      quality: entry.quality,
-      bitrate: entry.ticket.bitrate,
-      colorSpace: entry.colorSpace,
-      bytesWritten: Math.floor(receipt.bytesWritten),
-      codec: receipt.codec,
-      ...(receipt.colorimetry === undefined ? {} : { colorimetry: receipt.colorimetry }),
-      hardwareEncoder: Boolean(receipt.hardwareEncoder),
-    });
-
-    this.cancel(entry.scope, entry.ticket.signature);
-    this.#emit({
-      scope: entry.scope,
-      signature: entry.ticket.signature,
-      status: "clean",
-      artifact,
-    });
-    return true;
-  }
-
-  invalidateCaptureTickets(scope: string): void {
-    for (const [ticketId, entry] of [...this.#captureTickets.entries()]) {
-      if (entry.scope === scope) {
-        this.#captureTickets.delete(ticketId);
-        const key = this.#entryKey(entry.scope, entry.ticket.signature);
-        if (this.#captureTicketByKey.get(key) === ticketId) this.#captureTicketByKey.delete(key);
-      }
-    }
   }
 
   #scopeDir(scope: string): string {
@@ -569,20 +396,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     return this.#gpuGate.beginExport();
   }
 
-  setForegroundBusy(
-    leaseId: string,
-    busy: boolean,
-    cooldownMs?: number,
-    pressure?: PictureRenderForegroundPressure,
-  ): void {
-    if (this.#closed) return;
-    this.#gpuGate.setForegroundBusy(leaseId, busy, cooldownMs, pressure);
-  }
-
-  releaseForegroundLease(leaseId: string): void {
-    this.#gpuGate.releaseForegroundLease(leaseId);
-  }
-
   setSoftwareGpu(software: boolean): void {
     this.#softwareGpu = software;
   }
@@ -600,10 +413,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   }
 
   #findActiveByKey(key: string): QueuedSegmentEntry | undefined {
-    for (const active of this.#activeBySlot.values()) {
-      if (active.key === key) return active;
-    }
-    return undefined;
+    return this.#active?.key === key ? this.#active : undefined;
   }
 
   #emitJobStatus(
@@ -637,76 +447,14 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     });
   }
 
-  #clearParallelExpandTimer(): void {
-    if (this.#parallelExpandTimer !== undefined) {
-      clearTimeout(this.#parallelExpandTimer);
-      this.#parallelExpandTimer = undefined;
-    }
-  }
-
-  #maxActiveCanvasPixels(): number {
-    let maxPixels = 0;
-    for (const entry of this.#activeBySlot.values()) {
-      const px = entry.job.width * entry.job.height;
-      if (px > maxPixels) maxPixels = px;
-    }
-    for (const entry of this.#queued.values()) {
-      const px = entry.job.width * entry.job.height;
-      if (px > maxPixels) maxPixels = px;
-    }
-    return maxPixels > 0 ? maxPixels : 1920 * 1080;
-  }
-
-  #scheduleParallelExpand(): void {
-    if (
-      this.#closed
-      || this.#parallelExpanded
-      || this.#parallelExpandPending
-      || this.#parallelExpandTimer !== undefined
-      || !this.#canRunBackground()
-    ) {
-      return;
-    }
-    const finishExpand = (): void => {
-      if (this.#closed || this.#parallelExpanded || this.#parallelExpandPending || !this.#canRunBackground()) return;
-      const client = this.#warmWorker.backend.clientProfile();
-      if (client?.locality === "loopback") {
-        this.#parallelExpandPending = true;
-        void probeLocalGpuMemoryBudgets(client).finally(() => {
-          this.#parallelExpandPending = false;
-          if (this.#closed || !this.#canRunBackground()) return;
-          this.#parallelExpanded = true;
-          if (this.#queued.size > 0) this.#pump();
-        });
-        return;
-      }
-      this.#parallelExpanded = true;
-      if (this.#queued.size > 0) this.#pump();
-    };
-    if (this.#parallelExpandDelayMs === 0) {
-      finishExpand();
-      return;
-    }
-    this.#parallelExpandTimer = setTimeout(() => {
-      this.#parallelExpandTimer = undefined;
-      finishExpand();
-    }, this.#parallelExpandDelayMs).unref();
-  }
-
   #preemptBackground(reason: string, targetClientId?: string): void {
-    const activeClientId = this.#activeClientId();
-    if (targetClientId === undefined || activeClientId === undefined || targetClientId === activeClientId) {
-      this.#clearParallelExpandTimer();
-      this.#parallelExpanded = false;
+    const active = this.#active;
+    if (active === undefined || active.settled) return;
+    if (targetClientId !== undefined && active.clientId !== undefined && active.clientId !== targetClientId) {
+      return;
     }
-    for (const active of this.#activeBySlot.values()) {
-      if (active.settled) continue;
-      if (targetClientId !== undefined && active.clientId !== undefined && active.clientId !== targetClientId) {
-        continue;
-      }
-      active.preempted = true;
-      active.controller.abort(new DOMException(reason, "AbortError"));
-    }
+    active.preempted = true;
+    active.controller.abort(new DOMException(reason, "AbortError"));
   }
 
   async #lookupHostDisk(scope: string, signature: string): Promise<PictureRenderSegmentArtifact | undefined> {
@@ -950,7 +698,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       existing.priorityWeight = weight;
       existing.order = job.order;
       existing.job = job;
-      existing.transientRetries = 0;
       return existing.promise;
     }
     let resolve!: (value: PictureRenderSegmentArtifact) => void;
@@ -968,7 +715,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       controller: new AbortController(),
       settled: false,
       preempted: false,
-      transientRetries: 0,
       clientId: undefined,
       publishedSignatures: new Set(),
     };
@@ -1001,8 +747,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       this.#settleError(entry, new DOMException("Render segment scope cancelled.", "AbortError"));
       this.#emitJobStatus(entry.job, "dirty");
     }
-    for (const active of this.#activeBySlot.values()) {
-      if (!active.key.startsWith(prefix)) continue;
+    const active = this.#active;
+    if (active !== undefined && active.key.startsWith(prefix)) {
       active.preempted = false;
       active.controller.abort(new DOMException("Render segment scope cancelled.", "AbortError"));
     }
@@ -1014,7 +760,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       if (key.startsWith(prefix)) this.#opfsSegments.delete(key);
     }
     this.cancelScope(scope);
-    this.invalidateCaptureTickets(scope);
     this.#warmWorker.backend.deleteOpfs?.({ scopePrefix: sanitizeSegment(scope) });
     await rm(this.#scopeDir(scope), { recursive: true, force: true }).catch(() => undefined);
   }
@@ -1022,13 +767,10 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    this.#clearParallelExpandTimer();
     this.#unsubscribePreempt();
     this.#unsubscribeIdle();
     this.#unsubscribeTopology?.();
     this.#opfsSegments.clear();
-    this.#captureTickets.clear();
-    this.#captureTicketByKey.clear();
     this.#topologyListeners.clear();
     if (this.#ownsDiskCacheQuota) this.#diskCacheQuota.close();
     if (this.#ownsGpuGate) this.#gpuGate.close();
@@ -1036,11 +778,13 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       this.#settleError(entry, new DOMException("Render segment store closed.", "AbortError"));
     }
     this.#queued.clear();
-    for (const active of this.#activeBySlot.values()) {
-      active.preempted = false;
-      active.controller.abort(new DOMException("Render segment store closed.", "AbortError"));
+    if (this.#active !== undefined) {
+      this.#active.preempted = false;
+      this.#active.controller.abort(new DOMException("Render segment store closed.", "AbortError"));
     }
-    await Promise.allSettled([...this.#pumpBySlot.values()]);
+    if (this.#pumpLoop !== undefined) {
+      await this.#pumpLoop.catch(() => undefined);
+    }
     if (this.#ownsWarmWorker) {
       await this.#warmWorker.close().catch(() => undefined);
     }
@@ -1075,45 +819,19 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   }
 
   #pump(): void {
-    if (!this.#canRunBackground() || this.#queued.size === 0) return;
-    if (!this.#parallelExpanded) this.#scheduleParallelExpand();
-    // Two-stage idle ramp: run the already-warm slot 0 alone during short pauses (zero cold-start
-    // churn), and fan out auxiliary slots only after sustained idle AND observed hardware GPU info.
-    const maxSlots = !this.#parallelExpanded || this.#softwareGpu || this.#warmWorker.gpuInfo === undefined
-      ? 1
-      : this.#warmWorker.parallelBudget({ canvasPixels: this.#maxActiveCanvasPixels() });
-    if (!this.#pumpBySlot.has(0)) {
-      this.#startSlotPump(0);
-    }
-    if (maxSlots <= 1) return;
-    const queuedSegments = this.#queued.size;
-    if (queuedSegments === 0) return;
-    let spawned = 0;
-    for (let slot = 1; slot < maxSlots && spawned < queuedSegments; slot += 1) {
-      if (!this.#pumpBySlot.has(slot)) {
-        this.#startSlotPump(slot);
-        spawned += 1;
-      }
-    }
-  }
-
-  #startSlotPump(slotIndex: number): void {
+    if (!this.#canRunBackground() || this.#queued.size === 0 || this.#pumpLoop !== undefined) return;
     let didWork = false;
     const loop = (async () => {
       while (this.#canRunBackground()) {
-        if (
-          slotIndex > 0
-          && (this.#softwareGpu || slotIndex >= this.#warmWorker.parallelBudget({ canvasPixels: this.#maxActiveCanvasPixels() }))
-        ) break;
         const entry = this.#pickNext();
         if (entry === undefined) break;
         didWork = true;
         entry.preempted = false;
         entry.controller = new AbortController();
         entry.clientId = this.#activeClientId();
-        this.#activeBySlot.set(slotIndex, entry);
+        this.#active = entry;
         try {
-          const result = await this.#warmWorker.serializeSlot(slotIndex, async () => {
+          const result = await this.#warmWorker.serialize(async () => {
             entry.controller.signal.throwIfAborted();
             if (!this.#canRunBackground()) {
               entry.preempted = true;
@@ -1123,7 +841,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             if (existing !== undefined) return existing;
             this.#emitJobStatus(entry.job, "rendering", undefined, entry.publishedSignatures);
             return await this.#executeSegment(entry.job, entry.controller.signal, {
-              slotIndex,
               onSliceClean: (artifact) => {
                 entry.publishedSignatures.add(artifact.signature);
                 this.#publishRenderedArtifacts(entry.job.scope, [artifact]);
@@ -1140,40 +857,11 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           if (entry.settled) {
             // Already resolved cleanly (e.g. satisfied by hydrated client OPFS inventory).
           } else if (entry.preempted && !this.#closed) {
-            // Re-queue cleanly when preempted by foreground playback/scrubbing/export.
+            // Re-queue cleanly when preempted by an active export.
             entry.preempted = false;
             entry.controller = new AbortController();
             this.#queued.set(entry.key, entry);
             this.#emitJobStatus(entry.job, "queued", undefined, entry.publishedSignatures);
-          } else if (
-            slotIndex > 0
-            && !isAbortError(error)
-            && !entry.controller.signal.aborted
-            && !this.#closed
-          ) {
-            // Auxiliary slot hit a hardware encoder or runtime ceiling: retire this lane and re-queue.
-            this.#warmWorker.recordParallelCeiling(slotIndex);
-            entry.controller = new AbortController();
-            this.#queued.set(entry.key, entry);
-            this.#emitJobStatus(entry.job, "queued", undefined, entry.publishedSignatures);
-            if (this.#activeBySlot.get(slotIndex) === entry) this.#activeBySlot.delete(slotIndex);
-            this.#pump();
-            break;
-          } else if (
-            !entry.controller.signal.aborted
-            && (isAbortError(error) || isGpuDeviceLostError(error))
-            && !this.#closed
-            && !entry.settled
-            && entry.transientRetries < MAX_TRANSIENT_RETRIES
-          ) {
-            // Downstream worker/transport or GPU device interruption (not cancelled by the store): re-queue once.
-            entry.transientRetries += 1;
-            entry.controller = new AbortController();
-            this.#queued.set(entry.key, entry);
-            this.#emitJobStatus(entry.job, "queued", undefined, entry.publishedSignatures);
-            if (this.#activeBySlot.get(slotIndex) === entry) this.#activeBySlot.delete(slotIndex);
-            if (this.#canRunBackground()) this.#pump();
-            break;
           } else {
             this.#settleError(entry, error);
             if (isAbortError(error) || entry.controller.signal.aborted) {
@@ -1188,21 +876,20 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             }
           }
         } finally {
-          if (this.#activeBySlot.get(slotIndex) === entry) this.#activeBySlot.delete(slotIndex);
+          if (this.#active === entry) this.#active = undefined;
         }
       }
     })().finally(() => {
-      if (this.#pumpBySlot.get(slotIndex) === loop) this.#pumpBySlot.delete(slotIndex);
+      if (this.#pumpLoop === loop) this.#pumpLoop = undefined;
       if (didWork && this.#canRunBackground() && this.#queued.size > 0) this.#pump();
     });
-    this.#pumpBySlot.set(slotIndex, loop);
+    this.#pumpLoop = loop;
   }
 
   async #executeSegment(
     job: PictureRenderSegmentJob,
     signal: AbortSignal,
     options?: {
-      readonly slotIndex?: number;
       readonly ephemeralDestination?: string;
       readonly forceHostDisk?: boolean;
       readonly onProgress?: (completedFrames: number) => void;
@@ -1211,7 +898,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   ): Promise<{ readonly primary: PictureRenderSegmentArtifact; readonly artifacts: readonly PictureRenderSegmentArtifact[] }> {
     signal.throwIfAborted();
 
-    const slotIndex = options?.slotIndex ?? 0;
     const isEphemeral = options?.ephemeralDestination !== undefined;
     const timeoutController = isEphemeral ? undefined : new AbortController();
     // Stall watchdog (resets on every compilation/prepare/frame progress event): aborts a
@@ -1235,13 +921,9 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       const program = await job.compileProgram(runSignal);
       runSignal.throwIfAborted();
       resetWatchdog();
-      const { worker, stage } = await this.#warmWorker.prepareInsideSlot(slotIndex, program, runSignal);
+      const { worker, stage } = await this.#warmWorker.prepareInsideLock(program, runSignal);
       runSignal.throwIfAborted();
       resetWatchdog();
-      // Once slot 0 observes host GPU info, immediately fan out auxiliary slots if more segments are queued.
-      if (slotIndex === 0 && !isEphemeral && this.#queued.size > 0 && this.#canRunBackground()) {
-        this.#pump();
-      }
 
       const targetDir = isEphemeral ? dirname(options!.ephemeralDestination!) : this.#scopeDir(job.scope);
       await mkdir(targetDir, { recursive: true });
@@ -1258,8 +940,8 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       };
       return await this.#renderClosedGopMp4(job, targetDir, program, worker, stage, runSignal, watchdogOptions);
     } catch (error) {
-      if (!isAbortError(error)) {
-        await this.#warmWorker.resetInsideSlot(slotIndex).catch(() => undefined);
+      if (!signal.aborted) {
+        await this.#warmWorker.resetInsideLock().catch(() => undefined);
       }
       throw error;
     } finally {
@@ -1275,7 +957,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     stage: WarmLiveStage,
     signal: AbortSignal,
     options?: {
-      readonly slotIndex?: number;
       readonly ephemeralDestination?: string;
       readonly forceHostDisk?: boolean;
       readonly onProgress?: (completedFrames: number) => void;
@@ -1286,9 +967,10 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     const isEphemeral = options?.ephemeralDestination !== undefined;
     const isBackgroundPrerender = !isEphemeral && options?.forceHostDisk !== true;
     const activeClient = this.#warmWorker.backend.clientProfile();
+    // Route all browser clients with OPFS (both local Studio and remote Web) identically to
+    // zero-upload `client-opfs`; headless CLI Chromium has no OPFS and writes to `host-disk`.
     const useClientOpfs = !isEphemeral
       && options?.forceHostDisk !== true
-      && this.#warmWorker.backend.locality === "remote"
       && activeClient?.opfsAvailable === true;
     const { width, height } = program.canvas;
     const fps = program.frameRate.numerator / program.frameRate.denominator;
@@ -1329,15 +1011,12 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             gopFrames,
             opfsKey,
             progressUrl: progressStream.progressUrl,
-            ...(isBackgroundPrerender ? { preemptible: true } : {}),
+            ...(isBackgroundPrerender ? { pacing: "background" as const } : {}),
           }, signal);
         } finally {
           progressStream.abort();
         }
         signal.throwIfAborted();
-        if ((options?.slotIndex ?? 0) > 0 && this.#warmWorker.gpuInfo?.hardwareAccelerated === true && !summary.hardwareEncoder) {
-          throw new Error("Auxiliary WebCodecs encoder fell back to software.");
-        }
         const artifact = this.#commitOpfsSegment({
           scope: job.scope,
           signature: slice.signature,
@@ -1418,12 +1097,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
             onProgress: (progress) => {
               options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
             },
-            validateSummary: (result) => {
-              if ((options?.slotIndex ?? 0) > 0 && this.#warmWorker.gpuInfo?.hardwareAccelerated === true && !result.hardwareEncoder) {
-                throw new Error("Auxiliary WebCodecs encoder fell back to software.");
-              }
-            },
-            ...(isBackgroundPrerender ? { preemptible: true } : {}),
+            ...(isBackgroundPrerender ? { pacing: "background" as const } : {}),
             signal,
           });
           usedEncoder = "webcodecs";
@@ -1434,8 +1108,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           if (
             signal.aborted
             || isAbortError(error)
-            || (options?.slotIndex ?? 0) > 0
-            || this.#warmWorker.backend.locality === "remote"
+            || !activeBackendSupportsRawRgba(this.#warmWorker.backend)
           ) {
             throw error;
           }

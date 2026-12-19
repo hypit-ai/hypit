@@ -9,7 +9,8 @@
  *      non-black moving pixels, and three-way Preview vs Export vs FFmpeg Reference Oracle pixel parity).
  *   2. Deterministic runtime workload invariants (decoderMode, decoderResets, bounded peakSurfaces,
  *      leafRasterizations, warmWorker single-launch reuse, remux/transcode cache, Smart Render passthrough,
- *      multi-worker parallel export, remote Studio Worker pool, and project unregister cache cleanup).
+ *      single-worker warm reuse, remote/loopback Studio Worker OPFS bridge, multi-track loop reuse,
+ *      block-window reverse decoding, and project unregister cache cleanup).
  *
  * Flags:
  *   --require-hw        Fail if hardware GPU/encoder/decoder acceleration is not active (for real GPU machines/runners).
@@ -41,9 +42,10 @@ const CASE_CATALOG = [
   { id: "07-audio-only-and-stems", media: ["classicAv"] },
   { id: "08-alpha-overlay", media: ["classicAv"] },
   { id: "09-reference-oracle-color-geometry", media: ["oracle"] },
-  { id: "10-smart-render-and-parallel-webcodecs", media: ["classicAv"] },
+  { id: "10-smart-render-and-cache-splice", media: ["classicAv"] },
   { id: "11-component-client-bundle-scene" },
-  { id: "12-remote-studio-worker-pool", media: ["classicAv"] },
+  { id: "12-remote-studio-worker", media: ["classicAv"] },
+  { id: "13-multitrack-loop-and-reverse", media: ["fmp4", "classicAv"] },
 ];
 
 if (listCasesOnly) {
@@ -142,10 +144,8 @@ const { nleStudioNodeProductAdapter } = await import(pathToFileURL(join(repoRoot
 const { createNleProject, serializeNleProject } = await import(pathToFileURL(join(repoRoot, "packages/nle/dist/index.js")).href);
 const {
   chromiumGpuLaunchArgs,
-  localRenderClientProfile,
   NO_RENDER_CLIENT_CONNECTED_CODE,
   openLocalRenderRuntime,
-  parallelExportBudget,
   REMOTE_RAW_RGBA_DISALLOWED_CODE,
   resolveDefaultChromiumPath,
 } = await import(pathToFileURL(join(repoRoot, "packages/render-local/dist/index.js")).href);
@@ -298,6 +298,13 @@ function computeRgbPsnr(a, b) {
   }
   mse /= a.length;
   return mse === 0 ? 99.99 : Number((10 * Math.log10((255 * 255) / mse)).toFixed(2));
+}
+
+function meanAbsRgbDiff(a, b) {
+  let sum = 0;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i += 1) sum += Math.abs(a[i] - b[i]);
+  return sum / Math.max(1, n);
 }
 
 const results = [];
@@ -1500,16 +1507,10 @@ try {
     }
 
     // -------------------------------------------------------------------------
-    // 10: Smart Render (-c:v copy rough-cut pass-through) + Partial Segment Cache Hit + Multi-Worker Parallel WebCodecs
+    // 10: Smart Render (-c:v copy rough-cut pass-through) + Partial Segment Cache Hit + Single-Warm-Worker WebCodecs
     // -------------------------------------------------------------------------
-    if (shouldRun("10-smart-render-and-parallel-webcodecs")) {
+    if (shouldRun("10-smart-render-and-cache-splice")) {
       const c10T0 = performance.now();
-      const meanAbsRgbDiff = (a, b) => {
-        let sum = 0;
-        const n = Math.min(a.length, b.length);
-        for (let i = 0; i < n; i += 1) sum += Math.abs(a[i] - b[i]);
-        return sum / Math.max(1, n);
-      };
 
       // 10a. Reordered 2-clip IDR-aligned H.264 rough-cut: [2s..3s) then [0s..2s) of classicAv (-g 60) + audio
       const roughBase = createNleProject({
@@ -1594,10 +1595,30 @@ try {
         assert(mad < 6, `10a-smart-copy vs gpu-ref mismatch at f${fIdx}: MAD=${mad.toFixed(2)}`);
       }
 
-      // 10b. Partial segment cache hit (first 60f cached) + uncached 180f gap -> multi-worker parallel WebCodecs + audio splice
+      // 10a-2. Exact rational cadence gate: 30/1 H.264 clip on 30000/1001 (29.97fps) timeline MUST NOT passthrough.
+      const ntscRes = await awaitDelivery(await delivery.start({
+        document: "timeline.svml",
+        destination: "exports/10a-ntsc-resample.mp4",
+        profile: {
+          picture: {
+            width: 1280, height: 720,
+            frameRate: { numerator: 30000, denominator: 1001 },
+            background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+            quality: "standard",
+          },
+          audio: { sampleRate: 48000, channels: 2 },
+        },
+      }), "10a-ntsc-resample");
+      assert(ntscRes.execution.capture !== "stream-copy" && (ntscRes.execution.timings?.passthroughFrames ?? 0) === 0,
+        `10a-ntsc-resample: 30fps source on 29.97fps timeline must reject passthrough-copy, got capture=${ntscRes.execution.capture} passthroughFrames=${ntscRes.execution.timings?.passthroughFrames}`);
+      const ntscProbe = await probeMedia(ntscRes.resource.address);
+      assert(Number(ntscProbe.video?.nb_read_frames) === 90 && ntscProbe.audio !== undefined,
+        `10a-ntsc-resample: invalid stream ${JSON.stringify(ntscProbe)}`);
+
+      // 10b. Partial segment cache hit (first 60f cached) + uncached 180f gap -> single warm worker WebCodecs + audio splice
       const partialBase = createNleProject({
-        id: "p10b-partial-cache-parallel",
-        name: "10b-partial-cache-parallel",
+        id: "p10b-partial-cache-splice",
+        name: "10b-partial-cache-splice",
         canvas: { width: 320, height: 180 },
       });
       const partialProject = {
@@ -1658,7 +1679,7 @@ try {
       });
       const firstPartialSeg = partialPlan.segments[0];
       assert(firstPartialSeg !== undefined && firstPartialSeg.startFrame === 0 && firstPartialSeg.frameCount > 0 && firstPartialSeg.frameCount <= 60,
-        `10b-partial-cache-parallel: expected first segment <= 60f, got ${JSON.stringify(firstPartialSeg)}`);
+        `10b-partial-cache-splice: expected first segment <= 60f, got ${JSON.stringify(firstPartialSeg)}`);
       const partialScope = projectRenderCacheScope(host);
       await renderRuntime.segmentStore.renderImmediate({
         scope: partialScope,
@@ -1677,7 +1698,7 @@ try {
       });
       const partialRes = await awaitDelivery(await delivery.start({
         document: "timeline.svml",
-        destination: "exports/10b-partial-cache-parallel.mp4",
+        destination: "exports/10b-partial-cache-splice.mp4",
         profile: {
           picture: {
             width: 320, height: 180,
@@ -1687,40 +1708,26 @@ try {
           },
           audio: { sampleRate: 48000, channels: 2 },
         },
-      }), "10b-partial-cache-parallel");
+      }), "10b-partial-cache-splice");
       assert(partialRes.execution.capture === "webcodecs",
-        `10b-partial-cache-parallel: expected webcodecs capture, got ${partialRes.execution.capture}`);
+        `10b-partial-cache-splice: expected webcodecs capture, got ${partialRes.execution.capture}`);
       assert((partialRes.execution.timings?.cachedSegmentFrames ?? 0) === firstPartialSeg.frameCount,
-        `10b-partial-cache-parallel: expected cachedSegmentFrames=${firstPartialSeg.frameCount}, got ${partialRes.execution.timings?.cachedSegmentFrames}`);
-      const partialWorkers = partialRes.execution.timings?.parallelWorkers ?? 1;
-      if (process.platform === "darwin" && process.arch === "arm64") {
-        const expectedBudget = parallelExportBudget({
-          client: localRenderClientProfile(partialRes.execution.gpuRenderer === undefined ? undefined : {
-            vendor: "",
-            renderer: partialRes.execution.gpuRenderer,
-            hardwareAccelerated: partialRes.execution.hardwareGpu ?? true,
-          }),
-          canvasPixels: 320 * 180,
-        });
-        const expectedWorkers = Math.min(expectedBudget, 3);
-        assert(partialWorkers === expectedWorkers,
-          `10b-partial-cache-parallel: expected parallelWorkers=${expectedWorkers} on Apple Silicon (budget=${expectedBudget}), got ${partialWorkers}`);
-      }
+        `10b-partial-cache-splice: expected cachedSegmentFrames=${firstPartialSeg.frameCount}, got ${partialRes.execution.timings?.cachedSegmentFrames}`);
       const partialProbe = await probeMedia(partialRes.resource.address);
       assert(Number(partialProbe.video?.nb_read_frames) === 240 && partialProbe.audio !== undefined,
-        `10b-partial-cache-parallel: expected 240f + audio, got ${JSON.stringify(partialProbe)}`);
+        `10b-partial-cache-splice: expected 240f + audio, got ${JSON.stringify(partialProbe)}`);
       assert(partialProbe.video?.color_space === "bt709" && isValidBt709ColorRange(partialProbe.video?.color_range, partialRes.execution.hardwareEncoder),
-        `10b-partial-cache-parallel: expected bt709 metadata, got ${partialProbe.video?.color_space}/${partialProbe.video?.color_range}`);
+        `10b-partial-cache-splice: expected bt709 metadata, got ${partialProbe.video?.color_space}/${partialProbe.video?.color_range}`);
       const partialStats = await probeSignalStats(partialRes.resource.address);
       assert(partialStats.frameCount === 240 && partialStats.minYavg >= 18 && partialStats.maxYdif > 0.2,
-        `10b-partial-cache-parallel: invalid signalstats ${JSON.stringify(partialStats)}`);
+        `10b-partial-cache-splice: invalid signalstats ${JSON.stringify(partialStats)}`);
 
       const c10WallMs = Math.round(performance.now() - c10T0);
-      console.log(`  PASS 10-smart-render-and-parallel-webcodecs | smartCopy=90f (${smartRes.execution.throughputFps} fps, maxMAD=${maxRoughMad.toFixed(2)}) | partialCacheParallel=240f (cached=${firstPartialSeg.frameCount}f, workers=${partialWorkers}, ${partialRes.execution.throughputFps} fps) | ${(c10WallMs / 1000).toFixed(2)}s`);
+      console.log(`  PASS 10-smart-render-and-cache-splice | smartCopy=90f (${smartRes.execution.throughputFps} fps, maxMAD=${maxRoughMad.toFixed(2)}) | partialCacheSplice=240f (cached=${firstPartialSeg.frameCount}f, ${partialRes.execution.throughputFps} fps) | ${(c10WallMs / 1000).toFixed(2)}s`);
       results.push({
-        name: "10-smart-render-and-parallel-webcodecs",
+        name: "10-smart-render-and-cache-splice",
         frames: 330, wallMs: c10WallMs, fps: partialRes.execution.throughputFps ?? 0,
-        capture: partialRes.execution.capture, encoder: `copy+cache+wc(${partialWorkers}w)`,
+        capture: partialRes.execution.capture, encoder: "copy+cache+wc",
         decMode: partialRes.execution.timings?.decoderMode ?? "-",
         decodeMs: partialRes.execution.timings?.decodeMs ?? 0,
         renderMs: partialRes.execution.timings?.renderMs ?? 0,
@@ -2018,7 +2025,7 @@ try {
     // 12: RemoteBrowserBackend (`/api/render-worker`) + real built Studio Dedicated Web Worker pool
     //     over same-origin `/__render-stage/:stageId/*` on a `disableLocalBrowser: true` Host (ZERO host Chrome)
     // -------------------------------------------------------------------------
-    if (shouldRun("12-remote-studio-worker-pool")) {
+    if (shouldRun("12-remote-studio-worker")) {
       const c12T0 = performance.now();
       const doc12 = "timeline-12-remote.svml";
       const remoteCacheDir = join(workDir, "cache-12-remote");
@@ -2150,16 +2157,51 @@ try {
         const remoteProfile = remoteRuntime.renderClientProfile();
         assert(remoteProfile !== undefined && remoteProfile.locality === "remote"
           && remoteProfile.clientId.startsWith("studio_")
+          && remoteProfile.opfsAvailable === true
           && (remoteProfile.hardwareConcurrency ?? 0) >= 1,
         `12: unexpected remote RenderClientProfile: ${JSON.stringify(remoteProfile)}`);
         const onlineCaps = await remoteRuntime.video.observeCapabilities();
         assert(onlineCaps.defaultRenderer === "chromium" && onlineCaps.hardware?.client?.locality === "remote",
           `12: expected online remote capabilities, got ${JSON.stringify(onlineCaps)}`);
 
-        // 12a. Multi-slot parallel WebCodecs H.264 MP4 export (+ audio + canvas-leaf) via real Studio Worker pool
+        // 12a. Remote background prerender -> client-opfs commit + cached-segment export splice
+        const comp12 = await prepareNleCompilation({
+          host, document: doc12, snapshot: proj12,
+          composition: proj12.compositions[0].id,
+        });
+        const plan12 = comp12.planSegments({
+          frameRate: { numerator: 30, denominator: 1 },
+          canvas: { width: 320, height: 180, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+          quality: "standard",
+        });
+        const firstSeg12 = plan12.segments[0];
+        assert(firstSeg12 !== undefined && firstSeg12.startFrame === 0 && firstSeg12.frameCount > 0,
+          `12a: expected first segment for doc12, got ${JSON.stringify(firstSeg12)}`);
+        const remoteScope12 = projectRenderCacheScope(host);
+        const remoteOpfsSeg = await remoteRuntime.segmentStore.enqueue({
+          scope: remoteScope12,
+          signature: firstSeg12.signature,
+          kind: firstSeg12.kind === "still" ? "still" : "video",
+          priority: "playhead",
+          order: 0,
+          width: 320,
+          height: 180,
+          frameCount: firstSeg12.frameCount,
+          frameRate: { numerator: 30, denominator: 1 },
+          quality: "standard",
+          compileProgram: async () => comp12.compilePicture({
+            frameRate: { numerator: 30, denominator: 1 },
+            frames: Array.from({ length: firstSeg12.frameCount }, (_, i) => firstSeg12.startFrame + i),
+            canvas: { width: 320, height: 180, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+          }),
+        });
+        assert(remoteOpfsSeg.location?.kind === "client-opfs"
+          && remoteOpfsSeg.location.clientId === remoteProfile.clientId,
+        `12a: expected remote background segment in client-opfs(${remoteProfile.clientId}), got ${JSON.stringify(remoteOpfsSeg.location)}`);
+
         const mp4Obs12 = await awaitRemoteObs(await remoteDelivery.start({
           document: doc12,
-          destination: "exports/12a-remote-studio-parallel.mp4",
+          destination: "exports/12a-remote-studio.mp4",
           profile: {
             picture: {
               width: 320, height: 180,
@@ -2174,15 +2216,8 @@ try {
         const mp4Res12 = mp4Obs12.result;
         assert(mp4Res12.execution.capture === "webcodecs" && mp4Res12.execution.encoder === "webcodecs",
           `12a: expected webcodecs capture/encoder via remote browser, got ${JSON.stringify(mp4Res12.execution)}`);
-        const remoteWorkers12 = mp4Res12.execution.timings?.parallelWorkers ?? 1;
-        const expectedBudget12 = parallelExportBudget({
-          ...(onlineCaps.hardware?.client === undefined ? {} : { client: onlineCaps.hardware.client }),
-          canvasPixels: 320 * 180,
-        });
-        if (expectedBudget12 >= 2) {
-          assert(remoteWorkers12 >= 2,
-            `12a: expected multi-slot parallel Dedicated Web Workers (>=2, budget=${expectedBudget12}) on remote browser, got ${remoteWorkers12}`);
-        }
+        assert((mp4Res12.execution.timings?.cachedSegmentFrames ?? 0) === firstSeg12.frameCount,
+          `12a: expected remote export to reuse client-opfs segment (${firstSeg12.frameCount}f), got cachedSegmentFrames=${mp4Res12.execution.timings?.cachedSegmentFrames}`);
         const probe12a = await probeMedia(mp4Res12.resource.address);
         assert(Number(probe12a.video?.nb_read_frames) === 180 && probe12a.audio !== undefined,
           `12a: expected 180 frames + audio, got ${JSON.stringify(probe12a)}`);
@@ -2193,10 +2228,6 @@ try {
           `12a: invalid remote MP4 signalstats ${JSON.stringify(stats12a)}`);
 
         // 12b. Single-frame PNG capture & 2x2 Contact Sheet over remote Studio Worker pool
-        const comp12 = await prepareNleCompilation({
-          host, document: doc12, snapshot: proj12,
-          composition: proj12.compositions[0].id, pictureOnly: true,
-        });
         const png12 = await remoteRuntime.picture.capture({
           program: comp12.compilePicture({
             frameRate: { numerator: 30, denominator: 1 },
@@ -2261,12 +2292,120 @@ try {
           && String(postDisconnectCaps.renderers[0]?.diagnostic).includes(NO_RENDER_CLIENT_CONNECTED_CODE),
         `12d: expected NO_RENDER_CLIENT_CONNECTED after disconnect, got ${JSON.stringify(postDisconnectCaps)}`);
 
+        // 12e. Local loopback Studio parity: `locality === "loopback"` + `opfsAvailable === true` MUST
+        //      commit background prerender segments to `client-opfs` (never silently degrade to `host-disk`).
+        const loopbackCacheDir = join(workDir, "cache-12e-loopback");
+        const loopbackDataDir = join(workDir, "data-12e-loopback");
+        const loopbackProfileDir = join(workDir, "chrome-12e-loopback");
+        const loopbackRuntime = openLocalRenderRuntime({ cacheRoot: loopbackCacheDir });
+        const loopbackApp = openNodeHypitApplication({
+          dataRoot: loopbackDataDir,
+          cacheRoot: loopbackCacheDir,
+          renderRuntime: loopbackRuntime,
+        });
+        const loopbackServer = openNodeHypitApplicationServer({
+          application: loopbackApp,
+          renderRuntime: loopbackRuntime,
+          port: 0,
+          requireAuth: false,
+        });
+        const loopbackDelivery = openNleDeliveryService({ host, executor: loopbackRuntime.video });
+        let loopbackBrowser;
+        try {
+          const loopbackAddr = await loopbackServer.listen();
+          await mkdir(loopbackProfileDir, { recursive: true });
+          loopbackBrowser = spawn(chromeExe, [
+            "--headless=new",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-background-networking",
+            "--disable-sync",
+            "--disable-extensions",
+            "--remote-debugging-port=0",
+            `--user-data-dir=${loopbackProfileDir}`,
+            ...chromiumGpuLaunchArgs(),
+            `${loopbackAddr.origin}/projects`,
+          ], { stdio: "ignore", windowsHide: true });
+          await new Promise((resolveWait, rejectWait) => {
+            if (loopbackRuntime.remoteBridge.hasConnectedClient()) { resolveWait(); return; }
+            const timer = setTimeout(() => {
+              unsub();
+              rejectWait(new Error("12e: timed out waiting for loopback Studio client"));
+            }, 45_000);
+            const unsub = loopbackRuntime.remoteBridge.onTopologyChanged(() => {
+              if (loopbackRuntime.remoteBridge.hasConnectedClient()) {
+                clearTimeout(timer);
+                unsub();
+                resolveWait();
+              }
+            });
+          });
+          const loopbackProfile = loopbackRuntime.renderClientProfile();
+          assert(loopbackProfile !== undefined
+            && loopbackProfile.locality === "loopback"
+            && loopbackProfile.opfsAvailable === true,
+          `12e: expected loopback RenderClientProfile with opfsAvailable=true, got ${JSON.stringify(loopbackProfile)}`);
+          const loopbackSeg = await loopbackRuntime.segmentStore.enqueue({
+            scope: remoteScope12,
+            signature: firstSeg12.signature,
+            kind: firstSeg12.kind === "still" ? "still" : "video",
+            priority: "playhead",
+            order: 0,
+            width: 320,
+            height: 180,
+            frameCount: firstSeg12.frameCount,
+            frameRate: { numerator: 30, denominator: 1 },
+            quality: "standard",
+            compileProgram: async () => comp12.compilePicture({
+              frameRate: { numerator: 30, denominator: 1 },
+              frames: Array.from({ length: firstSeg12.frameCount }, (_, i) => firstSeg12.startFrame + i),
+              canvas: { width: 320, height: 180, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
+            }),
+          });
+          assert(loopbackSeg.location?.kind === "client-opfs"
+            && loopbackSeg.location.clientId === loopbackProfile.clientId,
+          `12e: loopback Studio must store background segment in client-opfs(${loopbackProfile.clientId}), got ${JSON.stringify(loopbackSeg.location)}`);
+          const loopbackObs = await new Promise((resolveDone) => {
+            void loopbackDelivery.start({
+              document: doc12,
+              destination: "exports/12e-loopback-opfs.mp4",
+              profile: {
+                picture: {
+                  width: 320, height: 180,
+                  frameRate: { numerator: 30, denominator: 1 },
+                  background: DEFAULT_PICTURE_OUTPUT_BACKGROUND,
+                  quality: "standard",
+                },
+              },
+            }).then((handle) => {
+              const unsub = loopbackDelivery.subscribe(handle, (obs) => {
+                if (obs.state === "complete" || obs.state === "failed" || obs.state === "cancelled") {
+                  unsub();
+                  resolveDone(obs);
+                }
+              });
+            });
+          });
+          assert(loopbackObs.state === "complete"
+            && (loopbackObs.result.execution.timings?.cachedSegmentFrames ?? 0) === firstSeg12.frameCount,
+          `12e: loopback export failed or missed client-opfs cache (${firstSeg12.frameCount}f): ${JSON.stringify(loopbackObs)}`);
+        } finally {
+          if (loopbackBrowser !== undefined && loopbackBrowser.exitCode === null && loopbackBrowser.signalCode === null) {
+            loopbackBrowser.kill("SIGKILL");
+          }
+          loopbackDelivery.close();
+          await loopbackServer.close().catch(() => undefined);
+          await loopbackApp.close().catch(() => undefined);
+          await loopbackRuntime.close().catch(() => undefined);
+          await rm(loopbackProfileDir, { recursive: true, force: true }).catch(() => undefined);
+        }
+
         const c12WallMs = Math.round(performance.now() - c12T0);
-        console.log(`  PASS 12-remote-studio-worker-pool | 180f AV (${remoteWorkers12}w ${mp4Res12.execution.throughputFps}fps) + png + 2x2 sheet + rawRgbaBlocked + disconnectRecovery | ${(c12WallMs / 1000).toFixed(2)}s`);
+        console.log(`  PASS 12-remote-studio-worker | 180f AV (${mp4Res12.execution.throughputFps}fps, opfsCached=${firstSeg12.frameCount}f) + png + 2x2 sheet + rawRgbaBlocked + loopbackOpfs | ${(c12WallMs / 1000).toFixed(2)}s`);
         results.push({
-          name: "12-remote-studio-worker-pool",
+          name: "12-remote-studio-worker",
           frames: 185, wallMs: c12WallMs, fps: mp4Res12.execution.throughputFps ?? 0,
-          capture: mp4Res12.execution.capture, encoder: `remote-studio(${remoteWorkers12}w)`,
+          capture: mp4Res12.execution.capture, encoder: "remote-studio",
           decMode: mp4Res12.execution.timings?.decoderMode ?? "-",
           decodeMs: mp4Res12.execution.timings?.decodeMs ?? 0,
           renderMs: mp4Res12.execution.timings?.renderMs ?? 0,
@@ -2287,6 +2426,159 @@ try {
         await rm(join(projRoot, doc12), { force: true });
         await rm(externalProfileDir, { recursive: true, force: true }).catch(() => undefined);
       }
+    }
+
+    // -------------------------------------------------------------------------
+    // 13: Multi-track same-URL + loop wrap warm-worker reuse & B-frame block-window reverse decoding
+    // -------------------------------------------------------------------------
+    if (shouldRun("13-multitrack-loop-and-reverse")) {
+      const c13T0 = performance.now();
+      const warmBefore13 = renderRuntime.warmWorkerStats();
+      const multiTrackLoopTracks = [
+        {
+          id: "v1-loop", kind: "picture", enabled: true,
+          items: [
+            mediaItem("c13-l1", assets.fmp4, 0, 1, { width: 640, height: 360, sourceTime: linearMap(1, 1, 0, 1) }),
+            mediaItem("c13-l2", assets.fmp4, 1, 1, { width: 640, height: 360, sourceTime: linearMap(1, 1, 1, 1) }),
+            mediaItem("c13-l3", assets.fmp4, 2, 1, { width: 640, height: 360, sourceTime: linearMap(1, 1, 0, 1) }),
+          ],
+        },
+        {
+          id: "v2-pip-a", kind: "picture", enabled: true,
+          items: [
+            mediaItem("c13-p2", assets.fmp4, 0, 3, {
+              frame: { width: 160, height: 90, fit: "cover" }, transform: { x: 16, y: 16 },
+              sourceTime: {
+                pieces: [
+                  { target: { start: sec(0), end: sec(3, 2) }, sourceAtStart: sec(1, 2), rate: { numerator: 1, denominator: 1 } },
+                  { target: { start: sec(3, 2), end: sec(3) }, sourceAtStart: sec(0), rate: { numerator: 1, denominator: 1 } },
+                ],
+              },
+            }),
+          ],
+        },
+        {
+          id: "v3-pip-b", kind: "picture", enabled: true,
+          items: [
+            mediaItem("c13-p3", assets.fmp4, 0, 3, {
+              frame: { width: 160, height: 90, fit: "cover" }, transform: { x: 464, y: 16 },
+              sourceTime: {
+                pieces: [
+                  { target: { start: sec(0), end: sec(1) }, sourceAtStart: sec(1), rate: { numerator: 1, denominator: 1 } },
+                  { target: { start: sec(1), end: sec(3) }, sourceAtStart: sec(0), rate: { numerator: 1, denominator: 1 } },
+                ],
+              },
+            }),
+          ],
+        },
+        {
+          id: "v4-pip-c", kind: "picture", enabled: true,
+          items: [
+            mediaItem("c13-p4", assets.fmp4, 0, 3, {
+              frame: { width: 160, height: 90, fit: "cover" }, transform: { x: 16, y: 254 },
+              sourceTime: {
+                pieces: [
+                  { target: { start: sec(0), end: sec(7, 4) }, sourceAtStart: sec(1, 4), rate: { numerator: 1, denominator: 1 } },
+                  { target: { start: sec(7, 4), end: sec(3) }, sourceAtStart: sec(0), rate: { numerator: 1, denominator: 1 } },
+                ],
+              },
+            }),
+          ],
+        },
+        {
+          id: "v5-classic", kind: "picture", enabled: true,
+          items: [
+            mediaItem("c13-p5", assets.classicAv, 0, 3, {
+              frame: { width: 160, height: 90, fit: "cover" }, transform: { x: 464, y: 254 },
+            }),
+          ],
+        },
+      ];
+
+      // 13a: Pass 1 + Pass 2 on the same warm worker (guards P0-2 pendingDecoderSlots + P0-3 per-stream L1 + GpuTextureLedger)
+      const check13a = (label) => ({ exec }) => {
+        assert(exec.capture === "webcodecs", `${label}: expected webcodecs capture, got ${exec.capture}`);
+        assert(exec.fallbackReason === undefined, `${label}: unexpected fallback ${exec.fallbackReason}`);
+        assert(exec.timings?.decoderMode && exec.timings.decoderMode !== "none",
+          `${label}: expected WebCodecs decode, got ${exec.timings?.decoderMode}`);
+        if (requireHw) {
+          assert(exec.timings.decoderMode === "hw", `${label}: --require-hw expected hw decode, got ${exec.timings.decoderMode}`);
+        }
+        assert((exec.timings?.decoderResets ?? 0) <= 10,
+          `${label}: excessive decoderResets=${exec.timings?.decoderResets} (per-stream L1 / warm-reuse regression)`);
+        assert((exec.timings?.peakSurfaces ?? 0) <= 24,
+          `${label}: unbounded peakSurfaces=${exec.timings?.peakSurfaces} (GpuTextureLedger regression)`);
+      };
+
+      const p1Res13 = await runExportCase({
+        name: "13a-multitrack-loop-p1",
+        width: 640,
+        height: 360,
+        expectedFrames: 90,
+        smartRender: false,
+        pictureTracks: multiTrackLoopTracks,
+        check: check13a("13a-multitrack-loop-p1"),
+      });
+      const p2Res13 = await runExportCase({
+        name: "13a-multitrack-loop-p2",
+        width: 640,
+        height: 360,
+        expectedFrames: 90,
+        smartRender: false,
+        pictureTracks: multiTrackLoopTracks,
+        check: check13a("13a-multitrack-loop-p2"),
+      });
+
+      // 13b: Real reverse playback (rate = -1/1) on a 60-frame B-frame GOP (-bf 3 -g 60)
+      const revRes13 = await runExportCase({
+        name: "13b-reverse-bframe",
+        width: 640,
+        height: 360,
+        expectedFrames: 60,
+        smartRender: false,
+        pictureTracks: [{
+          id: "v1-rev", kind: "picture", enabled: true,
+          items: [
+            mediaItem("c13-rev", assets.fmp4, 0, 2, {
+              width: 640, height: 360,
+              sourceTime: linearMap(2, 1, 2, 1, -1, 1),
+            }),
+          ],
+        }],
+        check: async ({ exec, outPath }) => {
+          assert(exec.capture === "webcodecs", `13b-reverse-bframe: expected webcodecs capture, got ${exec.capture}`);
+          assert(exec.fallbackReason === undefined, `13b-reverse-bframe: unexpected fallback ${exec.fallbackReason}`);
+          assert(exec.timings?.decoderMode && exec.timings.decoderMode !== "none",
+            `13b-reverse-bframe: expected WebCodecs decode, got ${exec.timings?.decoderMode}`);
+          if (requireHw) {
+            assert(exec.timings.decoderMode === "hw", `13b-reverse-bframe: --require-hw expected hw decode, got ${exec.timings.decoderMode}`);
+          }
+          // Block-window L2 prefill (B=16) decodes 60f in ~4 sweeps instead of O(G^2) ~59 resets.
+          assert((exec.timings?.decoderResets ?? 0) <= 10,
+            `13b-reverse-bframe: excessive decoderResets=${exec.timings?.decoderResets} on 60f reverse B-frame GOP (block-window L2 prefill regression)`);
+          assert((exec.timings?.peakSurfaces ?? 0) <= 24,
+            `13b-reverse-bframe: unbounded peakSurfaces=${exec.timings?.peakSurfaces}`);
+          // Verify genuine reverse frame order against the source clip scaled to 640x360.
+          const [revF0, revF59, srcF1, srcF59] = await Promise.all([
+            decodeFrameRgb24(outPath, 0),
+            decodeFrameRgb24(outPath, 59),
+            decodeFrameRgb24(fmp4Path, 1, "scale=640:360:flags=bicubic"),
+            decodeFrameRgb24(fmp4Path, 59, "scale=640:360:flags=bicubic"),
+          ]);
+          const madF0VsEnd = meanAbsRgbDiff(revF0, srcF59);
+          const madF0VsStart = meanAbsRgbDiff(revF0, srcF1);
+          const madF59VsStart = meanAbsRgbDiff(revF59, srcF1);
+          const madF59VsEnd = meanAbsRgbDiff(revF59, srcF59);
+          assert(madF0VsEnd < madF0VsStart && madF0VsEnd < 12,
+            `13b-reverse-bframe: f0 did not match reversed tail (vsEnd=${madF0VsEnd.toFixed(2)}, vsStart=${madF0VsStart.toFixed(2)})`);
+          assert(madF59VsStart < madF59VsEnd && madF59VsStart < 12,
+            `13b-reverse-bframe: f59 did not match reversed head (vsStart=${madF59VsStart.toFixed(2)}, vsEnd=${madF59VsEnd.toFixed(2)})`);
+        },
+      });
+      const warmAfter13 = renderRuntime.warmWorkerStats();
+      assertWarmWorkerReused(warmBefore13, warmAfter13, 3, "13-multitrack-loop-and-reverse");
+      const c13WallMs = Math.round(performance.now() - c13T0);
+      console.log(`  PASS 13-multitrack-loop-and-reverse | loop5Track(p1Rst=${p1Res13.exec.timings?.decoderResets ?? 0}, p2Rst=${p2Res13.exec.timings?.decoderResets ?? 0}) | reverse60f(rst=${revRes13.exec.timings?.decoderResets ?? 0}, ${revRes13.exec.throughputFps}fps) | ${(c13WallMs / 1000).toFixed(2)}s`);
     }
 
     delivery.close();

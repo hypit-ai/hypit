@@ -4,7 +4,6 @@ export type ApplicationHardwareProfile = {
   readonly hardwareEncoder: boolean;
   readonly gpuRenderer?: string;
   readonly hardwareGpu?: boolean;
-  readonly gpuMemoryBudgetMiB?: number;
   readonly host?: {
     readonly platform: string;
     readonly arch: string;
@@ -23,7 +22,6 @@ export type ApplicationHardwareProfile = {
     readonly hardwareGpu?: boolean;
     readonly hardwareConcurrency?: number;
     readonly deviceMemoryGiB?: number;
-    readonly gpuMemoryBudgetMiB?: number;
     readonly supportedVideoEncoders?: readonly string[];
   };
 };

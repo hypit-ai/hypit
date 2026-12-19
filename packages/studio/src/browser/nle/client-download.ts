@@ -83,7 +83,7 @@ function spawnLocalPictureWorker(
 
   worker.addEventListener("message", (event: MessageEvent<PictureWorkerRpcMessage>) => {
     const data = event.data;
-    if (!data || typeof data !== "object" || data.kind === "device-state" || data.kind === "segment-capture-done") return;
+    if (!data || typeof data !== "object" || data.kind === "device-state") return;
     const entry = pending.get(data.id);
     if (entry === undefined) return;
     pending.delete(data.id);
@@ -142,35 +142,6 @@ function spawnLocalPictureWorker(
   })();
 }
 
-function splitGpuSpanIntoGopChunks(
-  startFrame: number,
-  endFrameExclusive: number,
-  gopFrames: number,
-  maxChunks: number,
-): readonly { readonly startFrame: number; readonly endFrameExclusive: number }[] {
-  const total = endFrameExclusive - startFrame;
-  if (maxChunks <= 1 || total <= gopFrames) {
-    return [{ startFrame, endFrameExclusive }];
-  }
-  const gop = Math.max(1, gopFrames);
-  const gopCount = Math.ceil(total / gop);
-  const chunkCount = Math.min(maxChunks, gopCount);
-  const chunks: { readonly startFrame: number; readonly endFrameExclusive: number }[] = [];
-  let cursor = startFrame;
-  for (let i = 0; i < chunkCount; i += 1) {
-    if (i === chunkCount - 1) {
-      chunks.push({ startFrame: cursor, endFrameExclusive });
-      break;
-    }
-    const remainingGops = Math.ceil((endFrameExclusive - cursor) / gop);
-    const takeGops = Math.max(1, Math.round(remainingGops / (chunkCount - i)));
-    const nextEnd = Math.min(endFrameExclusive - (chunkCount - 1 - i), cursor + takeGops * gop);
-    chunks.push({ startFrame: cursor, endFrameExclusive: nextEnd });
-    cursor = nextEnd;
-  }
-  return chunks;
-}
-
 function triggerBlobDownload(bytes: Uint8Array, filename: string): void {
   const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
     type: "video/mp4",
@@ -187,10 +158,10 @@ function triggerBlobDownload(bytes: Uint8Array, filename: string): void {
 }
 
 /**
- * Execute a Host-planned W5c browser local MP4 download with ZERO video bytes uploaded to Host:
+ * Execute a Host-planned browser local MP4 download with ZERO video bytes uploaded to Host:
  * - Reads `client-opfs` green-bar segments directly from local OPFS (0ms, 0 network);
  * - Fetches `host-mp4` (passthrough / host-cached) segments and lightweight Host AAC audio (~1 MB/min);
- * - Renders `gpu-render` gaps concurrently on local `Dedicated Web Worker`s into inline BT.709 MP4s;
+ * - Renders uncached `gpu-render` gaps sequentially on one local `Dedicated Web Worker` into inline BT.709 MP4s;
  * - Splices all video segments + AAC audio into one compliant BT.709 MP4 streamed straight to
  *   `FileSystemWritableFileStream` (or Blob fallback).
  */
@@ -198,7 +169,6 @@ export async function executeClientLocalDownload(input: {
   readonly plan: PictureClientDownloadPlan;
   readonly fileHandle?: LocalSaveFileHandleLike | null;
   readonly filename: string;
-  readonly maxWorkers?: number;
   readonly onProgress?: (progress: ClientDownloadProgress) => void;
   readonly signal?: AbortSignal;
 }): Promise<ClientDownloadResult> {
@@ -226,7 +196,7 @@ export async function executeClientLocalDownload(input: {
         return new Uint8Array(await res.arrayBuffer());
       })();
 
-  // Lazily prepare local Dedicated Web Workers only when GPU rendering is required.
+  // Lazily spawn a single local Dedicated Web Worker only when GPU rendering is required.
   let loadedStatePromise: Promise<{ readonly baseUrl: string; readonly workerUrl: string; readonly state: unknown }> | undefined;
   const ensureStageLoaded = () => {
     if (plan.stagePath === undefined) {
@@ -246,35 +216,22 @@ export async function executeClientLocalDownload(input: {
     return loadedStatePromise;
   };
 
-  const workers: LocalWorkerSlot[] = [];
-  const workerLimit = Math.max(
-    1,
-    Math.min(
-      input.maxWorkers ?? 3,
-      Math.max(1, Math.floor((navigator.hardwareConcurrency || 4) / 2)),
-    ),
-  );
-
+  let workerSlot: LocalWorkerSlot | undefined;
   const allWorkerSelections = plan.segments
     .filter(seg => seg.kind !== "host-mp4")
     .map(seg => ({ startFrame: seg.startFrame, endFrameExclusive: seg.endFrameExclusive }));
 
-  const ensureWorkerPool = async (
-    count: number,
-  ): Promise<readonly LocalWorkerSlot[]> => {
-    const target = Math.max(1, Math.min(workerLimit, count));
+  const ensureWorker = async (): Promise<LocalWorkerSlot> => {
+    if (workerSlot !== undefined) return workerSlot;
     const { baseUrl, workerUrl, state } = await ensureStageLoaded();
-    while (workers.length < target) {
-      const slot = await spawnLocalPictureWorker(
-        workerUrl,
-        state,
-        baseUrl,
-        allWorkerSelections,
-        signal,
-      );
-      workers.push(slot);
-    }
-    return workers.slice(0, target);
+    workerSlot = await spawnLocalPictureWorker(
+      workerUrl,
+      state,
+      baseUrl,
+      allWorkerSelections,
+      signal,
+    );
+    return workerSlot;
   };
 
   type ResolvedMp4Chunk = {
@@ -325,8 +282,8 @@ export async function executeClientLocalDownload(input: {
       }
       // OPFS entry evicted locally -> transparently fall back to local GPU render if stage is mounted.
       if (plan.stagePath !== undefined) {
-        const [slot] = await ensureWorkerPool(1);
-        return [await renderSpanOnWorker(slot!, seg.startFrame, seg.endFrameExclusive)];
+        const slot = await ensureWorker();
+        return [await renderSpanOnWorker(slot, seg.startFrame, seg.endFrameExclusive)];
       }
       throw new Error(`Local OPFS cache segment ${seg.opfsKey} is no longer available.`);
     }
@@ -342,27 +299,9 @@ export async function executeClientLocalDownload(input: {
       return [{ bytes }];
     }
 
-    // `gpu-render`: parallel GOP fan-out for parallelizable spans; single lane for sequential spans.
-    if (seg.sequential || workerLimit <= 1) {
-      const [slot] = await ensureWorkerPool(1);
-      return [await renderSpanOnWorker(slot!, seg.startFrame, seg.endFrameExclusive)];
-    }
-
-    const chunks = splitGpuSpanIntoGopChunks(seg.startFrame, seg.endFrameExclusive, plan.gopFrames, workerLimit);
-    const pool = await ensureWorkerPool(chunks.length);
-    const outputs = new Array<ResolvedMp4Chunk>(chunks.length);
-    let nextIdx = 0;
-    await Promise.all(pool.map(async (slot) => {
-      while (true) {
-        signal?.throwIfAborted();
-        const idx = nextIdx;
-        nextIdx += 1;
-        if (idx >= chunks.length) break;
-        const chunk = chunks[idx]!;
-        outputs[idx] = await renderSpanOnWorker(slot, chunk.startFrame, chunk.endFrameExclusive);
-      }
-    }));
-    return outputs;
+    // `gpu-render`: sequential single-worker render on the shared local Dedicated Web Worker.
+    const slot = await ensureWorker();
+    return [await renderSpanOnWorker(slot, seg.startFrame, seg.endFrameExclusive)];
   };
 
   let writable: LocalSaveWritableLike | undefined;
@@ -448,6 +387,6 @@ export async function executeClientLocalDownload(input: {
     }
     throw error;
   } finally {
-    for (const slot of workers) slot.dispose();
+    workerSlot?.dispose();
   }
 }

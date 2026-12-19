@@ -2,7 +2,7 @@ import type { PictureProgramState, PictureProgramUpdate, PictureProgramVideoSour
 import type { PictureFrameRate, PictureFrameSpan, PictureOutputColorimetry } from "./types.js";
 import type { PictureNodeOverride } from "./gpu-compositor.js";
 import type { StillFrameMetadataLike } from "./contact-sheet.js";
-import type { PictureRenderSegmentArtifact, PictureRenderSegmentCaptureTicket } from "./video/index.js";
+import type { PictureRenderSegmentArtifact } from "./video/index.js";
 
 /**
  * Unified Stage 2 -> Stage 3 Dedicated Web Worker RPC contract shared identically by
@@ -16,11 +16,6 @@ export type PictureWorkerPresentOptions = {
   readonly policyMode?: string;
   readonly nodeOverrides?: readonly PictureNodeOverride[];
   readonly sourceRenditions?: Readonly<Record<string, PictureProgramVideoSourceOverride>>;
-  /** Backend-issued read-only ticket for opportunistic zero-drop live segment capture. */
-  readonly captureTicket?: PictureRenderSegmentCaptureTicket;
-  readonly captureMode?: "render-locked" | "realtime";
-  /** Authoritative global timeline frame corresponding to this present call. */
-  readonly captureGlobalFrame?: number;
 };
 
 export type PictureWorkerExportRequest =
@@ -41,8 +36,8 @@ export type PictureWorkerExportRequest =
       /** Return the muxed faststart BT.709 MP4 inline as a transferable ArrayBuffer (for client local-download). */
       readonly returnInlineMp4?: boolean;
       readonly progressUrl?: string;
-      /** True only for Host-dispatched idle background prerender jobs that browser foreground activity may locally cancel with zero WS RTT. */
-      readonly preemptible?: boolean;
+      /** Optional pacing profile: `"background"` yields GPU queue depth to 1 and honors worker `setPaused` gates. */
+      readonly pacing?: "background";
     }
   | {
       readonly sink: "raw-rgba";
@@ -55,7 +50,7 @@ export type PictureWorkerExportRequest =
       readonly background?: string;
       readonly uploadChunkUrl: string;
       readonly progressUrl?: string;
-      readonly preemptible?: boolean;
+      readonly pacing?: "background";
     };
 
 export type PictureWorkerStillExportRequest = {
@@ -125,7 +120,6 @@ export type PictureWorkerStillExportResult = {
 export type PictureWorkerDeviceStateEvent = {
   readonly state: "idle" | "ready" | "recovering" | "failed";
   readonly epoch: number;
-  readonly recovered?: boolean;
   readonly silent?: boolean;
   readonly gpuBusy?: boolean;
   readonly reason?: string;
@@ -140,7 +134,6 @@ export type PictureWorkerRpcRequest =
   | { readonly id: number; readonly kind: "ensureGpuReady" }
   | { readonly id: number; readonly kind: "getGpuInfo" }
   | { readonly id: number; readonly kind: "getDeviceState" }
-  | { readonly id: number; readonly kind: "recoverDevice" }
   | { readonly id: number; readonly kind: "warmFrame"; readonly frame: number; readonly options?: PictureWorkerPresentOptions }
   | { readonly id: number; readonly kind: "seekFrame"; readonly frame: number; readonly options?: PictureWorkerPresentOptions }
   | { readonly id: number; readonly kind: "playFrame"; readonly frame: number; readonly options?: PictureWorkerPresentOptions }
@@ -150,21 +143,14 @@ export type PictureWorkerRpcRequest =
   | { readonly id: number; readonly kind: "captureFrame"; readonly frame: number; readonly transparent: boolean; readonly format?: "png" | "jpg"; readonly quality?: number }
   | { readonly id: number; readonly kind: "exportVisualRange"; readonly request: PictureWorkerExportRequest }
   | { readonly id: number; readonly kind: "exportStills"; readonly request: PictureWorkerStillExportRequest }
+  | { readonly id: number; readonly kind: "setPaused"; readonly paused: boolean }
   | { readonly id: number; readonly kind: "cancel"; readonly targetId?: number }
   | { readonly id: number; readonly kind: "dispose" };
 
 export type PictureWorkerRpcMessage =
   | { readonly kind: "result"; readonly id: number; readonly value: unknown }
   | { readonly kind: "error"; readonly id: number; readonly message: string; readonly name?: string; readonly code?: string }
-  | { readonly kind: "device-state"; readonly detail: PictureWorkerDeviceStateEvent }
-  | {
-      readonly kind: "segment-capture-done";
-      readonly ticketId: string;
-      readonly bytesWritten: number;
-      readonly codec: string;
-      readonly hardwareEncoder: boolean;
-      readonly colorimetry?: PictureOutputColorimetry;
-    };
+  | { readonly kind: "device-state"; readonly detail: PictureWorkerDeviceStateEvent };
 
 // ---------------------------------------------------------------------------
 // Host <-> Remote Browser Render Worker Bridge Wire Protocol (`/api/render-worker`)
@@ -196,8 +182,6 @@ export type RenderWorkerBytesWire = {
   readonly base64: string;
 };
 
-export type RenderWorkerForegroundPressure = "interactive" | "sustained";
-
 /** Persisted OPFS segment metadata sidecar synced from browser to Host on `/api/render-worker` reconnect. */
 export type OpfsSegmentMetaWire = {
   readonly scope: string;
@@ -226,27 +210,6 @@ export type RenderWorkerClientMessage =
   | {
       readonly type: "pong";
       readonly timestamp?: number;
-    }
-  | {
-      readonly type: "segment.capture-done";
-      readonly ticketId: string;
-      readonly bytesWritten: number;
-      readonly codec: string;
-      readonly hardwareEncoder: boolean;
-      readonly colorimetry?: PictureOutputColorimetry;
-    }
-  | {
-      readonly type: "foreground";
-      readonly leaseId: string;
-      readonly release: true;
-    }
-  | {
-      readonly type: "foreground";
-      readonly leaseId: string;
-      readonly release?: false;
-      readonly busy: boolean;
-      readonly pressure?: RenderWorkerForegroundPressure;
-      readonly cooldownMs?: number;
     }
   | {
       readonly type: "worker.opened";

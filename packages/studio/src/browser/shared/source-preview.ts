@@ -302,7 +302,22 @@ async function fetchPreviewUrl(url: string, waveform: boolean, signal: AbortSign
       if (!response.ok) throw new Error(`Source preview request failed (${response.status}).`);
       const wireBlocks = decodePreviewBlocks(new Uint8Array(await response.arrayBuffer()));
       controller.signal.throwIfAborted();
-      return await Promise.all(wireBlocks.map(block => decodeWireBlock(block, waveform, controller.signal)));
+      const settled = await Promise.allSettled(
+        wireBlocks.map(block => decodeWireBlock(block, waveform, controller.signal)),
+      );
+      const decoded: SourcePreviewBlock[] = [];
+      let firstError: unknown;
+      let hasError = false;
+      for (const item of settled) {
+        if (item.status === "fulfilled") decoded.push(item.value);
+        else if (!hasError) { hasError = true; firstError = item.reason; }
+      }
+      if (hasError || controller.signal.aborted) {
+        closeBlockImages(decoded);
+        if (hasError) throw firstError;
+        controller.signal.throwIfAborted();
+      }
+      return decoded;
     })().finally(() => {
       if (inFlightUrls.get(url) === entry) inFlightUrls.delete(url);
     });
@@ -550,9 +565,16 @@ function publishPreviewBlocks(key: string, blocks: readonly SourcePreviewBlock[]
   if (blocks.length === 0) return;
   for (const block of blocks) blockTouchedAt.set(block, ++blockTouchSeq);
   const previous = cache.get(key) ?? empty;
-  cache.delete(key);
-  const updated = [...previous.filter(old => !blocks.some(block => block.start === old.start
-    && block.samplesPerPeak === old.samplesPerPeak)), ...blocks].sort((a, b) => a.start - b.start);
+  const displaced: SourcePreviewBlock[] = [];
+  const remainingPrevious: SourcePreviewBlock[] = [];
+  for (const old of previous) {
+    if (blocks.some(block => block.start === old.start && block.samplesPerPeak === old.samplesPerPeak)) {
+      displaced.push(old);
+    } else {
+      remainingPrevious.push(old);
+    }
+  }
+  const updated = [...remainingPrevious, ...blocks].sort((a, b) => a.start - b.start);
   const isWaveform = blocks.some(b => b.samplesPerPeak !== undefined) || previous.some(b => b.samplesPerPeak !== undefined);
   const limit = isWaveform ? retainedWaveformBlocks : retainedPictureBlocks;
   let kept: readonly SourcePreviewBlock[] = updated;
@@ -601,10 +623,23 @@ function publishPreviewBlocks(key: string, blocks: readonly SourcePreviewBlock[]
       const evictedList = candidates.slice(0, evictCount);
       const evicted = new Set(evictedList);
       kept = updated.filter(block => !evicted.has(block));
+      displaced.push(...evictedList);
       clearEvictedAttempted(key, evictedList);
     }
   }
   setCachedBlocks(key, kept);
+  if (displaced.length > 0 && typeof ImageBitmap !== "undefined") {
+    const retainedImages = new Set<PreviewImage>();
+    for (const block of kept) {
+      if (block.image !== undefined) retainedImages.add(block.image);
+    }
+    for (const block of displaced) {
+      const img = block.image;
+      if (img instanceof ImageBitmap && !retainedImages.has(img)) {
+        try { img.close(); } catch { /* ignore */ }
+      }
+    }
+  }
   listeners.get(key)?.forEach(listener => listener());
   trim();
 }

@@ -1,6 +1,5 @@
 import { Mp4Muxer } from "../mp4-muxer.js";
 import type { PictureFrameRate, PictureOutputColorimetry } from "../types.js";
-import { writeOpfsFile } from "./opfs-cache.js";
 
 export type H264EncoderCandidate = {
   readonly config: VideoEncoderConfig;
@@ -13,11 +12,21 @@ export type H264EncoderSelectionOptions = {
   readonly width: number;
   readonly height: number;
   readonly fps: number;
+  readonly frameRate?: PictureFrameRate;
   readonly bitrate: number;
   readonly requireHardware?: boolean;
+  readonly preferSoftware?: boolean;
   readonly rejectedStrategies?: ReadonlySet<string>;
   readonly signal?: AbortSignal;
 };
+
+/** Exact BigInt microsecond timestamp for `frameIndex` at rational `frameRate` (half-away-from-zero). */
+export function frameTimestampUs(frameIndex: number, frameRate: PictureFrameRate): number {
+  const num = BigInt(frameIndex) * 1_000_000n * BigInt(frameRate.denominator);
+  const den = BigInt(frameRate.numerator);
+  if (den === 0n) return 0;
+  return Number((num * 2n + den) / (den * 2n));
+}
 
 const MAX_H264_CANDIDATE_CACHE = 32;
 const h264CandidateCache = new Map<string, readonly H264EncoderCandidate[]>();
@@ -25,8 +34,7 @@ const ENCODER_DRAIN_TIMEOUT_MS = 1_000;
 
 /**
  * Drain any already-submitted GPU-backed frames in a WebCodecs `VideoEncoder` before closing it so
- * hardware encoders (such as D3D12VideoEncodeAccelerator) finish consuming their queued SharedImage
- * mailboxes before the owning worker or GPU context tears down.
+ * hardware encoders finish consuming queued SharedImage mailboxes before the owning worker tears down.
  */
 export async function closeVideoEncoderSafely(
   encoder: VideoEncoder,
@@ -54,9 +62,8 @@ export async function closeVideoEncoderSafely(
 }
 
 /**
- * Single-owner WebCodecs H.264 encoder candidate selection shared identically by
- * headless export/prerender (`visual-exporter.ts`) and foreground live segment capture
- * (`ClosedGopSegmentRecorder`).
+ * Single-owner WebCodecs H.264 encoder candidate selection for visual export and background
+ * closed-GOP segment prerendering (`visual-exporter.ts`).
  */
 export async function selectH264EncoderCandidates(
   options: H264EncoderSelectionOptions,
@@ -68,16 +75,22 @@ export async function selectH264EncoderCandidates(
     return [];
   }
   const canUseCache = !options.rejectedStrategies || options.rejectedStrategies.size === 0;
+  const rateKey = options.frameRate !== undefined
+    ? `${options.frameRate.numerator}/${options.frameRate.denominator}`
+    : `${Math.round(options.fps * 1000)}`;
   const cacheKey = canUseCache
-    ? `${encWidth}x${encHeight}@${Math.round(options.fps * 1000)}:${options.bitrate}:${options.requireHardware === true ? 1 : 0}`
+    ? `${encWidth}x${encHeight}@${rateKey}:${options.bitrate}:${options.requireHardware === true ? 1 : 0}:${options.preferSoftware === true ? 1 : 0}`
     : "";
   if (canUseCache) {
     const cached = h264CandidateCache.get(cacheKey);
     if (cached !== undefined) return [...cached];
   }
   const pixels = encWidth * encHeight;
+  const isAtMost30Fps = options.frameRate !== undefined
+    ? BigInt(options.frameRate.numerator) <= 30n * BigInt(options.frameRate.denominator)
+    : options.fps <= 30;
   const codecCandidates = pixels <= 1920 * 1080
-    ? (options.fps <= 30.5 && options.bitrate <= 20_000_000
+    ? (isAtMost30Fps && options.bitrate <= 20_000_000
       ? ["avc1.4d4028", "avc1.640028", "avc1.42e028", "avc1.64002a", "avc1.640032"]
       : ["avc1.4d402a", "avc1.64002a", "avc1.42e02a", "avc1.640032", "avc1.640034"])
     : ["avc1.4d4033", "avc1.640033", "avc1.640034", "avc1.42e033"];
@@ -85,11 +98,17 @@ export async function selectH264EncoderCandidates(
   const accelOrder: readonly { readonly accel: HardwareAcceleration; readonly hardware: boolean; readonly tag: string }[] =
     options.requireHardware === true
       ? [{ accel: "prefer-hardware", hardware: true, tag: "hw" }]
-      : [
-          { accel: "prefer-hardware", hardware: true, tag: "hw" },
-          { accel: "prefer-software", hardware: false, tag: "sw" },
-          { accel: "no-preference", hardware: false, tag: "auto" },
-        ];
+      : options.preferSoftware === true
+        ? [
+            { accel: "prefer-software", hardware: false, tag: "sw" },
+            { accel: "no-preference", hardware: false, tag: "auto" },
+            { accel: "prefer-hardware", hardware: true, tag: "hw" },
+          ]
+        : [
+            { accel: "prefer-hardware", hardware: true, tag: "hw" },
+            { accel: "prefer-software", hardware: false, tag: "sw" },
+            { accel: "no-preference", hardware: false, tag: "auto" },
+          ];
 
   const supported: H264EncoderCandidate[] = [];
   for (const tier of accelOrder) {
@@ -298,190 +317,4 @@ export async function muxAnnexBFramesToMp4(input: {
     throw new Error("MP4 muxer produced empty segment output.");
   }
   return bytes;
-}
-
-export type ClosedGopSegmentRecorderOptions = {
-  readonly width: number;
-  readonly height: number;
-  readonly fps: number;
-  readonly frameRate: PictureFrameRate;
-  readonly bitrate: number;
-  readonly gopFrames: number;
-  readonly frameCount: number;
-  readonly opfsKey: string;
-  readonly requireHardwareEncoder: boolean;
-  readonly maxQueueDepth: number;
-};
-
-export type ClosedGopSegmentRecordSummary = {
-  readonly bytesWritten: number;
-  readonly codec: string;
-  readonly hardwareEncoder: boolean;
-  readonly colorimetry?: PictureOutputColorimetry;
-};
-
-/**
- * Single-owner closed-GOP H.264 MP4 segment recorder for browser OPFS.
- * Feeds rendered GPU canvases directly into WebCodecs VideoEncoder (zero CPU readback on WebGPU),
- * enforces strict monotonic frame ordering and backpressure aborting, and atomically writes
- * a faststart BT.709 MP4 to OPFS only upon complete unbroken segment completion.
- */
-export class ClosedGopSegmentRecorder {
-  readonly #options: ClosedGopSegmentRecorderOptions;
-  readonly #selected: H264EncoderCandidate;
-  readonly #encoder: VideoEncoder;
-  readonly #frames: { readonly data: Uint8Array; readonly isKey: boolean }[] = [];
-  readonly #i420Scratch: { i420?: Uint8Array } = {};
-  #observedColorimetry: PictureOutputColorimetry | undefined;
-  #lastChunkTimestamp: number | null = null;
-  #encodedCount = 0;
-  #submittedCount = 0;
-  #failure: unknown = null;
-  #aborted = false;
-  #finished = false;
-  #closePromise: Promise<void> | undefined;
-
-  private constructor(
-    options: ClosedGopSegmentRecorderOptions,
-    selected: H264EncoderCandidate,
-  ) {
-    this.#options = options;
-    this.#selected = selected;
-    this.#encoder = new VideoEncoder({
-      output: (chunk, metadata) => {
-        if (this.#aborted || this.#failure !== null) return;
-        if (this.#observedColorimetry === undefined) {
-          this.#observedColorimetry = extractObservedColorimetry(metadata, selected.hardware);
-        }
-        if (this.#lastChunkTimestamp !== null && chunk.timestamp + 20 < this.#lastChunkTimestamp) {
-          this.#failure = new Error("WebCodecs encoder produced non-monotonic timestamps (B-frame reordering).");
-          return;
-        }
-        this.#lastChunkTimestamp = chunk.timestamp;
-        const copy = new Uint8Array(chunk.byteLength);
-        chunk.copyTo(copy);
-        this.#frames.push({ data: copy, isKey: chunk.type === "key" });
-        this.#encodedCount += 1;
-      },
-      error: (err) => {
-        if (this.#failure === null) this.#failure = err;
-      },
-    });
-    this.#encoder.configure(selected.config);
-  }
-
-  static async create(
-    options: ClosedGopSegmentRecorderOptions,
-    signal?: AbortSignal,
-  ): Promise<ClosedGopSegmentRecorder | null> {
-    signal?.throwIfAborted();
-    if (options.frameCount <= 0) return null;
-    const candidates = await selectH264EncoderCandidates({
-      width: options.width,
-      height: options.height,
-      fps: options.fps,
-      bitrate: options.bitrate,
-      requireHardware: options.requireHardwareEncoder,
-      ...(signal === undefined ? {} : { signal }),
-    });
-    signal?.throwIfAborted();
-    if (candidates.length === 0) return null;
-    for (const candidate of candidates) {
-      try {
-        return new ClosedGopSegmentRecorder(options, candidate);
-      } catch {
-        // Try next candidate.
-      }
-    }
-    return null;
-  }
-
-  get submittedCount(): number {
-    return this.#submittedCount;
-  }
-
-  get hasError(): boolean {
-    return this.#aborted || this.#failure !== null;
-  }
-
-  /**
-   * Append frame `localFrame` (must equal `submittedCount`).
-   * Returns `false` if encoder backpressure, dimension mismatch, or encoder error occurred.
-   */
-  appendCanvasFrame(localFrame: number, canvas: OffscreenCanvas, isReadback2d: boolean): boolean {
-    if (this.#aborted || this.#finished || this.#failure !== null) return false;
-    if (localFrame !== this.#submittedCount || localFrame < 0 || localFrame >= this.#options.frameCount) return false;
-    if (canvas.width !== this.#options.width || canvas.height !== this.#options.height) return false;
-    if (this.#encoder.state !== "configured") return false;
-    if (this.#encoder.encodeQueueSize > this.#options.maxQueueDepth) return false;
-
-    const timestamp = Math.round((localFrame * 1e6) / this.#options.fps);
-    const nextTimestamp = Math.round(((localFrame + 1) * 1e6) / this.#options.fps);
-    const duration = Math.max(1, nextTimestamp - timestamp);
-    const gop = Math.max(1, Math.round(this.#options.gopFrames));
-
-    let vf: VideoFrame | undefined;
-    try {
-      vf = createVideoFrameFromCanvas(canvas, timestamp, duration, !this.#selected.hardware && isReadback2d, this.#i420Scratch);
-      this.#encoder.encode(vf, { keyFrame: localFrame % gop === 0 });
-      this.#submittedCount += 1;
-      return true;
-    } catch (err) {
-      this.#failure = err;
-      return false;
-    } finally {
-      try { vf?.close(); } catch { /* ignore */ }
-    }
-  }
-
-  async finish(): Promise<ClosedGopSegmentRecordSummary> {
-    if (this.#aborted) throw new DOMException("Segment capture aborted.", "AbortError");
-    if (this.#finished) throw new Error("Segment recorder already finished.");
-    this.#finished = true;
-    try {
-      if (this.#failure !== null) throw this.#failure;
-      if (this.#submittedCount !== this.#options.frameCount) {
-        throw new Error(`Segment recorder submitted ${this.#submittedCount} of ${this.#options.frameCount} frames.`);
-      }
-      if (this.#encoder.state === "configured") {
-        await this.#encoder.flush();
-      }
-      if (this.#aborted) throw new DOMException("Segment capture aborted.", "AbortError");
-      if (this.#failure !== null) throw this.#failure;
-      if (this.#encodedCount !== this.#options.frameCount) {
-        throw new Error(`Segment recorder encoded ${this.#encodedCount} of ${this.#options.frameCount} frames.`);
-      }
-      const mp4Bytes = await muxAnnexBFramesToMp4({
-        width: this.#options.width,
-        height: this.#options.height,
-        frameRate: this.#options.frameRate,
-        ...(this.#observedColorimetry === undefined ? {} : { colorimetry: this.#observedColorimetry }),
-        frames: this.#frames,
-      });
-      if (this.#aborted) throw new DOMException("Segment capture aborted.", "AbortError");
-      await writeOpfsFile(this.#options.opfsKey, mp4Bytes);
-      return {
-        bytesWritten: mp4Bytes.byteLength,
-        codec: this.#selected.config.codec,
-        hardwareEncoder: this.#selected.hardware,
-        ...(this.#observedColorimetry === undefined ? {} : { colorimetry: this.#observedColorimetry }),
-      };
-    } finally {
-      this.#frames.length = 0;
-      await this.#closeEncoder();
-    }
-  }
-
-  #closeEncoder(): Promise<void> {
-    if (this.#closePromise === undefined) {
-      this.#closePromise = closeVideoEncoderSafely(this.#encoder, true);
-    }
-    return this.#closePromise;
-  }
-
-  abort(): Promise<void> {
-    this.#aborted = true;
-    this.#frames.length = 0;
-    return this.#closeEncoder();
-  }
 }

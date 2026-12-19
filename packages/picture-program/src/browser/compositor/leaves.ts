@@ -12,7 +12,7 @@ import {
 import { mat4Identity, mat4Multiply } from "../../space-math.js";
 import { ratToExact } from "../time-map-eval.js";
 import { GPU_TEXTURE_USAGE, type GpuTexture, type GpuTextureView } from "../webgpu-types.js";
-import { surfTarget, type GpuContext } from "./gpu-context.js";
+import { surfTarget, type GpuContext, type TextureLedgerHandle } from "./gpu-context.js";
 import {
   OFFSCREEN_FORMAT,
   type CanvasLeafRenderContext,
@@ -56,6 +56,11 @@ type SpriteAtlasBuilt = {
   readonly key: string;
   readonly pages: readonly SpriteAtlasBuiltPage[];
   readonly items: Map<string, SpriteAtlasItemLayout>;
+  readonly ledger: TextureLedgerHandle;
+};
+
+type TrackedUploadTextureEntry = UploadTextureEntry & {
+  ledger: TextureLedgerHandle;
 };
 
 type CheckpointEntry = {
@@ -140,14 +145,39 @@ function spriteAffineMat4(spec: SpriteTransformSpec, ox: number, oy: number): nu
 }
 
 export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): LeafRenderer {
-  const canvasTextures = new Map<string, UploadTextureEntry>();
-  const pathMaskTextures = new Map<string, UploadTextureEntry>();
-  const pathMaskFinalTextures = new Map<string, UploadTextureEntry>();
+  const canvasTextures = new Map<string, TrackedUploadTextureEntry>();
+  const pathMaskTextures = new Map<string, TrackedUploadTextureEntry>();
+  const pathMaskFinalTextures = new Map<string, TrackedUploadTextureEntry>();
+  const pathMaskShapeKeyCache = new WeakMap<PathMaskNode, string>();
   const spriteAtlasCache = new Map<string, SpriteAtlasBuilt>();
   const canvasCheckpoints = new Map<string, CheckpointEntry[]>();
   const maxCheckpointsPerNode = 64;
   let pathMaskCanvasA: OffscreenCanvas | null = null;
   let pathMaskCanvasB: OffscreenCanvas | null = null;
+
+  function deleteCanvasTexture(nodeId: string): void {
+    const existing = canvasTextures.get(nodeId);
+    if (!existing) return;
+    canvasTextures.delete(nodeId);
+    existing.ledger.remove();
+    gpu.destroyResource(existing.tex);
+  }
+
+  function deletePathMaskTexture(nodeId: string): void {
+    const existing = pathMaskTextures.get(nodeId);
+    if (!existing) return;
+    pathMaskTextures.delete(nodeId);
+    existing.ledger.remove();
+    gpu.destroyResource(existing.tex);
+  }
+
+  function deletePathMaskFinalTexture(nodeId: string): void {
+    const existing = pathMaskFinalTextures.get(nodeId);
+    if (!existing) return;
+    pathMaskFinalTextures.delete(nodeId);
+    existing.ledger.remove();
+    gpu.destroyResource(existing.tex);
+  }
 
   function cloneCheckpointSnapshot(value: unknown): unknown {
     try { return structuredClone(value); } catch { return value; }
@@ -190,8 +220,9 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
   function deleteSpriteAtlas(nodeId: string): void {
     const existing = spriteAtlasCache.get(nodeId);
     if (!existing) return;
-    for (const page of existing.pages) gpu.destroyResource(page.tex);
     spriteAtlasCache.delete(nodeId);
+    existing.ledger.remove();
+    for (const page of existing.pages) gpu.destroyResource(page.tex);
   }
 
   function ensureCanvasSpriteAtlas(
@@ -210,7 +241,10 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     const qDensity = quantizeStaticDensity(density);
     const atlasKey = plan.key + "|" + refW + "x" + refH + "|" + qDensity + "|" + fontKey;
     const existing = spriteAtlasCache.get(nodeId);
-    if (existing && existing.key === atlasKey) return existing;
+    if (existing && existing.key === atlasKey) {
+      existing.ledger.touch();
+      return existing;
+    }
 
     const gutter = 2;
     const maxLogicalDim = Math.max(256, Math.floor(Math.min(gpu.maxTexSize, 4096) / qDensity));
@@ -303,8 +337,15 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     }
 
     deleteSpriteAtlas(nodeId);
-    const built: SpriteAtlasBuilt = { key: atlasKey, pages: builtPages, items: itemsMap };
+    let atlasBytes = 0;
+    for (const page of builtPages) atlasBytes += page.pixelW * page.pixelH * 4;
+    const ledger = gpu.textureLedger.register({
+      bytes: atlasBytes,
+      evict: () => deleteSpriteAtlas(nodeId),
+    });
+    const built: SpriteAtlasBuilt = { key: atlasKey, pages: builtPages, items: itemsMap, ledger };
     spriteAtlasCache.set(nodeId, built);
+    gpu.textureLedger.enforceBudget(ledger);
     return built;
   }
 
@@ -426,7 +467,10 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
 
     if (!leaf || !leaf.ready || (!leaf.render && !(leaf.atlas && leaf.draw))) {
       gpu.currentFrameProvisional = true;
-      if (cached) return { tex: cached.tex, view: cached.view, width: cached.width, height: cached.height, region, pooled: false };
+      if (cached) {
+        cached.ledger.touch();
+        return { tex: cached.tex, view: cached.view, width: cached.width, height: cached.height, region, pooled: false };
+      }
       return null;
     }
     const state = host.getState();
@@ -499,6 +543,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
       || temporal.mode === "pure"
       || (temporal.mode === "sequential" && leaf.lastTimeSec !== undefined && Math.abs(tSec - leaf.lastTimeSec) <= 1e-6)
     )) {
+      cached.ledger.touch();
       return { tex: cached.tex, view: cached.view, width: pw, height: ph, region, pooled: false };
     }
     const c = leaf.canvas;
@@ -507,7 +552,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     leaf.currentInputs = resolvedInputs ?? null;
     leaf.currentFrame = pf;
     const canCheckpoint = typeof leaf.captureState === "function" && typeof leaf.restoreState === "function";
-    const cpKey = state.document.compositor?.subtreeSignatures?.[nodeId] ?? nodeId;
+    const cpKey = nodeId;
     const cpInterval = Math.max(1, Math.round((state.frameRate.numerator / state.frameRate.denominator) / 2));
     let renderResult: unknown = undefined;
     try {
@@ -566,17 +611,26 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     leaf.lastTimeSec = tSec;
     if (renderResult === false && cached && cached.width === pw && cached.height === ph) {
       cached.key = cacheKey;
+      cached.ledger.touch();
       return { tex: cached.tex, view: cached.view, width: pw, height: ph, region, pooled: false };
     }
     let entry = cached;
     if (!entry || entry.width !== pw || entry.height !== ph) {
-      if (entry) gpu.destroyResource(entry.tex);
-      entry = gpu.createUploadTexture(pw, ph);
+      if (entry) deleteCanvasTexture(nodeId);
+      const uploaded = gpu.createUploadTexture(pw, ph);
+      const ledger = gpu.textureLedger.register({
+        bytes: pw * ph * 4,
+        evict: () => deleteCanvasTexture(nodeId),
+      });
+      entry = { ...uploaded, ledger };
+    } else {
+      entry.ledger.touch();
     }
     gpu.uploadTexture(entry, c, { opaque: false, premultiplied: false });
     gpu.stats.leafRasterizations += 1;
     entry.key = cacheKey;
     canvasTextures.set(nodeId, entry);
+    gpu.textureLedger.enforceBudget(entry.ledger);
     return { tex: entry.tex, view: entry.view, width: pw, height: ph, region, pooled: false };
   }
 
@@ -655,9 +709,17 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     const pw = q.width;
     const ph = q.height;
     const isStatic = node.contract?.temporal === "static";
-    const subtreeSig = isStatic ? (host.getState().document.compositor?.subtreeSignatures?.[nodeId] ?? "") : "";
+    let shapeKey = "";
+    if (isStatic) {
+      let cachedShapeKey = pathMaskShapeKeyCache.get(node);
+      if (cachedShapeKey === undefined) {
+        cachedShapeKey = JSON.stringify(st.shapes);
+        pathMaskShapeKeyCache.set(node, cachedShapeKey);
+      }
+      shapeKey = cachedShapeKey;
+    }
     const staticKey = isStatic
-      ? (subtreeSig + "|" + pw + "x" + ph + "@" + q.region.x.toFixed(2) + "," + q.region.y.toFixed(2) + "," + q.region.width.toFixed(2) + "," + q.region.height.toFixed(2) + "|e=" + st.expansion.toFixed(3))
+      ? (shapeKey + "|" + pw + "x" + ph + "@" + q.region.x.toFixed(2) + "," + q.region.y.toFixed(2) + "," + q.region.width.toFixed(2) + "," + q.region.height.toFixed(2) + "|e=" + st.expansion.toFixed(3))
       : null;
 
     const needsFeather = st.feather > PICTURE_GAUSSIAN_BLUR.zeroEpsilon;
@@ -674,6 +736,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     if (finalKey !== null) {
       const cachedFinal = pathMaskFinalTextures.get(nodeId);
       if (cachedFinal && cachedFinal.key === finalKey) {
+        cachedFinal.ledger.touch();
         return {
           tex: cachedFinal.tex,
           view: cachedFinal.view,
@@ -688,8 +751,9 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
 
     const cached = pathMaskTextures.get(nodeId);
 
-    let rawEntry: UploadTextureEntry | undefined;
+    let rawEntry: TrackedUploadTextureEntry | undefined;
     if (isStatic && cached && cached.key === staticKey) {
+      cached.ledger.touch();
       rawEntry = cached;
     } else {
       if (!pathMaskCanvasA) pathMaskCanvasA = new OffscreenCanvas(pw, ph);
@@ -767,29 +831,44 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
 
       rawEntry = cached;
       if (!rawEntry || rawEntry.width !== pw || rawEntry.height !== ph) {
-        if (rawEntry) gpu.destroyResource(rawEntry.tex);
-        rawEntry = gpu.createUploadTexture(pw, ph);
+        if (rawEntry) deletePathMaskTexture(nodeId);
+        const uploaded = gpu.createUploadTexture(pw, ph);
+        const ledger = gpu.textureLedger.register({
+          bytes: pw * ph * 4,
+          evict: () => deletePathMaskTexture(nodeId),
+        });
+        rawEntry = { ...uploaded, ledger };
+      } else {
+        rawEntry.ledger.touch();
       }
       gpu.uploadTexture(rawEntry, pathMaskCanvasA, { opaque: false, premultiplied: false });
       rawEntry.key = staticKey;
       pathMaskTextures.set(nodeId, rawEntry);
+      gpu.textureLedger.enforceBudget(rawEntry.ledger);
     }
 
     if (!needsFeather && !needsOpacity) {
       return { tex: rawEntry.tex, view: rawEntry.view, format: OFFSCREEN_FORMAT, width: pw, height: ph, region: q.region, pooled: false };
     }
 
-    const acquirePersistentFinal = (fw: number, fh: number): UploadTextureEntry => {
+    const acquirePersistentFinal = (fw: number, fh: number): TrackedUploadTextureEntry => {
       let entry = pathMaskFinalTextures.get(nodeId);
       if (!entry || entry.width !== fw || entry.height !== fh) {
-        if (entry) gpu.destroyResource(entry.tex);
+        if (entry) deletePathMaskFinalTexture(nodeId);
         const tex = gpu.device.createTexture({
           size: [fw, fh, 1],
           format: OFFSCREEN_FORMAT,
           usage: GPU_TEXTURE_USAGE.RENDER_ATTACHMENT | GPU_TEXTURE_USAGE.TEXTURE_BINDING,
         });
-        entry = { tex, view: tex.createView(), width: fw, height: fh, format: OFFSCREEN_FORMAT, key: null };
+        const ledger = gpu.textureLedger.register({
+          bytes: fw * fh * 4,
+          evict: () => deletePathMaskFinalTexture(nodeId),
+        });
+        entry = { tex, view: tex.createView(), width: fw, height: fh, format: OFFSCREEN_FORMAT, key: null, ledger };
         pathMaskFinalTextures.set(nodeId, entry);
+        gpu.textureLedger.enforceBudget(ledger);
+      } else {
+        entry.ledger.touch();
       }
       return entry;
     };
@@ -836,10 +915,9 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     if (!leaf || typeof leaf.captureState !== "function" || leaf.lastTimeSec === undefined) return;
     try {
       const state = host.getState();
-      const cpKey = state.document.compositor?.subtreeSignatures?.[nodeId] ?? nodeId;
       const dt = state.frameRate.denominator / state.frameRate.numerator;
       const frameIdx = typeof leaf.currentFrame === "number" ? Math.round(leaf.currentFrame) : 0;
-      saveCheckpoint(cpKey, frameIdx + 1, leaf.lastTimeSec + dt, leaf.captureState());
+      saveCheckpoint(nodeId, frameIdx + 1, leaf.lastTimeSec + dt, leaf.captureState());
     } catch {}
   }
 
@@ -850,71 +928,38 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     saveCanvasCheckpoint,
     invalidateNode(nodeId: string): void {
       deleteSpriteAtlas(nodeId);
-      const canvasEntry = canvasTextures.get(nodeId);
-      if (canvasEntry) {
-        gpu.destroyResource(canvasEntry.tex);
-        canvasTextures.delete(nodeId);
-      }
-      const maskEntry = pathMaskTextures.get(nodeId);
-      if (maskEntry) {
-        gpu.destroyResource(maskEntry.tex);
-        pathMaskTextures.delete(nodeId);
-      }
-      const maskFinalEntry = pathMaskFinalTextures.get(nodeId);
-      if (maskFinalEntry) {
-        gpu.destroyResource(maskFinalEntry.tex);
-        pathMaskFinalTextures.delete(nodeId);
-      }
+      deleteCanvasTexture(nodeId);
+      deletePathMaskTexture(nodeId);
+      deletePathMaskFinalTexture(nodeId);
+      canvasCheckpoints.delete(nodeId);
     },
     clearCachedTextures(): void {
       for (const id of [...spriteAtlasCache.keys()]) deleteSpriteAtlas(id);
-      for (const entry of canvasTextures.values()) gpu.destroyResource(entry.tex);
-      canvasTextures.clear();
-      for (const entry of pathMaskTextures.values()) gpu.destroyResource(entry.tex);
-      pathMaskTextures.clear();
-      for (const entry of pathMaskFinalTextures.values()) gpu.destroyResource(entry.tex);
-      pathMaskFinalTextures.clear();
+      for (const id of [...canvasTextures.keys()]) deleteCanvasTexture(id);
+      for (const id of [...pathMaskTextures.keys()]) deletePathMaskTexture(id);
+      for (const id of [...pathMaskFinalTextures.keys()]) deletePathMaskFinalTexture(id);
     },
     invalidateAll(): void {
       for (const id of [...spriteAtlasCache.keys()]) deleteSpriteAtlas(id);
-      for (const entry of canvasTextures.values()) gpu.destroyResource(entry.tex);
-      canvasTextures.clear();
-      for (const entry of pathMaskTextures.values()) gpu.destroyResource(entry.tex);
-      pathMaskTextures.clear();
-      for (const entry of pathMaskFinalTextures.values()) gpu.destroyResource(entry.tex);
-      pathMaskFinalTextures.clear();
+      for (const id of [...canvasTextures.keys()]) deleteCanvasTexture(id);
+      for (const id of [...pathMaskTextures.keys()]) deletePathMaskTexture(id);
+      for (const id of [...pathMaskFinalTextures.keys()]) deletePathMaskFinalTexture(id);
       canvasCheckpoints.clear();
     },
     pruneLive(liveNodeIds: ReadonlySet<string>): void {
       for (const id of [...spriteAtlasCache.keys()]) if (!liveNodeIds.has(id)) deleteSpriteAtlas(id);
-      for (const [id, entry] of [...canvasTextures]) {
-        if (!liveNodeIds.has(id)) {
-          gpu.destroyResource(entry.tex);
-          canvasTextures.delete(id);
-        }
-      }
-      for (const [id, entry] of [...pathMaskTextures]) {
-        if (!liveNodeIds.has(id)) {
-          gpu.destroyResource(entry.tex);
-          pathMaskTextures.delete(id);
-        }
-      }
-      for (const [id, entry] of [...pathMaskFinalTextures]) {
-        if (!liveNodeIds.has(id)) {
-          gpu.destroyResource(entry.tex);
-          pathMaskFinalTextures.delete(id);
-        }
-      }
-      const liveSigs = new Set(Object.values(host.getState().document.compositor?.subtreeSignatures ?? {}));
+      for (const id of [...canvasTextures.keys()]) if (!liveNodeIds.has(id)) deleteCanvasTexture(id);
+      for (const id of [...pathMaskTextures.keys()]) if (!liveNodeIds.has(id)) deletePathMaskTexture(id);
+      for (const id of [...pathMaskFinalTextures.keys()]) if (!liveNodeIds.has(id)) deletePathMaskFinalTexture(id);
       for (const key of [...canvasCheckpoints.keys()]) {
-        if (!liveNodeIds.has(key) && !liveSigs.has(key)) canvasCheckpoints.delete(key);
+        if (!liveNodeIds.has(key)) canvasCheckpoints.delete(key);
       }
     },
     dispose(): void {
-      for (const entry of spriteAtlasCache.values()) for (const page of entry.pages) { try { page.tex.destroy(); } catch {} }
-      for (const entry of canvasTextures.values()) { try { entry.tex.destroy(); } catch {} }
-      for (const entry of pathMaskTextures.values()) { try { entry.tex.destroy(); } catch {} }
-      for (const entry of pathMaskFinalTextures.values()) { try { entry.tex.destroy(); } catch {} }
+      for (const entry of spriteAtlasCache.values()) { entry.ledger.remove(); for (const page of entry.pages) { try { page.tex.destroy(); } catch {} } }
+      for (const entry of canvasTextures.values()) { entry.ledger.remove(); try { entry.tex.destroy(); } catch {} }
+      for (const entry of pathMaskTextures.values()) { entry.ledger.remove(); try { entry.tex.destroy(); } catch {} }
+      for (const entry of pathMaskFinalTextures.values()) { entry.ledger.remove(); try { entry.tex.destroy(); } catch {} }
       spriteAtlasCache.clear();
       canvasTextures.clear();
       pathMaskTextures.clear();

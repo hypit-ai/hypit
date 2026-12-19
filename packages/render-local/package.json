@@ -38,8 +38,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "test": "node --test test/*.test.mjs"
+    "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
     "@hypit/media": "workspace:^0.1.0",
