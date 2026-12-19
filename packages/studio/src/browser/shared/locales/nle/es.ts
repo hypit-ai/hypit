@@ -313,6 +313,7 @@ const es: NleMessages = {
   "bin.applyToSelected": "Aplicar a clips seleccionados",
   "bin.applyTransition": "Aplicar transición",
   "bin.addToTimeline": "Añadir a la línea de tiempo",
+  "bin.audio.canvas": "Lienzo",
   "bin.audio.stock": "Música y SFX",
   "bin.audio.search": "Buscar audio",
   "bin.audio.noMatch": "Sin audios coincidentes",

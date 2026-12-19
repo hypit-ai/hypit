@@ -1,18 +1,23 @@
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { mkdir, stat } from "node:fs/promises";
+import { dirname, extname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { ExecutionAuthorizationAttempt, ExecutionAuthorizationStatus, NodeExecutionHostClient } from "@hypit/execution/node";
 import type { AgentModelPreferences, ApplicationAccountProjection, ApplicationExecutionDefaults } from "@hypit/application";
-import type {
-  CapabilityConstraints,
-  ExecutionCapabilityProjection,
-  ExecutionQuote,
-  FieldRestriction,
-  InvocationObservation,
-  JsonValue,
+import {
+  InvocationRejected,
+  type CapabilityConstraints,
+  type ExecutionCapabilityProjection,
+  type ExecutionClient,
+  type ExecutionQuote,
+  type FieldRestriction,
+  type InvocationAddress,
+  type InvocationObservation,
+  type JsonValue,
+  type Publication,
 } from "@hypit/execution";
 import { isCapabilityProtocolId, type FieldCondition, type ModelField } from "@hypit/execution/model";
+import { mediaFileExtension, normalizeMediaType } from "@hypit/media";
 import type { LocalHostClient } from "./client.js";
 import { CliUsageError, readJsonInput, writeNewFile, type CliResult } from "./io.js";
 import { openBrowser, readProof } from "./terminal.js";
@@ -304,6 +309,124 @@ export async function executionEnvironmentsCommand(
   return { value: environments, text };
 }
 
+function isTerminalPhase(phase: string): boolean {
+  return phase === "complete" || phase === "failed" || phase === "cancelled";
+}
+
+async function waitForTerminalObservation(
+  client: ExecutionClient,
+  address: InvocationAddress,
+  showProgress: boolean,
+  signal: AbortSignal,
+): Promise<InvocationObservation> {
+  let observation: InvocationObservation | undefined;
+  let previous: string | undefined;
+  for await (const current of client.observe(address, { signal })) {
+    observation = current;
+    if (isTerminalPhase(current.phase)) break;
+    const progress = current.progress ?? current.phase;
+    if (showProgress && progress !== previous) process.stderr.write(`${progress}\n`);
+    previous = progress;
+  }
+  if (observation === undefined || !isTerminalPhase(observation.phase)) {
+    throw new Error(`Execution observation stream for ${address.invocation} closed before reaching a terminal phase.`);
+  }
+  return observation;
+}
+
+type SelectedCollectResource = {
+  readonly output: string;
+  readonly resource: string;
+  readonly mediaType: string;
+  readonly sourcePath: string;
+};
+
+function orderedPublicationResourceNames(output: Publication["outputs"][string]): readonly string[] {
+  const names = Object.keys(output.resources);
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  const value = output.value;
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    for (const key of ["images", "videos", "audios"]) {
+      const candidate = (value as Readonly<Record<string, unknown>>)[key];
+      if (!Array.isArray(candidate)) continue;
+      for (const item of candidate) {
+        if (typeof item === "string" && Object.hasOwn(output.resources, item) && !seen.has(item)) {
+          seen.add(item);
+          ordered.push(item);
+        }
+      }
+    }
+  }
+  for (const name of names.sort((a, b) => a.localeCompare(b))) {
+    if (!seen.has(name)) {
+      seen.add(name);
+      ordered.push(name);
+    }
+  }
+  return ordered;
+}
+
+function selectCollectResources(
+  publication: Publication,
+  filterOutput: string | undefined,
+  filterResource: string | undefined,
+): readonly SelectedCollectResource[] {
+  const outputNames = filterOutput !== undefined
+    ? (() => {
+        if (!Object.hasOwn(publication.outputs, filterOutput)) {
+          throw Object.assign(new Error(`Publication has no output named ${filterOutput}.`), {
+            category: "not-found", code: "output-not-found", owner: "execution",
+          });
+        }
+        return [filterOutput];
+      })()
+    : Object.keys(publication.outputs).sort((a, b) => a.localeCompare(b));
+
+  const selected: SelectedCollectResource[] = [];
+  for (const outputName of outputNames) {
+    const output = publication.outputs[outputName]!;
+    for (const resourceName of orderedPublicationResourceNames(output)) {
+      if (filterResource !== undefined && resourceName !== filterResource) continue;
+      const resource = output.resources[resourceName]!;
+      selected.push({
+        output: outputName,
+        resource: resourceName,
+        mediaType: normalizeMediaType(resource.mediaType),
+        sourcePath: resource.path,
+      });
+    }
+  }
+
+  if (selected.length === 0) {
+    throw Object.assign(
+      new Error(
+        filterResource !== undefined
+          ? `Publication has no resource named ${filterResource}${filterOutput === undefined ? "" : ` in output ${filterOutput}`}.`
+          : "Publication contains no collectible resources.",
+      ),
+      { category: "not-found", code: "resource-not-found", owner: "execution" },
+    );
+  }
+  return selected;
+}
+
+function collectExtension(mediaType: string, sourcePath: string): string {
+  const known = mediaFileExtension(mediaType);
+  if (known !== undefined) return known;
+  if (mediaType === "text/plain") return "txt";
+  const raw = extname(sourcePath).slice(1).toLowerCase();
+  if (/^[a-z0-9]{1,12}$/u.test(raw)) return raw;
+  return "bin";
+}
+
+function safeCollectStem(name: string, extension: string): string {
+  const withoutExt = name.toLowerCase().endsWith(`.${extension}`) ? name.slice(0, -(extension.length + 1)) : name;
+  const cleaned = withoutExt.replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^[._-]+|[._-]+$/gu, "");
+  const base = cleaned.length > 0 ? cleaned : "output";
+  return (/^[A-Za-z0-9]/u.test(base) ? base : `output-${base}`).slice(0, 96);
+}
+
 export async function executionCommand(
   host: NodeExecutionHostClient, action: string, subject: string | undefined,
   options: {
@@ -317,6 +440,8 @@ export async function executionCommand(
     readonly output?: string;
     readonly resource?: string;
     readonly to?: string;
+    readonly wait?: boolean;
+    readonly keep?: boolean;
     readonly progress: boolean;
   },
   signal: AbortSignal,
@@ -380,35 +505,151 @@ export async function executionCommand(
     if (action === "cancel") return { value: await client.cancel(address) };
     if (action === "publication") {
       const publication = await client.publication(address);
-      if (publication === undefined) throw new Error("Requested Publication is unavailable.");
+      if (publication === undefined) {
+        throw Object.assign(new Error("Requested Publication is unavailable."), {
+          category: "not-found", code: "publication-unavailable", owner: "execution",
+        });
+      }
       return { value: publication };
     }
-    if (action === "resource") {
-      if (options.output === undefined || options.resource === undefined || options.to === undefined) {
-        throw new CliUsageError("execution resource requires --output, --resource and --to.");
+    if (action === "collect") {
+      const rawTo = options.to?.trim();
+      if (!rawTo) {
+        throw new CliUsageError("execution collect requires --to <file|dir>.");
       }
-      const destination = resolve(options.to);
-      const source = await client.openResource(address, options.output, options.resource);
-      await writeNewFile(destination, source.bytes, signal);
-      return { value: { path: destination }, text: destination };
+      let observation = await client.get(address);
+      if (observation === undefined) {
+        throw Object.assign(new Error(`Unknown Invocation ${address.invocation}.`), {
+          category: "not-found", code: "invocation-unavailable", owner: "execution",
+        });
+      }
+      if (!isTerminalPhase(observation.phase)) {
+        if (options.wait === true) {
+          observation = await waitForTerminalObservation(client, address, options.progress, signal);
+        } else {
+          throw Object.assign(
+            new Error(`Invocation ${address.invocation} is still in ${observation.phase} phase. Pass --wait to wait for completion.`),
+            { category: "conflict", code: "invocation-not-ready", owner: "execution" },
+          );
+        }
+      }
+      if (observation.phase === "failed") {
+        throw Object.assign(
+          new InvocationRejected(observation.failure?.message ?? `Invocation ${address.invocation} failed.`),
+          { category: "rejected", code: observation.failure?.code ?? "invocation-failed", owner: "execution" },
+        );
+      }
+      if (observation.phase === "cancelled") {
+        throw Object.assign(new Error(`Invocation ${address.invocation} was cancelled.`), {
+          category: "conflict", code: "invocation-cancelled", owner: "execution",
+        });
+      }
+      if (observation.handoff === "released") {
+        throw Object.assign(new Error(`Publication for Invocation ${address.invocation} has already been released.`), {
+          category: "not-found", code: "publication-released", owner: "execution",
+        });
+      }
+      if (observation.handoff === "expired") {
+        throw Object.assign(new Error(`Publication for Invocation ${address.invocation} has expired from the Delivery Spool.`), {
+          category: "not-found", code: "publication-expired", owner: "execution",
+        });
+      }
+      const publication = await client.publication(address);
+      if (publication === undefined) {
+        throw Object.assign(new Error(`Publication for Invocation ${address.invocation} is unavailable.`), {
+          category: "not-found", code: "publication-unavailable", owner: "execution",
+        });
+      }
+
+      const selected = selectCollectResources(
+        publication,
+        options.output?.trim() || undefined,
+        options.resource?.trim() || undefined,
+      );
+      const resolvedTo = resolve(rawTo);
+      const explicitDir = rawTo.endsWith("/") || rawTo.endsWith("\\");
+      const targetInfo = await stat(resolvedTo).catch(() => undefined);
+      const directoryMode = targetInfo?.isDirectory() === true || explicitDir || selected.length > 1;
+      if (directoryMode && targetInfo !== undefined && !targetInfo.isDirectory()) {
+        throw new CliUsageError(
+          `Cannot collect ${selected.length === 1 ? "into" : `${selected.length} resources into`} existing file ${resolvedTo}; pass a directory path to --to.`,
+        );
+      }
+      if (directoryMode) {
+        await mkdir(resolvedTo, { recursive: true });
+      } else {
+        await mkdir(dirname(resolvedTo), { recursive: true });
+      }
+
+      const usedNames = new Set<string>();
+      const planned = selected.map((item) => {
+        if (!directoryMode) {
+          return { ...item, destination: resolvedTo };
+        }
+        const extension = collectExtension(item.mediaType, item.sourcePath);
+        const baseStem = safeCollectStem(item.resource, extension);
+        let fileName = `${baseStem}.${extension}`;
+        for (let suffix = 2; usedNames.has(fileName.toLowerCase()); suffix += 1) {
+          fileName = `${baseStem}-${suffix}.${extension}`;
+        }
+        usedNames.add(fileName.toLowerCase());
+        return { ...item, destination: join(resolvedTo, fileName) };
+      });
+
+      const files: Array<{
+        readonly output: string;
+        readonly resource: string;
+        readonly mediaType: string;
+        readonly size: number;
+        readonly path: string;
+      }> = [];
+      for (const item of planned) {
+        signal.throwIfAborted();
+        const source = await client.openResource(address, item.output, item.resource);
+        try {
+          await writeNewFile(item.destination, source.bytes, signal);
+        } catch (error) {
+          if (error !== null && typeof error === "object" && "code" in error && error.code === "EEXIST") {
+            throw Object.assign(new Error(`Destination file already exists: ${item.destination}`), {
+              category: "conflict", code: "destination-exists", owner: "cli",
+            });
+          }
+          throw error;
+        } finally {
+          source.close?.();
+        }
+        const written = await stat(item.destination);
+        files.push({
+          output: item.output,
+          resource: item.resource,
+          mediaType: item.mediaType,
+          size: written.size,
+          path: item.destination,
+        });
+      }
+
+      const released = options.keep === true ? false : await client.release(address).catch(() => false);
+      return {
+        value: {
+          address,
+          capability: publication.capability,
+          publishedAt: publication.publishedAt,
+          released,
+          files,
+        },
+        text: files.map(file => file.path).join("\n"),
+      };
     }
     if (action === "inspect") {
       const observation = await client.get(address);
-      if (observation === undefined) throw new Error(`Unknown Invocation ${address.invocation}.`);
+      if (observation === undefined) {
+        throw Object.assign(new Error(`Unknown Invocation ${address.invocation}.`), {
+          category: "not-found", code: "invocation-unavailable", owner: "execution",
+        });
+      }
       return { value: observation };
     }
-    let observation: InvocationObservation | undefined;
-    let previous: string | undefined;
-    for await (const current of client.observe(address, { signal })) {
-      observation = current;
-      if (["complete", "failed", "cancelled"].includes(current.phase)) break;
-      const progress = current.progress ?? current.phase;
-      if (options.progress && progress !== previous) process.stderr.write(`${progress}\n`);
-      previous = progress;
-    }
-    if (observation === undefined || !["complete", "failed", "cancelled"].includes(observation.phase)) {
-      throw new Error(`Execution observation stream for ${address.invocation} closed before reaching a terminal phase.`);
-    }
+    const observation = await waitForTerminalObservation(client, address, options.progress, signal);
     return { value: observation, failed: observation.phase !== "complete" };
   } finally {
     await lease.close();

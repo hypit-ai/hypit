@@ -169,6 +169,8 @@ export type LocalExecutionBinding = {
 export async function openLocalExecutionBinding(options: {
   readonly oauth?: OpenNodeHypiHubOAuthConnectionOptions;
   readonly executionEndpointFile?: string;
+  readonly cacheRoot?: string;
+  readonly spoolRoot?: string | ((environmentId: string) => string);
 }): Promise<LocalExecutionBinding> {
   const { openNodeHypiHubOAuthConnection } = await import("./hypihub-auth-node.js");
   const { createNodeHypitAccountController } = await import("./hypit-account-node.js");
@@ -203,6 +205,8 @@ export async function openLocalExecutionBinding(options: {
     const embedded = await openLocalHypiHubDeployment({
       credential: systemCredential,
       hostAccount: true,
+      ...(options.cacheRoot === undefined ? {} : { cacheRoot: options.cacheRoot }),
+      ...(options.spoolRoot === undefined ? {} : { spoolRoot: options.spoolRoot }),
       onAuthorizationChanged,
       onCatalogUpdated: () => execution?.notifyChanged(),
     });

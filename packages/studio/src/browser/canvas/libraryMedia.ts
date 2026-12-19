@@ -107,6 +107,8 @@ export function mediaUsedOnCanvas(board: CanvasDocument | undefined): Set<string
           if ("media" in item) used.add(item.media.path);
         }
       }
+      const current = board.results[node.id]?.current;
+      if (current?.kind === "media") used.add(current.media.path);
     }
   }
   return used;

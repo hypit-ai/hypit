@@ -61,6 +61,8 @@ export async function openLocalHypiHubDeployment({
 }: {
   readonly credential?: HypiHubOAuthConnection;
   readonly dataRoot?: string;
+  readonly spoolRoot?: string | ((environmentId: string) => string);
+  readonly cacheRoot?: string;
   readonly modelsDataRoot?: string;
   readonly catalogUrl?: string | null;
   readonly hostAccount?: boolean;

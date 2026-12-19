@@ -15,7 +15,8 @@ import {
   ApplicationExecutionDirectory,
   openApplicationExecutionDirectory,
 } from "./execution.js";
-import { ApplicationJobTracker, createApplicationJobTracker } from "./jobs.js";
+import type { InvocationObservation } from "@hypit/execution";
+import { ApplicationJobTracker, createApplicationJobTracker, type ApplicationJobHandle, type BeginApplicationJobInput } from "./jobs.js";
 import type { ApplicationLibraryService } from "./library.js";
 import type { ApplicationHardwareProfile, ApplicationMediaRuntime } from "./runtime.js";
 import type {
@@ -337,9 +338,14 @@ export class ApplicationHost {
   readonly #semanticSessions = new Map<string, ApplicationProductSessionHandle>();
   readonly #attachingSessions = new Map<string, Promise<ApplicationProductSessionLease>>();
   readonly #closingSessions = new Map<ApplicationProductSessionHandle, Promise<void>>();
+  readonly #backgroundTaskIds = new Set<string>();
+  readonly #backgroundTasks = new Set<Promise<void>>();
+  readonly #backgroundAbort = new AbortController();
   readonly #handoffs = new Map<string, AgentHandoffEntry>();
+  readonly #invocationJobs = new Map<string, ApplicationJobHandle>();
   readonly #listeners = new Set<ApplicationEventListener>();
   readonly #unsubscribeExecution: () => void;
+  readonly #unsubscribeInvocations: () => void;
   readonly #unsubscribeAccount: () => void;
   readonly #unsubscribeLibrary: () => void;
   readonly #unsubscribeJobs: () => void;
@@ -374,6 +380,39 @@ export class ApplicationHost {
       this.#emit({ kind: "library.changed", scope: event.scope, invalidated: ["application"] })) ?? (() => {});
     this.#unsubscribeJobs = this.jobs.subscribe(() =>
       this.#emit({ kind: "jobs.changed", invalidated: ["application"] }));
+    const syncInvocationJob = (observation: InvocationObservation): void => {
+      if (this.#closed) return;
+      const key = `${observation.address.environment}:${observation.address.invocation}`;
+      const isTerminal = observation.phase === "complete" || observation.phase === "failed" || observation.phase === "cancelled";
+      if (isTerminal) {
+        const handle = this.#invocationJobs.get(key);
+        if (handle !== undefined) {
+          this.#invocationJobs.delete(key);
+          handle.finish();
+        }
+        return;
+      }
+      const detail = observation.progress ? `${observation.phase}: ${observation.progress}` : observation.phase;
+      const title = `${observation.capability} (${detail})`;
+      const existing = this.#invocationJobs.get(key);
+      if (existing !== undefined) {
+        existing.update({ title });
+        return;
+      }
+      const handle = this.jobs.begin({
+        id: `invocation:${observation.address.invocation}`,
+        kind: "invocation",
+        title,
+        cancel: async () => {
+          await this.execution.cancelInvocation(observation.address);
+        },
+      });
+      this.#invocationJobs.set(key, handle);
+    };
+    for (const active of this.execution.activeInvocations()) {
+      syncInvocationJob(active);
+    }
+    this.#unsubscribeInvocations = this.execution.subscribeInvocations(syncInvocationJob);
     for (const provider of options.products ?? []) {
       productIdentity(provider.product);
       if (this.#products.has(provider.product)) {
@@ -1338,14 +1377,72 @@ export class ApplicationHost {
     return this.runtime === undefined ? undefined : await this.runtime.hardwareProfile();
   }
 
+  /**
+   * Launch a detached host-managed background task pinned to a Project lease and tracked in `this.jobs`.
+   * Resolves as soon as the project lease and job entry are acquired so short-lived callers (such as CLI)
+   * can disconnect immediately without terminating in-flight work.
+   */
+  async runProjectBackgroundTask(
+    projectRoot: string,
+    job: Omit<BeginApplicationJobInput, "projectId">,
+    task: (project: ProjectHost, signal: AbortSignal) => Promise<void>,
+  ): Promise<void> {
+    if (this.#closed) return;
+    const dedupeId = job.id?.trim();
+    if (dedupeId !== undefined && dedupeId.length > 0) {
+      if (this.#backgroundTaskIds.has(dedupeId)) return;
+      this.#backgroundTaskIds.add(dedupeId);
+    }
+    let lease: ApplicationProjectLease | undefined;
+    try {
+      lease = await this.openProject({ root: projectRoot });
+    } catch {
+      if (dedupeId !== undefined && dedupeId.length > 0) this.#backgroundTaskIds.delete(dedupeId);
+      return;
+    }
+    if (this.#closed) {
+      if (dedupeId !== undefined && dedupeId.length > 0) this.#backgroundTaskIds.delete(dedupeId);
+      await lease.close().catch(() => undefined);
+      return;
+    }
+    const controller = new AbortController();
+    const signal = AbortSignal.any([this.#backgroundAbort.signal, controller.signal]);
+    const handle = this.jobs.begin({
+      ...job,
+      projectId: lease.project,
+      cancel: async () => {
+        try {
+          await job.cancel?.();
+        } finally {
+          controller.abort(new Error("Background project task cancelled."));
+        }
+      },
+    });
+    const activeLease = lease;
+    const work = Promise.resolve()
+      .then(() => task(activeLease.host, signal))
+      .catch(() => undefined)
+      .finally(async () => {
+        handle.finish();
+        if (dedupeId !== undefined && dedupeId.length > 0) this.#backgroundTaskIds.delete(dedupeId);
+        await activeLease.close().catch(() => undefined);
+      });
+    this.#backgroundTasks.add(work);
+    void work.finally(() => { this.#backgroundTasks.delete(work); });
+  }
+
   close(): Promise<void> {
     this.#closePromise ??= (async () => {
       if (this.#closed) return;
       this.#closed = true;
+      this.#backgroundAbort.abort(new Error("ApplicationHost is closing."));
+      await Promise.allSettled([...this.#backgroundTasks]);
       this.#unsubscribeExecution();
+      this.#unsubscribeInvocations();
       this.#unsubscribeAccount();
       this.#unsubscribeLibrary();
       this.#unsubscribeJobs();
+      this.#invocationJobs.clear();
       this.jobs.clear();
       this.#listeners.clear();
       await this.#account.close?.();

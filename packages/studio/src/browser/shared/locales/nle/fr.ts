@@ -313,6 +313,7 @@ const fr: NleMessages = {
   "bin.applyToSelected": "Appliquer aux plans sélectionnés",
   "bin.applyTransition": "Appliquer la transition",
   "bin.addToTimeline": "Ajouter à la chronologie",
+  "bin.audio.canvas": "Canevas",
   "bin.audio.stock": "Musique & SFX",
   "bin.audio.search": "Rechercher un audio",
   "bin.audio.noMatch": "Aucun audio correspondant",

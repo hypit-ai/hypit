@@ -29,7 +29,6 @@ const ja: CanvasMessages = {
   "session.cancelUnsupported": "このエンドポイントでは実行中のリクエストを停止できません。",
   "session.cancelTooLate": "結果を収集中のため停止できません。",
   "session.cancelFailed": "リクエストを停止できませんでした。",
-  "session.addedToProjectMedia": "プロジェクトメディアに追加しました / {path}",
 
   // Draft field recovery
   "draft.apply": "下書きを適用",
@@ -56,6 +55,7 @@ const ja: CanvasMessages = {
   "phase.cancelled": "キャンセル済み",
   "phase.unconfirmed": "未確認",
   "phase.unavailable": "利用不可",
+  "phase.materializeFailed": "保存失敗",
 
   // Edges & connectors
 
@@ -83,8 +83,7 @@ const ja: CanvasMessages = {
   "history.noPreview": "プレビューできません",
   "history.inUseClickToClear": "使用中（クリックで解除）",
   "history.useOutput": "現在の出力に設定",
-  "history.exportAsset": "アセットを書き出し",
-  "history.addToProjectMedia": "プロジェクトメディアに追加",
+  "history.exportAsset": "ダウンロード",
   "history.activeOutput": "現在の出力",
   "history.clearSelection": "選択を解除",
   "history.selectedUnavailable": "選択中の結果は利用できません",
@@ -92,12 +91,8 @@ const ja: CanvasMessages = {
   "history.clickToWatch": "クリックしてカードに表示",
   "history.clickToFollow": "クリックして進捗を表示",
   "history.removeRun": "履歴から削除",
+  "history.dismissRun": "閉じる",
   "history.empty": "生成された結果がここに表示されます。",
-
-  // Adopt media dialog
-  "adopt.sourceNamePlaceholder": "元のファイル名",
-  "adopt.folder": "フォルダ",
-  "adopt.folderPlaceholder": "ライブラリのルート",
 
   // Model picker
   "modelPicker.model": "モデル",

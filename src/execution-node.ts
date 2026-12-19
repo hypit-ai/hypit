@@ -9,7 +9,7 @@ import {
   openOfficialModelCatalogSource,
   type NodeModelCatalogSnapshot,
 } from "./model-catalog-node.js";
-import { nodeHypitDataRoot } from "./node-data-root.js";
+import { nodeHypitCacheRoot, nodeHypitDataRoot } from "./node-data-root.js";
 
 export * from "@hypit/execution/node";
 export {
@@ -31,6 +31,10 @@ export { nodeHypitDataRoot } from "./node-data-root.js";
 
 export type OpenNodeHypiHubEnvironmentOptions = Omit<HypiHubOptions, "id" | keyof HypiHubAuthentication> & HypiHubAuthentication & {
   readonly dataRoot?: string;
+  /** Optional override for the ephemeral Delivery Spool root (defaults to `<HYPIT_CACHE_ROOT>/execution-spool/<envId>` when using the standard data root, or `<dataRoot>/spool` for custom data roots). */
+  readonly spoolRoot?: string | ((environmentId: string) => string);
+  /** Optional override for the shared Hypit cache root holding `<root>/execution-spool/<envId>/`. */
+  readonly cacheRoot?: string;
   /** Optional override for the shared Hypit data root holding `<root>/models/official/` and `<root>/capabilities/`. */
   readonly modelsDataRoot?: string;
   readonly accountConcurrency?: number;
@@ -58,6 +62,8 @@ export type OpenNodeHypiHubEnvironmentOptions = Omit<HypiHubOptions, "id" | keyo
 export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnvironmentOptions): Promise<ExecutionEnvironment> {
   const {
     dataRoot,
+    spoolRoot,
+    cacheRoot,
     modelsDataRoot,
     modelDirectory,
     catalogUrl,
@@ -73,6 +79,11 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
 
   const appDataRoot = modelsDataRoot ?? nodeHypitDataRoot();
   const executionDataRoot = dataRoot ?? join(appDataRoot, "execution", "hypihub");
+  const resolvedSpoolRoot = spoolRoot ?? (
+    dataRoot !== undefined
+      ? undefined
+      : (environmentId: string) => join(cacheRoot ?? nodeHypitCacheRoot(), "execution-spool", environmentId)
+  );
 
   const selectFromSnapshot = (loaded: NodeModelCatalogSnapshot) => {
     const catalog = capabilities === undefined ? loaded.descriptors : capabilities.map(capability => {
@@ -141,6 +152,7 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
     const environment = await openLocalExecutionEnvironment({
       title: "Hypit",
       dataRoot: executionDataRoot,
+      ...(resolvedSpoolRoot === undefined ? {} : { spoolRoot: resolvedSpoolRoot }),
       catalog: selected.catalog,
       defaults: selected.defaults,
       capacities: { account: accountConcurrency, ...Object.fromEntries([...claims.values()].map(claim => [claim.id, claim.limit])) },
@@ -169,6 +181,8 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
     return {
       projection: environment.projection,
       connect: () => environment.connect(),
+      activeInvocations: () => environment.activeInvocations(),
+      subscribeInvocations: listener => environment.subscribeInvocations(listener),
       close: async () => {
         closed = true;
         catalogSource.close();

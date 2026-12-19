@@ -52,7 +52,8 @@ const usage = `Usage: hypit <command> [options]
   asset list [--project <directory>] [--kind <kind>]
   asset inspect <asset-path> [--project <directory>]
   asset reinterpret <asset-path> [--preset <name>] [--primaries <p>] [--transfer <t>] [--matrix <m>] [--range <r>] [--alpha <a>] [--rotation <deg>] [--sar <num:den>] [--audio-stream <idx>] [--project <directory>]
-  asset import <source-file> [--to <assets-path>] [--name <label>] [--link] [--project <directory>]
+  asset import <source-file> [--to <assets-path>] [--name <label>] [--folder <id>] [--link] [--project <directory>]
+  asset adopt <invocation> [--wait] [--output <name>] [--resource <name>] [--to <assets-path>] [--name <label>] [--folder <id>] [--folder-name <name>] [--keep] [--environment <id>] [--project <directory>]
   asset remove <asset-path> [--project <directory>]
   component list [--project <directory>] [--kind component|process|transition] [--scope all|local|official]
   component inspect <package#offering> [--project <directory>] [--compact]
@@ -70,7 +71,7 @@ const usage = `Usage: hypit <command> [options]
   execution quote|submit <capability> --input <file|-> [--resources <file>] [--endpoint <id>] [--environment <id>]
   execution submit accepts --if-binding <binding> and --invocation-id <uuid>
   execution inspect|wait|cancel|publication <invocation> [--environment <id>]
-  execution resource <invocation> --output <name> --resource <name> --to <file> [--environment <id>]
+  execution collect <invocation> [--wait] [--output <name>] [--resource <name>] --to <file|dir> [--keep] [--environment <id>]
   nle validate [--project <directory>] [--composition <id>]
   nle reload [--project <directory>] [--force]
   nle inspect [--project <directory>] [--composition <id>] [--item <id> [--compact]|--track <id>|--mix|--at <sec|f:frame>]
@@ -86,7 +87,6 @@ const usage = `Usage: hypit <command> [options]
   canvas quote|invoke <node> [--environment <id>] [--endpoint <id>] [--project <directory>]
   canvas invoke also requires --if-revision <revision> and accepts --if-quote <quoteId> and --invocation-id <uuid>
   canvas wait|cancel <node> [--invocation-id <env/id>] [--environment <id>] [--project <directory>]
-  canvas adopt <node> [--input <file|->] [--to <assets-path>] [--name <label>] [--folder <folder>] [--project <directory>]
 
 Use --json for structured output and --endpoint-file for an explicitly selected local Host.
 Use --help, --version, or doctor without starting the Host.
@@ -131,6 +131,7 @@ function argumentsFor(raw: string[], group: string, action: string) {
     } as const : {}),
     ...((group === "execution" && !["start", "status", "environments", "defaults"].includes(action))
       || group === "auth"
+      || (group === "asset" && action === "adopt")
       || (group === "canvas" && ["quote", "invoke", "wait", "cancel"].includes(action))
       ? { environment: { type: "string" } } as const : {}),
     ...(group === "auth" && action === "login" ? { manual: { type: "boolean" }, "no-open": { type: "boolean" } } as const : {}),
@@ -153,6 +154,16 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "asset" && action === "import" ? {
       to: { type: "string" }, name: { type: "string" }, folder: { type: "string" }, link: { type: "boolean" },
     } as const : {}),
+    ...(group === "asset" && action === "adopt" ? {
+      wait: { type: "boolean" },
+      keep: { type: "boolean" },
+      output: { type: "string" },
+      resource: { type: "string" },
+      to: { type: "string" },
+      name: { type: "string" },
+      folder: { type: "string" },
+      "folder-name": { type: "string" },
+    } as const : {}),
     ...((group === "component" && action === "inspect") || (group === "nle" && ["inspect", "apply"].includes(action))
       ? { compact: { type: "boolean" } } as const : {}),
     ...(group === "component" && action === "list" ? { kind: { type: "string" }, scope: { type: "string" } } as const : {}),
@@ -164,12 +175,15 @@ function argumentsFor(raw: string[], group: string, action: string) {
     ...(group === "execution" && action === "defaults" ? {
       protocol: { type: "string" }, set: { type: "string" }, clear: { type: "string" },
     } as const : {}),
-    ...(group === "execution" && action === "resource" ? { output: { type: "string" }, resource: { type: "string" }, to: { type: "string" } } as const : {}),
+    ...(group === "execution" && action === "collect" ? {
+      wait: { type: "boolean" },
+      keep: { type: "boolean" },
+      output: { type: "string" },
+      resource: { type: "string" },
+      to: { type: "string" },
+    } as const : {}),
     ...(group === "canvas" && action === "apply" ? { input: { type: "string" }, "if-revision": { type: "string" }, schema: { type: "boolean" } } as const : {}),
     ...(group === "canvas" && ["undo", "redo"].includes(action) ? { steps: { type: "string" } } as const : {}),
-    ...(group === "canvas" && action === "adopt" ? {
-      input: { type: "string" }, to: { type: "string" }, name: { type: "string" }, folder: { type: "string" },
-    } as const : {}),
     ...(group === "canvas" && ["quote", "invoke"].includes(action) ? { endpoint: { type: "string" } } as const : {}),
     ...(group === "canvas" && action === "invoke" ? { "if-revision": { type: "string" }, "if-quote": { type: "string" } } as const : {}),
     ...(group === "canvas" && ["invoke", "wait", "cancel"].includes(action) ? { "invocation-id": { type: "string" } } as const : {}),
@@ -242,13 +256,13 @@ async function command(args: string[]): Promise<void> {
     project: ["list", "create", "init", "inspect", "rename", "unregister", "trash"],
     template: ["list", "inspect", "install"],
     library: ["list", "install"],
-    asset: ["list", "inspect", "reinterpret", "import", "remove"],
+    asset: ["list", "inspect", "reinterpret", "import", "adopt", "remove"],
     component: ["list", "inspect", "check"],
     comments: ["list", "add", "resolve", "reopen", "remove"],
     auth: ["status", "login", "logout"],
-    execution: ["start", "status", "environments", "capabilities", "defaults", "doctor", "quote", "submit", "inspect", "wait", "cancel", "publication", "resource"],
+    execution: ["start", "status", "environments", "capabilities", "defaults", "doctor", "quote", "submit", "inspect", "wait", "cancel", "publication", "collect"],
     nle: ["inspect", "validate", "reload", "apply", "undo", "redo", "export"],
-    canvas: ["inspect", "catalog", "node", "apply", "undo", "redo", "history", "quote", "invoke", "wait", "cancel", "adopt"],
+    canvas: ["inspect", "catalog", "node", "apply", "undo", "redo", "history", "quote", "invoke", "wait", "cancel"],
   };
   if (action === undefined || !Object.hasOwn(actions, group) || !actions[group]!.includes(action)) {
     throw new CliUsageError("Unknown Hypit command. Run hypit --help.");
@@ -262,7 +276,7 @@ async function command(args: string[]): Promise<void> {
   const takesSubject = group === "open"
     || (group === "inbox" && (action === "claim" || action === "dismiss"))
     || (group === "jobs" && action === "cancel")
-    || (group === "canvas" && (["node", "history", "quote", "invoke", "wait", "cancel", "adopt"].includes(action) || (action === "apply" && values.schema === true)))
+    || (group === "canvas" && (["node", "history", "quote", "invoke", "wait", "cancel"].includes(action) || (action === "apply" && values.schema === true)))
     || (group === "nle" && action === "apply" && values.schema === true)
     || (group === "asset" && action !== "list")
     || (group === "component" && action !== "list")
@@ -511,6 +525,8 @@ async function command(args: string[]): Promise<void> {
         const expectedBinding = text("if-binding");
         output(await executionCommand(host, action, subject, {
           ...Object.fromEntries(picked), ...environmentOption, progress: !values.json && process.stderr.isTTY === true,
+          ...(values.wait === true ? { wait: true } : {}),
+          ...(values.keep === true ? { keep: true } : {}),
           ...(invocation === undefined ? {} : { invocation }),
           ...(expectedBinding === undefined ? {} : { expectedBinding }),
         }, signal));
@@ -641,27 +657,21 @@ async function command(args: string[]): Promise<void> {
     const projectPath = text("project");
     const project = projectPath === undefined ? {} : { project: resolve(projectPath) };
     if (group === "canvas") {
-      const name = text("name");
       const input = text("input");
       const expectedRevision = text("if-revision");
       const expectedQuote = text("if-quote");
       const invocation = text("invocation-id");
       const endpoint = text("endpoint");
       const steps = text("steps");
-      const to = text("to");
-      const folder = text("folder");
       output(await canvasCommand(host, action, {
         ...project, ...environmentOption,
         ...(subject === undefined ? {} : { node: subject }),
-        ...(name === undefined ? {} : { name }),
         ...(input === undefined ? {} : { input }),
         ...(expectedRevision === undefined ? {} : { expectedRevision }),
         ...(expectedQuote === undefined ? {} : { expectedQuote }),
         ...(invocation === undefined ? {} : { invocation }),
         ...(endpoint === undefined ? {} : { endpoint }),
         ...(steps === undefined ? {} : { steps }),
-        ...(to === undefined ? {} : { to }),
-        ...(folder === undefined ? {} : { folder }),
       }, signal));
     } else if (group === "nle") {
       const to = text("to");
@@ -732,6 +742,9 @@ async function command(args: string[]): Promise<void> {
       const to = text("to");
       const name = text("name");
       const folder = text("folder");
+      const folderName = text("folder-name");
+      const outputName = text("output");
+      const resourceName = text("resource");
       const preset = text("preset");
       const primaries = text("primaries");
       const transfer = text("transfer");
@@ -743,10 +756,14 @@ async function command(args: string[]): Promise<void> {
       const audioStream = text("audio-stream");
       output(await assetCommand(host, action, subject, {
         ...project,
+        ...environmentOption,
         ...(kind === undefined ? {} : { kind }),
         ...(to === undefined ? {} : { to }),
         ...(name === undefined ? {} : { name }),
         ...(folder === undefined ? {} : { folder }),
+        ...(folderName === undefined ? {} : { folderName }),
+        ...(outputName === undefined ? {} : { output: outputName }),
+        ...(resourceName === undefined ? {} : { resource: resourceName }),
         ...(preset === undefined ? {} : { preset }),
         ...(primaries === undefined ? {} : { primaries }),
         ...(transfer === undefined ? {} : { transfer }),
@@ -757,6 +774,8 @@ async function command(args: string[]): Promise<void> {
         ...(sar === undefined ? {} : { sar }),
         ...(audioStream === undefined ? {} : { audioStream }),
         link: values.link === true,
+        wait: values.wait === true,
+        keep: values.keep === true,
       }, signal));
     } else if (group === "component") {
       const kind = text("kind");

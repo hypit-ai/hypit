@@ -311,6 +311,17 @@ export class NodeExecutionHostClient {
               yield* Readable.fromWeb(response.body as NodeReadableStream<Uint8Array>);
             })() };
           },
+          release: async address => {
+            try {
+              const result = await this.request<{ readonly released: boolean }>(path(address) + "/release", { method: "POST", signal: lifetime });
+              return result.released;
+            } catch (error) {
+              if (error instanceof ExecutionHostError && error.code === "invocation-rejected") {
+                throw new InvocationRejected(error.message, { cause: error });
+              }
+              throw error;
+            }
+          },
         };
         return { client, close: () => lease.abort(new Error("Execution client lease is closed.")) };
       },

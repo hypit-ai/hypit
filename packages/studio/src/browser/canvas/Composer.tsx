@@ -16,7 +16,7 @@ import { canvasPlural, useCanvasT } from "./i18n.js";
 import { resolveModelLayout, type ResolvedSettingField } from "./modelLayout.js";
 import { expandMotion, heightExpandMotion, popupMotion } from "./motion.js";
 import { fieldLabel, mediaName, MediaPreview, MediaThumbnail, modelCategory, resolveNodePreview } from "./presentation.js";
-import { currentSelection, useCanvasSession, useCanvasSessionClient, type Recipe } from "./session.js";
+import { currentMedia, useCanvasSession, useCanvasSessionClient, type Recipe } from "./session.js";
 import { Dialog, DraftField, IconButton } from "./ui.js";
 
 const labelFor = (field: Field) => field.label ?? fieldLabel(field.name);
@@ -26,8 +26,8 @@ function BindingTile({ source, label, board }: { source: CanvasValue; label: str
   const session = useCanvasSessionClient();
   const { catalog } = useCanvasSession();
   const origin = "from" in source ? board.nodes.find(candidate => candidate.id === source.from.node) : undefined;
-  const selection = "from" in source ? currentSelection(board.results[source.from.node]?.current) : undefined;
-  const resolved = origin ? resolveNodePreview(session.projectId, origin, catalog, selection) : undefined;
+  const media = "from" in source ? currentMedia(board.results[source.from.node]?.current) : undefined;
+  const resolved = origin ? resolveNodePreview(session.projectId, origin, catalog, media) : undefined;
   if ("media" in source) return <MediaThumbnail path={source.media.path} title={label}/>;
   return <span className="reference-thumbnail" aria-label={label}>{resolved && !resolved.mediaType.startsWith("audio/")
     ? <MediaPreview resource={{ url: resolved.posterUrl, mediaType: resolved.mediaType }} title={label}/> : <GitBranch size={16}/>}</span>;

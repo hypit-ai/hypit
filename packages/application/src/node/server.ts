@@ -1,11 +1,10 @@
 import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execution/model";
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, rm, stat, unlink } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { chmod, mkdir, readdir, stat, unlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect as netConnect, type AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve, sep, win32 } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
@@ -32,6 +31,7 @@ import {
 } from "@hypit/project";
 import type { NodeProjectHost } from "@hypit/project/node";
 import { openNodeFeedback } from "@hypit/project/comments/node";
+import { adoptExecutionToProject } from "./adopt-execution.js";
 import { serveApplicationEventStream } from "./event-stream.js";
 import {
   importProjectAssetFile,
@@ -1542,25 +1542,69 @@ export class NodeApplicationServer {
       const controller = new AbortController();
       const abort = () => controller.abort();
       response.once("close", abort);
-      const directory = await mkdtemp(join(tmpdir(), "hypit-asset-upload-"));
-      const sourcePath = join(directory, "upload");
       const lease = await this.application.openProject({ id: projectId });
       try {
-        await pipeline(request, createWriteStream(sourcePath, { flags: "wx" }), { signal: controller.signal });
-        if ((await stat(sourcePath)).size === 0) {
-          fail(response, "invalid-request", "empty-media", `Uploaded file ${sourceName} is empty.`);
-          return true;
+        if (typeof lease.host.assets.adoptStream !== "function") {
+          throw new HypitError("unavailable", "asset-adoption-unavailable", "This Project Asset Service does not support stream upload.");
         }
-        const nodeHost = lease.host as unknown as NodeProjectHost;
-        const imported = await importProjectAssetFile(
-          nodeHost,
-          { sourcePath, sourceName, ...(folder === undefined ? {} : { folder }) },
-          { signal: controller.signal },
-        );
-        sendJson(response, 201, { id: projectId, root: lease.host.boundary.root, ...imported });
+        const adopted = await lease.host.assets.adoptStream({
+          bytes: request,
+          sourceName,
+          ...(contentType !== undefined && contentType.length > 0 && contentType !== "application/octet-stream"
+            ? { mediaType: contentType }
+            : {}),
+          ...(folder === undefined ? {} : { folder }),
+        }, { signal: controller.signal });
+        const entry = adopted.catalog.entries.find(item => item.reference.path === adopted.reference.path);
+        sendJson(response, 201, {
+          id: projectId,
+          root: lease.host.boundary.root,
+          reference: adopted.reference,
+          kind: adopted.kind,
+          ...(entry === undefined ? {} : { entry }),
+        });
       } finally {
         response.off("close", abort);
-        await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "assets" && rest === "/adopt-execution" && request.method === "POST") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const body = record(await jsonBody(request), "Execution adoption request");
+      if (typeof body.invocation !== "string" || body.invocation.trim().length === 0) {
+        throw new HypitError("invalid-request", "invalid-invocation", "Execution adoption requires invocation.");
+      }
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      response.once("close", abort);
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const adopted = await adoptExecutionToProject(lease.host, {
+          invocation: body.invocation.trim(),
+          ...(typeof body.environment === "string" && body.environment.trim().length > 0 ? { environment: body.environment.trim() } : {}),
+          ...(body.wait === true ? { wait: true } : {}),
+          ...(typeof body.output === "string" && body.output.trim().length > 0 ? { output: body.output.trim() } : {}),
+          ...(typeof body.resource === "string" && body.resource.trim().length > 0 ? { resource: body.resource.trim() } : {}),
+          ...(typeof body.target === "string" && body.target.trim().length > 0 ? { target: body.target.trim() } : {}),
+          ...(typeof body.displayName === "string" && body.displayName.trim().length > 0 ? { displayName: body.displayName.trim() } : {}),
+          ...(typeof body.folder === "string" && body.folder.trim().length > 0 ? { folder: body.folder.trim() } : {}),
+          ...(body.folderName === null || (typeof body.folderName === "string" && body.folderName.trim().length > 0)
+            ? { folderName: body.folderName }
+            : {}),
+          ...(typeof body.release === "boolean" ? { release: body.release } : {}),
+        }, { signal: controller.signal });
+        sendJson(response, 201, {
+          id: projectId,
+          root: lease.host.boundary.root,
+          ...adopted,
+        });
+      } finally {
+        response.off("close", abort);
         await lease.close().catch(() => undefined);
       }
       return true;

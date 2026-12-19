@@ -313,6 +313,7 @@ const ja: NleMessages = {
   "bin.applyToSelected": "選択クリップに適用",
   "bin.applyTransition": "トランジションを適用",
   "bin.addToTimeline": "タイムラインに追加",
+  "bin.audio.canvas": "キャンバス",
   "bin.audio.stock": "音楽・効果音",
   "bin.audio.search": "オーディオを検索",
   "bin.audio.noMatch": "一致するオーディオがありません",

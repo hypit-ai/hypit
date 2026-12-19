@@ -4,6 +4,7 @@ export {
   type LocalExecutionCatalogUpdate,
   type LocalExecutionEnvironmentHandle,
   type LocalExecutionEnvironmentOptions,
+  type LocalExecutionRetentionOptions,
 } from "./environment.js";
 export {
   createNodeExecutionRouter,

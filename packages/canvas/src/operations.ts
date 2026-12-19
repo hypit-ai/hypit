@@ -1,28 +1,23 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pipeline } from "node:stream/promises";
+import { createReadStream } from "node:fs";
 import {
   InvocationIdentityConflict, InvocationRejected, type CapabilityConstraints, type CapabilityDescriptor, type CapabilityStatus, type ExecutionClient,
   type ExecutionEndpointProjection, type ExecutionQuote, type ExecutionResourceSource, type FieldRestriction, type InvocationAddress, type InvocationRequest, type JsonValue, type Publication, type QuoteInputs,
 } from "@hypit/execution";
 import { compileCapability, evaluateModelFields, type Capability, type ModelField, type ModelMediaRole } from "@hypit/execution/model";
-import { NodeProjectAssetService } from "@hypit/media/asset/service/node";
-import { mediaFileExtension } from "@hypit/render-local/media";
+import { mediaFileExtension } from "@hypit/media";
 import { errorCategory, resolveDictionaryMessage, type ProjectHostContext } from "@hypit/project";
 import {
-  CanvasError, bindingValues, identity, readAddress, readModelId, readMediaReference, readSelection, record, sameAddress, text,
-  type CanvasBinding, type CanvasDocument, type CanvasMedia, type CanvasRecipeNode,
-  type CanvasSelection, type CanvasValue, type MediaReference,
+  CanvasError, bindingValues, identity, readAddress, readModelId, record, sameAddress, sameMedia, text,
+  type CanvasBinding, type CanvasDocument, type CanvasFailureRecord, type CanvasMedia, type CanvasOutputRecord, type CanvasRecipeNode,
+  type CanvasValue, type MediaReference,
 } from "./document.js";
 import { localizeModelFields, type CanvasField } from "./fields.js";
 import { requestDependencies, type CanvasService, type CanvasSnapshot } from "./service.js";
 import type { CanvasCommand } from "./transaction.js";
 
 type NodeResults = CanvasDocument["results"][string];
-type BindingSource = { readonly input: string; readonly index: number; readonly binding: CanvasValue; readonly selection?: CanvasSelection };
+type BindingSource = { readonly input: string; readonly index: number; readonly binding: CanvasValue; readonly media?: MediaReference };
 type CanvasTarget = { readonly environment: string; readonly endpoint: ExecutionEndpointProjection };
 type PrepareOptions = { readonly node: string; readonly environment?: string; readonly endpoint?: string };
 export type CanvasQuoteRequest = PrepareOptions;
@@ -35,11 +30,6 @@ export type CanvasQuoteReceipt = {
   readonly needs: readonly CanvasQuoteIssue[];
 };
 export type CanvasInvokeRequest = PrepareOptions & { readonly expectedQuote?: string; readonly expectedRevision?: string; readonly invocation?: string };
-export type CanvasAdoptionRequest = {
-  readonly node: string;
-  readonly selection: CanvasSelection;
-  readonly target: { readonly kind: "media"; readonly folder?: string; readonly displayName?: string; readonly path?: string };
-};
 export type CanvasModel = {
   readonly id: string;
   readonly title: string;
@@ -280,11 +270,11 @@ async function client(context: ProjectHostContext, environment?: string): Promis
   return found;
 }
 
-function attached(results: NodeResults | undefined, address: InvocationAddress): boolean {
-  return results?.invocations.some(item => sameAddress(item, address)) === true;
+function isPending(results: NodeResults | undefined, address: InvocationAddress): boolean {
+  return results?.pending?.some(item => sameAddress(item, address)) === true;
 }
 
-const quoteDraftRecoverable = new Set(["invalid-request", "missing-selection", "upstream-pending", "input-unavailable"]);
+const quoteDraftRecoverable = new Set(["invalid-request", "missing-result", "upstream-pending", "input-unavailable"]);
 
 function quoteId(quote: ExecutionQuote): string {
   return createHash("sha256").update(JSON.stringify(quote)).digest("hex");
@@ -325,7 +315,9 @@ export class CanvasOperations {
   #issues: readonly string[] = [];
   #loading: Promise<void> | undefined;
   #loaded = false;
+  readonly #admitting = new Set<string>();
   readonly #ended = new Set<string>();
+  readonly #reconciling = new Map<string, Promise<"settled" | "retry">>();
 
   constructor(context: ProjectHostContext) {
     this.#context = context;
@@ -513,17 +505,6 @@ export class CanvasOperations {
         .map(field => ({ input: field.name, output, ...(mode === undefined ? {} : { mode }) })));
       return connections.length ? [{ model: item.id, connections }] : [];
     });
-  }
-
-  async #output(selection: CanvasSelection) {
-    const execution = await client(this.#context, selection.address.environment);
-    const publication = await execution.publication(selection.address);
-    if (publication === undefined) throw new CanvasError("missing-publication", "This Invocation has no completed Publication.");
-    const designated = this.#models.get(publication.capability)?.publicationOutput;
-    const resource = designated === undefined || designated === selection.output
-      ? get(get(publication.outputs, selection.output)?.resources, selection.resource) : undefined;
-    if (resource === undefined) throw new CanvasError("missing-resource", "Publication has no resource " + selection.resource + ".");
-    return { publication, resource, execution };
   }
 
   #bindingIssue(document: CanvasDocument, field: ModelField, binding: CanvasBinding): string | undefined {
@@ -865,6 +846,31 @@ export class CanvasOperations {
         if (issue !== undefined) throw new CanvasError("invalid-binding", issue, { node: node.id, input: name });
       }
     }
+    const selectCommands = commands.filter((cmd): cmd is Extract<CanvasCommand, { readonly kind: "result.select" }> => cmd.kind === "result.select");
+    if (selectCommands.length > 0) {
+      let catalog = await this.#context.assets.observe();
+      let refreshed = false;
+      for (const cmd of selectCommands) {
+        const targetNode = after.nodes.find(item => item.id === cmd.node);
+        if (!targetNode || !("recipe" in targetNode)) continue;
+        let entry = catalog.entries.find(item => item.reference.path === cmd.media.path);
+        if ((entry === undefined || entry.state !== "available") && !refreshed) {
+          catalog = await this.#context.assets.refresh();
+          refreshed = true;
+          entry = catalog.entries.find(item => item.reference.path === cmd.media.path);
+        }
+        if (entry === undefined || entry.state !== "available") {
+          throw new CanvasError("missing-media", `Project Media ${cmd.media.path} is unavailable.`, { node: cmd.node });
+        }
+        if (entry.family !== targetNode.media) {
+          throw new CanvasError(
+            "incompatible-media",
+            `Media ${cmd.media.path} (${entry.kind}) does not match ${targetNode.media} recipe node.`,
+            { node: cmd.node },
+          );
+        }
+      }
+    }
     return after;
   }
 
@@ -929,11 +935,9 @@ export class CanvasOperations {
               if (selected?.kind === "invocation") {
                 throw new CanvasError("upstream-pending", `Upstream ${upstream.name ?? upstream.id} has no selected file for its current run.`);
               }
-              if (selected === undefined) throw new CanvasError("missing-selection", `Select a result on ${upstream.name ?? upstream.id} before using ${name}.`);
-              const origin = await client(this.#context, selected.address.environment);
-              values.push(stage(await origin.openResource(selected.address, selected.output, selected.resource), field));
-              const { kind: _kind, ...selection } = selected;
-              sources.push({ ...source, selection });
+              if (selected === undefined) throw new CanvasError("missing-result", `Select a result on ${upstream.name ?? upstream.id} before using ${name}.`);
+              values.push(stage(await this.openMedia(selected.media), field));
+              sources.push({ ...source, media: selected.media });
               continue;
             }
           }
@@ -1048,12 +1052,11 @@ export class CanvasOperations {
                 synthesized.add(name);
                 values.push(stageDraft(field.media ?? upstream.media));
               } else if (selected === undefined) {
-                recordMissing({ code: "missing-selection", message: `Select a result on ${upstream.name ?? upstream.id} before using ${name}.`, input: name });
+                recordMissing({ code: "missing-result", message: `Select a result on ${upstream.name ?? upstream.id} before using ${name}.`, input: name });
                 synthesized.add(name);
                 values.push(stageDraft(field.media ?? upstream.media));
               } else {
-                const origin = await client(this.#context, selected.address.environment);
-                values.push(stageReal(await origin.openResource(selected.address, selected.output, selected.resource)));
+                values.push(stageReal(await this.openMedia(selected.media)));
               }
             }
           }
@@ -1165,7 +1168,7 @@ export class CanvasOperations {
       revision, address, admission: observation === undefined ? "unconfirmed" as const : "accepted" as const,
       ...(observation === undefined ? {} : { observation }),
     });
-    if (attached(get(snapshot.document.results, options.node), address)) return status(snapshot.revision, await existing());
+    if (isPending(get(snapshot.document.results, options.node), address)) return status(snapshot.revision, await existing());
     const dependencies = requestDependencies(snapshot.document, options.node);
     const changed = "Generation inputs changed since the quote. Refresh the quote.";
     if (requested.expectedRevision !== undefined) await service.requireUnchanged(requested.expectedRevision, dependencies, changed);
@@ -1173,7 +1176,7 @@ export class CanvasOperations {
     const observation = await existing();
     if (observation !== undefined) {
       const latest = service.snapshot();
-      if (attached(get(latest.document.results, options.node), address)) return status(latest.revision, observation);
+      if (isPending(get(latest.document.results, options.node), address)) return status(latest.revision, observation);
       throw new CanvasError("invocation-conflict", "This Invocation ID already exists in the Environment.");
     }
     const current = await execution.quote(prepared.request, { inputs: prepared.metadata, ...(signal ? { signal } : {}) });
@@ -1182,35 +1185,121 @@ export class CanvasOperations {
       throw new CanvasError("unavailable-capability", "The execution target or price changed. Refresh the quote.", { node: options.node });
     }
     signal?.throwIfAborted();
-    const reservation = await service.reserve(options.node, address, snapshot.revision, dependencies);
-    if (!reservation.reserved) return status(reservation.revision, await existing());
+    const admitKey = addressKey(address);
+    this.#admitting.add(admitKey);
     try {
-      await execution.start({ ...prepared.request, expectedBinding: current.binding }, { invocation: address.invocation, inputs: prepared.inputs, ...(signal === undefined ? {} : { signal }) });
-      return { revision: reservation.revision, address, admission: "accepted" as const };
-    } catch (error) {
-      const observed = await existing().catch(() => undefined);
-      if (error instanceof InvocationIdentityConflict || (error instanceof InvocationRejected && observed === undefined)) {
-        const revision = await service.reconcile(options.node, address, "rejected");
-        return { revision, address, admission: "rejected" as const, issue: error.message };
+      const reservation = await service.reserve(options.node, address, snapshot.revision, dependencies);
+      if (!reservation.reserved) return status(reservation.revision, await existing());
+      try {
+        await execution.start({ ...prepared.request, expectedBinding: current.binding }, { invocation: address.invocation, inputs: prepared.inputs, ...(signal === undefined ? {} : { signal }) });
+        return { revision: reservation.revision, address, admission: "accepted" as const };
+      } catch (error) {
+        const observed = await existing().catch(() => undefined);
+        if (error instanceof InvocationIdentityConflict || (error instanceof InvocationRejected && observed === undefined)) {
+          const revision = await service.reconcile(options.node, address, "rejected");
+          return { revision, address, admission: "rejected" as const, issue: error.message };
+        }
+        return { ...status(reservation.revision, observed), issue: errorMessage(error) };
       }
-      return { ...status(reservation.revision, observed), issue: errorMessage(error) };
+    } finally {
+      this.#admitting.delete(admitKey);
     }
   }
 
   async #observeRun(address: InvocationAddress, media: CanvasMedia) {
+    let execution: ExecutionClient;
     try {
-      const execution = await client(this.#context, address.environment);
-      const observation = await execution.get(address);
-      if (observation?.phase === "complete") {
-        const publication = await execution.publication(address);
-        if (!publication) return { address, phase: "unavailable" as const, observation, issue: "Publication is temporarily unavailable.", files: [] };
-        const files = resourcesFor(publication, media, this.#models.get(publication.capability)?.publicationOutput);
-        return { address, phase: files.length ? "complete" as const : "empty" as const, observation,
-          issue: files.length ? undefined : `The run published no usable ${media} files.`, files };
-      }
-      return { address, phase: observation?.phase ?? "unconfirmed", observation, issue: observation?.failure?.message, files: [] };
+      execution = await client(this.#context, address.environment);
     } catch (error) {
-      return { address, phase: "unavailable" as const, issue: errorMessage(error), files: [] };
+      return { address, phase: "unavailable" as const, reachable: false, terminal: false, issue: errorMessage(error), files: [] };
+    }
+    try {
+      const observation = await execution.get(address);
+      if (observation === undefined) {
+        if (this.#admitting.has(addressKey(address))) {
+          return { address, phase: "unconfirmed" as const, reachable: true, terminal: false, issue: undefined, files: [] };
+        }
+        return {
+          address,
+          phase: "unavailable" as const,
+          reachable: true,
+          terminal: true,
+          issue: `Invocation ${address.invocation} was not found in the Execution Environment.`,
+          files: [],
+        };
+      }
+      if (observation.phase === "complete") {
+        if (observation.handoff === "released") {
+          return {
+            address,
+            phase: "unavailable" as const,
+            reachable: true,
+            terminal: true,
+            observation,
+            issue: "Execution output was already released before Canvas saved it.",
+            files: [],
+          };
+        }
+        if (observation.handoff === "expired") {
+          return {
+            address,
+            phase: "unavailable" as const,
+            reachable: true,
+            terminal: true,
+            observation,
+            issue: "Execution output expired from the Delivery Spool before Canvas saved it.",
+            files: [],
+          };
+        }
+        const publication = await execution.publication(address);
+        if (!publication) {
+          const refreshed = await execution.get(address).catch(() => undefined);
+          return {
+            address,
+            phase: "unavailable" as const,
+            reachable: true,
+            terminal: true,
+            observation: refreshed ?? observation,
+            issue: refreshed?.handoff === "released"
+              ? "Execution output was already released before Canvas saved it."
+              : "Execution publication is no longer available in the Delivery Spool.",
+            files: [],
+          };
+        }
+        const files = resourcesFor(publication, media, this.#models.get(publication.capability)?.publicationOutput);
+        return {
+          address,
+          phase: files.length ? "complete" as const : "empty" as const,
+          reachable: true,
+          terminal: files.length === 0,
+          observation,
+          capability: publication.capability,
+          issue: files.length ? undefined : `The run published no usable ${media} files.`,
+          files,
+        };
+      }
+      if (observation.phase === "failed" || observation.phase === "cancelled") {
+        return {
+          address,
+          phase: observation.phase,
+          reachable: true,
+          terminal: true,
+          observation,
+          issue: observation.failure?.message ?? (observation.phase === "cancelled" ? "Generation was cancelled." : "Generation failed."),
+          files: [],
+        };
+      }
+      return {
+        address,
+        phase: observation.phase,
+        reachable: true,
+        terminal: false,
+        observation,
+        issue: observation.failure?.message,
+        files: [],
+      };
+    } catch (error) {
+      return { address, phase: "unavailable" as const, reachable: false, terminal: false, issue: errorMessage(error), files: [] };
     }
   }
 
@@ -1222,8 +1311,58 @@ export class CanvasOperations {
     return this.#ended.has(addressKey(address));
   }
 
-  /** Write back the first file of one followed run, returning whether the run has settled or should be retried later. */
+  /** Wait for any in-flight materialization + Execution release for `(nodeId, address)` to finish. */
+  async waitReconciling(nodeId: string, address: InvocationAddress): Promise<void> {
+    const active = this.#reconciling.get(`${nodeId}\0${addressKey(address)}`);
+    if (active !== undefined) await active.catch(() => undefined);
+  }
+
+  async #releaseBestEffort(address: InvocationAddress, execution?: ExecutionClient): Promise<void> {
+    try {
+      const target = execution ?? await client(this.#context, address.environment);
+      await target.release(address);
+    } catch {
+      // Best-effort Delivery Spool cleanup; fallback retention handles transient disconnects.
+    }
+  }
+
+  /**
+   * Materialize all usable outputs of one completed pending run into `assets/canvas/<invocationId>/`
+   * (placed in virtual folder `"Canvas"`), atomically commit project-relative references to `canvas.json`,
+   * and immediately release the Execution Delivery Spool. Terminal failures settle out of `pending[]`
+   * into a self-contained `lastFailure` record so steady-state `canvas.json` holds zero Execution pointers.
+   */
   async reconcileNode(
+    service: CanvasService,
+    nodeId: string,
+    address: InvocationAddress,
+    signal?: AbortSignal,
+  ): Promise<"settled" | "retry"> {
+    signal?.throwIfAborted();
+    const key = `${nodeId}\0${addressKey(address)}`;
+    const existing = this.#reconciling.get(key);
+    if (existing !== undefined) return await existing;
+    const task = this.#materializeNodeRun(service, nodeId, address, signal).finally(() => {
+      if (this.#reconciling.get(key) === task) this.#reconciling.delete(key);
+    });
+    this.#reconciling.set(key, task);
+    return await task;
+  }
+
+  async #settleFailure(
+    service: CanvasService,
+    nodeId: string,
+    address: InvocationAddress,
+    failure: CanvasFailureRecord,
+    execution?: ExecutionClient,
+  ): Promise<"settled"> {
+    await this.#releaseBestEffort(address, execution);
+    await service.reconcile(nodeId, address, { failure });
+    this.#ended.add(addressKey(address));
+    return "settled";
+  }
+
+  async #materializeNodeRun(
     service: CanvasService,
     nodeId: string,
     address: InvocationAddress,
@@ -1232,111 +1371,207 @@ export class CanvasOperations {
     signal?.throwIfAborted();
     const { document } = service.snapshot();
     const node = document.nodes.find(item => item.id === nodeId);
-    const current = get(document.results, nodeId)?.current;
-    if (!node || !("recipe" in node) || current?.kind !== "invocation" || !sameAddress(current.address, address)) {
+    if (!node || !("recipe" in node) || !isPending(get(document.results, nodeId), address)) {
       return "settled";
     }
     if (this.#ended.has(addressKey(address))) return "settled";
-    await this.#ready();
+    await this.#ready([node.recipe.model]);
     const state = await this.#observeRun(address, node.media);
-    if (state.phase === "failed" || state.phase === "cancelled" || state.phase === "empty") {
-      this.#ended.add(addressKey(address));
-      return "settled";
+    if (state.terminal) {
+      const phase = state.phase === "failed" || state.phase === "cancelled" || state.phase === "empty" || state.phase === "unavailable"
+        ? state.phase
+        : "failed";
+      return await this.#settleFailure(service, node.id, address, {
+        phase,
+        message: state.issue ?? `Generation ended in ${phase} state.`,
+        at: new Date().toISOString(),
+      });
     }
-    const selection = state.files[0]?.selection;
-    if (!selection || signal?.aborted) return "retry";
-    try { await (await client(this.#context, selection.address.environment)).openResource(selection.address, selection.output, selection.resource); }
-    catch { return "retry"; }
+    if (state.phase !== "complete" || state.files.length === 0 || signal?.aborted) return "retry";
+
+    const media = this.#context.assets;
+    if (typeof media.adoptStream !== "function") return "retry";
+
+    const baseLabel = node.name?.trim()
+      || this.#models.get(node.recipe.model)?.description.title
+      || node.id;
+
+    let execution: ExecutionClient;
+    try {
+      execution = await client(this.#context, address.environment);
+    } catch {
+      return "retry";
+    }
+
+    const catalog = await media.observe();
+    const availablePaths = new Set(
+      catalog.entries.filter(entry => entry.state === "available").map(entry => entry.reference.path),
+    );
+
+    const invSegment = safePathSegment(address.invocation);
+    const usedSegments = new Set<string>();
+    const outputs: CanvasOutputRecord[] = [];
+    try {
+      for (const [index, file] of state.files.entries()) {
+        if (signal?.aborted) return "retry";
+        const extension = mediaFileExtension(file.mediaType);
+        if (extension === undefined) continue;
+        const baseSegment = safeResourceStem(file.name, extension);
+        let safeName = baseSegment;
+        for (let suffix = 2; usedSegments.has(safeName); suffix += 1) safeName = `${baseSegment}-${suffix}`;
+        usedSegments.add(safeName);
+        const targetPath = `assets/canvas/${invSegment}/${safeName}/${safeName}.media.json`;
+
+        if (!availablePaths.has(targetPath)) {
+          const source = await execution.openResource(address, file.output, file.name);
+          try {
+            const displayName = state.files.length === 1 ? baseLabel : `${baseLabel} (${index + 1})`;
+            await media.adoptStream({
+              bytes: source.bytes,
+              sourceName: `${safeName}.${extension}`,
+              mediaType: file.mediaType,
+              target: { path: targetPath },
+              folderName: "Canvas",
+              displayName,
+              reuseIfPresent: true,
+            }, signal === undefined ? {} : { signal });
+          } finally {
+            source.close?.();
+          }
+          availablePaths.add(targetPath);
+        }
+
+        outputs.push({
+          media: { path: targetPath },
+          ...(state.capability === undefined ? {} : { model: state.capability }),
+          ...(file.publishedAt === undefined ? {} : { createdAt: file.publishedAt }),
+        });
+      }
+    } catch (error) {
+      if (signal?.aborted) return "retry";
+      const rawCategory = error !== null && typeof error === "object" && "category" in error
+        ? errorCategory((error as { readonly category?: unknown }).category)
+        : undefined;
+      const rawCode = error !== null && typeof error === "object" && "code" in error
+        && typeof (error as { readonly code?: unknown }).code === "string"
+        ? (error as { readonly code: string }).code
+        : undefined;
+      const message = errorMessage(error);
+      const isPermanent = rawCategory === "invalid-request"
+        || rawCategory === "rejected"
+        || rawCode === "media-rejected"
+        || rawCode === "empty-media"
+        || /already been released|expired from the Delivery Spool/u.test(message);
+      if (isPermanent) {
+        return await this.#settleFailure(service, node.id, address, {
+          phase: "materialize-failed",
+          message,
+          at: new Date().toISOString(),
+        }, execution);
+      }
+      return "retry";
+    }
+
     if (signal?.aborted) return "retry";
-    await service.reconcile(node.id, address, selection);
+    if (outputs.length === 0) {
+      return await this.#settleFailure(service, node.id, address, {
+        phase: "empty",
+        message: `The run published no supported ${node.media} files.`,
+        at: new Date().toISOString(),
+      }, execution);
+    }
+    await service.reconcile(node.id, address, outputs);
+    await this.#releaseBestEffort(address, execution);
+    this.#ended.add(addressKey(address));
     return "settled";
   }
 
-  /** Write back the first file of each followed run. Failed, cancelled and empty runs are not observed again. */
+  /** Materialize all completed or terminal pending runs across the board. */
   async reconcile(service: CanvasService, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const { document } = await service.refresh();
-    const followed = document.nodes.flatMap(node => {
+    const pendingRuns = document.nodes.flatMap(node => {
       if (!("recipe" in node)) return [];
-      const current = get(document.results, node.id)?.current;
-      return current?.kind === "invocation" && !this.#ended.has(addressKey(current.address)) ? [{ node, address: current.address }] : [];
+      const pending = get(document.results, node.id)?.pending ?? [];
+      return pending
+        .filter(address => !this.#ended.has(addressKey(address)))
+        .map(address => ({ node, address }));
     });
-    if (followed.length === 0) return;
-    await Promise.all(followed.map(async ({ node, address }) => {
+    if (pendingRuns.length === 0) return;
+    await Promise.all(pendingRuns.map(async ({ node, address }) => {
       await this.reconcileNode(service, node.id, address, signal);
     }));
   }
 
-  /** Whether the node no longer waits on this run for a write-back, or the Environment cannot report it now. */
+  /** Whether `canvas.json` has already settled this run out of `pending[]`, or the Environment cannot report it now. */
   async settlement(document: CanvasDocument, nodeId: string, address: InvocationAddress): Promise<"settled" | "waiting" | "unavailable"> {
     const node = document.nodes.find(item => item.id === nodeId);
-    const current = get(document.results, nodeId)?.current;
-    if (!node || !("recipe" in node) || current?.kind !== "invocation" || !sameAddress(current.address, address)) return "settled";
-    if (this.#ended.has(addressKey(address))) return "settled";
+    if (!node || !("recipe" in node) || !isPending(get(document.results, nodeId), address)) return "settled";
     const observed = await this.#observeRun(address, node.media);
-    if (observed.phase === "failed" || observed.phase === "cancelled" || observed.phase === "empty") return "settled";
-    return observed.phase === "unavailable" ? "unavailable" : "waiting";
+    return !observed.reachable ? "unavailable" : "waiting";
   }
 
   async history(document: CanvasDocument, nodeId: string) {
     const node = recipe(document, nodeId);
     await this.#ready([node.recipe.model]);
     const result = get(document.results, node.id);
-    const observed = await Promise.all((result?.invocations ?? []).map(address => this.#observeRun(address, node.media)));
     const current = result?.current;
-    const files = observed.flatMap(run => run.files)
-      .sort((first, second) => second.publishedAt.localeCompare(first.publishedAt))
-      .map(file => ({ ...file, inUse: current?.kind === "resource" && sameAddress(current.address, file.selection.address)
-        && current.output === file.selection.output && current.resource === file.selection.resource }));
-    const runs = observed.map(({ files: _files, ...run }) => run);
+    const [catalog, observed] = await Promise.all([
+      this.#context.assets.observe(),
+      Promise.all((result?.pending ?? []).map(address => this.#observeRun(address, node.media))),
+    ]);
+    const byPath = new Map(catalog.entries.map(entry => [entry.reference.path, entry]));
+    const rawFiles = (result?.outputs ?? []).map((output, index) => {
+      const entry = byPath.get(output.media.path);
+      const state = entry === undefined ? "missing" as const : entry.state;
+      const name = entry !== undefined && entry.state !== "invalid"
+        ? entry.displayName
+        : (output.media.path.split("/").at(-1) ?? output.media.path).replace(/\.media\.json$/u, "");
+      const mediaType = entry !== undefined && entry.state !== "invalid" ? entry.mediaType : undefined;
+      const publishedAt = output.createdAt ?? (entry !== undefined && entry.state !== "invalid" ? entry.adoptedAt : undefined);
+      return {
+        index,
+        file: {
+          media: output.media,
+          name,
+          state,
+          ...(mediaType === undefined ? {} : { mediaType }),
+          ...(publishedAt === undefined ? {} : { publishedAt }),
+          ...(output.model === undefined ? {} : { model: output.model }),
+          inUse: current?.kind === "media" && sameMedia(current.media, output.media),
+        },
+      };
+    });
+    rawFiles.sort((first, second) => {
+      const timeCmp = (second.file.publishedAt ?? "").localeCompare(first.file.publishedAt ?? "");
+      if (timeCmp !== 0) return timeCmp;
+      // Same timestamp (e.g. n=4 batch) keeps natural 1..n order; missing timestamps put newest appended first.
+      return first.file.publishedAt !== undefined ? first.index - second.index : second.index - first.index;
+    });
+    const files = rawFiles.map(item => item.file);
+    const runs = observed.map(({ files: _files, capability: _capability, reachable: _reachable, terminal: _terminal, ...run }) => run);
     return { files, runs };
   }
 
   async cancel(document: CanvasDocument, node: string, address: InvocationAddress) {
-    if (!attached(get(document.results, node), address)) throw new CanvasError("missing-attachment", "Invocation is not attached to this recipe.");
+    if (!isPending(get(document.results, node), address)) throw new CanvasError("missing-pending", "Invocation is not pending on this recipe.");
     return await (await client(this.#context, address.environment)).cancel(address);
-  }
-
-  async inspectOutput(document: CanvasDocument, node: string, selection: CanvasSelection) {
-    await this.#ready();
-    if (!attached(get(document.results, node), selection.address)) throw new CanvasError("missing-attachment", "Invocation is not attached to this recipe.");
-    return await this.#output(selection);
-  }
-
-  /** Accept a Publication resource as Project Media through the one Project Media adoption Action. */
-  async adopt(document: CanvasDocument, value: unknown, signal?: AbortSignal) {
-    await this.#ready();
-    const fields = record(value, "Canvas adoption", ["node", "selection", "target"]);
-    const node = identity(fields.node, "Node ID");
-    const selection = readSelection(fields.selection);
-    const target = record(fields.target, "Canvas adoption target", ["kind", "folder", "displayName", "path"]);
-    if (target.kind !== "media") throw new CanvasError("invalid-value", "Canvas adoption target must be Project Media.");
-    if (!attached(get(document.results, node), selection.address)) throw new CanvasError("missing-attachment", "Invocation is not attached to this recipe.");
-    const { resource, execution } = await this.#output(selection);
-    const extension = mediaFileExtension(resource.mediaType);
-    if (extension === undefined) throw new CanvasError("incompatible-publication", "Unsupported Media type " + resource.mediaType + ".");
-    const media = this.#context.assets;
-    if (!(media instanceof NodeProjectAssetService)) throw new CanvasError("unavailable-owner", "Project Media file adoption is unavailable.");
-    const card = document.nodes.find(item => item.id === node);
-    const dir = await mkdtemp(join(tmpdir(), "hypit-canvas-"));
-    const file = join(dir, "output." + extension);
-    try {
-      const source = await execution.openResource(selection.address, selection.output, selection.resource);
-      await pipeline(source.bytes, createWriteStream(file, { flags: "wx" }), signal === undefined ? {} : { signal });
-      const result = await media.adopt({
-        sourcePath: file,
-        sourceName: (card?.name ?? node) + "." + extension,
-        mediaType: resource.mediaType,
-        ...(target.folder === undefined ? {} : { folder: text(target.folder, "Media folder") }),
-        ...(target.displayName === undefined ? {} : { displayName: text(target.displayName, "Media name") }),
-        ...(target.path === undefined ? {} : { target: readMediaReference({ path: target.path }) }),
-      }, signal === undefined ? {} : { signal });
-      return { kind: "media" as const, reference: result.reference };
-    } finally { await rm(dir, { recursive: true, force: true }); }
   }
 }
 
 const addressKey = (address: InvocationAddress) => `${address.environment}\u0000${address.invocation}`;
+
+function safePathSegment(value: string): string {
+  const cleaned = value.trim().replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^[._-]+|[._-]+$/gu, "");
+  return cleaned.length > 0 ? cleaned.slice(0, 96) : "output";
+}
+
+function safeResourceStem(value: string, extension: string): string {
+  const lower = value.toLowerCase();
+  const suffix = `.${extension.toLowerCase()}`;
+  const stripped = lower.endsWith(suffix) && value.length > suffix.length ? value.slice(0, -suffix.length) : value;
+  return safePathSegment(stripped);
+}
 
 function resourcesFor(publication: Publication, media: CanvasMedia, designated?: string) {
   return Object.entries(publication.outputs).flatMap(([output, value]) => {
@@ -1348,8 +1583,7 @@ function resourcesFor(publication: Publication, media: CanvasMedia, designated?:
     return names.flatMap(name => {
       const resource = get(value.resources, name);
       return !resource || resource.size <= 0 || !resource.mediaType.startsWith(media + "/") ? [] : [{
-        name, mediaType: resource.mediaType, size: resource.size, publishedAt: publication.publishedAt,
-        selection: { address: publication.address, output, resource: name },
+        output, name, mediaType: resource.mediaType, size: resource.size, publishedAt: publication.publishedAt,
       }];
     });
   });

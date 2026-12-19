@@ -1,13 +1,13 @@
 import { createContext, useContext, useSyncExternalStore } from "react";
-import type { CanvasChange, CanvasCurrent, CanvasNode, CanvasSelection, MediaReference } from "@hypit/canvas";
+import type { CanvasChange, CanvasCurrent, CanvasNode, MediaReference } from "@hypit/canvas";
 import type { InvocationAddress } from "@hypit/execution";
 import type {
-  CanvasAdoptionReceipt, CanvasAdoptionRequest, CanvasCancelReceipt, CanvasHistoryReceipt, CanvasInvokeReceipt,
+  CanvasCancelReceipt, CanvasHistoryReceipt, CanvasInvokeReceipt,
   CanvasMediaLibraryProjection, CanvasMediaVariant,
   CanvasObservationRequest, CanvasQuoteReceipt, CanvasQuoteRequest,
   CanvasStudioCatalog, CanvasStudioEvent, CanvasStudioObservation, CanvasStudioOperation, CanvasStudioOperationReceipt,
-  ProjectMediaAssetEdit, ProjectMediaLibraryEdit,
 } from "@hypit/canvas/session/protocol";
+import type { ProjectMediaAssetEdit, ProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import {
   ApplicationApiError,
   editProjectMediaAsset,
@@ -41,15 +41,12 @@ export function canInvoke(receipt: CanvasQuoteReceipt | undefined) {
     && receipt.quote !== undefined && receipt.quote.kind !== "unavailable";
 }
 
-export function currentSelection(current?: CanvasCurrent): CanvasSelection | undefined {
-  if (current?.kind !== "resource") return undefined;
-  const { kind: _kind, ...selection } = current;
-  return selection;
+export function currentMedia(current?: CanvasCurrent): MediaReference | undefined {
+  return current?.kind === "media" ? current.media : undefined;
 }
 
-export const selectionIs = (first: CanvasSelection | undefined, second: CanvasSelection) =>
-  first?.address.environment === second.address.environment && first.address.invocation === second.address.invocation
-  && first.output === second.output && first.resource === second.resource;
+export const sameMedia = (first: MediaReference | undefined, second: MediaReference | undefined) =>
+  first !== undefined && second !== undefined && first.path === second.path;
 
 export type Recipe = Extract<CanvasNode, { recipe: unknown }>;
 
@@ -75,32 +72,6 @@ export function assetMediaUrl(projectId: string, input: {
   return `/api/projects/${encodeURIComponent(projectId)}/assets/media?${params.toString()}`;
 }
 
-/**
- * Deterministic, session-independent URL for Canvas AIGC Publication outputs (`variant=poster|original`).
- * Served at `/api/projects/:id/canvas/output` so immutable HTTP disk cache hits across reloads.
- */
-export function canvasOutputUrl(projectId: string, input: {
-  readonly node: string;
-  readonly selection: CanvasSelection;
-  readonly version?: string | undefined;
-  readonly variant?: CanvasMediaVariant;
-}): string {
-  if (projectId.length === 0) {
-    throw new Error("Canvas session requires projectId to build Canvas output URLs.");
-  }
-  const params = new URLSearchParams();
-  params.set("node", input.node);
-  params.set("env", input.selection.address.environment);
-  params.set("inv", input.selection.address.invocation);
-  params.set("out", input.selection.output);
-  params.set("res", input.selection.resource);
-  params.set("variant", input.variant ?? "original");
-  if (input.version !== undefined && input.version.length > 0) {
-    params.set("v", input.version);
-  }
-  return `/api/projects/${encodeURIComponent(projectId)}/canvas/output?${params.toString()}`;
-}
-
 function normalizeBase(base: string): string {
   return base.endsWith("/") ? base : `${base}/`;
 }
@@ -118,7 +89,6 @@ export type CanvasSessionClient = {
   readonly getSnapshot: () => LocalSnapshot;
   readonly resolveSessionUrl: (route: string) => string;
   readonly assetMediaUrl: (input: { readonly path: string; readonly version?: string | undefined; readonly variant?: CanvasMediaVariant }) => string;
-  readonly canvasOutputUrl: (input: { readonly node: string; readonly selection: CanvasSelection; readonly version?: string | undefined; readonly variant?: CanvasMediaVariant }) => string;
   readonly start: () => () => void;
   readonly observe: (input: CanvasObservationRequest) => Promise<CanvasStudioObservation>;
   readonly notify: (message: string, problem?: boolean) => void;
@@ -136,7 +106,6 @@ export type CanvasSessionClient = {
   readonly quote: (input: CanvasQuoteRequest, signal?: AbortSignal) => Promise<CanvasQuoteReceipt>;
   readonly invoke: (node: string, receipt: CanvasQuoteReceipt) => Promise<CanvasInvokeReceipt>;
   readonly cancel: (node: string, address: InvocationAddress) => Promise<CanvasCancelReceipt>;
-  readonly adopt: (requestBody: CanvasAdoptionRequest) => Promise<MediaReference>;
 };
 
 export function createCanvasSessionClient(options: CanvasSessionClientOptions): CanvasSessionClient {
@@ -151,6 +120,7 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
   let blockingPending = 0;
   let boardRead = 0;
   let catalogRead = 0;
+  let mediaRead = 0;
   let retryTimer: number | undefined;
   let disposed = false;
 
@@ -219,6 +189,25 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     if (!disposed && value.kind === "catalog" && sequence === catalogRead) update({ catalog: value });
   };
 
+  /** Refresh Project Media & virtual folders without re-querying Execution Environment capabilities. */
+  const refreshMedia = async (readFreshMedia = false) => {
+    if (state.catalog === undefined) {
+      await refreshCatalog(readFreshMedia);
+      return;
+    }
+    const sequence = ++mediaRead;
+    const value = await observe({ kind: "media", ...(readFreshMedia ? { refresh: true } : {}) });
+    if (!disposed && value.kind === "media" && sequence === mediaRead && state.catalog !== undefined) {
+      update({
+        catalog: {
+          ...state.catalog,
+          media: value.media,
+          mediaLibrary: value.mediaLibrary,
+        },
+      });
+    }
+  };
+
   const retryReads = () => {
     if (disposed || retryTimer !== undefined) return;
     retryTimer = window.setTimeout(() => {
@@ -242,7 +231,7 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     events.addEventListener("change", (event: MessageEvent<string>) => {
       if (disposed) return;
       const change = JSON.parse(event.data) as CanvasStudioEvent;
-      if (change.kind === "media" || change.kind === "media-library") { void refreshCatalog().catch(report); return; }
+      if (change.kind === "media" || change.kind === "media-library") { void refreshMedia().catch(report); return; }
       announce(change);
       const authored = change.nodes === "all" || Object.values(change.nodes).some(facets => facets.includes("document"));
       if (authored && pending === 0 && change.revision !== state.board?.revision) void refreshBoard().catch(report);
@@ -362,7 +351,7 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
   const editMediaLibrary = async (edit: ProjectMediaLibraryEdit): Promise<CanvasMediaLibraryProjection> => {
     try {
       const result = await editProjectMediaLibrary(projectId, edit);
-      await refreshCatalog();
+      await refreshMedia();
       return result;
     } catch (error) {
       if (error instanceof ApplicationApiError) {
@@ -375,7 +364,7 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
   const editMediaAsset = async (edit: ProjectMediaAssetEdit): Promise<void> => {
     try {
       await editProjectMediaAsset(projectId, edit);
-      await refreshCatalog();
+      await refreshMedia();
     } catch (error) {
       if (error instanceof ApplicationApiError) {
         throw new RequestError(error.message, error.code, error.category);
@@ -411,13 +400,6 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     return receipt;
   };
 
-  const adopt = async (requestBody: CanvasAdoptionRequest) => {
-    const receipt = await request<CanvasAdoptionReceipt>("adoptions", requestBody);
-    await refreshCatalog();
-    notify(canvasT("session.addedToProjectMedia", { path: receipt.reference.path }));
-    return receipt.reference;
-  };
-
   return {
     projectId,
     apiBase: sessionBase,
@@ -425,7 +407,6 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     getSnapshot,
     resolveSessionUrl,
     assetMediaUrl: input => assetMediaUrl(projectId, input),
-    canvasOutputUrl: input => canvasOutputUrl(projectId, input),
     start,
     observe,
     notify,
@@ -440,7 +421,6 @@ export function createCanvasSessionClient(options: CanvasSessionClientOptions): 
     quote,
     invoke,
     cancel,
-    adopt,
   };
 }
 

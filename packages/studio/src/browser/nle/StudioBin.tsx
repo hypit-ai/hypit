@@ -676,12 +676,13 @@ function Browser({
 }
 
 function AudioBin({
-  media, editRate, globalLibrary, ensuringKey, usedMedia, disabled,
+  media, library, editRate, globalLibrary, ensuringKey, usedMedia, disabled,
   activePreviewMediaId, activePreviewCardId,
   onPlaceMedia, onPreviewMedia, onPreviewLibraryAsset, onBeginMediaDrag,
   onEnsureAsset, onDownloadGlobalCard,
 }: {
   readonly media: NleStudioMediaProjection;
+  readonly library: NleStudioMediaLibraryProjection;
   readonly editRate: TemporalRate;
   readonly globalLibrary?: StudioGlobalLibraryProjection | undefined;
   readonly ensuringKey?: string | undefined;
@@ -720,6 +721,26 @@ function AudioBin({
       && mediaFileLabel(entry).toLocaleLowerCase().includes(search)),
     [media.entries, globalAudioPrefixes, search],
   );
+  const canvasFolderPaths = useMemo(() => {
+    const paths = new Set<string>();
+    if (library.state !== "available") return paths;
+    const collect = (folder: ProjectMediaLibraryFolder) => {
+      for (const asset of folder.assets) paths.add(asset.path);
+      for (const child of folder.folders) collect(child);
+    };
+    for (const folder of library.root.folders) {
+      if (folder.name === "Canvas") collect(folder);
+    }
+    return paths;
+  }, [library]);
+  const importedAudio = useMemo(
+    () => projectAudio.filter(entry => !canvasFolderPaths.has(entry.id)),
+    [projectAudio, canvasFolderPaths],
+  );
+  const canvasAudio = useMemo(
+    () => projectAudio.filter(entry => canvasFolderPaths.has(entry.id)),
+    [projectAudio, canvasFolderPaths],
+  );
 
   type AudioSection =
     | { readonly kind: "local"; readonly id: string; readonly label: string; readonly items: readonly NleStudioMediaEntry[] }
@@ -727,8 +748,11 @@ function AudioBin({
 
   const audioSections = useMemo((): readonly AudioSection[] => {
     const list: AudioSection[] = [];
-    if (projectAudio.length > 0) {
-      list.push({ kind: "local", id: "local", label: t("bin.media.import"), items: projectAudio });
+    if (importedAudio.length > 0) {
+      list.push({ kind: "local", id: "local", label: t("bin.media.import"), items: importedAudio });
+    }
+    if (canvasAudio.length > 0) {
+      list.push({ kind: "local", id: "canvas", label: t("bin.audio.canvas"), items: canvasAudio });
     }
 
     const matchStock = (card: StudioGlobalLibraryAssetCard) =>
@@ -756,7 +780,7 @@ function AudioBin({
       }
     }
     return list;
-  }, [projectAudio, allGlobalAudioCards, globalLibrary, search, locale, t]);
+  }, [importedAudio, canvasAudio, allGlobalAudioCards, globalLibrary, search, locale, t]);
 
   const navChoices = useMemo(
     () => (audioSections.length > 0 ? audioSections.map(({ id, label }) => ({ id, label })) : [{ id: "local", label: t("bin.media.import") }]),
@@ -1481,7 +1505,7 @@ export function StudioBin({
     onImport={onImportMedia} onEdit={onEditLibrary} onEditMedia={onEditMedia} onPlace={onPlaceMedia} onApplyLut={onApplyLutAsset}
     onPreview={onPreviewMedia} onPreviewLibraryAsset={onPreviewLibraryAsset} onOpenFolder={onOpenMediaFolder} onBeginDrag={onBeginMediaDrag}
     onEnsureAsset={onEnsureGlobalAsset} onDownloadGlobalCard={onDownloadGlobalCard}/>;
-  if (tab === "audio") return <AudioBin media={media} editRate={editRate} globalLibrary={globalLibrary}
+  if (tab === "audio") return <AudioBin media={media} library={mediaLibrary} editRate={editRate} globalLibrary={globalLibrary}
     usedMedia={usedMedia} ensuringKey={ensuringKey} disabled={disabled}
     activePreviewMediaId={activePreviewMediaId} activePreviewCardId={activePreviewCardId}
     onPlaceMedia={onPlaceMedia} onPreviewMedia={onPreviewMedia} onPreviewLibraryAsset={onPreviewLibraryAsset} onBeginMediaDrag={onBeginMediaDrag}

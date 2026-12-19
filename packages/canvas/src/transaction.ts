@@ -1,9 +1,9 @@
 import type { InvocationAddress } from "@hypit/execution";
 import {
-  CanvasError, bindingValues, identity, number, readAddress, readBinding, readCanvas, readMediaReference, readModelId, readNode, readPlacement,
-  readRecipe, readSelection, record, sameAddress, text,
-  type CanvasBinding, type CanvasDocument, type CanvasNode, type CanvasPlacement, type CanvasRecipe, type CanvasResults,
-  type CanvasSelection, type MediaReference,
+  CanvasError, bindingValues, identity, number, readAddress, readBinding, readCanvas, readFailureRecord, readMediaReference, readModelId, readNode, readOutputRecord, readPlacement,
+  readRecipe, record, sameAddress, sameMedia, text,
+  type CanvasBinding, type CanvasDocument, type CanvasFailureRecord, type CanvasNode, type CanvasOutputRecord, type CanvasPlacement, type CanvasRecipe, type CanvasResults,
+  type MediaReference,
 } from "./document.js";
 
 type Subject = { readonly node: string };
@@ -22,7 +22,10 @@ export type CanvasCommand =
   | (Input & { readonly kind: "input.set"; readonly binding: CanvasBinding })
   | (Input & { readonly kind: "input.clear" })
   | (Address & { readonly kind: "result.attach" | "result.detach" | "result.follow" })
-  | (Subject & { readonly kind: "result.select"; readonly selection: CanvasSelection })
+  | (Subject & { readonly kind: "result.record"; readonly output: CanvasOutputRecord })
+  | (Subject & { readonly kind: "result.remove"; readonly media: MediaReference })
+  | (Subject & { readonly kind: "result.select"; readonly media: MediaReference })
+  | (Subject & { readonly kind: "result.fail"; readonly failure: CanvasFailureRecord })
   | (Subject & { readonly kind: "result.clear" });
 
 export type CanvasTransaction = { readonly expectedRevision: string; readonly commands: readonly CanvasCommand[] };
@@ -58,9 +61,18 @@ function readCommand(value: unknown): CanvasCommand {
     case "result.follow":
     case "result.detach":
       exact("address"); return { kind, node, address: readAddress(command.address) };
+    case "result.record":
+      exact("output");
+      return { kind, node, output: readOutputRecord(command.output) };
+    case "result.remove":
+      exact("media");
+      return { kind, node, media: readMediaReference(command.media) };
     case "result.select":
-      exact("selection");
-      return { kind, node, selection: readSelection(command.selection) };
+      exact("media");
+      return { kind, node, media: readMediaReference(command.media) };
+    case "result.fail":
+      exact("failure");
+      return { kind, node, failure: readFailureRecord(command.failure) };
     case "result.clear": exact(); return { kind, node };
     default: throw new CanvasError("invalid-command", "Unknown Canvas command.");
   }
@@ -140,23 +152,55 @@ export function applyCanvasCommands(document: CanvasDocument, commands: readonly
       }
       default: {
         if (!("recipe" in node)) throw new CanvasError("invalid-node", "Results belong to a recipe node.", { node: id });
-        const previous: CanvasResults = results.get(id) ?? { invocations: [] };
-        let { invocations, current } = previous;
-        if (command.kind === "result.attach" && !invocations.some(address => sameAddress(command.address, address))) {
-          invocations = [...invocations, command.address];
+        const previous: CanvasResults = results.get(id) ?? {};
+        let pending = previous.pending ?? [];
+        let outputs = previous.outputs ?? [];
+        let current = previous.current;
+        let lastFailure = previous.lastFailure;
+        if (command.kind === "result.attach") {
+          if (!pending.some(address => sameAddress(command.address, address))) {
+            pending = [...pending, command.address];
+          }
+          lastFailure = undefined;
         }
         if (command.kind === "result.detach") {
-          invocations = invocations.filter(address => !sameAddress(command.address, address));
-          if (current && sameAddress(command.address, current.address)) current = undefined;
+          pending = pending.filter(address => !sameAddress(command.address, address));
+          if (current?.kind === "invocation" && sameAddress(command.address, current.address)) current = undefined;
         }
-        if (command.kind === "result.follow") current = { kind: "invocation", address: command.address };
+        if (command.kind === "result.follow") {
+          current = { kind: "invocation", address: command.address };
+          if (!pending.some(address => sameAddress(address, command.address))) pending = [...pending, command.address];
+          lastFailure = undefined;
+        }
+        if (command.kind === "result.record") {
+          const existingIndex = outputs.findIndex(item => sameMedia(item.media, command.output.media));
+          if (existingIndex < 0) outputs = [...outputs, command.output];
+          else outputs = outputs.map((item, idx) => idx === existingIndex ? { ...item, ...command.output } : item);
+          lastFailure = undefined;
+        }
+        if (command.kind === "result.remove") {
+          outputs = outputs.filter(item => !sameMedia(item.media, command.media));
+          if (current?.kind === "media" && sameMedia(current.media, command.media)) current = undefined;
+        }
         if (command.kind === "result.select") {
-          current = { kind: "resource", ...command.selection };
-          if (!invocations.some(address => sameAddress(address, command.selection.address))) invocations = [...invocations, command.selection.address];
+          current = { kind: "media", media: command.media };
+          if (!outputs.some(item => sameMedia(item.media, command.media))) outputs = [...outputs, { media: command.media }];
+          lastFailure = undefined;
         }
-        if (command.kind === "result.clear") current = undefined;
-        if (invocations.length === 0 && current === undefined) results.delete(id);
-        else results.set(id, { invocations, ...(current === undefined ? {} : { current }) });
+        if (command.kind === "result.fail") {
+          lastFailure = command.failure;
+        }
+        if (command.kind === "result.clear") {
+          current = undefined;
+          lastFailure = undefined;
+        }
+        if (pending.length === 0 && outputs.length === 0 && current === undefined && lastFailure === undefined) results.delete(id);
+        else results.set(id, {
+          ...(pending.length === 0 ? {} : { pending }),
+          ...(outputs.length === 0 ? {} : { outputs }),
+          ...(current === undefined ? {} : { current }),
+          ...(lastFailure === undefined ? {} : { lastFailure }),
+        });
       }
     }
   }

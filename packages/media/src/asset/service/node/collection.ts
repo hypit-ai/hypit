@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { link, lstat, mkdtemp, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { link, lstat, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, posix, relative, resolve, sep } from "node:path";
 import {
   mediaPictureExtent,
@@ -378,18 +378,74 @@ export function createNodeProjectAssetCollection(
     async stageAssetRemoval(reference) {
       const target = await editableFile(reference);
       if (target === undefined) return undefined;
+      let companion: string | undefined;
+      if (reference.path.endsWith(".media.json")) {
+        try {
+          const document = parseMediaAssetDocument(await readFile(target, "utf8"));
+          const candidate = resolve(dirname(target), document.media.file.path);
+          const candidateInfo = await lstat(candidate).catch(() => undefined);
+          if (candidateInfo?.isFile() === true && await realpath(candidate) === candidate) {
+            const relFromDir = relative(directory, candidate);
+            if (relFromDir !== "" && relFromDir !== ".." && !relFromDir.startsWith(`..${sep}`)) {
+              const { manifests } = await scanDirectoryFiles(directory);
+              let shared = false;
+              for (const other of manifests) {
+                if (other === target) continue;
+                try {
+                  const otherDoc = parseMediaAssetDocument(await readFile(other, "utf8"));
+                  if (resolve(dirname(other), otherDoc.media.file.path) === candidate) {
+                    shared = true;
+                    break;
+                  }
+                } catch {
+                  // Ignore unreadable sibling manifests when checking primary file sharing.
+                }
+              }
+              if (!shared) companion = candidate;
+            }
+          }
+        } catch {
+          // If the manifest is malformed, still allow removing the manifest file itself.
+        }
+      }
       const staging = await mkdtemp(join(dirname(target), ".hypit-asset-remove-"));
       const staged = join(staging, "asset");
-      try { await rename(target, staged); }
-      catch (error) {
+      const stagedCompanion = companion === undefined ? undefined : join(staging, "media");
+      let movedCompanion = false;
+      try {
+        await rename(target, staged);
+        if (companion !== undefined && stagedCompanion !== undefined) {
+          await rename(companion, stagedCompanion);
+          movedCompanion = true;
+        }
+      } catch (error) {
+        if (movedCompanion && companion !== undefined && stagedCompanion !== undefined) {
+          await link(stagedCompanion, companion).catch(() => undefined);
+        }
+        await link(staged, target).catch(() => undefined);
         await rm(staging, { recursive: true, force: true });
         throw error;
       }
-      const discard = async () => { await rm(staging, { recursive: true, force: true }); };
+      const pruneEmptyParents = async (startDir: string) => {
+        let current = startDir;
+        while (current !== directory && current.startsWith(directory + sep)) {
+          const remaining = await readdir(current).catch(() => undefined);
+          if (remaining === undefined || remaining.length > 0) break;
+          try { await rmdir(current); } catch { break; }
+          current = dirname(current);
+        }
+      };
+      const discard = async () => {
+        await rm(staging, { recursive: true, force: true });
+        await pruneEmptyParents(dirname(target));
+      };
       return {
         async restore() {
+          if (movedCompanion && companion !== undefined && stagedCompanion !== undefined) {
+            await link(stagedCompanion, companion);
+          }
           await link(staged, target);
-          await discard();
+          await rm(staging, { recursive: true, force: true });
         },
         discard,
       };

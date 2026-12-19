@@ -9,6 +9,8 @@ import {
 import type {
   AdoptLibraryProjectAssetRequest,
   AdoptLibraryProjectAssetResult,
+  AdoptProjectStreamRequest,
+  AdoptProjectStreamResult,
   ProjectAssetCatalog,
   ProjectAssetCatalogEntry,
   ProjectAssetCollectionAdapter,
@@ -30,6 +32,10 @@ export class ProjectAssetService {
     request: AdoptLibraryProjectAssetRequest,
     context?: MediaAdoptionContext,
   ): Promise<AdoptLibraryProjectAssetResult>;
+  adoptStream?(
+    request: AdoptProjectStreamRequest,
+    context?: MediaAdoptionContext,
+  ): Promise<AdoptProjectStreamResult>;
   readonly #adapter: ProjectAssetCollectionAdapter;
   readonly #listeners = new Set<ProjectAssetServiceListener>();
   readonly #libraryListeners = new Set<(revision: string) => void>();

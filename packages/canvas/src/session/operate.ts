@@ -14,7 +14,6 @@ import {
   readModelId,
   readNode,
   readPlacement,
-  readSelection,
   record,
   text,
   type CanvasBinding,
@@ -352,12 +351,21 @@ export function readCanvasStudioOperation(value: unknown): CanvasStudioOperation
       };
     }
     case "result.select": {
-      exact("node", "selection");
+      exact("node", "media");
       return {
         ...rev,
         kind: "result.select",
         node: identity(op.node, "Node ID"),
-        selection: readSelection(op.selection),
+        media: readMediaReference(op.media),
+      };
+    }
+    case "result.remove": {
+      exact("node", "media");
+      return {
+        ...rev,
+        kind: "result.remove",
+        node: identity(op.node, "Node ID"),
+        media: readMediaReference(op.media),
       };
     }
     case "result.follow":
@@ -733,7 +741,9 @@ export function planCanvasStudioOperation(
       return { commands: [primary, ...clamps] };
     }
     case "result.select":
-      return { commands: [{ kind: "result.select", node: operation.node, selection: operation.selection }] };
+      return { commands: [{ kind: "result.select", node: operation.node, media: operation.media }] };
+    case "result.remove":
+      return { commands: [{ kind: "result.remove", node: operation.node, media: operation.media }] };
     case "result.follow":
       return { commands: [{ kind: "result.follow", node: operation.node, address: operation.address }] };
     case "result.detach":

@@ -29,7 +29,6 @@ const es: CanvasMessages = {
   "session.cancelUnsupported": "Este endpoint no puede detener una solicitud en curso.",
   "session.cancelTooLate": "El resultado ya se está recopilando.",
   "session.cancelFailed": "No se pudo detener la solicitud.",
-  "session.addedToProjectMedia": "Añadido a Medios del proyecto / {path}",
 
   // Draft field recovery
   "draft.apply": "Aplicar borrador",
@@ -56,6 +55,7 @@ const es: CanvasMessages = {
   "phase.cancelled": "Cancelado",
   "phase.unconfirmed": "Sin confirmar",
   "phase.unavailable": "No disponible",
+  "phase.materializeFailed": "Error al guardar",
 
   // Edges & connectors
 
@@ -83,8 +83,7 @@ const es: CanvasMessages = {
   "history.noPreview": "No hay vista previa disponible",
   "history.inUseClickToClear": "En uso (clic para quitar)",
   "history.useOutput": "Usar salida",
-  "history.exportAsset": "Exportar recurso",
-  "history.addToProjectMedia": "Añadir a Medios del proyecto",
+  "history.exportAsset": "Descargar",
   "history.activeOutput": "Salida activa",
   "history.clearSelection": "Quitar selección",
   "history.selectedUnavailable": "El resultado seleccionado no está disponible",
@@ -92,12 +91,8 @@ const es: CanvasMessages = {
   "history.clickToWatch": "Clic para ver en la tarjeta",
   "history.clickToFollow": "Clic para seguir en la tarjeta",
   "history.removeRun": "Eliminar del historial",
+  "history.dismissRun": "Descartar",
   "history.empty": "Los resultados generados aparecerán aquí.",
-
-  // Adopt media dialog
-  "adopt.sourceNamePlaceholder": "Nombre de origen",
-  "adopt.folder": "Carpeta",
-  "adopt.folderPlaceholder": "Raíz de la biblioteca",
 
   // Model picker
   "modelPicker.model": "Modelo",

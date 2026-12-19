@@ -1,4 +1,5 @@
 export * from "./types.js";
+export * from "./media-types.js";
 export * from "./picture.js";
 export * from "./color-transform.js";
 export * from "./validation.js";
