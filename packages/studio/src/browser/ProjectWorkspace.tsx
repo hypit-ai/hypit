@@ -85,7 +85,7 @@ function KeepAliveWorkspaceStage({
   const [canvasSlot, setCanvasSlot] = useState<SessionSlot>({ projectId });
   const [nleSlot, setNleSlot] = useState<SessionSlot>({ projectId });
   const [nleReconnect, setNleReconnect] = useState<{ readonly projectId: string; readonly count: number }>({ projectId, count: 0 });
-  const [nleSubMode, setNleSubMode] = useState<"timeline" | "comments">(mode === "comments" ? "comments" : "timeline");
+  const [nleSubMode, setNleSubMode] = useState<"timeline" | "comments">(mode === "timeline" ? "timeline" : "comments");
   const reconnectNle = useCallback(() => {
     setNleReconnect((prev) => ({ projectId, count: prev.projectId === projectId ? prev.count + 1 : 1 }));
   }, [projectId]);
