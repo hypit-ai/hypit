@@ -446,7 +446,7 @@ export function Topbar(props: TopbarProps) {
               title={resolvedDark ? t("theme.light") : t("theme.dark")}
               onClick={() => props.onSetTheme(resolvedDark ? "light" : "dark")}
             >
-              {resolvedDark ? <Sun size={22} strokeWidth={1.75} aria-hidden="true" /> : <Moon size={22} strokeWidth={1.75} aria-hidden="true" />}
+              {resolvedDark ? <Sun size={24} strokeWidth={1.75} aria-hidden="true" /> : <Moon size={24} strokeWidth={1.75} aria-hidden="true" />}
             </button>
           </div>
 
@@ -465,7 +465,7 @@ export function Topbar(props: TopbarProps) {
                 props.onNavigate("/projects");
               }}
             >
-              <FolderKanban size={22} strokeWidth={1.75} aria-hidden="true" />
+              <FolderKanban size={24} strokeWidth={1.75} aria-hidden="true" />
             </a>
 
             <Popover.Root open={accountOpen} onOpenChange={setAccountOpen}>

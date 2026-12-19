@@ -34,7 +34,7 @@ export function LanguageMenu({ variant, onOpenChange }: LanguageMenuProps) {
           aria-label={t("language.menuAria")}
           title={t("language.switchTitle", { current: currentNative })}
         >
-          <Languages size={22} strokeWidth={1.75} aria-hidden="true" />
+          <Languages size={24} strokeWidth={1.75} aria-hidden="true" />
         </Menu.Trigger>
       ) : (
         <Menu.Trigger
