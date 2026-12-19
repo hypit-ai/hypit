@@ -94,7 +94,8 @@ textarea,
   /* Same shell as hypit.ai: a 1440px column centred in the bar with the site's gutter ladder. */
   --studio-topbar-gutter: 80px;
   padding: 0 calc(max(0px, (100% - 1440px) / 2) + var(--studio-topbar-gutter));
-  background: var(--studio-bg);
+  /* hypit.ai's light header sits on pure white paper; the Studio light backdrop is grey. */
+  background: color-mix(in srgb, #ffffff, var(--studio-bg) var(--studio-theme-weight));
   border-bottom: 0;
   color: var(--studio-text);
   user-select: none;
