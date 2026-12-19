@@ -43,8 +43,8 @@ textarea,
 
 /* ── Brand Lockup ─────────────────────────────────────────────────────────── */
 .hypit-brand { display: inline-flex; flex: none; align-items: center; color: var(--studio-text); }
-/* Offset vertically so the lowercase wordmark baseline (h/i/t at y≈325 of viewBox 130..371) aligns with adjacent topbar text. */
-.hypit-brand-svg { display: block; width: auto; height: 21px; transform: translateY(-2px); }
+/* Same wordmark height as hypit.ai (h-5, 20px). */
+.hypit-brand-svg { display: block; width: auto; height: 20px; }
 
 /* ── Unified 42px Dual-Mode Workspace Topbar (evolved from svml 2209d49b) ── */
 .workspace-shell {
@@ -83,19 +83,26 @@ textarea,
   position: relative;
   z-index: 120;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  /* Right cluster never shrinks below its content, so narrow windows scroll the nav instead of overlapping icons. */
+  grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
   align-items: center;
   gap: 12px;
   flex: 0 0 64px;
   width: 100%;
   height: 64px;
   min-width: 0;
-  padding: 0 clamp(14px, 2vw, 24px);
-  background: var(--studio-bg);
+  /* Same shell as hypit.ai: a 1440px column centred in the bar with the site's gutter ladder. */
+  --studio-topbar-gutter: 80px;
+  padding: 0 calc(max(0px, (100% - 1440px) / 2) + var(--studio-topbar-gutter));
+  /* hypit.ai's light header sits on pure white paper; the Studio light backdrop is grey. */
+  background: color-mix(in srgb, #ffffff, var(--studio-bg) var(--studio-theme-weight));
   border-bottom: 0;
   color: var(--studio-text);
   user-select: none;
 }
+@media (max-width: 1439px) { .studio-topbar { --studio-topbar-gutter: 48px; } }
+@media (max-width: 1024px) { .studio-topbar { --studio-topbar-gutter: 32px; } }
+@media (max-width: 767px) { .studio-topbar { --studio-topbar-gutter: 20px; } }
 
 .studio-topbar-left,
 .studio-topbar-center,
@@ -108,14 +115,24 @@ textarea,
 .studio-topbar-left { justify-self: start; gap: 10px; max-width: 100%; }
 .studio-topbar-center { justify-self: center; }
 .studio-topbar-right { justify-self: end; gap: 0; }
-.studio-topbar-icons { display: flex; align-items: center; gap: 4px; }
-.studio-topbar-personal { display: flex; align-items: center; gap: 8px; }
+.studio-topbar-icons { display: flex; align-items: center; gap: 24px; }
+.studio-topbar-personal { display: flex; align-items: center; gap: 24px; }
 .studio-topbar-divider {
   width: 1px;
   height: 22px;
-  margin-inline: 10px;
+  margin-inline: 26px;
   flex: none;
   background: var(--studio-border);
+}
+@media (max-width: 1024px) {
+  .studio-topbar-icons,
+  .studio-topbar-personal { gap: 16px; }
+  .studio-topbar-divider { margin-inline: 18px; }
+}
+/* Same collapse as hypit.ai on tablets: drop the community/lang icons and keep the theme toggle. */
+@media (max-width: 767px) {
+  .studio-topbar .studio-topbar-community-btn,
+  .studio-topbar .studio-topbar-lang-btn { display: none; }
 }
 
 .studio-brand-link {
@@ -129,7 +146,7 @@ textarea,
 .studio-brand-link:hover { opacity: 0.84; }
 
 .studio-topbar-crumb {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 500;
   color: var(--studio-text-2);
 }
@@ -144,7 +161,7 @@ textarea,
   border-radius: 8px;
   color: var(--studio-text-2);
   background: transparent;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 500;
   cursor: text;
 }
@@ -167,19 +184,19 @@ textarea,
   border-radius: 8px;
   background: var(--studio-surface);
   color: var(--studio-text);
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 500;
   line-height: 32px;
 }
 
 .studio-chrome-btn {
   display: grid;
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 34px;
   padding: 0;
   place-items: center;
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   color: var(--studio-text-2);
   background: transparent;
   text-decoration: none;
@@ -188,7 +205,7 @@ textarea,
 .studio-chrome-btn:hover,
 .studio-chrome-btn.is-active {
   color: var(--studio-text);
-  background: var(--studio-hover);
+  background: color-mix(in srgb, var(--studio-text) 7%, transparent);
 }
 
 .studio-mode-tabs {
@@ -208,7 +225,7 @@ textarea,
   border-radius: 6px;
   color: var(--studio-text-3);
   background: transparent;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 500;
   text-decoration: none;
   transition: color 0.12s ease;
@@ -246,13 +263,17 @@ textarea,
   position: relative;
   display: flex;
   align-items: center;
-  margin-left: 14px;
+  /* 46px from the wordmark, as on hypit.ai (the left cluster already has a 10px gap). */
+  margin-left: 36px;
   min-width: 0;
 }
 .home-nav-scroll {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 30px;
+  /* Room for the 2px current-page underline at bottom:-7px inside the scroll clip. */
+  padding-bottom: 8px;
+  margin-bottom: -8px;
   min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
@@ -276,29 +297,46 @@ textarea,
   mask-image: linear-gradient(to right, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
 }
 .home-nav-item {
+  position: relative;
   flex: none;
-  height: 36px;
-  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
   border: 0;
-  border-radius: 8px;
-  font-family: var(--font-mono);
+  border-radius: 0;
+  font-family: inherit;
   font-size: 15px;
   font-weight: 500;
-  letter-spacing: -0.01em;
+  line-height: 15.36px;
+  letter-spacing: normal;
   white-space: nowrap;
-  color: var(--studio-text-2);
+  color: var(--studio-text);
   background: transparent;
   scroll-snap-align: start;
   cursor: pointer;
   transition: color 0.12s ease;
 }
 .home-nav-item:hover {
-  color: var(--studio-text);
+  color: var(--brand-fill);
 }
 .home-nav-item[aria-current="page"] {
-  color: var(--pink);
+  color: var(--studio-text);
   background: transparent;
-  font-weight: 700;
+  font-weight: 500;
+}
+.home-nav-item[aria-current="page"]::after {
+  position: absolute;
+  right: 0;
+  bottom: -7px;
+  left: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--brand-fill);
+  content: "";
+}
+@media (max-width: 1024px) {
+  .home-nav { margin-left: 24px; }
+  .home-nav-scroll { gap: 24px; }
 }
 .home-nav-arrow {
   position: absolute;
@@ -326,9 +364,9 @@ textarea,
 .studio-account-pill {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   height: 40px;
-  padding: 0 14px 0 6px;
+  padding: 0 14px 0 8px;
   border-radius: 10px;
   background: transparent;
   box-shadow: inset 0 0 0 1px var(--studio-border);
@@ -343,7 +381,7 @@ textarea,
   box-shadow: inset 0 0 0 1px var(--studio-border-strong);
 }
 .studio-account-pill-name {
-  max-width: 140px;
+  max-width: 130px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -351,8 +389,8 @@ textarea,
 .studio-avatar-dot {
   position: relative;
   display: grid;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   flex: none;
   place-items: center;
   border-radius: 50%;
@@ -968,7 +1006,8 @@ textarea,
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
-  background: var(--studio-bg);
+  /* Same paper as the topbar so the embed never flashes a grey backdrop in light mode. */
+  background: color-mix(in srgb, #ffffff, var(--studio-bg) var(--studio-theme-weight));
   overflow: hidden;
 }
 .discover-stage.is-overlay-open .discover-frame {
