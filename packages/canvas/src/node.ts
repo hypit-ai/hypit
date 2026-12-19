@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { InvocationAddress } from "@hypit/execution";
 import { projectCanvasFile, type ProjectHost, type ProjectHostContext, type ProjectOwnerProvider } from "@hypit/project";
-import { CanvasError, encodeCanvas, readAddress, readSelection, record, identity, text } from "./document.js";
+import { CanvasError, encodeCanvas, readAddress, record, identity, text } from "./document.js";
 import { mediaReaders } from "./dependencies.js";
 import { canvasFileStore, canvasPath, prepareProjectDestination, writeNewDocument } from "./node-files.js";
 import { CanvasOperations } from "./operations.js";
@@ -10,7 +10,7 @@ import { CanvasService, type CanvasChange, type RetainedCanvasHistory } from "./
 import type { CanvasTransaction } from "./transaction.js";
 
 export type {
-  CanvasAdoptionRequest, CanvasInvokeRequest, CanvasModel, CanvasQuoteIssue, CanvasQuoteReceipt, CanvasQuoteRequest,
+  CanvasInvokeRequest, CanvasModel, CanvasQuoteIssue, CanvasQuoteReceipt, CanvasQuoteRequest,
 } from "./operations.js";
 export type { CanvasField } from "./fields.js";
 
@@ -83,14 +83,18 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
       const done = (async () => {
         let lastReported = Date.now();
         let retryMs = reconnectInitialMs;
+        let lastTerminalRetryPhase: string | undefined;
         try {
           while (!signal.aborted) {
             try {
               const execution = await operations.executionClient(address.environment);
               let lastSignature: string | undefined;
               for await (const obs of execution.observe(address, { signal })) {
-                lastReported = Date.now();
-                retryMs = reconnectInitialMs;
+                const isRepeatedTerminalRetry = lastTerminalRetryPhase === obs.phase;
+                if (!isRepeatedTerminalRetry) {
+                  lastReported = Date.now();
+                  retryMs = reconnectInitialMs;
+                }
                 const signature = `${obs.phase}:${obs.progress ?? ""}:${obs.failure?.code ?? ""}`;
                 if (lastSignature !== undefined && signature !== lastSignature) {
                   emitRuns(nodeId);
@@ -100,11 +104,19 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
                   const outcome = await operations.reconcileNode(service, nodeId, address, signal);
                   emitRuns(nodeId);
                   if (outcome === "settled") return;
+                  lastTerminalRetryPhase = obs.phase;
                   break;
                 }
+                lastTerminalRetryPhase = undefined;
               }
             } catch {
               if (signal.aborted) return;
+              // Reconcile immediately on observe error (e.g. 404/released/expired on a reachable Environment).
+              const outcome = await operations.reconcileNode(service, nodeId, address, signal).catch(() => "retry" as const);
+              if (outcome === "settled") {
+                emitRuns(nodeId);
+                return;
+              }
             }
             if (Date.now() - lastReported > unavailableWait) {
               timedOutUnavailable.add(key);
@@ -133,12 +145,13 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
       const active = new Map<string, { readonly node: string; readonly address: InvocationAddress }>();
       for (const node of document.nodes) {
         if (!("recipe" in node)) continue;
-        const current = document.results[node.id]?.current;
-        if (current?.kind !== "invocation") continue;
-        if (operations.isEnded(current.address)) continue;
-        const key = watchKey(node.id, current.address);
-        if (timedOutUnavailable.has(key)) continue;
-        active.set(key, { node: node.id, address: current.address });
+        const pending = document.results[node.id]?.pending ?? [];
+        for (const address of pending) {
+          if (operations.isEnded(address)) continue;
+          const key = watchKey(node.id, address);
+          if (timedOutUnavailable.has(key)) continue;
+          active.set(key, { node: node.id, address });
+        }
       }
       for (const [key, entry] of watchers) {
         if (!active.has(key)) {
@@ -180,7 +193,10 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
           wakeWatcher(node, address);
           if (timedOutUnavailable.has(key)) return;
           const state = await operations.settlement(service.snapshot().document, node, address);
-          if (state === "settled") return;
+          if (state === "settled") {
+            await operations.waitReconciling(node, address);
+            return;
+          }
           if (!watchers.has(key)) {
             await service.refresh().catch(() => undefined);
             syncWatchers();
@@ -258,6 +274,10 @@ export async function openNodeCanvas(
   const session = retainedKey ?? randomUUID();
   return {
     document,
+    hasPending(): boolean {
+      const results = service.snapshot().document.results;
+      return Object.values(results).some(entry => (entry.pending?.length ?? 0) > 0);
+    },
     close() {
       if (retainedKey === undefined) service.endSession(session);
       lease.close();
@@ -286,6 +306,8 @@ export async function openNodeCanvas(
       const input = record(value, "Canvas observation", ["kind", "node", "nodes", "model", "side", "environment", "endpoint", "refresh"]);
       switch (input.kind) {
         case "catalog": return { kind: "catalog" as const, ...await operations.catalog(locale),
+          media: input.refresh === true ? await project.assets.refresh() : await project.assets.observe() };
+        case "media": return { kind: "media" as const,
           media: input.refresh === true ? await project.assets.refresh() : await project.assets.observe() };
         case "board": return { kind: "board" as const, ...await service.refresh() };
         case "node": {
@@ -332,19 +354,9 @@ export async function openNodeCanvas(
       }
       return receipt;
     },
-    async adopt(value: unknown, signal?: AbortSignal) { return await operations.adopt((await service.refresh()).document, value, signal); },
     async cancel(value: unknown) {
       const input = record(value, "Canvas cancellation", ["node", "address"]);
       return await operations.cancel((await service.refresh()).document, identity(input.node, "Node ID"), readAddress(input.address));
-    },
-    async inspectOutput(node: string, selection: ReturnType<typeof readSelection>) {
-      const id = identity(node, "Node ID");
-      const current = service.snapshot().document;
-      const attachedInCurrent = current.results[id]?.invocations.some(
-        inv => inv.environment === selection.address.environment && inv.invocation === selection.address.invocation,
-      ) === true;
-      const document = attachedInCurrent ? current : (await service.refresh()).document;
-      return await operations.inspectOutput(document, id, selection);
     },
   };
 }

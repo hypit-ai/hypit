@@ -142,6 +142,9 @@ export function createNodeExecutionRouter(options: NodeExecutionRouterOptions): 
       if (operation === "invocations" && detail !== undefined) {
         const address = { environment: id, invocation: decodeURIComponent(detail) };
         if (action === "cancel" && method === "POST") return { status: 200, value: await client.cancel(address) };
+        if (action === "release" && method === "POST") {
+          return { status: 200, value: { released: await client.release(address) } };
+        }
         if (action === "events" && method === "GET") {
           const initial = await client.get(address);
           if (initial === undefined) {
@@ -203,11 +206,15 @@ export function createNodeExecutionRouter(options: NodeExecutionRouterOptions): 
             return reply(404, "not-found", "resource-unavailable", "Requested Publication resource is unavailable.");
           }
           const source = await client.openResource(address, namedOutput, namedResource);
-          response.writeHead(200, { "content-type": source.mediaType, "cache-control": "no-store",
-            "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox",
-            ...(source.size === undefined ? {} : { "content-length": source.size }) });
-          if (method === "HEAD") response.end();
-          else await pipeline(source.bytes, response, { signal });
+          try {
+            response.writeHead(200, { "content-type": source.mediaType, "cache-control": "no-store",
+              "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox",
+              ...(source.size === undefined ? {} : { "content-length": source.size }) });
+            if (method === "HEAD") response.end();
+            else await pipeline(source.bytes, response, { signal });
+          } finally {
+            source.close?.();
+          }
           return undefined;
         }
       }

@@ -159,10 +159,6 @@ export type MediaViewExecutor = {
     media: Parameters<LocalMediaSourcePreviews["readPoster"]>[0],
     signal: AbortSignal,
   ) => ReturnType<LocalMediaSourcePreviews["readPoster"]>;
-  resourcePoster: (
-    request: Parameters<LocalMediaSourcePreviews["readResourcePoster"]>[0],
-    signal: AbortSignal,
-  ) => ReturnType<LocalMediaSourcePreviews["readResourcePoster"]>;
   close(): Promise<void>;
 };
 
@@ -267,7 +263,6 @@ export function createLocalMediaToolchain(options: LocalMediaToolchainPortOption
       return {
         sourcePreview: (media, request, signal) => source.read(media, request, signal),
         poster: (media, signal) => source.readPoster(media, signal),
-        resourcePoster: (request, signal) => source.readResourcePoster(request, signal),
         close: () => source.close(),
       };
     },

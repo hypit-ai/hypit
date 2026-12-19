@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
 import type { ApplicationProductProvider } from "@hypit/application";
-import type { ExecutionResourceSource } from "@hypit/execution";
+import type { InvocationAddress } from "@hypit/execution";
 import { CanvasError, identity, readAddress, record, text } from "../index.js";
 import { createNodeCanvas, ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "../node.js";
 import { projectCanvasFile, type ProjectHost } from "@hypit/project";
@@ -15,7 +14,6 @@ import {
 import {
   canvasStudioProduct,
   type CanvasMediaLibraryProjection,
-  type CanvasOutputQuery,
   type CanvasStudioApplyResponse,
   type CanvasStudioEvent,
   type CanvasStudioObservation,
@@ -23,99 +21,34 @@ import {
   type CanvasWaitReceipt,
 } from "./protocol.js";
 
+export type CanvasBackgroundSettlementTarget = {
+  readonly projectRoot: string;
+  readonly document: string;
+  readonly node: string;
+  readonly address: InvocationAddress;
+};
+
 export type CanvasStudioOptions = {
-  readonly removeAssets?: boolean;
+  /**
+   * Optional host callback to pin background materialization + Execution release to a Project lease
+   * so short-lived CLI calls or closed browser tabs never interrupt settlement.
+   */
+  readonly trackSettlement?: (target: CanvasBackgroundSettlementTarget) => Promise<void> | void;
 };
 
 export { canvasStudioProduct } from "./protocol.js";
 
-export type CanvasOutputResponse =
-  | {
-      readonly kind: "buffered";
-      readonly bytes: Uint8Array;
-      readonly mediaType: string;
-      readonly etag: string;
-      readonly immutable: boolean;
-      readonly width?: number;
-      readonly height?: number;
-      readonly durationSeconds?: number;
-    }
-  | {
-      readonly kind: "stream";
-      readonly source: ExecutionResourceSource;
-      readonly etag: string;
-      readonly immutable: boolean;
-    };
-
-function sha256Hex(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
-}
-
-/**
- * Single-owner Canvas AIGC Publication output reader served at `/api/projects/:id/canvas/output`.
- * Reuses `ProjectHost.assets.views` (`LocalMediaSourcePreviews`) for content-addressed poster caching.
- */
-export async function readProjectCanvasOutput(
-  project: ProjectHost,
-  canvas: NodeCanvas | undefined,
-  query: CanvasOutputQuery,
-  signal: AbortSignal,
-): Promise<CanvasOutputResponse> {
-  signal.throwIfAborted();
-  let ownedCanvas: NodeCanvas | undefined;
-  const activeCanvas = canvas ?? (ownedCanvas = await openNodeCanvas(
-    project,
-    await ensureNodeCanvas(project, projectCanvasFile, project.boundary.manifest.name),
-  ));
-  try {
-    const { publication, resource, execution } = await activeCanvas.inspectOutput(query.node, query.selection);
-    signal.throwIfAborted();
-    const cacheIdentity = JSON.stringify([
-      "publication-output-1",
-      query.selection.address.environment,
-      query.selection.address.invocation,
-      query.selection.output,
-      query.selection.resource,
-      publication.publishedAt,
-      resource.mediaType,
-      resource.size ?? null,
-    ]);
-    const immutable = true;
-    const isVisual = resource.mediaType.startsWith("image/") || resource.mediaType.startsWith("video/");
-    if (query.variant === "poster" && isVisual && project.assets.views?.readResourcePoster !== undefined) {
-      const poster = await project.assets.views.readResourcePoster({
-        cacheIdentity,
-        mediaType: resource.mediaType,
-        open: () => execution.openResource(query.selection.address, query.selection.output, query.selection.resource),
-      }, signal);
-      return {
-        kind: "buffered",
-        bytes: poster.bytes,
-        mediaType: poster.mediaType,
-        etag: poster.etag,
-        immutable,
-        ...(poster.width === undefined ? {} : { width: poster.width }),
-        ...(poster.height === undefined ? {} : { height: poster.height }),
-        ...(poster.durationSeconds === undefined ? {} : { durationSeconds: poster.durationSeconds }),
-      };
-    }
-    const source = await execution.openResource(query.selection.address, query.selection.output, query.selection.resource);
-    const etag = sha256Hex(cacheIdentity);
-    return { kind: "stream", source, etag, immutable };
-  } finally {
-    ownedCanvas?.close();
-  }
-}
-
 export class CanvasStudioProductSession {
   readonly #lifetime = new AbortController();
   readonly #project: ProjectHost;
+  readonly #options: CanvasStudioOptions;
   #tracking = 0;
   readonly canvas: NodeCanvas;
 
-  constructor(project: ProjectHost, canvas: NodeCanvas, private readonly mediaOptions: CanvasStudioOptions = {}) {
+  constructor(project: ProjectHost, canvas: NodeCanvas, options: CanvasStudioOptions = {}) {
     this.#project = project;
     this.canvas = canvas;
+    this.#options = options;
   }
 
   get closed(): AbortSignal { return this.#lifetime.signal; }
@@ -125,16 +58,23 @@ export class CanvasStudioProductSession {
     this.canvas.close();
   }
 
-  retainWhenDisconnected() { return this.#tracking > 0; }
+  retainWhenDisconnected() {
+    return this.#tracking > 0 || this.canvas.hasPending();
+  }
 
   async observe(value: unknown, locale?: string): Promise<CanvasStudioObservation> {
     const result = await this.canvas.observe(value, locale);
+    if (result.kind === "media") {
+      return {
+        ...result,
+        mediaLibrary: await this.observeMediaLibrary(),
+      };
+    }
     if (result.kind !== "catalog") return result;
     return {
       ...result,
       mediaLibrary: await this.observeMediaLibrary(),
       derivedViews: this.#project.assets.views !== undefined,
-      removeAssets: this.mediaOptions.removeAssets === true,
     };
   }
 
@@ -217,8 +157,10 @@ export class CanvasStudioProductSession {
       if (board.kind !== "board") {
         throw new CanvasError("invalid-observation", "Expected Canvas board observation.");
       }
-      const current = board.document.results[node]?.current;
+      const results = board.document.results[node];
+      const current = results?.current;
       if (current?.kind === "invocation") targetAddress = current.address;
+      else if (results?.pending?.length) targetAddress = results.pending.at(-1);
     }
     if (targetAddress !== undefined) {
       await this.canvas.settled(node, targetAddress, AbortSignal.any([signal, this.closed]));
@@ -236,6 +178,7 @@ export class CanvasStudioProductSession {
       node,
       ...(targetAddress === undefined ? {} : { waited: targetAddress }),
       ...(results?.current === undefined ? {} : { current: results.current }),
+      ...(results?.lastFailure === undefined ? {} : { lastFailure: results.lastFailure }),
       runs: history.runs,
       files: history.files,
     };
@@ -247,6 +190,14 @@ export class CanvasStudioProductSession {
     try {
       const receipt = await this.canvas.invoke(value, signal);
       if (receipt.admission === "accepted") {
+        if (this.#options.trackSettlement !== undefined) {
+          await this.#options.trackSettlement({
+            projectRoot: this.#project.boundary.root,
+            document: this.canvas.document,
+            node,
+            address: receipt.address,
+          });
+        }
         void this.canvas.settled(node, receipt.address).catch(() => undefined).finally(() => { this.#tracking--; });
       } else this.#tracking--;
       return receipt;
@@ -263,10 +214,6 @@ export class CanvasStudioProductSession {
       if (event.kind === "media.library") listener({ kind: "media-library" });
     });
     return () => { stopCanvas(); stopProject(); };
-  }
-
-  async readOutput(query: CanvasOutputQuery, signal: AbortSignal): Promise<CanvasOutputResponse> {
-    return await readProjectCanvasOutput(this.#project, this.canvas, query, AbortSignal.any([signal, this.closed]));
   }
 }
 

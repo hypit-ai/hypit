@@ -4,7 +4,8 @@ import { join, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import type {
   EndpointSupport, ExecutionCapabilityProjection, ExecutionClient, ExecutionClientLease, ExecutionEnvironment, ExecutionQuote,
-  ExecutionResourceSource, InvocationAddress, InvocationFailure, InvocationRequest, Publication, PublicationResource, QuoteInputs, ReferencePrice,
+  ExecutionResourceSource, InvocationAddress, InvocationFailure, InvocationObservation, InvocationRequest, Publication,
+  PublicationResource, QuoteInputs, ReferencePrice,
 } from "../index.js";
 import { compileCapability, type CapabilityDescriptor } from "../descriptor.js";
 import { InvocationIdentityConflict, InvocationRejected } from "../index.js";
@@ -35,16 +36,65 @@ export type LocalExecutionCatalogUpdate = {
   readonly defaults?: Readonly<Partial<Record<string, string>>>;
 };
 
+/**
+ * Self-governed Delivery Spool & control-plane tombstone retention limits for terminal Invocations.
+ * In-flight Invocations and actively-read publications are never evicted.
+ */
+export type LocalExecutionRetentionOptions = {
+  /** Soft grace window in ms before an unreleased terminal spool is preferred for space eviction (default: 1 hour). */
+  readonly graceMs?: number;
+  /** Maximum age in ms after which an unreleased terminal spool expires regardless of total size (default: 24 hours). */
+  readonly maxAgeMs?: number;
+  /** Hard byte ceiling across terminal Delivery Spool payloads; exceeded caps evict oldest unread spools down to 80% even within `graceMs` (default: 2 GiB). */
+  readonly maxBytes?: number;
+  /** How long (~1 KB) terminal control-plane `invocation.json` tombstones remain for UUID idempotency before purge (default: 7 days). */
+  readonly tombstoneMaxAgeMs?: number;
+  /** Periodic background sweep interval in ms (default: 15 minutes; `0` disables the periodic timer). */
+  readonly sweepIntervalMs?: number;
+};
+
+type ResolvedRetentionPolicy = {
+  readonly graceMs: number;
+  readonly maxAgeMs: number;
+  readonly maxBytes: number;
+  readonly tombstoneMaxAgeMs: number;
+  readonly sweepIntervalMs: number;
+};
+
+const DEFAULT_SPOOL_GRACE_MS = 60 * 60 * 1000;
+const DEFAULT_SPOOL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_SPOOL_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+const DEFAULT_TOMBSTONE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_RETENTION_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+const RETENTION_SWEEP_DEBOUNCE_MS = 1_500;
+const RETENTION_RECLAIM_TARGET_RATIO = 0.8;
+
+function resolveRetentionPolicy(raw?: LocalExecutionRetentionOptions): ResolvedRetentionPolicy {
+  const graceMs = raw?.graceMs === undefined ? DEFAULT_SPOOL_GRACE_MS : integer(raw.graceMs, "Retention graceMs", 0);
+  const maxAgeMs = raw?.maxAgeMs === undefined ? Math.max(DEFAULT_SPOOL_MAX_AGE_MS, graceMs) : integer(raw.maxAgeMs, "Retention maxAgeMs", graceMs);
+  const maxBytes = raw?.maxBytes === undefined ? DEFAULT_SPOOL_MAX_BYTES : integer(raw.maxBytes, "Retention maxBytes", 0);
+  const tombstoneMaxAgeMs = raw?.tombstoneMaxAgeMs === undefined
+    ? DEFAULT_TOMBSTONE_MAX_AGE_MS : integer(raw.tombstoneMaxAgeMs, "Retention tombstoneMaxAgeMs", 0);
+  const sweepIntervalMs = raw?.sweepIntervalMs === undefined
+    ? DEFAULT_RETENTION_SWEEP_INTERVAL_MS : integer(raw.sweepIntervalMs, "Retention sweepIntervalMs", 0);
+  return { graceMs, maxAgeMs, maxBytes, tombstoneMaxAgeMs, sweepIntervalMs };
+}
+
 export type LocalExecutionEnvironmentOptions = LocalExecutionCatalogUpdate & {
   readonly title: string;
-  /** Dedicated directory for this Environment, on the local filesystem. */
+  /** Dedicated control-plane directory for this Environment, on the local filesystem. */
   readonly dataRoot: string;
+  /** Optional dedicated directory (or resolver by environment id) for ephemeral Delivery Spool payloads. Defaults to `<dataRoot>/spool`. */
+  readonly spoolRoot?: string | ((environmentId: string) => string);
   readonly capacities?: Readonly<Record<string, number>>;
+  readonly retention?: LocalExecutionRetentionOptions;
 };
 
 export type LocalExecutionEnvironmentHandle = ExecutionEnvironment & {
   /** Atomically swap the active catalog, bindings and official defaults without disrupting in-flight invocations. */
   updateCatalog(update: LocalExecutionCatalogUpdate): void;
+  activeInvocations(): readonly InvocationObservation[];
+  subscribeInvocations(listener: (observation: InvocationObservation) => void): () => void;
 };
 
 type BoundEndpoint = {
@@ -146,6 +196,15 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
   readonly #faults = new Map<string, Error>();
   readonly #wakes = new Map<string, AbortController>();
   readonly #waiters = new Map<string, Set<() => void>>();
+  readonly #invocationListeners = new Set<(observation: InvocationObservation) => void>();
+  readonly #reading = new Map<string, number>();
+  readonly #pendingReleases = new Set<string>();
+  readonly #releasing = new Set<string>();
+  readonly #retention: ResolvedRetentionPolicy;
+  #retentionTimer: ReturnType<typeof setTimeout> | undefined;
+  #retentionInterval: ReturnType<typeof setInterval> | undefined;
+  #retentionSweep: Promise<void> | undefined;
+  #retentionAgain = false;
   readonly #stop = new AbortController();
   #closePromise: Promise<void> | undefined;
 
@@ -153,6 +212,7 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
     options: { readonly id: string; readonly title: string }, catalog: ReadonlyMap<string, CapabilityDescriptor>,
     bindings: readonly BoundEndpoint[], defaults: Readonly<Partial<Record<string, string>>>, capacity: ReadonlyMap<string, number>,
     storage: InvocationStorage, unlock: () => void, records: readonly InvocationRecord[],
+    retention: ResolvedRetentionPolicy,
   ) {
     this.projection = Object.freeze({ id: options.id, kind: "local", title: options.title });
     this.#catalog = catalog;
@@ -162,7 +222,30 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
     this.#storage = storage;
     this.#unlock = unlock;
     this.#records = new Map(records.map(record => [record.address.invocation, record]));
+    this.#retention = retention;
     this.#drain();
+    this.#scheduleRetentionSweep();
+    if (this.#retention.sweepIntervalMs > 0) {
+      this.#retentionInterval = setInterval(() => this.#scheduleRetentionSweep(), this.#retention.sweepIntervalMs);
+      this.#retentionInterval.unref();
+    }
+  }
+
+  activeInvocations(): readonly InvocationObservation[] {
+    return [...this.#records.values()].filter(record => !terminal(record)).map(observe);
+  }
+
+  subscribeInvocations(listener: (observation: InvocationObservation) => void): () => void {
+    this.#invocationListeners.add(listener);
+    return () => { this.#invocationListeners.delete(listener); };
+  }
+
+  #emitInvocation(record: InvocationRecord): void {
+    if (this.#invocationListeners.size === 0) return;
+    const snapshot = observe(record);
+    for (const listener of this.#invocationListeners) {
+      try { listener(snapshot); } catch { /* Observers cannot veto execution transitions. */ }
+    }
   }
 
   updateCatalog(update: LocalExecutionCatalogUpdate): void {
@@ -245,27 +328,255 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
         publication: async address => { check(); return await this.#publication(address); },
         openResource: async (address, output, name) => {
           check();
-          const publication = await this.#publication(address);
-          if (publication === undefined || !Object.hasOwn(publication.outputs, output)) {
-            throw new Error(`Publication output ${output} is unavailable for Invocation ${address.invocation}.`);
+          const id = invocationId(address.invocation);
+          if (this.#pendingReleases.has(id)) {
+            throw new Error(`Publication for Invocation ${address.invocation} has already been released.`);
           }
-          const resource = availableResource(publication.outputs[output]!.resources, name);
-          const directory = join(this.#storage.directory(address.invocation), "publication");
-          const stored = await stat(join(directory, resource.path));
-          if (!stored.isFile() || stored.size !== resource.size) throw new Error(`Execution resource ${name} is unavailable.`);
-          return openStoredResource(directory, resource);
+          this.#beginRead(id);
+          let pinReleased = false;
+          const releasePin = () => {
+            if (pinReleased) return;
+            pinReleased = true;
+            signal.removeEventListener("abort", releasePin);
+            this.#endRead(id);
+          };
+          signal.addEventListener("abort", releasePin, { once: true });
+          try {
+            const publication = await this.#publication(address);
+            if (publication === undefined || !Object.hasOwn(publication.outputs, output)) {
+              const record = this.#get(address);
+              const detail = record?.handoff === "released"
+                ? "has already been released"
+                : record?.handoff === "expired"
+                  ? "has expired from the Delivery Spool"
+                  : "is unavailable";
+              throw new Error(`Publication output ${output} for Invocation ${address.invocation} ${detail}.`);
+            }
+            const resource = availableResource(publication.outputs[output]!.resources, name);
+            const directory = join(this.#storage.spoolDirectory(id), "publication");
+            const stored = await stat(join(directory, resource.path));
+            if (!stored.isFile() || stored.size !== resource.size) throw new Error(`Execution resource ${name} is unavailable.`);
+            await this.#storage.touchSpool(id);
+            signal.throwIfAborted();
+            return openStoredResource(directory, resource, {
+              release: releasePin,
+              acquire: () => {
+                check();
+                if (this.#pendingReleases.has(id)) {
+                  throw new Error(`Publication for Invocation ${address.invocation} has already been released.`);
+                }
+                this.#beginRead(id);
+                let done = false;
+                const finish = () => {
+                  if (done) return;
+                  done = true;
+                  signal.removeEventListener("abort", finish);
+                  this.#endRead(id);
+                };
+                signal.addEventListener("abort", finish, { once: true });
+                return finish;
+              },
+            });
+          } catch (error) {
+            releasePin();
+            throw error;
+          }
         },
+        release: async address => { check(); return await this.#track(this.#release(address)); },
       },
     };
   }
 
   close(): Promise<void> {
     this.#closePromise ??= (async () => {
+      if (this.#retentionTimer !== undefined) {
+        clearTimeout(this.#retentionTimer);
+        this.#retentionTimer = undefined;
+      }
+      if (this.#retentionInterval !== undefined) {
+        clearInterval(this.#retentionInterval);
+        this.#retentionInterval = undefined;
+      }
+      this.#invocationListeners.clear();
       this.#stop.abort(new Error("Execution Environment is closed."));
-      try { await Promise.allSettled([...this.#requests, ...this.#tasks.values()]); }
+      try { await Promise.allSettled([...this.#requests, ...this.#tasks.values(), ...(this.#retentionSweep ? [this.#retentionSweep] : [])]); }
       finally { this.#unlock(); }
     })();
     return this.#closePromise;
+  }
+
+  #beginRead(id: string): void {
+    this.#reading.set(id, (this.#reading.get(id) ?? 0) + 1);
+  }
+
+  #endRead(id: string): void {
+    const next = (this.#reading.get(id) ?? 0) - 1;
+    if (next <= 0) {
+      this.#reading.delete(id);
+      if (this.#pendingReleases.has(id) && !this.#stop.signal.aborted) {
+        void this.#track(this.#completePendingRelease(id)).catch(() => undefined);
+      }
+    } else {
+      this.#reading.set(id, next);
+    }
+  }
+
+  #isBusy(id: string): boolean {
+    return (this.#reading.get(id) ?? 0) > 0
+      || this.#pendingReleases.has(id)
+      || this.#releasing.has(id)
+      || this.#tasks.has(id)
+      || this.#starting.has(id)
+      || this.#mutations.has(id)
+      || this.#waiters.has(id);
+  }
+
+  async #release(address: InvocationAddress): Promise<boolean> {
+    const record = this.#get(address);
+    if (record === undefined) return false;
+    if (!terminal(record)) {
+      throw new InvocationRejected(`Cannot release in-flight Invocation ${record.address.invocation} while in ${record.phase} phase.`);
+    }
+    if (record.handoff === "released" || record.handoff === "expired") return false;
+    const id = record.address.invocation;
+    if (this.#pendingReleases.has(id)) return false;
+    this.#pendingReleases.add(id);
+    if ((this.#reading.get(id) ?? 0) > 0) return true;
+    await this.#completePendingRelease(id);
+    return true;
+  }
+
+  async #completePendingRelease(id: string): Promise<void> {
+    if (this.#releasing.has(id)) return;
+    this.#releasing.add(id);
+    try {
+      if ((this.#reading.get(id) ?? 0) > 0) return;
+      const current = this.#records.get(id);
+      if (current === undefined || !terminal(current)) {
+        this.#pendingReleases.delete(id);
+        return;
+      }
+      await this.#storage.removeSpool(id);
+      await this.#update(id, record => {
+        if (!terminal(record) || record.handoff === "released" || record.handoff === "expired") return record;
+        return { ...record, handoff: "released" };
+      });
+      this.#pendingReleases.delete(id);
+    } catch (error) {
+      this.#pendingReleases.delete(id);
+      throw error;
+    } finally {
+      this.#releasing.delete(id);
+    }
+  }
+
+  #scheduleRetentionSweep(): void {
+    if (this.#stop.signal.aborted) return;
+    if (this.#retentionSweep !== undefined) {
+      this.#retentionAgain = true;
+      return;
+    }
+    if (this.#retentionTimer !== undefined) return;
+    this.#retentionTimer = setTimeout(() => {
+      this.#retentionTimer = undefined;
+      if (this.#stop.signal.aborted) return;
+      this.#retentionSweep = this.#sweepRetention().catch(() => undefined).finally(() => {
+        this.#retentionSweep = undefined;
+        if (this.#retentionAgain && !this.#stop.signal.aborted) {
+          this.#retentionAgain = false;
+          this.#scheduleRetentionSweep();
+        }
+      });
+    }, RETENTION_SWEEP_DEBOUNCE_MS);
+    this.#retentionTimer.unref();
+  }
+
+  /**
+   * Self-governed Delivery Spool & control-plane tombstone retention:
+   * - Never touches in-flight or actively-read Invocations.
+   * - Pass A expires unreleased terminal spools past `maxAgeMs`, and enforces `maxBytes` as a hard ceiling
+   *   down to 80% (evicting spools past `graceMs` oldest-first, then remaining oldest unread spools if still over cap).
+   * - Pass B purges ~1 KB control-plane `invocation.json` tombstones past `tombstoneMaxAgeMs` (disk first, then memory).
+   */
+  async #sweepRetention(): Promise<void> {
+    if (this.#stop.signal.aborted) return;
+    const now = Date.now();
+    const spoolCandidates: { readonly id: string; readonly bytes: number; readonly lastAccessMs: number; readonly ageMs: number }[] = [];
+    for (const [id, record] of [...this.#records]) {
+      if (this.#stop.signal.aborted) return;
+      if (!terminal(record) || this.#isBusy(id)) continue;
+      const usage = await this.#storage.spoolUsage(id);
+      if (usage === undefined) continue;
+      const updatedMs = Date.parse(record.updatedAt);
+      const lastAccessMs = Number.isFinite(updatedMs) ? Math.max(updatedMs, usage.lastAccessMs) : usage.lastAccessMs;
+      spoolCandidates.push({ id, bytes: usage.bytes, lastAccessMs, ageMs: Math.max(0, now - lastAccessMs) });
+    }
+
+    if (spoolCandidates.length > 0 && !this.#stop.signal.aborted) {
+      let remainingBytes = spoolCandidates.reduce((sum, entry) => sum + entry.bytes, 0);
+      const expired = new Set<string>();
+      const expireSpool = async (entry: { readonly id: string; readonly bytes: number }) => {
+        if (this.#stop.signal.aborted) return;
+        const current = this.#records.get(entry.id);
+        if (current === undefined || !terminal(current) || this.#isBusy(entry.id)) return;
+        this.#pendingReleases.add(entry.id);
+        try {
+          if ((this.#reading.get(entry.id) ?? 0) > 0) return;
+          await this.#storage.removeSpool(entry.id);
+          if (current.phase === "complete" && current.handoff !== "released" && current.handoff !== "expired") {
+            await this.#update(entry.id, record =>
+              record.phase === "complete" && record.handoff !== "released" && record.handoff !== "expired"
+                ? { ...record, handoff: "expired" } : record);
+          }
+          expired.add(entry.id);
+          remainingBytes = Math.max(0, remainingBytes - entry.bytes);
+        } catch {
+          // Leave memory and metadata untouched when disk removal fails; the next sweep will retry.
+        } finally {
+          this.#pendingReleases.delete(entry.id);
+        }
+      };
+
+      for (const entry of spoolCandidates) {
+        if (entry.ageMs > this.#retention.maxAgeMs) await expireSpool(entry);
+      }
+
+      if (remainingBytes > this.#retention.maxBytes) {
+        const targetBytes = Math.floor(this.#retention.maxBytes * RETENTION_RECLAIM_TARGET_RATIO);
+        const prioritized = spoolCandidates
+          .filter(entry => !expired.has(entry.id))
+          .sort((first, second) => {
+            const firstPastGrace = first.ageMs >= this.#retention.graceMs ? 0 : 1;
+            const secondPastGrace = second.ageMs >= this.#retention.graceMs ? 0 : 1;
+            if (firstPastGrace !== secondPastGrace) return firstPastGrace - secondPastGrace;
+            return first.lastAccessMs - second.lastAccessMs;
+          });
+        for (const entry of prioritized) {
+          if (remainingBytes <= targetBytes || this.#stop.signal.aborted) break;
+          await expireSpool(entry);
+        }
+      }
+    }
+
+    // Pass B: purge control-plane tombstones whose idempotency retention window has elapsed.
+    for (const [id, record] of [...this.#records]) {
+      if (this.#stop.signal.aborted) return;
+      if (!terminal(record) || this.#isBusy(id)) continue;
+      if (record.phase === "complete" && record.handoff !== "released" && record.handoff !== "expired") continue;
+      const updatedMs = Date.parse(record.updatedAt);
+      if (!Number.isFinite(updatedMs)) continue;
+      if (now - updatedMs <= this.#retention.tombstoneMaxAgeMs) continue;
+      try {
+        await this.#storage.removeSpool(id);
+        await this.#storage.removeRecord(id);
+        if (!this.#isBusy(id)) {
+          this.#records.delete(id);
+          this.#faults.delete(id);
+        }
+      } catch {
+        // Keep the tombstone record in memory until disk removal succeeds.
+      }
+    }
   }
 
   #track<T>(task: Promise<T>): Promise<T> {
@@ -310,10 +621,21 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
   async #publication(address: InvocationAddress): Promise<Publication | undefined> {
     const record = this.#get(address);
     if (record?.phase !== "complete") return undefined;
-    const publication = await this.#storage.publication(record.address);
-    if (publication === undefined || publication.capability !== record.capability) {
-      throw new Error(`Invocation ${record.address.invocation} has no matching Publication manifest.`);
+    const id = record.address.invocation;
+    if (record.handoff === "released" || record.handoff === "expired" || this.#pendingReleases.has(id)) {
+      return undefined;
     }
+    const publication = await this.#storage.publication(record.address);
+    if (publication === undefined) {
+      await this.#update(id, current =>
+        current.phase === "complete" && current.handoff !== "released" && current.handoff !== "expired"
+          ? { ...current, handoff: "expired" } : current);
+      return undefined;
+    }
+    if (publication.capability !== record.capability) {
+      throw new Error(`Invocation ${id} has no matching Publication manifest.`);
+    }
+    await this.#storage.touchSpool(id);
     return publication;
   }
 
@@ -430,6 +752,7 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
       };
       await this.#storage.create(record, stage);
       this.#records.set(address.invocation, record);
+      this.#emitInvocation(record);
       this.#drain();
       return { ...address };
     } finally {
@@ -487,6 +810,7 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
       await this.#storage.save(next);
       this.#records.set(id, next);
       this.#notify(id);
+      this.#emitInvocation(next);
       if (current.phase !== next.phase) this.#drain();
       return next;
     });
@@ -505,7 +829,10 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
       return { ...current, cancellation: "requested" };
     });
     this.#wakes.get(id)?.abort();
-    if (record.phase === "cancelled" && !this.#tasks.has(id)) await this.#storage.clearWork(id);
+    if (record.phase === "cancelled" && !this.#tasks.has(id)) {
+      await this.#storage.removeSpool(id);
+      this.#scheduleRetentionSweep();
+    }
     return observe(record);
   }
 
@@ -539,7 +866,7 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
     const id = record.address.invocation;
     return {
       invocation: id, request: structuredClone(record.request), signal: this.#stop.signal,
-      openInput: name => openStoredResource(this.#storage.directory(id), availableResource(record.inputs, name)),
+      openInput: name => openStoredResource(this.#storage.spoolDirectory(id), availableResource(record.inputs, name)),
     };
   }
 
@@ -563,6 +890,8 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
         ? { ...record, phase: "running", receipt, ...pending(result) }
         : { ...record, phase: "collecting", receipt,
           ...(record.cancellation === "requested" ? { cancellation: "too-late" as const } : {}) });
+      // Once the Provider receipt is checkpointed, transient staged inputs are no longer needed.
+      await this.#storage.clearInputs(id).catch(() => undefined);
     }
   }
 
@@ -591,7 +920,7 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
         else if (JSON.stringify(existing) !== JSON.stringify(record.received)) {
           throw new Error("Committed Publication differs from the received outputs.");
         }
-        await this.#update(id, ({ received, progress, ...current }) => ({ ...current, phase: "complete" }));
+        await this.#update(id, ({ received, progress, ...current }) => ({ ...current, phase: "complete", handoff: "available" }));
         continue;
       }
 
@@ -652,9 +981,15 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
       } else await this.#receive(record, endpoint, writer =>
         endpoint.collect({ ...this.#context(record), receipt: structuredClone(record.receipt!), ...writer }));
     }
-    if (terminal(this.#records.get(id)!)) {
-      await this.#storage.clearWork(id);
+    const finalRecord = this.#records.get(id)!;
+    if (terminal(finalRecord)) {
+      if (finalRecord.phase === "failed" || finalRecord.phase === "cancelled") {
+        await this.#storage.removeSpool(id);
+      } else {
+        await this.#storage.clearWork(id);
+      }
       this.#pruneRetainedBindings();
+      this.#scheduleRetentionSweep();
     }
   }
 
@@ -689,7 +1024,7 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
     receive: (writer: ProviderOutputWriter) => Promise<ProviderCollection>,
   ): Promise<void> {
     const id = record.address.invocation;
-    const stage = join(this.#storage.directory(id), ".collecting");
+    const stage = join(this.#storage.spoolDirectory(id), ".collecting");
     await rm(stage, { recursive: true, force: true });
     await mkdir(join(stage, "files"), { recursive: true, mode: 0o700 });
     const definitions = endpoint.capability.outputs;
@@ -732,6 +1067,7 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
     }, record.address);
     await this.#update(id, ({ wakeAt, progress, ...current }) => ({ ...current, phase: "received", received: publication,
       ...(current.cancellation === "requested" ? { cancellation: "too-late" as const } : {}) }));
+    await this.#storage.clearInputs(id).catch(() => undefined);
   }
 }
 
@@ -740,11 +1076,14 @@ export async function openLocalExecutionEnvironment(options: LocalExecutionEnvir
   const root = resolve(text(options.dataRoot, "Execution Environment data root"));
   const capacity = new Map(Object.entries(options.capacities ?? {}).map(([name, limit]) =>
     [identity(name, "Capacity name"), integer(limit, `Capacity ${name}`, 1)]));
+  const retention = resolveRetentionPolicy(options.retention);
   const { catalog, bindings, defaults } = compileCatalogAndBindings(options, capacity);
   const unlock = await lockEnvironment(root);
   try {
     const id = await openEnvironmentIdentity(root);
-    const storage = new InvocationStorage(root, id);
+    const rawSpool = typeof options.spoolRoot === "function" ? options.spoolRoot(id) : options.spoolRoot;
+    const spoolRoot = rawSpool === undefined ? join(root, "spool") : resolve(text(rawSpool, "Execution Environment spool root"));
+    const storage = new InvocationStorage(root, spoolRoot, id);
     const records = await storage.open();
     for (const record of records) {
       if (terminal(record) || record.phase === "received") continue;
@@ -754,6 +1093,6 @@ export async function openLocalExecutionEnvironment(options: LocalExecutionEnvir
       }
     }
     records.sort((first, second) => first.createdAt.localeCompare(second.createdAt));
-    return new LocalExecutionEnvironment({ id, title: options.title }, catalog, bindings, defaults, capacity, storage, unlock, records);
+    return new LocalExecutionEnvironment({ id, title: options.title }, catalog, bindings, defaults, capacity, storage, unlock, records, retention);
   } catch (error) { unlock(); throw error; }
 }

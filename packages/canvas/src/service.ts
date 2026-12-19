@@ -1,6 +1,6 @@
 import type { InvocationAddress } from "@hypit/execution";
 import {
-  CanvasError, bindingValues, sameAddress, type CanvasCurrent, type CanvasDocument, type CanvasNode, type CanvasResults, type CanvasSelection,
+  CanvasError, sameAddress, sameMedia, type CanvasDocument, type CanvasFailureRecord, type CanvasOutputRecord, type CanvasResults,
 } from "./document.js";
 import { applyCanvasCommands, readCanvasTransaction, type CanvasCommand, type CanvasTransaction } from "./transaction.js";
 import { sourcesOf } from "./dependencies.js";
@@ -89,8 +89,11 @@ function facets(documents: readonly CanvasDocument[], changed: ReadonlySet<Canva
   for (const address of changed) {
     const node = nodeOf(address);
     if (address.startsWith("look:")) { add(node, "document"); continue; }
-    // A card's own runs choose its default Execution target, so they also change its quote.
-    add(node, "document", "request", ...(address.startsWith("results:") ? ["runs" as const] : []));
+    if (address.startsWith("results:")) {
+      add(node, "document", "runs");
+    } else {
+      add(node, "document", "request");
+    }
     for (const document of documents) {
       for (const reader of document.nodes) if (sourcesOf(reader).includes(node)) add(reader.id, "request");
     }
@@ -99,23 +102,34 @@ function facets(documents: readonly CanvasDocument[], changed: ReadonlySet<Canva
 }
 
 const same = (first: unknown, second: unknown) => JSON.stringify(first) === JSON.stringify(second);
-const selectionOf = (current: Extract<CanvasCurrent, { kind: "resource" }>): CanvasSelection =>
-  ({ address: current.address, output: current.output, resource: current.resource });
 
 function restoreResults(node: string, now: CanvasResults | undefined, then: CanvasResults | undefined): CanvasCommand[] {
   const commands: CanvasCommand[] = [];
-  const kept = then?.invocations ?? [];
-  for (const address of now?.invocations ?? []) {
-    if (!kept.some(item => sameAddress(item, address))) commands.push({ kind: "result.detach", node, address });
+  const keptPending = then?.pending ?? [];
+  const nowPending = now?.pending ?? [];
+  for (const address of nowPending) {
+    if (!keptPending.some(item => sameAddress(item, address))) commands.push({ kind: "result.detach", node, address });
   }
-  for (const address of kept) {
-    if (!(now?.invocations ?? []).some(item => sameAddress(item, address))) commands.push({ kind: "result.attach", node, address });
+  for (const address of keptPending) {
+    if (!nowPending.some(item => sameAddress(item, address))) commands.push({ kind: "result.attach", node, address });
+  }
+  const keptOutputs = then?.outputs ?? [];
+  const nowOutputs = now?.outputs ?? [];
+  for (const output of nowOutputs) {
+    if (!keptOutputs.some(item => sameMedia(item.media, output.media))) commands.push({ kind: "result.remove", node, media: output.media });
+  }
+  for (const output of keptOutputs) {
+    const existing = nowOutputs.find(item => sameMedia(item.media, output.media));
+    if (existing === undefined || !same(existing, output)) commands.push({ kind: "result.record", node, output });
   }
   const current = then?.current;
   if (!same(now?.current, current) || commands.length > 0) {
     if (current?.kind === "invocation") commands.push({ kind: "result.follow", node, address: current.address });
-    else if (current?.kind === "resource") commands.push({ kind: "result.select", node, selection: selectionOf(current) });
+    else if (current?.kind === "media") commands.push({ kind: "result.select", node, media: current.media });
     else commands.push({ kind: "result.clear", node });
+  }
+  if (!same(now?.lastFailure, then?.lastFailure) && then?.lastFailure !== undefined) {
+    commands.push({ kind: "result.fail", node, failure: then.lastFailure });
   }
   return commands;
 }
@@ -306,9 +320,9 @@ export class CanvasService {
     return await this.#serialize(async () => {
       await this.#load();
       const results = this.#current.document.results;
-      const owner = Object.entries(results).find(([, result]) => result.invocations.some(value => sameAddress(value, address)));
+      const owner = Object.entries(results).find(([, result]) => result.pending?.some(value => sameAddress(value, address)) === true);
       if (owner !== undefined) {
-        if (owner[0] !== node) throw new CanvasError("invocation-conflict", "Invocation address is already attached to another node.", { node });
+        if (owner[0] !== node) throw new CanvasError("invocation-conflict", "Invocation address is already pending on another node.", { node });
         return { revision: this.#current.revision, reserved: false };
       }
       const { revision } = await this.#commit(prepared, [{ kind: "result.attach", node, address }, { kind: "result.follow", node, address }], { reads });
@@ -316,18 +330,34 @@ export class CanvasService {
     });
   }
 
-  async reconcile(node: string, address: InvocationAddress, change: CanvasSelection | "rejected"): Promise<string> {
+  async reconcile(
+    node: string,
+    address: InvocationAddress,
+    change: readonly CanvasOutputRecord[] | "rejected" | { readonly failure: CanvasFailureRecord },
+  ): Promise<string> {
     return await this.#serialize(async () => {
       await this.#load();
       const { document, revision } = this.#current;
       const result = Object.hasOwn(document.results, node) ? document.results[node] : undefined;
+      const isPending = result?.pending?.some(item => sameAddress(item, address)) === true;
+      if (!isPending) return revision;
       if (change === "rejected") {
-        const attached = result?.invocations.some(item => sameAddress(item, address));
-        return attached ? (await this.#commit(revision, [{ kind: "result.detach", node, address }])).revision : revision;
+        return (await this.#commit(revision, [{ kind: "result.detach", node, address }])).revision;
       }
-      const current = result?.current;
-      if (current?.kind !== "invocation" || !sameAddress(current.address, address)) return revision;
-      return (await this.#commit(revision, [{ kind: "result.select", node, selection: change }])).revision;
+      if (!Array.isArray(change)) {
+        const failure = (change as { readonly failure: CanvasFailureRecord }).failure;
+        return (await this.#commit(revision, [
+          { kind: "result.detach", node, address },
+          { kind: "result.fail", node, failure },
+        ])).revision;
+      }
+      const following = result?.current?.kind === "invocation" && sameAddress(result.current.address, address);
+      const commands: CanvasCommand[] = [
+        ...change.map(output => ({ kind: "result.record" as const, node, output })),
+        { kind: "result.detach", node, address },
+        ...(following && change.length > 0 ? [{ kind: "result.select" as const, node, media: change[0]!.media }] : []),
+      ];
+      return (await this.#commit(revision, commands)).revision;
     });
   }
 

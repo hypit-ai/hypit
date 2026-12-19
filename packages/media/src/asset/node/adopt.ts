@@ -1,4 +1,4 @@
-import { copyFile, link, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { constants, copyFile, link, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createMediaAssetDocument, normalizeMediaAssetDisplayName } from "../index.js";
 import type {
@@ -57,6 +57,19 @@ function portableRelative(base: string, target: string): string {
   return local.split(sep).join("/");
 }
 
+async function copyFileCow(source: string, destination: string): Promise<void> {
+  try {
+    await copyFile(source, destination, constants.COPYFILE_FICLONE);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "EXDEV" || code === "ENOTSUP" || code === "EOPNOTSUPP" || code === "EINVAL" || code === "ENOSYS" || code === "EPERM") {
+      await copyFile(source, destination);
+      return;
+    }
+    throw error;
+  }
+}
+
 export async function adoptMediaFile(
   request: AdoptMediaFileRequest,
   host: AdoptMediaFileHost,
@@ -100,7 +113,7 @@ export async function adoptMediaFile(
       const temporaryDirectory = await mkdtemp(join(dirname(mediaPath), ".hypit-media-adopt-"));
       const temporary = join(temporaryDirectory, basename(mediaPath));
       try {
-        await copyFile(source, temporary);
+        await copyFileCow(source, temporary);
         checkCancelled(context);
         await link(temporary, mediaPath);
         createdMedia = true;

@@ -1,24 +1,18 @@
 import { createHash } from "node:crypto";
-import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pipeline } from "node:stream/promises";
 import { filmstripSamplesPerBlock, isPicturePreviewRate, isWaveformPreviewResolution, mediaPictureExtent, mediaPreviewSampleRate, resolveMediaAudioStream, waveformPeaksPerBlock,
   type MediaSourcePreviewBlock, type MediaSourcePreviewRequest, type PicturePreviewRate, type ResolvedMedia } from "@hypit/media";
-import type { MediaPosterView, MediaResourcePosterRequest } from "@hypit/media/asset/service";
+import type { MediaPosterView } from "@hypit/media/asset/service";
 import { addExactTemporalValues, compareExactTemporalValues, evaluateTemporalMap, exactTemporalRational, scaleExactTemporalValue,
   subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { readLocalWaveformPeaks, renderLocalMediaView } from "./derived.js";
 import { pcmSampleIndex } from "./pcm-clock.js";
-import { runBoundedMediaProcess } from "./process.js";
-import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./toolchain.js";
+import type { LocalMediaToolchainOptions } from "./toolchain.js";
 import { indexLocalVideoFrames, type LocalVideoFrameIndex } from "./video-frames.js";
 
 const sampleCount = filmstripSamplesPerBlock;
 const posterMaxHeight = 480;
-const posterMaxWidth = 1280;
-const alphaPixFmtPattern = /^(?:rgba|bgra|argb|abgr|yuva|ya|gbra|pal8|ayuv)/iu;
 
 function probeEncodedImageDimensions(bytes: Uint8Array, mediaType: string): { readonly width: number; readonly height: number } | undefined {
   if (mediaType === "image/png" && bytes.byteLength >= 24
@@ -312,20 +306,6 @@ export class LocalMediaSourcePreviews {
     return result;
   }
 
-  async readResourcePoster(request: MediaResourcePosterRequest, signal: AbortSignal): Promise<MediaPosterView> {
-    signal.throwIfAborted();
-    this.#lifetime.signal.throwIfAborted();
-    const identity = JSON.stringify(["resource-poster-1", request.cacheIdentity, request.mediaType]);
-    const key = createHash("sha256").update(identity).digest("hex");
-    let job = this.#pendingPosters.get(key);
-    if (job === undefined) {
-      job = this.#trackPoster(key, this.#loadResourcePoster(key, request));
-    }
-    const result = await job;
-    signal.throwIfAborted();
-    return result;
-  }
-
   #trackPoster(key: string, job: Promise<MediaPosterView>): Promise<MediaPosterView> {
     this.#pendingPosters.set(key, job);
     void job.finally(() => this.#pendingPosters.delete(key)).catch(() => undefined);
@@ -386,109 +366,6 @@ export class LocalMediaSourcePreviews {
     await this.#storePoster(entry, meta, bytes);
     this.#onWrite?.();
     return { ...meta, bytes, etag: key };
-  }
-
-  async #loadResourcePoster(key: string, request: MediaResourcePosterRequest): Promise<MediaPosterView> {
-    const signal = this.#lifetime.signal;
-    signal.throwIfAborted();
-    const entry = join(this.directory, key);
-    const hit = await this.#readPoster(entry, key);
-    if (hit !== undefined) return hit;
-
-    const source = await request.open();
-    signal.throwIfAborted();
-
-    if (source.mediaType === "image/svg+xml" || source.mediaType === "image/gif") {
-      const chunks: Buffer[] = [];
-      for await (const chunk of source.bytes) chunks.push(Buffer.from(chunk));
-      signal.throwIfAborted();
-      const bytes = Buffer.concat(chunks);
-      const meta: CachedPosterMetadata = { mediaType: source.mediaType };
-      await this.#storePoster(entry, meta, bytes);
-      this.#onWrite?.();
-      return { ...meta, bytes, etag: key };
-    }
-
-    const stagingDir = await mkdtemp(join(tmpdir(), "hypit-poster-src-"));
-    const tempPath = join(stagingDir, "source");
-    try {
-      await pipeline(source.bytes, createWriteStream(tempPath, { flags: "wx" }), { signal });
-      signal.throwIfAborted();
-      const tools = resolveLocalMediaToolchain(this.tools);
-
-      let hasAlpha = source.mediaType === "image/png" || source.mediaType === "image/webp" || source.mediaType === "image/avif";
-      let durationSeconds: number | undefined;
-      let width: number | undefined;
-      let height: number | undefined;
-
-      const probeBytes = await runBoundedMediaProcess({
-        executable: tools.ffprobePath,
-        argv: [
-          "-hide_banner", "-v", "error", "-select_streams", "v:0",
-          "-show_entries", "format=duration:stream=width,height,pix_fmt",
-          "-of", "json", tempPath,
-        ],
-        timeoutMs: 30_000,
-        maxStdoutBytes: 256 * 1024,
-        signal,
-      }).catch(() => undefined);
-      signal.throwIfAborted();
-
-      if (probeBytes !== undefined) {
-        try {
-          const parsed = JSON.parse(Buffer.from(probeBytes).toString("utf8")) as {
-            readonly format?: { readonly duration?: string };
-            readonly streams?: readonly { readonly width?: number; readonly height?: number; readonly pix_fmt?: string }[];
-          };
-          const stream = parsed.streams?.[0];
-          if (typeof stream?.pix_fmt === "string" && stream.pix_fmt.length > 0) {
-            hasAlpha = alphaPixFmtPattern.test(stream.pix_fmt);
-          }
-          if (typeof stream?.width === "number" && stream.width > 0) width = stream.width;
-          if (typeof stream?.height === "number" && stream.height > 0) height = stream.height;
-          if (source.mediaType.startsWith("video/") && parsed.format?.duration !== undefined) {
-            const parsedDuration = Number(parsed.format.duration);
-            if (Number.isFinite(parsedDuration) && parsedDuration > 0) durationSeconds = parsedDuration;
-          }
-        } catch { /* Fall back to mediaType heuristics. */ }
-      }
-
-      const encodeJpeg = !hasAlpha && (source.mediaType.startsWith("image/") || source.mediaType.startsWith("video/"));
-      const mediaType = encodeJpeg ? "image/jpeg" : "image/png";
-      const scaleFilter = `scale='min(${posterMaxWidth},iw)':'min(${posterMaxHeight},ih)':force_original_aspect_ratio=decrease:flags=lanczos,setsar=1`;
-      const codecArgs = encodeJpeg
-        ? ["-vcodec", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p"]
-        : ["-vcodec", "png"];
-      const bytes = await runBoundedMediaProcess({
-        executable: tools.ffmpegPath,
-        argv: [
-          "-hide_banner", "-loglevel", "error", "-nostdin",
-          "-i", tempPath,
-          "-vf", scaleFilter,
-          "-frames:v", "1", "-an", "-f", "image2pipe", ...codecArgs, "pipe:1",
-        ],
-        timeoutMs: 60_000,
-        maxStdoutBytes: 16 * 1024 * 1024,
-        signal,
-      });
-      if (bytes.byteLength === 0) throw new Error("Resource poster view produced no image.");
-      const dims = probeEncodedImageDimensions(bytes, mediaType);
-      if (dims !== undefined) {
-        width = dims.width;
-        height = dims.height;
-      }
-      const meta: CachedPosterMetadata = {
-        mediaType,
-        ...(width === undefined ? {} : { width }),
-        ...(height === undefined ? {} : { height }),
-        ...(durationSeconds === undefined ? {} : { durationSeconds }),
-      };
-      await this.#storePoster(entry, meta, bytes);
-      this.#onWrite?.();
-      return { ...meta, bytes, etag: key };
-    } finally {
-      await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
-    }
   }
 
   async #storePoster(entry: string, metadata: CachedPosterMetadata, bytes: Uint8Array): Promise<void> {

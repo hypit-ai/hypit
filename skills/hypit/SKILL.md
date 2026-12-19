@@ -37,7 +37,8 @@ Every Hypit project is a flat, self-contained local directory anchored by `hypit
 ├── canvas.json                # Canonical AIGC recipe graph (typed edges & durable Invocation history)
 ├── comments.json              # Canonical timestamped review feedback
 ├── assets/                    # Accepted AV media (.media.json), .cube LUTs, fonts, Lottie, 3D, data
-│   └── library/<safeAssetId>/ # Official stock assets adopted from Global Library
+│   ├── canvas/<invocationId>/ # Materialized Canvas generation outputs (virtual folder "Canvas")
+│   └── library/<safeAssetId>/ # Official stock assets adopted from Global Library (virtual folder "Library")
 ├── components/                # Pure-code components & operators — zero node_modules/
 │   ├── <slug>/                # Project-local components (package: local/<slug>)
 │   └── library/<safePkg>/     # Official packages adopted from Global Library (editable in place)
@@ -50,11 +51,17 @@ Core constitutional seams to respect at all times:
 - **One single-writer `ApplicationHost`**: every `hypit` CLI command talks to the same local Engine
   as Hypit Studio (over UDS / Named Pipe, or loopback HTTP for browsers), keeping open tabs live via
   SSE/WS and preserving one shared Undo stack.
-- **Explicit Adoption & Materialization**: AIGC, transcription, and matting run in an Executor
-  (`hypit execution` / `hypit canvas`) and close as durable **Publications**. Outputs enter a project
-  only through explicit Adoption into `assets/` (`hypit canvas adopt`, or `hypit execution resource`
-  to a scratch path followed by `hypit asset import`), and enter `timeline.svml` only through explicit
-  NLE edits (`hypit nle apply`).
+- **Explicit Adoption & Materialization (Zero Global Media Warehouse)**: AIGC, transcription, and
+  matting run in an Executor (`hypit execution` / `hypit canvas`) and stage completed outputs in an
+  ephemeral **Delivery Spool** until consumed. Direct Execution outputs intended as project assets
+  stream straight into `assets/` via `hypit asset adopt <invocation> --wait` (no scratch files,
+  immediately releasing the Execution Delivery Spool); non-asset or out-of-project outputs (such as
+  `transcription.v1` JSON read directly by a script) extract anywhere via
+  `hypit execution collect <invocation> --wait --to <file|dir>` (also auto-releasing the spool).
+  Canvas automatically materializes completed recipe outputs in the Host background into
+  `assets/canvas/` (in virtual folder `"Canvas"`) and releases Execution immediately so projects
+  stay 100% self-contained. Media enters `timeline.svml` only through explicit NLE edits
+  (`hypit nle apply`).
 - **Pure-code components, unified asset & picture ports**: components under `components/` never
   bundle audiovisual media or hardcode remote CDN URLs. Every video, image, `.cube` LUT, font,
   Lottie, 3D model, or data dependency lives in `assets/` and connects via `p.asset` (`<asset-input>`),
@@ -135,9 +142,10 @@ live Host (add `--json` when scripting or verifying). If `hypit` is not installe
   re-roll batch is needed, or a user budget cap applies. Never print or copy raw secrets (full contract:
   [AIGC Execution & Canvas](references/contracts/aigc-and-canvas.md)).
 - **Reuse & durable recovery.** Carry forward already-accepted `assets/`, `canvas.json` selections,
-  and completed Execution `Publications` rather than regenerating unnecessarily. Detaching from a
-  terminal does not cancel an in-flight Invocation — inspect and resume with
-  `hypit execution inspect|wait|publication` or `hypit canvas history|wait`.
+  and unconsumed Execution `Publications` rather than regenerating unnecessarily. Detaching from a
+  terminal does not cancel an in-flight Invocation — inspect, resume, or consume with
+  `hypit execution inspect|wait|publication|collect`, `hypit asset adopt`, or
+  `hypit canvas history|wait`.
 - **Collaborate in Studio before final export.** Once the composition is substantially assembled,
   open it (`hypit open`) so the user can play the live edit, adjust exposed controls, or leave
   timestamped `comments.json` feedback. Treat Studio review and final `hypit nle export` as

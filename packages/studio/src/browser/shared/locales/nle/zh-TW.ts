@@ -313,6 +313,7 @@ const zhTW: NleMessages = {
   "bin.applyToSelected": "套用至選取片段",
   "bin.applyTransition": "套用轉場",
   "bin.addToTimeline": "加入時間軸",
+  "bin.audio.canvas": "畫布",
   "bin.audio.stock": "音樂與音效",
   "bin.audio.search": "搜尋音訊",
   "bin.audio.noMatch": "沒有符合的音訊",

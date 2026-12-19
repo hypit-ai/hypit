@@ -10,7 +10,13 @@ type AssetOptions = {
   readonly to?: string;
   readonly name?: string;
   readonly folder?: string;
+  readonly folderName?: string;
   readonly link?: boolean;
+  readonly wait?: boolean;
+  readonly keep?: boolean;
+  readonly output?: string;
+  readonly resource?: string;
+  readonly environment?: string;
   readonly preset?: string;
   readonly primaries?: string;
   readonly transfer?: string;
@@ -183,6 +189,9 @@ export async function assetCommand(
   if (["inspect", "import", "reinterpret", "remove"].includes(action) && !subject) {
     throw new CliUsageError(`asset ${action} requires a path argument.`);
   }
+  if (action === "adopt" && !subject) {
+    throw new CliUsageError("asset adopt requires an Invocation id.");
+  }
 
   const projectId = await resolveProjectId(host, options.project, signal);
   const encodedId = encodeURIComponent(projectId);
@@ -242,6 +251,45 @@ export async function assetCommand(
       signal,
     });
     return { value: response, text: `Removed ${response.removed}` };
+  }
+
+  if (action === "adopt") {
+    const response = await host.request<{
+      readonly id: string;
+      readonly root: string;
+      readonly address: { readonly environment: string; readonly invocation: string };
+      readonly capability: string;
+      readonly publishedAt: string;
+      readonly released: boolean;
+      readonly adopted: readonly {
+        readonly output: string;
+        readonly resource: string;
+        readonly mediaType: string;
+        readonly kind: string;
+        readonly reference: { readonly path: string };
+        readonly reused: boolean;
+        readonly entry?: AssetCatalogEntry;
+      }[];
+    }>(`/api/projects/${encodedId}/assets/adopt-execution`, {
+      method: "POST",
+      body: {
+        invocation: subject!.trim(),
+        ...(options.environment === undefined ? {} : { environment: options.environment }),
+        ...(options.wait === true ? { wait: true } : {}),
+        ...(options.output === undefined ? {} : { output: options.output }),
+        ...(options.resource === undefined ? {} : { resource: options.resource }),
+        ...(options.to === undefined ? {} : { target: options.to }),
+        ...(options.name === undefined ? {} : { displayName: options.name }),
+        ...(options.folder === undefined ? {} : { folder: options.folder }),
+        ...(options.folderName === undefined ? {} : { folderName: options.folderName }),
+        release: options.keep !== true,
+      },
+      signal,
+    });
+    const text = response.adopted
+      .map(item => (item.entry ? `Adopted ${formatAssetRow(item.entry)}` : `Adopted ${item.reference.path}`))
+      .join("\n");
+    return { value: response, text };
   }
 
   // import

@@ -6,11 +6,14 @@ The HTTP event stream sends keepalive comments during idle periods. Reconnecting
 current state on the ready event. A closed session can be attached again using the same tab identity.
 Project-scoped HTTP endpoints serve immutable content-addressed previews (`GET /api/projects/:id/assets/preview`
 owned by `@hypit/media`, `GET /api/projects/:id/nle/preview` owned by `@hypit/nle`), unified project media writes
-(`POST /api/projects/:id/assets/{import,library,asset}` supporting both CLI JSON `sourcePath` and browser binary upload
-streaming plus cross-document reference protection on deletion), standalone project feedback
-(`GET/POST /api/projects/:id/comments`, forwarding `ProjectHost` `feedback.changed` as `project.feedback.changed`
-over `WS /api/application/ws`), and capability-gated local file-manager reveal (`POST /api/projects/:id/reveal`,
-enforcing `capabilities.localFilesystem` and Project Boundary path validation).
+(`POST /api/projects/:id/assets/{import,adopt-execution,library,asset}` supporting CLI JSON `sourcePath`, browser
+binary upload streaming, cross-owner streaming Execution adoption via `adoptExecutionToProject` with automatic
+Delivery Spool release, virtual folders, renames, and cross-document strong-reference deletion protection), standalone
+project feedback (`GET/POST /api/projects/:id/comments`, forwarding `ProjectHost` `feedback.changed` as
+`project.feedback.changed` over `WS /api/application/ws`), and capability-gated local file-manager reveal
+(`POST /api/projects/:id/reveal`, enforcing `capabilities.localFilesystem` and Project Boundary path validation).
+In-flight Execution Invocations mirror into `ApplicationHost.jobs` (`kind: "invocation"`), and
+`ApplicationHost.runProjectBackgroundTask` keeps project leases alive for post-disconnect Canvas materialization.
 
 [Application Library](src/node/library/catalog-source.ts) syncs `https://cdn.hypit.ai/library/v1/latest.json`
 via the shared CDN Channel Syncer (ETag `304`, SHA-256 single-file snapshot verification, atomic disk cache and

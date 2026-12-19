@@ -48,9 +48,9 @@ export function releaseAudioFocus(stop: () => void) {
 }
 
 /**
- * Bounded LRU fallback for unadopted Canvas AIGC audio outputs that are not yet Project Media
- * assets. Project Media audio cards consume `@hypit/media` chunked waveform blocks through
- * `useSourcePreview` instead and never fetch or decode full audio files on the client.
+ * Bounded LRU client-decode fallback used only when a Project Media audio entry has no
+ * server-derived chunked waveform source. Normal Project Media audio cards consume `@hypit/media`
+ * chunked waveform blocks through `useSourcePreview` without fetching full audio files.
  */
 const MAX_WAVEFORM_CACHE_ENTRIES = 64;
 const MAX_CLIENT_AUDIO_DECODE_BYTES = 24 * 1024 * 1024;
@@ -205,9 +205,9 @@ function writeCachedDuration(key: string | undefined, value: number | null): voi
 }
 
 /**
- * Lightweight HEAD-only probe for video poster duration when the catalog does not already know
- * duration (e.g., unadopted Canvas AIGC video outputs). Posters themselves render via native
- * `<img>` so the browser HTTP disk cache handles bytes directly with zero Blob/objectUrl memory.
+ * Lightweight HEAD-only probe for video poster duration when the catalog does not already include
+ * duration metadata. Posters themselves render via native `<img>` so the browser HTTP disk cache
+ * handles bytes directly with zero Blob/objectUrl memory.
  */
 function probePosterDuration(posterUrl: string): Promise<number | undefined> {
   if (videoDurationCache.has(posterUrl)) {

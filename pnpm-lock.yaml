@@ -102,9 +102,6 @@ importers:
       '@hypit/project':
         specifier: workspace:^0.1.0
         version: link:../project
-      '@hypit/render-local':
-        specifier: workspace:^0.1.0
-        version: link:../render-local
 
   packages/color-fine:
     dependencies:

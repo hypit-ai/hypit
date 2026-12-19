@@ -159,4 +159,33 @@ export type AdoptLibraryProjectAssetResult = {
   readonly catalog: ProjectAssetCatalog;
 };
 
+/**
+ * Neutral stream-based adoption request for any supported audiovisual media or production asset.
+ * Keeps `@hypit/media` agnostic of Execution, Canvas, and transport layers.
+ */
+export type AdoptProjectStreamRequest = {
+  readonly bytes: AsyncIterable<Uint8Array> | Iterable<Uint8Array>;
+  /** Optional declared MIME type (e.g. from HTTP Content-Type or an external resource descriptor). */
+  readonly mediaType?: string;
+  /** Preferred filename or stem used for extension/classification and default naming. */
+  readonly sourceName?: string;
+  /** Optional explicit project-relative destination path (`assets/...` or `assets/.../name.media.json`). */
+  readonly target?: ProjectAssetReference;
+  /** Optional existing virtual folder ID in `assets/library.json`. */
+  readonly folder?: string;
+  /** Optional ordinary virtual folder name in `assets/library.json` (created at root if absent; ignored when `folder` ID is given). */
+  readonly folderName?: string | null;
+  /** Preferred display name in `.media.json` (for audiovisual assets). */
+  readonly displayName?: string;
+  /** When `target` already exists and is available, reuse it idempotently without consuming or overwriting it. */
+  readonly reuseIfPresent?: boolean;
+};
+
+export type AdoptProjectStreamResult = {
+  readonly kind: ProjectAssetKind;
+  readonly reference: ProjectAssetReference;
+  readonly reused: boolean;
+  readonly catalog: ProjectAssetCatalog;
+};
+
 export type ProjectAssetServiceListener = (catalog: ProjectAssetCatalog) => void;

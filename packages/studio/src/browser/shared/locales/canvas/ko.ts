@@ -29,7 +29,6 @@ const ko: CanvasMessages = {
   "session.cancelUnsupported": "이 엔드포인트에서는 실행 중인 요청을 중지할 수 없습니다.",
   "session.cancelTooLate": "결과를 이미 수집 중이라 중지할 수 없습니다.",
   "session.cancelFailed": "요청을 중지하지 못했습니다.",
-  "session.addedToProjectMedia": "프로젝트 미디어에 추가됨 / {path}",
 
   // Draft field recovery
   "draft.apply": "초안 적용",
@@ -56,6 +55,7 @@ const ko: CanvasMessages = {
   "phase.cancelled": "취소됨",
   "phase.unconfirmed": "미확인",
   "phase.unavailable": "사용 불가",
+  "phase.materializeFailed": "저장 실패",
 
   // Edges & connectors
 
@@ -83,8 +83,7 @@ const ko: CanvasMessages = {
   "history.noPreview": "미리볼 수 있는 내용이 없습니다",
   "history.inUseClickToClear": "사용 중 (클릭하여 해제)",
   "history.useOutput": "현재 출력으로 사용",
-  "history.exportAsset": "에셋 내보내기",
-  "history.addToProjectMedia": "프로젝트 미디어에 추가",
+  "history.exportAsset": "다운로드",
   "history.activeOutput": "현재 출력",
   "history.clearSelection": "선택 해제",
   "history.selectedUnavailable": "선택한 결과를 사용할 수 없습니다",
@@ -92,12 +91,8 @@ const ko: CanvasMessages = {
   "history.clickToWatch": "클릭하여 카드에서 보기",
   "history.clickToFollow": "클릭하여 진행 상황 보기",
   "history.removeRun": "기록에서 제거",
+  "history.dismissRun": "닫기",
   "history.empty": "생성된 결과가 여기에 표시됩니다.",
-
-  // Adopt media dialog
-  "adopt.sourceNamePlaceholder": "원본 파일 이름",
-  "adopt.folder": "폴더",
-  "adopt.folderPlaceholder": "라이브러리 루트",
 
   // Model picker
   "modelPicker.model": "모델",

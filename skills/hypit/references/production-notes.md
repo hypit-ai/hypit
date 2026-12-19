@@ -159,6 +159,6 @@ always repair the actual owner instead of layering workarounds:
 | Story arc, paradigm choice, or visual cohesion is wrong | Rethink plan, paradigm split, or timeline structure |
 | Spoken timing, cut rhythm, or audio balance is wrong | `timeline.svml` (`hypit nle apply` trim/split/retime/bus mix) or `speech-generation.v1` |
 | Camera path, staging, or CGI geometry is wrong | Fix external proxy / Blender / Three.js script → re-import (`media.replace` or re-run downstream node) |
-| Diffusion look-dev, identity, or action misses | Tighten `canvas.json` references / contact-sheet anchor / `edit` pass → `canvas adopt` → `media.replace` |
+| Diffusion look-dev, identity, or action misses | Tighten `canvas.json` references / contact-sheet anchor / `edit` pass → `canvas wait` → `media.replace` |
 | Layout, 2.5D pose, matte, grade, or keyframe curve is wrong | `hypit nle apply` (`item.patch`, `<signal>`, `<animate>`, `<parameter-record>`) |
 | Reusable visual system or shader cannot express the design | Edit local `components/<slug>/` → `hypit component check` |
