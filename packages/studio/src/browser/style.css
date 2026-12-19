@@ -83,7 +83,8 @@ textarea,
   position: relative;
   z-index: 120;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  /* Right cluster never shrinks below its content, so narrow windows scroll the nav instead of overlapping icons. */
+  grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
   align-items: center;
   gap: 12px;
   flex: 0 0 64px;
