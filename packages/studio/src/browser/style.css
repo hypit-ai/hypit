@@ -1006,7 +1006,8 @@ textarea,
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
-  background: var(--studio-bg);
+  /* Same paper as the topbar so the embed never flashes a grey backdrop in light mode. */
+  background: color-mix(in srgb, #ffffff, var(--studio-bg) var(--studio-theme-weight));
   overflow: hidden;
 }
 .discover-stage.is-overlay-open .discover-frame {

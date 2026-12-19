@@ -89,17 +89,19 @@ export function resolveClientDiscoverTarget(): DiscoverTarget {
 }
 
 /**
- * Resolves the target L0 canvas background color (`--dark-1` / `--light-1`) directly
- * to `#rrggbb` without sampling any mid-transition frame of `--studio-theme-weight`.
+ * Resolves the Discover embed background color to `#rrggbb` without sampling any
+ * mid-transition frame of `--studio-theme-weight`. Light is pure white so the page
+ * matches the white Studio topbar and hypit.ai's light paper; dark follows `--dark-1`.
  */
 export function resolveStudioBgHex(theme: ResolvedStudioTheme): string {
-  const fallback = theme === "dark" ? "#0f0d0e" : "#edecec";
+  if (theme === "light") return "#ffffff";
+  const fallback = "#0f0d0e";
   if (typeof document === "undefined") return fallback;
   const probe = document.createElement("span");
   probe.style.position = "fixed";
   probe.style.visibility = "hidden";
   probe.style.pointerEvents = "none";
-  probe.style.color = theme === "dark" ? "var(--dark-1)" : "var(--light-1)";
+  probe.style.color = "var(--dark-1)";
   document.documentElement.appendChild(probe);
   const computed = getComputedStyle(probe).color;
   probe.remove();
