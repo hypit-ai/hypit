@@ -15,6 +15,7 @@ export type H264EncoderSelectionOptions = {
   readonly frameRate?: PictureFrameRate;
   readonly bitrate: number;
   readonly requireHardware?: boolean;
+  readonly preferSoftware?: boolean;
   readonly rejectedStrategies?: ReadonlySet<string>;
   readonly signal?: AbortSignal;
 };
@@ -78,7 +79,7 @@ export async function selectH264EncoderCandidates(
     ? `${options.frameRate.numerator}/${options.frameRate.denominator}`
     : `${Math.round(options.fps * 1000)}`;
   const cacheKey = canUseCache
-    ? `${encWidth}x${encHeight}@${rateKey}:${options.bitrate}:${options.requireHardware === true ? 1 : 0}`
+    ? `${encWidth}x${encHeight}@${rateKey}:${options.bitrate}:${options.requireHardware === true ? 1 : 0}:${options.preferSoftware === true ? 1 : 0}`
     : "";
   if (canUseCache) {
     const cached = h264CandidateCache.get(cacheKey);
@@ -97,11 +98,17 @@ export async function selectH264EncoderCandidates(
   const accelOrder: readonly { readonly accel: HardwareAcceleration; readonly hardware: boolean; readonly tag: string }[] =
     options.requireHardware === true
       ? [{ accel: "prefer-hardware", hardware: true, tag: "hw" }]
-      : [
-          { accel: "prefer-hardware", hardware: true, tag: "hw" },
-          { accel: "prefer-software", hardware: false, tag: "sw" },
-          { accel: "no-preference", hardware: false, tag: "auto" },
-        ];
+      : options.preferSoftware === true
+        ? [
+            { accel: "prefer-software", hardware: false, tag: "sw" },
+            { accel: "no-preference", hardware: false, tag: "auto" },
+            { accel: "prefer-hardware", hardware: true, tag: "hw" },
+          ]
+        : [
+            { accel: "prefer-hardware", hardware: true, tag: "hw" },
+            { accel: "prefer-software", hardware: false, tag: "sw" },
+            { accel: "no-preference", hardware: false, tag: "auto" },
+          ];
 
   const supported: H264EncoderCandidate[] = [];
   for (const tier of accelOrder) {

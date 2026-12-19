@@ -17,6 +17,8 @@ export type WebCodecsParsedTrack = {
   readonly fullBuffer: Uint8Array | null;
   config: VideoDecoderConfig;
   hardwareAcceleration: HardwareAcceleration;
+  /** True once this track has successfully emitted at least one decoded frame. */
+  hasDecodedFrame: boolean;
   readonly samples: readonly WebCodecsVideoSample[];
   /** Sample indices sorted by presentation timestamp (`ptsUs`) ascending. */
   readonly presentOrder: readonly number[];
@@ -122,6 +124,8 @@ export type WebCodecsVideoPoolDeps = {
   readonly presentExternalFrame?: (source: CanvasImageSource, density: number) => boolean;
   /** Maximum concurrent hardware/software VideoDecoder instances inside this Worker. */
   readonly maxActiveDecoders?: number;
+  /** When true (e.g. software WebGPU adapter such as WARP/SwiftShader), prefer software decoding first. */
+  readonly preferSoftware?: () => boolean;
 };
 
 export type WebCodecsResolvedSample = {
@@ -1074,8 +1078,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     if (candidate === null) return null;
 
     const chosen: ParsedCandidate = candidate;
+    const accelOrder: readonly HardwareAcceleration[] = deps.preferSoftware?.() === true
+      ? ["prefer-software", "no-preference", "prefer-hardware"]
+      : ["prefer-hardware", "prefer-software", "no-preference"];
     let selectedAccel: HardwareAcceleration | null = null;
-    for (const accel of ["prefer-hardware", "prefer-software", "no-preference"] as const) {
+    for (const accel of accelOrder) {
       try {
         const check = await VideoDecoder.isConfigSupported({ ...chosen.config, hardwareAcceleration: accel });
         if (check.supported) {
@@ -1094,6 +1101,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       fullBuffer: loaded.fullBuffer,
       config: { ...chosen.config, hardwareAcceleration: selectedAccel },
       hardwareAcceleration: selectedAccel,
+      hasDecodedFrame: false,
       samples: chosen.samples,
       presentOrder: chosen.presentOrder,
       hasBFrames: chosen.hasBFrames,
@@ -1448,6 +1456,18 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     let promoted = false;
     try {
       signal?.throwIfAborted();
+      if (track.hardwareAcceleration === "prefer-hardware" && deps.preferSoftware?.() === true) {
+        const swConfig: VideoDecoderConfig = { ...track.config, hardwareAcceleration: "prefer-software" };
+        try {
+          if ((await VideoDecoder.isConfigSupported(swConfig)).supported === true) {
+            track.config = swConfig;
+            track.hardwareAcceleration = "prefer-software";
+          }
+        } catch {
+          // Keep existing acceleration mode if probe throws.
+        }
+        signal?.throwIfAborted();
+      }
       const perStreamCap = l1CapForTrack(track);
       const myGen = ++stream.decoderGen;
       const dec = new VideoDecoder({
@@ -1456,6 +1476,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             try { frame.close(); } catch { /* ignore */ }
             return;
           }
+          track.hasDecodedFrame = true;
+          noteTrackAccel(track);
           const now = performance.now();
           if (stream.lastOutputAt > 0) {
             const dt = Math.max(0.1, now - stream.lastOutputAt);
@@ -1504,8 +1526,6 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         try { dec.close(); } catch { /* ignore */ }
         throw err;
       }
-      if (track.hardwareAcceleration === "prefer-hardware") statUsedHw = true;
-      else statUsedSw = true;
       stream.decoder = dec;
       stream.lifecycle = "configured";
       stream.streamStartIndex = -1;
@@ -2254,6 +2274,15 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return own;
   }
 
+  function isUnsupportedDecoderConfigError(error: unknown): boolean {
+    if (typeof error !== "object" || error === null) return false;
+    const name = (error as { readonly name?: unknown }).name;
+    const message = (error as { readonly message?: unknown }).message;
+    return name === "NotSupportedError"
+      || name === "OperationError"
+      || (typeof message === "string" && /unsupported configuration/i.test(message));
+  }
+
   async function executeDecodeWithRecovery(
     stream: DecoderStream,
     track: WebCodecsParsedTrack,
@@ -2277,8 +2306,27 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     } catch (error) {
       if (signal?.aborted) throw error;
       const minWin = minWindowFor(track);
-      // Clean single retry on a fresh decoder instance with AIMD window backoff on stalls, then fail honestly.
-      if (error instanceof Error && error.name === "WebCodecsDecoderStallError" && stream.windowSize > minWin) {
+      if (
+        track.hardwareAcceleration === "prefer-hardware"
+        && !track.hasDecodedFrame
+        && isUnsupportedDecoderConfigError(error)
+      ) {
+        // WebCodecs `isConfigSupported()` is heuristic on some platforms (e.g. Windows WARP or
+        // unsupported hardware codec profiles) and `configure()` may reject `prefer-hardware`
+        // before frame 0. Switch this track once to `prefer-software` and retry cleanly.
+        const swConfig: VideoDecoderConfig = { ...track.config, hardwareAcceleration: "prefer-software" };
+        let swSupported = false;
+        try {
+          swSupported = (await VideoDecoder.isConfigSupported(swConfig)).supported === true;
+        } catch {
+          swSupported = false;
+        }
+        if (swSupported) {
+          track.config = swConfig;
+          track.hardwareAcceleration = "prefer-software";
+        }
+      } else if (error instanceof Error && error.name === "WebCodecsDecoderStallError" && stream.windowSize > minWin) {
+        // Clean single retry on a fresh decoder instance with AIMD window backoff on stalls, then fail honestly.
         stream.windowSize = Math.max(minWin, Math.floor(stream.windowSize / 2));
       }
       closeStreamDecoder(stream);

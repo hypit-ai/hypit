@@ -1512,11 +1512,13 @@ function createPictureRuntime(input: {
   const getCurrentCompositor = (): PictureCompositor | undefined =>
     gpuDevice.getCurrentCompositor() as PictureCompositor | undefined;
   const getCompositor = (): PictureCompositor => gpuDevice.ensureCompositor() as PictureCompositor;
+  const isSoftwareGpu = (): boolean => getCurrentCompositor()?.getGpuInfo().hardwareAccelerated === false;
 
   videoPool = createWebCodecsVideoPool({
     waitForFrame,
     presentExternalFrame: (source, density) => gpuDevice.presentExternalFrame(source, density),
     maxActiveDecoders: input.mode === "headless" ? 4 : 6,
+    preferSoftware: isSoftwareGpu,
   });
 
   // Serialize frame presentation so aborted rapid-scrub requests never interleave
@@ -2010,6 +2012,7 @@ function createPictureRuntime(input: {
     waitIfPaused(signal) {
       return waitIfBackgroundPaused(signal);
     },
+    preferSoftware: isSoftwareGpu,
     getStaticSignature(frame) {
       try { return getCompositor().staticSignatureAt(frame); } catch { return null; }
     },

@@ -61,6 +61,7 @@ export type BrowserVisualExportDeps = {
   readonly waitSubmittedWorkDone?: () => Promise<void>;
   readonly isPaused?: () => boolean;
   readonly waitIfPaused?: (signal: AbortSignal) => Promise<void>;
+  readonly preferSoftware?: () => boolean;
   readonly getStaticSignature: (frame: number) => string | null;
   readonly resetDecodeStats?: () => void;
   readonly getDecodeStats?: () => {
@@ -183,6 +184,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
       fps: input.fps,
       ...(input.frameRate === undefined ? {} : { frameRate: input.frameRate }),
       bitrate: input.bitrate,
+      ...(deps.preferSoftware?.() === true ? { preferSoftware: true } : {}),
       rejectedStrategies,
       ...(signal === undefined ? {} : { signal }),
     });

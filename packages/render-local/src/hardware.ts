@@ -129,6 +129,19 @@ export function chromiumGpuLaunchArgs(): readonly string[] {
       ...base,
     ];
   }
+  const hasLinuxGpu = existsSync("/dev/dri/renderD128") || existsSync("/dev/nvidia0");
+  if (!hasLinuxGpu) {
+    return [
+      "--enable-unsafe-webgpu",
+      "--enable-unsafe-swiftshader",
+      "--enable-features=Vulkan",
+      "--use-vulkan=swiftshader",
+      "--use-webgpu-adapter=swiftshader",
+      "--disable-vulkan-surface",
+      "--disable-dev-shm-usage",
+      ...base,
+    ];
+  }
   return [
     "--enable-unsafe-webgpu",
     "--enable-features=Vulkan,VaapiVideoDecoder,VaapiVideoEncoder",
