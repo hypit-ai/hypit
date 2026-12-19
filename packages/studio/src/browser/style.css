@@ -130,8 +130,8 @@ textarea,
 }
 /* Same collapse as hypit.ai on tablets: drop the community/lang icons and keep the theme toggle. */
 @media (max-width: 767px) {
-  .studio-topbar-community-btn,
-  .studio-topbar-lang-btn { display: none; }
+  .studio-topbar .studio-topbar-community-btn,
+  .studio-topbar .studio-topbar-lang-btn { display: none; }
 }
 
 .studio-brand-link {
