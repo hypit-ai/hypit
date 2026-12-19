@@ -12,9 +12,11 @@ export type LanguageMenuProps = {
   readonly variant: "icon" | "button";
   /** Optional callback notified when the dropdown menu opens or closes. */
   readonly onOpenChange?: (open: boolean) => void;
+  /** Extra classes for the icon trigger (e.g. responsive hiding). */
+  readonly className?: string;
 };
 
-export function LanguageMenu({ variant, onOpenChange }: LanguageMenuProps) {
+export function LanguageMenu({ variant, onOpenChange, className }: LanguageMenuProps) {
   const { preference, locale, systemLocale, t, setPreference } = useI18n();
   const currentNative = localeMetadata[locale].nativeName;
   const systemNative = localeMetadata[systemLocale].nativeName;
@@ -30,7 +32,7 @@ export function LanguageMenu({ variant, onOpenChange }: LanguageMenuProps) {
     <Menu.Root {...(onOpenChange === undefined ? {} : { onOpenChange })}>
       {variant === "icon" ? (
         <Menu.Trigger
-          className="studio-chrome-btn"
+          className={className ?? "studio-chrome-btn"}
           aria-label={t("language.menuAria")}
           title={t("language.switchTitle", { current: currentNative })}
         >

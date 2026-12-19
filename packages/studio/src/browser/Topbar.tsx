@@ -429,7 +429,7 @@ export function Topbar(props: TopbarProps) {
                 href={href}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="studio-chrome-btn"
+                className="studio-chrome-btn studio-topbar-community-btn"
                 aria-label={label}
                 title={label}
               >
@@ -437,7 +437,7 @@ export function Topbar(props: TopbarProps) {
               </a>
             ))}
 
-            <LanguageMenu variant="icon" onOpenChange={setLanguageOpen} />
+            <LanguageMenu variant="icon" onOpenChange={setLanguageOpen} className="studio-chrome-btn studio-topbar-lang-btn" />
 
             <button
               type="button"
