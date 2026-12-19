@@ -65,8 +65,6 @@ export type VideoDeliveryFormatSpec = {
     | "image/jpeg";
   readonly supportsAlpha: boolean;
   readonly supportsAudio: boolean;
-  /** True when the format supports lossless multi-worker chunk splicing over the dual-sink scheduler. */
-  readonly supportsParallel: boolean;
   readonly audioFormat?: "wav-16" | "wav-24";
   readonly audioCodec?: "aac" | "pcm_s24le" | "libopus";
   readonly faststart?: boolean;
@@ -81,7 +79,6 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     mediaType: "video/mp4",
     supportsAlpha: false,
     supportsAudio: true,
-    supportsParallel: true,
     audioFormat: "wav-16",
     audioCodec: "aac",
     faststart: true,
@@ -93,7 +90,6 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     mediaType: "video/mp4",
     supportsAlpha: false,
     supportsAudio: true,
-    supportsParallel: false,
     audioFormat: "wav-16",
     audioCodec: "aac",
     faststart: true,
@@ -105,7 +101,6 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     mediaType: "video/quicktime",
     supportsAlpha: false,
     supportsAudio: true,
-    supportsParallel: true,
     audioFormat: "wav-24",
     audioCodec: "pcm_s24le",
     faststart: true,
@@ -117,7 +112,6 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     mediaType: "video/quicktime",
     supportsAlpha: true,
     supportsAudio: true,
-    supportsParallel: true,
     audioFormat: "wav-24",
     audioCodec: "pcm_s24le",
     faststart: true,
@@ -129,7 +123,6 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     mediaType: "video/webm",
     supportsAlpha: true,
     supportsAudio: true,
-    supportsParallel: true,
     audioFormat: "wav-16",
     audioCodec: "libopus",
     faststart: false,
@@ -141,7 +134,6 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     mediaType: "image/gif",
     supportsAlpha: true,
     supportsAudio: false,
-    supportsParallel: false,
     faststart: false,
   },
   webp: {
@@ -151,7 +143,6 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     mediaType: "image/webp",
     supportsAlpha: true,
     supportsAudio: false,
-    supportsParallel: false,
     faststart: false,
   },
   png: {
@@ -161,7 +152,6 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     mediaType: "image/png",
     supportsAlpha: true,
     supportsAudio: false,
-    supportsParallel: false,
     faststart: false,
   },
   jpg: {
@@ -171,7 +161,6 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
     mediaType: "image/jpeg",
     supportsAlpha: false,
     supportsAudio: false,
-    supportsParallel: false,
     faststart: false,
   },
 };
@@ -404,7 +393,6 @@ export type PictureVideoExecutionTimings = {
   readonly builtinEvaluatorCalls?: number;
   readonly cachedSegmentFrames?: number;
   readonly passthroughFrames?: number;
-  readonly parallelWorkers?: number;
 };
 
 export type PictureVideoExecutionReport = {
@@ -482,7 +470,6 @@ export type PictureClientDownloadSegment =
       readonly kind: "gpu-render";
       readonly startFrame: number;
       readonly endFrameExclusive: number;
-      readonly sequential: boolean;
     };
 
 export type PictureClientDownloadPlan = {
@@ -555,30 +542,6 @@ export type PictureRenderSegmentArtifact = {
   readonly location?: PictureRenderSegmentLocation;
 };
 
-/**
- * Authoritative read-only capture ticket issued exclusively by Host `LocalRenderSegmentStore`
- * for foreground playback render-and-cache execution. Frontends never invent signatures,
- * bitrates, or OPFS keys.
- */
-export type PictureRenderSegmentCaptureTicket = {
-  readonly ticketId: string;
-  readonly signature: string;
-  readonly startFrame: number;
-  readonly endFrameExclusive: number;
-  readonly frameCount: number;
-  readonly width: number;
-  readonly height: number;
-  readonly fps: number;
-  readonly frameRate: { readonly numerator: number; readonly denominator: number };
-  readonly bitrate: number;
-  readonly gopFrames: number;
-  readonly codec: "h264";
-  readonly opfsKey: string;
-  /** True when the segment belongs to a stateful sequential span that must be entered at span frame 0. */
-  readonly requiresSpanStart?: boolean;
-  readonly spanKey?: string;
-};
-
 export type PictureRenderSegmentSlice = {
   readonly signature: string;
   /** Local frame offset within the contiguous compiled span program. */
@@ -608,30 +571,6 @@ export type PictureRenderSegmentJob = {
   readonly slices?: readonly PictureRenderSegmentSlice[];
   /** Lazy program producer invoked only when the job is actually scheduled to execute. */
   readonly compileProgram: (signal: AbortSignal) => Promise<PictureFrameRequest["program"]>;
-};
-
-export type PictureRenderSegmentCaptureReceipt = {
-  readonly ticketId: string;
-  readonly bytesWritten: number;
-  readonly codec: string;
-  readonly hardwareEncoder: boolean;
-  readonly colorimetry?: PictureOutputColorimetry;
-};
-
-export type PictureRenderSegmentCaptureIssueRequest = {
-  readonly scope: string;
-  readonly signature: string;
-  readonly startFrame: number;
-  readonly endFrameExclusive: number;
-  readonly frameCount: number;
-  readonly width: number;
-  readonly height: number;
-  readonly frameRate: { readonly numerator: number; readonly denominator: number };
-  readonly quality: PictureRasterRequest["quality"];
-  readonly bitrate: number;
-  readonly colorSpace: "srgb" | "linear-srgb";
-  readonly requiresSpanStart?: boolean;
-  readonly spanKey?: string;
 };
 
 export type PictureRenderSegmentEvent = {
@@ -681,12 +620,6 @@ export interface PictureRenderSegmentStore {
   cancel(scope: string, signature: string): void;
   cancelScope(scope: string): void;
   clearScope(scope: string): Promise<void>;
-  /** Issue a backend-authoritative read-only ticket for foreground live segment capture into OPFS. */
-  issueCaptureTicket?(request: PictureRenderSegmentCaptureIssueRequest): PictureRenderSegmentCaptureTicket | undefined;
-  /** Validate and commit a completed foreground OPFS capture ticket through the store's single commit path. */
-  commitClientCaptureTicket?(clientId: string, receipt: PictureRenderSegmentCaptureReceipt): boolean;
-  /** Invalidate all capture tickets issued for a scope (e.g. on cache clear). */
-  invalidateCaptureTickets?(scope: string): void;
   /** Subscribe to render-client topology changes (e.g. OPFS client connect/disconnect). */
   subscribeTopology?(listener: () => void): () => void;
   /** True when the host render worker has observed a software fallback GPU adapter (WARP / SwiftShader). */

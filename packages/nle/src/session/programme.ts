@@ -1493,17 +1493,17 @@ export class NleStudioProgramme {
     const start = studioFrameTime(frame, rate);
     const desired = studioFrameTime(frame + programmeAudioFrames(rate.numerator / rate.denominator), rate);
     const end = compareExactTemporalValues(desired, duration) > 0 ? duration : desired;
+    const allowBackgroundPrewarm = this.segments.prerenderEnabled
+      && this.segments.isActiveComposition(this.documentPath, value.projection.composition);
     const readMode = options?.prewarm === true
-      ? (this.segments.prerenderEnabled && this.segments.isActiveComposition(this.documentPath, value.projection.composition)
-          ? "prewarm"
-          : "cache-only")
+      ? (allowBackgroundPrewarm ? "prewarm" : "cache-only")
       : "demand";
     if (this.segments.audioStore !== undefined) {
       const bytes = await this.segments.audioStore.readWav16Slice(
         this.segments.scope,
         audio,
         { start, end },
-        { signal, mode: readMode },
+        { signal, mode: readMode, allowBackgroundPrewarm },
       );
       if (bytes === undefined) return { kind: "deferred" };
       return { kind: "wav", bytes };

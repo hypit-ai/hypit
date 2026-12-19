@@ -8,7 +8,6 @@ import {
   writeOpfsMeta,
   type OpfsSegmentMetaWire,
   type PictureWorkerRpcMessage,
-  type PictureOutputColorimetry,
   type RemoteRenderClientProfileWire,
   type RemoteWorkerGpuInfoWire,
   type RenderWorkerBytesWire,
@@ -242,13 +241,6 @@ export async function probeBrowserRenderClientProfile(
 export type StudioRenderWorkerHost = {
   readonly clientId: string;
   setBackgroundPaused(paused: boolean): void;
-  reportSegmentCaptureDone(receipt: {
-    readonly ticketId: string;
-    readonly bytesWritten: number;
-    readonly codec: string;
-    readonly hardwareEncoder: boolean;
-    readonly colorimetry?: PictureOutputColorimetry;
-  }): void;
   dispose(): void;
 };
 
@@ -299,17 +291,6 @@ export function getActiveStudioRenderClientId(): string | undefined {
   return activeStudioRenderWorkerHost?.clientId;
 }
 
-/** Report a completed foreground OPFS segment capture ticket to Host `LocalRenderSegmentStore`. */
-export function reportStudioSegmentCaptureDone(receipt: {
-  readonly ticketId: string;
-  readonly bytesWritten: number;
-  readonly codec: string;
-  readonly hardwareEncoder: boolean;
-  readonly colorimetry?: PictureOutputColorimetry;
-}): void {
-  activeStudioRenderWorkerHost?.reportSegmentCaptureDone(receipt);
-}
-
 /**
  * Studio-side Dedicated Web Worker pool connecting over same-origin `/api/render-worker`.
  *
@@ -323,7 +304,6 @@ export function startStudioRenderWorkerHost(options: {
   const noopHandle: StudioRenderWorkerHost = {
     clientId: options.clientId ?? `studio_${getTabSurfaceId()}`,
     setBackgroundPaused() {},
-    reportSegmentCaptureDone() {},
     dispose() {},
   };
   if (typeof window === "undefined" || typeof Worker === "undefined" || typeof WebSocket === "undefined") {
@@ -494,7 +474,7 @@ export function startStudioRenderWorkerHost(options: {
 
       worker.addEventListener("message", (event: MessageEvent<PictureWorkerRpcMessage>) => {
         const data = event.data;
-        if (!data || typeof data !== "object" || data.kind === "segment-capture-done") return;
+        if (!data || typeof data !== "object") return;
         if (data.kind === "device-state") {
           if (data.detail.state === "recovering" || data.detail.state === "failed") {
             // Immediately terminate headless background workers whose GPU device was lost so
@@ -831,16 +811,6 @@ export function startStudioRenderWorkerHost(options: {
     },
     setBackgroundPaused(paused: boolean): void {
       syncPauseToWorkers(paused);
-    },
-    reportSegmentCaptureDone(receipt): void {
-      sendMessage({
-        type: "segment.capture-done",
-        ticketId: receipt.ticketId,
-        bytesWritten: receipt.bytesWritten,
-        codec: receipt.codec,
-        hardwareEncoder: receipt.hardwareEncoder,
-        ...(receipt.colorimetry === undefined ? {} : { colorimetry: receipt.colorimetry }),
-      });
     },
     dispose(): void {
       if (disposed) return;

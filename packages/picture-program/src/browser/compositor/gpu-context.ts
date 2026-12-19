@@ -63,10 +63,33 @@ import {
 /** WebGPU device, ring buffers, pipeline caches, surface pool, and core GPU pass helpers. */
 
 /**
- * Single authoritative byte ceiling shared by per-worker GPU texture caches
- * (`surfacePool`, `imageTextures`, and normalized `videoFrameCache`).
+ * Single authoritative per-worker GPU texture cache ceiling enforced across all 6 texture pools
+ * (`surfacePool`, `imageTextures`, normalized `videoFrameCache`, `canvasTextures`, `spriteAtlasCache`,
+ * and `pathMaskTextures`/`pathMaskFinalTextures`) via one shared `GpuTextureLedger`.
  */
-export const GPU_CACHE_POOL_BUDGET_BYTES = 256 * 1024 * 1024;
+export const GPU_CACHE_BUDGET_1080P_BYTES = 256 * 1024 * 1024;
+export const GPU_CACHE_BUDGET_4K_BYTES = 384 * 1024 * 1024;
+export const GPU_CACHE_BUDGET_4K_LINEAR_BYTES = 512 * 1024 * 1024;
+const GPU_CACHE_4K_PIXEL_THRESHOLD = 2560 * 1440;
+
+export type TextureLedgerHandle = {
+  touch(retainFrames?: number): void;
+  resize(bytes: number): void;
+  setPinned(pinned: boolean): void;
+  remove(): void;
+};
+
+export type GpuTextureLedger = {
+  readonly totalBytes: number;
+  readonly budgetBytes: number;
+  nextAccessSeq(): number;
+  register(input: {
+    readonly bytes: number;
+    readonly pinned?: boolean;
+    readonly evict: () => void;
+  }): TextureLedgerHandle;
+  enforceBudget(keepHandle?: TextureLedgerHandle, endOfFrame?: boolean): void;
+};
 
 export type FullPipelineName =
   | "videoNorm2d"
@@ -254,6 +277,7 @@ export type GpuContext = {
   beginFrame(): void;
   endFrame(): void;
   getFrameSerial(): number;
+  readonly textureLedger: GpuTextureLedger;
   acquireSurface(
     width: number,
     height: number,
@@ -1127,20 +1151,149 @@ export async function createGpuContext(
     }
   }
 
+  // Unified single-worker GPU texture ledger shared across all 6 texture caches
+  // (`surfacePool`, `imageTextures`, `videoFrameCache`, `canvasTextures`, `spriteAtlasCache`,
+  // `pathMaskTextures`/`pathMaskFinalTextures`).
+  type LedgerEntry = {
+    bytes: number;
+    pinned: boolean;
+    lastAccessSeq: number;
+    lastUsedFrame: number;
+    removed: boolean;
+    readonly evict: () => void;
+  };
+  const ledgerEntries = new Set<LedgerEntry>();
+  const ledgerHandleToEntry = new WeakMap<TextureLedgerHandle, LedgerEntry>();
+  let ledgerTotalBytes = 0;
+  let ledgerAccessSeq = 0;
+  let ledgerEvicting = false;
+  let frameSerial = 0;
+  let inFrame = false;
+
+  function activeFrameSerial(): number {
+    // Textures registered/touched between frames (e.g. during `prepareFrameForCapture` before
+    // `beginFrame()`) belong to the upcoming frame `frameSerial + 1` so they are never evicted
+    // as "stale prior-frame" entries during the very frame they were prepared for.
+    return inFrame ? frameSerial : frameSerial + 1;
+  }
+
+  function currentLedgerBudgetBytes(): number {
+    const st = host.getState();
+    const is4k = st.canvas.width * st.canvas.height > GPU_CACHE_4K_PIXEL_THRESHOLD;
+    const isLinear = st.document.compositor.workingSpace?.colorSpace === "linear-srgb";
+    if (is4k) return isLinear ? GPU_CACHE_BUDGET_4K_LINEAR_BYTES : GPU_CACHE_BUDGET_4K_BYTES;
+    return isLinear ? GPU_CACHE_BUDGET_4K_BYTES : GPU_CACHE_BUDGET_1080P_BYTES;
+  }
+
+  function removeLedgerEntry(entry: LedgerEntry): void {
+    if (entry.removed) return;
+    entry.removed = true;
+    ledgerEntries.delete(entry);
+    ledgerTotalBytes = Math.max(0, ledgerTotalBytes - entry.bytes);
+  }
+
+  const textureLedger: GpuTextureLedger = {
+    get totalBytes(): number {
+      return ledgerTotalBytes;
+    },
+    get budgetBytes(): number {
+      return currentLedgerBudgetBytes();
+    },
+    nextAccessSeq(): number {
+      return ++ledgerAccessSeq;
+    },
+    register(input): TextureLedgerHandle {
+      const entry: LedgerEntry = {
+        bytes: Math.max(0, input.bytes | 0),
+        pinned: Boolean(input.pinned),
+        lastAccessSeq: ++ledgerAccessSeq,
+        lastUsedFrame: activeFrameSerial(),
+        removed: false,
+        evict: input.evict,
+      };
+      ledgerEntries.add(entry);
+      ledgerTotalBytes += entry.bytes;
+      const handle: TextureLedgerHandle = {
+        touch(retainFrames = 0): void {
+          if (entry.removed) return;
+          entry.lastAccessSeq = ++ledgerAccessSeq;
+          entry.lastUsedFrame = activeFrameSerial() + Math.max(0, retainFrames | 0);
+        },
+        resize(bytes: number): void {
+          if (entry.removed) return;
+          const next = Math.max(0, bytes | 0);
+          ledgerTotalBytes = Math.max(0, ledgerTotalBytes - entry.bytes + next);
+          entry.bytes = next;
+          entry.lastAccessSeq = ++ledgerAccessSeq;
+          entry.lastUsedFrame = activeFrameSerial();
+        },
+        setPinned(pinned: boolean): void {
+          if (entry.removed) return;
+          entry.pinned = pinned;
+        },
+        remove(): void {
+          removeLedgerEntry(entry);
+        },
+      };
+      ledgerHandleToEntry.set(handle, entry);
+      return handle;
+    },
+    enforceBudget(keepHandle?: TextureLedgerHandle, endOfFrame = false): void {
+      if (ledgerEvicting) return;
+      const budget = currentLedgerBudgetBytes();
+      if (ledgerTotalBytes <= budget) return;
+      const keepEntry = keepHandle ? ledgerHandleToEntry.get(keepHandle) : undefined;
+      // Mid-frame / pre-frame eviction protects both the current and immediately preceding frame
+      // so static canvas/image textures used later in the frame are never evicted before draw.
+      // At `endFrame()` (after all nodes ran), any entry untouched in `frameSerial` is eligible.
+      const protectedFloor = endOfFrame ? frameSerial : Math.max(0, activeFrameSerial() - 1);
+      ledgerEvicting = true;
+      try {
+        // Pass 1: Evict globally least-recently-used unpinned entries older than `protectedFloor`.
+        while (ledgerTotalBytes > budget) {
+          let victim: LedgerEntry | undefined;
+          let victimSeq = Infinity;
+          for (const e of ledgerEntries) {
+            if (e === keepEntry || e.pinned || e.lastUsedFrame >= protectedFloor) continue;
+            if (e.lastAccessSeq < victimSeq) {
+              victimSeq = e.lastAccessSeq;
+              victim = e;
+            }
+          }
+          if (!victim) break;
+          removeLedgerEntry(victim);
+          try { victim.evict(); } catch {}
+        }
+        // Pass 2: Hard burst ceiling (2x budget) prevents a single pathological frame from
+        // ballooning VRAM mid-frame (`destroyResource` defers actual `.destroy()` past submit).
+        const burstCeiling = budget * 2;
+        while (ledgerTotalBytes > burstCeiling) {
+          let victim: LedgerEntry | undefined;
+          let victimSeq = Infinity;
+          for (const e of ledgerEntries) {
+            if (e === keepEntry || e.pinned) continue;
+            if (e.lastAccessSeq < victimSeq) {
+              victimSeq = e.lastAccessSeq;
+              victim = e;
+            }
+          }
+          if (!victim) break;
+          removeLedgerEntry(victim);
+          try { victim.evict(); } catch {}
+        }
+      } finally {
+        ledgerEvicting = false;
+      }
+    },
+  };
+
   // Pooled offscreen GPUTexture surfaces with frame-generation retention
-  // (Chromium viz::ResourcePool / Unreal FRenderTargetPool pattern):
-  // - Surfaces used in the current frame (`lastUsedFrame === frameSerial`) are never evicted
-  //   mid-frame, preventing Belady cyclic thrashing when a heavy frame's working set exceeds
-  //   the steady-state soft cap.
-  // - At `endFrame()`, surfaces unused for > 1 frame are pruned immediately so VRAM drops back
-  //   as soon as the timeline leaves a heavy scene.
+  // (Chromium viz::ResourcePool / Unreal FRenderTargetPool pattern) accounted in `textureLedger`.
   const surfaceBuckets = new Map<string, CompositorSurface[]>();
   const surfaceLru: CompositorSurface[] = [];
   const surfaceLastUsed = new WeakMap<CompositorSurface, number>();
-  let surfacePoolBytes = 0;
-  const maxSurfacePoolBytes = GPU_CACHE_POOL_BUDGET_BYTES;
+  const surfaceLedgerHandles = new WeakMap<CompositorSurface, TextureLedgerHandle>();
   const maxSurfacePoolCount = 48;
-  let frameSerial = 0;
 
   function removePooledSurfaceAt(lruIdx: number): void {
     const old = surfaceLru.splice(lruIdx, 1)[0]!;
@@ -1151,14 +1304,25 @@ export async function createGpuContext(
       const idx = ob.indexOf(old);
       if (idx >= 0) ob.splice(idx, 1);
     }
-    surfacePoolBytes -= old.bytes ?? 0;
+    surfaceLedgerHandles.get(old)?.remove();
+    surfaceLedgerHandles.delete(old);
     destroyResource(surfTex(old));
   }
 
-  function evictStaleSurfaces(olderThanFrame: number, onlyWhileOverBudget: boolean): void {
+  function removePooledSurface(target: CompositorSurface): void {
+    const idx = surfaceLru.indexOf(target);
+    if (idx >= 0) {
+      removePooledSurfaceAt(idx);
+    } else {
+      surfaceLedgerHandles.get(target)?.remove();
+      surfaceLedgerHandles.delete(target);
+    }
+  }
+
+  function evictStaleSurfaces(olderThanFrame: number, onlyWhileOverCount: boolean): void {
     let i = 0;
     while (i < surfaceLru.length) {
-      if (onlyWhileOverBudget && surfacePoolBytes <= maxSurfacePoolBytes && surfaceLru.length <= maxSurfacePoolCount) {
+      if (onlyWhileOverCount && surfaceLru.length <= maxSurfacePoolCount) {
         break;
       }
       const s = surfaceLru[i]!;
@@ -1173,6 +1337,7 @@ export async function createGpuContext(
 
   function beginFrame(): void {
     frameSerial += 1;
+    inFrame = true;
   }
 
   function endFrame(): void {
@@ -1181,8 +1346,9 @@ export async function createGpuContext(
     if (expiryCutoff > 0) {
       evictStaleSurfaces(expiryCutoff, false);
     }
-    // If still above steady-state budget, evict any surface not used in the just-completed frame.
     evictStaleSurfaces(frameSerial, true);
+    textureLedger.enforceBudget(undefined, true);
+    inFrame = false;
   }
 
   function acquireSurface(
@@ -1204,7 +1370,8 @@ export async function createGpuContext(
       const s = bucket.pop()!;
       const idx = surfaceLru.indexOf(s);
       if (idx >= 0) surfaceLru.splice(idx, 1);
-      surfacePoolBytes -= s.bytes ?? 0;
+      surfaceLedgerHandles.get(s)?.remove();
+      surfaceLedgerHandles.delete(s);
       s.region = region;
       surfaceLastUsed.set(s, frameSerial);
       return s;
@@ -1263,25 +1430,30 @@ export async function createGpuContext(
     surfaceLastUsed.set(surface, frameSerial);
     bucket.push(surface);
     surfaceLru.push(surface);
-    surfacePoolBytes += surface.bytes ?? 0;
-    if (surfacePoolBytes > maxSurfacePoolBytes || surfaceLru.length > maxSurfacePoolCount) {
+    const handle = textureLedger.register({
+      bytes: surface.bytes ?? 0,
+      evict: () => { removePooledSurface(surface); },
+    });
+    surfaceLedgerHandles.set(surface, handle);
+    if (surfaceLru.length > maxSurfacePoolCount) {
       evictStaleSurfaces(frameSerial - 1, true);
-      // Hard burst ceiling (2x soft budget) so multi-subframe motion-blur bursts with unique
-      // per-subframe sizes cannot balloon mid-frame VRAM before `endFrame()` runs.
-      const burstMaxBytes = maxSurfacePoolBytes * 2;
       const burstMaxCount = maxSurfacePoolCount * 2;
-      while ((surfacePoolBytes > burstMaxBytes || surfaceLru.length > burstMaxCount) && surfaceLru.length > 0) {
+      while (surfaceLru.length > burstMaxCount) {
         removePooledSurfaceAt(0);
       }
     }
+    textureLedger.enforceBudget(handle);
   }
 
   function clearSurfacePool(): void {
     pendingClears.clear();
-    for (const s of surfaceLru) destroyResource(surfTex(s));
+    for (const s of surfaceLru) {
+      surfaceLedgerHandles.get(s)?.remove();
+      surfaceLedgerHandles.delete(s);
+      destroyResource(surfTex(s));
+    }
     surfaceLru.length = 0;
     surfaceBuckets.clear();
-    surfacePoolBytes = 0;
     if (uploadScratchCanvas) {
       uploadScratchCanvas.width = 0;
       uploadScratchCanvas.height = 0;
@@ -2024,6 +2196,7 @@ export async function createGpuContext(
     beginFrame,
     endFrame,
     getFrameSerial: () => frameSerial,
+    textureLedger,
     acquireSurface,
     releaseSurface,
     clearSurfacePool,
@@ -2082,6 +2255,8 @@ export async function createGpuContext(
       resolveCorrection.dispose();
       surfaceLru.length = 0;
       surfaceBuckets.clear();
+      ledgerEntries.clear();
+      ledgerTotalBytes = 0;
       fullPipeCache.clear();
       blitPipeCache.clear();
       readbackCanvas = null;

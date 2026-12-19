@@ -289,9 +289,6 @@ export class LocalRenderRuntime {
         onGpuObserved: recordObservedGpu,
       });
       this.segmentStore = this.#segmentStoreImpl;
-      this.remoteBridge.setSegmentCaptureHandler((clientId, receipt) => {
-        this.#segmentStoreImpl?.commitClientCaptureTicket(clientId, receipt);
-      });
       this.remoteBridge.setOpfsInventoryHandler((clientId, segments) => {
         this.#segmentStoreImpl?.hydrateClientOpfs(clientId, segments);
       });
@@ -330,8 +327,6 @@ export class LocalRenderRuntime {
   warmWorkerStats(): {
     readonly launches: number;
     readonly reuses: number;
-    readonly auxiliaryLaunches: number;
-    readonly auxiliaryReuses: number;
   } {
     return this.#warmWorker.stats();
   }

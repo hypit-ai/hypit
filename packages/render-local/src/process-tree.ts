@@ -1,11 +1,11 @@
 import { execFile, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const runFile = promisify(execFile);
 const cleanupMilliseconds = 5_000;
 const defaultGracefulStopMilliseconds = 2_000;
+const postKillDrainMilliseconds = 1_000;
 
 function missing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ESRCH";
@@ -83,25 +83,48 @@ export async function terminateLocalChildGracefully(
     return;
   }
   const task = (async () => {
-    const exited = once(child, "exit").then(() => true, () => true);
-    try {
-      child.kill("SIGTERM");
-    } catch {
-      /* Child may already have exited between the status check and kill(). */
-    }
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const exitedCleanly = await Promise.race([
-      exited,
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), Math.max(0, graceMs));
+    let exited = child.exitCode !== null || child.signalCode !== null;
+    const exitWaiters = new Set<() => void>();
+    const onExit = () => {
+      exited = true;
+      for (const wake of exitWaiters) wake();
+      exitWaiters.clear();
+    };
+    child.once("exit", onExit);
+    child.once("error", onExit);
+    const waitUntilExited = (timeoutMs: number): Promise<boolean> => {
+      if (exited || child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+      return new Promise<boolean>((resolve) => {
+        let done = false;
+        const finishWait = (result: boolean) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          exitWaiters.delete(onWake);
+          resolve(result);
+        };
+        const onWake = () => finishWait(true);
+        const timer = setTimeout(() => finishWait(false), Math.max(0, timeoutMs));
         timer.unref();
-      }),
-    ]);
-    if (timer !== undefined) clearTimeout(timer);
-    if (!exitedCleanly && child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
-      await terminateLocalProcessTree(child.pid).catch(() => undefined);
-      await exited;
+        exitWaiters.add(onWake);
+      });
+    };
+    try {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        /* Child may already have exited between the status check and kill(). */
+      }
+      if (exited || child.exitCode !== null || child.signalCode !== null) return;
+      const exitedCleanly = await waitUntilExited(graceMs);
+      if (!exitedCleanly && !exited && child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+        await terminateLocalProcessTree(child.pid).catch(() => undefined);
+        await waitUntilExited(postKillDrainMilliseconds);
+      }
+    } finally {
+      child.off("exit", onExit);
+      child.off("error", onExit);
+      exitWaiters.clear();
     }
   })().finally(() => {
     inFlightTerminations.delete(child);

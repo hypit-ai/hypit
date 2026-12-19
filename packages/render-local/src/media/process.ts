@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { terminateLocalChildGracefully } from "../process-tree.js";
 import { mediaProcessEnv } from "./process-env.js";
 
@@ -41,7 +40,8 @@ function run(
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
-      void terminateLocalChildGracefully(child).finally(() => reject(error));
+      child.stdin?.destroy();
+      void terminateLocalChildGracefully(child).catch(() => undefined).then(() => reject(error));
     };
     const abort = (): void => {
       terminateAndFinish(signal?.reason instanceof Error ? signal.reason : new Error("Media process was aborted."));
@@ -52,6 +52,7 @@ function run(
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
     child.stdout?.on("data", (chunk: Buffer) => {
+      if (settled) return;
       stdoutBytes += chunk.byteLength;
       if (stdoutBytes > maxStdoutBytes) {
         terminateAndFinish(new Error(`${executable} output exceeded the configured limit`));
@@ -75,17 +76,32 @@ function run(
       else finish(new Error(`${executable} exited with ${code}: ${err.trim()}`));
     });
     if (input !== undefined && child.stdin !== null) {
-      child.stdin.on("error", (error: NodeJS.ErrnoException) => {
-        if (error.code !== "EPIPE") finish(new Error(`${executable} input failed: ${error.message}`));
+      const stdin = child.stdin;
+      stdin.on("error", (error: NodeJS.ErrnoException) => {
+        if (error.code !== "EPIPE") terminateAndFinish(new Error(`${executable} input failed: ${error.message}`));
       });
       void (async () => {
         const chunks: Iterable<Uint8Array> | AsyncIterable<Uint8Array> = input instanceof Uint8Array ? [input] : input;
         for await (const chunk of chunks) {
-          if (!child.stdin!.write(chunk)) await once(child.stdin!, "drain");
+          if (settled || stdin.destroyed) break;
+          if (!stdin.write(chunk)) {
+            await new Promise<void>((resolveDrain, rejectDrain) => {
+              const cleanup = () => {
+                stdin.off("drain", onDrain);
+                stdin.off("close", onDrain);
+                stdin.off("error", onErr);
+              };
+              const onDrain = () => { cleanup(); resolveDrain(); };
+              const onErr = (err: Error) => { cleanup(); rejectDrain(err); };
+              stdin.once("drain", onDrain);
+              stdin.once("close", onDrain);
+              stdin.once("error", onErr);
+            });
+          }
         }
-        child.stdin!.end();
+        if (!settled && !stdin.destroyed) stdin.end();
       })().catch((error: unknown) => {
-        if (!(error instanceof Error && "code" in error && error.code === "EPIPE")) {
+        if (!settled && !(error instanceof Error && "code" in error && error.code === "EPIPE")) {
           terminateAndFinish(error instanceof Error ? error : new Error(String(error)));
         }
       });
@@ -149,7 +165,7 @@ export function runMediaProcessLines(options: {
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
       options.signal?.removeEventListener("abort", abort);
-      void terminateLocalChildGracefully(child).finally(() => reject(error));
+      void terminateLocalChildGracefully(child).catch(() => undefined).then(() => reject(error));
     };
     const abort = (): void => {
       terminateAndFinish(options.signal?.reason instanceof Error
@@ -174,6 +190,7 @@ export function runMediaProcessLines(options: {
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
     child.stdout?.on("data", (chunk: Buffer) => {
+      if (settled) return;
       let bytes = pending.byteLength === 0 ? chunk : Buffer.concat([pending, chunk]);
       let newline = bytes.indexOf(0x0a);
       while (newline >= 0) {

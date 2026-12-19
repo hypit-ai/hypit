@@ -48,6 +48,8 @@ export type BakeVideoFrameInput = {
   readonly interpretation: PictureProgramVideoSourceState["interpretation"] | undefined;
   readonly packedAlpha: VideoPackedAlpha | undefined;
   readonly outputLinear: boolean;
+  /** Optional lookahead frame retention horizon (e.g. reverse block-window prefill). */
+  readonly retainFrames?: number;
 };
 
 export type VideoFrameSlot = {

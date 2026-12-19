@@ -8,7 +8,6 @@ import { promisify } from "node:util";
 import {
   computeCanonicalVideoTiming,
   isIdentityMat4,
-  programTemporalMode,
   readMp4VideoTimescale,
   rectContains,
   type PictureFrameRate,
@@ -54,12 +53,7 @@ export type DeliveryExecutionSegment =
       readonly timeBaseKey?: string;
     }
   | {
-      readonly kind: "gpu-parallel-chunk";
-      readonly startFrame: number;
-      readonly endFrameExclusive: number;
-    }
-  | {
-      readonly kind: "gpu-sequential-run";
+      readonly kind: "gpu-render";
       readonly startFrame: number;
       readonly endFrameExclusive: number;
     };
@@ -531,118 +525,6 @@ export async function extractPassthroughMp4Segment(input: {
 }
 
 /**
- * Split a parallelizable GPU span into `workerCount` contiguous GOP-aligned sub-ranges for concurrent export.
- */
-export function splitParallelChunks(
-  span: PictureFrameSpan,
-  fps: number,
-  workerCount: number,
-): readonly PictureFrameSpan[] {
-  const total = span.endFrameExclusive - span.startFrame;
-  const count = Math.max(1, Math.min(workerCount, total));
-  if (count <= 1) return [span];
-  const gop = Math.max(1, Math.round(fps * 2));
-  const targetChunk = total / count;
-  const chunks: PictureFrameSpan[] = [];
-  let cursor = span.startFrame;
-  for (let i = 0; i < count; i += 1) {
-    if (i === count - 1) {
-      chunks.push({ startFrame: cursor, endFrameExclusive: span.endFrameExclusive });
-      break;
-    }
-    const idealEnd = span.startFrame + Math.round(targetChunk * (i + 1));
-    const alignedOffset = Math.max(gop, Math.round((idealEnd - span.startFrame) / gop) * gop);
-    const alignedEnd = span.startFrame + alignedOffset;
-    const minRemaining = count - 1 - i;
-    const end = (alignedEnd > cursor && span.endFrameExclusive - alignedEnd >= minRemaining)
-      ? alignedEnd
-      : Math.max(cursor + 1, Math.min(span.endFrameExclusive - minRemaining, idealEnd));
-    chunks.push({ startFrame: cursor, endFrameExclusive: end });
-    cursor = end;
-  }
-  return chunks;
-}
-
-export type WorkStealingLaneRange = {
-  readonly head: number;
-  readonly tail: number;
-};
-
-export type WorkStealingLanePlan = {
-  readonly chunks: readonly PictureFrameSpan[];
-  readonly lanes: readonly WorkStealingLaneRange[];
-};
-
-/**
- * Partition a parallelizable GPU span into contiguous per-worker lanes whose chunks follow
- * Factoring Self-Scheduling (FSS, Hummel, Schonberg & Flynn, CACM 1992, factor x = 2) in closed
- * 2-second GOP units:
- *   - Equal-duration contiguous lanes preserve monotonic forward VideoDecoder locality (zero
- *     seek resets on balanced timelines).
- *   - Within each lane of R remaining GOPs, chunks decay geometrically as K = max(1, ceil(R / 2)),
- *     bounding total chunks to O(P log(N_gop / P)) while guaranteeing 1-GOP tail chunks for
- *     fine-grained work stealing on uneven timelines.
- */
-export function planWorkStealingGopLanes(
-  span: PictureFrameSpan,
-  fps: number,
-  workerCount: number,
-): WorkStealingLanePlan {
-  const total = span.endFrameExclusive - span.startFrame;
-  const count = Math.max(1, Math.min(workerCount, total));
-  if (count <= 1) {
-    return { chunks: [span], lanes: [{ head: 0, tail: 1 }] };
-  }
-  const gop = Math.max(1, Math.round(fps * 2));
-  if (total < gop * 2) {
-    const chunks = splitParallelChunks(span, fps, count);
-    return {
-      chunks,
-      lanes: chunks.map((_, index) => ({ head: index, tail: index + 1 })),
-    };
-  }
-  const fullGops = Math.floor(total / gop);
-  const trailingFrames = total - fullGops * gop;
-  const totalGops = trailingFrames > Math.floor(gop / 2) ? fullGops + 1 : fullGops;
-  const activeLanes = Math.max(1, Math.min(count, totalGops));
-  const chunks: PictureFrameSpan[] = [];
-  const lanes: WorkStealingLaneRange[] = [];
-
-  for (let w = 0; w < activeLanes; w += 1) {
-    const startGop = Math.floor((w * totalGops) / activeLanes);
-    const endGop = Math.floor(((w + 1) * totalGops) / activeLanes);
-    const head = chunks.length;
-    let gopCursor = startGop;
-    let remaining = endGop - startGop;
-    while (remaining > 0) {
-      const k = remaining === 1 ? 1 : Math.max(1, Math.ceil(remaining / 2));
-      const isFinalChunk = w === activeLanes - 1 && remaining === k;
-      const chunkStart = span.startFrame + gopCursor * gop;
-      const chunkEnd = isFinalChunk
-        ? span.endFrameExclusive
-        : Math.min(span.endFrameExclusive, span.startFrame + (gopCursor + k) * gop);
-      chunks.push({ startFrame: chunkStart, endFrameExclusive: chunkEnd });
-      gopCursor += k;
-      remaining -= k;
-    }
-    lanes.push({ head, tail: chunks.length });
-  }
-  return { chunks, lanes };
-}
-
-/**
- * Split a parallelizable GPU span into GOP-aligned Factoring Self-Scheduling (FSS) chunks
- * for concurrent export.
- */
-export function splitWorkStealingGopChunks(
-  span: PictureFrameSpan,
-  fps: number,
-  workerCount: number,
-): readonly PictureFrameSpan[] {
-  return planWorkStealingGopLanes(span, fps, workerCount).chunks;
-}
-
-/**
  * Stream-concatenate ordered raw binary files (e.g. homogeneous Annex-B H.264 chunks) directly
  * into one file in Node.js without spawning intermediate FFmpeg remux processes.
  */
@@ -859,7 +741,7 @@ export async function concatMediaSegmentsLosslessly(input: {
 
 /**
  * Stage 3 Execution Planner: maps any compiled PictureProgram + delivery range + RenderCache
- * into an ordered sequence of `passthrough-copy`, `cached-segment`, `gpu-sequential-run`, and `gpu-parallel-chunk` segments.
+ * into an ordered sequence of `passthrough-copy`, `cached-segment`, and `gpu-render` segments.
  */
 export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): Promise<DeliveryExecutionPlan> {
   const { program, range, quality, format, alpha, segmentStore, cache, signal } = input;
@@ -961,9 +843,8 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
 
   const pushGpuGap = (startFrame: number, endFrameExclusive: number): void => {
     if (endFrameExclusive <= startFrame) return;
-    const mode = programTemporalMode(program, { startFrame, endFrameExclusive });
     segments.push({
-      kind: mode === "sequential" ? "gpu-sequential-run" : "gpu-parallel-chunk",
+      kind: "gpu-render",
       startFrame,
       endFrameExclusive,
     });

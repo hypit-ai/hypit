@@ -71,8 +71,6 @@ export type LocalPictureRenderOptions = {
   readonly cache?: PictureVideoDeliveryCacheHint;
   /** Allow lossless H.264 stream-copy pass-through on unmodified IDR-aligned spans (defaults to true for standard/high MP4). */
   readonly smartRender?: boolean;
-  /** Parallel visual export workers ("auto" respects hardware encoder session budgets; 1 disables splitting). */
-  readonly parallelExportWorkers?: number | "auto";
   readonly workers?: number | "auto";
   readonly maxWorkers?: number;
   readonly maxPendingFrameBytes?: number;
@@ -133,14 +131,6 @@ export type PictureFrameCaptureWorker = {
     request: WorkerStillExportRequest,
     signal?: AbortSignal,
   ) => Promise<WorkerStillExportResult>;
-  /** Optional fast sibling page opened inside the same warm browser process for parallel chunk export. */
-  readonly openSibling?: (input: {
-    readonly url: string;
-    readonly width: number;
-    readonly height: number;
-    readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
-    readonly signal?: AbortSignal;
-  }) => Promise<PictureFrameCaptureWorker>;
   readonly gpuInfo?: GpuRendererInfo;
   readonly close: () => Promise<void>;
 };
@@ -181,7 +171,10 @@ export type PictureWorkerBackendAvailability =
  */
 export type PictureWorkerBackend = {
   readonly id: string;
+  /** Physical co-location of the active execution client (`"loopback"` = same machine as Host). */
   readonly locality: "loopback" | "remote";
+  /** Whether workers opened on the currently active backend support uncompressed `raw-rgba` streaming. */
+  readonly activeSupportsRawRgba?: boolean;
   observeAvailability(): Promise<PictureWorkerBackendAvailability>;
   clientProfile(): RenderClientProfile | undefined;
   /**
@@ -232,4 +225,13 @@ export function resolveRawRgbaPictureBackend(
   if (backend === undefined) return undefined;
   if (backend.resolveRawRgbaBackend !== undefined) return backend.resolveRawRgbaBackend();
   return backend.locality === "loopback" ? backend : undefined;
+}
+
+/** Return true iff workers opened directly on `backend`'s currently active route accept `raw-rgba`. */
+export function activeBackendSupportsRawRgba(
+  backend: PictureWorkerBackend | undefined,
+): boolean {
+  if (backend === undefined) return false;
+  if (backend.activeSupportsRawRgba !== undefined) return backend.activeSupportsRawRgba;
+  return resolveRawRgbaPictureBackend(backend) === backend;
 }

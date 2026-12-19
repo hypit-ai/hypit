@@ -649,24 +649,6 @@ export class ProjectPrerenderCoordinator {
       const status: NleStudioRenderSegmentStatus = tracked !== undefined
         ? tracked
         : this.#needsBackgroundCache(seg) ? "dirty" : "light";
-      const requiresSpanStart = seg.hasSequential
-        && index > 0
-        && state.plan.segments[index - 1]?.spanKey === seg.spanKey;
-      const captureTicket = this.#store?.issueCaptureTicket?.({
-        scope: this.#scope,
-        signature: seg.signature,
-        startFrame: seg.startFrame,
-        endFrameExclusive: seg.endFrameExclusive,
-        frameCount: seg.frameCount,
-        width: state.plan.canvas.width,
-        height: state.plan.canvas.height,
-        frameRate: { numerator: state.plan.frameRate.numerator, denominator: state.plan.frameRate.denominator },
-        quality: state.plan.quality,
-        bitrate: state.plan.bitrate,
-        colorSpace: state.plan.colorSpace,
-        ...(requiresSpanStart ? { requiresSpanStart: true } : {}),
-        ...(seg.hasSequential ? { spanKey: seg.spanKey } : {}),
-      });
       return {
         index: seg.index,
         startFrame: seg.startFrame,
@@ -674,7 +656,6 @@ export class ProjectPrerenderCoordinator {
         signature: seg.signature,
         kind: seg.kind,
         status,
-        ...(captureTicket === undefined ? {} : { captureTicket }),
       };
     });
     return {

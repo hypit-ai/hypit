@@ -323,13 +323,8 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
     this.#cpuGate = options.cpuGate;
     this.#diskCacheQuota = options.diskCacheQuota;
     this.#unsubscribePriorityPreempt = this.#cpuGate?.onPriorityPreempt((reason) => {
-      // Defer preemption to the microtask boundary so priority exports that acquire `cpuGate`
-      // and immediately invoke `materializeAudioFile` in the same turn can claim & reuse an
-      // already-running prewarm of the exact same composition before idle-only streams abort.
-      queueMicrotask(() => {
-        if (this.#closed || this.#cpuGate?.isPriorityBusy() !== true) return;
-        this.#preemptIdleStreams(reason);
-      });
+      if (this.#closed || this.#cpuGate?.isPriorityBusy() !== true) return;
+      this.#preemptIdleStreams(reason);
     });
     this.#unsubscribePriorityIdle = this.#cpuGate?.onPriorityIdle(() => {
       this.#drainPendingPrewarms();
@@ -861,7 +856,7 @@ export class LocalAudioMixdownStore implements AudioMixdownStore {
         signal?.throwIfAborted();
         return buildPcm16Wav(quantizeF32ToS16(f32Bytes), program.sampleRate, program.channels);
       }
-      if (existing === undefined) {
+      if (existing === undefined && options?.allowBackgroundPrewarm === true) {
         this.prewarm(scope, program);
       }
       const effectiveSignal = signal ?? new AbortController().signal;

@@ -2,7 +2,7 @@ import type { PictureProgramState, PictureProgramUpdate, PictureProgramVideoSour
 import type { PictureFrameRate, PictureFrameSpan, PictureOutputColorimetry } from "./types.js";
 import type { PictureNodeOverride } from "./gpu-compositor.js";
 import type { StillFrameMetadataLike } from "./contact-sheet.js";
-import type { PictureRenderSegmentArtifact, PictureRenderSegmentCaptureTicket } from "./video/index.js";
+import type { PictureRenderSegmentArtifact } from "./video/index.js";
 
 /**
  * Unified Stage 2 -> Stage 3 Dedicated Web Worker RPC contract shared identically by
@@ -16,11 +16,6 @@ export type PictureWorkerPresentOptions = {
   readonly policyMode?: string;
   readonly nodeOverrides?: readonly PictureNodeOverride[];
   readonly sourceRenditions?: Readonly<Record<string, PictureProgramVideoSourceOverride>>;
-  /** Backend-issued read-only ticket for opportunistic zero-drop live segment capture. */
-  readonly captureTicket?: PictureRenderSegmentCaptureTicket;
-  readonly captureMode?: "render-locked" | "realtime";
-  /** Authoritative global timeline frame corresponding to this present call. */
-  readonly captureGlobalFrame?: number;
 };
 
 export type PictureWorkerExportRequest =
@@ -125,7 +120,6 @@ export type PictureWorkerStillExportResult = {
 export type PictureWorkerDeviceStateEvent = {
   readonly state: "idle" | "ready" | "recovering" | "failed";
   readonly epoch: number;
-  readonly recovered?: boolean;
   readonly silent?: boolean;
   readonly gpuBusy?: boolean;
   readonly reason?: string;
@@ -140,7 +134,6 @@ export type PictureWorkerRpcRequest =
   | { readonly id: number; readonly kind: "ensureGpuReady" }
   | { readonly id: number; readonly kind: "getGpuInfo" }
   | { readonly id: number; readonly kind: "getDeviceState" }
-  | { readonly id: number; readonly kind: "recoverDevice" }
   | { readonly id: number; readonly kind: "warmFrame"; readonly frame: number; readonly options?: PictureWorkerPresentOptions }
   | { readonly id: number; readonly kind: "seekFrame"; readonly frame: number; readonly options?: PictureWorkerPresentOptions }
   | { readonly id: number; readonly kind: "playFrame"; readonly frame: number; readonly options?: PictureWorkerPresentOptions }
@@ -157,15 +150,7 @@ export type PictureWorkerRpcRequest =
 export type PictureWorkerRpcMessage =
   | { readonly kind: "result"; readonly id: number; readonly value: unknown }
   | { readonly kind: "error"; readonly id: number; readonly message: string; readonly name?: string; readonly code?: string }
-  | { readonly kind: "device-state"; readonly detail: PictureWorkerDeviceStateEvent }
-  | {
-      readonly kind: "segment-capture-done";
-      readonly ticketId: string;
-      readonly bytesWritten: number;
-      readonly codec: string;
-      readonly hardwareEncoder: boolean;
-      readonly colorimetry?: PictureOutputColorimetry;
-    };
+  | { readonly kind: "device-state"; readonly detail: PictureWorkerDeviceStateEvent };
 
 // ---------------------------------------------------------------------------
 // Host <-> Remote Browser Render Worker Bridge Wire Protocol (`/api/render-worker`)
@@ -225,14 +210,6 @@ export type RenderWorkerClientMessage =
   | {
       readonly type: "pong";
       readonly timestamp?: number;
-    }
-  | {
-      readonly type: "segment.capture-done";
-      readonly ticketId: string;
-      readonly bytesWritten: number;
-      readonly codec: string;
-      readonly hardwareEncoder: boolean;
-      readonly colorimetry?: PictureOutputColorimetry;
     }
   | {
       readonly type: "worker.opened";

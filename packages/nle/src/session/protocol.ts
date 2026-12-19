@@ -121,8 +121,6 @@ export type NleStudioRenderSegmentEntry = {
   readonly location?:
     | { readonly kind: "host-disk" }
     | { readonly kind: "client-opfs"; readonly clientId: string; readonly opfsUrl: string };
-  /** Backend-issued read-only ticket enabling foreground zero-drop live capture into OPFS. */
-  readonly captureTicket?: import("@hypit/picture-program/video").PictureRenderSegmentCaptureTicket;
 };
 
 export type NleStudioRenderSegmentsProjection = {
@@ -237,10 +235,6 @@ export type ParentToProgrammeMessage =
       readonly segments?: NleStudioRenderSegmentsProjection;
     }
   | {
-      readonly kind: "programme-recover";
-      readonly generation: string;
-    }
-  | {
       readonly kind: "programme-override";
       readonly generation: string;
       readonly frame: number;
@@ -277,7 +271,6 @@ export type ProgrammeToParentMessage =
       readonly kind: "programme-device-state";
       readonly generation: string;
       readonly state: NleStudioProgrammeDeviceState;
-      readonly recovered?: boolean;
       readonly silent?: boolean;
       readonly gpuBusy?: boolean;
       readonly hardwareGpu?: boolean;

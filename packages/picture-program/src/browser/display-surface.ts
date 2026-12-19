@@ -7,7 +7,6 @@ export type DisplaySurfaceMode = "interactive" | "headless";
 export type DisplaySurfaceEvent = {
   readonly state: DisplaySurfaceState;
   readonly epoch: number;
-  readonly recovered?: boolean;
   readonly silent?: boolean;
   readonly gpuBusy?: boolean;
   readonly reason?: string;
@@ -89,7 +88,6 @@ export type DisplaySurface = {
   readonly ensureReady: (signal?: AbortSignal, timeoutMs?: number) => Promise<PictureCompositorHandle>;
   readonly presentExternalFrame: (source: CanvasImageSource, requestedDensity: number) => boolean;
   readonly markLost: (reason: string) => void;
-  readonly recover: () => Promise<boolean>;
   readonly subscribe: (fn: (event: DisplaySurfaceEvent) => void) => () => void;
   readonly dispose: () => void;
 };
@@ -109,7 +107,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
   let mode: DisplaySurfaceMode = deps.initialMode ?? (isExternalCanvas ? "interactive" : "headless");
   let deviceState: DisplaySurfaceState = "idle";
   let lastError: string | null = null;
-  let hasBeenReady = false;
   let disposed = false;
   const listeners = new Set<(event: DisplaySurfaceEvent) => void>();
 
@@ -135,23 +132,18 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     deps.onInvalidate();
   }
 
-  function formatUnavailableMessage(error: unknown, recovered: boolean): string {
+  function formatUnavailableMessage(error: unknown): string {
     const text = error instanceof Error ? error.message : String(error ?? "");
     if (/secure context|navigator\.gpu/i.test(text)) {
       return "当前浏览器上下文不支持 WebGPU（请使用 localhost / HTTPS 及支持 WebGPU 的现代浏览器）。";
     }
     if (/adapter/i.test(text)) {
-      return recovered
-        ? "GPU 进程重启后未能恢复 WebGPU 图形适配器，请点击重新加载预览；若浏览器已限制当前站点使用 WebGPU，请重启浏览器。"
-        : "无法初始化 WebGPU 图形适配器，请检查浏览器硬件加速设置。";
+      return "无法初始化 WebGPU 图形适配器，请检查浏览器硬件加速设置。";
     }
     return "预览画面暂时中断，请点击重新加载预览。";
   }
 
-  function tryRebuild(
-    replaceCanvas: boolean,
-    recovered: boolean,
-  ): Promise<PictureCompositorHandle | null> {
+  function tryRebuild(replaceCanvas: boolean): Promise<PictureCompositorHandle | null> {
     if (disposed) return Promise.resolve(null);
     if (pendingBuild !== null) return pendingBuild;
     const run = (async (): Promise<PictureCompositorHandle | null> => {
@@ -168,9 +160,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
         compositor = nextComp;
         deviceState = "ready";
         lastError = null;
-        const wasRecovered = Boolean(recovered && hasBeenReady);
-        hasBeenReady = true;
-        notify({ state: "ready", recovered: wasRecovered, gpuBusy: false, epoch });
+        notify({ state: "ready", gpuBusy: false, epoch });
         return compositor;
       } catch (error) {
         if (disposed || targetEpoch !== epoch) return null;
@@ -179,7 +169,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
           lastError = error instanceof Error ? error.message : String(error ?? "");
           return null;
         }
-        const message = formatUnavailableMessage(error, recovered);
+        const message = formatUnavailableMessage(error);
         deviceState = "failed";
         lastError = message;
         notify({ state: "failed", silent: false, gpuBusy: true, epoch, message });
@@ -238,7 +228,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     let replaceCanvas = false;
     while (true) {
       signal?.throwIfAborted();
-      const rebuilt = await tryRebuild(replaceCanvas, replaceCanvas);
+      const rebuilt = await tryRebuild(replaceCanvas);
       signal?.throwIfAborted();
       if (rebuilt && rebuilt.isAlive()) return rebuilt;
       if (deviceState === "failed" && mode !== "headless") {
@@ -276,7 +266,7 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
       return false;
     }
     if (!compositor || !compositor.isAlive()) {
-      void tryRebuild(false, false);
+      void tryRebuild(false);
       return false;
     }
     try {
@@ -291,14 +281,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     }
   }
 
-  async function recover(): Promise<boolean> {
-    invalidateEpoch();
-    deviceState = "recovering";
-    lastError = null;
-    notify({ state: "recovering", silent: false, gpuBusy: true, epoch, reason: "manual-recover", message: "正在重新加载预览画面…" });
-    return (await tryRebuild(true, true)) !== null;
-  }
-
   return {
     getEpoch: () => epoch,
     getState: () => deviceState,
@@ -311,7 +293,6 @@ export function createDisplaySurface(deps: DisplaySurfaceDeps): DisplaySurface {
     ensureReady,
     presentExternalFrame,
     markLost,
-    recover,
     subscribe(fn: (event: DisplaySurfaceEvent) => void): () => void {
       listeners.add(fn);
       return () => { listeners.delete(fn); };

@@ -29,16 +29,6 @@ function wrapChromiumPage(page: ChromiumPicturePage, signal?: AbortSignal) {
       page.exportVisualRange(exportReq, callSignal),
     exportStills: (stillReq: import("../types.js").WorkerStillExportRequest, callSignal?: AbortSignal) =>
       page.exportStills(stillReq, callSignal),
-    openSibling: async (siblingInput: {
-      readonly url: string;
-      readonly width: number;
-      readonly height: number;
-      readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
-      readonly signal?: AbortSignal;
-    }) => {
-      const sibling = await page.openSibling(siblingInput);
-      return wrapChromiumPage(sibling, siblingInput.signal);
-    },
     ...(page.gpuInfo === undefined ? {} : { gpuInfo: page.gpuInfo }),
     close: () => {
       signal?.removeEventListener("abort", abort);
@@ -73,6 +63,7 @@ export function localChromiumPictureBackend(
   const backend: PictureWorkerBackend = {
     id: "hypit.picture.chromium-local",
     locality: "loopback",
+    activeSupportsRawRgba: true,
     resolveRawRgbaBackend() {
       return backend;
     },

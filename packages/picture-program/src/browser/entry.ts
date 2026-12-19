@@ -33,10 +33,8 @@ import {
   type VideoSourceLike,
 } from "./compositor/index.js";
 import { createDisplaySurface, type DisplaySurfaceMode } from "./display-surface.js";
-import { ClosedGopSegmentRecorder } from "./segment-recorder.js";
 import { createTimeMapEvaluator } from "./time-map-eval.js";
 import { createBrowserVisualExporter } from "./visual-exporter.js";
-import type { PictureRenderSegmentCaptureReceipt, PictureRenderSegmentCaptureTicket } from "../video/index.js";
 import { createWebCodecsVideoPool, type WebCodecsDecodeMode, type WebCodecsVideoPool } from "./webcodecs-video-pool.js";
 
 /** Pure Dedicated Web Worker Stage 3 Picture Runtime (zero DOM globals). */
@@ -113,7 +111,6 @@ function createPictureRuntime(input: {
   readonly mode?: DisplaySurfaceMode;
   readonly canvas?: OffscreenCanvas;
   readonly onDeviceState?: (event: PictureWorkerDeviceStateEvent) => void;
-  readonly onSegmentCaptureDone?: (receipt: PictureRenderSegmentCaptureReceipt) => void;
 }) {
   let state: PictureProgramState = input.initialState;
   let baseUrl = input.baseUrl;
@@ -808,20 +805,41 @@ function createPictureRuntime(input: {
     return `${url}\u0000${decodeIndex}\u0000${origin}\u0000${outputLinear ? "1" : "0"}\u0000${rendition.packedAlpha ?? ""}\u0000${interp?.rotationDegrees ?? 0}\u0000${sar ? `${sar.numerator}/${sar.denominator}` : "1/1"}\u0000${pic ? `${pic.colorPrimaries}:${pic.colorTransfer}:${pic.colorMatrix}:${pic.colorRange}:${pic.alphaMode}` : ""}`;
   }
 
+  function isReverseVideoFrame(entry: WorkerVideoEntry, frame: number): boolean {
+    const cur = entry.frames[frame];
+    if (cur == null) return false;
+    const curSec = seconds(cur.position);
+    const limit = Math.min(entry.frames.length, frame + 5);
+    for (let f = frame + 1; f < limit; f++) {
+      const nxt = entry.frames[f];
+      if (nxt == null) break;
+      const nxtSec = seconds(nxt.position);
+      if (nxtSec < curSec - 1e-6) return true;
+      if (nxtSec > curSec + 1e-6) return false;
+    }
+    if (frame > 0) {
+      const prev = entry.frames[frame - 1];
+      if (prev != null && seconds(prev.position) > curSec + 1e-6) return true;
+    }
+    return false;
+  }
+
   function shouldUseL2VideoCache(
     entry: WorkerVideoEntry,
     rendition: { readonly packedAlpha: VideoPackedAlpha | undefined },
     _mode: WebCodecsDecodeMode,
     isInteractiveOverride: boolean,
     sharedUrlCount: number,
+    isReverse = false,
   ): boolean {
     if (entry.outputColorMode === "mixed") return false;
     // Keep Preview and Export on identical GPU sampling paths:
-    // - Plain single-use sRGB videos stay on zero-copy `GPUExternalTexture` (no extra 8-bit quantization pass).
-    // - Linear-sRGB, temporal echo, frame-blend, vertical-stack alpha, shared-URL fan-out, and Tier-0
-    //   interactive overrides bake into L2 `GPUTexture` and close raw `VideoFrame`s immediately to free DPB.
+    // - Plain single-use forward sRGB videos stay on zero-copy `GPUExternalTexture` (no extra 8-bit quantization pass).
+    // - Linear-sRGB, temporal echo, frame-blend, vertical-stack alpha, shared-URL fan-out, reverse clips,
+    //   and Tier-0 interactive overrides bake into L2 `GPUTexture` and close raw `VideoFrame`s immediately to free DPB.
     return (
       isInteractiveOverride
+      || isReverse
       || entry.outputColorMode === "linear"
       || entry.temporalSpecs !== null
       || entry.reconstruction === "frame-blend"
@@ -863,18 +881,115 @@ function createPictureRuntime(input: {
     const reconstruction = entry.reconstruction ?? "sided";
     const targetSec = seconds(sample.position);
     const outputLinear = entry.outputColorMode === "linear";
-    const useL2 = shouldUseL2VideoCache(entry, rendition, mode, l2Options.isInteractiveOverride, l2Options.sharedUrlCount);
+    const isReverse = isReverseVideoFrame(entry, frame);
+    const useL2 = shouldUseL2VideoCache(entry, rendition, mode, l2Options.isInteractiveOverride, l2Options.sharedUrlCount, isReverse);
     const comp = useL2 && (l2Options.allowL2Read || l2Options.allowL2Bake) ? getCurrentCompositor() : null;
     const canReadL2 = Boolean(useL2 && l2Options.allowL2Read && comp && comp.isAlive());
     const canBakeL2 = Boolean(useL2 && l2Options.allowL2Bake && comp && comp.isAlive());
 
-    const acquireSinglePart = async (decodeIndex: number | null): Promise<SingleDecodedPart> => {
+    // Block-window reverse L2 prefill: decode up to B upcoming reverse source frames in ascending
+    // PTS order (1 GOP seek, 0 B-frame/sequential resets) into existing L2 GPUTextures so reverse
+    // playback drops from O(G^2) to O(G^2/B).
+    const prefillReverseBlockToL2 = async (targetDecodeIndex: number, targetPtsUs: number): Promise<SingleDecodedPart | null> => {
+      const dims = videoPool.getTrackDimensions(rendition.url);
+      const srcPixels = dims ? dims.width * dims.height : (state.canvas.width * state.canvas.height);
+      const maxBlock = srcPixels > 2560 * 1440 ? (outputLinear ? 3 : 6) : (outputLinear ? 8 : 16);
+      const blockByDecodeIndex = new Map<number, { ptsUs: number; maxDelta: number }>([
+        [targetDecodeIndex, { ptsUs: targetPtsUs, maxDelta: 0 }],
+      ]);
+      let prevSec = targetSec;
+      for (let f = frame + 1; f < entry.frames.length; f++) {
+        const s = entry.frames[f];
+        if (s == null) break;
+        const sSec = seconds(s.position);
+        if (sSec > prevSec + 1e-6) break;
+        prevSec = sSec;
+        const res = videoPool.resolveSampleAtTime(rendition.url, sSec, s.side, reconstruction);
+        if (res === null) break;
+        const delta = f - frame;
+        const existingPrimary = blockByDecodeIndex.get(res.primaryDecodeIndex);
+        if (existingPrimary !== undefined) {
+          existingPrimary.maxDelta = delta;
+        } else if (blockByDecodeIndex.size < maxBlock) {
+          blockByDecodeIndex.set(res.primaryDecodeIndex, { ptsUs: res.primaryPtsUs, maxDelta: delta });
+        } else {
+          break;
+        }
+        if (res.secondaryDecodeIndex !== undefined && res.secondaryPtsUs !== undefined) {
+          const existingSec = blockByDecodeIndex.get(res.secondaryDecodeIndex);
+          if (existingSec !== undefined) {
+            existingSec.maxDelta = delta;
+          } else if (blockByDecodeIndex.size < maxBlock) {
+            blockByDecodeIndex.set(res.secondaryDecodeIndex, { ptsUs: res.secondaryPtsUs, maxDelta: delta });
+          }
+        }
+      }
+      if (blockByDecodeIndex.size <= 1) return null;
+      // Sort strictly by presentation timestamp (`ptsUs`) ascending so B-frame streams never step
+      // backwards in PTS order and cause sequential L1 pruning / decoder resets.
+      const sorted = [...blockByDecodeIndex.entries()]
+        .sort((a, b) => a[1].ptsUs - b[1].ptsUs);
+      let targetPart: SingleDecodedPart | null = null;
+      try {
+        for (const [idx, info] of sorted) {
+          signal.throwIfAborted();
+          const idxKey = videoL2CacheKey(rendition.url, idx, "coded", rendition, outputLinear);
+          if (idx !== targetDecodeIndex) {
+            const existing = comp!.acquireCachedVideoFrame(idxKey);
+            if (existing !== null) { existing.release(); continue; }
+          }
+          const acq = await videoPool.decodeAtDecodeIndex(rendition.url, idx, signal, entry.id, "sequential", 0);
+          if (acq === null) continue;
+          try {
+            const baked = comp!.isAlive()
+              ? comp!.bakeVideoFrameToCache({
+                  key: idxKey,
+                  url: rendition.url,
+                  source: acq.frame,
+                  origin: "coded",
+                  interpretation: rendition.interpretation,
+                  packedAlpha: rendition.packedAlpha,
+                  outputLinear,
+                  ...(idx === targetDecodeIndex ? {} : { retainFrames: info.maxDelta + 1 }),
+                })
+              : null;
+            if (baked !== null) {
+              acq.release();
+              if (idx === targetDecodeIndex) {
+                targetPart = { source: null, gpuCacheKey: baked.key, decodeIndex: idx, release: baked.release };
+              } else {
+                baked.release();
+              }
+            } else if (idx === targetDecodeIndex) {
+              targetPart = { source: acq.frame, gpuCacheKey: null, decodeIndex: idx, release: acq.release };
+            } else {
+              acq.release();
+            }
+          } catch (bakeErr) {
+            acq.release();
+            throw bakeErr;
+          }
+        }
+        return targetPart;
+      } catch (err) {
+        targetPart?.release();
+        if (err && typeof err === "object" && (err as { code?: string }).code === "GPU_DEVICE_LOST") throw err;
+        if (signal.aborted) throw err;
+        return null;
+      }
+    };
+
+    const acquireSinglePart = async (decodeIndex: number | null, decodePtsUs?: number): Promise<SingleDecodedPart> => {
       if (canReadL2 && decodeIndex !== null) {
         const key = videoL2CacheKey(rendition.url, decodeIndex, "coded", rendition, outputLinear);
         const hit = comp!.acquireCachedVideoFrame(key);
         if (hit !== null) {
           return { source: null, gpuCacheKey: hit.key, decodeIndex, release: hit.release };
         }
+      }
+      if (isReverse && canBakeL2 && decodeIndex !== null && decodePtsUs !== undefined) {
+        const prefilled = await prefillReverseBlockToL2(decodeIndex, decodePtsUs);
+        if (prefilled !== null) return prefilled;
       }
       const acquired = decodeIndex !== null
         ? await videoPool.decodeAtDecodeIndex(rendition.url, decodeIndex, signal, entry.id, mode, effectiveRetainUs)
@@ -941,7 +1056,7 @@ function createPictureRuntime(input: {
         resolved = videoPool.resolveSampleAtTime(rendition.url, targetSec, sample.side, "frame-blend");
       }
       if (resolved !== null) {
-        const partA = await acquireSinglePart(resolved.primaryDecodeIndex);
+        const partA = await acquireSinglePart(resolved.primaryDecodeIndex, resolved.primaryPtsUs);
         if (resolved.secondaryDecodeIndex === undefined || !(resolved.blendAlpha !== undefined && resolved.blendAlpha > 1e-4)) {
           return {
             entry,
@@ -961,7 +1076,7 @@ function createPictureRuntime(input: {
         }
         let partB: SingleDecodedPart;
         try {
-          partB = await acquireSinglePart(resolved.secondaryDecodeIndex);
+          partB = await acquireSinglePart(resolved.secondaryDecodeIndex, resolved.secondaryPtsUs);
         } catch (err) {
           partA.release();
           throw err;
@@ -991,8 +1106,13 @@ function createPictureRuntime(input: {
       }
     }
 
-    const resolved = videoPool.resolveSampleAtTime(rendition.url, targetSec, sample.side, reconstruction);
-    const part = await acquireSinglePart(resolved?.primaryDecodeIndex ?? null);
+    let resolved = videoPool.resolveSampleAtTime(rendition.url, targetSec, sample.side, reconstruction);
+    if (resolved === null && isReverse) {
+      const ok = await videoPool.probe(rendition.url, signal);
+      signal.throwIfAborted();
+      if (ok) resolved = videoPool.resolveSampleAtTime(rendition.url, targetSec, sample.side, reconstruction);
+    }
+    const part = await acquireSinglePart(resolved?.primaryDecodeIndex ?? null, resolved?.primaryPtsUs);
     return {
       entry,
       sampleFrame: frame,
@@ -1069,7 +1189,8 @@ function createPictureRuntime(input: {
       const val = values[i]!;
       if (!val.renditionUrl || (val.source === null && val.secondarySource === null)) continue;
       const sharedUrlCount = urlCounts.get(val.renditionUrl) ?? 1;
-      if (!shouldUseL2VideoCache(val.entry, { packedAlpha: val.packedAlpha }, mode, false, sharedUrlCount)) continue;
+      const isReverse = isReverseVideoFrame(val.entry, val.sampleFrame);
+      if (!shouldUseL2VideoCache(val.entry, { packedAlpha: val.packedAlpha }, mode, false, sharedUrlCount, isReverse)) continue;
       const outputLinear = val.entry.outputColorMode === "linear";
       let nextSource = val.source;
       let nextSecondarySource = val.secondarySource;
@@ -1372,7 +1493,6 @@ function createPictureRuntime(input: {
       clearCapturePrefetch();
       videoPool?.resetDecoders();
       releaseInteractiveFrame();
-      abortAllLiveCaptures();
       disposeCanvasLeaves();
     },
   });
@@ -1429,47 +1549,6 @@ function createPictureRuntime(input: {
     checkVisual();
   }
 
-  type ActiveLiveCapture = {
-    readonly ticket: PictureRenderSegmentCaptureTicket;
-    readonly mode: "render-locked" | "realtime";
-    readonly recorder: ClosedGopSegmentRecorder;
-    expectedGlobalFrame: number;
-  };
-  let activeLiveCapture: ActiveLiveCapture | null = null;
-  let activeSequentialSpanKey: string | null = null;
-  let lastSequentialGlobalFrame = -2;
-  const inFlightLiveFinishes = new Set<ClosedGopSegmentRecorder>();
-  const abortedRealtimeTicketIds = new Set<string>();
-  const MAX_ABORTED_REALTIME_TICKETS = 64;
-
-  function rememberAbortedRealtimeTicket(ticketId: string): void {
-    abortedRealtimeTicketIds.add(ticketId);
-    if (abortedRealtimeTicketIds.size > MAX_ABORTED_REALTIME_TICKETS) {
-      const oldest = abortedRealtimeTicketIds.values().next().value;
-      if (oldest !== undefined) abortedRealtimeTicketIds.delete(oldest);
-    }
-  }
-
-  function abortLiveCapture(markRealtimeBackoff = false): Promise<void> {
-    if (activeLiveCapture !== null) {
-      if (markRealtimeBackoff && activeLiveCapture.mode === "realtime") {
-        rememberAbortedRealtimeTicket(activeLiveCapture.ticket.ticketId);
-      }
-      const closing = activeLiveCapture.recorder.abort();
-      activeLiveCapture = null;
-      return closing;
-    }
-    return Promise.resolve();
-  }
-
-  function abortAllLiveCaptures(): Promise<void> {
-    const closings: Promise<void>[] = [abortLiveCapture(false)];
-    for (const rec of inFlightLiveFinishes) closings.push(rec.abort());
-    inFlightLiveFinishes.clear();
-    abortedRealtimeTicketIds.clear();
-    return Promise.allSettled(closings).then(() => undefined);
-  }
-
   async function presentFrame(
     frame: number,
     options: PictureWorkerPresentOptions | undefined,
@@ -1483,54 +1562,20 @@ function createPictureRuntime(input: {
     checkActiveEntries(activeEntries);
     const pendingCanvas = activeEntries.filter(entry => !entry.ready);
     if (playing && pendingCanvas.length > 0) {
-      abortLiveCapture(false);
       checkVisual();
       warmDecoder(frame, options);
       return { hit: "hold", provisional: true, cached: false, presented: false };
     }
-    const ticket = options?.captureTicket;
-    const captureMode = options?.captureMode;
-    const globalFrame = options?.captureGlobalFrame;
     const nodeOverrides = options?.nodeOverrides as readonly CompositorNodeOverride[] | undefined;
-    const baseCaptureEligible = ticket !== undefined
-      && captureMode !== undefined
-      && globalFrame !== undefined
-      && !options?.draft
-      && !(nodeOverrides?.length);
-
-    if (activeLiveCapture !== null) {
-      if (
-        !baseCaptureEligible
-        || ticket!.ticketId !== activeLiveCapture.ticket.ticketId
-        || globalFrame !== activeLiveCapture.expectedGlobalFrame
-      ) {
-        // Only apply realtime backoff when playback actually dropped frames mid-segment within the same ticket.
-        const droppedMidSegment = activeLiveCapture.mode === "realtime"
-          && baseCaptureEligible
-          && ticket!.ticketId === activeLiveCapture.ticket.ticketId
-          && globalFrame! > activeLiveCapture.expectedGlobalFrame;
-        abortLiveCapture(droppedMidSegment);
-      }
-    }
-
-    const canStartSequential = !ticket?.requiresSpanStart
-      || (ticket.spanKey !== undefined && activeSequentialSpanKey === ticket.spanKey && lastSequentialGlobalFrame === (globalFrame ?? -10) - 1);
-    const realtimeBackedOff = captureMode === "realtime" && ticket !== undefined && abortedRealtimeTicketIds.has(ticket.ticketId);
-    const willAttemptCapture = baseCaptureEligible && !realtimeBackedOff && (
-      activeLiveCapture !== null
-      || (globalFrame === ticket!.startFrame && canStartSequential)
-    );
-
     const density = gpuDevice.getEffectiveDensity(options?.density ?? 1);
     const comp = (await gpuDevice.ensureReady(signal)) as PictureCompositor;
     const framePolicy: CompositorPolicy | null = nodeOverrides?.length
       ? { nodeOverrides, motionBlurSamplesCap: PICTURE_MOTION_BLUR_SAMPLES.draft, ...(playing ? { holdOnProvisional: true } : {}) }
-      : options?.draft || (!willAttemptCapture && options?.policyMode === "realtime" && density < 1)
+      : options?.draft || (options?.policyMode === "realtime" && density < 1)
         ? { motionBlurSamplesCap: PICTURE_MOTION_BLUR_SAMPLES.draft, ...(playing ? { holdOnProvisional: true } : {}) }
         : playing ? { holdOnProvisional: true } : null;
     try {
       if (nodeOverrides && interactiveFrame?.frame === frame && interactiveFrame.comp === comp) {
-        abortLiveCapture(false);
         signal.throwIfAborted();
         const result = await comp.renderFrame(frame, signal, density, framePolicy, true);
         if (!nodeOverrides.length) releaseInteractiveFrame();
@@ -1538,7 +1583,6 @@ function createPictureRuntime(input: {
       }
       releaseInteractiveFrame();
       const prepared: AcquiredVideoSample[] = [];
-      let usedLossyProxy = false;
       try {
         const imgWait = decodeImages(frame, signal);
         const tasks: Promise<unknown>[] = [];
@@ -1555,9 +1599,6 @@ function createPictureRuntime(input: {
             entry.currentBlendAlpha = 0;
             entry.frameSources = null;
             continue;
-          }
-          if (options?.sourceRenditions?.[entry.id]?.proxy === true) {
-            usedLossyProxy = true;
           }
           const rendition = effectiveVideoRendition(entry, options);
           const sharedUrlCount = rendition.url ? (urlCounts.get(rendition.url) ?? 1) : 1;
@@ -1587,60 +1628,6 @@ function createPictureRuntime(input: {
         if (fontsDirty) await ensureFontsReady(signal);
         signal.throwIfAborted();
         checkVisual();
-        // Prepare the live-capture VideoEncoder BEFORE rendering the segment's first frame so
-        // renderFrame -> appendCanvasFrame runs synchronously within the same turn without yielding
-        // across an async boundary after the WebGPU swapchain texture is presented.
-        if (usedLossyProxy) {
-          abortLiveCapture(false);
-        } else if (
-          willAttemptCapture
-          && ticket !== undefined
-          && captureMode !== undefined
-          && globalFrame === ticket.startFrame
-          && activeLiveCapture === null
-        ) {
-          const requestedDensity = (typeof density === "number" && Number.isFinite(density) && density > 0)
-            ? Math.max(0.05, Math.min(4, density))
-            : 1;
-          const expectedW = Math.abs(requestedDensity - 1) < 1e-6
-            ? state.canvas.width
-            : Math.max(2, Math.floor((state.canvas.width * requestedDensity) / 2) * 2);
-          const expectedH = Math.abs(requestedDensity - 1) < 1e-6
-            ? state.canvas.height
-            : Math.max(2, Math.floor((state.canvas.height * requestedDensity) / 2) * 2);
-          if (expectedW === ticket.width && expectedH === ticket.height) {
-            const recorder = await ClosedGopSegmentRecorder.create({
-              width: ticket.width,
-              height: ticket.height,
-              fps: ticket.fps,
-              frameRate: ticket.frameRate,
-              bitrate: ticket.bitrate,
-              gopFrames: ticket.gopFrames,
-              frameCount: ticket.frameCount,
-              opfsKey: ticket.opfsKey,
-              requireHardwareEncoder: captureMode === "realtime",
-              maxQueueDepth: captureMode === "realtime" ? 4 : 6,
-            }, signal);
-            if (recorder !== null && !signal.aborted) {
-              activeLiveCapture = {
-                ticket,
-                mode: captureMode,
-                recorder,
-                expectedGlobalFrame: ticket.startFrame,
-              };
-            } else {
-              recorder?.abort();
-            }
-            signal.throwIfAborted();
-          }
-        }
-        const captureThisFrame = !usedLossyProxy
-          && willAttemptCapture
-          && ticket !== undefined
-          && captureMode !== undefined
-          && activeLiveCapture !== null
-          && activeLiveCapture.ticket.ticketId === ticket.ticketId
-          && globalFrame === activeLiveCapture.expectedGlobalFrame;
         const rendered = await comp.renderFrame(
           frame,
           signal,
@@ -1651,78 +1638,11 @@ function createPictureRuntime(input: {
         if (nodeOverrides?.length && !signal.aborted && comp === gpuDevice.getCurrentCompositor()) {
           interactiveFrame = { frame, comp, values: prepared };
         }
-        if (rendered.presented === false) {
-          abortLiveCapture(false);
-        } else if (globalFrame !== undefined) {
-          if (ticket?.spanKey !== undefined) {
-            if (activeSequentialSpanKey === ticket.spanKey && lastSequentialGlobalFrame === globalFrame - 1) {
-              lastSequentialGlobalFrame = globalFrame;
-            } else if (!ticket.requiresSpanStart && globalFrame === ticket.startFrame) {
-              activeSequentialSpanKey = ticket.spanKey;
-              lastSequentialGlobalFrame = globalFrame;
-            } else {
-              activeSequentialSpanKey = null;
-              lastSequentialGlobalFrame = -2;
-            }
-          } else {
-            activeSequentialSpanKey = null;
-            lastSequentialGlobalFrame = -2;
-          }
-
-          if (usedLossyProxy) {
-            abortLiveCapture(false);
-          } else if (
-            captureThisFrame
-            && activeLiveCapture !== null
-            && ticket !== undefined
-            && activeLiveCapture.ticket.ticketId === ticket.ticketId
-            && globalFrame === activeLiveCapture.expectedGlobalFrame
-          ) {
-            const outputCanvas = comp.getOutputCanvas?.() ?? gpuDevice.getPresentationCanvas();
-            const dimsMatch = outputCanvas !== null
-              && outputCanvas.width === ticket.width
-              && outputCanvas.height === ticket.height;
-            if (!dimsMatch) {
-              abortLiveCapture(false);
-            } else {
-              const localCaptureFrame = globalFrame - ticket.startFrame;
-              const appended = activeLiveCapture.recorder.appendCanvasFrame(
-                localCaptureFrame,
-                outputCanvas,
-                comp.isCpuReadbackOutput?.() === true,
-              );
-              if (!appended) {
-                abortLiveCapture(activeLiveCapture.mode === "realtime");
-              } else {
-                activeLiveCapture.expectedGlobalFrame += 1;
-                if (activeLiveCapture.expectedGlobalFrame === ticket.endFrameExclusive) {
-                  const completed = activeLiveCapture;
-                  activeLiveCapture = null;
-                  inFlightLiveFinishes.add(completed.recorder);
-                  void completed.recorder.finish().then((summary) => {
-                    input.onSegmentCaptureDone?.({
-                      ticketId: completed.ticket.ticketId,
-                      bytesWritten: summary.bytesWritten,
-                      codec: summary.codec,
-                      hardwareEncoder: summary.hardwareEncoder,
-                      ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
-                    });
-                  }).catch(() => {
-                    // Discard failed opportunistic live capture without disrupting playback.
-                  }).finally(() => {
-                    inFlightLiveFinishes.delete(completed.recorder);
-                  });
-                }
-              }
-            }
-          }
-        }
         return rendered;
       } finally {
         if (interactiveFrame?.values !== prepared) releaseVideoBatch({ values: prepared });
       }
     } catch (error) {
-      abortLiveCapture(false);
       releaseInteractiveFrame();
       if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST") {
         gpuDevice.markLost((error as Error).message || "present");
@@ -1742,7 +1662,6 @@ function createPictureRuntime(input: {
     if (typeof nextBaseUrl === "string" && nextBaseUrl.length > 0) baseUrl = nextBaseUrl;
     releaseInteractiveFrame();
     clearCapturePrefetch();
-    abortAllLiveCaptures();
     const nodeSpans: Record<string, readonly PictureFrameSpan[]> = { ...state.document.spans, ...update.spans.upsert };
     for (const id of update.spans.remove) delete nodeSpans[id];
     const transfers = state.document.transfers.slice(0, update.transfers.length) as Record<string, unknown>[];
@@ -1943,6 +1862,11 @@ function createPictureRuntime(input: {
   function startCapturePrefetch(frame: number, signal: AbortSignal): void {
     if (videos.length === 0 || frame < 0 || frame >= state.frameCount) return;
     if (prefetchedCapture && prefetchedCapture.frame === frame) return;
+    // Reverse clips use idle-encoder block-window L2 prefill in `prepareFrameForCapture`; skip
+    // concurrent `allowL2Bake=false` prefetch so reverse frames never trigger single-frame resets.
+    for (const entry of videos) {
+      if (isReverseVideoFrame(entry, frame)) return;
+    }
     clearCapturePrefetch();
     const controller = new AbortController();
     const onParentAbort = (): void => controller.abort(signal.reason);
@@ -2162,9 +2086,12 @@ function createPictureRuntime(input: {
       throw error;
     } finally {
       clearCapturePrefetch();
-      disposeCanvasLeaves();
       captureSequentialMode = false;
       activeCaptureCount -= 1;
+      if (activeCaptureCount === 0 && pendingBackgroundHibernate && backgroundPaused) {
+        pendingBackgroundHibernate = false;
+        hibernateIdleResources();
+      }
     }
   }
 
@@ -2180,10 +2107,29 @@ function createPictureRuntime(input: {
       throw error;
     } finally {
       clearCapturePrefetch();
-      disposeCanvasLeaves();
       captureSequentialMode = false;
       activeCaptureCount -= 1;
+      if (activeCaptureCount === 0 && pendingBackgroundHibernate && backgroundPaused) {
+        pendingBackgroundHibernate = false;
+        hibernateIdleResources();
+      }
     }
+  }
+
+  function isSafeToHibernate(): boolean {
+    return activeCaptureCount === 0 || backgroundPauseWaiters.size > 0;
+  }
+
+  /**
+   * Release idle VideoDecoders, L1/L2 caches, offscreen surfaces, and leaf canvases while
+   * keeping the warm `GPUDevice` and compiled WGSL pipeline cache intact so background workers
+   * yield 100% hardware decoder slots & texture VRAM during sustained foreground editing.
+   */
+  function hibernateIdleResources(): void {
+    clearCapturePrefetch();
+    videoPool.resetDecoders();
+    disposeCanvasLeaves();
+    gpuDevice.getCurrentCompositor()?.clearSurfacePool?.(true);
   }
 
   async function waitGpuQueueIdle(timeoutMs = 1_000): Promise<void> {
@@ -2205,7 +2151,6 @@ function createPictureRuntime(input: {
   function dispose(): void {
     releaseInteractiveFrame();
     clearCapturePrefetch();
-    void abortAllLiveCaptures();
     disposeCanvasLeaves();
     for (const rec of imageNodes.values()) disposeImageRecord(rec);
     imageNodes.clear();
@@ -2219,7 +2164,6 @@ function createPictureRuntime(input: {
   }
 
   async function disposeAsync(): Promise<void> {
-    await abortAllLiveCaptures();
     await waitGpuQueueIdle();
     dispose();
   }
@@ -2237,7 +2181,6 @@ function createPictureRuntime(input: {
       return comp.getGpuInfo();
     },
     getDeviceState: () => gpuDevice.getState(),
-    recoverDevice: () => gpuDevice.recover(),
     warmFrame(frame: number, options?: PictureWorkerPresentOptions) {
       if (!Number.isSafeInteger(frame) || frame < 0 || frame >= state.frameCount) return;
       warmDecoder(Math.max(0, frame - 1), options);
@@ -2251,18 +2194,18 @@ function createPictureRuntime(input: {
     // them at native density 1 so lower live-render preview tiers never blur cached segments.
     presentSegmentFrame: (_signature: string, url: string, localFrame: number, signal: AbortSignal) =>
       runSerializedPresent(signal, () => {
-        abortLiveCapture(false);
         releaseInteractiveFrame();
         return videoPool.presentAtIndex(resolveRuntimeUrl(url), localFrame, 1, signal);
       }),
     clearSegmentDecoders: () => {
-      abortAllLiveCaptures();
       videoPool.clear();
       getCurrentCompositor()?.clearVideoFrameCache();
     },
     captureFrame,
     exportVisualRange,
     exportStills,
+    isSafeToHibernate,
+    hibernateIdleResources,
     dispose,
     disposeAsync,
   };
@@ -2280,13 +2223,36 @@ const workerScope = globalThis as unknown as PictureWorkerScope;
 let runtime: PictureRuntimeInstance | null = null;
 const activeControllers = new Map<number, AbortController>();
 const activeTasks = new Set<Promise<void>>();
+const BACKGROUND_PAUSE_HIBERNATE_MS = 3_000;
 let backgroundPaused = false;
+let pendingBackgroundHibernate = false;
+let backgroundHibernateTimer: ReturnType<typeof setTimeout> | null = null;
 const backgroundPauseWaiters = new Set<() => void>();
+
+function clearBackgroundHibernateTimer(): void {
+  if (backgroundHibernateTimer !== null) {
+    clearTimeout(backgroundHibernateTimer);
+    backgroundHibernateTimer = null;
+  }
+}
 
 function setBackgroundPaused(paused: boolean): void {
   if (backgroundPaused === paused) return;
   backgroundPaused = paused;
-  if (!paused) {
+  if (paused) {
+    clearBackgroundHibernateTimer();
+    backgroundHibernateTimer = setTimeout(() => {
+      backgroundHibernateTimer = null;
+      if (!backgroundPaused || runtime === null) return;
+      if (runtime.isSafeToHibernate()) {
+        runtime.hibernateIdleResources();
+      } else {
+        pendingBackgroundHibernate = true;
+      }
+    }, BACKGROUND_PAUSE_HIBERNATE_MS);
+  } else {
+    clearBackgroundHibernateTimer();
+    pendingBackgroundHibernate = false;
     for (const wake of backgroundPauseWaiters) wake();
     backgroundPauseWaiters.clear();
   }
@@ -2306,6 +2272,10 @@ async function waitIfBackgroundPaused(signal: AbortSignal): Promise<void> {
       };
       backgroundPauseWaiters.add(wake);
       signal.addEventListener("abort", onAbort, { once: true });
+      if (pendingBackgroundHibernate && runtime !== null) {
+        pendingBackgroundHibernate = false;
+        runtime.hibernateIdleResources();
+      }
     });
   }
 }
@@ -2367,9 +2337,6 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
           onDeviceState(detail) {
             postWorkerMessage({ kind: "device-state", detail });
           },
-          onSegmentCaptureDone(receipt) {
-            postWorkerMessage({ kind: "segment-capture-done", ...receipt });
-          },
         });
         postWorkerMessage({
           kind: "result",
@@ -2428,11 +2395,6 @@ workerScope.addEventListener("message", (event: MessageEvent<PictureWorkerRpcReq
         case "getDeviceState":
           postWorkerMessage({ kind: "result", id: req.id, value: runtime.getDeviceState() });
           return;
-        case "recoverDevice": {
-          const ok = await runtime.recoverDevice();
-          postWorkerMessage({ kind: "result", id: req.id, value: ok });
-          return;
-        }
         case "warmFrame":
           runtime.warmFrame(req.frame, req.options);
           postWorkerMessage({ kind: "result", id: req.id, value: true });

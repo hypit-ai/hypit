@@ -23,6 +23,11 @@ export type AudioMixdownReadOptions = {
    * - `"cache-only"`: return immediately if already cached on disk or running; otherwise return `undefined`.
    */
   readonly mode?: AudioMixdownReadMode;
+  /**
+   * When true (default false), a far-ahead `"demand"` seek slice that misses disk cache may also
+   * start a cancellable full-timeline background `prewarm()`. Keep false when `idlePrerender` is off.
+   */
+  readonly allowBackgroundPrewarm?: boolean;
 };
 
 /**

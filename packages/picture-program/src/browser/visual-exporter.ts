@@ -16,7 +16,7 @@ import {
   muxAnnexBFramesToMp4,
   selectH264EncoderCandidates,
   type H264EncoderCandidate,
-} from "./segment-recorder.js";
+} from "./h264-encoder.js";
 
 export type BrowserVisualExportRequest = PictureWorkerExportRequest;
 export type BrowserVisualExportTimings = PictureWorkerTimings;
@@ -283,7 +283,7 @@ export function createBrowserVisualExporter(deps: BrowserVisualExportDeps) {
         }
         // Guard against true B-frame reordering (non-monotonic timestamps), while tolerating
         // Windows MediaFoundation 100ns timestamp rounding (~few microseconds).
-        if (lastChunkTimestamp !== null && chunk.timestamp <= lastChunkTimestamp) {
+        if (lastChunkTimestamp !== null && chunk.timestamp + 20 < lastChunkTimestamp) {
           const err = new Error(
             `WebCodecs encoder emitted out-of-order H.264 frame (prev ${lastChunkTimestamp}us, got ${chunk.timestamp}us).`,
           );

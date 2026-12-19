@@ -12,11 +12,11 @@ import {
   type RenderWorkerClientMessage,
   type RenderWorkerHostMessage,
 } from "@hypit/picture-program";
-import type { PictureRenderSegmentCaptureReceipt } from "@hypit/picture-program/video";
 import type { GpuRendererInfo, RenderClientProfile } from "./hardware.js";
 import type { RenderClientGpuGate } from "./hardware-gate.js";
 import type { RenderStageRegistry } from "./server.js";
 import {
+  activeBackendSupportsRawRgba,
   NO_RENDER_CLIENT_CONNECTED_CODE,
   NoRenderClientError,
   RemoteRawRgbaDisallowedError,
@@ -154,6 +154,7 @@ export type RemoteBrowserBridgeOptions = {
  */
 export class RemoteBrowserBridge implements PictureWorkerBackend {
   readonly id = "hypit.picture.browser-remote";
+  readonly activeSupportsRawRgba = false;
   get locality(): "loopback" | "remote" {
     return this.#selectClient()?.profile.locality ?? "remote";
   }
@@ -165,7 +166,6 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
   readonly #gpuGate: RenderClientGpuGate | undefined;
   readonly #onGpuObserved: ((info: GpuRendererInfo) => void) | undefined;
   readonly #allowLoopbackClients: boolean;
-  #onSegmentCaptureDone: ((clientId: string, receipt: PictureRenderSegmentCaptureReceipt) => void) | undefined;
   #onOpfsInventory: ((clientId: string, segments: readonly OpfsSegmentMetaWire[]) => void) | undefined;
   readonly #clients = new Map<string, ConnectedRemoteClient>();
   readonly #topologyListeners = new Set<() => void>();
@@ -175,12 +175,6 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
     this.#gpuGate = options.gpuGate;
     this.#onGpuObserved = options.onGpuObserved;
     this.#allowLoopbackClients = options.allowLoopbackClients === true;
-  }
-
-  setSegmentCaptureHandler(
-    handler: ((clientId: string, receipt: PictureRenderSegmentCaptureReceipt) => void) | undefined,
-  ): void {
-    this.#onSegmentCaptureDone = handler;
   }
 
   setOpfsInventoryHandler(
@@ -439,26 +433,6 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
       switch (msg.type) {
         case "pong":
           return;
-        case "segment.capture-done": {
-          if (
-            typeof msg.ticketId === "string"
-            && msg.ticketId.length > 0
-            && typeof msg.bytesWritten === "number"
-            && Number.isFinite(msg.bytesWritten)
-            && msg.bytesWritten > 0
-            && typeof msg.codec === "string"
-            && msg.codec.length > 0
-          ) {
-            this.#onSegmentCaptureDone?.(client.profile.clientId, {
-              ticketId: msg.ticketId,
-              bytesWritten: msg.bytesWritten,
-              codec: msg.codec,
-              hardwareEncoder: Boolean(msg.hardwareEncoder),
-              ...(msg.colorimetry === undefined ? {} : { colorimetry: msg.colorimetry }),
-            });
-          }
-          return;
-        }
         case "worker.opened": {
           if (typeof msg.requestId !== "string" || typeof msg.workerId !== "string") return;
           const pending = client.pending.get(msg.requestId);
@@ -894,9 +868,6 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
           callSignal,
         );
       },
-      openSibling: async (siblingInput) => {
-        return await this.#openWorkerOnClient(client, siblingInput);
-      },
       ...(resolvedGpuInfo === undefined ? {} : { gpuInfo: resolvedGpuInfo }),
       close: async () => {
         input.signal?.removeEventListener("abort", onOpenSignalAbort);
@@ -950,6 +921,9 @@ export function createRoutingPictureBackend(options: {
     },
     get locality(): "loopback" | "remote" {
       return active()?.locality ?? (options.local === undefined ? "remote" : options.local.locality);
+    },
+    get activeSupportsRawRgba(): boolean {
+      return activeBackendSupportsRawRgba(active());
     },
     resolveRawRgbaBackend(): PictureWorkerBackend | undefined {
       return resolveRawRgbaPictureBackend(options.local);
