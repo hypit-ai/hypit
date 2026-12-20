@@ -313,6 +313,7 @@ const zhCN: NleMessages = {
   "bin.applyToSelected": "应用到选中片段",
   "bin.applyTransition": "应用转场",
   "bin.addToTimeline": "添加到时间线",
+  "bin.audio.canvas": "画布",
   "bin.audio.stock": "音乐音效",
   "bin.audio.search": "搜索音频",
   "bin.audio.noMatch": "没有匹配的音频",

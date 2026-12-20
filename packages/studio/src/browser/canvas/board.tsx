@@ -58,7 +58,7 @@ import {
 } from "./presentation.js";
 import { RemoveObjectsDialog } from "./RemoveObjectsDialog.js";
 import { activePhases, emptyHistory, MediaLightbox, NodeHistoryStrip, useRunEntries } from "./RunHistory.js";
-import { canInvoke, currentSelection, selectionIs, useCanvasSessionClient, type Recipe } from "./session.js";
+import { canInvoke, currentMedia, sameMedia, useCanvasSessionClient, type Recipe } from "./session.js";
 import { IconButton } from "./ui.js";
 import { ZoomControl, type ZoomCommand } from "./ZoomControl.js";
 import "./canvas.css";
@@ -129,8 +129,8 @@ function linksFor(board: CanvasDocument, catalog: Catalog, source: CanvasNode, t
 
 function aspectIdentity(node: CanvasNode, board: CanvasDocument) {
   if (!("recipe" in node)) return `media:${node.media.path}`;
-  const selected = currentSelection(board.results[node.id]?.current);
-  return selected ? `res:${selected.address.environment}/${selected.address.invocation}/${selected.output}/${selected.resource}` : undefined;
+  const selected = currentMedia(board.results[node.id]?.current);
+  return selected ? `media:${selected.path}` : undefined;
 }
 
 export function CanvasBoard(props: BoardProps) {
@@ -208,7 +208,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
   const object = byId.get(inspecting ?? "");
   const selectedWire = links.find(link => wireId(link) === wire);
   const hand = spacePan || (tool === "hand" && !pick);
-  const { entries, refresh: refreshRuns } = useRunEntries(board, inspecting ?? historyNode ?? lightbox?.nodeId);
+  const { entries, refresh: refreshRuns } = useRunEntries(board, catalog);
 
   useLayoutEffect(() => {
     const host = stageHostRef.current;
@@ -393,7 +393,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     }
     const isRecipe = "recipe" in node;
     const history = entries[node.id] ?? emptyHistory;
-    const hasPreview = !isRecipe || history.files.length > 0 || currentSelection(board.results[node.id]?.current) !== undefined;
+    const hasPreview = !isRecipe || history.files.length > 0 || currentMedia(board.results[node.id]?.current) !== undefined;
     const layout = board.layout[node.id];
     const hasManualSize = layout?.width !== undefined || layout?.height !== undefined;
     const items: AddNodeItem[] = [
@@ -404,7 +404,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
       ...(isRecipe ? [{ key: "history", label: t("history.generationHistory"), icon: History, run: () => {
         setChoices(undefined); setPicked([node.id]); bringToFront([node.id]); setWire(undefined); setHistoryNode(node.id);
       } }] : []),
-      ...(isRecipe && currentSelection(board.results[node.id]?.current) !== undefined ? [{ key: "clear-result", label: t("board.clearSelectedOutput"), icon: CircleOff, run: () => {
+      ...(isRecipe && currentMedia(board.results[node.id]?.current) !== undefined ? [{ key: "clear-result", label: t("board.clearSelectedOutput"), icon: CircleOff, run: () => {
         setChoices(undefined);
         void session.operate({ kind: "result.clear", node: node.id, expectedRevision: revision }).catch(() => {});
       } }] : []),
@@ -464,19 +464,22 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         ? audioCardSize.height
         : position.width !== undefined ? Math.max(96, Math.round(width / idealAspect)) : size.height;
       const history = entries[node.id] ?? emptyHistory;
-      const current = board.results[node.id]?.current;
+      const nodeResults = board.results[node.id];
+      const current = nodeResults?.current;
+      const lastFailure = nodeResults?.lastFailure;
       const run = current?.kind === "invocation"
         ? history.runs.find(item => item.address.environment === current.address.environment
           && item.address.invocation === current.address.invocation)
-        : undefined;
-      const selection = currentSelection(current);
-      const activeFileIndex = selection ? history.files.findIndex(entry => selectionIs(selection, entry.selection)) : -1;
-      const activeFile = activeFileIndex >= 0 ? history.files[activeFileIndex] : undefined;
+        : current === undefined && lastFailure !== undefined
+          ? { phase: lastFailure.phase, issue: lastFailure.message }
+          : undefined;
+      const selectedMedia = currentMedia(current);
+      const activeFileIndex = selectedMedia ? history.files.findIndex(entry => sameMedia(selectedMedia, entry.media)) : -1;
       const backgroundRunning = current?.kind !== "invocation" && history.runs.some(item => activePhases.has(item.phase));
-      const mediaMissing = nodeMediaMissing(node, catalog);
-      const expectsPreview = !isRecipe || selection !== undefined;
+      const mediaMissing = nodeMediaMissing(node, catalog, board);
+      const expectsPreview = !isRecipe || selectedMedia !== undefined;
       const rawPreview = expectsPreview && !mediaMissing
-        ? resolveNodePreview(session.projectId, node, catalog, selection, activeFile?.mediaType)
+        ? resolveNodePreview(session.projectId, node, catalog, selectedMedia)
         : undefined;
       const previewKey = rawPreview?.posterUrl ?? "";
       const probedDuration = previewKey ? probedDurations[previewKey] : undefined;
@@ -496,21 +499,21 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         accepts: inputsFor(node, catalog).length > 0,
         supplies: outputsFor(node).length > 0,
         files: history.files,
-        selection,
+        currentMedia: selectedMedia,
         activeFileIndex,
-        runsCount: history.runs.length,
+        runsCount: history.runs.length + (lastFailure !== undefined ? 1 : 0),
         run,
         awaiting: current?.kind === "invocation" && (!run || run.phase === "complete"),
         backgroundRunning,
         specHint: nodeSpecHint(node, catalog),
-        mediaSpec: nodeMediaSpec(node, catalog),
+        mediaSpec: nodeMediaSpec(node, catalog, board),
         audioCaption: nodeAudioCaption(node, catalog),
         mediaMissing,
         preview,
         previewLoadFailed: previewKey.length > 0 && failedPreviewKeys.has(previewKey),
         canReplaceMedia: !isRecipe,
         canRetry: isRecipe,
-        canCancelRun: run !== undefined && activePhases.has(run.phase),
+        canCancelRun: current?.kind === "invocation" && run !== undefined && activePhases.has(run.phase),
       };
     });
     return buildCanvasBaseGeometry({ cards, links });
@@ -1002,13 +1005,13 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         const files = (entries[targetNode.id] ?? emptyHistory).files;
         if (files.length > 1) {
           event.preventDefault();
-          const current = currentSelection(board.results[targetNode.id]?.current);
-          const activeIndex = current ? files.findIndex(item => selectionIs(current, item.selection)) : -1;
+          const current = currentMedia(board.results[targetNode.id]?.current);
+          const activeIndex = current ? files.findIndex(item => sameMedia(current, item.media)) : -1;
           const delta = event.key === "ArrowLeft" ? -1 : 1;
           const nextIndex = activeIndex < 0 ? 0 : (activeIndex + delta + files.length) % files.length;
           const nextFile = files[nextIndex];
           if (nextFile) {
-            void session.operate({ kind: "result.select", node: targetNode.id, selection: nextFile.selection, expectedRevision: revision }).catch(() => {});
+            void session.operate({ kind: "result.select", node: targetNode.id, media: nextFile.media, expectedRevision: revision }).catch(() => {});
           }
         }
       }
@@ -1338,7 +1341,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
     const nextIndex = card.activeFileIndex < 0 ? 0 : (card.activeFileIndex + delta + card.files.length) % card.files.length;
     const target = card.files[nextIndex];
     if (target) {
-      void session.operate({ kind: "result.select", node: nodeId, selection: target.selection, expectedRevision: live.revision }).catch(() => {});
+      void session.operate({ kind: "result.select", node: nodeId, media: target.media, expectedRevision: live.revision }).catch(() => {});
     }
   }, [session]);
 
@@ -1494,7 +1497,7 @@ function Canvas({ board, catalog, revision, busy, active = true }: BoardProps) {
         {/* History strip beside the selected node */}
         <AnimatePresence>{!pick && !connecting && historyTarget && "recipe" in historyTarget && selectedIds.length <= 1 && (
           <NodeSidePanel key={`history-${historyTarget.id}`} nodeId={historyTarget.id} suspended={layoutPhase !== undefined}>
-            <NodeHistoryStrip node={historyTarget} document={board} entries={(entries[historyTarget.id] ?? emptyHistory).runs}
+            <NodeHistoryStrip node={historyTarget} catalog={catalog} document={board} entries={(entries[historyTarget.id] ?? emptyHistory).runs}
               files={(entries[historyTarget.id] ?? emptyHistory).files} defaultAspect={aspectOf(historyTarget)}
               revision={revision} busy={busy} refresh={refreshRuns}
               close={() => setHistoryNode(undefined)}

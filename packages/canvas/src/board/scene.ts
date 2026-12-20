@@ -4,13 +4,15 @@
  * 2. `composeCanvasScene`: overlays ephemeral selection/trace/pick/zIndex state in O(N) with zero Bézier math.
  * 3. `applyCanvasOverridesToScene`: patches moved/resized cards and ONLY their incident edges during live gestures.
  */
-import type { CanvasNode, CanvasSelection } from "../document.js";
+import type { CanvasFailurePhase, CanvasNode, MediaReference } from "../document.js";
 import type { CanvasObservation } from "../session/protocol.js";
 import { computeBezierGeometry, type WorldRect } from "./geometry.js";
 import { wireId, type Wire } from "./wiring.js";
 
 export type CanvasHistoryObservation = Extract<CanvasObservation, { readonly kind: "history" }>;
-export type CanvasSceneHistoryRun = CanvasHistoryObservation["runs"][number];
+export type CanvasSceneHistoryRun =
+  | CanvasHistoryObservation["runs"][number]
+  | { readonly phase: CanvasFailurePhase; readonly issue?: string; readonly observation?: undefined };
 export type CanvasSceneHistoryFile = CanvasHistoryObservation["files"][number];
 
 export type CanvasAudioWaveformRef = {
@@ -48,7 +50,7 @@ export type CanvasBaseCardInput = {
   readonly accepts: boolean;
   readonly supplies: boolean;
   readonly files: readonly CanvasSceneHistoryFile[];
-  readonly selection?: CanvasSelection | undefined;
+  readonly currentMedia?: MediaReference | undefined;
   readonly activeFileIndex: number;
   readonly runsCount: number;
   readonly run?: CanvasSceneHistoryRun | undefined;
@@ -187,7 +189,7 @@ export type CanvasCardGeometryOverride = {
 };
 
 const activeRunPhases = new Set(["queued", "submitting", "running", "collecting", "received"]);
-const problemRunPhases = new Set(["failed", "unavailable", "unconfirmed", "empty", "cancelled"]);
+const problemRunPhases = new Set(["failed", "unavailable", "unconfirmed", "empty", "cancelled", "materialize-failed"]);
 const neutralProblemPhases = new Set(["cancelled", "empty", "unconfirmed"]);
 
 /** Build structural cards and precomputed cubic Bézier edges (independent of selection/hover/trace). */
@@ -203,7 +205,7 @@ export function buildCanvasBaseGeometry(input: {
     const problem = run !== undefined && problemRunPhases.has(run.phase);
     const isNeutralProblem = run !== undefined && neutralProblemPhases.has(run.phase);
     const previewKey = card.preview?.posterUrl ?? "";
-    const expectsPreview = !isRecipe || card.selection !== undefined;
+    const expectsPreview = !isRecipe || card.currentMedia !== undefined;
     const hasUsablePreview = card.preview !== undefined && !card.previewLoadFailed && card.mediaMissing === undefined;
     const isVideo = hasUsablePreview && card.preview.mediaType.startsWith("video/");
     const isImage = hasUsablePreview && !isVideo && !card.preview.mediaType.startsWith("audio/");

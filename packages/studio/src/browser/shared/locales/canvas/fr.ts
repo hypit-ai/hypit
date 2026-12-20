@@ -29,7 +29,6 @@ const fr: CanvasMessages = {
   "session.cancelUnsupported": "Ce point de terminaison ne peut pas interrompre une requête en cours.",
   "session.cancelTooLate": "Le résultat est déjà en cours de collecte.",
   "session.cancelFailed": "Impossible d'arrêter la requête.",
-  "session.addedToProjectMedia": "Ajouté aux médias du projet / {path}",
 
   // Draft field recovery
   "draft.apply": "Appliquer le brouillon",
@@ -56,6 +55,7 @@ const fr: CanvasMessages = {
   "phase.cancelled": "Annulé",
   "phase.unconfirmed": "Non confirmé",
   "phase.unavailable": "Indisponible",
+  "phase.materializeFailed": "Échec de l'enregistrement",
 
   // Edges & connectors
 
@@ -83,8 +83,7 @@ const fr: CanvasMessages = {
   "history.noPreview": "Aucun aperçu disponible",
   "history.inUseClickToClear": "Utilisé (cliquer pour retirer)",
   "history.useOutput": "Utiliser comme sortie",
-  "history.exportAsset": "Exporter la ressource",
-  "history.addToProjectMedia": "Ajouter aux médias du projet",
+  "history.exportAsset": "Télécharger",
   "history.activeOutput": "Sortie active",
   "history.clearSelection": "Effacer la sélection",
   "history.selectedUnavailable": "Le résultat sélectionné n'est pas disponible",
@@ -92,12 +91,8 @@ const fr: CanvasMessages = {
   "history.clickToWatch": "Cliquer pour afficher sur la carte",
   "history.clickToFollow": "Cliquer pour suivre sur la carte",
   "history.removeRun": "Retirer de l'historique",
+  "history.dismissRun": "Ignorer",
   "history.empty": "Les résultats générés apparaîtront ici.",
-
-  // Adopt media dialog
-  "adopt.sourceNamePlaceholder": "Nom source",
-  "adopt.folder": "Dossier",
-  "adopt.folderPlaceholder": "Racine de la bibliothèque",
 
   // Model picker
   "modelPicker.model": "Modèle",

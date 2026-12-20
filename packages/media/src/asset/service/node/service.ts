@@ -1,7 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { copyFile, link, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { copyFile, link, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
-import { defaultMediaSelection, type MediaInspection } from "../../../index.js";
+import { pipeline } from "node:stream/promises";
+import {
+  defaultMediaSelection,
+  inferAudiovisualMediaType,
+  isAudiovisualMediaType,
+  mediaFileExtension,
+  normalizeMediaType,
+  type MediaInspection,
+} from "../../../index.js";
 import {
   type MediaAdoptionContext,
   type MediaAssetReference,
@@ -14,6 +23,8 @@ import {
   ProjectAssetService,
   type AdoptLibraryProjectAssetRequest,
   type AdoptLibraryProjectAssetResult,
+  type AdoptProjectStreamRequest,
+  type AdoptProjectStreamResult,
   type ProjectAssetCatalog,
   type ProjectAssetKind,
   type ProjectMediaProxyOptions,
@@ -37,8 +48,11 @@ import { NodeProjectMediaViews } from "./views.js";
 /** A source a caller named that the Media Executor could not inspect as the declared media type. */
 class MediaAdoptionRejected extends Error {
   readonly category = "invalid-request";
-  readonly code = "media-rejected";
-  constructor(message: string) { super(message); }
+  readonly code: string;
+  constructor(message: string, code = "media-rejected") {
+    super(message);
+    this.code = code;
+  }
 }
 
 /** The Media Executor step a ProjectHost binds for AV adoption: inspect a local file of a declared media type. */
@@ -60,13 +74,18 @@ export type AdoptProjectMediaRequest = {
   readonly sourceName?: string;
   readonly mediaType: string;
   readonly folder?: string;
+  /** Optional ordinary virtual folder name in `assets/library.json` (created at root if absent; ignored when `folder` ID is given). */
+  readonly folderName?: string | null;
   readonly displayName?: string;
   readonly target?: MediaAssetReference;
   readonly filePolicy?: "copy" | "link";
+  /** When `target` already exists and is available, reuse it idempotently; self-heals a partial dedicated directory when its manifest is absent. */
+  readonly reuseIfPresent?: boolean;
 };
 
 export type AdoptProjectMediaResult = AdoptMediaFileResult & {
   readonly reference: MediaAssetReference;
+  readonly reused?: boolean;
   readonly catalog: ProjectAssetCatalog;
 };
 
@@ -75,14 +94,18 @@ export type AdoptProjectAssetRequest = {
   readonly sourcePath: string;
   readonly sourceName?: string;
   readonly folder?: string;
+  /** Optional ordinary virtual folder name in `assets/library.json` (created at root if absent; ignored when `folder` ID is given). */
+  readonly folderName?: string | null;
   readonly target?: ProjectAssetReference;
   readonly filePolicy?: "copy" | "link";
+  readonly reuseIfPresent?: boolean;
 };
 
 export type AdoptProjectAssetResult = {
   readonly kind: ProjectAssetKind;
   readonly reference: ProjectAssetReference;
   readonly assetPath: string;
+  readonly reused?: boolean;
   readonly catalog: ProjectAssetCatalog;
 };
 
@@ -123,28 +146,60 @@ function safeFileName(value: string, extensionOverride?: string): string {
   return `${safeStem(stemSource)}${extension}`;
 }
 
-const audiovisualMediaTypes: Readonly<Record<string, string>> = {
-  ".mp4": "video/mp4",
-  ".mov": "video/quicktime",
-  ".webm": "video/webm",
-  ".mkv": "video/x-matroska",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".avif": "image/avif",
-  ".svg": "image/svg+xml",
-  ".exr": "image/x-exr",
-  ".wav": "audio/wav",
-  ".mp3": "audio/mpeg",
-  ".flac": "audio/flac",
-  ".aac": "audio/aac",
-  ".m4a": "audio/mp4",
-  ".ogg": "audio/ogg",
-};
+function sanitizeOptionalName(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const cleaned = raw.replaceAll("\\", "/").split("/").at(-1)?.trim() ?? "";
+  if (cleaned.length === 0 || cleaned === "." || cleaned === "..") return undefined;
+  return cleaned;
+}
 
-function inferAudiovisualMediaType(filePath: string): string | undefined {
-  return audiovisualMediaTypes[extname(filePath).toLowerCase()];
+function classifyStreamAdoption(request: AdoptProjectStreamRequest):
+  | { readonly category: "audiovisual"; readonly mediaType: string; readonly sourceName: string }
+  | { readonly category: "production"; readonly kind: ProjectAssetKind; readonly extension: string; readonly sourceName: string } {
+  const rawName = sanitizeOptionalName(request.sourceName);
+  const declared = request.mediaType === undefined ? undefined : normalizeMediaType(request.mediaType);
+
+  if (rawName !== undefined) {
+    const prod = classifyProductionAssetFile(rawName);
+    if (prod !== undefined) {
+      return { category: "production", kind: prod.kind, extension: prod.extension, sourceName: rawName };
+    }
+  }
+
+  const inferredAv = rawName === undefined ? undefined : inferAudiovisualMediaType(rawName);
+  const declaredAv = declared !== undefined && isAudiovisualMediaType(declared) ? declared : undefined;
+  const avMediaType = declaredAv ?? inferredAv;
+  if (avMediaType !== undefined) {
+    const ext = mediaFileExtension(avMediaType);
+    const hasExt = rawName !== undefined && extname(rawName).length > 0;
+    if (!hasExt && ext === undefined) {
+      throw new MediaAdoptionRejected(`Unsupported audiovisual media type ${avMediaType}.`);
+    }
+    const sourceName = rawName === undefined
+      ? `asset.${ext!}`
+      : hasExt ? rawName : `${rawName}.${ext!}`;
+    return { category: "audiovisual", mediaType: avMediaType, sourceName };
+  }
+
+  if (declared !== undefined) {
+    const ext = mediaFileExtension(declared);
+    if (ext !== undefined) {
+      const candidate = rawName === undefined
+        ? `asset.${ext}`
+        : extname(rawName).length > 0 ? rawName : `${rawName}.${ext}`;
+      const prod = classifyProductionAssetFile(candidate);
+      if (prod !== undefined) {
+        return { category: "production", kind: prod.kind, extension: prod.extension, sourceName: candidate };
+      }
+    }
+    throw new MediaAdoptionRejected(`Unsupported asset media type ${declared}.`);
+  }
+
+  throw new MediaAdoptionRejected(
+    rawName !== undefined
+      ? `Unsupported asset file ${rawName}.`
+      : "Stream asset adoption requires a supported sourceName or mediaType.",
+  );
 }
 
 function safeLibraryAssetId(id: string): string {
@@ -232,13 +287,44 @@ export class NodeProjectAssetService extends ProjectAssetService {
     if (inspect === undefined) return Promise.reject(new Error("This Project has no Media Executor for adoption."));
     return this.serializeWrite(async () => {
       context.signal?.throwIfAborted();
-      const placement = request.folder === undefined ? undefined : { folder: request.folder, library: await this.readLibrary() };
-      if (placement !== undefined) requireProjectMediaFolder(placement.library.document.root, placement.folder);
       const sourceName = sourceFileName(request.sourcePath, request.sourceName);
       const reference = await this.#mediaTarget(request, sourceName);
+      const assetPath = resolve(this.#root, reference.path);
+
+      if (request.reuseIfPresent === true && request.target !== undefined) {
+        const currentCatalog = await this.refresh();
+        const existing = currentCatalog.entries.find(
+          item => item.reference.path === reference.path && item.state === "available",
+        );
+        if (existing !== undefined) {
+          const document = await this.open(reference);
+          const mediaPath = resolve(dirname(assetPath), document.media.file.path);
+          return { assetPath, mediaPath, document, reference, reused: true, catalog: currentCatalog };
+        }
+        const leafDir = dirname(assetPath);
+        if (leafDir !== this.#directory && await exists(leafDir)) {
+          const entries = await readdir(leafDir).catch(() => [] as string[]);
+          const hasOtherManifest = entries.some(name => name.endsWith(".media.json") && join(leafDir, name) !== assetPath);
+          if (!hasOtherManifest) {
+            await rm(leafDir, { recursive: true, force: true });
+          }
+        }
+      }
+
+      const folderName = request.folder === undefined
+        && request.folderName !== undefined && request.folderName !== null && request.folderName.trim().length > 0
+        ? request.folderName.trim()
+        : undefined;
+      const placement = request.folder !== undefined
+        ? { kind: "id" as const, folder: request.folder, library: await this.readLibrary() }
+        : folderName !== undefined
+          ? { kind: "name" as const, folderName, library: await this.readLibrary() }
+          : undefined;
+      if (placement?.kind === "id") requireProjectMediaFolder(placement.library.document.root, placement.folder);
+
       const result = await adoptMediaFile({
         sourcePath: request.sourcePath,
-        assetPath: resolve(this.#root, reference.path),
+        assetPath,
         mediaType: request.mediaType,
         filePolicy: request.filePolicy ?? "copy",
         mediaFile: safeFileName(sourceName),
@@ -252,17 +338,26 @@ export class NodeProjectAssetService extends ProjectAssetService {
       }, context);
       let revision: string | undefined;
       if (placement !== undefined) {
-        const { library, folder } = placement;
+        const { library } = placement;
         try {
-          if (moveProjectMediaAsset(library.document.root, reference, folder)) revision = await this.writeLibrary(library);
+          if (placement.kind === "id") {
+            if (moveProjectMediaAsset(library.document.root, reference, placement.folder)) {
+              revision = await this.writeLibrary(library);
+            }
+          } else {
+            const { id: folderId, created } = ensureProjectMediaFolder(library.document.root, placement.folderName, null);
+            const moved = moveProjectMediaAsset(library.document.root, reference, folderId);
+            if (created || moved) revision = await this.writeLibrary(library);
+          }
         } catch (error) {
           await this.refresh();
-          throw new Error(`Asset was adopted at ${reference.path}, but could not be placed in folder ${folder}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+          const label = placement.kind === "id" ? placement.folder : placement.folderName;
+          throw new Error(`Asset was adopted at ${reference.path}, but could not be placed in folder ${label}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
         }
       }
       const catalog = await this.refresh();
       if (revision !== undefined) this.publishLibrary(revision);
-      return { ...result, reference, catalog };
+      return { ...result, reference, reused: false, catalog };
     });
   }
 
@@ -276,10 +371,30 @@ export class NodeProjectAssetService extends ProjectAssetService {
       if (classified === undefined) {
         throw new MediaAdoptionRejected(`Unsupported production asset file ${sourceName}.`);
       }
-      const placement = request.folder === undefined ? undefined : { folder: request.folder, library: await this.readLibrary() };
-      if (placement !== undefined) requireProjectMediaFolder(placement.library.document.root, placement.folder);
       const reference = await this.#productionTarget(request, sourceName, classified.extension);
       const destination = resolve(this.#root, reference.path);
+
+      if (request.reuseIfPresent === true && request.target !== undefined) {
+        const currentCatalog = await this.refresh();
+        const existing = currentCatalog.entries.find(
+          item => item.reference.path === reference.path && item.state === "available",
+        );
+        if (existing !== undefined) {
+          return { kind: classified.kind, reference, assetPath: destination, reused: true, catalog: currentCatalog };
+        }
+      }
+
+      const folderName = request.folder === undefined
+        && request.folderName !== undefined && request.folderName !== null && request.folderName.trim().length > 0
+        ? request.folderName.trim()
+        : undefined;
+      const placement = request.folder !== undefined
+        ? { kind: "id" as const, folder: request.folder, library: await this.readLibrary() }
+        : folderName !== undefined
+          ? { kind: "name" as const, folderName, library: await this.readLibrary() }
+          : undefined;
+      if (placement?.kind === "id") requireProjectMediaFolder(placement.library.document.root, placement.folder);
+
       const policy = request.filePolicy ?? "copy";
       if (policy === "copy" && destination !== source) {
         if (await exists(destination)) throw new Error(`Project Asset destination ${destination} already exists.`);
@@ -297,13 +412,125 @@ export class NodeProjectAssetService extends ProjectAssetService {
       }
       let revision: string | undefined;
       if (placement !== undefined) {
-        const { library, folder } = placement;
-        if (moveProjectMediaAsset(library.document.root, reference, folder)) revision = await this.writeLibrary(library);
+        const { library } = placement;
+        if (placement.kind === "id") {
+          if (moveProjectMediaAsset(library.document.root, reference, placement.folder)) {
+            revision = await this.writeLibrary(library);
+          }
+        } else {
+          const { id: folderId, created } = ensureProjectMediaFolder(library.document.root, placement.folderName, null);
+          const moved = moveProjectMediaAsset(library.document.root, reference, folderId);
+          if (created || moved) revision = await this.writeLibrary(library);
+        }
       }
       const catalog = await this.refresh();
       if (revision !== undefined) this.publishLibrary(revision);
-      return { kind: classified.kind, reference, assetPath: destination, catalog };
+      return { kind: classified.kind, reference, assetPath: destination, reused: false, catalog };
     });
+  }
+
+  /**
+   * Neutral streaming adoption primitive for any supported audiovisual media or production asset.
+   * Stages bytes on the same filesystem inside `assets/.hypit-stream-*` for instant CoW/link commit,
+   * then routes audiovisual files through `adopt` (`ffprobe` + `.media.json`) and non-AV files through `adoptAsset`.
+   */
+  override async adoptStream(
+    request: AdoptProjectStreamRequest,
+    context: MediaAdoptionContext = {},
+  ): Promise<AdoptProjectStreamResult> {
+    context.signal?.throwIfAborted();
+    const classified = classifyStreamAdoption(request);
+    if (classified.category === "audiovisual" && this.#inspect === undefined) {
+      throw new Error("This Project has no Media Executor for adoption.");
+    }
+
+    if (request.reuseIfPresent === true && request.target !== undefined) {
+      const targetReference = classified.category === "audiovisual"
+        ? await this.#mediaTarget({
+          sourcePath: classified.sourceName,
+          mediaType: classified.mediaType,
+          target: request.target,
+        }, classified.sourceName)
+        : await this.#productionTarget({
+          sourcePath: classified.sourceName,
+          target: request.target,
+        }, classified.sourceName, classified.extension);
+      const currentCatalog = await this.observe();
+      const existing = currentCatalog.entries.find(
+        item => item.reference.path === targetReference.path && item.state === "available",
+      );
+      if (existing !== undefined && existing.state === "available") {
+        return {
+          kind: existing.kind,
+          reference: existing.reference,
+          reused: true,
+          catalog: currentCatalog,
+        };
+      }
+    }
+
+    await mkdir(this.#directory, { recursive: true });
+    const stagingDir = await mkdtemp(join(this.#directory, ".hypit-stream-"));
+    const stagedName = classified.category === "production"
+      ? safeFileName(classified.sourceName, classified.extension)
+      : safeFileName(classified.sourceName);
+    const stagedPath = join(stagingDir, stagedName);
+    try {
+      await pipeline(
+        request.bytes,
+        createWriteStream(stagedPath, { flags: "wx" }),
+        context.signal === undefined ? {} : { signal: context.signal },
+      );
+      const info = await stat(stagedPath);
+      if (info.size === 0) {
+        throw new MediaAdoptionRejected(`Uploaded file ${classified.sourceName} is empty.`, "empty-media");
+      }
+      context.signal?.throwIfAborted();
+      if (classified.category === "audiovisual") {
+        const adopted = await this.adopt({
+          sourcePath: stagedPath,
+          sourceName: classified.sourceName,
+          mediaType: classified.mediaType,
+          ...(request.target === undefined ? {} : { target: request.target }),
+          ...(request.folder === undefined ? {} : { folder: request.folder }),
+          ...(request.folderName === undefined ? {} : { folderName: request.folderName }),
+          ...(request.displayName === undefined ? {} : { displayName: request.displayName }),
+          ...(request.reuseIfPresent === undefined ? {} : { reuseIfPresent: request.reuseIfPresent }),
+          filePolicy: "copy",
+        }, context);
+        const entry = adopted.catalog.entries.find(
+          item => item.reference.path === adopted.reference.path && item.state !== "invalid",
+        );
+        const fallbackKind: ProjectAssetKind = classified.mediaType.startsWith("image/")
+          ? "image"
+          : classified.mediaType.startsWith("video/")
+            ? "video"
+            : "audio";
+        return {
+          kind: entry !== undefined && entry.state !== "invalid" ? entry.kind : fallbackKind,
+          reference: adopted.reference,
+          reused: adopted.reused === true,
+          catalog: adopted.catalog,
+        };
+      }
+      const adopted = await this.adoptAsset({
+        sourcePath: stagedPath,
+        sourceName: classified.sourceName,
+        ...(request.target === undefined ? {} : { target: request.target }),
+        ...(request.folder === undefined ? {} : { folder: request.folder }),
+        ...(request.folderName === undefined ? {} : { folderName: request.folderName }),
+        ...(request.reuseIfPresent === undefined ? {} : { reuseIfPresent: request.reuseIfPresent }),
+        filePolicy: "copy",
+      });
+      return {
+        kind: adopted.kind,
+        reference: adopted.reference,
+        reused: adopted.reused === true,
+        catalog: adopted.catalog,
+      };
+    } finally {
+      await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   /**
@@ -325,9 +552,8 @@ export class NodeProjectAssetService extends ProjectAssetService {
       const safeId = safeLibraryAssetId(request.id);
       const safeFile = safeLibraryAssetFileName(request.sourceName);
       const inferredAv = inferAudiovisualMediaType(safeFile) ?? inferAudiovisualMediaType(source);
-      const explicitAv = request.mediaType !== undefined
-        && (request.mediaType.startsWith("video/") || request.mediaType.startsWith("audio/") || request.mediaType.startsWith("image/"))
-        ? request.mediaType
+      const explicitAv = request.mediaType !== undefined && isAudiovisualMediaType(request.mediaType)
+        ? normalizeMediaType(request.mediaType)
         : undefined;
       const avMediaType = inferredAv ?? explicitAv;
       const isAudiovisual = avMediaType !== undefined;

@@ -29,7 +29,6 @@ const pt: CanvasMessages = {
   "session.cancelUnsupported": "Este endpoint não pode interromper uma solicitação em andamento.",
   "session.cancelTooLate": "O resultado já está sendo coletado.",
   "session.cancelFailed": "Não foi possível interromper a solicitação.",
-  "session.addedToProjectMedia": "Adicionado à Mídia do projeto / {path}",
 
   // Draft field recovery
   "draft.apply": "Aplicar rascunho",
@@ -56,6 +55,7 @@ const pt: CanvasMessages = {
   "phase.cancelled": "Cancelado",
   "phase.unconfirmed": "Não confirmado",
   "phase.unavailable": "Indisponível",
+  "phase.materializeFailed": "Falha ao salvar",
 
   // Edges & connectors
 
@@ -83,8 +83,7 @@ const pt: CanvasMessages = {
   "history.noPreview": "Sem visualização disponível",
   "history.inUseClickToClear": "Em uso (clique para remover)",
   "history.useOutput": "Usar saída",
-  "history.exportAsset": "Exportar recurso",
-  "history.addToProjectMedia": "Adicionar à Mídia do projeto",
+  "history.exportAsset": "Baixar",
   "history.activeOutput": "Saída ativa",
   "history.clearSelection": "Limpar seleção",
   "history.selectedUnavailable": "Resultado selecionado indisponível",
@@ -92,12 +91,8 @@ const pt: CanvasMessages = {
   "history.clickToWatch": "Clique para acompanhar no cartão",
   "history.clickToFollow": "Clique para seguir no cartão",
   "history.removeRun": "Remover do histórico",
+  "history.dismissRun": "Dispensar",
   "history.empty": "Os resultados gerados aparecerão aqui.",
-
-  // Adopt media dialog
-  "adopt.sourceNamePlaceholder": "Nome de origem",
-  "adopt.folder": "Pasta",
-  "adopt.folderPlaceholder": "Raiz da biblioteca",
 
   // Model picker
   "modelPicker.model": "Modelo",

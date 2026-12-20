@@ -27,7 +27,7 @@ import {
   type NodeApplicationServer,
 } from "@hypit/application/node";
 import { createStudioAppNodeAdapter } from "@hypit/studio/node";
-import { ensureNodeCanvas } from "@hypit/canvas/node";
+import { ensureNodeCanvas, openNodeCanvas, type NodeCanvas } from "@hypit/canvas/node";
 import { createCanvasStudioProductProvider } from "@hypit/canvas/session";
 import { canvasStudioNodeProductAdapter } from "@hypit/canvas/session/node";
 import { createNleProject, serializeNleProject } from "@hypit/nle";
@@ -260,7 +260,30 @@ export function openNodeHypitApplication(
       removeAssets: true,
       ...(options.localPictureVideo === undefined ? {} : { mediaTools: options.localPictureVideo }),
     }), createCanvasStudioProductProvider({
-      removeAssets: true,
+      trackSettlement: async ({ projectRoot, document, node, address }) => {
+        let activeCanvas: NodeCanvas | undefined;
+        await host.runProjectBackgroundTask(
+          projectRoot,
+          {
+            id: `canvas-settle:${address.invocation}`,
+            kind: "invocation",
+            title: `Canvas materialization (${node})`,
+            cancel: async () => {
+              await activeCanvas?.cancel({ node, address }).catch(() => undefined);
+            },
+          },
+          async (project, signal) => {
+            const canvas = await openNodeCanvas(project, document);
+            activeCanvas = canvas;
+            try {
+              await canvas.settled(node, address, signal);
+            } finally {
+              activeCanvas = undefined;
+              canvas.close();
+            }
+          },
+        );
+      },
     }), ...(options.products ?? [])],
     ...(options.execution === undefined ? {} : { execution: options.execution }),
     ...(options.closeExecution === undefined ? {} : { closeExecution: options.closeExecution }),

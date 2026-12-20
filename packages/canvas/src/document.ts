@@ -17,12 +17,25 @@ type NodeIdentity = { readonly id: string; readonly name?: string };
 export type CanvasRecipeNode = NodeIdentity & { readonly media: CanvasMedia; readonly recipe: CanvasRecipe };
 export type CanvasNode = CanvasRecipeNode | (NodeIdentity & { readonly media: MediaReference });
 export type CanvasPlacement = { readonly x: number; readonly y: number; readonly width?: number; readonly height?: number };
-export type CanvasSelection = { readonly address: InvocationAddress; readonly output: string; readonly resource: string };
-export type CanvasCurrent = { readonly kind: "invocation"; readonly address: InvocationAddress }
-  | ({ readonly kind: "resource" } & CanvasSelection);
+export type CanvasOutputRecord = {
+  readonly media: MediaReference;
+  readonly model?: string;
+  readonly createdAt?: string;
+};
+export type CanvasCurrent =
+  | { readonly kind: "invocation"; readonly address: InvocationAddress }
+  | { readonly kind: "media"; readonly media: MediaReference };
+export type CanvasFailurePhase = "failed" | "cancelled" | "empty" | "unavailable" | "materialize-failed";
+export type CanvasFailureRecord = {
+  readonly phase: CanvasFailurePhase;
+  readonly message: string;
+  readonly at: string;
+};
 export type CanvasResults = {
-  readonly invocations: readonly InvocationAddress[];
+  readonly pending?: readonly InvocationAddress[];
+  readonly outputs?: readonly CanvasOutputRecord[];
   readonly current?: CanvasCurrent;
+  readonly lastFailure?: CanvasFailureRecord;
 };
 export type CanvasDocument = {
   readonly format: "hypit.canvas";
@@ -39,11 +52,12 @@ const categories: Readonly<Record<string, ErrorCategory>> = {
   "invalid-layout": "invalid-request", "invalid-results": "invalid-request", "invalid-path": "invalid-request",
   "invalid-node": "invalid-request", "invalid-observation": "invalid-request", "invalid-media-reference": "invalid-request",
   "invalid-model": "invalid-request", "invalid-input": "invalid-request", "invalid-binding": "invalid-request",
-  "invalid-request": "invalid-request", "duplicate-node": "invalid-request", "duplicate-attachment": "invalid-request",
-  "link-cycle": "invalid-request", "missing-node": "not-found", "missing-media": "not-found",
-  "missing-resource": "not-found", "missing-publication": "not-found", "missing-recipe": "not-found",
-  "missing-attachment": "not-found", "revision-conflict": "conflict", "destination-exists": "conflict",
-  "invocation-conflict": "conflict", "missing-selection": "precondition", "missing-model": "precondition",
+  "invalid-request": "invalid-request", "duplicate-node": "invalid-request", "duplicate-pending": "invalid-request",
+  "duplicate-output": "invalid-request", "link-cycle": "invalid-request", "incompatible-model": "invalid-request",
+  "incompatible-media": "invalid-request", "missing-node": "not-found", "missing-media": "not-found",
+  "missing-output": "not-found", "missing-recipe": "not-found",
+  "missing-pending": "not-found", "revision-conflict": "conflict", "destination-exists": "conflict",
+  "invocation-conflict": "conflict", "missing-result": "precondition", "missing-model": "precondition",
   "upstream-pending": "precondition", "input-unavailable": "precondition", "missing-environment": "unavailable",
   "unavailable-capability": "unavailable", "unavailable-owner": "unavailable",
 };
@@ -163,31 +177,83 @@ export function sameAddress(a: InvocationAddress, b: InvocationAddress): boolean
   return a.environment === b.environment && a.invocation === b.invocation;
 }
 
-export function readSelection(value: unknown): CanvasSelection {
-  const selection = record(value, "Canvas selection", ["address", "output", "resource"]);
-  return { address: readAddress(selection.address), output: identity(selection.output, "Publication output"),
-    resource: identity(selection.resource, "Publication resource") };
+export function sameMedia(a: MediaReference, b: MediaReference): boolean {
+  return a.path === b.path;
+}
+
+function timestamp(value: unknown, subject: string): string {
+  const iso = text(value, subject);
+  if (!Number.isFinite(Date.parse(iso))) throw new CanvasError("invalid-value", subject + " must be a valid timestamp.");
+  return iso;
+}
+
+export function readOutputRecord(value: unknown): CanvasOutputRecord {
+  const output = record(value, "Canvas output", ["media", "model", "createdAt"]);
+  const media = readMediaReference(output.media);
+  const model = output.model === undefined ? undefined : readModelId(output.model);
+  const createdAt = output.createdAt === undefined ? undefined : timestamp(output.createdAt, "Canvas output timestamp");
+  return {
+    media,
+    ...(model === undefined ? {} : { model }),
+    ...(createdAt === undefined ? {} : { createdAt }),
+  };
+}
+
+const failurePhases: readonly CanvasFailurePhase[] = ["failed", "cancelled", "empty", "unavailable", "materialize-failed"];
+
+export function readFailureRecord(value: unknown): CanvasFailureRecord {
+  const failure = record(value, "Canvas failure", ["phase", "message", "at"]);
+  const phase = failurePhases.find(option => option === failure.phase);
+  if (phase === undefined) throw new CanvasError("invalid-value", "Canvas failure phase is invalid.");
+  return {
+    phase,
+    message: text(failure.message, "Canvas failure message"),
+    at: timestamp(failure.at, "Canvas failure timestamp"),
+  };
 }
 
 function readResults(value: unknown): CanvasResults {
-  const result = record(value, "Canvas results", ["invocations", "current"]);
-  if (!Array.isArray(result.invocations)) throw new CanvasError("invalid-value", "Attached Invocations must be an array.");
-  const invocations = result.invocations.map(readAddress);
-  const identities = new Set(invocations.map(({ environment, invocation }) => environment + "/" + invocation));
-  if (identities.size !== invocations.length) throw new CanvasError("duplicate-attachment", "Canvas repeats an Invocation attachment.");
-  if (result.current === undefined) return { invocations };
-  const valueCurrent = record(result.current, "Canvas current result");
-  let current: CanvasCurrent;
-  if (valueCurrent.kind === "invocation") {
-    current = { kind: "invocation", address: readAddress(record(valueCurrent, "Canvas current invocation", ["kind", "address"]).address) };
-  } else if (valueCurrent.kind === "resource") {
-    const { kind, ...selection } = valueCurrent;
-    current = { kind, ...readSelection(selection) };
-  } else throw new CanvasError("invalid-value", "Canvas current result must be an Invocation or a resource.");
-  if (!identities.has(current.address.environment + "/" + current.address.invocation)) {
-    throw new CanvasError("missing-attachment", "Canvas current result must reference an attached Invocation.");
+  const result = record(value, "Canvas results", ["pending", "outputs", "current", "lastFailure"]);
+  let pending: readonly InvocationAddress[] = [];
+  if (result.pending !== undefined) {
+    if (!Array.isArray(result.pending)) throw new CanvasError("invalid-value", "Pending Invocations must be an array.");
+    pending = result.pending.map(readAddress);
   }
-  return { invocations, current };
+  const pendingIds = new Set(pending.map(({ environment, invocation }) => environment + "/" + invocation));
+  if (pendingIds.size !== pending.length) throw new CanvasError("duplicate-pending", "Canvas repeats a pending Invocation.");
+
+  let outputs: readonly CanvasOutputRecord[] = [];
+  if (result.outputs !== undefined) {
+    if (!Array.isArray(result.outputs)) throw new CanvasError("invalid-value", "Canvas outputs must be an array.");
+    outputs = result.outputs.map(readOutputRecord);
+  }
+  const outputPaths = new Set(outputs.map(item => item.media.path));
+  if (outputPaths.size !== outputs.length) throw new CanvasError("duplicate-output", "Canvas repeats an output media reference.");
+
+  let current: CanvasCurrent | undefined;
+  if (result.current !== undefined) {
+    const valueCurrent = record(result.current, "Canvas current result");
+    if (valueCurrent.kind === "invocation") {
+      current = { kind: "invocation", address: readAddress(record(valueCurrent, "Canvas current invocation", ["kind", "address"]).address) };
+      if (!pendingIds.has(current.address.environment + "/" + current.address.invocation)) {
+        throw new CanvasError("missing-pending", "Canvas current invocation must reference a pending Invocation.");
+      }
+    } else if (valueCurrent.kind === "media") {
+      current = { kind: "media", media: readMediaReference(record(valueCurrent, "Canvas current media", ["kind", "media"]).media) };
+      if (!outputPaths.has(current.media.path)) {
+        throw new CanvasError("missing-output", "Canvas current media must reference a recorded output.");
+      }
+    } else {
+      throw new CanvasError("invalid-value", "Canvas current result must be an invocation or project media.");
+    }
+  }
+  const lastFailure = result.lastFailure === undefined ? undefined : readFailureRecord(result.lastFailure);
+  return {
+    ...(pending.length === 0 ? {} : { pending }),
+    ...(outputs.length === 0 ? {} : { outputs }),
+    ...(current === undefined ? {} : { current }),
+    ...(lastFailure === undefined ? {} : { lastFailure }),
+  };
 }
 
 export function bindingValues(binding: CanvasBinding): readonly CanvasValue[] {

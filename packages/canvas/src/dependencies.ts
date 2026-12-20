@@ -6,8 +6,8 @@ export function sourcesOf(node: CanvasNode | undefined): readonly string[] {
     ? Object.values(node.recipe.inputs).flatMap(bindingValues).flatMap(value => "from" in value ? [value.from.node] : []) : [];
 }
 
-/** The Project Media paths a recipe reads, directly or through a Media card. */
-function mediaPathsOf(node: CanvasRecipeNode, nodes: ReadonlyMap<string, CanvasNode>): readonly string[] {
+/** The Project Media paths a recipe reads, directly, through a Media card, or through an upstream recipe's selected media. */
+function mediaPathsOf(document: CanvasDocument, node: CanvasRecipeNode, nodes: ReadonlyMap<string, CanvasNode>): readonly string[] {
   const paths = new Set<string>();
   for (const binding of Object.values(node.recipe.inputs)) {
     for (const value of bindingValues(binding)) {
@@ -15,6 +15,10 @@ function mediaPathsOf(node: CanvasRecipeNode, nodes: ReadonlyMap<string, CanvasN
       else if ("from" in value) {
         const source = nodes.get(value.from.node);
         if (source !== undefined && !("recipe" in source)) paths.add(source.media.path);
+        else if (source !== undefined) {
+          const current = Object.hasOwn(document.results, source.id) ? document.results[source.id]?.current : undefined;
+          if (current?.kind === "media") paths.add(current.media.path);
+        }
       }
     }
   }
@@ -26,7 +30,7 @@ export function mediaReaders(document: CanvasDocument, paths?: ReadonlySet<strin
   const nodes = new Map(document.nodes.map(node => [node.id, node]));
   return document.nodes.flatMap(node => {
     if (!("recipe" in node)) return [];
-    const reads = mediaPathsOf(node, nodes);
+    const reads = mediaPathsOf(document, node, nodes);
     return reads.some(path => paths === undefined || paths.has(path)) ? [node.id] : [];
   });
 }

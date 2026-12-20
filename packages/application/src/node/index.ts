@@ -1,4 +1,10 @@
 export {
+  adoptExecutionToProject,
+  type AdoptExecutionAssetRequest,
+  type AdoptExecutionAssetResult,
+  type AdoptedExecutionAssetItem,
+} from "./adopt-execution.js";
+export {
   createNodeApplicationProjectProvider,
   type NodeApplicationProjectMediaRuntime,
   type NodeApplicationProjectProviderOptions,

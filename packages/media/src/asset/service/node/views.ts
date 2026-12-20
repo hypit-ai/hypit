@@ -9,7 +9,6 @@ import type { ProjectAssetService } from "../index.js";
 import {
   ProjectMediaPreviewVersionMismatchError,
   type MediaPosterView,
-  type MediaResourcePosterRequest,
   type ProjectMediaSourcePreviewQuery,
   type ProjectMediaSourcePreviewResult,
   type ProjectMediaViewExecutor,
@@ -106,14 +105,6 @@ export class NodeProjectMediaViews implements ProjectMediaViews {
     const resolved = await this.media.resolveMedia({ path: media });
     signal.throwIfAborted();
     return await this.executor.poster(resolved, signal);
-  }
-
-  async readResourcePoster(request: MediaResourcePosterRequest, callerSignal: AbortSignal): Promise<MediaPosterView> {
-    if (this.#closed) throw new Error("Project Media views are closed.");
-    if (this.executor.resourcePoster === undefined) throw new Error("Resource poster views are unavailable.");
-    const signal = AbortSignal.any([this.#lifetime.signal, callerSignal]);
-    signal.throwIfAborted();
-    return await this.executor.resourcePoster(request, signal);
   }
 
   async close(): Promise<void> {

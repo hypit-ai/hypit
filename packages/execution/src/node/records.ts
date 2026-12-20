@@ -4,6 +4,7 @@ import { identity, integer, json, object, text, timestamp } from "./values.js";
 
 const phases = ["queued", "submitting", "running", "collecting", "received", "complete", "failed", "cancelled"] as const;
 const cancellations = ["requested", "accepted", "confirmed", "unsupported", "too-late", "failed"] as const;
+const handoffs = ["available", "released", "expired"] as const;
 
 export type InvocationRecord = Omit<InvocationObservation, "receipt"> & {
   readonly format: "hypit.invocation";
@@ -77,7 +78,7 @@ export function readReceipt(value: unknown): ProviderReceipt {
 
 export function readInvocation(value: unknown, address: InvocationAddress): InvocationRecord {
   const record = object(value, "Invocation", ["format", "address", "capability", "endpoint", "phase", "createdAt",
-    "updatedAt", "request", "inputs", "claims", "receipt", "wakeAt", "progress", "failure", "cancellation", "received"]);
+    "updatedAt", "request", "inputs", "claims", "receipt", "wakeAt", "progress", "failure", "cancellation", "received", "handoff"]);
   if (record.format !== "hypit.invocation") throw new Error("Invocation format is invalid.");
   sameAddress(record.address, address);
   const phase = oneOf(record.phase, "Invocation phase", phases);
@@ -87,9 +88,13 @@ export function readInvocation(value: unknown, address: InvocationAddress): Invo
   const failure = record.failure === undefined ? undefined : object(record.failure, "Invocation failure", ["code", "message"]);
   const received = record.received === undefined ? undefined : readPublication(record.received, address);
   const receipt = record.receipt === undefined ? undefined : readReceipt(record.receipt);
+  const handoff = record.handoff === undefined ? undefined : oneOf(record.handoff, "Invocation handoff", handoffs);
+  const isTerminal = phase === "complete" || phase === "failed" || phase === "cancelled";
   if ((received !== undefined) !== (phase === "received") || (failure !== undefined) !== (phase === "failed")
     || ((phase === "running" || phase === "collecting") && receipt === undefined)
     || (phase === "queued" && receipt !== undefined)
+    || (handoff !== undefined && !isTerminal)
+    || ((handoff === "available" || handoff === "expired") && phase !== "complete")
     || (record.wakeAt !== undefined && phase !== "running" && phase !== "collecting"
       && !(phase === "submitting" && receipt !== undefined))) {
     throw new Error(`Invocation has inconsistent ${phase} state.`);
@@ -106,6 +111,7 @@ export function readInvocation(value: unknown, address: InvocationAddress): Invo
     ...(record.progress === undefined ? {} : { progress: text(record.progress, "Progress") }),
     ...(record.cancellation === undefined ? {} : { cancellation: oneOf(record.cancellation, "Cancellation", cancellations) }),
     ...(received === undefined ? {} : { received }),
+    ...(handoff === undefined ? {} : { handoff }),
   };
 }
 

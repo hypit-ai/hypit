@@ -1,4 +1,4 @@
-import type { ExecutionEnvironment } from "@hypit/execution";
+import type { ExecutionEnvironment, InvocationAddress, InvocationObservation } from "@hypit/execution";
 import type { ProjectBoundary, ProjectExecutionClient, ProjectExecutionClientLease, ProjectExecutionDiscovery } from "@hypit/project";
 import type { AgentModelCatalog } from "./types.js";
 
@@ -27,6 +27,9 @@ export type ApplicationExecutionEnvironment = {
   readonly projection: ExecutionEnvironment["projection"];
   openProjectClient(boundary: ProjectBoundary): ProjectExecutionClientLease | undefined
     | Promise<ProjectExecutionClientLease | undefined>;
+  activeInvocations?(): readonly InvocationObservation[];
+  subscribeInvocations?(listener: (observation: InvocationObservation) => void): () => void;
+  cancelInvocation?(address: InvocationAddress): Promise<void>;
   close(): void | Promise<void>;
 };
 
@@ -38,6 +41,18 @@ export function bindApplicationExecutionEnvironment(
   return {
     projection: environment.projection,
     openProjectClient: boundary => allowsProject(boundary) ? environment.connect() : undefined,
+    ...(environment.activeInvocations === undefined ? {} : { activeInvocations: () => environment.activeInvocations!() }),
+    ...(environment.subscribeInvocations === undefined ? {} : {
+      subscribeInvocations: listener => environment.subscribeInvocations!(listener),
+    }),
+    cancelInvocation: async address => {
+      const lease = environment.connect();
+      try {
+        await lease.client.cancel(address);
+      } finally {
+        await lease.close();
+      }
+    },
     close() {},
   };
 }
@@ -159,6 +174,39 @@ export class ApplicationExecutionDirectory {
 
   environment(id: string): ApplicationExecutionEnvironment | undefined {
     return this.#environments.get(id);
+  }
+
+  activeInvocations(): readonly InvocationObservation[] {
+    if (this.#closePromise !== undefined) return [];
+    const active: InvocationObservation[] = [];
+    for (const environment of this.#environments.values()) {
+      if (environment.activeInvocations !== undefined) {
+        active.push(...environment.activeInvocations());
+      }
+    }
+    return active;
+  }
+
+  subscribeInvocations(listener: (observation: InvocationObservation) => void): () => void {
+    if (this.#closePromise !== undefined) return () => {};
+    const unsubscribes: (() => void)[] = [];
+    for (const environment of this.#environments.values()) {
+      if (environment.subscribeInvocations !== undefined) {
+        unsubscribes.push(environment.subscribeInvocations(listener));
+      }
+    }
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    };
+  }
+
+  async cancelInvocation(address: InvocationAddress): Promise<void> {
+    if (this.#closePromise !== undefined) return;
+    const environment = this.#environments.get(address.environment);
+    if (environment?.cancelInvocation === undefined) {
+      throw new Error(`Execution Environment ${address.environment} cannot cancel Invocations on this host.`);
+    }
+    await environment.cancelInvocation(address);
   }
 
   async openProjectClients(boundary: ProjectBoundary): Promise<readonly ProjectExecutionClient[]> {

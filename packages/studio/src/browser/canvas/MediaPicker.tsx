@@ -494,7 +494,7 @@ export function MediaPicker({
                     onClick={() => setDialog({ kind: "rename", target: { kind: "asset", value: entry } })}>
                     {t("common.rename")}
                   </ContextMenu.Item>
-                  <ContextMenu.Item className="dropdown-item danger" disabled={!catalog.removeAssets}
+                  <ContextMenu.Item className="dropdown-item danger"
                     onClick={() => setDialog({ kind: "remove", target: { kind: "asset", value: entry } })}>
                     {t("common.delete")}
                   </ContextMenu.Item>

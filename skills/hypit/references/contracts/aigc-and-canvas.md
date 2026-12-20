@@ -1,8 +1,17 @@
 # AIGC Execution & Canvas Recipes
 
 AIGC image/video/speech/music/SFX generation, video matting, and audio transcription run through
-`@hypit/execution` (embedded in `ApplicationHost` by default). Every completed job closes as an
-immutable **Publication**, and enters a project only through explicit **Adoption** into `assets/`.
+`@hypit/execution` (embedded in `ApplicationHost` by default). Execution is a transient computation
+and handoff runtime — not a long-term media warehouse. Completed jobs close into an ephemeral
+**Delivery Spool** that is freed immediately once consumed:
+- Project assets (generated video/image/audio, `video-matting.v1`, or saved data) stream straight
+  into `assets/` via `hypit asset adopt <invocation> --wait` (zero scratch files, auto-releases
+  the Delivery Spool).
+- Non-asset or out-of-project outputs (such as `transcription.v1` JSON read directly by a script)
+  extract anywhere via `hypit execution collect <invocation> --wait --to <file|dir>` (also
+  auto-releasing the Delivery Spool).
+- Canvas automatically materializes completed recipe outputs in the Host background into
+  `assets/canvas/` (virtual folder `"Canvas"`) and releases Execution immediately.
 
 ---
 
@@ -159,7 +168,7 @@ For `audio` or `video` inputs where duration affects billing (such as `transcrip
 `video-matting.v1`), include `"durationSeconds": 12.4` in the resource entry so `quote` computes an
 exact estimate.
 
-### Atomic Lifecycle: Quote → Submit → Wait → Publication → Resource → Adopt
+### Atomic Lifecycle: Quote → Submit → Adopt or Collect
 
 ```sh
 # 1. Quote and capture executable binding (non-zero exit when unavailable)
@@ -167,35 +176,39 @@ hypit execution quote bytedance/seedance-2.5-flash \
   --input request.json --resources resources.json --json
 
 # 2. Submit with anti-drift binding lock (returns { environment, invocation })
+#    Submit is instantaneous and non-blocking — fan out parallel calls freely.
 hypit execution submit bytedance/seedance-2.5-flash \
   --input request.json --resources resources.json \
   --if-binding "<binding-from-quote>" [--invocation-id <uuid>] --json
 
-# 3. Wait over SSE until terminal phase (complete | failed | cancelled)
-hypit execution wait <invocation-id> --json
+# 3a. Project asset path (video, image, audio, video-matting.v1, or kept data):
+#     Streams straight from Execution into assets/ (probing metadata, creating .media.json,
+#     supporting multi-output n>1) and immediately releases the Execution Delivery Spool.
+hypit asset adopt <invocation-id> --wait \
+  --to assets/shots/harbor --name "Harbor Dawn" --json
 
-# 4. Inspect closed Publication outputs and resource names (e.g. output "video", resource "video-1")
-hypit execution publication <invocation-id> --json
-
-# 5. Extract resource to a scratch path (never write raw AV straight into assets/!)
-hypit execution resource <invocation-id> \
-  --output video --resource video-1 --to .hypit/scratch/harbor.mp4
-
-# 6. Explicitly adopt AV media into assets/ (creates assets/shots/harbor/harbor.media.json), then clean scratch
-hypit asset import .hypit/scratch/harbor.mp4 --to assets/shots/harbor --name "Harbor Dawn"
-rm -f .hypit/scratch/harbor.mp4
+# 3b. Non-asset or out-of-project path (e.g. transcription.v1 JSON or standalone CLI work):
+#     Extracts single file (--to <file>) or multi-output directory (--to <dir>) and
+#     immediately releases the Execution Delivery Spool.
+hypit execution collect <invocation-id> --wait --to ./transcript.json --json
 ```
 
-- **Explicit adoption seam:** `hypit execution resource` writes raw bytes only. For audiovisual
-  media (`video`, `image`, `audio`), always extract to a temporary/scratch file first and adopt via
-  `hypit asset import` so `ProjectAssetService` probes metadata and writes `.media.json`. For
-  `transcription.v1` JSON (`--output transcript --resource transcript`), you can save to a scratch
-  path (e.g. `.hypit/scratch/voice-transcript.json`) or adopt as a `data` asset if the project needs
-  to keep it under `assets/`.
-- **Durable recovery:** every Invocation checkpoints its receipt under
-  `<HYPIT_DATA_ROOT>/execution/hypihub/`. Closing a terminal or detaching from `wait` does **not**
-  cancel remote work — resume with `hypit execution inspect <id>`, `wait <id>`, `publication <id>`,
-  or cancel explicitly with `hypit execution cancel <id>` instead of double-submitting.
+- **Consume-and-release semantics (`--keep`):** Both `hypit asset adopt` and `hypit execution collect`
+  support `--wait`, optional `--output <name>` / `--resource <name>` filtering, and automatically
+  release the Delivery Spool once all selected outputs succeed (leaving the spool intact on any error
+  for safe retry). Pass `--keep` only when a second consumer still needs to read the same Invocation.
+  You can also inspect status/metadata independently via `hypit execution inspect <id>`,
+  `hypit execution wait <id>`, and `hypit execution publication <id>`.
+- **Non-mandatory `assets/` adoption:** Only outputs that belong to the project (such as generated
+  AV, `video-matting.v1` mattes, or component `data` inputs) need `hypit asset adopt`. Transient
+  analysis outputs like `transcription.v1` JSON can be collected anywhere with
+  `hypit execution collect <id> --wait --to <path>` without polluting `assets/`.
+- **Durable recovery vs. ephemeral Spool:** Lightweight (~1 KB) control-plane checkpoints and
+  7-day idempotency tombstones live under `<HYPIT_DATA_ROOT>/execution/hypihub/`; binary output
+  bytes live only transiently in `<HYPIT_CACHE_ROOT>/execution-spool/` until released (with
+  automatic orphan cleanup after 1h grace / 24h max age / 2 GiB cap). Closing a terminal or detaching
+  from `wait` does **not** cancel remote work — resume with `hypit execution inspect|wait|collect`,
+  `hypit asset adopt`, or cancel explicitly with `hypit execution cancel <id>` (or `hypit jobs cancel`).
 
 ---
 
@@ -215,7 +228,7 @@ hypit canvas inspect --json                           # Current revision, nodes,
 hypit canvas catalog --json                           # Available Canvas models, restrictions & project media
 hypit canvas apply --schema [filter]                  # Self-describing semantic CanvasStudioOperation schema
 hypit canvas node <node-id> --json                    # Evaluated fields, target endpoint & node issues
-hypit canvas history <node-id> --json                 # Attached Invocations & selectable Publications
+hypit canvas history <node-id> --json                 # Pending Invocations & materialized project outputs
 hypit canvas undo|redo [--steps <n>] --json           # Undo/redo recent CLI canvas edits
 hypit open --mode canvas                              # Open canonical Canvas in Hypit Studio
 ```
@@ -271,16 +284,16 @@ inside `node.create` to create + wire in one atomic step):
 }
 ```
 
-Supported semantic `CanvasStudioOperation` kinds (17 total — query `hypit canvas apply --schema` for exact fields):
+Supported semantic `CanvasStudioOperation` kinds (18 total — query `hypit canvas apply --schema` for exact fields):
 - **Nodes**: `node.create`, `node.create-batch`, `node.duplicate`, `node.remove`, `node.rename`, `node.set-model`, `node.set-media`.
 - **Layout**: `node.move-batch`, `node.resize`.
 - **Wiring**: `wire.connect`, `wire.disconnect`.
 - **Inputs**: `input.set-value` (literal JSON value, or omit `value` to clear), `input.set-resource` (`set` / `append` / `replace-all` / `remove` / `reorder` / `clear` with `{ media: { path } }` or `{ from: { node, output } }`, auto-clamping model `maxSum` partner fields).
-- **Results**: `result.select`, `result.follow`, `result.detach`, `result.clear`.
+- **Results**: `result.select`, `result.remove` (removes record from `canvas.json` only, never deletes disk files), `result.follow`, `result.detach`, `result.clear`.
 
 Use `hypit canvas undo [--steps <n>]` / `hypit canvas redo [--steps <n>]` to step back/forward across CLI edits (backed by the Host's retained `"cli"` history key).
 
-### Quote → Invoke → Wait → Adopt
+### Quote → Invoke → Wait (Auto-Materialized into `assets/canvas/`)
 
 ```sh
 # 1. Quote node (prints price/reference provenance; exits non-zero if no executable quoteId)
@@ -291,19 +304,28 @@ hypit canvas invoke hero-portrait \
   --if-revision "<revision-from-quote>" \
   --if-quote "<quoteId-from-quote>" [--invocation-id <uuid>] --json
 
-# 3. Wait for Execution completion and Canvas owner write-back
+# 3. Wait for Execution completion & automatic materialization into assets/canvas/<inv>/<res>/<res>.media.json
 hypit canvas wait hero-portrait --json
-
-# 4. Explicitly adopt the node's selected output into project assets/
-hypit canvas adopt hero-portrait --to assets/portraits/hero --name "Hero Portrait" --json
 ```
 
-- Pass `--input <selection.json|->` to `canvas adopt` when adopting a non-current run from
-  `canvas history <node-id>`.
-- Pass `--invocation-id <environment>/<invocation>` (or `--environment <id>`) to `canvas wait` /
-  `canvas cancel` when targeting a specific attached run.
-- Once adopted, the `.media.json` reference is an ordinary project Media Asset ready for
+- **Host-backed background settlement & immediate release:** `canvas invoke` attaches a
+  Host-managed background settlement task (`ApplicationHost.jobs`), so even if the CLI exits or a
+  Studio tab closes, the completed Publication still materializes into
+  `assets/canvas/<invocationId>/<resource>/<resource>.media.json` (virtual folder `"Canvas"` in
+  `assets/library.json`), updates `results[node].current` to `{ kind: "media", media: { path } }`,
+  and immediately releases the Execution Delivery Spool. Steady-state `canvas.json` holds zero
+  Execution pointers, and outputs are ready immediately for downstream Canvas nodes and
   `timeline.svml`.
+- **Terminal failure convergence:** If an Invocation fails, is cancelled, expires, or cannot be
+  materialized, it leaves `pending[]`, records a self-contained `lastFailure` summary on
+  `results[node]`, releases the Execution Delivery Spool, and unblocks `canvas wait` immediately.
+- Pass `--invocation-id <environment>/<invocation>` (or `--environment <id>`) to `canvas wait` /
+  `canvas cancel` when targeting a specific pending run.
+- **Strong vs. weak reference protection:** `media` nodes, wired recipe inputs, and
+  `results[node].current` are strong references protected by `hypit asset remove`. Unselected history
+  entries in `results[node].outputs` are weak references and can be deleted directly from disk via
+  `hypit asset remove <path>` or the Media Bin `"Canvas"` folder; `result.remove` only removes the
+  record from `canvas.json`.
 
 ---
 

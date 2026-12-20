@@ -1,6 +1,7 @@
 import { readFile, readdir, realpath } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { bindingValues, decodeCanvas, type CanvasDocument } from "@hypit/canvas";
+import { canvasOwnerProvider } from "@hypit/canvas/node";
 import type { MediaAssetReference } from "@hypit/media/asset";
 import { indexNleProject, readNleProject, type NleProject } from "@hypit/nle";
 import { nleProjectOwnerProvider } from "@hypit/nle/node";
@@ -58,8 +59,15 @@ export async function assertProjectMediaUnused(project: ProjectHost, asset: Medi
   };
   const inspectCanvas = async (document: CanvasDocument, path: string) => {
     for (const node of document.nodes) {
-      const references = !("recipe" in node) ? [node.media] : Object.values(node.recipe.inputs)
-        .flatMap(bindingValues).flatMap(value => "media" in value ? [value.media] : []);
+      const currentResult = "recipe" in node ? document.results[node.id]?.current : undefined;
+      const references = !("recipe" in node)
+        ? [node.media]
+        : [
+            ...Object.values(node.recipe.inputs)
+              .flatMap(bindingValues)
+              .flatMap(value => "media" in value ? [value.media] : []),
+            ...(currentResult?.kind === "media" ? [currentResult.media] : []),
+          ];
       for (const reference of references) {
         if (await matches(resolve(root, reference.path))) uses.add(`${path} · ${node.id}`);
       }
@@ -76,9 +84,13 @@ export async function assertProjectMediaUnused(project: ProjectHost, asset: Medi
     }
   }
   for (const { owner, path } of project.documents.observe()) {
-    if (owner !== nleProjectOwnerProvider.owner) continue;
-    const service = project.documents.current(nleProjectOwnerProvider, path);
-    if (service !== undefined) await inspectNle(service.snapshot().project, path);
+    if (owner === nleProjectOwnerProvider.owner) {
+      const service = project.documents.current(nleProjectOwnerProvider, path);
+      if (service !== undefined) await inspectNle(service.snapshot().project, path);
+    } else if (owner === canvasOwnerProvider.owner) {
+      const canvas = project.documents.current(canvasOwnerProvider, path);
+      if (canvas !== undefined) await inspectCanvas(canvas.service.snapshot().document, path);
+    }
   }
   if (uses.size > 0) {
     const locations = [...uses].slice(0, 5).join("、");

@@ -313,6 +313,7 @@ const pt: NleMessages = {
   "bin.applyToSelected": "Aplicar aos clipes selecionados",
   "bin.applyTransition": "Aplicar transição",
   "bin.addToTimeline": "Adicionar à linha do tempo",
+  "bin.audio.canvas": "Canvas",
   "bin.audio.stock": "Música e SFX",
   "bin.audio.search": "Buscar áudio",
   "bin.audio.noMatch": "Nenhum áudio encontrado",
