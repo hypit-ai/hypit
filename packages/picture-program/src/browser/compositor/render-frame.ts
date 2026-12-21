@@ -1171,7 +1171,7 @@ export function createFrameRenderer(
       }
 
       if (node.kind === "image") return media.getImageSurface(nodeId, node, nodeIsLinear(nodeId));
-      if (node.kind === "video") return media.getVideoSurface(nodeId, node, df, surfaceFormatFor(nodeId), nodeIsLinear(nodeId));
+      if (node.kind === "video") return media.getVideoSurface(nodeId, node, df, surfaceFormatFor(nodeId), nodeIsLinear(nodeId), mipmapped);
       if (node.kind === "canvas-leaf") {
         const leaf = rendersById.get(nodeId);
         const tm = leaf?.temporal ?? node.temporal;

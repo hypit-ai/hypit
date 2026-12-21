@@ -74,6 +74,7 @@ const GPU_CACHE_4K_PIXEL_THRESHOLD = 2560 * 1440;
 
 export type TextureLedgerHandle = {
   touch(retainFrames?: number): void;
+  isRetained(): boolean;
   resize(bytes: number): void;
   setPinned(pinned: boolean): void;
   remove(): void;
@@ -1217,7 +1218,13 @@ export async function createGpuContext(
         touch(retainFrames = 0): void {
           if (entry.removed) return;
           entry.lastAccessSeq = ++ledgerAccessSeq;
-          entry.lastUsedFrame = activeFrameSerial() + Math.max(0, retainFrames | 0);
+          entry.lastUsedFrame = Math.max(
+            entry.lastUsedFrame,
+            activeFrameSerial() + Math.max(0, retainFrames | 0),
+          );
+        },
+        isRetained(): boolean {
+          return !entry.removed && entry.lastUsedFrame >= activeFrameSerial();
         },
         resize(bytes: number): void {
           if (entry.removed) return;
