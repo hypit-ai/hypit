@@ -353,7 +353,10 @@
   --accent-glow: color-mix(in srgb, var(--brand-fill) calc(28% + var(--studio-theme-weight) * 0.06), transparent);
   --accent-soft: color-mix(in srgb, var(--brand-fill) calc(12% + var(--studio-theme-weight) * 0.04), transparent);
 
-  --shadow-sm: 0 4px 16px color-mix(in srgb, rgb(0 0 0 / 8%), rgb(0 0 0 / 42%) var(--studio-theme-weight));
-  --shadow-md: 0 12px 36px color-mix(in srgb, rgb(0 0 0 / 12%), rgb(0 0 0 / 56%) var(--studio-theme-weight));
-  --shadow-lg: 0 20px 64px color-mix(in srgb, rgb(0 0 0 / 16%), rgb(0 0 0 / 68%) var(--studio-theme-weight));
+  --shadow-sm: 0 1px 2px color-mix(in srgb, rgb(0 0 0 / 4%), rgb(0 0 0 / 24%) var(--studio-theme-weight)),
+    0 4px 14px color-mix(in srgb, rgb(0 0 0 / 5%), rgb(0 0 0 / 34%) var(--studio-theme-weight));
+  --shadow-md: 0 2px 6px color-mix(in srgb, rgb(0 0 0 / 4%), rgb(0 0 0 / 28%) var(--studio-theme-weight)),
+    0 10px 28px color-mix(in srgb, rgb(0 0 0 / 7%), rgb(0 0 0 / 46%) var(--studio-theme-weight));
+  --shadow-lg: 0 2px 8px color-mix(in srgb, rgb(0 0 0 / 4%), rgb(0 0 0 / 32%) var(--studio-theme-weight)),
+    0 14px 40px color-mix(in srgb, rgb(0 0 0 / 8%), rgb(0 0 0 / 56%) var(--studio-theme-weight));
 }

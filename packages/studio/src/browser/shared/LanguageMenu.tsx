@@ -14,9 +14,11 @@ export type LanguageMenuProps = {
   readonly onOpenChange?: (open: boolean) => void;
   /** Extra classes for the icon trigger (e.g. responsive hiding). */
   readonly className?: string;
+  /** Icon size in pixels for the icon trigger (default 24 on browsing topbars). */
+  readonly iconSize?: number;
 };
 
-export function LanguageMenu({ variant, onOpenChange, className }: LanguageMenuProps) {
+export function LanguageMenu({ variant, onOpenChange, className, iconSize = 24 }: LanguageMenuProps) {
   const { preference, locale, systemLocale, t, setPreference } = useI18n();
   const currentNative = localeMetadata[locale].nativeName;
   const systemNative = localeMetadata[systemLocale].nativeName;
@@ -36,7 +38,7 @@ export function LanguageMenu({ variant, onOpenChange, className }: LanguageMenuP
           aria-label={t("language.menuAria")}
           title={t("language.switchTitle", { current: currentNative })}
         >
-          <Languages size={24} strokeWidth={1.75} aria-hidden="true" />
+          <Languages size={iconSize} strokeWidth={1.75} aria-hidden="true" />
         </Menu.Trigger>
       ) : (
         <Menu.Trigger

@@ -146,20 +146,19 @@ function launchParameters(provider: ApplicationProductProvider): void {
 }
 
 function slugifyId(name: string, root: string): string {
-  const candidate = name
+  const clean = (value: string) => value
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/gu, "-")
     .replace(/^-+|-+$/gu, "")
     .slice(0, 40);
-  if (candidate.length > 0) return candidate;
-  const folder = basename(root)
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "-")
-    .replace(/^-+|-+$/gu, "")
-    .slice(0, 40);
-  return folder.length > 0 ? folder : "project";
+  const candidate = clean(name);
+  if (/^[a-z]/u.test(candidate)) return candidate;
+  const folder = clean(basename(root));
+  if (/^[a-z]/u.test(folder)) return folder;
+  if (candidate.length > 0) return `project-${candidate}`.slice(0, 40);
+  if (folder.length > 0) return `project-${folder}`.slice(0, 40);
+  return "project";
 }
 
 function createMemoryStateStore(): ApplicationStateStore {

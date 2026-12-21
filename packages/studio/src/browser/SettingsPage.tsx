@@ -14,6 +14,7 @@ import {
   SlidersHorizontal,
   Sun,
   User,
+  X,
 } from "lucide-react";
 import {
   cancelAccountLogin,
@@ -30,6 +31,7 @@ import {
 } from "./api.js";
 import { useI18n, type StudioMessageKey } from "./shared/i18n.js";
 import { LanguageMenu } from "./shared/LanguageMenu.js";
+import { StudioDialog } from "./shared/StudioDialog.js";
 import { Topbar } from "./Topbar.js";
 
 export type SettingsPageProps = {
@@ -121,8 +123,12 @@ export function SettingsPage(props: SettingsPageProps) {
 
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState("");
+  const [confirmSignOutOpen, setConfirmSignOutOpen] = useState(false);
   const [manualCode, setManualCode] = useState("");
   const [showManualCode, setShowManualCode] = useState(false);
+  useEffect(() => {
+    if (!signedIn) setConfirmSignOutOpen(false);
+  }, [signedIn]);
 
   const [agentSettings, setAgentSettings] = useState<AgentModelSettings>();
   const [savingPreference, setSavingPreference] = useState(false);
@@ -202,9 +208,11 @@ export function SettingsPage(props: SettingsPageProps) {
     setAuthError("");
     try {
       await logoutAccount();
-      props.onRefresh();
+      setConfirmSignOutOpen(false);
+      await props.onRefresh();
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : String(error));
+      await props.onRefresh();
     } finally {
       setAuthBusy(false);
     }
@@ -305,7 +313,10 @@ export function SettingsPage(props: SettingsPageProps) {
                 type="button"
                 className="settings-rail-signout"
                 disabled={authBusy}
-                onClick={() => void handleLogout()}
+                onClick={() => {
+                  setAuthError("");
+                  setConfirmSignOutOpen(true);
+                }}
               >
                 <LogOut size={15} strokeWidth={1.75} aria-hidden="true" />
                 <span>{t("settings.account.signOut")}</span>
@@ -656,6 +667,60 @@ export function SettingsPage(props: SettingsPageProps) {
         </main>
         </div>
       </div>
+
+      <StudioDialog
+        open={confirmSignOutOpen}
+        title={t("settings.account.signOutDialog.title")}
+        className="studio-modal"
+        onOpenChange={(open) => {
+          if (!open && !authBusy) {
+            setConfirmSignOutOpen(false);
+            setAuthError("");
+          }
+        }}
+      >
+        <header className="studio-modal-header">
+          <h3>{t("settings.account.signOutDialog.title")}</h3>
+          <button
+            type="button"
+            className="studio-chrome-btn"
+            disabled={authBusy}
+            onClick={() => {
+              setConfirmSignOutOpen(false);
+              setAuthError("");
+            }}
+            aria-label={t("common.close")}
+          >
+            <X size={15} />
+          </button>
+        </header>
+        <p className="studio-modal-copy">
+          {t("settings.account.signOutDialog.body")}
+        </p>
+        {authError && <p className="studio-field-error">{authError}</p>}
+        <footer className="studio-modal-footer">
+          <button
+            type="button"
+            className="studio-btn-secondary"
+            disabled={authBusy}
+            onClick={() => {
+              setConfirmSignOutOpen(false);
+              setAuthError("");
+            }}
+          >
+            {t("common.cancel")}
+          </button>
+          <button
+            type="button"
+            className="button danger studio-btn-danger"
+            disabled={authBusy}
+            onClick={() => void handleLogout()}
+          >
+            <LogOut size={13} strokeWidth={1.8} aria-hidden="true" />
+            <span>{t("settings.account.signOutDialog.confirm")}</span>
+          </button>
+        </footer>
+      </StudioDialog>
     </div>
   );
 }

@@ -1,11 +1,9 @@
 .nle-workspace-host { width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; display: flex; }
 .nle-editor, .nle-bin, .nle-properties, .nle-monitor { position: relative; }
-.nle-workspace > .nle-editor { padding-top: 0; }
-.nle-workspace[data-embedded="true"] > .nle-editor { padding-top: 0; }
 
 /* Current Surface canvas contents; the surrounding player and transform chrome are the transplanted NLE frontend. */
 .nle-editable-preview { position: relative; flex: none; width: min(100cqw, calc(100cqh * var(--canvas-ratio))); aspect-ratio: var(--canvas-ratio); }
-.studio-canvas { position: absolute; inset: 0; overflow: hidden; background: #000000; }
+.studio-canvas { position: absolute; inset: 0; overflow: hidden; background: #000000; box-shadow: 0 0 0 1px var(--border-faint); }
 .studio-programme-preview { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; opacity: 0; pointer-events: none; }
 .studio-programme-preview[data-active="true"] { opacity: 1; }
 .studio-programme-preview-canvas { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }

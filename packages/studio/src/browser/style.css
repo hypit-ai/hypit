@@ -1,6 +1,8 @@
 /* Studio Shell Semantic Aliases (100% derived from shared/theme.css) */
 :root {
   --studio-bg: var(--bg);
+  /* Pure white paper in light mode (matching hypit.ai), warm charcoal --dark-1 in dark mode. */
+  --studio-paper: color-mix(in srgb, #ffffff, var(--bg) var(--studio-theme-weight));
   --studio-bg-well: var(--bg-well);
   --studio-surface: var(--surface);
   --studio-surface-2: var(--surface-elevated);
@@ -11,7 +13,13 @@
   --studio-border-strong: var(--border-strong);
   --studio-hover: var(--hover);
   --studio-accent: var(--brand-fill);
+  /* Same centered 1440px column + gutter ladder as hypit.ai (shared by browsing topbar & pages). */
+  --studio-shell-gutter: 80px;
+  --studio-shell-pad-x: calc(max(0px, (100% - 1440px) / 2) + var(--studio-shell-gutter));
 }
+@media (max-width: 1439px) { :root { --studio-shell-gutter: 48px; } }
+@media (max-width: 1024px) { :root { --studio-shell-gutter: 32px; } }
+@media (max-width: 767px) { :root { --studio-shell-gutter: 20px; } }
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body { overscroll-behavior-x: none; overflow-x: hidden; touch-action: pan-x pan-y; }
@@ -91,18 +99,12 @@ textarea,
   width: 100%;
   height: 64px;
   min-width: 0;
-  /* Same shell as hypit.ai: a 1440px column centred in the bar with the site's gutter ladder. */
-  --studio-topbar-gutter: 80px;
-  padding: 0 calc(max(0px, (100% - 1440px) / 2) + var(--studio-topbar-gutter));
-  /* hypit.ai's light header sits on pure white paper; the Studio light backdrop is grey. */
-  background: color-mix(in srgb, #ffffff, var(--studio-bg) var(--studio-theme-weight));
+  padding: 0 var(--studio-shell-pad-x);
+  background: var(--studio-paper);
   border-bottom: 0;
   color: var(--studio-text);
   user-select: none;
 }
-@media (max-width: 1439px) { .studio-topbar { --studio-topbar-gutter: 48px; } }
-@media (max-width: 1024px) { .studio-topbar { --studio-topbar-gutter: 32px; } }
-@media (max-width: 767px) { .studio-topbar { --studio-topbar-gutter: 20px; } }
 
 .studio-topbar-left,
 .studio-topbar-center,
@@ -129,10 +131,10 @@ textarea,
   .studio-topbar-personal { gap: 16px; }
   .studio-topbar-divider { margin-inline: 18px; }
 }
-/* Same collapse as hypit.ai on tablets: drop the community/lang icons and keep the theme toggle. */
+/* Same collapse as hypit.ai on tablets for browsing surfaces; workspace keeps language visible. */
 @media (max-width: 767px) {
   .studio-topbar .studio-topbar-community-btn,
-  .studio-topbar .studio-topbar-lang-btn { display: none; }
+  .studio-topbar:not([data-surface="workspace"]) .studio-topbar-lang-btn { display: none; }
 }
 
 .studio-brand-link {
@@ -219,29 +221,62 @@ textarea,
   position: relative;
   display: inline-flex;
   align-items: center;
-  height: 36px;
-  padding: 0 12px;
+  height: 32px;
+  padding: 0 10px;
   border: 0;
   border-radius: 6px;
   color: var(--studio-text-3);
   background: transparent;
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 500;
   text-decoration: none;
   transition: color 0.12s ease;
 }
-.studio-mode-tab:hover { color: var(--studio-text-2); }
+.studio-mode-tab:hover { color: var(--studio-text); }
 .studio-mode-tab[aria-current="page"] { color: var(--studio-text); }
 .studio-mode-tab[aria-current="page"]::after {
   position: absolute;
-  right: 12px;
-  bottom: 2px;
-  left: 12px;
-  height: 1.5px;
-  border-radius: 1px;
-  background: currentColor;
+  right: 10px;
+  bottom: 0;
+  left: 10px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--brand-fill);
   content: "";
-  opacity: 0.78;
+}
+
+/* Compact 46px full-bleed editor chrome for project workspaces (Canvas / Comments / Timeline). */
+.studio-topbar[data-surface="workspace"] {
+  flex: 0 0 46px;
+  height: 46px;
+  padding: 0 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--light-border), var(--dark-border-faint) var(--studio-theme-weight));
+}
+.studio-topbar[data-surface="workspace"] .hypit-brand-svg { height: 18px; }
+.studio-topbar[data-surface="workspace"] .studio-topbar-left { gap: 8px; }
+.studio-topbar[data-surface="workspace"] .studio-topbar-icons { gap: 4px; }
+.studio-topbar[data-surface="workspace"] .studio-topbar-personal { gap: 8px; }
+.studio-topbar[data-surface="workspace"] .studio-topbar-divider {
+  height: 16px;
+  margin-inline: 10px;
+}
+.studio-topbar[data-surface="workspace"] .studio-chrome-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+}
+.studio-topbar[data-surface="workspace"] .studio-project-title,
+.studio-topbar[data-surface="workspace"] .studio-project-title-input {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 13.5px;
+  line-height: 26px;
+}
+.studio-topbar[data-surface="workspace"] .studio-avatar-btn {
+  width: 28px;
+  height: 28px;
+  font-size: 12px;
 }
 
 .studio-topbar[data-surface="home"],
@@ -285,16 +320,16 @@ textarea,
 }
 .home-nav-scroll::-webkit-scrollbar { display: none; }
 .home-nav.is-right .home-nav-scroll {
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent 100%);
-  mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent calc(100% - 24px));
+  mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent calc(100% - 24px));
 }
 .home-nav.is-left .home-nav-scroll {
-  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent 100%);
-  mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent calc(100% - 24px));
+  mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent calc(100% - 24px));
 }
 .home-nav.is-left.is-right .home-nav-scroll {
-  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
-  mask-image: linear-gradient(to right, transparent 0, #000 48px, #000 calc(100% - 48px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 24px, #000 56px, #000 calc(100% - 56px), transparent calc(100% - 24px));
+  mask-image: linear-gradient(to right, transparent 24px, #000 56px, #000 calc(100% - 56px), transparent calc(100% - 24px));
 }
 .home-nav-item {
   position: relative;
@@ -345,20 +380,28 @@ textarea,
   translate: 0 -50%;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 32px;
+  width: 40px;
   height: 32px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: 0;
   color: var(--studio-text-3);
-  background: transparent;
   cursor: pointer;
   transition: color 0.12s ease;
 }
 .home-nav-arrow:hover { color: var(--studio-text); }
-.home-nav-arrow--left { left: 0; }
-.home-nav-arrow--right { right: 0; }
+.home-nav-arrow--left {
+  left: 0;
+  justify-content: flex-start;
+  padding-left: 2px;
+  background: linear-gradient(to right, var(--studio-paper) 62%, transparent 100%);
+}
+.home-nav-arrow--right {
+  right: 0;
+  justify-content: flex-end;
+  padding-right: 2px;
+  background: linear-gradient(to left, var(--studio-paper) 62%, transparent 100%);
+}
 
 /* ── Account Pill, Avatar & Preferences Popover ─────────────────────────── */
 .studio-account-pill {
@@ -377,7 +420,7 @@ textarea,
 }
 .studio-account-pill:hover,
 .studio-account-pill[data-popup-open] {
-  background: var(--studio-surface);
+  background: var(--studio-hover);
   box-shadow: inset 0 0 0 1px var(--studio-border-strong);
 }
 .studio-account-pill-name {
@@ -567,7 +610,7 @@ textarea,
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--studio-bg);
+  background: var(--studio-paper);
 }
 .home-scroll,
 .settings-scroll {
@@ -583,7 +626,7 @@ textarea,
 .projects-main {
   container: projects-page / inline-size;
   width: 100%;
-  padding: 20px clamp(16px, 2.2vw, 28px) 72px;
+  padding: 20px var(--studio-shell-pad-x) 72px;
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -614,11 +657,12 @@ textarea,
   border: 1px solid var(--studio-border);
   border-radius: var(--radius-md);
   color: var(--muted);
-  background: var(--studio-surface);
-  transition: border-color 0.14s ease, color 0.14s ease;
+  background: color-mix(in srgb, var(--light-3), var(--dark-2) var(--studio-theme-weight));
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
 }
 .projects-search:focus-within {
   border-color: var(--studio-border-strong);
+  background: var(--studio-surface);
   color: var(--studio-text-2);
 }
 .projects-search > svg { flex: none; }
@@ -685,6 +729,7 @@ textarea,
   padding: 2px;
   border: 1px solid var(--studio-border);
   border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--light-3), var(--dark-2) var(--studio-theme-weight));
 }
 .projects-view button {
   display: grid;
@@ -697,13 +742,14 @@ textarea,
   background: none;
   color: var(--muted);
   cursor: pointer;
-  transition: color 0.14s ease, background-color 0.14s ease;
+  transition: color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
 .projects-view button:hover { color: var(--studio-text); }
 .projects-view button[aria-pressed="true"] {
   color: var(--studio-text);
-  background: var(--studio-surface);
-  box-shadow: inset 0 0 0 1px var(--studio-border);
+  background: color-mix(in srgb, #ffffff, var(--dark-3) var(--studio-theme-weight));
+  box-shadow: 0 1px 2px color-mix(in srgb, rgb(0 0 0 / 8%), rgb(0 0 0 / 28%) var(--studio-theme-weight)),
+    inset 0 0 0 1px var(--border-faint);
 }
 
 .projects-new {
@@ -753,7 +799,7 @@ textarea,
 .project-new-card:hover {
   color: var(--studio-text);
   border-color: var(--studio-text-3);
-  background: var(--studio-surface);
+  background: var(--studio-hover);
 }
 .project-new-card:disabled { opacity: 0.5; cursor: default; }
 .project-new-icon {
@@ -784,6 +830,7 @@ textarea,
 .project-card:hover,
 .project-card[data-menu-open="true"] {
   border-color: var(--studio-border-strong);
+  box-shadow: 0 4px 14px color-mix(in srgb, rgb(0 0 0 / 6%), rgb(0 0 0 / 26%) var(--studio-theme-weight));
 }
 .project-card[data-missing="true"] { opacity: 0.68; }
 
@@ -1006,8 +1053,7 @@ textarea,
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
-  /* Same paper as the topbar so the embed never flashes a grey backdrop in light mode. */
-  background: color-mix(in srgb, #ffffff, var(--studio-bg) var(--studio-theme-weight));
+  background: var(--studio-paper);
   overflow: hidden;
 }
 .discover-stage.is-overlay-open .discover-frame {
@@ -1074,7 +1120,7 @@ textarea,
   padding: 9px 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--studio-border);
-  background: var(--studio-surface);
+  background: var(--studio-surface-2);
   color: var(--studio-text-2);
   font-size: 12.5px;
 }
@@ -1167,8 +1213,8 @@ textarea,
 }
 .settings-rail-item.is-active {
   color: var(--studio-text);
-  background: var(--studio-surface);
-  box-shadow: inset 0 0 0 1px var(--studio-border);
+  background: color-mix(in srgb, var(--light-3), var(--dark-2) var(--studio-theme-weight));
+  box-shadow: inset 0 0 0 1px var(--border-faint);
   font-weight: 580;
 }
 .settings-rail-item.is-active svg {

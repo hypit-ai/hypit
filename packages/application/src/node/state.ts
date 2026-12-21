@@ -34,20 +34,19 @@ export type OpenNodeApplicationStateStoreOptions = {
 };
 
 function slugifyProjectId(name: string, root: string): string {
-  const fromName = name
+  const clean = (value: string) => value
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/gu, "-")
     .replace(/^-+|-+$/gu, "")
     .slice(0, 40);
-  if (fromName.length > 0) return fromName;
-  const fromFolder = basename(root)
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, "-")
-    .replace(/^-+|-+$/gu, "")
-    .slice(0, 40);
-  return fromFolder.length > 0 ? fromFolder : "project";
+  const fromName = clean(name);
+  if (/^[a-z]/u.test(fromName)) return fromName;
+  const fromFolder = clean(basename(root));
+  if (/^[a-z]/u.test(fromFolder)) return fromFolder;
+  if (fromName.length > 0) return `project-${fromName}`.slice(0, 40);
+  if (fromFolder.length > 0) return `project-${fromFolder}`.slice(0, 40);
+  return "project";
 }
 
 async function writeJsonAtomic(path: string, value: unknown): Promise<void> {

@@ -313,6 +313,9 @@ export function Topbar(props: TopbarProps) {
     }
   };
 
+  const isWorkspace = props.surface === "workspace";
+  const chromeIconSize = isWorkspace ? 18 : 24;
+
   const tabs: readonly { readonly id: WorkspaceMode; readonly label: string }[] = [
     { id: "canvas", label: t("nav.mode.canvas") },
     { id: "comments", label: t("nav.mode.comments") },
@@ -437,7 +440,12 @@ export function Topbar(props: TopbarProps) {
               </a>
             ))}
 
-            <LanguageMenu variant="icon" onOpenChange={setLanguageOpen} className="studio-chrome-btn studio-topbar-lang-btn" />
+            <LanguageMenu
+              variant="icon"
+              onOpenChange={setLanguageOpen}
+              className="studio-chrome-btn studio-topbar-lang-btn"
+              iconSize={chromeIconSize}
+            />
 
             <button
               type="button"
@@ -446,7 +454,9 @@ export function Topbar(props: TopbarProps) {
               title={resolvedDark ? t("theme.light") : t("theme.dark")}
               onClick={() => props.onSetTheme(resolvedDark ? "light" : "dark")}
             >
-              {resolvedDark ? <Sun size={24} strokeWidth={1.75} aria-hidden="true" /> : <Moon size={24} strokeWidth={1.75} aria-hidden="true" />}
+              {resolvedDark
+                ? <Sun size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />
+                : <Moon size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />}
             </button>
           </div>
 
@@ -465,11 +475,11 @@ export function Topbar(props: TopbarProps) {
                 props.onNavigate("/projects");
               }}
             >
-              <FolderKanban size={24} strokeWidth={1.75} aria-hidden="true" />
+              <FolderKanban size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />
             </a>
 
             <Popover.Root open={accountOpen} onOpenChange={setAccountOpen}>
-            {props.surface === "workspace" ? (
+            {isWorkspace ? (
               <Popover.Trigger
                 className={`studio-avatar-btn${summary.signedIn ? " is-connected" : ""}`}
                 aria-label={t("account.label")}
@@ -480,7 +490,7 @@ export function Topbar(props: TopbarProps) {
                 ) : summary.signedIn ? (
                   <span className="studio-avatar-initial" aria-hidden="true">{summary.initial}</span>
                 ) : (
-                  <User size={15} strokeWidth={1.75} aria-hidden="true" />
+                  <User size={14} strokeWidth={1.75} aria-hidden="true" />
                 )}
               </Popover.Trigger>
             ) : (

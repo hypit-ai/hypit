@@ -177,7 +177,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
               if (creatingProjectRef.current) return;
               creatingProjectRef.current = true;
               const name = message.name ?? t("discover.defaultProjectName");
-              const mode = message.mode ?? "timeline";
+              const mode = message.mode ?? "comments";
               void createProject({ name })
                 .then(async (created) => {
                   await props.onRefresh();
