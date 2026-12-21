@@ -335,10 +335,12 @@ export function ReviewOverlay({
       : { ...current, color: activeColor }));
   }, [activeColor]);
 
-  // Clear inline text editor if exiting authoring mode or jumping away from the anchored frame.
+  // Commit inline text when playback starts on the anchored frame; clear when exiting or already drifted.
   useEffect(() => {
-    if (state.kind === "review" || playing || drifted) {
+    if (state.kind === "review" || drifted) {
       setActiveTextDraft(undefined);
+    } else if (playing) {
+      commitActiveTextDraft();
     }
   }, [state.kind, playing, drifted]);
 

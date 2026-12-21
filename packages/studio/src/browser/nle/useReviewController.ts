@@ -3,6 +3,7 @@ import type { TemporalRate } from "@hypit/temporal";
 import { studioFramePosition, studioFrameTime } from "@hypit/nle/session/shared";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useProjectComments, type ProjectCommentsState } from "../shared/comments.js";
+import type { PlayheadClock } from "./playhead-clock.js";
 import {
   DEFAULT_REVIEW_MARK_COLOR,
   indexReviewComments,
@@ -34,6 +35,7 @@ export type ReviewControllerOptions = {
   readonly playbackEnd: number;
   readonly frame: number;
   readonly frameRef: RefObject<number>;
+  readonly playheadClock: PlayheadClock;
   readonly seekProgramme: (value: number, reveal?: boolean, phase?: "scrub" | "commit") => void;
   readonly setPlaying: (playing: boolean) => void;
   readonly stopPlayback: () => void;
@@ -99,6 +101,7 @@ export function useReviewController({
   playbackEnd,
   frame,
   frameRef,
+  playheadClock,
   seekProgramme,
   setPlaying,
   stopPlayback,
@@ -113,13 +116,61 @@ export function useReviewController({
   const comments = useProjectComments(subject === undefined ? undefined : projectId, subject);
   const [filter, setFilter] = useState<ReviewFilter>("all");
   const [state, setState] = useState<ReviewInteractionState>(initialReviewState);
+  const stateRef = useRef<ReviewInteractionState>(initialReviewState);
   const [color, setColor] = useState<string>(readReviewColor);
   const composerRef = useRef<HTMLTextAreaElement>(null);
 
+  const applyState = (
+    next: ReviewInteractionState | ((current: ReviewInteractionState) => ReviewInteractionState),
+  ) => {
+    const resolved = typeof next === "function" ? next(stateRef.current) : next;
+    stateRef.current = resolved;
+    setState(resolved);
+  };
+
+  const liveDepsRef = useRef({
+    reviewing,
+    commentsLoaded: comments.loaded,
+    playbackEnd,
+    edit: comments.edit,
+  });
+  liveDepsRef.current = {
+    reviewing,
+    commentsLoaded: comments.loaded,
+    playbackEnd,
+    edit: comments.edit,
+  };
+
+  const commitComposeDraft = (draft: Extract<ReviewInteractionState, { readonly kind: "compose" }>) => {
+    const { commentsLoaded, playbackEnd: end, edit } = liveDepsRef.current;
+    if (!commentsLoaded || end <= 0) return;
+    if (draft.text.trim().length === 0 && draft.marks.length === 0) return;
+    applyState(initialReviewState);
+    void edit({
+      kind: "add",
+      at: draft.anchor,
+      text: draft.text,
+      ...(draft.marks.length > 0 ? { marks: draft.marks } : {}),
+    }).then(ok => {
+      if (!ok) {
+        applyState(current => (current.kind === "review" ? draft : current));
+      }
+    });
+  };
+
   useEffect(() => {
     setFilter("all");
-    setState(initialReviewState);
+    applyState(initialReviewState);
   }, [composition, reviewing]);
+
+  // Auto-submit pending screen marks as a single comment the instant playhead leaves the anchored frame.
+  useEffect(() => playheadClock.subscribe(() => {
+    if (!liveDepsRef.current.reviewing) return;
+    const current = stateRef.current;
+    if (current.kind !== "compose" || current.marks.length === 0) return;
+    if (Math.floor(playheadClock.read()) === current.anchorFrame) return;
+    commitComposeDraft(current);
+  }), [playheadClock]);
 
   const reviewFrame = (at: Parameters<typeof studioFramePosition>[0]) => editRate === undefined
     ? 0
@@ -187,7 +238,7 @@ export function useReviewController({
     seekProgramme(targetFrame, phase === "commit", phase);
     if (phase === "scrub") return;
     const flooredTarget = Math.floor(Math.max(0, Math.min(playbackEnd, targetFrame)));
-    setState(current => {
+    applyState(current => {
       if (current.kind !== "review" || current.selectedId === undefined) return current;
       const selected = indexedComments.find(entry => entry.comment.id === current.selectedId);
       if (selected !== undefined && selected.frame === flooredTarget) return current;
@@ -197,7 +248,7 @@ export function useReviewController({
 
   const selectComment = (entry: IndexedReviewComment) => {
     seekProgramme(entry.frame);
-    setState(current => {
+    applyState(current => {
       if (current.kind === "edit") return current;
       if (current.kind === "compose" && (current.text.length > 0 || current.marks.length > 0)) {
         return current;
@@ -207,7 +258,7 @@ export function useReviewController({
   };
 
   const hoverComment = (id: string | undefined) => {
-    setState(current => (current.kind === "review" && current.hoveredId !== id
+    applyState(current => (current.kind === "review" && current.hoveredId !== id
       ? { ...current, hoveredId: id }
       : current));
   };
@@ -216,7 +267,7 @@ export function useReviewController({
     const normalized = nextColor.trim().toLowerCase();
     setColor(normalized);
     try { localStorage.setItem(reviewColorKey, normalized); } catch { /* Preference can remain session-local. */ }
-    setState(current => {
+    applyState(current => {
       if (current.kind === "review" || current.selectedMark === undefined) return current;
       const targetMark = current.marks[current.selectedMark];
       if (targetMark === undefined) return current;
@@ -231,9 +282,9 @@ export function useReviewController({
   const selectTool = (next: ReviewAnnotationTool) => {
     if (next !== "select") {
       setPlaying(false);
-      if (state.kind === "edit") seekProgramme(state.targetFrame);
+      if (stateRef.current.kind === "edit") seekProgramme(stateRef.current.targetFrame);
     }
-    setState(current => {
+    applyState(current => {
       if (current.kind === "edit") return { ...current, tool: next };
       if (current.kind === "compose") {
         if (next === "select" && current.text.length === 0 && current.marks.length === 0) {
@@ -257,8 +308,8 @@ export function useReviewController({
   };
 
   const changeDraftText = (text: string) => {
-    if (state.kind === "review" && text.length > 0) stopPlayback();
-    setState(current => {
+    if (stateRef.current.kind === "review" && text.length > 0) stopPlayback();
+    applyState(current => {
       if (current.kind === "edit") return current;
       if (current.kind === "review") {
         if (text.length === 0) return current;
@@ -283,7 +334,7 @@ export function useReviewController({
 
   const createMark = (mark: FeedbackMark) => {
     setPlaying(false);
-    setState(current => {
+    applyState(current => {
       if (current.kind === "edit") {
         const marks = [...current.marks, mark];
         return { ...current, marks, selectedMark: marks.length - 1 };
@@ -309,14 +360,14 @@ export function useReviewController({
   };
 
   const updateMark = (index: number, mark: FeedbackMark) => {
-    setState(current => {
+    applyState(current => {
       if (current.kind === "review") return current;
       return { ...current, marks: current.marks.map((entry, i) => (i === index ? mark : entry)) };
     });
   };
 
   const deleteMark = (index: number) => {
-    setState(current => {
+    applyState(current => {
       if (current.kind === "review") return current;
       const marks = current.marks.filter((_, i) => i !== index);
       const selectedMark = current.selectedMark === undefined
@@ -341,7 +392,7 @@ export function useReviewController({
   };
 
   const undoMark = () => {
-    setState(current => {
+    applyState(current => {
       if (current.kind === "review" || current.marks.length === 0) return current;
       const marks = current.marks.slice(0, -1);
       const selectedMark = current.selectedMark !== undefined && current.selectedMark >= marks.length
@@ -355,7 +406,7 @@ export function useReviewController({
   };
 
   const clearMarks = () => {
-    setState(current => {
+    applyState(current => {
       if (current.kind === "review") return current;
       if (current.kind === "compose" && current.text.length === 0 && current.tool === "select") {
         return initialReviewState;
@@ -365,22 +416,23 @@ export function useReviewController({
   };
 
   const selectMark = (index: number | undefined) => {
-    setState(current => (current.kind === "review" ? current : { ...current, selectedMark: index }));
+    applyState(current => (current.kind === "review" ? current : { ...current, selectedMark: index }));
   };
 
   const hoverMark = (index: number | undefined) => {
-    setState(current => (current.kind === "review" || current.hoveredMark === index
+    applyState(current => (current.kind === "review" || current.hoveredMark === index
       ? current
       : { ...current, hoveredMark: index }));
   };
 
   const jumpToAnchor = () => {
-    if (state.kind === "compose") seekProgramme(state.anchorFrame);
-    else if (state.kind === "edit") seekProgramme(state.targetFrame);
+    const current = stateRef.current;
+    if (current.kind === "compose") seekProgramme(current.anchorFrame);
+    else if (current.kind === "edit") seekProgramme(current.targetFrame);
   };
 
   const moveAnchorToCurrentFrame = () => {
-    setState(current => {
+    applyState(current => {
       if (current.kind !== "compose") return current;
       const anchor = commentAnchor(frameRef.current);
       const anchorFrame = reviewFrame(anchor);
@@ -390,30 +442,19 @@ export function useReviewController({
   };
 
   const submitCompose = () => {
-    if (state.kind !== "compose" || !comments.loaded || playbackEnd <= 0) return;
-    if (state.text.trim().length === 0 && state.marks.length === 0) return;
-    const submitted = state;
-    setState(initialReviewState);
-    void comments.edit({
-      kind: "add",
-      at: submitted.anchor,
-      text: submitted.text,
-      ...(submitted.marks.length > 0 ? { marks: submitted.marks } : {}),
-    }).then(ok => {
-      if (!ok) {
-        setState(current => (current.kind === "review" ? submitted : current));
-      }
-    });
+    const current = stateRef.current;
+    if (current.kind !== "compose") return;
+    commitComposeDraft(current);
   };
 
   const cancelCompose = () => {
-    setState(initialReviewState);
+    applyState(initialReviewState);
   };
 
   const startEdit = (entry: IndexedReviewComment) => {
     setPlaying(false);
     seekProgramme(entry.frame);
-    setState({
+    applyState({
       kind: "edit",
       target: entry.comment,
       targetFrame: entry.frame,
@@ -426,13 +467,14 @@ export function useReviewController({
   };
 
   const changeEditText = (text: string) => {
-    setState(current => (current.kind === "edit" ? { ...current, text } : current));
+    applyState(current => (current.kind === "edit" ? { ...current, text } : current));
   };
 
   const saveEdit = () => {
-    if (state.kind !== "edit" || comments.busy) return;
-    if (state.text.trim().length === 0 && state.marks.length === 0) return;
-    const { target, text, marks } = state;
+    const current = stateRef.current;
+    if (current.kind !== "edit" || comments.busy) return;
+    if (current.text.trim().length === 0 && current.marks.length === 0) return;
+    const { target, text, marks } = current;
     void comments.edit({
       kind: "update",
       before: target,
@@ -440,12 +482,12 @@ export function useReviewController({
       resolved: target.resolved,
       marks,
     }).then(ok => {
-      if (ok) setState({ kind: "review", selectedId: target.id, hoveredId: undefined });
+      if (ok) applyState({ kind: "review", selectedId: target.id, hoveredId: undefined });
     });
   };
 
   const cancelEdit = () => {
-    setState(current => (current.kind === "edit"
+    applyState(current => (current.kind === "edit"
       ? { kind: "review", selectedId: current.target.id, hoveredId: undefined }
       : initialReviewState));
   };
@@ -462,7 +504,7 @@ export function useReviewController({
   const deleteComment = (comment: FeedbackComment) => {
     void comments.edit({ kind: "remove", before: comment }).then(ok => {
       if (!ok) return;
-      setState(current => {
+      applyState(current => {
         if (current.kind === "review" && current.selectedId === comment.id) {
           return { ...current, selectedId: undefined };
         }
@@ -480,7 +522,7 @@ export function useReviewController({
   };
 
   const resetSelection = () => {
-    setState(initialReviewState);
+    applyState(initialReviewState);
   };
 
   return {

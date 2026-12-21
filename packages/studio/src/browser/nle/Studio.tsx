@@ -492,6 +492,7 @@ export function Studio({
     playbackEnd,
     frame,
     frameRef,
+    playheadClock,
     seekProgramme,
     setPlaying,
     stopPlayback,
