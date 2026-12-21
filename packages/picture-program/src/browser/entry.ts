@@ -577,6 +577,57 @@ function createPictureRuntime(input: {
     }
   }
 
+  function findAdjacentDistinctFrame(
+    entry: WorkerVideoEntry,
+    startFrame: number,
+    step: -1 | 1,
+    originSec: number,
+  ): { readonly frame: number; readonly sec: number } | null {
+    for (let f = startFrame + step; f >= 0 && f < entry.frames.length; f += step) {
+      const s = entry.frames[f];
+      if (s == null) break;
+      const sec = seconds(s.position);
+      if (Math.abs(sec - originSec) > 1e-6) {
+        return { frame: f, sec };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Symmetric local sign-continuity detector for loop wraps and seek discontinuities
+   * (zero hardcoded time-jump thresholds):
+   * - A step with direction `d ∈ {-1, +1}` whose next distinct motion flips back to `-d`
+   *   (forward loop wrap `+ , - , +`, or reverse loop wrap `- , + , -`), or at span end
+   *   whose prior distinct motion was `-d`, is a discontinuity (`true`).
+   * - Continuous forward (`+ , +`), continuous reverse (`- , -`), and ping-pong turnarounds
+   *   (`+ , - , -` / `- , + , +`) return `false`.
+   */
+  function isTrajectoryDiscontinuity(
+    entry: WorkerVideoEntry,
+    fromFrame: number,
+    toFrame: number,
+  ): boolean {
+    const fromSample = entry.frames[fromFrame];
+    const toSample = entry.frames[toFrame];
+    if (fromSample == null || toSample == null) return false;
+    const fromSec = seconds(fromSample.position);
+    const toSec = seconds(toSample.position);
+    const stepDir = toSec > fromSec + 1e-6 ? 1 : toSec < fromSec - 1e-6 ? -1 : 0;
+    if (stepDir === 0) return false;
+    const after = findAdjacentDistinctFrame(entry, toFrame, 1, toSec);
+    if (after !== null) {
+      const afterDir = after.sec > toSec + 1e-6 ? 1 : after.sec < toSec - 1e-6 ? -1 : 0;
+      if (afterDir !== 0) return afterDir === -stepDir;
+    }
+    const before = findAdjacentDistinctFrame(entry, fromFrame, -1, fromSec);
+    if (before !== null) {
+      const beforeDir = fromSec > before.sec + 1e-6 ? 1 : fromSec < before.sec - 1e-6 ? -1 : 0;
+      if (beforeDir !== 0) return beforeDir === -stepDir;
+    }
+    return false;
+  }
+
   function videoTemporalSamplesFor(entry: WorkerVideoEntry, frame: number): { readonly frames: number[]; readonly retainBehindUs: number } | null {
     if (!entry.temporalSpecs || entry.temporalSpecs.length === 0) return null;
     const maxProgFrame = Math.max(0, (state.document.outputFrameCount ?? state.frameCount) - 1);
@@ -613,11 +664,28 @@ function createPictureRuntime(input: {
       list.sort((a, b) => Math.abs(a - frame) - Math.abs(b - frame));
       list = list.slice(0, 64);
     }
-    list.sort((a, b) => seconds(entry.frames[a]!.position) - seconds(entry.frames[b]!.position));
-    const minSec = seconds(entry.frames[list[0]!]!.position);
-    const maxSec = seconds(entry.frames[list[list.length - 1]!]!.position);
+    list.sort((a, b) => a - b);
+    // Partition the timeline-ordered sample window at any loop-wrap discontinuity so each
+    // contiguous segment decodes monotonically in ascending source-time order (pre-wrap tail
+    // first while still hot in L1/L2, post-wrap head second with one clean wrap reset), and
+    // compute `dynamicRetainUs` per contiguous segment rather than across the wrap gap.
+    const ordered: number[] = [];
+    let maxSegmentSpanSec = 0;
+    let segStart = 0;
+    for (let i = 1; i <= list.length; i++) {
+      const isWrap = i < list.length && isTrajectoryDiscontinuity(entry, list[i - 1]!, list[i]!);
+      if (i === list.length || isWrap) {
+        const seg = list.slice(segStart, i)
+          .sort((a, b) => seconds(entry.frames[a]!.position) - seconds(entry.frames[b]!.position));
+        const segSpan = seconds(entry.frames[seg[seg.length - 1]!]!.position) - seconds(entry.frames[seg[0]!]!.position);
+        if (segSpan > maxSegmentSpanSec) maxSegmentSpanSec = segSpan;
+        for (const idx of seg) ordered.push(idx);
+        segStart = i;
+      }
+    }
+    list = ordered;
     const planned = state.document.compositor?.videoTemporalBudgets?.[entry.id];
-    const dynamicRetainUs = Math.min(8_000_000, Math.max(0, Math.ceil((maxSec - minSec) * 1e6) + 300_000));
+    const dynamicRetainUs = Math.min(8_000_000, Math.max(0, Math.ceil(maxSegmentSpanSec * 1e6) + 300_000));
     const retainBehindUs = Math.max(dynamicRetainUs, planned?.maxRetainBehindUs ?? 0);
     return { frames: list, retainBehindUs };
   }
@@ -809,17 +877,14 @@ function createPictureRuntime(input: {
     const cur = entry.frames[frame];
     if (cur == null) return false;
     const curSec = seconds(cur.position);
-    const limit = Math.min(entry.frames.length, frame + 5);
-    for (let f = frame + 1; f < limit; f++) {
-      const nxt = entry.frames[f];
-      if (nxt == null) break;
-      const nxtSec = seconds(nxt.position);
-      if (nxtSec < curSec - 1e-6) return true;
-      if (nxtSec > curSec + 1e-6) return false;
+    const next = findAdjacentDistinctFrame(entry, frame, 1, curSec);
+    if (next !== null) {
+      if (next.sec > curSec + 1e-6) return false;
+      return !isTrajectoryDiscontinuity(entry, frame, next.frame);
     }
-    if (frame > 0) {
-      const prev = entry.frames[frame - 1];
-      if (prev != null && seconds(prev.position) > curSec + 1e-6) return true;
+    const prev = findAdjacentDistinctFrame(entry, frame, -1, curSec);
+    if (prev !== null && prev.sec > curSec + 1e-6) {
+      return !isTrajectoryDiscontinuity(entry, prev.frame, frame);
     }
     return false;
   }
@@ -834,13 +899,13 @@ function createPictureRuntime(input: {
   ): boolean {
     if (entry.outputColorMode === "mixed") return false;
     // Keep Preview and Export on identical GPU sampling paths:
-    // - Plain single-use forward sRGB videos stay on zero-copy `GPUExternalTexture` (no extra 8-bit quantization pass).
-    // - Linear-sRGB, temporal echo, frame-blend, vertical-stack alpha, shared-URL fan-out, reverse clips,
+    // - Plain single-use forward videos (both sRGB and linear-sRGB) render directly or via pooled
+    //   per-frame surfaces without flooding the shared L2 video texture cache or forcing extra submits.
+    // - Temporal echo/motion-blur, frame-blend, vertical-stack alpha, shared-URL fan-out, reverse clips,
     //   and Tier-0 interactive overrides bake into L2 `GPUTexture` and close raw `VideoFrame`s immediately to free DPB.
     return (
       isInteractiveOverride
       || isReverse
-      || entry.outputColorMode === "linear"
       || entry.temporalSpecs !== null
       || entry.reconstruction === "frame-blend"
       || rendition.packedAlpha === "vertical-stack"
@@ -897,12 +962,14 @@ function createPictureRuntime(input: {
       const blockByDecodeIndex = new Map<number, { ptsUs: number; maxDelta: number }>([
         [targetDecodeIndex, { ptsUs: targetPtsUs, maxDelta: 0 }],
       ]);
+      let prevFrame = frame;
       let prevSec = targetSec;
       for (let f = frame + 1; f < entry.frames.length; f++) {
         const s = entry.frames[f];
         if (s == null) break;
         const sSec = seconds(s.position);
-        if (sSec > prevSec + 1e-6) break;
+        if (sSec > prevSec + 1e-6 || isTrajectoryDiscontinuity(entry, prevFrame, f)) break;
+        prevFrame = f;
         prevSec = sSec;
         const res = videoPool.resolveSampleAtTime(rendition.url, sSec, s.side, reconstruction);
         if (res === null) break;
@@ -979,7 +1046,12 @@ function createPictureRuntime(input: {
       }
     };
 
-    const acquireSinglePart = async (decodeIndex: number | null, decodePtsUs?: number): Promise<SingleDecodedPart> => {
+    const acquireSinglePart = async (
+      decodeIndex: number | null,
+      decodePtsUs?: number,
+      extraRetainUs = 0,
+    ): Promise<SingleDecodedPart> => {
+      const partRetainUs = Math.max(effectiveRetainUs, extraRetainUs);
       if (canReadL2 && decodeIndex !== null) {
         const key = videoL2CacheKey(rendition.url, decodeIndex, "coded", rendition, outputLinear);
         const hit = comp!.acquireCachedVideoFrame(key);
@@ -992,7 +1064,7 @@ function createPictureRuntime(input: {
         if (prefilled !== null) return prefilled;
       }
       const acquired = decodeIndex !== null
-        ? await videoPool.decodeAtDecodeIndex(rendition.url, decodeIndex, signal, entry.id, mode, effectiveRetainUs)
+        ? await videoPool.decodeAtDecodeIndex(rendition.url, decodeIndex, signal, entry.id, mode, partRetainUs)
         : await videoPool.decodeAtTime(
             rendition.url,
             targetSec,
@@ -1001,7 +1073,7 @@ function createPictureRuntime(input: {
             signal,
             entry.id,
             mode,
-            effectiveRetainUs,
+            partRetainUs,
           );
       if (acquired === null) {
         throw new Error("WebCodecs decoder cannot decode video source " + entry.id + " (" + rendition.url + ").");
@@ -1056,7 +1128,10 @@ function createPictureRuntime(input: {
         resolved = videoPool.resolveSampleAtTime(rendition.url, targetSec, sample.side, "frame-blend");
       }
       if (resolved !== null) {
-        const partA = await acquireSinglePart(resolved.primaryDecodeIndex, resolved.primaryPtsUs);
+        const pairRetainUs = resolved.secondaryPtsUs !== undefined
+          ? Math.max(0, Math.ceil(Math.abs(resolved.secondaryPtsUs - resolved.primaryPtsUs)))
+          : 0;
+        const partA = await acquireSinglePart(resolved.primaryDecodeIndex, resolved.primaryPtsUs, pairRetainUs);
         if (resolved.secondaryDecodeIndex === undefined || !(resolved.blendAlpha !== undefined && resolved.blendAlpha > 1e-4)) {
           return {
             entry,
@@ -1076,7 +1151,7 @@ function createPictureRuntime(input: {
         }
         let partB: SingleDecodedPart;
         try {
-          partB = await acquireSinglePart(resolved.secondaryDecodeIndex, resolved.secondaryPtsUs);
+          partB = await acquireSinglePart(resolved.secondaryDecodeIndex, resolved.secondaryPtsUs, pairRetainUs);
         } catch (err) {
           partA.release();
           throw err;
