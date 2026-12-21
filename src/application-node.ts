@@ -102,9 +102,10 @@ function slugifyId(name: string, fallback: string): string {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/gu, "_")
-    .replace(/^_+|_+$/gu, "")
-    .slice(0, 48);
-  return stem.length > 0 ? stem : fallback;
+    .replace(/^_+|_+$/gu, "");
+  if (stem.length === 0) return fallback;
+  const prefixed = /^[a-z]/u.test(stem) ? stem : `${fallback}_${stem}`;
+  return prefixed.slice(0, 48);
 }
 
 async function ensureCanonicalTimeline(project: ProjectHost): Promise<void> {
