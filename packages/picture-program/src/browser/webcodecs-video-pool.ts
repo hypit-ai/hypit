@@ -1710,8 +1710,9 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   /**
    * Maximum lookahead frames past the caller's decode index that can remain in flight
    * (emitted in L1 + queued + buffered inside the hardware decoder's internal DPB)
-   * without overflowing `l1CapForTrack(track)` and evicting unread future frames.
-   * Exact conservation bound: `keptAtOrBefore + reorderDepth + futureSpan <= perStreamCap`.
+   * without overflowing either `l1CapForTrack(track)` or this stream's fair share of
+   * `MAX_GLOBAL_L1_FRAMES` across live decoders.
+   * Exact conservation bound: `max(1, keptAtOrBefore) + reorderDepth + futureSpan <= effectiveCap`.
    */
   function maxSafeLookaheadFor(
     stream: DecoderStream,
@@ -1725,7 +1726,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     for (const pts of stream.l1Frames.keys()) {
       if (pts >= keepCutoff && pts <= upperPts) keptAtOrBefore++;
     }
-    return Math.max(0, l1CapForTrack(track) - keptAtOrBefore - track.reorderDepth);
+    // Always reserve at least 1 slot for the target frame itself (even before it emits into L1).
+    const reservedAtOrBefore = Math.max(1, keptAtOrBefore);
+    const liveDecoders = Math.max(1, activeDecoders.size + pendingDecoderSlots.size);
+    const effectiveCap = Math.min(l1CapForTrack(track), Math.floor(MAX_GLOBAL_L1_FRAMES / liveDecoders));
+    return Math.max(0, effectiveCap - reservedAtOrBefore - track.reorderDepth);
   }
 
   function feedSyncTopUp(
