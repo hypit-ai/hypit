@@ -59,33 +59,22 @@ export type PlannedSegmentEnqueue =
   };
 
 /**
- * Single-owner pure planner for idle prerender enqueue order and out-of-window cancellations.
- * Bounds automatic background pre-rendering to `[-30s, +120s]` around the playhead so short/medium
- * timelines cover 100% while long timelines stay ahead of the playhead without thrashing disk quota.
- * Returns eligible jobs sorted strictly by `(rank, order)`: playhead first, then forward ascending,
- * then backward ascending.
+ * Single-owner pure planner for idle prerender enqueue order across the full timeline.
+ * Returns all eligible uncached segments sorted strictly by `(rank, order)`: playhead first,
+ * then forward ascending, then backward ascending. Disk budget is enforced independently by
+ * `LocalDiskCacheQuotaManager`.
  */
 export function planEligibleSegmentEnqueues(input: {
   readonly segments: readonly NleRenderSegmentDescriptor[];
   readonly playheadFrame: number;
-  readonly fps: number;
   readonly cachedSignatures: { readonly has: (signature: string) => boolean };
   readonly runtimeHeavySignatures: { readonly has: (signature: string) => boolean };
-}): {
-  readonly enqueues: readonly PlannedSegmentEnqueue[];
-  readonly cancelSignatures: readonly string[];
-} {
-  const { segments, playheadFrame, fps, cachedSignatures, runtimeHeavySignatures } = input;
-  if (segments.length === 0) return { enqueues: [], cancelSignatures: [] };
+}): readonly PlannedSegmentEnqueue[] {
+  const { segments, playheadFrame, cachedSignatures, runtimeHeavySignatures } = input;
+  if (segments.length === 0) return [];
 
   let playheadIdx = segments.findIndex(s => playheadFrame >= s.startFrame && playheadFrame < s.endFrameExclusive);
   if (playheadIdx < 0) playheadIdx = 0;
-
-  const safeFps = Math.max(1, fps);
-  const windowStart = playheadFrame - Math.round(30 * safeFps);
-  const windowEnd = playheadFrame + Math.round(120 * safeFps);
-  const inWindow = (seg: NleRenderSegmentDescriptor): boolean =>
-    seg.endFrameExclusive > windowStart && seg.startFrame <= windowEnd;
 
   const priorityOf = (seg: NleRenderSegmentDescriptor): { readonly priority: PictureRenderSegmentPriority; readonly order: number; readonly rank: number } => {
     if (seg.index === playheadIdx) return { priority: "playhead", order: 0, rank: 0 };
@@ -94,7 +83,6 @@ export function planEligibleSegmentEnqueues(input: {
   };
 
   const enqueues: PlannedSegmentEnqueue[] = [];
-  const cancelSignatures: string[] = [];
 
   for (let i = 0; i < segments.length; i += 1) {
     const seg = segments[i]!;
@@ -114,32 +102,24 @@ export function planEligibleSegmentEnqueues(input: {
       if (group.length > 1) {
         const hasUncached = group.some(entry => !cachedSignatures.has(entry.signature));
         if (hasUncached) {
-          if (group.some(inWindow)) {
-            let best = priorityOf(group[0]!);
-            for (const entry of group) {
-              const cand = priorityOf(entry);
-              if (cand.rank < best.rank || (cand.rank === best.rank && cand.order < best.order)) best = cand;
-            }
-            enqueues.push({ kind: "sequential", group, priority: best.priority, order: best.order, rank: best.rank });
-          } else {
-            cancelSignatures.push(group[0]!.signature);
+          let best = priorityOf(group[0]!);
+          for (const entry of group) {
+            const cand = priorityOf(entry);
+            if (cand.rank < best.rank || (cand.rank === best.rank && cand.order < best.order)) best = cand;
           }
+          enqueues.push({ kind: "sequential", group, priority: best.priority, order: best.order, rank: best.rank });
         }
         continue;
       }
     }
     if (cachedSignatures.has(seg.signature)) continue;
     if (seg.kind !== "heavy" && !runtimeHeavySignatures.has(seg.signature)) continue;
-    if (!inWindow(seg)) {
-      cancelSignatures.push(seg.signature);
-      continue;
-    }
     const { priority, order, rank } = priorityOf(seg);
     enqueues.push({ kind: "single", segment: seg, priority, order, rank });
   }
 
   enqueues.sort((a, b) => a.rank - b.rank || a.order - b.order);
-  return { enqueues, cancelSignatures };
+  return enqueues;
 }
 
 type ActiveCompositionState = {
@@ -784,16 +764,12 @@ export class ProjectPrerenderCoordinator {
     // On software-GPU hosts (WARP / SwiftShader), skip automatic idle background pre-rendering
     // so live interactive editing is not starved.
     if (this.#store.isSoftwareGpu?.() === true) return;
-    const { enqueues, cancelSignatures } = planEligibleSegmentEnqueues({
+    const enqueues = planEligibleSegmentEnqueues({
       segments: state.plan.segments,
       playheadFrame: this.#playheadFrame,
-      fps: state.rate.numerator / state.rate.denominator,
       cachedSignatures: { has: sig => this.#isSatisfiedByCachedArtifact(state, sig) },
       runtimeHeavySignatures: this.#runtimeHeavy,
     });
-    for (const signature of cancelSignatures) {
-      this.#store.cancel(this.#scope, signature);
-    }
     for (const item of enqueues) {
       if (item.kind === "sequential") {
         this.#enqueueSequentialSpan(state, item.group, item.priority, item.order);
