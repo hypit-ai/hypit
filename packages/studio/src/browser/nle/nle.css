@@ -5,8 +5,8 @@
 
 /* The editor palette inherits the unified warm-charcoal darkroom & light paper ladder. */
 .nle-workspace, :root:has(.nle-workspace.nle-active) :is(.nle-floating-preview, .nle-export-dialog, .nle-editor-dialog, .dropdown-positioner) {
-  --nle-header: var(--surface-elevated);
-  --nle-tabbar: color-mix(in srgb, var(--light-3), var(--dark-2) var(--studio-theme-weight));
+  --nle-header: color-mix(in srgb, hsl(var(--tone-h) var(--tone-s-light) 98.5%), var(--dark-3) var(--studio-theme-weight));
+  --nle-tabbar: color-mix(in srgb, hsl(var(--tone-h) var(--tone-s-light) 97.6%), var(--dark-2) var(--studio-theme-weight));
   --nle-tab-active: color-mix(in srgb, var(--light-2), var(--dark-3) var(--studio-theme-weight));
   --nle-field: color-mix(in srgb, var(--light-0), var(--dark-0) var(--studio-theme-weight));
   --nle-pill: var(--surface-floating);
@@ -40,7 +40,7 @@
   --nle-seg-failed: color-mix(in srgb, rgb(216 62 62 / 84%), rgb(248 113 113 / 74%) var(--studio-theme-weight));
 }
 .nle-workspace { display: flex; flex: 1; height: 100%; min-height: 0; min-width: 0; overflow: hidden; background: var(--bg); color: var(--text); }
-.nle-editor { display: flex; flex: 1; flex-direction: column; gap: 8px; height: 100%; min-height: 0; min-width: 0; padding: 0 8px 8px; color: var(--text); container-type: inline-size; }
+.nle-editor { display: flex; flex: 1; flex-direction: column; gap: 8px; height: 100%; min-height: 0; min-width: 0; padding: 8px; color: var(--text); container-type: inline-size; }
 .nle-editor[data-edit-busy],
 .nle-editor[data-edit-busy] * { pointer-events: none !important; }
 .nle-loading { height: 100%; display: flex; justify-content: center; align-items: center; }
@@ -67,7 +67,7 @@
 }
 .nle-upper { --nle-bin-share: 50%; --nle-properties-share: 30%; --nle-bin-width: clamp(var(--nle-bin-minimum), var(--nle-bin-draft, var(--nle-bin-preferred, 434px)), max(var(--nle-bin-minimum), var(--nle-bin-share))); --nle-properties-width: min(var(--nle-properties-draft, var(--nle-properties-preferred, 360px)), var(--nle-properties-share));
   position: relative; display: grid; grid-template-columns: var(--nle-bin-width) 8px minmax(0,1fr) 8px var(--nle-properties-width); min-height: 0; overflow: hidden; transition: grid-template-columns .2s cubic-bezier(.4,0,.2,1); }
-.nle-bin, .nle-properties, .nle-monitor, .nle-timeline { min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--border-faint); border-radius: 8px; background: var(--surface); }
+.nle-bin, .nle-properties, .nle-monitor, .nle-timeline { min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .nle-bin, .nle-properties { display: flex; flex-direction: column; transition: opacity .15s, visibility .15s; }
 .nle-bin { container: nle-bin / inline-size; }
 .nle-properties {
@@ -422,7 +422,7 @@
   --nle-bin-tab-arrow-width: 28px;
   --nle-bin-tab-left-inset: calc(var(--nle-bin-tab-arrow-width) * var(--nle-bin-tab-left-reveal, 0));
   --nle-bin-tab-right-inset: calc(var(--nle-bin-tab-arrow-width) * var(--nle-bin-tab-right-reveal, 0));
-  position: relative; flex: 0 0 48px; min-width: 0; overflow: clip; background: var(--nle-header); border-bottom: 1px solid var(--border);
+  position: relative; flex: 0 0 48px; min-width: 0; overflow: clip; background: var(--nle-header); border-bottom: 1px solid var(--border-faint);
 }
 .nle-bin-tabs {
   min-width: 0; height: 100%; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: none;
@@ -766,7 +766,7 @@
 /* Player */
 .nle-monitor { display: flex; flex-direction: column; }
 .nle-monitor[data-review] .nle-stage { background: var(--bg-well); padding: 16px; }
-.nle-panel-header { display: flex; align-items: center; gap: 4px; flex: 0 0 48px; padding: 0 10px 0 14px; background: var(--nle-header); border-bottom: 1px solid var(--border); font-size: var(--font-size-caption); }
+.nle-panel-header { display: flex; align-items: center; gap: 4px; flex: 0 0 48px; padding: 0 10px 0 14px; background: var(--nle-header); border-bottom: 1px solid var(--border-faint); font-size: var(--font-size-caption); }
 .nle-monitor-title > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .nle-monitor-comp-trigger {
   display: inline-flex; align-items: center; gap: 5px; max-width: min(55%, 280px);
@@ -1040,7 +1040,7 @@
 .nle-review-stepper-count[data-empty] { color: var(--muted); }
 
 /* Properties */
-.nle-properties-tabs { display: flex; align-items: center; gap: 12px; flex: none; min-height: 48px; padding: 4px var(--nle-properties-inset); background: var(--nle-header); border-bottom: 1px solid var(--border); }
+.nle-properties-tabs { display: flex; align-items: center; gap: 12px; flex: none; min-height: 48px; padding: 4px var(--nle-properties-inset); background: var(--nle-header); border-bottom: 1px solid var(--border-faint); }
 .nle-properties-tab-list { display: flex; align-items: center; column-gap: 18px; flex: 1 1 auto; min-width: 0; overflow-x: auto; overscroll-behavior-x: none; scrollbar-width: none; }
 .nle-properties-tab-list::-webkit-scrollbar, .nle-bin-tabs::-webkit-scrollbar { display: none; }
 .nle-properties-tab-list button, .nle-properties-tabs h2 { font-size: var(--font-size-caption); font-weight: 600; letter-spacing: normal; }
@@ -1435,7 +1435,7 @@
 }
 .nle-number[data-prefix] .nle-number-value:not([data-unit]) input { padding: 0 2px; }
 .nle-number-value[data-unit] input { padding: 0 2px 0 6px; text-align: right; }
-.nle-stepper { display: flex; flex: 0 0 var(--nle-field-icon-slot); flex-direction: column; overflow: hidden; border-radius: 3px; background: var(--nle-pill); }
+.nle-stepper { display: flex; flex: 0 0 var(--nle-field-icon-slot); flex-direction: column; overflow: hidden; border-inline-start: 1px solid var(--border-faint); background: transparent; }
 .nle-stepper button { display: flex; align-items: center; justify-content: center; flex: 1; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--text); transition: background-color .12s; }
 .nle-stepper button:hover:not(:disabled) { background: var(--nle-hover-fill); }
 .nle-stepper button:disabled { color: var(--nle-icon-disabled); }
