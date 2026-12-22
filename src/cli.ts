@@ -18,7 +18,7 @@ import { LocalHostError, stopLocalHost } from "./cli/client.js";
 import { authCommand } from "./cli/execution.js";
 import { CliUsageError, readJsonInput } from "./cli/io.js";
 import { localServiceEndpointPath, readLocalServiceEndpoint } from "./local-endpoint.js";
-import { runMcpCli } from "./mcp/cli.js";
+import { runMcpCli } from "./mcp/run.js";
 
 function camelToKebab(name: string): string {
   return name.replace(/[A-Z]/gu, match => "-" + match.toLowerCase());
