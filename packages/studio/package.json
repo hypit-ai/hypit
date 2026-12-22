@@ -1,6 +1,6 @@
 {
   "name": "@hypit/studio",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Unified browser SPA for Hypit Home, Project Workspace (Canvas, Timeline, Comments) and Settings",
   "license": "SEE LICENSE IN LICENSE",
@@ -26,14 +26,14 @@
     "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.browser.json --noEmit && vite build"
   },
   "dependencies": {
-    "@hypit/application": "workspace:^0.1.0",
-    "@hypit/canvas": "workspace:^0.1.0",
-    "@hypit/execution": "workspace:^0.1.0",
-    "@hypit/media": "workspace:^0.1.0",
-    "@hypit/nle": "workspace:^0.1.0",
-    "@hypit/picture-program": "workspace:^0.1.0",
-    "@hypit/project": "workspace:^0.1.0",
-    "@hypit/temporal": "workspace:^0.1.0"
+    "@hypit/application": "workspace:^1.0.0",
+    "@hypit/canvas": "workspace:^1.0.0",
+    "@hypit/execution": "workspace:^1.0.0",
+    "@hypit/media": "workspace:^1.0.0",
+    "@hypit/nle": "workspace:^1.0.0",
+    "@hypit/picture-program": "workspace:^1.0.0",
+    "@hypit/project": "workspace:^1.0.0",
+    "@hypit/temporal": "workspace:^1.0.0"
   },
   "devDependencies": {
     "@base-ui/react": "^1.9.0",

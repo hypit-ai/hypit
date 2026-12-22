@@ -29,6 +29,7 @@ import {
   type NleDeliveryActionHandle,
   type NleDeliveryActionObservation,
   type NleDeliveryService,
+  type NleDeliveryStartHook,
 } from "../delivery/index.js";
 import {
   createAdjustMaterialization,
@@ -227,10 +228,15 @@ const sharedDeliveryServices = new WeakMap<ProjectHost, NleDeliveryService>();
 function projectDeliveryService(
   project: ProjectHost,
   executor: PictureVideoExecutor,
+  trackDelivery?: NleDeliveryStartHook,
 ): NleDeliveryService {
   const existing = sharedDeliveryServices.get(project);
   if (existing !== undefined) return existing;
-  const service = openNleDeliveryService({ host: project, executor });
+  const service = openNleDeliveryService({
+    host: project,
+    executor,
+    ...(trackDelivery === undefined ? {} : { onStart: trackDelivery }),
+  });
   sharedDeliveryServices.set(project, service);
   return service;
 }
@@ -586,6 +592,26 @@ export class NleStudioProductSession {
     for (const diag of this.#project.components?.diagnostics() ?? []) {
       diagnostics.push({ owner: "components", message: diag.message, path: diag.path });
     }
+    try {
+      this.#packages.componentDefinitions.assertProject(snapshot.project);
+      this.#packages.authoring.assertOperatorParameterRecords(snapshot.project);
+      const catalog = await this.#project.assets.observe();
+      const kinds = availableAssetKinds(new Map(catalog.entries.map(entry => [entry.reference.path, entry])));
+      const emptyBaseline: NleProject = {
+        format: snapshot.project.format,
+        id: snapshot.project.id,
+        name: snapshot.project.name,
+        rootComposition: snapshot.project.rootComposition,
+        editRate: snapshot.project.editRate,
+        compositions: [],
+      };
+      checkItemAnimations(this.#packages.authoring, emptyBaseline, snapshot.project, kinds);
+    } catch (error) {
+      diagnostics.push({
+        owner: "nle",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
     const signal = options.signal ?? AbortSignal.timeout(30_000);
     try {
       const compilation = await prepareNleCompilation({
@@ -601,6 +627,7 @@ export class NleStudioProductSession {
           frames: [0],
           canvas: { width: composition.picture.canvas.width, height: composition.picture.canvas.height, background: DEFAULT_PICTURE_OUTPUT_BACKGROUND },
         });
+        compilation.compileAudio();
       }
     } catch (error) {
       diagnostics.push({
@@ -2165,6 +2192,14 @@ export class NleStudioProductSession {
           totalFrames: toFrame(compDuration),
         },
       };
+
+      if (request.mode === "svml") {
+        return {
+          ...base,
+          mode: "svml",
+          svml: serializeNleProject(project),
+        };
+      }
 
       if (request.mode === "overview") {
         const pictureEntries = flattenNlePictureTrackEntries(composition.picture.tracks);
@@ -4117,7 +4152,9 @@ export class NleStudioProductSession {
           ...(assets === undefined ? {} : { assets }),
           ...(pictureInputs === undefined ? {} : { pictureInputs }),
           at, duration: length,
+          ...(operation.sourceTime === undefined ? {} : { sourceTime: operation.sourceTime }),
           ...(operation.sourceSize === undefined ? {} : { sourceSize: operation.sourceSize }),
+          ...(operation.sourceDuration === undefined ? {} : { sourceDuration: operation.sourceDuration }),
           ...(frame === undefined ? {} : { frame }),
           ...(transform === undefined ? {} : { transform }),
         };
@@ -5097,13 +5134,17 @@ export class NleStudioProductSession {
 
   observeAction(handle: string): NleStudioActionObservation {
     this.#assertOpen();
-    if (this.#deliveryHandles.has(handle)) return this.#deliveryObservation(this.#delivery!.observe(handle));
+    if (this.#deliveryHandles.has(handle) || this.#delivery?.has(handle) === true) {
+      return this.#deliveryObservation(this.#delivery!.observe(handle));
+    }
     throw new Error(`NLE Studio Action ${handle} is unavailable in this Session.`);
   }
 
   cancelAction(handle: string): NleStudioActionObservation {
     this.#assertOpen();
-    if (this.#deliveryHandles.has(handle)) return this.#deliveryObservation(this.#delivery!.cancel(handle));
+    if (this.#deliveryHandles.has(handle) || this.#delivery?.has(handle) === true) {
+      return this.#deliveryObservation(this.#delivery!.cancel(handle));
+    }
     throw new Error(`NLE Studio Action ${handle} is unavailable in this Session.`);
   }
 
@@ -5337,6 +5378,7 @@ function productInput(value: unknown): NleStudioProductInput {
 export type NleStudioProductProviderOptions = {
   readonly frameExecutor?: PictureFrameExecutor;
   readonly deliveryExecutor?: PictureVideoExecutor;
+  readonly trackDelivery?: NleDeliveryStartHook;
   readonly segmentStore?: PictureRenderSegmentStore;
   readonly audioMixdownStore?: import("@hypit/picture-program/audio").AudioMixdownStore;
   readonly prerender?: import("./prerender-coordinator.js").ProjectPrerenderPreference;
@@ -5368,7 +5410,7 @@ export function createNleStudioProductProvider(
       const picturePreviewCacheDir = options.picturePreviewCacheDir?.(project);
       const initialPreviewTier = options.initialPreviewTier?.();
       const delivery = options.deliveryExecutor === undefined ? undefined
-        : projectDeliveryService(project, options.deliveryExecutor);
+        : projectDeliveryService(project, options.deliveryExecutor, options.trackDelivery);
       return await openNleStudioProductSession({
         project,
         document: selected.document,

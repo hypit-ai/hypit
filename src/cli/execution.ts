@@ -86,10 +86,8 @@ export async function authCommand(
   }
 }
 
-async function resourceMap(path: string) {
-  const value = await readJsonInput(path);
+async function parseResourceEntries(value: unknown, base: string) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new CliUsageError("Resource input must be a JSON object.");
-  const base = path === "-" ? process.cwd() : dirname(resolve(path));
   return await Promise.all(Object.entries(value).map(async ([name, raw]) => {
     if (raw === null || typeof raw !== "object" || Array.isArray(raw)
       || Object.keys(raw).some(key => !["path", "mediaType", "durationSeconds"].includes(key))
@@ -104,6 +102,12 @@ async function resourceMap(path: string) {
     return { name, file, mediaType: raw.mediaType, size: info.size,
       ...(raw.durationSeconds === undefined ? {} : { durationSeconds: raw.durationSeconds as number }) };
   }));
+}
+
+async function resourceMap(path: string) {
+  const value = await readJsonInput(path);
+  const base = path === "-" ? process.cwd() : dirname(resolve(path));
+  return await parseResourceEntries(value, base);
 }
 
 export async function executionDefaultsCommand(
@@ -435,7 +439,9 @@ export async function executionCommand(
     readonly protocol?: string;
     readonly expectedBinding?: string;
     readonly input?: string;
+    readonly inputValue?: JsonValue;
     readonly resources?: string;
+    readonly resourcesValue?: Readonly<Record<string, unknown>>;
     readonly invocation?: string;
     readonly output?: string;
     readonly resource?: string;
@@ -478,15 +484,24 @@ export async function executionCommand(
       return { value: filtered, text: formatCapabilitiesTable(filtered) };
     }
     if (action === "quote" || action === "submit") {
-      if (subject === undefined || options.input === undefined) throw new CliUsageError(`execution ${action} requires a Capability and --input.`);
+      if (subject === undefined || (options.input === undefined && options.inputValue === undefined)) {
+        throw new CliUsageError(`execution ${action} requires a Capability and input.`);
+      }
       if (options.input === "-" && options.resources === "-") throw new CliUsageError("Choose a file for either --input or --resources.");
+      const resolvedInput = options.inputValue !== undefined
+        ? options.inputValue
+        : await readJsonInput(options.input!) as JsonValue;
       const request = {
         capability: subject,
-        input: await readJsonInput(options.input) as JsonValue,
+        input: resolvedInput,
         ...(options.endpoint === undefined ? {} : { endpoint: options.endpoint }),
         ...(action === "submit" && options.expectedBinding !== undefined ? { expectedBinding: options.expectedBinding } : {}),
       };
-      const files = options.resources === undefined ? [] : await resourceMap(options.resources);
+      const files = options.resourcesValue !== undefined
+        ? await parseResourceEntries(options.resourcesValue, process.cwd())
+        : options.resources === undefined
+          ? []
+          : await resourceMap(options.resources);
       if (action === "quote") {
         const inputs = Object.fromEntries(files.map(({ name, mediaType, size, durationSeconds }) =>
           [name, { mediaType, size, ...(durationSeconds === undefined ? {} : { durationSeconds }) }]));

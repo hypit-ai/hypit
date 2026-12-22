@@ -1,6 +1,6 @@
 {
   "name": "@hypit/motion-fine",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Baseline spatial styles, clip animations, pure-adjust effects, and transitions for Hypit",
   "license": "SEE LICENSE IN LICENSE",
@@ -22,7 +22,7 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@hypit/nle": "workspace:^0.1.0",
-    "@hypit/project": "workspace:^0.1.0"
+    "@hypit/nle": "workspace:^1.0.0",
+    "@hypit/project": "workspace:^1.0.0"
   }
 }

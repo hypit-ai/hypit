@@ -15,7 +15,7 @@ and capture tools), read [External Toolchain](toolchain.md).
   Studio review) and solve routine craft autonomously.
 - **Match inspection to your runtime**: if your model perceives raw video and audio natively, watch
   and listen to source clips and exports directly; otherwise inspect contact sheets, full-res stills
-  (`hypit nle export --grid` / `--at`), and `transcription.v1` word timings.
+  (`hypit nle preview-frames`), and `transcription.v1` word timings.
 - **Choose tools by physical truth, not habit**: whenever exact geometry, typography, math, data, or
   factual UI text defines the shot, **code it deterministically**. Reserve diffusion for high-entropy
   organic/real-world rendering (human performance, organic materials, atmospherics, non-procedural
@@ -34,7 +34,7 @@ for exact `@hypit/sdk` APIs):
 | **Seam 1 · Native `components/` (WebGPU)** | Deterministic offline 2D/3D/shader graphics that benefit from live Studio parameters, zero intermediate files, or live timeline video textures (`p.picture()` / `context.input()`) | HTML/CSS/SVG typography & UI, Lottie/Rive, charts & generative sketches, real-time Three.js / `.glb` / `.spz` 3DGS flythroughs, `.vrm` avatars, WGSL optical FX & **2D-to-3D depth-map parallax** |
 | **Seam 2 · External deterministic render → `hypit asset import`** | Needs offline raytracing, heavy physics, Python math engines, live network/browser state, or crisp terminal recordings that cannot run inside the offline browser sandbox | Headless Blender CGI & **matchmoved 3D insertion**, Manim explainers, Playwright/Puppeteer SaaS & online-map capture, VHS terminal demos, algorithmic audio stems |
 | **Seam 3 · Proxy / Pre-Design → Diffusion (`canvas.json` / `execution`)** | Needs organic realism, human performance, lighting/atmosphere, or **matte + relight** while keeping camera/spatial geometry locked | Asset Bibles & 2x2/3x3 storyboard grids, Blender/Three.js/3DGS blockout proxies or CV depth/pose streams wired as Media Nodes into `image-generation.v1` / `video-generation.v1` (or local ComfyUI) |
-| **Seam 4 · Signal analysis → `hypit nle apply`** | Timing, cuts, masks, or motion trajectories should be computed from real audio/video evidence rather than eyeballed manually | **Music-structure & beat-synced auto-edits**, silence cutting, word-timed shared-style captions, dense point/face-tracked `<animate type="vec2">` reframing & callouts |
+| **Seam 4 · Signal analysis → `hypit nle` batch edits** | Timing, cuts, masks, or motion trajectories should be computed from real audio/video evidence rather than eyeballed manually | **Music-structure & beat-synced auto-edits**, silence cutting, word-timed shared-style captions, dense point/face-tracked `<animate type="vec2">` reframing & callouts |
 
 **Do not over-code what NLE already composites natively on GPU:**
 - Multi-card 3D perspective staging & camera moves → SVML `<space>` + `<camera>/<shot>` + `<rig>`.
@@ -45,7 +45,7 @@ for exact `@hypit/sdk` APIs):
 
 ## 3. Frontier Diffusion Strategies (Control First, Not Prompt Lottery)
 
-Check active model modes and reference limits via `hypit execution capabilities <vendor/model>`
+Check active model modes and reference limits via `hypit execution catalog <vendor/model>`
 before designing a graph. Four control patterns outperform blind text-to-video:
 
 1. **Pre-Design Before Shooting (Asset Bible / Turnaround Sheets):**
@@ -157,8 +157,8 @@ always repair the actual owner instead of layering workarounds:
 | Review finding | Fix owner |
 | --- | --- |
 | Story arc, paradigm choice, or visual cohesion is wrong | Rethink plan, paradigm split, or timeline structure |
-| Spoken timing, cut rhythm, or audio balance is wrong | `timeline.svml` (`hypit nle apply` trim/split/retime/bus mix) or `speech-generation.v1` |
+| Spoken timing, cut rhythm, or audio balance is wrong | `timeline.svml` (`hypit nle edit-timeline` / `nle mix-and-shared`) or `speech-generation.v1` |
 | Camera path, staging, or CGI geometry is wrong | Fix external proxy / Blender / Three.js script → re-import (`media.replace` or re-run downstream node) |
 | Diffusion look-dev, identity, or action misses | Tighten `canvas.json` references / contact-sheet anchor / `edit` pass → `canvas wait` → `media.replace` |
-| Layout, 2.5D pose, matte, grade, or keyframe curve is wrong | `hypit nle apply` (`item.patch`, `<signal>`, `<animate>`, `<parameter-record>`) |
-| Reusable visual system or shader cannot express the design | Edit local `components/<slug>/` → `hypit component check` |
+| Layout, 2.5D pose, matte, grade, or keyframe curve is wrong | `hypit nle patch-items` / `nle animate` / `nle mix-and-shared` (`item.patch`, `<signal>`, `<animate>`, `<parameter-record>`) |
+| Reusable visual system or shader cannot express the design | Edit local `components/<slug>/` (`hypit component write`) → `hypit component inspect --mode check` |

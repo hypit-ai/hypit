@@ -1,6 +1,6 @@
 # Install, Bootstrap & Machine Setup
 
-Read this when `hypit` is missing from `PATH`, `hypit doctor` fails, a CLI version mismatch appears
+Read this when `hypit` is missing from `PATH`, `hypit host status` fails, a CLI version mismatch appears
 after a Skill update, a download hits a restricted network, or you are setting up a fresh local or
 headless Linux environment.
 
@@ -26,7 +26,7 @@ Desktop never rewrites existing project documents, accepted `assets/`, or `compo
 
 | Tier | Capabilities | Policy |
 | --- | --- | --- |
-| **Tier 1 · Required once** (verified by `hypit doctor`) | **Node.js `>= 24.0.0`**, **`@hypit/hypit`**, **`ffmpeg` + `ffprobe`**, and **any Chromium-family browser** (Chrome, Edge, Brave, or Chromium) | **Inside Hypit Desktop (`HYPIT_DESKTOP_MANAGED_HOST=1`), all Tier 1 dependencies are already bundled and managed by Desktop** (Node, pnpm, `hypit`, FFmpeg/FFprobe, `uv`/`uvx`, and Electron's built-in Chromium render engine) — never install external Chrome/Chromium, Playwright browsers, FFmpeg, or global `@hypit/hypit`. Outside Desktop, check first and install only what is missing. |
+| **Tier 1 · Required once** (verified by `hypit host status`) | **Node.js `>= 24.0.0`**, **`@hypit/hypit`**, **`ffmpeg` + `ffprobe`**, and **any Chromium-family browser** (Chrome, Edge, Brave, or Chromium) | When running inside a managed Hypit Desktop environment, Tier 1 prerequisites are managed automatically by the app — do not install duplicate global copies. Otherwise, check first and install only what is missing. |
 | **Tier 2 · Cloud on-demand** (zero local install) | HypiHub auth (`hypit auth login`) for AIGC, **`transcription.v1`** (cloud WhisperX), and **`video-matting.v1`** | **Do not pre-install local Python/WhisperX.** Pure local-media or code-driven NLE editing needs no login at all; connect HypiHub only when the task calls a hosted capability. |
 | **Tier 3 · Optional craft tools** (never pre-install) | **Blender**, **Manim**, **Playwright/Puppeteer**, **VHS**, **`yt-dlp`**, Python/`uv` (CV/3DGS/audio), ComfyUI, or per-project JS libs (`three`, `lottie-web`, `@sparkjsdev/spark`) | **Never install upfront.** Prefer native Hypit capabilities first (NLE `<space>`/`<camera>`, `components/` WebGPU/WGSL). Only when a shot truly calls for an external tool, follow the detection & isolation rules in Section 5. |
 
@@ -39,12 +39,12 @@ Desktop never rewrites existing project documents, accepted `assets/`, or `compo
 ```sh
 command -v hypit && hypit --version
 node -v
-hypit doctor --json   # Offline, read-only, never starts the Host
+hypit host status --no-include-hardware --json   # Offline, read-only, never starts the Host
 ```
 
 - **Reuse before reinstalling**:
-  - **Inside Hypit Desktop (`HYPIT_DESKTOP_MANAGED_HOST=1`):** all Tier 1 tools (Node, pnpm, `hypit` CLI, `ffmpeg`, `ffprobe`, `uv`/`uvx`, and the built-in Electron Chromium render backend) are already bundled. Do **not** run `npm install -g @hypit/hypit`, `brew install ffmpeg`, `winget install ...`, `apt install chromium`, or `npx playwright install chromium`. For web browsing or page capture inside Desktop, prefer Desktop's built-in `browser` tool.
-  - If `hypit` is already on `PATH` and `hypit doctor --json` returns `"ok": true`, proceed directly.
+  - When running inside a managed Hypit Desktop environment, local prerequisites are already bundled — avoid installing duplicate global copies of `@hypit/hypit`, `ffmpeg`, or Chromium.
+  - If `hypit` is already on `PATH` and `hypit host status --no-include-hardware --json` reports `doctor.ok: true`, proceed directly.
   - If you are already inside a Hypit contributor repository checkout with `dist/cli.js`, use the
     repository build (`node dist/cli.js ...`) rather than installing a second global copy unless the
     user asks for a global install.
@@ -85,8 +85,7 @@ what is missing and confirm before running machine-wide installs**:
 ### Step 3: Verify Readiness
 
 ```sh
-hypit doctor --json        # Must report "ok": true (exit 0)
-hypit host hardware --json # Optional: starts Host once to verify video encoder & GPU renderer
+hypit host status --json   # Verifies Node/FFmpeg/Chromium/storage, Host status, video encoder & GPU renderer
 ```
 
 Connect HypiHub **only when the task needs hosted AIGC, transcription, or matting** (see
@@ -119,8 +118,8 @@ When a production genuinely needs a Tier 3 external tool (see [External Toolchai
    installed at `/Applications/Blender.app/Contents/MacOS/Blender` (macOS) or
    `C:\Program Files\Blender Foundation\Blender *\blender.exe` (Windows) even when `command -v blender`
    returns nothing. Reuse existing installs (`blender -b --python ...`) before proposing a download.
-2. **Reuse the system Chromium for Playwright/Puppeteer:** pass `checks.chromium.path` from
-   `hypit doctor --json` as `executablePath` (or `channel: "chrome"`) instead of downloading a second
+2. **Reuse the system Chromium for Playwright/Puppeteer:** pass `doctor.checks.chromium.path` from
+   `hypit host status --no-include-hardware --json` as `executablePath` (or `channel: "chrome"`) instead of downloading a second
    300MB browser.
 3. **Isolate Python tools (`uv run --with ...`):** run Manim, `librosa`, CV, or 3DGS scripts inside
    `uv run --with <pkg>` or a scratch venv — never pollute the user's global system Python.
@@ -133,14 +132,14 @@ When a production genuinely needs a Tier 3 external tool (see [External Toolchai
 
 ## 6. Checking Updates, Desktop Coexistence & Headless/SSH Hosts
 
-Check for updates when the user asks, when `hypit doctor` flags `host.versionMismatch`, or when a
+Check for updates when the user asks, when `hypit host status` flags `host.versionMismatch`, or when a
 documented command/flag fails with `cli/invalid-usage` (never silently auto-upgrade mid-production
 without confirming with the user):
 
 ```sh
-hypit doctor --check-updates --json   # Checks CLI vs npm latest, running Host release/protocol, and Desktop presence
-npx skills list -g                    # Inspect installed Skill channel
-hypit library list --refresh          # Refresh the machine-global official Library catalog cache
+hypit host check-updates --json   # Checks CLI vs npm latest, running Host release/protocol, and Desktop presence
+npx skills list -g                                                # Inspect installed Skill channel
+hypit library list --refresh                                      # Refresh the machine-global official Library catalog cache
 ```
 
 - **Protocol-compatible & Newest-Engine-Wins (`ApplicationHost`):** CLI and Hypit Desktop share one
@@ -157,5 +156,5 @@ hypit library list --refresh          # Refresh the machine-global official Libr
     Desktop; after updating the Skill, re-read the updated files from disk.
 - **Headless / SSH / container hosts:**
   - Use `hypit auth login --manual --no-open` (see [AIGC & Canvas](aigc-and-canvas.md)).
-  - Use `hypit open --no-open` to print the Studio URL for SSH port forwarding.
+  - Use `hypit studio open --no-open` to print the Studio URL for SSH port forwarding.
   - Point `HYPIT_DATA_ROOT` and `HYPIT_CACHE_ROOT` to persistent writable storage if `$HOME` is ephemeral.

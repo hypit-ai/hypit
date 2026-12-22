@@ -60,13 +60,14 @@ Always read exact IDs, tracks, revisions, and installed offerings before editing
 
 ```sh
 hypit nle inspect --json                                   # Overview: compositions, tracks, items, revision
-hypit nle inspect --composition <id> --at 4.5 --json       # Exact active picture/audio stack at 4.5s (or f:108)
+hypit nle inspect --composition <id> --at 4.5 --json       # Exact active picture/audio stack & screenBounds at 4.5s (or f:108)
 hypit nle inspect --item <id> --compact --json             # Item layout, 2.5D pose, crop, processes, bounds
 hypit nle inspect --track <id> --json                      # Track items & transitions
-hypit nle inspect --mix --json                             # Audio tracks, buses, sends, sidechains, crossfades
-hypit component list --json                                # Installed local & adopted official offerings
+hypit nle inspect --mode mix --json                        # Audio tracks, buses, sends, sidechains, crossfades
+hypit nle inspect --mode svml                              # Read-only serialized timeline.svml XML
+hypit component inspect --json                             # Installed local & adopted official offerings + reconstructions
 hypit component inspect <pkg#offering> --compact --json    # Offering uses, assetSlots, animatablePaths, shared groups
-hypit nle validate --json                                  # Full structural + component + picture compile check
+hypit nle validate --json                                  # Full structural + component + operator + animation + Picture + Audio compile check
 ```
 
 Omit `--compact` on `nle inspect --item` or `component inspect` when you need full parameter values
@@ -74,25 +75,38 @@ or the full parameter/inspector schema.
 
 ---
 
-## 3. Atomic Incremental Edits (`hypit nle apply`)
+## 3. Atomic Incremental Edits (8 Orthogonal NLE Batch Commands)
 
-Prefer `hypit nle apply` for all timeline edits. A single `apply` call runs all operations in order
-on one working snapshot, creates **one consolidated Undo step**, validates everything before
-saving, and pushes live updates to Studio.
+All timeline mutations run through 8 orthogonal atomic batch commands (mirrored 1:1 as `nle_*` MCP
+tools). Each call runs all operations in order on one working snapshot, creates **one consolidated
+Undo step**, validates everything before saving, and pushes live updates to Studio:
 
-Query the live operation catalog offline whenever you need exact field names:
+| CLI command (`hypit nle ...`) / MCP tool | Semantic operations covered (69 total — zero `project.transact`) |
+| --- | --- |
+| `compositions` / `nle_compositions` | `project.update`, `composition.{select,create,update,move,remove,compound,duplicate,make-unique,explode}` |
+| `structure` / `nle_structure` | `track.{create,update,remove}`, `timeline.track-reorder`, `picture-container.{create,update,remove}`, `camera-shot.{create,update}`, `rig-item.{create,update}` |
+| `place` / `nle_place` | `media.{materialize,drop,place-on-new-tracks,freeze}`, `component.materialize` (with `sourceSize`/`sourceDuration`/`sourceTime`), `adjust.materialize`, `composition.materialize` |
+| `edit-timeline` / `nle_edit_timeline` | `timeline.{trim,ripple-trim,slip,roll,slide,retime,rate-stretch,speed-curve,split,drop,remove,ripple-remove,close-gap}`, `media.replace`, `attributes.paste` |
+| `patch-items` / `nle_patch_items` | `item.patch` (`frame`, `transform`, `motionBlur`, `opacity`, `blendMode`, `sourceTime`, `sourceWindow`, `sourceDuration`, `posterize`, `reconstruction`, `sourceSize`, `gain`, `pan`, `audioStream`, `parameters`, `parameterRefs`, `assets`, `pictureInputs`, `mask`) |
+| `effects` / `nle_effects` | `process.{materialize,update,move,remove,timing}`, `transition.{materialize,replace,update,remove}`, `crossfade.{add,update,remove}` |
+| `animate` / `nle_animate` | `val.{create,update,remove}`, `animate.{set,remove}` |
+| `mix-and-shared` / `nle_mix_and_shared` | `audio-bus.{create,update,remove}`, `parameter-record.{create,update,remove}`, `group.{link,unlink}` |
+
+Query the exact closed JSON Schema for any command offline whenever needed:
 
 ```sh
-hypit nle apply --schema --compact                         # Compact family-grouped operation index
-hypit nle apply --schema <kind|type|filter>                # Exact fields, result shape, and example (add --json)
+hypit nle place --schema
+hypit nle patch-items --schema
+hypit nle effects --schema
 ```
 
 ### Accepted Input Shapes & Value Syntax
 
 - **Input shapes**: a single op `{ "kind": ... }`, an array `[ op1, op2 ]`, or an envelope
-  `{ "composition"?: "<id>", "operations": [ ... ] }`. Omit `composition` to target the root
-  composition automatically (a fresh project's root composition ID is derived from the project
-  name, not hardcoded `"main"` — read exact IDs via `hypit nle inspect --json`).
+  `{ "composition"?: "<id>", "operations": [ ... ] }` passed via `--input <ops.json|->` (or the
+  `operations` array in MCP). Omit `composition` to target the root composition automatically (a fresh
+  project's root composition ID is derived from the project name, not hardcoded `"main"` — read exact
+  IDs via `hypit nle inspect --json`).
 - **Time values**: seconds number (`1.5`, `-0.25`), rational string (`"1/2"`), frame string
   (`"f:45"`), or exact `{ "ticks": "3", "timeBase": { "numerator": 1, "denominator": 2 } }`. Frame
   literals use the project `editRate` active at that step in the batch.
@@ -101,7 +115,7 @@ hypit nle apply --schema <kind|type|filter>                # Exact fields, resul
 - **Path values**: `NleAnimatedPath` objects or SVML path strings such as
   `"0.1,0.1;0.9,0.1;0.9,0.9;Z"`.
 - **Safety flags**: pass `--dry-run` to preflight large batches; pass `--if-revision <rev>` for
-  optimistic concurrency; undo/redo anytime via `hypit nle undo` / `hypit nle redo`.
+  optimistic concurrency; undo/redo/safely reload anytime via `hypit nle history undo|redo|reload`.
 
 ### High-Frequency Operation Families
 
@@ -142,7 +156,7 @@ hypit nle apply --schema <kind|type|filter>                # Exact fields, resul
 5. **Tracks, containers, rigs & 3D spaces**: `track.create|update|remove` (`trackKind: "picture" | "audio" | "signal" | "rig"`),
    `picture-container.create|update|remove` (`containerKind: "stack" | "space"`),
    `camera-shot.create|update`, `rig-item.create|update` (remove shots/xforms via `timeline.remove`).
-   Query `hypit nle apply --schema <kind>` for exact fields.
+   Query `hypit nle structure --schema` for exact fields.
 6. **Audio mixing**: `crossfade.add|update|remove`, `track.create|update|remove` (`gain`, `pan`,
    `audioBus`, `sends`), `audio-bus.create|update|remove`, and unified `process.materialize|update|move|remove`
    targeting `audio-track` / `audio-bus` (bind sidechains via `busInputs: { "sidechain": "dialogue" }`).
@@ -153,31 +167,36 @@ hypit nle apply --schema <kind|type|filter>                # Exact fields, resul
    - `composition.create|update|move|remove|select|compound|duplicate|make-unique|explode`
      (`composition.update` edits `name`, `width`, `height`, and `colorSpace`: `"srgb" | "linear-srgb"` — e.g.
      `{ "kind": "composition.update", "width": 1080, "height": 1920, "colorSpace": "linear-srgb" }`).
-   - `group.link|unlink`, `parameter-record.create|update|remove`, and low-level escape hatch
-     `project.transact` (raw `NleCommand[]` in the same atomic batch).
+   - `group.link|unlink` and `parameter-record.create|update|remove` (`hypit nle mix-and-shared`).
 
-### Example Atomic Batch (Place Clip, Grade, Sidechain Music Bus)
+### Example Atomic Batches (Place Clip, Grade, Sidechain Music Bus)
 
 ```sh
 # Adopt needed official packages into <project>/components/library/ once per project:
 hypit library install @hypit/color-fine
 hypit library install @hypit/audio-fine
 
-hypit nle apply --dry-run --input - <<'EOF'
-{
-  "operations": [
-    { "kind": "media.materialize", "id": "shot-1", "media": "assets/takes/take-1.media.json", "at": 0 },
-    { "kind": "process.materialize", "id": "grade-1", "package": "@hypit/color-fine", "offering": "grade",
-      "target": { "kind": "items", "items": ["shot-1"] }, "parameters": { "exposure": 0.15, "contrast": 0.1 } },
-    { "kind": "audio-bus.create", "id": "dialogue", "name": "Dialogue" },
-    { "kind": "audio-bus.create", "id": "music", "name": "Music" },
-    { "kind": "audio-bus.update", "bus": "music", "gain": 0.45 },
-    { "kind": "process.materialize", "id": "duck-1", "target": { "kind": "audio-bus", "bus": "music" },
-      "package": "@hypit/audio-fine", "offering": "audio-duck",
-      "parameters": { "thresholdDb": -32, "ratio": 8, "attackMs": 25, "releaseMs": 450 },
-      "busInputs": { "sidechain": "dialogue" } }
-  ]
-}
+hypit nle place --input - <<'EOF'
+[{ "kind": "media.materialize", "id": "shot-1", "media": "assets/takes/take-1.media.json", "at": 0 }]
+EOF
+
+hypit nle mix-and-shared --input - <<'EOF'
+[
+  { "kind": "audio-bus.create", "id": "dialogue", "name": "Dialogue" },
+  { "kind": "audio-bus.create", "id": "music", "name": "Music" },
+  { "kind": "audio-bus.update", "bus": "music", "gain": 0.45 }
+]
+EOF
+
+hypit nle effects --dry-run --input - <<'EOF'
+[
+  { "kind": "process.materialize", "id": "grade-1", "package": "@hypit/color-fine", "offering": "grade",
+    "target": { "kind": "items", "items": ["shot-1"] }, "parameters": { "exposure": 0.15, "contrast": 0.1 } },
+  { "kind": "process.materialize", "id": "duck-1", "target": { "kind": "audio-bus", "bus": "music" },
+    "package": "@hypit/audio-fine", "offering": "audio-duck",
+    "parameters": { "thresholdDb": -32, "ratio": 8, "attackMs": 25, "releaseMs": 450 },
+    "busInputs": { "sidechain": "dialogue" } }
+]
 EOF
 ```
 
@@ -209,8 +228,8 @@ EOF
 
 Never rewrite `timeline.svml` directly or scaffold `node_modules` just to generate repetitive items.
 For large structured edits (dozens of word-timed subtitles from `transcription.v1`, beat-synced
-cuts, or data-driven lower thirds), generate a JSON operations payload with an ordinary script and
-pipe it straight into `hypit nle apply --input -`.
+cuts, or data-driven lower thirds), create the shared record via `hypit nle mix-and-shared` and
+pipe the generated cue operations array straight into `hypit nle place --input -`.
 
 Caption contract for `@hypit/text-fine` (`symbol: "caption"`, offerings `caption`, `caption-outline`,
 `caption-pill`, `caption-pop`, `caption-wipe`):
@@ -225,57 +244,56 @@ Caption contract for `@hypit/text-fine` (`symbol: "caption"`, offerings `caption
 ```sh
 hypit library install @hypit/text-fine
 
-hypit nle apply --dry-run --input - <<'EOF'
-{
-  "operations": [
-    {
-      "kind": "parameter-record.create",
-      "id": "caption-style",
-      "name": "Main Captions",
-      "component": { "package": "@hypit/text-fine", "symbol": "caption" },
-      "group": "style",
-      "parameters": {
-        "style": {
-          "motionRate": { "numerator": 30, "denominator": 1 },
-          "typography": { "fonts": ["system-ui", "sans-serif"], "fontSizePx": 58, "fontWeight": 800, "lineHeight": 1.15, "letterSpacingPx": 0 },
-          "textAlign": "center",
-          "color": "#ffffff",
-          "outlineColor": "#0a0d14",
-          "outlineWidth": 3.2
-        }
-      }
-    },
-    {
-      "kind": "component.materialize",
-      "id": "sub-1",
-      "package": "@hypit/text-fine",
-      "offering": "caption-outline",
-      "at": 0.4,
-      "duration": 1.8,
-      "parameterRefs": ["caption-style"],
-      "replaceParameters": true,
-      "parameters": {
-        "caption": {
-          "parts": [
-            { "text": "Build", "segment": "u1" },
-            { "text": " " },
-            { "text": "faster", "segment": "u2" }
-          ],
-          "timings": {
-            "u1": {
-              "start": { "ticks": "0", "timeBase": { "numerator": 1, "denominator": 1 } },
-              "end": { "ticks": "8", "timeBase": { "numerator": 1, "denominator": 10 } }
-            },
-            "u2": {
-              "start": { "ticks": "8", "timeBase": { "numerator": 1, "denominator": 10 } },
-              "end": { "ticks": "18", "timeBase": { "numerator": 1, "denominator": 10 } }
-            }
-          }
+hypit nle mix-and-shared --input - <<'EOF'
+[{
+  "kind": "parameter-record.create",
+  "id": "caption-style",
+  "name": "Main Captions",
+  "component": { "package": "@hypit/text-fine", "symbol": "caption" },
+  "group": "style",
+  "parameters": {
+    "style": {
+      "motionRate": { "numerator": 30, "denominator": 1 },
+      "typography": { "fonts": ["system-ui", "sans-serif"], "fontSizePx": 58, "fontWeight": 800, "lineHeight": 1.15, "letterSpacingPx": 0 },
+      "textAlign": "center",
+      "color": "#ffffff",
+      "outlineColor": "#0a0d14",
+      "outlineWidth": 3.2
+    }
+  }
+}]
+EOF
+
+hypit nle place --dry-run --input - <<'EOF'
+[{
+  "kind": "component.materialize",
+  "id": "sub-1",
+  "package": "@hypit/text-fine",
+  "offering": "caption-outline",
+  "at": 0.4,
+  "duration": 1.8,
+  "parameterRefs": ["caption-style"],
+  "replaceParameters": true,
+  "parameters": {
+    "caption": {
+      "parts": [
+        { "text": "Build", "segment": "u1" },
+        { "text": " " },
+        { "text": "faster", "segment": "u2" }
+      ],
+      "timings": {
+        "u1": {
+          "start": { "ticks": "0", "timeBase": { "numerator": 1, "denominator": 1 } },
+          "end": { "ticks": "8", "timeBase": { "numerator": 1, "denominator": 10 } }
+        },
+        "u2": {
+          "start": { "ticks": "8", "timeBase": { "numerator": 1, "denominator": 10 } },
+          "end": { "ticks": "18", "timeBase": { "numerator": 1, "denominator": 10 } }
         }
       }
     }
-  ]
-}
+  }
+}]
 EOF
 ```
 

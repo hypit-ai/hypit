@@ -2,7 +2,7 @@ import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { LocalHostClient } from "./client.js";
 import { CliUsageError, type CliResult } from "./io.js";
-import { projectRoot } from "./nle.js";
+import { resolveNodeProjectBoundary as projectRoot } from "@hypit/project/node";
 
 type AssetOptions = {
   readonly project?: string;

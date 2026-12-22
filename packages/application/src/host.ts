@@ -1384,7 +1384,7 @@ export class ApplicationHost {
   async runProjectBackgroundTask(
     projectRoot: string,
     job: Omit<BeginApplicationJobInput, "projectId">,
-    task: (project: ProjectHost, signal: AbortSignal) => Promise<void>,
+    task: (project: ProjectHost, signal: AbortSignal, job: ApplicationJobHandle) => Promise<void>,
   ): Promise<void> {
     if (this.#closed) return;
     const dedupeId = job.id?.trim();
@@ -1419,7 +1419,7 @@ export class ApplicationHost {
     });
     const activeLease = lease;
     const work = Promise.resolve()
-      .then(() => task(activeLease.host, signal))
+      .then(() => task(activeLease.host, signal, handle))
       .catch(() => undefined)
       .finally(async () => {
         handle.finish();

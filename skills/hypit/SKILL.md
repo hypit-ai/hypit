@@ -1,6 +1,6 @@
 ---
 name: hypit
-description: Direct, produce, edit, and deliver videos with Hypit — spanning AIGC generation and Canvas recipes, NLE timelines (timeline.svml), zero-node_modules project components (components/), interactive Studio review, and local WebGPU rendering via the hypit CLI.
+description: Direct, produce, edit, and deliver videos with Hypit — spanning AIGC generation and Canvas recipes, NLE timelines (timeline.svml), zero-node_modules project components (components/), interactive Studio review, and local WebGPU rendering via the unified hypit CLI and hypit-mcp MCP server.
 ---
 
 # Hypit
@@ -48,9 +48,10 @@ Every Hypit project is a flat, self-contained local directory anchored by `hypit
 
 Core constitutional seams to respect at all times:
 
-- **One single-writer `ApplicationHost`**: every `hypit` CLI command talks to the same local Engine
-  as Hypit Studio (over UDS / Named Pipe, or loopback HTTP for browsers), keeping open tabs live via
-  SSE/WS and preserving one shared Undo stack.
+- **One single-writer `ApplicationHost` + Unified Action Catalog**: `hypit` CLI and `hypit-mcp` (or
+  `hypit mcp`) project the exact same 61 typed Actions over the same local Engine as Hypit Studio
+  (over UDS / Named Pipe, or loopback HTTP for browsers), keeping open tabs live via SSE/WS and
+  preserving one shared Undo stack.
 - **Explicit Adoption & Materialization (Zero Global Media Warehouse)**: AIGC, transcription, and
   matting run in an Executor (`hypit execution` / `hypit canvas`) and stage completed outputs in an
   ephemeral **Delivery Spool** until consumed. Direct Execution outputs intended as project assets
@@ -61,37 +62,36 @@ Core constitutional seams to respect at all times:
   Canvas automatically materializes completed recipe outputs in the Host background into
   `assets/canvas/` (in virtual folder `"Canvas"`) and releases Execution immediately so projects
   stay 100% self-contained. Media enters `timeline.svml` only through explicit NLE edits
-  (`hypit nle apply`).
+  (`hypit nle place`, `nle edit-timeline`, etc.).
 - **Pure-code components, unified asset & picture ports**: components under `components/` never
   bundle audiovisual media or hardcode remote CDN URLs. Every video, image, `.cube` LUT, font,
   Lottie, 3D model, or data dependency lives in `assets/` and connects via `p.asset` (`<asset-input>`),
   while live timeline picture signals connect via `p.picture()` (`<picture-input>`).
 - **SVML is pure data, not a script**: `timeline.svml` holds closed project structure plus open
   package JSON values (`{ package, symbol }` + `<parameters>`). Both surgical edits and bulk
-  programmatic builds update `timeline.svml` through `NleProjectService` (`hypit nle apply` or Studio).
+  programmatic builds update `timeline.svml` through `NleEditingSurface` atomic transactions
+  (`hypit nle compositions|structure|place|edit-timeline|patch-items|effects|animate|mix-and-shared`
+  or the matching `nle_*` MCP tools, or Studio).
 
 ---
 
 ## Query Live Truth First
 
 Do not guess schemas, installed offerings, model fields, or current Studio context — inspect the
-live Host (add `--json` when scripting or verifying). If `hypit` is not installed, outdated, or
-`hypit doctor` fails, read [Install & Machine Setup](references/contracts/install-and-setup.md) first:
+live Host (add `--json` when scripting or verifying, or call the equivalent MCP tools directly). If
+`hypit` is not installed, outdated, or `hypit host status` fails, read
+[Install & Machine Setup](references/contracts/install-and-setup.md) first:
 
-| Need | Live command |
+| Need | Live CLI command (`hypit ...`) / MCP tool |
 | --- | --- |
-| Verify local prerequisites, Desktop presence & updates | `hypit doctor [--check-updates]` |
-| Check what the user is viewing or handed off in Studio | `hypit context`, `hypit inbox list`, `hypit comments list` |
-| Check Host status, local GPU/encoder hardware, or active jobs | `hypit host status`, `hypit host hardware`, `hypit jobs list` |
-| Inspect project, accepted assets, or media metadata | `hypit project inspect`, `hypit asset list`, `hypit asset inspect <path>` |
-| Find a template by topic or category | `hypit template list [query] [--category <id>]` |
-| Check a template ID, preview and available entries | `hypit template inspect <id>` |
-| Use a template | `hypit template install <id> --json`. Read the returned `skill` file, then copy the project or follow the generator instructions. |
-| List Global Library cards/assets or project offerings | `hypit library list [--kind all\|components\|assets]`, `hypit component list` |
-| Read exact offerings, uses, asset slots, animatable paths & schema | `hypit component inspect <package#offering> [--compact]` |
-| Inspect timeline overview, item targets, mix buses, or stack at `t` | `hypit nle inspect [--item <id> [--compact]\|--track <id>\|--mix\|--at <t>]` |
-| Read exact operation payloads for atomic NLE or Canvas edits | `hypit nle apply --schema [filter] [--compact]`, `hypit canvas apply --schema [filter]` |
-| Check account/balance, environments, defaults, health & model fields | `hypit auth status`, `hypit execution environments`, `hypit execution defaults`, `hypit execution doctor`, `hypit execution capabilities [<vendor/model>] [--protocol <id>]` |
+| Verify local prerequisites, Host status & GPU/encoder | `hypit host status [--no-include-hardware]` / `host_status` (updates: `hypit host check-updates` / `host_check_updates`) |
+| Check active Studio surfaces, handoffs, comments, or jobs | `hypit studio context`, `hypit comments list`, `hypit jobs list` / `studio_context`, `comments_list`, `jobs_list` |
+| Inspect project, accepted assets, or media metadata | `hypit project inspect`, `hypit asset inspect [path]` / `project_inspect`, `asset_inspect` |
+| Find, inspect, or install an official template | `hypit template browse [query\|--id <id>]`, `hypit template install <id>` / `template_browse`, `template_install` |
+| List Global Library cards/assets or inspect/read/check components | `hypit library list`, `hypit component inspect [pkg#offering\|--mode check]` / `library_list`, `component_inspect`, `component_read` |
+| Inspect timeline overview, item, track, mix, stack at `t`, or SVML | `hypit nle inspect [--mode overview\|item\|track\|mix\|at\|svml]` / `nle_inspect` |
+| Read exact closed JSON Schema for any action | `hypit <group> <action> --schema` (e.g. `hypit nle place --schema`, `hypit canvas edit --schema`) |
+| Check account/balance, environments, defaults, health & model fields | `hypit auth status`, `hypit execution catalog [--view capabilities\|environments\|defaults\|doctor] [<vendor/model>]` / `auth_status`, `execution_catalog` |
 
 ---
 
@@ -113,15 +113,15 @@ live Host (add `--json` when scripting or verifying). If `hypit` is not installe
 
 2. **Reuse before authoring.** Check the 5 bundled official packages (`@hypit/text-fine`,
    `@hypit/picture-elements`, `@hypit/color-fine`, `@hypit/motion-fine`, `@hypit/audio-fine`) and
-   Global Library cards (`hypit library install <id> --card`) before writing custom code. Create a
-   project component in `components/<slug>/` when the piece needs a distinct visual role, coordinated
-   multi-element motion, or reusable editorial structure — a one-off bespoke scene is ordinary video
-   production.
+   Global Library cards (`hypit library install <id> --mode card`) before writing custom code. Create a
+   project component in `components/<slug>/` (via `hypit component write` / `component_write` or direct
+   files) when the piece needs a distinct visual role, coordinated multi-element motion, or reusable
+   editorial structure — a one-off bespoke scene is ordinary video production.
 3. **Edit through atomic NLE transactions.** Both surgical revisions and bulk programmatic builds
-   (such as materializing dozens of timed caption cues or data-driven cards) go through
-   `hypit nle apply --input <ops.json|->` (use `--dry-run` before complex batches and `--if-revision`
-   when guarding concurrent edits) so every change stays zero-`node_modules`, schema-checked,
-   single-step undoable, and live in Studio.
+   (such as materializing dozens of timed caption cues or data-driven cards) go through the 8
+   domain-grouped NLE batch actions (`hypit nle compositions|structure|place|edit-timeline|patch-items|effects|animate|mix-and-shared --input <ops.json|->`,
+   using `--dry-run` before complex batches and `--if-revision` when guarding concurrent edits) so every
+   change stays zero-`node_modules`, schema-checked, single-step undoable, and live in Studio.
 4. **Keep external tooling and control flow outside the CLI.** General utilities (downloading
    reference footage, browser screen recording, beat/cut/face-tracking scripts, JSON filtering with
    `jq`, parallel/retry orchestration in shell or Node) stay outside `hypit`; only clean outputs
@@ -133,7 +133,7 @@ live Host (add `--json` when scripting or verifying). If `hypit` is not installe
 
 - **Money, model defaults & credentials.** Before paid generation, transcription, or matting, resolve
   the model in order: **(1) user's per-task choice** (never alter saved global defaults unless asked)
-  → **(2) `hypit execution defaults --protocol <p> --json`** → **(3) `hypit execution capabilities <model>`**.
+  → **(2) `hypit execution catalog --view defaults --protocol <p> --json`** → **(3) `hypit execution catalog <model>`**.
   Check `hypit auth status` and `quote`. When signed in with sufficient balance and an executable quote
   for normal task scope, **inform the user of model, mode, billing channel, and estimated cost, then
   proceed without pausing** — always passing anti-drift locks (`--if-binding` or `--if-revision` +
@@ -144,17 +144,17 @@ live Host (add `--json` when scripting or verifying). If `hypit` is not installe
 - **Reuse & durable recovery.** Carry forward already-accepted `assets/`, `canvas.json` selections,
   and unconsumed Execution `Publications` rather than regenerating unnecessarily. Detaching from a
   terminal does not cancel an in-flight Invocation — inspect, resume, or consume with
-  `hypit execution inspect|wait|publication|collect`, `hypit asset adopt`, or
-  `hypit canvas history|wait`.
+  `hypit execution observe <id> [--mode inspect|wait|publication]`, `hypit execution collect`,
+  `hypit asset adopt`, or `hypit canvas inspect <node> --view history` / `hypit canvas wait <node>`.
 - **Collaborate in Studio before final export.** Once the composition is substantially assembled,
-  open it (`hypit open`) so the user can play the live edit, adjust exposed controls, or leave
+  open it (`hypit studio open`) so the user can play the live edit, adjust exposed controls, or leave
   timestamped `comments.json` feedback. Treat Studio review and final `hypit nle export` as
   separate steps unless the user explicitly asked for an immediate file export.
 - **Done means watched.** Run `hypit nle validate`, visually inspect rendered contact sheets and
-  full-res stills via `hypit nle export --grid ... --cell ...` / `hypit nle export --at ...` into
-  `.hypit/review/` (contact sheet for pacing overview; full-res PNG stills for layout/typography and
-  consecutive frames across cuts), verify sound balance, and inspect the delivered file after final
-  `hypit nle export`.
+  full-res stills via `hypit nle preview-frames` (writes strictly to `.hypit/review/`; MCP mode
+  returns images inline for multimodal inspection — contact sheet for pacing overview; full-res PNG
+  stills for layout/typography and consecutive frames across cuts), verify sound balance, and inspect
+  the delivered file after final `hypit nle export <to>`.
 - **Preserve unrelated work & report gaps honestly.** Keep unrelated user edits, assets,
   components, and comments intact. When missing auth, private assets, or machine constraints let you
   realize only part of the commission, present the working progress in Studio and state clearly what
@@ -168,7 +168,7 @@ Read only the references relevant to the current task:
 
 | Read | When the work involves |
 | --- | --- |
-| [Install & Machine Setup](references/contracts/install-and-setup.md) | Missing `hypit`, failed `hypit doctor`, checking/updating Skill, CLI & Hypit Desktop (`--check-updates`), mirrors, three-tier tool policy, or headless/SSH hosts |
+| [Install & Machine Setup](references/contracts/install-and-setup.md) | Missing `hypit`, failed `hypit host status`, checking/updating Skill, CLI & Hypit Desktop (`host check-updates`), mirrors, three-tier tool policy, or headless/SSH hosts |
 | [Workspace, CLI & Local System](references/contracts/workspace-and-cli.md) | Projects, multi-project/resume discipline, Host/Library/Asset/Comments commands, env vars, error envelope & CLI exit codes |
 | [AIGC Execution & Canvas](references/contracts/aigc-and-canvas.md) | Interactive/`--manual` auth, defaults, capabilities, 6 quote states & Money policy, 7 protocols, direct Execution, `canvas.json`, or BYO APIs |
 | [NLE, SVML & Editing](references/contracts/nle-and-svml.md) | `<picture>`/`<audio>`, 2.5D pose & `<motion-blur>`, `<space>`/`<signal>`/`<rig>`/`<mask>`, `nle apply` transactions, `<bus>` mix & bulk captions |

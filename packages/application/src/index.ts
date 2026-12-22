@@ -19,6 +19,7 @@ export {
   type OpenApplicationHostOptions,
 } from "./host.js";
 export {
+  applicationProtocolVersion,
   globalLibraryAssetKinds,
   globalLibraryCardCategories,
   globalLibraryCatalogFormat,

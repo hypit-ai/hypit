@@ -8,6 +8,8 @@ import type {
   ProjectWorkspaceMode,
 } from "@hypit/project";
 
+export const applicationProtocolVersion = 1;
+
 export type ApplicationProjectId = string;
 export type ApplicationProjectLeaseHandle = string;
 export type ApplicationProductSessionHandle = string;

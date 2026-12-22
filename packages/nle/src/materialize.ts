@@ -198,6 +198,7 @@ export function createComponentMaterialization(project: NleProject, input: {
   readonly duration: ExactTemporalValue;
   readonly sourceTime?: NleTimeMapping;
   readonly sourceSize?: NleCanvas;
+  readonly sourceDuration?: ExactTemporalValue;
   readonly frame?: NlePictureFrame;
   readonly transform?: NlePictureTransform;
 }): NleTransaction {
@@ -224,6 +225,7 @@ export function createComponentMaterialization(project: NleProject, input: {
         duration: structuredClone(input.duration),
         sourceTime: structuredClone(input.sourceTime ?? nleLinearTimeMapping(input.duration)),
         ...(input.sourceSize === undefined ? {} : { sourceSize: structuredClone(input.sourceSize) }),
+        ...(input.sourceDuration === undefined ? {} : { sourceDuration: structuredClone(input.sourceDuration) }),
         enabled: true,
         picture: {
           frame: structuredClone(frame),

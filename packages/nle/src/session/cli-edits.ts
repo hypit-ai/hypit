@@ -817,7 +817,8 @@ export function planItemPatch(
   }
   const hasPictureEdit = input.frame !== undefined || input.transform !== undefined || input.motionBlur !== undefined
     || input.opacity !== undefined || input.blendMode !== undefined;
-  const hasPictureMetaEdit = input.posterize !== undefined || input.reconstruction !== undefined || input.sourceSize !== undefined;
+  const hasPictureMetaEdit = input.posterize !== undefined || input.reconstruction !== undefined
+    || input.sourceSize !== undefined || input.sourceDuration !== undefined;
   const hasAudioEdit = input.gain !== undefined || input.pan !== undefined || input.audioStream !== undefined;
 
   if (located.medium === "audio") {
@@ -834,6 +835,16 @@ export function planItemPatch(
       else (clone as { name?: string }).name = input.name.trim();
     }
     if (input.enabled !== undefined) (clone as { enabled: boolean }).enabled = input.enabled;
+    if (input.sourceTime !== undefined) {
+      (clone as { sourceTime: NleTimeMapping }).sourceTime = structuredClone(input.sourceTime);
+    }
+    if (input.sourceWindow !== undefined) {
+      if (clone.source !== "composition") {
+        throw new Error(`NLE Audio Item ${input.item} must be a Composition Present to patch sourceWindow.`);
+      }
+      if (input.sourceWindow === null) delete (clone as { sourceWindow?: unknown }).sourceWindow;
+      else (clone as { sourceWindow?: unknown }).sourceWindow = structuredClone(input.sourceWindow);
+    }
     if (input.gain !== undefined) {
       assertNleFieldNotDriven(clone.animations, "gain", `NLE Audio Item ${input.item}`);
       if (input.gain === null || input.gain === 1) delete (clone as { gain?: number }).gain;
@@ -932,6 +943,24 @@ export function planItemPatch(
     }
   }
 
+  if (input.sourceTime !== undefined) {
+    if (clone.kind !== "present") {
+      throw new Error(`NLE Adjust Item ${input.item} does not support sourceTime.`);
+    }
+    (clone as { sourceTime: NleTimeMapping }).sourceTime = structuredClone(input.sourceTime);
+  }
+
+  if (input.sourceWindow !== undefined) {
+    if (clone.kind !== "present" || clone.source !== "composition") {
+      throw new Error(`NLE Item ${input.item} must be a Composition Present to patch sourceWindow.`);
+    }
+    if (input.sourceWindow === null) {
+      delete (clone as { sourceWindow?: unknown }).sourceWindow;
+    } else {
+      (clone as { sourceWindow?: unknown }).sourceWindow = structuredClone(input.sourceWindow);
+    }
+  }
+
   if (input.posterize !== undefined) {
     if (clone.kind !== "present") {
       throw new Error(`NLE Adjust Item ${input.item} does not support posterize.`);
@@ -968,6 +997,17 @@ export function planItemPatch(
       delete (clone as { sourceSize?: NleCanvas }).sourceSize;
     } else {
       (clone as { sourceSize?: NleCanvas }).sourceSize = structuredClone(input.sourceSize);
+    }
+  }
+
+  if (input.sourceDuration !== undefined) {
+    if (clone.kind !== "present" || clone.source !== "component") {
+      throw new Error(`NLE Item ${input.item} must be a Picture Component to patch sourceDuration.`);
+    }
+    if (input.sourceDuration === null) {
+      delete (clone as { sourceDuration?: ExactTemporalValue }).sourceDuration;
+    } else {
+      (clone as { sourceDuration?: ExactTemporalValue }).sourceDuration = structuredClone(input.sourceDuration);
     }
   }
 

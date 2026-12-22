@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   encodePreviewBlocks,
   inferAudiovisualMediaType,
@@ -13,7 +14,7 @@ import {
   type ProjectMediaSourcePreviewQuery,
 } from "@hypit/media/asset/service";
 import { classifyProductionAssetFile } from "@hypit/media/asset/service/node";
-import { isLocalComponentPackage, type ProjectHost } from "@hypit/project";
+import { assertProjectRelativePath, HypitError, isLocalComponentPackage, type ProjectHost } from "@hypit/project";
 import type { NodeProjectHost } from "@hypit/project/node";
 
 export { ProjectMediaPreviewVersionMismatchError };
@@ -774,10 +775,189 @@ export async function inspectProjectComponents(
     }));
   }
 
+  const reconstructions: {
+    readonly package: string;
+    readonly symbol: string;
+    readonly key: string;
+    readonly scope: "local" | "official";
+  }[] = [];
+  for (const contribution of host.packages.contributions("hypit.nle-render")) {
+    const value = contribution.value as {
+      readonly pictureReconstructions?: readonly { readonly symbol?: unknown }[];
+    } | undefined;
+    const scope = isLocalComponentPackage(contribution.package) ? "local" as const : "official" as const;
+    for (const entry of value?.pictureReconstructions ?? []) {
+      if (typeof entry?.symbol !== "string" || entry.symbol.length === 0) continue;
+      if (options.scope && options.scope !== "all" && scope !== options.scope) continue;
+      reconstructions.push({
+        package: contribution.package,
+        symbol: entry.symbol,
+        key: `${contribution.package}#${entry.symbol}`,
+        scope,
+      });
+    }
+  }
+
   return {
     root: host.boundary.root,
     local: host.components.localComponents(),
     diagnostics: host.components.diagnostics(),
     offerings,
+    reconstructions,
+  };
+}
+
+const MAX_COMPONENT_SOURCE_BYTES = 1024 * 1024;
+const SKIPPED_COMPONENT_DIRS = new Set(["node_modules", ".git", ".turbo", ".DS_Store"]);
+
+function normalizeComponentRelPath(raw: string): string {
+  const cleaned = raw.trim().replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
+  if (cleaned.length === 0) {
+    throw new HypitError("invalid-request", "invalid-component-path", "Component file path must not be empty.");
+  }
+  const prefixed = cleaned === "components" || cleaned.startsWith("components/")
+    ? cleaned
+    : `components/${cleaned}`;
+  assertProjectRelativePath(prefixed, "Component file");
+  if (prefixed === "components" || !prefixed.startsWith("components/")) {
+    throw new HypitError("invalid-request", "invalid-component-path", "Component path must stay inside components/.");
+  }
+  const segments = prefixed.split("/");
+  if (segments.some(seg => SKIPPED_COMPONENT_DIRS.has(seg))) {
+    throw new HypitError("invalid-request", "invalid-component-path", `Component path cannot reference restricted segment: ${prefixed}`);
+  }
+  return prefixed;
+}
+
+async function resolveSafeComponentTarget(root: string, relPath: string, requireExisting: boolean): Promise<string> {
+  const componentsRoot = resolve(root, "components");
+  const fullTarget = resolve(root, relPath);
+  const relFromComponents = relative(componentsRoot, fullTarget);
+  if (relFromComponents === "" || relFromComponents === ".." || relFromComponents.startsWith(`..${sep}`) || isAbsolute(relFromComponents)) {
+    throw new HypitError("invalid-request", "invalid-component-path", "Component path must resolve inside components/.");
+  }
+  const realRoot = await realpath(root);
+  const realComponents = await realpath(componentsRoot).catch(() => join(realRoot, "components"));
+  if (requireExisting) {
+    const resolved = await realpath(fullTarget).catch(() => {
+      throw new HypitError("not-found", "component-file-not-found", `Component file ${relPath} was not found.`);
+    });
+    const rel = relative(realComponents, resolved);
+    if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      throw new HypitError("invalid-request", "invalid-component-path", "Component file symlink escapes components/.");
+    }
+    return resolved;
+  }
+  let cursor = dirname(fullTarget);
+  while (cursor.length >= componentsRoot.length) {
+    const resolvedDir = await realpath(cursor).catch(() => undefined);
+    if (resolvedDir !== undefined) {
+      const rel = relative(realComponents, resolvedDir);
+      if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+        throw new HypitError("invalid-request", "invalid-component-path", "Component target directory symlink escapes components/.");
+      }
+      break;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  return fullTarget;
+}
+
+export async function listProjectComponentFiles(
+  host: NodeProjectHost,
+  options: { readonly slug?: string } = {},
+) {
+  const componentsRoot = resolve(host.boundary.root, "components");
+  const slug = options.slug?.trim().replace(/^local\//u, "").replace(/^components\//u, "");
+  const files: { readonly path: string; readonly size: number }[] = [];
+  const walk = async (dir: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (SKIPPED_COMPONENT_DIRS.has(entry.name)) continue;
+      const full = join(dir, entry.name);
+      const rel = relative(host.boundary.root, full).split(sep).join("/");
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile()) {
+        const info = await stat(full);
+        files.push({ path: rel, size: info.size });
+      }
+    }
+  };
+  if (slug !== undefined && slug.length > 0) {
+    const dirCandidate = await stat(join(componentsRoot, slug)).catch(() => undefined);
+    if (dirCandidate?.isDirectory()) {
+      await walk(join(componentsRoot, slug));
+    } else {
+      await walk(componentsRoot);
+      const filtered = files.filter(f =>
+        f.path === `components/${slug}`
+        || f.path.startsWith(`components/${slug}.`)
+        || f.path.startsWith(`components/${slug}/`),
+      );
+      return { root: host.boundary.root, files: filtered };
+    }
+  } else {
+    await walk(componentsRoot);
+  }
+  return { root: host.boundary.root, files };
+}
+
+export async function readProjectComponentFile(host: NodeProjectHost, rawPath: string) {
+  const relPath = normalizeComponentRelPath(rawPath);
+  const target = await resolveSafeComponentTarget(host.boundary.root, relPath, true);
+  const info = await stat(target);
+  if (!info.isFile()) {
+    throw new HypitError("invalid-request", "invalid-component-path", `${relPath} is a directory, not a file.`);
+  }
+  if (info.size > MAX_COMPONENT_SOURCE_BYTES) {
+    throw new HypitError("invalid-request", "component-file-too-large", `${relPath} exceeds ${MAX_COMPONENT_SOURCE_BYTES} bytes.`);
+  }
+  const content = await readFile(target, "utf8");
+  return { path: relPath, size: info.size, content };
+}
+
+export async function writeProjectComponentFile(
+  host: NodeProjectHost,
+  rawPath: string,
+  content: string,
+  offeringDetails?: OfferingDetails,
+) {
+  const relPath = normalizeComponentRelPath(rawPath);
+  const bytes = Buffer.byteLength(content, "utf8");
+  if (bytes > MAX_COMPONENT_SOURCE_BYTES) {
+    throw new HypitError("invalid-request", "component-file-too-large", `Component source exceeds ${MAX_COMPONENT_SOURCE_BYTES} bytes.`);
+  }
+  const target = await resolveSafeComponentTarget(host.boundary.root, relPath, false);
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, content, "utf8");
+  const inspected = await inspectProjectComponents(host, {
+    refresh: true,
+    ...(offeringDetails === undefined ? {} : { offeringDetails }),
+  });
+  return {
+    path: relPath,
+    size: bytes,
+    local: inspected.local,
+    diagnostics: inspected.diagnostics,
+    offerings: inspected.offerings,
+    reconstructions: inspected.reconstructions,
+  };
+}
+
+export async function removeProjectComponentPath(
+  host: NodeProjectHost,
+  rawPath: string,
+) {
+  const relPath = normalizeComponentRelPath(rawPath);
+  const target = await resolveSafeComponentTarget(host.boundary.root, relPath, true);
+  await rm(target, { recursive: true, force: false });
+  await host.components.refresh();
+  return {
+    removed: relPath,
+    local: host.components.localComponents(),
+    diagnostics: host.components.diagnostics(),
   };
 }

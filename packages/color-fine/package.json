@@ -1,6 +1,6 @@
 {
   "name": "@hypit/color-fine",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Color grading, adjustment layer and LUT filter operators for Hypit",
   "license": "SEE LICENSE IN LICENSE",
@@ -22,9 +22,9 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@hypit/nle": "workspace:^0.1.0",
-    "@hypit/picture-program": "workspace:^0.1.0",
-    "@hypit/project": "workspace:^0.1.0",
-    "@hypit/temporal": "workspace:^0.1.0"
+    "@hypit/nle": "workspace:^1.0.0",
+    "@hypit/picture-program": "workspace:^1.0.0",
+    "@hypit/project": "workspace:^1.0.0",
+    "@hypit/temporal": "workspace:^1.0.0"
   }
 }

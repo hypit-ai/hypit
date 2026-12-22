@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { applicationProtocolVersion } from "@hypit/application";
 import {
   findNodeHypitApplicationEndpoint, waitForLocalApplication,
   type NodeHypitApplicationEndpoint, type NodeHypitApplicationEndpointOptions,
@@ -14,7 +16,6 @@ import {
   readLocalServiceEndpoint,
   terminateProcessGracefully,
 } from "../local-endpoint.js";
-import { applicationProtocolVersion } from "@hypit/application/node";
 import { errorCategory, type ErrorCategory } from "@hypit/project";
 import { hostReleaseRelation, hypitRelease } from "../release.js";
 
@@ -87,9 +88,15 @@ async function waitForShutdown(endpoint: NodeHypitApplicationEndpoint, signal?: 
   throw new Error(`Hypit Host (process ${endpoint.process}) did not finish shutting down within 5 seconds.`);
 }
 
+function siblingCliEntry(): string | undefined {
+  const candidate = fileURLToPath(new URL("../cli.js", import.meta.url));
+  return existsSync(candidate) ? candidate : undefined;
+}
+
 /**
  * Reuses a protocol-compatible newer Host (never downgrades), upgrades an older idle Host via
- * graceful handover, and falls back to reusing an older busy Host when its protocol is compatible.
+ * graceful handover when this distribution can spawn a replacement CLI Host, and falls back to
+ * reusing an older busy Host when its protocol is compatible.
  */
 async function ensureCompatibleRelease(
   found: NodeHypitApplicationEndpoint,
@@ -108,6 +115,17 @@ async function ensureCompatibleRelease(
       `Running Hypit Host (release ${found.release}, protocol v${hostProtocol}) is newer and incompatible `
       + `with this CLI (release ${hypitRelease}, protocol v${applicationProtocolVersion}). `
       + `Upgrade your CLI (npm install -g @hypit/hypit@latest) instead of stopping the Host.`,
+    );
+  }
+
+  // Standalone bundles (e.g. hypit-mcp.mjs) do not ship a sibling cli.js Host binary.
+  // Never shut down a user's running Host unless we can reliably spawn its replacement.
+  if (siblingCliEntry() === undefined) {
+    if (protocolCompatible) return found;
+    throw new Error(
+      `Running Hypit Host (release ${found.release}, protocol v${hostProtocol}, process ${found.process}) `
+      + `is incompatible with this MCP server (release ${hypitRelease}, protocol v${applicationProtocolVersion}). `
+      + `Upgrade/restart Hypit Desktop or run \`hypit host stop --force && hypit host start\`.`,
     );
   }
 
@@ -184,12 +202,35 @@ export async function connectLocalHost(options: NodeHypitApplicationEndpointOpti
   } else {
     await cleanupStaleLocalServiceEndpoint("application", options);
   }
-  const entry = fileURLToPath(new URL("../cli.js", import.meta.url));
-  const child = spawn(process.execPath, [entry, "host", "start", ...(options.path === undefined ? [] : ["--endpoint-file", options.path])],
-    { cwd: homedir(), detached: true, stdio: "ignore", windowsHide: true });
-  const failed = new Promise<never>((_resolve, reject) => { child.once("error", reject); });
-  child.unref();
-  const started = await Promise.race([failed, waitForLocalApplication(options, signal)]);
+  const entry = siblingCliEntry();
+  const hostArgs = ["host", "start", ...(options.path === undefined ? [] : ["--endpoint-file", options.path])];
+  const command = entry === undefined ? "hypit" : process.execPath;
+  const args = entry === undefined ? hostArgs : [entry, ...hostArgs];
+  const child = spawn(command, args, {
+    cwd: homedir(),
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  const spawnReady = new Promise<void>((resolveSpawn, rejectSpawn) => {
+    child.once("error", (error) => {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (entry === undefined && code === "ENOENT") {
+        rejectSpawn(new Error(
+          "Hypit ApplicationHost is not running, and `hypit` was not found on PATH. "
+          + "Install/start Hypit Desktop or run `hypit host start` (or pass --endpoint-file <path>).",
+        ));
+        return;
+      }
+      rejectSpawn(error);
+    });
+    child.once("spawn", () => {
+      child.unref();
+      resolveSpawn();
+    });
+  });
+  await spawnReady;
+  const started = await waitForLocalApplication(options, signal);
   const startedProtocol = started.protocolVersion ?? 1;
   if (startedProtocol !== applicationProtocolVersion) {
     throw new Error(

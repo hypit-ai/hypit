@@ -1,6 +1,6 @@
 {
   "name": "@hypit/application",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "ApplicationHost lifecycle, project registry and product session composition",
   "license": "SEE LICENSE IN LICENSE",
@@ -27,8 +27,8 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@hypit/execution": "workspace:^0.1.0",
-    "@hypit/media": "workspace:^0.1.0",
-    "@hypit/project": "workspace:^0.1.0"
+    "@hypit/execution": "workspace:^1.0.0",
+    "@hypit/media": "workspace:^1.0.0",
+    "@hypit/project": "workspace:^1.0.0"
   }
 }

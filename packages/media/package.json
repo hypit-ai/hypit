@@ -1,6 +1,6 @@
 {
   "name": "@hypit/media",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Execution-independent media inspection, selection and interpretation",
   "license": "SEE LICENSE IN LICENSE",
@@ -40,6 +40,6 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@hypit/temporal": "workspace:^0.1.0"
+    "@hypit/temporal": "workspace:^1.0.0"
   }
 }

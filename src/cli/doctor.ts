@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { applicationProtocolVersion } from "@hypit/application/node";
+import { applicationProtocolVersion } from "@hypit/application";
 import { inspectChromiumExecutable } from "@hypit/render-local/chromium";
 import { inspectLocalMediaToolchain, resolveLocalMediaToolchain } from "@hypit/render-local/media";
 import { findLocalServiceEndpoint, localServiceEndpointPath, type LocalServiceEndpointOptions } from "../local-endpoint.js";

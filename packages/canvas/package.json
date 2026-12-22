@@ -1,6 +1,6 @@
 {
   "name": "@hypit/canvas",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Project Canvas document and generation operations",
   "license": "SEE LICENSE IN LICENSE",
@@ -46,9 +46,9 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@hypit/application": "workspace:^0.1.0",
-    "@hypit/execution": "workspace:^0.1.0",
-    "@hypit/media": "workspace:^0.1.0",
-    "@hypit/project": "workspace:^0.1.0"
+    "@hypit/application": "workspace:^1.0.0",
+    "@hypit/execution": "workspace:^1.0.0",
+    "@hypit/media": "workspace:^1.0.0",
+    "@hypit/project": "workspace:^1.0.0"
   }
 }

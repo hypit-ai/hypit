@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { resolveGlobalLibraryText, type GlobalLibraryProjection } from "@hypit/application";
 import type { LocalHostClient } from "./client.js";
 import { CliUsageError, type CliResult } from "./io.js";
-import { projectRoot } from "./nle.js";
+import { resolveNodeProjectBoundary as projectRoot } from "@hypit/project/node";
 
 export type LibraryOptions = {
   readonly kind?: string;

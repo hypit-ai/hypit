@@ -793,10 +793,18 @@ export type NleDeliveryRequest = {
   readonly snapshot?: NleProject;
 };
 
+export type NleDeliveryStartHook = (entry: {
+  readonly projectRoot: string;
+  readonly handle: NleDeliveryActionHandle;
+  readonly destination: string;
+  readonly service: NleDeliveryService;
+}) => Promise<void> | void;
+
 export interface NleDeliveryService {
   observeCapabilities(): Promise<PictureVideoCapabilities>;
   subscribeCapabilities?(listener: () => void): () => void;
   start(request: NleDeliveryRequest): Promise<NleDeliveryActionHandle>;
+  has(handle: NleDeliveryActionHandle): boolean;
   observe(handle: NleDeliveryActionHandle): NleDeliveryActionObservation;
   subscribe(handle: NleDeliveryActionHandle, listener: NleDeliveryActionListener): () => void;
   cancel(handle: NleDeliveryActionHandle): NleDeliveryActionObservation;
@@ -821,12 +829,18 @@ type Action = {
 class ProjectNleDeliveryService implements NleDeliveryService {
   readonly #host: ProjectHost;
   readonly #executor: PictureVideoExecutor;
+  readonly #onStart: NleDeliveryStartHook | undefined;
   readonly #actions = new Map<string, Action>();
   #closed = false;
 
-  constructor(host: ProjectHost, executor: PictureVideoExecutor) {
+  constructor(host: ProjectHost, executor: PictureVideoExecutor, onStart?: NleDeliveryStartHook) {
     this.#host = host;
     this.#executor = executor;
+    this.#onStart = onStart;
+  }
+
+  has(handle: string): boolean {
+    return this.#actions.has(handle);
   }
 
   observeCapabilities(): Promise<PictureVideoCapabilities> {
@@ -858,6 +872,14 @@ class ProjectNleDeliveryService implements NleDeliveryService {
       listeners: new Set(),
     };
     this.#actions.set(handle, action);
+    if (this.#onStart !== undefined) {
+      await this.#onStart({
+        projectRoot: root,
+        handle,
+        destination: request.destination,
+        service: this,
+      });
+    }
     void this.#run(action, { ...request, document }, destination);
     return handle;
   }
@@ -1033,6 +1055,7 @@ class ProjectNleDeliveryService implements NleDeliveryService {
 export function openNleDeliveryService(input: {
   readonly host: ProjectHost;
   readonly executor: PictureVideoExecutor;
+  readonly onStart?: NleDeliveryStartHook;
 }): NleDeliveryService {
-  return new ProjectNleDeliveryService(input.host, input.executor);
+  return new ProjectNleDeliveryService(input.host, input.executor, input.onStart);
 }

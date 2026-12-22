@@ -1,6 +1,6 @@
 {
   "name": "@hypit/temporal",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Exact clock-free temporal values and relations for Hypit owners",
   "license": "SEE LICENSE IN LICENSE",

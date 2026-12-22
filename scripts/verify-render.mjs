@@ -494,7 +494,7 @@ try {
     private: true,
     type: "module",
     dependencies: {
-      "@hypit/ranking-board": "0.1.0",
+      "@hypit/ranking-board": "1.0.0",
     },
   }, null, 2));
 

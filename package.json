@@ -1,6 +1,6 @@
 {
   "name": "@hypit/hypit",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Federated, modular, local-first video production system",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
@@ -9,7 +9,8 @@
     "node": ">=24.0.0"
   },
   "bin": {
-    "hypit": "./dist/cli.js"
+    "hypit": "./dist/cli.js",
+    "hypit-mcp": "./dist/mcp/cli.js"
   },
   "exports": {
     ".": {
@@ -77,6 +78,16 @@
       "types": "./dist/project-node.d.ts",
       "import": "./dist/project-node.js"
     },
+    "./actions": {
+      "hypit-source": "./src/actions/index.ts",
+      "types": "./dist/actions/index.d.ts",
+      "import": "./dist/actions/index.js"
+    },
+    "./mcp": {
+      "hypit-source": "./src/mcp/server.ts",
+      "types": "./dist/mcp/server.d.ts",
+      "import": "./dist/mcp/server.js"
+    },
     "./render-local": {
       "hypit-source": "./src/render-local.ts",
       "types": "./dist/render-local.d.ts",
@@ -95,29 +106,32 @@
     "content:validators": "esbuild scripts/content-validators.mjs --bundle --conditions=hypit-source --platform=node --format=esm --target=node24 --outfile=scripts/dist/hypit-content-validators.mjs",
     "models:sync": "pnpm content:validators && node scripts/sync-models.mjs",
     "build": "pnpm -r run build && pnpm run build:root",
-    "build:root": "tsc -p tsconfig.build.json && node scripts/check-bundled-models.mjs",
+    "build:root": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc -p tsconfig.build.json && node scripts/check-bundled-models.mjs",
     "check": "tsc -p tsconfig.json --noEmit",
     "verify:render": "node scripts/verify-render.mjs",
     "application": "node dist/cli.js host start",
-    "studio": "node dist/cli.js open",
+    "studio": "node dist/cli.js studio open",
+    "mcp": "node dist/mcp/cli.js",
+    "mcp:verify": "node scripts/mcp-tools-list.mjs",
+    "mcp:bundle": "node scripts/mcp-bundle.mjs",
     "prepack": "pnpm build"
   },
   "dependencies": {
-    "@hypit/application": "workspace:^0.1.0",
-    "@hypit/audio-fine": "workspace:^0.1.0",
-    "@hypit/canvas": "workspace:^0.1.0",
-    "@hypit/color-fine": "workspace:^0.1.0",
-    "@hypit/execution": "workspace:^0.1.0",
-    "@hypit/media": "workspace:^0.1.0",
-    "@hypit/motion-fine": "workspace:^0.1.0",
-    "@hypit/nle": "workspace:^0.1.0",
-    "@hypit/picture-elements": "workspace:^0.1.0",
-    "@hypit/picture-program": "workspace:^0.1.0",
-    "@hypit/project": "workspace:^0.1.0",
-    "@hypit/provider-hypihub": "workspace:^0.1.0",
-    "@hypit/render-local": "workspace:^0.1.0",
-    "@hypit/studio": "workspace:^0.1.0",
-    "@hypit/text-fine": "workspace:^0.1.0",
+    "@hypit/application": "workspace:^1.0.0",
+    "@hypit/audio-fine": "workspace:^1.0.0",
+    "@hypit/canvas": "workspace:^1.0.0",
+    "@hypit/color-fine": "workspace:^1.0.0",
+    "@hypit/execution": "workspace:^1.0.0",
+    "@hypit/media": "workspace:^1.0.0",
+    "@hypit/motion-fine": "workspace:^1.0.0",
+    "@hypit/nle": "workspace:^1.0.0",
+    "@hypit/picture-elements": "workspace:^1.0.0",
+    "@hypit/picture-program": "workspace:^1.0.0",
+    "@hypit/project": "workspace:^1.0.0",
+    "@hypit/provider-hypihub": "workspace:^1.0.0",
+    "@hypit/render-local": "workspace:^1.0.0",
+    "@hypit/studio": "workspace:^1.0.0",
+    "@hypit/text-fine": "workspace:^1.0.0",
     "fflate": "0.8.4"
   },
   "devDependencies": {

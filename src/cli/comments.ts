@@ -5,7 +5,7 @@ import { projectTimelineFile } from "@hypit/project";
 import type { FeedbackComment, FeedbackMark } from "@hypit/project/comments";
 import type { LocalHostClient } from "./client.js";
 import { CliUsageError, readJsonInput, type CliResult } from "./io.js";
-import { projectRoot } from "./nle.js";
+import { resolveNodeProjectBoundary as projectRoot } from "@hypit/project/node";
 
 type CommentsOptions = {
   readonly project?: string;
@@ -82,13 +82,14 @@ async function resolveProject(
   return { id: registered.id, root };
 }
 
+const nleStudioProduct = "hypit.nle-studio";
+
 async function resolveDefaultComposition(
   host: LocalHostClient,
   root: string,
   signal: AbortSignal,
 ): Promise<string> {
   const project = await host.openProject(root, signal);
-  const { nleStudioProduct } = await import("@hypit/nle/session");
   let session: { readonly handle: string; readonly url: string } | undefined;
   try {
     session = await host.request("/api/application/sessions", {

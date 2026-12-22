@@ -28,35 +28,34 @@ Studio / CLI / Canvas -> NLE Project (timeline.svml) -> PictureProgram + AudioPr
 - `@hypit/studio` — unified browser SPA (`/new-tab`, `/projects`, `/projects/:projectId/{canvas,timeline,comments}`, `/settings`) with a single Vite build, pure imperative single Canvas 2D timeline surface, shared immutable preview cache, and shared design tokens.
 - `@hypit/text-fine`, `@hypit/picture-elements`, `@hypit/color-fine`, `@hypit/motion-fine`, `@hypit/audio-fine` — 5 bundled official baseline packages covering typography & full timed captions, Hypit logo stickers & parametric shapes (`path` morphing / `Trim Paths` / `Repeater`), unified color grading (`grade` + LUT), spatial styles / layer masks / clip animations / pure-adjust effects / Picture transitions, and audio mixing DSP (`gain`, `filter`, `eq`, `channel-map`, `compressor`, `limiter`, `deesser`, `reverb`, `delay`, `pitch`, `denoise`, `loudness`, sidechain `duck`; clip/track/bus volume automation and cut crossfades are first-class NLE `<audio>` primitives).
 - `@hypit/ranking-board` — standalone official Global Library component package (`tier-board`) demonstrating variable-length `p.list` entries, per-row media binding, conditional `p.variant` timings, and configurable showcase fly-in geometry (adopted directly into `<project>/components/library/` as editable source).
-- `@hypit/hypit` — root CLI (`hypit`) and default local Engine distribution.
+- `@hypit/hypit` — unified Action Catalog (`./actions`), root CLI (`hypit`), stdio MCP server (`hypit-mcp` / `./mcp`), and default local Engine distribution.
 
 ## Quick start
 
 For AI coding agents (Claude Code, Codex, etc.), install the Hypit Skill first so the agent can
-inspect your machine (`hypit doctor`) and guide local setup on demand:
+inspect your machine (`hypit host status`) and guide local setup on demand:
 
 ```sh
 npx skills add hypit-ai/hypit -g
 ```
 
 In a source checkout, run `pnpm build`, then `pnpm studio` to launch the unified Studio App through
-the local `ApplicationHost`. Use `pnpm application` to run the Engine in the foreground, or
-`hypit --help` for the full CLI surface:
+the local `ApplicationHost`. Use `pnpm application` to run the Engine in the foreground, `hypit-mcp`
+(or `hypit mcp`) to start the stdio MCP server, or `hypit --help` for the full CLI surface:
 
 ```sh
-hypit doctor
-hypit open /path/to/project
-hypit open /path/to/project --mode canvas
+hypit host status
+hypit studio open /path/to/project
+hypit studio open /path/to/project --mode canvas
 hypit nle inspect --project /path/to/project
-hypit nle apply --schema --compact
-hypit nle apply --schema track.create --json
-hypit nle export --project /path/to/project --to exports/draft.mp4
+hypit nle place --schema
+hypit nle export exports/draft.mp4 --project /path/to/project
 hypit auth status
-hypit execution environments
-hypit execution doctor
-hypit execution capabilities
-hypit execution capabilities google/nano-banana-2
-hypit execution defaults --protocol image-generation.v1 --json
+hypit execution catalog --view environments
+hypit execution catalog --view doctor
+hypit execution catalog
+hypit execution catalog google/nano-banana-2
+hypit execution catalog --view defaults --protocol image-generation.v1 --json
 hypit execution quote openai/gpt-image-2 --input request.json
 ```
 
@@ -68,13 +67,11 @@ or explicit overrides `HYPIT_FFMPEG_PATH`, `HYPIT_FFPROBE_PATH`, and `HYPIT_CHRO
 
 ## Find models and check availability
 
-The local Execution Environment opens the official single-file model snapshot ([`models/snapshot.json`](models/snapshot.json), pinned by [`models/latest.json`](models/latest.json)), hot-updates it in the background from `https://cdn.hypit.ai/models/v1/latest.json`, and merges local user descriptors from `<hypit-data-root>/capabilities/`. Each descriptor defines a model's protocol, inputs, parameter defaults and constraints. Run `hypit execution capabilities` to check the connected environment's models, Endpoints and restrictions. The [HypiHub Provider](packages/provider-hypihub/README.md) checks the selected account's live service catalog (`/v1/models`). Use `hypit execution quote <model> --input <file>` to see the target and pricing for a specific request. Each additional service needs an installed Provider that implements its request and result protocols. Studio uses the quoted account for sign-in and billing. Generation and retry both check the quote before starting work.
+The local Execution Environment opens the official single-file model snapshot ([`models/snapshot.json`](models/snapshot.json), pinned by [`models/latest.json`](models/latest.json)), hot-updates it in the background from `https://cdn.hypit.ai/models/v1/latest.json`, and merges local user descriptors from `<hypit-data-root>/capabilities/`. Each descriptor defines a model's protocol, inputs, parameter defaults and constraints. Run `hypit execution catalog` to check the connected environment's models, Endpoints and restrictions. The [HypiHub Provider](packages/provider-hypihub/README.md) checks the selected account's live service catalog. Use `hypit execution quote <model> --input <file>` to see the target and pricing for a specific request. Each additional service needs an installed Provider that implements its request and result protocols. Studio uses the quoted account for sign-in and billing. Generation and retry both check the quote before starting work.
 
 Studio Canvas displays credit pricing and balance only on the official HypiHub host channel (`billing: "host"`). When sign-in is required, the generation button shows a sign-in icon. Non-official channels (`billing: "provider"`, such as local or BYOK providers) omit credit price badges. For CLI and SDK callers, an unavailable signed-out quote can include an explicit public reference estimate fetched directly from HypiHub (`https://hypit.ai/api/hub/public/models`, cached locally with ETag) carrying `provider`, `origin`, `scope: "public-reference"`, `updatedAt`, `freshness: "live" | "cached"` and `fetchedAt`. Offline without a prior cache, no reference price is fabricated. Account-specific pricing, allowances and settlement come from HypiHub.
 
-## Bundle an official model release
-
-The [Hypit Content repository](https://github.com/hypit-ai/hypit-content) owns provider-neutral official descriptors and protocol defaults under `models/`, components under `module/`, stock media under `assets/` and templates under `template/`. Merging to `main` automatically validates, builds and publishes affected channels to `https://cdn.hypit.ai`.
+## Sync the bundled model snapshot
 
 A regular `pnpm build` verifies the bundled single-file snapshot ([`models/snapshot.json`](models/snapshot.json) + [`models/latest.json`](models/latest.json)) offline. To update the bundled fallback directly from the official CDN (or a specific historical revision):
 
@@ -85,17 +82,15 @@ pnpm models:sync --revision <sha256>
 
 [Sync](scripts/sync-models.mjs) verifies the pointer, SHA-256 digest and strict snapshot schema before atomically updating `models/`. The Node SDK can also open a snapshot directory directly with `modelDirectory` or override the remote channel URL via `HYPIT_MODELS_CATALOG_URL`.
 
-When model protocols, library catalog validation or package entry resolution change, run `pnpm content:validators` here. It bundles the pure contract validators as `scripts/dist/hypit-content-validators.mjs` for `tools/hypit-content-validators.mjs` in Hypit Content.
-
 ## Save model preferences for an Agent
 
 In Studio Settings, open Models to save one model per protocol for future Agent requests.
-ApplicationHost stores explicit choices in `<hypit-data-root>/application/settings.json`, combines them with the active Execution catalog's official defaults, and shares them across projects. The CLI reads and writes the same choices.
+ApplicationHost stores explicit choices in `<hypit-data-root>/application/settings.json`, combines them with the active Execution catalog's official defaults, and shares them across projects. Both CLI and MCP read and write the same choices.
 
 ```sh
-hypit execution defaults --set image-generation.v1=openai/gpt-image-2
-hypit execution defaults --protocol image-generation.v1 --json
-hypit execution defaults --clear image-generation.v1
+hypit execution set-default image-generation.v1 --model openai/gpt-image-2
+hypit execution catalog --view defaults --protocol image-generation.v1 --json
+hypit execution set-default image-generation.v1 --model null
 ```
 
 `GET /api/application/execution/defaults` returns `defaultModels` (saved user preferences), `officialDefaults` (active catalog defaults) and `effectiveDefaults` (per-protocol resolved model with `source: "preference" | "official" | "none"` and `invalidPreference` when a saved ID is unavailable). Callers check model support and pricing separately and supply a concrete ID when quoting or submitting a request. Changing this setting leaves Canvas menus and saved recipes unchanged.

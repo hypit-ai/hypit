@@ -1,9 +1,24 @@
 import { readFileSync } from "node:fs";
 
+function readReleaseVersion(): string {
+  for (const relativePath of ["../package.json", "./package.json", "../../package.json"]) {
+    try {
+      const parsed = JSON.parse(readFileSync(new URL(relativePath, import.meta.url), "utf8")) as {
+        readonly name?: string;
+        readonly version?: string;
+      };
+      if (parsed.name === "@hypit/hypit" && typeof parsed.version === "string" && parsed.version.length > 0) {
+        return parsed.version;
+      }
+    } catch {
+      // Try next candidate manifest path.
+    }
+  }
+  return "1.0.0";
+}
+
 /** The Hypit distribution release this module belongs to, from the root package manifest. */
-export const hypitRelease: string = (JSON.parse(
-  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-) as { readonly version: string }).version;
+export const hypitRelease: string = readReleaseVersion();
 
 type ParsedSemver = {
   readonly major: number;

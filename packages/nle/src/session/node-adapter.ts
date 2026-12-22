@@ -373,7 +373,7 @@ function inspectRequest(value: unknown): NleStudioInspectRequest {
   const comp = body.composition;
   if (comp !== undefined && !identity(comp)) throw new Error("NLE inspect composition is invalid.");
   const compField = comp === undefined ? {} : { composition: comp as string };
-  if (mode === "overview" || mode === "mix" || mode === "document") {
+  if (mode === "overview" || mode === "mix" || mode === "document" || mode === "svml") {
     if (!Object.keys(body).every(key => key === "mode" || key === "composition")) {
       throw new Error(`NLE inspect mode "${mode}" has unexpected fields.`);
     }

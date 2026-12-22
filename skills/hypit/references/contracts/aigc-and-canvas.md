@@ -20,20 +20,20 @@ and handoff runtime — not a long-term media warehouse. Completed jobs close in
 Always inspect live availability before picking a model or composing a request:
 
 ```sh
-hypit auth status [--json]                                       # Auth state + Hypit account profile & credit balance
-hypit execution environments [--json]                            # Connected Execution Environments (for --environment <id>)
-hypit execution defaults [--protocol <id>] [--json]              # Saved user preferences, official defaults & effective resolution
-hypit execution doctor [vendor/model] [--json]                   # Credential & catalog health diagnostics
-hypit execution capabilities [--protocol <id>] [--json]          # Compact table (or full JSON) of live models & modes
-hypit execution capabilities <vendor/model> [--json]             # Single model's endpoints, restrictions, fields & constraints
+hypit auth status [--start-login] [--json]                             # Auth state + Hypit account profile & credit balance
+hypit execution catalog --view environments [--json]                   # Connected Execution Environments (for --environment <id>)
+hypit execution catalog --view defaults [--protocol <id>] [--json]     # Saved user preferences, official defaults & effective resolution
+hypit execution catalog --view doctor [vendor/model] [--json]          # Credential & catalog health diagnostics
+hypit execution catalog [--protocol <id>] [--json]                     # Compact table (or full JSON) of live models & modes
+hypit execution catalog <vendor/model> [--json]                        # Single model's endpoints, restrictions, fields & constraints
 ```
 
 Users manage persistent per-protocol Agent preferences via Studio (`Settings → Models`) or CLI
 (shared across projects in `<HYPIT_DATA_ROOT>/application/settings.json`):
 
 ```sh
-hypit execution defaults --set image-generation.v1=openai/gpt-image-2
-hypit execution defaults --clear image-generation.v1
+hypit execution set-default image-generation.v1 --model openai/gpt-image-2
+hypit execution set-default image-generation.v1 --model null
 ```
 
 If `auth status` is `disconnected` or `reconnect`, inform the user and initiate sign-in with
@@ -73,7 +73,7 @@ or alignment server):
   - `transcription.v1` — word-timed JSON transcript (`audio`, optional `language`, `diarization`); outputs `transcript` JSON
 
 Exact allowed `mode` values, `choices`, `resolution`, `duration`, `aspectRatio`, and reference
-limits come from `hypit execution capabilities <vendor/model>` (including active Endpoint
+limits come from `hypit execution catalog <vendor/model>` (including active Endpoint
 `restrictions`). Never guess a field name or assume a model supports every protocol mode.
 
 ---
@@ -84,7 +84,7 @@ limits come from `hypit execution capabilities <vendor/model>` (including active
 
 1. **Honor explicit per-task choice first.** If the user named a specific model for this task or
    shot, use it for this task only — do **not** modify saved global `defaultModels` unless asked.
-2. **Resolve local defaults.** Otherwise run `hypit execution defaults --protocol <p> --json` and
+2. **Resolve local defaults.** Otherwise run `hypit execution catalog --view defaults --protocol <p> --json` and
    read `effectiveDefaults[p]`:
    - `source: "preference"` — user's saved choice; use directly without stopping to ask which model
      to pick.
@@ -92,13 +92,13 @@ limits come from `hypit execution capabilities <vendor/model>` (including active
      `invalidPreference: true` is also set (the previously saved model is retired or no longer in
      the catalog), explicitly tell the user that `saved` is unavailable and that you are proceeding
      with the official default `model` (mentioning they can update or clear it via
-     `hypit execution defaults --set|--clear` or Studio `Settings → Models`).
-   - `source: "none"` — no active default; inspect `hypit execution capabilities --protocol <p>`.
-3. **Verify mode, parameters & endpoint support.** Run `hypit execution capabilities <model>` to
+     `hypit execution set-default` or Studio `Settings → Models`).
+   - `source: "none"` — no active default; inspect `hypit execution catalog --protocol <p>`.
+3. **Verify mode, parameters & endpoint support.** Run `hypit execution catalog <model>` to
    confirm the resolved model is `active`, supports the required `mode` and fields (for example,
    video `edit`/`extend`, transparent PNG `background`, voice `clone`/`design`, or reference count
    limits), and is not blocked by Endpoint `restrictions` or `unavailable` support. If the default
-   cannot satisfy the needed mode/capability, inspect `hypit execution capabilities --protocol <p>`,
+   cannot satisfy the needed mode/capability, inspect `hypit execution catalog --protocol <p>`,
    pick an active candidate that does, and clearly state why you deviated from the default.
 4. **Quote before every paid submission.** Check `hypit auth status` (connection + account balance)
    and run `hypit execution quote` (direct path) or `hypit canvas quote` (Canvas path).
@@ -197,8 +197,8 @@ hypit execution collect <invocation-id> --wait --to ./transcript.json --json
   support `--wait`, optional `--output <name>` / `--resource <name>` filtering, and automatically
   release the Delivery Spool once all selected outputs succeed (leaving the spool intact on any error
   for safe retry). Pass `--keep` only when a second consumer still needs to read the same Invocation.
-  You can also inspect status/metadata independently via `hypit execution inspect <id>`,
-  `hypit execution wait <id>`, and `hypit execution publication <id>`.
+  You can also inspect status/metadata independently via `hypit execution observe <id> --mode inspect`,
+  `hypit execution observe <id> --mode wait`, and `hypit execution observe <id> --mode publication`.
 - **Non-mandatory `assets/` adoption:** Only outputs that belong to the project (such as generated
   AV, `video-matting.v1` mattes, or component `data` inputs) need `hypit asset adopt`. Transient
   analysis outputs like `transcription.v1` JSON can be collected anywhere with
@@ -225,19 +225,19 @@ project's canonical `canvas.json`; pass `--project <directory>` when outside the
 
 ```sh
 hypit canvas inspect --json                           # Current revision, nodes, layout, results
-hypit canvas catalog --json                           # Available Canvas models, restrictions & project media
-hypit canvas apply --schema [filter]                  # Self-describing semantic CanvasStudioOperation schema
-hypit canvas node <node-id> --json                    # Evaluated fields, target endpoint & node issues
-hypit canvas history <node-id> --json                 # Pending Invocations & materialized project outputs
-hypit canvas undo|redo [--steps <n>] --json           # Undo/redo recent CLI canvas edits
-hypit open --mode canvas                              # Open canonical Canvas in Hypit Studio
+hypit canvas inspect --view catalog --json            # Available Canvas models, restrictions & project media
+hypit canvas edit --schema                            # Exact closed JSON Schema of all 18 CanvasStudioOperations
+hypit canvas inspect <node-id> --view node --json     # Evaluated fields, target endpoint & node issues
+hypit canvas inspect <node-id> --view history --json  # Pending Invocations & materialized project outputs
+hypit canvas history undo|redo [--steps <n>] --json   # Undo/redo recent CLI canvas edits
+hypit studio open --mode canvas                       # Open canonical Canvas in Hypit Studio
 ```
 
-### Edit via Semantic Operations (`canvas apply`, `undo`, `redo`)
+### Edit via Semantic Operations (`canvas edit`, `canvas history`)
 
-`canvas apply --input <ops.json|-> [--if-revision <rev>]` executes one or more semantic
+`canvas edit --input <ops.json|-> [--if-revision <rev>]` executes one or more semantic
 `CanvasStudioOperation` entries atomically through the Canvas Product Session (accepts a single
-operation object, an array of operations, or `{ expectedRevision?, operations: [...] }`; backend
+operation object, an array of operations, or `{ ifRevision?, operations: [...] }`; backend
 allocates node IDs on `node.create` / `node.create-batch` / `node.duplicate` and returns them in
 `ids` and `steps`):
 
@@ -284,14 +284,14 @@ inside `node.create` to create + wire in one atomic step):
 }
 ```
 
-Supported semantic `CanvasStudioOperation` kinds (18 total — query `hypit canvas apply --schema` for exact fields):
+Supported semantic `CanvasStudioOperation` kinds (18 total — query `hypit canvas edit --schema` for exact fields):
 - **Nodes**: `node.create`, `node.create-batch`, `node.duplicate`, `node.remove`, `node.rename`, `node.set-model`, `node.set-media`.
 - **Layout**: `node.move-batch`, `node.resize`.
 - **Wiring**: `wire.connect`, `wire.disconnect`.
 - **Inputs**: `input.set-value` (literal JSON value, or omit `value` to clear), `input.set-resource` (`set` / `append` / `replace-all` / `remove` / `reorder` / `clear` with `{ media: { path } }` or `{ from: { node, output } }`, auto-clamping model `maxSum` partner fields).
 - **Results**: `result.select`, `result.remove` (removes record from `canvas.json` only, never deletes disk files), `result.follow`, `result.detach`, `result.clear`.
 
-Use `hypit canvas undo [--steps <n>]` / `hypit canvas redo [--steps <n>]` to step back/forward across CLI edits (backed by the Host's retained `"cli"` history key).
+Use `hypit canvas history undo [--steps <n>]` / `hypit canvas history redo [--steps <n>]` to step back/forward across CLI edits (backed by the Host's retained `"cli"` history key).
 
 ### Quote → Invoke → Wait (Auto-Materialized into `assets/canvas/`)
 

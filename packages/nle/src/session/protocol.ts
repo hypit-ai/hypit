@@ -736,6 +736,7 @@ export type NleDocumentObservation = {
 export type NleStudioInspectRequest =
   | { readonly mode: "document"; readonly composition?: string }
   | { readonly mode: "overview"; readonly composition?: string }
+  | { readonly mode: "svml"; readonly composition?: string }
   | { readonly mode: "item"; readonly composition?: string; readonly item: string; readonly compact?: boolean }
   | { readonly mode: "track"; readonly composition?: string; readonly track: string }
   | { readonly mode: "mix"; readonly composition?: string }

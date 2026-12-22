@@ -1,6 +1,6 @@
 {
   "name": "@hypit/render-local",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Local picture rendering, Chromium WebCodecs zero-copy delivery, FFmpeg muxing, and media probing",
   "license": "SEE LICENSE IN LICENSE",
@@ -41,9 +41,9 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
-    "@hypit/media": "workspace:^0.1.0",
-    "@hypit/picture-program": "workspace:^0.1.0",
-    "@hypit/temporal": "workspace:^0.1.0"
+    "@hypit/media": "workspace:^1.0.0",
+    "@hypit/picture-program": "workspace:^1.0.0",
+    "@hypit/temporal": "workspace:^1.0.0"
   },
   "devDependencies": {
     "@types/node": "24.10.1"

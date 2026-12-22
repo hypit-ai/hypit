@@ -4,7 +4,7 @@ Hypit deliberately keeps general OS utilities, CV models, offline 3D engines, an
 outside the `hypit` CLI. Follow the detection & isolation rules in
 [Install & Machine Setup](contracts/install-and-setup.md) (never pre-install, reuse existing GUI
 installs & system Chromium, isolate Python/JS deps), and bring only clean outputs across Hypit's
-explicit seams (`hypit asset import`, `canvas.json` Media Nodes, `components/`, or `hypit nle apply`).
+explicit seams (`hypit asset import`, `canvas.json` Media Nodes, `components/`, or `hypit nle` batch edits).
 
 ---
 
@@ -12,7 +12,7 @@ explicit seams (`hypit asset import`, `canvas.json` Media Nodes, `components/`, 
 
 | Need | Current Tools | Practical Rules & Hypit Seam |
 | --- | --- | --- |
-| **Live web app / SaaS / online map capture** | **Playwright**, **Puppeteer** | Pass `checks.chromium.path` from `hypit doctor --json`, set `deviceScaleFactor: 2`, target the true scrolling container, save PNG/MP4/WebM (or transparent PNG) → `hypit asset import`. |
+| **Live web app / SaaS / online map capture** | **Playwright**, **Puppeteer** | Pass `doctor.checks.chromium.path` from `hypit host status --no-include-hardware --json`, set `deviceScaleFactor: 2`, target the true scrolling container, save PNG/MP4/WebM (or transparent PNG) → `hypit asset import`. |
 | **Deterministic CLI / terminal demos** | **VHS** (Charmbracelet), **asciinema + agg** | Author a short `.tape` script to render crisp 60fps MP4/WebM terminal demos with deterministic typing and themes → `hypit asset import`. |
 | **Reference video download from URL** | **yt-dlp** | Quote URLs, pass `--no-playlist` for single clips, prefer 1080p H.264 MP4 (`-S res:1080,vcodec:h264`). Save creative references to a scratch/reference directory outside `assets/`; call `hypit asset import` only when footage actually enters the target project. |
 
@@ -24,7 +24,7 @@ explicit seams (`hypit asset import`, `canvas.json` Media Nodes, `components/`, 
 | --- | --- | --- |
 | **Pixel prep & contact-sheet slicing** | **sharp** (Node), **Pillow / OpenCV** (Python), **ImageMagick (`magick`)** | Slice 4K 2x2 / 3x3 storyboard grids into clean panels, create aspect-padded reference crops, fix alpha premultiplication, or extract palettes → `hypit asset import` or `canvas.json` Media Node. *Boundary:* pixel stitching does not understand 3D perspective or lighting — use `image-generation.v1` to fuse references into one coherent shot, and keep independently animated layers as separate NLE tracks. |
 | **Architecture diagrams, whiteboards & slides** | **Mermaid**, **D2**, **Excalidraw**, **Typst** | Export vector SVG / high-DPI PNG (`hypit asset import` or `packageAsset()` + `context.loadImage(id)` inside a `canvas` component) so technical diagrams and equations stay razor-sharp. |
-| **External subtitle import** | Ordinary Python / Node script | Parse user-supplied `.srt` / `.vtt` / `.ass` into `@hypit/text-fine` `caption` cues linked to one shared `<parameter-record>` (`group: "style"`) and pipe straight into `hypit nle apply --input -`. |
+| **External subtitle import** | Ordinary Python / Node script | Parse user-supplied `.srt` / `.vtt` / `.ass` into `@hypit/text-fine` `caption` cues linked to one shared `<parameter-record>` (`group: "style"`) and pipe straight into `hypit nle place --input -`. |
 | **Custom 3D LUT authoring** | Python / Node / **OpenColorIO (OCIO)** | Generate or convert `.cube` 3D LUTs → `hypit asset import ... --to assets/looks/<name>.cube` → bind to `@hypit/color-fine#grade`. |
 
 ---
@@ -54,8 +54,8 @@ Extract structural control streams for conditioned diffusion or drive NLE automa
 | --- | --- | --- |
 | **Temporally consistent video depth / normals** | **Video Depth Anything**, **Depth Anything 3 (DA3)**, **Depth Pro** | ① Feed to depth-conditioned video/image diffusion (ComfyUI Wan-VACE / LTX-2.5 IC-LoRA); ② Import and wire via `<picture-input>` into a custom WGSL parallax/DOF shader component. |
 | **Object segmentation & fine alpha matting** | **SAM 2 / SAM 3 / EdgeTAM** (video segmentation), **MatAnyone / MatAnyone 2** (hair & translucent alpha); for standard portraits prefer Hypit cloud `video-matting.v1` | Import matte video → attach to offscreen `<signal>` + `<picture-input>` on `@hypit/motion-fine#media-matte` or `<mask kind="picture">`, or use as a regional edit mask. |
-| **Dense point tracking, pose & face tracking** | **CoTracker3** (dense pixel/non-rigid tracking), **DWPose / ViTPose / Sapiens** (skeleton pose), **MediaPipe** (lightweight face/hands) | ① Feed skeleton video to pose-conditioned diffusion; ② Convert tracked `[0, 1]` coordinates into `<animate type="vec2">` or `<mask kind="path">` keyframes via `hypit nle apply` (16:9→9:16 auto-reframe, pinned callouts, head-following captions). |
-| **Edge / lineart & shot boundary detection** | **PySceneDetect**, **TransNetV2** (hard cut detection), Canny / Lineart / HED | ① Use cut timestamps to segment reference or long raw footage into `nle apply` edits; ② Use lineart/edge streams to lock stylized restyling. |
+| **Dense point tracking, pose & face tracking** | **CoTracker3** (dense pixel/non-rigid tracking), **DWPose / ViTPose / Sapiens** (skeleton pose), **MediaPipe** (lightweight face/hands) | ① Feed skeleton video to pose-conditioned diffusion; ② Convert tracked `[0, 1]` coordinates into `<animate type="vec2">` or `<mask kind="path">` keyframes via `hypit nle animate` / `nle patch-items` (16:9→9:16 auto-reframe, pinned callouts, head-following captions). |
+| **Edge / lineart & shot boundary detection** | **PySceneDetect**, **TransNetV2** (hard cut detection), Canny / Lineart / HED | ① Use cut timestamps to segment reference or long raw footage via `hypit nle edit-timeline`; ② Use lineart/edge streams to lock stylized restyling. |
 | **Video object removal / clean plates** | **ProPainter**, **DiffuEraser** | Pair with SAM 2 masks to erase unwanted objects, old captions, or rig hardware → `hypit asset import` clean plate. |
 
 ---
@@ -87,8 +87,8 @@ Extract structural control streams for conditioned diffusion or drive NLE automa
 | Need | Current Tools | Hypit Seam |
 | --- | --- | --- |
 | **Stem separation & speech restoration** | **BS-RoFormer / Mel-Band RoFormer** (SOTA vocal/instrumental split), **Demucs v4** (4/6 stems), **DeepFilterNet / ClearerVoice** (denoise) | Split mixed or co-generated audio into clean dialogue, music, and ambience stems → `hypit asset import` onto separate NLE `<bus>` lanes with EQ and `audio-duck` sidechaining. |
-| **Beat, downbeat & song structure** | **Beat This!** (neural beat/downbeat), **allin1** (intro/verse/chorus/drop segmentation), **librosa** (RMS energy/onset), **FFmpeg `silencedetect`** | Export timestamps/energy JSON → generate beat-synced cuts, drop transitions, silence removal, or audio-reactive `<animate>` curves via `hypit nle apply --input -`. |
-| **Offline transcription fallback** | Default to Hypit cloud **`transcription.v1`**; if strict offline/privacy is required: **`faster-whisper`**, **`whisper.cpp`**, **`pyannote`** (diarization) | Convert word timestamps into `@hypit/text-fine` `caption` batches via `hypit nle apply`. |
+| **Beat, downbeat & song structure** | **Beat This!** (neural beat/downbeat), **allin1** (intro/verse/chorus/drop segmentation), **librosa** (RMS energy/onset), **FFmpeg `silencedetect`** | Export timestamps/energy JSON → generate beat-synced cuts, drop transitions, silence removal, or audio-reactive `<animate>` curves via `hypit nle edit-timeline` / `nle animate --input -`. |
+| **Offline transcription fallback** | Default to Hypit cloud **`transcription.v1`**; if strict offline/privacy is required: **`faster-whisper`**, **`whisper.cpp`**, **`pyannote`** (diarization) | Convert word timestamps into `@hypit/text-fine` `caption` batches via `hypit nle place`. |
 | **Algorithmic SFX & music** | **Strudel / TidalCycles**, **Tone.js**, **SoX / FFmpeg `lavfi`** | Render 48kHz WAV (+ event marker JSON) → `hypit asset import` + exact rational placement in `timeline.svml`. |
 
 ---

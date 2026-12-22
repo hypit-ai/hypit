@@ -10,8 +10,8 @@ is ordinary video production. `ProjectComponentService` discovers, bundles (via 
 
 Before writing custom code, inspect what is already available. Under Hypit's copy-into-project rule,
 even the 5 bundled official baseline packages must be adopted into a fresh project
-(`hypit library install @hypit/audio-fine` or `hypit library install <card-id> --card`) before
-materializing their offerings in `hypit nle apply`:
+(`hypit library install @hypit/audio-fine` or `hypit library install <card-id> --mode card`) before
+materializing their offerings via `hypit nle place` / `hypit nle effects`:
 
 - **5 bundled official baseline packages**:
   - `@hypit/text-fine` — flow/point/path text (`fine`, `timeline: "text"`) and timed highlighted captions
@@ -29,7 +29,7 @@ materializing their offerings in `hypit nle apply`:
     `audio-delay-*`, `audio-pitch-*`, `audio-denoise-*`, `audio-loudness-*`, bus sidechain
     `audio-duck`)
 - **Library catalog**: run `hypit library list` and adopt into the current project via
-  `hypit library install <id> --card` (or `hypit library install <package>`). Adopted packages land
+  `hypit library install <id> --mode card` (or `hypit library install <package>`). Adopted packages land
   as editable, hot-reloadable source in `components/library/<safePkg>/`.
 
 ---
@@ -68,10 +68,12 @@ Always validate and inspect declared offerings, placement `uses`, asset slots, a
 parameter paths after editing:
 
 ```sh
-hypit component check [<slug>]
-hypit component list --scope local --json
+hypit component inspect [<slug>] --mode check
+hypit component inspect --scope local --json
 hypit component inspect local/<slug>#<offering> --compact --json  # Uses, assetSlots, animatablePaths, shared groups
 hypit component inspect local/<slug>#<offering> --json            # Adds parameterSchema, default parameters & inspector
+hypit component read components/<slug>.ts                         # Read source strictly inside <project>/components/
+hypit component write components/<slug>.ts --file ./draft.ts      # Write & hot-compile inside <project>/components/
 ```
 
 ### Studio Editability & Cross-Project Sharing

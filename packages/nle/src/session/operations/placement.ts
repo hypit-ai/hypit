@@ -1,7 +1,7 @@
 import { Type as T } from "typebox";
 import {
-  controlTime, count, destination, family, id, ids, integer, lengthFields, object, offering, oneLength, operation, opt,
-  paired, placed, positive, positiveRate, reconstruction, time,
+  controlTime, count, destination, duration, family, id, ids, integer, lengthFields, object, offering, oneLength, operation, opt,
+  paired, placed, positive, positiveRate, reconstruction, time, timeMapping,
 } from "./fields.js";
 import { mask, pictureFrame, pictureInputsMap, pictureTransform } from "./picture.js";
 import { nlePictureBlendModes } from "../../types.js";
@@ -29,6 +29,7 @@ export const placementOperations = family("materialize",
   operation("component.materialize", {
     ...offered, insertTracks: opt(ids), frame: opt(pictureFrame), transform: opt(pictureTransform),
     pictureInputs: opt(pictureInputsMap), sourceSize: opt(object({ width: positive, height: positive })),
+    sourceDuration: opt(duration), sourceTime: opt(timeMapping),
   }, placed,
     "Place an installed component. Choose track or target. Inserting requires a specific destination track.",
     { id: "title", package: "@hypit/text-fine", offering: "text", at: 0, duration: 3 },

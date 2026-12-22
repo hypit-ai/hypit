@@ -12,8 +12,8 @@ checked, and (when exporting) the deliverable file itself is verified.
 Run after any non-trivial timeline or component change:
 
 ```sh
-hypit component check                                 # Verify local components/ bundle cleanly
-hypit nle validate --json                             # Verify SVML, asset refs, components & picture frame-0 compile
+hypit component inspect --mode check                  # Verify local components/ bundle cleanly
+hypit nle validate --json                             # Verify SVML, asset refs, components, operator records, animations, Picture & Audio compile
 ```
 
 Missing packages or asset slots report exact diagnostics naming the referring item and required
@@ -21,37 +21,36 @@ package/asset — fix the owning reference instead of papering over it.
 
 ---
 
-## 2. Visual Frame & Contact-Sheet Inspection (`hypit nle export`)
+## 2. Visual Frame & Contact-Sheet Inspection (`hypit nle preview-frames`)
 
 Visual review runs through the exact same `NleDeliveryService` WebGPU Dedicated Web Worker pipeline as final export
-(sharing `HostCpuGate` / `RenderClientGpuGate`, warm browser workers, and compressed subtree caches). Output paths stay inside the
-Project Boundary — save scratch review stills and contact sheets under `.hypit/review/` and pass
-`--overwrite` when iterating in place:
+(sharing `HostCpuGate` / `RenderClientGpuGate`, warm browser workers, and compressed subtree caches).
+`hypit nle preview-frames` (MCP: `nle_preview_frames`) writes strictly inside `<project>/.hypit/review/`
+(safe idempotent scratch overwrites) and in MCP mode attaches rendered images directly for multimodal inspection:
 
 ```sh
-# Fast pacing & composition overview: 4x3 labeled contact sheet (auto-samples 12 frames across timeline)
-hypit nle export --grid 4x3 --to .hypit/review/sheet.jpg --overwrite
+# Fast pacing & composition overview: 4x3 labeled contact sheet (defaults to .hypit/review/sheet.jpg)
+hypit nle preview-frames --grid 4x3
 
-# Paginated contact sheets over an I/O range with custom cell width (writes sheet-01.jpg, sheet-02.jpg, ...)
-hypit nle export --grid 4x3 --count 24 --cell 480 --in 0 --out 30 --to .hypit/review/sheets --overwrite
+# Paginated contact sheets over an I/O range with custom cell width
+hypit nle preview-frames --grid 4x3 --count 24 --cell 480 --in-time 0 --out-time 30 --to .hypit/review/sheets
 
 # Single full-res frame at exact second or frame index (for typography, safe margins, micro-details)
-hypit nle export --at 4.5 --to .hypit/review/frame-4.5s.png --overwrite
+hypit nle preview-frames --at 4.5 --to .hypit/review/frame-4.5s.png
 
 # Multi-timestamp or interval still sequence into a directory (verify entrances, handoffs, caption reveals)
-hypit nle export --at 0.5,2.0,2.25,2.5,5.0,8.0 --to .hypit/review/pass-1 --overwrite
-hypit nle export --in 1.0 --out 6.0 --every 0.5 --format jpg --to .hypit/review/cut-check --overwrite
+hypit nle preview-frames --at 0.5,2.0,2.25,2.5,5.0,8.0 --to .hypit/review/pass-1
+hypit nle preview-frames --in-time 1.0 --out-time 6.0 --every 0.5 --format jpg --to .hypit/review/cut-check
 
 # Straight-alpha transparency verification (overlays / lower thirds / animated graphics)
-hypit nle export --at 1.5 --alpha straight --to .hypit/review/overlay.png --overwrite
+hypit nle preview-frames --at 1.5 --alpha straight --to .hypit/review/overlay.png
 ```
 
 - `--grid <cols>x<rows>` uses `--cell <width|WxH>` (default: 480px long-edge cell, aspect-preserved)
   and stamps crisp `MM:SS.cc f:<frame>` badges onto each cell (omit badges with `--no-label`). Do
-  not pass `--width` or `--height` with `--grid`; those flags size video and non-grid still exports.
+  not pass `--width` or `--height` with `--grid`; those flags size non-grid stills.
 - When neither `--format` nor the file extension specifies an image type, `--grid` defaults to `jpg`
   for opaque output and `png` for `--alpha straight`; non-grid frame sampling defaults to `png`.
-- Without `--overwrite`, `nle export` refuses to clobber existing files atomically.
 - Never clutter `assets/` or `exports/` with temporary `.hypit/review/` inspection outputs.
 
 ### What to Verify on Real Frames
@@ -73,14 +72,15 @@ Browser review and final file export are separate milestones:
   sound, scrub the timeline, tweak exposed component controls, or leave timestamped annotations:
 
 ```sh
-hypit open --mode comments                            # Direct to timestamped Comments review
-hypit open --mode timeline                            # Direct to NLE timeline & Inspector
+hypit studio open --mode comments                     # Direct to timestamped Comments review
+hypit studio open --mode timeline                     # Direct to NLE timeline & Inspector
 ```
 
 - Read user feedback from `comments.json` (`hypit comments list --status open --json`) and active
-  Studio focus (`hypit context --json` / `hypit inbox list --json`), apply surgical fixes via
-  `hypit nle apply`, re-verify affected timestamps with `hypit nle export --at ...` / `--grid ...`,
-  and resolve addressed comments (`hypit comments resolve <id> --text "..."`).
+  Studio focus (`hypit studio context --json`), apply surgical fixes via the domain NLE commands
+  (`hypit nle patch-items`, `nle edit-timeline`, etc.), re-verify affected timestamps with
+  `hypit nle preview-frames`, and resolve addressed comments
+  (`hypit comments write resolve --comment-id <id> --text "..."`).
 
 ---
 
@@ -95,40 +95,38 @@ work) and runs one unified WebGPU Dedicated Web Worker pipeline over an online S
   `webp`, plus FFmpeg H.264 fallback): async `raw-rgba` WebGPU readback → FFmpeg on loopback hosts.
 - **Pure audio & Bus Stems**: executes purely in `AudioExecutor` (FFmpeg) with zero browser startup.
 
-Outputs write to project-relative paths (conventionally under `exports/`):
+Outputs write to new project-relative paths (conventionally under `exports/`; `nle export` never
+overwrites existing deliverables — choose a fresh filename when re-exporting). Pass `--no-wait` to
+submit asynchronously and track/cancel via `hypit jobs list` / `hypit jobs cancel <job-id>`:
 
 ```sh
-# Standard H.264 MP4
-hypit nle export --to exports/final.mp4 --quality high
+# Standard H.264 MP4 (or async with --no-wait)
+hypit nle export exports/final.mp4 --quality high
+hypit nle export exports/final-v2.mp4 --quality high --no-wait
 
 # Range export (I/O slice) or nested composition export (read exact composition ID via hypit nle inspect)
-hypit nle export --composition <comp-id> --in 10.0 --out 25.0 --to exports/clip-cut.mp4
+hypit nle export exports/clip-cut.mp4 --composition <comp-id> --in-time 10.0 --out-time 25.0
 
 # Transparent / intermediate / animated / still visual formats
-hypit nle export --format mov-prores4444 --alpha straight --to exports/overlay.mov
-hypit nle export --format webm-vp9 --alpha straight --to exports/overlay.webm
-hypit nle export --format mov-prores422hq --to exports/master.mov
-hypit nle export --format mp4-hevc --to exports/final-hevc.mp4
-hypit nle export --format gif --alpha straight --loop 0 --to exports/sticker.gif
-hypit nle export --format webp --to exports/preview.webp
-hypit nle export --format png --at 3.0 --alpha straight --to exports/poster.png
-hypit nle export --format jpg --at 3.0 --to exports/thumb.jpg
+hypit nle export exports/overlay.mov --format mov-prores4444 --alpha straight
+hypit nle export exports/overlay.webm --format webm-vp9 --alpha straight
+hypit nle export exports/master.mov --format mov-prores422hq
+hypit nle export exports/final-hevc.mp4 --format mp4-hevc
+hypit nle export exports/sticker.gif --format gif --alpha straight --loop 0
+hypit nle export exports/preview.webp --format webp
 
 # Pure audio or sample-aligned Audio Bus Stems
-hypit nle export --format wav-24 --to exports/mix.wav
-hypit nle export --format mp3 --bitrate 320 --to exports/mix.mp3
-hypit nle export --stems --buses dialogue,music,sfx --format wav-24 --to exports/stems/
+hypit nle export exports/mix.wav --format wav-24
+hypit nle export exports/mix.mp3 --format mp3 --bitrate 320
+hypit nle export exports/stems --stems --buses dialogue,music,sfx --format wav-24
 ```
 
 ### Supported `--format` Values
 - **Video**: `mp4` (H.264 + AAC, default), `mp4-hevc` (HEVC `hvc1` + AAC), `mov-prores422hq`
   (ProRes 422 HQ + PCM24), `mov-prores4444` (ProRes 4444 + PCM24, supports `--alpha straight`),
   `webm-vp9` (VP9 + Opus, supports `--alpha straight`).
-- **Animated / Still images**: `gif` (supports `--alpha straight`, `--loop <n>`), `webp`, `png`
-  (single frame via `--at`, multi-frame via `--at t1,t2,...` / `--count` / `--every`, or contact
-  sheets via `--grid <cols>x<rows> [--cell <width|WxH>] [--no-label]`, supports `--alpha straight`),
-  `jpg` (single frame, multi-frame sequence, or contact sheet). Pass `--overwrite` to atomically
-  replace existing output files.
+- **Animated / Still images**: `gif` (supports `--alpha straight`, `--loop <n>`), `webp`, `png`, `jpg`
+  (for scratch QC frames & contact sheets, use `hypit nle preview-frames`).
 - **Pure Audio & Stems**: `wav-16`, `wav-24`, `flac`, `mp3`, `aac` (optional `--sample-rate`,
   `--channels 1|2`, `--bitrate`, `--stems`, `--buses`).
 

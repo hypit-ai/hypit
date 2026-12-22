@@ -9,6 +9,7 @@ import { dirname, extname, join, resolve, sep, win32 } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import {
+  applicationProtocolVersion,
   workspaceRoute,
   workspaceSurfaceDescriptor,
   type AgentHandoffKind,
@@ -37,17 +38,21 @@ import {
   importProjectAssetFile,
   inspectProjectAsset,
   inspectProjectComponents,
+  listProjectComponentFiles,
   ProjectAssetNotFoundError,
   ProjectMediaPreviewVersionMismatchError,
   readProjectAssetMedia,
   readProjectAssetPreview,
+  readProjectComponentFile,
   reinterpretProjectAsset,
   removeProjectAsset,
+  removeProjectComponentPath,
   renameProjectAsset,
+  writeProjectComponentFile,
 } from "./project-inspect.js";
 import { upgradeApplicationWebSocket, upgradeJsonWebSocket, type JsonWebSocketConnection } from "./ws.js";
 
-export const applicationProtocolVersion = 1;
+export { applicationProtocolVersion };
 
 export type NodeApplicationProductRequest = {
   readonly request: IncomingMessage;
@@ -1715,6 +1720,77 @@ export class NodeApplicationServer {
           ...(locale === undefined ? {} : { locale }),
         });
         sendJson(response, 200, { id: projectId, ...inspected });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "components" && rest === "/files" && request.method === "GET") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const nodeHost = lease.host as unknown as NodeProjectHost;
+        const slug = url.searchParams.get("slug")?.trim() || undefined;
+        const listed = await listProjectComponentFiles(nodeHost, slug === undefined ? {} : { slug });
+        sendJson(response, 200, { id: projectId, ...listed });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "components" && rest === "/file" && request.method === "GET") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const rawPath = url.searchParams.get("path")?.trim() ?? "";
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const nodeHost = lease.host as unknown as NodeProjectHost;
+        const file = await readProjectComponentFile(nodeHost, rawPath);
+        sendJson(response, 200, { id: projectId, ...file });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "components" && rest === "/file" && request.method === "POST") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const body = record(await jsonBody(request), "Component write request");
+      if (typeof body.path !== "string" || typeof body.content !== "string") {
+        throw new HypitError("invalid-request", "invalid-component-write", "Component write requires path and content strings.");
+      }
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const nodeHost = lease.host as unknown as NodeProjectHost;
+        const written = await writeProjectComponentFile(nodeHost, body.path, body.content, this.#offeringDetails);
+        sendJson(response, 200, { id: projectId, ...written });
+      } finally {
+        await lease.close().catch(() => undefined);
+      }
+      return true;
+    }
+
+    if (namespace === "components" && rest === "/file" && request.method === "DELETE") {
+      if (!this.#authorized(request, trustedSocket)) {
+        fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
+        return true;
+      }
+      const rawPath = url.searchParams.get("path")?.trim() ?? "";
+      const lease = await this.application.openProject({ id: projectId });
+      try {
+        const nodeHost = lease.host as unknown as NodeProjectHost;
+        const removed = await removeProjectComponentPath(nodeHost, rawPath);
+        sendJson(response, 200, { id: projectId, ...removed });
       } finally {
         await lease.close().catch(() => undefined);
       }

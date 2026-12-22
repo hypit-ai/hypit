@@ -17,16 +17,16 @@ passed explicitly.
 
 ```sh
 hypit project list
-hypit project create "Product Launch" [--dir ~/Documents/Hypit/Projects]
-hypit project init [directory] [--name "Product Launch"]
+hypit project setup create --name "Product Launch" [--dir ~/Documents/Hypit/Projects]
+hypit project setup init [--directory <dir>] [--name "Product Launch"]
 hypit project inspect [directory-or-id] --json
-hypit project rename "Product Launch v2" [--project <directory>]
-hypit project unregister [directory-or-id]             # External projects only: removes from registry, keeps files
-hypit project trash [directory-or-id]                  # Managed projects (under defaultProjectsDir): moves to OS Trash & clears caches
+hypit project setup rename --name "Product Launch v2" [--project <directory>]
+hypit project unregister [directory-or-id]   # External projects only: removes from registry, keeps files
+hypit project trash [directory-or-id]        # Managed projects (under defaultProjectsDir): moves to OS Trash & clears caches
 ```
 
 To create a project in an exact custom directory path outside `defaultProjectsDir`, create the
-folder with `mkdir -p <dir>` and run `hypit project init <dir> --name "<Name>"`.
+folder with `mkdir -p <dir>` and run `hypit project setup init --directory <dir> --name "<Name>"`.
 
 Each project has **one canonical root document per domain owner**, lazily initialized on first use
 (there is no multi-document CLI file argument):
@@ -67,21 +67,22 @@ Commands auto-start the local Engine when needed; manage it explicitly only for 
 restarts:
 
 ```sh
-hypit doctor [--check-updates] [--json]                # Offline check: Node >= 24, FFmpeg/FFprobe, Chromium, storage, Host/Desktop (+ optional npm latest check)
-hypit host status [--json]                             # Running/stopped status + resolved dataRoot, cacheRoot, defaultProjectsDir, endpointFile
+hypit host status [--no-include-hardware] [--json]   # Local doctor checks, running Host status, roots & GPU/encoder hardware
+hypit host check-updates [--json]                  # Check npm registry for newer @hypit/hypit releases
 hypit host start [--port <port>] [--endpoint-file <path>]
 hypit host stop [--force]
-hypit host hardware --json                             # Platform, probed video encoder, GPU renderer
-hypit jobs [list|cancel <job-id>] --json               # Active background jobs (export/proxy/library/invocation)
+hypit jobs list --json                                                  # Active background jobs (export/proxy/library/invocation)
+hypit jobs cancel <job-id> --json                                       # Cancel a running background job
+hypit mcp [--profile full|core] [--tiers core,paid,destructive,code]    # Start built-in stdio MCP server (or run `hypit-mcp`)
 ```
 
 Studio interface preferences (theme, language, default projects directory) live in Studio
-(`/settings`); Agent model defaults live on `hypit execution defaults`.
+(`/settings`); Agent model defaults live on `hypit execution catalog --view defaults` / `hypit execution set-default`.
 
 Open a project directly in Hypit Studio at the right workspace mode:
 
 ```sh
-hypit open [project] [--mode timeline|canvas|comments] [--no-open]
+hypit studio open [project] [--mode timeline|canvas|comments] [--no-open]
 ```
 
 ### Live Context, Inbox & Review Comments
@@ -90,11 +91,12 @@ When collaborating alongside an open Studio session, inspect what the user is cu
 handed off before making assumptions:
 
 ```sh
-hypit context [--project <dir>] [--surface <id>] --json         # Active surface, playhead, selected items/nodes
-hypit inbox [list|claim <id>|dismiss <id>] [--all] --json       # Pending handoffs queued from Studio
+hypit studio context [--project <dir>] [--surface <id>] [--include-all-handoffs] --json
+hypit studio handoff <handoff-id> --action claim|dismiss [--claimed-by <label>] --json
 hypit comments list [--status open|resolved|all] [--composition <id>] --json
-hypit comments add --at 12.5 --text "Check framing" [--marks '<json|file|->'] [--composition <id>]
-hypit comments resolve|reopen|remove <comment-id> [--text "Fixed"]
+hypit comments write add --at 12.5 --text "Check framing" [--marks '<json|file|->'] [--composition <id>]
+hypit comments write resolve|reopen --comment-id <id> [--text "Fixed"]
+hypit comments remove <comment-id>
 ```
 
 - When `--composition` is omitted on `comments add`, the CLI automatically resolves the project's
@@ -117,9 +119,9 @@ truth.
 
 ```sh
 hypit library list [--kind all|components|assets] [--refresh] [--json]
-hypit library install <card-id> --card [--project <dir>]              # Preferred: adopts package + companion assets together
+hypit library install <card-id> --mode card [--project <dir>]         # Preferred: adopts package + companion assets together
 hypit library install @hypit/ranking-board [--version <ver>]          # Adopt package into components/library/
-hypit library install <asset-id> --asset [--project <dir>]            # Adopt stock asset into assets/library/
+hypit library install <asset-id> --mode asset [--project <dir>]       # Adopt stock asset into assets/library/
 ```
 
 - Filter `library list` output with `grep` or `jq` (for example,
@@ -135,7 +137,7 @@ hypit library install <asset-id> --asset [--project <dir>]            # Adopt st
 Supports `video`, `image`, `audio`, `lut` (`.cube`), `font`, `lottie`, `model-3d`, and `data`:
 
 ```sh
-hypit asset list [--kind video|image|audio|lut|font|lottie|model-3d|data] --json
+hypit asset inspect [--kind video|image|audio|lut|font|lottie|model-3d|data] --json
 hypit asset inspect assets/take-1/take-1.media.json --json   # Dimensions, averageFrameRate, colorimetry, alpha, audioStreams
 hypit asset import /path/to/clip.mp4 [--to assets/takes/take-1] [--name "Take 1"] [--folder <id>] [--link]
 hypit asset import /path/to/look.cube --to assets/looks/film.cube
@@ -155,12 +157,12 @@ references plus `canvas.json` strong references (`media` nodes, wired inputs, an
 `results[id].current`), while allowing unselected `results[id].outputs` history to be removed.
 
 For HDR / 10-bit / P3 / camera Log / premultiplied alpha / multi-audio-stream footage, fix metadata
-non-destructively without touching timeline timing via `asset reinterpret`:
+non-destructively without touching timeline timing (or rename / edit folders) via `asset update`:
 
 ```sh
-hypit asset reinterpret assets/take-1/take-1.media.json \
+hypit asset update assets/take-1/take-1.media.json \
   [--preset <name>] [--primaries <p>] [--transfer <t>] [--matrix <m>] [--range <r>] \
-  [--alpha straight|premultiplied] [--rotation 0|90|180|270] [--sar <num:den>] [--audio-stream <idx>]
+  [--alpha straight|premultiplied] [--rotation 0|90|180|270] [--sar <num:den>] [--audio-stream <idx>] [--name "Take 1"]
 ```
 
 Reinterpretation automatically invalidates derived proxies, segment caches, and Smart Render
@@ -169,9 +171,12 @@ eligibility for that asset.
 ### Project Components (`components/`)
 
 ```sh
-hypit component list [--role <role>] [--scope all|local|official]
+hypit component inspect [--kind component|process|transition] [--scope all|local|official] [--list-files] --json
 hypit component inspect @hypit/text-fine#caption [--compact] --json  # Uses, catalogOfferings, assetSlots, animatablePaths, defaults & schema
-hypit component check [<slug>]                                       # Compiles & validates local components with esbuild
+hypit component inspect [<slug>] --mode check                        # Compiles & validates local components with esbuild
+hypit component read components/badge.ts                             # Read UTF-8 source strictly inside <project>/components/
+hypit component write components/badge.ts --file ./badge.ts          # Write & hot-compile via esbuild inside <project>/components/
+hypit component remove components/badge.ts                           # Remove file/folder inside <project>/components/
 ```
 
 Use `--compact` on `component inspect` (and `nle inspect --item`) first to keep output small, then

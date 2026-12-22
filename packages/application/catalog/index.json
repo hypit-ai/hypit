@@ -3,23 +3,23 @@
   "updatedAt": "2026-12-10T00:00:00Z",
   "packages": {
     "@hypit/text-fine": {
-      "version": "0.1.0",
+      "version": "1.0.0",
       "bundled": true
     },
     "@hypit/picture-elements": {
-      "version": "0.1.0",
+      "version": "1.0.0",
       "bundled": true
     },
     "@hypit/color-fine": {
-      "version": "0.1.0",
+      "version": "1.0.0",
       "bundled": true
     },
     "@hypit/motion-fine": {
-      "version": "0.1.0",
+      "version": "1.0.0",
       "bundled": true
     },
     "@hypit/audio-fine": {
-      "version": "0.1.0",
+      "version": "1.0.0",
       "bundled": true
     }
   },
