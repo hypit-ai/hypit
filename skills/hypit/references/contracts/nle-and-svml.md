@@ -75,22 +75,24 @@ or the full parameter/inspector schema.
 
 ---
 
-## 3. Atomic Incremental Edits (8 Orthogonal NLE Batch Commands)
+## 3. Atomic Incremental Edits (9 Orthogonal NLE Batch Commands)
 
-All timeline mutations run through 8 orthogonal atomic batch commands (mirrored 1:1 as `nle_*` MCP
-tools). Each call runs all operations in order on one working snapshot, creates **one consolidated
-Undo step**, validates everything before saving, and pushes live updates to Studio:
+All timeline mutations run through 9 orthogonal atomic batch commands (8 non-destructive + 1
+destructive `remove`, mirrored 1:1 as `nle_*` MCP tools). Each call runs all operations in order on
+one working snapshot, creates **one consolidated Undo step** in this caller's isolated history,
+validates everything before writing through to `timeline.svml`, and pushes live updates to Studio:
 
 | CLI command (`hypit nle ...`) / MCP tool | Semantic operations covered (69 total — zero `project.transact`) |
 | --- | --- |
-| `compositions` / `nle_compositions` | `project.update`, `composition.{select,create,update,move,remove,compound,duplicate,make-unique,explode}` |
-| `structure` / `nle_structure` | `track.{create,update,remove}`, `timeline.track-reorder`, `picture-container.{create,update,remove}`, `camera-shot.{create,update}`, `rig-item.{create,update}` |
+| `compositions` / `nle_compositions` | `project.update`, `composition.{select,create,update,move,compound,duplicate,make-unique,explode}` |
+| `structure` / `nle_structure` | `track.{create,update}`, `timeline.track-reorder`, `picture-container.{create,update}`, `camera-shot.{create,update}`, `rig-item.{create,update}` |
 | `place` / `nle_place` | `media.{materialize,drop,place-on-new-tracks,freeze}`, `component.materialize` (with `sourceSize`/`sourceDuration`/`sourceTime`), `adjust.materialize`, `composition.materialize` |
-| `edit-timeline` / `nle_edit_timeline` | `timeline.{trim,ripple-trim,slip,roll,slide,retime,rate-stretch,speed-curve,split,drop,remove,ripple-remove,close-gap}`, `media.replace`, `attributes.paste` |
+| `edit-timeline` / `nle_edit_timeline` | `timeline.{trim,ripple-trim,slip,roll,slide,retime,rate-stretch,speed-curve,split,drop,close-gap}`, `media.replace`, `attributes.paste` |
 | `patch-items` / `nle_patch_items` | `item.patch` (`frame`, `transform`, `motionBlur`, `opacity`, `blendMode`, `sourceTime`, `sourceWindow`, `sourceDuration`, `posterize`, `reconstruction`, `sourceSize`, `gain`, `pan`, `audioStream`, `parameters`, `parameterRefs`, `assets`, `pictureInputs`, `mask`) |
-| `effects` / `nle_effects` | `process.{materialize,update,move,remove,timing}`, `transition.{materialize,replace,update,remove}`, `crossfade.{add,update,remove}` |
-| `animate` / `nle_animate` | `val.{create,update,remove}`, `animate.{set,remove}` |
-| `mix-and-shared` / `nle_mix_and_shared` | `audio-bus.{create,update,remove}`, `parameter-record.{create,update,remove}`, `group.{link,unlink}` |
+| `effects` / `nle_effects` | `process.{materialize,update,move,timing}`, `transition.{materialize,replace,update}`, `crossfade.{add,update}` |
+| `animate` / `nle_animate` | `val.{create,update}`, `animate.set` |
+| `mix-and-shared` / `nle_mix_and_shared` | `audio-bus.{create,update}`, `parameter-record.{create,update}`, `group.{link,unlink}` |
+| `remove` / `nle_remove` `[destructive]` | `composition.remove`, `track.remove`, `picture-container.remove`, `timeline.{remove,ripple-remove}`, `process.remove`, `transition.remove`, `crossfade.remove`, `val.remove`, `animate.remove`, `audio-bus.remove`, `parameter-record.remove` |
 
 Query the exact closed JSON Schema for any command offline whenever needed:
 
@@ -122,8 +124,8 @@ hypit nle effects --schema
 
 1. **Timeline editing**: `timeline.trim`, `timeline.ripple-trim`, `timeline.slip`, `timeline.roll`,
    `timeline.slide`, `timeline.rate-stretch`, `timeline.retime`, `timeline.speed-curve`,
-   `timeline.split`, `timeline.remove`, `timeline.ripple-remove`, `timeline.close-gap`,
-   `timeline.drop`, `media.freeze`.
+   `timeline.split`, `timeline.close-gap`, `timeline.drop`, `media.freeze` (`timeline.remove` and
+   `timeline.ripple-remove` run via `hypit nle remove` / `nle_remove`).
    - *High-FPS slow motion*: inspect `averageFrameRate` via `hypit asset inspect`, then apply exact
      `timeline.retime` (`rate = editRate / sourceAvgFps`, e.g. `"24/120"` → `"1/5"`). Never mutate
      the media manifest's timebase.
@@ -141,34 +143,34 @@ hypit nle effects --schema
      or `null` to clear an optional field), `motionBlur` (`{ "shutterAngle"?: 1..360, "anchor"?: "centered"|"trailing"|"leading" }`
      or `null`), plus `opacity`, `blendMode`, `gain`, `pan`, `audioStream`, deep-merged
      `parameters`, `parameterRefs`, `assets`, `pictureInputs`, and `mask`.
-   - `animate.set` / `animate.remove` author keyframe, shared `<val ref>`, or 3D→2D `project-space` `<animate>` tracks
+   - `animate.set` (and `animate.remove` via `hypit nle remove`) author keyframe, shared `<val ref>`, or 3D→2D `project-space` `<animate>` tracks
      on any supported target (`item`, `component`, `process`, `mask`, `stack`, `stack-process`, `stack-mask`, `space`,
      `space-mask`, `transition`, `track`, `track-process`, `track-send`, `bus`, `bus-process`, `bus-send`), with
      end-anchored times (`"edge": "end"` with negative offsets such as `-0.4`). Shared `<val>` channels use
-     `val.create|update|remove`.
-   - Unified `process.materialize` / `update` / `move` / `remove` (targeting `items`, isolated `stack`, `audio-track`,
+     `val.create|update` (and `val.remove` via `hypit nle remove`).
+   - Unified `process.materialize` / `update` / `move` (targeting `items`, isolated `stack`, `audio-track`,
      or `audio-bus` via `target: { kind, ... }`, with `pictureInputs`, `mask`, and `busInputs` directly on the op) plus
-     `process.timing` and `transition.materialize` / `replace` / `resize` / `enable` / `remove` (Picture-only; pair
-     Audio cuts explicitly via `crossfade.add`).
+     `process.timing` and `transition.materialize` / `replace` / `update` (Picture-only; pair
+     Audio cuts explicitly via `crossfade.add`; remove entities via `hypit nle remove` / `nle_remove`).
    - **Offering ID vs. symbol**: `*.materialize` ops take the **catalog offering ID** from
-     `hypit component list` / `hypit component inspect <pkg#offering>` (which also reports exact
+     `hypit component inspect` / `hypit component inspect <pkg#offering>` (which also reports exact
      `uses`, e.g. `audio-duck`, `audio-eq-vocal`, `caption-outline`, `grade`, `dissolve`), whereas
      `<parameter-record>` binds to the underlying `{ "package", "symbol" }` (e.g. `"symbol": "caption"`).
-5. **Tracks, containers, rigs & 3D spaces**: `track.create|update|remove` (`trackKind: "picture" | "audio" | "signal" | "rig"`),
-   `picture-container.create|update|remove` (`containerKind: "stack" | "space"`),
-   `camera-shot.create|update`, `rig-item.create|update` (remove shots/xforms via `timeline.remove`).
-   Query `hypit nle structure --schema` for exact fields.
-6. **Audio mixing**: `crossfade.add|update|remove`, `track.create|update|remove` (`gain`, `pan`,
-   `audioBus`, `sends`), `audio-bus.create|update|remove`, and unified `process.materialize|update|move|remove`
-   targeting `audio-track` / `audio-bus` (bind sidechains via `busInputs: { "sidechain": "dialogue" }`).
+5. **Tracks, containers, rigs & 3D spaces**: `track.create|update` (`trackKind: "picture" | "audio" | "signal" | "rig"`),
+   `picture-container.create|update` (`containerKind: "stack" | "space"`),
+   `camera-shot.create|update`, `rig-item.create|update` (remove tracks, containers, shots, or xforms via `hypit nle remove`).
+   Query `hypit nle structure --schema` or `hypit nle remove --schema` for exact fields.
+6. **Audio mixing**: `crossfade.add|update`, `track.create|update` (`gain`, `pan`,
+   `audioBus`, `sends`), `audio-bus.create|update`, and unified `process.materialize|update|move`
+   targeting `audio-track` / `audio-bus` (bind sidechains via `busInputs: { "sidechain": "dialogue" }`; remove via `hypit nle remove`).
 7. **Project, Composition & shared styles**:
    - `project.update` edits project `name`, `rootComposition`, and **`editRate`** (e.g.
      `{ "kind": "project.update", "editRate": 24 }`). Later frame literals in the same batch use
      the updated `editRate`.
-   - `composition.create|update|move|remove|select|compound|duplicate|make-unique|explode`
+   - `composition.create|update|move|select|compound|duplicate|make-unique|explode`
      (`composition.update` edits `name`, `width`, `height`, and `colorSpace`: `"srgb" | "linear-srgb"` — e.g.
-     `{ "kind": "composition.update", "width": 1080, "height": 1920, "colorSpace": "linear-srgb" }`).
-   - `group.link|unlink` and `parameter-record.create|update|remove` (`hypit nle mix-and-shared`).
+     `{ "kind": "composition.update", "width": 1080, "height": 1920, "colorSpace": "linear-srgb" }`; remove via `hypit nle remove`).
+   - `group.link|unlink` and `parameter-record.create|update` (`hypit nle mix-and-shared`; remove via `hypit nle remove`).
 
 ### Example Atomic Batches (Place Clip, Grade, Sidechain Music Bus)
 

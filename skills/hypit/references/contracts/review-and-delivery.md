@@ -61,7 +61,7 @@ hypit nle preview-frames --at 1.5 --alpha straight --to .hypit/review/overlay.pn
 - **Motion handoffs & cuts**: inspect consecutive frames before, during, and after cuts, transitions,
   and reveals to catch one-frame flashes, mid-flight collisions, or missed timing anchors.
 - **Color & alpha**: no double-premultiplied dark fringes on transparent graphics, no washed-out
-  Log/HDR footage (use `hypit asset reinterpret` if source color interpretation was missed).
+  Log/HDR footage (use `hypit asset update` if source color interpretation was missed).
 
 ---
 

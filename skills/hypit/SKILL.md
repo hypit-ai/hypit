@@ -50,8 +50,9 @@ Core constitutional seams to respect at all times:
 
 - **One single-writer `ApplicationHost` + Unified Action Catalog**: `hypit` CLI and `hypit-mcp` (or
   `hypit mcp`) project the exact same 61 typed Actions over the same local Engine as Hypit Studio
-  (over UDS / Named Pipe, or loopback HTTP for browsers), keeping open tabs live via SSE/WS and
-  preserving one shared Undo stack.
+  (over UDS / Named Pipe, or loopback HTTP for browsers), keeping open tabs live via SSE/WS with
+  write-through persistence and per-session isolated Undo/Redo stacks (`"cli"`, `"mcp:<instanceId>"`,
+  and each Studio browser tab).
 - **Explicit Adoption & Materialization (Zero Global Media Warehouse)**: AIGC, transcription, and
   matting run in an Executor (`hypit execution` / `hypit canvas`) and stage completed outputs in an
   ephemeral **Delivery Spool** until consumed. Direct Execution outputs intended as project assets
@@ -70,7 +71,7 @@ Core constitutional seams to respect at all times:
 - **SVML is pure data, not a script**: `timeline.svml` holds closed project structure plus open
   package JSON values (`{ package, symbol }` + `<parameters>`). Both surgical edits and bulk
   programmatic builds update `timeline.svml` through `NleEditingSurface` atomic transactions
-  (`hypit nle compositions|structure|place|edit-timeline|patch-items|effects|animate|mix-and-shared`
+  (`hypit nle compositions|structure|place|edit-timeline|patch-items|effects|animate|mix-and-shared|remove`
   or the matching `nle_*` MCP tools, or Studio).
 
 ---
@@ -118,10 +119,12 @@ live Host (add `--json` when scripting or verifying, or call the equivalent MCP 
    files) when the piece needs a distinct visual role, coordinated multi-element motion, or reusable
    editorial structure — a one-off bespoke scene is ordinary video production.
 3. **Edit through atomic NLE transactions.** Both surgical revisions and bulk programmatic builds
-   (such as materializing dozens of timed caption cues or data-driven cards) go through the 8
-   domain-grouped NLE batch actions (`hypit nle compositions|structure|place|edit-timeline|patch-items|effects|animate|mix-and-shared --input <ops.json|->`,
-   using `--dry-run` before complex batches and `--if-revision` when guarding concurrent edits) so every
-   change stays zero-`node_modules`, schema-checked, single-step undoable, and live in Studio.
+   (such as materializing dozens of timed caption cues or data-driven cards) go through the 9
+   domain-grouped NLE batch actions (8 non-destructive:
+   `hypit nle compositions|structure|place|edit-timeline|patch-items|effects|animate|mix-and-shared`,
+   plus destructive `hypit nle remove`, via `--input <ops.json|->`, using `--dry-run` before complex
+   batches and `--if-revision` when guarding concurrent edits) so every change stays
+   zero-`node_modules`, schema-checked, single-step undoable, and live in Studio.
 4. **Keep external tooling and control flow outside the CLI.** General utilities (downloading
    reference footage, browser screen recording, beat/cut/face-tracking scripts, JSON filtering with
    `jq`, parallel/retry orchestration in shell or Node) stay outside `hypit`; only clean outputs
@@ -171,7 +174,7 @@ Read only the references relevant to the current task:
 | [Install & Machine Setup](references/contracts/install-and-setup.md) | Missing `hypit`, failed `hypit host status`, checking/updating Skill, CLI & Hypit Desktop (`host check-updates`), mirrors, three-tier tool policy, or headless/SSH hosts |
 | [Workspace, CLI & Local System](references/contracts/workspace-and-cli.md) | Projects, multi-project/resume discipline, Host/Library/Asset/Comments commands, env vars, error envelope & CLI exit codes |
 | [AIGC Execution & Canvas](references/contracts/aigc-and-canvas.md) | Interactive/`--manual` auth, defaults, capabilities, 6 quote states & Money policy, 7 protocols, direct Execution, `canvas.json`, or BYO APIs |
-| [NLE, SVML & Editing](references/contracts/nle-and-svml.md) | `<picture>`/`<audio>`, 2.5D pose & `<motion-blur>`, `<space>`/`<signal>`/`<rig>`/`<mask>`, `nle apply` transactions, `<bus>` mix & bulk captions |
+| [NLE, SVML & Editing](references/contracts/nle-and-svml.md) | `<picture>`/`<audio>`, 2.5D pose & `<motion-blur>`, `<space>`/`<signal>`/`<rig>`/`<mask>`, `nle` atomic batch transactions, `<bus>` mix & bulk captions |
 | [Components & WebGPU Render](references/contracts/components-and-render.md) | `@hypit/sdk`, `PictureCanvasVisual`/`NleComponentScene`, `p.asset`/`p.picture()`, WGSL shaders, Studio editability & sharing |
 | [Review & Delivery](references/contracts/review-and-delivery.md) | Contact sheets (`--grid`/`--cell`), full-res stills (`--at`/`--every`), Studio Comments cycles, delivery formats & post-export QC |
 | [Production Paradigms & Seams](references/production-notes.md) | Choosing code vs diffusion paradigms, frontier diffusion control strategies, reference video adaptation, audio/timing craft, fonts/Emoji & repair ownership |

@@ -20,7 +20,8 @@ and handoff runtime — not a long-term media warehouse. Completed jobs close in
 Always inspect live availability before picking a model or composing a request:
 
 ```sh
-hypit auth status [--start-login] [--json]                             # Auth state + Hypit account profile & credit balance
+hypit auth status [--json]                                             # Read-only auth state + Hypit account profile & credit balance
+hypit auth start-login [--no-open] [--json]                            # Non-blocking OAuth sign-in URL (use `hypit auth login` for interactive CLI wait)
 hypit execution catalog --view environments [--json]                   # Connected Execution Environments (for --environment <id>)
 hypit execution catalog --view defaults [--protocol <id>] [--json]     # Saved user preferences, official defaults & effective resolution
 hypit execution catalog --view doctor [vendor/model] [--json]          # Credential & catalog health diagnostics
@@ -45,7 +46,7 @@ If `auth status` is `disconnected` or `reconnect`, inform the user and initiate 
   stdin open if needed. On headless/SSH machines where localhost callbacks cannot reach the host,
   pass `--manual --no-open`, send the printed URL to the user, and pipe their returned
   `<code>#<state>` to the waiting process's stdin (closing stdin empty fails immediately).
-- Only change saved global defaults (`--set` / `--clear`) when the user explicitly asks to change
+- Only change saved global defaults (`hypit execution set-default`) when the user explicitly asks to change
   their standing preference.
 
 ### Bringing Your Own API or Local Model Service
@@ -207,8 +208,8 @@ hypit execution collect <invocation-id> --wait --to ./transcript.json --json
   7-day idempotency tombstones live under `<HYPIT_DATA_ROOT>/execution/hypihub/`; binary output
   bytes live only transiently in `<HYPIT_CACHE_ROOT>/execution-spool/` until released (with
   automatic orphan cleanup after 1h grace / 24h max age / 2 GiB cap). Closing a terminal or detaching
-  from `wait` does **not** cancel remote work — resume with `hypit execution inspect|wait|collect`,
-  `hypit asset adopt`, or cancel explicitly with `hypit execution cancel <id>` (or `hypit jobs cancel`).
+  from `wait` does **not** cancel remote work — resume with `hypit execution observe <id> --mode inspect|wait`,
+  `hypit execution collect`, `hypit asset adopt`, or cancel explicitly with `hypit execution cancel <id>` (or `hypit jobs cancel`).
 
 ---
 
@@ -226,7 +227,8 @@ project's canonical `canvas.json`; pass `--project <directory>` when outside the
 ```sh
 hypit canvas inspect --json                           # Current revision, nodes, layout, results
 hypit canvas inspect --view catalog --json            # Available Canvas models, restrictions & project media
-hypit canvas edit --schema                            # Exact closed JSON Schema of all 18 CanvasStudioOperations
+hypit canvas edit --schema                            # Exact closed JSON Schema of additive/modifying CanvasStudioOperations
+hypit canvas remove --schema                          # Exact closed JSON Schema of destructive Canvas removal/disconnect/clear ops
 hypit canvas inspect <node-id> --view node --json     # Evaluated fields, target endpoint & node issues
 hypit canvas inspect <node-id> --view history --json  # Pending Invocations & materialized project outputs
 hypit canvas history undo|redo [--steps <n>] --json   # Undo/redo recent CLI canvas edits
@@ -243,7 +245,7 @@ allocates node IDs on `node.create` / `node.create-batch` / `node.duplicate` and
 
 ```json
 {
-  "expectedRevision": "<revision-from-canvas-inspect>",
+  "ifRevision": "<revision-from-canvas-inspect>",
   "operations": [
     {
       "kind": "node.create",
@@ -284,12 +286,12 @@ inside `node.create` to create + wire in one atomic step):
 }
 ```
 
-Supported semantic `CanvasStudioOperation` kinds (18 total — query `hypit canvas edit --schema` for exact fields):
-- **Nodes**: `node.create`, `node.create-batch`, `node.duplicate`, `node.remove`, `node.rename`, `node.set-model`, `node.set-media`.
-- **Layout**: `node.move-batch`, `node.resize`.
-- **Wiring**: `wire.connect`, `wire.disconnect`.
-- **Inputs**: `input.set-value` (literal JSON value, or omit `value` to clear), `input.set-resource` (`set` / `append` / `replace-all` / `remove` / `reorder` / `clear` with `{ media: { path } }` or `{ from: { node, output } }`, auto-clamping model `maxSum` partner fields).
-- **Results**: `result.select`, `result.remove` (removes record from `canvas.json` only, never deletes disk files), `result.follow`, `result.detach`, `result.clear`.
+Supported semantic `CanvasStudioOperation` kinds (18 total — query `hypit canvas edit --schema` for non-destructive ops and `hypit canvas remove --schema` for destructive removals/disconnections/clears):
+- **Nodes**: `node.create`, `node.create-batch`, `node.duplicate`, `node.rename`, `node.set-model`, `node.set-media` (`canvas edit`); `node.remove` (`canvas remove`).
+- **Layout**: `node.move-batch`, `node.resize` (`canvas edit`).
+- **Wiring**: `wire.connect` (`canvas edit`); `wire.disconnect` (`canvas remove`).
+- **Inputs**: `input.set-value` (literal JSON value, or omit `value` to clear), `input.set-resource` (`set` / `append` / `replace-all` / `reorder` via `canvas edit`; `remove` / `clear` via `canvas remove`, with `{ media: { path } }` or `{ from: { node, output } }`, auto-clamping model `maxSum` partner fields).
+- **Results**: `result.select`, `result.follow`, `result.detach` (`canvas edit`); `result.remove` (removes record from `canvas.json` only, never deletes disk files), `result.clear` (`canvas remove`).
 
 Use `hypit canvas history undo [--steps <n>]` / `hypit canvas history redo [--steps <n>]` to step back/forward across CLI edits (backed by the Host's retained `"cli"` history key).
 

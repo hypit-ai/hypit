@@ -87,7 +87,7 @@ Edit the record with `parameter-record.update` or detach it with `parameterRefs:
 local values. A compact item query keeps `animationTargets`, including unavailable paths and their
 asset requirements or shared record IDs.
 
-The returned `revision` is the single canonical write-through file revision token (`<mtimeNs>:<size>:<sha256>`)
+The returned `revision` is the single canonical write-through file revision token (`<mtimeNs>-<size>-<ino>`)
 shared by Studio, CLI, and MCP. Every accepted edit writes atomically through to `timeline.svml`
 (no in-memory dirty buffer or autosave timer), and external disk edits are absorbed automatically
 via `refresh()`. Supply the token with `--if-revision` on NLE edit commands or
@@ -110,5 +110,5 @@ or `hypit nle export` to verify rendered audiovisual output.
 
 With `--json`, inspect the error's `category`, `code`, and `subject`. Step numbers start at zero.
 When available, `subject.pointer` locates the field in the submitted JSON. Invalid input exits with 2.
-Conflicts and unmet preconditions exit with 4. A save failure with `subject.applied` equal to `"true"`
-means the edit reached the in-memory document. Inspect it before retrying.
+Conflicts and unmet preconditions exit with 4. Failed writes leave the document unchanged; reinspect
+before retrying.

@@ -1,5 +1,5 @@
 import { realpath, stat } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import {
   workspaceRoute,
   type AgentHandoffEntry,
@@ -8,7 +8,13 @@ import {
   type ApplicationProjection,
   type SurfaceContextObservation,
 } from "@hypit/application";
-import { defaultProjectWorkspaceMode, HypitError, type ProjectWorkspaceMode } from "@hypit/project";
+import {
+  defaultProjectWorkspaceMode,
+  HypitError,
+  projectCanvasFile,
+  projectCommentsFile,
+  type ProjectWorkspaceMode,
+} from "@hypit/project";
 import { doctorCommand } from "../../cli/doctor.js";
 import { openBrowser } from "../../cli/terminal.js";
 import { findLocalServiceEndpoint, localServiceEndpointPath } from "../../local-endpoint.js";
@@ -171,14 +177,14 @@ export const hostActions: readonly ActionDefinition[] = [
     mcpName: "studio_open",
     title: "Open Project in Hypit Studio",
     description:
-      "Open a project in Hypit Studio at timeline, canvas, or comments view for interactive playback and review (launches the local system browser unless noOpen is true), or return its semantic URL when noOpen is true.",
+      "Open a project in Hypit Studio at comments (default), canvas, or timeline view for interactive playback and review (launches the local system browser unless noOpen is true), or return its semantic URL when noOpen is true.",
     domain: "host",
     tier: "core",
     annotations: WRITE_LOCAL_IDEMPOTENT,
     cli: { group: "studio", action: "open", positional: "project" },
     inputSchema: s.object({
-      project: s.string({ minLength: 1, description: "Optional project directory or document path. Omit to open Studio home." }),
-      mode: s.enum(["timeline", "canvas", "comments"], "Workspace mode to open."),
+      project: s.string({ minLength: 1, description: "Optional project directory or document path. Defaults to nearest ancestor project of cwd, or opens Studio home when outside any project." }),
+      mode: s.enum(["comments", "canvas", "timeline"], "Workspace mode to open (defaults to comments, or inferred when passing a specific document file)."),
       noOpen: s.boolean("When true, return the Studio URL without launching a browser window."),
     }),
     async execute(ctx, input) {
@@ -193,14 +199,32 @@ export const hostActions: readonly ActionDefinition[] = [
         if (info.isDirectory()) {
           root = resolvedTarget;
         } else if (info.isFile()) {
-          const lower = resolvedTarget.toLowerCase();
-          inferredMode = lower.endsWith(".svml") ? "timeline" : lower.endsWith(".json") ? "canvas" : undefined;
+          const fileName = basename(resolvedTarget).toLowerCase();
+          inferredMode = fileName.endsWith(".svml")
+            ? "timeline"
+            : fileName === projectCanvasFile
+              ? "canvas"
+              : fileName === projectCommentsFile
+                ? "comments"
+                : undefined;
           root = await resolveProjectRoot(dirname(resolvedTarget));
         } else {
           throw new HypitError("invalid-request", "unsupported-target", `Unsupported target ${input.project}.`);
         }
         const registered = await host.registerProject(root, ctx.signal);
         route = workspaceRoute(registered.id, requestedMode ?? inferredMode ?? defaultProjectWorkspaceMode);
+      } else {
+        const cwdRoot = await resolveProjectRoot(undefined).catch(() => undefined);
+        if (cwdRoot !== undefined) {
+          const registered = await host.registerProject(cwdRoot, ctx.signal);
+          route = workspaceRoute(registered.id, requestedMode ?? defaultProjectWorkspaceMode);
+        } else if (requestedMode !== undefined) {
+          throw new HypitError(
+            "not-found",
+            "project-not-found",
+            "No Hypit project found in the current directory. Pass a project path or omit --mode to open Studio home.",
+          );
+        }
       }
       const url = new URL(route, host.endpoint.origin).href;
       if (input.noOpen !== true) openBrowser(url);

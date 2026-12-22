@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import {
   ApplicationApiError,
@@ -86,13 +86,19 @@ function KeepAliveWorkspaceStage({
   const [nleSlot, setNleSlot] = useState<SessionSlot>({ projectId });
   const [nleReconnect, setNleReconnect] = useState<{ readonly projectId: string; readonly count: number }>({ projectId, count: 0 });
   const [nleSubMode, setNleSubMode] = useState<"timeline" | "comments">(mode === "timeline" ? "timeline" : "comments");
+  const prevProjectIdRef = useRef(projectId);
   const reconnectNle = useCallback(() => {
     setNleReconnect((prev) => ({ projectId, count: prev.projectId === projectId ? prev.count + 1 : 1 }));
   }, [projectId]);
 
   useEffect(() => {
+    if (prevProjectIdRef.current !== projectId) {
+      prevProjectIdRef.current = projectId;
+      setNleSubMode(mode === "timeline" ? "timeline" : "comments");
+      return;
+    }
     if (mode === "timeline" || mode === "comments") setNleSubMode(mode);
-  }, [mode]);
+  }, [projectId, mode]);
 
   useEffect(() => {
     setVisited((prev) => {

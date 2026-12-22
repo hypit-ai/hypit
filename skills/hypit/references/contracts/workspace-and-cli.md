@@ -128,7 +128,7 @@ hypit library install <asset-id> --mode asset [--project <dir>]       # Adopt st
   `hypit library list --json | jq '.cards[] | select(.category=="filter")'`).
 - `library install` always adopts into the target Project Boundary (nearest ancestor
   `hypit.project.json` or `--project <dir>`).
-- Prefer `--card` when adopting curated presets (such as LUT looks or stock overlays): it runs the
+- Prefer `--mode card` when adopting curated presets (such as LUT looks or stock overlays): it runs the
   Card Entry Protocol, adopting both the pure-code package and its companion `assets/library/`
   files and returning the resolved project-relative `<asset-input>` paths.
 
@@ -142,7 +142,8 @@ hypit asset inspect assets/take-1/take-1.media.json --json   # Dimensions, avera
 hypit asset import /path/to/clip.mp4 [--to assets/takes/take-1] [--name "Take 1"] [--folder <id>] [--link]
 hypit asset import /path/to/look.cube --to assets/looks/film.cube
 hypit asset adopt <invocation-id> [--wait] [--output <name>] [--resource <name>] [--to assets/shots/hero] [--name "Hero"] [--folder <id>|--folder-name <name>] [--keep] [--environment <id>]
-hypit asset remove assets/unused/unused.media.json           # Refuses removal if strongly referenced by timeline.svml or canvas.json
+hypit asset remove-folder <folder-id> --expected-revision <rev>  # Removes virtual folder from assets/library.json without deleting files
+hypit asset remove assets/unused/unused.media.json               # Refuses removal if strongly referenced by timeline.svml or canvas.json
 ```
 
 For audiovisual media, `--to` sets the asset directory (e.g. `--to assets/takes/take-1` →
@@ -192,7 +193,7 @@ re-run without `--compact` only when you need the full default parameters or Ins
 | --- | --- | --- |
 | `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `runtime/{application,execution}.json` (active Host PID, UDS/Named Pipe, loopback origin, token)<br>`application/{settings,projects}.json` (shared settings, `defaultModels` preferences, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`library/` (Global Library cache)<br>`models/official/` (verified `cdn.hypit.ai/models/v1` SWR snapshot cache)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache) + optional `capabilities/` local descriptors |
 | `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
-| `HYPIT_PROJECTS_DIR` | `~/Documents/Hypit/Projects` | Default parent directory for `hypit project create` |
+| `HYPIT_PROJECTS_DIR` | `~/Documents/Hypit/Projects` | Default parent directory for `hypit project setup create` |
 
 ### All Local Environment Overrides
 
