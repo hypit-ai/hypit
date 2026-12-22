@@ -4,7 +4,7 @@ import { mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/prom
 import { dirname, join, resolve } from "node:path";
 
 
-import { processAlive, stopProcessTree } from "./process-control.js";
+import { processRunnable, stopProcessTree } from "./process-control.js";
 import { readProcessLogs } from "./process-logs.js";
 import { startWithOwnConsole } from "./programs.js";
 import type { RuntimeWorkerLaunch } from "./host-api.js";
@@ -22,6 +22,7 @@ type ProcessRecord = {
   readonly owner: string;
   readonly pid: number;
   readonly startedAt: number;
+  readonly dataRoot?: string;
 };
 
 type LaunchRecord = {
@@ -67,7 +68,9 @@ async function record(dataRoot: string): Promise<ProcessRecord | undefined> {
     if (typeof value.profile !== "string" || value.profile.length === 0
       || typeof value.owner !== "string" || value.owner.length === 0
       || !Number.isSafeInteger(value.pid) || value.pid < 1
-      || !Number.isSafeInteger(value.startedAt) || value.startedAt < 0) {
+      || !Number.isSafeInteger(value.startedAt) || value.startedAt < 0
+      || (value.dataRoot !== undefined
+        && (typeof value.dataRoot !== "string" || value.dataRoot.length === 0))) {
       throw new Error(`Runtime Worker record is invalid: ${path}`);
     }
     return value;
@@ -93,7 +96,9 @@ export async function runtimeProcessStatus(
 ): Promise<RuntimeProcessState> {
   const location = paths(dataRoot);
   const current = await record(dataRoot);
-  if (current === undefined || !processAlive(current.pid)) {
+  if (current === undefined
+    || (current.dataRoot !== undefined && current.dataRoot !== resolve(dataRoot))
+    || !processRunnable(current.pid)) {
     return { state: "stopped", profile: resolve(profile), logPath: location.log };
   }
   return {
@@ -126,7 +131,7 @@ async function acquireLaunch(path: string, timeoutMs: number): Promise<() => Pro
         }
         if (!nodeError(readError, "ENOENT")) throw readError;
       }
-      if (owner !== undefined && Number.isSafeInteger(owner.pid) && owner.pid > 0 && processAlive(owner.pid)) {
+      if (owner !== undefined && Number.isSafeInteger(owner.pid) && owner.pid > 0 && processRunnable(owner.pid)) {
         if (Date.now() > deadline) throw new Error("another Runtime Worker launch did not finish in time");
         await new Promise((resolveWait) => setTimeout(resolveWait, 20));
         continue;
@@ -146,7 +151,7 @@ async function waitForReady(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
     const current = await record(dataRoot);
-    if (current === undefined || !processAlive(current.pid)) {
+    if (current === undefined || !processRunnable(current.pid)) {
       const log = await readProcessLogs(location.log, LOG_TAIL_BYTES);
       throw new Error(`Runtime Worker exited before becoming ready${log.length === 0 ? "" : `: ${log.trim().split("\n").at(-1)}`}`);
     }
@@ -164,10 +169,10 @@ async function waitForReady(
 async function waitForProcessExit(pid: number, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
-    if (!processAlive(pid)) return true;
+    if (!processRunnable(pid)) return true;
     await new Promise((resolveWait) => setTimeout(resolveWait, 20));
   }
-  return !processAlive(pid);
+  return !processRunnable(pid);
 }
 
 export async function ensureRuntimeProcess(
@@ -186,7 +191,7 @@ export async function ensureRuntimeProcess(
       return current;
     }
     const stale = await record(dataRoot).catch(() => undefined);
-    if (stale !== undefined && !processAlive(stale.pid)) {
+    if (stale !== undefined && !processRunnable(stale.pid)) {
       await rm(location.pid, { force: true });
       await rm(location.ready, { force: true });
     }
@@ -237,6 +242,7 @@ export async function ensureRuntimeProcess(
         owner,
         pid: child.pid,
         startedAt,
+        dataRoot: resolve(dataRoot),
       } satisfies ProcessRecord), "utf8");
       child.unref?.();
       try {
@@ -268,7 +274,7 @@ export async function ensureRuntimeProcess(
 async function stopRuntimeProcessUnlocked(profile: string, dataRoot: string, timeoutMs: number): Promise<RuntimeProcessState> {
   const current = await record(dataRoot);
   const location = paths(dataRoot);
-  if (current === undefined || !processAlive(current.pid)) {
+  if (current === undefined || !processRunnable(current.pid)) {
     await rm(location.pid, { force: true });
     await rm(location.ready, { force: true });
     return { state: "stopped", profile: resolve(profile), logPath: location.log };
@@ -279,18 +285,18 @@ async function stopRuntimeProcessUnlocked(profile: string, dataRoot: string, tim
     );
   }
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() <= deadline && processAlive(current.pid)) {
+  while (Date.now() <= deadline && processRunnable(current.pid)) {
     await new Promise((resolveWait) => setTimeout(resolveWait, 50));
   }
-  if (processAlive(current.pid)) {
+  if (processRunnable(current.pid)) {
     if (await stopProcessTree(current.pid, true) === "denied") {
       throw new Error(`Runtime Worker ${current.pid} did not stop within ${timeoutMs}ms`);
     }
     const forceDeadline = Date.now() + 2_000;
-    while (Date.now() <= forceDeadline && processAlive(current.pid)) {
+    while (Date.now() <= forceDeadline && processRunnable(current.pid)) {
       await new Promise((resolveWait) => setTimeout(resolveWait, 20));
     }
-    if (processAlive(current.pid)) {
+    if (processRunnable(current.pid)) {
       throw new Error(`Runtime Worker ${current.pid} remained alive after forced termination`);
     }
   }

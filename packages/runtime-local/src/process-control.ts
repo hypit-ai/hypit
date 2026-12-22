@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs";
 
 export type ProcessStopResult = "sent" | "gone" | "denied";
 
@@ -12,6 +13,28 @@ export function processAlive(pid: number): boolean {
     return true;
   } catch (error) {
     return errorCode(error) === "EPERM";
+  }
+}
+
+/**
+ * `processAlive` only asks whether the OS still knows the PID. Linux keeps a terminated process
+ * as a zombie until its parent reaps it; that process still answers `kill(pid, 0)` but cannot do
+ * work. Signal paths must keep `processAlive`, since a process group can outlive a zombie leader;
+ * Worker liveness uses this stricter check.
+ */
+export function processRunnable(pid: number): boolean {
+  if (!processAlive(pid)) return false;
+  if (process.platform !== "linux") return true;
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    // The state follows the parenthesized command name, which may itself contain spaces or ")".
+    const state = stat.charAt(stat.lastIndexOf(")") + 2);
+    return state !== "Z" && state !== "X" && state !== "x";
+  } catch (error) {
+    // A missing entry means the process vanished between checks. Any other read failure must not
+    // turn a live Worker into a stopped one, since that would start a second Worker.
+    const code = errorCode(error);
+    return code !== "ENOENT" && code !== "ESRCH";
   }
 }
 

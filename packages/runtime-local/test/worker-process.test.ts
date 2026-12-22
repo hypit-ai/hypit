@@ -114,6 +114,30 @@ test("Runtime logs include separately redirected errors even without standard ou
   }
 });
 
+test("a Worker record copied to another dataRoot is not running there", async () => {
+  const root = await mkdtemp(join(tmpdir(), "hypit-runtime-copied-record-"));
+  const profile = join(root, "runtime.json");
+  const sourceRoot = join(root, "source");
+  const copyRoot = join(root, "copy");
+  try {
+    const record = JSON.stringify({
+      profile,
+      owner: "worker_copied",
+      pid: process.pid,
+      startedAt: Date.now(),
+      dataRoot: sourceRoot,
+    });
+    for (const dataRoot of [sourceRoot, copyRoot]) {
+      await mkdir(join(dataRoot, "worker"), { recursive: true });
+      await writeFile(join(dataRoot, "worker", "worker.json"), record, "utf8");
+    }
+    assert.equal((await runtimeProcessStatus(profile, sourceRoot)).state, "running");
+    assert.equal((await runtimeProcessStatus(profile, copyRoot)).state, "stopped");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("a Worker that fails before readiness reports its error stream", async () => {
   const root = await mkdtemp(join(tmpdir(), "hypit-runtime-start-error-"));
   const profile = join(root, "runtime.json");
