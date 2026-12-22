@@ -344,7 +344,7 @@ export function Studio({
   // 4. Programme WebGPU preview & playback engine
   const canPreview = source === undefined && session !== undefined;
   const canPlayProgramme = canPreview && playbackEnd > 0 && picture !== undefined;
-  const requested = playing && !sync.busy && canPreview && picture?.generation === playFrom?.generation ? playFrom : undefined;
+  const requested = playing && canPreview && picture?.generation === playFrom?.generation ? playFrom : undefined;
   const previewQuality = usePreviewQuality({
     auto: layout.previewPreference === "auto" && layout.previewTransport === "realtime",
     playing,
@@ -381,14 +381,13 @@ export function Studio({
       setPlaybackProgress(undefined);
       return;
     }
-    if (programme.failure !== undefined || programme.deviceStatus !== undefined || !canPreview || sync.busy || picture === undefined || playFrom === undefined) {
+    if (programme.failure !== undefined || programme.deviceStatus !== undefined || !canPreview || picture === undefined || playFrom === undefined || playbackEnd <= 0) {
       stopPlayback();
       return;
     }
     if (picture.generation !== playFrom.generation) {
-      if (picture.composition === playFrom.composition && picture.revision === playFrom.revision
-        && picture.draft === undefined) {
-        const resumeFrame = Math.min(Math.floor(frameRef.current), Math.max(0, playbackEnd - 1));
+      if (picture.composition === playFrom.composition) {
+        const resumeFrame = Math.max(0, Math.min(Math.floor(frameRef.current), playbackEnd - 1));
         setPlayFrom({
           generation: picture.generation,
           frame: resumeFrame,
@@ -399,7 +398,7 @@ export function Studio({
         stopPlayback();
       }
     }
-  }, [playing, canPreview, sync.busy, picture, playFrom, playbackEnd, programme.failure, programme.deviceStatus, stopPlayback]);
+  }, [playing, canPreview, picture, playFrom, playbackEnd, programme.failure, programme.deviceStatus, stopPlayback]);
 
   useEffect(() => {
     if (!active && playing) stopPlayback();
@@ -550,6 +549,7 @@ export function Studio({
     currentGestureTimeline: sync.currentGestureTimeline,
     place: sync.place,
     showProgramme,
+    stopPlayback,
     clearRemovedSource: path => setSourcePreview(previous => (previous?.kind === "project-media" && previous.id === path ? undefined : previous)),
     selectItems: inspectorCtrl.selectItems,
     setTrackSelection: inspectorCtrl.setTrackSelection,
@@ -717,6 +717,7 @@ export function Studio({
             if (event.defaultPrevented || event.dataTransfer.files.length === 0) return;
             event.preventDefault();
             if (!sync.busyRef.current && isTimelineFileTarget(event.target)) {
+              stopPlayback();
               catalogCtrl.importProjectMedia(Array.from(event.dataTransfer.files), null, catalogCtrl.mediaPlacementAtPlayhead());
             }
           }}
@@ -998,7 +999,6 @@ export function Studio({
                       playheadClock={playheadClock}
                       frame={frame}
                       playbackEnd={playbackEnd}
-                      playing={playing}
                       canvasDragging={canvasCtrl.canvasDragging}
                       pendingCanvasByItem={canvasCtrl.pendingCanvas.byItem}
                       pictureExtentForItem={itemId => (programme.visible?.generation === picture?.generation ? programme.sourceExtent(itemId) : undefined)}
@@ -1049,6 +1049,7 @@ export function Studio({
                   canUndo={sync.canReplay("undo")}
                   canRedo={sync.canReplay("redo")}
                   onSeek={(value, phase) => seekProgramme(value, false, phase)}
+                  onStopPlayback={stopPlayback}
                   onSelect={selectTimeline}
                   selectedTrack={activeTrack?.id}
                   onSelectTrack={sync.selectTrack}
@@ -1064,7 +1065,10 @@ export function Studio({
                   fileDrop={catalogCtrl.filePlacement?.composition === scene.composition
                     ? { frame: studioFramePosition(catalogCtrl.filePlacement.at, scene.editRate), pending: true }
                     : catalogCtrl.fileDragOverTimeline && !sync.busy ? { frame, pending: false } : undefined}
-                  onFreeze={(item, position) => sync.place({ ...operationContext, kind: "media.freeze", item, at: editTime(position) })}
+                  onFreeze={(item, position) => {
+                    stopPlayback();
+                    return sync.place({ ...operationContext, kind: "media.freeze", item, at: editTime(position) });
+                  }}
                   onMove={(intent, continuation) => sync.commitTimelineEdit(current => {
                     const operation = {
                       ...operationContext,
@@ -1150,7 +1154,7 @@ export function Studio({
                       tracks: [...new Set(items.map(item => item.track))],
                     }));
                     inspectorCtrl.selectItems([]);
-                  })}
+                  }, { pausePlayback: true })}
                   onCloseGap={(track, positions) => void sync.perform(async () => {
                     if (positions.length === 0) return;
                     const current = sessionRef.current!;
@@ -1182,7 +1186,7 @@ export function Studio({
                         ? ["project", "timeline", "canvas", "inspector", "preview", "delivery"]
                         : [],
                     });
-                  })}
+                  }, { pausePlayback: true })}
                   onCompoundUnique={item => sync.place({ ...operationContext, kind: "composition.make-unique", item })}
                   onCompoundExplode={item => sync.place({ ...operationContext, kind: "composition.explode", item })}
                   onTrackMove={(track, before) => sync.commitTimelineGesture({ ...operationContext, kind: "timeline.track-reorder", track, ...(before === undefined ? {} : { before }) })}

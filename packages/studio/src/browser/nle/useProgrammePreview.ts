@@ -84,7 +84,7 @@ export function useProgrammePreview(
   }>(undefined);
   const nodeOverrideState = useRef<{
     generation: string;
-    frame: number;
+    frame?: number;
     overrides: readonly PictureNodeOverride[];
   }>(undefined);
   const waiters = useRef(new Map<number, { resolve: () => void; reject: (error: Error) => void }>());
@@ -132,7 +132,8 @@ export function useProgrammePreview(
   const flushLiveOverrides = useCallback((page: Mounted | undefined, target: number, draft: boolean) => {
     if (!page?.sent || page.sent.frame !== target || page.sent.transport !== undefined || updating.current !== undefined) return;
     const transforms = !draft ? interaction.current?.transforms : undefined;
-    const nodeOverrides = nodeOverrideState.current?.generation === page.generation && nodeOverrideState.current.frame === target
+    const nodeOverrides = nodeOverrideState.current?.generation === page.generation
+      && (nodeOverrideState.current.frame === undefined || nodeOverrideState.current.frame === target)
       ? nodeOverrideState.current.overrides : undefined;
     const hasAny = (transforms?.length ?? 0) > 0 || (nodeOverrides?.length ?? 0) > 0;
     if (!hasAny && !page.overridden) return;
@@ -195,9 +196,9 @@ export function useProgrammePreview(
     const page = mounted.current;
     if (overrides.length > 0) {
       if (!page || !programme || page.generation !== gen || programme.generation !== gen
-        || isPlaying || scrubbing || deviceUnavailable
-        || (presentedRef.current?.target !== target && nodeOverrideState.current?.frame !== target)) return false;
-      nodeOverrideState.current = { generation: gen, frame: target, overrides };
+        || scrubbing || deviceUnavailable
+        || (!isPlaying && presentedRef.current?.target !== target && nodeOverrideState.current?.frame !== target)) return false;
+      nodeOverrideState.current = { generation: gen, ...(isPlaying ? {} : { frame: target }), overrides };
     } else {
       if (nodeOverrideState.current?.generation === gen) nodeOverrideState.current = undefined;
     }
@@ -218,7 +219,8 @@ export function useProgrammePreview(
     const transforms = live?.composition === programme.composition && live.frame === target && !programme.draft
       ? live.transforms : undefined;
     const liveNodes = nodeOverrideState.current;
-    const nodeOverrides = liveNodes?.generation === generation && liveNodes.frame === target
+    const nodeOverrides = liveNodes?.generation === generation
+      && (liveNodes.frame === undefined || liveNodes.frame === target)
       ? liveNodes.overrides : undefined;
     page.overridden = (transforms?.length ?? 0) > 0 || (nodeOverrides?.length ?? 0) > 0;
     postToPage(page, {
@@ -405,8 +407,10 @@ export function useProgrammePreview(
   useLayoutEffect(() => {
     if (isPlaying || scrubbing || programme?.draft || interaction.current?.composition !== programme?.composition
       || interaction.current?.frame !== target) interaction.current = undefined;
-    if (isPlaying || scrubbing || nodeOverrideState.current?.generation !== programme?.generation
-      || nodeOverrideState.current?.frame !== target) nodeOverrideState.current = undefined;
+    if (scrubbing || nodeOverrideState.current?.generation !== programme?.generation
+      || (!isPlaying && nodeOverrideState.current?.frame !== undefined && nodeOverrideState.current.frame !== target)) {
+      nodeOverrideState.current = undefined;
+    }
   }, [isPlaying, scrubbing, programme?.draft, programme?.composition, programme?.generation, target]);
   const generation = programme?.generation;
   const visibleGeneration = visible?.generation;
@@ -627,7 +631,10 @@ export function useProgrammePreview(
         page.sent = request;
         const kind = mode === "render-locked" ? "programme-seek" : (advancing ? "programme-play" : "programme-seek");
         const policyMode = mode === "render-locked" ? "render-locked" : (advancing ? "realtime" : "paused");
-        postToPage(page, { kind, generation, policyMode, ...request });
+        const liveNodes = nodeOverrideState.current;
+        const nodeOverrides = liveNodes?.generation === generation && liveNodes.overrides.length > 0
+          ? liveNodes.overrides : undefined;
+        postToPage(page, { kind, generation, policyMode, ...request, ...(nodeOverrides ? { nodeOverrides } : {}) });
         progress.current.sent += 1;
         emitProgress();
         const now = performance.now();

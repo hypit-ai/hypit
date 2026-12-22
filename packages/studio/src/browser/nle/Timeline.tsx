@@ -144,6 +144,7 @@ export function Timeline({
   reveal,
   selection,
   onSeek,
+  onStopPlayback,
   onSelect,
   onMove,
   onTrim,
@@ -230,6 +231,7 @@ export function Timeline({
   readonly reveal: { readonly frame: number } | undefined;
   readonly selection: readonly string[];
   readonly onSeek: (frame: number, phase: SeekPhase) => void;
+  readonly onStopPlayback: () => void;
   readonly onSelect: (ids: readonly string[]) => void;
   readonly onMove: (intent: ItemDropIntent, continuation?: ItemDropContinuation) => Promise<void>;
   readonly onTrim: (items: readonly string[], edge: "start" | "end", position: number) => void;
@@ -679,6 +681,7 @@ export function Timeline({
   const controllerCallbacks: TimelineControllerCallbacks = {
     onSeek,
     onSeekActiveChange: setSeekActive,
+    onStopPlayback,
     onSelect,
     onSelectTransition,
     onSelectCrossfade,
