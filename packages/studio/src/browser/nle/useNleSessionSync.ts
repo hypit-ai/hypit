@@ -16,7 +16,7 @@ import type { PictureNodeOverride } from "@hypit/picture-program";
 import type { ExactTemporalValue } from "@hypit/temporal/algebra";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { getActiveLocale } from "../shared/i18n.js";
-import { NleStudioSaveConflict, type NleSessionClient } from "./api.js";
+import type { NleSessionClient } from "./api.js";
 import { NleDraftClient } from "./draft-client.js";
 import { nleT } from "./i18n.js";
 import { editableSelection, resolveGroupSelection } from "./selection.js";
@@ -32,7 +32,6 @@ type EditPosition = {
 };
 
 type EditHistoryEntry = {
-  readonly steps: number;
   readonly before: EditPosition;
   readonly after: EditPosition;
 };
@@ -78,7 +77,7 @@ export type NleSessionSyncOptions = {
 
 /**
  * Owns the NLE Product Session projection lifecycle: SSE incremental sync, serialized edit queue,
- * draft coalescing, save-conflict state, Undo/Redo editor position stack, clipboard, and core
+ * draft coalescing, per-session Undo/Redo editor position stack, clipboard, and core
  * timeline/composition/process operation dispatch.
  */
 export function useNleSessionSync({
@@ -115,22 +114,39 @@ export function useNleSessionSync({
 }: NleSessionSyncOptions) {
   const [session, setSession] = useState<NleStudioOpenProjection>();
   const [renderSegments, setRenderSegments] = useState<NleStudioRenderSegmentsProjection>();
-  const [saveConflict, setSaveConflict] = useState(false);
-  const [conflictOpen, setConflictOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const observedLocale = useRef(locale);
   const history = useRef<{ undo: EditHistoryEntry[]; redo: EditHistoryEntry[] }>({ undo: [], redo: [] });
-  const editSteps = useRef(0);
+  const didEdit = useRef(false);
   const externalEdit = useRef(0);
   const editVersion = externalEdit.current;
   const work = useRef<Promise<void>>(Promise.resolve());
   const handledSessionChanges = useRef<Set<number>>(new Set());
+  const handledRevisions = useRef<Set<string>>(new Set());
+  const revisionOrderMap = useRef<Map<string, number>>(new Map());
+  const revisionCounter = useRef(0);
   const editsInFlight = useRef(0);
   const busyRef = useRef(false);
   const clipboardToken = useRef<string | undefined>(undefined);
   const cancelInteractionRef = useRef(onCancelTimelineInteraction);
   cancelInteractionRef.current = onCancelTimelineInteraction;
+
+  const recordRevision = useCallback((revision: string) => {
+    if (revision.length === 0) return;
+    if (revisionOrderMap.current.has(revision)) return;
+    revisionCounter.current += 1;
+    revisionOrderMap.current.set(revision, revisionCounter.current);
+    while (revisionOrderMap.current.size > 256) {
+      const oldest = revisionOrderMap.current.keys().next().value;
+      if (oldest === undefined) break;
+      revisionOrderMap.current.delete(oldest);
+    }
+  }, []);
+
+  const revisionOrder = useCallback((revision: string): number => {
+    return revisionOrderMap.current.get(revision) ?? 0;
+  }, []);
 
   const timelineIndex = useMemo(() => session && createTimelineIndex(session.timeline), [session?.timeline]);
 
@@ -144,7 +160,7 @@ export function useNleSessionSync({
   const draftClient = useRef<NleDraftClient>(undefined);
   draftClient.current ??= new NleDraftClient(
     client,
-    () => sessionRef.current?.status.projectRevision ?? 0,
+    () => sessionRef.current?.status.revision ?? "",
     preview => {
       const current = sessionRef.current;
       if (current === undefined) return;
@@ -173,6 +189,7 @@ export function useNleSessionSync({
   }, [client, onFailure, sessionRef]);
 
   const storeSession = useCallback((next: NleStudioOpenProjection) => {
+    recordRevision(next.status.revision);
     const visible = sessionRef.current?.preview;
     if (visible?.state === "available" && next.preview.state === "available"
       && (visible.programme?.contentRevision ?? -1) > (next.preview.programme?.contentRevision ?? Infinity)) {
@@ -190,6 +207,8 @@ export function useNleSessionSync({
         setFrame(clamped, clamped === position ? playheadTimeRef.current : studioPositionTime(clamped, timeline.editRate));
       }
     }
+    if (next.status.history.undo === 0) history.current.undo = [];
+    if (next.status.history.redo === 0) history.current.redo = [];
     sessionRef.current = next;
     setSession(next);
     if (selectionRef.current.length > 0) {
@@ -198,20 +217,12 @@ export function useNleSessionSync({
         selectItems(pruned);
       }
     }
-    if (next.status.persistence.state === "error") {
-      if (next.status.persistence.conflict) { setSaveConflict(true); setConflictOpen(true); }
-      else onFailure(next.status.persistence.message);
-    }
-    if (!next.status.projectDirty) {
-      setSaveConflict(false);
-    }
-  }, [frameRef, onFailure, playheadTimeRef, selectItems, selectionRef, sessionRef, setFrame]);
+  }, [frameRef, playheadTimeRef, recordRevision, selectItems, selectionRef, sessionRef, setFrame]);
 
   const enqueue = useCallback((operation: () => Promise<void>) => {
     const result = work.current.then(operation);
     work.current = result.catch((error: unknown) => {
-      if (error instanceof NleStudioSaveConflict) { setSaveConflict(true); setConflictOpen(true); }
-      else onFailure(error instanceof Error ? error.message : String(error));
+      onFailure(error instanceof Error ? error.message : String(error));
     });
     return work.current;
   }, [onFailure]);
@@ -240,14 +251,14 @@ export function useNleSessionSync({
           selectedTrack: selectedTrackRef.current,
         });
         const before = position();
-        editSteps.current = 0;
+        didEdit.current = false;
         try {
           await operation();
         } finally {
-          const steps = editSteps.current;
-          editSteps.current = 0;
-          if (steps > 0) {
-            history.current.undo.push({ steps, before, after: position() });
+          const edited = didEdit.current;
+          didEdit.current = false;
+          if (edited) {
+            history.current.undo.push({ before, after: position() });
             history.current.redo = [];
           }
         }
@@ -262,11 +273,26 @@ export function useNleSessionSync({
   }, [crossfadeRef, enqueue, onFailure, playheadTimeRef, selectedTrackRef, selectionRef, stopPlayback, transitionRef]);
 
   useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "hidden") return;
+      void client.refreshSession().catch(() => undefined);
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [client]);
+
+  useEffect(() => {
     let active = true;
     let scheduled = false;
     let open = false;
+    let fallbackSeq = 0;
+    let latestStatusSeq = -1;
     let latestStatus: NleStudioOpenProjection["status"] | undefined;
-    let pendingProject: { revision: number; invalidated: Set<NleStudioInvalidation> } | undefined;
+    let pendingProject: { seq: number; revision: string; ownSession: boolean; invalidated: Set<NleStudioInvalidation> } | undefined;
     const pendingSession = new Map<number, readonly NleStudioInvalidation[]>();
     const pendingOther = new Set<NleStudioInvalidation>();
     const schedule = () => {
@@ -287,15 +313,22 @@ export function useNleSessionSync({
         pendingSession.clear();
         const status = latestStatus;
         latestStatus = undefined;
+        latestStatusSeq = -1;
         const previous = sessionRef.current;
         const reread = open || previous === undefined;
         open = false;
-        if (projectUpdate !== undefined && (previous === undefined || projectUpdate.revision > previous.status.projectRevision)) {
+        const alreadyHandledOwn = projectUpdate !== undefined
+          && projectUpdate.ownSession
+          && previous !== undefined
+          && projectUpdate.revision === previous.status.revision
+          && handledRevisions.current.has(projectUpdate.revision);
+        if (projectUpdate !== undefined && !alreadyHandledOwn
+          && (previous === undefined || projectUpdate.revision !== previous.status.revision)) {
           for (const projection of projectUpdate.invalidated) invalidatedSet.add(projection);
         }
         const invalidated = [...invalidatedSet];
         const effectiveStatus = status !== undefined
-          && (previous === undefined || status.projectRevision >= previous.status.projectRevision)
+          && (previous === undefined || status.revision === previous.status.revision || !handledRevisions.current.has(status.revision))
           ? status : undefined;
         if (!reread && invalidated.length === 0) {
           if (effectiveStatus !== undefined && JSON.stringify(effectiveStatus) !== JSON.stringify(previous.status)) {
@@ -324,10 +357,9 @@ export function useNleSessionSync({
           projection = await client.readOpen();
         }
         if (!active) return;
-        if (previous !== undefined && projection.status.projectRevision !== previous.status.projectRevision) {
+        if (previous !== undefined && projection.status.revision !== previous.status.revision) {
           cancelInteractionRef.current();
           externalEdit.current += 1;
-          history.current = { undo: [], redo: [] };
         }
         storeSession(projection);
         if (reread) {
@@ -346,15 +378,28 @@ export function useNleSessionSync({
           return;
         }
         if (event.kind === "draft.changed" && drafts.owns(event.draftId)) return;
-        if (latestStatus === undefined || event.status.projectRevision >= latestStatus.projectRevision) {
+        const seq = event.eventSeq ?? ++fallbackSeq;
+        if (latestStatus === undefined || seq >= latestStatusSeq) {
           latestStatus = event.status;
+          latestStatusSeq = seq;
         }
-        if (event.scope === "product" && (event.kind === "project.transaction" || event.kind === "project.undo" || event.kind === "project.redo")) {
-          const rev = event.status.projectRevision;
-          if (pendingProject === undefined || rev > pendingProject.revision) {
-            pendingProject = { revision: rev, invalidated: new Set(event.invalidated) };
-          } else if (rev === pendingProject.revision) {
+        if (event.scope === "product"
+          && (event.kind === "project.transaction" || event.kind === "project.undo"
+            || event.kind === "project.redo" || event.kind === "project.external")) {
+          const rev = event.status.revision;
+          const own = event.ownSession === true;
+          if (pendingProject === undefined || seq > pendingProject.seq) {
+            const merged = new Set(pendingProject?.invalidated ?? []);
+            for (const projection of event.invalidated) merged.add(projection);
+            pendingProject = {
+              seq,
+              revision: rev,
+              ownSession: (pendingProject?.ownSession ?? true) && own,
+              invalidated: merged,
+            };
+          } else {
             for (const projection of event.invalidated) pendingProject.invalidated.add(projection);
+            if (!own) pendingProject.ownSession = false;
           }
         } else if (event.sessionChangeId !== undefined) {
           if (handledSessionChanges.current.has(event.sessionChangeId)) return;
@@ -431,9 +476,9 @@ export function useNleSessionSync({
     readonly recordHistory?: boolean;
     readonly waitForInspector?: boolean;
     readonly preview?: NleStudioPreviewProjection;
-  } = {}) => {
+  } = {}): Promise<NleStudioOpenProjection | undefined> => {
     const current = sessionRef.current;
-    if (current === undefined) return;
+    if (current === undefined) return undefined;
     const needsInspector = item !== undefined || receipt.invalidated.includes("inspector");
     const requestLocale = getActiveLocale();
     const batchPlan = needsInspector ? planInspectorBatch(item) : undefined;
@@ -443,7 +488,15 @@ export function useNleSessionSync({
       batchPlan?.requests ?? [],
       preview === undefined ? {} : { preview },
     );
-    if (recordHistory && receipt.projectChanged) editSteps.current += 1;
+    if (recordHistory && receipt.projectChanged) didEdit.current = true;
+    if (receipt.projectChanged) {
+      handledRevisions.current.add(receipt.status.revision);
+      while (handledRevisions.current.size > 64) {
+        const oldest = handledRevisions.current.values().next().value;
+        if (oldest === undefined) break;
+        handledRevisions.current.delete(oldest);
+      }
+    }
     if (receipt.sessionChangeId !== undefined) {
       handledSessionChanges.current.add(receipt.sessionChangeId);
       while (handledSessionChanges.current.size > 64) {
@@ -458,6 +511,7 @@ export function useNleSessionSync({
       const fallback = applyInspectorBatch(next, batchPlan, extra, requestLocale, item);
       if (waitForInspector && fallback !== undefined) await fallback;
     }
+    return next;
   }, [applyInspectorBatch, client, planInspectorBatch, selectItems, sessionRef, storeSession]);
 
   const command = useCallback((value: NleEditingSurfaceCommand) => perform(async () => {
@@ -484,7 +538,7 @@ export function useNleSessionSync({
       if (current === undefined) return;
       const context = {
         composition: current.timeline.scene.composition,
-        expectedProjectRevision: current.status.projectRevision,
+        expectedRevision: current.status.revision,
       };
       const receipt = await client.operate(activeTransition !== undefined
         ? { ...context, kind: "transition.remove", transition: activeTransition }
@@ -503,7 +557,7 @@ export function useNleSessionSync({
       if (current === undefined) return;
       const target = {
         composition: current.timeline.scene.composition,
-        expectedProjectRevision: current.status.projectRevision,
+        expectedRevision: current.status.revision,
       };
       if (kind === "clipboard.paste") {
         const receipt = await client.operate({ ...target, kind, at: editTimeRef.current(frameRef.current) });
@@ -554,12 +608,12 @@ export function useNleSessionSync({
   const commitGestureEdit = (
     gesture: "timeline" | "inspector",
     submit: (current: NleStudioOpenProjection) => Promise<NleStudioOperationReceipt | { readonly receipt: NleStudioOperationReceipt; readonly preview?: NleStudioPreviewProjection }>,
-  ) => new Promise<number | undefined>(settle => {
+  ) => new Promise<string | undefined>(settle => {
     void perform(async () => {
       const outcome = await submit(currentGestureTimeline());
       const { receipt, preview } = "receipt" in outcome ? outcome : { receipt: outcome, preview: undefined };
       await acceptReceipt(receipt, undefined, preview === undefined ? {} : { preview });
-      settle(receipt.status.projectRevision);
+      settle(receipt.status.revision);
     }, { gesture }).then(() => settle(undefined), () => settle(undefined));
   });
 
@@ -568,17 +622,17 @@ export function useNleSessionSync({
   ) => commitGestureEdit("timeline", submit).then(() => undefined);
 
   const commitTimelineGesture = (operation: NleStudioOperation) => commitTimelineEdit(current =>
-    client.operate({ ...operation, expectedProjectRevision: current.status.projectRevision }));
+    client.operate({ ...operation, expectedRevision: current.status.revision }));
 
   const place = (
     operation: NleStudioOperation,
     afterGestures = false,
     run: (operation: () => Promise<void>, options?: { readonly afterGestures?: boolean }) => Promise<void> = perform,
   ) => run(async () => {
-    const expectedProjectRevision = afterGestures
-      ? currentGestureTimeline().status.projectRevision
-      : (sessionRef.current?.status.projectRevision ?? operation.expectedProjectRevision);
-    const receipt = await client.operate({ ...operation, expectedProjectRevision });
+    const expectedRevision = afterGestures
+      ? currentGestureTimeline().status.revision
+      : (sessionRef.current?.status.revision ?? operation.expectedRevision);
+    const receipt = await client.operate({ ...operation, expectedRevision });
     await acceptReceipt(receipt, typeof receipt.result?.item === "string" ? receipt.result.item : undefined);
     if ((operation.kind === "transition.materialize" || operation.kind === "transition.replace")
       && typeof receipt.result?.transition === "string") {
@@ -588,7 +642,7 @@ export function useNleSessionSync({
 
   const operationContext = session === undefined
     ? undefined
-    : { composition: session.timeline.scene.composition, expectedProjectRevision: session.status.projectRevision };
+    : { composition: session.timeline.scene.composition, expectedRevision: session.status.revision };
 
   const resizeTransition = (targetTransition: string, duration: ExactTemporalValue) => {
     if (operationContext === undefined) return Promise.resolve();
@@ -657,7 +711,7 @@ export function useNleSessionSync({
         kind: "composition.select",
         target: id,
         composition: activeComp,
-        expectedProjectRevision: receipt.status.projectRevision,
+        expectedRevision: receipt.status.revision,
       }));
     }
     showProgramme();
@@ -665,54 +719,37 @@ export function useNleSessionSync({
     setFrame(0);
   };
 
-  const useFileVersion = () => void perform(async () => {
-    const receipt = await client.reloadSession();
-    history.current = { undo: [], redo: [] };
-    clipboardToken.current = undefined;
-    setSaveConflict(false);
-    setConflictOpen(false);
-    select([]);
-    await acceptReceipt(receipt, undefined, { recordHistory: false });
-  });
-
   const canReplay = (direction: "undo" | "redo") =>
-    session?.status.projectHistory[direction === "undo" ? "canUndo" : "canRedo"] === true;
+    (session?.status.history[direction] ?? 0) > 0;
 
   const replay = (direction: "undo" | "redo") => void perform(async () => {
     const stack = history.current[direction];
     const entry = stack.at(-1);
-    try {
-      for (let step = 0; step < (entry?.steps ?? 1); step++) {
-        const { projectRevision } = sessionRef.current!.status;
-        const { receipt } = await sendCommand({
-          kind: direction === "undo" ? "project.undo" : "project.redo",
-          expectedProjectRevision: projectRevision,
-        });
-        await acceptReceipt(receipt, undefined, { recordHistory: false });
+    const { revision } = sessionRef.current!.status;
+    const { receipt } = await sendCommand({
+      kind: direction === "undo" ? "project.undo" : "project.redo",
+      expectedRevision: revision,
+    });
+    await acceptReceipt(receipt, undefined, { recordHistory: false });
+    if (entry !== undefined) {
+      stack.pop();
+      history.current[direction === "undo" ? "redo" : "undo"].push(entry);
+      const position = direction === "undo" ? entry.before : entry.after;
+      const current = sessionRef.current!.timeline.scene;
+      const editMaximum = Math.max(current.programmeEndFrame, current.editEndFrame);
+      const target = Math.min(studioFramePosition(position.at, current.editRate), editMaximum);
+      setFrame(target, target === editMaximum ? studioFrameTime(target, current.editRate) : position.at);
+      const nextSelection = editableSelection(current, position.selection);
+      selectItems(nextSelection);
+      if (position.transition && current.transitions.some(value => value.id === position.transition)) {
+        setTransitionSelection(position.transition);
+      } else if (position.crossfade && current.crossfades.some(value => value.id === position.crossfade)) {
+        setCrossfadeSelection(position.crossfade);
+      } else if (nextSelection.length === 0 && position.selectedTrack
+        && current.tracks.some(track => track.id === position.selectedTrack && track.kind !== "stack-close" && track.kind !== "space-close")) {
+        setTrackSelection(position.selectedTrack);
       }
-      if (entry !== undefined) {
-        stack.pop();
-        history.current[direction === "undo" ? "redo" : "undo"].push(entry);
-        const position = direction === "undo" ? entry.before : entry.after;
-        const current = sessionRef.current!.timeline.scene;
-        const editMaximum = Math.max(current.programmeEndFrame, current.editEndFrame);
-        const target = Math.min(studioFramePosition(position.at, current.editRate), editMaximum);
-        setFrame(target, target === editMaximum ? studioFrameTime(target, current.editRate) : position.at);
-        const nextSelection = editableSelection(current, position.selection);
-        selectItems(nextSelection);
-        if (position.transition && current.transitions.some(value => value.id === position.transition)) {
-          setTransitionSelection(position.transition);
-        } else if (position.crossfade && current.crossfades.some(value => value.id === position.crossfade)) {
-          setCrossfadeSelection(position.crossfade);
-        } else if (nextSelection.length === 0 && position.selectedTrack
-          && current.tracks.some(track => track.id === position.selectedTrack && track.kind !== "stack-close" && track.kind !== "space-close")) {
-          setTrackSelection(position.selectedTrack);
-        }
-        if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
-      }
-    } catch (error) {
-      history.current = { undo: [], redo: [] };
-      throw error;
+      if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
     }
   });
 
@@ -734,15 +771,12 @@ export function useNleSessionSync({
     session,
     timelineIndex,
     renderSegments,
-    saveConflict,
-    conflictOpen,
-    setConflictOpen,
-    showSaveConflict: saveConflict && !conflictOpen,
     busy,
     busyRef,
     editsInFlight,
     externalEdit,
     editVersion,
+    revisionOrder,
     drafts,
     sendCommand,
     selectedTransition,
@@ -774,7 +808,6 @@ export function useNleSessionSync({
     editBusProcess,
     navigate,
     openCreatedComposition,
-    useFileVersion,
     canReplay,
     replay,
     editGroup,

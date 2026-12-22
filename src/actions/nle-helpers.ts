@@ -236,7 +236,7 @@ export function normalizeNleBatchStep(raw: unknown, editRate: EditRate, index: n
 
 export async function withNleSession<Result>(
   host: LocalHostClient,
-  projectOption: string | undefined,
+  options: { readonly project?: string; readonly historyKey?: string },
   signal: AbortSignal,
   run: (ctx: {
     readonly root: string;
@@ -244,13 +244,22 @@ export async function withNleSession<Result>(
     readonly observeDocument: (composition?: string) => Promise<NleDocumentObservation>;
   }) => Promise<Result>,
 ): Promise<Result> {
-  const root = await resolveProjectRoot(projectOption);
+  const root = await resolveProjectRoot(options.project);
   const project = await host.openProject(root, signal);
   let session: { readonly handle: string; readonly project: string; readonly url: string } | undefined;
   try {
     session = await host.request("/api/application/sessions", {
       method: "POST",
-      body: { project: project.handle, product: nleStudioProduct, input: { document: projectTimelineFile }, browser: false },
+      body: {
+        project: project.handle,
+        product: nleStudioProduct,
+        input: {
+          document: projectTimelineFile,
+          headless: true,
+          ...(options.historyKey === undefined ? {} : { historyKey: options.historyKey }),
+        },
+        browser: false,
+      },
       signal,
     });
     const routes = new URL("api/", session!.url).pathname;
@@ -275,10 +284,10 @@ export async function applyNleOperations(
   host: LocalHostClient,
   options: {
     readonly project?: string;
+    readonly historyKey: string;
     readonly composition?: string;
     readonly ifRevision?: string;
     readonly dryRun?: boolean;
-    readonly noSave?: boolean;
     readonly allowedKinds: ReadonlySet<string>;
     readonly operations: readonly Record<string, unknown>[];
   },
@@ -297,39 +306,42 @@ export async function applyNleOperations(
       );
     }
   }
-  return await withNleSession(host, options.project, signal, async ({ routes, observeDocument }) => {
-    const document = await observeDocument(options.composition);
-    let editRate = document.editRate;
-    const normalized: NleStudioBatchStep[] = [];
-    for (const [index, raw] of options.operations.entries()) {
-      const step = normalizeNleBatchStep(raw, editRate, index);
-      normalized.push(step);
-      if (step.kind === "project.update" && step.editRate !== undefined) {
-        editRate = step.editRate;
+  return await withNleSession(
+    host,
+    { ...(options.project === undefined ? {} : { project: options.project }), historyKey: options.historyKey },
+    signal,
+    async ({ routes, observeDocument }) => {
+      const document = await observeDocument(options.composition);
+      let editRate = document.editRate;
+      const normalized: NleStudioBatchStep[] = [];
+      for (const [index, raw] of options.operations.entries()) {
+        const step = normalizeNleBatchStep(raw, editRate, index);
+        normalized.push(step);
+        if (step.kind === "project.update" && step.editRate !== undefined) {
+          editRate = step.editRate;
+        }
       }
-    }
-    const response = await host.request<NleStudioApplyResponse>(routes + "apply", {
-      method: "POST",
-      body: {
-        ...(options.composition === undefined ? {} : { composition: options.composition }),
-        expectedProjectRevision: document.sessionRevision,
-        expectedRevision: options.ifRevision ?? document.revision,
-        ...(options.dryRun === true ? { dryRun: true } : {}),
-        ...(options.noSave === true ? { save: false } : {}),
-        operations: normalized,
-      },
-      signal,
-    });
-    const stepLines = response.steps.map(step => {
-      const details = step.result === undefined ? "" : "  " + Object.entries(step.result).map(([k, v]) => `${k}=${v}`).join(" ");
-      return `  #${step.index} ${step.kind} (${step.commands} cmd)${details}`;
-    });
-    const prefix = response.dryRun ? "DRY-RUN" : response.saved ? "APPLIED & SAVED" : "APPLIED (unsaved)";
-    const text = [
-      `${prefix} ${response.document} [${response.composition}]  rev ${response.baseRevision} -> ${response.revision}`
-        + ` · ${response.commandCount} cmd(s) · ${response.summary.tracks} tracks · ${response.summary.items} items · ${response.summary.durationSeconds.toFixed(2)}s`,
-      ...stepLines,
-    ].join("\n");
-    return { value: response, text };
-  });
+      const response = await host.request<NleStudioApplyResponse>(routes + "apply", {
+        method: "POST",
+        body: {
+          ...(options.composition === undefined ? {} : { composition: options.composition }),
+          expectedRevision: options.ifRevision ?? document.revision,
+          ...(options.dryRun === true ? { dryRun: true } : {}),
+          operations: normalized,
+        },
+        signal,
+      });
+      const stepLines = response.steps.map(step => {
+        const details = step.result === undefined ? "" : "  " + Object.entries(step.result).map(([k, v]) => `${k}=${v}`).join(" ");
+        return `  #${step.index} ${step.kind} (${step.commands} cmd)${details}`;
+      });
+      const prefix = response.dryRun ? "DRY-RUN" : "APPLIED";
+      const text = [
+        `${prefix} ${response.document} [${response.composition}]  rev ${response.baseRevision} -> ${response.revision}`
+          + ` · ${response.commandCount} cmd(s) · ${response.summary.tracks} tracks · ${response.summary.items} items · ${response.summary.durationSeconds.toFixed(2)}s`,
+        ...stepLines,
+      ].join("\n");
+      return { value: response, text };
+    },
+  );
 }

@@ -299,12 +299,15 @@ export class CanvasService {
 
   endSession(session: string): void { this.#histories.delete(session); }
 
-  exportSessionHistory(session: string): RetainedCanvasHistory | undefined {
+  exportSessionHistory(session: string, maxSteps = 50): RetainedCanvasHistory | undefined {
     const history = this.#histories.get(session);
     if (history === undefined || (history.undo.length === 0 && history.redo.length === 0)) return undefined;
     return {
       revision: this.#current.revision,
-      history: { undo: [...history.undo], redo: [...history.redo] },
+      history: {
+        undo: maxSteps > 0 ? history.undo.slice(-maxSteps) : [...history.undo],
+        redo: maxSteps > 0 ? history.redo.slice(-maxSteps) : [...history.redo],
+      },
       log: [...this.#log],
     };
   }

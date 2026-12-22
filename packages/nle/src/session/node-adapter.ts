@@ -58,16 +58,6 @@ async function jsonBody(request: IncomingMessage): Promise<unknown> {
   }
 }
 
-async function optionalJsonBody(request: IncomingMessage): Promise<unknown> {
-  const body = await requestBytes(request, 1024 * 1024, "NLE Studio request exceeds one megabyte.");
-  if (body.length === 0) return {};
-  try {
-    return JSON.parse(body.toString("utf8")) as unknown;
-  } catch {
-    throw new Error("NLE Studio request body must be JSON.");
-  }
-}
-
 function singleObservationRequest(value: unknown): import("./protocol.js").NleStudioSingleObservationRequest {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("NLE Studio observation request must be an object.");
@@ -97,8 +87,8 @@ function singleObservationRequest(value: unknown): import("./protocol.js").NleSt
     if (keys.length !== 2 || "kind" in input || operation.kind !== "timeline.split") {
       throw new Error("NLE Studio Timeline cuts observation is invalid.");
     }
-    const { composition, expectedProjectRevision, items, at } = operation;
-    return { kind: "timeline-cuts", cut: { composition, expectedProjectRevision, items, at } };
+    const { composition, expectedRevision, items, at } = operation;
+    return { kind: "timeline-cuts", cut: { composition, expectedRevision, items, at } };
   }
   if (request.kind === "timeline-speed") {
     const edit = operationRequest(request.edit);
@@ -113,8 +103,8 @@ function singleObservationRequest(value: unknown): import("./protocol.js").NleSt
     if (keys.length !== 2 || "kind" in input || "name" in input || operation.kind !== "composition.compound") {
       throw new Error("NLE Studio Composition actions observation is invalid.");
     }
-    const { composition, expectedProjectRevision, items } = operation;
-    return { kind: "composition-actions", selection: { composition, expectedProjectRevision, items } };
+    const { composition, expectedRevision, items } = operation;
+    return { kind: "composition-actions", selection: { composition, expectedRevision, items } };
   }
   if (request.kind === "inspector") {
     if (keys.some((key) => key !== "kind" && key !== "item") || typeof request.item !== "string"
@@ -210,12 +200,25 @@ function commandRequest(value: unknown): NleEditingSurfaceCommand {
   if (Object.keys(envelope).length !== 1) throw new Error("NLE Studio Command requires one command.");
   const request = record(envelope.command, "NLE Studio Command");
   const kind = request.kind;
-  const revision = request.expectedProjectRevision;
-  if (typeof kind !== "string" || !Object.hasOwn(commandFields, kind)
-    || typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) {
-    throw new Error("NLE Studio Command requires a current kind and a Project revision.");
+  if (typeof kind !== "string" || !Object.hasOwn(commandFields, kind)) {
+    throw new Error("NLE Studio Command requires a valid kind.");
   }
   const fields = commandFields[kind as keyof typeof commandFields];
+  if (kind === "project.undo" || kind === "project.redo") {
+    const rev = request.expectedRevision;
+    if (rev !== undefined && !identity(rev)) {
+      throw new Error("NLE Studio Command expectedRevision must be a non-empty string.");
+    }
+    const allowedCount = rev === undefined ? 1 : 2;
+    if (Object.keys(request).length !== allowedCount) {
+      throw new Error(`NLE Studio Command ${kind} fields are invalid.`);
+    }
+    return request as NleEditingSurfaceCommand;
+  }
+  const revision = request.expectedRevision;
+  if (!identity(revision)) {
+    throw new Error("NLE Studio Command requires an expectedRevision.");
+  }
   if (Object.keys(request).length !== fields.length + 2 || !fields.every(field => Object.hasOwn(request, field))) {
     throw new Error(`NLE Studio Command ${kind} fields are invalid.`);
   }
@@ -225,8 +228,9 @@ function commandRequest(value: unknown): NleEditingSurfaceCommand {
 function draftRequest(value: unknown): NleDraftRequest {
   const input = record(value, "NLE draft request");
   if (!identity(input.id)) throw new Error("NLE draft requires an identity.");
-  if (input.kind === "begin" && Object.keys(input).length === 3 && Number.isSafeInteger(input.expectedProjectRevision)
-    && Number(input.expectedProjectRevision) >= 0) return input as NleDraftRequest;
+  if (input.kind === "begin" && Object.keys(input).length === 3 && identity(input.expectedRevision)) {
+    return input as NleDraftRequest;
+  }
   if (input.kind === "cancel" && Object.keys(input).length === 2) return input as NleDraftRequest;
   if ((input.kind !== "replace" && input.kind !== "commit") || !Number.isSafeInteger(input.sequence) || Number(input.sequence) <= 0
     || !Array.isArray(input.edits) || input.edits.length === 0 || input.edits.length > 256
@@ -234,10 +238,10 @@ function draftRequest(value: unknown): NleDraftRequest {
     || input.kind === "commit" && !identity(input.operationId)) throw new Error("NLE draft request is invalid.");
   const edits = input.edits.map(value => {
     const edit = record(value, "NLE draft edit");
-    if ("expectedProjectRevision" in edit) throw new Error("NLE draft edits use their pinned base revision.");
-    const command = commandRequest({ command: { ...edit, expectedProjectRevision: 0 } });
+    if ("expectedRevision" in edit) throw new Error("NLE draft edits use their pinned base revision.");
+    const command = commandRequest({ command: { ...edit, expectedRevision: "draft" } });
     if (command.kind === "project.undo" || command.kind === "project.redo") throw new Error("NLE history operations require a document command.");
-    const { expectedProjectRevision: _revision, ...intent } = command;
+    const { expectedRevision: _revision, ...intent } = command;
     return intent as NleDraftEdit;
   });
   return input.kind === "commit"
@@ -249,12 +253,11 @@ function operationRequest(value: unknown): NleStudioOperation;
 function operationRequest(value: unknown, batch: true): NleStudioBatchStep;
 function operationRequest(value: unknown, batch = false): NleStudioOperation | NleStudioBatchStep {
   const request = record(value, "NLE Studio Operation");
-  const integer = (entry: unknown, minimum: number) => typeof entry === "number" && Number.isSafeInteger(entry) && entry >= minimum;
-  const { expectedProjectRevision, ...input } = request;
+  const { expectedRevision, ...input } = request;
   if (batch) {
-    for (const key of ["expectedProjectRevision", "expectedRevision"]) {
-      if (Object.hasOwn(request, key)) throw new NleOperationError("invalid-request", "unexpected-field",
-        "A revision condition applies to the whole batch. Use --if-revision in the CLI.", { pointer: inputField(key) });
+    if (Object.hasOwn(request, "expectedRevision")) {
+      throw new NleOperationError("invalid-request", "unexpected-field",
+        "A revision condition applies to the whole batch. Use --if-revision in the CLI.", { pointer: inputField("expectedRevision") });
     }
     if (request.composition !== undefined && !identity(request.composition)) {
       throw new NleOperationError("invalid-request", "invalid-field", "Expected a composition id.", { pointer: "/composition" });
@@ -262,8 +265,8 @@ function operationRequest(value: unknown, batch = false): NleStudioOperation | N
     if (isNleSessionOnlyKind(request.kind)) {
       throw new NleOperationError("invalid-request", "session-only", `${request.kind} requires an interactive session.`, { pointer: "/kind" });
     }
-  } else if (!integer(expectedProjectRevision, 0) || !identity(request.composition)) {
-    throw new Error("NLE Studio Operation requires revisions and a Composition.");
+  } else if (!identity(expectedRevision) || !identity(request.composition)) {
+    throw new Error("NLE Studio Operation requires expectedRevision and a Composition.");
   }
   const kind = request.kind;
   if (!isNleSessionOnlyKind(kind) && (!definedKind(kind) || (!batch && kind === "project.transact"))) {
@@ -318,16 +321,13 @@ function operationRequest(value: unknown, batch = false): NleStudioOperation | N
 
 function applyRequest(value: unknown): NleStudioApplyRequest {
   const body = record(value, "NLE apply request");
-  const allowed = ["composition", "expectedProjectRevision", "expectedRevision", "dryRun", "save", "operations"];
+  const allowed = ["composition", "expectedRevision", "dryRun", "operations"];
   const unexpected = Object.keys(body).find(key => !allowed.includes(key));
   if (unexpected !== undefined) throw new NleOperationError("invalid-request", "unexpected-field",
     `Unknown batch field "${unexpected}".`, { pointer: inputField(unexpected) });
   if ((body.composition !== undefined && !identity(body.composition))
-    || (body.expectedProjectRevision !== undefined && (typeof body.expectedProjectRevision !== "number"
-      || !Number.isSafeInteger(body.expectedProjectRevision) || body.expectedProjectRevision < 0))
     || (body.dryRun !== undefined && typeof body.dryRun !== "boolean")
     || (body.expectedRevision !== undefined && !identity(body.expectedRevision))
-    || (body.save !== undefined && typeof body.save !== "boolean")
     || !Array.isArray(body.operations) || body.operations.length === 0) {
     throw new Error("NLE apply request requires a non-empty operations array.");
   }
@@ -344,26 +344,22 @@ function applyRequest(value: unknown): NleStudioApplyRequest {
   });
   return {
     ...(body.composition === undefined ? {} : { composition: body.composition as string }),
-    ...(body.expectedProjectRevision === undefined ? {} : { expectedProjectRevision: body.expectedProjectRevision as number }),
     ...(body.dryRun === undefined ? {} : { dryRun: body.dryRun as boolean }),
     ...(body.expectedRevision === undefined ? {} : { expectedRevision: body.expectedRevision as string }),
-    ...(body.save === undefined ? {} : { save: body.save as boolean }),
     operations: validated,
   };
 }
 
 function undoRequest(value: unknown): NleStudioUndoRequest {
   const body = record(value, "NLE undo/redo request");
-  if (!Object.keys(body).every(key => key === "steps" || key === "save" || key === "expectedRevision")
+  if (!Object.keys(body).every(key => key === "steps" || key === "expectedRevision")
     || (body.steps !== undefined && (typeof body.steps !== "number" || !Number.isSafeInteger(body.steps) || body.steps < 1))
-    || (body.expectedRevision !== undefined && !identity(body.expectedRevision))
-    || (body.save !== undefined && typeof body.save !== "boolean")) {
+    || (body.expectedRevision !== undefined && !identity(body.expectedRevision))) {
     throw new Error("NLE undo/redo request fields are invalid.");
   }
   return {
     ...(body.steps === undefined ? {} : { steps: body.steps as number }),
     ...(body.expectedRevision === undefined ? {} : { expectedRevision: body.expectedRevision as string }),
-    ...(body.save === undefined ? {} : { save: body.save as boolean }),
   };
 }
 
@@ -423,9 +419,9 @@ function actionRequest(value: unknown): NleStudioActionRequest {
       ticks: temporal.ticks, timeBase: { numerator: base.numerator, denominator: base.denominator },
     }, "NLE Studio Media time");
   };
-  if (!integer(request.expectedProjectRevision)) throw new Error("NLE Studio Action requires a Project revision.");
+  if (!identity(request.expectedRevision)) throw new Error("NLE Studio Action requires an expectedRevision.");
   if (request.kind !== "delivery") throw new Error("NLE Studio Action kind is invalid.");
-  if (!fields(request, "kind", "expectedProjectRevision", "destination", "profile", "composition", "range", "renderer", "overwrite")
+  if (!fields(request, "kind", "expectedRevision", "destination", "profile", "composition", "range", "renderer", "overwrite")
     || !identity(request.destination) || !renderer(request.renderer)
     || (request.overwrite !== undefined && typeof request.overwrite !== "boolean")
     || (request.composition !== undefined && !identity(request.composition))) {
@@ -736,7 +732,7 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         return true;
       }
       if (request.method === "POST" && pathname === "/api/draft") {
-        sendJson(response, 200, studio.draft(draftRequest(await jsonBody(request))));
+        sendJson(response, 200, await studio.draft(draftRequest(await jsonBody(request))));
         return true;
       }
       if (request.method === "POST" && pathname === "/api/command") {
@@ -790,7 +786,7 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
         const body = record(await jsonBody(request), "NLE Studio client download request");
         const validated = actionRequest({
           kind: "delivery",
-          expectedProjectRevision: body.expectedProjectRevision,
+          expectedRevision: body.expectedRevision,
           destination: "exports/client-download.mp4",
           profile: body.profile,
           ...(body.composition === undefined ? {} : { composition: body.composition }),
@@ -803,7 +799,7 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
           ? body.clientId.trim()
           : undefined;
         const plan = await studio.prepareClientDownload({
-          expectedProjectRevision: validated.expectedProjectRevision,
+          expectedRevision: validated.expectedRevision,
           profile: validated.profile,
           ...(validated.composition === undefined ? {} : { composition: validated.composition }),
           ...(validated.range === undefined ? {} : { range: validated.range }),
@@ -831,18 +827,8 @@ export const nleStudioNodeProductAdapter: NodeApplicationProductAdapter = {
           : studio.observeAction(handle));
         return true;
       }
-      if (request.method === "POST" && pathname === "/api/save") {
-        sendJson(response, 200, await studio.save());
-        return true;
-      }
-      if (request.method === "POST" && pathname === "/api/reload") {
-        const body = record(await optionalJsonBody(request), "NLE reload request");
-        if (body.force !== undefined && typeof body.force !== "boolean") {
-          throw new Error("NLE reload force option must be a boolean.");
-        }
-        sendJson(response, 200, await studio.reload(
-          body.force === undefined ? undefined : { force: body.force },
-        ));
+      if (request.method === "POST" && pathname === "/api/refresh") {
+        sendJson(response, 200, await studio.refresh());
         return true;
       }
       if (request.method === "POST" && pathname === "/api/validate") {

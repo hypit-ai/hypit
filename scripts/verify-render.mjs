@@ -1916,7 +1916,6 @@ try {
           document: doc11,
           frameExecutor: renderRuntime.video,
           delivery,
-          autoSave: false,
         });
         const httpServer11 = createServer((req, res) => {
           const parsedUrl = new URL(req.url ?? "/", `http://127.0.0.1:${httpServer11.address().port}`);

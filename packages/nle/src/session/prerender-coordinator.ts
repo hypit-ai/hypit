@@ -165,13 +165,16 @@ export class ProjectPrerenderCoordinator {
   readonly #artifacts = new Map<string, PictureRenderSegmentArtifact>();
   readonly #statusBySignature = new Map<string, NleStudioRenderSegmentStatus>();
   readonly #runtimeHeavy = new Set<string>();
-  #planAbort: AbortController | undefined;
-  #planTimer: ReturnType<typeof setTimeout> | undefined;
+  readonly #planAborts = new Map<string, AbortController>();
+  readonly #planTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly #viewports = new Map<string, {
+    key: string;
+    playheadFrame: number;
+    audio?: { readonly composition: string; readonly program: AudioProgram };
+    lastActiveAt: number;
+  }>();
   #prerenderEnabled = true;
   #targetTier: NleStudioPreviewTier = "full";
-  #playheadFrame = 0;
-  #activeKey: string | undefined;
-  #activeAudio: { readonly composition: string; readonly program: AudioProgram } | undefined;
   #revision = 0;
   #notifyTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #pendingNotifyKeys = new Set<string>();
@@ -193,9 +196,8 @@ export class ProjectPrerenderCoordinator {
     this.#targetTier = resolvePrerenderTier(prerender?.previewQuality?.() ?? "auto");
     this.#unsubscribeStore = store?.subscribe(event => this.#onStoreEvent(event));
     this.#unsubscribeTopology = store?.subscribeTopology?.(() => {
-      if (this.#listeners.size > 0 && this.#activeKey !== undefined) {
-        const active = this.#states.get(this.#activeKey);
-        if (active !== undefined) this.#enqueueEligible(active);
+      if (this.#listeners.size > 0) {
+        this.#enqueuePrimaryViewport();
       }
       for (const state of this.#states.values()) {
         this.#publish(state.documentPath, state.composition, state);
@@ -245,31 +247,80 @@ export class ProjectPrerenderCoordinator {
     return this.#prerenderEnabled;
   }
 
-  #activeComposition(): string | undefined {
-    if (this.#activeKey === undefined) return undefined;
-    const sep = this.#activeKey.indexOf("\u0000");
-    return sep >= 0 ? this.#activeKey.slice(sep + 1) : undefined;
+  #primaryViewport() {
+    let best: { key: string; playheadFrame: number; audio?: { readonly composition: string; readonly program: AudioProgram }; lastActiveAt: number } | undefined;
+    for (const vp of this.#viewports.values()) {
+      if (best === undefined || vp.lastActiveAt > best.lastActiveAt) best = vp;
+    }
+    return best;
+  }
+
+  #isKeyReferencedByAnyViewport(key: string): boolean {
+    for (const vp of this.#viewports.values()) {
+      if (vp.key === key) return true;
+    }
+    return false;
+  }
+
+  #playheadForKey(key: string): number {
+    let best: { playheadFrame: number; lastActiveAt: number } | undefined;
+    for (const vp of this.#viewports.values()) {
+      if (vp.key === key && (best === undefined || vp.lastActiveAt > best.lastActiveAt)) {
+        best = vp;
+      }
+    }
+    return best?.playheadFrame ?? 0;
+  }
+
+  #enqueuePrimaryViewport(): void {
+    const primary = this.#primaryViewport();
+    if (primary === undefined) return;
+    const state = this.#states.get(primary.key);
+    if (state !== undefined) this.#enqueueEligible(state, primary.playheadFrame);
   }
 
   isActiveComposition(documentPath: string, composition: string): boolean {
-    return this.#activeKey === undefined || this.#activeKey === `${documentPath}\u0000${composition}`;
+    if (this.#viewports.size === 0) return true;
+    return this.#isKeyReferencedByAnyViewport(`${documentPath}\u0000${composition}`);
+  }
+
+  releaseViewport(viewportId: string): void {
+    const removed = this.#viewports.get(viewportId);
+    if (removed === undefined) return;
+    this.#viewports.delete(viewportId);
+    if (!this.#isKeyReferencedByAnyViewport(removed.key)) {
+      this.#cancelPendingPlan(removed.key);
+    }
+    this.#rebuildActiveSignatures();
+    const primary = this.#primaryViewport();
+    if (primary !== undefined) {
+      const state = this.#states.get(primary.key);
+      if (state !== undefined) this.#enqueueEligible(state, primary.playheadFrame);
+      if (this.#prerenderEnabled && primary.audio !== undefined) {
+        this.#audioStore?.prewarm(this.#scope, primary.audio.program);
+      }
+    } else {
+      this.#cancelBackgroundWork();
+    }
   }
 
   /**
-   * Synchronize the active composition's server-rendered audio program with the unified
-   * idle-prerender coordinator. Starts background prewarm only when `idlePrerender` is enabled;
-   * cancels idle-only background audio streams when disabled or when switching to silent/WebAudio.
+   * Synchronize one viewport's server-rendered audio program with the idle-prerender coordinator.
    */
-  syncAudioProgram(composition: string, program: AudioProgram | undefined): void {
-    const activeComp = this.#activeComposition();
-    if (activeComp !== undefined && activeComp !== composition) return;
-    this.#activeAudio = program === undefined ? undefined : { composition, program };
+  syncAudioProgram(composition: string, program: AudioProgram | undefined, viewportId = "default"): void {
+    const existing = this.#viewports.get(viewportId);
+    if (existing !== undefined) {
+      if (program === undefined) delete existing.audio;
+      else existing.audio = { composition, program };
+    }
     if (this.#audioStore === undefined) return;
-    if (program === undefined || !this.#prerenderEnabled) {
+    const primary = this.#primaryViewport();
+    const audio = primary?.audio ?? (program === undefined ? undefined : { composition, program });
+    if (audio === undefined || !this.#prerenderEnabled) {
       void this.#audioStore.cancelIdle(this.#scope).catch(() => undefined);
       return;
     }
-    this.#audioStore.prewarm(this.#scope, program);
+    this.#audioStore.prewarm(this.#scope, audio.program);
   }
 
   targetTier(): NleStudioPreviewTier {
@@ -280,35 +331,44 @@ export class ProjectPrerenderCoordinator {
     const nextTier = resolvePrerenderTier(preference);
     if (this.#targetTier === nextTier) return;
     this.#targetTier = nextTier;
-    const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
-    if (active === undefined) return;
-    const comp = active.snapshot.compositions.find(entry => entry.id === active.composition);
-    const canvas = comp === undefined
-      ? { width: 1920, height: 1080 }
-      : previewCanvasDimensions(comp.picture.canvas, nextTier);
-    this.syncComposition({
-      documentPath: active.documentPath,
-      composition: active.composition,
-      snapshot: active.snapshot,
-      rate: active.rate,
-      canvas,
-      tier: nextTier,
-    });
+    const syncedKeys = new Set<string>();
+    for (const [viewportId, vp] of this.#viewports) {
+      if (syncedKeys.has(vp.key)) continue;
+      syncedKeys.add(vp.key);
+      const active = this.#states.get(vp.key);
+      if (active === undefined) continue;
+      const comp = active.snapshot.compositions.find(entry => entry.id === active.composition);
+      const canvas = comp === undefined
+        ? { width: 1920, height: 1080 }
+        : previewCanvasDimensions(comp.picture.canvas, nextTier);
+      this.syncComposition({
+        viewportId,
+        documentPath: active.documentPath,
+        composition: active.composition,
+        snapshot: active.snapshot,
+        rate: active.rate,
+        canvas,
+        tier: nextTier,
+      });
+    }
   }
 
-  #cancelPendingPlan(): void {
-    if (this.#planTimer !== undefined) {
-      clearTimeout(this.#planTimer);
-      this.#planTimer = undefined;
+  #cancelPendingPlan(key?: string): void {
+    if (key !== undefined) {
+      const timer = this.#planTimers.get(key);
+      if (timer !== undefined) { clearTimeout(timer); this.#planTimers.delete(key); }
+      const abort = this.#planAborts.get(key);
+      if (abort !== undefined) { abort.abort(); this.#planAborts.delete(key); }
+      return;
     }
-    if (this.#planAbort !== undefined) {
-      this.#planAbort.abort();
-      this.#planAbort = undefined;
-    }
+    for (const timer of this.#planTimers.values()) clearTimeout(timer);
+    this.#planTimers.clear();
+    for (const abort of this.#planAborts.values()) abort.abort();
+    this.#planAborts.clear();
   }
 
   /**
-   * Single cancellation authority for all idle background work in this project scope.
+   * Single cancellation authority for idle background work in this project scope.
    * Preserves already-clean cached artifacts while clearing pending/in-flight jobs.
    */
   #cancelBackgroundWork(options?: { readonly cancelPendingPlan?: boolean }): void {
@@ -325,22 +385,28 @@ export class ProjectPrerenderCoordinator {
     }
   }
 
-  #commitActiveSignatures(state: ActiveCompositionState): void {
+  #rebuildActiveSignatures(): void {
     const nextSignatures = new Set<string>();
-    for (const seg of state.plan.segments) {
-      nextSignatures.add(seg.signature);
+    const activeKeys = new Set<string>();
+    for (const vp of this.#viewports.values()) activeKeys.add(vp.key);
+    for (const key of activeKeys) {
+      const state = this.#states.get(key);
+      if (state === undefined) continue;
+      for (const seg of state.plan.segments) {
+        nextSignatures.add(seg.signature);
+      }
     }
-    if (this.#store !== undefined) {
-      for (const oldSig of this.#activeSignatures) {
-        if (!nextSignatures.has(oldSig)) {
-          this.#store.cancel(this.#scope, oldSig);
+    for (const previous of this.#activeSignatures) {
+      if (!nextSignatures.has(previous)) {
+        this.#store?.cancel(this.#scope, previous);
+        const status = this.#statusBySignature.get(previous);
+        if (status === "queued" || status === "rendering") {
+          this.#statusBySignature.delete(previous);
         }
       }
     }
     this.#activeSignatures.clear();
-    for (const sig of nextSignatures) {
-      this.#activeSignatures.add(sig);
-    }
+    for (const sig of nextSignatures) this.#activeSignatures.add(sig);
   }
 
   setPrerenderEnabled(enabled: boolean): void {
@@ -353,14 +419,15 @@ export class ProjectPrerenderCoordinator {
       }
       return;
     }
-    const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
-    if (active !== undefined) {
-      this.#commitActiveSignatures(active);
-      this.#enqueueEligible(active);
-      this.#publish(active.documentPath, active.composition, active);
-    }
-    if (this.#activeAudio !== undefined) {
-      this.#audioStore?.prewarm(this.#scope, this.#activeAudio.program);
+    this.#rebuildActiveSignatures();
+    this.#enqueuePrimaryViewport();
+    const primary = this.#primaryViewport();
+    if (primary !== undefined) {
+      const active = this.#states.get(primary.key);
+      if (active !== undefined) this.#publish(active.documentPath, active.composition, active);
+      if (primary.audio !== undefined) {
+        this.#audioStore?.prewarm(this.#scope, primary.audio.program);
+      }
     }
   }
 
@@ -369,20 +436,24 @@ export class ProjectPrerenderCoordinator {
     return () => { this.#listeners.delete(listener); };
   }
 
-  setPlayheadFrame(playheadFrame: number): void {
+  setPlayheadFrame(playheadFrame: number, viewportId = "default"): void {
     if (!Number.isFinite(playheadFrame)) return;
-    this.#playheadFrame = Math.max(0, Math.floor(playheadFrame));
-    if (this.#activeKey !== undefined) {
-      const state = this.#states.get(this.#activeKey);
-      if (state !== undefined) this.#reprioritizeQueue(state);
+    const frame = Math.max(0, Math.floor(playheadFrame));
+    const existing = this.#viewports.get(viewportId);
+    if (existing !== undefined) {
+      existing.playheadFrame = frame;
+      existing.lastActiveAt = Date.now();
+      const state = this.#states.get(existing.key);
+      if (state !== undefined) this.#reprioritizeQueue(state, frame);
     }
   }
 
   /**
    * Recompute the cut-aligned Lowered-IR SegmentPlan for a committed NLE snapshot.
-   * Uses pure Set diffing (oldSigs - newSigs -> cancel; newSigs -> disk probe + idle queue).
+   * Multiple viewports can view different compositions simultaneously without cancelling each other's cache work.
    */
   syncComposition(input: {
+    readonly viewportId?: string;
     readonly documentPath: string;
     readonly composition: string;
     readonly snapshot: NleProject;
@@ -390,17 +461,25 @@ export class ProjectPrerenderCoordinator {
     readonly canvas: { readonly width: number; readonly height: number };
     readonly tier?: NleStudioPreviewTier;
   }): void {
+    const viewportId = input.viewportId ?? "default";
     const tier = input.tier ?? this.#targetTier;
     const key = `${input.documentPath}\u0000${input.composition}`;
     const canvasKey = `${tier}:${input.canvas.width}x${input.canvas.height}:${input.rate.numerator}/${input.rate.denominator}:standard`;
-    const previousActiveKey = this.#activeKey;
-    const switchedComposition = previousActiveKey !== undefined && previousActiveKey !== key;
-    this.#activeKey = key;
+    const previousViewport = this.#viewports.get(viewportId);
+    const previousKey = previousViewport?.key;
+    const switchedComposition = previousKey !== undefined && previousKey !== key;
 
-    if (switchedComposition) {
-      this.#activeAudio = undefined;
-      this.#cancelBackgroundWork();
-      const previousActive = this.#states.get(previousActiveKey);
+    this.#viewports.set(viewportId, {
+      key,
+      playheadFrame: switchedComposition ? 0 : (previousViewport?.playheadFrame ?? 0),
+      ...(switchedComposition ? {} : (previousViewport?.audio === undefined ? {} : { audio: previousViewport.audio })),
+      lastActiveAt: Date.now(),
+    });
+
+    if (switchedComposition && !this.#isKeyReferencedByAnyViewport(previousKey)) {
+      this.#cancelPendingPlan(previousKey);
+      this.#rebuildActiveSignatures();
+      const previousActive = this.#states.get(previousKey);
       if (previousActive !== undefined) {
         this.#publish(previousActive.documentPath, previousActive.composition, previousActive);
       }
@@ -409,14 +488,14 @@ export class ProjectPrerenderCoordinator {
     const previous = this.#states.get(key);
     if (previous !== undefined && previous.snapshot === input.snapshot && previous.canvasKey === canvasKey) {
       if (switchedComposition) {
-        this.#commitActiveSignatures(previous);
-        this.#enqueueEligible(previous);
+        this.#rebuildActiveSignatures();
+        this.#enqueueEligible(previous, this.#playheadForKey(key));
         this.#publish(input.documentPath, input.composition, previous);
       }
       return;
     }
 
-    this.#cancelPendingPlan();
+    this.#cancelPendingPlan(key);
 
     const applyState = async (nextState: ActiveCompositionState, signal: AbortSignal): Promise<void> => {
       const probedHits = new Map<string, PictureRenderSegmentArtifact>();
@@ -447,7 +526,7 @@ export class ProjectPrerenderCoordinator {
           }));
         }
       }
-      if (signal.aborted || this.#activeKey !== key) return;
+      if (signal.aborted || !this.#isKeyReferencedByAnyViewport(key)) return;
 
       // Atomically commit probed disk hits + segment plan so observers never see a half-probed state.
       for (const [signature, hit] of probedHits) {
@@ -455,23 +534,23 @@ export class ProjectPrerenderCoordinator {
         this.#statusBySignature.set(signature, "clean");
       }
       this.#states.set(key, nextState);
-      this.#commitActiveSignatures(nextState);
-      this.#enqueueEligible(nextState);
+      this.#rebuildActiveSignatures();
+      this.#enqueueEligible(nextState, this.#playheadForKey(key));
       this.#publish(input.documentPath, input.composition, nextState);
     };
 
     const cachedState = this.#cachedStates.get(input.snapshot)?.get(`${key}\u0000${canvasKey}`);
     if (cachedState !== undefined) {
       const controller = new AbortController();
-      this.#planAbort = controller;
+      this.#planAborts.set(key, controller);
       void (async () => {
         try {
           await applyState(cachedState, controller.signal);
         } catch {
           // Ignore aborted disk probes.
         } finally {
-          if (this.#planAbort === controller) {
-            this.#planAbort = undefined;
+          if (this.#planAborts.get(key) === controller) {
+            this.#planAborts.delete(key);
           }
         }
       })();
@@ -485,11 +564,11 @@ export class ProjectPrerenderCoordinator {
     }
 
     const controller = new AbortController();
-    this.#planAbort = controller;
+    this.#planAborts.set(key, controller);
 
     const runPlan = () => {
-      if (this.#planTimer !== undefined) this.#planTimer = undefined;
-      if (controller.signal.aborted || this.#activeKey !== key) return;
+      if (this.#planTimers.get(key) !== undefined) this.#planTimers.delete(key);
+      if (controller.signal.aborted || !this.#isKeyReferencedByAnyViewport(key)) return;
       void (async () => {
         try {
           const compilation = await prepareNleCompilation({
@@ -502,7 +581,7 @@ export class ProjectPrerenderCoordinator {
             pictureOnly: true,
             cache: this.#compilationCache,
           });
-          if (controller.signal.aborted || this.#activeKey !== key) return;
+          if (controller.signal.aborted || !this.#isKeyReferencedByAnyViewport(key)) return;
 
           const plan = compilation.planSegments({
             composition: input.composition,
@@ -567,8 +646,8 @@ export class ProjectPrerenderCoordinator {
         } catch {
           // Ignore aborted or invalid intermediate snapshots during rapid edits.
         } finally {
-          if (this.#planAbort === controller) {
-            this.#planAbort = undefined;
+          if (this.#planAborts.get(key) === controller) {
+            this.#planAborts.delete(key);
           }
         }
       })();
@@ -578,7 +657,7 @@ export class ProjectPrerenderCoordinator {
     // and rapid edits/undos coalesce intermediate plans automatically.
     const timer = setTimeout(runPlan, segmentPlanDeferMs);
     timer.unref();
-    this.#planTimer = timer;
+    this.#planTimers.set(key, timer);
   }
 
   projection(documentPath: string, composition: string): NleStudioRenderSegmentsProjection {
@@ -731,12 +810,10 @@ export class ProjectPrerenderCoordinator {
       this.#store?.clearScope(this.#scope),
       this.#audioStore?.clearScope(this.#scope),
     ]);
-    const active = this.#activeKey === undefined ? undefined : this.#states.get(this.#activeKey);
-    if (active !== undefined) {
-      this.#enqueueEligible(active);
-    }
-    if (this.#prerenderEnabled && this.#activeAudio !== undefined) {
-      this.#audioStore?.prewarm(this.#scope, this.#activeAudio.program);
+    this.#enqueuePrimaryViewport();
+    const primary = this.#primaryViewport();
+    if (this.#prerenderEnabled && primary?.audio !== undefined) {
+      this.#audioStore?.prewarm(this.#scope, primary.audio.program);
     }
     for (const state of this.#states.values()) {
       this.#publish(state.documentPath, state.composition, state);
@@ -747,8 +824,8 @@ export class ProjectPrerenderCoordinator {
     return seg.kind === "heavy" || this.#runtimeHeavy.has(seg.signature);
   }
 
-  #reprioritizeQueue(state: ActiveCompositionState): void {
-    this.#enqueueEligible(state);
+  #reprioritizeQueue(state: ActiveCompositionState, playheadFrame: number): void {
+    this.#enqueueEligible(state, playheadFrame);
   }
 
   #isSatisfiedByCachedArtifact(state: ActiveCompositionState, targetSignature: string): boolean {
@@ -759,14 +836,14 @@ export class ProjectPrerenderCoordinator {
     return sigs.some(sig => this.#artifacts.has(sig));
   }
 
-  #enqueueEligible(state: ActiveCompositionState): void {
+  #enqueueEligible(state: ActiveCompositionState, playheadFrame = this.#playheadForKey(`${state.documentPath}\u0000${state.composition}`)): void {
     if (this.#store === undefined || !this.#prerenderEnabled) return;
     // On software-GPU hosts (WARP / SwiftShader), skip automatic idle background pre-rendering
     // so live interactive editing is not starved.
     if (this.#store.isSoftwareGpu?.() === true) return;
     const enqueues = planEligibleSegmentEnqueues({
       segments: state.plan.segments,
-      playheadFrame: this.#playheadFrame,
+      playheadFrame,
       cachedSignatures: { has: sig => this.#isSatisfiedByCachedArtifact(state, sig) },
       runtimeHeavySignatures: this.#runtimeHeavy,
     });

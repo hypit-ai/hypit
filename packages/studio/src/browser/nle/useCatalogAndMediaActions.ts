@@ -50,7 +50,7 @@ import { useAssetDrag } from "./useAssetDrag.js";
 export type MediaPlacementAt = Omit<Extract<NleStudioOperation, { kind: "media.place-on-new-tracks" }>, "kind" | "media">;
 
 function mediaDropScope(drop: NleStudioMediaDrop, mediaGeneration: number): string {
-  return JSON.stringify([drop.composition, drop.expectedProjectRevision, mediaGeneration, drop.media, drop.target]);
+  return JSON.stringify([drop.composition, drop.expectedRevision, mediaGeneration, drop.media, drop.target]);
 }
 
 function cardNeedsAssetPreparation(assets: Readonly<Record<string, string>> | undefined): boolean {
@@ -76,7 +76,7 @@ export type CatalogAndMediaActionsOptions = {
   readonly selectedTrack: string | undefined;
   readonly activeInspectorTab: string;
   readonly focusedBus: { readonly id: string; readonly revealToken?: number } | undefined;
-  readonly audioMixInspector: { readonly scene: NleAudioMixInspectorScene; readonly revision: number } | undefined;
+  readonly audioMixInspector: { readonly scene: NleAudioMixInspectorScene; readonly revision: string } | undefined;
   readonly perform: (
     operation: () => Promise<void>,
     options?: { readonly gesture?: "timeline" | "canvas" | "inspector"; readonly afterGestures?: boolean },
@@ -87,7 +87,7 @@ export type CatalogAndMediaActionsOptions = {
     receipt: NleStudioOperationReceipt,
     item?: string,
     options?: { readonly waitForInspector?: boolean; readonly recordHistory?: boolean },
-  ) => Promise<void>;
+  ) => Promise<NleStudioOpenProjection | undefined>;
   readonly currentGestureTimeline: () => NleStudioOpenProjection;
   readonly place: (
     operation: NleStudioOperation,
@@ -194,7 +194,7 @@ export function useCatalogAndMediaActions({
     : {
         kind: "media.drop",
         composition: session.timeline.scene.composition,
-        expectedProjectRevision: session.status.projectRevision,
+        expectedRevision: session.status.revision,
         media: candidate.id,
         at: candidate.at ?? editTime(candidate.frame),
         target: candidate.target,
@@ -271,7 +271,7 @@ export function useCatalogAndMediaActions({
     if (current === undefined) throw new Error("NLE Studio session is not open.");
     return {
       composition: current.timeline.scene.composition,
-      expectedProjectRevision: current.status.projectRevision,
+      expectedRevision: current.status.revision,
     };
   };
 
@@ -330,7 +330,7 @@ export function useCatalogAndMediaActions({
     }
     const baseCtx = {
       composition: current.timeline.scene.composition,
-      expectedProjectRevision: current.status.projectRevision,
+      expectedRevision: current.status.revision,
     };
     if (targetStack !== undefined) {
       const receipt = await client.operate({
@@ -430,7 +430,7 @@ export function useCatalogAndMediaActions({
         ...(entry.activeRangeOverride === undefined ? {} : { activeRange: entry.activeRangeOverride }),
         ...(entry.assetsOverride === undefined ? {} : { assets: entry.assetsOverride }),
         ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
-        expectedProjectRevision: status.projectRevision,
+        expectedRevision: status.revision,
       });
       if (target !== undefined) showProgramme();
       const focusTarget = target ?? (items.length === 1 ? items[0] : undefined);
@@ -457,7 +457,7 @@ export function useCatalogAndMediaActions({
       ...(entry.activeRangeOverride === undefined ? {} : { activeRange: entry.activeRangeOverride }),
       ...(entry.assetsOverride === undefined ? {} : { assets: entry.assetsOverride }),
       ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
-      expectedProjectRevision: status.projectRevision,
+      expectedRevision: status.revision,
     });
     showProgramme();
     selectItems([]);
@@ -482,7 +482,7 @@ export function useCatalogAndMediaActions({
       ...(entry.parametersOverride === undefined ? {} : { parameters: entry.parametersOverride }),
       ...(entry.assetsOverride === undefined ? {} : { assets: entry.assetsOverride }),
       ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
-      expectedProjectRevision: status.projectRevision,
+      expectedRevision: status.revision,
     });
     showProgramme();
     selectItems([]);
@@ -507,7 +507,7 @@ export function useCatalogAndMediaActions({
       ...(entry.parametersOverride === undefined ? {} : { parameters: entry.parametersOverride }),
       ...(entry.assetsOverride === undefined ? {} : { assets: entry.assetsOverride }),
       ...(entry.displayName === undefined ? {} : { name: entry.displayName }),
-      expectedProjectRevision: current.status.projectRevision,
+      expectedRevision: current.status.revision,
     });
     showProgramme();
     selectItems([]);
@@ -723,7 +723,7 @@ export function useCatalogAndMediaActions({
       return;
     }
     const at = mediaPlacementAtPlayhead();
-    void perform(async () => acceptMediaPlacement(await placeMediaOnNewTracks([entry.id], at)));
+    void perform(async () => { await acceptMediaPlacement(await placeMediaOnNewTracks([entry.id], at)); });
   };
 
   const dropProjectMedia = (entry: NleStudioMediaEntry, drop: MediaDrop) => {
@@ -759,8 +759,8 @@ export function useCatalogAndMediaActions({
     void perform(async () => {
       try {
         const current = currentGestureTimeline();
-        const acceptedRequest = { ...request, expectedProjectRevision: current.status.projectRevision };
-        const cached = request.expectedProjectRevision === acceptedRequest.expectedProjectRevision
+        const acceptedRequest = { ...request, expectedRevision: current.status.revision };
+        const cached = request.expectedRevision === acceptedRequest.expectedRevision
           && session.media.generation === current.media.generation ? confirmed?.preview : undefined;
         const preview = cached ?? await client.readMediaDrop(acceptedRequest);
         const pending = {
@@ -817,7 +817,7 @@ export function useCatalogAndMediaActions({
         if (card.assetKind === "audio" || card.assetKind === "video" || card.assetKind === "image") {
           const baseCtx = {
             composition: refreshed.timeline.scene.composition,
-            expectedProjectRevision: refreshed.status.projectRevision,
+            expectedRevision: refreshed.status.revision,
           };
           if (drop?.target !== undefined && dropAt !== undefined) {
             const medium = card.assetKind === "audio"
@@ -877,7 +877,7 @@ export function useCatalogAndMediaActions({
           try {
             receipt = await placeMediaOnNewTracks(media, {
               ...targetPlacement,
-              expectedProjectRevision: currentGestureTimeline().status.projectRevision,
+              expectedRevision: currentGestureTimeline().status.revision,
             });
           } catch (error) {
             failures.push(nleT("studio.importedNotPlaced", { count: media.length, error: error instanceof Error ? error.message : String(error) }));

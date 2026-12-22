@@ -1,4 +1,3 @@
-import { Dialog } from "@base-ui/react/dialog";
 import { defaultNleAudioBusId } from "@hypit/nle";
 import type {
   NleStudioMediaEntry,
@@ -222,7 +221,7 @@ export function Studio({
     setSourcePreview(undefined);
   }, []);
   const [playing, setPlaying] = useState(false);
-  const [playFrom, setPlayFrom] = useState<{ generation: string; frame: number; composition: string; projectRevision: number }>();
+  const [playFrom, setPlayFrom] = useState<{ generation: string; frame: number; composition: string; revision: string }>();
   const [muted, setMuted] = useState(false);
   const [playbackProgress, setPlaybackProgress] = useState<{ readonly sent: number; readonly shown: number }>();
   const [binTab, setBinTab] = useState<BinTab>("assets");
@@ -387,14 +386,14 @@ export function Studio({
       return;
     }
     if (picture.generation !== playFrom.generation) {
-      if (picture.composition === playFrom.composition && picture.projectRevision === playFrom.projectRevision
+      if (picture.composition === playFrom.composition && picture.revision === playFrom.revision
         && picture.draft === undefined) {
         const resumeFrame = Math.min(Math.floor(frameRef.current), Math.max(0, playbackEnd - 1));
         setPlayFrom({
           generation: picture.generation,
           frame: resumeFrame,
           composition: picture.composition,
-          projectRevision: picture.projectRevision,
+          revision: picture.revision,
         });
       } else {
         stopPlayback();
@@ -418,7 +417,7 @@ export function Studio({
       generation: picture.generation,
       frame: start,
       composition: picture.composition,
-      projectRevision: picture.projectRevision,
+      revision: picture.revision,
     });
     setPlaying(true);
   }, [canPreview, layout.previewTransport, picture, playbackEnd, playing, programme.unlockAudio, setFrame, stopPlayback, sync.editsInFlight]);
@@ -500,7 +499,7 @@ export function Studio({
   });
 
   const visibleGeneration = programme.visible?.generation;
-  const visibleRevision = programme.visible?.projectRevision ?? -1;
+  const visibleContentRevision = programme.visible?.contentRevision ?? -1;
   const canvasCtrl = useCanvasOverlayController({
     session,
     sessionRef,
@@ -513,7 +512,7 @@ export function Studio({
     externalEditRef: sync.externalEdit,
     inActiveProgramme,
     previewFrame,
-    visibleRevision,
+    visibleContentRevision,
     busyRef: sync.busyRef,
     drafts: sync.drafts,
     previewPlacements: programme.previewPlacements,
@@ -574,7 +573,7 @@ export function Studio({
   const projectName = session.project.name;
   const operationContext = {
     composition: scene.composition,
-    expectedProjectRevision: session.status.projectRevision,
+    expectedRevision: session.status.revision,
   };
   const currentComposition = session.timeline.compositions.find(entry => entry.id === scene.composition)!;
   const activeTrack = inspectorCtrl.selectedTrack === undefined
@@ -732,33 +731,11 @@ export function Studio({
               "--nle-properties-preferred": `${layout.panelWidths.properties}px`,
             } as React.CSSProperties}
           >
-            <Dialog.Root open={sync.saveConflict && sync.conflictOpen} onOpenChange={sync.setConflictOpen}>
-              <Dialog.Portal>
-                <Dialog.Backdrop className="studio-dialog-backdrop"/>
-                <Dialog.Popup className="studio-dialog nle-editor-dialog">
-                  <Dialog.Title>{t("studio.conflictTitle")}</Dialog.Title>
-                  <Dialog.Description>{t("studio.conflictDescription")}</Dialog.Description>
-                  <footer>
-                    <button type="button" className="button" onClick={() => sync.setConflictOpen(false)}>{t("studio.conflictLater")}</button>
-                    <button type="button" className="button primary" onClick={sync.useFileVersion}>{t("studio.conflictUseFile")}</button>
-                  </footer>
-                </Dialog.Popup>
-              </Dialog.Portal>
-            </Dialog.Root>
             <Notice
               closeLabel={t("common.dismissError")}
-              message={!active ? undefined : (sync.showSaveConflict ? t("studio.autosaveConflict") : failure)}
-              {...(sync.showSaveConflict ? {} : { onClose: () => setFailure(undefined) })}
-            >
-              {session.status.persistence.state === "error" && !session.status.persistence.conflict && (
-                <button type="button" className="button" onClick={() => void sync.perform(async () => { await sync.acceptReceipt(await client.saveSession()); })}>
-                  {t("studio.retrySave")}
-                </button>
-              )}
-              {sync.showSaveConflict && (
-                <button type="button" className="button" onClick={() => sync.setConflictOpen(true)}>{t("studio.resolveConflict")}</button>
-              )}
-            </Notice>
+              message={!active ? undefined : failure}
+              onClose={() => setFailure(undefined)}
+            />
             <div className="nle-split-layout" style={{ "--nle-timeline-share": layout.timelineShare } as React.CSSProperties}>
               <div className="nle-upper">
                 <aside className="nle-bin">
@@ -1017,6 +994,7 @@ export function Studio({
                       inspectorTabRequest={inspectorCtrl.inspectorTabRequest}
                       highlightedBus={catalogCtrl.catalogDrag?.drop?.busProcess}
                       editVersion={sync.editVersion}
+                      revisionOrder={sync.revisionOrder}
                       playheadClock={playheadClock}
                       frame={frame}
                       playbackEnd={playbackEnd}
@@ -1092,7 +1070,7 @@ export function Studio({
                       ...operationContext,
                       kind: "timeline.drop" as const,
                       ...intent,
-                      expectedProjectRevision: current.status.projectRevision,
+                      expectedRevision: current.status.revision,
                     };
                     if (continuation === undefined) return client.operate(operation);
                     const track = current.timeline.scene.tracks.find(row => row.items.some(item => item.id === intent.anchor));
@@ -1154,7 +1132,7 @@ export function Studio({
                       await sync.acceptReceipt(result);
                       const removed = await client.operate({
                         composition: session.project.rootComposition,
-                        expectedProjectRevision: result.status.projectRevision,
+                        expectedRevision: result.status.revision,
                         kind: "composition.remove",
                         target: id,
                       });
@@ -1174,16 +1152,36 @@ export function Studio({
                     inspectorCtrl.selectItems([]);
                   })}
                   onCloseGap={(track, positions) => void sync.perform(async () => {
-                    for (const position of positions) {
-                      const status = sessionRef.current!.status;
+                    if (positions.length === 0) return;
+                    const current = sessionRef.current!;
+                    if (positions.length === 1) {
                       await sync.acceptReceipt(await client.operate({
-                        ...operationContext,
+                        composition: current.timeline.scene.composition,
+                        expectedRevision: current.status.revision,
                         kind: "timeline.close-gap",
                         tracks: [track],
-                        at: position,
-                        expectedProjectRevision: status.projectRevision,
+                        at: positions[0]!,
                       }));
+                      return;
                     }
+                    const applied = await client.applyBatch({
+                      composition: current.timeline.scene.composition,
+                      expectedRevision: current.status.revision,
+                      operations: positions.map(at => ({
+                        kind: "timeline.close-gap" as const,
+                        tracks: [track],
+                        at,
+                      })),
+                    });
+                    const status = await client.refreshSession();
+                    await sync.acceptReceipt({
+                      operation: "timeline.close-gap",
+                      status,
+                      projectChanged: applied.commandCount > 0,
+                      invalidated: applied.commandCount > 0
+                        ? ["project", "timeline", "canvas", "inspector", "preview", "delivery"]
+                        : [],
+                    });
                   })}
                   onCompoundUnique={item => sync.place({ ...operationContext, kind: "composition.make-unique", item })}
                   onCompoundExplode={item => sync.place({ ...operationContext, kind: "composition.explode", item })}
@@ -1193,7 +1191,7 @@ export function Studio({
                   onReturnComposition={() => sync.navigate({ ...operationContext, kind: "composition.return" })}
                   onCompound={items => sync.place({ ...operationContext, kind: "composition.compound", items, name: t("comp.compoundName") })}
                   onEditGroup={sync.editGroup}
-                  exportControl={<ExportVideo session={session} disabled={!!sync.saveConflict} localFilesystem={localFilesystem} {...(projectId === undefined ? {} : { projectId })}/>}
+                  exportControl={<ExportVideo session={session} disabled={false} localFilesystem={localFilesystem} {...(projectId === undefined ? {} : { projectId })}/>}
                   onUndo={() => sync.replay("undo")}
                   onRedo={() => sync.replay("redo")}
                 />

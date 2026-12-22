@@ -63,7 +63,7 @@ function applyCurveEdit(curve: NleInspectorCurve, edit: NleInspectorCurveEdit): 
 export function CurvePlot({ plot, onEdit, onPreview, ...view }: InspectorGestureView & {
   readonly plot: NleInspectorCurvePlot;
   readonly onPreview: (curve: string, edit: NleInspectorCurveEdit | undefined) => void;
-  readonly onEdit: (curve: string, edit: NleInspectorCurveEdit) => Promise<number | undefined>;
+  readonly onEdit: (curve: string, edit: NleInspectorCurveEdit) => Promise<string | undefined>;
 }) {
   const t = useNleT();
   const [channel, setChannel] = useState(plot.curves[0]!.id);

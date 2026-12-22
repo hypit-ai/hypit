@@ -116,7 +116,7 @@ export type TimelineControllerModel = {
   readonly playing: boolean;
   readonly index: TimelineIndex;
   readonly projection: NleStudioTimelineProjection;
-  readonly projectRevision: number;
+  readonly revision: string;
   readonly editVersion: number;
   readonly tracks: readonly NleTimelineSceneTrack[];
   readonly selection: ReadonlySet<string>;
@@ -650,7 +650,7 @@ export class TimelineSurfaceController {
       ...intent,
       kind: "timeline.drop",
       composition: this.#model.index.scene.composition,
-      expectedProjectRevision: this.#model.projectRevision,
+      expectedRevision: this.#model.revision,
     });
     if (key === this.#resolvedDropKey) return;
     if (this.#dropResolveRaf) cancelAnimationFrame(this.#dropResolveRaf);

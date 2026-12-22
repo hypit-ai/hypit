@@ -48,7 +48,7 @@ function target(edit: NleDraftEdit): string {
     }
   }
 }
-type Draft = { id: string; target: string; sequence: number; base: number; begin: Promise<void>;
+type Draft = { id: string; target: string; sequence: number; base: string; begin: Promise<void>;
   pending?: NleDraftEdit; running?: Promise<void>; sealed: boolean; promoted: boolean };
 
 /** Transport-only coalescing. Candidate documents and validation live in NLE. */
@@ -59,7 +59,7 @@ export class NleDraftClient {
   readonly #owned = new Set<string>();
   constructor(
     private readonly client: NleSessionClient,
-    readonly revision: () => number,
+    readonly revision: () => string,
     readonly present: (preview: NleStudioPreviewProjection) => void,
     readonly error: (error: unknown) => void,
     readonly onLiveOverrides?: (generation: string, overrides: readonly PictureNodeOverride[]) => boolean,
@@ -79,7 +79,7 @@ export class NleDraftClient {
     return id !== undefined && this.#owned.has(id);
   }
 
-  #open(edit: NleDraftEdit, revision?: number): Draft {
+  #open(edit: NleDraftEdit, revision?: string): Draft {
     const key = target(edit);
     if (this.#draft?.target === key && !this.#draft.sealed) return this.#draft;
     const ownCommit = revision === undefined ? this.#pendingCommit : undefined;
@@ -87,11 +87,11 @@ export class NleDraftClient {
     this.cancel();
     const id = crypto.randomUUID();
     this.#track(id);
-    const draft: Draft = { id, target: key, sequence: 0, base: -1, sealed: false, promoted: false,
+    const draft: Draft = { id, target: key, sequence: 0, base: "", sealed: false, promoted: false,
       begin: Promise.resolve() };
     draft.begin = this.#barrier.then(async () => {
-      draft.base = ownCommit === undefined ? requestedRevision : (await ownCommit).receipt.status.projectRevision;
-      await this.#send({ kind: "begin", id: draft.id, expectedProjectRevision: draft.base });
+      draft.base = ownCommit === undefined ? requestedRevision : (await ownCommit).receipt.status.revision;
+      await this.#send({ kind: "begin", id: draft.id, expectedRevision: draft.base });
     });
     this.#draft = draft;
     return draft;
@@ -171,7 +171,7 @@ export class NleDraftClient {
       this.cancel(); await this.#barrier;
       return { receipt: await this.client.sendCommand(command) };
     }
-    const { expectedProjectRevision: _revision, ...edit } = command;
+    const { expectedRevision: _revision, ...edit } = command;
     const key = target(edit);
     if (this.#draft?.target !== key || this.#draft.sealed) {
       this.cancel(); await this.#barrier;

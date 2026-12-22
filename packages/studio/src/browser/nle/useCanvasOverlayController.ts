@@ -19,7 +19,7 @@ type CanvasSubmission = {
   readonly placements: readonly CanvasInputPlacement[];
   readonly composition: string;
   readonly editVersion: number;
-  readonly revision?: number;
+  readonly contentRevision?: number;
 };
 
 function canvasPlacements(
@@ -57,7 +57,7 @@ export type CanvasOverlayControllerOptions = {
   readonly externalEditRef: RefObject<number>;
   readonly inActiveProgramme: boolean;
   readonly previewFrame: number;
-  readonly visibleRevision: number;
+  readonly visibleContentRevision: number;
   readonly busyRef: RefObject<boolean>;
   readonly drafts: NleDraftClient;
   readonly previewPlacements: (placements: ReadonlyMap<string, NlePicturePlacement>) => boolean;
@@ -74,7 +74,7 @@ export type CanvasOverlayControllerOptions = {
     receipt: NleStudioOperationReceipt,
     item?: string,
     options?: { readonly preview?: NleStudioPreviewProjection; readonly waitForInspector?: boolean; readonly recordHistory?: boolean },
-  ) => Promise<void>;
+  ) => Promise<NleStudioOpenProjection | undefined>;
   readonly onFailure: (message: string | undefined) => void;
 };
 
@@ -94,7 +94,7 @@ export function useCanvasOverlayController({
   externalEditRef,
   inActiveProgramme,
   previewFrame,
-  visibleRevision,
+  visibleContentRevision,
   busyRef,
   drafts,
   previewPlacements,
@@ -119,11 +119,14 @@ export function useCanvasOverlayController({
     [canvasLayers, activeItems],
   );
 
+  const visibleContentRevisionRef = useRef(visibleContentRevision);
+  visibleContentRevisionRef.current = visibleContentRevision;
+
   const pendingCanvas = useMemo(() => {
     const byItem = new Map<string, CanvasFrame>();
     const live = new Map<string, NlePicturePlacement>();
-    for (const { placements: submitted, composition: owner, editVersion: version, revision, interactive } of canvasSubmissions.values()) {
-      if (owner !== composition || version !== editVersion || (revision !== undefined && revision <= visibleRevision)) continue;
+    for (const { placements: submitted, composition: owner, editVersion: version, contentRevision, interactive } of canvasSubmissions.values()) {
+      if (owner !== composition || version !== editVersion || (contentRevision !== undefined && contentRevision <= visibleContentRevision)) continue;
       for (const place of submitted) {
         const pose = canvasLayerFrame(place)!;
         const placementValue: NlePicturePlacement = {
@@ -138,11 +141,11 @@ export function useCanvasOverlayController({
       }
     }
     return { byItem, live };
-  }, [canvasSubmissions, composition, editVersion, visibleRevision, visibleCanvasItems]);
+  }, [canvasSubmissions, composition, editVersion, visibleContentRevision, visibleCanvasItems]);
 
   const draftScope = JSON.stringify([composition, selection, transition, crossfade, selectedTrack, editVersion]);
   const canvasGesture = useRef<readonly CanvasInputPlacement[] | "draft" | undefined>(undefined);
-  const inspectorLiveOverride = useRef<{ active: boolean; settleRevision?: number }>({ active: false });
+  const inspectorLiveOverride = useRef<{ active: boolean; settleContentRevision?: number }>({ active: false });
 
   const showCanvasPlacements = useCallback((placements?: readonly CanvasInputPlacement[]) => {
     const next = new Map(pendingCanvas.live);
@@ -168,26 +171,26 @@ export function useCanvasOverlayController({
 
   useLayoutEffect(() => {
     if (inspectorLiveOverride.current.active) {
-      if (inspectorLiveOverride.current.settleRevision !== undefined
-        && visibleRevision >= inspectorLiveOverride.current.settleRevision) {
+      if (inspectorLiveOverride.current.settleContentRevision !== undefined
+        && visibleContentRevision >= inspectorLiveOverride.current.settleContentRevision) {
         inspectorLiveOverride.current = { active: false };
       } else {
         return;
       }
     }
     if (canvasGesture.current !== "draft") showCanvasPlacements(canvasGesture.current);
-  }, [showCanvasPlacements, visibleRevision]);
+  }, [showCanvasPlacements, visibleContentRevision]);
 
   useEffect(() => {
     setCanvasSubmissions(current => {
       const next = new Map(current);
       for (const [draft, entry] of next) {
         if (entry.composition !== composition || entry.editVersion !== editVersion
-          || (entry.revision !== undefined && entry.revision <= visibleRevision)) next.delete(draft);
+          || (entry.contentRevision !== undefined && entry.contentRevision <= visibleContentRevision)) next.delete(draft);
       }
       return next.size === current.size ? current : next;
     });
-  }, [composition, editVersion, visibleRevision]);
+  }, [composition, editVersion, visibleContentRevision]);
 
   const drawCanvasDraft = (draft: CanvasDraft | undefined) => {
     if (draft === undefined) {
@@ -231,11 +234,11 @@ export function useCanvasOverlayController({
       composition: session.timeline.scene.composition,
       editVersion,
     };
-    const finish = (revision?: number) => setCanvasSubmissions(current => {
-      if (!current.has(draft) && revision !== undefined) return current;
+    const finish = (contentRevision?: number) => setCanvasSubmissions(current => {
+      if (!current.has(draft) && contentRevision !== undefined) return current;
       const next = new Map(current);
-      if (revision === undefined) next.delete(draft);
-      else next.set(draft, { ...submission, revision });
+      if (contentRevision === undefined) next.delete(draft);
+      else next.set(draft, { ...submission, contentRevision });
       return next;
     });
     setCanvasSubmissions(current => new Map(current).set(draft, submission));
@@ -246,12 +249,13 @@ export function useCanvasOverlayController({
           || externalEditRef.current !== editVersion) throw new Error(nleT("studio.canvasChangedDuringDrag"));
         const { receipt, preview } = await sendCommand({
           kind: "spatial.edit",
-          expectedProjectRevision: current.status.projectRevision,
+          expectedRevision: current.status.revision,
           item: draft.id,
           edit: { kind: "pose.transform", from: draft.from, to: draft.frame, anchor: draft.anchor },
         });
-        await acceptReceipt(receipt, undefined, preview === undefined ? {} : { preview });
-        finish(receipt.projectChanged ? receipt.status.projectRevision : undefined);
+        const next = await acceptReceipt(receipt, undefined, preview === undefined ? {} : { preview });
+        const settled = next?.preview.state === "available" ? next.preview.programme?.contentRevision : undefined;
+        finish(receipt.projectChanged ? settled : undefined);
       } catch (error) {
         finish();
         throw error;
@@ -269,7 +273,7 @@ export function useCanvasOverlayController({
         if (current === undefined) return;
         const { receipt, preview } = await sendCommand({
           kind: "inspector.edit",
-          expectedProjectRevision: current.status.projectRevision,
+          expectedRevision: current.status.revision,
           item,
           section,
           field,
@@ -277,16 +281,29 @@ export function useCanvasOverlayController({
         });
         if (heldLive) {
           if (receipt.projectChanged) {
-            inspectorLiveOverride.current = { active: true, settleRevision: receipt.status.projectRevision };
+            const immediate = preview?.state === "available" ? preview.programme?.contentRevision : undefined;
+            inspectorLiveOverride.current = {
+              active: true,
+              ...(immediate === undefined ? {} : { settleContentRevision: immediate }),
+            };
           } else {
             inspectorLiveOverride.current = { active: false };
             showCanvasPlacements();
           }
         }
-        await acceptReceipt(receipt, undefined, {
+        const next = await acceptReceipt(receipt, undefined, {
           ...(preview === undefined ? {} : { preview }),
           waitForInspector: true,
         });
+        if (heldLive && receipt.projectChanged && inspectorLiveOverride.current.active) {
+          const settled = next?.preview.state === "available" ? next.preview.programme?.contentRevision : undefined;
+          if (settled === undefined || visibleContentRevisionRef.current >= settled) {
+            inspectorLiveOverride.current = { active: false };
+            showCanvasPlacements();
+          } else {
+            inspectorLiveOverride.current = { active: true, settleContentRevision: settled };
+          }
+        }
       } catch (error) {
         if (heldLive) {
           inspectorLiveOverride.current = { active: false };

@@ -45,6 +45,9 @@ import {
   normalizeNleRigTransform,
   normalizeNleStackTransform,
   applyNleTransaction,
+  changedNleAddresses,
+  enumerateNleCompositionDependencies,
+  nleReadsOf,
   serializeNleProject,
   createComponentMaterialization,
   createCompositionMaterialization,
@@ -105,7 +108,6 @@ import {
   type NleProcess,
   type NleProcessControlTime,
   type NleProject,
-  type NleProjectService,
   type NleSourceTimeBounds,
   type NleTimelineAppearance,
   type NleTrack,
@@ -129,7 +131,6 @@ import {
 } from "../surface/index.js";
 import {
   HypitError,
-  type ProjectDocumentLease,
   type ProjectHost,
   type ProjectHostContext,
   type ProjectHostResource,
@@ -152,11 +153,8 @@ import {
 import { compositionEntry, planCompound, planCopyComposition, planExplodeComposition, planUniqueComposition, projectCompositionTabs } from "./composition-planning.js";
 import { nleSessionMessage } from "./messages.js";
 import {
-  NleDocumentConflict,
-  nleProjectOwnerProvider,
-  nodeNleProjectSavedAt,
-  acquireNleAutoSave, type NleAutoSaveLease,
   openNodeNleProject,
+  type NodeNleProjectLease,
 } from "../node/index.js";
 import {
   createNleStudioPackageBridge,
@@ -244,7 +242,8 @@ function projectDeliveryService(
 export type OpenNleStudioProductSessionOptions = {
   readonly project: ProjectHost;
   readonly document: string;
-  readonly autoSave?: false | { readonly delayMs: number };
+  readonly historyKey?: string;
+  readonly headless?: boolean;
   readonly frameExecutor?: PictureFrameExecutor;
   readonly mediaTools?: LocalMediaToolchainOptions;
   readonly removeAssets?: boolean;
@@ -261,6 +260,8 @@ export type OpenNleStudioProductSessionOptions = {
 
 export type NleStudioProductInput = {
   readonly document: string;
+  readonly historyKey?: string;
+  readonly headless?: boolean;
 };
 
 export const nleStudioProduct = "hypit.nle-studio";
@@ -312,8 +313,38 @@ function animationInputError(cause: NleAnimationInputError, steps: NleStudioAppl
   return error("");
 }
 
-const contentVersions = new WeakMap<NleProjectService, { generation: number; token: string }>();
-const projectFileOperations = new WeakMap<NleProjectService, Promise<void>>();
+const compositionContentDigests = new WeakMap<NleProject, Map<string, string>>();
+
+function compositionContentDigest(project: NleProject, compositionId: string): string {
+  let byComp = compositionContentDigests.get(project);
+  if (byComp === undefined) {
+    byComp = new Map();
+    compositionContentDigests.set(project, byComp);
+  }
+  const cached = byComp.get(compositionId);
+  if (cached !== undefined) return cached;
+  const compsById = new Map(project.compositions.map(comp => [comp.id, comp] as const));
+  const visited: NleComposition[] = [];
+  const seen = new Set<string>();
+  const visit = (id: string): void => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const comp = compsById.get(id);
+    if (comp === undefined) return;
+    visited.push(comp);
+    for (const dep of enumerateNleCompositionDependencies(comp)) visit(dep.target);
+  };
+  visit(compositionId);
+  const digest = createHash("sha256")
+    .update(JSON.stringify({
+      editRate: project.editRate,
+      parameterRecords: project.parameterRecords ?? null,
+      compositions: visited,
+    }))
+    .digest("hex");
+  byComp.set(compositionId, digest);
+  return digest;
+}
 
 type NestedVisit = { readonly parent: string; readonly child: string; readonly at: ExactTemporalValue };
 
@@ -342,10 +373,9 @@ export class NleStudioProductSession {
   readonly #project: ProjectHost;
   readonly #context: ProjectHostContext;
   readonly #projectDocument: string;
-  readonly #projectLease: ProjectDocumentLease<NleProjectService>;
+  readonly #projectLease: NodeNleProjectLease;
   readonly #editing: StudioEditingContext;
   readonly #surface: NleEditingSurface;
-  readonly #autoSave: NleAutoSaveLease | undefined;
   #packages: NleStudioPackageBridge;
   readonly #renderedPreviews: RenderedPicturePreviews | undefined;
   readonly #renderedAudio: RenderedAudioPreviews | undefined;
@@ -375,9 +405,8 @@ export class NleStudioProductSession {
   #programmeMediaGeneration = 0;
   #previewEffective: NleStudioPreviewTier = "full";
   #fileGeneration = 0;
+  #eventSeq = 0;
   #sessionChangeSeq = 0;
-  #reloadingDocument = false;
-  #pendingComponentGeneration: number | undefined;
   #liveOverrideDraftId: string | undefined;
   #clipboard: StudioClipboard | undefined;
   #navigation: readonly NestedVisit[] = [];
@@ -392,11 +421,11 @@ export class NleStudioProductSession {
     project: ProjectHost;
     context: ProjectHostContext;
     projectDocument: string;
-    projectLease: ProjectDocumentLease<NleProjectService>;
+    projectLease: NodeNleProjectLease;
     editing: StudioEditingContext;
     surface: NleEditingSurface;
     packages: NleStudioPackageBridge;
-    autoSave: OpenNleStudioProductSessionOptions["autoSave"];
+    headless: boolean;
     frameExecutor: PictureFrameExecutor | undefined;
     mediaTools: LocalMediaToolchainOptions | undefined;
     removeAssets: boolean;
@@ -418,7 +447,7 @@ export class NleStudioProductSession {
     this.#localAudio = value.mediaTools !== undefined;
     this.#surface = value.surface;
     this.#packages = value.packages;
-    this.programme = value.frameExecutor === undefined ? undefined
+    this.programme = value.headless || value.frameExecutor === undefined ? undefined
       : new NleStudioProgramme(value.project, value.projectDocument, value.frameExecutor, value.mediaTools, () => {
         this.#fileGeneration += 1;
         this.#emit({ scope: "product", kind: "preview.inputs-changed", status: this.#status(), invalidated: ["preview", "timeline", "inspector"] });
@@ -428,19 +457,23 @@ export class NleStudioProductSession {
         ...(value.segmentStore === undefined ? {} : { store: value.segmentStore }),
         ...(value.audioMixdownStore === undefined ? {} : { audioStore: value.audioMixdownStore }),
         ...(value.prerender === undefined ? {} : { prerender: value.prerender }),
+        onRefreshDocument: () => {
+          if (this.closed.aborted) return;
+          void this.#projectLease.service.refresh().catch(() => undefined);
+        },
       });
     this.#unsubscribeSegments = this.programme?.segments.subscribe((composition, segments) => {
       if (composition !== this.#editing.activeComposition) return;
       this.#emit({ scope: "segment-cache", composition, segments });
     });
-    if (value.frameExecutor?.openCapture !== undefined) {
+    if (!value.headless && value.frameExecutor?.openCapture !== undefined) {
       this.#renderedPreviews = new RenderedPicturePreviews(value.project, value.projectDocument,
         value.frameExecutor.openCapture.bind(value.frameExecutor),
         this.programme?.compilationCache,
         value.picturePreviewCacheDir,
         value.onPicturePreviewWrite);
     }
-    if (value.mediaTools !== undefined) {
+    if (!value.headless && value.mediaTools !== undefined) {
       this.#renderedAudio = new RenderedAudioPreviews(value.project, value.projectDocument, value.mediaTools);
     }
     this.#removeAssets = value.removeAssets;
@@ -456,31 +489,21 @@ export class NleStudioProductSession {
       });
     });
     this.#unsubscribeSurface = this.#surface.subscribe((change) => {
-      if (change.kind !== "savepoint") {
-        this.#updateEditingContext(this.#projectLease.service.snapshot().project);
-      }
-      const invalidated: NleStudioInvalidation[] = change.kind === "savepoint" ? []
-        : ["project", "timeline", "canvas", "inspector", "preview", "delivery"];
+      this.#updateEditingContext(this.#projectLease.service.snapshot().project);
       this.#emit({
         scope: "product",
         kind: `project.${change.kind}`,
         status: this.#status(change.status),
-        invalidated,
+        invalidated: ["project", "timeline", "canvas", "inspector", "preview", "delivery"],
+        ownSession: change.session === this.#projectLease.session,
       });
     });
-    this.#autoSave = value.autoSave === false ? undefined
-      : acquireNleAutoSave(this.#context, this.#projectDocument, this.#projectLease.service, value.autoSave?.delayMs ?? 200,
-        () => this.#emit({ scope: "product", kind: "document.persistence", status: this.#status(), invalidated: [] }));
     this.#unsubscribeMedia = this.#project.subscribe((event) => {
       if (event.kind === "media.library") {
         this.#emit({ scope: "project", kind: event.kind, status: this.#status(), invalidated: event.invalidated });
         return;
       }
       if (event.kind === "components.changed") {
-        if (this.#reloadingDocument) {
-          this.#pendingComponentGeneration = event.generation;
-          return;
-        }
         this.#commitComponentChange(event.generation);
         return;
       }
@@ -495,7 +518,7 @@ export class NleStudioProductSession {
         generation: event.generation,
       });
     });
-    this.#unsubscribeProxies = this.#project.assets.proxies?.subscribe(change => {
+    this.#unsubscribeProxies = value.headless ? undefined : this.#project.assets.proxies?.subscribe(change => {
       if (this.closed.aborted) return;
       if (!this.#pendingPlayableProxies.delete(change.reference.path)) return;
       this.#emit({
@@ -509,7 +532,11 @@ export class NleStudioProductSession {
 
   static async open(options: OpenNleStudioProductSessionOptions): Promise<NleStudioProductSession> {
     const projectContext = options.project;
-    const projectLease = await openNodeNleProject(options.project, options.document);
+    const projectLease = await openNodeNleProject(
+      options.project,
+      options.document,
+      options.historyKey === undefined ? {} : { historyKey: options.historyKey },
+    );
     try {
       const editing: StudioEditingContext = {
         activeComposition: projectLease.service.snapshot().project.rootComposition,
@@ -517,6 +544,7 @@ export class NleStudioProductSession {
       };
       const packages = createNleStudioPackageBridge(projectContext.packages);
       const surface = openNleEditingSurface(projectLease.service, {
+        session: projectLease.session,
         context: editing,
         authoring: packages.authoring,
         componentDefinitions: packages.componentDefinitions,
@@ -532,7 +560,7 @@ export class NleStudioProductSession {
         editing,
         surface,
         packages,
-        autoSave: options.autoSave,
+        headless: options.headless === true,
         frameExecutor: options.frameExecutor,
         mediaTools: options.mediaTools,
         removeAssets: options.removeAssets === true,
@@ -555,27 +583,10 @@ export class NleStudioProductSession {
     if (this.closed.aborted) throw new Error("NLE Studio Product Session is closed.");
   }
 
-  /** An open Service generation guards local edits. A document token survives closing the last session. */
-  #documentRevision(snapshot: ReturnType<NleProjectService["snapshot"]>, expected?: string): string {
-    const service = this.#projectLease.service;
-    let version = contentVersions.get(service);
-    if (version?.generation !== snapshot.revision) {
-      const token = createHash("sha256")
-        .update(this.#project.boundary.root).update("\0").update(this.#projectDocument).update("\0")
-        .update(serializeNleProject(snapshot.project)).digest("hex");
-      version = { generation: snapshot.revision, token };
-      contentVersions.set(service, version);
-    }
-    if (expected !== undefined && expected !== version.token) {
-      throw new NleOperationError("conflict", "revision-conflict", "The NLE document changed. Inspect it again before editing.",
-        { document: this.#projectDocument, expected, actual: version.token });
-    }
-    return version.token;
-  }
-
   async validate(options: { readonly composition?: string; readonly signal?: AbortSignal } = {}) {
     this.#assertOpen();
     await Promise.all([
+      this.#projectLease.service.refresh(),
       this.#project.components?.refresh(),
       this.#project.assets.refresh(),
     ]);
@@ -640,8 +651,7 @@ export class NleStudioProductSession {
     return {
       ok: diagnostics.length === 0,
       document: this.#projectDocument,
-      revision: this.#documentRevision(snapshot),
-      dirty: snapshot.dirty,
+      revision: snapshot.revision,
       composition: composition.id,
       canvas: composition.picture.canvas,
       editRate: rate,
@@ -656,9 +666,12 @@ export class NleStudioProductSession {
   }
 
   #emit(event: NleStudioEvent): void {
+    const enriched: NleStudioEvent = event.scope === "product" || event.scope === "project"
+      ? { ...event, eventSeq: ++this.#eventSeq }
+      : event;
     for (const listener of this.#listeners) {
       try {
-        listener(structuredClone(event));
+        listener(structuredClone(enriched));
       } catch {
         // Observation cannot veto an accepted owner change or Action update.
       }
@@ -1467,10 +1480,11 @@ export class NleStudioProductSession {
 
   #status(surface = this.#surface.status()): NleStudioStatus {
     const draft = this.#surface.draftStatus();
-    return { ...surface, ...(draft === undefined ? {} : { draft }), persistence: this.#autoSave?.status() ?? { state: "manual" }, savedAt: new Date(nodeNleProjectSavedAt(this.#projectLease.service)).toISOString() };
+    return { ...surface, ...(draft === undefined ? {} : { draft }) };
   }
 
   async #openProjection(locale?: string): Promise<NleStudioOpenProjection> {
+    await this.#projectLease.service.refresh();
     const catalog = await this.#project.assets.observe();
     const [media, mediaLibrary, delivery] = await Promise.all([this.#projectMedia(catalog), this.#mediaLibrary(), this.#deliveryProjection()]);
     return {
@@ -1559,7 +1573,8 @@ export class NleStudioProductSession {
     const { activeComposition } = this.#editing;
     const { editRate } = project;
     const composition = project.compositions.find(entry => entry.id === activeComposition);
-    const key = JSON.stringify([accepted.stateId, draft?.id, draft?.sequence, activeComposition, editRate.numerator, editRate.denominator, this.#programmeMediaGeneration, this.#fileGeneration]);
+    const contentDigest = compositionContentDigest(accepted.project, activeComposition);
+    const key = JSON.stringify([contentDigest, draft?.id, draft?.sequence, activeComposition, editRate.numerator, editRate.denominator, this.#programmeMediaGeneration, this.#fileGeneration]);
     const programme = composition === undefined || nleCompositionDuration(project, composition).ticks === "0" ? undefined
       : this.programme.select(key, composition.id, project, editRate, revision,
         draft === undefined ? undefined : { id: draft.id, baseRevision: draft.baseRevision, sequence: draft.sequence },
@@ -1609,8 +1624,8 @@ export class NleStudioProductSession {
       case "timeline": return { kind: "timeline", value: this.#timeline(await getCatalog(), locale) };
       case "timeline-drop": {
         const project = this.#projectLease.service.snapshot();
-        if (project.revision !== request.drop.expectedProjectRevision) {
-          throw new NleEditingSurfaceRevisionConflict(request.drop.expectedProjectRevision, project.revision);
+        if (project.revision !== request.drop.expectedRevision) {
+          throw new NleEditingSurfaceRevisionConflict(request.drop.expectedRevision, project.revision);
         }
         const composition = project.project.compositions.find(value => value.id === request.drop.composition);
         if (composition === undefined || this.#editing.activeComposition !== composition.id) {
@@ -1624,7 +1639,7 @@ export class NleStudioProductSession {
       case "media-drop": {
         const { drop } = request;
         const { project, revision } = this.#projectLease.service.snapshot();
-        if (revision !== drop.expectedProjectRevision) throw new NleEditingSurfaceRevisionConflict(drop.expectedProjectRevision, revision);
+        if (revision !== drop.expectedRevision) throw new NleEditingSurfaceRevisionConflict(drop.expectedRevision, revision);
         const composition = project.compositions.find(value => value.id === drop.composition);
         if (composition === undefined || this.#editing.activeComposition !== composition.id) {
           throw new Error(`NLE Studio Media drop targets inactive Composition ${drop.composition}.`);
@@ -1636,8 +1651,8 @@ export class NleStudioProductSession {
       case "timeline-cuts": {
         const { cut } = request;
         const { project, revision } = this.#projectLease.service.snapshot();
-        if (revision !== cut.expectedProjectRevision) {
-          throw new NleEditingSurfaceRevisionConflict(cut.expectedProjectRevision, revision);
+        if (revision !== cut.expectedRevision) {
+          throw new NleEditingSurfaceRevisionConflict(cut.expectedRevision, revision);
         }
         const composition = project.compositions.find(value => value.id === cut.composition);
         if (composition === undefined || this.#editing.activeComposition !== composition.id) {
@@ -1698,8 +1713,8 @@ export class NleStudioProductSession {
       case "timeline-speed": {
         const { edit } = request;
         const { project, revision } = this.#projectLease.service.snapshot();
-        if (revision !== edit.expectedProjectRevision) {
-          throw new NleEditingSurfaceRevisionConflict(edit.expectedProjectRevision, revision);
+        if (revision !== edit.expectedRevision) {
+          throw new NleEditingSurfaceRevisionConflict(edit.expectedRevision, revision);
         }
         const composition = project.compositions.find(value => value.id === edit.composition);
         if (composition === undefined || this.#editing.activeComposition !== composition.id) {
@@ -1716,8 +1731,8 @@ export class NleStudioProductSession {
       case "composition-actions": {
         const { selection } = request;
         const { project, revision } = this.#projectLease.service.snapshot();
-        if (revision !== selection.expectedProjectRevision) {
-          throw new NleEditingSurfaceRevisionConflict(selection.expectedProjectRevision, revision);
+        if (revision !== selection.expectedRevision) {
+          throw new NleEditingSurfaceRevisionConflict(selection.expectedRevision, revision);
         }
         const composition = project.compositions.find(value => value.id === selection.composition);
         if (composition === undefined || this.#editing.activeComposition !== composition.id) {
@@ -1823,7 +1838,7 @@ export class NleStudioProductSession {
     };
   }
 
-  draft(request: NleDraftRequest): NleStudioDraftResponse {
+  async draft(request: NleDraftRequest): Promise<NleStudioDraftResponse> {
     this.#assertOpen();
     let draft: NleStudioDraftResponse["draft"];
     let receipt: NleStudioOperationReceipt | undefined;
@@ -1832,7 +1847,7 @@ export class NleStudioProductSession {
     try {
       switch (request.kind) {
         case "begin":
-          draft = this.#surface.beginDraft(request.id, request.expectedProjectRevision);
+          draft = this.#surface.beginDraft(request.id, request.expectedRevision);
           break;
         case "replace": {
           draft = this.#surface.replaceDraft(request.id, request.sequence, request.edits);
@@ -1852,7 +1867,7 @@ export class NleStudioProductSession {
         case "commit":
           this.#liveOverrideDraftId = undefined;
           receipt = this.#receipt("draft.commit",
-            this.#surface.commitDraft(request.id, request.sequence, request.edits, request.operationId));
+            await this.#surface.commitDraft(request.id, request.sequence, request.edits, request.operationId));
           break;
         case "cancel": {
           const wasLiveOverride = this.#liveOverrideDraftId === request.id;
@@ -1889,27 +1904,31 @@ export class NleStudioProductSession {
 
   async command(command: NleEditingSurfaceCommand): Promise<NleStudioOperationReceipt> {
     this.#assertOpen();
-    return this.#receipt(command.kind, this.#surface.command(command));
+    return this.#receipt(command.kind, await this.#surface.command(command));
   }
 
   async operate(operation: NleStudioOperation): Promise<NleStudioOperationReceipt> {
     this.#assertOpen();
+    await this.#projectLease.service.refresh();
     const projectSnapshot = this.#projectLease.service.snapshot();
-    if (projectSnapshot.revision !== operation.expectedProjectRevision) {
-      throw new NleEditingSurfaceRevisionConflict(operation.expectedProjectRevision, projectSnapshot.revision);
+    if (projectSnapshot.revision !== operation.expectedRevision) {
+      const since = this.#projectLease.service.changedSince(operation.expectedRevision, this.#projectLease.session);
+      if (since === undefined) {
+        throw new NleEditingSurfaceRevisionConflict(operation.expectedRevision, projectSnapshot.revision);
+      }
     }
     const { project } = projectSnapshot;
     const composition = project.compositions.find(entry => entry.id === operation.composition);
     if (composition === undefined || this.#editing.activeComposition !== composition.id) {
       throw new Error(`NLE Studio Operation targets inactive Composition ${operation.composition}.`);
     }
-    const commit = (kind: string, commands: readonly NleCommand[], result: NleStudioOperationReceipt["result"]) => {
+    const commit = async (kind: string, commands: readonly NleCommand[], result: NleStudioOperationReceipt["result"]) => {
       this.#assertOpen();
       if (this.#editing.activeComposition !== composition.id) throw new Error(`NLE Studio Operation targets inactive Composition ${composition.id}.`);
       if (commands.length === 0) return this.#observationReceipt(kind, [], result);
-      return this.#receipt(kind, this.#surface.command({
+      return this.#receipt(kind, await this.#surface.command({
         kind: "project.transact",
-        expectedProjectRevision: projectSnapshot.revision,
+        expectedRevision: operation.expectedRevision,
         commands,
       }), result);
     };
@@ -1918,11 +1937,15 @@ export class NleStudioProductSession {
 
   async applyBatch(request: NleStudioApplyRequest): Promise<NleStudioApplyResponse> {
     this.#assertOpen();
+    await this.#projectLease.service.refresh();
     const snapshot = this.#projectLease.service.snapshot();
-    if (request.expectedProjectRevision !== undefined && snapshot.revision !== request.expectedProjectRevision) {
-      throw new NleEditingSurfaceRevisionConflict(request.expectedProjectRevision, snapshot.revision);
+    const baseRevision = request.expectedRevision ?? snapshot.revision;
+    if (request.expectedRevision !== undefined && snapshot.revision !== request.expectedRevision) {
+      const since = this.#projectLease.service.changedSince(request.expectedRevision, this.#projectLease.session);
+      if (since === undefined) {
+        throw new NleEditingSurfaceRevisionConflict(request.expectedRevision, snapshot.revision);
+      }
     }
-    const baseRevision = this.#documentRevision(snapshot, request.expectedRevision);
     const packages = this.#packages;
     let workingProject = snapshot.project;
     let activeCompositionId = request.composition ?? this.#editing.activeComposition;
@@ -1963,7 +1986,7 @@ export class NleStudioProductSession {
         const fullOp = {
           ...rawStep,
           composition: stepCompId,
-          expectedProjectRevision: snapshot.revision,
+          expectedRevision: snapshot.revision,
         } as NleStudioOperation;
         let stepCommands: readonly NleCommand[] = [];
         let stepResult: NleStudioOperationReceipt["result"] | undefined;
@@ -2027,16 +2050,24 @@ export class NleStudioProductSession {
       totalFrames,
     };
 
-    const current = this.#projectLease.service.snapshot();
-    if (current.revision !== snapshot.revision) throw new NleEditingSurfaceRevisionConflict(snapshot.revision, current.revision);
     if (request.dryRun === true) {
+      const writes = changedNleAddresses(snapshot.project, workingProject);
+      if (writes.size > 0 && request.expectedRevision !== undefined) {
+        const reads = nleReadsOf(workingProject, writes);
+        await this.#projectLease.service.requireUnchanged(
+          baseRevision,
+          new Set([...writes, ...reads]),
+          "Another caller changed this part of the NLE timeline. Read the current revision and retry.",
+          this.#projectLease.session,
+        );
+      }
+      const current = this.#projectLease.service.snapshot();
       return {
         dryRun: true,
         document: this.#projectDocument,
         composition: finalComp.id,
         baseRevision,
-        revision: baseRevision,
-        saved: false,
+        revision: current.revision,
         commandCount: allCommands.length,
         checks,
         steps,
@@ -2045,21 +2076,18 @@ export class NleStudioProductSession {
     }
 
     if (allCommands.length > 0) {
-      this.#projectLease.service.transact({
-        expectedRevision: snapshot.revision,
+      await this.#projectLease.service.transact({
+        expectedRevision: baseRevision,
         commands: allCommands,
-      });
+      }, this.#projectLease.session);
     }
-    const shouldSave = request.save !== false && allCommands.length > 0;
-    if (shouldSave) await this.#saveAfterEdit();
     const after = this.#projectLease.service.snapshot();
     return {
       dryRun: false,
       document: this.#projectDocument,
       composition: finalComp.id,
       baseRevision,
-      revision: this.#documentRevision(after),
-      saved: !after.dirty,
+      revision: after.revision,
       commandCount: allCommands.length,
       checks,
       steps,
@@ -2073,38 +2101,43 @@ export class NleStudioProductSession {
     if (!Number.isSafeInteger(requested) || requested < 1) {
       throw new Error(`NLE ${action} steps must be a positive integer.`);
     }
-    const baseRevision = this.#documentRevision(this.#projectLease.service.snapshot(), request.expectedRevision);
+    await this.#projectLease.service.refresh();
+    const before = this.#projectLease.service.snapshot();
+    if (request.expectedRevision !== undefined && request.expectedRevision !== before.revision) {
+      const since = this.#projectLease.service.changedSince(request.expectedRevision, this.#projectLease.session);
+      if (since === undefined) {
+        throw new NleEditingSurfaceRevisionConflict(request.expectedRevision, before.revision);
+      }
+    }
+    const baseRevision = before.revision;
     let applied = 0;
     for (let i = 0; i < requested; i += 1) {
-      const status = this.#surface.status();
-      if (action === "undo" ? !status.projectHistory.canUndo : !status.projectHistory.canRedo) break;
-      const currentRev = this.#projectLease.service.snapshot().revision;
-      this.#receipt(`project.${action}`, this.#surface.command({
+      const history = this.#projectLease.service.history(this.#projectLease.session);
+      if (action === "undo" ? history.undo === 0 : history.redo === 0) break;
+      await this.#surface.command({
         kind: action === "undo" ? "project.undo" : "project.redo",
-        expectedProjectRevision: currentRev,
-      }));
+        ...(i === 0 && request.expectedRevision !== undefined ? { expectedRevision: request.expectedRevision } : {}),
+      });
       applied += 1;
     }
-    if (applied > 0 && request.save !== false) await this.#saveAfterEdit();
     const after = this.#projectLease.service.snapshot();
-    const status = this.#surface.status();
+    const history = this.#projectLease.service.history(this.#projectLease.session);
     return {
       action,
       document: this.#projectDocument,
       stepsApplied: applied,
       baseRevision,
-      revision: this.#documentRevision(after),
-      saved: !after.dirty,
-      canUndo: status.projectHistory.canUndo,
-      canRedo: status.projectHistory.canRedo,
+      revision: after.revision,
+      undo: history.undo,
+      redo: history.redo,
     };
   }
 
   async inspectDetailed(request: NleStudioInspectRequest, locale?: string): Promise<Readonly<Record<string, unknown>>> {
     this.#assertOpen();
+    await this.#projectLease.service.refresh();
     const snapshot = this.#projectLease.service.snapshot();
-    const { project, dirty } = snapshot;
-    const revision = this.#documentRevision(snapshot);
+    const { project, revision } = snapshot;
     const composition = findNleComposition(project, request.composition ?? this.#editing.activeComposition);
     const editRate = project.editRate;
     if (request.mode === "document") {
@@ -2112,7 +2145,7 @@ export class NleStudioProductSession {
       const frames = duration.numerator * BigInt(editRate.numerator);
       const base = duration.denominator * BigInt(editRate.denominator);
       return {
-        revision, sessionRevision: snapshot.revision, dirty, composition: composition.id, editRate,
+        revision, composition: composition.id, editRate,
         canvas: composition.picture.canvas, totalFrames: Number((frames + base - 1n) / base),
       } satisfies NleDocumentObservation;
     }
@@ -2180,7 +2213,6 @@ export class NleStudioProductSession {
         document: this.#projectDocument,
         project: { id: project.id, name: project.name, rootComposition: project.rootComposition },
         revision,
-        dirty,
         composition: {
           id: composition.id,
           name: composition.name,
@@ -2773,7 +2805,7 @@ export class NleStudioProductSession {
     commit: <K extends NleStudioOperation["kind"]>(
       kind: K, commands: readonly NleCommand[],
       result: K extends DefinedKind ? DefinedResult<NoInfer<K>> : NleStudioOperationReceipt["result"],
-    ) => NleStudioOperationReceipt,
+    ) => NleStudioOperationReceipt | Promise<NleStudioOperationReceipt>,
   ): Promise<NleStudioOperationReceipt> {
     const frameTime = (value: number) => studioFrameTime(value, project.editRate);
     const durationOverride = "durationFrames" in operation ? operation.durationFrames : undefined;
@@ -3985,7 +4017,7 @@ export class NleStudioProductSession {
         const commands = operation.kind === "clipboard.cut"
           ? planTimelineEdit(context, { ...operation, kind: "timeline.remove" }).commands
           : [];
-        const receipt = commit(operation.kind, commands, { count: clipboard.count });
+        const receipt = await commit(operation.kind, commands, { count: clipboard.count });
         this.#clipboard = clipboard;
         return this.#clipboardChanged(receipt);
       }
@@ -5102,9 +5134,10 @@ export class NleStudioProductSession {
 
   async startAction(request: NleStudioActionRequest): Promise<NleStudioActionObservation> {
     this.#assertOpen();
+    await this.#projectLease.service.refresh();
     const snapshot = this.#projectLease.service.snapshot();
-    if (snapshot.revision !== request.expectedProjectRevision) {
-      throw new NleEditingSurfaceRevisionConflict(request.expectedProjectRevision, snapshot.revision);
+    if (snapshot.revision !== request.expectedRevision) {
+      throw new NleEditingSurfaceRevisionConflict(request.expectedRevision, snapshot.revision);
     }
     if (this.#delivery === undefined) throw new Error("NLE Studio video delivery is unavailable.");
     const handle = await this.#delivery.start({
@@ -5149,16 +5182,17 @@ export class NleStudioProductSession {
   }
 
   async prepareClientDownload(input: {
-    readonly expectedProjectRevision: number;
+    readonly expectedRevision: string;
     readonly profile: PictureVideoDeliveryProfile;
     readonly composition?: string;
     readonly range?: TemporalRange;
     readonly clientId?: string;
   }, signal?: AbortSignal): Promise<PictureClientDownloadPlan> {
     this.#assertOpen();
+    await this.#projectLease.service.refresh();
     const snapshot = this.#projectLease.service.snapshot();
-    if (snapshot.revision !== input.expectedProjectRevision) {
-      throw new NleEditingSurfaceRevisionConflict(input.expectedProjectRevision, snapshot.revision);
+    if (snapshot.revision !== input.expectedRevision) {
+      throw new NleEditingSurfaceRevisionConflict(input.expectedRevision, snapshot.revision);
     }
     if (this.#delivery?.prepareClientDownload === undefined) {
       throw new Error("NLE Studio browser local download is unavailable.");
@@ -5196,32 +5230,10 @@ export class NleStudioProductSession {
     await entry.session.close().catch(() => undefined);
   }
 
-  #withProjectFile<Result>(operation: () => Promise<Result>): Promise<Result> {
-    const service = this.#projectLease.service;
-    const prior = projectFileOperations.get(service) ?? Promise.resolve();
-    const next = prior.then(() => { this.#assertOpen(); return operation(); });
-    projectFileOperations.set(service, next.then(() => undefined, () => undefined));
-    return next;
-  }
-
-  async #saveAfterEdit(): Promise<void> {
-    try { await this.save(); }
-    catch (error) {
-      const conflict = error instanceof NleDocumentConflict;
-      throw new NleOperationError(conflict ? "conflict" : "unavailable", conflict ? "document-conflict" : "save-failed",
-        `The edit was applied in memory but saving failed. Inspect the document before retrying. ${error instanceof Error ? error.message : String(error)}`,
-        { document: this.#projectDocument, applied: "true", saved: "false" });
-    }
-  }
-
-  save(): Promise<NleStudioOperationReceipt> {
-    return this.#withProjectFile(async () => {
-      if (this.#autoSave !== undefined) await this.#autoSave.flush();
-      else if (this.#projectLease.service.snapshot().dirty) {
-        await nleProjectOwnerProvider.save(this.#context, this.#projectDocument, this.#projectLease.service);
-      }
-      return this.#observationReceipt("document.save", []);
-    });
+  async refresh(): Promise<NleStudioStatus> {
+    this.#assertOpen();
+    await this.#projectLease.service.refresh();
+    return this.#status();
   }
 
   #commitComponentChange(generation: number): void {
@@ -5246,37 +5258,8 @@ export class NleStudioProductSession {
     });
   }
 
-  reload(options?: { readonly force?: boolean }): Promise<NleStudioOperationReceipt> {
-    return this.#withProjectFile(async () => {
-      this.#reloadingDocument = true;
-      this.#pendingComponentGeneration = undefined;
-      try {
-        await nleProjectOwnerProvider.reload(
-          this.#context,
-          this.#projectDocument,
-          this.#projectLease.service,
-          options,
-        );
-        await this.#project.assets.refresh();
-      } finally {
-        this.#reloadingDocument = false;
-        const pendingGeneration = this.#pendingComponentGeneration;
-        this.#pendingComponentGeneration = undefined;
-        if (pendingGeneration !== undefined) {
-          this.#commitComponentChange(pendingGeneration);
-        }
-      }
-      return {
-        operation: "document.reload",
-        status: this.#status(),
-        projectChanged: true,
-        invalidated: ["project", "catalog", "timeline", "canvas", "inspector", "media", "preview"],
-      };
-    });
-  }
-
   retainWhenDisconnected(): boolean {
-    return this.#deliverySubscriptions.size > 0 || this.#projectLease.service.snapshot().dirty;
+    return this.#deliverySubscriptions.size > 0;
   }
 
   observeSegments(): NleStudioRenderSegmentsProjection {
@@ -5293,10 +5276,10 @@ export class NleStudioProductSession {
   }): void {
     this.#assertOpen();
     const coordinator = this.programme?.segments;
-    if (coordinator === undefined) return;
+    if (coordinator === undefined || this.programme === undefined) return;
     const composition = this.#editing.activeComposition;
     if (typeof input.playheadFrame === "number" && Number.isFinite(input.playheadFrame)) {
-      coordinator.setPlayheadFrame(input.playheadFrame);
+      coordinator.setPlayheadFrame(input.playheadFrame, this.programme.viewportId);
     }
     if (typeof input.slowFrame === "number" && Number.isFinite(input.slowFrame)
       && typeof input.durationMs === "number" && Number.isFinite(input.durationMs)) {
@@ -5314,12 +5297,6 @@ export class NleStudioProductSession {
 
   async close(): Promise<void> {
     if (this.closed.aborted) return;
-    try {
-      await this.#autoSave?.flush();
-    } catch {
-      // Persistence conflict/error is already tracked by autosave state and must not leak session teardown.
-    }
-    this.#autoSave?.release();
     this.#lifetime.abort();
     this.#clipboard = undefined;
     this.#navigation = [];
@@ -5366,13 +5343,23 @@ function productInput(value: unknown): NleStudioProductInput {
     throw new Error("NLE Studio Product input must be an object.");
   }
   const selected = value as Partial<NleStudioProductInput>;
-  if (Object.keys(selected).some(key => key !== "document")) {
+  if (Object.keys(selected).some(key => key !== "document" && key !== "historyKey" && key !== "headless")) {
     throw new Error("NLE Studio Product input fields are invalid.");
   }
   if (typeof selected.document !== "string" || selected.document.length === 0) {
     throw new Error("NLE Studio Product input requires a document path.");
   }
-  return { document: selected.document };
+  if (selected.historyKey !== undefined && (typeof selected.historyKey !== "string" || selected.historyKey.length === 0)) {
+    throw new Error("NLE Studio Product historyKey must be a non-empty string.");
+  }
+  if (selected.headless !== undefined && typeof selected.headless !== "boolean") {
+    throw new Error("NLE Studio Product headless must be a boolean.");
+  }
+  return {
+    document: selected.document,
+    ...(selected.historyKey === undefined ? {} : { historyKey: selected.historyKey }),
+    ...(selected.headless === undefined ? {} : { headless: selected.headless }),
+  };
 }
 
 export type NleStudioProductProviderOptions = {
@@ -5407,22 +5394,25 @@ export function createNleStudioProductProvider(
     ],
     async open(project, value) {
       const selected = productInput(value);
-      const picturePreviewCacheDir = options.picturePreviewCacheDir?.(project);
-      const initialPreviewTier = options.initialPreviewTier?.();
+      const headless = selected.headless === true;
+      const picturePreviewCacheDir = headless ? undefined : options.picturePreviewCacheDir?.(project);
+      const initialPreviewTier = headless ? undefined : options.initialPreviewTier?.();
       const delivery = options.deliveryExecutor === undefined ? undefined
         : projectDeliveryService(project, options.deliveryExecutor, options.trackDelivery);
       return await openNleStudioProductSession({
         project,
         document: selected.document,
-        ...(options.frameExecutor === undefined ? {} : { frameExecutor: options.frameExecutor }),
+        ...(selected.historyKey === undefined ? {} : { historyKey: selected.historyKey }),
+        ...(headless ? { headless: true } : {}),
+        ...(!headless && options.frameExecutor !== undefined ? { frameExecutor: options.frameExecutor } : {}),
         mediaTools: options.mediaTools ?? {},
         ...(options.removeAssets === true ? { removeAssets: true } : {}),
         ...(delivery === undefined ? {} : { delivery, ownsDelivery: false }),
-        ...(options.segmentStore === undefined ? {} : { segmentStore: options.segmentStore }),
-        ...(options.audioMixdownStore === undefined ? {} : { audioMixdownStore: options.audioMixdownStore }),
-        ...(options.prerender === undefined ? {} : { prerender: options.prerender }),
+        ...(!headless && options.segmentStore !== undefined ? { segmentStore: options.segmentStore } : {}),
+        ...(!headless && options.audioMixdownStore !== undefined ? { audioMixdownStore: options.audioMixdownStore } : {}),
+        ...(!headless && options.prerender !== undefined ? { prerender: options.prerender } : {}),
         ...(picturePreviewCacheDir === undefined ? {} : { picturePreviewCacheDir }),
-        ...(options.onPicturePreviewWrite === undefined ? {} : { onPicturePreviewWrite: options.onPicturePreviewWrite }),
+        ...(!headless && options.onPicturePreviewWrite !== undefined ? { onPicturePreviewWrite: options.onPicturePreviewWrite } : {}),
         ...(initialPreviewTier === undefined ? {} : { initialPreviewTier }),
       });
     },

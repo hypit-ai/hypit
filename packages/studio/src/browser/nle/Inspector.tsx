@@ -295,8 +295,8 @@ function Collection(props: CollectionProps) {
 export type InspectorGestures = InspectorGestureView & {
   readonly previewCurve: (item: string, section: string, curve: string, edit: NleInspectorCurveEdit | undefined) => void;
   readonly previewWheel: (item: string, section: string, edit: NleInspectorColorWheelEdit | undefined) => void;
-  readonly submitCurve: (item: string, section: string, curve: string, edit: NleInspectorCurveEdit) => Promise<number | undefined>;
-  readonly submitWheel: (item: string, section: string, edit: NleInspectorColorWheelEdit) => Promise<number | undefined>;
+  readonly submitCurve: (item: string, section: string, curve: string, edit: NleInspectorCurveEdit) => Promise<string | undefined>;
+  readonly submitWheel: (item: string, section: string, edit: NleInspectorColorWheelEdit) => Promise<string | undefined>;
 };
 
 export type InspectorFormWrites = {

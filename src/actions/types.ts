@@ -34,6 +34,8 @@ export type ActionContext = {
   readonly executionEndpointFile?: string;
   /** True when invoked over MCP (disables interactive stdin prompts and file overwrites where applicable). */
   readonly mode: "cli" | "mcp";
+  /** Caller-isolated undo/redo history key ("cli" for CLI, "mcp:<instanceId>" per MCP server). */
+  readonly historyKey: string;
   connectHost(): Promise<LocalHostClient>;
   connectExecution(): Promise<{
     readonly host: NodeExecutionHostClient;

@@ -1,197 +1,146 @@
 import { randomUUID } from "node:crypto";
-import { open, readFile, rename, rm, stat } from "node:fs/promises";
-import { basename, dirname, resolve } from "node:path";
 import {
   openNleProjectService,
-  readNleProject,
-  serializeNleProject,
-  type NleProject,
-  type NleServiceSnapshot,
-  NleProjectService,
+  type NleProjectService,
+  type RetainedNleHistory,
 } from "../index.js";
-import {
-  HypitError,
-  type ProjectHost,
-  type ProjectHostContext,
-  type ProjectOwnerProvider,
+import type {
+  ProjectHost,
+  ProjectHostContext,
+  ProjectOwnerProvider,
 } from "@hypit/project";
 import { resolveNodeProjectFile } from "@hypit/project/node";
 import { resolveNleComponentDefinitions } from "../surface/component-definition.js";
+import { nleFileStore } from "./files.js";
 
-async function projectFile(context: ProjectHostContext, path: string, missingAsConflict = false): Promise<string> {
-  const file = await resolveNodeProjectFile(context.boundary.root, path, "NLE document").catch(error => {
-    if (
-      missingAsConflict
-      && ((error instanceof Error && "code" in error && error.code === "ENOENT")
-        || (error instanceof HypitError && error.category === "not-found"))
-    ) {
-      throw new NleDocumentConflict(path);
-    }
-    throw error;
-  });
-  if (file.path !== path) throw new NleDocumentConflict(path);
-  return file.address;
-}
+const maxRetainedDocs = 16;
+const maxRetainedKeysPerDoc = 8;
+const maxRetainedSteps = 50;
 
-type SavedFile = { readonly address: string; readonly contents: string; readonly modifiedAt: number };
-type RetainedHistory = {
-  readonly contents: string;
-  readonly undo: readonly NleProject[];
-  readonly redo: readonly NleProject[];
+/**
+ * Bounded two-level LRU retaining named short-lived caller histories (e.g. `"cli"`, `"mcp:<id>"`)
+ * across `closeWhenUnused: true` document reopens. Ephemeral Studio tab sessions are never retained.
+ */
+const retainedSessionHistories = new Map<string, Map<string, RetainedNleHistory>>();
+
+type ServiceMeta = {
+  readonly retainDocKey: string;
+  readonly retainedKeys: Set<string>;
 };
-const savedFiles = new WeakMap<NleProjectService, SavedFile>();
-const fileOperations = new WeakMap<NleProjectService, Promise<unknown>>();
-const retainedHistories = new Map<string, RetainedHistory>();
-const maxRetainedHistoryDocs = 16;
+const serviceMeta = new WeakMap<NleProjectService, ServiceMeta>();
 
-function retainServiceHistory(address: string, contents: string, service: NleProjectService): void {
-  const { undo, redo } = service.exportHistory(30);
-  if (undo.length === 0 && redo.length === 0) {
-    retainedHistories.delete(address);
-    return;
-  }
-  retainedHistories.delete(address);
-  retainedHistories.set(address, { contents, undo, redo });
-  while (retainedHistories.size > maxRetainedHistoryDocs) {
-    retainedHistories.delete(retainedHistories.keys().next().value!);
+function touchLru<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
   }
 }
 
-function savedFile(service: NleProjectService): SavedFile {
-  const file = savedFiles.get(service);
-  if (file === undefined) throw new Error("NLE Service has no open document file.");
-  return file;
+function hydrateRetainedHistory(service: NleProjectService, historyKey: string): void {
+  const meta = serviceMeta.get(service);
+  if (meta === undefined) return;
+  meta.retainedKeys.add(historyKey);
+  const byKey = retainedSessionHistories.get(meta.retainDocKey);
+  const retained = byKey?.get(historyKey);
+  if (retained === undefined) return;
+  service.restoreSessionHistory(historyKey, retained);
+  byKey!.delete(historyKey);
+  if (byKey!.size === 0) retainedSessionHistories.delete(meta.retainDocKey);
 }
 
-export function nodeNleProjectSavedAt(service: NleProjectService): number {
-  return savedFile(service).modifiedAt;
-}
-
-async function readDocumentFile(context: ProjectHostContext, path: string, missingAsConflict = false): Promise<SavedFile> {
-  const address = await projectFile(context, path, missingAsConflict);
-  const file = await open(address, "r");
-  try {
-    const contents = await file.readFile("utf8");
-    return { address, contents, modifiedAt: (await file.stat()).mtimeMs };
-  } finally {
-    await file.close();
-  }
-}
-
-function acceptReload(service: NleProjectService, file: SavedFile, reload: () => void): void {
-  const previous = savedFile(service);
-  savedFiles.set(service, file);
-  try {
-    reload();
-  } catch (error) {
-    savedFiles.set(service, previous);
-    throw error;
-  }
-}
-
-export class NleDocumentConflict extends HypitError {
-  constructor(readonly path: string, message = `NLE document changed on disk: ${path}`) {
-    super("conflict", "document-conflict", message);
-  }
-}
-
-function serializeFileOperation(service: NleProjectService, operate: () => Promise<void>): Promise<void> {
-  const next = (fileOperations.get(service) ?? Promise.resolve()).then(operate);
-  fileOperations.set(service, next.catch(() => undefined));
-  return next;
-}
-
-async function saveDocument(
-  context: ProjectHostContext,
-  file: string,
-  service: NleProjectService,
-  snapshot: NleServiceSnapshot,
-  contents: string,
-): Promise<void> {
-  const path = await projectFile(context, file, true);
-  const temporary = resolve(dirname(path), `.${basename(path)}.${randomUUID()}.writing`);
-  try {
-    const output = await open(temporary, "wx");
-    try { await output.writeFile(contents, "utf8"); await output.sync(); }
-    finally { await output.close(); }
-    const { mtimeMs } = await stat(temporary);
-    const current = await projectFile(context, file, true);
-    if (current !== path || await readFile(current, "utf8") !== savedFile(service).contents) {
-      throw new NleDocumentConflict(file);
-    }
-    await rename(temporary, path);
-    savedFiles.set(service, { address: path, contents, modifiedAt: mtimeMs });
-    service.markSaved(snapshot);
-    retainServiceHistory(path, contents, service);
-  } finally {
-    await rm(temporary, { force: true });
-  }
-}
-
-export type NleProjectOwnerProvider = ProjectOwnerProvider<NleProjectService, ProjectHostContext> & {
-  save(context: ProjectHostContext, path: string, service: NleProjectService): Promise<void>;
-  reload(context: ProjectHostContext, path: string, service: NleProjectService, options?: { readonly force?: boolean }): Promise<void>;
-};
-
-export const nleProjectOwnerProvider: NleProjectOwnerProvider = {
+export const nleProjectOwnerProvider: ProjectOwnerProvider<NleProjectService, ProjectHostContext> = {
   owner: "nle.project",
+  closeWhenUnused: true,
   async open(context, path) {
     await context.components?.refresh();
-    const file = await readDocumentFile(context, path);
-    const parsed = readNleProject(file.contents);
+    const store = nleFileStore(context, path);
+    const initial = await store.read();
     let packages = context.packages;
     let definitions = resolveNleComponentDefinitions(packages);
-    const service = openNleProjectService(parsed, project => {
+    const validateBindings = (project: import("../types.js").NleProject) => {
       const current = context.packages;
       if (current !== packages) {
         definitions = resolveNleComponentDefinitions(current);
         packages = current;
       }
       definitions.assertProject(project);
-    });
-    const retained = retainedHistories.get(file.address);
-    if (retained !== undefined) {
-      if (retained.contents === file.contents) {
-        service.restoreHistory({ undo: retained.undo, redo: retained.redo });
-      } else {
-        retainedHistories.delete(file.address);
+    };
+    validateBindings(initial.project);
+    const service = openNleProjectService(store, initial, validateBindings);
+    const retainDocKey = `${context.boundary.root}\0${path}`;
+    serviceMeta.set(service, { retainDocKey, retainedKeys: new Set() });
+    const existing = retainedSessionHistories.get(retainDocKey);
+    if (existing !== undefined) {
+      for (const [key, retained] of [...existing]) {
+        if (retained.revision === initial.revision) {
+          service.restoreSessionHistory(key, retained);
+          serviceMeta.get(service)!.retainedKeys.add(key);
+        }
+        existing.delete(key);
       }
+      if (existing.size === 0) retainedSessionHistories.delete(retainDocKey);
     }
-    savedFiles.set(service, file);
     return service;
   },
   close(service) {
-    const file = savedFiles.get(service);
-    if (file !== undefined && !service.snapshot().dirty) {
-      retainServiceHistory(file.address, file.contents, service);
-    }
-  },
-  save(context, path, service) {
-    return serializeFileOperation(service, async () => {
-      const snapshot = service.captureSave();
-      await saveDocument(context, path, service, snapshot, serializeNleProject(snapshot.project));
-    });
-  },
-  reload(context, path, service, options) {
-    return serializeFileOperation(service, async () => {
-      const snapshot = service.snapshot();
-      if (!options?.force && snapshot.dirty) {
-        throw new NleDocumentConflict(
-          path,
-          `NLE document has unsaved edits in memory: ${path}. Save first or force-reload to discard them.`,
-        );
+    const meta = serviceMeta.get(service);
+    if (meta === undefined) return;
+    if (meta.retainedKeys.size === 0) return;
+    const byKey = retainedSessionHistories.get(meta.retainDocKey) ?? new Map<string, RetainedNleHistory>();
+    for (const key of meta.retainedKeys) {
+      const exported = service.exportSessionHistory(key, maxRetainedSteps);
+      if (exported !== undefined) {
+        touchLru(byKey, key, exported, maxRetainedKeysPerDoc);
+      } else {
+        byKey.delete(key);
       }
-      await context.components?.refresh();
-      const file = await readDocumentFile(context, path, true);
-      const project = readNleProject(file.contents);
-      acceptReload(service, file, () => service.reload(project, snapshot.revision));
-    });
+    }
+    if (byKey.size > 0) {
+      touchLru(retainedSessionHistories, meta.retainDocKey, byKey, maxRetainedDocs);
+    } else {
+      retainedSessionHistories.delete(meta.retainDocKey);
+    }
   },
 };
 
-export async function openNodeNleProject(project: ProjectHost, document: string) {
+export type NodeNleProjectLease = {
+  readonly path: string;
+  readonly service: NleProjectService;
+  readonly session: string;
+  readonly retainedHistory: boolean;
+  close(): void;
+};
+
+export async function openNodeNleProject(
+  project: ProjectHost,
+  document: string,
+  options: { readonly historyKey?: string } = {},
+): Promise<NodeNleProjectLease> {
   const { path } = await resolveNodeProjectFile(project.boundary.root, document, "NLE document");
-  return await project.documents.open(nleProjectOwnerProvider, path);
+  const lease = await project.documents.open(nleProjectOwnerProvider, path);
+  const retainedKey = options.historyKey;
+  const session = retainedKey ?? randomUUID();
+  if (retainedKey !== undefined) {
+    hydrateRetainedHistory(lease.service, retainedKey);
+  }
+  let closed = false;
+  return {
+    path: lease.path,
+    service: lease.service,
+    session,
+    retainedHistory: retainedKey !== undefined,
+    close() {
+      if (closed) return;
+      closed = true;
+      if (retainedKey === undefined) {
+        lease.service.endSession(session);
+      }
+      lease.close();
+    },
+  };
 }
 
-export { acquireNleAutoSave, type NleAutoSaveLease } from "./autosave.js";
+export { nleFileStore } from "./files.js";

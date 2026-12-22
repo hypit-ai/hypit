@@ -1,6 +1,6 @@
 import type { NleSpatialEdit } from "../spatial-authoring.js";
 import type { NleCommand, NleTransaction } from "../transaction.js";
-import type { NleServiceSnapshot } from "../service.js";
+import type { NleHistoryState, NleSnapshot } from "../service.js";
 import type {
   NleAudioMixInspectorScene,
   NleCanvasScene,
@@ -9,7 +9,6 @@ import type {
   NleInspectorListEdit,
   NleInspectorScene,
   NleInspectorEditValue,
-  NleInspectorValue,
   NleSpatialItemCapabilities,
   NleTimelineItemCapabilities,
   NleTimelineItemObservation,
@@ -18,21 +17,20 @@ import type {
   NleTransitionInspectorScene,
 } from "./projection-types.js";
 
-/** Caller-owned state for one editing interaction. Track IDs are unique within the Project. */
+/** Caller-owned state for one editing interaction. */
 export type NleEditingContext = {
   readonly activeComposition: string;
   readonly lockedTracks: ReadonlySet<string>;
 };
 
 export type NleEditingSurfaceStatus = {
-  readonly projectRevision: number;
-  readonly projectDirty: boolean;
-  readonly projectHistory: { readonly canUndo: boolean; readonly canRedo: boolean };
+  readonly revision: string;
+  readonly history: NleHistoryState;
 };
 
 export type NleEditingSurfaceOpen = {
   readonly status: NleEditingSurfaceStatus;
-  readonly project: NleServiceSnapshot;
+  readonly project: NleSnapshot;
   readonly timelineCapabilities: readonly NleTimelineItemCapabilities[];
   readonly spatialCapabilities: readonly NleSpatialItemCapabilities[];
   readonly timeline: NleTimelineScene;
@@ -69,23 +67,27 @@ export type NleInspectorTarget =
   | { readonly kind: "track"; readonly track: string; readonly process: string }
   | { readonly kind: "bus"; readonly bus: string; readonly process: string };
 
-type ProjectRevision = {
-  readonly expectedProjectRevision: number;
+type RevisionGuard = {
+  readonly expectedRevision: string;
+};
+
+type OptionalRevisionGuard = {
+  readonly expectedRevision?: string;
 };
 
 export type NleEditingSurfaceCommand =
-  | (ProjectRevision & {
+  | (RevisionGuard & {
       readonly kind: "project.transact";
       readonly commands: readonly NleCommand[];
     })
-  | (ProjectRevision & {
+  | (RevisionGuard & {
       readonly kind: "inspector.edit";
       readonly item: string;
       readonly section: string;
       readonly field: string;
       readonly value: NleInspectorEditValue;
     })
-  | (ProjectRevision & {
+  | (RevisionGuard & {
       readonly kind: "inspector.invoke";
       readonly target: NleInspectorTarget;
       readonly section: string;
@@ -93,34 +95,34 @@ export type NleEditingSurfaceCommand =
       readonly row: string | null;
       readonly action: string;
     })
-  | (ProjectRevision & {
+  | (RevisionGuard & {
       readonly kind: "inspector.list";
       readonly target: NleInspectorTarget;
       readonly section: string;
       readonly collection: string;
       readonly edit: NleInspectorListEdit;
     })
-  | (ProjectRevision & {
+  | (RevisionGuard & {
       readonly kind: "inspector.curve";
       readonly target: NleInspectorTarget;
       readonly section: string;
       readonly curve: string;
       readonly edit: NleInspectorCurveEdit;
     })
-  | (ProjectRevision & {
+  | (RevisionGuard & {
       readonly kind: "inspector.wheel";
       readonly target: NleInspectorTarget;
       readonly section: string;
       readonly edit: NleInspectorColorWheelEdit;
     })
-  | (ProjectRevision & {
+  | (RevisionGuard & {
       readonly kind: "transition-inspector.edit";
       readonly transition: string;
       readonly section: string;
       readonly field: string;
       readonly value: NleInspectorEditValue;
     })
-  | (ProjectRevision & {
+  | (RevisionGuard & {
       readonly kind: "track-inspector.edit";
       readonly track: string;
       readonly process: string;
@@ -128,7 +130,7 @@ export type NleEditingSurfaceCommand =
       readonly field: string;
       readonly value: NleInspectorEditValue;
     })
-  | (ProjectRevision & {
+  | (RevisionGuard & {
       readonly kind: "audio-mix-inspector.edit";
       readonly bus: string;
       readonly process: string;
@@ -136,13 +138,13 @@ export type NleEditingSurfaceCommand =
       readonly field: string;
       readonly value: NleInspectorEditValue;
     })
-  | (ProjectRevision & {
+  | (RevisionGuard & {
       readonly kind: "spatial.edit";
       readonly item: string;
       readonly edit: NleSpatialEdit;
     })
-  | (ProjectRevision & { readonly kind: "project.undo" })
-  | (ProjectRevision & { readonly kind: "project.redo" });
+  | (OptionalRevisionGuard & { readonly kind: "project.undo" })
+  | (OptionalRevisionGuard & { readonly kind: "project.redo" });
 
 export type NleEditingSurfaceInvalidation =
   | "timeline"
@@ -159,6 +161,7 @@ export type NleEditingSurfaceReceipt = {
 export type NleEditingSurfaceChange = {
   readonly kind: string;
   readonly status: NleEditingSurfaceStatus;
+  readonly session?: string;
 };
 
 export type NleEditingSurfaceListener = (change: NleEditingSurfaceChange) => void;

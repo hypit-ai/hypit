@@ -16,15 +16,17 @@ content is sampled.
 
 ## Studio playback & headless timeline
 
-The NLE Product Session caches recent programme generations and prepared audio keyed by
-`NleServiceSnapshot.stateId` (alongside a `WeakMap<NleProject>` `SegmentPlan` cache in
-`ProjectPrerenderCoordinator`). Switching compositions or stepping undo/redo reuses matching
-generations and segment plans without recompiling when project state, composition, edit rate,
-media, and file inputs match. Studio installs updates into one Dedicated Web Worker (`OffscreenCanvas`), drives 0-HTTP
-WebGPU `programme-override` patches for 2D/2.5D spatial and opacity edits plus zero-recompile
-single-node `liveOverrides` via `NleStudioProgramme.tryLiveOverrides` for GPU operator sliders,
-and fetches immutable rendered composition/component preview blocks from
-`GET /api/projects/:id/nle/preview`. The session releases retained resources when it closes.
+The NLE Product Session caches recent programme generations and prepared audio keyed by a memoized
+content digest of the active composition's dependency closure (alongside a `WeakMap<NleProject>`
+`SegmentPlan` cache in the multi-viewport `ProjectPrerenderCoordinator`). Switching compositions or
+stepping per-session undo/redo reuses matching generations and segment plans without recompiling when
+composition content, edit rate, media, and file inputs match. Studio installs updates into one
+Dedicated Web Worker (`OffscreenCanvas`), drives 0-HTTP WebGPU `programme-override` patches for
+2D/2.5D spatial and opacity edits plus zero-recompile single-node `liveOverrides` via
+`NleStudioProgramme.tryLiveOverrides` for GPU operator sliders, and fetches immutable rendered
+composition/component preview blocks from `GET /api/projects/:id/nle/preview`. Headless CLI/MCP
+sessions omit the preview/prerender subsystem altogether, and interactive sessions release retained
+resources when they close.
 
 The DOM-free headless timeline engine (`@hypit/nle/timeline`) owns the interval and exact-time
 index, track/clip layout, unified floating-clip and pending-slot overlays, hit-testing, logical
@@ -35,9 +37,10 @@ as the CLI.
 
 ## Discover and preview edits
 
-The CLI and MCP server expose 8 domain-grouped NLE batch actions (`compositions`, `structure`,
-`place`, `edit-timeline`, `patch-items`, `effects`, `animate`, `mix-and-shared`) covering all 69
-semantic editing operations. Print the exact closed JSON Schema for any action offline with `--schema`:
+The CLI and MCP server expose 9 domain-grouped NLE batch actions (`compositions`, `structure`,
+`place`, `edit-timeline`, `patch-items`, `effects`, `animate`, `mix-and-shared`, and destructive
+`remove`) covering all 69 semantic editing operations. Print the exact closed JSON Schema for any
+action offline with `--schema`:
 
 ```sh
 hypit nle structure --schema
@@ -84,12 +87,15 @@ Edit the record with `parameter-record.update` or detach it with `parameterRefs:
 local values. A compact item query keeps `animationTargets`, including unavailable paths and their
 asset requirements or shared record IDs.
 
-The returned `revision` is an opaque content token scoped to the project and NLE document. It includes
-unsaved edits and survives reopening unchanged content. Supply the token with `--if-revision` on
-NLE edit commands or `hypit nle history undo|redo`. Use the same composition and token for preview
-and commit. Reinspect after a conflict. The token covers document content only; installed code and
-asset availability can change independently. Interactive Studio commands use an open Service's numeric
-generation.
+The returned `revision` is the single canonical write-through file revision token (`<mtimeNs>:<size>:<sha256>`)
+shared by Studio, CLI, and MCP. Every accepted edit writes atomically through to `timeline.svml`
+(no in-memory dirty buffer or autosave timer), and external disk edits are absorbed automatically
+via `refresh()`. Supply the token with `--if-revision` on NLE edit commands or
+`hypit nle history undo|redo`. Undo/redo histories are strictly isolated per caller session
+(ephemeral Studio tab UUID, `"cli"`, or `"mcp:<serverInstanceId>"`) with address-level conflict
+checking so concurrent disjoint edits never overwrite or undo each other. Use the same composition
+and token for preview and commit, and reinspect after a conflict. The token covers document content
+only; installed code and asset availability can change independently.
 
 ```sh
 hypit nle patch-items --input edits.json --if-revision "$revision" --dry-run --json

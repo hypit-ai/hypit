@@ -20,7 +20,7 @@ import { blurPointerEditFocus, trackPointerGesture } from "./pointer-gesture.js"
 const normalRate = { numerator: 1, denominator: 1 };
 const rateRange = { minimum: 0.01, maximum: 100 };
 
-type SpeedScope = Pick<NleStudioSpeedEdit, "composition" | "expectedProjectRevision" | "item">;
+type SpeedScope = Pick<NleStudioSpeedEdit, "composition" | "expectedRevision" | "item">;
 type EditSpeed = (edit: NleStudioSpeedEdit) => void;
 type SpeedDraft = { readonly version: string } & (
   | { readonly kind: "rate"; readonly rate: TemporalRate }
@@ -63,7 +63,7 @@ function SpeedProposal({ edit, duration, dragging, disabled, onEdit, onCancel }:
   const client = useNleClient();
   const [check, setCheck] = useState<{ edit: NleStudioSpeedEdit; result: NleStudioSpeedAvailability }>();
   const checked = !dragging && edit !== undefined && check !== undefined
-    && check.edit === edit && check.edit.expectedProjectRevision === edit.expectedProjectRevision
+    && check.edit === edit && check.edit.expectedRevision === edit.expectedRevision
     ? check.result : undefined;
   useEffect(() => {
     if (edit === undefined || dragging || disabled) return;
@@ -135,8 +135,8 @@ export function SpeedInspector({
   const [draft, setDraft] = useState<SpeedDraft>();
   const [ratePreview, setRatePreview] = useState<{ version: string; rate: number }>();
   const [draggingCurve, setDraggingCurve] = useState(false);
-  const { composition, expectedProjectRevision, item } = scope;
-  const version = `${editVersion}:${expectedProjectRevision}`;
+  const { composition, expectedRevision, item } = scope;
+  const version = `${editVersion}:${expectedRevision}`;
   const active = draft?.version === version ? draft : undefined;
   const draftRate = active?.kind === "rate" ? active.rate : undefined;
   const draftCurve = active?.kind === "curve" ? active.points : undefined;
@@ -152,13 +152,13 @@ export function SpeedInspector({
   }, [draftCurve]);
   const edit = useMemo((): NleStudioSpeedEdit | undefined => {
     if (rate !== undefined && draftRate !== undefined && !equalSpeed(draftRate, rate)) {
-      return { composition, expectedProjectRevision, item, kind: "timeline.retime", rate: draftRate };
+      return { composition, expectedRevision, item, kind: "timeline.retime", rate: draftRate };
     }
     if (curve !== undefined && draftCurve !== undefined && !samePoints(draftCurve, curve.points)) {
-      return { composition, expectedProjectRevision, item, kind: "timeline.speed-curve",
+      return { composition, expectedRevision, item, kind: "timeline.speed-curve",
         points: draftCurve.map(({ source, rate }) => ({ source, rate })) };
     }
-  }, [composition, curve, draftCurve, draftRate, expectedProjectRevision, item, rate]);
+  }, [composition, curve, draftCurve, draftRate, expectedRevision, item, rate]);
   const hasSpeed = rate !== undefined || curve !== undefined;
   const posterizeField = timingSection?.fields.find(field => field.id === "posterize");
   const reconstructionField = timingSection?.fields.find(field => field.id === "reconstruction");

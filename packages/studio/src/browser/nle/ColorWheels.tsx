@@ -65,7 +65,7 @@ function offsetAt(x: number, y: number, maximum: number, step: number): Offset {
 export function ColorWheels({ value, onEdit, onPreview, ...view }: InspectorGestureView & {
   readonly value: NleInspectorColorWheels;
   readonly onPreview: (edit: NleInspectorColorWheelEdit | undefined) => void;
-  readonly onEdit: (edit: NleInspectorColorWheelEdit) => Promise<number | undefined>;
+  readonly onEdit: (edit: NleInspectorColorWheelEdit) => Promise<string | undefined>;
 }) {
   const t = useNleT();
   const [amountPreview, setAmountPreview] = useState<number>();

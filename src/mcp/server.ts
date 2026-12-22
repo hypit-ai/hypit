@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -171,6 +172,7 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
   });
   const activeActions = actionsForTiers(tiers);
   const toolsByName = new Map<string, ActionDefinition>(activeActions.map(a => [a.mcpName, a]));
+  const historyKey = `mcp:${randomUUID()}`;
   let negotiatedProtocolVersion: string = DEFAULT_PROTOCOL_VERSION;
 
   const input = options.input ?? process.stdin;
@@ -271,6 +273,7 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
             const ctx = createActionContext({
               signal: controller.signal,
               mode: "mcp",
+              historyKey,
               progress: false,
               ...(options.endpoint === undefined ? {} : { endpoint: options.endpoint }),
               ...(options.executionEndpointFile === undefined ? {} : { executionEndpointFile: options.executionEndpointFile }),

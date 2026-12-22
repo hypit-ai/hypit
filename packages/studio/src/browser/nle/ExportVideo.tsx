@@ -203,7 +203,7 @@ export function ExportVideo({
   const [failure, setFailure] = useState("");
   const [cancelSubmitting, setCancelSubmitting] = useState(false);
   const [openingFolder, setOpeningFolder] = useState(false);
-  const [submittedRevision, setSubmittedRevision] = useState<number>();
+  const [submittedRevision, setSubmittedRevision] = useState<string>();
   const [localDownloadBusy, setLocalDownloadBusy] = useState(false);
   const [localDownloadCancelling, setLocalDownloadCancelling] = useState(false);
   const [localDownloadProgress, setLocalDownloadProgress] = useState<ClientDownloadProgress>();
@@ -258,11 +258,11 @@ export function ExportVideo({
   }, [client, pendingHandle]);
 
   useEffect(() => {
-    if (action?.state === "complete" && submittedRevision !== undefined && session.status.projectRevision !== submittedRevision) {
+    if (action?.state === "complete" && submittedRevision !== undefined && session.status.revision !== submittedRevision) {
       setAction(undefined);
       setFailure("");
     }
-  }, [action?.state, submittedRevision, session.status.projectRevision]);
+  }, [action?.state, submittedRevision, session.status.revision]);
 
   const delivery = session.delivery;
   if (delivery.state !== "available") return null;
@@ -462,12 +462,12 @@ export function ExportVideo({
     setStarting(true);
     setAction(undefined);
     setSubmittedPath(targetDestination);
-    setSubmittedRevision(session.status.projectRevision);
+    setSubmittedRevision(session.status.revision);
     setFailure("");
     try {
       setAction(deliveryAction(await client.startAction({
         kind: "delivery",
-        expectedProjectRevision: session.status.projectRevision,
+        expectedRevision: session.status.revision,
         destination: targetDestination,
         renderer,
         ...(targetComp === undefined ? {} : { composition: targetComp.id }),
@@ -528,7 +528,7 @@ export function ExportVideo({
       };
       const activeClientId = getActiveStudioRenderClientId();
       const plan = await client.prepareClientDownload({
-        expectedProjectRevision: session.status.projectRevision,
+        expectedRevision: session.status.revision,
         profile,
         ...(targetComp === undefined ? {} : { composition: targetComp.id }),
         ...(activeClientId === undefined ? {} : { clientId: activeClientId }),

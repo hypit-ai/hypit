@@ -85,14 +85,15 @@ export type StudioInspectorPaneProps = {
   readonly selectedCrossfade: NleStudioOpenProjection["timeline"]["scene"]["crossfades"][number] | undefined;
   readonly activeTrack: NleStudioOpenProjection["timeline"]["scene"]["tracks"][number] | undefined;
   readonly compositionBusOptions: readonly { readonly id: string; readonly name: string }[];
-  readonly transitionInspector: { readonly scene: NleTransitionInspectorScene; readonly revision: number } | undefined;
-  readonly trackInspector: { readonly scene: NleTrackInspectorScene; readonly revision: number } | undefined;
-  readonly audioMixInspector: { readonly scene: NleAudioMixInspectorScene; readonly revision: number } | undefined;
-  readonly inspector: { readonly scene: NleInspectorScene; readonly revision: number } | undefined;
+  readonly transitionInspector: { readonly scene: NleTransitionInspectorScene; readonly revision: string } | undefined;
+  readonly trackInspector: { readonly scene: NleTrackInspectorScene; readonly revision: string } | undefined;
+  readonly audioMixInspector: { readonly scene: NleAudioMixInspectorScene; readonly revision: string } | undefined;
+  readonly inspector: { readonly scene: NleInspectorScene; readonly revision: string } | undefined;
   readonly focusedBus: { readonly id: string; readonly revealToken?: number } | undefined;
   readonly inspectorTabRequest: { readonly id: string; readonly target: string; readonly token: number } | undefined;
   readonly highlightedBus: string | undefined;
   readonly editVersion: number;
+  readonly revisionOrder: (revision: string) => number;
   readonly playheadClock: PlayheadClock;
   readonly frame: number;
   readonly playbackEnd: number;
@@ -101,7 +102,7 @@ export type StudioInspectorPaneProps = {
   readonly pendingCanvasByItem: ReadonlyMap<string, CanvasFrame>;
   readonly pictureExtentForItem: (itemId: string) => NlePictureExtent | undefined;
   readonly drafts: NleDraftClient;
-  readonly operationContext: { readonly composition: string; readonly expectedProjectRevision: number };
+  readonly operationContext: { readonly composition: string; readonly expectedRevision: string };
   readonly onTabChange: (tabId: string) => void;
   readonly onFocusBus: (busId: string, bumpToken?: boolean) => void;
   readonly onCommand: (value: NleEditingSurfaceCommand) => Promise<void>;
@@ -110,7 +111,7 @@ export type StudioInspectorPaneProps = {
   readonly onInspectorEdit: (section: string, field: string, value: NleInspectorEditValue) => Promise<void> | undefined;
   readonly onCommitInspectorGesture: (
     submit: (current: NleStudioOpenProjection) => Promise<NleStudioOperationReceipt | { readonly receipt: NleStudioOperationReceipt; readonly preview?: NleStudioPreviewProjection }>,
-  ) => Promise<number | undefined>;
+  ) => Promise<string | undefined>;
   readonly onEditProcess: (edit: NleStudioProcessEdit) => void;
   readonly onEditTrackProcess: (edit: NleStudioProcessEdit) => void;
   readonly onEditBusProcess: (edit: NleStudioProcessEdit) => void;
@@ -140,6 +141,7 @@ export function StudioInspectorPane({
   inspectorTabRequest,
   highlightedBus,
   editVersion,
+  revisionOrder,
   playheadClock,
   frame,
   playbackEnd,
@@ -173,10 +175,11 @@ export function StudioInspectorPane({
   let inspectorTarget = scene.composition;
   let inspectorPages: [InspectorPage, ...InspectorPage[]];
 
-  const makeFormWrites = (target: NleInspectorTarget, revision: number): InspectorFormWrites => ({
+  const makeFormWrites = (target: NleInspectorTarget, revision: string): InspectorFormWrites => ({
     gestures: {
       revision,
-      projectRevision: session.status.projectRevision,
+      currentRevision: session.status.revision,
+      revisionOrder,
       editVersion,
       disabled: false,
       previewCurve: (_id, section, curve, edit) =>
@@ -184,10 +187,10 @@ export function StudioInspectorPane({
       previewWheel: (_id, section, edit) =>
         edit === undefined ? drafts.cancel() : drafts.preview({ kind: "inspector.wheel", target, section, edit }),
       submitCurve: (_id, section, curve, edit) => onCommitInspectorGesture(current => onSendCommand({
-        kind: "inspector.curve", target, section, curve, edit, expectedProjectRevision: current.status.projectRevision,
+        kind: "inspector.curve", target, section, curve, edit, expectedRevision: current.status.revision,
       })),
       submitWheel: (_id, section, edit) => onCommitInspectorGesture(current => onSendCommand({
-        kind: "inspector.wheel", target, section, edit, expectedProjectRevision: current.status.projectRevision,
+        kind: "inspector.wheel", target, section, edit, expectedRevision: current.status.revision,
       })),
     } satisfies InspectorGestures,
     onInvoke: (_id, section, collection, row, action) => void onCommand({
@@ -197,7 +200,7 @@ export function StudioInspectorPane({
       collection,
       row,
       action,
-      expectedProjectRevision: session.status.projectRevision,
+      expectedRevision: session.status.revision,
     }),
     onListEdit: (_id, section, collection, edit) => onCommand({
       kind: "inspector.list",
@@ -205,7 +208,7 @@ export function StudioInspectorPane({
       section,
       collection,
       edit,
-      expectedProjectRevision: session.status.projectRevision,
+      expectedRevision: session.status.revision,
     }),
   });
 
@@ -218,7 +221,7 @@ export function StudioInspectorPane({
       void onCommand({
         kind: "transition-inspector.edit",
         transition: id,
-        expectedProjectRevision: attributes.revision,
+        expectedRevision: attributes.revision,
         section,
         field,
         value,
@@ -237,7 +240,7 @@ export function StudioInspectorPane({
             title={attributes.scene.title}
             item={id}
             sections={attributes.scene.sections}
-            disabled={!attributes.scene.editable || attributes.revision !== session.status.projectRevision}
+            disabled={!attributes.scene.editable || attributes.revision !== session.status.revision}
             onEdit={submitTransitionEdit}
             onTextEdit={submitTransitionEdit}
             {...transitionFormWrites}
@@ -270,7 +273,7 @@ export function StudioInspectorPane({
     const attributes = trackInspector?.scene.id === trackId ? trackInspector : undefined;
     const meta = trackInspectorMeta(activeTrack);
     inspectorTarget = trackId;
-    const trackDisabled = attributes?.revision !== session.status.projectRevision;
+    const trackDisabled = attributes?.revision !== session.status.revision;
     const submitTrackEdit = (process: string, section: string, field: string, value: NleInspectorEditValue) => {
       if (attributes === undefined) return;
       void onCommand({
@@ -280,7 +283,7 @@ export function StudioInspectorPane({
         section,
         field,
         value,
-        expectedProjectRevision: attributes.revision,
+        expectedRevision: attributes.revision,
       });
     };
     const previewTrackEdit = (process: string, section: string, field: string, value: NleInspectorEditValue | undefined) => {
@@ -402,7 +405,7 @@ export function StudioInspectorPane({
     }
   } else if (selectedProjectItem === undefined || selectedTrack === undefined) {
     const mixAttributes = audioMixInspector?.scene.composition === scene.composition ? audioMixInspector : undefined;
-    const mixDisabled = mixAttributes?.revision !== session.status.projectRevision;
+    const mixDisabled = mixAttributes?.revision !== session.status.revision;
     const createNextBus = () => {
       const used = new Set(scene.audioBuses.map(bus => bus.name));
       let index = scene.audioBuses.filter(bus => bus.id !== defaultNleAudioBusId).length + 1;
@@ -469,7 +472,7 @@ export function StudioInspectorPane({
                   section,
                   field,
                   value,
-                  expectedProjectRevision: mixAttributes.revision,
+                  expectedRevision: mixAttributes.revision,
                 });
               }}
               onParameterPreview={(bus, process, section, field, value) => {
@@ -488,9 +491,9 @@ export function StudioInspectorPane({
     const selectionLayer = session.canvas.layers.find(layer => layer.id === selection[0]);
     const rate = session.timeline.retimeRates[selectedProjectItem.id];
     const speedCurve = session.timeline.speedCurves[selectedProjectItem.id];
-    const itemFormWrites = makeFormWrites({ kind: "item", item: inspectorTarget }, itemInspector?.revision ?? -1);
+    const itemFormWrites = makeFormWrites({ kind: "item", item: inspectorTarget }, itemInspector?.revision ?? "");
     const writes = {
-      disabled: itemInspector?.revision !== session.status.projectRevision,
+      disabled: itemInspector?.revision !== session.status.revision,
       onEdit: onInspectorEdit,
       onTextEdit: onInspectorEdit,
       gestures: itemFormWrites.gestures!,

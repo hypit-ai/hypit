@@ -200,6 +200,7 @@ export const canvasActions: readonly ActionDefinition[] = [
       const action = view === "board" ? "inspect" : view;
       return await canvasCommand(host, action, {
         ...(typeof input.project === "string" ? { project: input.project } : {}),
+        historyKey: ctx.historyKey,
         ...(node === undefined ? {} : { node }),
       }, ctx.signal);
     },
@@ -231,7 +232,7 @@ export const canvasActions: readonly ActionDefinition[] = [
           body: {
             project: project.handle,
             product: canvasStudioProduct,
-            input: { document: projectCanvasFile, historyKey: "cli" },
+            input: { document: projectCanvasFile, historyKey: ctx.historyKey },
             browser: false,
           },
           signal: ctx.signal,
@@ -296,7 +297,7 @@ export const canvasActions: readonly ActionDefinition[] = [
           body: {
             project: project.handle,
             product: canvasStudioProduct,
-            input: { document: projectCanvasFile, historyKey: "cli" },
+            input: { document: projectCanvasFile, historyKey: ctx.historyKey },
             browser: false,
           },
           signal: ctx.signal,
@@ -339,7 +340,7 @@ export const canvasActions: readonly ActionDefinition[] = [
     id: "canvas.history",
     mcpName: "canvas_history",
     title: "Undo or Redo Canvas Edits",
-    description: "Step backward (undo) or forward (redo) across recent edits in canvas.json.",
+    description: "Step backward (undo) or forward (redo) across this caller's isolated Canvas edit history in canvas.json.",
     domain: "canvas",
     tier: "core",
     annotations: WRITE_LOCAL,
@@ -353,6 +354,7 @@ export const canvasActions: readonly ActionDefinition[] = [
       const host = await ctx.connectHost();
       return await canvasCommand(host, String(input.action), {
         ...(typeof input.project === "string" ? { project: input.project } : {}),
+        historyKey: ctx.historyKey,
         ...(typeof input.steps === "number" ? { steps: String(input.steps) } : {}),
       }, ctx.signal);
     },
@@ -378,6 +380,7 @@ export const canvasActions: readonly ActionDefinition[] = [
       const host = await ctx.connectHost();
       return await canvasCommand(host, "quote", {
         ...(typeof input.project === "string" ? { project: input.project } : {}),
+        historyKey: ctx.historyKey,
         node: String(input.node),
         ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
         ...(typeof input.endpoint === "string" ? { endpoint: input.endpoint } : {}),
@@ -411,6 +414,7 @@ export const canvasActions: readonly ActionDefinition[] = [
       }
       return await canvasCommand(host, "invoke", {
         ...(typeof input.project === "string" ? { project: input.project } : {}),
+        historyKey: ctx.historyKey,
         node: String(input.node),
         expectedRevision: input.ifRevision,
         ...(typeof input.ifQuote === "string" ? { expectedQuote: input.ifQuote } : {}),
@@ -441,6 +445,7 @@ export const canvasActions: readonly ActionDefinition[] = [
       const host = await ctx.connectHost();
       return await canvasCommand(host, "wait", {
         ...(typeof input.project === "string" ? { project: input.project } : {}),
+        historyKey: ctx.historyKey,
         node: String(input.node),
         ...(typeof input.invocationId === "string" ? { invocation: input.invocationId } : {}),
         ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
@@ -467,6 +472,7 @@ export const canvasActions: readonly ActionDefinition[] = [
       const host = await ctx.connectHost();
       return await canvasCommand(host, "cancel", {
         ...(typeof input.project === "string" ? { project: input.project } : {}),
+        historyKey: ctx.historyKey,
         node: String(input.node),
         ...(typeof input.invocationId === "string" ? { invocation: input.invocationId } : {}),
         ...(typeof input.environment === "string" ? { environment: input.environment } : {}),

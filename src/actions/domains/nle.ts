@@ -6,7 +6,6 @@ import type {
   NleStudioActionRequest,
   NleStudioDeliveryActionObservation,
   NleStudioInspectRequest,
-  NleStudioOperationReceipt,
   NleStudioUndoResponse,
 } from "@hypit/nle/session/protocol";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
@@ -18,7 +17,7 @@ import {
   type PictureDeliveryProfile,
   type PictureVideoFormat,
 } from "@hypit/picture-program/video";
-import { HypitError, projectTimelineFile } from "@hypit/project";
+import { HypitError } from "@hypit/project";
 import { LocalHostError } from "../../cli/client.js";
 import {
   applyNleOperations,
@@ -194,8 +193,7 @@ function projectNleBatchSchema(
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
       composition: s.string({ minLength: 1, description: "Optional target composition ID (defaults to root composition)." }),
       ifRevision: s.string({ minLength: 1, description: "Optional optimistic concurrency revision token from nle_inspect." }),
-      dryRun: s.boolean("Validate and plan operations without mutating or saving timeline.svml."),
-      noSave: s.boolean("Apply to live session memory without immediately writing timeline.svml to disk."),
+      dryRun: s.boolean("Validate and plan operations without mutating timeline.svml."),
       operations: s.array(itemSchema, { minItems: 1, description: operationsDescription }),
     },
     required: ["operations"],
@@ -233,10 +231,10 @@ function makeNleBatchAction(spec: {
         host,
         {
           ...(typeof input.project === "string" ? { project: input.project } : {}),
+          historyKey: ctx.historyKey,
           ...(typeof input.composition === "string" ? { composition: input.composition } : {}),
           ...(typeof input.ifRevision === "string" ? { ifRevision: input.ifRevision } : {}),
           ...(input.dryRun === true ? { dryRun: true } : {}),
-          ...(input.noSave === true ? { noSave: true } : {}),
           allowedKinds,
           operations,
         },
@@ -252,7 +250,6 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
   }
   const doc = String(data.document ?? "");
   const rev = String(data.revision ?? "");
-  const dirty = data.dirty === true ? " (unsaved)" : "";
   const comp = data.composition as {
     readonly id: string; readonly name: string; readonly colorSpace?: string;
     readonly canvas: { readonly width: number; readonly height: number };
@@ -260,7 +257,7 @@ function formatInspectText(data: Readonly<Record<string, unknown>>): string {
   };
   const fps = Number((comp.editRate.numerator / comp.editRate.denominator).toFixed(3));
   const cs = comp.colorSpace && comp.colorSpace !== "srgb" ? ` [${comp.colorSpace}]` : "";
-  const head = `${doc}  rev ${rev}${dirty}  [${comp.id}] ${comp.canvas.width}x${comp.canvas.height}${cs} @ ${fps}fps · ${comp.durationSeconds.toFixed(2)}s (${comp.totalFrames}f)`;
+  const head = `${doc}  rev ${rev}  [${comp.id}] ${comp.canvas.width}x${comp.canvas.height}${cs} @ ${fps}fps · ${comp.durationSeconds.toFixed(2)}s (${comp.totalFrames}f)`;
 
   if (data.mode === "overview") {
     type OverviewItem = {
@@ -574,7 +571,6 @@ function inferExportFormat(
 function formatDeliveryCompleteText(
   primaryDestination: string,
   revision: string,
-  dirty: boolean,
   deliveryResult: Extract<NleStudioDeliveryActionObservation, { readonly state: "complete" }>["result"],
 ): string {
   const { execution, stems, outputs } = deliveryResult;
@@ -598,7 +594,7 @@ function formatDeliveryCompleteText(
           : `frame ${entry.frame}${entry.seconds === undefined ? "" : ` (${entry.seconds.toFixed(2)}s)`} -> `;
         return `  ${frameNote}${entry.path} (${entry.width}x${entry.height} · ${entry.size} bytes)`;
       }).join("\n");
-  return `Exported ${primaryDestination} from revision ${revision}${dirty ? " (unsaved)" : ""}.`
+  return `Exported ${primaryDestination} from revision ${revision}.`
     + `\n${execution.renderer} · ${execution.encoder}${execution.codec ? ` (${execution.codec})` : ""}`
     + ("fallbackReason" in execution && execution.fallbackReason ? ` (${execution.fallbackReason})` : "")
     + stemLines
@@ -636,7 +632,7 @@ export const nleActions: readonly ActionDefinition[] = [
           : typeof input.track === "string" ? "track"
           : input.at !== undefined ? "at"
           : "overview");
-      return await withNleSession(host, typeof input.project === "string" ? input.project : undefined, ctx.signal, async ({ routes, observeDocument }) => {
+      return await withNleSession(host, typeof input.project === "string" ? { project: input.project } : {}, ctx.signal, async ({ routes, observeDocument }) => {
         let body: NleStudioInspectRequest;
         let atDocRevision: string | undefined;
         const compOpt = composition === undefined ? {} : { composition };
@@ -695,12 +691,11 @@ export const nleActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const composition = typeof input.composition === "string" ? input.composition : undefined;
-      return await withNleSession(host, typeof input.project === "string" ? input.project : undefined, ctx.signal, async ({ routes }) => {
+      return await withNleSession(host, typeof input.project === "string" ? { project: input.project } : {}, ctx.signal, async ({ routes }) => {
         const result = await host.request<{
           readonly ok: boolean;
           readonly document: string;
           readonly revision: string;
-          readonly dirty: boolean;
           readonly composition: string;
           readonly canvas: { readonly width: number; readonly height: number };
           readonly editRate: EditRate;
@@ -731,62 +726,48 @@ export const nleActions: readonly ActionDefinition[] = [
     },
   }),
 
-  // 3. History (undo | redo | safe non-destructive reload)
+  // 3. History (undo | redo — isolated per caller historyKey)
   defineAction({
     id: "nle.history",
     mcpName: "nle_history",
-    title: "Undo, Redo, or Safely Reload Timeline",
+    title: "Undo or Redo Timeline Edits",
     description:
-      "Step backward (undo) or forward (redo) through shared NLE edit history, or reload timeline.svml from disk (reload refuses if there are unsaved Studio edits).",
+      "Step backward (undo) or forward (redo) through this caller's isolated NLE edit history on timeline.svml.",
     domain: "nle",
     tier: "core",
     annotations: WRITE_LOCAL,
     cli: { group: "nle", action: "history", positional: "action" },
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
-      action: s.enum(["undo", "redo", "reload"], "History or reload action."),
+      action: s.enum(["undo", "redo"], "History direction."),
       steps: s.integer({ minimum: 1, description: "Number of undo/redo steps (default 1)." }),
       ifRevision: s.string({ minLength: 1, description: "Optional optimistic concurrency revision token for undo/redo." }),
-      noSave: s.boolean("Skip immediate disk write after undo/redo."),
     }, { required: ["action"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
-      const action = input.action as "undo" | "redo" | "reload";
-      return await withNleSession(host, typeof input.project === "string" ? input.project : undefined, ctx.signal, async ({ routes }) => {
-        if (action === "reload") {
-          const receipt = await host.request<NleStudioOperationReceipt>(routes + "reload", {
+      const action = input.action as "undo" | "redo";
+      return await withNleSession(
+        host,
+        { ...(typeof input.project === "string" ? { project: input.project } : {}), historyKey: ctx.historyKey },
+        ctx.signal,
+        async ({ routes }) => {
+          const steps = typeof input.steps === "number" ? input.steps : 1;
+          const response = await host.request<NleStudioUndoResponse>(routes + action, {
             method: "POST",
-            body: { force: false },
+            body: {
+              steps,
+              ...(typeof input.ifRevision === "string" ? { expectedRevision: input.ifRevision } : {}),
+            },
             signal: ctx.signal,
           });
           return {
-            value: {
-              document: projectTimelineFile,
-              operation: receipt.operation,
-              revision: receipt.status.projectRevision,
-              dirty: receipt.status.projectDirty,
-              invalidated: receipt.invalidated,
-            },
-            text: `Reloaded ${projectTimelineFile} (revision ${receipt.status.projectRevision}).`,
+            value: response,
+            text: response.stepsApplied === 0
+              ? `Nothing to ${action} on ${response.document} (rev ${response.revision}).`
+              : `${action.toUpperCase()} ${response.stepsApplied} step(s) on ${response.document}: rev ${response.baseRevision} -> ${response.revision} (undo=${response.undo}, redo=${response.redo}).`,
           };
-        }
-        const steps = typeof input.steps === "number" ? input.steps : 1;
-        const response = await host.request<NleStudioUndoResponse>(routes + action, {
-          method: "POST",
-          body: {
-            steps,
-            ...(typeof input.ifRevision === "string" ? { expectedRevision: input.ifRevision } : {}),
-            ...(input.noSave === true ? { save: false } : {}),
-          },
-          signal: ctx.signal,
-        });
-        return {
-          value: response,
-          text: response.stepsApplied === 0
-            ? `Nothing to ${action} on ${response.document} (rev ${response.revision}).`
-            : `${action.toUpperCase()} ${response.stepsApplied} step(s) on ${response.document}: rev ${response.baseRevision} -> ${response.revision}${response.saved ? " (saved)" : " (unsaved)"}.`,
-        };
-      });
+        },
+      );
     },
   }),
 
@@ -1013,7 +994,7 @@ export const nleActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const composition = typeof input.composition === "string" ? input.composition : undefined;
-      return await withNleSession(host, typeof input.project === "string" ? input.project : undefined, ctx.signal, async ({ root, routes, observeDocument }) => {
+      return await withNleSession(host, typeof input.project === "string" ? { project: input.project } : {}, ctx.signal, async ({ root, routes, observeDocument }) => {
         const document = await observeDocument(composition);
         const editRate = document.editRate;
         const totalFrames = document.totalFrames;
@@ -1144,7 +1125,7 @@ export const nleActions: readonly ActionDefinition[] = [
           kind: "delivery",
           destination,
           profile,
-          expectedProjectRevision: document.sessionRevision,
+          expectedRevision: document.revision,
           composition: document.composition,
           overwrite: true,
         };
@@ -1183,13 +1164,12 @@ export const nleActions: readonly ActionDefinition[] = [
           value: {
             destination: primaryDestination,
             revision: document.revision,
-            unsaved: document.dirty,
             execution,
             mediaType,
             ...(outputs === undefined ? {} : { outputs }),
             ...(images.length > 0 ? { attachedImages: images.map(img => img.path) } : {}),
           },
-          text: formatDeliveryCompleteText(primaryDestination, document.revision, document.dirty, delivery.result),
+          text: formatDeliveryCompleteText(primaryDestination, document.revision, delivery.result),
           ...(images.length > 0 ? { images } : {}),
         };
       });
@@ -1230,7 +1210,7 @@ export const nleActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const composition = typeof input.composition === "string" ? input.composition : undefined;
-      return await withNleSession(host, typeof input.project === "string" ? input.project : undefined, ctx.signal, async ({ root, routes, observeDocument }) => {
+      return await withNleSession(host, typeof input.project === "string" ? { project: input.project } : {}, ctx.signal, async ({ root, routes, observeDocument }) => {
         const document = await observeDocument(composition);
         const editRate = document.editRate;
         const destination = resolveProjectRelativePath(root, String(input.to));
@@ -1303,7 +1283,7 @@ export const nleActions: readonly ActionDefinition[] = [
           kind: "delivery",
           destination,
           profile,
-          expectedProjectRevision: document.sessionRevision,
+          expectedRevision: document.revision,
           composition: document.composition,
           ...(range === undefined ? {} : { range }),
         };
@@ -1323,7 +1303,6 @@ export const nleActions: readonly ActionDefinition[] = [
               state: delivery.state,
               destination,
               revision: document.revision,
-              unsaved: document.dirty,
             },
             text: `Started background export ${jobId} -> ${destination} (state=${delivery.state}, rev=${document.revision}). Track with jobs_list or cancel with jobs_cancel.`,
           };
@@ -1354,13 +1333,12 @@ export const nleActions: readonly ActionDefinition[] = [
           value: {
             destination: primaryDestination,
             revision: document.revision,
-            unsaved: document.dirty,
             execution,
             mediaType,
             ...(stemOutputs === undefined ? {} : { stems: stemOutputs }),
             ...(outputs === undefined ? {} : { outputs }),
           },
-          text: formatDeliveryCompleteText(primaryDestination, document.revision, document.dirty, delivery.result),
+          text: formatDeliveryCompleteText(primaryDestination, document.revision, delivery.result),
         };
       });
     },

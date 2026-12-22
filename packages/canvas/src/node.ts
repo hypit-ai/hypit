@@ -29,8 +29,39 @@ type OpenCanvas = {
   close(): Promise<void>;
 };
 
-const CLI_HISTORY_SESSION = "cli";
-const retainedCliHistories = new Map<string, RetainedCanvasHistory>();
+const maxRetainedDocs = 16;
+const maxRetainedKeysPerDoc = 8;
+const maxRetainedSteps = 50;
+
+const retainedSessionHistories = new Map<string, Map<string, RetainedCanvasHistory>>();
+
+type CanvasMeta = {
+  readonly retainDocKey: string;
+  readonly retainedKeys: Set<string>;
+};
+const canvasMeta = new WeakMap<CanvasService, CanvasMeta>();
+
+function touchLru<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function hydrateRetainedHistory(service: CanvasService, historyKey: string): void {
+  const meta = canvasMeta.get(service);
+  if (meta === undefined) return;
+  meta.retainedKeys.add(historyKey);
+  const byKey = retainedSessionHistories.get(meta.retainDocKey);
+  const retained = byKey?.get(historyKey);
+  if (retained === undefined) return;
+  service.restoreSessionHistory(historyKey, retained);
+  byKey!.delete(historyKey);
+  if (byKey!.size === 0) retainedSessionHistories.delete(meta.retainDocKey);
+}
 
 function watchKey(node: string, address: InvocationAddress): string {
   return `${node}\0${address.environment}\0${address.invocation}`;
@@ -42,12 +73,21 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
   async open(context, path) {
     const store = canvasFileStore(context.boundary.root, path);
     const operations = new CanvasOperations(context);
-    const service = new CanvasService(store, await store.read(), (before, after, commands) => operations.validate(before, after, commands));
+    const initial = await store.read();
+    const service = new CanvasService(store, initial, (before, after, commands) => operations.validate(before, after, commands));
     const retainKey = `${context.boundary.root}\0${path}`;
-    const retained = retainedCliHistories.get(retainKey);
-    if (retained !== undefined) {
-      service.restoreSessionHistory(CLI_HISTORY_SESSION, retained);
-      retainedCliHistories.delete(retainKey);
+    const meta: CanvasMeta = { retainDocKey: retainKey, retainedKeys: new Set() };
+    canvasMeta.set(service, meta);
+    const existing = retainedSessionHistories.get(retainKey);
+    if (existing !== undefined) {
+      for (const [key, retained] of [...existing]) {
+        if (retained.revision === initial.revision) {
+          service.restoreSessionHistory(key, retained);
+          meta.retainedKeys.add(key);
+        }
+        existing.delete(key);
+      }
+      if (existing.size === 0) retainedSessionHistories.delete(retainKey);
     }
     const lifetime = new AbortController();
     const runListeners = new Set<(change: CanvasChange) => void>();
@@ -226,9 +266,16 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
         watchers.clear();
         for (const key of [...settlementWaiters.keys()]) notifySettlement(key);
         await observing?.catch(() => undefined);
-        const snapshot = service.exportSessionHistory(CLI_HISTORY_SESSION);
-        if (snapshot !== undefined) retainedCliHistories.set(retainKey, snapshot);
-        else retainedCliHistories.delete(retainKey);
+        if (meta.retainedKeys.size > 0) {
+          const byKey = retainedSessionHistories.get(retainKey) ?? new Map<string, RetainedCanvasHistory>();
+          for (const key of meta.retainedKeys) {
+            const snapshot = service.exportSessionHistory(key, maxRetainedSteps);
+            if (snapshot !== undefined) touchLru(byKey, key, snapshot, maxRetainedKeysPerDoc);
+            else byKey.delete(key);
+          }
+          if (byKey.size > 0) touchLru(retainedSessionHistories, retainKey, byKey, maxRetainedDocs);
+          else retainedSessionHistories.delete(retainKey);
+        }
       },
     };
   },
@@ -272,6 +319,7 @@ export async function openNodeCanvas(
   catch (error) { lease.close(); throw error; }
   const retainedKey = options.historyKey;
   const session = retainedKey ?? randomUUID();
+  if (retainedKey !== undefined) hydrateRetainedHistory(service, retainedKey);
   return {
     document,
     hasPending(): boolean {

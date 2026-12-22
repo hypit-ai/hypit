@@ -399,7 +399,7 @@ export function Timeline({
   const programme = session.preview.state === "available" ? session.preview.programme : undefined;
   const pictureProgramme = index.hasPictureTransitions
     && programme?.composition === scene.composition
-    && programme.projectRevision === session.status.projectRevision ? programme.document : undefined;
+    && programme.revision === session.status.revision ? programme.document : undefined;
   const readTransitionEndpoints = useEffectEvent(() => ({ transitions: scene.transitions, items: sceneItems }));
   useEffect(() => {
     if (pictureProgramme === undefined) return;
@@ -435,7 +435,7 @@ export function Timeline({
     composition: scene.composition, items: selection, at: editTime(frame),
   });
   const cutIntent = cutTarget === undefined ? undefined : JSON.stringify({
-    composition: scene.composition, expectedProjectRevision: session.status.projectRevision,
+    composition: scene.composition, expectedRevision: session.status.revision,
     items: selection, at: editTime(frame),
   });
   const [resolvedCuts, setResolvedCuts] = useState<{ key: string; target: string; scene: typeof scene; value: NleStudioTimelineCutsProjection }>();
@@ -462,7 +462,7 @@ export function Timeline({
   };
 
   const compositionIntent = selection.length === 0 ? undefined : JSON.stringify({
-    composition: scene.composition, expectedProjectRevision: session.status.projectRevision, items: selection,
+    composition: scene.composition, expectedRevision: session.status.revision, items: selection,
   });
   const [resolvedCompositionActions, setResolvedCompositionActions] = useState<{
     key: string; scene: typeof scene; value: NleStudioCompositionActionsProjection;
@@ -647,7 +647,7 @@ export function Timeline({
     playing,
     index,
     projection: session.timeline,
-    projectRevision: session.status.projectRevision,
+    revision: session.status.revision,
     editVersion,
     tracks: visibleTracks,
     selection: selectionSet,
@@ -670,7 +670,7 @@ export function Timeline({
     crossfadeLabel,
     highlightedRows,
   }), [
-    active, reduced, playing, index, session.timeline, session.status.projectRevision, editVersion,
+    active, reduced, playing, index, session.timeline, session.status.revision, editVersion,
     visibleTracks, selectionSet, selection, selectedTransition, selectedCrossfade, tool, snap, frameGrid,
     fps, seekEnd, frame, playheadTime, session.media.generation, pictureRoom, drop,
     unifiedPendingSlots, renderSegments, transitionLabel, crossfadeLabel, highlightedRows,

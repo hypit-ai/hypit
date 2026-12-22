@@ -84,6 +84,7 @@ export type NleStudioProgrammePrerenderOptions = {
   readonly audioStore?: AudioMixdownStore;
   readonly scope?: string;
   readonly prerender?: ProjectPrerenderPreference;
+  readonly onRefreshDocument?: () => void;
 };
 
 export type ProgrammeAudioBufferResult =
@@ -744,8 +745,10 @@ export class NleStudioProgramme {
   readonly #sharedAudios = new Map<string, SharedAudio>();
   readonly #resources = new Map<string, { resource: MediaResource; owners: Set<PictureWindow> }>();
   #revision = 0;
+  readonly #viewportId = randomUUID();
   readonly #compilationCache: NleCompilationCache;
   readonly segments: ProjectPrerenderCoordinator;
+  readonly #onRefreshDocument: (() => void) | undefined;
   #materializer = new PictureProgramMaterializer();
   #fileCheck: ReturnType<typeof setTimeout> | undefined;
   readonly #retiring = new Set<Promise<unknown>>();
@@ -753,6 +756,7 @@ export class NleStudioProgramme {
   constructor(readonly host: ProjectHost, readonly documentPath: string, readonly executor: PictureFrameExecutor,
     readonly mediaTools?: LocalMediaToolchainOptions, readonly onInputsChanged?: () => void,
     readonly onProxyReady?: () => void, prerenderOptions?: NleStudioProgrammePrerenderOptions) {
+    this.#onRefreshDocument = prerenderOptions?.onRefreshDocument;
     this.#compilationCache = sharedCompilationCache(host);
     this.segments = sharedProjectPrerenderCoordinator(
       host,
@@ -765,6 +769,10 @@ export class NleStudioProgramme {
     this.#unsubscribeProxies = host.assets.proxies?.subscribe(change => {
       this.#scheduleProxyRefresh(change.reference, change.profile);
     });
+  }
+
+  get viewportId(): string {
+    return this.#viewportId;
   }
 
   get compilationCache(): NleCompilationCache {
@@ -945,7 +953,7 @@ export class NleStudioProgramme {
     void closed.finally(() => this.#retiring.delete(closed)).catch(() => undefined);
   }
 
-  select(key: string, composition: string, snapshot: NleProject, rate: TemporalRate, projectRevision: number,
+  select(key: string, composition: string, snapshot: NleProject, rate: TemporalRate, revision: string,
     draft?: import("@hypit/nle/surface").NleDraftProjection, tier: NleStudioPreviewTier = "full"): NleStudioProgrammeProjection {
     const syncSegments = () => {
       if (draft !== undefined) return;
@@ -953,6 +961,7 @@ export class NleStudioProgramme {
       const targetTier = this.segments.targetTier();
       const canvas = comp === undefined ? { width: 1920, height: 1080 } : previewCanvas(comp.picture.canvas, targetTier);
       this.segments.syncComposition({
+        viewportId: this.#viewportId,
         documentPath: this.documentPath,
         composition,
         snapshot,
@@ -964,11 +973,11 @@ export class NleStudioProgramme {
     const refreshMetadata = (entry: Programme, bumpRevision: boolean): NleStudioProgrammeProjection => {
       if (bumpRevision) entry.revision = ++this.#revision;
       if (bumpRevision || entry.tier !== tier || entry.projection.proxyGeneration !== this.#proxyGeneration
-        || entry.projection.projectRevision !== projectRevision) {
+        || entry.projection.revision !== revision) {
         entry.tier = tier;
         entry.projection = {
           ...entry.projection,
-          projectRevision,
+          revision,
           tier,
           proxyGeneration: this.#proxyGeneration,
           contentRevision: bumpRevision ? entry.revision : ++this.#revision,
@@ -1000,7 +1009,7 @@ export class NleStudioProgramme {
     }
     const generation = randomUUID();
     const projection: NleStudioProgrammeProjection = {
-      generation, composition, projectRevision, contentRevision: ++this.#revision, tier,
+      generation, composition, revision, contentRevision: ++this.#revision, tier,
       proxyGeneration: this.#proxyGeneration,
       ...(draft === undefined ? {} : { draft }), document: `api/programme/${generation}/state.json`,
     };
@@ -1011,6 +1020,7 @@ export class NleStudioProgramme {
     };
     this.#current = nextProgramme;
     syncSegments();
+    this.#watchInputs(nextProgramme);
     return projection;
   }
 
@@ -1037,6 +1047,7 @@ export class NleStudioProgramme {
       this.#proxyRefresh = undefined;
     }
     this.#proxyChanges.clear();
+    this.segments.releaseViewport(this.#viewportId);
     this.clear();
     await Promise.allSettled(this.#retiring);
   }
@@ -1081,10 +1092,13 @@ export class NleStudioProgramme {
   }
 
   #watchInputs(value: Programme): void {
-    if (this.#current !== value || value.controller.signal.aborted || this.onInputsChanged === undefined || this.#fileCheck !== undefined) return;
+    if (this.#current !== value || value.controller.signal.aborted
+      || (this.onInputsChanged === undefined && this.#onRefreshDocument === undefined)
+      || this.#fileCheck !== undefined) return;
     this.#fileCheck = setTimeout(() => {
       this.#fileCheck = undefined;
       if (this.#current !== value) return;
+      this.#onRefreshDocument?.();
       if (value.files.isCurrent()) this.#watchInputs(value);
       else {
         value.inputsChanged = true;
@@ -1462,13 +1476,14 @@ export class NleStudioProgramme {
     const audio = await shared.audio;
     signal.throwIfAborted();
     if (audio === undefined) {
-      this.segments.syncAudioProgram(value.projection.composition, undefined);
+      this.segments.syncAudioProgram(value.projection.composition, undefined, this.#viewportId);
       return { kind: "silent" };
     }
     const plan = buildWebAudioPlan(audio, (resource) => this.#leaseAudioResource(resource));
     this.segments.syncAudioProgram(
       value.projection.composition,
       plan.kind === "server-wav" ? audio : undefined,
+      this.#viewportId,
     );
     return plan;
   }

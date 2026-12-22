@@ -10,6 +10,8 @@ import { nleT } from "./i18n.js";
 import type {
   NleStudioActionObservation,
   NleStudioActionRequest,
+  NleStudioApplyRequest,
+  NleStudioApplyResponse,
   NleStudioBatchObservationResult,
   NleStudioCompositionActionsProjection,
   NleStudioCompositionSelection,
@@ -25,6 +27,7 @@ import type {
   NleStudioPreviewProjection,
   NleStudioSingleObservationRequest,
   NleStudioSpeedEdit,
+  NleStudioStatus,
   NleStudioTimelineCut,
   NleStudioTimelineDrop,
   NleStudioTransitionPictureRoom,
@@ -267,8 +270,6 @@ export async function readApplicationHardware(signal?: AbortSignal): Promise<Stu
   }
 }
 
-export class NleStudioSaveConflict extends Error {}
-
 export type NleInspectorScene = Extract<NleStudioObservation, { readonly kind: "inspector" }>["value"];
 export type NleTransitionInspectorScene = Extract<NleStudioObservation, { readonly kind: "transition-inspector" }>["value"];
 export type NleTrackInspectorScene = Extract<NleStudioObservation, { readonly kind: "track-inspector" }>["value"];
@@ -334,6 +335,7 @@ export type NleSessionClient = {
   ) => Promise<NleStudioOpenProjection>;
   readonly sendCommand: (command: NleEditingSurfaceCommand) => Promise<NleStudioOperationReceipt>;
   readonly operate: (value: NleStudioOperation) => Promise<NleStudioOperationReceipt>;
+  readonly applyBatch: (value: NleStudioApplyRequest) => Promise<NleStudioApplyResponse>;
   readonly editMediaLibrary: (value: ProjectMediaLibraryEdit) => Promise<unknown>;
   readonly editMediaAsset: (value: ProjectMediaAssetEdit) => Promise<unknown>;
   readonly importMedia: (file: File, folder: string | null) => Promise<{ readonly reference: MediaAssetReference }>;
@@ -342,14 +344,13 @@ export type NleSessionClient = {
   readonly readPlayableMedia: (media: string) => Promise<NleStudioPlayableMediaProjection>;
   readonly cancelAction: (handle: string) => Promise<NleStudioActionObservation>;
   readonly prepareClientDownload: (value: {
-    readonly expectedProjectRevision: number;
+    readonly expectedRevision: string;
     readonly profile: PictureVideoDeliveryProfile;
     readonly composition?: string;
     readonly clientId?: string;
   }) => Promise<PictureClientDownloadPlan>;
   readonly releaseClientDownload: (sessionId: string) => Promise<void>;
-  readonly saveSession: () => Promise<NleStudioOperationReceipt>;
-  readonly reloadSession: () => Promise<NleStudioOperationReceipt>;
+  readonly refreshSession: () => Promise<NleStudioStatus>;
   readonly observeFonts: (sources: readonly string[]) => Promise<readonly import("@hypit/project").ProjectFontEntry[]>;
   readonly importFont: (file: File) => Promise<import("@hypit/project").ProjectFontEntry>;
 };
@@ -450,7 +451,6 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     const value = await response.json() as T & Partial<NleStudioErrorResponse>;
     if (!response.ok) {
       const message = value.error ?? `NLE Studio request failed with ${response.status}.`;
-      if (path === "api/save" && value.code === "document-conflict") throw new NleStudioSaveConflict(message);
       throw new Error(message);
     }
     return value;
@@ -652,6 +652,9 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
   const operate = (value: NleStudioOperation): Promise<NleStudioOperationReceipt> =>
     request("api/operate", value);
 
+  const applyBatch = (value: NleStudioApplyRequest): Promise<NleStudioApplyResponse> =>
+    request("api/apply", value);
+
   const editMediaLibrary = (value: ProjectMediaLibraryEdit): Promise<unknown> =>
     editProjectMediaLibrary(projectId, value);
 
@@ -693,8 +696,7 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     }).catch(() => undefined);
   };
 
-  const saveSession = (): Promise<NleStudioOperationReceipt> => request("api/save", {});
-  const reloadSession = (): Promise<NleStudioOperationReceipt> => request("api/reload", { force: true });
+  const refreshSession = (): Promise<NleStudioStatus> => request("api/refresh", {});
 
   const observeFonts = (sources: readonly string[]) =>
     request<readonly import("@hypit/project").ProjectFontEntry[]>("api/fonts/catalog", { sources });
@@ -735,6 +737,7 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     refreshOpen,
     sendCommand,
     operate,
+    applyBatch,
     editMediaLibrary,
     editMediaAsset,
     importMedia,
@@ -744,8 +747,7 @@ export function createNleSessionClient(options: NleSessionClientOptions): NleSes
     cancelAction,
     prepareClientDownload,
     releaseClientDownload,
-    saveSession,
-    reloadSession,
+    refreshSession,
     observeFonts,
     importFont,
   };

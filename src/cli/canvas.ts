@@ -18,6 +18,7 @@ import { resolveNodeProjectBoundary as projectRoot } from "@hypit/project/node";
 
 type Options = {
   readonly project?: string;
+  readonly historyKey?: string;
   readonly node?: string;
   readonly environment?: string;
   readonly input?: string;
@@ -81,7 +82,7 @@ export async function canvasCommand(
       body: {
         project: project.handle,
         product: canvasStudioProduct,
-        input: { document: path, historyKey: "cli" },
+        input: { document: path, historyKey: options.historyKey ?? "cli" },
         browser: false,
       },
       signal,

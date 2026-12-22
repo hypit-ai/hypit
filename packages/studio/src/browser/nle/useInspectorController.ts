@@ -157,7 +157,7 @@ export function useInspectorController({
   const transitionRef = useRef<string | undefined>(undefined);
   const [transitionInspector, setTransitionInspector] = useState<{
     readonly scene: NleTransitionInspectorScene;
-    readonly revision: number;
+    readonly revision: string;
   }>();
   const [crossfade, setCrossfade] = useState<string>();
   const crossfadeRef = useRef<string | undefined>(undefined);
@@ -165,13 +165,13 @@ export function useInspectorController({
   const selectedTrackRef = useRef<string | undefined>(undefined);
   const [trackInspector, setTrackInspector] = useState<{
     readonly scene: NleTrackInspectorScene;
-    readonly revision: number;
+    readonly revision: string;
   }>();
   const [audioMixInspector, setAudioMixInspector] = useState<{
     readonly scene: NleAudioMixInspectorScene;
-    readonly revision: number;
+    readonly revision: string;
   }>();
-  const [inspector, setInspector] = useState<{ readonly scene: NleInspectorScene; readonly revision: number }>();
+  const [inspector, setInspector] = useState<{ readonly scene: NleInspectorScene; readonly revision: string }>();
   const [focusedBus, setFocusedBus] = useState<{ readonly id: string; readonly revealToken?: number }>();
   const [inspectorTabRequest, setInspectorTabRequest] = useState<{ readonly id: string; readonly target: string; readonly token: number }>();
   const [activeInspectorTab, setActiveInspectorTab] = useState<string>("timeline");
@@ -246,12 +246,12 @@ export function useInspectorController({
       activeTrack = undefined;
     }
     if (selected.length > 1 || activeCrossfade !== undefined) return;
-    const revision = current.status.projectRevision;
+    const revision = current.status.revision;
     const isCurrent = () => inspectorRead.current === read && getActiveLocale() === requestLocale
       && selectionRef.current === selected && transitionRef.current === activeTransition
       && crossfadeRef.current === activeCrossfade
       && selectedTrackRef.current === activeTrack
-      && sessionRef.current?.status.projectRevision === revision
+      && sessionRef.current?.status.revision === revision
       && sessionRef.current.timeline.scene.composition === scene.composition;
     try {
       if (activeTransition !== undefined) {
@@ -342,7 +342,7 @@ export function useInspectorController({
       return refreshInspector(next);
     }
     const { scene } = next.timeline;
-    const revision = next.status.projectRevision;
+    const revision = next.status.revision;
     inspectorRead.current += 1;
     const { plan } = batch;
     switch (plan.kind) {

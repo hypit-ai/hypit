@@ -256,14 +256,28 @@ export {
 } from "./transaction.js";
 export { NleDocumentError } from "./document-error.js";
 export {
+  changedNleAddresses,
+  nleAddressValues,
+  nleAddressesOverlap,
+  nleReadsOf,
+  parseNleAddress,
+  type NleAddress,
+  type ParsedNleAddress,
+} from "./addresses.js";
+export { restoreNleAddresses } from "./restore.js";
+export {
+  createMemoryNleStore,
   NleProjectService,
   NleRevisionConflict,
   openNleProjectService,
+  type NleBindingsValidator,
+  type NleHistoryState,
   type NleServiceChange,
   type NleServiceListener,
-  type NleServiceSnapshot,
-  type NleSaveStatus,
   type NleServiceTransaction,
+  type NleSnapshot,
+  type NleStore,
+  type RetainedNleHistory,
 } from "./service.js";
 export {
   indexNleComposition,

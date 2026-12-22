@@ -416,6 +416,7 @@ async function runAuthLogin(
     const ctx = createActionContext({
       signal: interruption.signal,
       mode: "cli",
+      historyKey: "cli",
       progress: !json && process.stderr.isTTY === true,
       ...(endpointFile === undefined ? {} : { endpoint: { path: resolve(endpointFile) } }),
       ...(executionEndpointFile === undefined ? {} : { executionEndpointFile: resolve(executionEndpointFile) }),
@@ -608,6 +609,7 @@ async function main(argv: readonly string[]): Promise<void> {
     const ctx = createActionContext({
       signal: interruption.signal,
       mode: "cli",
+      historyKey: "cli",
       progress: !json && process.stderr.isTTY === true,
       ...(endpointFile === undefined ? {} : { endpoint: { path: resolve(endpointFile) } }),
       ...(executionEndpointFile === undefined ? {} : { executionEndpointFile: resolve(executionEndpointFile) }),

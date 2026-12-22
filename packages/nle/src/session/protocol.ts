@@ -140,7 +140,7 @@ export type NleStudioProgrammeProjection = {
   readonly draft?: import("@hypit/nle/surface").NleDraftProjection;
   readonly generation: string;
   readonly composition: string;
-  readonly projectRevision: number;
+  readonly revision: string;
   readonly document: string;
   readonly tier: NleStudioPreviewTier;
   readonly proxyGeneration?: number;
@@ -455,9 +455,6 @@ export type NleStudioTimelinePreview = {
 
 export type NleStudioStatus = NleEditingSurfaceStatus & {
   readonly draft?: import("@hypit/nle/surface").NleDraftProjection;
-  /** Last write time of the accepted SVML document. */
-  readonly savedAt: string;
-  readonly persistence: import("@hypit/nle").NleSaveStatus | { readonly state: "manual" };
 };
 
 /** Complete finite projection used to open one NLE Studio Product Session. */
@@ -573,7 +570,9 @@ export type NleStudioProjectionEvent = {
   readonly kind: string;
   readonly status: NleStudioStatus;
   readonly invalidated: readonly NleStudioInvalidation[];
+  readonly eventSeq?: number;
   readonly sessionChangeId?: number;
+  readonly ownSession?: boolean;
   readonly generation?: number;
   readonly draftId?: string;
 };
@@ -595,7 +594,7 @@ export type NleStudioCommandRequest = {
 export type NleStudioTimelineDrop = NleStudioCompositionOperation & DefinedOperation<"timeline.drop">;
 
 type NleStudioCompositionOperation = {
-  readonly expectedProjectRevision: number;
+  readonly expectedRevision: string;
   readonly composition: string;
 };
 
@@ -668,10 +667,8 @@ export type NleStudioProcessEdit = ProcessEdit<"process.move" | "process.remove"
 
 export type NleStudioApplyRequest = {
   readonly composition?: string;
-  readonly expectedProjectRevision?: number;
   readonly expectedRevision?: string;
   readonly dryRun?: boolean;
-  readonly save?: boolean;
   readonly operations: readonly NleStudioBatchStep[];
 };
 
@@ -688,7 +685,6 @@ export type NleStudioApplyResponse = {
   readonly composition: string;
   readonly baseRevision: string;
   readonly revision: string;
-  readonly saved: boolean;
   readonly commandCount: number;
   readonly checks: {
     readonly itemAnimationTracks: { readonly checked: number; readonly undeclared: number };
@@ -709,7 +705,6 @@ export type NleStudioApplyResponse = {
 export type NleStudioUndoRequest = {
   readonly expectedRevision?: string;
   readonly steps?: number;
-  readonly save?: boolean;
 };
 
 export type NleStudioUndoResponse = {
@@ -718,15 +713,12 @@ export type NleStudioUndoResponse = {
   readonly stepsApplied: number;
   readonly baseRevision: string;
   readonly revision: string;
-  readonly saved: boolean;
-  readonly canUndo: boolean;
-  readonly canRedo: boolean;
+  readonly undo: number;
+  readonly redo: number;
 };
 
 export type NleDocumentObservation = {
   readonly revision: string;
-  readonly sessionRevision: number;
-  readonly dirty: boolean;
   readonly composition: string;
   readonly editRate: TemporalRate;
   readonly canvas: NleCanvas;
@@ -760,7 +752,7 @@ export type NleStudioRenderedPreviewRequest =
 
 export type NleStudioActionRequest = {
   readonly kind: "delivery";
-  readonly expectedProjectRevision: number;
+  readonly expectedRevision: string;
   readonly destination: string;
   readonly profile: PictureDeliveryProfile;
   readonly composition?: string;

@@ -106,6 +106,7 @@ export function findActionByCli(group: string, action: string): ActionDefinition
 export function createActionContext(options: {
   readonly signal: AbortSignal;
   readonly mode: "cli" | "mcp";
+  readonly historyKey: string;
   readonly progress?: boolean;
   readonly endpoint?: LocalServiceEndpointOptions;
   readonly executionEndpointFile?: string;
@@ -147,6 +148,7 @@ export function createActionContext(options: {
   return {
     signal: options.signal,
     mode: options.mode,
+    historyKey: options.historyKey,
     progress: options.progress === true,
     endpoint,
     ...(executionEndpointFile === undefined ? {} : { executionEndpointFile }),

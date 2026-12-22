@@ -115,7 +115,8 @@ hypit nle effects --schema
 - **Path values**: `NleAnimatedPath` objects or SVML path strings such as
   `"0.1,0.1;0.9,0.1;0.9,0.9;Z"`.
 - **Safety flags**: pass `--dry-run` to preflight large batches; pass `--if-revision <rev>` for
-  optimistic concurrency; undo/redo/safely reload anytime via `hypit nle history undo|redo|reload`.
+  optimistic concurrency (address-level conflict control); undo/redo this caller's own edits anytime
+  via `hypit nle history undo|redo` (write-through to `timeline.svml`, isolated per caller).
 
 ### High-Frequency Operation Families
 
