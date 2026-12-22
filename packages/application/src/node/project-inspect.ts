@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   encodePreviewBlocks,
@@ -810,10 +810,19 @@ export async function inspectProjectComponents(
 const MAX_COMPONENT_SOURCE_BYTES = 1024 * 1024;
 const SKIPPED_COMPONENT_DIRS = new Set(["node_modules", ".git", ".turbo", ".DS_Store"]);
 
+function isWithinDirectory(base: string, candidate: string, allowEqual = false): boolean {
+  const rel = relative(base, candidate);
+  if (rel === "") return allowEqual;
+  return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 function normalizeComponentRelPath(raw: string): string {
   const cleaned = raw.trim().replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
   if (cleaned.length === 0) {
     throw new HypitError("invalid-request", "invalid-component-path", "Component file path must not be empty.");
+  }
+  if (cleaned.startsWith("/") || isAbsolute(cleaned) || /^[A-Za-z]:/u.test(cleaned)) {
+    throw new HypitError("invalid-request", "invalid-component-path", "Component path must be relative to components/.");
   }
   const prefixed = cleaned === "components" || cleaned.startsWith("components/")
     ? cleaned
@@ -829,31 +838,40 @@ function normalizeComponentRelPath(raw: string): string {
   return prefixed;
 }
 
-async function resolveSafeComponentTarget(root: string, relPath: string, requireExisting: boolean): Promise<string> {
+async function resolveSafeComponentsRoot(root: string): Promise<{
+  readonly componentsRoot: string;
+  readonly realComponents: string;
+}> {
   const componentsRoot = resolve(root, "components");
-  const fullTarget = resolve(root, relPath);
-  const relFromComponents = relative(componentsRoot, fullTarget);
-  if (relFromComponents === "" || relFromComponents === ".." || relFromComponents.startsWith(`..${sep}`) || isAbsolute(relFromComponents)) {
-    throw new HypitError("invalid-request", "invalid-component-path", "Component path must resolve inside components/.");
-  }
   const realRoot = await realpath(root);
   const realComponents = await realpath(componentsRoot).catch(() => join(realRoot, "components"));
+  if (!isWithinDirectory(realRoot, realComponents, false)) {
+    throw new HypitError("invalid-request", "invalid-component-path", "Project components directory symlink escapes project root.");
+  }
+  return { componentsRoot, realComponents };
+}
+
+async function resolveSafeComponentTarget(root: string, relPath: string, requireExisting: boolean): Promise<string> {
+  const { componentsRoot, realComponents } = await resolveSafeComponentsRoot(root);
+  const fullTarget = resolve(root, relPath);
+  const relFromComponents = relative(componentsRoot, fullTarget);
+  if (!isWithinDirectory(componentsRoot, fullTarget, false)) {
+    throw new HypitError("invalid-request", "invalid-component-path", "Component path must resolve inside components/.");
+  }
   if (requireExisting) {
     const resolved = await realpath(fullTarget).catch(() => {
       throw new HypitError("not-found", "component-file-not-found", `Component file ${relPath} was not found.`);
     });
-    const rel = relative(realComponents, resolved);
-    if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    if (!isWithinDirectory(realComponents, resolved, false)) {
       throw new HypitError("invalid-request", "invalid-component-path", "Component file symlink escapes components/.");
     }
     return resolved;
   }
   let cursor = dirname(fullTarget);
-  while (cursor.length >= componentsRoot.length) {
+  while (isWithinDirectory(componentsRoot, cursor, true)) {
     const resolvedDir = await realpath(cursor).catch(() => undefined);
     if (resolvedDir !== undefined) {
-      const rel = relative(realComponents, resolvedDir);
-      if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      if (!isWithinDirectory(realComponents, resolvedDir, true)) {
         throw new HypitError("invalid-request", "invalid-component-path", "Component target directory symlink escapes components/.");
       }
       break;
@@ -862,22 +880,32 @@ async function resolveSafeComponentTarget(root: string, relPath: string, require
     if (parent === cursor) break;
     cursor = parent;
   }
-  return fullTarget;
+  const safeTarget = join(realComponents, relFromComponents);
+  const existing = await lstat(safeTarget).catch(() => undefined);
+  if (existing !== undefined) {
+    if (existing.isSymbolicLink()) {
+      throw new HypitError("invalid-request", "invalid-component-path", "Refusing to write through a symbolic link inside components/.");
+    }
+    if (!existing.isFile()) {
+      throw new HypitError("invalid-request", "invalid-component-path", `${relPath} is a directory, not a file.`);
+    }
+  }
+  return safeTarget;
 }
 
 export async function listProjectComponentFiles(
   host: NodeProjectHost,
   options: { readonly slug?: string } = {},
 ) {
-  const componentsRoot = resolve(host.boundary.root, "components");
-  const slug = options.slug?.trim().replace(/^local\//u, "").replace(/^components\//u, "");
+  const { componentsRoot, realComponents } = await resolveSafeComponentsRoot(host.boundary.root);
+  const rawSlug = options.slug?.trim().replace(/^local\//u, "");
   const files: { readonly path: string; readonly size: number }[] = [];
   const walk = async (dir: string): Promise<void> => {
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (SKIPPED_COMPONENT_DIRS.has(entry.name)) continue;
+      if (SKIPPED_COMPONENT_DIRS.has(entry.name) || entry.isSymbolicLink()) continue;
       const full = join(dir, entry.name);
-      const rel = relative(host.boundary.root, full).split(sep).join("/");
+      const rel = `components/${relative(realComponents, full).split(sep).join("/")}`;
       if (entry.isDirectory()) {
         await walk(full);
       } else if (entry.isFile()) {
@@ -886,22 +914,41 @@ export async function listProjectComponentFiles(
       }
     }
   };
-  if (slug !== undefined && slug.length > 0) {
-    const dirCandidate = await stat(join(componentsRoot, slug)).catch(() => undefined);
-    if (dirCandidate?.isDirectory()) {
-      await walk(join(componentsRoot, slug));
-    } else {
-      await walk(componentsRoot);
-      const filtered = files.filter(f =>
-        f.path === `components/${slug}`
-        || f.path.startsWith(`components/${slug}.`)
-        || f.path.startsWith(`components/${slug}/`),
-      );
-      return { root: host.boundary.root, files: filtered };
+  if (rawSlug !== undefined && rawSlug.length > 0) {
+    const normalizedRel = normalizeComponentRelPath(rawSlug);
+    const slug = normalizedRel.slice("components/".length);
+    const dirTarget = resolve(componentsRoot, slug);
+    if (!isWithinDirectory(componentsRoot, dirTarget, false)) {
+      throw new HypitError("invalid-request", "invalid-component-path", "Component slug must stay inside components/.");
     }
-  } else {
-    await walk(componentsRoot);
+    const dirLstat = await lstat(dirTarget).catch(() => undefined);
+    if (dirLstat?.isSymbolicLink()) {
+      const resolvedDir = await realpath(dirTarget).catch(() => undefined);
+      if (resolvedDir === undefined || !isWithinDirectory(realComponents, resolvedDir, false)) {
+        throw new HypitError("invalid-request", "invalid-component-path", "Component directory symlink escapes components/.");
+      }
+      const resolvedStat = await stat(resolvedDir).catch(() => undefined);
+      if (resolvedStat?.isDirectory()) {
+        await walk(resolvedDir);
+        return { root: host.boundary.root, files };
+      }
+    } else if (dirLstat?.isDirectory()) {
+      const resolvedDir = await realpath(dirTarget);
+      if (!isWithinDirectory(realComponents, resolvedDir, false)) {
+        throw new HypitError("invalid-request", "invalid-component-path", "Component directory symlink escapes components/.");
+      }
+      await walk(resolvedDir);
+      return { root: host.boundary.root, files };
+    }
+    await walk(realComponents);
+    const filtered = files.filter(f =>
+      f.path === `components/${slug}`
+      || f.path.startsWith(`components/${slug}.`)
+      || f.path.startsWith(`components/${slug}/`),
+    );
+    return { root: host.boundary.root, files: filtered };
   }
+  await walk(realComponents);
   return { root: host.boundary.root, files };
 }
 

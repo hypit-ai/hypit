@@ -23,7 +23,10 @@ export type ActionImage = {
 export type ActionResult = {
   readonly value: unknown;
   readonly text?: string;
+  /** Action execution failed (sets CLI exit code 1 and MCP CallToolResult.isError). */
   readonly failed?: boolean;
+  /** Non-zero CLI exit code for diagnostic queries that succeeded as a tool call (does not set MCP isError). */
+  readonly cliExitCode?: number;
   readonly images?: readonly ActionImage[];
 };
 

@@ -122,13 +122,17 @@ async function detectDesktopInstallation(platform: NodeJS.Platform): Promise<Des
   return { installed: false };
 }
 
-async function checkNpmLatestRelease(): Promise<UpdateCheckResult> {
+async function checkNpmLatestRelease(signal?: AbortSignal): Promise<UpdateCheckResult> {
+  signal?.throwIfAborted();
   const registry = (process.env.npm_config_registry?.trim() || DEFAULT_NPM_REGISTRY).replace(/\/+$/u, "");
   const url = `${registry}/%40hypit%2Fhypit/latest`;
   try {
+    const fetchSignal = signal === undefined
+      ? AbortSignal.timeout(4_000)
+      : AbortSignal.any([signal, AbortSignal.timeout(4_000)]);
     const response = await fetch(url, {
       headers: { accept: "application/json" },
-      signal: AbortSignal.timeout(4_000),
+      signal: fetchSignal,
     });
     if (response.status === 404) {
       return { status: "not-published", registry, current: hypitRelease };
@@ -160,6 +164,7 @@ async function checkNpmLatestRelease(): Promise<UpdateCheckResult> {
       updateAvailable: cmp !== undefined && cmp > 0,
     };
   } catch (error) {
+    if (signal?.aborted) throw error;
     return {
       status: "unavailable",
       registry,
@@ -183,8 +188,9 @@ function chromiumInstallHint(platform: NodeJS.Platform): string {
 
 export async function doctorCommand(
   endpoint: LocalServiceEndpointOptions,
-  options: { readonly checkUpdates?: boolean } = {},
+  options: { readonly checkUpdates?: boolean; readonly signal?: AbortSignal } = {},
 ): Promise<CliResult> {
+  options.signal?.throwIfAborted();
   const platform = process.platform;
   const nodeVersion = process.versions.node;
   const nodeMajor = Number(nodeVersion.split(".", 1)[0]);
@@ -226,8 +232,9 @@ export async function doctorCommand(
     ]),
     findLocalServiceEndpoint("application", endpoint).catch(() => undefined),
     detectDesktopInstallation(platform),
-    options.checkUpdates === true ? checkNpmLatestRelease() : Promise.resolve(undefined),
+    options.checkUpdates === true ? checkNpmLatestRelease(options.signal) : Promise.resolve(undefined),
   ]);
+  options.signal?.throwIfAborted();
 
   const mediaOk = mediaInspection.state === "ready";
   const chromiumOk = chromiumResult.ok;

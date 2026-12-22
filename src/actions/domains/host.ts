@@ -45,7 +45,7 @@ export const hostActions: readonly ActionDefinition[] = [
       includeHardware: s.boolean("Query local GPU renderer and hardware video encoder profile when ApplicationHost is already running. Default true."),
     }),
     async execute(ctx, input) {
-      const doctor = await doctorCommand(ctx.endpoint, { checkUpdates: false });
+      const doctor = await doctorCommand(ctx.endpoint, { checkUpdates: false, signal: ctx.signal });
       const endpoint = await findLocalServiceEndpoint("application", ctx.endpoint);
       const endpointFile = localServiceEndpointPath("application", ctx.endpoint);
       const hostPaths = {
@@ -90,7 +90,7 @@ export const hostActions: readonly ActionDefinition[] = [
           ...(hardware === undefined ? {} : { hardware }),
         },
         text: [doctor.text ?? "", ...hwLines].filter(Boolean).join("\n"),
-        ...(doctor.failed === true ? { failed: true } : {}),
+        ...(doctor.failed === true ? { cliExitCode: 1 } : {}),
       };
     },
   }),
@@ -107,11 +107,11 @@ export const hostActions: readonly ActionDefinition[] = [
     cli: { group: "host", action: "check-updates" },
     inputSchema: s.object({}),
     async execute(ctx) {
-      const doctor = await doctorCommand(ctx.endpoint, { checkUpdates: true });
+      const doctor = await doctorCommand(ctx.endpoint, { checkUpdates: true, signal: ctx.signal });
       return {
         value: doctor.value,
         text: doctor.text ?? "",
-        ...(doctor.failed === true ? { failed: true } : {}),
+        ...(doctor.failed === true ? { cliExitCode: 1 } : {}),
       };
     },
   }),

@@ -974,8 +974,8 @@ export const nleActions: readonly ActionDefinition[] = [
       to: s.string({ minLength: 1, description: "Optional output path strictly inside .hypit/review/ (defaults to .hypit/review/sheet.jpg or .hypit/review/frame.png)." }),
       at: s.anyOf([
         s.array(s.time(), { minItems: 1 }),
-        s.string({ minLength: 1 }),
-      ], 'Specific frame timestamps to render (array of times or comma-separated string like "0,1.5,f:90").'),
+        s.time(),
+      ], 'Specific frame timestamp(s) to render: single time (1.5, "f:45"), comma-separated string ("0,1.5,f:90"), or array of times.'),
       inTime: s.time("Start of range when using count, every, or grid."),
       outTime: s.time("End of range when using count, every, or grid."),
       count: s.integer({ minimum: 1, maximum: 2048, description: "Sample N evenly spaced frames across the range." }),
@@ -1074,7 +1074,9 @@ export const nleActions: readonly ActionDefinition[] = [
         if (input.at !== undefined) {
           const rawTokens: readonly (string | number)[] = Array.isArray(input.at)
             ? (input.at as readonly (string | number)[])
-            : String(input.at).split(",").map(v => v.trim()).filter(Boolean);
+            : typeof input.at === "number"
+              ? [input.at]
+              : String(input.at).split(",").map(v => v.trim()).filter(Boolean);
           if (rawTokens.length === 0) {
             throw new HypitError("invalid-request", "empty-at", "at must contain at least one timestamp.");
           }
@@ -1135,9 +1137,16 @@ export const nleActions: readonly ActionDefinition[] = [
           signal: ctx.signal,
         });
         const actionPath = routes + `actions/${encodeURIComponent(delivery.handle)}`;
-        while (delivery.state === "queued" || delivery.state === "running") {
-          await delay(200, undefined, { signal: ctx.signal });
-          delivery = await host.request<NleStudioDeliveryActionObservation>(actionPath, { signal: ctx.signal });
+        try {
+          while (delivery.state === "queued" || delivery.state === "running") {
+            await delay(200, undefined, { signal: ctx.signal });
+            delivery = await host.request<NleStudioDeliveryActionObservation>(actionPath, { signal: ctx.signal });
+          }
+        } catch (error) {
+          if (ctx.signal.aborted) {
+            await host.request(actionPath, { method: "DELETE" }).catch(() => undefined);
+          }
+          throw error;
         }
         if (delivery.state === "failed") throw new HypitError("internal", "preview-failed", delivery.diagnostic);
         if (delivery.state !== "complete") throw new HypitError("rejected", "preview-cancelled", "Preview frame render was cancelled.");
@@ -1310,19 +1319,26 @@ export const nleActions: readonly ActionDefinition[] = [
 
         let previous: string | undefined;
         const actionPath = routes + `actions/${encodeURIComponent(delivery.handle)}`;
-        while (delivery.state === "queued" || delivery.state === "running") {
-          const progress = delivery.state === "running" ? delivery.progress : undefined;
-          const line = progress?.phase === "visual"
-            ? `Rendering picture ${progress.completedFrames}/${progress.totalFrames} frames`
-            : progress?.phase === "audio"
-              ? progress.totalStems !== undefined
-                ? `Rendering audio stems ${progress.completedStems ?? 0}/${progress.totalStems}`
-                : "Processing audio"
-              : progress?.phase === "mux" ? "Muxing delivery" : "Preparing export";
-          if (ctx.progress && line !== previous) process.stderr.write(`${line}\n`);
-          previous = line;
-          await delay(300, undefined, { signal: ctx.signal });
-          delivery = await host.request<NleStudioDeliveryActionObservation>(actionPath, { signal: ctx.signal });
+        try {
+          while (delivery.state === "queued" || delivery.state === "running") {
+            const progress = delivery.state === "running" ? delivery.progress : undefined;
+            const line = progress?.phase === "visual"
+              ? `Rendering picture ${progress.completedFrames}/${progress.totalFrames} frames`
+              : progress?.phase === "audio"
+                ? progress.totalStems !== undefined
+                  ? `Rendering audio stems ${progress.completedStems ?? 0}/${progress.totalStems}`
+                  : "Processing audio"
+                : progress?.phase === "mux" ? "Muxing delivery" : "Preparing export";
+            if (ctx.progress && line !== previous) process.stderr.write(`${line}\n`);
+            previous = line;
+            await delay(300, undefined, { signal: ctx.signal });
+            delivery = await host.request<NleStudioDeliveryActionObservation>(actionPath, { signal: ctx.signal });
+          }
+        } catch (error) {
+          if (ctx.signal.aborted) {
+            await host.request(actionPath, { method: "DELETE" }).catch(() => undefined);
+          }
+          throw error;
         }
         if (delivery.state === "failed") throw new HypitError("internal", "export-failed", delivery.diagnostic);
         if (delivery.state !== "complete") throw new HypitError("rejected", "export-cancelled", "NLE export was cancelled.");

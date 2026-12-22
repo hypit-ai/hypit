@@ -230,15 +230,16 @@ export const projectActions: readonly ActionDefinition[] = [
       category: s.string({ description: "Optional category filter when listing templates." }),
       refresh: s.boolean("Force refresh of the template catalog from CDN."),
     }),
-    async execute(_ctx, input) {
+    async execute(ctx, input) {
       if (typeof input.id === "string" && input.id.length > 0) {
-        return await templateCommand("inspect", input.id, undefined, input.refresh === true);
+        return await templateCommand("inspect", input.id, undefined, input.refresh === true, ctx.signal);
       }
       return await templateCommand(
         "list",
         typeof input.query === "string" ? input.query : undefined,
         typeof input.category === "string" ? input.category : undefined,
         input.refresh === true,
+        ctx.signal,
       );
     },
   }),
@@ -256,8 +257,8 @@ export const projectActions: readonly ActionDefinition[] = [
     inputSchema: s.object({
       id: s.id("Template ID from template_browse."),
     }, { required: ["id"] }),
-    async execute(_ctx, input) {
-      return await templateCommand("install", String(input.id), undefined, false);
+    async execute(ctx, input) {
+      return await templateCommand("install", String(input.id), undefined, false, ctx.signal);
     },
   }),
 ];

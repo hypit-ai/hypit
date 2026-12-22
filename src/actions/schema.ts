@@ -197,7 +197,7 @@ function validateValue(
         return validateValue(target, value, pointer, defs);
       }
     }
-    return undefined;
+    return `${pointer || "/"} references unknown schema ${schema.$ref}.`;
   }
 
   const activeDefs = (schema.$defs as Readonly<Record<string, JsonSchema>> | undefined) ?? defs;

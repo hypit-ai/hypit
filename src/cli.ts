@@ -438,7 +438,8 @@ async function runAuthLogin(
 async function main(argv: readonly string[]): Promise<void> {
   const emit = (result: ActionResult, json: boolean) => {
     process.stdout.write((!json && result.text !== undefined ? result.text : JSON.stringify(result.value, null, 2)) + "\n");
-    if (result.failed) process.exitCode = 1;
+    if (result.cliExitCode !== undefined) process.exitCode = result.cliExitCode;
+    else if (result.failed) process.exitCode = 1;
   };
 
   if (argv.length === 1 && (argv[0] === "--version" || argv[0] === "-v")) {

@@ -52,7 +52,8 @@ function parseTemplates(raw: unknown, { baseUrl }: { baseUrl: string }): Templat
   });
 }
 
-async function install(item: Template, root: string): Promise<CliResult> {
+async function install(item: Template, root: string, signal?: AbortSignal): Promise<CliResult> {
+  signal?.throwIfAborted();
   const directory = join(root, item.sha256);
   const paths = {
     directory,
@@ -63,7 +64,10 @@ async function install(item: Template, root: string): Promise<CliResult> {
   const reused = existsSync(directory);
   if (!reused) {
     const url = new URL(item.archiveUrl);
-    const bytes = url.protocol === "file:" ? await readFile(url) : await download(url);
+    const bytes = url.protocol === "file:"
+      ? await readFile(url, signal === undefined ? undefined : { signal })
+      : await download(url, signal);
+    signal?.throwIfAborted();
     if (bytes.length !== item.bytes || createHash("sha256").update(bytes).digest("hex") !== item.sha256) {
       throw new Error(`Template archive verification failed for ${item.id}.`);
     }
@@ -98,15 +102,24 @@ async function install(item: Template, root: string): Promise<CliResult> {
   };
 }
 
-async function download(url: URL) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(120_000) });
+async function download(url: URL, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const fetchSignal = signal === undefined
+    ? AbortSignal.timeout(120_000)
+    : AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+  const response = await fetch(url, { signal: fetchSignal });
   if (!response.ok) throw new Error(`Template download failed (HTTP ${response.status}).`);
   return new Uint8Array(await response.arrayBuffer());
 }
 
 export async function templateCommand(
-  action: string, subject: string | undefined, category: string | undefined, refresh: boolean,
+  action: string,
+  subject: string | undefined,
+  category: string | undefined,
+  refresh: boolean,
+  signal?: AbortSignal,
 ): Promise<CliResult> {
+  signal?.throwIfAborted();
   if (action !== "list" && !subject) throw new CliUsageError(`template ${action} requires a template id.`);
   const root = join(nodeHypitCacheRoot(), "templates");
   const syncer = createCdnChannelSyncer({
@@ -117,7 +130,7 @@ export async function templateCommand(
     loadBundled: async () => { throw new Error("Template catalog unavailable. Check the connection and try again."); },
   });
   try {
-    const { value: templates, source } = await syncer.load({ refresh: true });
+    const { value: templates, source } = await syncer.load({ refresh: true, ...(signal === undefined ? {} : { signal }) });
     if (refresh && source === "cache") throw new Error("Could not refresh the template catalog.");
     if (action === "list") {
       const query = subject?.toLowerCase();
@@ -136,7 +149,7 @@ export async function templateCommand(
     const item = templates.find(t => t.id === subject);
     if (!item) throw new CliUsageError(`Unknown template "${subject}". Run hypit template list.`);
     if (action === "inspect") return { value: item };
-    return install(item, root);
+    return await install(item, root, signal);
   } finally {
     syncer.close();
   }
