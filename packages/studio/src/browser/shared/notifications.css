@@ -9,7 +9,7 @@
   gap: 8px;
   width: min(560px, calc(100% - 32px));
   max-height: calc(100% - 32px);
-  overflow: auto;
+  overflow: visible;
   pointer-events: none;
 }
 .region-notice {
