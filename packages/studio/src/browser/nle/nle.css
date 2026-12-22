@@ -551,6 +551,7 @@
 }
 .nle-bin-thumb .nle-bin-media { visibility: hidden; }
 .nle-bin-thumb .nle-bin-media:is(.is-ready, .is-playing) { visibility: visible; }
+.nle-bin-thumb:has(> video.nle-bin-media.is-playing) > :is(img.nle-bin-media, svg) { visibility: hidden; }
 .media-waveform { position: absolute; inset: auto 0 0; width: 100%; height: 62%; color: var(--nle-audio-wave); pointer-events: none; }
 .library-filmstrip { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .nle-bin-card:hover .nle-bin-thumb,
