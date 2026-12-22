@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -55,14 +56,24 @@ export async function runMcpCli(argv: readonly string[]): Promise<void> {
   });
 }
 
+function isDirectCliInvocation(argvEntry: string | undefined, selfFile: string): boolean {
+  if (argvEntry === undefined) return false;
+  const resolvedArgv = resolve(argvEntry);
+  if (resolvedArgv === selfFile) return true;
+  try {
+    if (realpathSync(resolvedArgv) === realpathSync(selfFile)) return true;
+  } catch {
+    // Fall back to suffix check if argv[1] cannot be stat'd (e.g. virtual loader path).
+  }
+  return argvEntry.endsWith("/mcp/cli.js")
+    || argvEntry.endsWith("\\mcp\\cli.js")
+    || argvEntry.endsWith("hypit-mcp")
+    || argvEntry.endsWith("hypit-mcp.mjs");
+}
+
 // Run when invoked directly as `hypit-mcp`, `dist/mcp/cli.js`, or standalone bundled `hypit-mcp.mjs`.
 const selfPath = resolve(fileURLToPath(import.meta.url));
-const invokedDirectly = process.argv[1] !== undefined
-  && (resolve(process.argv[1]) === selfPath
-    || process.argv[1].endsWith("/mcp/cli.js")
-    || process.argv[1].endsWith("\\mcp\\cli.js")
-    || process.argv[1].endsWith("hypit-mcp")
-    || process.argv[1].endsWith("hypit-mcp.mjs"));
+const invokedDirectly = isDirectCliInvocation(process.argv[1], selfPath);
 
 if (invokedDirectly) {
   runMcpCli(process.argv.slice(2)).catch(error => {

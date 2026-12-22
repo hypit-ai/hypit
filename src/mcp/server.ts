@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { format as formatUtil } from "node:util";
 import { InvocationIdentityConflict, InvocationRejected } from "@hypit/execution";
 import { ExecutionHostError } from "@hypit/execution/node";
 import { hypitError } from "@hypit/project";
@@ -15,21 +16,30 @@ import {
   type ActionResult,
   type ActionTier,
 } from "../actions/index.js";
-import { LocalHostError } from "../cli/client.js";
+import { createLocalHostConnector, LocalHostError } from "../cli/client.js";
 import type { LocalServiceEndpointOptions } from "../local-endpoint.js";
 import { hypitRelease } from "../release.js";
 
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 const DEFAULT_PROTOCOL_VERSION = "2025-03-26";
 
-type JsonRpcId = string | number | null;
+type JsonRpcRequestId = string | number;
+type JsonRpcErrorId = JsonRpcRequestId | null;
 
 type JsonRpcRequest = {
   readonly jsonrpc: "2.0";
-  readonly id?: JsonRpcId;
+  readonly id?: JsonRpcRequestId;
   readonly method: string;
   readonly params?: unknown;
 };
+
+function isValidRequestId(value: unknown): value is JsonRpcRequestId {
+  return typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
+}
+
+function inFlightKey(id: JsonRpcRequestId): string {
+  return `${typeof id}:${String(id)}`;
+}
 
 type McpResourceSpec = {
   readonly uri: string;
@@ -72,6 +82,8 @@ const MCP_RESOURCES: readonly McpResourceSpec[] = [
 async function readResourceText(resource: McpResourceSpec): Promise<string> {
   const embedded = (globalThis as { __HYPIT_MCP_EMBEDDED_RESOURCES__?: Readonly<Record<string, string>> })
     .__HYPIT_MCP_EMBEDDED_RESOURCES__;
+  const inline = embedded?.[resource.uri];
+  if (typeof inline === "string" && inline.length > 0) return inline;
   for (const candidate of resource.candidatePaths) {
     try {
       return await readFile(candidate, "utf8");
@@ -79,8 +91,6 @@ async function readResourceText(resource: McpResourceSpec): Promise<string> {
       // Try next fallback location.
     }
   }
-  const inline = embedded?.[resource.uri];
-  if (typeof inline === "string" && inline.length > 0) return inline;
   throw new Error(`Resource ${resource.uri} is unavailable in this distribution.`);
 }
 
@@ -148,7 +158,9 @@ function formatToolResult(result: ActionResult): {
 } {
   const payloadText = typeof result.value === "string"
     ? result.value
-    : JSON.stringify(result.value, null, 2);
+    : result.value === undefined
+      ? (result.text ?? "")
+      : (JSON.stringify(result.value, null, 2) ?? (result.text ?? ""));
   const content: (
     | { readonly type: "text"; readonly text: string }
     | { readonly type: "image"; readonly data: string; readonly mimeType: string }
@@ -173,6 +185,7 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
   const activeActions = actionsForTiers(tiers);
   const toolsByName = new Map<string, ActionDefinition>(activeActions.map(a => [a.mcpName, a]));
   const historyKey = `mcp:${randomUUID()}`;
+  const hostConnector = createLocalHostConnector(options.endpoint);
   let negotiatedProtocolVersion: string = DEFAULT_PROTOCOL_VERSION;
 
   const input = options.input ?? process.stdin;
@@ -180,14 +193,16 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
   const inFlight = new Map<string, AbortController>();
 
   const send = (message: Readonly<Record<string, unknown>>): void => {
+    const streamState = output as { readonly destroyed?: boolean; readonly writableEnded?: boolean };
+    if (!output.writable || streamState.destroyed === true || streamState.writableEnded === true) return;
     output.write(JSON.stringify(message) + "\n");
   };
 
-  const sendResult = (id: JsonRpcId, result: unknown): void => {
+  const sendResult = (id: JsonRpcRequestId, result: unknown): void => {
     send({ jsonrpc: "2.0", id, result });
   };
 
-  const sendError = (id: JsonRpcId, code: number, message: string, data?: unknown): void => {
+  const sendError = (id: JsonRpcErrorId, code: number, message: string, data?: unknown): void => {
     send({
       jsonrpc: "2.0",
       id,
@@ -203,9 +218,9 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
     }
 
     if (req.method === "notifications/cancelled") {
-      const params = req.params as { readonly requestId?: JsonRpcId } | undefined;
-      if (params?.requestId !== undefined && params.requestId !== null) {
-        const controller = inFlight.get(String(params.requestId));
+      const params = req.params as { readonly requestId?: unknown } | undefined;
+      if (isValidRequestId(params?.requestId)) {
+        const controller = inFlight.get(inFlightKey(params.requestId));
         controller?.abort(new Error("Request cancelled by MCP client."));
       }
       return;
@@ -266,7 +281,11 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
             sendError(id, -32602, `Tool "${params.name}" is not available in the active MCP profile (tiers: ${tiers.join(",")}).`);
             return;
           }
-          const key = String(id);
+          const key = inFlightKey(id);
+          if (inFlight.has(key)) {
+            sendError(id, -32600, `Duplicate in-flight request id: ${JSON.stringify(id)}.`);
+            return;
+          }
           const controller = new AbortController();
           inFlight.set(key, controller);
           try {
@@ -275,6 +294,7 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
               mode: "mcp",
               historyKey,
               progress: false,
+              hostConnector,
               ...(options.endpoint === undefined ? {} : { endpoint: options.endpoint }),
               ...(options.executionEndpointFile === undefined ? {} : { executionEndpointFile: options.executionEndpointFile }),
             });
@@ -291,7 +311,9 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
               });
             }
           } finally {
-            inFlight.delete(key);
+            if (inFlight.get(key) === controller) {
+              inFlight.delete(key);
+            }
           }
           return;
         }
@@ -336,10 +358,51 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
     }
   };
 
+  const redirectConsole = options.output === undefined;
+  const origConsole = redirectConsole
+    ? {
+        log: console.log,
+        info: console.info,
+        debug: console.debug,
+        dir: console.dir,
+        table: console.table,
+      }
+    : undefined;
+  if (redirectConsole) {
+    const writeStderr = (...args: unknown[]) => {
+      process.stderr.write(formatUtil(...args) + "\n");
+    };
+    console.log = writeStderr;
+    console.info = writeStderr;
+    console.debug = writeStderr;
+    console.dir = (item?: unknown) => {
+      process.stderr.write(formatUtil(item) + "\n");
+    };
+    console.table = (tabularData?: unknown) => {
+      process.stderr.write(formatUtil(tabularData) + "\n");
+    };
+  }
+
   await new Promise<void>((resolveDone) => {
     const rl = createInterface({ input, crlfDelay: Infinity });
     const pending = new Set<Promise<void>>();
     let closed = false;
+    let cleanedUp = false;
+
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+      output.off("error", onOutputError);
+      if (origConsole !== undefined) {
+        console.log = origConsole.log;
+        console.info = origConsole.info;
+        console.debug = origConsole.debug;
+        console.dir = origConsole.dir;
+        console.table = origConsole.table;
+      }
+    };
 
     const maybeFinish = () => {
       if (closed && pending.size === 0) {
@@ -355,13 +418,18 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
       rl.close();
     };
 
-    const cleanup = () => {
-      process.off("SIGINT", onSignal);
-      process.off("SIGTERM", onSignal);
+    const onOutputError = (error: NodeJS.ErrnoException) => {
+      if (error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED") {
+        onSignal();
+        return;
+      }
+      process.stderr.write(`hypit-mcp stdout error: ${error.message}\n`);
+      onSignal();
     };
 
     process.once("SIGINT", onSignal);
     process.once("SIGTERM", onSignal);
+    output.on("error", onOutputError);
 
     rl.on("line", (rawLine) => {
       const line = rawLine.trim();
@@ -380,10 +448,15 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
         || (parsed as { jsonrpc?: unknown }).jsonrpc !== "2.0"
         || typeof (parsed as { method?: unknown }).method !== "string"
       ) {
-        const reqId = parsed !== null && typeof parsed === "object" && "id" in parsed
-          ? (parsed as { id?: JsonRpcId }).id ?? null
-          : null;
+        const rawId = parsed !== null && typeof parsed === "object" && "id" in parsed
+          ? (parsed as { id?: unknown }).id
+          : undefined;
+        const reqId: JsonRpcErrorId = isValidRequestId(rawId) ? rawId : null;
         sendError(reqId, -32600, "Invalid JSON-RPC 2.0 request.");
+        return;
+      }
+      if ("id" in parsed && (parsed as { id?: unknown }).id !== undefined && !isValidRequestId((parsed as { id?: unknown }).id)) {
+        sendError(null, -32600, "Invalid JSON-RPC 2.0 request: id must be a string or finite number.");
         return;
       }
       const task = handleRequest(parsed as JsonRpcRequest).finally(() => {

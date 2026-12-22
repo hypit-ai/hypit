@@ -27,10 +27,28 @@ export class LocalHostError extends Error {
 }
 
 export class LocalHostClient {
-  constructor(readonly endpoint: NodeHypitApplicationEndpoint) {}
+  readonly #onDisconnect: (() => void) | undefined;
+
+  constructor(
+    readonly endpoint: NodeHypitApplicationEndpoint,
+    options: { readonly onDisconnect?: () => void } = {},
+  ) {
+    this.#onDisconnect = options.onDisconnect;
+  }
 
   async request<Result>(path: string, options: { readonly method?: string; readonly body?: unknown; readonly signal?: AbortSignal } = {}): Promise<Result> {
-    const response = await localHttpCall(this.endpoint, path, options);
+    let response: { readonly status: number; readonly body: string };
+    try {
+      response = await localHttpCall(this.endpoint, path, options);
+    } catch (error) {
+      if (!options.signal?.aborted) {
+        this.#onDisconnect?.();
+      }
+      throw error;
+    }
+    if (response.status === 401) {
+      this.#onDisconnect?.();
+    }
     if (response.status === 204) return undefined as Result;
     let value: unknown;
     try {
@@ -242,4 +260,92 @@ export async function connectLocalHost(options: NodeHypitApplicationEndpointOpti
     throw new Error(`Started Hypit Host reported release ${started.release}, expected ${hypitRelease}.`);
   }
   return new LocalHostClient(started);
+}
+
+export type LocalHostConnector = {
+  connect(signal: AbortSignal): Promise<LocalHostClient>;
+  invalidate(): void;
+};
+
+/**
+ * Single-owner reusable connector for ApplicationHost clients.
+ * Reuses a live client across calls, automatically invalidates when the Host PID
+ * exits or a transport/401 disconnect occurs, and deduplicates concurrent connects
+ * without allowing one caller's abort to cancel another waiter.
+ */
+export function createLocalHostConnector(
+  options: NodeHypitApplicationEndpointOptions = {},
+): LocalHostConnector {
+  let cached: LocalHostClient | undefined;
+  let connecting: Promise<LocalHostClient> | undefined;
+  let attemptController: AbortController | undefined;
+  let waiters = 0;
+
+  const invalidate = () => {
+    cached = undefined;
+  };
+
+  const connect = async (signal: AbortSignal): Promise<LocalHostClient> => {
+    signal.throwIfAborted();
+    if (cached !== undefined && isProcessAlive(cached.endpoint.process)) {
+      return cached;
+    }
+    cached = undefined;
+    if (connecting === undefined) {
+      const controller = new AbortController();
+      attemptController = controller;
+      const attempt = connectLocalHost(options, controller.signal)
+        .then(client => {
+          const tracked = new LocalHostClient(client.endpoint, {
+            onDisconnect: () => {
+              if (cached === tracked) cached = undefined;
+            },
+          });
+          cached = tracked;
+          return tracked;
+        })
+        .finally(() => {
+          if (connecting === attempt) {
+            connecting = undefined;
+            attemptController = undefined;
+          }
+        });
+      // Prevent unhandled rejection if all waiters abort before attempt settles.
+      attempt.catch(() => undefined);
+      connecting = attempt;
+    }
+
+    const activeAttempt = connecting;
+    const activeController = attemptController;
+    waiters += 1;
+    try {
+      return await new Promise<LocalHostClient>((resolveClient, rejectClient) => {
+        const onAbort = () => {
+          rejectClient(signal.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+        };
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+        activeAttempt.then(
+          client => {
+            signal.removeEventListener("abort", onAbort);
+            resolveClient(client);
+          },
+          error => {
+            signal.removeEventListener("abort", onAbort);
+            rejectClient(error);
+          },
+        );
+      });
+    } finally {
+      waiters -= 1;
+      if (waiters === 0 && activeController !== undefined && !activeController.signal.aborted && connecting === activeAttempt) {
+        activeController.abort(signal.reason);
+      }
+    }
+  };
+
+  return { connect, invalidate };
 }

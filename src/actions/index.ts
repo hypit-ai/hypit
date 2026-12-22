@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { NodeExecutionHostClient } from "@hypit/execution/node";
 import { HypitError } from "@hypit/project";
-import { connectLocalHost, type LocalHostClient } from "../cli/client.js";
+import { createLocalHostConnector, type LocalHostClient, type LocalHostConnector } from "../cli/client.js";
 import { readLocalServiceEndpoint, type LocalServiceEndpointOptions } from "../local-endpoint.js";
 import { assetActions } from "./domains/asset.js";
 import { canvasActions } from "./domains/canvas.js";
@@ -110,19 +110,14 @@ export function createActionContext(options: {
   readonly progress?: boolean;
   readonly endpoint?: LocalServiceEndpointOptions;
   readonly executionEndpointFile?: string;
+  readonly hostConnector?: LocalHostConnector;
 }): ActionContext {
   const endpoint: LocalServiceEndpointOptions = options.endpoint ?? {};
   const executionEndpointFile = options.executionEndpointFile;
-  let cachedHost: Promise<LocalHostClient> | undefined;
+  const hostConnector = options.hostConnector ?? createLocalHostConnector(endpoint);
 
   const connectHost = async (): Promise<LocalHostClient> => {
-    cachedHost ??= connectLocalHost(endpoint, options.signal);
-    try {
-      return await cachedHost;
-    } catch (error) {
-      cachedHost = undefined;
-      throw error;
-    }
+    return await hostConnector.connect(options.signal);
   };
 
   const connectExecution = async (): Promise<{
