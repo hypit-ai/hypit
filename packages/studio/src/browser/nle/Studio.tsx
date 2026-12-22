@@ -266,6 +266,7 @@ export function Studio({
     navigationFrameRef: navigationFrame,
     sourceVisible: sourcePreview === undefined,
     showProgramme,
+    stopPlayback,
     previewNodeOverridesRef,
     onCancelTimelineInteraction: () => cancelTimelineInteractionRef.current(),
     onFailure: setFailure,
@@ -548,6 +549,7 @@ export function Studio({
     currentGestureTimeline: sync.currentGestureTimeline,
     place: sync.place,
     showProgramme,
+    stopPlayback,
     clearRemovedSource: path => setSourcePreview(previous => (previous?.kind === "project-media" && previous.id === path ? undefined : previous)),
     selectItems: inspectorCtrl.selectItems,
     setTrackSelection: inspectorCtrl.setTrackSelection,
@@ -715,6 +717,7 @@ export function Studio({
             if (event.defaultPrevented || event.dataTransfer.files.length === 0) return;
             event.preventDefault();
             if (!sync.busyRef.current && isTimelineFileTarget(event.target)) {
+              stopPlayback();
               catalogCtrl.importProjectMedia(Array.from(event.dataTransfer.files), null, catalogCtrl.mediaPlacementAtPlayhead());
             }
           }}
@@ -1046,6 +1049,7 @@ export function Studio({
                   canUndo={sync.canReplay("undo")}
                   canRedo={sync.canReplay("redo")}
                   onSeek={(value, phase) => seekProgramme(value, false, phase)}
+                  onStopPlayback={stopPlayback}
                   onSelect={selectTimeline}
                   selectedTrack={activeTrack?.id}
                   onSelectTrack={sync.selectTrack}
@@ -1061,7 +1065,10 @@ export function Studio({
                   fileDrop={catalogCtrl.filePlacement?.composition === scene.composition
                     ? { frame: studioFramePosition(catalogCtrl.filePlacement.at, scene.editRate), pending: true }
                     : catalogCtrl.fileDragOverTimeline && !sync.busy ? { frame, pending: false } : undefined}
-                  onFreeze={(item, position) => sync.place({ ...operationContext, kind: "media.freeze", item, at: editTime(position) })}
+                  onFreeze={(item, position) => {
+                    stopPlayback();
+                    return sync.place({ ...operationContext, kind: "media.freeze", item, at: editTime(position) });
+                  }}
                   onMove={(intent, continuation) => sync.commitTimelineEdit(current => {
                     const operation = {
                       ...operationContext,
@@ -1147,7 +1154,7 @@ export function Studio({
                       tracks: [...new Set(items.map(item => item.track))],
                     }));
                     inspectorCtrl.selectItems([]);
-                  })}
+                  }, { pausePlayback: true })}
                   onCloseGap={(track, positions) => void sync.perform(async () => {
                     if (positions.length === 0) return;
                     const current = sessionRef.current!;
@@ -1179,7 +1186,7 @@ export function Studio({
                         ? ["project", "timeline", "canvas", "inspector", "preview", "delivery"]
                         : [],
                     });
-                  })}
+                  }, { pausePlayback: true })}
                   onCompoundUnique={item => sync.place({ ...operationContext, kind: "composition.make-unique", item })}
                   onCompoundExplode={item => sync.place({ ...operationContext, kind: "composition.explode", item })}
                   onTrackMove={(track, before) => sync.commitTimelineGesture({ ...operationContext, kind: "timeline.track-reorder", track, ...(before === undefined ? {} : { before }) })}

@@ -38,6 +38,7 @@ export function useAssetDrag(
   busy: boolean,
   place: (drop: MediaDrop) => void,
   moveToFolder: (asset: string, folder: string | null) => void,
+  onStopPlayback?: () => void,
 ) {
   const scene = index?.scene;
   const [drag, setDrag] = useState<AssetDragSource & {
@@ -58,6 +59,7 @@ export function useAssetDrag(
     const x = event.clientX;
     const y = event.clientY;
     let moved = false;
+    let pausedForTimeline = false;
     let drop: MediaDrop | undefined;
     let heldSnap: TimelineSnap | undefined;
     let snapDestination: string | undefined;
@@ -242,6 +244,10 @@ export function useAssetDrag(
       viewport = undefined;
       const surface = interaction.surface;
       const position = surface && locatePlacement(surface);
+      if (position !== undefined && !pausedForTimeline) {
+        pausedForTimeline = true;
+        onStopPlayback?.();
+      }
       if (!viewport && !drop) {
         const hit = document.elementFromPoint(pointer.x, pointer.y);
         if (asset && !asset.id.startsWith(stockAssetDragPrefix)) {

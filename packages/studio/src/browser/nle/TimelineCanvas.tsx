@@ -66,6 +66,7 @@ export const TimelineCanvas = memo(function TimelineCanvas({
     const stableCallbacks: TimelineControllerCallbacks = {
       onSeek: (...args) => callbacksRef.current.onSeek(...args),
       onSeekActiveChange: (...args) => callbacksRef.current.onSeekActiveChange(...args),
+      onStopPlayback: () => callbacksRef.current.onStopPlayback(),
       onSelect: (...args) => callbacksRef.current.onSelect(...args),
       onSelectTransition: (...args) => callbacksRef.current.onSelectTransition(...args),
       onSelectCrossfade: (...args) => callbacksRef.current.onSelectCrossfade(...args),

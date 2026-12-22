@@ -143,6 +143,7 @@ export type TimelineControllerModel = {
 export type TimelineControllerCallbacks = {
   readonly onSeek: (frame: number, phase: SeekPhase) => void;
   readonly onSeekActiveChange: (active: boolean) => void;
+  readonly onStopPlayback: () => void;
   readonly onSelect: (ids: readonly string[]) => void;
   readonly onSelectTransition: (id: string) => void;
   readonly onSelectCrossfade: (id: string) => void;
@@ -801,6 +802,7 @@ export class TimelineSurfaceController {
     const startClientX = event.clientX;
     const startScrollLeft = this.#camera.getScrollLeft();
     let pointer = event;
+    let moved = false;
 
     const propose = (next: PointerEvent) => {
       const pixels = this.#camera.getPixels();
@@ -825,8 +827,12 @@ export class TimelineSurfaceController {
     };
 
     this.#interaction.start(session.mode, host, event.pointerId, {
-      move(next) {
+      move: next => {
         pointer = next;
+        if (!moved && next.clientX !== startClientX) {
+          moved = true;
+          this.#callbacks.onStopPlayback();
+        }
         applyDraft();
       },
       release: next => {
@@ -940,9 +946,12 @@ export class TimelineSurfaceController {
     };
 
     this.#interaction.start("moving", host, event.pointerId, {
-      move(next) {
+      move: next => {
         pointer = { x: next.clientX, y: next.clientY, alt: next.altKey };
-        active ||= Math.abs(pointer.x - startX) > 3 || Math.abs(pointer.y - startY) > 3;
+        if (!active && (Math.abs(pointer.x - startX) > 3 || Math.abs(pointer.y - startY) > 3)) {
+          active = true;
+          this.#callbacks.onStopPlayback();
+        }
         locate();
       },
       release: next => {
@@ -1152,9 +1161,12 @@ export class TimelineSurfaceController {
     };
 
     this.#interaction.start("reorderingTrack", host, event.pointerId, {
-      move(next) {
+      move: next => {
         pointerY = next.clientY;
-        moved ||= Math.abs(pointerY - startY) > 4;
+        if (!moved && Math.abs(pointerY - startY) > 4) {
+          moved = true;
+          this.#callbacks.onStopPlayback();
+        }
         locate();
       },
       release: next => {

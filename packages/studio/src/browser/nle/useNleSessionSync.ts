@@ -69,6 +69,7 @@ export type NleSessionSyncOptions = {
   readonly navigationFrameRef: RefObject<number | undefined>;
   readonly sourceVisible: boolean;
   readonly showProgramme: () => void;
+  readonly stopPlayback: () => void;
   readonly previewNodeOverridesRef: RefObject<(generation: string, overrides: readonly PictureNodeOverride[]) => boolean>;
   readonly onCancelTimelineInteraction: () => void;
   readonly onFailure: (message: string | undefined) => void;
@@ -106,6 +107,7 @@ export function useNleSessionSync({
   navigationFrameRef,
   sourceVisible,
   showProgramme,
+  stopPlayback,
   previewNodeOverridesRef,
   onCancelTimelineInteraction,
   onFailure,
@@ -226,8 +228,8 @@ export function useNleSessionSync({
   }, [onFailure]);
 
   const perform = useCallback(async (operation: () => Promise<void>, {
-    gesture, afterGestures = false,
-  }: { readonly gesture?: "timeline" | "canvas" | "inspector"; readonly afterGestures?: boolean } = {}) => {
+    gesture, afterGestures = false, pausePlayback = false,
+  }: { readonly gesture?: "timeline" | "canvas" | "inspector"; readonly afterGestures?: boolean; readonly pausePlayback?: boolean } = {}) => {
     if (busyRef.current || (gesture === undefined && !afterGestures && editsInFlight.current > 0)) {
       onFailure(nleT("studio.busyEditing"));
       return;
@@ -238,6 +240,7 @@ export function useNleSessionSync({
     }
     editsInFlight.current += 1;
     onFailure(undefined);
+    if (pausePlayback) stopPlayback();
     try {
       await enqueue(async () => {
         const position = (): EditPosition => ({
@@ -267,7 +270,7 @@ export function useNleSessionSync({
         setBusy(false);
       }
     }
-  }, [crossfadeRef, enqueue, onFailure, playheadTimeRef, selectedTrackRef, selectionRef, transitionRef]);
+  }, [crossfadeRef, enqueue, onFailure, playheadTimeRef, selectedTrackRef, selectionRef, stopPlayback, transitionRef]);
 
   useEffect(() => {
     const refresh = () => {
@@ -544,7 +547,7 @@ export function useNleSessionSync({
           : { ...context, kind: "timeline.remove", items: editableItems });
       selectItems([]);
       await acceptReceipt(receipt);
-    });
+    }, { pausePlayback: true });
   }, [acceptReceipt, activeCrossfade, activeTransition, client, perform, selectedCrossfade, selectedTransition, selection, selectItems, session, sessionRef, timelineIndex]);
 
   const editClipboard = useCallback((kind: "clipboard.copy" | "clipboard.cut" | "clipboard.paste", token?: string) => {
@@ -567,7 +570,7 @@ export function useNleSessionSync({
         clipboardToken.current = token;
         if (kind === "clipboard.cut") selectItems([]);
       }
-    });
+    }, { pausePlayback: kind !== "clipboard.copy" });
   }, [acceptReceipt, client, editTimeRef, frameRef, perform, selectItems, selectionRef, sessionRef]);
 
   const selectedItems = useMemo(
@@ -611,7 +614,7 @@ export function useNleSessionSync({
       const { receipt, preview } = "receipt" in outcome ? outcome : { receipt: outcome, preview: undefined };
       await acceptReceipt(receipt, undefined, preview === undefined ? {} : { preview });
       settle(receipt.status.revision);
-    }, { gesture }).then(() => settle(undefined), () => settle(undefined));
+    }, { gesture, pausePlayback: gesture === "timeline" }).then(() => settle(undefined), () => settle(undefined));
   });
 
   const commitTimelineEdit = (
@@ -697,7 +700,7 @@ export function useNleSessionSync({
       navigationFrameRef.current = moved && operation.kind !== "composition.select" && typeof receipt.result?.frame === "number"
         ? receipt.result.frame : undefined;
       await acceptReceipt(receipt);
-    });
+    }, { pausePlayback: true });
   };
 
   const openCreatedComposition = async (id: string, receipt: NleStudioOperationReceipt) => {
@@ -748,7 +751,7 @@ export function useNleSessionSync({
       }
       if (sessionRef.current !== undefined) void refreshInspector(sessionRef.current);
     }
-  });
+  }, { pausePlayback: true });
 
   const editGroup = (items: readonly string[], intent?: "link" | "unlink") => {
     if (operationContext === undefined || timelineIndex === undefined) return;

@@ -95,6 +95,7 @@ export type CatalogAndMediaActionsOptions = {
     run?: (operation: () => Promise<void>, options?: { readonly afterGestures?: boolean }) => Promise<void>,
   ) => Promise<void>;
   readonly showProgramme: () => void;
+  readonly stopPlayback: () => void;
   readonly clearRemovedSource: (path: string) => void;
   readonly selectItems: (ids: readonly string[]) => void;
   readonly setTrackSelection: (trackId: string | undefined) => void;
@@ -135,6 +136,7 @@ export function useCatalogAndMediaActions({
   currentGestureTimeline,
   place,
   showProgramme,
+  stopPlayback,
   clearRemovedSource,
   selectItems,
   setTrackSelection,
@@ -183,6 +185,7 @@ export function useCatalogAndMediaActions({
     busy,
     drop => dropAssetRef.current(drop),
     (asset, folder) => moveDraggedMediaRef.current(asset, folder),
+    stopPlayback,
   );
 
   const mediaDrag = assetDrag.drag?.kind === "media" ? assetDrag.drag : undefined;
