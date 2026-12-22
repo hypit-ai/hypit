@@ -69,7 +69,6 @@ export type NleSessionSyncOptions = {
   readonly navigationFrameRef: RefObject<number | undefined>;
   readonly sourceVisible: boolean;
   readonly showProgramme: () => void;
-  readonly stopPlayback: () => void;
   readonly previewNodeOverridesRef: RefObject<(generation: string, overrides: readonly PictureNodeOverride[]) => boolean>;
   readonly onCancelTimelineInteraction: () => void;
   readonly onFailure: (message: string | undefined) => void;
@@ -107,7 +106,6 @@ export function useNleSessionSync({
   navigationFrameRef,
   sourceVisible,
   showProgramme,
-  stopPlayback,
   previewNodeOverridesRef,
   onCancelTimelineInteraction,
   onFailure,
@@ -240,7 +238,6 @@ export function useNleSessionSync({
     }
     editsInFlight.current += 1;
     onFailure(undefined);
-    stopPlayback();
     try {
       await enqueue(async () => {
         const position = (): EditPosition => ({
@@ -270,7 +267,7 @@ export function useNleSessionSync({
         setBusy(false);
       }
     }
-  }, [crossfadeRef, enqueue, onFailure, playheadTimeRef, selectedTrackRef, selectionRef, stopPlayback, transitionRef]);
+  }, [crossfadeRef, enqueue, onFailure, playheadTimeRef, selectedTrackRef, selectionRef, transitionRef]);
 
   useEffect(() => {
     const refresh = () => {

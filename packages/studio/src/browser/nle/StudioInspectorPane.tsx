@@ -97,7 +97,6 @@ export type StudioInspectorPaneProps = {
   readonly playheadClock: PlayheadClock;
   readonly frame: number;
   readonly playbackEnd: number;
-  readonly playing: boolean;
   readonly canvasDragging: boolean;
   readonly pendingCanvasByItem: ReadonlyMap<string, CanvasFrame>;
   readonly pictureExtentForItem: (itemId: string) => NlePictureExtent | undefined;
@@ -145,7 +144,6 @@ export function StudioInspectorPane({
   playheadClock,
   frame,
   playbackEnd,
-  playing,
   canvasDragging,
   pendingCanvasByItem,
   pictureExtentForItem,
@@ -513,7 +511,7 @@ export function StudioInspectorPane({
         scope={{ ...operationContext, item: selectedProjectItem.id }}
         duration={selectedProjectItem.durationFrames * scene.editRate.denominator / scene.editRate.numerator}
         editVersion={editVersion}
-        disabled={playing || writes.disabled}
+        disabled={writes.disabled}
         onEdit={edit => onOperateAndAccept(edit, { waitForInspector: true })}
         timingSection={timingSection}
         canPosterize={timingCap?.posterize ?? false}

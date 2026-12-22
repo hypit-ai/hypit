@@ -266,7 +266,6 @@ export function Studio({
     navigationFrameRef: navigationFrame,
     sourceVisible: sourcePreview === undefined,
     showProgramme,
-    stopPlayback,
     previewNodeOverridesRef,
     onCancelTimelineInteraction: () => cancelTimelineInteractionRef.current(),
     onFailure: setFailure,
@@ -344,7 +343,7 @@ export function Studio({
   // 4. Programme WebGPU preview & playback engine
   const canPreview = source === undefined && session !== undefined;
   const canPlayProgramme = canPreview && playbackEnd > 0 && picture !== undefined;
-  const requested = playing && !sync.busy && canPreview && picture?.generation === playFrom?.generation ? playFrom : undefined;
+  const requested = playing && canPreview && picture?.generation === playFrom?.generation ? playFrom : undefined;
   const previewQuality = usePreviewQuality({
     auto: layout.previewPreference === "auto" && layout.previewTransport === "realtime",
     playing,
@@ -381,14 +380,13 @@ export function Studio({
       setPlaybackProgress(undefined);
       return;
     }
-    if (programme.failure !== undefined || programme.deviceStatus !== undefined || !canPreview || sync.busy || picture === undefined || playFrom === undefined) {
+    if (programme.failure !== undefined || programme.deviceStatus !== undefined || !canPreview || picture === undefined || playFrom === undefined || playbackEnd <= 0) {
       stopPlayback();
       return;
     }
     if (picture.generation !== playFrom.generation) {
-      if (picture.composition === playFrom.composition && picture.revision === playFrom.revision
-        && picture.draft === undefined) {
-        const resumeFrame = Math.min(Math.floor(frameRef.current), Math.max(0, playbackEnd - 1));
+      if (picture.composition === playFrom.composition) {
+        const resumeFrame = Math.max(0, Math.min(Math.floor(frameRef.current), playbackEnd - 1));
         setPlayFrom({
           generation: picture.generation,
           frame: resumeFrame,
@@ -399,7 +397,7 @@ export function Studio({
         stopPlayback();
       }
     }
-  }, [playing, canPreview, sync.busy, picture, playFrom, playbackEnd, programme.failure, programme.deviceStatus, stopPlayback]);
+  }, [playing, canPreview, picture, playFrom, playbackEnd, programme.failure, programme.deviceStatus, stopPlayback]);
 
   useEffect(() => {
     if (!active && playing) stopPlayback();
@@ -998,7 +996,6 @@ export function Studio({
                       playheadClock={playheadClock}
                       frame={frame}
                       playbackEnd={playbackEnd}
-                      playing={playing}
                       canvasDragging={canvasCtrl.canvasDragging}
                       pendingCanvasByItem={canvasCtrl.pendingCanvas.byItem}
                       pictureExtentForItem={itemId => (programme.visible?.generation === picture?.generation ? programme.sourceExtent(itemId) : undefined)}
