@@ -686,6 +686,8 @@ const ja: NleMessages = {
   "inspector.activeRange": "有効区間",
   "container.delete": "空のコンテナ「{name}」を削除",
   "container.cannotDeleteNonEmpty": "削除する前にコンテナ内を空にしてください",
+  "monitor.toggleBin": "ライブラリパネルを切り替え",
+  "monitor.toggleProperties": "プロパティパネルを切り替え",
 };
 
 export default ja;

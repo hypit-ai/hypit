@@ -3,7 +3,7 @@ import { mediaFileLabel } from "@hypit/nle/session/shared";
 import { Menu } from "@base-ui/react/menu";
 import {
   ArrowLeft, ArrowLeftRight, ArrowUpRight, AudioLines, Brush, Check, ChevronDown, ChevronLeft, ChevronRight,
-  Gauge, Maximize2, Minimize2, MousePointer2, Pause, Play, Proportions, SquareDashed, StepBack,
+  Gauge, Maximize2, Minimize2, MousePointer2, PanelLeft, PanelRight, Pause, Play, Proportions, SquareDashed, StepBack,
   StepForward, Type, Undo2, Volume2, VolumeX, X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -365,7 +365,12 @@ const reviewDrawTools = [
   { id: "text", labelKey: "review.tool.text", shortcut: "T", Icon: Type },
 ] as const;
 
-export function PreviewMonitor({ projectName, source, onCloseSource, mediaGeneration, canvas, canvasDisabled, onCanvas, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, prerenderEnabled, onPrerenderEnabled, onClearSegmentCache, progress, review, children }: {
+const reviewAllTools = [
+  { id: "select", labelKey: "review.tool.select", shortcut: "V", Icon: MousePointer2 },
+  ...reviewDrawTools,
+] as const;
+
+export function PreviewMonitor({ projectName, source, onCloseSource, mediaGeneration, canvas, canvasDisabled, onCanvas, programme, muted, onMute, expanded, onExpand, preference, effective, onPreference, transport, onTransport, prerenderEnabled, onPrerenderEnabled, onClearSegmentCache, progress, review, panelToggles, children }: {
   readonly projectName: string;
   readonly source: MonitorSource | undefined;
   readonly onCloseSource?: () => void;
@@ -398,6 +403,12 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
   readonly onClearSegmentCache?: () => void;
   readonly progress?: { readonly sent: number; readonly shown: number } | undefined;
   readonly review?: PreviewMonitorReviewProps;
+  readonly panelToggles?: {
+    readonly binOpen: boolean;
+    readonly propertiesOpen: boolean;
+    readonly onToggleBin: () => void;
+    readonly onToggleProperties: () => void;
+  };
   readonly children: ReactNode;
 }) {
   const t = useNleT();
@@ -487,6 +498,16 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
 
   return <section className="nle-monitor" data-review={(review !== undefined && source === undefined) || undefined}>
     <div className="nle-panel-header nle-monitor-title">
+      {panelToggles !== undefined && review === undefined && (
+        <IconButton
+          className="nle-monitor-panel-toggle nle-monitor-panel-toggle-bin"
+          label={t("monitor.toggleBin")}
+          aria-pressed={panelToggles.binOpen}
+          onClick={panelToggles.onToggleBin}
+        >
+          <PanelLeft size={15} strokeWidth={1.75} aria-hidden="true"/>
+        </IconButton>
+      )}
       {showReviewHeaderCompSwitcher ? (
         <Menu.Root modal={false}>
           <Menu.Trigger className="nle-monitor-comp-trigger" aria-label={t("comp.projectTimelines")}>
@@ -667,6 +688,16 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
         </Menu.Portal>
       </Menu.Root>}
       {review === undefined && <IconButton label={expanded ? t("monitor.restorePreview") : t("monitor.expandPreview")} onClick={onExpand}>{expanded ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}</IconButton>}
+      {panelToggles !== undefined && review === undefined && (
+        <IconButton
+          className="nle-monitor-panel-toggle nle-monitor-panel-toggle-properties"
+          label={t("monitor.toggleProperties")}
+          aria-pressed={panelToggles.propertiesOpen}
+          onClick={panelToggles.onToggleProperties}
+        >
+          <PanelRight size={15} strokeWidth={1.75} aria-hidden="true"/>
+        </IconButton>
+      )}
     </div>
     <div className="nle-stage">
       <div className="nle-programme-stage" data-visible={source === undefined}>{children}</div>
@@ -727,41 +758,83 @@ export function PreviewMonitor({ projectName, source, onCloseSource, mediaGenera
             >
               {playing ? <Pause size={16}/> : <Play size={16}/>}
             </button>
-            <IconButton label={t("monitor.prevFrame")} disabled={!canSeek} onClick={() => programme.step(-1)}>
+            <IconButton className="nle-review-frame-step" label={t("monitor.prevFrame")} disabled={!canSeek} onClick={() => programme.step(-1)}>
               <StepBack size={14}/>
             </IconButton>
-            <IconButton label={t("monitor.nextFrame")} disabled={!canSeek} onClick={() => programme.step(1)}>
+            <IconButton className="nle-review-frame-step" label={t("monitor.nextFrame")} disabled={!canSeek} onClick={() => programme.step(1)}>
               <StepForward size={14}/>
             </IconButton>
             <ReviewTransportTimecode playheadClock={programme.playheadClock} end={programme.end} fps={fps}/>
           </div>
 
           <div className="nle-review-stage-toolbar" role="group" aria-label={t("review.toolsAria")}>
-            <IconButton
-              className="nle-review-stage-tool"
-              label={`${t("review.tool.select")} (V)`}
-              aria-pressed={review.activeTool === "select"}
-              disabled={review.disabled}
-              onClick={() => review.onSelectTool("select")}
-            >
-              <MousePointer2 size={14}/>
-            </IconButton>
-            <span className="nle-review-stage-divider" aria-hidden="true"/>
-            {reviewDrawTools.map(({ id, labelKey, shortcut, Icon }) => {
-              const active = review.activeTool === id;
+            {(() => {
+              const activeMeta = reviewAllTools.find(tool => tool.id === review.activeTool) ?? reviewAllTools[0];
+              const ActiveIcon = activeMeta.Icon;
+              const activeLabel = `${t(activeMeta.labelKey)} (${activeMeta.shortcut})`;
               return (
-                <IconButton
-                  key={id}
-                  className="nle-review-stage-tool"
-                  label={`${t(labelKey)} (${shortcut})`}
-                  aria-pressed={active}
-                  disabled={review.disabled}
-                  onClick={() => review.onSelectTool(active ? "select" : id)}
-                >
-                  <Icon size={14}/>
-                </IconButton>
+                <Menu.Root modal={false}>
+                  <Menu.Trigger
+                    className="nle-review-tool-compact"
+                    data-drawing={review.activeTool !== "select" || undefined}
+                    disabled={review.disabled}
+                    aria-label={activeLabel}
+                    title={activeLabel}
+                  >
+                    <ActiveIcon size={14} aria-hidden="true"/>
+                    <ChevronDown size={11} aria-hidden="true"/>
+                  </Menu.Trigger>
+                  <Menu.Portal>
+                    <Menu.Positioner className="dropdown-positioner" side="top" sideOffset={6} align="center" collisionPadding={12}>
+                      <Menu.Popup className="dropdown-content dropdown-menu nle-tool-menu" aria-label={t("review.toolsAria")}>
+                        <Menu.RadioGroup
+                          value={review.activeTool}
+                          onValueChange={value => review.onSelectTool(value as ReviewAnnotationTool)}
+                        >
+                          {reviewAllTools.map(tool => (
+                            <Menu.RadioItem key={tool.id} value={tool.id} className="dropdown-item" closeOnClick>
+                              <tool.Icon size={14} aria-hidden="true"/>
+                              <span className="dropdown-item-label">{t(tool.labelKey)}</span>
+                              <kbd className="dropdown-item-hint">{tool.shortcut}</kbd>
+                              <span className="dropdown-item-check-slot" aria-hidden="true">
+                                <Menu.RadioItemIndicator className="dropdown-item-check"><Check size={14}/></Menu.RadioItemIndicator>
+                              </span>
+                            </Menu.RadioItem>
+                          ))}
+                        </Menu.RadioGroup>
+                      </Menu.Popup>
+                    </Menu.Positioner>
+                  </Menu.Portal>
+                </Menu.Root>
               );
-            })}
+            })()}
+            <div className="nle-review-stage-tools-expanded">
+              <IconButton
+                className="nle-review-stage-tool nle-review-stage-select"
+                label={`${t("review.tool.select")} (V)`}
+                aria-pressed={review.activeTool === "select"}
+                disabled={review.disabled}
+                onClick={() => review.onSelectTool("select")}
+              >
+                <MousePointer2 size={14}/>
+              </IconButton>
+              <span className="nle-review-stage-divider" aria-hidden="true"/>
+              {reviewDrawTools.map(({ id, labelKey, shortcut, Icon }) => {
+                const active = review.activeTool === id;
+                return (
+                  <IconButton
+                    key={id}
+                    className="nle-review-stage-tool"
+                    label={`${t(labelKey)} (${shortcut})`}
+                    aria-pressed={active}
+                    disabled={review.disabled}
+                    onClick={() => review.onSelectTool(active ? "select" : id)}
+                  >
+                    <Icon size={14}/>
+                  </IconButton>
+                );
+              })}
+            </div>
             <span className="nle-review-stage-divider" aria-hidden="true"/>
             <ReviewColorButton
               value={review.activeColor}

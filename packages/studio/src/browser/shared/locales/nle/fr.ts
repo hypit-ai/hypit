@@ -686,6 +686,8 @@ const fr: NleMessages = {
   "inspector.activeRange": "Plage active",
   "container.delete": "Supprimer le conteneur vide « {name} »",
   "container.cannotDeleteNonEmpty": "Videz ce conteneur avant de le supprimer",
+  "monitor.toggleBin": "Afficher ou masquer la bibliothèque",
+  "monitor.toggleProperties": "Afficher ou masquer les propriétés",
 };
 
 export default fr;

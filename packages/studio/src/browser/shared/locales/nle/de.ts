@@ -686,6 +686,8 @@ const de: NleMessages = {
   "inspector.activeRange": "Aktives Fenster",
   "container.delete": "Leeren Container „{name}“ löschen",
   "container.cannotDeleteNonEmpty": "Leere diesen Container vor dem Löschen",
+  "monitor.toggleBin": "Mediathek ein-/ausblenden",
+  "monitor.toggleProperties": "Eigenschaften ein-/ausblenden",
 };
 
 export default de;

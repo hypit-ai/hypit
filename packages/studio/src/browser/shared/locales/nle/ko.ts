@@ -686,6 +686,8 @@ const ko: NleMessages = {
   "inspector.activeRange": "적용 구간",
   "container.delete": "빈 컨테이너 \"{name}\" 삭제",
   "container.cannotDeleteNonEmpty": "삭제하기 전에 컨테이너를 비우세요",
+  "monitor.toggleBin": "라이브러리 패널 전환",
+  "monitor.toggleProperties": "속성 패널 전환",
 };
 
 export default ko;

@@ -686,6 +686,8 @@ const pt: NleMessages = {
   "inspector.activeRange": "Janela ativa",
   "container.delete": "Excluir contêiner vazio \"{name}\"",
   "container.cannotDeleteNonEmpty": "Esvazie este contêiner antes de excluí-lo",
+  "monitor.toggleBin": "Mostrar ou ocultar biblioteca",
+  "monitor.toggleProperties": "Mostrar ou ocultar propriedades",
 };
 
 export default pt;

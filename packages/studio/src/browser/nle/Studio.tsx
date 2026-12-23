@@ -225,6 +225,10 @@ export function Studio({
   const [muted, setMuted] = useState(false);
   const [playbackProgress, setPlaybackProgress] = useState<{ readonly sent: number; readonly shown: number }>();
   const [binTab, setBinTab] = useState<BinTab>("assets");
+  const editorRef = useRef<HTMLDivElement>(null);
+  const [singleColumn, setSingleColumn] = useState(false);
+  const [splitSide, setSplitSide] = useState<"bin" | "properties" | "none">("bin");
+  const [drawerSide, setDrawerSide] = useState<"bin" | "properties" | "none">("none");
   const timelineRoot = useRef<HTMLDivElement>(null);
   const timelineRegionId = useId();
   const stopPlayback = useCallback(() => {
@@ -561,6 +565,34 @@ export function Studio({
   const shortcutsRef = useRef<StudioShortcutsInput | undefined>(undefined);
   useStudioShortcuts(activeRef, sync.busyRef, shortcutsRef);
 
+  const editorReady = session !== undefined && timelineIndex !== undefined;
+  useEffect(() => {
+    const element = editorRef.current;
+    if (!editorReady || element === null || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(entries => {
+      const width = entries.at(-1)?.contentRect.width;
+      if (width === undefined) return;
+      const next = width <= 580;
+      setSingleColumn(prev => {
+        if (prev === next) return prev;
+        if (!next) setDrawerSide("none");
+        return next;
+      });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [editorReady]);
+
+  useEffect(() => {
+    if (!singleColumn || drawerSide === "none") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setDrawerSide("none");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [singleColumn, drawerSide]);
+
   if (session === undefined || timelineIndex === undefined) {
     shortcutsRef.current = undefined;
     return <div className="nle-editor nle-loading">{failure ?? t("studio.opening")}</div>;
@@ -599,6 +631,7 @@ export function Studio({
     stopPlayback();
     monitorIntentRef.current += 1;
     sourceTokenRef.current += 1;
+    setDrawerSide("none");
     setSourcePreview({
       kind: "project-media",
       id: entry.id,
@@ -611,6 +644,7 @@ export function Studio({
     stopPlayback();
     monitorIntentRef.current += 1;
     sourceTokenRef.current += 1;
+    setDrawerSide("none");
     const adopted = findAdoptedLibraryAsset(sessionRef.current?.media.entries ?? [], card.asset);
     if (adopted !== undefined && adopted.state === "available") {
       setSourcePreview({
@@ -723,8 +757,11 @@ export function Studio({
           }}
         >
           <div
+            ref={editorRef}
             className={classes}
             data-edit-busy={sync.busy || undefined}
+            data-split-side={splitSide}
+            data-drawer-side={singleColumn ? drawerSide : "none"}
             aria-busy={sync.busy || undefined}
             style={{
               "--nle-bin-minimum": `${minimumPanelWidths.bin}px`,
@@ -806,6 +843,18 @@ export function Studio({
                   {...(onSetPrerender === undefined ? {} : { onPrerenderEnabled: onSetPrerender })}
                   onClearSegmentCache={programme.clearSegmentCache}
                   progress={playbackProgress}
+                  {...(!expanded && !reviewing ? {
+                    panelToggles: {
+                      binOpen: singleColumn ? drawerSide === "bin" : splitSide === "bin",
+                      propertiesOpen: singleColumn ? drawerSide === "properties" : splitSide === "properties",
+                      onToggleBin: () => (singleColumn
+                        ? setDrawerSide(current => (current === "bin" ? "none" : "bin"))
+                        : setSplitSide(current => (current === "bin" ? "none" : "bin"))),
+                      onToggleProperties: () => (singleColumn
+                        ? setDrawerSide(current => (current === "properties" ? "none" : "properties"))
+                        : setSplitSide(current => (current === "properties" ? "none" : "properties"))),
+                    },
+                  } : {})}
                   {...(reviewing ? {
                     review: {
                       compositions: session.timeline.compositions.map(comp => ({
@@ -1029,6 +1078,14 @@ export function Studio({
                     />
                   )}
                 </aside>
+                {singleColumn && drawerSide !== "none" && !expanded && !reviewing && (
+                  <button
+                    type="button"
+                    className="nle-drawer-backdrop"
+                    aria-label={t("common.close")}
+                    onClick={() => setDrawerSide("none")}
+                  />
+                )}
               </div>
               {!expanded && <TimelineResizeHandle controls={timelineRegionId} onResize={layout.resizeTimeline}/>}
               <div className="nle-timeline-mount" id={timelineRegionId} ref={timelineRoot}>

@@ -29,12 +29,14 @@ export function PanelResizeHandle({ side, label, width, onResize }: {
   useEffect(() => () => cancelDrag.current?.(), []);
   const minimum = minimumPanelWidths[side];
   const maximumPreferred = maximumPanelWidths[side];
-  const maximum = (element: HTMLElement) => {
+  const bounds = (element: HTMLElement) => {
     const panels = element.parentElement!;
+    const style = getComputedStyle(panels);
     const available = panels.getBoundingClientRect().width;
-    const share = Number.parseFloat(getComputedStyle(panels).getPropertyValue(`--nle-${side}-share`));
+    const floor = side === 'bin' ? Number.parseFloat(style.getPropertyValue('--nle-bin-floor')) || minimum : minimum;
+    const share = Number.parseFloat(style.getPropertyValue(`--nle-${side}-share`));
     const limit = available * share / 100;
-    return Math.max(minimum, Math.min(maximumPreferred, Math.floor(limit)));
+    return { min: floor, max: Math.max(floor, Math.min(maximumPreferred, Math.floor(limit))) };
   };
   return <div className={`nle-panel-resizer nle-panel-resizer-${side}`} role="separator" aria-label={label} aria-orientation="vertical" aria-valuenow={Math.round(width)} aria-valuemin={minimum} aria-valuemax={maximumPreferred} tabIndex={0}
     onPointerLeave={event => { delete event.currentTarget.dataset.resizeReleased; }}
@@ -46,12 +48,12 @@ export function PanelResizeHandle({ side, label, width, onResize }: {
       const panels = element.parentElement!;
       const panel = panels.querySelector<HTMLElement>(side === 'bin' ? '.nle-bin' : '.nle-properties')!;
       const initial = panel.getBoundingClientRect().width;
-      const max = maximum(element);
+      const { min, max } = bounds(element);
       const startX = event.clientX;
       const draft = `--nle-${side}-draft`;
       let value = initial;
       const move = (next: globalThis.PointerEvent) => {
-        value = Math.round(Math.max(minimum, Math.min(max, initial + (next.clientX - startX) * (side === 'bin' ? 1 : -1))));
+        value = Math.round(Math.max(min, Math.min(max, initial + (next.clientX - startX) * (side === 'bin' ? 1 : -1))));
         panels.style.setProperty(draft, `${value}px`);
       };
       const finish = (commit: boolean) => {
@@ -81,7 +83,8 @@ export function PanelResizeHandle({ side, label, width, onResize }: {
       event.preventDefault();
       delete event.currentTarget.dataset.resizePointerFocus;
       const delta = (event.key === 'ArrowRight' ? 10 : -10) * (side === 'bin' ? 1 : -1);
-      onResize(Math.max(minimum, Math.min(maximum(event.currentTarget), event.key === 'Home' ? defaultPanelWidths[side] : width + delta)));
+      const { min, max } = bounds(event.currentTarget);
+      onResize(Math.max(min, Math.min(max, event.key === 'Home' ? defaultPanelWidths[side] : width + delta)));
     }}/>;
 }
 

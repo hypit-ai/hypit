@@ -18,7 +18,7 @@ import { Crosshair, Diamond, Link2, Trash2, Unlink2 } from "lucide-react";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
 import { NumberField, RangeField } from "./controls.js";
 import { useNleT } from "./i18n.js";
-import { inspectorNumberFormat } from "./number-format.js";
+import { formatWithUnit, inspectorNumberFormat } from "./number-format.js";
 import type { PlayheadClock } from "./playhead-clock.js";
 import { timecode } from "./timecode.js";
 
@@ -149,7 +149,7 @@ function formatDisplayScalar(value: number | string | boolean | undefined, unit?
   if (value === undefined) return "—";
   if (typeof value === "number") {
     const formatted = inspectorNumberFormat().display(value, 1);
-    return unit === undefined ? formatted : `${formatted}${unit}`;
+    return formatWithUnit(formatted, unit);
   }
   if (typeof value === "boolean") return value ? "true" : "false";
   return value.length > 20 ? `${value.slice(0, 17)}…` : value;

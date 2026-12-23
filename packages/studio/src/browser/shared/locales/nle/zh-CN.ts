@@ -686,6 +686,8 @@ const zhCN: NleMessages = {
   "inspector.activeRange": "生效区间",
   "container.delete": "删除空容器「{name}」",
   "container.cannotDeleteNonEmpty": "请先清空容器内的轨道后再删除",
+  "monitor.toggleBin": "切换素材面板",
+  "monitor.toggleProperties": "切换属性面板",
 };
 
 export default zhCN;

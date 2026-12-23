@@ -510,8 +510,8 @@ const audioPitch = defineProcess({
   scopes: ["item", "track", "bus"],
   processTiming: false,
   props: {
-    semitones: p.number({ label: msg("audio.pitch.semitones", "Semitones"), default: 0, min: -12, max: 12, step: 0.5, unit: "st", slider: true }),
-    cents: p.number({ label: msg("audio.pitch.cents", "Fine tune"), default: 0, min: -50, max: 50, step: 1, unit: "ct", slider: true }),
+    semitones: p.number({ label: msg("audio.pitch.semitones", "Semitones"), default: 0, min: -12, max: 12, step: 0.5, slider: true }),
+    cents: p.number({ label: msg("audio.pitch.cents", "Fine tune"), default: 0, min: -50, max: 50, step: 1, slider: true }),
   },
   presets: [
     { id: "audio-pitch-deep", title: msg("audio.pitch.preset.deep", "Deep Voice (-4 st)"), props: { semitones: -4, cents: 0 } },

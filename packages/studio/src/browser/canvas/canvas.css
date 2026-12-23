@@ -92,7 +92,7 @@
   padding: 4px;
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--border), var(--shadow-sm);
+  box-shadow: inset 0 0 0 1px var(--popover-border), var(--shadow-sm);
 }
 
 .graph-create-rail button {
@@ -158,7 +158,7 @@
   border-radius: var(--radius-xl);
   overflow: hidden;
   background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--border), var(--shadow-lg);
+  box-shadow: inset 0 0 0 1px var(--popover-border), var(--shadow-lg);
 }
 
 .graph-media-library { height: 420px; }
@@ -214,16 +214,16 @@
   height: var(--control-compact-height);
   padding: 0 8px;
   border-radius: var(--radius-sm);
-  background: var(--card-bg);
-  box-shadow: inset 0 0 0 1px var(--border-faint);
+  background: var(--control-recessed-bg);
+  box-shadow: inset 0 0 0 1px var(--control-border);
   color: var(--muted);
   transition: box-shadow .12s var(--ease-soft), color .12s var(--ease-soft);
 }
 .canvas-search-field:hover {
-  box-shadow: inset 0 0 0 1px var(--border-strong);
+  box-shadow: inset 0 0 0 1px var(--control-border-hover);
 }
 .canvas-search-field:focus-within {
-  box-shadow: inset 0 0 0 1px var(--border-strong);
+  box-shadow: inset 0 0 0 1px var(--control-focus);
   color: var(--text);
 }
 .canvas-search-field > svg { flex: none; }
@@ -764,7 +764,7 @@
   padding: 4px;
   border-radius: var(--radius-md);
   background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--border), var(--shadow-sm);
+  box-shadow: inset 0 0 0 1px var(--popover-border), var(--shadow-sm);
 }
 .graph-dock-divider {
   flex: none;
@@ -862,7 +862,7 @@
   padding: 2px;
   border-radius: var(--radius-md);
   background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--border-faint), var(--shadow-sm);
+  box-shadow: inset 0 0 0 1px var(--popover-border), var(--shadow-sm);
   transform-origin: 100% 100%;
   pointer-events: auto;
   transition: opacity .12s var(--ease-soft);
@@ -1343,7 +1343,7 @@
   flex-direction: column;
   border-radius: var(--radius-panel);
   background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--border), var(--shadow-lg);
+  box-shadow: inset 0 0 0 1px var(--popover-border), var(--shadow-lg);
 }
 
 .generation-composer {
@@ -1707,7 +1707,7 @@
   overflow: hidden;
   border-radius: 14px;
   background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--border), var(--shadow-md);
+  box-shadow: inset 0 0 0 1px var(--popover-border), var(--shadow-md);
 }
 .generation-footer-extra {
   padding: 10px 14px;
@@ -1772,17 +1772,27 @@
 .setting-select-quiet.has-prefix {
   gap: 6px;
   padding: 0 8px 0 10px;
-  background: var(--card-bg);
-  box-shadow: inset 0 0 0 1px var(--border-faint);
+  background: var(--control-recessed-bg);
+  box-shadow: inset 0 0 0 1px var(--control-border);
   color: var(--text);
 }
 .setting-select-quiet.has-prefix:hover:not(:disabled) {
-  background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
+  background: var(--control-recessed-hover);
+  box-shadow: inset 0 0 0 1px var(--control-border-hover);
+}
+.setting-select-quiet.has-prefix:hover:not(:disabled) svg {
+  color: var(--text-secondary);
+}
+.setting-select-quiet.has-prefix[data-popup-open] {
+  background: var(--control-recessed-hover);
+  box-shadow: inset 0 0 0 1px var(--control-focus);
+}
+.setting-select-quiet.has-prefix[data-popup-open] svg {
+  color: var(--text);
 }
 .setting-select-quiet.has-prefix.is-modified {
   background: var(--hover);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
+  box-shadow: inset 0 0 0 1px var(--control-border-hover);
   color: var(--text);
 }
 .setting-select-prefix {
@@ -1839,8 +1849,9 @@
 .generation-composer .generation-submit .spinning { animation: canvas-spin 1s linear infinite; }
 .generation-composer .generation-submit:disabled {
   opacity: 1;
-  background: var(--hover);
-  color: var(--muted);
+  background: var(--action-primary-disabled-bg);
+  color: var(--action-primary-disabled-ink);
+  box-shadow: inset 0 0 0 1px var(--action-primary-disabled-ring);
 }
 
 /* Unified 30px inline controls for free numbers (seed, fractional duration), text, and color */
@@ -1852,15 +1863,17 @@
   height: var(--control-h);
   padding: 0 8px 0 10px;
   border-radius: var(--control-radius);
-  background: var(--card-bg);
-  box-shadow: inset 0 0 0 1px var(--border-faint);
+  background: var(--control-recessed-bg);
+  box-shadow: inset 0 0 0 1px var(--control-border);
   font-size: var(--font-size-caption);
   transition: background-color .1s var(--ease-soft), box-shadow .1s var(--ease-soft);
 }
 .setting-inline-input:hover,
-.setting-inline-input:focus-within,
 .setting-inline-input.is-modified {
-  box-shadow: inset 0 0 0 1px var(--border-strong);
+  box-shadow: inset 0 0 0 1px var(--control-border-hover);
+}
+.setting-inline-input:focus-within {
+  box-shadow: inset 0 0 0 1px var(--control-focus);
 }
 .setting-inline-input.is-modified {
   background: var(--hover);

@@ -11,16 +11,16 @@
 /* Shared dialog */
 .canvas-dialog {
   padding: 0;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--popover-border);
   border-radius: var(--radius-xl);
   overflow: hidden;
-  background: var(--surface);
+  background: var(--popover);
   color: var(--text);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--popover-shadow);
   width: min(440px, calc(100vw - 32px));
   max-height: min(82dvh, 740px);
 }
-.canvas-dialog::backdrop { background: rgb(0 0 0 / 56%); }
+.canvas-dialog::backdrop { background: rgb(0 0 0 / 64%); backdrop-filter: blur(6px); }
 .canvas-dialog.wide { width: min(860px, calc(100vw - 32px)); }
 .canvas-dialog.lightbox {
   width: min(1160px, calc(100vw - 48px));

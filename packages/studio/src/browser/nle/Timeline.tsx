@@ -124,8 +124,8 @@ function PlaybackCutButtons({ playheadClock, selection, index, onSplit, onTrim }
   const trimEnd = targets.length > 0 && targets.every(item => item.affordances.trimEnd);
   return <>
     <IconButton label={t("timeline.split")} disabled={!split} onClick={() => onSplit(items, frame)}><Scissors size={18} strokeWidth={1.6}/></IconButton>
-    <IconButton label={t("timeline.trimStart")} disabled={!trimStart} onClick={() => onTrim(items, "start", frame)}><PanelLeftClose size={18} strokeWidth={1.6}/></IconButton>
-    <IconButton label={t("timeline.trimEnd")} disabled={!trimEnd} onClick={() => onTrim(items, "end", frame)}><PanelRightClose size={18} strokeWidth={1.6}/></IconButton>
+    <IconButton label={t("timeline.trimStart")} className="nle-toolbar-secondary" disabled={!trimStart} onClick={() => onTrim(items, "start", frame)}><PanelLeftClose size={18} strokeWidth={1.6}/></IconButton>
+    <IconButton label={t("timeline.trimEnd")} className="nle-toolbar-secondary" disabled={!trimEnd} onClick={() => onTrim(items, "end", frame)}><PanelRightClose size={18} strokeWidth={1.6}/></IconButton>
   </>;
 }
 
@@ -725,25 +725,27 @@ export function Timeline({
       onRemove={onCompositionRemove}
     />
     <div className="nle-timeline-toolbar">
-      <ToolSelector value={tool} onChange={setTool}/>
-      <span className="nle-toolbar-separator" aria-hidden="true"/>
-      <IconButton label={t("timeline.undo")} disabled={!canUndo} onClick={onUndo}><Undo2 size={18} strokeWidth={1.6}/></IconButton>
-      <IconButton label={t("timeline.redo")} disabled={!canRedo} onClick={onRedo}><Redo2 size={18} strokeWidth={1.6}/></IconButton>
-      <span className="nle-toolbar-separator" aria-hidden="true"/>
-      {(playing || seekActive) && selection.length > 0
-        ? <PlaybackCutButtons playheadClock={playheadClock} selection={selection} index={index} onSplit={onSplit} onTrim={onTrim}/>
-        : <>
-          <IconButton label={t("timeline.split")} disabled={!cuts?.split} onClick={splitAtPlayhead}><Scissors size={18} strokeWidth={1.6}/></IconButton>
-          <IconButton label={t("timeline.trimStart")} disabled={!cuts?.trimStart} onClick={() => trimAtPlayhead("start")}><PanelLeftClose size={18} strokeWidth={1.6}/></IconButton>
-          <IconButton label={t("timeline.trimEnd")} disabled={!cuts?.trimEnd} onClick={() => trimAtPlayhead("end")}><PanelRightClose size={18} strokeWidth={1.6}/></IconButton>
-        </>}
-      <IconButton label={t("common.delete")} disabled={selectedCutTrackLocked || (!hasSelection && selectedTransition === undefined && selectedCrossfade === undefined)} onClick={onRemove}><Trash2 size={18} strokeWidth={1.6}/></IconButton>
-      <AnimatePresence initial={false}>{session.timeline.canReturn && <motion.span {...fadeMotion(reduced)} key="parent"><IconButton label={t("timeline.backToParent")}
-        onClick={onReturnComposition}><ArrowLeft size={18} strokeWidth={1.6}/></IconButton></motion.span>}</AnimatePresence>
-      <span className="nle-toolbar-space"/>
-      <IconButton label={t("timeline.snapping")} className="nle-snap-toggle" aria-pressed={snap} onClick={() => setSnap(value => !value)}><Magnet size={18} strokeWidth={1.6}/></IconButton>
-      <IconButton label={frameGrid ? t("timeline.frameSnapOn") : t("timeline.frameSnapOff")} className="nle-snap-toggle" aria-pressed={frameGrid} onClick={() => onFrameGridChange(!frameGrid)}><timelineToolbarIcons.frameSnap size={18} strokeWidth={1.6}/></IconButton>
-      <TimelineZoomControls camera={camera} playheadClock={playheadClock}/>
+      <div className="nle-toolbar-tools">
+        <ToolSelector value={tool} onChange={setTool}/>
+        <span className="nle-toolbar-separator" aria-hidden="true"/>
+        <IconButton label={t("timeline.undo")} disabled={!canUndo} onClick={onUndo}><Undo2 size={18} strokeWidth={1.6}/></IconButton>
+        <IconButton label={t("timeline.redo")} disabled={!canRedo} onClick={onRedo}><Redo2 size={18} strokeWidth={1.6}/></IconButton>
+        <span className="nle-toolbar-separator" aria-hidden="true"/>
+        {(playing || seekActive) && selection.length > 0
+          ? <PlaybackCutButtons playheadClock={playheadClock} selection={selection} index={index} onSplit={onSplit} onTrim={onTrim}/>
+          : <>
+            <IconButton label={t("timeline.split")} disabled={!cuts?.split} onClick={splitAtPlayhead}><Scissors size={18} strokeWidth={1.6}/></IconButton>
+            <IconButton label={t("timeline.trimStart")} className="nle-toolbar-secondary" disabled={!cuts?.trimStart} onClick={() => trimAtPlayhead("start")}><PanelLeftClose size={18} strokeWidth={1.6}/></IconButton>
+            <IconButton label={t("timeline.trimEnd")} className="nle-toolbar-secondary" disabled={!cuts?.trimEnd} onClick={() => trimAtPlayhead("end")}><PanelRightClose size={18} strokeWidth={1.6}/></IconButton>
+          </>}
+        <IconButton label={t("common.delete")} disabled={selectedCutTrackLocked || (!hasSelection && selectedTransition === undefined && selectedCrossfade === undefined)} onClick={onRemove}><Trash2 size={18} strokeWidth={1.6}/></IconButton>
+        <AnimatePresence initial={false}>{session.timeline.canReturn && <motion.span {...fadeMotion(reduced)} key="parent"><IconButton label={t("timeline.backToParent")}
+          onClick={onReturnComposition}><ArrowLeft size={18} strokeWidth={1.6}/></IconButton></motion.span>}</AnimatePresence>
+        <span className="nle-toolbar-space"/>
+        <IconButton label={t("timeline.snapping")} className="nle-snap-toggle nle-toolbar-secondary" aria-pressed={snap} onClick={() => setSnap(value => !value)}><Magnet size={18} strokeWidth={1.6}/></IconButton>
+        <IconButton label={frameGrid ? t("timeline.frameSnapOn") : t("timeline.frameSnapOff")} className="nle-snap-toggle nle-toolbar-secondary" aria-pressed={frameGrid} onClick={() => onFrameGridChange(!frameGrid)}><timelineToolbarIcons.frameSnap size={18} strokeWidth={1.6}/></IconButton>
+        <TimelineZoomControls camera={camera} playheadClock={playheadClock}/>
+      </div>
       {exportControl}
     </div>
     <ContextMenu.Root open={menu !== undefined} onOpenChange={menuChange}>

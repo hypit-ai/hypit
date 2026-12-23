@@ -709,6 +709,8 @@ export const nleEn = {
   "inspector.activeRange": "Active window",
   "container.delete": "Delete empty container \"{name}\"",
   "container.cannotDeleteNonEmpty": "Empty this container before deleting",
+  "monitor.toggleBin": "Toggle library panel",
+  "monitor.toggleProperties": "Toggle properties panel",
 } as const;
 
 export type NleMessages = Readonly<Record<keyof typeof nleEn, string>>;

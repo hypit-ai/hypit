@@ -59,3 +59,20 @@ export function stepDecimal(value: number, increment: number, count = 1): number
   const ticks = base.digits * 10n ** BigInt(scale - base.scale) + step.digits * 10n ** BigInt(scale - step.scale) * BigInt(count);
   return Number(`${ticks}e${-scale}`);
 }
+
+const COMPACT_FIELD_UNITS = new Set(["%", "°", "×", ":1", "px", "s", "ms", "f", "dB", "Hz"]);
+
+/** Curated <=2-char unit whitelist for compact number inputs; longer or obscure units are omitted cleanly. */
+export function compactFieldUnit(unit: string | undefined): string | undefined {
+  return unit !== undefined && COMPACT_FIELD_UNITS.has(unit) ? unit : undefined;
+}
+
+/** Symbol-led units (`%`, `°`, `×`, `:1`) attach directly; letter units (`px`, `dB`, `Hz`, `ms`, `s`, `f`) take a space. */
+export function isTightUnit(unit: string): boolean {
+  return !/^[A-Za-z]/u.test(unit);
+}
+
+export function formatWithUnit(display: string, unit: string | undefined): string {
+  if (unit === undefined || unit === "") return display;
+  return isTightUnit(unit) ? `${display}${unit}` : `${display} ${unit}`;
+}

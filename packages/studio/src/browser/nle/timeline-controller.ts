@@ -1,5 +1,6 @@
 import { waveformPreviewResolution } from "@hypit/media";
 import { nleLinkedItems } from "@hypit/nle";
+import { clearCanvasTextMetricsCache } from "../shared/canvas-text.js";
 import { attachCanvas2dContextRecovery } from "../shared/gpu-context-recovery.js";
 import type {
   NleStudioDropDestination,
@@ -74,6 +75,7 @@ import type { PlayheadClock } from "./playhead-clock.js";
 import { isNleEditingBlocked } from "./shortcuts.js";
 import type { TimelineCamera } from "./timeline-camera.js";
 import {
+  clearTimelineLabelCache,
   collectControls,
   hasVisibleRenderingSegments,
   paintControls,
@@ -1226,6 +1228,8 @@ export class TimelineSurfaceController {
   };
 
   readonly #onFontsDone = (): void => {
+    clearTimelineLabelCache();
+    clearCanvasTextMetricsCache();
     this.#full = true;
     this.#schedule();
   };

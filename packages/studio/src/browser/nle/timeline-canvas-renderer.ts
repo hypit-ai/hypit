@@ -16,6 +16,7 @@ import {
   type TimelinePendingSlot,
   type TransitionRoom,
 } from "@hypit/nle/timeline";
+import { measureCapBaselineOffset } from "../shared/canvas-text.js";
 import type { PreviewDemandSpec } from "../shared/source-preview.js";
 import { timecode } from "./timecode.js";
 import { drawCardPreview, drawStampPreview, type WaveformFrame, type WaveformTileCache } from "./timeline-media-paint.js";
@@ -83,6 +84,10 @@ const chipPadX = 4;
 const chipRadius = 3;
 const chipGap = 4;
 const labelWidthCache = new Map<string, number>();
+
+export function clearTimelineLabelCache(): void {
+  labelWidthCache.clear();
+}
 
 function measureLabelText(ctx: CanvasRenderingContext2D, font: string, text: string): number {
   const key = `${font}\0${text}`;
@@ -233,25 +238,27 @@ function drawLabels(
     x += 16 + chipGap;
   }
   let fontReady = false;
+  let textY = 0;
   const ensureFont = () => {
     if (fontReady) return;
     ctx.font = font;
-    ctx.textBaseline = "middle";
+    ctx.textBaseline = "alphabetic";
     ctx.textAlign = "left";
+    textY = y + chipHeight / 2 + measureCapBaselineOffset(ctx, font, 10);
     fontReady = true;
   };
   if (x < end && titleW > 0) {
     chip(titleW);
     ensureFont();
     ctx.fillStyle = theme.chipInk;
-    ctx.fillText(title, x + chipPadX, y + chipHeight / 2 + 0.5);
+    ctx.fillText(title, x + chipPadX, textY);
     x += titleW + chipGap;
   }
   if (x < end && durationW > 0) {
     chip(durationW);
     ensureFont();
     ctx.fillStyle = theme.chipInk;
-    ctx.fillText(duration, x + chipPadX, y + chipHeight / 2 + 0.5);
+    ctx.fillText(duration, x + chipPadX, textY);
   }
   if (needsClip) {
     ctx.restore();
@@ -647,8 +654,10 @@ export function paintRuler(
       ctx.fillRect(drawLeft, 0, drawRight - drawLeft, segmentBarHeight);
     }
   }
-  ctx.font = `10px ${theme.fontFamily}`;
-  ctx.textBaseline = "middle";
+  const rulerFont = `10px ${theme.fontFamily}`;
+  ctx.font = rulerFont;
+  ctx.textBaseline = "alphabetic";
+  const rulerTextY = 13 + measureCapBaselineOffset(ctx, rulerFont, 10);
   for (let i = first; i <= last; i++) {
     const value = i * step;
     const x = view.origin + value * pixels;
@@ -658,7 +667,7 @@ export function paintRuler(
         ? timecode(value, fps).split(":").slice(0, -1).join(":")
         : `${value % rate}f`;
     ctx.fillStyle = theme.muted;
-    ctx.fillText(label, x + 4, 13);
+    ctx.fillText(label, x + 4, rulerTextY);
     ctx.fillStyle = theme.tick;
     ctx.fillRect(Math.round(x), 8, 1, 10);
     if (step !== 1) {

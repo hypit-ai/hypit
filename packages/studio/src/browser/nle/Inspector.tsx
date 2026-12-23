@@ -36,7 +36,7 @@ import { Check, MultilineField, NumberField, Row, Section, SelectField, TextFiel
 import { ParameterSourcePicker } from "./ParameterSourcePicker.js";
 import { PictureInputPicker } from "./PictureInputPicker.js";
 import { TimedTextCollection } from "./TimedTextCollection.js";
-import { inspectorNumberFormat } from "./number-format.js";
+import { formatWithUnit, inspectorNumberFormat } from "./number-format.js";
 import { useGestureOrder } from "./useGestureOrder.js";
 import { useVerticalListDrag } from "./useVerticalListDrag.js";
 
@@ -142,7 +142,7 @@ function Field({ section, field, disabled, onEdit, onTextEdit, commitEqualInput 
       ? (field.options?.find(option => option.value === rawValue)?.label ?? rawValue)
       : rawValue;
     return <Row label={field.label}>
-      {wrapDriven(<output>{rawDisplay}{field.unit === undefined ? "" : ` ${field.unit}`}</output>)}</Row>;
+      {wrapDriven(<output>{formatWithUnit(rawDisplay, field.unit)}</output>)}</Row>;
   }
   if (field.control === "boolean") {
     return <Row label={field.label}>{wrapDriven(<Toggle disabled={disabled || driven} label={field.label} checked={driven ? liveBool : field.value === true}

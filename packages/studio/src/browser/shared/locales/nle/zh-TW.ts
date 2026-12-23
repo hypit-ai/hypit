@@ -686,6 +686,8 @@ const zhTW: NleMessages = {
   "inspector.activeRange": "生效區間",
   "container.delete": "刪除空容器「{name}」",
   "container.cannotDeleteNonEmpty": "請先清空容器內的軌道後再刪除",
+  "monitor.toggleBin": "切換素材面板",
+  "monitor.toggleProperties": "切換屬性面板",
 };
 
 export default zhTW;

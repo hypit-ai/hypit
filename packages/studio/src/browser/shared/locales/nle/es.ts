@@ -686,6 +686,8 @@ const es: NleMessages = {
   "inspector.activeRange": "Ventana activa",
   "container.delete": "Eliminar contenedor vacío \"{name}\"",
   "container.cannotDeleteNonEmpty": "Vacía este contenedor antes de eliminarlo",
+  "monitor.toggleBin": "Mostrar u ocultar biblioteca",
+  "monitor.toggleProperties": "Mostrar u ocultar propiedades",
 };
 
 export default es;

@@ -5,7 +5,7 @@ import type { NleInspectorSlider, NleInspectorTextEdit, NleInspectorTextReplacem
 import { Check as CheckIcon, ChevronDown, ChevronUp, Triangle } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
 import { enterMotion, expandMotion } from "./motion.js";
-import { decimalParts, inspectorNumberFormat, stepDecimal } from "./number-format.js";
+import { compactFieldUnit, decimalParts, formatWithUnit, inspectorNumberFormat, isTightUnit, stepDecimal } from "./number-format.js";
 import { blurPointerEditFocus, trackPointerGesture } from "./pointer-gesture.js";
 
 export function Section({ title, actions, children, defaultOpen = true, nested = false, openTrigger }: {
@@ -75,10 +75,11 @@ export function TextField({ label, value, placeholder, size = "long", disabled, 
       else if (event.key !== "Enter") return;
       event.currentTarget.blur();
     }}/>;
-  if (unit === undefined) return input;
+  const displayUnit = compactFieldUnit(unit);
+  if (displayUnit === undefined) return input;
   return <span className={`nle-number${disabled ? " disabled" : ""}`} data-invalid={invalid || undefined}>
-    <span className="nle-number-value" data-unit="">
-      {input}<span className="nle-field-unit" aria-hidden="true">{unit}</span>
+    <span className="nle-number-value" data-unit={displayUnit} data-unit-tight={isTightUnit(displayUnit) ? "" : undefined}>
+      {input}<span className="nle-field-unit" aria-hidden="true">{displayUnit}</span>
     </span>
   </span>;
 }
@@ -228,9 +229,8 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
   const pointerFocus = useRef(false);
   const unitId = useId();
   const format = inspectorNumberFormat();
-  const precision = suffix !== undefined
-    ? Math.min(2, Math.max(1, decimalParts(step).scale))
-    : Math.min(12, Math.max(6, decimalParts(step).scale));
+  const displayUnit = compactFieldUnit(unit);
+  const precision = Math.min(2, Math.max(1, decimalParts(step).scale));
   const compactValue = format.display(value, precision);
   const fullValue = format.display(value);
   const clamp = (next: number) => Math.max(min, Math.min(max, next));
@@ -253,8 +253,8 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
     data-wide-prefix={prefix !== undefined && prefix.length > 1 || undefined}
     data-driven={suffix !== undefined || undefined}>
     {prefix && <span className="nle-field-prefix" title={label} aria-hidden="true">{prefix}</span>}
-    <span className="nle-number-value" data-unit={unit || undefined}>
-      <input aria-label={label} aria-describedby={unit ? unitId : undefined} inputMode={whole ? "numeric" : "decimal"}
+    <span className="nle-number-value" data-unit={displayUnit} data-unit-tight={displayUnit && isTightUnit(displayUnit) ? "" : undefined}>
+      <input aria-label={label} aria-describedby={displayUnit ? unitId : undefined} inputMode={whole ? "numeric" : "decimal"}
         role={onCommit ? "spinbutton" : undefined}
         aria-valuemin={onCommit && Number.isFinite(min) ? min : undefined}
         aria-valuemax={onCommit && Number.isFinite(max) ? max : undefined}
@@ -293,7 +293,7 @@ export function NumberField({ value, min = -Infinity, max = Infinity, step = 1, 
             else commit(draft === undefined ? undefined : format.parse(draft));
           }
         }}/>
-      {unit && <span className="nle-field-unit" id={unitId} title={unit}>{unit}</span>}
+      {displayUnit && <span className="nle-field-unit" id={unitId} title={displayUnit}>{displayUnit}</span>}
     </span>
     {onCommit ? <span className="nle-stepper">
       <button type="button" tabIndex={-1} aria-label={`${label} +`} disabled={disabled || base >= max}
@@ -438,8 +438,8 @@ export function SliderField({ label, value, min, max, step, unit, origin, rail, 
         {origin > min && origin < max && <span className="nle-slider-origin" aria-hidden="true" style={{ insetInlineStart: `${originPercent}%` }}/>}
       </Slider.Track>
       <Slider.Thumb ref={thumb} className="nle-slider-thumb" aria-label={label}
-        getAriaValueText={(_, coordinate) => `${inspectorNumberFormat().display(
-          coordinate === current ? value : valueAtPosition(coordinate))}${unit === undefined ? "" : ` ${unit}`}`}>
+        getAriaValueText={(_, coordinate) => formatWithUnit(inspectorNumberFormat().display(
+          coordinate === current ? value : valueAtPosition(coordinate)), unit)}>
         <span className="nle-slider-thumb-mark" aria-hidden="true"/>
       </Slider.Thumb>
     </div>

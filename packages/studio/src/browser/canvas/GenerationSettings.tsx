@@ -132,13 +132,18 @@ export function SettingControl({
     };
     const placeholder = field.placeholder
       ?? (field.range !== undefined ? `${field.range[0]}–${field.range[1]}` : label);
+    const inlineUnit = field.unit === "seconds"
+      ? t("setting.unit.secondsShort")
+      : field.unit === "images"
+        ? undefined
+        : field.unit !== undefined && field.unit.length <= 2
+          ? field.unit
+          : undefined;
     return <div className={`setting-inline-input${randomizable ? " is-randomizable" : ""}${modified ? " is-modified" : ""}`}>
       {showLabel && <span className="setting-inline-label">{label}</span>}
       <DraftField label={label} value={value} revision={revision} numeric disabled={isDisabled}
         placeholder={placeholder} onSave={onSave}/>
-      {field.unit && <span className="setting-inline-unit" aria-hidden="true">
-        {field.unit === "seconds" ? t("setting.unit.secondsShort") : field.unit === "images" ? t("setting.unit.imagesShort") : field.unit}
-      </span>}
+      {inlineUnit && <span className="setting-inline-unit" aria-hidden="true">{inlineUnit}</span>}
       {randomizable && <IconButton label={t("setting.randomize")} disabled={isDisabled} onClick={randomize}>
         <Dices size={13}/>
       </IconButton>}

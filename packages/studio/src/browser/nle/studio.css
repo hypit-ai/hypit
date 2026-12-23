@@ -3,7 +3,7 @@
 
 /* Current Surface canvas contents; the surrounding player and transform chrome are the transplanted NLE frontend. */
 .nle-editable-preview { position: relative; flex: none; width: min(100cqw, calc(100cqh * var(--canvas-ratio))); aspect-ratio: var(--canvas-ratio); }
-.studio-canvas { position: absolute; inset: 0; overflow: hidden; background: #000000; box-shadow: 0 0 0 1px var(--border-faint); }
+.studio-canvas { position: absolute; inset: 0; overflow: hidden; background: #000000; box-shadow: 0 0 0 1px var(--border); }
 .studio-programme-preview { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; opacity: 0; pointer-events: none; }
 .studio-programme-preview[data-active="true"] { opacity: 1; }
 .studio-programme-preview-canvas { display: block; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
@@ -99,8 +99,8 @@
   grid-template-columns: 1fr 1fr;
   gap: 2px;
   padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 1px solid var(--control-border);
+  border-radius: 7px;
   background: var(--nle-field);
   flex: none;
 }
@@ -158,27 +158,6 @@
   gap: 6px;
   width: 100%;
   min-width: 0;
-}
-.nle-export-resolution > .nle-select-field {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  height: 28px;
-  min-height: 28px;
-  padding-inline: var(--nle-field-text-inset) 0;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: var(--nle-field);
-  outline: none;
-  box-shadow: none;
-  font-size: var(--font-size-caption);
-  text-align: start;
-  gap: 3px;
-}
-.nle-export-resolution > .nle-select-field:is(:focus-visible, [data-popup-open]) {
-  border-color: var(--control-focus);
-  outline: none;
 }
 .nle-export-resolution.is-custom > .nle-select-field {
   flex: 0 0 88px;
@@ -256,9 +235,10 @@
 .nle-export-filename {
   display: flex; align-items: center; gap: 2px; width: 100%; min-width: 0; height: 28px;
   padding-inline: var(--nle-field-text-inset); box-sizing: border-box;
-  border: 1px solid transparent; border-radius: 4px; background: var(--nle-field);
+  border: 1px solid var(--control-field-border); border-radius: 4px; background: var(--nle-field);
   transition: border-color .16s var(--ease-soft);
 }
+.nle-export-filename:hover:not(:focus-within, [data-invalid]) { border-color: var(--control-border-hover); }
 .nle-export-filename:focus-within { border-color: var(--control-focus); }
 .nle-export-filename[data-invalid] { border-color: var(--error); }
 .nle-export-dialog .nle-export-filename-input {

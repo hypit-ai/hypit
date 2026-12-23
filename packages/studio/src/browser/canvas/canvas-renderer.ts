@@ -29,6 +29,7 @@ import {
   type WorldRect,
   type XYPosition,
 } from "@hypit/canvas/board";
+import { measureCapBaselineOffset } from "../shared/canvas-text.js";
 import { createTransparencyPattern, prefersReducedMotion } from "../shared/preview-theme.js";
 import { readCachedPreviewBlocks } from "../shared/source-preview.js";
 import { fullClipWaveformSelection, rasterizeWaveform, selectWaveformTier } from "../shared/waveform.js";
@@ -1020,13 +1021,13 @@ export class CanvasRenderer {
           tx += worldDotSpace * zoom;
         }
         ctx.save();
-        ctx.translate(tx, pillY + pillH / 2 + 0.5 * zoom);
+        ctx.translate(tx, pillY + pillH / 2);
         ctx.scale(zoom, zoom);
         ctx.font = badgeFont;
         ctx.fillStyle = theme.muted;
-        ctx.textBaseline = "middle";
+        ctx.textBaseline = "alphabetic";
         ctx.textAlign = "left";
-        ctx.fillText(card.headerBadge, 0, 0);
+        ctx.fillText(card.headerBadge, 0, measureCapBaselineOffset(ctx, badgeFont, 11));
         ctx.restore();
         worldBadgeW = worldPillW + 6;
       }
@@ -1039,13 +1040,13 @@ export class CanvasRenderer {
     if (!label) return;
     // Render canonical 13px world-space font scaled by zoom so OS glyph atlas stays hot across zoom frames.
     ctx.save();
-    ctx.translate(sRect.x + iconSize + gap, headerY + headerH / 2 + 0.5 * zoom);
+    ctx.translate(sRect.x + iconSize + gap, headerY + headerH / 2);
     ctx.scale(zoom, zoom);
     ctx.font = titleFont;
     ctx.fillStyle = textColor;
-    ctx.textBaseline = "middle";
+    ctx.textBaseline = "alphabetic";
     ctx.textAlign = "left";
-    ctx.fillText(label, 0, 0);
+    ctx.fillText(label, 0, measureCapBaselineOffset(ctx, titleFont, 13));
     ctx.restore();
   }
 
@@ -1106,12 +1107,12 @@ export class CanvasRenderer {
       ctx.fill();
       if (durText) {
         ctx.save();
-        ctx.translate(tx + triSize + gap, ty + 0.5 * zoom);
+        ctx.translate(tx + triSize + gap, ty);
         ctx.scale(durScale, durScale);
         ctx.font = durFont;
-        ctx.textBaseline = "middle";
+        ctx.textBaseline = "alphabetic";
         ctx.textAlign = "left";
-        ctx.fillText(durText, 0, 0);
+        ctx.fillText(durText, 0, measureCapBaselineOffset(ctx, durFont, 11));
         ctx.restore();
       }
     };
@@ -1326,10 +1327,11 @@ export class CanvasRenderer {
     if (durText && durFontPx >= 6 && sRect.width >= 110) {
       ctx.font = `500 ${durFontPx}px ${theme.fontSans}`;
       const durW = ctx.measureText(durText).width;
+      const durCapOffset = measureCapBaselineOffset(ctx, `500 11px ${theme.fontSans}`, 11) * (durFontPx / 11);
       ctx.fillStyle = theme.muted;
       ctx.textAlign = "right";
-      ctx.textBaseline = "middle";
-      ctx.fillText(durText, sRect.x + sRect.width - padX, rowCy + 0.5 * zoom);
+      ctx.textBaseline = "alphabetic";
+      ctx.fillText(durText, sRect.x + sRect.width - padX, rowCy + durCapOffset);
       durReserve = durW + 8 * zoom;
     }
 
@@ -1454,10 +1456,11 @@ export class CanvasRenderer {
 
     drawAlertIcon(ctx, startX + iconR, headY, iconR, theme.danger);
     if (label) {
+      const headCapOffset = measureCapBaselineOffset(ctx, `600 14px ${theme.fontSans}`, 14) * (titlePx / 14);
       ctx.fillStyle = theme.danger;
       ctx.textAlign = "left";
-      ctx.textBaseline = "middle";
-      ctx.fillText(label, startX + iconDiam + gap, headY + 0.5 * zoom);
+      ctx.textBaseline = "alphabetic";
+      ctx.fillText(label, startX + iconDiam + gap, headY + headCapOffset);
     }
 
     if (hasDetail) {
@@ -1525,10 +1528,11 @@ export class CanvasRenderer {
     ctx.arc(spinX, spinY, 5, angle, angle + Math.PI * 1.35);
     ctx.stroke();
 
+    const statusCapOffset = measureCapBaselineOffset(ctx, `500 12px ${theme.fontSans}`, 12) * (fontPx / 12);
     ctx.fillStyle = theme.text;
     ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(label, px + 23, spinY + 0.5);
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText(label, px + 23, spinY + statusCapOffset);
   }
 
   #drawProblemOverlay(
