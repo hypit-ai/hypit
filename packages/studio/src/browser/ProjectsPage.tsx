@@ -1,6 +1,5 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Menu } from "@base-ui/react/menu";
-import { ChevronDown, FolderOpen, LayoutGrid, List, Plus, Search, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { FolderOpen, Plus, Search, Trash2, X } from "lucide-react";
 import {
   createProject,
   initializeProject,
@@ -31,22 +30,11 @@ export type ProjectsPageProps = {
   readonly banner?: ReactNode;
 };
 
-type ProjectsSort = "all" | "recent" | "name";
-type ProjectsView = "grid" | "list";
-
-function parseTimestamp(iso: string | undefined): number {
-  if (!iso) return 0;
-  const parsed = Date.parse(iso);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
 export function ProjectsPage(props: ProjectsPageProps) {
   const { locale, t } = useI18n();
   const { capabilities, projects } = props.app;
 
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<ProjectsSort>("all");
-  const [view, setView] = useState<ProjectsView>("grid");
   const [createBusy, setCreateBusy] = useState(false);
 
   const [openPathModal, setOpenPathModal] = useState(false);
@@ -75,19 +63,10 @@ export function ProjectsPage(props: ProjectsPageProps) {
 
   const visibleProjects = useMemo(() => {
     const q = trimmedQuery.toLowerCase();
-    const filtered = q
+    return q
       ? projects.filter((p) => p.name.toLowerCase().includes(q) || p.root.toLowerCase().includes(q))
-      : [...projects];
-    if (sort === "name") {
-      filtered.sort((a, b) => a.name.localeCompare(b.name, locale));
-    } else if (sort === "recent") {
-      filtered.sort((a, b) => {
-        const diff = parseTimestamp(b.lastOpenedAt) - parseTimestamp(a.lastOpenedAt);
-        return diff !== 0 ? diff : a.name.localeCompare(b.name, locale);
-      });
-    }
-    return filtered;
-  }, [projects, trimmedQuery, sort, locale]);
+      : projects;
+  }, [projects, trimmedQuery]);
 
   const openProjectWorkspace = (projectId: string, mode: WorkspaceMode = "comments") => {
     props.onNavigate(`/projects/${encodeURIComponent(projectId)}/${mode}`);
@@ -143,12 +122,6 @@ export function ProjectsPage(props: ProjectsPageProps) {
     }
   };
 
-  const sortLabel = sort === "recent"
-    ? t("projects.list.lastOpened")
-    : sort === "name"
-      ? t("projects.sort.name")
-      : t("projects.sort.all");
-
   const body = (
     <>
       <div className="home-scroll">
@@ -157,7 +130,7 @@ export function ProjectsPage(props: ProjectsPageProps) {
 
           <header className="projects-head">
             <label className="projects-search">
-              <Search size={14} strokeWidth={1.7} aria-hidden="true" />
+              <Search size={15} strokeWidth={1.75} aria-hidden="true" />
               <input
                 type="search"
                 value={query}
@@ -172,66 +145,16 @@ export function ProjectsPage(props: ProjectsPageProps) {
                   onClick={() => setQuery("")}
                   aria-label={t("projects.search.clear")}
                 >
-                  <X size={13} strokeWidth={1.8} aria-hidden="true" />
+                  <X size={14} strokeWidth={1.8} aria-hidden="true" />
                 </button>
               )}
             </label>
 
             <div className="projects-tools">
-              <Menu.Root modal={false}>
-                <Menu.Trigger className="projects-sort" aria-label={t("projects.sort.aria")}>
-                  <span>{sortLabel}</span>
-                  <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
-                </Menu.Trigger>
-                <Menu.Portal>
-                  <Menu.Positioner className="dropdown-positioner" sideOffset={6} align="end">
-                    <Menu.Popup className="dropdown-content dropdown-menu projects-sort-menu" aria-label={t("projects.sort.aria")}>
-                      {([
-                        ["all", t("projects.sort.all")],
-                        ["recent", t("projects.list.lastOpened")],
-                        ["name", t("projects.sort.name")],
-                      ] as const).map(([id, label], index) => (
-                        <Fragment key={id}>
-                          {index > 0 && <Menu.Separator className="dropdown-separator" />}
-                          <Menu.Item
-                            className="dropdown-item"
-                            data-selected={sort === id ? "true" : undefined}
-                            onClick={() => setSort(id)}
-                          >
-                            <span>{label}</span>
-                          </Menu.Item>
-                        </Fragment>
-                      ))}
-                    </Menu.Popup>
-                  </Menu.Positioner>
-                </Menu.Portal>
-              </Menu.Root>
-
-              <div className="projects-view" role="group" aria-label={t("projects.view.aria")}>
-                <button
-                  type="button"
-                  aria-pressed={view === "grid"}
-                  onClick={() => setView("grid")}
-                  aria-label={t("projects.view.grid")}
-                  title={t("projects.view.grid")}
-                >
-                  <LayoutGrid size={15} strokeWidth={1.7} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={view === "list"}
-                  onClick={() => setView("list")}
-                  aria-label={t("projects.view.list")}
-                  title={t("projects.view.list")}
-                >
-                  <List size={15} strokeWidth={1.7} aria-hidden="true" />
-                </button>
-              </div>
-
               {capabilities.localFilesystem && (
                 <button
                   type="button"
-                  className="projects-sort"
+                  className="studio-btn-secondary"
                   onClick={() => {
                     setFolderPath("");
                     setInitIfMissing(false);
@@ -239,49 +162,41 @@ export function ProjectsPage(props: ProjectsPageProps) {
                     setOpenPathModal(true);
                   }}
                 >
-                  <FolderOpen size={14} strokeWidth={1.7} aria-hidden="true" />
+                  <FolderOpen size={15} strokeWidth={1.75} aria-hidden="true" />
                   <span>{t("home.actions.openPath")}</span>
                 </button>
               )}
 
               <button
                 type="button"
-                className="projects-new"
+                className="studio-btn-primary"
                 disabled={createBusy}
                 onClick={() => void handleCreateDirect()}
               >
-                <Plus size={15} strokeWidth={2} aria-hidden="true" />
+                <Plus size={15} strokeWidth={2.1} aria-hidden="true" />
                 <span>{t("home.actions.newProject")}</span>
               </button>
             </div>
           </header>
 
-          {trimmedQuery.length > 0 && visibleProjects.length === 0 ? (
+          {visibleProjects.length === 0 ? (
             <div className="projects-empty">
-              <strong>{t("home.projects.emptySearch")}</strong>
-            </div>
-          ) : (
-            <div className={`projects-grid${view === "list" ? " is-list" : ""}`}>
-              {view === "list" && visibleProjects.length > 0 && (
-                <div className="projects-list-head">
-                  <span>{t("projects.list.preview")}</span>
-                  <span>{t("projects.sort.name")}</span>
-                  <span>{t("projects.list.lastOpened")}</span>
-                </div>
-              )}
-              {trimmedQuery.length === 0 && (view === "grid" || visibleProjects.length === 0) && (
+              {trimmedQuery.length > 0 ? (
+                <strong>{t("home.projects.emptySearch")}</strong>
+              ) : (
                 <button
                   type="button"
-                  className="project-new-card"
+                  className="studio-btn-primary"
                   disabled={createBusy}
                   onClick={() => void handleCreateDirect()}
                 >
-                  <span className="project-new-icon">
-                    <Plus size={20} strokeWidth={1.6} aria-hidden="true" />
-                  </span>
+                  <Plus size={15} strokeWidth={2.1} aria-hidden="true" />
                   <span>{t("home.actions.newProject")}</span>
                 </button>
               )}
+            </div>
+          ) : (
+            <div className="projects-grid">
               {visibleProjects.map((project) => (
                 <ProjectCard
                   key={project.id}

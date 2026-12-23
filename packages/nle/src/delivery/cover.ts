@@ -28,7 +28,7 @@ import { evaluateNleCompositionLayoutAt } from "../session/stage1-layout.js";
 import { studioFrameTime } from "../session/timeline-time.js";
 import { prepareNleCompilation, type NleCompilationCache } from "./index.js";
 
-const DEFAULT_COVER_MAX_DIMENSION = 640;
+const DEFAULT_COVER_MAX_DIMENSION = 960;
 const OPENING_VISUAL_WINDOW_SECONDS = 10;
 
 export type NleCoverCanvasExtent = {

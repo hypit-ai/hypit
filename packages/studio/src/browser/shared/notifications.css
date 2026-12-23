@@ -21,9 +21,10 @@
   max-width: 100%;
   min-height: var(--control-height);
   padding: var(--space-detail) var(--control-compact-inset);
-  border: 1px solid var(--border);
+  border: 1px solid var(--popover-border);
   border-radius: var(--radius-lg);
-  background: var(--surface);
+  background: color-mix(in srgb, var(--light-2), #16161c var(--studio-theme-weight));
+  box-shadow: var(--popover-shadow);
   color: var(--text);
   pointer-events: auto;
   font-size: var(--font-size-body);

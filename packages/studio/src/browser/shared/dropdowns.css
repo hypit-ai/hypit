@@ -9,11 +9,11 @@
   max-width: min(440px, var(--available-width), calc(100vw - 24px));
   max-height: var(--available-height);
   padding: var(--space-detail);
-  border: 1px solid var(--border);
+  border: 1px solid var(--popover-border);
   border-radius: var(--radius-md);
   background: var(--popover);
   color: var(--text);
-  box-shadow: var(--shadow);
+  box-shadow: var(--popover-shadow);
   font-size: var(--font-size-body);
   line-height: 20px;
   transform-origin: var(--transform-origin, 50% 0%);
@@ -52,7 +52,7 @@
   padding-block: var(--space-detail);
   padding-inline: var(--control-compact-inset);
   border-radius: var(--radius-sm);
-  color: var(--text);
+  color: var(--menu-item-ink);
   font-size: var(--font-size-body);
   line-height: 20px;
   outline: none;
@@ -64,19 +64,19 @@
 .dropdown-item > svg {
   flex: none;
   color: var(--muted);
+  transition: color .1s var(--ease-soft);
 }
 
 .dropdown-item[data-selected],
 .dropdown-item[data-checked],
 .dropdown-item[aria-current="true"] {
-  background: var(--menu-selected-bg);
   color: var(--menu-highlight-ink);
   font-weight: 600;
 }
 
-.dropdown-item[data-selected] > svg:last-child,
-.dropdown-item[data-checked] > svg:last-child,
-.dropdown-item[aria-current="true"] > svg:last-child {
+.dropdown-item[data-selected] > svg:last-child:not(.dropdown-item-check),
+.dropdown-item[data-checked] > svg:last-child:not(.dropdown-item-check),
+.dropdown-item[aria-current="true"] > svg:last-child:not(.dropdown-item-check) {
   color: var(--menu-highlight-ink);
 }
 
@@ -86,10 +86,8 @@
   color: var(--menu-highlight-ink);
 }
 
-.dropdown-item[data-highlighted]:not([data-disabled]) > svg,
-.dropdown-item:not([role]):hover:not([data-disabled]) > svg,
-.dropdown-item[data-highlighted]:not([data-disabled]) .dropdown-item-check,
-.dropdown-item:not([role]):hover:not([data-disabled]) .dropdown-item-check {
+.dropdown-item[data-highlighted]:not([data-disabled]) > svg:not(.dropdown-item-check),
+.dropdown-item:not([role]):hover:not([data-disabled]) > svg:not(.dropdown-item-check) {
   color: var(--menu-highlight-ink);
 }
 
@@ -148,7 +146,7 @@
   display: inline-flex;
   align-items: center;
   flex: none;
-  color: var(--text);
+  color: var(--brand-fill);
 }
 
 .dropdown-item-check-slot > .dropdown-item-check {

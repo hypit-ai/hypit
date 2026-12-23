@@ -257,7 +257,7 @@ export function DiscoverPage(props: DiscoverPageProps) {
               </div>
               <button
                 type="button"
-                className="projects-sort discover-fallback-retry"
+                className="studio-btn-secondary discover-fallback-retry"
                 onClick={handleRetry}
               >
                 <RefreshCw size={13} strokeWidth={1.75} aria-hidden="true" />

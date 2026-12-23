@@ -52,15 +52,76 @@ export type TopbarProps = {
 };
 
 // Each step releases space for the full, localized Discover row before it starts scrolling.
-const layouts = ["wide", "tight", "preferences", "projects", "account"] as const;
-type Layout = typeof layouts[number];
+const browsingLayouts = ["wide", "tight", "preferences", "projects", "account"] as const;
+const workspaceLayouts = ["wide", "projects", "account", "compact"] as const;
+type BrowsingLayout = typeof browsingLayouts[number];
+type WorkspaceLayout = typeof workspaceLayouts[number];
+type TopbarLayout = BrowsingLayout | WorkspaceLayout;
 
-function useBrowsingLayout(surface: TopbarProps["surface"], tabs: TopbarHomeProps["tabs"] | undefined) {
+function useTopbarLayout(
+  surface: TopbarProps["surface"],
+  tabs: TopbarHomeProps["tabs"] | undefined,
+  projectName: string | undefined,
+  renaming: boolean,
+) {
   const ref = useRef<HTMLElement>(null);
-  const [layout, setLayout] = useState<Layout>("wide");
+  const [layout, setLayout] = useState<TopbarLayout>("wide");
   useLayoutEffect(() => {
     const bar = ref.current;
-    if (!bar || surface === "workspace") return;
+    if (!bar) return;
+    if (surface === "workspace") {
+      if (renaming) return;
+      const left = bar.querySelector<HTMLElement>(".studio-topbar-left");
+      const brand = bar.querySelector<HTMLElement>(".studio-brand-link");
+      const center = bar.querySelector<HTMLElement>(".studio-mode-tabs");
+      const account = bar.querySelector<HTMLElement>(".studio-avatar-btn");
+      const titleBtn = bar.querySelector<HTMLElement>(".studio-project-title");
+      const titleText = bar.querySelector<HTMLElement>(".studio-project-title-text");
+      if (!left || !brand || !center || !account) return;
+      const measure = () => {
+        const style = getComputedStyle(bar);
+        const colGap = parseFloat(style.columnGap) || 0;
+        const available = bar.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 2 * colGap;
+        const leftGap = parseFloat(getComputedStyle(left).columnGap) || 0;
+        const titleMaxW = parseFloat(style.getPropertyValue("--ws-title-max")) || 280;
+        let titleW = 0;
+        if (titleBtn && titleText) {
+          const titleStyle = getComputedStyle(titleBtn);
+          const padX = (parseFloat(titleStyle.paddingLeft) || 0) + (parseFloat(titleStyle.paddingRight) || 0);
+          titleW = Math.min(Math.ceil(titleText.scrollWidth + padX), titleMaxW);
+        }
+        const leftW = Math.ceil(brand.offsetWidth + (titleW > 0 ? leftGap + titleW : 0));
+        const centerW = Math.ceil(center.offsetWidth);
+        const room = available - leftW - centerW;
+
+        const icon = parseFloat(style.getPropertyValue("--ws-icon")) || 30;
+        const iconGap = parseFloat(style.getPropertyValue("--ws-icon-gap")) || 4;
+        const personalGap = parseFloat(style.getPropertyValue("--ws-personal-gap")) || 8;
+        const dividerMargin = parseFloat(style.getPropertyValue("--ws-divider-margin")) || 10;
+        const avatarW = Math.ceil(account.offsetWidth);
+        const rightAccount = avatarW + 2;
+        const rightProjects = icon + personalGap + avatarW + 4;
+        const rightWide = (2 * icon + iconGap) + (2 * dividerMargin + 1) + rightProjects;
+        const costs = [rightWide, rightProjects, rightAccount];
+
+        setLayout(previous => {
+          const current = workspaceLayouts.indexOf(previous as WorkspaceLayout);
+          const safeCurrent = current === -1 ? 0 : current;
+          const next = costs.findIndex((cost, index) => room >= cost + (index < safeCurrent ? 24 : 0));
+          return next === -1 ? "compact" : workspaceLayouts[next]!;
+        });
+      };
+      measure();
+      const observer = new ResizeObserver(measure);
+      for (const node of [bar, brand, center, account, titleBtn]) if (node) observer.observe(node);
+      let cancelled = false;
+      void document.fonts?.ready.then(() => { if (!cancelled) measure(); });
+      return () => {
+        cancelled = true;
+        observer.disconnect();
+      };
+    }
+
     const brand = bar.querySelector<HTMLElement>(".studio-brand-link")!;
     const account = bar.querySelector<HTMLElement>(".studio-avatar-btn")!;
     const nav = bar.querySelector<HTMLElement>(".home-nav");
@@ -79,17 +140,21 @@ function useBrowsingLayout(surface: TopbarProps["surface"], tabs: TopbarHomeProp
       const costs = [5 * icon + 6 * gap + 1, 5 * icon + 6 * tight + 1,
         3 * icon + 4 * tight + 1, icon + tight, 0];
       setLayout(previous => {
-        const current = layouts.indexOf(previous);
-        const next = costs.findIndex((cost, index) => room >= cost + (index < current ? 24 : 0));
-        return layouts[next] ?? "account";
+        const current = browsingLayouts.indexOf(previous as BrowsingLayout);
+        const safeCurrent = current === -1 ? 0 : current;
+        const next = costs.findIndex((cost, index) => room >= cost + (index < safeCurrent ? 24 : 0));
+        return browsingLayouts[next] ?? "account";
       });
     };
     measure();
     const observer = new ResizeObserver(measure);
     for (const node of [bar, brand, account, items]) if (node) observer.observe(node);
     return () => observer.disconnect();
-  }, [surface, tabs]);
-  return { ref, layout: surface === "workspace" ? "wide" : layout };
+  }, [surface, tabs, projectName, renaming]);
+  const safeLayout: TopbarLayout = surface === "workspace"
+    ? (workspaceLayouts.includes(layout as WorkspaceLayout) ? layout : "wide")
+    : (layout === "compact" ? "account" : layout);
+  return { ref, layout: safeLayout };
 }
 
 function ThemeMenu({ themeSetting, onSetTheme }: Pick<TopbarProps, "themeSetting" | "onSetTheme">) {
@@ -110,9 +175,9 @@ function ThemeMenu({ themeSetting, onSetTheme }: Pick<TopbarProps, "themeSetting
         <Menu.Positioner className="dropdown-positioner" align="end" sideOffset={4}>
           <Menu.Popup className="dropdown-content dropdown-list" aria-label={t("settings.theme.title")}>
             {options.map(({ id, label, Icon }) => (
-              <Menu.Item key={id} className="dropdown-item" onClick={() => onSetTheme(id)}>
+              <Menu.Item key={id} className="dropdown-item" data-selected={id === themeSetting || undefined} onClick={() => onSetTheme(id)}>
                 <Icon size={15} />{label}
-                {id === themeSetting && <Check size={14} className="account-menu-value" />}
+                {id === themeSetting && <Check size={14} className="dropdown-item-check" />}
               </Menu.Item>
             ))}
           </Menu.Popup>
@@ -421,10 +486,12 @@ export function Topbar(props: TopbarProps) {
   };
 
   const isWorkspace = props.surface === "workspace";
-  const { ref, layout } = useBrowsingLayout(props.surface, props.home?.tabs);
-  const showCommunity = layout === "wide" || layout === "tight";
-  const showPreferences = showCommunity || layout === "preferences";
-  const showProjects = layout !== "account";
+  const { ref, layout } = useTopbarLayout(props.surface, props.home?.tabs, workspace?.projectName, renaming);
+  const showCommunity = !isWorkspace && (layout === "wide" || layout === "tight");
+  const showPreferences = isWorkspace
+    ? layout === "wide"
+    : (layout === "wide" || layout === "tight" || layout === "preferences");
+  const showProjects = layout !== "account" && layout !== "compact";
   useEffect(() => {
     if (!showPreferences) setLanguageOpen(false);
   }, [showPreferences]);
@@ -620,7 +687,7 @@ export function Topbar(props: TopbarProps) {
 
             <Popover.Portal>
               <Popover.Positioner className="dropdown-positioner" sideOffset={6} align="end">
-                <Popover.Popup className="dropdown-content studio-account-popover" aria-label={t("account.label")}>
+                <Popover.Popup className="dropdown-content studio-account-popover" aria-label={t("account.label")} initialFocus={false}>
                   <div className="studio-account-identity">
                     <div className="studio-account-header">
                       <span className={`studio-avatar-badge${summary.signedIn ? " is-connected" : ""}`} aria-hidden="true">
@@ -721,7 +788,7 @@ export function Topbar(props: TopbarProps) {
                     <LanguageMenu variant="row" />
                     <ThemeMenu themeSetting={props.themeSetting} onSetTheme={props.onSetTheme} />
                   </>}
-                  {!showCommunity && <>
+                  {!isWorkspace && !showCommunity && <>
                     <div className="dropdown-separator" aria-hidden="true" />
                     {COMMUNITY_LINKS.map(({ label, href, Icon }) => (
                       <a className="dropdown-item" key={label} href={href} target="_blank" rel="noopener noreferrer">

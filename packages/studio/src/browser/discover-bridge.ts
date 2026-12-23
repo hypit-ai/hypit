@@ -95,7 +95,7 @@ export function resolveClientDiscoverTarget(): DiscoverTarget {
  */
 export function resolveStudioBgHex(theme: ResolvedStudioTheme): string {
   if (theme === "light") return "#ffffff";
-  const fallback = "#0f0d0e";
+  const fallback = "#09090b";
   if (typeof document === "undefined") return fallback;
   const probe = document.createElement("span");
   probe.style.position = "fixed";

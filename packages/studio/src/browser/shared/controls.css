@@ -17,17 +17,20 @@
 :where(button:disabled) { cursor: default; opacity: .45; }
 
 :where(button, a, input, select, textarea, summary, [tabindex]):focus-visible {
-  outline: 1px solid var(--control-focus);
+  outline: 1.5px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
 :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"], [type="color"]), select, textarea) {
   min-width: 0;
-  border: 1px solid var(--border-faint);
+  border: 1px solid var(--control-border);
   border-radius: var(--radius-sm);
-  background: var(--control-bg);
+  background: var(--control-recessed-bg);
   color: var(--text);
   transition: border-color .16s var(--ease-soft), background-color .16s var(--ease-soft);
+}
+:where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"], [type="color"]), select, textarea):hover:not(:disabled, :focus) {
+  border-color: var(--control-border-hover);
 }
 :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="hidden"], [type="color"]), select) {
   height: var(--control-height);
@@ -59,8 +62,17 @@
   text-decoration: none;
   white-space: nowrap;
 }
-:where(.studio-btn-secondary) { box-shadow: inset 0 0 0 1px var(--border-faint); }
-:where(:is(.button, .studio-btn-secondary):hover:not(:disabled)) { background: var(--hover); }
+:where(.studio-btn-secondary) {
+  background: var(--control-raised-bg);
+  color: color-mix(in srgb, var(--light-ink-1), #e4e4ec var(--studio-theme-ink-weight));
+  box-shadow: inset 0 0 0 1px var(--control-border);
+}
+:where(.button:hover:not(:disabled)) { background: var(--hover); }
+:where(.studio-btn-secondary:hover:not(:disabled)) {
+  background: var(--control-raised-hover);
+  color: var(--text-strong);
+  box-shadow: inset 0 0 0 1px var(--control-border-hover);
+}
 :where(:is(.button, .studio-btn-secondary):active:not(:disabled)) { background: var(--pressed); }
 :where(.icon-button) {
   flex: none;
@@ -76,25 +88,51 @@
   color: var(--text);
 }
 
-:where(.button.primary, .studio-btn-primary) { background: var(--action-primary-bg); color: var(--action-primary-ink); box-shadow: none; }
-:where(:is(.button.primary, .studio-btn-primary):hover:not(:disabled)) { background: var(--action-primary-hover); color: var(--action-primary-ink); }
+:where(.button.primary, .studio-btn-primary) {
+  background: var(--action-primary-bg);
+  color: var(--action-primary-ink);
+  box-shadow: none;
+  transition: background-color .14s var(--ease-soft), color .14s var(--ease-soft), transform .11s ease;
+}
+:where(:is(.button.primary, .studio-btn-primary):hover:not(:disabled)) {
+  background: var(--action-primary-hover);
+  color: var(--action-primary-ink);
+}
+:where(:is(.button.primary, .studio-btn-primary):active:not(:disabled)) {
+  transform: scale(0.97);
+}
+:where(:is(.button.primary, .studio-btn-primary):disabled) {
+  opacity: 1;
+  background: var(--action-primary-disabled-bg);
+  color: var(--action-primary-disabled-ink);
+  box-shadow: inset 0 0 0 1px var(--action-primary-disabled-ring);
+}
 :where(.button.neutral-primary) { background: var(--nle-control-active-bg, var(--text)); color: var(--nle-control-active-ink, var(--bg)); box-shadow: none; }
 :where(:is(.button.neutral-primary):hover:not(:disabled)) { background: color-mix(in srgb, var(--nle-control-active-bg, var(--text)) 88%, var(--bg)); color: var(--nle-control-active-ink, var(--bg)); }
 :where(.button.danger) { color: var(--error); background: var(--error-soft); box-shadow: none; }
 
-.select-trigger {
+:where(.select-trigger) {
   justify-content: space-between;
   width: 100%;
   min-height: var(--control-height);
   padding: 4px 10px;
-  background: var(--control-bg);
-  box-shadow: inset 0 0 0 1px var(--border-faint);
+  background: var(--control-raised-bg);
+  box-shadow: inset 0 0 0 1px var(--control-border);
   text-align: left;
   font-size: var(--font-size-body);
 }
-.select-trigger:hover:not(:disabled) { background: var(--hover); }
-.select-trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.select-trigger > svg { flex: none; color: var(--muted); }
+:where(.select-trigger:hover:not(:disabled)) {
+  background: var(--control-raised-hover);
+  box-shadow: inset 0 0 0 1px var(--control-border-hover);
+}
+:where(.select-trigger[data-popup-open]) {
+  background: var(--control-raised-hover);
+  box-shadow: inset 0 0 0 1px var(--control-focus);
+}
+:where(.select-trigger > span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:where(.select-trigger > svg) { flex: none; color: var(--muted); transition: color .14s var(--ease-soft); }
+:where(.select-trigger:hover:not(:disabled) > svg) { color: var(--text-secondary); }
+:where(.select-trigger[data-popup-open] > svg) { color: var(--text); }
 
 @media (prefers-reduced-motion: reduce) {
   button, input, select, textarea { transition: none; }

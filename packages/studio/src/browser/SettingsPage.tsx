@@ -1,8 +1,11 @@
+import { Select } from "@base-ui/react/select";
 import type { CapabilityProtocolId } from "@hypit/execution/model";
 import { useEffect, useRef, useState } from "react";
 import {
+  AppWindow,
   ArrowLeft,
   Check,
+  ChevronDown,
   Coins,
   ExternalLink,
   Boxes,
@@ -13,7 +16,6 @@ import {
   Moon,
   Plus,
   RefreshCw,
-  SlidersHorizontal,
   Sun,
   User,
   X,
@@ -65,6 +67,7 @@ function buildBillingUrl(origin: string | undefined): string {
 
 const MIN_CONCURRENCY = 1;
 const MAX_CONCURRENCY = 32;
+const DEFAULT_MODEL_VALUE = "__default__";
 
 const PROTOCOL_LABEL_KEYS: Readonly<Record<CapabilityProtocolId, StudioMessageKey>> = {
   "image-generation.v1": "settings.defaults.protocol.image",
@@ -127,13 +130,37 @@ export function SettingsPage(props: SettingsPageProps) {
   const dirDirty = projectsDir.trim() !== settings.defaultProjectsDir;
 
   const [authBusy, setAuthBusy] = useState(false);
+  const [refreshingAccount, setRefreshingAccount] = useState(false);
   const [authError, setAuthError] = useState("");
   const [confirmSignOutOpen, setConfirmSignOutOpen] = useState(false);
   const [manualCode, setManualCode] = useState("");
   const [showManualCode, setShowManualCode] = useState(false);
+  const lastSilentAccountRefresh = useRef(0);
   useEffect(() => {
     if (!signedIn) setConfirmSignOutOpen(false);
   }, [signedIn]);
+
+  useEffect(() => {
+    if (activePane !== "account") return;
+    let cancelled = false;
+    const silentRefresh = () => {
+      const now = Date.now();
+      if (now - lastSilentAccountRefresh.current < 5_000) return;
+      lastSilentAccountRefresh.current = now;
+      void refreshAccount()
+        .then(() => { if (!cancelled) return props.onRefresh(); })
+        .catch(() => undefined);
+    };
+    silentRefresh();
+    const onFocus = () => {
+      if (document.visibilityState === "visible") silentRefresh();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [activePane, props.onRefresh]);
 
   const [agentSettings, setAgentSettings] = useState<AgentModelSettings>();
   const [savingPreference, setSavingPreference] = useState(false);
@@ -263,16 +290,17 @@ export function SettingsPage(props: SettingsPageProps) {
   };
 
   const handleRefreshAccount = async () => {
-    if (authBusy) return;
-    setAuthBusy(true);
+    if (refreshingAccount || authBusy) return;
+    setRefreshingAccount(true);
     setAuthError("");
+    lastSilentAccountRefresh.current = Date.now();
     try {
       await refreshAccount();
-      props.onRefresh();
+      await props.onRefresh();
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : String(error));
     } finally {
-      setAuthBusy(false);
+      setRefreshingAccount(false);
     }
   };
 
@@ -300,7 +328,7 @@ export function SettingsPage(props: SettingsPageProps) {
     readonly Icon: typeof User;
   }[] = [
     { id: "account", label: t("settings.nav.account"), Icon: User },
-    { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontal },
+    { id: "general", label: t("settings.nav.general"), Icon: AppWindow },
     { id: "models", label: t("settings.nav.models"), Icon: Boxes },
   ];
 
@@ -375,15 +403,6 @@ export function SettingsPage(props: SettingsPageProps) {
               <>
                 <header className="settings-pane-head">
                   <h1>{t("settings.account.heading")}</h1>
-                  <button
-                    type="button"
-                    className="studio-btn-secondary"
-                    disabled={authBusy}
-                    onClick={() => void handleRefreshAccount()}
-                  >
-                    <RefreshCw size={13} className={authBusy ? "spin" : undefined} />
-                    <span>{t("account.refresh")}</span>
-                  </button>
                 </header>
 
                 <section className="settings-card">
@@ -419,7 +438,18 @@ export function SettingsPage(props: SettingsPageProps) {
                       )}
                     </div>
 
-                    {!signedIn && (
+                    {signedIn ? (
+                      <button
+                        type="button"
+                        className="icon-button settings-refresh-btn"
+                        disabled={refreshingAccount || authBusy}
+                        aria-label={t("account.refreshAria")}
+                        title={t("account.refresh")}
+                        onClick={() => void handleRefreshAccount()}
+                      >
+                        <RefreshCw size={14} strokeWidth={1.75} className={refreshingAccount ? "spin" : undefined} aria-hidden="true" />
+                      </button>
+                    ) : (
                       <div className="settings-row-actions">
                         <button
                           type="button"
@@ -516,13 +546,13 @@ export function SettingsPage(props: SettingsPageProps) {
                       <p>{t("settings.account.manageBillingDescription")}</p>
                     </div>
                     <a
-                      className="studio-btn-secondary settings-ext-link"
+                      className={`${signedIn ? "studio-btn-primary" : "studio-btn-secondary"} settings-ext-link`}
                       href={billingUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                     >
                       <span>hypit.ai</span>
-                      <ExternalLink size={12} aria-hidden="true" />
+                      <ExternalLink size={13} strokeWidth={2} aria-hidden="true" />
                     </a>
                   </div>
                 </section>
@@ -720,7 +750,7 @@ export function SettingsPage(props: SettingsPageProps) {
                 </section>
                 {concurrencyError && <p role="alert" className="studio-field-error">{concurrencyError}</p>}
 
-                {agentSettings && (
+                {(!defaultsError || agentSettings) && (
                   <section className="settings-card">
                     <div className="settings-card-row">
                       <div className="settings-row-copy">
@@ -729,31 +759,119 @@ export function SettingsPage(props: SettingsPageProps) {
                       </div>
                     </div>
                     {(Object.keys(PROTOCOL_LABEL_KEYS) as CapabilityProtocolId[]).map(protocol => {
+                      const label = t(PROTOCOL_LABEL_KEYS[protocol]);
+                      if (!agentSettings) {
+                        return (
+                          <div className="settings-card-row settings-model-row" key={protocol} aria-busy="true">
+                            <div className="settings-row-copy">
+                              <strong>{label}</strong>
+                            </div>
+                            <span className="settings-select-skeleton" aria-hidden="true" />
+                          </div>
+                        );
+                      }
                       const models = agentSettings.models.filter(model => model.protocol === protocol);
                       const saved = agentSettings.defaultModels[protocol];
                       const officialId = agentSettings.officialDefaults?.[protocol];
                       const officialTitle = officialId ? models.find(model => model.id === officialId)?.title ?? officialId : undefined;
-                      const missing = saved && !models.some(model => model.id === saved);
-                      const label = t(PROTOCOL_LABEL_KEYS[protocol]);
+                      const savedTitle = saved ? models.find(model => model.id === saved)?.title ?? saved : undefined;
+                      const missing = Boolean(saved && !models.some(model => model.id === saved));
+                      const selectValue = saved ?? DEFAULT_MODEL_VALUE;
+                      const triggerLabel = savedTitle ?? officialTitle ?? t("settings.defaults.unset");
+                      const defaultOptionLabel = officialTitle ? t("settings.defaults.default") : t("settings.defaults.unset");
+                      const items = [
+                        { value: DEFAULT_MODEL_VALUE, label: defaultOptionLabel },
+                        ...(missing && saved ? [{ value: saved, label: saved }] : []),
+                        ...models.map(model => ({ value: model.id, label: model.title })),
+                      ];
                       return (
-                        <div className="settings-card-row" key={protocol}>
+                        <div className="settings-card-row settings-model-row" key={protocol}>
                           <div className="settings-row-copy">
                             <strong>{label}</strong>
                             {missing && <p className="settings-default-warning">{t("settings.defaults.missing")}</p>}
                           </div>
-                          <select
-                            className="settings-select"
-                            aria-label={label}
-                            value={saved ?? ""}
+                          <Select.Root
+                            items={items}
+                            value={selectValue}
                             disabled={savingPreference || (!saved && models.length === 0)}
-                            onChange={event => void changeDefaultModel(protocol, event.target.value)}
+                            modal={false}
+                            onValueChange={next => {
+                              if (next === null) return;
+                              const resolved = next === DEFAULT_MODEL_VALUE ? "" : next;
+                              if (resolved === (saved ?? "")) return;
+                              void changeDefaultModel(protocol, resolved);
+                            }}
                           >
-                            <option value="">
-                              {officialTitle ? `${t("settings.defaults.unset")} (${officialTitle})` : t("settings.defaults.unset")}
-                            </option>
-                            {missing && <option value={saved} disabled>{saved}</option>}
-                            {models.map(model => <option key={model.id} value={model.id}>{model.title}</option>)}
-                          </select>
+                            <Select.Trigger
+                              className="settings-select select-trigger dropdown-trigger"
+                              aria-label={label}
+                            >
+                              <span
+                                className={`select-value${!savedTitle && !officialTitle ? " is-muted" : ""}`}
+                                title={triggerLabel}
+                              >
+                                {triggerLabel}
+                              </span>
+                              {!saved && officialTitle && (
+                                <span className="select-value-hint" aria-hidden="true">
+                                  {t("settings.defaults.default")}
+                                </span>
+                              )}
+                              <Select.Icon className="dropdown-chevron">
+                                <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" />
+                              </Select.Icon>
+                            </Select.Trigger>
+                            <Select.Portal>
+                              <Select.Positioner
+                                className="dropdown-positioner"
+                                align="end"
+                                alignItemWithTrigger={false}
+                                sideOffset={6}
+                                collisionPadding={12}
+                              >
+                                <Select.Popup className="dropdown-content settings-select-menu" data-dropdown-content="">
+                                  <Select.List className="dropdown-list">
+                                    <Select.Item value={DEFAULT_MODEL_VALUE} className="dropdown-item">
+                                      <Select.ItemText className="dropdown-item-label">
+                                        {defaultOptionLabel}
+                                      </Select.ItemText>
+                                      {officialTitle && (
+                                        <span className="dropdown-item-hint">{officialTitle}</span>
+                                      )}
+                                      <span className="dropdown-item-check-slot" aria-hidden="true">
+                                        <Select.ItemIndicator className="dropdown-item-check">
+                                          <Check size={14} strokeWidth={2} />
+                                        </Select.ItemIndicator>
+                                      </span>
+                                    </Select.Item>
+                                    {(missing || models.length > 0) && (
+                                      <div className="dropdown-separator" aria-hidden="true" />
+                                    )}
+                                    {missing && saved && (
+                                      <Select.Item value={saved} disabled className="dropdown-item">
+                                        <Select.ItemText className="dropdown-item-label">{saved}</Select.ItemText>
+                                        <span className="dropdown-item-check-slot" aria-hidden="true">
+                                          <Select.ItemIndicator className="dropdown-item-check">
+                                            <Check size={14} strokeWidth={2} />
+                                          </Select.ItemIndicator>
+                                        </span>
+                                      </Select.Item>
+                                    )}
+                                    {models.map(model => (
+                                      <Select.Item key={model.id} value={model.id} className="dropdown-item">
+                                        <Select.ItemText className="dropdown-item-label">{model.title}</Select.ItemText>
+                                        <span className="dropdown-item-check-slot" aria-hidden="true">
+                                          <Select.ItemIndicator className="dropdown-item-check">
+                                            <Check size={14} strokeWidth={2} />
+                                          </Select.ItemIndicator>
+                                        </span>
+                                      </Select.Item>
+                                    ))}
+                                  </Select.List>
+                                </Select.Popup>
+                              </Select.Positioner>
+                            </Select.Portal>
+                          </Select.Root>
                         </div>
                       );
                     })}

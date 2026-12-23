@@ -43,7 +43,7 @@ export type ProjectCardProps = {
 };
 
 /**
- * Clean 16:9 project card: unobstructed edge-to-edge cover (or neutral darkroom/paper stage fallback),
+ * Clean 16:9 project card: unobstructed cover stage (`object-fit: contain`, matching NLE media bin cards),
  * crisp title + timestamp footer with subtle inline pin indicator, and a single overflow menu (`···`)
  * on the footer edge so cover imagery stays completely uncluttered.
  */
@@ -66,6 +66,9 @@ export function ProjectCard({
   const pinLabel = project.pinned ? t("home.project.unpin") : t("home.project.pin");
   const canTrashManaged = project.managed && project.exists;
   const showCover = project.exists && project.coverVersion !== undefined && failedCoverVersion !== project.coverVersion;
+  const coverSrc = showCover
+    ? `/api/projects/${encodeURIComponent(project.id)}/cover?v=${encodeURIComponent(project.coverVersion!)}`
+    : undefined;
 
   const commitRename = async (value: string) => {
     setRenaming(false);
@@ -128,15 +131,27 @@ export function ProjectCard({
         onClick={handleLinkClick}
       >
         <span className="project-card-media">
-          {showCover ? (
-            <img
-              key={project.coverVersion}
-              className="project-card-cover"
-              src={`/api/projects/${encodeURIComponent(project.id)}/cover?v=${encodeURIComponent(project.coverVersion!)}`}
-              alt=""
-              loading="lazy"
-              onError={() => setFailedCoverVersion(project.coverVersion)}
-            />
+          {coverSrc ? (
+            <>
+              <img
+                key={`${project.coverVersion}:bg`}
+                className="project-card-cover-backdrop"
+                src={coverSrc}
+                alt=""
+                aria-hidden="true"
+                loading="lazy"
+                decoding="async"
+              />
+              <img
+                key={project.coverVersion}
+                className="project-card-cover"
+                src={coverSrc}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                onError={() => setFailedCoverVersion(project.coverVersion)}
+              />
+            </>
           ) : (
             <span className="project-card-placeholder" aria-hidden="true">
               <EmptyCoverGlyph />

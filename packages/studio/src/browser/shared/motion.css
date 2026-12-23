@@ -13,7 +13,7 @@
   position: fixed;
   inset: 0;
   z-index: 300;
-  background: rgba(0, 0, 0, .52);
+  background: color-mix(in srgb, rgb(0 0 0 / 48%), rgb(0 0 0 / 64%) var(--studio-theme-weight));
   backdrop-filter: blur(6px);
   transition: opacity .2s var(--ease-soft);
 }
@@ -25,11 +25,11 @@
   translate: -50% -50%;
   max-height: calc(100dvh - 32px);
   overflow: auto;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--popover-border);
   border-radius: var(--radius-xl);
-  background: var(--surface);
+  background: var(--popover);
   color: var(--text);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--popover-shadow);
   transition: opacity .2s var(--ease-soft), scale .2s var(--ease-soft), translate .2s var(--ease-soft);
 }
 
