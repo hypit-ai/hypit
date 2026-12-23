@@ -795,7 +795,7 @@ export class NodeApplicationServer {
       response.writeHead(200, {
         "content-type": avatar.contentType,
         "content-length": avatar.bytes.byteLength,
-        "cache-control": "private, max-age=300",
+        "cache-control": "private, max-age=3600, stale-while-revalidate=86400",
         "x-content-type-options": "nosniff",
       });
       response.end(avatar.bytes);

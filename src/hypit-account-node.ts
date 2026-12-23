@@ -200,19 +200,20 @@ export function createNodeHypitAccountController(
       if (target.protocol !== "https:" && !(target.protocol === "http:" && ["127.0.0.1", "localhost"].includes(target.hostname))) {
         return undefined;
       }
-      if (cachedAvatar !== undefined && cachedAvatar.url === target.href && Date.now() - cachedAvatar.fetchedAt < 10 * 60_000) {
-        return cachedAvatar.avatar;
+      const staleAvatar = cachedAvatar !== undefined && cachedAvatar.url === target.href ? cachedAvatar.avatar : undefined;
+      if (staleAvatar !== undefined && Date.now() - cachedAvatar!.fetchedAt < 60 * 60_000) {
+        return staleAvatar;
       }
       const reqSignal = signal ?? AbortSignal.timeout(8_000);
       let response = await fetcher(target.href, { signal: reqSignal }).catch(() => undefined);
       if ((response === undefined || response.status === 401 || response.status === 403) && target.origin === connection.origin) {
         response = await fetchWithHypiHubCredential(fetcher, connection, target.href, { signal: reqSignal }).catch(() => undefined);
       }
-      if (response === undefined || !response.ok) return undefined;
+      if (response === undefined || !response.ok) return staleAvatar;
       const contentType = response.headers.get("content-type")?.split(";", 1)[0]?.trim() || "image/jpeg";
-      if (!contentType.startsWith("image/")) return undefined;
+      if (!contentType.startsWith("image/")) return staleAvatar;
       const bytes = new Uint8Array(await response.arrayBuffer());
-      if (bytes.byteLength === 0 || bytes.byteLength > 5 * 1024 * 1024) return undefined;
+      if (bytes.byteLength === 0 || bytes.byteLength > 5 * 1024 * 1024) return staleAvatar;
       const avatar: ApplicationAccountAvatar = { bytes, contentType };
       cachedAvatar = { url: target.href, avatar, fetchedAt: Date.now() };
       return avatar;
