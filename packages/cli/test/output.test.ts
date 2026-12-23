@@ -323,6 +323,44 @@ test("Provider summaries keep raw pricing available and shared parameters preser
   assert.equal(JSON.parse(capture({ ...human, json: true }, presentation)).groups[0].pricingDocuments[0].data.marketingComparison, 99);
 });
 
+test("pricing omits common-only requests from varying summaries", () => {
+  const endpoint = {
+    capability: "@example/images@1#generate-image",
+    status: "resolved" as const,
+    endpoint: "images.default",
+    use: "@example/provider-images",
+    pricing: { kind: "page" as const, url: "https://images.example/pricing" },
+  };
+  const entries = [
+    { request: "need:a", ...endpoint },
+    { request: "need:b", ...endpoint },
+  ];
+  const needs: PlanNeed[] = [
+    {
+      request: "need:a", step: "image-a", port: "image", capability: endpoint.capability,
+      summary: { fields: { size: "1024x1024" }, references: {} }, pending: [],
+    },
+    {
+      request: "need:b", step: "image-b", port: "image", capability: endpoint.capability,
+      summary: { fields: { size: "1024x1024", seed: 7 }, references: {} }, pending: [],
+    },
+  ];
+  const output = capture(human, { kind: "pricing", machine: createPricingOutput("build.svrun", entries, needs) });
+  assert.equal(output.match(/size 1024x1024/gu)?.length, 1);
+  assert.match(output, /seed 7/u);
+  assert.match(output, /image-b/u);
+  assert.doesNotMatch(output, /image-a|request summary unavailable/u);
+
+  const withoutCommon = createPricingOutput("build.svrun", entries, [
+    { request: "need:a", step: "image-a", port: "image", capability: endpoint.capability, pending: [] },
+    {
+      request: "need:b", step: "image-b", port: "image", capability: endpoint.capability,
+      summary: { fields: { seed: 7 }, references: {} }, pending: [],
+    },
+  ]);
+  assert.match(capture(human, { kind: "pricing", machine: withoutCommon }), /request summary unavailable/u);
+});
+
 test("run check treats historical reuse as a normal summary", () => {
   const output = capture(human, {
     kind: "check-run",

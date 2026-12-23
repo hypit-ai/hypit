@@ -684,9 +684,11 @@ function pricingNeedLines(needs: readonly PlanNeed[], colors: Palette, verbose: 
   }));
   const hasParameters = (need: PlanNeed) => Object.keys(need.summary?.fields ?? {}).length > 0
     || Object.keys(need.summary?.references ?? {}).length > 0 || need.pending.length > 0 || need.issue !== undefined;
+  const hasCommonParameters = common.some(hasParameters);
+  const varyingNeeds = hasCommonParameters ? varying.filter(hasParameters) : varying;
   return [
-    ...(common.some(hasParameters) ? [`    ${needSummaryText(common)}`] : []),
-    ...(varying.some(hasParameters) ? groupedNeedLines(varying, colors, false) : []),
+    ...(hasCommonParameters ? [`    ${needSummaryText(common)}`] : []),
+    ...(varyingNeeds.some(hasParameters) ? groupedNeedLines(varyingNeeds, colors, false) : []),
   ];
 }
 
