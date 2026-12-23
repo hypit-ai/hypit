@@ -344,6 +344,13 @@ export class LocalRenderRuntime {
     return buildHardwareProfile(host, this.picture.clientProfile());
   }
 
+  captureBackgroundFrame(
+    request: import("@hypit/picture-program").PictureFrameRequest,
+    options?: import("./types.js").PictureFrameCaptureFormatOptions & { readonly signal?: AbortSignal },
+  ): Promise<Uint8Array> {
+    return this.picture.captureBackgroundFrame(request, options);
+  }
+
   inspectMedia(path: string, mediaType: string, signal?: AbortSignal) {
     return this.media.inspectMedia(path, mediaType, signal);
   }

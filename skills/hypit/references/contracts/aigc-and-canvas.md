@@ -177,7 +177,9 @@ hypit execution quote bytedance/seedance-2.5-flash \
   --input request.json --resources resources.json --json
 
 # 2. Submit with anti-drift binding lock (returns { environment, invocation })
-#    Submit is instantaneous and non-blocking — fan out parallel calls freely.
+#    Submit is instantaneous and non-blocking — fan out parallel calls freely
+#    (default local concurrency is 8, configurable in Studio Settings → Models
+#    or via HYPIT_EXECUTION_CONCURRENCY; HTTP 429 rate limits back off and retry automatically).
 hypit execution submit bytedance/seedance-2.5-flash \
   --input request.json --resources resources.json \
   --if-binding "<binding-from-quote>" [--invocation-id <uuid>] --json

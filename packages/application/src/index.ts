@@ -16,8 +16,17 @@ export {
   productRouteSegment,
   workspaceRoute,
   workspaceSurfaceDescriptor,
+  type ApplicationProjectCoverHooks,
   type OpenApplicationHostOptions,
 } from "./host.js";
+export {
+  DEFAULT_EXECUTION_CONCURRENCY,
+  InvalidDefaultModel,
+  InvalidExecutionConcurrency,
+  MAX_EXECUTION_CONCURRENCY,
+  MIN_EXECUTION_CONCURRENCY,
+  isValidExecutionConcurrency,
+} from "./settings.js";
 export {
   applicationProtocolVersion,
   globalLibraryAssetKinds,

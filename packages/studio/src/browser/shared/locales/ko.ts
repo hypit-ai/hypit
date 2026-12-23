@@ -130,6 +130,10 @@ const ko: StudioMessages = {
   "settings.defaults.protocol.soundEffect": "효과음 생성",
   "settings.defaults.protocol.matting": "비디오 매팅",
   "settings.defaults.protocol.transcription": "음성 전사",
+  "settings.concurrency.title": "생성 동시 실행 수",
+  "settings.concurrency.description": "동시에 실행할 최대 생성 작업 수입니다. 속도 제한 시 자동으로 대기 후 재시도합니다.",
+  "settings.concurrency.decrease": "생성 동시 실행 수 줄이기",
+  "settings.concurrency.increase": "생성 동시 실행 수 늘리기",
 };
 
 export default ko;

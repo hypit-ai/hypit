@@ -54,6 +54,7 @@ export type ReviewController = {
   readonly activeColor: string;
   readonly activeSelectedId: string | undefined;
   readonly activeHoveredId: string | undefined;
+  readonly revealComment: { readonly id: string; readonly token: number } | undefined;
   readonly activeMarksCount: number;
   readonly activeDraftAnchorFrame: number | undefined;
   readonly effectiveIndex: number;
@@ -116,6 +117,8 @@ export function useReviewController({
   const comments = useProjectComments(subject === undefined ? undefined : projectId, subject);
   const [filter, setFilter] = useState<ReviewFilter>("all");
   const [state, setState] = useState<ReviewInteractionState>(initialReviewState);
+  const [revealComment, setRevealComment] = useState<{ readonly id: string; readonly token: number }>();
+  const revealTokenRef = useRef(0);
   const stateRef = useRef<ReviewInteractionState>(initialReviewState);
   const [color, setColor] = useState<string>(readReviewColor);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -131,35 +134,54 @@ export function useReviewController({
   const liveDepsRef = useRef({
     reviewing,
     commentsLoaded: comments.loaded,
+    comments: comments.comments,
     playbackEnd,
     edit: comments.edit,
   });
   liveDepsRef.current = {
     reviewing,
     commentsLoaded: comments.loaded,
+    comments: comments.comments,
     playbackEnd,
     edit: comments.edit,
   };
 
-  const commitComposeDraft = (draft: Extract<ReviewInteractionState, { readonly kind: "compose" }>) => {
-    const { commentsLoaded, playbackEnd: end, edit } = liveDepsRef.current;
+  const commitComposeDraft = (
+    draft: Extract<ReviewInteractionState, { readonly kind: "compose" }>,
+    options?: { readonly reveal?: boolean },
+  ) => {
+    const { commentsLoaded, comments: beforeComments, playbackEnd: end, edit } = liveDepsRef.current;
     if (!commentsLoaded || end <= 0) return;
     if (draft.text.trim().length === 0 && draft.marks.length === 0) return;
+    const reveal = options?.reveal === true;
+    const beforeIds = new Set(beforeComments.map(entry => entry.id));
+    if (reveal) {
+      setFilter(current => (current === "done" ? "all" : current));
+    }
     applyState(initialReviewState);
     void edit({
       kind: "add",
       at: draft.anchor,
       text: draft.text,
       ...(draft.marks.length > 0 ? { marks: draft.marks } : {}),
-    }).then(ok => {
-      if (!ok) {
+    }).then(updated => {
+      if (updated === undefined) {
         applyState(current => (current.kind === "review" ? draft : current));
+        return;
       }
+      if (!reveal) return;
+      const created = updated.findLast(entry => !beforeIds.has(entry.id)) ?? updated.at(-1);
+      if (created === undefined) return;
+      setRevealComment({ id: created.id, token: ++revealTokenRef.current });
+      applyState(current => (current.kind === "review" && current.selectedId === undefined
+        ? { kind: "review", selectedId: created.id, hoveredId: undefined }
+        : current));
     });
   };
 
   useEffect(() => {
     setFilter("all");
+    setRevealComment(undefined);
     applyState(initialReviewState);
   }, [composition, reviewing]);
 
@@ -444,7 +466,7 @@ export function useReviewController({
   const submitCompose = () => {
     const current = stateRef.current;
     if (current.kind !== "compose") return;
-    commitComposeDraft(current);
+    commitComposeDraft(current, { reveal: true });
   };
 
   const cancelCompose = () => {
@@ -481,8 +503,8 @@ export function useReviewController({
       text,
       resolved: target.resolved,
       marks,
-    }).then(ok => {
-      if (ok) applyState({ kind: "review", selectedId: target.id, hoveredId: undefined });
+    }).then(updated => {
+      if (updated !== undefined) applyState({ kind: "review", selectedId: target.id, hoveredId: undefined });
     });
   };
 
@@ -502,8 +524,8 @@ export function useReviewController({
   };
 
   const deleteComment = (comment: FeedbackComment) => {
-    void comments.edit({ kind: "remove", before: comment }).then(ok => {
-      if (!ok) return;
+    void comments.edit({ kind: "remove", before: comment }).then(updated => {
+      if (updated === undefined) return;
       applyState(current => {
         if (current.kind === "review" && current.selectedId === comment.id) {
           return { ...current, selectedId: undefined };
@@ -537,6 +559,7 @@ export function useReviewController({
     activeColor,
     activeSelectedId,
     activeHoveredId,
+    revealComment,
     activeMarksCount,
     activeDraftAnchorFrame,
     effectiveIndex,

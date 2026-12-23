@@ -57,7 +57,7 @@ export function ProjectCard({
   onDelete,
   onRemove,
 }: ProjectCardProps) {
-  const [coverFailed, setCoverFailed] = useState(false);
+  const [failedCoverVersion, setFailedCoverVersion] = useState<string>();
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameBusy, setRenameBusy] = useState(false);
@@ -65,6 +65,7 @@ export function ProjectCard({
   const projectHref = `/projects/${encodeURIComponent(project.id)}/comments`;
   const pinLabel = project.pinned ? t("home.project.unpin") : t("home.project.pin");
   const canTrashManaged = project.managed && project.exists;
+  const showCover = project.exists && project.coverVersion !== undefined && failedCoverVersion !== project.coverVersion;
 
   const commitRename = async (value: string) => {
     setRenaming(false);
@@ -127,13 +128,14 @@ export function ProjectCard({
         onClick={handleLinkClick}
       >
         <span className="project-card-media">
-          {project.exists && !coverFailed ? (
+          {showCover ? (
             <img
+              key={project.coverVersion}
               className="project-card-cover"
-              src={`/api/projects/${encodeURIComponent(project.id)}/cover`}
+              src={`/api/projects/${encodeURIComponent(project.id)}/cover?v=${encodeURIComponent(project.coverVersion!)}`}
               alt=""
               loading="lazy"
-              onError={() => setCoverFailed(true)}
+              onError={() => setFailedCoverVersion(project.coverVersion)}
             />
           ) : (
             <span className="project-card-placeholder" aria-hidden="true">

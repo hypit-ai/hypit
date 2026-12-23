@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { CapabilityProtocolId } from "@hypit/execution/model";
 import type { ExecutionAuthorizationAttempt, ExecutionAuthorization, NodeExecutionDeployment } from "@hypit/execution/node";
 import { openNodeHypiHubEnvironment } from "./execution-node.js";
 import { beginNodeHypiHubAuthorization, openNodeHypiHubOAuthConnection, type NodeHypiHubAuthorization } from "./hypihub-auth-node.js";
@@ -66,6 +67,11 @@ export async function openLocalHypiHubDeployment({
   readonly modelsDataRoot?: string;
   readonly catalogUrl?: string | null;
   readonly hostAccount?: boolean;
+  readonly accountConcurrency?: number;
+  readonly protocolConcurrency?: Readonly<Partial<Record<CapabilityProtocolId, number>>>;
+  readonly modelConcurrency?: Readonly<Record<string, number>>;
+  readonly pollIntervalMs?: number;
+  readonly uploadConcurrency?: number;
   readonly fetch?: typeof globalThis.fetch;
   readonly capabilities?: readonly string[];
   readonly onAuthorizationChanged?: () => void;
@@ -73,6 +79,7 @@ export async function openLocalHypiHubDeployment({
 } = {}): Promise<NodeExecutionDeployment & {
   readonly invalidateModels: () => void;
   readonly checkCatalog: () => void;
+  readonly setAccountConcurrency: (limit: number) => void;
 }> {
   let invalidateModels = () => {};
   let checkCatalog = () => {};
@@ -95,5 +102,6 @@ export async function openLocalHypiHubDeployment({
     authorization: authorization(credential, handleAuthChange),
     invalidateModels: () => invalidateModels(),
     checkCatalog: () => checkCatalog(),
+    setAccountConcurrency: limit => environment.setAccountConcurrency(limit),
   };
 }

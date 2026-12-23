@@ -95,7 +95,7 @@ export function readInvocation(value: unknown, address: InvocationAddress): Invo
     || (phase === "queued" && receipt !== undefined)
     || (handoff !== undefined && !isTerminal)
     || ((handoff === "available" || handoff === "expired") && phase !== "complete")
-    || (record.wakeAt !== undefined && phase !== "running" && phase !== "collecting"
+    || (record.wakeAt !== undefined && phase !== "queued" && phase !== "running" && phase !== "collecting"
       && !(phase === "submitting" && receipt !== undefined))) {
     throw new Error(`Invocation has inconsistent ${phase} state.`);
   }

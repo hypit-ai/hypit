@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
 import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execution/model";
-import { applySettingsPatch, InvalidDefaultModel } from "./settings.js";
+import { applySettingsPatch, DEFAULT_EXECUTION_CONCURRENCY, InvalidDefaultModel } from "./settings.js";
 import {
   createProjectManifest,
   defaultProjectWorkspaceMode,
@@ -61,6 +61,7 @@ type ProjectEntry = {
   readonly key: string;
   readonly host: ProjectHost;
   readonly unsubscribe: () => void;
+  readonly disposeCovers?: () => void;
   readonly leases: Set<ApplicationProjectLeaseHandle>;
   readonly sessions: Set<ApplicationProductSessionHandle>;
 };
@@ -92,6 +93,15 @@ export class ApplicationHandoffError extends HypitError {
 
 export const defaultApplicationPort = 41730;
 
+export type ApplicationProjectCoverHooks = {
+  /** Attach an internal cover producer to a newly opened ProjectHost; optional cleanup runs when ProjectHost closes. */
+  readonly onProjectOpened?: (projectId: ApplicationProjectId, host: ProjectHost) => void | (() => void);
+  /** Immediately cancel and drain pending/in-flight cover generation before unregistering or trashing a project. */
+  readonly cancelProject?: (projectId: ApplicationProjectId, root: string) => Promise<void> | void;
+  /** Abort and drain all cover generation work when ApplicationHost closes. */
+  readonly close?: () => Promise<void> | void;
+};
+
 export type OpenApplicationHostOptions = {
   readonly projects: ApplicationProjectProvider;
   readonly products?: readonly ApplicationProductProvider[];
@@ -111,6 +121,8 @@ export type OpenApplicationHostOptions = {
   readonly capabilities?: ApplicationCapabilities;
   /** Optional lazy initializer invoked before launching a Product Session over a canonical document. */
   readonly ensureDocument?: (project: ProjectHost, product: string, document: string) => Promise<void>;
+  /** Optional internal project cover producer hooks wired by the host composition root. */
+  readonly covers?: ApplicationProjectCoverHooks;
 };
 
 function productIdentity(value: string): void {
@@ -170,6 +182,7 @@ function createMemoryStateStore(): ApplicationStateStore {
     prerender: true,
     previewQuality: "auto",
     previewTransport: "realtime",
+    executionConcurrency: DEFAULT_EXECUTION_CONCURRENCY,
   };
   const projects = new Map<string, PersistedApplicationProject>();
   const names = new Map<string, string>();
@@ -326,6 +339,7 @@ export class ApplicationHost {
   readonly #account: ApplicationAccountController;
   readonly #capabilities: ApplicationCapabilities;
   readonly #ensureDocument: ((project: ProjectHost, product: string, document: string) => Promise<void>) | undefined;
+  readonly #covers: ApplicationProjectCoverHooks | undefined;
   readonly #products = new Map<string, ApplicationProductProvider>();
   readonly #productsBySegment = new Map<string, ApplicationProductProvider>();
   readonly #projects = new Map<string, ProjectEntry>();
@@ -360,6 +374,7 @@ export class ApplicationHost {
     this.#account = options.account ?? createSignedOutAccountController();
     this.#capabilities = options.capabilities ?? { deployment: "local", localFilesystem: true };
     this.#ensureDocument = options.ensureDocument;
+    this.#covers = options.covers;
     this.execution = options.execution ?? openApplicationExecutionDirectory();
     this.#closeExecution = options.execution === undefined || options.closeExecution === true;
     this.library = options.library;
@@ -570,7 +585,11 @@ export class ApplicationHost {
         }
       }
     }
+    const previousConcurrency = this.#state.settings().executionConcurrency;
     const updated = await this.#state.updateSettings(patch);
+    if (updated.executionConcurrency !== previousConcurrency) {
+      this.execution.setAccountConcurrency(updated.executionConcurrency);
+    }
     // Only shared settings affect the application projection and open workspaces.
     if (Object.keys(patch).some(key => key !== "defaultModels")) {
       this.#emit({ kind: "settings.changed", invalidated: ["application"] });
@@ -740,6 +759,9 @@ export class ApplicationHost {
     if (existing !== undefined && existing.managed && existing.exists) {
       throw new HypitError("invalid-request", "managed-project-unregister", "Projects inside the default projects directory must be moved to Trash rather than only removed from the list.");
     }
+    if (existing !== undefined) {
+      await Promise.resolve(this.#covers?.cancelProject?.(id, existing.root)).catch(() => undefined);
+    }
     await this.#releaseIdleProjectForRemoval(id);
     await this.#state.removeProject(id);
     await this.runtime?.clearProjectCache(id).catch(() => undefined);
@@ -758,6 +780,7 @@ export class ApplicationHost {
     if (existing.exists && this.#projectProvider.trash === undefined) {
       throw new HypitError("unavailable", "trash-unavailable", "Moving projects to Trash is unavailable on this ApplicationHost.");
     }
+    await Promise.resolve(this.#covers?.cancelProject?.(id, existing.root)).catch(() => undefined);
     await this.#releaseIdleProjectForRemoval(id);
     if (existing.exists) {
       await this.#projectProvider.trash!({ root: existing.root });
@@ -810,13 +833,21 @@ export class ApplicationHost {
               project: persisted.id,
               invalidated: ["application"],
             });
+          } else if (event.kind === "cover.changed") {
+            this.#emit({
+              kind: "project.cover.changed",
+              project: persisted.id,
+              invalidated: ["application"],
+            });
           }
         });
+        const disposeCovers = this.#covers?.onProjectOpened?.(persisted.id, host);
         const entry: ProjectEntry = {
           id: persisted.id,
           key: identified.key,
           host,
           unsubscribe,
+          ...(typeof disposeCovers === "function" ? { disposeCovers } : {}),
           leases: new Set(),
           sessions: new Set(),
         };
@@ -891,6 +922,7 @@ export class ApplicationHost {
     this.#projects.delete(entry.key);
     this.#projectsById.delete(entry.id);
     entry.unsubscribe();
+    try { entry.disposeCovers?.(); } catch { /* Ignore cover disposer errors. */ }
     const closing = entry.host.close().finally(() => {
       if (this.#closingProjects.get(entry.key) === closing) this.#closingProjects.delete(entry.key);
     });
@@ -1273,6 +1305,15 @@ export class ApplicationHost {
     });
   }
 
+  notifyProjectCoverChanged(projectId: ApplicationProjectId): void {
+    if (this.#closed) return;
+    this.#emit({
+      kind: "project.cover.changed",
+      project: projectId,
+      invalidated: ["application"],
+    });
+  }
+
   observe(): ApplicationProjection {
     const persisted = this.#state.listProjects();
     const seen = new Set<string>();
@@ -1435,6 +1476,7 @@ export class ApplicationHost {
       if (this.#closed) return;
       this.#closed = true;
       this.#backgroundAbort.abort(new Error("ApplicationHost is closing."));
+      await Promise.resolve(this.#covers?.close?.()).catch(() => undefined);
       await Promise.allSettled([...this.#backgroundTasks]);
       this.#unsubscribeExecution();
       this.#unsubscribeInvocations();

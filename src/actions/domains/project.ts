@@ -249,16 +249,20 @@ export const projectActions: readonly ActionDefinition[] = [
     mcpName: "template_install",
     title: "Install Official Template",
     description:
-      "Download, SHA-256 verify, and extract an official Hypit template into the local cache, returning its SKILL.md and project paths.",
+      "Download, SHA-256 verify, and extract an official Hypit template blueprint (and hydrate its CAS media blobs into the shared local cache unless includeMedia=false), returning its SKILL.md, project/entry paths, and required library packages.",
     domain: "project",
     tier: "core",
     annotations: WRITE_OPEN_IDEMPOTENT,
     cli: { group: "template", action: "install", positional: "id" },
     inputSchema: s.object({
       id: s.id("Template ID from template_browse."),
+      includeMedia: s.boolean("Hydrate external CAS media blobs referenced by the template (default true; set false to fetch only SKILL.md, SVML, components, and scripts)."),
     }, { required: ["id"] }),
     async execute(ctx, input) {
-      return await templateCommand("install", String(input.id), undefined, false, ctx.signal);
+      return await templateCommand("install", String(input.id), undefined, {
+        includeMedia: input.includeMedia !== false,
+        signal: ctx.signal,
+      });
     },
   }),
 ];

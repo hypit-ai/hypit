@@ -104,6 +104,8 @@ export type ApplicationSettings = {
   readonly prerender: boolean;
   readonly previewQuality: ApplicationPreviewQuality;
   readonly previewTransport: ApplicationPreviewTransport;
+  /** Maximum concurrent in-flight AIGC generations on the local Execution Environment. */
+  readonly executionConcurrency: number;
   readonly registryUrl?: string;
   /** Explicit choices for Agent requests. An absent key means no saved preference. */
   readonly defaultModels?: AgentModelPreferences;
@@ -122,11 +124,12 @@ export type PersistedApplicationProject = {
   readonly lastOpenedAt?: string;
 };
 
-/** A registry entry with the name read from its manifest, whether the boundary exists, and whether it lives under defaultProjectsDir. */
+/** A registry entry with the name read from its manifest, whether the boundary exists, whether it lives under defaultProjectsDir, and an optional cached cover version token. */
 export type ListedApplicationProject = PersistedApplicationProject & {
   readonly name: string;
   readonly exists: boolean;
   readonly managed: boolean;
+  readonly coverVersion?: string;
 };
 
 export type RegisteredApplicationProject = ListedApplicationProject & {
@@ -217,6 +220,7 @@ export type ApplicationEvent = (
   | { readonly kind: "project.lease-opened" | "project.lease-closed"; readonly project: ApplicationProjectId; readonly lease: ApplicationProjectLeaseHandle }
   | { readonly kind: "product.opened" | "product.closed"; readonly project: ApplicationProjectId; readonly session: ApplicationProductSessionHandle }
   | { readonly kind: "projects.changed"; readonly project?: ApplicationProjectId }
+  | { readonly kind: "project.cover.changed"; readonly project: ApplicationProjectId }
   | { readonly kind: "project.feedback.changed"; readonly project: ApplicationProjectId }
   | { readonly kind: "settings.changed" }
   | { readonly kind: "account.changed" }
@@ -421,12 +425,19 @@ export type GlobalLibraryCardPreview = {
   readonly audio?: string;
 };
 
+export type GlobalLibraryBlobEntry = {
+  readonly url: string;
+  readonly sha256: string;
+  readonly bytes: number;
+};
+
 export type GlobalLibraryPackageEntry = {
   readonly version: string;
   readonly bundled?: boolean;
   readonly tarballUrl?: string;
   readonly sha256?: string;
   readonly bytes?: number;
+  readonly blobs?: Readonly<Record<string, GlobalLibraryBlobEntry>>;
   readonly minEngineVersion?: string;
 };
 

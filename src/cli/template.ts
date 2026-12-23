@@ -2,25 +2,44 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveGlobalLibraryText, type GlobalLibraryLocalizedText } from "@hypit/application";
+import { openNodeApplicationLibrary, type BundledLibraryPackage } from "@hypit/application/node";
 import { assertProjectRelativePath } from "@hypit/project";
-import { createCdnChannelSyncer, normalizeCdnChannelUrl } from "@hypit/project/node";
-import { nodeHypitCacheRoot } from "../node-data-root.js";
+import {
+  copyLibraryPackageIntoProject,
+  createCdnChannelSyncer,
+  hashCasBlobMap,
+  hydrateCasBlobs,
+  normalizeCdnChannelUrl,
+  parseCasBlobMap,
+  type CasBlobMap,
+  type HydrateCasBlobsResult,
+} from "@hypit/project/node";
+import { nodeHypitCacheRoot, nodeHypitDataRoot } from "../node-data-root.js";
+import { hypitRelease } from "../release.js";
 import { CliUsageError, type CliResult } from "./io.js";
 
 type Template = {
-  id: string;
-  category: string;
-  title: GlobalLibraryLocalizedText;
-  description: GlobalLibraryLocalizedText;
-  preview: { poster?: string; motion?: string };
-  readmeUrl?: string;
-  archiveUrl: string;
-  sha256: string;
-  bytes: number;
-  project?: string;
-  entry?: string;
+  readonly id: string;
+  readonly category: string;
+  readonly title: GlobalLibraryLocalizedText;
+  readonly description: GlobalLibraryLocalizedText;
+  readonly preview: { readonly poster?: string; readonly motion?: string };
+  readonly readmeUrl?: string;
+  readonly archiveUrl: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly blobs?: CasBlobMap;
+  readonly packages?: readonly string[];
+  readonly project?: string;
+  readonly entry?: string;
+};
+
+export type TemplateCommandOptions = {
+  readonly refresh?: boolean;
+  readonly includeMedia?: boolean;
+  readonly signal?: AbortSignal;
 };
 
 function parseTemplates(raw: unknown, { baseUrl }: { baseUrl: string }): Template[] {
@@ -40,10 +59,20 @@ function parseTemplates(raw: unknown, { baseUrl }: { baseUrl: string }): Templat
     }
     if (item.project) assertProjectRelativePath(item.project);
     if (item.entry) assertProjectRelativePath(item.entry);
+    const blobs = parseCasBlobMap(item.blobs, baseUrl, `Template ${item.id}.blobs`);
+    let packages: readonly string[] | undefined;
+    if (item.packages !== undefined) {
+      if (!Array.isArray(item.packages) || !item.packages.every(pkg => typeof pkg === "string" && pkg.trim().length > 0)) {
+        throw new Error(`Template ${item.id} has invalid packages list.`);
+      }
+      packages = item.packages.map(pkg => pkg.trim());
+    }
     return {
       ...item,
       archiveUrl: url(item.archiveUrl),
       ...(item.readmeUrl && { readmeUrl: url(item.readmeUrl) }),
+      ...(blobs === undefined ? {} : { blobs }),
+      ...(packages === undefined ? {} : { packages }),
       preview: {
         ...(item.preview.poster && { poster: url(item.preview.poster) }),
         ...(item.preview.motion && { motion: url(item.preview.motion) }),
@@ -52,15 +81,57 @@ function parseTemplates(raw: unknown, { baseUrl }: { baseUrl: string }): Templat
   });
 }
 
-async function install(item: Template, root: string, signal?: AbortSignal): Promise<CliResult> {
+function resolveBundledLibraryPackages(): readonly BundledLibraryPackage[] {
+  const packages: BundledLibraryPackage[] = [];
+  for (const [pkg, specifier] of [
+    ["@hypit/text-fine", "@hypit/text-fine/hypit"],
+    ["@hypit/picture-elements", "@hypit/picture-elements/hypit"],
+    ["@hypit/color-fine", "@hypit/color-fine/hypit"],
+    ["@hypit/motion-fine", "@hypit/motion-fine/hypit"],
+    ["@hypit/audio-fine", "@hypit/audio-fine/hypit"],
+  ] as const) {
+    try {
+      const directory = dirname(dirname(fileURLToPath(import.meta.resolve(specifier))));
+      packages.push({ package: pkg, directory });
+    } catch {
+      // Optional bundled package resolution fallback.
+    }
+  }
+  return packages;
+}
+
+function templateInstallKey(item: Template, includeMedia: boolean): string {
+  const hasBlobs = item.blobs !== undefined;
+  const hasPackages = item.packages !== undefined && item.packages.length > 0;
+  if (!hasBlobs && !hasPackages) return item.sha256;
+  const hash = createHash("sha256").update(item.sha256, "utf8");
+  if (hasBlobs) {
+    hash.update(includeMedia ? `\0blobs\0${hashCasBlobMap(item.blobs!)}` : "\0nomedia", "utf8");
+  }
+  if (hasPackages) {
+    hash.update(`\0packages\0${[...item.packages!].sort().join("\0")}`, "utf8");
+  }
+  return hash.digest("hex");
+}
+
+async function install(
+  item: Template,
+  root: string,
+  blobCacheDir: string,
+  options: { readonly includeMedia: boolean; readonly signal?: AbortSignal },
+): Promise<CliResult> {
+  const { includeMedia, signal } = options;
   signal?.throwIfAborted();
-  const directory = join(root, item.sha256);
+  const installKey = templateInstallKey(item, includeMedia);
+  const directory = join(root, installKey);
   const paths = {
     directory,
     skill: join(directory, "SKILL.md"),
     ...(item.project && { project: join(directory, item.project) }),
     ...(item.entry && { entry: join(directory, item.entry) }),
   };
+
+  let hydration: HydrateCasBlobsResult | undefined;
   const reused = existsSync(directory);
   if (!reused) {
     const url = new URL(item.archiveUrl);
@@ -73,9 +144,7 @@ async function install(item: Template, root: string, signal?: AbortSignal): Prom
     }
     const { unzipSync } = await import("fflate");
     const files = unzipSync(bytes);
-    for (const name of ["SKILL.md", item.project, item.entry]) {
-      if (name && !Object.hasOwn(files, name)) throw new Error(`Template ${item.id} is missing ${name}.`);
-    }
+    await mkdir(root, { recursive: true });
     const stage = await mkdtemp(join(root, ".install-"));
     try {
       for (const [name, data] of Object.entries(files)) {
@@ -83,6 +152,42 @@ async function install(item: Template, root: string, signal?: AbortSignal): Prom
         const path = join(stage, name);
         await mkdir(dirname(path), { recursive: true });
         await writeFile(path, data, { flag: "wx" });
+      }
+      if (includeMedia && item.blobs !== undefined) {
+        hydration = await hydrateCasBlobs({
+          blobs: item.blobs,
+          blobCacheDir,
+          targetDir: stage,
+          ...(signal === undefined ? {} : { signal }),
+        });
+      }
+      if (item.packages !== undefined && item.packages.length > 0) {
+        const packageTargetRoot = item.project ? dirname(join(stage, item.project)) : stage;
+        const library = openNodeApplicationLibrary({
+          dataRoot: nodeHypitDataRoot(),
+          blobCacheDir,
+          bundledPackages: resolveBundledLibraryPackages(),
+          engineVersion: hypitRelease,
+        });
+        try {
+          for (const packageName of item.packages) {
+            signal?.throwIfAborted();
+            const ensured = await library.components.ensure(packageName);
+            await copyLibraryPackageIntoProject({
+              projectRoot: packageTargetRoot,
+              packageName,
+              version: ensured.version,
+              sourceDir: ensured.directory,
+            });
+          }
+        } finally {
+          library.close?.();
+        }
+      }
+      for (const name of ["SKILL.md", item.project, item.entry]) {
+        if (name && !existsSync(join(stage, name))) {
+          throw new Error(`Template ${item.id} is missing ${name}.`);
+        }
       }
       try {
         await rename(stage, directory);
@@ -93,12 +198,52 @@ async function install(item: Template, root: string, signal?: AbortSignal): Prom
       await rm(stage, { recursive: true, force: true });
     }
   }
+
   for (const path of Object.values(paths)) {
     if (!existsSync(path)) throw new Error(`Missing cached template file: ${path}`);
   }
+
+  const blobEntries = item.blobs === undefined ? [] : Object.values(item.blobs);
+  const mediaTotalBytes = blobEntries.reduce((sum, entry) => sum + entry.bytes, 0);
+  const mediaInfo = blobEntries.length === 0
+    ? undefined
+    : {
+        hydrated: includeMedia,
+        files: blobEntries.length,
+        bytes: mediaTotalBytes,
+        ...(hydration === undefined
+          ? {}
+          : {
+              downloaded: hydration.downloaded,
+              reused: hydration.reused,
+              bytesDownloaded: hydration.bytesDownloaded,
+            }),
+      };
+
+  const lines = Object.entries(paths).map(([key, path]) => `${key}: ${path}`);
+  if (item.packages !== undefined && item.packages.length > 0) {
+    lines.push(`packages: ${item.packages.join(", ")}`);
+  }
+  if (mediaInfo !== undefined) {
+    const mb = (mediaInfo.bytes / (1024 * 1024)).toFixed(1);
+    if (!mediaInfo.hydrated) {
+      lines.push(`media: skipped (${mediaInfo.files} files, ${mb} MB; re-run without --no-include-media to hydrate)`);
+    } else if (hydration !== undefined) {
+      lines.push(`media: ${mediaInfo.files} files (${mb} MB · ${hydration.downloaded} downloaded, ${hydration.reused} cached)`);
+    } else {
+      lines.push(`media: ${mediaInfo.files} files (${mb} MB · cached)`);
+    }
+  }
+
   return {
-    value: { id: item.id, ...paths, reused },
-    text: Object.entries(paths).map(([key, path]) => `${key}: ${path}`).join("\n"),
+    value: {
+      id: item.id,
+      ...paths,
+      reused,
+      ...(item.packages === undefined || item.packages.length === 0 ? {} : { packages: item.packages }),
+      ...(mediaInfo === undefined ? {} : { media: mediaInfo }),
+    },
+    text: lines.join("\n"),
   };
 }
 
@@ -116,12 +261,20 @@ export async function templateCommand(
   action: string,
   subject: string | undefined,
   category: string | undefined,
-  refresh: boolean,
-  signal?: AbortSignal,
+  optionsOrRefresh: boolean | TemplateCommandOptions = false,
+  signalArg?: AbortSignal,
 ): Promise<CliResult> {
+  const options: TemplateCommandOptions = typeof optionsOrRefresh === "boolean"
+    ? { refresh: optionsOrRefresh, ...(signalArg === undefined ? {} : { signal: signalArg }) }
+    : (signalArg === undefined || optionsOrRefresh.signal !== undefined ? optionsOrRefresh : { ...optionsOrRefresh, signal: signalArg });
+  const refresh = options.refresh === true;
+  const includeMedia = options.includeMedia !== false;
+  const signal = options.signal;
   signal?.throwIfAborted();
   if (action !== "list" && !subject) throw new CliUsageError(`template ${action} requires a template id.`);
-  const root = join(nodeHypitCacheRoot(), "templates");
+  const cacheRoot = nodeHypitCacheRoot();
+  const root = join(cacheRoot, "templates");
+  const blobCacheDir = join(cacheRoot, "blobs");
   const syncer = createCdnChannelSyncer({
     channel: "templates/v1",
     cacheDir: join(root, "catalog"),
@@ -130,7 +283,10 @@ export async function templateCommand(
     loadBundled: async () => { throw new Error("Template catalog unavailable. Check the connection and try again."); },
   });
   try {
-    const { value: templates, source } = await syncer.load({ refresh: true, ...(signal === undefined ? {} : { signal }) });
+    const { value: templates, source } = await syncer.load({
+      refresh: true,
+      ...(signal === undefined ? {} : { signal }),
+    });
     if (refresh && source === "cache") throw new Error("Could not refresh the template catalog.");
     if (action === "list") {
       const query = subject?.toLowerCase();
@@ -149,7 +305,10 @@ export async function templateCommand(
     const item = templates.find(t => t.id === subject);
     if (!item) throw new CliUsageError(`Unknown template "${subject}". Run hypit template list.`);
     if (action === "inspect") return { value: item };
-    return await install(item, root, signal);
+    return await install(item, root, blobCacheDir, {
+      includeMedia,
+      ...(signal === undefined ? {} : { signal }),
+    });
   } finally {
     syncer.close();
   }

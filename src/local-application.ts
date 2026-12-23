@@ -1,17 +1,20 @@
 import { randomInt } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { openNodeApplicationStateStore } from "@hypit/application/node";
 import type { PictureWorkerBackend } from "@hypit/render-local";
 import { openNodeHypitApplication, openNodeHypitApplicationServer } from "./application-node.js";
 import {
   findNodeHypitApplicationEndpoint, reserveNodeHypitApplicationEndpoint,
   type NodeHypitApplicationEndpointOptions,
 } from "./application-endpoint.js";
+import { resolveEnvExecutionConcurrency } from "./execution-node.js";
 import type { OpenNodeHypiHubOAuthConnectionOptions } from "./hypihub-auth-node.js";
 import {
   cleanupStaleLocalServiceEndpoint,
   localControlSocketPath,
   localServiceEndpointPath,
 } from "./local-endpoint.js";
+import { nodeHypitDataRoot, nodeHypitDefaultProjectsDir } from "./node-data-root.js";
 import { openLocalExecutionBinding, type LocalExecutionBinding } from "./node-execution-binding.js";
 
 function resolveIdleTimeoutMs(explicit?: number): number | undefined {
@@ -55,9 +58,15 @@ export async function startLocalApplication(
   let server: ReturnType<typeof openNodeHypitApplicationServer> | undefined;
   const lifetime = new AbortController();
   try {
+    const state = openNodeApplicationStateStore({
+      dataRoot: nodeHypitDataRoot(),
+      defaultProjectsDir: nodeHypitDefaultProjectsDir(),
+    });
+    const initialConcurrency = resolveEnvExecutionConcurrency() ?? state.settings().executionConcurrency;
     binding = await openLocalExecutionBinding({
       ...(options.oauth === undefined ? {} : { oauth: options.oauth }),
       ...(options.executionEndpointFile === undefined ? {} : { executionEndpointFile: options.executionEndpointFile }),
+      accountConcurrency: initialConcurrency,
     });
     if (options.onAccountChanged !== undefined) {
       unsubscribeAccount = binding.account.subscribe(() => options.onAccountChanged?.());
@@ -69,6 +78,7 @@ export async function startLocalApplication(
       ...(process.env.HYPIT_CHROME_PATH?.trim() ? { chromePath: process.env.HYPIT_CHROME_PATH.trim() } : {}),
     };
     application = openNodeHypitApplication({
+      state,
       localPictureVideo,
       ...(options.localPictureBackend === undefined ? {} : { localPictureBackend: options.localPictureBackend }),
       account: binding.account,

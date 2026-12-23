@@ -28,8 +28,87 @@ export const cdnPointerFormat = "hypit.cdn-pointer.v1";
 export const modelsSnapshotFormat = "hypit.models.v1";
 export const librarySnapshotFormat = "hypit.global-library";
 export const templatesSnapshotFormat = "hypit.templates.v1";
+export const mediaLockFormat = "hypit.media-lock.v1";
+export const casBlobPrefix = "objects/blobs/";
 
 const validChannels = new Set(["models/v1", "library/v1", "templates/v1"]);
+
+export const BINARY_MEDIA_EXTENSIONS = new Set([
+  ".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi",
+  ".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".opus",
+  ".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif", ".bmp", ".tif", ".tiff", ".exr", ".hdr", ".ico",
+  ".ttf", ".otf", ".woff", ".woff2",
+  ".glb", ".gltf", ".fbx", ".usdz", ".bin",
+  ".lottie", ".zip", ".tgz", ".gz", ".tar", ".pdf",
+]);
+
+export function isBinaryMediaPath(relPath) {
+  const lower = String(relPath).toLowerCase();
+  if (/\.part\d+$/u.test(lower)) return true;
+  const slash = lower.lastIndexOf("/");
+  const base = slash >= 0 ? lower.slice(slash + 1) : lower;
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return false;
+  return BINARY_MEDIA_EXTENSIONS.has(base.slice(dot));
+}
+
+export function validateCasBlobPointer(value, label = "CAS blob pointer") {
+  const obj = plainObject(value, label, ["object", "sha256", "bytes"]);
+  const sha256 = requireSha256(obj.sha256, `${label}.sha256`);
+  if (typeof obj.bytes !== "number" || !Number.isSafeInteger(obj.bytes) || obj.bytes <= 0) {
+    throw new Error(`${label}.bytes must be a positive integer.`);
+  }
+  const object = requireSafeRelativePath(obj.object, `${label}.object`);
+  const prefix = `${casBlobPrefix}${sha256}`;
+  if (!object.startsWith(prefix)) {
+    throw new Error(`${label}.object must start with "${prefix}", found "${object}".`);
+  }
+  const ext = object.slice(prefix.length);
+  if (!/^\.[a-z0-9]{1,12}$/u.test(ext)) {
+    throw new Error(`${label}.object must end with a clean lowercase file extension, found "${object}".`);
+  }
+  return { object, sha256, bytes: obj.bytes };
+}
+
+export function validateMediaLock(value, label = "media.lock.json") {
+  const obj = plainObject(value, label, ["format", "files"]);
+  if (obj.format !== mediaLockFormat) {
+    throw new Error(`Unsupported ${label} format "${String(obj.format)}".`);
+  }
+  const rawFiles = plainObject(obj.files, `${label}.files`);
+  const files = {};
+  for (const relPath of Object.keys(rawFiles).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const clean = requireSafeRelativePath(relPath, `${label} path`);
+    if (clean === "example.mp4" || clean === "poster.jpg" || clean === "media.lock.json") {
+      throw new Error(`${label} must not contain "${clean}" (previews belong in catalog pointers).`);
+    }
+    if (clean.startsWith("previews/")) {
+      throw new Error(`${label} must not contain top-level preview path "${clean}".`);
+    }
+    if (/(?:^|\/)components\/library\//u.test(clean)) {
+      throw new Error(`${label} must not contain adopted library path "${clean}".`);
+    }
+    files[clean] = validateCasBlobPointer(rawFiles[relPath], `${label}.files["${clean}"]`);
+  }
+  return { format: mediaLockFormat, files };
+}
+
+function validateSnapshotBlobMap(raw, label) {
+  if (raw === undefined) return undefined;
+  const obj = plainObject(raw, label);
+  const out = {};
+  for (const relPath of Object.keys(obj).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const clean = requireSafeRelativePath(relPath, `${label} path`);
+    const entry = plainObject(obj[relPath], `${label}["${clean}"]`, ["url", "sha256", "bytes"]);
+    const url = nonEmptyString(entry.url, `${label}["${clean}"].url`);
+    const sha256 = requireSha256(entry.sha256, `${label}["${clean}"].sha256`);
+    if (typeof entry.bytes !== "number" || !Number.isSafeInteger(entry.bytes) || entry.bytes <= 0) {
+      throw new Error(`${label}["${clean}"].bytes must be a positive integer.`);
+    }
+    out[clean] = { url, sha256, bytes: entry.bytes };
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
 
 export function sha256Hex(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -197,7 +276,7 @@ export function validateTemplatesSnapshot(value) {
   const templates = obj.templates.map((raw, i) => {
     const row = plainObject(raw, `templates[${i}]`, [
       "id", "category", "title", "description", "archiveUrl", "sha256", "bytes",
-      "preview", "readmeUrl", "entry", "project",
+      "preview", "readmeUrl", "entry", "project", "blobs", "packages",
     ]);
     const id = nonEmptyString(row.id, `templates[${i}].id`);
     if (templateIds.has(id)) throw new Error(`Duplicate template id "${id}".`);
@@ -226,6 +305,24 @@ export function validateTemplatesSnapshot(value) {
     if (entry === undefined && project === undefined) {
       throw new Error(`Template "${id}" must specify entry or project.`);
     }
+    const blobs = validateSnapshotBlobMap(row.blobs, `template ${id}.blobs`);
+    let packages;
+    if (row.packages !== undefined) {
+      if (!Array.isArray(row.packages)) {
+        throw new Error(`Template "${id}".packages must be an array.`);
+      }
+      const seenPkgs = new Set();
+      packages = [];
+      for (const pkgRaw of row.packages) {
+        const pkg = nonEmptyString(pkgRaw, `template ${id}.packages[]`);
+        if (!pkg.startsWith("@hypit-library/") && !pkg.startsWith("@hypit/")) {
+          throw new Error(`Template "${id}" package "${pkg}" must be an official @hypit-library/* or @hypit/* package.`);
+        }
+        if (seenPkgs.has(pkg)) throw new Error(`Template "${id}" duplicates package "${pkg}".`);
+        seenPkgs.add(pkg);
+        packages.push(pkg);
+      }
+    }
     return {
       id,
       category,
@@ -238,6 +335,8 @@ export function validateTemplatesSnapshot(value) {
       ...(readmeUrl === undefined ? {} : { readmeUrl }),
       ...(entry === undefined ? {} : { entry }),
       ...(project === undefined ? {} : { project }),
+      ...(blobs === undefined ? {} : { blobs }),
+      ...(packages === undefined || packages.length === 0 ? {} : { packages }),
     };
   });
   return { format: templatesSnapshotFormat, categories, templates };
@@ -277,7 +376,7 @@ export function validateLibraryPackageSources(pkgName, pkgJson, sourceFiles) {
     throw new Error(`Package "${pkgName}" must declare "type": "module" in package.json.`);
   }
   if (Array.isArray(pkgJson.files) && pkgJson.files.some(entry => String(entry).replace(/^\.\//u, "").replace(/\/$/u, "") === "previews")) {
-    throw new Error(`Package "${pkgName}" must not include "previews" in package.json "files" (previews are served separately from objects/previews/).`);
+    throw new Error(`Package "${pkgName}" must not include "previews" in package.json "files" (previews are served separately from objects/blobs/).`);
   }
   let hasSdkImport = false;
   for (const { relPath, content } of sourceFiles) {
@@ -314,6 +413,16 @@ export function validateTemplateProjectSources(templateId, files) {
     }
     if (/(?:^|\/)packages\//u.test(rel)) {
       throw new Error(`Template "${templateId}" contains legacy "${rel}"; migrate project components to components/.`);
+    }
+    if (/(?:^|\/)components\/library\//u.test(rel)) {
+      throw new Error(
+        `Template "${templateId}" embeds adopted official library path "${rel}"; declare official packages in catalog/templates.json "packages" instead.`,
+      );
+    }
+    if (isBinaryMediaPath(rel)) {
+      throw new Error(
+        `Template "${templateId}" contains raw binary media "${rel}"; ingest media into GCS CAS and reference via media.lock.json or catalog preview pointers.`,
+      );
     }
     if (rel === "hypit.project.json" || rel.endsWith("/hypit.project.json")) {
       if (typeof file.content !== "string") throw new Error(`Template "${templateId}" missing content for ${rel}.`);

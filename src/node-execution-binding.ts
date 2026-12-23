@@ -171,6 +171,9 @@ export async function openLocalExecutionBinding(options: {
   readonly executionEndpointFile?: string;
   readonly cacheRoot?: string;
   readonly spoolRoot?: string | ((environmentId: string) => string);
+  readonly accountConcurrency?: number;
+  readonly protocolConcurrency?: Readonly<Partial<Record<CapabilityProtocolId, number>>>;
+  readonly modelConcurrency?: Readonly<Record<string, number>>;
 }): Promise<LocalExecutionBinding> {
   const { openNodeHypiHubOAuthConnection } = await import("./hypihub-auth-node.js");
   const { createNodeHypitAccountController } = await import("./hypit-account-node.js");
@@ -207,6 +210,9 @@ export async function openLocalExecutionBinding(options: {
       hostAccount: true,
       ...(options.cacheRoot === undefined ? {} : { cacheRoot: options.cacheRoot }),
       ...(options.spoolRoot === undefined ? {} : { spoolRoot: options.spoolRoot }),
+      ...(options.accountConcurrency === undefined ? {} : { accountConcurrency: options.accountConcurrency }),
+      ...(options.protocolConcurrency === undefined ? {} : { protocolConcurrency: options.protocolConcurrency }),
+      ...(options.modelConcurrency === undefined ? {} : { modelConcurrency: options.modelConcurrency }),
       onAuthorizationChanged,
       onCatalogUpdated: () => execution?.notifyChanged(),
     });
@@ -217,7 +223,9 @@ export async function openLocalExecutionBinding(options: {
     });
     const observer = createEmbeddedExecutionObserver([embedded], () => embedded.checkCatalog());
     execution = openApplicationExecutionDirectory(
-      [bindApplicationExecutionEnvironment(embedded.environment)],
+      [bindApplicationExecutionEnvironment(embedded.environment, undefined, {
+        setAccountConcurrency: embedded.setAccountConcurrency,
+      })],
       undefined,
       observer,
     );

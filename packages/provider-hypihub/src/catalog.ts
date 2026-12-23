@@ -239,6 +239,7 @@ export class HypiHubModels {
   readonly #publicCachePath: string | undefined;
   readonly #ttl: number;
   #read: { readonly at: number; readonly cards: Promise<readonly HypiHubCard[]> } | undefined;
+  readonly #detailInFlight = new Map<string, Promise<HypiHubCard | undefined>>();
   #publicState: PublicCatalogState | undefined;
   #publicDiskLoaded = false;
   #publicFailedAt = 0;
@@ -254,10 +255,30 @@ export class HypiHubModels {
   /** Drop cached model cards (e.g. when the Hypit account signs in or out so allowance updates immediately). */
   invalidate(): void {
     this.#read = undefined;
+    this.#detailInFlight.clear();
     this.#publicFailedAt = 0;
     if (this.#publicState !== undefined) {
       this.#publicState = { ...this.#publicState, checkedAt: 0 };
     }
+  }
+
+  /**
+   * Fetch live account detail for one model (`/v1/models/<model>`), coalescing concurrent
+   * in-flight lookups for the same model without caching stale results across waves.
+   */
+  async modelDetail(model: string, signal: AbortSignal): Promise<HypiHubCard | undefined> {
+    signal.throwIfAborted();
+    const existing = this.#detailInFlight.get(model);
+    if (existing !== undefined) return await waitFor(existing, signal);
+    const modelPath = model.split("/").map(encodeURIComponent).join("/");
+    const work = this.#client.json(`/models/${modelPath}`, AbortSignal.timeout(15_000))
+      .then(raw => readCard(raw))
+      .finally(() => {
+        if (this.#detailInFlight.get(model) === work) this.#detailInFlight.delete(model);
+      });
+    this.#detailInFlight.set(model, work);
+    void work.catch(() => undefined);
+    return await waitFor(work, signal);
   }
 
   /** One shared read serves every caller, so it runs on its own timeout; each caller stops waiting on its own signal. */
@@ -459,10 +480,9 @@ export function requireOffering(card: HypiHubCard, selection: Selection): Resolv
   return offering;
 }
 
-export async function verifyOffering(client: HypiHubClient, model: string, selection: Selection, signal: AbortSignal,
+export async function verifyOffering(models: HypiHubModels, model: string, selection: Selection, signal: AbortSignal,
   expected?: ResolvedOffering): Promise<void> {
-  const modelPath = model.split("/").map(encodeURIComponent).join("/");
-  const card = readCard(await client.json(`/models/${modelPath}`, signal));
+  const card = await models.modelDetail(model, signal);
   if (!card || card.id !== model || !card.endpoints.has(selection.endpoint)) {
     throw new HypiHubServiceError("hypihub-model-operation-unavailable",
       `The selected Hypit account does not list ${selection.endpoint} for ${model}.`);

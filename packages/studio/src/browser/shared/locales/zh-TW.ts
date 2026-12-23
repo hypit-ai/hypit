@@ -130,6 +130,10 @@ const zhTW: StudioMessages = {
   "settings.defaults.protocol.soundEffect": "音效生成",
   "settings.defaults.protocol.matting": "影片去背",
   "settings.defaults.protocol.transcription": "語音轉錄",
+  "settings.concurrency.title": "生成並行數",
+  "settings.concurrency.description": "本機同時執行的最大生成工作數。遇到服務端限流時會自動退避重試。",
+  "settings.concurrency.decrease": "減少生成並行數",
+  "settings.concurrency.increase": "增加生成並行數",
 };
 
 export default zhTW;

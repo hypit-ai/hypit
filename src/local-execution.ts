@@ -9,6 +9,7 @@ export { connectLocalExecution, discoverLocalExecution } from "./local-execution
 export async function startLocalExecution(options: LocalServiceEndpointOptions & {
   readonly port: number;
   readonly dataRoot?: string;
+  readonly accountConcurrency?: number;
   readonly oauth?: OpenNodeHypiHubOAuthConnectionOptions;
 }) {
   const deadline = Date.now() + 8_000;
@@ -33,6 +34,7 @@ export async function startLocalExecution(options: LocalServiceEndpointOptions &
       : (await import("./hypihub-auth-node.js")).openNodeHypiHubOAuthConnection(options.oauth);
     deployment = await openLocalHypiHubDeployment({
       ...(options.dataRoot === undefined ? {} : { dataRoot: options.dataRoot }),
+      ...(options.accountConcurrency === undefined ? {} : { accountConcurrency: options.accountConcurrency }),
       ...(credential === undefined ? {} : { credential }),
     });
     server = openNodeExecutionHost({ environments: [deployment], port: options.port, closeDeployments: true });

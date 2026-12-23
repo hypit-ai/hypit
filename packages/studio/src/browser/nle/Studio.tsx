@@ -958,6 +958,7 @@ export function Studio({
                       filter={review.filter}
                       onFilterChange={review.setFilter}
                       state={review.state}
+                      revealComment={review.revealComment}
                       composerRef={review.composerRef}
                       onSelectComment={review.selectComment}
                       onHoverComment={review.hoverComment}

@@ -147,6 +147,7 @@ export function ReviewPanel({
   filter,
   onFilterChange,
   state,
+  revealComment,
   composerRef,
   onSelectComment,
   onHoverComment,
@@ -180,6 +181,7 @@ export function ReviewPanel({
   readonly filter: ReviewFilter;
   readonly onFilterChange: (filter: ReviewFilter) => void;
   readonly state: ReviewInteractionState;
+  readonly revealComment?: { readonly id: string; readonly token: number } | undefined;
   readonly composerRef: RefObject<HTMLTextAreaElement | null>;
   readonly onSelectComment: (entry: IndexedReviewComment) => void;
   readonly onHoverComment: (id: string | undefined) => void;
@@ -224,10 +226,29 @@ export function ReviewPanel({
     done: doneCount,
   };
 
+  const lastScrolledSelectedIdRef = useRef<string | undefined>(undefined);
+  const lastRevealedTokenRef = useRef(0);
+
   useEffect(() => {
-    if (selectedId === undefined) return;
-    itemRefs.current.get(selectedId)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [selectedId]);
+    if (revealComment === undefined || revealComment.token === lastRevealedTokenRef.current) return;
+    const node = itemRefs.current.get(revealComment.id);
+    if (node === undefined) return;
+    lastRevealedTokenRef.current = revealComment.token;
+    if (selectedId === revealComment.id) lastScrolledSelectedIdRef.current = revealComment.id;
+    node.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [revealComment, selectedId, visibleComments]);
+
+  useEffect(() => {
+    if (selectedId === undefined) {
+      lastScrolledSelectedIdRef.current = undefined;
+      return;
+    }
+    if (lastScrolledSelectedIdRef.current === selectedId) return;
+    const node = itemRefs.current.get(selectedId);
+    if (node === undefined) return;
+    lastScrolledSelectedIdRef.current = selectedId;
+    node.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [selectedId, visibleComments]);
 
   useEffect(() => {
     if (state.kind !== "edit") return;

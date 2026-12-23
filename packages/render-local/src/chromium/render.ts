@@ -24,7 +24,12 @@ function wrapChromiumPage(page: ChromiumPicturePage, signal?: AbortSignal) {
   signal?.addEventListener("abort", abort, { once: true });
   return {
     update: (update: import("@hypit/picture-program").PictureProgramUpdate) => page.update(update),
-    capture: (frame: number, transparent: boolean, callSignal?: AbortSignal) => page.capture(frame, transparent, callSignal),
+    capture: (
+      frame: number,
+      transparent: boolean,
+      callSignal?: AbortSignal,
+      captureOptions?: import("../types.js").PictureFrameCaptureFormatOptions,
+    ) => page.capture(frame, transparent, callSignal, captureOptions),
     exportVisualRange: (exportReq: import("../types.js").WorkerVisualExportRequest, callSignal?: AbortSignal) =>
       page.exportVisualRange(exportReq, callSignal),
     exportStills: (stillReq: import("../types.js").WorkerStillExportRequest, callSignal?: AbortSignal) =>

@@ -21,7 +21,7 @@ export type ProjectCommentsState = {
   readonly failure: string;
   readonly busy: boolean;
   readonly refresh: () => Promise<void>;
-  readonly edit: (operation: FeedbackEdit) => Promise<boolean>;
+  readonly edit: (operation: FeedbackEdit) => Promise<readonly FeedbackComment[] | undefined>;
 };
 
 const emptyComments: readonly FeedbackComment[] = [];
@@ -154,9 +154,9 @@ export function useProjectComments(
     };
   }, [client, scopeKey, refresh]);
 
-  const edit = useCallback((operation: FeedbackEdit): Promise<boolean> => {
+  const edit = useCallback((operation: FeedbackEdit): Promise<readonly FeedbackComment[] | undefined> => {
     if (client === undefined || scopeKey === undefined || document === undefined || composition === undefined) {
-      return Promise.resolve(false);
+      return Promise.resolve(undefined);
     }
     const targetClient = client;
     const targetScope = scopeKey;
@@ -164,8 +164,8 @@ export function useProjectComments(
     pendingWrites.current += 1;
     setBusy(true);
 
-    let settle!: (ok: boolean) => void;
-    const outcome = new Promise<boolean>((resolve) => { settle = resolve; });
+    let settle!: (comments: readonly FeedbackComment[] | undefined) => void;
+    const outcome = new Promise<readonly FeedbackComment[] | undefined>((resolve) => { settle = resolve; });
 
     writeQueue.current = writeQueue.current.then(async () => {
       activeAbort.current?.abort();
@@ -176,12 +176,12 @@ export function useProjectComments(
         if (activeScope.current === targetScope && key === sequence.current) {
           setResult({ key: targetScope, comments });
         }
-        settle(true);
+        settle(comments);
       } catch (error) {
         if (activeScope.current === targetScope && key === sequence.current) {
           setFailure(error instanceof Error ? error.message : String(error));
         }
-        settle(false);
+        settle(undefined);
       } finally {
         pendingWrites.current -= 1;
         if (pendingWrites.current === 0) {

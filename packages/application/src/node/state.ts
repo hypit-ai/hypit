@@ -2,9 +2,14 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { applySettingsPatch, readAgentModelPreferences } from "../settings.js";
+import {
+  applySettingsPatch,
+  DEFAULT_EXECUTION_CONCURRENCY,
+  isValidExecutionConcurrency,
+  readAgentModelPreferences,
+} from "../settings.js";
 import { parseLocalePreference, parseProjectManifest } from "@hypit/project";
-import { projectManifestFile, readNodeProjectManifest } from "@hypit/project/node";
+import { projectManifestFile, readNodeProjectManifest, statProjectCoverSync } from "@hypit/project/node";
 import { defaultApplicationPort } from "../host.js";
 import type {
   ApplicationProjectId,
@@ -97,6 +102,9 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
   const previewTransport = raw?.previewTransport === "realtime" || raw?.previewTransport === "render-locked"
     ? raw.previewTransport
     : defaults.previewTransport;
+  const executionConcurrency = isValidExecutionConcurrency(raw?.executionConcurrency)
+    ? raw.executionConcurrency
+    : defaults.executionConcurrency;
   const registryUrl = typeof raw?.registryUrl === "string" && raw.registryUrl.trim().length > 0
     ? raw.registryUrl.trim()
     : undefined;
@@ -109,6 +117,7 @@ function normalizeSettings(raw: Partial<ApplicationSettings> | undefined, defaul
     prerender,
     previewQuality,
     previewTransport,
+    executionConcurrency,
     ...(registryUrl === undefined ? {} : { registryUrl }),
     ...(Object.keys(defaultModels).length > 0 ? { defaultModels } : {}),
   };
@@ -145,6 +154,7 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
     prerender: true,
     previewQuality: "auto",
     previewTransport: "realtime",
+    executionConcurrency: DEFAULT_EXECUTION_CONCURRENCY,
   };
 
   const rawSettings = readJsonSync<SettingsFile>(settingsPath);
@@ -176,7 +186,14 @@ export function openNodeApplicationStateStore(options: OpenNodeApplicationStateS
     const managed = isManagedProjectRoot(entry.root, currentSettings.defaultProjectsDir);
     try {
       const manifest = parseProjectManifest(readFileSync(join(entry.root, projectManifestFile), "utf8"));
-      return { ...entry, name: manifest.name, exists: true, managed };
+      const coverVersion = statProjectCoverSync(entry.root);
+      return {
+        ...entry,
+        name: manifest.name,
+        exists: true,
+        managed,
+        ...(coverVersion === undefined ? {} : { coverVersion }),
+      };
     } catch {
       return { ...entry, name: basename(entry.root), exists: false, managed };
     }

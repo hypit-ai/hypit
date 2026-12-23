@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import type { ExecutionResourceSource } from "@hypit/execution";
-import type { ProviderContext, ProviderFailure, ProviderPending } from "@hypit/execution/provider";
+import type { ProviderContext, ProviderDeferred, ProviderFailure, ProviderPending } from "@hypit/execution/provider";
 import type { ModelReference } from "@hypit/execution/model";
 import { HypiHubHttpError, HypiHubServiceError, safeHypiHubReason } from "./errors.js";
 import { EndpointResponseError, EndpointTransportError, transport } from "./http.js";
@@ -152,6 +152,30 @@ export function parseHypiHubBalance(raw: unknown): HypiHubAccountBalance {
   };
 }
 
+const MAX_SUBMIT_DEFERRALS = 8;
+const MAX_SUBMIT_DEFER_WINDOW_MS = 5 * 60_000;
+const BASE_SUBMIT_DEFER_MS = 2_000;
+const MAX_SUBMIT_DEFER_MS = 60_000;
+const MAX_MODEL_COOLDOWN_MS = 10_000;
+
+const nonRetryableRateLimitCodes: ReadonlySet<string> = new Set([
+  "upload_daily_limit",
+  "upload_storage_limit",
+  "daily_limit",
+  "daily_limit_exceeded",
+  "monthly_limit",
+  "monthly_limit_exceeded",
+  "quota_exceeded",
+  "insufficient_credits",
+  "insufficient_balance",
+]);
+
+function isRetryableRateLimit(error: unknown): error is HypiHubHttpError {
+  return error instanceof HypiHubHttpError
+    && error.status === 429
+    && !nonRetryableRateLimitCodes.has(error.code.toLowerCase());
+}
+
 export class HypiHubClient {
   readonly origin: string;
   readonly base: string;
@@ -163,6 +187,8 @@ export class HypiHubClient {
   readonly #credential: HypiHubCredentialSource;
   readonly #authenticatedFetch: typeof globalThis.fetch;
   readonly #fetch: typeof globalThis.fetch;
+  readonly #submitRetries = new Map<string, { attempts: number; readonly firstAt: number }>();
+  readonly #modelCooldowns = new Map<string, number>();
 
   constructor(options: HypiHubOptions) {
     const url = hypiHubBaseUrl(options.baseUrl);
@@ -241,6 +267,69 @@ export class HypiHubClient {
     return { status: "pending", retryAfterMs: Math.max(1, Math.ceil(
       (error instanceof HypiHubHttpError ? error.retryAfterMs : undefined) ?? this.interval)),
       ...(progress === undefined ? {} : { progress }) };
+  }
+
+  /** Polite per-model cooldown before dispatching another submission right after a 429 on that model. */
+  submissionCooldown(capabilityId: string): ProviderDeferred | undefined {
+    const until = this.#modelCooldowns.get(capabilityId);
+    if (until === undefined) return undefined;
+    const now = Date.now();
+    if (until <= now) {
+      this.#modelCooldowns.delete(capabilityId);
+      return undefined;
+    }
+    const remaining = until - now;
+    const jitterMax = Math.min(1_000, Math.round(remaining * 0.25));
+    const jitter = jitterMax > 0 ? randomInt(0, jitterMax + 1) : 0;
+    return {
+      status: "deferred",
+      retryAfterMs: Math.max(1, remaining + jitter),
+      progress: "rate limited, waiting to submit",
+    };
+  }
+
+  /**
+   * Convert an explicit pre-dispatch HTTP 429 into a bounded, jittered deferral that releases
+   * the local execution slot until `Retry-After` / backoff elapses. Returns `undefined` when
+   * the error is not a retryable rate limit or the retry budget is exhausted.
+   */
+  deferSubmission(invocation: string, capabilityId: string, error: unknown): ProviderDeferred | undefined {
+    if (!isRetryableRateLimit(error)) return undefined;
+    const now = Date.now();
+    for (const [key, entry] of this.#submitRetries) {
+      if (now - entry.firstAt > MAX_SUBMIT_DEFER_WINDOW_MS * 2) this.#submitRetries.delete(key);
+    }
+    const existing = this.#submitRetries.get(invocation);
+    const state = existing ?? { attempts: 0, firstAt: now };
+    state.attempts += 1;
+    this.#submitRetries.set(invocation, state);
+    if (state.attempts > MAX_SUBMIT_DEFERRALS || now - state.firstAt >= MAX_SUBMIT_DEFER_WINDOW_MS) {
+      this.#submitRetries.delete(invocation);
+      return undefined;
+    }
+    const exponential = Math.min(MAX_SUBMIT_DEFER_MS, BASE_SUBMIT_DEFER_MS * 2 ** (state.attempts - 1));
+    const serverDelay = error.retryAfterMs;
+    // Respect a server's Retry-After; do not shorten it to fit our budget.
+    if (serverDelay !== undefined && now - state.firstAt + serverDelay >= MAX_SUBMIT_DEFER_WINDOW_MS) {
+      this.#submitRetries.delete(invocation);
+      return undefined;
+    }
+    const base = serverDelay !== undefined && serverDelay > 0 ? serverDelay : exponential;
+    const jitterMax = Math.min(1_500, Math.round(base * 0.2));
+    const jitter = jitterMax > 0 ? randomInt(0, jitterMax + 1) : 0;
+    const retryAfterMs = Math.max(1, Math.round(base + jitter));
+    const cooldownUntil = now + Math.min(base, MAX_MODEL_COOLDOWN_MS);
+    const previousCooldown = this.#modelCooldowns.get(capabilityId) ?? 0;
+    if (cooldownUntil > previousCooldown) this.#modelCooldowns.set(capabilityId, cooldownUntil);
+    return {
+      status: "deferred",
+      retryAfterMs,
+      progress: "rate limited, retrying",
+    };
+  }
+
+  clearSubmissionRetry(invocation: string): void {
+    this.#submitRetries.delete(invocation);
   }
 
   credentialPending(error: unknown): ProviderPending | undefined {

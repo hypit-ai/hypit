@@ -60,6 +60,11 @@ export {
   type ProjectHostResourceResolution,
 } from "./resources.js";
 
+export {
+  parseCasBlobMap,
+  type CasBlobEntry,
+  type CasBlobMap,
+} from "./cas-blobs.js";
 export { ProjectFileReads, type ProjectFile, type ProjectFiles } from "./files.js";
 
 export { genericFontFamilies, projectFontExtensions, readProjectFontSource, type ProjectFontEntry, type ProjectFontSource } from "./fonts.js";

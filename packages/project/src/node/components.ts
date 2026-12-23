@@ -280,6 +280,70 @@ async function writeFileIfChanged(filePath: string, bytes: Uint8Array): Promise<
   await writeFile(filePath, bytes);
 }
 
+export type CopyLibraryPackageIntoProjectRequest = {
+  readonly projectRoot: string;
+  readonly packageName: string;
+  readonly version: string;
+  readonly sourceDir: string;
+};
+
+export type CopyLibraryPackageIntoProjectResult = {
+  readonly adoptedPath: string;
+  readonly version: string;
+};
+
+/**
+ * Copy a resident Global Library package directory into `<projectRoot>/components/library/<safeDir>`
+ * with `.hypit-library.json` provenance metadata, using an atomic staging rename.
+ */
+export async function copyLibraryPackageIntoProject(
+  request: CopyLibraryPackageIntoProjectRequest,
+): Promise<CopyLibraryPackageIntoProjectResult> {
+  assertNpmPackageName(request.packageName, "Library component package");
+  const safeDir = safeLibraryPackageDirName(request.packageName);
+  const adoptedPath = `components/library/${safeDir}`;
+  const libraryParent = join(request.projectRoot, "components", "library");
+  const targetDir = join(libraryParent, safeDir);
+  await mkdir(libraryParent, { recursive: true });
+  const tmpDir = join(libraryParent, `.${safeDir}.${randomUUID()}.tmp`);
+  try {
+    await cp(request.sourceDir, tmpDir, {
+      recursive: true,
+      filter: src => shouldCopyLibraryPackagePath(request.sourceDir, src),
+    });
+    if (!existsSync(join(tmpDir, "package.json")) || resolveLibraryPackageEntry(tmpDir) === undefined) {
+      throw new Error(`Adopted library package ${request.packageName} is missing package.json or ./hypit entry.`);
+    }
+    const fingerprint = await computeDirectoryFingerprint(tmpDir);
+    await writeFile(
+      join(tmpDir, libraryProvenanceFile),
+      `${JSON.stringify({
+        format: "hypit.library-package",
+        package: request.packageName,
+        version: request.version,
+        fingerprint,
+        adoptedAt: new Date().toISOString(),
+      }, null, 2)}\n`,
+      "utf8",
+    );
+    await rm(targetDir, { recursive: true, force: true });
+    await rename(tmpDir, targetDir);
+  } catch (error) {
+    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+  let resolvedVersion = request.version;
+  try {
+    const parsed = JSON.parse(await readFile(join(targetDir, "package.json"), "utf8")) as { version?: unknown };
+    if (typeof parsed.version === "string" && parsed.version.trim().length > 0) {
+      resolvedVersion = parsed.version.trim();
+    }
+  } catch {
+    // Keep requested version when package.json does not specify one.
+  }
+  return { adoptedPath, version: resolvedVersion };
+}
+
 class NodeProjectComponentServiceImpl implements ProjectComponentService {
   readonly #root: string;
   #manifest: ProjectManifest;
@@ -411,34 +475,12 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
         upgraded = true;
       }
 
-      await mkdir(libraryParent, { recursive: true });
-      const tmpDir = join(libraryParent, `.${safeDir}.${randomUUID()}.tmp`);
-      try {
-        await cp(request.sourceDir, tmpDir, {
-          recursive: true,
-          filter: src => shouldCopyLibraryPackagePath(request.sourceDir, src),
-        });
-        if (!existsSync(join(tmpDir, "package.json")) || resolveLibraryPackageEntry(tmpDir) === undefined) {
-          throw new Error(`Adopted library package ${request.packageName} is missing package.json or ./hypit entry.`);
-        }
-        const fingerprint = await computeDirectoryFingerprint(tmpDir);
-        await writeFile(
-          join(tmpDir, libraryProvenanceFile),
-          `${JSON.stringify({
-            format: "hypit.library-package",
-            package: request.packageName,
-            version: request.version,
-            fingerprint,
-            adoptedAt: new Date().toISOString(),
-          }, null, 2)}\n`,
-          "utf8",
-        );
-        await rm(targetDir, { recursive: true, force: true });
-        await rename(tmpDir, targetDir);
-      } catch (error) {
-        await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
-        throw error;
-      }
+      const copied = await copyLibraryPackageIntoProject({
+        projectRoot: this.#root,
+        packageName: request.packageName,
+        version: request.version,
+        sourceDir: request.sourceDir,
+      });
 
       await this.refresh();
       if (!hasRequiredOffering()) {
@@ -447,8 +489,8 @@ class NodeProjectComponentServiceImpl implements ProjectComponentService {
         );
       }
       return {
-        adoptedPath,
-        version: (await readVersion(targetDir)) ?? request.version,
+        adoptedPath: copied.adoptedPath,
+        version: copied.version,
         reused: false,
         upgraded,
       };

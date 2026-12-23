@@ -123,23 +123,34 @@ function bindSpeech(provider: HypiHubProviderContext, capability: Capability<Spe
       }
     },
     async run(context) {
+      const cooldown = client.submissionCooldown(capability.id);
+      if (cooldown !== undefined) return cooldown;
       let card: HypiHubCard;
       let body: object;
       try {
         card = await models.require(capability.id, context.request.mode, "audio_speech", context.signal);
-        await verifyOffering(client, card.id, { endpoint: "audio_speech" }, context.signal);
+        await verifyOffering(models, card.id, { endpoint: "audio_speech" }, context.signal);
         body = await speechBody(context.request, client.inputs(context), card);
       } catch (error) {
         context.signal.throwIfAborted();
+        const deferred = client.deferSubmission(context.invocation, capability.id, error);
+        if (deferred !== undefined) return deferred;
+        client.clearSubmissionRetry(context.invocation);
         return failed(error, "hypihub-prepare-failed");
       }
       let response;
       try {
         response = await client.response("/audio/speech", context.signal, client.post({ model: card.id, ...body }, context.invocation));
       } catch (error) {
-        if (rejectedSubmission(error)) return failed(error, "hypihub-submission-rejected");
+        const deferred = client.deferSubmission(context.invocation, capability.id, error);
+        if (deferred !== undefined) return deferred;
+        if (rejectedSubmission(error)) {
+          client.clearSubmissionRetry(context.invocation);
+          return failed(error, "hypihub-submission-rejected");
+        }
         throw error;
       }
+      client.clearSubmissionRetry(context.invocation);
       return await receiveAudio(client, response, audioMime(context.request.format), context);
     },
   });
@@ -225,16 +236,21 @@ function bindSoundEffect(provider: HypiHubProviderContext, capability: Capabilit
       }
     },
     async run(context) {
+      const cooldown = client.submissionCooldown(capability.id);
+      if (cooldown !== undefined) return cooldown;
       let card: HypiHubCard;
       let asyncJob: boolean;
       let body: object;
       try {
         card = await models.require(capability.id, undefined, ["audio_speech", "audio_music"], context.signal);
         asyncJob = soundEffectUsesAsyncJob(card);
-        await verifyOffering(client, card.id, { endpoint: asyncJob ? "audio_music" : "audio_speech" }, context.signal);
+        await verifyOffering(models, card.id, { endpoint: asyncJob ? "audio_music" : "audio_speech" }, context.signal);
         body = soundEffectBody(context.request, card);
       } catch (error) {
         context.signal.throwIfAborted();
+        const deferred = client.deferSubmission(context.invocation, capability.id, error);
+        if (deferred !== undefined) return deferred;
+        client.clearSubmissionRetry(context.invocation);
         return failed(error, "hypihub-prepare-failed");
       }
       if (!asyncJob) {
@@ -242,18 +258,30 @@ function bindSoundEffect(provider: HypiHubProviderContext, capability: Capabilit
         try {
           response = await client.response("/audio/speech", context.signal, client.post({ model: card.id, ...body }, context.invocation));
         } catch (error) {
-          if (rejectedSubmission(error)) return failed(error, "hypihub-submission-rejected");
+          const deferred = client.deferSubmission(context.invocation, capability.id, error);
+          if (deferred !== undefined) return deferred;
+          if (rejectedSubmission(error)) {
+            client.clearSubmissionRetry(context.invocation);
+            return failed(error, "hypihub-submission-rejected");
+          }
           throw error;
         }
+        client.clearSubmissionRetry(context.invocation);
         return await receiveAudio(client, response, fallbackMime(context.request), context);
       }
       let job: Record<string, unknown>;
       try {
         job = await client.json(endpointPath("audio_music"), context.signal, client.post({ model: card.id, ...body }, context.invocation));
       } catch (error) {
-        if (rejectedSubmission(error)) return failed(error, "hypihub-submission-rejected");
+        const deferred = client.deferSubmission(context.invocation, capability.id, error);
+        if (deferred !== undefined) return deferred;
+        if (rejectedSubmission(error)) {
+          client.clearSubmissionRetry(context.invocation);
+          return failed(error, "hypihub-submission-rejected");
+        }
         throw error;
       }
+      client.clearSubmissionRetry(context.invocation);
       const task = job.id ?? job.job_id;
       if (typeof task !== "string" || task.trim() === "") throw new Error("Hypit audio submission has no job receipt.");
       const startedAt = Date.now();
@@ -351,14 +379,19 @@ function bindTranscription(provider: HypiHubProviderContext, capability: Capabil
     },
     async run(context) {
       const { request, signal } = context;
+      const cooldown = client.submissionCooldown(capability.id);
+      if (cooldown !== undefined) return cooldown;
       let card: HypiHubCard;
       let url: string;
       try {
         card = await models.require(capability.id, undefined, "transcriptions", signal);
-        await verifyOffering(client, card.id, { endpoint: "transcriptions" }, signal);
+        await verifyOffering(models, card.id, { endpoint: "transcriptions" }, signal);
         url = await client.inputs(context).url(request.audio);
       } catch (error) {
         signal.throwIfAborted();
+        const deferred = client.deferSubmission(context.invocation, capability.id, error);
+        if (deferred !== undefined) return deferred;
+        client.clearSubmissionRetry(context.invocation);
         return failed(error, "hypihub-prepare-failed");
       }
       let acknowledged = false;
@@ -375,9 +408,17 @@ function bindTranscription(provider: HypiHubProviderContext, capability: Capabil
             acknowledged = true;
           }
         });
+        client.clearSubmissionRetry(context.invocation);
         return await transcript(result, request.language, context);
       } catch (error) {
-        if (!acknowledged && rejectedSubmission(error)) return failed(error, "hypihub-submission-rejected");
+        if (!acknowledged) {
+          const deferred = client.deferSubmission(context.invocation, capability.id, error);
+          if (deferred !== undefined) return deferred;
+          if (rejectedSubmission(error)) {
+            client.clearSubmissionRetry(context.invocation);
+            return failed(error, "hypihub-submission-rejected");
+          }
+        }
         throw error;
       }
     },

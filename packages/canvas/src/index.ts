@@ -1,4 +1,5 @@
 export * from "./document.js";
+export { selectCanvasCoverAsset } from "./cover.js";
 export * from "./transaction.js";
 export * from "./service.js";
 export {

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { openLocalExecutionEnvironment } from "@hypit/execution/node";
 import type { ExecutionEnvironment } from "@hypit/execution";
-import type { CapabilityProtocolId } from "@hypit/execution/model";
+import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execution/model";
 import { createHypiHubProvider, type HypiHubAuthentication, type HypiHubOptions } from "@hypit/provider-hypihub";
 import {
   bundledModelDirectory,
@@ -29,6 +29,22 @@ export type { HypiHubOAuthConnection, HypiHubOAuthRecord, HypiHubOAuthStatus, Hy
 export * from "./hypihub-auth-node.js";
 export { nodeHypitDataRoot } from "./node-data-root.js";
 
+export const DEFAULT_HYPIHUB_ACCOUNT_CONCURRENCY = 8;
+
+/** Parse `HYPIT_EXECUTION_CONCURRENCY` when explicitly set to a positive safe integer. */
+export function resolveEnvExecutionConcurrency(): number | undefined {
+  const raw = process.env.HYPIT_EXECUTION_CONCURRENCY?.trim();
+  if (raw === undefined || raw.length === 0) return undefined;
+  if (!/^\d+$/u.test(raw)) return undefined;
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : undefined;
+}
+
+export type NodeHypiHubEnvironment = ExecutionEnvironment & {
+  /** Update the account-level concurrent generation limit live without disrupting in-flight work. */
+  setAccountConcurrency(limit: number): void;
+};
+
 export type OpenNodeHypiHubEnvironmentOptions = Omit<HypiHubOptions, "id" | keyof HypiHubAuthentication> & HypiHubAuthentication & {
   readonly dataRoot?: string;
   /** Optional override for the ephemeral Delivery Spool root (defaults to `<HYPIT_CACHE_ROOT>/execution-spool/<envId>` when using the standard data root, or `<dataRoot>/spool` for custom data roots). */
@@ -47,6 +63,8 @@ export type OpenNodeHypiHubEnvironmentOptions = Omit<HypiHubOptions, "id" | keyo
   readonly catalogPollIntervalMs?: number;
   /** Optional configured subset of the Capability Catalog, by model id. */
   readonly capabilities?: readonly string[];
+  /** Optional narrower in-flight limits, by protocol id. */
+  readonly protocolConcurrency?: Readonly<Partial<Record<CapabilityProtocolId, number>>>;
   /** Optional narrower in-flight limits, by model id. */
   readonly modelConcurrency?: Readonly<Record<string, number>>;
   /** Notified whenever a validated CDN hot-update swaps the active catalog. */
@@ -59,7 +77,7 @@ export type OpenNodeHypiHubEnvironmentOptions = Omit<HypiHubOptions, "id" | keyo
 };
 
 /** Select the HypiHub account and Catalog subset for this environment deployment. */
-export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnvironmentOptions): Promise<ExecutionEnvironment> {
+export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnvironmentOptions): Promise<NodeHypiHubEnvironment> {
   const {
     dataRoot,
     spoolRoot,
@@ -69,7 +87,8 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
     catalogUrl,
     catalogPollIntervalMs,
     hostAccount = false,
-    accountConcurrency = 1,
+    accountConcurrency = resolveEnvExecutionConcurrency() ?? DEFAULT_HYPIHUB_ACCOUNT_CONCURRENCY,
+    protocolConcurrency = {},
     modelConcurrency = {},
     capabilities,
     onCatalogUpdated,
@@ -137,17 +156,38 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
       },
     });
 
+    const protocolLimits = Object.entries(protocolConcurrency)
+      .filter((entry): entry is [string, number] => entry[1] !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b));
+    for (const [protocol] of protocolLimits) {
+      if (!isCapabilityProtocolId(protocol)) {
+        throw new Error(`HypiHub protocol limit refers to unknown protocol ${protocol}.`);
+      }
+    }
+    const protocolClaims = new Map(protocolLimits.map(([protocol, limit]) => [protocol, { id: `protocol.${protocol}`, limit }]));
     const limits = Object.entries(modelConcurrency).sort(([a], [b]) => a.localeCompare(b));
     const claims = new Map(limits.map(([capability, limit]) => [capability, { id: capability.replaceAll("/", "."), limit }]));
     const bindEndpoints = (endpoints: typeof hypihub.endpoints) => endpoints.map(endpoint => {
+      const protocol = protocolClaims.get(endpoint.capability.protocol.id);
       const model = claims.get(endpoint.capability.id);
       return {
         endpoint,
         hostAccount,
         bindingRevision: () => accountRevision,
-        claims: model === undefined ? ["account"] : ["account", model.id],
+        claims: [
+          "account",
+          ...(protocol === undefined ? [] : [protocol.id]),
+          ...(model === undefined ? [] : [model.id]),
+        ],
       };
     });
+
+    const staticCapacities = Object.fromEntries([
+      ...[...protocolClaims.values()].map(claim => [claim.id, claim.limit]),
+      ...[...claims.values()].map(claim => [claim.id, claim.limit]),
+    ]);
+    let currentAccountConcurrency = accountConcurrency;
+    const buildCapacities = () => ({ account: currentAccountConcurrency, ...staticCapacities });
 
     const environment = await openLocalExecutionEnvironment({
       title: "Hypit",
@@ -155,7 +195,7 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
       ...(resolvedSpoolRoot === undefined ? {} : { spoolRoot: resolvedSpoolRoot }),
       catalog: selected.catalog,
       defaults: selected.defaults,
-      capacities: { account: accountConcurrency, ...Object.fromEntries([...claims.values()].map(claim => [claim.id, claim.limit])) },
+      capacities: buildCapacities(),
       endpoints: bindEndpoints(hypihub.endpoints),
     });
 
@@ -183,6 +223,11 @@ export async function openNodeHypiHubEnvironment(options: OpenNodeHypiHubEnviron
       connect: () => environment.connect(),
       activeInvocations: () => environment.activeInvocations(),
       subscribeInvocations: listener => environment.subscribeInvocations(listener),
+      setAccountConcurrency: limit => {
+        if (closed) return;
+        currentAccountConcurrency = limit;
+        environment.updateCapacities(buildCapacities());
+      },
       close: async () => {
         closed = true;
         catalogSource.close();

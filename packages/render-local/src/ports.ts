@@ -525,6 +525,10 @@ export type PictureExecutor = {
     renderer?: PictureVideoRenderer,
   ): Promise<PictureVideoExecutionResult>;
   capture(request: PictureFrameRequest, signal?: AbortSignal): Promise<Uint8Array>;
+  captureBackgroundFrame(
+    request: PictureFrameRequest,
+    options?: import("./types.js").PictureFrameCaptureFormatOptions & { readonly signal?: AbortSignal },
+  ): Promise<Uint8Array>;
   captureFrames(request: PictureFrameRequest, signal?: AbortSignal): Promise<readonly Uint8Array[]>;
   openCapture(
     request: Pick<PictureRasterRequest, "program" | "picture">,
@@ -984,6 +988,63 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       if (request.frames.length !== 1) throw new Error("Picture capture requires one frame.");
       const [frame] = await this.captureFrames(request, signal);
       return frame!;
+    },
+    async captureBackgroundFrame(request, captureOptions = {}) {
+      if (request.frames.length !== 1) throw new Error("Background picture capture requires one frame.");
+      const frame = request.frames[0]!;
+      if (!Number.isSafeInteger(frame) || frame < 0 || frame >= request.program.frameCount) {
+        throw new Error("Background picture capture requires a frame inside the Programme.");
+      }
+      const callerSignal = captureOptions.signal;
+      callerSignal?.throwIfAborted();
+      const activeBackend = requireBackend();
+      if (request.program.videoSources.length > 0) await media.checkReady();
+      const format = captureOptions.format ?? "jpg";
+      const quality = captureOptions.quality ?? 0.85;
+      if (warmWorker === undefined) {
+        const [captured] = await capturePictureFramesLocally({
+          backend: activeBackend,
+          request,
+          options: {
+            ffmpegPath: media.paths.ffmpegPath,
+            ffprobePath: media.paths.ffprobePath,
+            stageRegistry,
+            ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+            indexVideoFrames: media.indexVideoFrames,
+            ...(callerSignal === undefined ? {} : { signal: callerSignal }),
+          },
+        });
+        return captured!;
+      }
+      while (true) {
+        callerSignal?.throwIfAborted();
+        const clientId = activeBackend.clientProfile()?.clientId;
+        await gpuGate.waitForBackgroundWindow(callerSignal, clientId);
+        callerSignal?.throwIfAborted();
+        const preemptController = new AbortController();
+        let preempted = false;
+        const unsubscribePreempt = gpuGate.onPreempt((reason, detail) => {
+          if (detail?.clientId === undefined || clientId === undefined || detail.clientId === clientId) {
+            preempted = true;
+            preemptController.abort(new DOMException(reason, "AbortError"));
+          }
+        });
+        const attemptSignal = callerSignal === undefined
+          ? preemptController.signal
+          : AbortSignal.any([callerSignal, preemptController.signal]);
+        try {
+          return await warmWorker.run(request.program, attemptSignal, async ({ worker }) => {
+            return await worker.capture(frame, request.picture.alpha === "straight", attemptSignal, { format, quality });
+          });
+        } catch (error) {
+          if (preempted && !callerSignal?.aborted) {
+            continue;
+          }
+          throw error;
+        } finally {
+          unsubscribePreempt();
+        }
+      }
     },
     async captureFrames(request, signal) {
       const activeBackend = requireBackend();

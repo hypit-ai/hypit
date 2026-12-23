@@ -130,6 +130,10 @@ const de: StudioMessages = {
   "settings.defaults.protocol.soundEffect": "Soundeffekte",
   "settings.defaults.protocol.matting": "Video-Matting",
   "settings.defaults.protocol.transcription": "Transkription",
+  "settings.concurrency.title": "Generierungs-Parallelität",
+  "settings.concurrency.description": "Maximale Anzahl gleichzeitiger Generierungsaufträge. Bei Ratenlimits wird automatisch verzögert wiederholt.",
+  "settings.concurrency.decrease": "Generierungs-Parallelität verringern",
+  "settings.concurrency.increase": "Generierungs-Parallelität erhöhen",
 };
 
 export default de;

@@ -42,8 +42,9 @@ Inside `<project-root>/.hypit/` live rebuildable local caches and scratch output
 author facts):
 - `.hypit/cache/components/` — `esbuild` outputs (`entry.mjs`, `client.mjs`, `_jsx-shim.mjs`) for
   local and library-adopted components.
-- `.hypit/cache/cover.{webp,jpg,png}` — cached project cover served by Studio (`/projects`);
-  falls back to the newest image under `assets/`.
+- `.hypit/cache/cover.{jpg,png,webp}` (+ `cover.json`) — automatically generated project cover
+  produced by active project internals (NLE opening frame → Canvas visual output → Assets poster)
+  and served read-only by Studio (`/projects`).
 - `.hypit/review/` — conventional scratch folder inside the Project Boundary for temporary
   `hypit nle export` inspection stills and contact sheets.
 
@@ -192,7 +193,7 @@ re-run without `--compact` only when you need the full default parameters or Ins
 | Root / Env override | Default OS path | Contents |
 | --- | --- | --- |
 | `HYPIT_DATA_ROOT` | macOS: `~/Library/Application Support/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit`<br>Linux: `~/.local/share/hypit` | `runtime/{application,execution}.json` (active Host PID, UDS/Named Pipe, loopback origin, token)<br>`application/{settings,projects}.json` (shared settings, `defaultModels` preferences, project registry)<br>`credentials/` (OS-backed OAuth credential metadata, `0o600`)<br>`library/` (Global Library cache)<br>`models/official/` (verified `cdn.hypit.ai/models/v1` SWR snapshot cache)<br>`execution/hypihub/` (KB-level Invocation checkpoints, idempotency tombstones & public rate cache) + optional `capabilities/` local descriptors |
-| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
+| `HYPIT_CACHE_ROOT` | macOS: `~/Library/Caches/Hypit`<br>Win: `%LOCALAPPDATA%\Hypit\cache`<br>Linux: `~/.cache/hypit` | Rebuildable `media-proxies/`, `render-segments/`, `render-remux/`, thumbnails, programme preview caches, shared CAS `blobs/` + `templates/` cache & ephemeral `execution-spool/` delivery buffers (safe to wipe when idle) |
 | `HYPIT_PROJECTS_DIR` | `~/Documents/Hypit/Projects` | Default parent directory for `hypit project setup create` |
 
 ### All Local Environment Overrides
@@ -203,6 +204,7 @@ re-run without `--compact` only when you need the full default parameters or Ins
 - **Official CDN endpoints**:
   - `HYPIT_MODELS_CATALOG_URL` (default `https://cdn.hypit.ai/models/v1/latest.json`; set `off` for offline-only)
   - `HYPIT_LIBRARY_CATALOG_URL` (default `https://cdn.hypit.ai/library/v1/latest.json`; set `off` for offline-only)
+  - `HYPIT_TEMPLATES_CATALOG_URL` (default `https://cdn.hypit.ai/templates/v1/latest.json`)
   - `HYPIT_DISCOVER_URL` (default `https://cdn.hypit.ai/discover/`)
 - **Host lifecycle**: `HYPIT_IDLE_TIMEOUT_MS` (idle exit grace period in ms; default `600000`, `0` disables auto-exit)
 

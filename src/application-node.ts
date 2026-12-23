@@ -49,6 +49,7 @@ import { nodeHypitCacheRoot, nodeHypitDataRoot, nodeHypitDefaultProjectsDir } fr
 import { loadNodeModelCatalog } from "./execution-node.js";
 import { hypitRelease } from "./release.js";
 import { assertProjectMediaUnused } from "./project-media.js";
+import { createProjectCoverCoordinator } from "./project-cover.js";
 
 export * from "@hypit/application/node";
 export {
@@ -206,8 +207,17 @@ export function openNodeHypitApplication(
   };
   const prerenderListeners = new Set<(enabled: boolean) => void>();
   const previewQualityListeners = new Set<(quality: "auto" | "full" | "half" | "quarter") => void>();
+  let hostRef: ApplicationHost | undefined;
+  const covers = createProjectCoverCoordinator({
+    getHost: () => {
+      if (hostRef === undefined) throw new Error("ApplicationHost is not initialized yet.");
+      return hostRef;
+    },
+    renderRuntime,
+  });
   const host = openApplicationHost({
     state,
+    covers,
     async agentModelCatalog() {
       const { descriptors, official } = await loadNodeModelCatalog(dataRoot);
       return {
@@ -332,6 +342,7 @@ export function openNodeHypitApplication(
     ...(options.execution === undefined ? {} : { execution: options.execution }),
     ...(options.closeExecution === undefined ? {} : { closeExecution: options.closeExecution }),
   });
+  hostRef = host;
   let lastPrerender = state.settings().prerender;
   let lastPreviewQuality = state.settings().previewQuality;
   host.subscribe((event) => {

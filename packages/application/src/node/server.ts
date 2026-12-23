@@ -2,14 +2,17 @@ import { isCapabilityProtocolId, type CapabilityProtocolId } from "@hypit/execut
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod, mkdir, readdir, stat, unlink } from "node:fs/promises";
+import { chmod, mkdir, stat, unlink } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect as netConnect, type AddressInfo } from "node:net";
-import { dirname, extname, join, resolve, sep, win32 } from "node:path";
+import { dirname, join, resolve, sep, win32 } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { readProjectMediaAssetEdit, readProjectMediaLibraryEdit } from "@hypit/media/asset/service";
 import {
   applicationProtocolVersion,
+  isValidExecutionConcurrency,
+  MAX_EXECUTION_CONCURRENCY,
+  MIN_EXECUTION_CONCURRENCY,
   workspaceRoute,
   workspaceSurfaceDescriptor,
   type AgentHandoffKind,
@@ -30,7 +33,7 @@ import {
   type ProjectHost,
   type ProjectWorkspaceMode,
 } from "@hypit/project";
-import type { NodeProjectHost } from "@hypit/project/node";
+import { findProjectCoverFile, type NodeProjectHost } from "@hypit/project/node";
 import { openNodeFeedback } from "@hypit/project/comments/node";
 import { adoptExecutionToProject } from "./adopt-execution.js";
 import { serveApplicationEventStream } from "./event-stream.js";
@@ -306,54 +309,6 @@ function secretsEqual(actual: string, expected: string): boolean {
   const a = Buffer.from(actual);
   const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
-}
-
-function coverContentType(filePath: string): string | undefined {
-  switch (extname(filePath).toLowerCase()) {
-    case ".webp": return "image/webp";
-    case ".jpg":
-    case ".jpeg": return "image/jpeg";
-    case ".png": return "image/png";
-    default: return undefined;
-  }
-}
-
-async function findProjectCoverFile(root: string): Promise<{ readonly path: string; readonly contentType: string; readonly size: number } | undefined> {
-  for (const name of ["cover.webp", "cover.jpg", "cover.jpeg", "cover.png"]) {
-    const candidate = join(root, ".hypit", "cache", name);
-    const info = await stat(candidate).catch(() => undefined);
-    const contentType = coverContentType(candidate);
-    if (info !== undefined && info.isFile() && info.size > 0 && contentType !== undefined) {
-      return { path: candidate, contentType, size: info.size };
-    }
-  }
-  let best: { readonly path: string; readonly contentType: string; readonly size: number; readonly mtimeMs: number } | undefined;
-  const consider = async (filePath: string) => {
-    const contentType = coverContentType(filePath);
-    if (contentType === undefined) return;
-    const info = await stat(filePath).catch(() => undefined);
-    if (info === undefined || !info.isFile() || info.size <= 0) return;
-    if (best === undefined || info.mtimeMs > best.mtimeMs) {
-      best = { path: filePath, contentType, size: info.size, mtimeMs: info.mtimeMs };
-    }
-  };
-  const assetsRoot = join(root, "assets");
-  const entries = await readdir(assetsRoot, { withFileTypes: true }).catch(() => []);
-  for (const entry of entries.slice(0, 48)) {
-    if (entry.name.startsWith(".") || entry.name === "library") continue;
-    const full = join(assetsRoot, entry.name);
-    if (entry.isFile()) {
-      await consider(full);
-    } else if (entry.isDirectory()) {
-      const nested = await readdir(full, { withFileTypes: true }).catch(() => []);
-      for (const item of nested.slice(0, 16)) {
-        if (!item.isFile() || item.name.startsWith(".")) continue;
-        await consider(join(full, item.name));
-      }
-    }
-  }
-  if (best === undefined) return undefined;
-  return { path: best.path, contentType: best.contentType, size: best.size };
 }
 
 function parseWorkspaceMode(raw: string | null | undefined): ProjectWorkspaceMode | undefined {
@@ -943,6 +898,15 @@ export class NodeApplicationServer {
         && body.previewTransport !== "render-locked") {
         throw new Error(`Unsupported application previewTransport setting: ${String(body.previewTransport)}.`);
       }
+      if (body.executionConcurrency !== undefined && !isValidExecutionConcurrency(body.executionConcurrency)) {
+        fail(
+          response,
+          "invalid-request",
+          "invalid-execution-concurrency",
+          `Application executionConcurrency must be an integer between ${MIN_EXECUTION_CONCURRENCY} and ${MAX_EXECUTION_CONCURRENCY}.`,
+        );
+        return true;
+      }
       const defaultModels: Partial<Record<CapabilityProtocolId, string | null>> = {};
       if (body.defaultModels !== undefined) {
         for (const [key, value] of Object.entries(record(body.defaultModels, "defaultModels"))) {
@@ -961,6 +925,7 @@ export class NodeApplicationServer {
         ...(typeof body.prerender === "boolean" ? { prerender: body.prerender } : {}),
         ...(body.previewQuality !== undefined ? { previewQuality: body.previewQuality } : {}),
         ...(body.previewTransport !== undefined ? { previewTransport: body.previewTransport } : {}),
+        ...(typeof body.executionConcurrency === "number" ? { executionConcurrency: body.executionConcurrency } : {}),
         ...(typeof body.registryUrl === "string" ? { registryUrl: body.registryUrl } : {}),
         ...(body.defaultModels !== undefined ? { defaultModels } : {}),
       });
@@ -1238,7 +1203,7 @@ export class NodeApplicationServer {
     const namespace = pathPart(match[2]!, "Project namespace");
     const rest = match[3] ?? "";
 
-    if (namespace === "cover" && rest === "" && request.method === "GET") {
+    if (namespace === "cover" && rest === "" && (request.method === "GET" || request.method === "HEAD")) {
       if (!this.#authorized(request, trustedSocket)) {
         fail(response, "unauthorized", "authorization-required", "Application authorization is required.");
         return true;
@@ -1254,12 +1219,31 @@ export class NodeApplicationServer {
         response.end();
         return true;
       }
+      const etagHeader = `"${cover.etag}"`;
+      const requestedVersion = url.searchParams.get("v");
+      const cacheControl = requestedVersion === cover.version
+        ? "private, max-age=31536000, immutable"
+        : "private, no-cache";
+      const ifNoneMatch = request.headers["if-none-match"];
+      if (typeof ifNoneMatch === "string" && ifNoneMatch.split(",").some((tag) => tag.trim() === etagHeader || tag.trim() === `W/${etagHeader}`)) {
+        response.writeHead(304, {
+          "etag": etagHeader,
+          "cache-control": cacheControl,
+        });
+        response.end();
+        return true;
+      }
       response.writeHead(200, {
         "content-type": cover.contentType,
         "content-length": cover.size,
-        "cache-control": "private, max-age=30",
+        "etag": etagHeader,
+        "cache-control": cacheControl,
         "x-content-type-options": "nosniff",
       });
+      if (request.method === "HEAD") {
+        response.end();
+        return true;
+      }
       await pipeline(createReadStream(cover.path), response);
       return true;
     }

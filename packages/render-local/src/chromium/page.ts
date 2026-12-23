@@ -545,10 +545,19 @@ export class ChromiumPicturePage {
     }
   }
 
-  async capture(frame: number, transparent: boolean, signal?: AbortSignal): Promise<Buffer> {
+  async capture(
+    frame: number,
+    transparent: boolean,
+    signal?: AbortSignal,
+    options?: import("../types.js").PictureFrameCaptureFormatOptions,
+  ): Promise<Buffer> {
     signal?.throwIfAborted();
+    const format = options?.format === "jpg" ? "jpg" : "png";
+    const quality = typeof options?.quality === "number" && Number.isFinite(options.quality)
+      ? Math.max(0.1, Math.min(1, options.quality))
+      : 0.92;
     const captured = this.#evaluate(
-      `window.__hypitWorkerHost.captureBase64(${frame}, ${Boolean(transparent)}, "png")`,
+      `window.__hypitWorkerHost.captureBase64(${frame}, ${Boolean(transparent)}, ${JSON.stringify(format)}, ${quality})`,
       true,
     );
     const abort = () => { void this.#evaluate("window.__hypitWorkerHost.cancel()", true).catch(() => undefined); };

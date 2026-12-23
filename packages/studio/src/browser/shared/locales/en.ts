@@ -137,6 +137,10 @@ export const en = {
   "settings.defaults.protocol.soundEffect": "Sound effects",
   "settings.defaults.protocol.matting": "Video matting",
   "settings.defaults.protocol.transcription": "Transcription",
+  "settings.concurrency.title": "Generation concurrency",
+  "settings.concurrency.description": "Maximum number of concurrent generation jobs. Rate-limited requests back off and retry automatically.",
+  "settings.concurrency.decrease": "Decrease generation concurrency",
+  "settings.concurrency.increase": "Increase generation concurrency",
 } as const;
 
 export type StudioMessageKey = keyof typeof en;

@@ -130,6 +130,10 @@ const ja: StudioMessages = {
   "settings.defaults.protocol.soundEffect": "効果音生成",
   "settings.defaults.protocol.matting": "動画マッティング",
   "settings.defaults.protocol.transcription": "文字起こし",
+  "settings.concurrency.title": "生成の同時実行数",
+  "settings.concurrency.description": "同時に実行できる生成ジョブの最大数。レート制限時は自動で待機して再試行します。",
+  "settings.concurrency.decrease": "生成の同時実行数を減らす",
+  "settings.concurrency.increase": "生成の同時実行数を増やす",
 };
 
 export default ja;

@@ -40,6 +40,8 @@ export {
 
 export type OpenNodeApplicationLibraryOptions = {
   readonly dataRoot: string;
+  /** Optional shared CAS blob cache directory (defaults to `<dataRoot>/library/blobs`). */
+  readonly blobCacheDir?: string;
   readonly bundledPackages?: readonly BundledLibraryPackage[];
   /** Running Hypit engine semver (used to evaluate `minEngineVersion` compatibility). */
   readonly engineVersion?: string;
@@ -82,6 +84,7 @@ export function openNodeApplicationLibrary(
 
   const components = createNodeApplicationComponentLibrary({
     componentsDir,
+    ...(options.blobCacheDir === undefined ? {} : { blobCacheDir: options.blobCacheDir }),
     catalog,
     ...(options.bundledPackages === undefined ? {} : { bundledPackages: options.bundledPackages }),
     ...(options.engineVersion === undefined ? {} : { engineVersion: options.engineVersion }),

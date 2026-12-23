@@ -19,6 +19,8 @@ export type ProjectHostContext = {
   readonly executionClients: readonly ProjectExecutionClient[];
   refreshExecutionClients(): Promise<readonly ProjectExecutionClient[]>;
   readonly notifyFeedbackChanged?: () => void;
+  readonly notifyDocumentSaved?: (owner: string, path: string) => void;
+  readonly notifyCoverChanged?: () => void;
 };
 
 export type ProjectExecutionDiscovery = (known: ReadonlySet<string>, signal: AbortSignal) => Promise<{
@@ -45,7 +47,9 @@ export type ProjectHostEvent =
   | { readonly kind: "components.changed"; readonly generation: number; readonly invalidated: readonly ["components"] }
   | { readonly kind: "manifest.changed"; readonly manifest: ProjectManifest; readonly invalidated: readonly ["manifest"] }
   | { readonly kind: "documents.changed"; readonly invalidated: readonly ["documents"] }
-  | { readonly kind: "feedback.changed"; readonly invalidated: readonly ["feedback"] };
+  | { readonly kind: "document.saved"; readonly owner: string; readonly path: string; readonly invalidated: readonly ["documents"] }
+  | { readonly kind: "feedback.changed"; readonly invalidated: readonly ["feedback"] }
+  | { readonly kind: "cover.changed"; readonly invalidated: readonly ["cover"] };
 
 export type ProjectHostEventListener = (event: ProjectHostEvent) => void;
 
@@ -207,6 +211,16 @@ export class ProjectHost {
   notifyFeedbackChanged(): void {
     if (this.#closePromise !== undefined) return;
     this.#emit({ kind: "feedback.changed", invalidated: ["feedback"] });
+  }
+
+  notifyDocumentSaved(owner: string, path: string): void {
+    if (this.#closePromise !== undefined) return;
+    this.#emit({ kind: "document.saved", owner, path, invalidated: ["documents"] });
+  }
+
+  notifyCoverChanged(): void {
+    if (this.#closePromise !== undefined) return;
+    this.#emit({ kind: "cover.changed", invalidated: ["cover"] });
   }
 
   #emit(event: ProjectHostEvent): void {

@@ -73,7 +73,7 @@ function formatRootUsage(): string {
     "Daemon, Auth & MCP Transport:",
     "  host start [--port <port>] [--endpoint-file <path>] [--execution-endpoint-file <path>]",
     "  host stop [--force] [--endpoint-file <path>]",
-    "  execution start [--port <port>] [--data-root <dir>] [--endpoint-file <path>]",
+    "  execution start [--port <port>] [--data-root <dir>] [--concurrency <n>] [--endpoint-file <path>]",
     "  auth login [--environment <id>] [--manual] [--no-open]",
     "  mcp [--profile full|core] [--tiers core,paid,destructive,code] [--endpoint-file <path>]",
     "",
@@ -238,7 +238,9 @@ async function runDaemonStartOrStop(
       "hypihub-credential-slot": { type: "string" },
       "hypihub-client-id": { type: "string" },
       "hypihub-scopes": { type: "string" },
-      ...(group === "host" ? { "execution-endpoint-file": { type: "string" } } : { "data-root": { type: "string" } }),
+      ...(group === "host"
+        ? { "execution-endpoint-file": { type: "string" } }
+        : { "data-root": { type: "string" }, concurrency: { type: "string" } }),
     }),
   };
   let parsed: ReturnType<typeof parseArgs>;
@@ -289,6 +291,11 @@ async function runDaemonStartOrStop(
     throw new CliUsageError("--port must be an integer from 0 to 65535.");
   }
   const dataRoot = str("data-root");
+  const rawConcurrency = str("concurrency");
+  const accountConcurrency = rawConcurrency === undefined ? undefined : Number(rawConcurrency);
+  if (accountConcurrency !== undefined && (!Number.isSafeInteger(accountConcurrency) || accountConcurrency < 1)) {
+    throw new CliUsageError("--concurrency must be a positive integer.");
+  }
   const credentialSlot = str("hypihub-credential-slot");
   const clientId = str("hypihub-client-id");
   const scopes = str("hypihub-scopes")?.trim().split(/\s+/u).filter(Boolean);
@@ -314,6 +321,7 @@ async function runDaemonStartOrStop(
         ...endpoint,
         port: port ?? 0,
         ...(dataRoot === undefined ? {} : { dataRoot: resolve(dataRoot) }),
+        ...(accountConcurrency === undefined ? {} : { accountConcurrency }),
         ...(Object.keys(oauth).length > 0 ? { oauth } : {}),
       })
     : await (await import("./local-application.js")).startLocalApplication({

@@ -11,6 +11,14 @@ export {
   type NleRenderSegmentPlan,
   type PlanNleRenderSegmentsOptions,
 } from "./segment-plan.js";
+export {
+  nleCoverCanvasExtent,
+  planNleCoverFrame,
+  prepareNleCoverFrame,
+  type NleCoverCanvasExtent,
+  type NleCoverFramePlan,
+  type PreparedNleCoverFrame,
+} from "./cover.js";
 import { createHash, randomUUID } from "node:crypto";
 import type { AudioProgram } from "@hypit/picture-program/audio";
 import { isPictureCanvasVisual, isPictureShaderVisual, type PictureCanvas, type PictureFrameRate, type PictureFrameRequest } from "@hypit/picture-program";

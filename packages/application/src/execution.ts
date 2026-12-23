@@ -30,6 +30,8 @@ export type ApplicationExecutionEnvironment = {
   activeInvocations?(): readonly InvocationObservation[];
   subscribeInvocations?(listener: (observation: InvocationObservation) => void): () => void;
   cancelInvocation?(address: InvocationAddress): Promise<void>;
+  /** Update the local Environment's account-level generation concurrency limit live. */
+  setAccountConcurrency?(limit: number): void;
   close(): void | Promise<void>;
 };
 
@@ -37,6 +39,9 @@ export type ApplicationExecutionEnvironment = {
 export function bindApplicationExecutionEnvironment(
   environment: ExecutionEnvironment,
   allowsProject: (boundary: ProjectBoundary) => boolean = () => true,
+  controls?: {
+    readonly setAccountConcurrency?: (limit: number) => void;
+  },
 ): ApplicationExecutionEnvironment {
   return {
     projection: environment.projection,
@@ -53,6 +58,9 @@ export function bindApplicationExecutionEnvironment(
         await lease.close();
       }
     },
+    ...(controls?.setAccountConcurrency === undefined ? {} : {
+      setAccountConcurrency: limit => controls.setAccountConcurrency!(limit),
+    }),
     close() {},
   };
 }
@@ -207,6 +215,13 @@ export class ApplicationExecutionDirectory {
       throw new Error(`Execution Environment ${address.environment} cannot cancel Invocations on this host.`);
     }
     await environment.cancelInvocation(address);
+  }
+
+  setAccountConcurrency(limit: number): void {
+    if (this.#closePromise !== undefined) return;
+    for (const environment of this.#environments.values()) {
+      environment.setAccountConcurrency?.(limit);
+    }
   }
 
   async openProjectClients(boundary: ProjectBoundary): Promise<readonly ProjectExecutionClient[]> {

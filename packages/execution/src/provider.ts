@@ -23,10 +23,13 @@ export type ProviderRecoveryContext<Request extends JsonValue = JsonValue> = Pro
 };
 
 export type ProviderPending = { readonly status: "pending"; readonly retryAfterMs: number; readonly progress?: string };
+/** Explicit pre-dispatch deferral (such as HTTP 429 rate/concurrency limits) before any remote receipt exists. */
+export type ProviderDeferred = { readonly status: "deferred"; readonly retryAfterMs: number; readonly progress?: string };
 export type ProviderFailure = { readonly status: "failed"; readonly failure: InvocationFailure; readonly receipt?: ProviderReceipt };
 export type ProviderCancelled = { readonly status: "cancelled" };
 export type ProviderSubmission =
   | ProviderFailure
+  | ProviderDeferred
   | (ProviderPending & { readonly receipt: ProviderReceipt })
   | { readonly status: "ready"; readonly receipt: ProviderReceipt };
 export type ProviderPoll = ProviderPending | ProviderFailure | ProviderCancelled | { readonly status: "ready" };
@@ -77,7 +80,7 @@ export type ProviderJobEndpoint<Request extends JsonValue = JsonValue> = Endpoin
 
 export type ProviderDirectEndpoint<Request extends JsonValue = JsonValue> = EndpointBase<Request> & {
   readonly kind: "direct";
-  run(context: ProviderDirectContext<Request>): Promise<ProviderOutputs | ProviderFailure>;
+  run(context: ProviderDirectContext<Request>): Promise<ProviderOutputs | ProviderFailure | ProviderDeferred>;
   /** Recover the output of a previously accepted request by read-only lookup. */
   recover?(context: ProviderRecoveryContext<Request> & ProviderOutputWriter): Promise<ProviderCollection>;
 };

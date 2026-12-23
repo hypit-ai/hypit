@@ -1,6 +1,7 @@
+import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronsLeft, ChevronsRight, ExternalLink, FolderKanban, LogIn, Moon, RefreshCw, Settings, Sun, User } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Check, ChevronDown, Monitor, ChevronsLeft, ChevronsRight, ExternalLink, FolderKanban, LogIn, Moon, RefreshCw, Settings, Sun, User } from "lucide-react";
 import {
   cancelAccountLogin,
   completeAccountLogin,
@@ -50,17 +51,95 @@ export type TopbarProps = {
   readonly onHomeClick?: () => void;
 };
 
+// Each step releases space for the full, localized Discover row before it starts scrolling.
+const layouts = ["wide", "tight", "preferences", "projects", "account"] as const;
+type Layout = typeof layouts[number];
+
+function useBrowsingLayout(surface: TopbarProps["surface"], tabs: TopbarHomeProps["tabs"] | undefined) {
+  const ref = useRef<HTMLElement>(null);
+  const [layout, setLayout] = useState<Layout>("wide");
+  useLayoutEffect(() => {
+    const bar = ref.current;
+    if (!bar || surface === "workspace") return;
+    const brand = bar.querySelector<HTMLElement>(".studio-brand-link")!;
+    const account = bar.querySelector<HTMLElement>(".studio-avatar-btn")!;
+    const nav = bar.querySelector<HTMLElement>(".home-nav");
+    const items = bar.querySelector<HTMLElement>(".home-nav-items, .studio-topbar-crumb");
+    const measure = () => {
+      const style = getComputedStyle(bar);
+      const available = bar.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+        - parseFloat(style.columnGap) - brand.offsetWidth - account.offsetWidth;
+      const content = items ? items.offsetWidth + parseFloat(getComputedStyle(brand.parentElement!).columnGap)
+        + (nav ? parseFloat(getComputedStyle(nav).marginLeft) : 0) : 0;
+      const room = available - content;
+      // Five equal chrome buttons, four gaps and a divider with space on both sides.
+      const icon = parseFloat(style.getPropertyValue("--browse-icon"));
+      const gap = parseFloat(style.getPropertyValue("--browse-gap"));
+      const tight = parseFloat(style.getPropertyValue("--browse-tight"));
+      const costs = [5 * icon + 6 * gap + 1, 5 * icon + 6 * tight + 1,
+        3 * icon + 4 * tight + 1, icon + tight, 0];
+      setLayout(previous => {
+        const current = layouts.indexOf(previous);
+        const next = costs.findIndex((cost, index) => room >= cost + (index < current ? 24 : 0));
+        return layouts[next] ?? "account";
+      });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const node of [bar, brand, account, items]) if (node) observer.observe(node);
+    return () => observer.disconnect();
+  }, [surface, tabs]);
+  return { ref, layout: surface === "workspace" ? "wide" : layout };
+}
+
+function ThemeMenu({ themeSetting, onSetTheme }: Pick<TopbarProps, "themeSetting" | "onSetTheme">) {
+  const { t } = useI18n();
+  const options = [
+    { id: "light", label: t("theme.light"), Icon: Sun },
+    { id: "dark", label: t("theme.dark"), Icon: Moon },
+    { id: "system", label: t("theme.system"), Icon: Monitor },
+  ] as const;
+  const current = options.find(option => option.id === themeSetting)!;
+  return (
+    <Menu.Root>
+      <Menu.Trigger className="dropdown-item">
+        <current.Icon size={15} />{t("settings.theme.title")}
+        <span className="account-menu-value">{current.label}</span><ChevronDown size={13} />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner className="dropdown-positioner" align="end" sideOffset={4}>
+          <Menu.Popup className="dropdown-content dropdown-list" aria-label={t("settings.theme.title")}>
+            {options.map(({ id, label, Icon }) => (
+              <Menu.Item key={id} className="dropdown-item" onClick={() => onSetTheme(id)}>
+                <Icon size={15} />{label}
+                {id === themeSetting && <Check size={14} className="account-menu-value" />}
+              </Menu.Item>
+            ))}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
+
 function HomeFormatNav({
   tabs,
   activeTab,
   onSelectTab,
+  onOpenChange,
 }: {
+  readonly onOpenChange: (open: boolean) => void;
   readonly tabs: readonly DiscoverTab[];
   readonly activeTab: string | null;
   readonly onSelectTab: (tab: string | null) => void;
 }) {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLElement>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  useEffect(() => {
+    onOpenChange(pickerOpen);
+    return () => onOpenChange(false);
+  }, [pickerOpen, onOpenChange]);
   const [navScroll, setNavScroll] = useState({ left: false, right: false });
 
   const syncNavScroll = useCallback(() => {
@@ -76,14 +155,21 @@ function HomeFormatNav({
     if (!row) return;
     syncNavScroll();
     row.addEventListener("scroll", syncNavScroll, { passive: true });
-    const observer = new ResizeObserver(syncNavScroll);
+    const observer = new ResizeObserver(() => {
+      syncNavScroll();
+      if (getComputedStyle(row).visibility === "hidden") return;
+      setPickerOpen(false);
+      row.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({
+        block: "nearest", inline: "nearest", behavior: "instant",
+      });
+    });
     observer.observe(row);
     void document.fonts?.ready.then(() => syncNavScroll());
     return () => {
       row.removeEventListener("scroll", syncNavScroll);
       observer.disconnect();
     };
-  }, [syncNavScroll, tabs]);
+  }, [syncNavScroll, tabs, activeTab]);
 
   const scrollNav = (direction: -1 | 1) => {
     const row = scrollRef.current;
@@ -105,18 +191,38 @@ function HomeFormatNav({
         </button>
       )}
       <nav className="home-nav-scroll" ref={scrollRef} aria-label={t("nav.discoverTabsAria")}>
-        {tabs.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            className="home-nav-item"
-            aria-current={activeTab === tab.id ? "page" : undefined}
-            onClick={() => onSelectTab(tab.id)}
-          >
-            {tab.label}
-          </button>
-        ))}
+        <div className="home-nav-items">
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className="home-nav-item"
+              aria-current={activeTab === tab.id ? "page" : undefined}
+              onClick={() => onSelectTab(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
       </nav>
+      <Menu.Root open={pickerOpen} onOpenChange={setPickerOpen}>
+        <Menu.Trigger className="home-nav-picker">
+          <span>{tabs.find(tab => tab.id === activeTab)?.label ?? t("nav.discoverTabsAria")}</span>
+          <ChevronDown size={15} />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner className="dropdown-positioner" sideOffset={6}>
+            <Menu.Popup className="dropdown-content dropdown-list home-nav-menu">
+              {tabs.map(tab => (
+                <Menu.Item key={tab.id} className="dropdown-item" onClick={() => onSelectTab(tab.id)}
+                  data-selected={activeTab === tab.id || undefined}>
+                  {tab.label}
+                </Menu.Item>
+              ))}
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
       {navScroll.right && (
         <button
           type="button"
@@ -165,13 +271,14 @@ export function Topbar(props: TopbarProps) {
   const workspace = props.workspace;
 
   const [accountOpen, setAccountOpen] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
   const [languageOpen, setLanguageOpen] = useState(false);
   const onOverlayOpenChange = props.onOverlayOpenChange;
 
   useEffect(() => {
-    onOverlayOpenChange?.(accountOpen || languageOpen);
+    onOverlayOpenChange?.(accountOpen || languageOpen || navOpen);
     return () => onOverlayOpenChange?.(false);
-  }, [accountOpen, languageOpen, onOverlayOpenChange]);
+  }, [accountOpen, languageOpen, navOpen, onOverlayOpenChange]);
   const [prefersDark, setPrefersDark] = useState(() =>
     typeof window !== "undefined" && window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
@@ -314,7 +421,34 @@ export function Topbar(props: TopbarProps) {
   };
 
   const isWorkspace = props.surface === "workspace";
+  const { ref, layout } = useBrowsingLayout(props.surface, props.home?.tabs);
+  const showCommunity = layout === "wide" || layout === "tight";
+  const showPreferences = showCommunity || layout === "preferences";
+  const showProjects = layout !== "account";
+  useEffect(() => {
+    if (!showPreferences) setLanguageOpen(false);
+  }, [showPreferences]);
+  const showLogin = !isWorkspace && !summary.signedIn && !pendingLogin && props.account.status !== "reconnect";
   const chromeIconSize = isWorkspace ? 18 : 24;
+
+  const projectLink = (
+    <a
+      href="/projects"
+      className={!showProjects ? "dropdown-item" : `studio-chrome-btn${props.surface === "projects" ? " is-active" : ""}`}
+      aria-label={t("nav.projects")}
+      aria-current={props.surface === "projects" ? "page" : undefined}
+      title={t("nav.projects")}
+      onClick={(event) => {
+        if (!shouldInterceptLinkClick(event)) return;
+        event.preventDefault();
+        setAccountOpen(false);
+        props.onNavigate("/projects");
+      }}
+    >
+      <FolderKanban size={showProjects ? chromeIconSize : 15} strokeWidth={1.75} aria-hidden="true" />
+      {!showProjects && t("nav.projects")}
+    </a>
+  );
 
   const tabs: readonly { readonly id: WorkspaceMode; readonly label: string }[] = [
     { id: "canvas", label: t("nav.mode.canvas") },
@@ -324,7 +458,7 @@ export function Topbar(props: TopbarProps) {
 
   return (
     <>
-      <header className="studio-topbar" data-studio-topbar data-surface={props.surface}>
+      <header ref={ref} data-layout={layout} className="studio-topbar" data-studio-topbar data-surface={props.surface}>
         <div className="studio-topbar-left">
           <a
             className="studio-brand-link"
@@ -348,6 +482,7 @@ export function Topbar(props: TopbarProps) {
 
           {props.surface === "home" && props.home && props.home.tabs.length > 0 && (
             <HomeFormatNav
+              onOpenChange={setNavOpen}
               tabs={props.home.tabs}
               activeTab={props.home.activeTab}
               onSelectTab={props.home.onSelectTab}
@@ -425,94 +560,63 @@ export function Topbar(props: TopbarProps) {
         </div>
 
         <div className="studio-topbar-right">
-          <div className="studio-topbar-icons">
-            {props.surface !== "workspace" && COMMUNITY_LINKS.map(({ label, href, Icon }) => (
-              <a
-                key={label}
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="studio-chrome-btn studio-topbar-community-btn"
-                aria-label={label}
-                title={label}
+          {showPreferences && <>
+            <div className="studio-topbar-icons">
+              {!isWorkspace && showCommunity && COMMUNITY_LINKS.map(({ label, href, Icon }) => (
+                <a
+                  key={label}
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="studio-chrome-btn"
+                  aria-label={label}
+                  title={label}
+                >
+                  <Icon />
+                </a>
+              ))}
+
+              <LanguageMenu
+                variant="icon"
+                onOpenChange={setLanguageOpen}
+                iconSize={chromeIconSize}
+              />
+
+              <button
+                type="button"
+                className="studio-chrome-btn"
+                aria-label={resolvedDark ? t("theme.switchToLight") : t("theme.switchToDark")}
+                title={resolvedDark ? t("theme.light") : t("theme.dark")}
+                onClick={() => props.onSetTheme(resolvedDark ? "light" : "dark")}
               >
-                <Icon />
-              </a>
-            ))}
+                {resolvedDark
+                  ? <Sun size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />
+                  : <Moon size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />}
+              </button>
+            </div>
 
-            <LanguageMenu
-              variant="icon"
-              onOpenChange={setLanguageOpen}
-              className="studio-chrome-btn studio-topbar-lang-btn"
-              iconSize={chromeIconSize}
-            />
-
-            <button
-              type="button"
-              className="studio-chrome-btn"
-              aria-label={resolvedDark ? t("theme.switchToLight") : t("theme.switchToDark")}
-              title={resolvedDark ? t("theme.light") : t("theme.dark")}
-              onClick={() => props.onSetTheme(resolvedDark ? "light" : "dark")}
-            >
-              {resolvedDark
-                ? <Sun size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />
-                : <Moon size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />}
-            </button>
-          </div>
-
-          <span className="studio-topbar-divider" aria-hidden="true" />
-
+            <span className="studio-topbar-divider" aria-hidden="true" />
+          </>}
           <div className="studio-topbar-personal">
-            <a
-              href="/projects"
-              className={`studio-chrome-btn${props.surface === "projects" ? " is-active" : ""}`}
-              aria-label={t("nav.projects")}
-              aria-current={props.surface === "projects" ? "page" : undefined}
-              title={t("nav.projects")}
-              onClick={(event) => {
-                if (!shouldInterceptLinkClick(event)) return;
-                event.preventDefault();
-                props.onNavigate("/projects");
-              }}
-            >
-              <FolderKanban size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />
-            </a>
+            {showProjects && projectLink}
 
             <Popover.Root open={accountOpen} onOpenChange={setAccountOpen}>
-            {isWorkspace ? (
               <Popover.Trigger
-                className={`studio-avatar-btn${summary.signedIn ? " is-connected" : ""}`}
-                aria-label={t("account.label")}
-                title={summary.signedIn ? summary.title : t("account.label")}
+                className={`studio-avatar-btn${summary.signedIn ? " is-connected" : ""}${showLogin ? " is-login" : ""}`}
+                aria-label={!isWorkspace && !summary.signedIn ? t("account.signInShort") : t("account.label")}
+                title={summary.signedIn ? summary.title : isWorkspace ? t("account.label") : summary.subtitle}
               >
-                {avatarUrl ? (
+                {!isWorkspace && pendingLogin ? <RefreshCw size={15} className="spin" /> : avatarUrl ? (
                   <img className="studio-avatar-img" src={avatarUrl} alt="" onError={() => setAvatarFailed(true)} />
                 ) : summary.signedIn ? (
                   <span className="studio-avatar-initial" aria-hidden="true">{summary.initial}</span>
                 ) : (
-                  <User size={14} strokeWidth={1.75} aria-hidden="true" />
+                  <User size={isWorkspace ? 14 : 17} strokeWidth={1.75} aria-hidden="true" />
                 )}
+                {showLogin &&
+                  <span className="studio-login-label">{t("account.signInShort")}</span>}
+                {!isWorkspace && props.account.status === "reconnect" && <span className="account-warning" />}
               </Popover.Trigger>
-            ) : (
-              <Popover.Trigger
-                className={`studio-account-pill${summary.signedIn ? " is-connected" : ""}`}
-                aria-label={t("account.label")}
-                title={summary.signedIn ? summary.title : t("account.label")}
-              >
-                <span className={`studio-avatar-dot${summary.signedIn ? " is-connected" : ""}`} aria-hidden="true">
-                  {avatarUrl ? (
-                    <img className="studio-avatar-img" src={avatarUrl} alt="" onError={() => setAvatarFailed(true)} />
-                  ) : summary.signedIn ? (
-                    <span className="studio-avatar-initial">{summary.initial}</span>
-                  ) : (
-                    <User size={13} strokeWidth={1.85} />
-                  )}
-                </span>
-                <span className="studio-account-pill-name">
-                  {summary.signedIn ? summary.title : t("account.signInShort")}
-                </span>
-              </Popover.Trigger>
-            )}
 
             <Popover.Portal>
               <Popover.Positioner className="dropdown-positioner" sideOffset={6} align="end">
@@ -598,6 +702,7 @@ export function Topbar(props: TopbarProps) {
 
                   <div className="dropdown-separator" aria-hidden="true" />
 
+                  {!showProjects && projectLink}
                   <a
                     href="/settings"
                     className="dropdown-item"
@@ -611,6 +716,19 @@ export function Topbar(props: TopbarProps) {
                     <Settings size={13} strokeWidth={1.65} />
                     <span>{t("nav.settings")}</span>
                   </a>
+                  {!showPreferences && <>
+                    <div className="dropdown-separator" aria-hidden="true" />
+                    <LanguageMenu variant="row" />
+                    <ThemeMenu themeSetting={props.themeSetting} onSetTheme={props.onSetTheme} />
+                  </>}
+                  {!showCommunity && <>
+                    <div className="dropdown-separator" aria-hidden="true" />
+                    {COMMUNITY_LINKS.map(({ label, href, Icon }) => (
+                      <a className="dropdown-item" key={label} href={href} target="_blank" rel="noopener noreferrer">
+                        <Icon width={15} height={15} />{label}<ExternalLink size={13} className="account-menu-value" />
+                      </a>
+                    ))}
+                  </>}
                 </Popover.Popup>
               </Popover.Positioner>
             </Popover.Portal>

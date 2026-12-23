@@ -819,10 +819,19 @@ export class RemoteBrowserBridge implements PictureWorkerBackend {
       update: async (update: PictureProgramUpdate): Promise<void> => {
         await callWorker("update", { update });
       },
-      capture: async (frame: number, transparent: boolean, callSignal?: AbortSignal): Promise<Uint8Array> => {
+      capture: async (
+        frame: number,
+        transparent: boolean,
+        callSignal?: AbortSignal,
+        captureOptions?: import("./types.js").PictureFrameCaptureFormatOptions,
+      ): Promise<Uint8Array> => {
+        const format = captureOptions?.format === "jpg" ? "jpg" : "png";
+        const quality = typeof captureOptions?.quality === "number" && Number.isFinite(captureOptions.quality)
+          ? Math.max(0.1, Math.min(1, captureOptions.quality))
+          : 0.92;
         const result = await callWorker<unknown>(
           "captureFrame",
-          { frame, transparent, format: "png", quality: 0.92 },
+          { frame, transparent, format, quality },
           callSignal,
         );
         if (isBytesWire(result)) {

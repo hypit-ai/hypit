@@ -62,11 +62,13 @@ export function bindHypiHubJob<Request extends JsonValue>(provider: HypiHubProvi
       }
     },
     async submit(context) {
+      const cooldown = client.submissionCooldown(route.capability.id);
+      if (cooldown !== undefined) return cooldown;
       let path: string;
       let body: object;
       try {
         const { selection, card, offering } = await prepare(context.request, context.signal);
-        await verifyOffering(client, card.id, selection, context.signal, offering);
+        await verifyOffering(models, card.id, selection, context.signal, offering);
         path = endpointPath(selection.endpoint);
         body = {
           model: card.id,
@@ -75,15 +77,24 @@ export function bindHypiHubJob<Request extends JsonValue>(provider: HypiHubProvi
         };
       } catch (error) {
         context.signal.throwIfAborted();
+        const deferred = client.deferSubmission(context.invocation, route.capability.id, error);
+        if (deferred !== undefined) return deferred;
+        client.clearSubmissionRetry(context.invocation);
         return failed(error, "hypihub-prepare-failed");
       }
       let job;
       try {
         job = await client.json(path, context.signal, client.post(body, context.invocation));
       } catch (error) {
-        if (rejectedSubmission(error)) return failed(error, "hypihub-submission-rejected");
+        const deferred = client.deferSubmission(context.invocation, route.capability.id, error);
+        if (deferred !== undefined) return deferred;
+        if (rejectedSubmission(error)) {
+          client.clearSubmissionRetry(context.invocation);
+          return failed(error, "hypihub-submission-rejected");
+        }
         throw error;
       }
+      client.clearSubmissionRetry(context.invocation);
       const task = job.id ?? job.job_id;
       if (typeof task !== "string" || task.trim() === "") throw new Error("Hypit submission has no job receipt.");
       const receipt = { id: task, resume: { startedAt: Date.now() } };

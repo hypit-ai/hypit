@@ -8,8 +8,10 @@ import {
   Boxes,
   LogIn,
   LogOut,
+  Minus,
   Monitor,
   Moon,
+  Plus,
   RefreshCw,
   SlidersHorizontal,
   Sun,
@@ -60,6 +62,9 @@ function buildBillingUrl(origin: string | undefined): string {
     return "https://hypit.ai/account";
   }
 }
+
+const MIN_CONCURRENCY = 1;
+const MAX_CONCURRENCY = 32;
 
 const PROTOCOL_LABEL_KEYS: Readonly<Record<CapabilityProtocolId, StudioMessageKey>> = {
   "image-generation.v1": "settings.defaults.protocol.image",
@@ -134,6 +139,45 @@ export function SettingsPage(props: SettingsPageProps) {
   const [savingPreference, setSavingPreference] = useState(false);
   const [defaultsError, setDefaultsError] = useState("");
   const preferenceRead = useRef(0);
+
+  const concurrencyValue = settings.executionConcurrency;
+  const [concurrencyInput, setConcurrencyInput] = useState(String(concurrencyValue));
+  const [savingConcurrency, setSavingConcurrency] = useState(false);
+  const [concurrencyError, setConcurrencyError] = useState("");
+  useEffect(() => {
+    setConcurrencyInput(String(concurrencyValue));
+  }, [concurrencyValue]);
+
+  const saveConcurrency = async (next: number) => {
+    const clamped = Math.min(MAX_CONCURRENCY, Math.max(MIN_CONCURRENCY, Math.round(next)));
+    if (savingConcurrency) return;
+    if (clamped === concurrencyValue) {
+      setConcurrencyInput(String(clamped));
+      setConcurrencyError("");
+      return;
+    }
+    setSavingConcurrency(true);
+    setConcurrencyError("");
+    setConcurrencyInput(String(clamped));
+    try {
+      await updateSettings({ executionConcurrency: clamped });
+      await props.onRefresh();
+    } catch (error) {
+      setConcurrencyInput(String(concurrencyValue));
+      setConcurrencyError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSavingConcurrency(false);
+    }
+  };
+
+  const commitConcurrencyInput = async () => {
+    const trimmed = concurrencyInput.trim();
+    if (!/^\d+$/u.test(trimmed)) {
+      setConcurrencyInput(String(concurrencyValue));
+      return;
+    }
+    await saveConcurrency(Number(trimmed));
+  };
 
   useEffect(() => {
     if (activePane !== "models") return;
@@ -620,6 +664,61 @@ export function SettingsPage(props: SettingsPageProps) {
                 <header className="settings-pane-head">
                   <h1>{t("settings.nav.models")}</h1>
                 </header>
+
+                <section className="settings-card">
+                  <div className="settings-card-row">
+                    <div className="settings-row-copy">
+                      <strong>{t("settings.concurrency.title")}</strong>
+                      <p>{t("settings.concurrency.description")}</p>
+                    </div>
+                    <div className="settings-stepper" role="group" aria-label={t("settings.concurrency.title")}>
+                      <button
+                        type="button"
+                        className="settings-stepper-btn"
+                        aria-label={t("settings.concurrency.decrease")}
+                        disabled={savingConcurrency || concurrencyValue <= MIN_CONCURRENCY}
+                        onClick={() => void saveConcurrency(concurrencyValue - 1)}
+                      >
+                        <Minus size={13} strokeWidth={2} aria-hidden="true" />
+                      </button>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        className="settings-stepper-input"
+                        aria-label={t("settings.concurrency.title")}
+                        min={MIN_CONCURRENCY}
+                        max={MAX_CONCURRENCY}
+                        step={1}
+                        value={concurrencyInput}
+                        disabled={savingConcurrency}
+                        onChange={(event) => {
+                          setConcurrencyInput(event.target.value);
+                          setConcurrencyError("");
+                        }}
+                        onBlur={() => void commitConcurrencyInput()}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.currentTarget.blur();
+                          } else if (event.key === "Escape") {
+                            setConcurrencyInput(String(concurrencyValue));
+                            setConcurrencyError("");
+                            event.currentTarget.blur();
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="settings-stepper-btn"
+                        aria-label={t("settings.concurrency.increase")}
+                        disabled={savingConcurrency || concurrencyValue >= MAX_CONCURRENCY}
+                        onClick={() => void saveConcurrency(concurrencyValue + 1)}
+                      >
+                        <Plus size={13} strokeWidth={2} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </section>
+                {concurrencyError && <p role="alert" className="studio-field-error">{concurrencyError}</p>}
 
                 {agentSettings && (
                   <section className="settings-card">

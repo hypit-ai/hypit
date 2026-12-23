@@ -71,7 +71,9 @@ export const canvasOwnerProvider: ProjectOwnerProvider<OpenCanvas, ProjectHostCo
   owner: "canvas.document",
   closeWhenUnused: true,
   async open(context, path) {
-    const store = canvasFileStore(context.boundary.root, path);
+    const store = canvasFileStore(context.boundary.root, path, {
+      onSaved: () => context.notifyDocumentSaved?.("canvas.document", path),
+    });
     const operations = new CanvasOperations(context);
     const initial = await store.read();
     const service = new CanvasService(store, initial, (before, after, commands) => operations.validate(before, after, commands));

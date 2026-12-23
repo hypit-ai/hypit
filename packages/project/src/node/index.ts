@@ -1,12 +1,31 @@
 export { readNodeProjectManifest, writeNodeProjectManifest } from "./manifest.js";
 export {
+  clearAutoProjectCover,
+  coverContentTypeForPath,
+  findProjectCoverFile,
+  projectCoverCacheDir,
+  projectCoverMetaFile,
+  projectCoverMetaFormat,
+  readProjectCoverMeta,
+  statProjectCoverSync,
+  writeProjectCoverAtomic,
+  type ProjectCoverExtension,
+  type ProjectCoverFile,
+  type ProjectCoverMeta,
+  type ProjectCoverSource,
+  type WriteProjectCoverInput,
+} from "./cover.js";
+export {
   createNodeProjectPackageResolver,
   loadNodeProjectNpmPackages,
 } from "./packages.js";
 export {
+  copyLibraryPackageIntoProject,
   openNodeProjectComponentService,
   resolveLibraryPackageEntry,
   safeLibraryPackageDirName,
+  type CopyLibraryPackageIntoProjectRequest,
+  type CopyLibraryPackageIntoProjectResult,
   type NodeProjectComponentService,
   type OpenNodeProjectComponentServiceOptions,
 } from "./components.js";
@@ -38,3 +57,13 @@ export {
   type CdnChannelSyncer,
   type CreateCdnChannelSyncerOptions,
 } from "./cdn-channel.js";
+export {
+  ensureCasBlob,
+  hashCasBlobMap,
+  hydrateCasBlobs,
+  parseCasBlobMap,
+  type CasBlobEntry,
+  type CasBlobMap,
+  type HydrateCasBlobsOptions,
+  type HydrateCasBlobsResult,
+} from "./cas-blobs.js";

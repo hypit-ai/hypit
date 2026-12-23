@@ -88,6 +88,7 @@ export function nleFileStore(context: ProjectHostContext, path: string): NleStor
       }
       await rename(staging, address);
       const finalRev = identityOf(await stat(address, { bigint: true }));
+      context.notifyDocumentSaved?.("nle.project", path);
       return { revision: finalRev, project };
     } finally {
       await rm(staging, { force: true });

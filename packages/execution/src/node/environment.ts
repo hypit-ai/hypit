@@ -10,7 +10,7 @@ import type {
 import { compileCapability, type CapabilityDescriptor } from "../descriptor.js";
 import { InvocationIdentityConflict, InvocationRejected } from "../index.js";
 import type {
-  ProviderCollection, ProviderContext, ProviderDirectEndpoint, ProviderEndpoint, ProviderOutputWriter,
+  ProviderCollection, ProviderContext, ProviderDeferred, ProviderDirectEndpoint, ProviderEndpoint, ProviderOutputWriter,
   ProviderPending, ProviderReceipt, ProviderSubmission,
 } from "../provider.js";
 import { invocationId, observe, readInvocation, readPublication, readReceipt, terminal, type InvocationRecord } from "./records.js";
@@ -34,6 +34,8 @@ export type LocalExecutionCatalogUpdate = {
   readonly endpoints: readonly LocalEndpointBinding[];
   /** Official default model id per protocol, published alongside the catalog. */
   readonly defaults?: Readonly<Partial<Record<string, string>>>;
+  /** Optional updated capacity limits applied atomically with the new catalog bindings. */
+  readonly capacities?: Readonly<Record<string, number>>;
 };
 
 /**
@@ -93,6 +95,8 @@ export type LocalExecutionEnvironmentOptions = LocalExecutionCatalogUpdate & {
 export type LocalExecutionEnvironmentHandle = ExecutionEnvironment & {
   /** Atomically swap the active catalog, bindings and official defaults without disrupting in-flight invocations. */
   updateCatalog(update: LocalExecutionCatalogUpdate): void;
+  /** Update capacity limits live without cancelling in-flight invocations, immediately draining queued work. */
+  updateCapacities(capacities: Readonly<Record<string, number>>): void;
   activeInvocations(): readonly InvocationObservation[];
   subscribeInvocations(listener: (observation: InvocationObservation) => void): () => void;
 };
@@ -125,8 +129,9 @@ const unknownSubmission = {
 
 const bindingKey = (endpointId: string, capabilityId: string) => JSON.stringify([endpointId, capabilityId]);
 
-function sameClaims(first: readonly string[], second: readonly string[]): boolean {
-  return first.length === second.length && first.every(claim => second.includes(claim));
+function readCapacities(raw?: Readonly<Record<string, number>>): Map<string, number> {
+  return new Map(Object.entries(raw ?? {}).map(([name, limit]) =>
+    [identity(name, "Capacity name"), integer(limit, `Capacity ${name}`, 1)]));
 }
 
 function readDefaults(raw: Readonly<Partial<Record<string, string>>> | undefined): Readonly<Partial<Record<string, string>>> {
@@ -185,7 +190,7 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
   #bindings: readonly BoundEndpoint[];
   #defaults: Readonly<Partial<Record<string, string>>>;
   readonly #retainedBindings = new Map<string, BoundEndpoint>();
-  readonly #capacity: ReadonlyMap<string, number>;
+  #capacity: Map<string, number>;
   readonly #storage: InvocationStorage;
   readonly #unlock: () => void;
   readonly #records: Map<string, InvocationRecord>;
@@ -201,6 +206,8 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
   readonly #pendingReleases = new Set<string>();
   readonly #releasing = new Set<string>();
   readonly #retention: ResolvedRetentionPolicy;
+  #drainTimer: ReturnType<typeof setTimeout> | undefined;
+  #drainTimerAt: number | undefined;
   #retentionTimer: ReturnType<typeof setTimeout> | undefined;
   #retentionInterval: ReturnType<typeof setInterval> | undefined;
   #retentionSweep: Promise<void> | undefined;
@@ -210,7 +217,7 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
 
   constructor(
     options: { readonly id: string; readonly title: string }, catalog: ReadonlyMap<string, CapabilityDescriptor>,
-    bindings: readonly BoundEndpoint[], defaults: Readonly<Partial<Record<string, string>>>, capacity: ReadonlyMap<string, number>,
+    bindings: readonly BoundEndpoint[], defaults: Readonly<Partial<Record<string, string>>>, capacity: Map<string, number>,
     storage: InvocationStorage, unlock: () => void, records: readonly InvocationRecord[],
     retention: ResolvedRetentionPolicy,
   ) {
@@ -250,13 +257,14 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
 
   updateCatalog(update: LocalExecutionCatalogUpdate): void {
     this.#stop.signal.throwIfAborted();
-    const next = compileCatalogAndBindings(update, this.#capacity);
+    const nextCapacity = update.capacities === undefined ? this.#capacity : readCapacities(update.capacities);
+    const next = compileCatalogAndBindings(update, nextCapacity);
     for (const record of this.#records.values()) {
       if (terminal(record) || record.phase === "received") continue;
       const key = bindingKey(record.endpoint, record.capability);
       const nextBinding = next.bindings.find(({ endpoint }) =>
         endpoint.id === record.endpoint && endpoint.capability.id === record.capability);
-      if (nextBinding === undefined || !sameClaims(nextBinding.claims, record.claims)) {
+      if (nextBinding === undefined) {
         const current = this.#retainedBindings.get(key)
           ?? this.#bindings.find(({ endpoint }) => endpoint.id === record.endpoint && endpoint.capability.id === record.capability);
         if (current !== undefined) this.#retainedBindings.set(key, current);
@@ -264,10 +272,24 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
         this.#retainedBindings.delete(key);
       }
     }
+    this.#capacity = nextCapacity;
     this.#catalog = next.catalog;
     this.#bindings = next.bindings;
     this.#defaults = next.defaults;
     this.#pruneRetainedBindings();
+    this.#drain();
+  }
+
+  updateCapacities(capacities: Readonly<Record<string, number>>): void {
+    this.#stop.signal.throwIfAborted();
+    const next = readCapacities(capacities);
+    for (const { endpoint, claims } of this.#bindings) {
+      if (claims.some(claim => !next.has(claim))) {
+        throw new Error(`Endpoint ${endpoint.id} requires capacity claims missing from updated capacities.`);
+      }
+    }
+    this.#capacity = next;
+    this.#drain();
   }
 
   #findActiveBinding(endpointId: string, capabilityId: string): BoundEndpoint {
@@ -389,6 +411,11 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
 
   close(): Promise<void> {
     this.#closePromise ??= (async () => {
+      if (this.#drainTimer !== undefined) {
+        clearTimeout(this.#drainTimer);
+        this.#drainTimer = undefined;
+        this.#drainTimerAt = undefined;
+      }
       if (this.#retentionTimer !== undefined) {
         clearTimeout(this.#retentionTimer);
         this.#retentionTimer = undefined;
@@ -824,7 +851,10 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
     const id = this.#required(address).address.invocation;
     const record = await this.#update(id, current => {
       if (current.cancellation !== undefined || terminal(current)) return current;
-      if (current.phase === "queued") return { ...current, phase: "cancelled", cancellation: "confirmed" };
+      if (current.phase === "queued") {
+        const { wakeAt: _wakeAt, progress: _progress, ...next } = current;
+        return { ...next, phase: "cancelled", cancellation: "confirmed" };
+      }
       if (current.phase === "collecting" || current.phase === "received") return { ...current, cancellation: "too-late" };
       return { ...current, cancellation: "requested" };
     });
@@ -836,21 +866,60 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
     return observe(record);
   }
 
+  #effectiveClaims(record: InvocationRecord): readonly string[] {
+    const current = this.#bindings.find(({ endpoint }) =>
+      endpoint.id === record.endpoint && endpoint.capability.id === record.capability)
+      ?? this.#retainedBindings.get(bindingKey(record.endpoint, record.capability));
+    return current?.claims ?? record.claims;
+  }
+
+  #scheduleDrainWake(nextWakeAt: number, now: number): void {
+    if (!Number.isFinite(nextWakeAt)) {
+      if (this.#drainTimer !== undefined) {
+        clearTimeout(this.#drainTimer);
+        this.#drainTimer = undefined;
+        this.#drainTimerAt = undefined;
+      }
+      return;
+    }
+    if (this.#drainTimer !== undefined && this.#drainTimerAt === nextWakeAt) return;
+    if (this.#drainTimer !== undefined) clearTimeout(this.#drainTimer);
+    this.#drainTimerAt = nextWakeAt;
+    const delayMs = Math.max(1, Math.min(nextWakeAt - now, 2_147_483_647));
+    this.#drainTimer = setTimeout(() => {
+      this.#drainTimer = undefined;
+      this.#drainTimerAt = undefined;
+      this.#drain();
+    }, delayMs);
+  }
+
   #drain(): void {
     if (this.#stop.signal.aborted) return;
+    const now = Date.now();
     const used = new Map<string, number>();
     const occupy = (claims: readonly string[]) => {
       for (const claim of claims) used.set(claim, (used.get(claim) ?? 0) + 1);
     };
     for (const [id, record] of this.#records) {
       if (record.phase === "submitting" || record.phase === "running"
-        || (record.phase === "queued" && this.#tasks.has(id))) occupy(record.claims);
+        || (record.phase === "queued" && this.#tasks.has(id))) {
+        occupy(this.#effectiveClaims(record));
+      }
     }
+    let nextWakeAt = Number.POSITIVE_INFINITY;
     for (const [id, record] of this.#records) {
       if (terminal(record) || this.#tasks.has(id) || this.#faults.has(id)) continue;
       if (record.phase === "queued") {
-        if (record.claims.some(claim => (used.get(claim) ?? 0) >= this.#capacity.get(claim)!)) continue;
-        occupy(record.claims);
+        if (record.wakeAt !== undefined && record.wakeAt > now) {
+          if (record.wakeAt < nextWakeAt) nextWakeAt = record.wakeAt;
+          continue;
+        }
+        const claims = this.#effectiveClaims(record);
+        if (claims.some(claim => {
+          const limit = this.#capacity.get(claim);
+          return limit !== undefined && (used.get(claim) ?? 0) >= limit;
+        })) continue;
+        occupy(claims);
       }
       const task = this.#run(id).catch((error: unknown) => {
         if (!this.#stop.signal.aborted) {
@@ -860,6 +929,7 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
       }).finally(() => { this.#tasks.delete(id); this.#drain(); });
       this.#tasks.set(id, task);
     }
+    this.#scheduleDrainWake(nextWakeAt, now);
   }
 
   #context(record: InvocationRecord): ProviderContext {
@@ -879,20 +949,49 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
     });
   }
 
-  async #submitted(id: string, result: ProviderSubmission | undefined): Promise<void> {
+  async #defer(id: string, result: ProviderDeferred): Promise<void> {
+    const delay = integer(result.retryAfterMs, "Provider retry delay", 1);
+    const wakeAt = Date.now() + Math.min(delay, 2_147_483_647);
+    await this.#update(id, current => {
+      if (terminal(current)) return current;
+      if (current.cancellation === "requested") {
+        const { wakeAt: _wakeAt, progress: _progress, ...next } = current;
+        return { ...next, phase: "cancelled", cancellation: "confirmed" };
+      }
+      if (current.receipt !== undefined) {
+        throw new Error(`Invocation ${id} cannot defer submission after recording a Provider receipt.`);
+      }
+      const { wakeAt: _wakeAt, progress: _progress, ...rest } = current;
+      return {
+        ...rest,
+        phase: "queued",
+        wakeAt,
+        ...(result.progress === undefined ? {} : { progress: result.progress }),
+      };
+    });
+  }
+
+  async #submitted(id: string, result: ProviderSubmission | undefined): Promise<boolean> {
     if (result === undefined) {
       await this.#fail(id, unknownSubmission);
-    } else if (result.status === "failed") {
-      await this.#fail(id, result.failure, result.receipt);
-    } else {
-      const receipt = readReceipt(result.receipt);
-      await this.#update(id, record => result.status === "pending"
-        ? { ...record, phase: "running", receipt, ...pending(result) }
-        : { ...record, phase: "collecting", receipt,
-          ...(record.cancellation === "requested" ? { cancellation: "too-late" as const } : {}) });
-      // Once the Provider receipt is checkpointed, transient staged inputs are no longer needed.
-      await this.#storage.clearInputs(id).catch(() => undefined);
+      return false;
     }
+    if (result.status === "deferred") {
+      await this.#defer(id, result);
+      return true;
+    }
+    if (result.status === "failed") {
+      await this.#fail(id, result.failure, result.receipt);
+      return false;
+    }
+    const receipt = readReceipt(result.receipt);
+    await this.#update(id, record => result.status === "pending"
+      ? { ...record, phase: "running", receipt, ...pending(result) }
+      : { ...record, phase: "collecting", receipt,
+        ...(record.cancellation === "requested" ? { cancellation: "too-late" as const } : {}) });
+    // Once the Provider receipt is checkpointed, transient staged inputs are no longer needed.
+    await this.#storage.clearInputs(id).catch(() => undefined);
+    return false;
   }
 
   async #delay(record: InvocationRecord): Promise<void> {
@@ -927,11 +1026,14 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
       const binding = this.#findActiveBinding(record.endpoint, record.capability);
       const { endpoint } = binding;
       if (record.phase === "queued") {
-        const submitting = await this.#update(id, current => current.phase === "queued"
-          ? { ...current, phase: "submitting" } : current);
+        const submitting = await this.#update(id, current => {
+          if (current.phase !== "queued") return current;
+          const { wakeAt: _wakeAt, progress: _progress, ...rest } = current;
+          return { ...rest, phase: "submitting" };
+        });
         if (submitting.phase !== "submitting" || signal.aborted) continue;
         if (endpoint.kind === "direct") {
-          await this.#direct(submitting, endpoint, false);
+          if (await this.#direct(submitting, endpoint, false)) break;
           continue;
         }
         let result: ProviderSubmission | undefined;
@@ -941,14 +1043,14 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
           // Re-enter through reconciliation. A thrown submission may have reached the service.
           continue;
         }
-        await this.#submitted(id, result);
+        if (await this.#submitted(id, result)) break;
         continue;
       }
       if (record.phase === "submitting") {
         if (endpoint.kind === "direct") {
           await this.#delay(record);
-          if (!signal.aborted) await this.#direct(record, endpoint, true);
-        } else await this.#submitted(id, await endpoint.reconcile?.(this.#context(record)));
+          if (!signal.aborted && await this.#direct(record, endpoint, true)) break;
+        } else if (await this.#submitted(id, await endpoint.reconcile?.(this.#context(record)))) break;
         continue;
       }
 
@@ -993,13 +1095,13 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
     }
   }
 
-  async #direct(record: InvocationRecord, endpoint: ProviderDirectEndpoint, recovering: boolean): Promise<void> {
+  async #direct(record: InvocationRecord, endpoint: ProviderDirectEndpoint, recovering: boolean): Promise<boolean> {
     const id = record.address.invocation;
     if (recovering && (record.receipt === undefined || endpoint.recover === undefined)) {
       await this.#fail(id, unknownSubmission);
-      return;
+      return false;
     }
-    await this.#receive(record, endpoint, async writer => {
+    return await this.#receive(record, endpoint, async writer => {
       const context = { ...this.#context(record), ...writer };
       if (recovering) return await endpoint.recover!({ ...context, receipt: structuredClone(record.receipt!) });
       try {
@@ -1021,8 +1123,8 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
 
   async #receive(
     record: InvocationRecord, endpoint: ProviderEndpoint,
-    receive: (writer: ProviderOutputWriter) => Promise<ProviderCollection>,
-  ): Promise<void> {
+    receive: (writer: ProviderOutputWriter) => Promise<ProviderCollection | ProviderDeferred>,
+  ): Promise<boolean> {
     const id = record.address.invocation;
     const stage = join(this.#storage.spoolDirectory(id), ".collecting");
     await rm(stage, { recursive: true, force: true });
@@ -1051,8 +1153,13 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
     } finally {
       await Promise.allSettled([...resources.values()].flatMap(files => [...files.values()]));
     }
-    if (result.status === "failed") { await this.#fail(id, result.failure, result.receipt); return; }
-    if (result.status === "pending") { await this.#update(id, current => ({ ...current, ...pending(result) })); return; }
+    if (result.status === "deferred") {
+      await rm(stage, { recursive: true, force: true }).catch(() => undefined);
+      await this.#defer(id, result);
+      return true;
+    }
+    if (result.status === "failed") { await this.#fail(id, result.failure, result.receipt); return false; }
+    if (result.status === "pending") { await this.#update(id, current => ({ ...current, ...pending(result) })); return false; }
     if (Object.keys(result.values).length !== Object.keys(definitions).length) {
       throw new Error("Provider outputs differ from the Capability declaration.");
     }
@@ -1068,14 +1175,14 @@ class LocalExecutionEnvironment implements LocalExecutionEnvironmentHandle {
     await this.#update(id, ({ wakeAt, progress, ...current }) => ({ ...current, phase: "received", received: publication,
       ...(current.cancellation === "requested" ? { cancellation: "too-late" as const } : {}) }));
     await this.#storage.clearInputs(id).catch(() => undefined);
+    return false;
   }
 }
 
 export async function openLocalExecutionEnvironment(options: LocalExecutionEnvironmentOptions): Promise<LocalExecutionEnvironmentHandle> {
   text(options.title, "Execution Environment title");
   const root = resolve(text(options.dataRoot, "Execution Environment data root"));
-  const capacity = new Map(Object.entries(options.capacities ?? {}).map(([name, limit]) =>
-    [identity(name, "Capacity name"), integer(limit, `Capacity ${name}`, 1)]));
+  const capacity = readCapacities(options.capacities);
   const retention = resolveRetentionPolicy(options.retention);
   const { catalog, bindings, defaults } = compileCatalogAndBindings(options, capacity);
   const unlock = await lockEnvironment(root);
@@ -1088,8 +1195,8 @@ export async function openLocalExecutionEnvironment(options: LocalExecutionEnvir
     for (const record of records) {
       if (terminal(record) || record.phase === "received") continue;
       const binding = bindings.find(({ endpoint }) => endpoint.id === record.endpoint && endpoint.capability.id === record.capability);
-      if (binding === undefined || !sameClaims(binding.claims, record.claims)) {
-        throw new Error(`Invocation ${record.address.invocation} requires Endpoint ${record.endpoint} for ${record.capability} with its recorded capacity claims.`);
+      if (binding === undefined) {
+        throw new Error(`Invocation ${record.address.invocation} requires Endpoint ${record.endpoint} for ${record.capability}.`);
       }
     }
     records.sort((first, second) => first.createdAt.localeCompare(second.createdAt));

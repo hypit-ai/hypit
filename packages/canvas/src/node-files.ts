@@ -48,7 +48,11 @@ async function writeNew(path: string, contents: string): Promise<string> {
   } finally { await handle.close(); }
 }
 
-export function canvasFileStore(root: string, path: string): CanvasStore {
+export function canvasFileStore(
+  root: string,
+  path: string,
+  options: { readonly onSaved?: () => void } = {},
+): CanvasStore {
   const target = resolve(root, path);
   async function checkPath(): Promise<void> {
     if (await canvasPath(root, path) !== path) throw new CanvasError("invalid-path", "The Canvas file changed location. Reopen it.");
@@ -73,6 +77,7 @@ export function canvasFileStore(root: string, path: string): CanvasStore {
         throw new CanvasError("revision-conflict", "The Canvas file changed on disk. Read the current revision and retry.");
       }
       await rename(staging, target);
+      options.onSaved?.();
       return { revision: saved, document };
     } finally { await rm(staging, { force: true }); }
   }

@@ -32,6 +32,7 @@ export type RegisteredProject = {
   readonly lastOpenedAt?: string;
   readonly exists: boolean;
   readonly managed: boolean;
+  readonly coverVersion?: string;
   readonly open: boolean;
   readonly leases: number;
   readonly sessions: readonly string[];
@@ -360,6 +361,7 @@ export function logoutAccount(): Promise<{ readonly account: ApplicationAccountP
 
 const refreshKinds = new Set([
   "projects.changed",
+  "project.cover.changed",
   "settings.changed",
   "account.changed",
   "execution.changed",

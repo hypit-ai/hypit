@@ -4,7 +4,13 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import type { ProjectHost } from "@hypit/project";
-import { resolveLibraryPackageEntry, safeLibraryPackageDirName } from "@hypit/project/node";
+import {
+  hashCasBlobMap,
+  hydrateCasBlobs,
+  resolveLibraryPackageEntry,
+  safeLibraryPackageDirName,
+  type CasBlobMap,
+} from "@hypit/project/node";
 import type { ApplicationJobTracker } from "../../jobs.js";
 import type {
   AdoptLibraryComponentOptions,
@@ -28,10 +34,16 @@ export type BundledLibraryPackage = {
   readonly version?: string;
 };
 
-function encodeCachedPackageDir(packageName: string, version: string, sha256?: string): string {
+function effectivePackageDigest(sha256?: string, blobs?: CasBlobMap): string | undefined {
+  if (blobs === undefined || Object.keys(blobs).length === 0) return sha256;
+  return sha256Hex(Buffer.from(`${sha256 ?? ""}\0blobs\0${hashCasBlobMap(blobs)}`, "utf8"));
+}
+
+function encodeCachedPackageDir(packageName: string, version: string, sha256?: string, blobs?: CasBlobMap): string {
   const safePkg = safeLibraryPackageDirName(packageName);
   const safeVer = version.replaceAll(/[^A-Za-z0-9._+-]/gu, "_");
-  const hashSuffix = sha256 ? `-${sha256.slice(0, 12).toLowerCase()}` : "";
+  const digest = effectivePackageDigest(sha256, blobs);
+  const hashSuffix = digest ? `-${digest.slice(0, 12).toLowerCase()}` : "";
   return `${safePkg}@${safeVer}${hashSuffix}`;
 }
 
@@ -117,11 +129,12 @@ function readPackageVersion(directory: string, fallback?: string): string {
 
 export type NodeApplicationComponentLibrary = ApplicationComponentLibraryService & {
   readonly directory: string;
-  isResident(packageName: string, version: string, sha256?: string): boolean;
+  isResident(packageName: string, version: string, sha256?: string, blobs?: CasBlobMap): boolean;
 };
 
 export function createNodeApplicationComponentLibrary(options: {
   readonly componentsDir: string;
+  readonly blobCacheDir?: string;
   readonly catalog: NodeCatalogSource;
   readonly bundledPackages?: readonly BundledLibraryPackage[];
   readonly engineVersion?: string;
@@ -129,6 +142,7 @@ export function createNodeApplicationComponentLibrary(options: {
   readonly onChanged?: () => void;
 }): NodeApplicationComponentLibrary {
   const { componentsDir, catalog, engineVersion } = options;
+  const blobCacheDir = options.blobCacheDir ?? join(dirname(componentsDir), "blobs");
   const bundled = options.bundledPackages ?? [];
   const bundledByPackage = new Map(
     bundled.map(entry => [
@@ -139,10 +153,10 @@ export function createNodeApplicationComponentLibrary(options: {
   const inFlightDownloads = new Map<string, Promise<EnsureLibraryComponentResult>>();
   const inFlightAdoptions = new Map<string, Promise<AdoptLibraryComponentResult>>();
 
-  function isResident(packageName: string, version: string, sha256?: string): boolean {
+  function isResident(packageName: string, version: string, sha256?: string, blobs?: CasBlobMap): boolean {
     const preinstalled = bundledByPackage.get(packageName);
     if (preinstalled !== undefined && preinstalled.version === version) return true;
-    const dir = join(componentsDir, encodeCachedPackageDir(packageName, version, sha256));
+    const dir = join(componentsDir, encodeCachedPackageDir(packageName, version, sha256, blobs));
     return existsSync(dir) && resolveLibraryPackageEntry(dir) !== undefined;
   }
 
@@ -179,7 +193,8 @@ export function createNodeApplicationComponentLibrary(options: {
       };
     }
 
-    const targetDir = join(componentsDir, encodeCachedPackageDir(packageName, version, pkgEntry?.sha256));
+    const effectiveDigest = effectivePackageDigest(pkgEntry?.sha256, pkgEntry?.blobs);
+    const targetDir = join(componentsDir, encodeCachedPackageDir(packageName, version, pkgEntry?.sha256, pkgEntry?.blobs));
     if (existsSync(targetDir) && resolveLibraryPackageEntry(targetDir) !== undefined) {
       return {
         package: packageName,
@@ -190,7 +205,7 @@ export function createNodeApplicationComponentLibrary(options: {
       };
     }
 
-    const downloadKey = `${packageName}@${version}${pkgEntry?.sha256 ? `#${pkgEntry.sha256.slice(0, 12)}` : ""}`;
+    const downloadKey = `${packageName}@${version}${effectiveDigest ? `#${effectiveDigest.slice(0, 12)}` : ""}`;
     const existing = inFlightDownloads.get(downloadKey);
     if (existing !== undefined) return await existing;
 
@@ -208,9 +223,20 @@ export function createNodeApplicationComponentLibrary(options: {
           }
         }
         await mkdir(componentsDir, { recursive: true });
-        const tmpDir = join(componentsDir, `.${encodeCachedPackageDir(packageName, version, pkgEntry?.sha256)}.${randomUUID()}.tmp`);
+        const tmpDir = join(
+          componentsDir,
+          `.${encodeCachedPackageDir(packageName, version, pkgEntry?.sha256, pkgEntry?.blobs)}.${randomUUID()}.tmp`,
+        );
         try {
           await extractTarGzSafely(archiveBytes, tmpDir);
+          if (pkgEntry.blobs !== undefined) {
+            await hydrateCasBlobs({
+              blobs: pkgEntry.blobs,
+              blobCacheDir,
+              targetDir: tmpDir,
+              signal: controller.signal,
+            });
+          }
           if (resolveLibraryPackageEntry(tmpDir) === undefined) {
             throw new Error(`Global Library archive ${downloadKey} does not contain a valid Hypit entry.`);
           }
@@ -293,7 +319,7 @@ export function createNodeApplicationComponentLibrary(options: {
         const preinstalled = bundledByPackage.get(name);
         const isBundledMatch = preinstalled !== undefined && preinstalled.version === entry.version;
         const incompatible = !isEngineVersionSatisfied(engineVersion, entry.minEngineVersion);
-        const resident = isResident(name, entry.version, entry.sha256);
+        const resident = isResident(name, entry.version, entry.sha256, entry.blobs);
         projectedPackages[name] = {
           ...entry,
           ...(isBundledMatch ? { bundled: true } : {}),

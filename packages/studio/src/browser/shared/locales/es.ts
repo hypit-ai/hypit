@@ -130,6 +130,10 @@ const es: StudioMessages = {
   "settings.defaults.protocol.soundEffect": "Efectos de sonido",
   "settings.defaults.protocol.matting": "Recorte de video",
   "settings.defaults.protocol.transcription": "Transcripción",
+  "settings.concurrency.title": "Concurrencia de generación",
+  "settings.concurrency.description": "Número máximo de tareas de generación simultáneas. Las solicitudes limitadas esperan y se reintentan automáticamente.",
+  "settings.concurrency.decrease": "Reducir concurrencia de generación",
+  "settings.concurrency.increase": "Aumentar concurrencia de generación",
 };
 
 export default es;

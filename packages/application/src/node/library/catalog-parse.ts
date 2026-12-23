@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
+import { parseCasBlobMap } from "@hypit/project";
 import {
   globalLibraryAssetKinds,
   globalLibraryCardCategories,
@@ -238,6 +239,15 @@ export function parseCatalogIndex(
     if (!isPlainObject(entry) || typeof entry.version !== "string" || entry.version.trim().length === 0) {
       throw new Error(`Global Library package entry ${name} requires a version string.`);
     }
+    let blobs: GlobalLibraryPackageEntry["blobs"];
+    if (entry.blobs !== undefined) {
+      try {
+        blobs = parseCasBlobMap(entry.blobs, baseUrl, `Global Library package ${name}.blobs`);
+      } catch (error) {
+        if (strict) throw error;
+        continue;
+      }
+    }
     packages[name] = {
       version: entry.version.trim(),
       ...(typeof entry.tarballUrl === "string" && entry.tarballUrl.trim().length > 0
@@ -245,6 +255,7 @@ export function parseCatalogIndex(
         : {}),
       ...(typeof entry.sha256 === "string" && entry.sha256.trim().length > 0 ? { sha256: entry.sha256.trim() } : {}),
       ...(typeof entry.bytes === "number" && Number.isSafeInteger(entry.bytes) && entry.bytes >= 0 ? { bytes: entry.bytes } : {}),
+      ...(blobs === undefined ? {} : { blobs }),
       ...(typeof entry.minEngineVersion === "string" && entry.minEngineVersion.trim().length > 0
         ? { minEngineVersion: entry.minEngineVersion.trim() }
         : {}),

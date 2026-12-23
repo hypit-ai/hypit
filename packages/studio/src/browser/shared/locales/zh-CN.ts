@@ -130,6 +130,10 @@ const zhCN: StudioMessages = {
   "settings.defaults.protocol.soundEffect": "音效生成",
   "settings.defaults.protocol.matting": "视频抠像",
   "settings.defaults.protocol.transcription": "语音转写",
+  "settings.concurrency.title": "生成并发数",
+  "settings.concurrency.description": "本地同时运行的最大生成任务数。触发服务端限流时会自动退避重试。",
+  "settings.concurrency.decrease": "减少生成并发数",
+  "settings.concurrency.increase": "增加生成并发数",
 };
 
 export default zhCN;

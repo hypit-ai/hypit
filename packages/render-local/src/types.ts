@@ -117,10 +117,20 @@ export type StagedPictureProgram = StagedPictureFiles & {
   ) => StillStreamHandle;
 };
 
+export type PictureFrameCaptureFormatOptions = {
+  readonly format?: "png" | "jpg";
+  readonly quality?: number;
+};
+
 export type PictureFrameCaptureWorker = {
   /** Apply a versioned program update at a frame boundary, preserving unaffected instances. */
   readonly update: (update: PictureProgramUpdate) => Promise<void>;
-  readonly capture: (frame: number, transparent: boolean, signal?: AbortSignal) => Promise<Uint8Array>;
+  readonly capture: (
+    frame: number,
+    transparent: boolean,
+    signal?: AbortSignal,
+    options?: PictureFrameCaptureFormatOptions,
+  ) => Promise<Uint8Array>;
   /** Unified browser visual export supporting `encoded-h264` (WebCodecs) and `raw-rgba` (GPU pack + async staging readback). */
   readonly exportVisualRange: (
     request: WorkerVisualExportRequest,

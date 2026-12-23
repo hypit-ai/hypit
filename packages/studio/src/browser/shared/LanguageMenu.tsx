@@ -9,7 +9,7 @@ import {
 
 export type LanguageMenuProps = {
   /** Compact icon trigger for Topbar, or labeled dropdown button for Settings. */
-  readonly variant: "icon" | "button";
+  readonly variant: "icon" | "button" | "row";
   /** Optional callback notified when the dropdown menu opens or closes. */
   readonly onOpenChange?: (open: boolean) => void;
   /** Extra classes for the icon trigger (e.g. responsive hiding). */
@@ -39,6 +39,11 @@ export function LanguageMenu({ variant, onOpenChange, className, iconSize = 24 }
           title={t("language.switchTitle", { current: currentNative })}
         >
           <Languages size={iconSize} strokeWidth={1.75} aria-hidden="true" />
+        </Menu.Trigger>
+      ) : variant === "row" ? (
+        <Menu.Trigger className="dropdown-item">
+          <Languages size={15} />{t("settings.language.title")}
+          <span className="account-menu-value">{currentNative}</span><ChevronDown size={13} />
         </Menu.Trigger>
       ) : (
         <Menu.Trigger
