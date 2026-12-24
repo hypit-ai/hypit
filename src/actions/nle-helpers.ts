@@ -1,5 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import type { ApplicationProjection } from "@hypit/application";
 import { definedKind, operationInput } from "@hypit/nle/session/operations";
 import type {
   NleDocumentObservation,
@@ -33,6 +34,41 @@ export async function resolveRegisteredProject(
   const root = await resolveProjectRoot(projectOption);
   const registered = await host.registerProject(root, signal);
   return { id: registered.id, root };
+}
+
+/**
+ * Side-effect-free lookup for read-only tools: matches an already-registered project
+ * via GET /api/application without calling POST /api/application/projects/register.
+ */
+export async function resolveExistingProject(
+  host: LocalHostClient,
+  projectOption: string | undefined,
+  signal: AbortSignal,
+): Promise<{ readonly id: string; readonly root: string }> {
+  const app = await host.request<ApplicationProjection>("/api/application", { signal });
+  if (projectOption !== undefined && projectOption.length > 0) {
+    const byId = app.projects.find(item => item.id === projectOption);
+    if (byId !== undefined) return { id: byId.id, root: byId.root };
+  }
+  const root = await resolveProjectRoot(projectOption);
+  let matched = app.projects.find(item => item.root === root);
+  if (matched === undefined) {
+    for (const item of app.projects) {
+      const canonical = await realpath(item.root).catch(() => undefined);
+      if (canonical === root) {
+        matched = item;
+        break;
+      }
+    }
+  }
+  if (matched === undefined) {
+    throw new HypitError(
+      "not-found",
+      "project-not-registered",
+      `Project at ${root} is not registered with Hypit Host yet. Register it first via studio_open (with noOpen: true) or project_setup.`,
+    );
+  }
+  return { id: matched.id, root: matched.root };
 }
 
 export function resolveProjectRelativePath(root: string, rawPath: string): string {
@@ -236,7 +272,7 @@ export function normalizeNleBatchStep(raw: unknown, editRate: EditRate, index: n
 
 export async function withNleSession<Result>(
   host: LocalHostClient,
-  options: { readonly project?: string; readonly historyKey?: string },
+  options: { readonly project?: string; readonly historyKey?: string; readonly readOnly?: boolean },
   signal: AbortSignal,
   run: (ctx: {
     readonly root: string;
@@ -244,8 +280,13 @@ export async function withNleSession<Result>(
     readonly observeDocument: (composition?: string) => Promise<NleDocumentObservation>;
   }) => Promise<Result>,
 ): Promise<Result> {
-  const root = await resolveProjectRoot(options.project);
-  const project = await host.openProject(root, signal);
+  const existing = options.readOnly === true
+    ? await resolveExistingProject(host, options.project, signal)
+    : undefined;
+  const root = existing === undefined ? await resolveProjectRoot(options.project) : existing.root;
+  const project = existing === undefined
+    ? await host.openProject(root, signal)
+    : await host.openProjectById(existing.id, signal);
   let session: { readonly handle: string; readonly project: string; readonly url: string } | undefined;
   try {
     session = await host.request("/api/application/sessions", {

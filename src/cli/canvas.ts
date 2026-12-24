@@ -18,6 +18,7 @@ import { resolveNodeProjectBoundary as projectRoot } from "@hypit/project/node";
 
 type Options = {
   readonly project?: string;
+  readonly projectId?: string;
   readonly historyKey?: string;
   readonly node?: string;
   readonly environment?: string;
@@ -69,12 +70,19 @@ export async function canvasCommand(
   }
   if (action === "apply" && options.input === undefined) throw new CliUsageError("canvas apply requires --input (or --schema).");
   if (action === "invoke" && options.expectedRevision === undefined) throw new CliUsageError("canvas invoke requires --if-revision.");
+  if (action === "invoke" && (options.expectedQuote === undefined || options.expectedQuote.trim().length === 0)) {
+    throw new CliUsageError("canvas invoke requires --if-quote.");
+  }
 
-  const root = options.project === undefined
-    ? await projectRoot(process.cwd())
-    : await projectRoot(await realpath(resolve(options.project)));
   const path = projectCanvasFile;
-  const project = await host.openProject(root, signal);
+  const project = options.projectId !== undefined
+    ? await host.openProjectById(options.projectId, signal)
+    : await host.openProject(
+        options.project === undefined
+          ? await projectRoot(process.cwd())
+          : await projectRoot(await realpath(resolve(options.project))),
+        signal,
+      );
   let session: LaunchedSession | undefined;
   try {
     session = await host.request<LaunchedSession>("/api/application/sessions", {

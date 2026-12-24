@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import type { ApplicationProjection } from "@hypit/application";
 import { HypitError } from "@hypit/project";
 import { templateCommand } from "../../cli/template.js";
-import { resolveProjectRoot, resolveRegisteredProject } from "../nle-helpers.js";
+import { resolveExistingProject, resolveProjectRoot, resolveRegisteredProject } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
   defineAction,
@@ -53,6 +53,11 @@ export const projectActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const target = typeof input.target === "string" && input.target.length > 0 ? input.target : undefined;
+      if (ctx.readOnly) {
+        const existing = await resolveExistingProject(host, target, ctx.signal);
+        const value = await host.request(`/api/application/projects/${encodeURIComponent(existing.id)}`, { signal: ctx.signal });
+        return { value };
+      }
       let root: string;
       if (target === undefined) {
         root = await resolveProjectRoot(undefined);

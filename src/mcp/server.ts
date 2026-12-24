@@ -252,9 +252,12 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
             },
             instructions:
               "Hypit local video production MCP server connected directly to ApplicationHost. "
+              + "Read-only tools never auto-start ApplicationHost or register projects; if Host is stopped, run `hypit host start` first, and register existing projects via studio_open (noOpen: true) or project_setup. "
               + "Inspect projects, assets, components, timelines (SVML), and Canvas boards before editing. "
-              + "Use nle_validate and nle_preview_frames for quality verification before nle_export. "
-              + "For AIGC generation, quote first (canvas_quote / execution_quote) before invoking paid tools.",
+              + "Use nle_validate and nle_preview_frames for quality verification before nle_export."
+              + (tiers.includes("paid")
+                ? " For AIGC generation, quote first (canvas_quote / execution_quote) and pass ifQuote / ifBinding before invoking paid tools."
+                : ""),
           });
           return;
         }
@@ -292,6 +295,7 @@ export async function runHypitMcpServer(options: HypitMcpServerOptions = {}): Pr
             const ctx = createActionContext({
               signal: controller.signal,
               mode: "mcp",
+              readOnly: action.annotations.readOnlyHint,
               historyKey,
               progress: false,
               hostConnector,

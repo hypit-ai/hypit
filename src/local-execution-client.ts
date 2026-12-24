@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { NodeExecutionHostClient } from "@hypit/execution/node";
-import type { ProjectExecutionClient, ProjectExecutionDiscovery } from "@hypit/project";
+import { HypitError, type ProjectExecutionClient, type ProjectExecutionDiscovery } from "@hypit/project";
 import {
   findLocalServiceEndpoint,
   readLocalServiceEndpoint,
@@ -43,9 +43,19 @@ function spawnExecutionHost(signal?: AbortSignal): Promise<void> {
   });
 }
 
-export async function connectLocalExecution(options: LocalServiceEndpointOptions, signal?: AbortSignal) {
+export async function connectLocalExecution(
+  options: LocalServiceEndpointOptions & { readonly autoStart?: boolean },
+  signal?: AbortSignal,
+) {
   const found = await findLocalServiceEndpoint("execution", options);
   if (found === undefined) {
+    if (options.autoStart === false) {
+      throw new HypitError(
+        "unavailable",
+        "execution-host-not-running",
+        "Hypit Execution Host is not running. Run `hypit execution start` before calling read-only tools.",
+      );
+    }
     if (options.path !== undefined) throw new Error(`No Execution Host is available at ${options.path}.`);
     await spawnExecutionHost(signal);
     await waitForLocalService("execution", options, signal);

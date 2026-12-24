@@ -39,6 +39,7 @@ export async function queryLiveMcpServer(options = {}) {
 
   const child = spawn(process.execPath, serverArgs, {
     cwd,
+    env: options.env ?? process.env,
     stdio: ["pipe", "pipe", "pipe"],
   });
 
@@ -124,18 +125,35 @@ export async function queryLiveMcpServer(options = {}) {
 
 function collectNonDestructiveViolations(tool) {
   const violations = [];
+  if (tool.name === "asset_adopt") {
+    violations.push("asset_adopt releases Delivery Spool outputs and must be destructiveHint=true");
+  }
+  if (tool.name === "execution_set_default") {
+    const req = Array.isArray(tool.inputSchema?.required) ? tool.inputSchema.required : [];
+    const modelProp = tool.inputSchema?.properties?.model;
+    const nullable = Array.isArray(modelProp?.anyOf) && modelProp.anyOf.some(b => b?.type === "null");
+    if (!req.includes("model") || nullable) {
+      violations.push("execution_set_default must require non-null model (use execution_clear_default to clear)");
+    }
+  }
   const items = tool.inputSchema?.properties?.operations?.items;
   const variants = items?.anyOf ? items.anyOf : (items ? [items] : []);
   for (const variant of variants) {
     const kind = variant?.properties?.kind?.const;
-    if (typeof kind === "string" && /\.(?:remove|ripple-remove|clear|disconnect)$/u.test(kind)) {
+    if (typeof kind === "string" && /\.(?:remove|ripple-remove|clear|disconnect|replace)$/u.test(kind)) {
       violations.push(`operation kind "${kind}"`);
+    }
+    if (kind === "input.set-value") {
+      const req = Array.isArray(variant?.required) ? variant.required : [];
+      if (!req.includes("value")) {
+        violations.push('input.set-value omits required "value" (clear path)');
+      }
     }
     const mutBranches = variant?.properties?.mutation?.anyOf;
     if (Array.isArray(mutBranches)) {
       for (const branch of mutBranches) {
         const action = branch?.properties?.action?.const;
-        if (action === "remove" || action === "clear") {
+        if (action === "remove" || action === "clear" || action === "replace-all") {
           violations.push(`${kind ?? "op"}.mutation="${action}"`);
         }
       }
@@ -222,6 +240,18 @@ export function validateToolsListCompliance(toolsResp, effectiveProfile, protoco
     }
     if (ann.readOnlyHint && tool.name === "host_status" && tool.inputSchema.properties?.checkUpdates !== undefined) {
       throw new Error("host_status must remain strictly local read-only without checkUpdates.");
+    }
+    if (tool.name === "canvas_invoke") {
+      const req = Array.isArray(tool.inputSchema?.required) ? tool.inputSchema.required : [];
+      if (!req.includes("ifQuote") || !req.includes("ifRevision")) {
+        throw new Error("canvas_invoke must require both ifRevision and ifQuote.");
+      }
+    }
+    if (tool.name === "execution_submit") {
+      const req = Array.isArray(tool.inputSchema?.required) ? tool.inputSchema.required : [];
+      if (!req.includes("ifBinding")) {
+        throw new Error("execution_submit must require ifBinding.");
+      }
     }
     if (!ann.destructiveHint) {
       const violations = collectNonDestructiveViolations(tool);

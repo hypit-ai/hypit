@@ -6,6 +6,7 @@ import { resolveNodeProjectBoundary as projectRoot } from "@hypit/project/node";
 
 type AssetOptions = {
   readonly project?: string;
+  readonly projectId?: string;
   readonly kind?: string;
   readonly to?: string;
   readonly name?: string;
@@ -193,7 +194,7 @@ export async function assetCommand(
     throw new CliUsageError("asset adopt requires an Invocation id.");
   }
 
-  const projectId = await resolveProjectId(host, options.project, signal);
+  const projectId = options.projectId ?? await resolveProjectId(host, options.project, signal);
   const encodedId = encodeURIComponent(projectId);
 
   if (action === "list") {

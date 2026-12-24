@@ -4,7 +4,7 @@ import {
 } from "@hypit/canvas/session/protocol";
 import { HypitError, projectCanvasFile } from "@hypit/project";
 import { canvasCommand } from "../../cli/canvas.js";
-import { resolveProjectRoot } from "../nle-helpers.js";
+import { resolveExistingProject, resolveProjectRoot } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
   defineAction,
@@ -108,8 +108,8 @@ const canvasOperationSchema = s.anyOf([
     kind: s.literal("input.set-value"),
     node: s.id(),
     input: s.id(),
-    value: s.jsonValue("Literal JSON value (omit to clear)."),
-  }, { required: ["kind", "node", "input"] }),
+    value: s.jsonValue("Literal JSON value (required; use canvas_remove to clear a value)."),
+  }, { required: ["kind", "node", "input", "value"] }),
   s.object({
     kind: s.literal("input.set-resource"),
     node: s.id(),
@@ -117,7 +117,6 @@ const canvasOperationSchema = s.anyOf([
     mutation: s.anyOf([
       s.object({ action: s.literal("set"), value: resourceValueSchema, index: s.integer({ minimum: 0 }) }, { required: ["action", "value"] }),
       s.object({ action: s.literal("append"), items: s.array(resourceValueSchema, { minItems: 1 }) }, { required: ["action", "items"] }),
-      s.object({ action: s.literal("replace-all"), items: s.array(resourceValueSchema) }, { required: ["action", "items"] }),
       s.object({ action: s.literal("reorder"), from: s.integer({ minimum: 0 }), to: s.integer({ minimum: 0 }) }, { required: ["action", "from", "to"] }),
     ]),
   }, { required: ["kind", "node", "input", "mutation"] }),
@@ -158,12 +157,18 @@ const canvasRemoveOperationSchema = s.anyOf([
     }, { required: ["source", "target", "input", "index"] }),
   }, { required: ["kind", "wire"] }),
   s.object({
+    kind: s.literal("input.set-value"),
+    node: s.id(),
+    input: s.id(),
+  }, { required: ["kind", "node", "input"] }),
+  s.object({
     kind: s.literal("input.set-resource"),
     node: s.id(),
     input: s.id(),
     mutation: s.anyOf([
       s.object({ action: s.literal("remove"), index: s.integer({ minimum: 0 }) }, { required: ["action", "index"] }),
       s.object({ action: s.literal("clear") }, { required: ["action"] }),
+      s.object({ action: s.literal("replace-all"), items: s.array(resourceValueSchema) }, { required: ["action", "items"] }),
     ]),
   }, { required: ["kind", "node", "input", "mutation"] }),
   s.object({
@@ -195,11 +200,16 @@ export const canvasActions: readonly ActionDefinition[] = [
     }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
+      const project = typeof input.project === "string" ? input.project : undefined;
+      const projectId = ctx.readOnly
+        ? (await resolveExistingProject(host, project, ctx.signal)).id
+        : undefined;
       const node = typeof input.node === "string" && input.node.length > 0 ? input.node : undefined;
       const view = (input.view as "board" | "catalog" | "node" | "history" | undefined) ?? (node === undefined ? "board" : "node");
       const action = view === "board" ? "inspect" : view;
       return await canvasCommand(host, action, {
-        ...(typeof input.project === "string" ? { project: input.project } : {}),
+        ...(project === undefined ? {} : { project }),
+        ...(projectId === undefined ? {} : { projectId }),
         historyKey: ctx.historyKey,
         ...(node === undefined ? {} : { node }),
       }, ctx.signal);
@@ -378,8 +388,13 @@ export const canvasActions: readonly ActionDefinition[] = [
     }, { required: ["node"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
+      const project = typeof input.project === "string" ? input.project : undefined;
+      const projectId = ctx.readOnly
+        ? (await resolveExistingProject(host, project, ctx.signal)).id
+        : undefined;
       return await canvasCommand(host, "quote", {
-        ...(typeof input.project === "string" ? { project: input.project } : {}),
+        ...(project === undefined ? {} : { project }),
+        ...(projectId === undefined ? {} : { projectId }),
         historyKey: ctx.historyKey,
         node: String(input.node),
         ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
@@ -393,7 +408,7 @@ export const canvasActions: readonly ActionDefinition[] = [
     mcpName: "canvas_invoke",
     title: "Invoke Paid Canvas Recipe Node",
     description:
-      "Submit a single Canvas recipe node for AIGC generation (may incur provider/host charges). Requires anti-drift ifRevision (and ifQuote from canvas_quote). Completed outputs materialize automatically into assets/canvas/.",
+      "Submit a single Canvas recipe node for AIGC generation (may incur provider/host charges). Requires both anti-drift ifRevision and ifQuote from canvas_quote. Completed outputs materialize automatically into assets/canvas/.",
     domain: "canvas",
     tier: "paid",
     annotations: DESTRUCTIVE_OPEN,
@@ -402,22 +417,25 @@ export const canvasActions: readonly ActionDefinition[] = [
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),
       node: s.id("Recipe node ID in canvas.json."),
       ifRevision: s.id("Canvas revision token returned by canvas_quote."),
-      ifQuote: s.string({ minLength: 1, description: "Executable quoteId returned by canvas_quote." }),
+      ifQuote: s.id("Executable quoteId returned by canvas_quote (required to prevent unquoted charges)."),
       invocationId: s.string({ minLength: 1, description: "Optional caller-supplied idempotency UUID." }),
       environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
       endpoint: s.string({ minLength: 1, description: "Optional explicit provider endpoint ID." }),
-    }, { required: ["node", "ifRevision"] }),
+    }, { required: ["node", "ifRevision", "ifQuote"] }),
     async execute(ctx, input) {
-      const host = await ctx.connectHost();
-      if (typeof input.ifRevision !== "string" || input.ifRevision.length === 0) {
-        throw new HypitError("invalid-request", "missing-revision", "canvas.invoke requires ifRevision.");
+      if (typeof input.ifRevision !== "string" || input.ifRevision.trim().length === 0) {
+        throw new HypitError("invalid-request", "missing-revision", "canvas.invoke requires ifRevision from canvas.quote.");
       }
+      if (typeof input.ifQuote !== "string" || input.ifQuote.trim().length === 0) {
+        throw new HypitError("invalid-request", "missing-quote", "canvas.invoke requires ifQuote from canvas.quote.");
+      }
+      const host = await ctx.connectHost();
       return await canvasCommand(host, "invoke", {
         ...(typeof input.project === "string" ? { project: input.project } : {}),
         historyKey: ctx.historyKey,
         node: String(input.node),
         expectedRevision: input.ifRevision,
-        ...(typeof input.ifQuote === "string" ? { expectedQuote: input.ifQuote } : {}),
+        expectedQuote: input.ifQuote,
         ...(typeof input.invocationId === "string" ? { invocation: input.invocationId } : {}),
         ...(typeof input.environment === "string" ? { environment: input.environment } : {}),
         ...(typeof input.endpoint === "string" ? { endpoint: input.endpoint } : {}),
@@ -443,8 +461,13 @@ export const canvasActions: readonly ActionDefinition[] = [
     }, { required: ["node"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
+      const project = typeof input.project === "string" ? input.project : undefined;
+      const projectId = ctx.readOnly
+        ? (await resolveExistingProject(host, project, ctx.signal)).id
+        : undefined;
       return await canvasCommand(host, "wait", {
-        ...(typeof input.project === "string" ? { project: input.project } : {}),
+        ...(project === undefined ? {} : { project }),
+        ...(projectId === undefined ? {} : { projectId }),
         historyKey: ctx.historyKey,
         node: String(input.node),
         ...(typeof input.invocationId === "string" ? { invocation: input.invocationId } : {}),
