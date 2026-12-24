@@ -72,6 +72,7 @@ const es: StudioMessages = {
   "projects.card.open": "Abrir",
   "home.actions.openPath": "Abrir ruta",
   "home.actions.newProject": "Nuevo proyecto",
+  "home.projects.newCardMeta": "Empezar desde cero",
   "home.project.directoryMissing": "Directorio no encontrado",
   "home.project.pin": "Fijar",
   "home.project.unpin": "Desfijar",

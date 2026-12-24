@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { FolderOpen, Plus, Search, Trash2, X } from "lucide-react";
+import { ArrowRight, FolderOpen, Plus, Search, Trash2, X } from "lucide-react";
 import {
   createProject,
   initializeProject,
@@ -13,6 +13,7 @@ import {
   type RegisteredProject,
   type WorkspaceMode,
 } from "./api.js";
+import { HYPIT_SYMBOL_PATH } from "./brand.js";
 import { useI18n } from "./shared/i18n.js";
 import { Notice } from "./shared/Notice.js";
 import { ProjectCard } from "./shared/ProjectCard.js";
@@ -150,11 +151,13 @@ export function ProjectsPage(props: ProjectsPageProps) {
               )}
             </label>
 
-            <div className="projects-tools">
-              {capabilities.localFilesystem && (
+            {capabilities.localFilesystem && (
+              <div className="projects-tools">
                 <button
                   type="button"
-                  className="studio-btn-secondary"
+                  className="studio-btn-secondary projects-open-path"
+                  title={t("home.actions.openPath")}
+                  aria-label={t("home.actions.openPath")}
                   onClick={() => {
                     setFolderPath("");
                     setInitIfMissing(false);
@@ -165,38 +168,58 @@ export function ProjectsPage(props: ProjectsPageProps) {
                   <FolderOpen size={15} strokeWidth={1.75} aria-hidden="true" />
                   <span>{t("home.actions.openPath")}</span>
                 </button>
-              )}
-
-              <button
-                type="button"
-                className="studio-btn-primary"
-                disabled={createBusy}
-                onClick={() => void handleCreateDirect()}
-              >
-                <Plus size={15} strokeWidth={2.1} aria-hidden="true" />
-                <span>{t("home.actions.newProject")}</span>
-              </button>
-            </div>
+              </div>
+            )}
           </header>
 
-          {visibleProjects.length === 0 ? (
+          {trimmedQuery.length > 0 && visibleProjects.length === 0 ? (
             <div className="projects-empty">
-              {trimmedQuery.length > 0 ? (
-                <strong>{t("home.projects.emptySearch")}</strong>
-              ) : (
-                <button
-                  type="button"
-                  className="studio-btn-primary"
-                  disabled={createBusy}
-                  onClick={() => void handleCreateDirect()}
-                >
-                  <Plus size={15} strokeWidth={2.1} aria-hidden="true" />
-                  <span>{t("home.actions.newProject")}</span>
-                </button>
-              )}
+              <strong>{t("home.projects.emptySearch")}</strong>
             </div>
           ) : (
             <div className="projects-grid">
+              {trimmedQuery.length === 0 && (
+                <button
+                  type="button"
+                  className="project-card project-new-card"
+                  disabled={createBusy}
+                  onClick={() => void handleCreateDirect()}
+                >
+                  <span className="project-card-media project-new-media" aria-hidden="true">
+                    <svg
+                      className="project-new-bands"
+                      viewBox="0 0 320 180"
+                      preserveAspectRatio="xMidYMid slice"
+                    >
+                      <rect width="320" height="180" className="project-new-band-1" />
+                      <polygon points="158,0 360,0 360,180 92.5,180" className="project-new-band-2" />
+                      <polygon points="216,0 360,0 360,180 150.5,180" className="project-new-band-3" />
+                    </svg>
+                    <svg
+                      className="project-new-emblem"
+                      viewBox="0 0 320 276"
+                      fill="none"
+                      shapeRendering="geometricPrecision"
+                    >
+                      <path d={HYPIT_SYMBOL_PATH} fill="#ffffff" />
+                    </svg>
+                    <span className="project-new-plus">
+                      <Plus strokeWidth={2.4} />
+                    </span>
+                  </span>
+                  <span className="project-card-foot">
+                    <span className="project-card-info">
+                      <span className="project-card-title-row">
+                        <span className="project-card-name">{t("home.actions.newProject")}</span>
+                      </span>
+                      <span className="project-card-meta">{t("home.projects.newCardMeta")}</span>
+                    </span>
+                    <span className="project-new-arrow" aria-hidden="true">
+                      <ArrowRight size={15} strokeWidth={1.85} />
+                    </span>
+                  </span>
+                </button>
+              )}
               {visibleProjects.map((project) => (
                 <ProjectCard
                   key={project.id}

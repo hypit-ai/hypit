@@ -72,6 +72,7 @@ const ja: StudioMessages = {
   "projects.card.open": "開く",
   "home.actions.openPath": "パスを開く",
   "home.actions.newProject": "新規プロジェクト",
+  "home.projects.newCardMeta": "白紙から作成",
   "home.project.directoryMissing": "ディレクトリが見つかりません",
   "home.project.pin": "ピン留め",
   "home.project.unpin": "ピン留めを解除",

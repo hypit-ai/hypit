@@ -72,6 +72,7 @@ const zhTW: StudioMessages = {
   "projects.card.open": "開啟",
   "home.actions.openPath": "開啟路徑",
   "home.actions.newProject": "新增專案",
+  "home.projects.newCardMeta": "從空白開始",
   "home.project.directoryMissing": "目錄不存在",
   "home.project.pin": "釘選",
   "home.project.unpin": "取消釘選",

@@ -78,6 +78,7 @@ export const en = {
   "projects.card.open": "Open",
   "home.actions.openPath": "Open path",
   "home.actions.newProject": "New project",
+  "home.projects.newCardMeta": "Start from scratch",
   "home.project.directoryMissing": "Directory missing",
   "home.project.pin": "Pin",
   "home.project.unpin": "Unpin",

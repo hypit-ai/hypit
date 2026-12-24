@@ -72,6 +72,7 @@ const ko: StudioMessages = {
   "projects.card.open": "열기",
   "home.actions.openPath": "경로 열기",
   "home.actions.newProject": "새 프로젝트",
+  "home.projects.newCardMeta": "새로 시작하기",
   "home.project.directoryMissing": "디렉터리를 찾을 수 없음",
   "home.project.pin": "고정",
   "home.project.unpin": "고정 해제",

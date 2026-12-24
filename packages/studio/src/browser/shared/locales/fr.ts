@@ -72,6 +72,7 @@ const fr: StudioMessages = {
   "projects.card.open": "Ouvrir",
   "home.actions.openPath": "Ouvrir un dossier",
   "home.actions.newProject": "Nouveau projet",
+  "home.projects.newCardMeta": "Partir de zéro",
   "home.project.directoryMissing": "Dossier introuvable",
   "home.project.pin": "Épingler",
   "home.project.unpin": "Désépingler",

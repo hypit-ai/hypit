@@ -72,6 +72,7 @@ const de: StudioMessages = {
   "projects.card.open": "Öffnen",
   "home.actions.openPath": "Pfad öffnen",
   "home.actions.newProject": "Neues Projekt",
+  "home.projects.newCardMeta": "Neu beginnen",
   "home.project.directoryMissing": "Ordner nicht gefunden",
   "home.project.pin": "Anheften",
   "home.project.unpin": "Loslösen",

@@ -72,6 +72,7 @@ const zhCN: StudioMessages = {
   "projects.card.open": "打开",
   "home.actions.openPath": "打开路径",
   "home.actions.newProject": "新建项目",
+  "home.projects.newCardMeta": "从空白开始",
   "home.project.directoryMissing": "目录不存在",
   "home.project.pin": "置顶",
   "home.project.unpin": "取消置顶",
