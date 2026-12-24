@@ -129,7 +129,6 @@
   --action-primary-ink: #ffffff;
   --action-primary-disabled-bg: color-mix(in srgb, #ececef, #1b1b22 var(--studio-theme-weight));
   --action-primary-disabled-ink: color-mix(in srgb, #8e8e98, #6b6b76 var(--studio-theme-weight));
-  --action-primary-disabled-ring: color-mix(in srgb, rgb(24 24 27 / 8%), rgb(228 228 242 / 8%) var(--studio-theme-weight));
 
   /* NLE monochrome editing controls & brand-accent navigation/indicator tokens */
   --nle-control-active-bg: var(--text);
@@ -153,7 +152,7 @@
      - --surface          : Primary cards, panels & Composer
      - --surface-floating : Floating chips & elevated badges (+1 step in dark)
      - --surface-elevated : Subtle inner control fills & secondary panels on cards
-     - --popover          : Floating menus, popovers & dialogs (outer-black cut + 1px inner-light bezel) */
+     - --popover          : Floating menus, popovers & dialogs (lifted surface + optical shadow, borderless) */
   --bg-well: color-mix(in srgb, var(--light-0), var(--dark-0) var(--studio-theme-weight));
   --bg: color-mix(in srgb, var(--light-1), var(--dark-1) var(--studio-theme-weight));
   --neutral-bg: var(--bg);
@@ -162,25 +161,25 @@
   --surface-elevated: color-mix(in srgb, var(--light-3), var(--dark-3) var(--studio-theme-weight));
   --alpha-checker-bg: var(--bg-well);
   --alpha-checker-tile: color-mix(in srgb, var(--light-4), var(--dark-3) var(--studio-theme-weight));
-  --popover: color-mix(in srgb, var(--light-2), #141419 var(--studio-theme-weight));
-  --popover-border: color-mix(in srgb, var(--light-border), rgb(255 255 255 / 11%) var(--studio-theme-weight));
+  --popover: color-mix(in srgb, var(--light-2), rgb(18 18 24 / 94%) var(--studio-theme-weight));
+  --popover-border: color-mix(in srgb, rgb(24 16 20 / 8%), rgb(255 255 255 / 11.5%) var(--studio-theme-weight));
+  --popover-separator: color-mix(in srgb, rgb(24 16 20 / 7%), rgb(255 255 255 / 9%) var(--studio-theme-weight));
   --popover-shadow:
-    0 0 0 1px color-mix(in srgb, transparent, rgb(0 0 0 / 70%) var(--studio-theme-weight)),
-    0 1px 3px color-mix(in srgb, rgb(0 0 0 / 5%), transparent var(--studio-theme-weight)),
-    0 16px 40px color-mix(in srgb, rgb(0 0 0 / 10%), rgb(0 0 0 / 64%) var(--studio-theme-weight));
+    inset 0 1px 0 color-mix(in srgb, transparent, rgb(255 255 255 / 18%) var(--studio-theme-weight)),
+    inset 0 0 0 1px color-mix(in srgb, transparent, rgb(255 255 255 / 11.5%) var(--studio-theme-weight)),
+    0 0 0 1px color-mix(in srgb, rgb(24 16 20 / 8%), rgb(0 0 0 / 78%) var(--studio-theme-weight)),
+    0 8px 22px color-mix(in srgb, rgb(0 0 0 / 8%), rgb(0 0 0 / 56%) var(--studio-theme-weight)),
+    0 28px 64px -6px color-mix(in srgb, rgb(0 0 0 / 13%), rgb(0 0 0 / 82%) var(--studio-theme-weight));
   --control-bg: var(--surface-elevated);
-  --control-recessed-bg: color-mix(in srgb, var(--light-3), #0a0a0d var(--studio-theme-weight));
+  --control-field-bg: color-mix(in srgb, hsl(var(--tone-h) var(--tone-s-light) 94.5%), rgb(255 255 255 / 5.2%) var(--studio-theme-weight));
+  --control-field-hover: color-mix(in srgb, hsl(var(--tone-h) var(--tone-s-light) 91.6%), rgb(255 255 255 / 8.5%) var(--studio-theme-weight));
+  --control-field-focus: color-mix(in srgb, hsl(var(--tone-h) var(--tone-s-light) 96.8%), rgb(255 255 255 / 7.2%) var(--studio-theme-weight));
+  --control-recessed-bg: color-mix(in srgb, var(--light-0), #0a0a0d var(--studio-theme-weight));
   --control-recessed-hover: color-mix(in srgb, hsl(var(--tone-h) var(--tone-s-light) 91.5%), #101015 var(--studio-theme-weight));
-  --control-raised-bg: color-mix(in srgb, var(--light-3), #17171d var(--studio-theme-weight));
-  --control-raised-hover: color-mix(in srgb, rgb(24 16 20 / 6%), #1d1d24 var(--studio-theme-weight));
-  --control-border: color-mix(in srgb, var(--light-border), rgb(228 228 242 / 11%) var(--studio-theme-weight));
+  --control-raised-bg: color-mix(in srgb, rgb(24 16 20 / 5.2%), rgb(255 255 255 / 6.8%) var(--studio-theme-weight));
+  --control-raised-hover: color-mix(in srgb, rgb(24 16 20 / 8.8%), rgb(255 255 255 / 11%) var(--studio-theme-weight));
   --control-border-hover: color-mix(in srgb, var(--light-border-strong), rgb(228 228 242 / 18%) var(--studio-theme-weight));
   --control-field-border: color-mix(in srgb, transparent, rgb(228 228 242 / 9%) var(--studio-theme-weight));
-  --surface-card-border: color-mix(in srgb, var(--light-border), rgb(255 255 255 / 7%) var(--studio-theme-weight));
-  --surface-top-edge: color-mix(in srgb, var(--light-border), rgb(255 255 255 / 10.5%) var(--studio-theme-weight));
-  --surface-card-border-hover: color-mix(in srgb, var(--light-border-strong), rgb(255 255 255 / 14%) var(--studio-theme-weight));
-  --surface-card-top-hover: color-mix(in srgb, var(--light-border-strong), rgb(255 255 255 / 19%) var(--studio-theme-weight));
-  --surface-card-divider: color-mix(in srgb, var(--light-border), rgb(255 255 255 / 5.5%) var(--studio-theme-weight));
   --titlebar: color-mix(in srgb, var(--light-1), var(--dark-2) var(--studio-theme-weight));
   /* Translucent interactive tints adapt cleanly over any surface (cards, backdrops, floating popovers). */
   --hover: color-mix(in srgb, rgb(24 16 20 / 4.8%), rgb(255 255 255 / 6.5%) var(--studio-theme-weight));

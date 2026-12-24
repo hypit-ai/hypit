@@ -99,7 +99,7 @@
   grid-template-columns: 1fr 1fr;
   gap: 2px;
   padding: 2px;
-  border: 1px solid var(--control-border);
+  border: 0;
   border-radius: 7px;
   background: var(--nle-field);
   flex: none;

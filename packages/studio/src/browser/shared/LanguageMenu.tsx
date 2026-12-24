@@ -42,8 +42,10 @@ export function LanguageMenu({ variant, onOpenChange, className, iconSize = 24 }
         </Menu.Trigger>
       ) : variant === "row" ? (
         <Menu.Trigger className="dropdown-item">
-          <Languages size={15} />{t("settings.language.title")}
-          <span className="account-menu-value">{currentNative}</span><ChevronDown size={13} />
+          <Languages size={15} strokeWidth={1.75} aria-hidden="true" />
+          <span>{t("settings.language.title")}</span>
+          <span className="account-menu-value">{currentNative}</span>
+          <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
         </Menu.Trigger>
       ) : (
         <Menu.Trigger

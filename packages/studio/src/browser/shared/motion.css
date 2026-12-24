@@ -25,9 +25,11 @@
   translate: -50% -50%;
   max-height: calc(100dvh - 32px);
   overflow: auto;
-  border: 1px solid var(--popover-border);
+  border: 0;
   border-radius: var(--radius-xl);
   background: var(--popover);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
   color: var(--text);
   box-shadow: var(--popover-shadow);
   transition: opacity .2s var(--ease-soft), scale .2s var(--ease-soft), translate .2s var(--ease-soft);

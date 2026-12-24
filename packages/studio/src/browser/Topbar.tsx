@@ -1,7 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Monitor, ChevronsLeft, ChevronsRight, ExternalLink, FolderKanban, LogIn, Moon, RefreshCw, Settings, Sun, User } from "lucide-react";
+import { Check, ChevronDown, Monitor, ChevronsLeft, ChevronsRight, ExternalLink, FolderKanban, LogIn, Moon, RefreshCw, Settings, Sun } from "lucide-react";
 import {
   cancelAccountLogin,
   completeAccountLogin,
@@ -15,7 +15,7 @@ import {
   type WorkspaceMode,
 } from "./api.js";
 import type { DiscoverTab } from "./discover-bridge.js";
-import { HypitBrandMark } from "./brand.js";
+import { HypitBrandMark, HypitGuestAvatar } from "./brand.js";
 import { COMMUNITY_LINKS } from "./shared/community.js";
 import { useI18n, type StudioMessageKey } from "./shared/i18n.js";
 import { LanguageMenu } from "./shared/LanguageMenu.js";
@@ -97,11 +97,11 @@ function useTopbarLayout(
         const icon = parseFloat(style.getPropertyValue("--ws-icon")) || 30;
         const iconGap = parseFloat(style.getPropertyValue("--ws-icon-gap")) || 4;
         const personalGap = parseFloat(style.getPropertyValue("--ws-personal-gap")) || 8;
-        const dividerMargin = parseFloat(style.getPropertyValue("--ws-divider-margin")) || 10;
+        const groupGap = parseFloat(style.getPropertyValue("--ws-group-gap")) || 20;
         const avatarW = Math.ceil(account.offsetWidth);
         const rightAccount = avatarW + 2;
         const rightProjects = icon + personalGap + avatarW + 4;
-        const rightWide = (2 * icon + iconGap) + (2 * dividerMargin + 1) + rightProjects;
+        const rightWide = (2 * icon + iconGap) + groupGap + rightProjects;
         const costs = [rightWide, rightProjects, rightAccount];
 
         setLayout(previous => {
@@ -133,12 +133,12 @@ function useTopbarLayout(
       const content = items ? items.offsetWidth + parseFloat(getComputedStyle(brand.parentElement!).columnGap)
         + (nav ? parseFloat(getComputedStyle(nav).marginLeft) : 0) : 0;
       const room = available - content;
-      // Five equal chrome buttons, four gaps and a divider with space on both sides.
+      // Five equal chrome buttons, four intra-group gaps and one double-width group gap.
       const icon = parseFloat(style.getPropertyValue("--browse-icon"));
       const gap = parseFloat(style.getPropertyValue("--browse-gap"));
       const tight = parseFloat(style.getPropertyValue("--browse-tight"));
-      const costs = [5 * icon + 6 * gap + 1, 5 * icon + 6 * tight + 1,
-        3 * icon + 4 * tight + 1, icon + tight, 0];
+      const costs = [5 * icon + 6 * gap, 5 * icon + 6 * tight,
+        3 * icon + 4 * tight, icon + tight, 0];
       setLayout(previous => {
         const current = browsingLayouts.indexOf(previous as BrowsingLayout);
         const safeCurrent = current === -1 ? 0 : current;
@@ -168,8 +168,10 @@ function ThemeMenu({ themeSetting, onSetTheme }: Pick<TopbarProps, "themeSetting
   return (
     <Menu.Root>
       <Menu.Trigger className="dropdown-item">
-        <current.Icon size={15} />{t("settings.theme.title")}
-        <span className="account-menu-value">{current.label}</span><ChevronDown size={13} />
+        <current.Icon size={15} strokeWidth={1.75} aria-hidden="true" />
+        <span>{t("settings.theme.title")}</span>
+        <span className="account-menu-value">{current.label}</span>
+        <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="dropdown-positioner" align="end" sideOffset={4}>
@@ -323,10 +325,13 @@ function accountSummary(
       subtitle: account.profile?.email ?? t("account.signedInSubtitle"),
     };
   }
+  if (account.pendingLogin) {
+    return { signedIn: false, initial: "H", title: "Hypit", subtitle: t("account.pendingHint") };
+  }
   if (account.status === "reconnect") {
     return { signedIn: false, initial: "H", title: "Hypit", subtitle: t("account.sessionExpired") };
   }
-  return { signedIn: false, initial: "H", title: "Hypit", subtitle: t("account.signedOutSubtitle") };
+  return { signedIn: false, initial: "H", title: "Hypit", subtitle: t("account.signInHint") };
 }
 
 export function Topbar(props: TopbarProps) {
@@ -495,7 +500,6 @@ export function Topbar(props: TopbarProps) {
   useEffect(() => {
     if (!showPreferences) setLanguageOpen(false);
   }, [showPreferences]);
-  const showLogin = !isWorkspace && !summary.signedIn && !pendingLogin && props.account.status !== "reconnect";
   const chromeIconSize = isWorkspace ? 18 : 24;
 
   const projectLink = (
@@ -513,7 +517,7 @@ export function Topbar(props: TopbarProps) {
       }}
     >
       <FolderKanban size={showProjects ? chromeIconSize : 15} strokeWidth={1.75} aria-hidden="true" />
-      {!showProjects && t("nav.projects")}
+      {!showProjects && <span>{t("nav.projects")}</span>}
     </a>
   );
 
@@ -661,27 +665,31 @@ export function Topbar(props: TopbarProps) {
                   : <Moon size={chromeIconSize} strokeWidth={1.75} aria-hidden="true" />}
               </button>
             </div>
-
-            <span className="studio-topbar-divider" aria-hidden="true" />
           </>}
           <div className="studio-topbar-personal">
             {showProjects && projectLink}
 
             <Popover.Root open={accountOpen} onOpenChange={setAccountOpen}>
               <Popover.Trigger
-                className={`studio-avatar-btn${summary.signedIn ? " is-connected" : ""}${showLogin ? " is-login" : ""}`}
+                className={`studio-avatar-btn${summary.signedIn ? " is-connected" : ""}`}
                 aria-label={!isWorkspace && !summary.signedIn ? t("account.signInShort") : t("account.label")}
-                title={summary.signedIn ? summary.title : isWorkspace ? t("account.label") : summary.subtitle}
+                title={
+                  summary.signedIn
+                    ? summary.title
+                    : props.account.status === "reconnect"
+                      ? summary.subtitle
+                      : isWorkspace
+                        ? t("account.label")
+                        : t("account.signedOutSubtitle")
+                }
               >
                 {!isWorkspace && pendingLogin ? <RefreshCw size={15} className="spin" /> : avatarUrl ? (
                   <img className="studio-avatar-img" src={avatarUrl} alt="" onError={() => setAvatarFailed(true)} />
                 ) : summary.signedIn ? (
                   <span className="studio-avatar-initial" aria-hidden="true">{summary.initial}</span>
                 ) : (
-                  <User size={isWorkspace ? 14 : 17} strokeWidth={1.75} aria-hidden="true" />
+                  <HypitGuestAvatar />
                 )}
-                {showLogin &&
-                  <span className="studio-login-label">{t("account.signInShort")}</span>}
                 {!isWorkspace && props.account.status === "reconnect" && <span className="account-warning" />}
               </Popover.Trigger>
 
@@ -693,42 +701,40 @@ export function Topbar(props: TopbarProps) {
                       <span className={`studio-avatar-badge${summary.signedIn ? " is-connected" : ""}`} aria-hidden="true">
                         {avatarUrl ? (
                           <img className="studio-avatar-img" src={avatarUrl} alt="" onError={() => setAvatarFailed(true)} />
-                        ) : summary.signedIn ? summary.initial : <User size={15} strokeWidth={1.7} />}
+                        ) : summary.signedIn ? summary.initial : <HypitGuestAvatar />}
                       </span>
                       <div className="studio-account-meta">
                         <strong>{summary.title}</strong>
                         <small>{summary.subtitle}</small>
                       </div>
-                      <button
-                        type="button"
-                        className="icon-button"
-                        disabled={refreshingAccount}
-                        aria-label={t("account.refreshAria")}
-                        title={t("account.refresh")}
-                        onClick={() => void handleRefreshAccount()}
-                      >
-                        <RefreshCw size={13} className={refreshingAccount ? "spin" : undefined} />
-                      </button>
+                      {(summary.signedIn || pendingLogin || props.account.status === "reconnect") && (
+                        <button
+                          type="button"
+                          className="icon-button"
+                          disabled={refreshingAccount}
+                          aria-label={t("account.refreshAria")}
+                          title={t("account.refresh")}
+                          onClick={() => void handleRefreshAccount()}
+                        >
+                          <RefreshCw size={13} className={refreshingAccount ? "spin" : undefined} />
+                        </button>
+                      )}
                     </div>
 
                     {!summary.signedIn && !pendingLogin && (
-                      <div className="studio-account-auth-box">
-                        <p className="studio-account-hint">{t("account.signInHint")}</p>
-                        <button
-                          type="button"
-                          className="studio-btn-primary studio-account-cta"
-                          disabled={authBusy}
-                          onClick={() => void handleStartLogin()}
-                        >
-                          <LogIn size={13} strokeWidth={1.8} />
-                          <span>{authBusy ? t("account.openingSignIn") : t("account.signInButton")}</span>
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        className="studio-btn-primary studio-account-cta"
+                        disabled={authBusy}
+                        onClick={() => void handleStartLogin()}
+                      >
+                        <LogIn size={14} strokeWidth={1.85} aria-hidden="true" />
+                        <span>{authBusy ? t("account.openingSignIn") : t("account.signInButton")}</span>
+                      </button>
                     )}
 
                     {pendingLogin && (
                       <div className="studio-account-auth-box">
-                        <p className="studio-account-hint">{t("account.pendingHint")}</p>
                         <div className="studio-account-pending-actions">
                           <a
                             className="studio-btn-secondary"
@@ -736,7 +742,7 @@ export function Topbar(props: TopbarProps) {
                             target="_blank"
                             rel="noopener noreferrer"
                           >
-                            <ExternalLink size={12} />
+                            <ExternalLink size={13} strokeWidth={1.75} aria-hidden="true" />
                             <span>{t("account.openAuthPage")}</span>
                           </a>
                           <button type="button" className="studio-btn-secondary" disabled={authBusy} onClick={() => void handleCancelLogin()}>
@@ -780,7 +786,7 @@ export function Topbar(props: TopbarProps) {
                       props.onNavigate("/settings");
                     }}
                   >
-                    <Settings size={13} strokeWidth={1.65} />
+                    <Settings size={15} strokeWidth={1.75} aria-hidden="true" />
                     <span>{t("nav.settings")}</span>
                   </a>
                   {!showPreferences && <>
@@ -792,7 +798,9 @@ export function Topbar(props: TopbarProps) {
                     <div className="dropdown-separator" aria-hidden="true" />
                     {COMMUNITY_LINKS.map(({ label, href, Icon }) => (
                       <a className="dropdown-item" key={label} href={href} target="_blank" rel="noopener noreferrer">
-                        <Icon width={15} height={15} />{label}<ExternalLink size={13} className="account-menu-value" />
+                        <Icon width={15} height={15} aria-hidden="true" />
+                        <span>{label}</span>
+                        <ExternalLink size={13} strokeWidth={1.75} className="account-menu-value" aria-hidden="true" />
                       </a>
                     ))}
                   </>}

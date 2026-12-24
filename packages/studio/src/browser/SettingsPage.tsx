@@ -33,6 +33,7 @@ import {
   type ApplicationTheme,
   type AgentModelSettings,
 } from "./api.js";
+import { HypitGuestAvatar } from "./brand.js";
 import { useI18n, type StudioMessageKey } from "./shared/i18n.js";
 import { LanguageMenu } from "./shared/LanguageMenu.js";
 import { StudioDialog } from "./shared/StudioDialog.js";
@@ -418,7 +419,7 @@ export function SettingsPage(props: SettingsPageProps) {
                       ) : signedIn ? (
                         <span>{accountInitial}</span>
                       ) : (
-                        <User size={20} strokeWidth={1.7} />
+                        <HypitGuestAvatar />
                       )}
                     </div>
 

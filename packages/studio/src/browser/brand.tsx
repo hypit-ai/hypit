@@ -38,3 +38,27 @@ export function HypitBrandMark() {
     </span>
   );
 }
+
+/**
+ * Signed-out guest avatar — shares the New Project card's 20° Cherry-Rose tri-band
+ * grammar, rebalanced for a 1:1 circle so the pale blush Band 1 frames the upper-left
+ * sky while the crisp white portrait silhouette rests over saturated Band 2 & Band 3.
+ */
+export function HypitGuestAvatar() {
+  return (
+    <svg
+      className="studio-guest-avatar"
+      viewBox="0 0 64 64"
+      aria-hidden="true"
+      shapeRendering="geometricPrecision"
+    >
+      <rect width="64" height="64" className="studio-guest-band-1" />
+      <polygon points="24,0 88,0 88,64 0.7,64" className="studio-guest-band-2" />
+      <polygon points="45,0 88,0 88,64 21.7,64" className="studio-guest-band-3" />
+      <g className="studio-guest-silhouette">
+        <circle cx="32" cy="23.5" r="10.4" />
+        <path d="M8 64 C8 47.8 18.6 37.6 32 37.6 C45.4 37.6 56 47.8 56 64 Z" />
+      </g>
+    </svg>
+  );
+}

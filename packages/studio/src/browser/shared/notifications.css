@@ -21,9 +21,11 @@
   max-width: 100%;
   min-height: var(--control-height);
   padding: var(--space-detail) var(--control-compact-inset);
-  border: 1px solid var(--popover-border);
+  border: 0;
   border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--light-2), #16161c var(--studio-theme-weight));
+  background: var(--popover);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
   box-shadow: var(--popover-shadow);
   color: var(--text);
   pointer-events: auto;
@@ -32,6 +34,7 @@
   text-align: left;
 }
 .region-notice-error { background: var(--error-soft); color: var(--error); }
+.region-notice-success > svg:first-child { color: var(--success); }
 .region-notice-message { white-space: pre-wrap; overflow-wrap: anywhere; max-height: min(180px, 30vh); overflow: auto; user-select: text; }
 .region-notice-actions {
   grid-column: 2 / -1;

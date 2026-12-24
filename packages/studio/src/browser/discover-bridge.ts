@@ -51,6 +51,7 @@ export type ShellToDiscoverMessage =
     readonly locale: string;
     readonly bg: string;
     readonly promptMode: DiscoverPromptMode;
+    readonly topInset?: number;
     readonly transition?: DiscoverThemeTransition;
   }
   | {
@@ -59,7 +60,7 @@ export type ShellToDiscoverMessage =
   };
 
 export type DiscoverAction =
-  | { readonly action: "copyPrompt"; readonly text: string }
+  | { readonly action: "copyPrompt"; readonly text: string; readonly copied?: boolean }
   | { readonly action: "openExternal"; readonly url: string }
   | { readonly action: "createProject"; readonly name?: string; readonly mode?: WorkspaceMode }
   | { readonly action: "navigate"; readonly route: "/projects" | "/settings" };
@@ -67,6 +68,7 @@ export type DiscoverAction =
 export type DiscoverToShellMessage =
   | { readonly type: "hypit:ready" }
   | { readonly type: "hypit:error" }
+  | { readonly type: "hypit:overlay"; readonly open: boolean }
   | { readonly type: "hypit:home-tabs"; readonly tabs: readonly DiscoverTab[]; readonly active: string | null }
   | ({ readonly type: "hypit:action" } & DiscoverAction);
 
@@ -216,6 +218,10 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
     case "hypit:ready":
     case "hypit:error":
       return { type: record.type };
+    case "hypit:overlay": {
+      if (typeof record.open !== "boolean") return undefined;
+      return { type: "hypit:overlay", open: record.open };
+    }
     case "hypit:home-tabs": {
       const tabs = normalizeTabs(record.tabs);
       if (tabs === undefined) return undefined;
@@ -228,7 +234,12 @@ export function parseDiscoverMessage(raw: unknown): DiscoverToShellMessage | und
       switch (record.action) {
         case "copyPrompt": {
           if (typeof record.text !== "string" || record.text.length === 0) return undefined;
-          return { type: "hypit:action", action: "copyPrompt", text: record.text };
+          return {
+            type: "hypit:action",
+            action: "copyPrompt",
+            text: record.text,
+            ...(record.copied === true ? { copied: true } : {}),
+          };
         }
         case "openExternal": {
           const parsed = parseHttpUrl(typeof record.url === "string" ? record.url : undefined);
