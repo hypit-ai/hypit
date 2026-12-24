@@ -16,7 +16,7 @@ import {
   readLocalServiceEndpoint,
   terminateProcessGracefully,
 } from "../local-endpoint.js";
-import { errorCategory, type ErrorCategory } from "@hypit/project";
+import { errorCategory, HypitError, type ErrorCategory } from "@hypit/project";
 import { hostReleaseRelation, hypitRelease } from "../release.js";
 
 export class LocalHostError extends Error {
@@ -86,6 +86,11 @@ export class LocalHostClient {
       { method: "POST", body: { root }, signal });
   }
 
+  async openProjectById(id: string, signal: AbortSignal) {
+    return await this.request<{ readonly handle: string; readonly project: string }>("/api/application/projects",
+      { method: "POST", body: { id }, signal });
+  }
+
   async registerProject(root: string, signal: AbortSignal) {
     return await this.request<{ readonly id: string; readonly name: string; readonly root: string }>("/api/application/projects/register",
       { method: "POST", body: { root }, signal });
@@ -111,6 +116,10 @@ function siblingCliEntry(): string | undefined {
   return existsSync(candidate) ? candidate : undefined;
 }
 
+export type ConnectLocalHostOptions = {
+  readonly autoStart?: boolean;
+};
+
 /**
  * Reuses a protocol-compatible newer Host (never downgrades), upgrades an older idle Host via
  * graceful handover when this distribution can spawn a replacement CLI Host, and falls back to
@@ -118,7 +127,7 @@ function siblingCliEntry(): string | undefined {
  */
 async function ensureCompatibleRelease(
   found: NodeHypitApplicationEndpoint,
-  options: NodeHypitApplicationEndpointOptions,
+  options: NodeHypitApplicationEndpointOptions & ConnectLocalHostOptions,
   signal: AbortSignal,
 ): Promise<NodeHypitApplicationEndpoint | undefined> {
   const hostProtocol = found.protocolVersion ?? 1;
@@ -136,13 +145,12 @@ async function ensureCompatibleRelease(
     );
   }
 
-  // Standalone bundles (e.g. hypit-mcp.mjs) do not ship a sibling cli.js Host binary.
-  // Never shut down a user's running Host unless we can reliably spawn its replacement.
-  if (siblingCliEntry() === undefined) {
+  // Read-only callers and standalone bundles without a sibling cli.js must never stop/hand over a running Host.
+  if (options.autoStart === false || siblingCliEntry() === undefined) {
     if (protocolCompatible) return found;
     throw new Error(
       `Running Hypit Host (release ${found.release}, protocol v${hostProtocol}, process ${found.process}) `
-      + `is incompatible with this MCP server (release ${hypitRelease}, protocol v${applicationProtocolVersion}). `
+      + `is incompatible with this client (release ${hypitRelease}, protocol v${applicationProtocolVersion}). `
       + `Upgrade/restart Hypit Desktop or run \`hypit host stop --force && hypit host start\`.`,
     );
   }
@@ -211,13 +219,23 @@ export async function stopLocalHost(
   }
 }
 
-/** Attaches to the user's Host, triggering graceful release handover or starting it detached when needed. */
-export async function connectLocalHost(options: NodeHypitApplicationEndpointOptions, signal: AbortSignal): Promise<LocalHostClient> {
+/** Attaches to the user's Host, triggering graceful release handover or starting it detached when needed (unless autoStart is false). */
+export async function connectLocalHost(
+  options: NodeHypitApplicationEndpointOptions & ConnectLocalHostOptions,
+  signal: AbortSignal,
+): Promise<LocalHostClient> {
   const found = await findNodeHypitApplicationEndpoint(options);
   if (found !== undefined) {
     const compatible = await ensureCompatibleRelease(found, options, signal);
     if (compatible !== undefined) return new LocalHostClient(compatible);
   } else {
+    if (options.autoStart === false) {
+      throw new HypitError(
+        "unavailable",
+        "host-not-running",
+        "Hypit ApplicationHost is not running. Run `hypit host start` (or run a write/setup tool such as studio_open or project_setup) before calling read-only tools.",
+      );
+    }
     await cleanupStaleLocalServiceEndpoint("application", options);
   }
   const entry = siblingCliEntry();
@@ -263,7 +281,7 @@ export async function connectLocalHost(options: NodeHypitApplicationEndpointOpti
 }
 
 export type LocalHostConnector = {
-  connect(signal: AbortSignal): Promise<LocalHostClient>;
+  connect(signal: AbortSignal, options?: ConnectLocalHostOptions): Promise<LocalHostClient>;
   invalidate(): void;
 };
 
@@ -285,25 +303,31 @@ export function createLocalHostConnector(
     cached = undefined;
   };
 
-  const connect = async (signal: AbortSignal): Promise<LocalHostClient> => {
+  const trackClient = (client: LocalHostClient): LocalHostClient => {
+    const tracked = new LocalHostClient(client.endpoint, {
+      onDisconnect: () => {
+        if (cached === tracked) cached = undefined;
+      },
+    });
+    cached = tracked;
+    return tracked;
+  };
+
+  const connect = async (signal: AbortSignal, connectOptions?: ConnectLocalHostOptions): Promise<LocalHostClient> => {
     signal.throwIfAborted();
     if (cached !== undefined && isProcessAlive(cached.endpoint.process)) {
       return cached;
     }
     cached = undefined;
+    if (connectOptions?.autoStart === false) {
+      const client = await connectLocalHost({ ...options, autoStart: false }, signal);
+      return trackClient(client);
+    }
     if (connecting === undefined) {
       const controller = new AbortController();
       attemptController = controller;
       const attempt = connectLocalHost(options, controller.signal)
-        .then(client => {
-          const tracked = new LocalHostClient(client.endpoint, {
-            onDisconnect: () => {
-              if (cached === tracked) cached = undefined;
-            },
-          });
-          cached = tracked;
-          return tracked;
-        })
+        .then(trackClient)
         .finally(() => {
           if (connecting === attempt) {
             connecting = undefined;

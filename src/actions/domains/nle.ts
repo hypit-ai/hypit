@@ -632,7 +632,10 @@ export const nleActions: readonly ActionDefinition[] = [
           : typeof input.track === "string" ? "track"
           : input.at !== undefined ? "at"
           : "overview");
-      return await withNleSession(host, typeof input.project === "string" ? { project: input.project } : {}, ctx.signal, async ({ routes, observeDocument }) => {
+      return await withNleSession(host, {
+        ...(typeof input.project === "string" ? { project: input.project } : {}),
+        readOnly: ctx.readOnly,
+      }, ctx.signal, async ({ routes, observeDocument }) => {
         let body: NleStudioInspectRequest;
         let atDocRevision: string | undefined;
         const compOpt = composition === undefined ? {} : { composition };
@@ -691,7 +694,10 @@ export const nleActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const composition = typeof input.composition === "string" ? input.composition : undefined;
-      return await withNleSession(host, typeof input.project === "string" ? { project: input.project } : {}, ctx.signal, async ({ routes }) => {
+      return await withNleSession(host, {
+        ...(typeof input.project === "string" ? { project: input.project } : {}),
+        readOnly: ctx.readOnly,
+      }, ctx.signal, async ({ routes }) => {
         const result = await host.request<{
           readonly ok: boolean;
           readonly document: string;
@@ -839,9 +845,9 @@ export const nleActions: readonly ActionDefinition[] = [
   makeNleBatchAction({
     id: "nle.edit_timeline",
     mcpName: "nle_edit_timeline",
-    title: "Trim, Split, Move, Retime, Replace, or Copy Timeline Clips",
+    title: "Trim, Split, Move, Retime, or Copy Timeline Clips",
     description:
-      "Atomically perform editorial cuts and retiming: trim, ripple-trim, slip, roll, slide, retime, rate-stretch, speed-curve, split, drop/move, close-gap, media.replace, and attributes.paste. Use nle_remove to delete clips.",
+      "Atomically perform editorial cuts and retiming: trim, ripple-trim, slip, roll, slide, retime, rate-stretch, speed-curve, split, drop/move, close-gap, and attributes.paste. Use nle_replace to replace clip media and nle_remove to delete clips.",
     cliAction: "edit-timeline",
     kinds: [
       "timeline.trim",
@@ -855,7 +861,6 @@ export const nleActions: readonly ActionDefinition[] = [
       "timeline.split",
       "timeline.drop",
       "timeline.close-gap",
-      "media.replace",
       "attributes.paste",
     ],
     operationsDescription: "Ordered editorial timeline operations to apply atomically.",
@@ -879,7 +884,7 @@ export const nleActions: readonly ActionDefinition[] = [
     mcpName: "nle_effects",
     title: "Edit Picture/Audio Processes, Transitions & Crossfades",
     description:
-      "Atomically add, update, reorder, retime, or replace picture/audio processes (on items, isolated stacks, audio tracks, or audio buses), picture cut transitions, and audio crossfades. Use nle_remove to delete effects, transitions, or crossfades.",
+      "Atomically add, update, reorder, or retime picture/audio processes (on items, isolated stacks, audio tracks, or audio buses), picture cut transitions, and audio crossfades. Use nle_replace to replace an existing transition and nle_remove to delete effects, transitions, or crossfades.",
     cliAction: "effects",
     kinds: [
       "process.materialize",
@@ -887,7 +892,6 @@ export const nleActions: readonly ActionDefinition[] = [
       "process.move",
       "process.timing",
       "transition.materialize",
-      "transition.replace",
       "transition.update",
       "crossfade.add",
       "crossfade.update",
@@ -930,7 +934,24 @@ export const nleActions: readonly ActionDefinition[] = [
     operationsDescription: "Ordered audio-bus, parameter-record, and group operations to apply atomically.",
   }),
 
-  // 11b. Destructive NLE Removals (separated so MCP clients always confirm before deleting)
+  // 11b. Destructive NLE Replacements (overwrites existing media or transition bindings)
+  makeNleBatchAction({
+    id: "nle.replace",
+    mcpName: "nle_replace",
+    title: "Replace Timeline Clip Media or Cut Transition",
+    description:
+      "Atomically replace an existing timeline clip's source media (media.replace) or replace an existing cut transition (transition.replace) in timeline.svml. Overwrites existing media/transition bindings; confirm with the user before calling.",
+    cliAction: "replace",
+    tier: "destructive",
+    annotations: DESTRUCTIVE_LOCAL,
+    kinds: [
+      "media.replace",
+      "transition.replace",
+    ],
+    operationsDescription: "Ordered media.replace and transition.replace operations to apply atomically.",
+  }),
+
+  // 11c. Destructive NLE Removals (separated so MCP clients always confirm before deleting)
   makeNleBatchAction({
     id: "nle.remove",
     mcpName: "nle_remove",

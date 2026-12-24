@@ -64,8 +64,11 @@ author facts):
 
 ## 2. Host Lifecycle & Studio Handoff
 
-Commands auto-start the local Engine when needed; manage it explicitly only for diagnostics or clean
-restarts:
+CLI commands and non-read-only MCP tools auto-start the local Engine when needed. In MCP mode,
+read-only tools (`readOnlyHint: true`) never auto-start the Host or register projects — if
+`host_status` reports `stopped` or a read returns `host-not-running`, run `hypit host start`
+yourself, and register existing projects via `studio_open` (`noOpen: true`) or `project_setup`
+before retrying reads:
 
 ```sh
 hypit host status [--no-include-hardware] [--json]   # Local doctor checks, running Host status, roots & GPU/encoder hardware
@@ -78,7 +81,7 @@ hypit mcp [--profile full|core] [--tiers core,paid,destructive,code]    # Start 
 ```
 
 Studio interface preferences (theme, language, default projects directory) live in Studio
-(`/settings`); Agent model defaults live on `hypit execution catalog --view defaults` / `hypit execution set-default`.
+(`/settings`); Agent model defaults live on `hypit execution catalog --view defaults` / `hypit execution set-default` / `hypit execution clear-default`.
 
 Open a project directly in Hypit Studio at the right workspace mode:
 

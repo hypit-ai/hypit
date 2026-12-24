@@ -9,6 +9,7 @@ import { resolveNodeProjectBoundary as projectRoot } from "@hypit/project/node";
 
 type CommentsOptions = {
   readonly project?: string;
+  readonly projectId?: string;
   readonly status?: string;
   readonly composition?: string;
   readonly at?: string;
@@ -122,7 +123,9 @@ export async function commentsCommand(
   options: CommentsOptions,
   signal: AbortSignal,
 ): Promise<CliResult> {
-  const project = await resolveProject(host, options.project, signal);
+  const project = options.projectId !== undefined
+    ? { id: options.projectId, root: options.project ?? "" }
+    : await resolveProject(host, options.project, signal);
   const encodedId = encodeURIComponent(project.id);
 
   if (action === "list") {

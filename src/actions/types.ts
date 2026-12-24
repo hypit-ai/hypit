@@ -37,6 +37,8 @@ export type ActionContext = {
   readonly executionEndpointFile?: string;
   /** True when invoked over MCP (disables interactive stdin prompts and file overwrites where applicable). */
   readonly mode: "cli" | "mcp";
+  /** True when the action must remain strictly side-effect free (never auto-start Host or register projects). */
+  readonly readOnly: boolean;
   /** Caller-isolated undo/redo history key ("cli" for CLI, "mcp:<instanceId>" per MCP server). */
   readonly historyKey: string;
   connectHost(): Promise<LocalHostClient>;

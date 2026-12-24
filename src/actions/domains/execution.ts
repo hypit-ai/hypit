@@ -160,25 +160,56 @@ export const executionActions: readonly ActionDefinition[] = [
   defineAction({
     id: "execution.set_default",
     mcpName: "execution_set_default",
-    title: "Set or Clear Agent Default Model for Protocol",
+    title: "Set Agent Default Model for Protocol",
     description:
-      "Save or clear the user's persistent default model preference for one of the 7 Execution protocols in ApplicationHost settings.",
+      "Save the user's persistent default model preference for one of the 7 Execution protocols in ApplicationHost settings. Use execution_clear_default to clear a saved preference.",
     domain: "execution",
     tier: "core",
     annotations: WRITE_LOCAL_IDEMPOTENT,
     cli: { group: "execution", action: "set-default", positional: "protocol" },
     inputSchema: s.object({
       protocol: s.enum(PROTOCOLS, "Target Execution protocol."),
-      model: s.nullable(s.id("Logical model ID (<vendor>/<model>), or null to clear saved preference.")),
-    }, { required: ["protocol"] }),
+      model: s.id("Logical model ID (<vendor>/<model>)."),
+    }, { required: ["protocol", "model"] }),
     async execute(ctx, input) {
-      const host = await ctx.connectHost();
       const protocol = String(input.protocol);
-      const model = typeof input.model === "string" && input.model.trim().length > 0 ? input.model.trim() : undefined;
+      const model = typeof input.model === "string" ? input.model.trim() : "";
+      if (model.length === 0) {
+        throw new HypitError(
+          "invalid-request",
+          "missing-model",
+          "execution.set_default requires a non-empty model (<vendor>/<model>). Use execution.clear_default to clear a saved preference.",
+        );
+      }
+      const host = await ctx.connectHost();
       return await executionDefaultsCommand(host, {
         protocol,
-        set: model === undefined ? undefined : `${protocol}=${model}`,
-        clear: model === undefined ? protocol : undefined,
+        set: `${protocol}=${model}`,
+        clear: undefined,
+      }, ctx.signal);
+    },
+  }),
+
+  defineAction({
+    id: "execution.clear_default",
+    mcpName: "execution_clear_default",
+    title: "Clear Agent Default Model Preference",
+    description:
+      "Clear a saved default model preference for one of the 7 Execution protocols in ApplicationHost settings (reverts to the official default). Confirm with the user before calling.",
+    domain: "execution",
+    tier: "destructive",
+    annotations: DESTRUCTIVE_LOCAL_IDEMPOTENT,
+    cli: { group: "execution", action: "clear-default", positional: "protocol" },
+    inputSchema: s.object({
+      protocol: s.enum(PROTOCOLS, "Target Execution protocol whose saved default preference should be cleared."),
+    }, { required: ["protocol"] }),
+    async execute(ctx, input) {
+      const protocol = String(input.protocol);
+      const host = await ctx.connectHost();
+      return await executionDefaultsCommand(host, {
+        protocol,
+        set: undefined,
+        clear: protocol,
       }, ctx.signal);
     },
   }),
@@ -232,10 +263,10 @@ export const executionActions: readonly ActionDefinition[] = [
       environment: s.string({ minLength: 1, description: "Optional Execution environment ID." }),
     }, { required: ["capability", "input", "ifBinding"] }),
     async execute(ctx, input) {
-      const { host } = await ctx.connectExecution();
-      if (typeof input.ifBinding !== "string" || input.ifBinding.length === 0) {
+      if (typeof input.ifBinding !== "string" || input.ifBinding.trim().length === 0) {
         throw new HypitError("invalid-request", "missing-binding", "execution.submit requires ifBinding from execution.quote.");
       }
+      const { host } = await ctx.connectExecution();
       return await executionCommand(host, "submit", String(input.capability), {
         inputValue: input.input as JsonValue,
         ...(input.resources !== undefined ? { resourcesValue: input.resources as Readonly<Record<string, unknown>> } : {}),

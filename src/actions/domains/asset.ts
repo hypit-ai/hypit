@@ -1,6 +1,6 @@
 import { HypitError } from "@hypit/project";
 import { assetCommand } from "../../cli/asset.js";
-import { resolveRegisteredProject } from "../nle-helpers.js";
+import { resolveExistingProject, resolveRegisteredProject } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
   defineAction,
@@ -59,11 +59,18 @@ export const assetActions: readonly ActionDefinition[] = [
     async execute(ctx, input) {
       const host = await ctx.connectHost();
       const project = typeof input.project === "string" ? input.project : undefined;
+      const projectId = ctx.readOnly
+        ? (await resolveExistingProject(host, project, ctx.signal)).id
+        : undefined;
       if (typeof input.path === "string" && input.path.length > 0) {
-        return await assetCommand(host, "inspect", input.path, { ...(project === undefined ? {} : { project }) }, ctx.signal);
+        return await assetCommand(host, "inspect", input.path, {
+          ...(project === undefined ? {} : { project }),
+          ...(projectId === undefined ? {} : { projectId }),
+        }, ctx.signal);
       }
       return await assetCommand(host, "list", undefined, {
         ...(project === undefined ? {} : { project }),
+        ...(projectId === undefined ? {} : { projectId }),
         ...(typeof input.kind === "string" ? { kind: input.kind } : {}),
       }, ctx.signal);
     },
@@ -104,10 +111,10 @@ export const assetActions: readonly ActionDefinition[] = [
     mcpName: "asset_adopt",
     title: "Adopt Execution Output as Project Asset",
     description:
-      "Stream completed AIGC/matting Execution invocation outputs into <project>/assets/ (zero scratch files, never overwrites). Full adoption releases the ephemeral Delivery Spool once safely copied; filtered adoption (output/resource set) keeps the spool by default unless keep=false.",
+      "Stream completed AIGC/matting Execution invocation outputs into <project>/assets/ (zero scratch files, never overwrites). Full adoption irreversibly releases the ephemeral Delivery Spool once safely copied unless keep=true; confirm destination and release behavior with the user first.",
     domain: "asset",
-    tier: "core",
-    annotations: WRITE_LOCAL,
+    tier: "destructive",
+    annotations: DESTRUCTIVE_LOCAL,
     cli: { group: "asset", action: "adopt", positional: "invocation" },
     inputSchema: s.object({
       project: s.string({ minLength: 1, description: "Project directory path (defaults to nearest ancestor project)." }),

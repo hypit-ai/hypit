@@ -49,10 +49,16 @@ Every Hypit project is a flat, self-contained local directory anchored by `hypit
 Core constitutional seams to respect at all times:
 
 - **One single-writer `ApplicationHost` + Unified Action Catalog**: `hypit` CLI and `hypit-mcp` (or
-  `hypit mcp`) project the exact same 61 typed Actions over the same local Engine as Hypit Studio
-  (over UDS / Named Pipe, or loopback HTTP for browsers), keeping open tabs live via SSE/WS with
-  write-through persistence and per-session isolated Undo/Redo stacks (`"cli"`, `"mcp:<instanceId>"`,
-  and each Studio browser tab).
+  `hypit mcp`) project the exact same 63 typed Actions (`44` in `--profile core`) over the same local
+  Engine as Hypit Studio (over UDS / Named Pipe, or loopback HTTP for browsers), keeping open tabs
+  live via SSE/WS with write-through persistence and per-session isolated Undo/Redo stacks (`"cli"`,
+  `"mcp:<instanceId>"`, and each Studio browser tab).
+  - **MCP read-only tools are strictly side-effect free**: they never auto-start `ApplicationHost`
+    and never register an unregistered project. If `host_status` reports `stopped` or a read-only
+    MCP tool returns `host-not-running`, **start the Host yourself by running `hypit host start`**
+    (if `hypit` is not installed yet, follow [Install & Machine Setup](references/contracts/install-and-setup.md)).
+    If a read-only tool returns `project-not-registered` for an existing project folder, register it
+    first via `studio_open` (`noOpen: true`) or `project_setup`, then retry the read.
 - **Explicit Adoption & Materialization (Zero Global Media Warehouse)**: AIGC, transcription, and
   matting run in an Executor (`hypit execution` / `hypit canvas`) and stage completed outputs in an
   ephemeral **Delivery Spool** until consumed. Direct Execution outputs intended as project assets
@@ -71,7 +77,7 @@ Core constitutional seams to respect at all times:
 - **SVML is pure data, not a script**: `timeline.svml` holds closed project structure plus open
   package JSON values (`{ package, symbol }` + `<parameters>`). Both surgical edits and bulk
   programmatic builds update `timeline.svml` through `NleEditingSurface` atomic transactions
-  (`hypit nle compositions|structure|place|edit-timeline|patch-items|effects|animate|mix-and-shared|remove`
+  (`hypit nle compositions|structure|place|edit-timeline|patch-items|effects|animate|mix-and-shared|replace|remove`
   or the matching `nle_*` MCP tools, or Studio).
 
 ---

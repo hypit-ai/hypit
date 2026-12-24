@@ -106,6 +106,7 @@ export function findActionByCli(group: string, action: string): ActionDefinition
 export function createActionContext(options: {
   readonly signal: AbortSignal;
   readonly mode: "cli" | "mcp";
+  readonly readOnly?: boolean;
   readonly historyKey: string;
   readonly progress?: boolean;
   readonly endpoint?: LocalServiceEndpointOptions;
@@ -115,9 +116,10 @@ export function createActionContext(options: {
   const endpoint: LocalServiceEndpointOptions = options.endpoint ?? {};
   const executionEndpointFile = options.executionEndpointFile;
   const hostConnector = options.hostConnector ?? createLocalHostConnector(endpoint);
+  const readOnly = options.readOnly === true;
 
   const connectHost = async (): Promise<LocalHostClient> => {
-    return await hostConnector.connect(options.signal);
+    return await hostConnector.connect(options.signal, readOnly ? { autoStart: false } : undefined);
   };
 
   const connectExecution = async (): Promise<{
@@ -129,7 +131,12 @@ export function createActionContext(options: {
     if (targetStandaloneExecution) {
       const { connectLocalExecution } = await import("../local-execution-client.js");
       const execEndpoint = executionEndpointFile === undefined ? endpoint : { path: resolve(executionEndpointFile) };
-      return { host: await connectLocalExecution(execEndpoint, options.signal) };
+      return {
+        host: await connectLocalExecution(
+          readOnly ? { ...execEndpoint, autoStart: false } : execEndpoint,
+          options.signal,
+        ),
+      };
     }
     const accountHost = await connectHost();
     const host = new NodeExecutionHostClient({
@@ -143,6 +150,7 @@ export function createActionContext(options: {
   return {
     signal: options.signal,
     mode: options.mode,
+    readOnly,
     historyKey: options.historyKey,
     progress: options.progress === true,
     endpoint,

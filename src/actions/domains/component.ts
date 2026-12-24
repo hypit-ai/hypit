@@ -1,6 +1,6 @@
 import { componentCommand } from "../../cli/component.js";
 import { libraryCommand } from "../../cli/library.js";
-import { resolveRegisteredProject } from "../nle-helpers.js";
+import { resolveExistingProject, resolveRegisteredProject } from "../nle-helpers.js";
 import { s } from "../schema.js";
 import {
   defineAction,
@@ -88,21 +88,26 @@ export const componentActions: readonly ActionDefinition[] = [
       const projectOpt = typeof input.project === "string" ? input.project : undefined;
       const target = typeof input.target === "string" && input.target.length > 0 ? input.target : undefined;
       const mode = (input.mode as "list" | "inspect" | "check" | undefined) ?? (target === undefined ? "list" : "inspect");
+      const resolveProject = () => ctx.readOnly
+        ? resolveExistingProject(host, projectOpt, ctx.signal)
+        : resolveRegisteredProject(host, projectOpt, ctx.signal);
 
       if (mode === "check" || mode === "inspect") {
+        const project = ctx.readOnly ? await resolveProject() : undefined;
         const res = await componentCommand(host, mode, target, {
           ...(projectOpt === undefined ? {} : { project: projectOpt }),
+          ...(project === undefined ? {} : { projectId: project.id }),
           ...(input.compact === true ? { compact: true } : {}),
           ...(typeof input.kind === "string" ? { kind: input.kind } : {}),
           ...(typeof input.scope === "string" ? { scope: input.scope } : {}),
         }, ctx.signal);
         if (input.listFiles === true) {
-          const project = await resolveRegisteredProject(host, projectOpt, ctx.signal);
+          const resolved = project ?? await resolveProject();
           const slug = target?.replace(/^local\//u, "").split("#")[0];
           const params = new URLSearchParams();
           if (slug) params.set("slug", slug);
           const listed = await host.request<{ readonly files: readonly { readonly path: string; readonly size: number }[] }>(
-            `/api/projects/${encodeURIComponent(project.id)}/components/files${params.size > 0 ? `?${params.toString()}` : ""}`,
+            `/api/projects/${encodeURIComponent(resolved.id)}/components/files${params.size > 0 ? `?${params.toString()}` : ""}`,
             { signal: ctx.signal },
           );
           return {
@@ -113,7 +118,7 @@ export const componentActions: readonly ActionDefinition[] = [
         return res;
       }
 
-      const project = await resolveRegisteredProject(host, projectOpt, ctx.signal);
+      const project = await resolveProject();
       const params = new URLSearchParams({ refresh: "1" });
       if (typeof input.kind === "string") params.set("kind", input.kind);
       if (typeof input.scope === "string") params.set("scope", input.scope);
@@ -190,7 +195,10 @@ export const componentActions: readonly ActionDefinition[] = [
     }, { required: ["path"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
-      const project = await resolveRegisteredProject(host, typeof input.project === "string" ? input.project : undefined, ctx.signal);
+      const projectOpt = typeof input.project === "string" ? input.project : undefined;
+      const project = ctx.readOnly
+        ? await resolveExistingProject(host, projectOpt, ctx.signal)
+        : await resolveRegisteredProject(host, projectOpt, ctx.signal);
       const params = new URLSearchParams({ path: String(input.path) });
       const file = await host.request<{ readonly id: string; readonly path: string; readonly size: number; readonly content: string }>(
         `/api/projects/${encodeURIComponent(project.id)}/components/file?${params.toString()}`,
@@ -256,7 +264,10 @@ export const componentActions: readonly ActionDefinition[] = [
     }, { required: ["path"] }),
     async execute(ctx, input) {
       const host = await ctx.connectHost();
-      const project = await resolveRegisteredProject(host, typeof input.project === "string" ? input.project : undefined, ctx.signal);
+      const projectOpt = typeof input.project === "string" ? input.project : undefined;
+      const project = ctx.readOnly
+        ? await resolveExistingProject(host, projectOpt, ctx.signal)
+        : await resolveRegisteredProject(host, projectOpt, ctx.signal);
       const params = new URLSearchParams({ path: String(input.path) });
       const removed = await host.request<{ readonly id: string; readonly removed: string; readonly diagnostics: readonly unknown[] }>(
         `/api/projects/${encodeURIComponent(project.id)}/components/file?${params.toString()}`,

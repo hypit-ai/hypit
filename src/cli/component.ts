@@ -8,6 +8,7 @@ import { resolveNodeProjectBoundary as projectRoot } from "@hypit/project/node";
 type ComponentOptions = {
   readonly compact?: boolean;
   readonly project?: string;
+  readonly projectId?: string;
   readonly kind?: string;
   readonly scope?: string;
 };
@@ -112,7 +113,7 @@ export async function componentCommand(
     throw new CliUsageError("component list --scope must be all, local, or official.");
   }
 
-  const projectId = await resolveProjectId(host, options.project, signal);
+  const projectId = options.projectId ?? await resolveProjectId(host, options.project, signal);
   const encodedId = encodeURIComponent(projectId);
 
   const params = new URLSearchParams();
