@@ -85,6 +85,16 @@ const bundleMeta = await esbuild({
           contents: 'export function build() { throw new Error("esbuild runs inside ApplicationHost, not the MCP client."); }',
           loader: "js",
         }));
+        // Inline default-catalog snapshot as a pure object literal so standalone hypit-mcp.mjs
+        // never performs an eager relative readFileSync("../../catalog/index.json") at import time
+        // and esbuild can tree-shake it cleanly.
+        build.onLoad({ filter: /packages[\\/]application[\\/]src[\\/]node[\\/]default-catalog\.ts$/ }, async () => {
+          const catalogJson = await readFile(join(repoRoot, "packages", "application", "catalog", "index.json"), "utf8");
+          return {
+            contents: `export const defaultGlobalLibraryCatalogSnapshot = ${catalogJson};`,
+            loader: "js",
+          };
+        });
       },
     },
   ],
@@ -282,6 +292,7 @@ for (const rel of [
   "src/model-catalog-node.ts",
   "src/node-data-root.ts",
   "src/node-execution-binding.ts",
+  "src/project-cover.ts",
   "src/project-media.ts",
   "src/release.ts",
   "scripts/mcp-tools-list.mjs",
