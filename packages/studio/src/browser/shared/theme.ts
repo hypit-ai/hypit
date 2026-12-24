@@ -1,5 +1,8 @@
 export type ResolvedStudioTheme = "light" | "dark";
 
+export const STUDIO_THEME_TRANSITION_MS = 160;
+export const STUDIO_THEME_TRANSITION_EASING = "ease-in-out";
+
 const themeWeight = "--studio-theme-weight";
 
 let themeAnimation: Animation | undefined;
@@ -54,7 +57,7 @@ export function applyStudioTheme(
   if (from && from !== to) {
     const animation = root.animate(
       [{ [themeWeight]: from }, { [themeWeight]: to }],
-      { duration: 160, easing: "ease-in-out", fill: "both" },
+      { duration: STUDIO_THEME_TRANSITION_MS, easing: STUDIO_THEME_TRANSITION_EASING, fill: "both" },
     );
     themeAnimation = animation;
     void animation.finished.then(

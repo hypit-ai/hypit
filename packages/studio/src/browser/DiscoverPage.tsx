@@ -23,7 +23,11 @@ import {
 import { ProjectsPage } from "./ProjectsPage.js";
 import { useI18n } from "./shared/i18n.js";
 import { Notice } from "./shared/Notice.js";
-import type { ResolvedStudioTheme } from "./shared/theme.js";
+import {
+  STUDIO_THEME_TRANSITION_EASING,
+  STUDIO_THEME_TRANSITION_MS,
+  type ResolvedStudioTheme,
+} from "./shared/theme.js";
 import { Topbar } from "./Topbar.js";
 
 export type DiscoverPageProps = {
@@ -59,6 +63,8 @@ export function DiscoverPage(props: DiscoverPageProps) {
   const initialTabRef = useRef<string | null>(activeTab);
   const pendingTabRef = useRef<string | null | undefined>(undefined);
   const creatingProjectRef = useRef(false);
+  const readySyncedRef = useRef(false);
+  const lastPostedThemeRef = useRef<ResolvedStudioTheme>(props.resolvedTheme);
   const latestContextRef = useRef<{ readonly theme: ResolvedStudioTheme; readonly locale: string }>({
     theme: props.resolvedTheme,
     locale,
@@ -108,14 +114,27 @@ export function DiscoverPage(props: DiscoverPageProps) {
   }, [status, attempt]);
 
   // Live-sync theme, locale, and exact resolved background color to the loaded Discover embed.
-  useEffect(() => {
-    if (status !== "ready") return;
+  // Runs in useLayoutEffect before parent App's applyStudioTheme so the postMessage enters the
+  // iframe queue on the same pre-paint frame as the host's 160ms --studio-theme-weight animation.
+  useLayoutEffect(() => {
+    if (status !== "ready") {
+      readySyncedRef.current = false;
+      return;
+    }
+    const animate = readySyncedRef.current && lastPostedThemeRef.current !== props.resolvedTheme;
+    readySyncedRef.current = true;
+    lastPostedThemeRef.current = props.resolvedTheme;
     postToEmbed({
       type: "hypit:context",
       theme: props.resolvedTheme,
       locale,
       bg: resolveStudioBgHex(props.resolvedTheme),
       promptMode,
+      transition: {
+        animate,
+        durationMs: STUDIO_THEME_TRANSITION_MS,
+        easing: STUDIO_THEME_TRANSITION_EASING,
+      },
     });
   }, [status, props.resolvedTheme, locale, promptMode, postToEmbed]);
 

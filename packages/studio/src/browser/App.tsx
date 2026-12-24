@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import {
   fetchApplication,
@@ -199,7 +199,7 @@ export function App() {
   const resolvedTheme = resolveTheme(themeSetting, prefersDark);
   const themeHydratedRef = useRef(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (app === undefined) return;
     const animate = themeHydratedRef.current;
     themeHydratedRef.current = true;

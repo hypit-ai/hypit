@@ -38,6 +38,12 @@ export function resolveDiscoverPromptMode(): DiscoverPromptMode {
   return getHypitDesktopBridge() ? "use" : "copy";
 }
 
+export type DiscoverThemeTransition = {
+  readonly animate: boolean;
+  readonly durationMs: number;
+  readonly easing: string;
+};
+
 export type ShellToDiscoverMessage =
   | {
     readonly type: "hypit:context";
@@ -45,6 +51,7 @@ export type ShellToDiscoverMessage =
     readonly locale: string;
     readonly bg: string;
     readonly promptMode: DiscoverPromptMode;
+    readonly transition?: DiscoverThemeTransition;
   }
   | {
     readonly type: "hypit:select-tab";

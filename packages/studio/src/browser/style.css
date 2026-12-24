@@ -2,7 +2,7 @@
 :root {
   --studio-bg: var(--bg);
   /* Pure white paper in light mode (matching hypit.ai), cool-zinc --dark-1 in dark mode. */
-  --studio-paper: color-mix(in srgb, #ffffff, var(--bg) var(--studio-theme-weight));
+  --studio-paper: color-mix(in srgb, #ffffff, var(--dark-1) var(--studio-theme-weight));
   --studio-bg-well: var(--bg-well);
   --studio-surface: var(--surface);
   --studio-surface-2: var(--surface-elevated);
