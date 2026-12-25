@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Writable } from "node:stream";
 import { isFatalGpuRenderError, type OpfsSegmentMetaWire, type PictureOutputColorimetry } from "@hypit/picture-program";
 import type {
@@ -657,30 +657,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     });
   }
 
-  async renderToFile(
-    job: Omit<PictureRenderSegmentJob, "priority" | "order">,
-    destination: string,
-    options: { readonly signal?: AbortSignal; readonly onProgress?: (completedFrames: number) => void } = {},
-  ): Promise<PictureRenderSegmentArtifact> {
-    if (this.#closed) {
-      throw new DOMException("Render segment store is closed.", "AbortError");
-    }
-    options.signal?.throwIfAborted();
-    this.#preemptBackground("Preempted by direct delivery span render.");
-    const fullJob: PictureRenderSegmentJob = { ...job, priority: "playhead", order: 0 };
-    const controller = new AbortController();
-    const runSignal = options.signal === undefined
-      ? controller.signal
-      : AbortSignal.any([controller.signal, options.signal]);
-    const { primary } = await this.#warmWorker.serialize(() =>
-      this.#executeSegment(fullJob, runSignal, {
-        ephemeralDestination: destination,
-        ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
-      }),
-    );
-    return primary;
-  }
-
   enqueue(job: PictureRenderSegmentJob): Promise<PictureRenderSegmentArtifact> {
     if (this.#closed) {
       return Promise.reject(new DOMException("Render segment store is closed.", "AbortError"));
@@ -890,7 +866,6 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     job: PictureRenderSegmentJob,
     signal: AbortSignal,
     options?: {
-      readonly ephemeralDestination?: string;
       readonly forceHostDisk?: boolean;
       readonly onProgress?: (completedFrames: number) => void;
       readonly onSliceClean?: (artifact: PictureRenderSegmentArtifact) => void;
@@ -898,14 +873,13 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
   ): Promise<{ readonly primary: PictureRenderSegmentArtifact; readonly artifacts: readonly PictureRenderSegmentArtifact[] }> {
     signal.throwIfAborted();
 
-    const isEphemeral = options?.ephemeralDestination !== undefined;
-    const timeoutController = isEphemeral ? undefined : new AbortController();
+    const timeoutController = new AbortController();
     // Stall watchdog (resets on every compilation/prepare/frame progress event): aborts a
     // genuinely hung worker after `DEFAULT_SEGMENT_TIMEOUT_MS` of zero progress without killing
     // long heavy segments that are actively rendering frames on integrated GPUs.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const resetWatchdog = () => {
-      if (timeoutController === undefined || timeoutController.signal.aborted) return;
+      if (timeoutController.signal.aborted) return;
       if (timer !== undefined) clearTimeout(timer);
       timer = setTimeout(() => {
         timeoutController.abort(new Error(`Render segment ${job.signature} stalled without progress.`));
@@ -913,9 +887,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       timer.unref();
     };
     resetWatchdog();
-    const runSignal = timeoutController === undefined
-      ? signal
-      : AbortSignal.any([signal, timeoutController.signal]);
+    const runSignal = AbortSignal.any([signal, timeoutController.signal]);
 
     try {
       const program = await job.compileProgram(runSignal);
@@ -925,7 +897,7 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       runSignal.throwIfAborted();
       resetWatchdog();
 
-      const targetDir = isEphemeral ? dirname(options!.ephemeralDestination!) : this.#scopeDir(job.scope);
+      const targetDir = this.#scopeDir(job.scope);
       await mkdir(targetDir, { recursive: true });
       const watchdogOptions = {
         ...options,
@@ -957,24 +929,21 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
     stage: WarmLiveStage,
     signal: AbortSignal,
     options?: {
-      readonly ephemeralDestination?: string;
       readonly forceHostDisk?: boolean;
       readonly onProgress?: (completedFrames: number) => void;
       readonly onSliceClean?: (artifact: PictureRenderSegmentArtifact) => void;
     },
   ): Promise<{ readonly primary: PictureRenderSegmentArtifact; readonly artifacts: readonly PictureRenderSegmentArtifact[] }> {
     const ffmpegPath = this.#options.ffmpegPath ?? "ffmpeg";
-    const isEphemeral = options?.ephemeralDestination !== undefined;
-    const isBackgroundPrerender = !isEphemeral && options?.forceHostDisk !== true;
+    const isBackgroundPrerender = options?.forceHostDisk !== true;
     const activeClient = this.#warmWorker.backend.clientProfile();
     // Route all browser clients with OPFS (both local Studio and remote Web) identically to
     // zero-upload `client-opfs`; headless CLI Chromium has no OPFS and writes to `host-disk`.
-    const useClientOpfs = !isEphemeral
-      && options?.forceHostDisk !== true
+    const useClientOpfs = options?.forceHostDisk !== true
       && activeClient?.opfsAvailable === true;
     const { width, height } = program.canvas;
     const fps = program.frameRate.numerator / program.frameRate.denominator;
-    const slices: readonly PictureRenderSegmentSlice[] = !isEphemeral && job.slices !== undefined && job.slices.length > 0
+    const slices: readonly PictureRenderSegmentSlice[] = job.slices !== undefined && job.slices.length > 0
       ? [...job.slices].sort((a, b) => a.startFrame - b.startFrame)
       : [{ signature: job.signature, startFrame: job.startFrame ?? 0, frameCount: job.frameCount }];
 
@@ -1040,12 +1009,12 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
       }
 
       const fileName = `${sanitizeSegment(slice.signature)}.mp4`;
-      const finalPath = isEphemeral ? options!.ephemeralDestination! : join(targetDir, fileName);
-      const metaPath = isEphemeral ? undefined : this.#metaPath(job.scope, slice.signature);
+      const finalPath = join(targetDir, fileName);
+      const metaPath = this.#metaPath(job.scope, slice.signature);
       const nonce = randomUUID();
       const tmpMedia = join(targetDir, `.${sanitizeSegment(slice.signature)}.${nonce}.tmp.mp4`);
       const tmpH264 = join(targetDir, `.${sanitizeSegment(slice.signature)}.${nonce}.tmp.h264`);
-      const tmpMeta = isEphemeral ? undefined : join(targetDir, `.${sanitizeSegment(slice.signature)}.${nonce}.tmp.json`);
+      const tmpMeta = join(targetDir, `.${sanitizeSegment(slice.signature)}.${nonce}.tmp.json`);
 
       const encodeWithRawRgbaFallback = async (encoder: PictureVideoEncoder, hardwareEncoder: boolean): Promise<void> => {
         await runRawRgbaExportChunk({
@@ -1131,31 +1100,27 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           throw new Error("Encoded render segment file is empty.");
         }
 
-        if (isEphemeral) {
-          await rename(tmpMedia, finalPath);
-        } else {
-          const record: SegmentMetadataRecord = {
-            signature: slice.signature,
-            width: program.canvas.width,
-            height: program.canvas.height,
-            frameCount: slice.frameCount,
-            frameRate: program.frameRate,
-            quality: job.quality,
-            bitrate: targetBitrate,
-            colorSpace,
-            mediaType: "video/mp4",
-            fileName,
-            bytes: info.size,
-            updatedAt: Date.now(),
-            encoder: usedEncoder,
-            ...(usedCodec === undefined ? {} : { codec: usedCodec }),
-            ...(usedColorimetry === undefined ? {} : { colorimetry: usedColorimetry }),
-            hardwareEncoder: usedHardwareEncoder,
-          };
-          await writeFile(tmpMeta!, JSON.stringify(record), "utf8");
-          await rename(tmpMedia, finalPath);
-          await rename(tmpMeta!, metaPath!);
-        }
+        const record: SegmentMetadataRecord = {
+          signature: slice.signature,
+          width: program.canvas.width,
+          height: program.canvas.height,
+          frameCount: slice.frameCount,
+          frameRate: program.frameRate,
+          quality: job.quality,
+          bitrate: targetBitrate,
+          colorSpace,
+          mediaType: "video/mp4",
+          fileName,
+          bytes: info.size,
+          updatedAt: Date.now(),
+          encoder: usedEncoder,
+          ...(usedCodec === undefined ? {} : { codec: usedCodec }),
+          ...(usedColorimetry === undefined ? {} : { colorimetry: usedColorimetry }),
+          hardwareEncoder: usedHardwareEncoder,
+        };
+        await writeFile(tmpMeta, JSON.stringify(record), "utf8");
+        await rename(tmpMedia, finalPath);
+        await rename(tmpMeta, metaPath);
         const artifact: PictureRenderSegmentArtifact = {
           signature: slice.signature,
           resource: { address: finalPath, mediaType: "video/mp4", size: info.size },
@@ -1173,14 +1138,12 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
           location: { kind: "host-disk", path: finalPath },
         };
         artifacts.push(artifact);
-        if (!isEphemeral) {
-          this.#diskCacheQuota.notifyWrite("render-segments");
-          options?.onSliceClean?.(artifact);
-        }
+        this.#diskCacheQuota.notifyWrite("render-segments");
+        options?.onSliceClean?.(artifact);
         completedFramesPrefix += slice.frameCount;
       } catch (error) {
         await unlink(tmpMedia).catch(() => undefined);
-        if (tmpMeta !== undefined) await unlink(tmpMeta).catch(() => undefined);
+        await unlink(tmpMeta).catch(() => undefined);
         throw error;
       }
     }

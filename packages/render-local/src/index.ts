@@ -1,9 +1,8 @@
 export * from "./types.js";
 export * from "./stage.js";
 export * from "./server.js";
-export { renderPictureVisualLocally, renderPictureStillDeliveryLocally, capturePictureFrameLocally,
-  capturePictureFramesLocally, openPictureFrameCaptureLocally, renderPictureFramesLocally, type RenderedStillOutput } from "./render.js";
-export * from "./concurrency.js";
+export { renderPictureVisualLocally, renderPictureStillDeliveryLocally,
+  capturePictureFramesLocally, openPictureFrameCaptureLocally, type RenderedStillOutput } from "./render.js";
 export * from "./disk-cache-quota.js";
 export * from "./process-tree.js";
 export * from "./hardware.js";

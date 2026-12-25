@@ -5,10 +5,6 @@ import type { PictureRect } from "./picture-space.js";
 
 export type Mat4 = readonly number[];
 
-export function emptyPicture(): PictureRect {
-  return { x: 0, y: 0, width: 0, height: 0 };
-}
-
 type HomPoint = { readonly x: number; readonly y: number; readonly w: number };
 
 export function clipNearPlane(points: readonly HomPoint[], eps: number): HomPoint[] {
@@ -32,7 +28,7 @@ export function clipNearPlane(points: readonly HomPoint[], eps: number): HomPoin
 }
 
 export function projectPicture(rect: PictureRect, m: Mat4): PictureRect {
-  if (rect.width <= 0 || rect.height <= 0) return emptyPicture();
+  if (rect.width <= 0 || rect.height <= 0) return rectEmpty();
   const m0 = m[0]!, m1 = m[1]!, m3 = m[3]!;
   const m4 = m[4]!, m5 = m[5]!, m7 = m[7]!;
   const m12 = m[12]!, m13 = m[13]!, m15 = m[15]!;
@@ -48,7 +44,7 @@ export function projectPicture(rect: PictureRect, m: Mat4): PictureRect {
     w: m3 * x + m7 * y + m15,
   }));
   const clipped = clipNearPlane(points, 1e-4);
-  if (clipped.length < 3) return emptyPicture();
+  if (clipped.length < 3) return rectEmpty();
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;

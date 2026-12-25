@@ -398,8 +398,6 @@ type SpatialSubSegment =
 type SpatialSpan = {
   readonly startIdx: number;
   readonly endIdx: number;
-  readonly t0: number;
-  readonly t1: number;
   readonly e: PictureAnimatedEasing | undefined;
   readonly segments: readonly SpatialSubSegment[];
   readonly totalLen: number;
@@ -564,12 +562,9 @@ function animGetSpatialPlan(track: PictureAnimatedTrack): SpatialPlan {
         cum += len;
       }
     }
-    const rats = animKfRats(track);
     spans.push({
       startIdx,
       endIdx,
-      t0: rationalToNumber(rats[startIdx]!),
-      t1: rationalToNumber(rats[endIdx]!),
       e: kfs[startIdx]!.e,
       segments,
       totalLen: cum,

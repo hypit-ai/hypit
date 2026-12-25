@@ -64,7 +64,6 @@ export type BrowserVisualExportDeps = {
   readonly isPaused?: () => boolean;
   readonly waitIfPaused?: (signal: AbortSignal) => Promise<void>;
   readonly preferSoftware?: () => boolean;
-  readonly getFrameRate?: () => PictureFrameRate;
   readonly getStaticSignature: (frame: number) => string | null;
   readonly resetDecodeStats?: () => void;
   readonly getDecodeStats?: () => {

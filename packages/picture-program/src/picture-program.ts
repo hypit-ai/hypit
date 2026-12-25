@@ -1,6 +1,6 @@
 import type { PictureRect } from "./picture-space.js";
 import { pictureNeedsColorSpaceTransform, type MediaResource, type PictureInterpretation } from "@hypit/media";
-import { addRational, assertExactTemporalValue, exactTemporalRational, multiplyRational, rational, type ExactTemporalValue } from "@hypit/temporal/algebra";
+import { multiplyRational, rational, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import {
   assertPictureAnimatedParams,
   assertPictureBlurProgram,
@@ -1121,7 +1121,6 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
     const artifactId = artifactIdFor(node.resource);
     videoSources.push({
       id: sourceId,
-      elementId: domId,
       artifactId,
       ...(node.assetPath === undefined ? {} : { assetPath: node.assetPath }),
       resource: structuredClone(node.resource),

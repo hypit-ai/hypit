@@ -1,14 +1,13 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   computeCanonicalVideoTiming,
   computeContactSheetGeometry,
   isFatalGpuRenderError,
-  programTemporalMode,
   type PictureFrameSpan,
   type PictureFrameRequest,
   type PictureRasterRequest,
@@ -23,7 +22,6 @@ import {
   type PictureVideoExecutionTimings,
   type PictureVideoFormat,
 } from "@hypit/picture-program/video";
-import { CaptureConcurrency, captureBatches, pictureWorkerPlan } from "./concurrency.js";
 import {
   concatMediaSegmentsLosslessly,
   extractPassthroughMp4Segment,
@@ -77,7 +75,6 @@ export async function openStaged(
       program,
       directory,
       selection,
-      "reference",
       undefined,
       {
         ffmpegPath: options.ffmpegPath ?? "ffmpeg",
@@ -90,7 +87,7 @@ export async function openStaged(
 
     server = await servePictureProgram(directory, {
       getState: () => files.state,
-      ...(files.referencedArtifacts === undefined ? {} : { referencedArtifacts: files.referencedArtifacts }),
+      referencedArtifacts: files.referencedArtifacts,
       ...(options.stageRegistry === undefined ? {} : { stageRegistry: options.stageRegistry }),
     });
     signal.throwIfAborted();
@@ -411,7 +408,7 @@ export async function runRawRgbaExportChunk(input: {
   const packBitDepth: 8 | 16 = videoDeliveryFormatSpec(input.format).rawPackBitDepth;
   const frameBytes = width * height * (packBitDepth === 16 ? 8 : 4);
 
-  const nonMp4Args = input.format === "mp4"
+  const nonMp4Args = input.format === "mp4" || input.format === "png" || input.format === "jpg"
     ? undefined
     : buildLocalVideoFormatEncoderArgs({
         format: input.format,
@@ -452,7 +449,6 @@ export async function runRawRgbaExportChunk(input: {
     "-frames:v", String(frameCount),
     "-an",
     ...encoderArgs.outputArgs,
-    ...(frameCount === 1 && (input.format === "png" || input.format === "jpg") ? ["-update", "1"] : []),
     input.destination,
   ], { stdio: ["pipe", "ignore", "pipe"], windowsHide: true });
 
@@ -1326,17 +1322,16 @@ export async function renderPictureVisualLocally(input: {
     if (format === "webp" && !(await probeLocalFfmpegEncoderAvailable(ffmpegPath, "libwebp_anim"))) {
       throw new Error('Animated WebP ("webp") delivery requires a host FFmpeg compiled with the "libwebp_anim" encoder.');
     }
+    if (format === "png" || format === "jpg") {
+      throw new Error(`Still image format "${format}" must be executed via renderPictureStillDeliveryLocally.`);
+    }
     const formatEncoder: PictureVideoEncoder = format === "mov-prores4444" || format === "mov-prores422hq"
       ? "prores_ks"
       : format === "webm-vp9"
         ? "libvpx-vp9"
         : format === "gif"
           ? "gif"
-          : format === "webp"
-            ? "libwebp_anim"
-            : format === "png"
-              ? "png"
-              : "mjpeg";
+          : "libwebp_anim";
     const outcome = await executeDeliveryPlan({
       backend: rawRgbaBackend,
       request: rawRequest,
@@ -1403,16 +1398,6 @@ export async function renderPictureVisualLocally(input: {
     if (retry.status === "ok") return retry.rendered;
     throw error;
   }
-}
-
-export async function capturePictureFrameLocally(input: {
-  readonly backend: PictureWorkerBackend;
-  readonly request: PictureFrameRequest;
-  readonly options?: LocalPictureRenderOptions;
-}): Promise<Uint8Array> {
-  if (input.request.frames.length !== 1) throw new Error("Picture capture requires one frame.");
-  const [frame] = await capturePictureFramesLocally(input);
-  return frame!;
 }
 
 export async function capturePictureFramesLocally(input: {
@@ -1502,103 +1487,4 @@ export async function openPictureFrameCaptureLocally(input: {
     },
     close,
   };
-}
-
-export async function renderPictureFramesLocally(input: {
-  readonly backend: PictureWorkerBackend;
-  readonly request: PictureFrameRequest;
-  readonly destination: string;
-  readonly options?: LocalPictureRenderOptions;
-}): Promise<readonly string[]> {
-  if (input.request.frames.length === 0) return [];
-  const backend = input.backend;
-  const selection = input.request.frames.map((frame) => ({ startFrame: frame, endFrameExclusive: frame + 1 }));
-  return await staged(input.request.program, selection, input.options ?? {}, async (files) => {
-    await mkdir(input.destination, { recursive: true });
-    const paths = new Array<string>(input.request.frames.length);
-    const options = input.options ?? {};
-    const controller = new AbortController();
-    const signal = options.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, options.signal]);
-    const fps = input.request.program.frameRate.numerator / input.request.program.frameRate.denominator;
-    const requiresSequential = programTemporalMode(input.request.program) === "sequential";
-    const plan = pictureWorkerPlan(options, input.request.frames.length, fps);
-    const effectiveLimit = requiresSequential ? 1 : plan.limit;
-    const effectiveAutomatic = requiresSequential ? false : plan.automatic;
-    const concurrency = new CaptureConcurrency(effectiveLimit, effectiveAutomatic);
-    const batches = requiresSequential
-      ? [{ startFrame: 0, endFrameExclusive: input.request.frames.length }]
-      : captureBatches(input.request.frames.length, fps, effectiveLimit);
-    let nextBatch = 0;
-    let complete = 0;
-    let active = 0;
-    let initializing = 0;
-    let startupMs = 0;
-    let failure: { readonly error: unknown } | undefined;
-    const tasks: Promise<void>[] = [];
-    const launch = (): void => {
-      active += 1;
-      initializing += 1;
-      let stillInitializing = true;
-      const task = (async () => {
-        const launched = performance.now();
-        let worker: Awaited<ReturnType<typeof backend.createWorker>> | undefined;
-        try {
-          worker = await backend.createWorker(input.request, files, { ...options, signal });
-          startupMs = Math.max(startupMs, performance.now() - launched);
-          initializing -= 1;
-          stillInitializing = false;
-          if (initializing === 0) concurrency.settled(performance.now());
-          while (true) {
-            signal.throwIfAborted();
-            if (active > concurrency.target) return;
-            const batch = batches[nextBatch++];
-            if (batch === undefined) return;
-            for (let ordinal = batch.startFrame; ordinal < batch.endFrameExclusive; ordinal += 1) {
-              signal.throwIfAborted();
-              const frame = input.request.frames[ordinal]!;
-              if (!Number.isSafeInteger(frame) || frame < 0 || frame >= input.request.program.frameCount) {
-                throw new Error(`Picture frame ${frame} is outside Programme.`);
-              }
-              const path = join(input.destination, `${String(frame).padStart(8, "0")}.png`);
-              await writeFile(path, await worker.capture(frame, input.request.picture.alpha === "straight"));
-              paths[ordinal] = path;
-              complete += 1;
-              options.onProgress?.({ completedFrames: complete, totalFrames: input.request.frames.length });
-            }
-            concurrency.complete({
-              now: performance.now(),
-              frames: batch.endFrameExclusive - batch.startFrame,
-              remainingFrames: input.request.frames.length - complete,
-              startupMs,
-              active: initializing === 0 ? active : 0,
-            });
-            while (!signal.aborted && active < concurrency.target && nextBatch < batches.length) launch();
-          }
-        } finally {
-          if (stillInitializing) {
-            initializing -= 1;
-            if (initializing === 0) concurrency.settled(performance.now());
-          }
-          await worker?.close();
-        }
-      })().catch((error: unknown) => {
-        if (failure !== undefined) return;
-        failure = { error };
-        controller.abort(error);
-      }).finally(() => {
-        active -= 1;
-        if (!signal.aborted && nextBatch < batches.length && active < concurrency.target) launch();
-      });
-      tasks.push(task);
-    };
-    while (active < concurrency.target) launch();
-    let waited = 0;
-    while (waited < tasks.length) {
-      const current = tasks.slice(waited);
-      waited = tasks.length;
-      await Promise.all(current);
-    }
-    if (failure !== undefined) throw failure.error;
-    return paths;
-  });
 }

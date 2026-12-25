@@ -77,11 +77,6 @@ export function createProjectLutResolver(
 ): ResolveNleLut {
   const tables = new Map<string, PictureLut3d>();
   const fileReads = cache !== undefined && files instanceof ProjectFileReads ? files : undefined;
-  const indexedLuts = new Set(
-    (assets?.entries ?? [])
-      .filter(entry => entry.state === "available" && entry.kind === "lut")
-      .map(entry => entry.reference.path),
-  );
   return (path, ownerPackage) => {
     const normalized = path.startsWith("./") ? path.slice(2) : path;
     try {
@@ -98,7 +93,7 @@ export function createProjectLutResolver(
         tables.set(cacheKey, table);
         return table;
       }
-      const target = indexedLuts.has(normalized) ? normalized : normalized;
+      const target = normalized;
       const cached = tables.get(target);
       if (cached !== undefined) {
         files.resolve(target);

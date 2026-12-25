@@ -75,7 +75,6 @@ import {
   compileStackTransformChain,
   createCompositionAnimationContext,
   describePictureInputs,
-  exactSeconds,
   hasStackTransform,
   limitProgrammeRange,
   mergeAnimatedControlNames,

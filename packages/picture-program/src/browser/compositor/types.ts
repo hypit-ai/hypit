@@ -189,7 +189,6 @@ export type RuntimeVisualEntry = {
   state?: "preparing" | "ready" | "failed";
   error?: unknown;
   readyPromise?: Promise<void>;
-  currentFrame?: number;
   activeInstant?: SampleInstant | undefined;
   currentInputs?: Map<string, CanvasImageSource> | null;
   lastTimeSec?: number;
@@ -319,7 +318,6 @@ export type PackOutputRequest = {
 export type RenderFrameResult = {
   readonly hit: "miss" | "hold";
   readonly provisional: boolean;
-  readonly cached: boolean;
   readonly presented: boolean;
 };
 
@@ -406,8 +404,6 @@ export type PictureCompositor = Omit<
     outputDensity?: number,
     policy?: CompositorPolicy | null,
     presentToScreen?: boolean,
-    overrideTargetSurf?: CompositorSurface | null,
-    overrideBgRgba?: readonly [number, number, number, number] | null,
     packOutput?: PackOutputRequest | null,
   ): Promise<RenderFrameResult>;
   readPackedSlot(slotIndex: 0 | 1, dst: Uint8Array, signal?: AbortSignal): Promise<number>;

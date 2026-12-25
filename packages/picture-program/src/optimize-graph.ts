@@ -477,7 +477,6 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     pictureArtifactUrl(artifact.id),
     { address: artifact.resource.address, mediaType: artifact.resource.mediaType, size: artifact.resource.size },
   ] as const));
-  const videoById = new Map((input.videoSources ?? []).map(source => [source.id, source] as const));
   const exactVideoSourceHash = new Map((input.videoSources ?? []).map(source => [
     source.id,
     hash128(JSON.stringify([
@@ -517,7 +516,6 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     id: string,
     node: PictureCompositorNode,
     childRef: (cid: string) => string,
-    exactVideo: boolean,
   ): unknown => {
     const entry = entryById.get(id);
     return canonicalCompositorNodePayload(id, node, {
@@ -530,16 +528,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
       lutHashes,
       ...(input.setups === undefined ? {} : { setups: input.setups }),
       ...(entry === undefined ? {} : { entry }),
-      videoPayload: vNode => {
-        if (exactVideo) {
-          return ["exact", exactVideoSourceHash.get(vNode.sourceId) ?? vNode.sourceId];
-        }
-        const src = videoById.get(vNode.sourceId);
-        return [
-          src?.assetPath ?? src?.resource.address, src?.streamIndex, src?.presentationStart,
-          src?.interpretation, src?.sourceFrameRate, src?.reconstruction, src?.usage, src?.sourceTime,
-        ];
-      },
+      videoPayload: vNode => ["exact", exactVideoSourceHash.get(vNode.sourceId) ?? vNode.sourceId],
       childRef,
       ...(node.kind === "canvas-leaf" && entry?.sourceTime !== undefined
         ? { extraTiming: timeMapSignatures?.[entry.sourceTime] ?? null }
@@ -568,7 +557,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
       && !(rewritten.kind === "canvas-leaf" && rewritten.temporal?.mode === "sequential");
 
     if (cseEligible) {
-      const payload = buildNodeStructuralPayload(id, rewritten, cid => cid, true);
+      const payload = buildNodeStructuralPayload(id, rewritten, cid => cid);
       const timingKeys = nodeTimingKeys(id, rewritten);
       const key = JSON.stringify([preCseColorSpaces[id] ?? "srgb", payload, timingKeys]);
       const existing = cseTable.get(key);

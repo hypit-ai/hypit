@@ -133,19 +133,3 @@ export function assertPictureContentVisual(value: PictureContentVisual, availabl
   if (isPictureShaderVisual(value)) { assertPictureShaderVisual(value, availableInputs); return; }
   throw new Error("Picture visual must be a canvas or shader visual.");
 }
-
-export function definePictureCanvasVisual(
-  value: Omit<PictureCanvasVisual, "kind"> & { readonly kind?: "canvas" },
-): PictureCanvasVisual {
-  const closed: PictureCanvasVisual = { ...value, kind: "canvas" };
-  assertPictureCanvasVisual(closed);
-  return structuredClone(closed);
-}
-
-export function definePictureShaderVisual(
-  value: Omit<PictureShaderVisual, "kind"> & { readonly kind?: "shader" },
-): PictureShaderVisual {
-  const closed: PictureShaderVisual = { ...value, kind: "shader" };
-  assertPictureShaderVisual(closed);
-  return structuredClone(closed);
-}

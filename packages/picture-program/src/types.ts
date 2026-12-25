@@ -31,20 +31,8 @@ export type PictureOutputColorimetry = {
   readonly bitDepth: 8 | 10 | 12;
 };
 
-export type PictureOutputSpec = {
-  readonly canvas: PictureCanvas;
-  readonly workingSpace: PictureWorkingSpace;
-  readonly outputColorimetry: PictureOutputColorimetry;
-};
-
 /** Single canonical default canvas backdrop shared by preview, segment cache, and delivery. */
 export const DEFAULT_PICTURE_OUTPUT_BACKGROUND = "#000000";
-
-export const DEFAULT_PICTURE_WORKING_SPACE: PictureWorkingSpace = {
-  colorSpace: "srgb",
-  precision: "uint8",
-  displayTransform: "standard",
-};
 
 export const DEFAULT_PICTURE_OUTPUT_COLORIMETRY: PictureOutputColorimetry = {
   primaries: "bt709",
@@ -79,7 +67,6 @@ export type PictureArtifact = PictureArtifactBase & (
 /** One compiler-owned display plane and its continuous programme-to-container time relation. */
 export type PictureVideoSource = {
   readonly id: string;
-  readonly elementId: string;
   /** Declared PictureArtifact identity in `PictureProgram.artifacts` supplying this video resource. */
   readonly artifactId: string;
   /** Optional Project Media Asset path so preview Hosts can select low-density proxy renditions at runtime without altering the compiled closure. */

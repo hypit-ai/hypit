@@ -35,8 +35,6 @@ export type PictureCompositorHandle = {
     outputDensity?: number,
     policy?: unknown,
     presentToScreen?: boolean,
-    overrideTargetSurf?: unknown,
-    overrideBgRgba?: readonly [number, number, number, number] | null,
     packOutput?: {
       readonly alpha: "opaque" | "straight";
       readonly bitDepth: 8 | 16;

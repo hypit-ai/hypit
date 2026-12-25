@@ -2134,7 +2134,7 @@ function createPictureRuntime(input: {
     if (playing && pendingCanvas.length > 0) {
       checkVisual();
       warmDecoder(frame, options);
-      return { hit: "hold", provisional: true, cached: false, presented: false };
+      return { hit: "hold", provisional: true, presented: false };
     }
     const nodeOverrides = options?.nodeOverrides as readonly CompositorNodeOverride[] | undefined;
     const density = gpuDevice.getEffectiveDensity(options?.density ?? 1);
@@ -2548,7 +2548,7 @@ function createPictureRuntime(input: {
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const comp = (await gpuDevice.ensureReady(signal)) as PictureCompositor;
       try {
-        await comp.renderFrame(frame, signal, density, null, presentToScreen, null, null, packOutput);
+        await comp.renderFrame(frame, signal, density, null, presentToScreen, packOutput);
         return;
       } catch (error) {
         if (error && typeof error === "object" && (error as { code?: string }).code === "GPU_DEVICE_LOST" && attempt === 0 && allowRecover) {
@@ -2624,7 +2624,6 @@ function createPictureRuntime(input: {
       return waitIfBackgroundPaused(signal);
     },
     preferSoftware: isSoftwareGpu,
-    getFrameRate: () => state.frameRate,
     getStaticSignature(frame) {
       try { return getCompositor().staticSignatureAt(frame); } catch { return null; }
     },

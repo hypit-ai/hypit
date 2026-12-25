@@ -95,7 +95,7 @@ export function assertPictureProgram(value: PictureProgram): void {
   }
   const sourceIds = new Set<string>();
   for (const source of value.videoSources) {
-    if (!IDENTITY.test(source.id) || sourceIds.has(source.id) || !IDENTITY.test(source.elementId)
+    if (!IDENTITY.test(source.id) || sourceIds.has(source.id)
       || !IDENTITY.test(source.artifactId) || !artifactIds.has(source.artifactId)) {
       throw new Error(`Picture Programme Video Source ${source.id} is invalid or repeated.`);
     }
@@ -156,12 +156,6 @@ export function selectPictureArtifacts(program: PictureProgram, selection?: read
   return program.artifacts.filter((artifact) => overlaps(artifact.usage, expanded));
 }
 
-export function selectPictureVideoSources(program: PictureProgram, selection?: readonly PictureFrameSpan[]): readonly PictureVideoSource[] {
-  assertPictureProgram(program);
-  const expanded = expandSelectionForTemporalOperators(program, selection);
-  return program.videoSources.filter((source) => overlaps(source.usage, expanded));
-}
-
 /** Authoritative temporal execution mode for a compiled Picture Programme over an optional frame range. */
 export function programTemporalMode(program: PictureProgram, range?: PictureFrameSpan): PictureNodeTemporalMode {
   const segments = program.document.segments;
@@ -187,7 +181,7 @@ export type PictureProgramVideoSourceState = {
   readonly usage: PictureVideoSource["usage"];
   readonly sourceTime: PictureTimeMap;
   readonly sourceFrameRate?: PictureVideoSource["sourceFrameRate"];
-  readonly reconstruction?: "sided" | "nearest" | "frame-blend" | "optical-flow";
+  readonly reconstruction?: "nearest" | "frame-blend" | "optical-flow";
   readonly packedAlpha?: VideoPackedAlpha;
 };
 
@@ -354,17 +348,4 @@ export class PictureProgramMaterializer {
       sources,
     };
   }
-}
-
-export function materializePictureProgramState(
-  program: PictureProgram,
-  resolve: (resource: MediaResource, id: string) => string,
-  resolveVideoSource?: (source: PictureVideoSource, baseUrl: string) => PictureProgramVideoSourceOverride | undefined,
-): PictureProgramState {
-  return new PictureProgramMaterializer().materialize(program, resolve, resolveVideoSource);
-}
-
-export function sealPictureProgram(value: PictureProgram): PictureProgram {
-  assertPictureProgram(value);
-  return structuredClone(value);
 }

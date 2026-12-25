@@ -22,7 +22,6 @@ export async function openLiveStage(program: PictureProgram, options: LocalPictu
       next,
       directory,
       undefined,
-      "reference",
       materializer,
       {
         ffmpegPath: options.ffmpegPath ?? "ffmpeg",
@@ -32,7 +31,7 @@ export async function openLiveStage(program: PictureProgram, options: LocalPictu
       },
     );
     resources.clear();
-    for (const [path, address] of files.referencedArtifacts ?? []) resources.set(path, address);
+    for (const [path, address] of files.referencedArtifacts) resources.set(path, address);
     currentState = files.state;
     return files;
   };

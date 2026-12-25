@@ -410,46 +410,6 @@ export class ChromiumPicturePage {
     this.#events.clear();
   }
 
-  static async open(input: { readonly executable: string; readonly url: string; readonly width: number; readonly height: number;
-    readonly selection: readonly { readonly startFrame: number; readonly endFrameExclusive: number }[];
-    readonly signal?: AbortSignal }): Promise<ChromiumPicturePage> {
-    input.signal?.throwIfAborted();
-    const launched = await launchHeadlessChromiumBrowser({
-      executable: input.executable,
-      width: input.width,
-      height: input.height,
-      ...(input.signal === undefined ? {} : { signal: input.signal }),
-    });
-    let stage = "creating the capture page";
-    let rejectReadiness!: (error: unknown) => void;
-    const cancelled = new Promise<never>((_resolve, reject) => { rejectReadiness = reject; });
-    const abort = () => rejectReadiness(input.signal?.reason);
-    const timeout = setTimeout(() => rejectReadiness(new Error(`Chromium timed out while ${stage}.`)), 60_000).unref();
-    input.signal?.addEventListener("abort", abort, { once: true });
-    if (input.signal?.aborted) abort();
-    const prepare = async () => {
-      const provisional = new ChromiumPicturePage(launched.process, launched.transport, launched.directory, "", "", false);
-      const target = await provisional.#call("Target.createTarget", { url: "about:blank" }) as { targetId: string };
-      const attached = await provisional.#call("Target.attachToTarget", { targetId: target.targetId, flatten: true }) as { sessionId: string };
-      const page = new ChromiumPicturePage(launched.process, launched.transport, launched.directory, attached.sessionId, target.targetId, true);
-      provisional.#detach();
-      await page.#initializeLoadedProgram(input.url, input.width, input.height, input.selection, nextStage => { stage = nextStage; });
-      return page;
-    };
-    try {
-      return await Promise.race([prepare(), cancelled]);
-    } catch (error) {
-      try { await closeChromiumProcess(launched.process, launched.directory, launched.transport); }
-      catch (cleanupError) {
-        throw new AggregateError([error, cleanupError], "Chromium failed to open and its process tree did not close cleanly.");
-      }
-      throw error;
-    } finally {
-      clearTimeout(timeout);
-      input.signal?.removeEventListener("abort", abort);
-    }
-  }
-
   /** Open an isolated BrowserContext target inside an existing shared headless browser process. */
   static async openOnBrowser(input: {
     readonly browser: LaunchedChromiumBrowser;

@@ -81,7 +81,6 @@ type TrackedUploadTextureEntry = UploadTextureEntry & {
 
 type CheckpointEntry = {
   readonly progFrame: number;
-  readonly timeSec: number;
   readonly snapshot: unknown;
 };
 
@@ -222,7 +221,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     return computeSequentialFloorPf(targetPf, prerollFrames, clipOriginPf);
   }
 
-  function saveCheckpoint(cpKey: string, progFrame: number, timeSec: number, snapshot: unknown): void {
+  function saveCheckpoint(cpKey: string, progFrame: number, snapshot: unknown): void {
     if (snapshot === undefined) return;
     let list = canvasCheckpoints.get(cpKey);
     if (!list) {
@@ -232,10 +231,10 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     const cloned = cloneCheckpointSnapshot(snapshot);
     const existing = list.findIndex(item => item.progFrame === progFrame);
     if (existing >= 0) {
-      list[existing] = { progFrame, timeSec, snapshot: cloned };
+      list[existing] = { progFrame, snapshot: cloned };
       return;
     }
-    list.push({ progFrame, timeSec, snapshot: cloned });
+    list.push({ progFrame, snapshot: cloned });
     if (list.length > maxCheckpointsPerNode) {
       list.sort((a, b) => a.progFrame - b.progFrame);
       while (list.length > maxCheckpointsPerNode) {
@@ -535,7 +534,6 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     // Fast path: Worker OffscreenCanvas GPU Sprite Atlas (supports fractional shutter subframes with zero re-rasterization).
     if (typeof leaf.atlas === "function" && typeof leaf.draw === "function") {
       leaf.currentInputs = resolvedInputs ?? null;
-      leaf.currentFrame = pf;
       leaf.activeInstant = instant;
       let spriteResult: SpriteDrawResult | null = null;
       try {
@@ -591,7 +589,6 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     if (c.width !== pw) c.width = pw;
     if (c.height !== ph) c.height = ph;
     leaf.currentInputs = resolvedInputs ?? null;
-    leaf.currentFrame = pf;
     leaf.activeInstant = instant;
     const canCheckpoint = typeof leaf.captureState === "function" && typeof leaf.restoreState === "function";
     const cpKey = nodeId;
@@ -615,12 +612,10 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
           signal?.throwIfAborted();
           const stepRawTime = resolveLeafExactTime(leaf, stepInstant);
           const stepFrozenTime = host.readTime({ ticks: stepRawTime.ticks, timeBase: { ...stepRawTime.timeBase } });
-          const stepSec = host.seconds(stepRawTime);
           leaf.currentInputs = stepInputs ?? null;
-          leaf.currentFrame = stepInstant.progFrame;
           leaf.activeInstant = stepInstant;
           if (saveCp) {
-            saveCheckpoint(cpKey, stepPf, stepSec, leaf.captureState!());
+            saveCheckpoint(cpKey, stepPf, leaf.captureState!());
           }
           leaf.render!(stepFrozenTime, effectiveDensity, makeRenderCtx(effectiveDensity, stepInstant, stepInputs));
         };
@@ -641,7 +636,6 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
             const startInstant = makeSampleInstant(rational(BigInt(startPf)), clock);
             const startRawTime = resolveLeafExactTime(leaf, startInstant);
             const startFrozenTime = host.readTime({ ticks: startRawTime.ticks, timeBase: { ...startRawTime.timeBase } });
-            leaf.currentFrame = startInstant.progFrame;
             leaf.activeInstant = startInstant;
             leaf.seek?.(startFrozenTime);
             for (let stepPf = startPf; stepPf < targetPf; stepPf++) {
@@ -652,10 +646,9 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
           }
         }
         leaf.currentInputs = resolvedInputs ?? null;
-        leaf.currentFrame = pf;
         leaf.activeInstant = instant;
         if (canCheckpoint && shouldSaveSequentialCheckpoint(targetPf, clipOriginPf, cpInterval, fullHistoryValid)) {
-          saveCheckpoint(cpKey, targetPf, tSec, leaf.captureState!());
+          saveCheckpoint(cpKey, targetPf, leaf.captureState!());
         }
         signal?.throwIfAborted();
         renderResult = leaf.render(frozenTime, effectiveDensity, renderCtx);
@@ -991,10 +984,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
   function saveCanvasCheckpoint(nodeId: string, leaf: RuntimeVisualEntry | null | undefined): void {
     if (!leaf || typeof leaf.captureState !== "function" || leaf.lastFullHistoryValid !== true || leaf.lastProgFrame === undefined) return;
     try {
-      const state = host.getState();
-      const dt = state.frameRate.denominator / state.frameRate.numerator;
-      const nextProgFrame = leaf.lastProgFrame + 1;
-      saveCheckpoint(nodeId, nextProgFrame, (leaf.lastTimeSec ?? 0) + dt, leaf.captureState());
+      saveCheckpoint(nodeId, leaf.lastProgFrame + 1, leaf.captureState());
     } catch {}
   }
 

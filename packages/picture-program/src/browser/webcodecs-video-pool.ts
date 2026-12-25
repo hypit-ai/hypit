@@ -145,8 +145,6 @@ export type WebCodecsResolvedSample = {
   readonly primaryPtsUs: number;
   /** Exact 0-based stream-local presentation time in seconds (`ptsTicks / timescale`). */
   readonly primaryPtsRat: Rational;
-  /** Exact presentation duration to the next sample in microseconds when available (supports VFR shutter centering). */
-  readonly frameDurationUs?: number;
   /** Exact rational presentation duration to the next sample in seconds when available. */
   readonly frameDurationRat?: Rational;
   readonly secondaryDecodeIndex?: number;
@@ -156,10 +154,6 @@ export type WebCodecsResolvedSample = {
 
 export type WebCodecsAcquiredFrame = {
   readonly frame: VideoFrame;
-  /** Optional bracketing next VideoFrame for `frame-blend` / `optical-flow` reconstruction. */
-  readonly secondaryFrame?: VideoFrame;
-  /** Exact linear interpolation weight in `(0, 1)` from `frame` toward `secondaryFrame`. */
-  readonly blendAlpha?: number;
   readonly release: () => void;
 };
 
@@ -171,8 +165,6 @@ export type WebCodecsVideoPool = {
   probe(url: string, signal?: AbortSignal): Promise<boolean>;
   /** Synchronous coded track dimensions when the container has already been parsed. */
   getTrackDimensions(url: string): { readonly width: number; readonly height: number } | null;
-  /** Synchronous typical coded frame duration in seconds when the container has already been parsed. */
-  getTrackFrameDurationSec(url: string): number | null;
   /** Synchronous exact rational typical coded frame duration in seconds when parsed. */
   getTrackFrameDurationRat(url: string): Rational | null;
   prefetch(url: string): void;
@@ -186,16 +178,6 @@ export type WebCodecsVideoPool = {
   decodeAtDecodeIndex(
     url: string,
     decodeIndex: number,
-    signal?: AbortSignal,
-    streamKey?: string,
-    mode?: WebCodecsDecodeMode,
-    retainBehindUs?: number,
-  ): Promise<WebCodecsAcquiredFrame | null>;
-  decodeAtTime(
-    url: string,
-    targetTime: Rational | number,
-    side: "before" | "after",
-    reconstruction: WebCodecsReconstructionMode,
     signal?: AbortSignal,
     streamKey?: string,
     mode?: WebCodecsDecodeMode,
@@ -2812,10 +2794,6 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       const last = track.samples[order[order.length - 1]!]!.ptsTicks;
       return last > first ? rational(last - first, track.timescale * BigInt(order.length - 1)) : null;
     },
-    getTrackFrameDurationSec(url) {
-      const r = this.getTrackFrameDurationRat(url);
-      return r === null ? null : rationalToNumber(r);
-    },
     prefetch(url) {
       if (!supported || !url) return;
       const tc = getOrCreateTrack(url);
@@ -2862,8 +2840,6 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       const primaryPtsRat = rational(primarySample.ptsTicks, track.timescale);
       const nextPresentIdx = presentIdx + 1 < track.presentOrder.length ? presentIdx + 1 : -1;
       const nextSample = nextPresentIdx >= 0 ? track.samples[track.presentOrder[nextPresentIdx]!] : undefined;
-      const nextPtsUs = nextSample?.ptsUs;
-      const frameDurationUs = nextPtsUs !== undefined && nextPtsUs > primaryPtsUs ? nextPtsUs - primaryPtsUs : undefined;
       const frameDurationRat = nextSample !== undefined && nextSample.ptsTicks > primarySample.ptsTicks
         ? rational(nextSample.ptsTicks - primarySample.ptsTicks, track.timescale)
         : undefined;
@@ -2871,7 +2847,6 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         primaryDecodeIndex,
         primaryPtsUs,
         primaryPtsRat,
-        ...(frameDurationUs === undefined ? {} : { frameDurationUs }),
         ...(frameDurationRat === undefined ? {} : { frameDurationRat }),
       };
     },
@@ -2879,59 +2854,6 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       return acquireFromDecodeIndex(
         url,
         () => decodeIndex,
-        signal,
-        streamKey,
-        mode,
-        retainBehindUs,
-      );
-    },
-    async decodeAtTime(url, targetTime, side, reconstruction, signal, streamKey, mode = "scrub", retainBehindUs = 0) {
-      if (reconstruction === "frame-blend" || reconstruction === "optical-flow") {
-        if (!supported || !url) return null;
-        const tc = getOrCreateTrack(url);
-        if (tc.unsupported) return null;
-        const track = await deps.waitForFrame(tc.trackPromise, signal);
-        signal?.throwIfAborted();
-        if (!track) return null;
-        const pair = findPresentPairForTime(track, targetTime);
-        const primaryDecodeIdx = track.presentOrder[pair.primaryIndex]!;
-        if (pair.secondaryIndex === undefined || pair.alpha <= 1e-4) {
-          return acquireFromDecodeIndex(url, () => primaryDecodeIdx, signal, streamKey, mode, retainBehindUs);
-        }
-        const secondaryDecodeIdx = track.presentOrder[pair.secondaryIndex]!;
-        const pairRetain = Math.max(retainBehindUs, Math.ceil(pair.spanUs) + 150_000);
-        const acqA = await acquireFromDecodeIndex(url, () => primaryDecodeIdx, signal, streamKey, mode, pairRetain);
-        if (!acqA) return null;
-        let acqB: WebCodecsAcquiredFrame | null;
-        try {
-          acqB = await acquireFromDecodeIndex(url, () => secondaryDecodeIdx, signal, streamKey, mode, pairRetain);
-        } catch (err) {
-          acqA.release();
-          throw err;
-        }
-        if (!acqB) {
-          acqA.release();
-          return null;
-        }
-        let released = false;
-        return {
-          frame: acqA.frame,
-          secondaryFrame: acqB.frame,
-          blendAlpha: pair.alpha,
-          release() {
-            if (released) return;
-            released = true;
-            acqA.release();
-            acqB.release();
-          },
-        };
-      }
-      return acquireFromDecodeIndex(
-        url,
-        (track) => {
-          const presentIdx = findPresentIndexForTime(track, targetTime, side, reconstruction);
-          return track.presentOrder[presentIdx]!;
-        },
         signal,
         streamKey,
         mode,

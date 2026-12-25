@@ -141,8 +141,6 @@ export type FrameRenderer = {
     outputDensity?: number,
     policy?: CompositorPolicy | null,
     presentToScreen?: boolean,
-    overrideTargetSurf?: CompositorSurface | null,
-    overrideBgRgba?: readonly [number, number, number, number] | null,
     packOutput?: PackOutputRequest | null,
   ): Promise<RenderFrameResult>;
 };
@@ -209,8 +207,6 @@ export function createFrameRenderer(
     outputDensity = 1,
     policy: CompositorPolicy | null = null,
     presentToScreen = true,
-    overrideTargetSurf: CompositorSurface | null = null,
-    overrideBgRgba: readonly [number, number, number, number] | null = null,
     packOutput: PackOutputRequest | null = null,
   ): Promise<RenderFrameResult> {
     gpu.assertAlive("renderFrame-enter");
@@ -2212,7 +2208,7 @@ export function createFrameRenderer(
                       const cTok = currSurf.contentToken;
                       const nTok = nextSurf.contentToken;
                       const fwdKey = cTok.length > 0 && nTok.length > 0
-                        ? `pmb:${cTok}\0${nTok}:${currSurf.width}x${currSurf.height}:${inputLinear ? 1 : 0}`
+                        ? `aovFlow:${cTok}\0${nTok}:${currSurf.width}x${currSurf.height}:${inputLinear ? 1 : 0}`
                         : null;
                       const handle = opticalFlow.computeFlowAov({ cacheKey: fwdKey, surfA: currSurf, surfB: nextSurf, isLinear: inputLinear });
                       aovReleases.push(handle.release);
@@ -2228,7 +2224,7 @@ export function createFrameRenderer(
                       const pTok = prevSurf.contentToken;
                       const cTok = currSurf.contentToken;
                       const bwdKey = pTok.length > 0 && cTok.length > 0
-                        ? `pmb:${pTok}\0${cTok}:${currSurf.width}x${currSurf.height}:${inputLinear ? 1 : 0}`
+                        ? `aovFlow:${pTok}\0${cTok}:${currSurf.width}x${currSurf.height}:${inputLinear ? 1 : 0}`
                         : null;
                       const handle = opticalFlow.computeFlowAov({ cacheKey: bwdKey, surfA: prevSurf, surfB: currSurf, isLinear: inputLinear });
                       aovReleases.push(handle.release);
@@ -3151,7 +3147,7 @@ export function createFrameRenderer(
 
     const effectiveAlpha = packOutput ? packOutput.alpha : alpha;
     const effectiveBackground = packOutput?.background ?? background;
-    const bgRgba = overrideBgRgba ?? (effectiveAlpha === "straight" ? [0, 0, 0, 0] as const : parseCssColor(effectiveBackground));
+    const bgRgba = effectiveAlpha === "straight" ? [0, 0, 0, 0] as const : parseCssColor(effectiveBackground);
     const workingBgRgba = rootIsLinear ? srgbToLinearRgba(bgRgba) : bgRgba;
     const rootFormat: OffscreenSurfaceFormat = rootIsLinear ? FLOAT16_FORMAT : OFFSCREEN_FORMAT;
     const canvasRegion: PictureRect = { x: 0, y: 0, width: canvasW, height: canvasH };
@@ -3241,39 +3237,16 @@ export function createFrameRenderer(
         return false;
       };
       if (hasUnreadyDirectMedia(comp.root)) {
-        return { hit: "hold", provisional: true, cached: false, presented: false };
+        return { hit: "hold", provisional: true, presented: false };
       }
     }
 
-    if (overrideTargetSurf === null && !gpu.brokenCanvasSwapchain) {
+    if (!gpu.brokenCanvasSwapchain) {
       if (gpu.canvas.width !== pixelW) gpu.canvas.width = pixelW;
       if (gpu.canvas.height !== pixelH) gpu.canvas.height = pixelH;
     }
     gpu.beginFrame();
     try {
-      if (overrideTargetSurf !== null) {
-        if (rootIsLinear && overrideTargetSurf.format !== FLOAT16_FORMAT) {
-          const rootSurf = gpu.acquireSurface(pixelW, pixelH, canvasRegion, FLOAT16_FORMAT);
-          try {
-            const rootT = surfTarget(rootSurf);
-            gpu.clearTarget(rootT, [0, 0, 0, 0]);
-            await renderIntoTarget(comp.root, rootT, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, 0, rootDensity);
-            gpu.runPackPass(overrideTargetSurf.view!, overrideTargetSurf.format || OFFSCREEN_FORMAT, pixelW, pixelH, rootSurf.view!, workingBgRgba, effectiveAlpha === "straight" ? 2 : 0, true, rootDisplayTransform, rootDitherStep8);
-            gpu.flushEncoder();
-          } finally {
-            gpu.releaseSurface(rootSurf);
-          }
-        } else {
-          const oTarget = surfTarget(overrideTargetSurf);
-          gpu.clearTarget(oTarget, workingBgRgba);
-          await renderIntoTarget(comp.root, oTarget, canvasRegion, pixelW, pixelH, mat4Identity(), 1, null, 0, rootDensity);
-          gpu.flushEncoder();
-        }
-        signal?.throwIfAborted();
-        gpu.assertAlive("renderFrame-override-commit");
-        gpu.consumeGpuError("renderFrame-override-commit");
-        return { hit: "miss", provisional: gpu.currentFrameProvisional, cached: false, presented: false };
-      }
       if (packOutput !== null && !presentToScreen) {
         const rootSurf = gpu.acquireSurface(pixelW, pixelH, canvasRegion, rootFormat);
         try {
@@ -3299,7 +3272,7 @@ export function createFrameRenderer(
         }
         gpu.assertAlive("renderFrame-pack-commit");
         gpu.consumeGpuError("renderFrame-pack-commit");
-        return { hit: "miss", provisional: gpu.currentFrameProvisional, cached: false, presented: false };
+        return { hit: "miss", provisional: gpu.currentFrameProvisional, presented: false };
       }
       if (directFastPath) {
         if (gpu.canvas.width !== pixelW) gpu.canvas.width = pixelW;
@@ -3321,7 +3294,7 @@ export function createFrameRenderer(
           gpu.assertAlive("renderFrame-post-render");
           if (presentToScreen) {
             if (gpu.currentFrameProvisional && policy?.holdOnProvisional) {
-              return { hit: "hold", provisional: true, cached: false, presented: false };
+              return { hit: "hold", provisional: true, presented: false };
             }
             if (gpu.brokenCanvasSwapchain) {
               const presentSurf = gpu.acquireSurface(pixelW, pixelH, canvasRegion);
@@ -3381,7 +3354,7 @@ export function createFrameRenderer(
     }
     gpu.assertAlive("renderFrame-commit");
     gpu.consumeGpuError("renderFrame-commit");
-    return { hit: "miss", provisional: gpu.currentFrameProvisional, cached: false, presented: Boolean(presentToScreen) };
+    return { hit: "miss", provisional: gpu.currentFrameProvisional, presented: Boolean(presentToScreen) };
   }
 
   return {

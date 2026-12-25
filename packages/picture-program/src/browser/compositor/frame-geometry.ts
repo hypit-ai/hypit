@@ -10,10 +10,6 @@ import { MAX_RENDER_DENSITY, MIN_RENDER_DENSITY } from "../display-surface.js";
 
 const DENSITY_QUANTIZATION_STEPS_PER_OCTAVE = 8;
 
-export function expandOptionalOutset(rect: PictureRect, outset: PictureOutset | undefined): PictureRect {
-  return outset ? rectExpand(rect, outset) : rect;
-}
-
 export function computeBlurWorkRegion(input: {
   readonly sup: PictureRect;
   readonly target: PictureRect;

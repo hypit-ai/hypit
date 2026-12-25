@@ -13,7 +13,6 @@ export type H264EncoderSelectionOptions = {
   readonly height: number;
   readonly frameRate: PictureFrameRate;
   readonly bitrate: number;
-  readonly requireHardware?: boolean;
   readonly preferSoftware?: boolean;
   readonly rejectedStrategies?: ReadonlySet<string>;
   readonly signal?: AbortSignal;
@@ -77,7 +76,7 @@ export async function selectH264EncoderCandidates(
   const fps = options.frameRate.numerator / options.frameRate.denominator;
   const rateKey = `${options.frameRate.numerator}/${options.frameRate.denominator}`;
   const cacheKey = canUseCache
-    ? `${encWidth}x${encHeight}@${rateKey}:${options.bitrate}:${options.requireHardware === true ? 1 : 0}:${options.preferSoftware === true ? 1 : 0}`
+    ? `${encWidth}x${encHeight}@${rateKey}:${options.bitrate}:${options.preferSoftware === true ? 1 : 0}`
     : "";
   if (canUseCache) {
     const cached = h264CandidateCache.get(cacheKey);
@@ -92,17 +91,15 @@ export async function selectH264EncoderCandidates(
     : ["avc1.4d4033", "avc1.640033", "avc1.640034", "avc1.42e033"];
 
   const accelOrder: readonly { readonly accel: HardwareAcceleration; readonly hardware: boolean; readonly tag: string }[] =
-    options.requireHardware === true
-      ? [{ accel: "prefer-hardware", hardware: true, tag: "hw" }]
-      : options.preferSoftware === true
-        ? [
-            { accel: "prefer-software", hardware: false, tag: "sw" },
-            { accel: "no-preference", hardware: false, tag: "auto" },
-            { accel: "prefer-hardware", hardware: true, tag: "hw" },
-          ]
-        : [
-            { accel: "prefer-hardware", hardware: true, tag: "hw" },
-            { accel: "prefer-software", hardware: false, tag: "sw" },
+    options.preferSoftware === true
+      ? [
+          { accel: "prefer-software", hardware: false, tag: "sw" },
+          { accel: "no-preference", hardware: false, tag: "auto" },
+          { accel: "prefer-hardware", hardware: true, tag: "hw" },
+        ]
+      : [
+          { accel: "prefer-hardware", hardware: true, tag: "hw" },
+          { accel: "prefer-software", hardware: false, tag: "sw" },
             { accel: "no-preference", hardware: false, tag: "auto" },
           ];
 

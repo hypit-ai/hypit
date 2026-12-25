@@ -51,7 +51,6 @@ import type { NleRenderResolver } from "./resolve.js";
 import {
   assert,
   createCompositionAnimationContext,
-  exactSeconds,
   limitProgrammeRange,
   operatorControlMapping,
   processContext,

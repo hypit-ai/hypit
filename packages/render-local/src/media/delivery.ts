@@ -26,7 +26,7 @@ import { audioTempo, audioTimeSegments } from "./audio-time.js";
 import { pcmClockIndex, pcmSampleIndex } from "./pcm-clock.js";
 import { runBoundedMediaProcess } from "./process.js";
 import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./toolchain.js";
-import { peakWaveformFilter, readWaveformPeaks } from "./waveform.js";
+import { readWaveformPeaks } from "./waveform.js";
 
 const MAX_EXPR_SAFE_BIGINT = 1125899906842624n; // 2^50 (exact integer inside IEEE-754 double)
 
@@ -883,31 +883,6 @@ export async function readAudioProgramWaveformPeaksLocally(input: {
     argumentsForFilter: async envelope => ["-hide_banner", "-loglevel", "error", "-nostdin", ...graph.inputArguments,
       ...(await graph.filterArguments(`${graph.filter};[${graph.output}]${envelope}[peaks]`)), "-map", "[peaks]", "-f", "null", "-"],
   }));
-}
-
-/** Sample the same bounded mix and Programme clock as audio delivery, then derive peak pixels. */
-export async function renderAudioProgramWaveformLocally(input: {
-  readonly program: AudioProgram;
-  readonly range: TemporalRange;
-  readonly width: number;
-  readonly height: number;
-  readonly tools?: LocalMediaToolchainOptions;
-  readonly signal?: AbortSignal;
-}): Promise<Uint8Array> {
-  const { first, last } = audioInterval(input.program, input.range);
-  if (last - first > 120 * input.program.sampleRate) throw new Error("Programme waveform range exceeds 120 seconds.");
-  const waveform = peakWaveformFilter(input.width, input.height);
-  const { ffmpegPath } = resolveLocalMediaToolchain(input.tools);
-  const bytes = await withAudioGraph(input.program, first, last, ffmpegPath, input.signal, async graph => runBoundedMediaProcess({
-    executable: ffmpegPath,
-    argv: ["-hide_banner", "-loglevel", "error", "-nostdin", ...graph.inputArguments,
-      ...(await graph.filterArguments(`${graph.filter};[${graph.output}]${waveform}[peaks]`)), "-map", "[peaks]",
-      "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"],
-    timeoutMs: 90_000, maxStdoutBytes: 8 * 1024 * 1024,
-    ...(input.signal === undefined ? {} : { signal: input.signal }),
-  }));
-  if (bytes.byteLength === 0) throw new Error("Programme waveform produced no image.");
-  return bytes;
 }
 
 export async function muxLocalVideo(input: {

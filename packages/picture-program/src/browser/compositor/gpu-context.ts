@@ -274,7 +274,6 @@ export type GpuContext = {
 
   isAlive(): boolean;
   assertAlive(stage: string): void;
-  clearGpuError(): void;
   reportGpuError(message: string): void;
   consumeGpuError(stage: string): void;
   runValidatedGpuWork(label: string, fn: () => void): Promise<void>;
@@ -287,7 +286,6 @@ export type GpuContext = {
   ensureRawEncoder(): GpuCommandEncoder;
   ensureEncoder(): GpuCommandEncoder;
   flushEncoder(): void;
-  hasCurrentEncoder(): boolean;
   discardPendingEncoder(): void;
   createPipeAsync(desc: GpuRenderPipelineDescriptor): Promise<GpuRenderPipeline>;
   createComputePipeAsync(desc: GpuComputePipelineDescriptor): Promise<GpuComputePipeline>;
@@ -310,7 +308,6 @@ export type GpuContext = {
   discardPackedSlot(slotIndex: 0 | 1): void;
   beginFrame(): void;
   endFrame(): void;
-  getFrameSerial(): number;
   readonly textureLedger: GpuTextureLedger;
   acquireSurface(
     width: number,
@@ -523,10 +520,6 @@ export async function createGpuContext(
       onDeviceLost(info?.message || info?.reason || "device-lost");
     }
   });
-
-  function clearGpuError(): void {
-    pendingGpuError = null;
-  }
 
   function reportGpuError(message: string): void {
     if (pendingGpuError === null) pendingGpuError = message;
@@ -2735,7 +2728,6 @@ export async function createGpuContext(
     stats,
     isAlive,
     assertAlive,
-    clearGpuError,
     reportGpuError,
     consumeGpuError,
     runValidatedGpuWork,
@@ -2748,7 +2740,6 @@ export async function createGpuContext(
     ensureRawEncoder,
     ensureEncoder,
     flushEncoder,
-    hasCurrentEncoder: () => currentEncoder !== null,
     discardPendingEncoder,
     createPipeAsync,
     createComputePipeAsync,
@@ -2760,7 +2751,6 @@ export async function createGpuContext(
     discardPackedSlot,
     beginFrame,
     endFrame,
-    getFrameSerial: () => frameSerial,
     textureLedger,
     acquireSurface,
     releaseSurface,

@@ -1,7 +1,5 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { once } from "node:events";
-import { createReadStream, createWriteStream } from "node:fs";
 import { copyFile, open, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -560,54 +558,6 @@ export async function extractPassthroughMp4Segment(input: {
     windowsHide: true,
     ...(signal === undefined ? {} : { signal }),
   });
-}
-
-/**
- * Stream-concatenate ordered raw binary files (e.g. homogeneous Annex-B H.264 chunks) directly
- * into one file in Node.js without spawning intermediate FFmpeg remux processes.
- */
-export async function concatBinaryFiles(
-  sources: readonly string[],
-  destination: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (sources.length === 0) {
-    throw new Error("Cannot concat an empty list of binary files.");
-  }
-  signal?.throwIfAborted();
-  const out = createWriteStream(destination);
-  let writeError: unknown = null;
-  const onError = (err: unknown) => {
-    if (writeError === null) writeError = err;
-  };
-  out.on("error", onError);
-  try {
-    for (const src of sources) {
-      signal?.throwIfAborted();
-      if (writeError !== null) throw writeError;
-      const reader = createReadStream(src);
-      try {
-        for await (const chunk of reader) {
-          signal?.throwIfAborted();
-          if (writeError !== null) throw writeError;
-          if (!out.write(chunk)) {
-            await once(out, "drain");
-          }
-        }
-      } finally {
-        reader.destroy();
-      }
-    }
-    if (writeError !== null) throw writeError;
-    await new Promise<void>((resolve, reject) => {
-      out.once("error", reject);
-      out.end(() => resolve());
-    });
-  } catch (error) {
-    out.destroy();
-    await rm(destination, { force: true }).catch(() => undefined);
-    throw error;
-  }
 }
 
 async function readMp4FileVideoTimescale(filePath: string): Promise<number | undefined> {

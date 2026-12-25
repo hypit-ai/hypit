@@ -439,7 +439,7 @@ export function useProgrammePreview(
   }, [client, generation, programme, surface]);
   useEffect(() => {
     // Finish the in-flight installation before sending the latest requested composition.
-    // Returning to a cached generation can otherwise leave the iframe on an intermediate page.
+    // Returning to a cached generation can otherwise leave the worker on an intermediate revision.
     if (programme === undefined || surface === undefined || updating.current !== undefined) return;
     const page = mounted.current;
     if (!page?.host.isConnected || page.generation === programme.generation) return;

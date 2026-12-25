@@ -35,31 +35,6 @@ import type { PictureFrameRate, PictureFrameSpan } from "./types.js";
  * physical Rational seconds (T1).
  */
 
-declare const programmeFrameBrand: unique symbol;
-declare const exportOrdinalBrand: unique symbol;
-declare const decodeIndexBrand: unique symbol;
-
-/** Global programme timeline frame coordinate in `[0, frameCount)` at physical time `k * D / N`. */
-export type ProgrammeFrame = number & { readonly [programmeFrameBrand]: never };
-
-/** Zero-based sequential output frame ordinal within one exported range `[0, endFrameExclusive - startFrame)`. */
-export type ExportOrdinal = number & { readonly [exportOrdinalBrand]: never };
-
-/** Zero-based container sample decode index within one demuxed video track. */
-export type DecodeIndex = number & { readonly [decodeIndexBrand]: never };
-
-export function asProgrammeFrame(value: number): ProgrammeFrame {
-  return value as ProgrammeFrame;
-}
-
-export function asExportOrdinal(value: number): ExportOrdinal {
-  return value as ExportOrdinal;
-}
-
-export function asDecodeIndex(value: number): DecodeIndex {
-  return value as DecodeIndex;
-}
-
 export function rationalKey(r: Rational): string {
   return `${r.numerator.toString()}/${r.denominator.toString()}`;
 }

@@ -307,7 +307,6 @@ export type TimeMapClockDeps = {
 };
 
 export type TimeMapEvaluator = {
-  programmeFrameToRat(frame: number): Rational;
   programmeFrameRatToTimeRat(pfRat: Rational): Rational;
   evalTimeMapAtInstant(
     map: PictureTimeMap | undefined,
@@ -329,11 +328,6 @@ export type TimeMapEvaluator = {
     name: string,
     instant: SampleInstant,
   ): Rational;
-  readControlTimeSec(
-    controls: Readonly<Record<string, number>> | undefined,
-    name: string,
-    instant: SampleInstant,
-  ): number;
   readSourceTimeExact(
     sourceTimeIndex: number | undefined,
     instant: SampleInstant,
@@ -359,11 +353,6 @@ export function createTimeMapEvaluator(deps: TimeMapClockDeps): TimeMapEvaluator
     const frameRate = deps.getFrameRate();
     const dtRat = rational(BigInt(frameRate.denominator), BigInt(frameRate.numerator));
     return multiplyRational(pfRat, dtRat);
-  }
-
-  function programmeFrameToRat(frame: number): Rational {
-    const pfRat = Number.isInteger(frame) ? rational(BigInt(frame)) : decimalToRational(frame);
-    return programmeFrameRatToTimeRat(pfRat);
   }
 
   function evalTimeMapAtProgrammeFrameRat(
@@ -431,14 +420,6 @@ export function createTimeMapEvaluator(deps: TimeMapClockDeps): TimeMapEvaluator
     return res === null ? ZERO_RATIONAL : res.pos;
   }
 
-  function readControlTimeSec(
-    controls: Readonly<Record<string, number>> | undefined,
-    name: string,
-    instant: SampleInstant,
-  ): number {
-    return rationalToNumber(readControlTimeRat(controls, name, instant));
-  }
-
   function readSourceTimeExact(
     sourceTimeIndex: number | undefined,
     instant: SampleInstant,
@@ -483,13 +464,11 @@ export function createTimeMapEvaluator(deps: TimeMapClockDeps): TimeMapEvaluator
   }
 
   return {
-    programmeFrameToRat,
     programmeFrameRatToTimeRat,
     evalTimeMapAtInstant,
     evalTimeMapAtProgrammeFrameRat,
     controlPosition,
     readControlTimeRat,
-    readControlTimeSec,
     readSourceTimeExact,
     readSourceTimeSec,
     evalTimeMapVelocityAtInstant,

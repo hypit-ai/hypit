@@ -564,7 +564,7 @@ function buildLocalHevcEncoderArgs(input: {
  * finite `VIDEO_DELIVERY_FORMAT_SPECS` table over the unified `raw-rgba` Sink B.
  */
 export function buildLocalVideoFormatEncoderArgs(input: {
-  readonly format: Exclude<PictureVideoFormat, "mp4">;
+  readonly format: Exclude<PictureVideoFormat, "mp4" | "png" | "jpg">;
   readonly alpha: "opaque" | "straight";
   readonly quality: PictureRasterRequest["quality"];
   readonly width?: number;
@@ -705,39 +705,6 @@ export function buildLocalVideoFormatEncoderArgs(input: {
           "-compression_level", String(compression),
           "-loop", String(loopCount),
           "-f", "webp",
-        ],
-      };
-    }
-
-    case "png": {
-      const compression = input.quality === "draft" ? 1 : input.quality === "high" ? 6 : 3;
-      return {
-        encoder: "png",
-        codec: "png",
-        mediaType: spec.mediaType,
-        inputArgs: [],
-        outputArgs: [
-          "-c:v", "png",
-          "-pix_fmt", input.alpha === "straight" ? "rgba" : "rgb24",
-          "-compression_level", String(compression),
-          "-f", "image2",
-        ],
-      };
-    }
-
-    case "jpg": {
-      const q = input.quality === "high" ? 2 : input.quality === "draft" ? 7 : 4;
-      return {
-        encoder: "mjpeg",
-        codec: "mjpeg",
-        mediaType: spec.mediaType,
-        inputArgs: [],
-        outputArgs: [
-          "-vf", "scale=in_range=pc:out_range=pc:out_color_matrix=bt709",
-          "-c:v", "mjpeg",
-          "-pix_fmt", "yuvj420p",
-          "-q:v", String(q),
-          "-f", "image2",
         ],
       };
     }

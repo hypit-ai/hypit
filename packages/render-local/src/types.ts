@@ -71,13 +71,6 @@ export type LocalPictureRenderOptions = {
   readonly cache?: PictureVideoDeliveryCacheHint;
   /** Allow lossless H.264 stream-copy pass-through on unmodified IDR-aligned spans (defaults to true for standard/high MP4). */
   readonly smartRender?: boolean;
-  readonly workers?: number | "auto";
-  readonly maxWorkers?: number;
-  readonly maxPendingFrameBytes?: number;
-  readonly maxPreviewFrameBytes?: number;
-  readonly previewOperationTimeoutMs?: number;
-  /** Release the heavy Chromium/WebGPU preview worker after this many ms of inactivity (0 disables). */
-  readonly previewIdleTimeoutMs?: number;
   readonly videoEncoder?: PictureVideoEncoder;
   readonly format?: PictureVideoFormat;
   /** Optional loop count for animated image formats ("gif" | "webp"). Defaults to 0 (infinite). */
@@ -96,11 +89,8 @@ export type LocalPictureRenderOptions = {
 export type StagedPictureFiles = {
   readonly state: PictureProgramState;
   readonly directory: string;
-  /** Absolute staged path keyed by the closed invocation-local resource address. */
-  readonly artifactPaths: ReadonlyMap<string, string>;
   /** Explicit Programme URL paths served from live local resources by reusable capture pages. */
-  readonly referencedArtifacts?: ReadonlyMap<string, string>;
-  readonly videoVersions?: ReadonlyMap<string, string>;
+  readonly referencedArtifacts: ReadonlyMap<string, string>;
 };
 
 export type StagedPictureProgram = StagedPictureFiles & {

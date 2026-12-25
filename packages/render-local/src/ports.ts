@@ -32,7 +32,6 @@ import {
   type PictureVideoRendererAvailability,
 } from "@hypit/picture-program/video";
 import {
-  concatBinaryFiles,
   concatMediaSegmentsLosslessly,
   extractPassthroughMp4Segment,
   planDeliveryExecution,
@@ -493,7 +492,6 @@ export type ContainerMuxer = {
     input: Omit<Parameters<typeof concatMediaSegmentsLosslessly>[0], "ffmpegPath">,
   ): Promise<void>;
   muxVideoAudio(input: Omit<Parameters<typeof muxLocalVideo>[0], "ffmpegPath">): ReturnType<typeof muxLocalVideo>;
-  readonly concatBinaryFiles: typeof concatBinaryFiles;
 };
 
 export function createLocalContainerMuxer(input: { readonly media: MediaToolchain }): ContainerMuxer {
@@ -503,7 +501,6 @@ export function createLocalContainerMuxer(input: { readonly media: MediaToolchai
     extractPassthroughSegment: (req) => extractPassthroughMp4Segment({ ...req, ffmpegPath: media.paths.ffmpegPath }),
     concatSegmentsLosslessly: (req) => concatMediaSegmentsLosslessly({ ...req, ffmpegPath: media.paths.ffmpegPath }),
     muxVideoAudio: (req) => muxLocalVideo({ ...req, ffmpegPath: media.paths.ffmpegPath }),
-    concatBinaryFiles,
   };
 }
 
@@ -1152,7 +1149,6 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
             program,
             stageDir,
             [range],
-            "reference",
             undefined,
             {
               ffmpegPath: media.paths.ffmpegPath,
@@ -1163,10 +1159,8 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           );
           stageRoot = stagedFiles.directory;
           stagedState = stagedFiles.state;
-          if (stagedFiles.referencedArtifacts !== undefined) {
-            for (const [key, filePath] of stagedFiles.referencedArtifacts) {
-              referencedArtifacts.set(key, filePath);
-            }
+          for (const [key, filePath] of stagedFiles.referencedArtifacts) {
+            referencedArtifacts.set(key, filePath);
           }
         }
 

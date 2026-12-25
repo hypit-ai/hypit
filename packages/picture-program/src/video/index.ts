@@ -616,18 +616,6 @@ export interface PictureRenderSegmentStore {
     job: Omit<PictureRenderSegmentJob, "priority" | "order">,
     signal?: AbortSignal,
   ): Promise<PictureRenderSegmentArtifact>;
-  /**
-   * Render a contiguous delivery span directly to an ephemeral file using the identical closed-GOP MP4
-   * bitstream spec, without writing into the preview segment cache store or triggering LRU eviction.
-   */
-  renderToFile?(
-    job: Omit<PictureRenderSegmentJob, "priority" | "order">,
-    destination: string,
-    options?: {
-      readonly signal?: AbortSignal;
-      readonly onProgress?: (completedFrames: number) => void;
-    },
-  ): Promise<PictureRenderSegmentArtifact>;
   enqueue(job: PictureRenderSegmentJob): Promise<PictureRenderSegmentArtifact>;
   cancel(scope: string, signature: string): void;
   cancelScope(scope: string): void;

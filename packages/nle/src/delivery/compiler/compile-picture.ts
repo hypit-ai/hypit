@@ -219,7 +219,7 @@ function shape(value: unknown): string | undefined {
           };
         }
       }
-      return { animated: value !== null && typeof value === "object" && "setup" in value && value.setup !== undefined };
+      return value;
     }
     if (key === "spatial" && value !== null && typeof value === "object" && ("evaluate" in value || "builtinEvaluator" in value || "state" in value)) {
       const s = value as { builtinEvaluator?: string; evaluate?: string; animatedParams?: unknown };
