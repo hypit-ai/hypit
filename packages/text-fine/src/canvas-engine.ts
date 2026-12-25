@@ -1,8 +1,12 @@
+import { PICTURE_GAUSSIAN_BLUR } from "@hypit/picture-program";
+
+const TF_BLUR_SUPPORT_RATIO = PICTURE_GAUSSIAN_BLUR.sigmaRatio * PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier;
+
 /**
  * Worker-native OffscreenCanvas 2D typography, paint, backdrop, line-union, and arc-length path engine.
  * Zero DOM dependencies: executes identically in Dedicated Workers, Main Thread, and headless Chromium.
  */
-export const textFineCanvasEngineRuntime = String.raw`
+export const textFineCanvasEngineRuntime = `const _TF_BLUR_SUPPORT_RATIO = ${TF_BLUR_SUPPORT_RATIO};\n` + String.raw`
 const _tfScratchA = new OffscreenCanvas(1, 1);
 const _tfScratchACtx = _tfScratchA.getContext('2d');
 const _tfScratchB = new OffscreenCanvas(1, 1);
@@ -346,7 +350,7 @@ function tfPaintRun(ctx, run, x, baselineY, box, opts) {
         const oy = layer.kind === 'shadow' ? (layer.offsetY || 0) : 0;
         const blur = layer.blurPx || 0;
         const spread = layer.spreadPx || 0;
-        const pad = Math.ceil(blur * 2.5 + spread + fontSize * 0.6);
+        const pad = Math.ceil(blur * _TF_BLUR_SUPPORT_RATIO + spread + fontSize * 0.6);
         const rw = box.width + pad * 2, rh = box.height + pad * 2;
         const [sw, sh] = tfEnsureScratch(_tfScratchA, rw * effScale, rh * effScale);
         const sx = sw / rw, sy = sh / rh;

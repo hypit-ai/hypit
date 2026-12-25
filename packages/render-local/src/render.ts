@@ -15,6 +15,7 @@ import {
   type RenderedVisual,
 } from "@hypit/picture-program";
 import {
+  supportsWebCodecsEncodedH264,
   videoDeliveryFormatSpec,
   type PictureStillFrameMetadata,
   type PictureVideoContactSheetSpec,
@@ -49,7 +50,7 @@ import {
   type PictureWorkerBackend,
   type StagedPictureProgram,
 } from "./types.js";
-import { encodeWebCodecsH264Chunk, remuxAnnexBToMp4 } from "./webcodecs-chunk.js";
+import { computeClosedGopFrames, encodeWebCodecsH264Chunk, remuxAnnexBToMp4 } from "./webcodecs-chunk.js";
 
 export { remuxAnnexBToMp4 } from "./webcodecs-chunk.js";
 
@@ -80,6 +81,7 @@ export async function openStaged(
         ffmpegPath: options.ffmpegPath ?? "ffmpeg",
         ...(options.ffprobePath === undefined ? {} : { ffprobePath: options.ffprobePath }),
         ...(options.remuxCacheRoot === undefined ? {} : { cacheDir: options.remuxCacheRoot }),
+        ...(options.onRemuxWrite === undefined ? {} : { onCacheWrite: options.onRemuxWrite }),
         ...(options.allowHevcDirect === undefined ? {} : { allowHevcDirect: options.allowHevcDirect }),
         signal,
       },
@@ -315,8 +317,7 @@ async function runEncodedH264ExportChunk(input: {
   const range = input.request.range ?? { startFrame: 0, endFrameExclusive: input.request.program.frameCount };
   const frameCount = range.endFrameExclusive - range.startFrame;
   const { width, height } = input.request.program.canvas;
-  const fps = input.request.program.frameRate.numerator / input.request.program.frameRate.denominator;
-  const gopFrames = Math.max(1, Math.round(fps * 2));
+  const gopFrames = computeClosedGopFrames(input.request.program.frameRate, frameCount);
   const keepRawH264 = input.rawH264Destination !== undefined;
 
   try {
@@ -778,7 +779,7 @@ async function executeDeliveryPlan(input: {
               encoder: sink.encoder,
               hardwareEncoder: sink.hardwareEncoder,
               faststart: directSingleOutput,
-              ...(sink.format === "mov-prores4444" || sink.format === "mov-prores422hq" || sink.format === "mp4-hevc"
+              ...(videoDeliveryFormatSpec(sink.format).usesCanonicalVideoTimescale
                 ? { videoTrackTimescale: computeCanonicalVideoTiming(request.program.frameRate).timescale }
                 : {}),
               ...(sink.fallbackReason === undefined ? {} : { fallbackReason: sink.fallbackReason }),
@@ -1022,9 +1023,10 @@ export async function renderPictureStillDeliveryLocally(input: {
 
   const effectiveRequest = input.request;
   const { width, height, background } = effectiveRequest.program.canvas;
-  const ext = extensionForFormat(input.format);
-  const mediaType = mediaTypeForFormat(input.format);
-  const formatEncoder: PictureVideoEncoder = input.format === "png" ? "png" : "mjpeg";
+  const formatSpec = videoDeliveryFormatSpec(input.format);
+  const ext = formatSpec.extension;
+  const mediaType = formatSpec.mediaType;
+  const formatEncoder: PictureVideoEncoder = formatSpec.defaultEncoder;
   const quality = effectiveRequest.quality === "draft" ? 0.78 : effectiveRequest.quality === "high" ? 0.95 : 0.90;
   const sheet = input.sheet;
   const geometry = sheet === undefined
@@ -1075,7 +1077,7 @@ export async function renderPictureStillDeliveryLocally(input: {
       baseOptions.onExecutionDetail?.({
         capture: "frame-buffer",
         encoder: formatEncoder,
-        codec: input.format === "png" ? "png" : "mjpeg",
+        codec: formatSpec.defaultCodec,
         hardwareEncoder: false,
         ...(timings === undefined ? {} : { timings }),
         ...(gpuInfo === undefined ? {} : {
@@ -1166,8 +1168,11 @@ export async function renderPictureVisualLocally(input: {
   const signal = baseOptions.signal === undefined
     ? controller.signal
     : AbortSignal.any([controller.signal, baseOptions.signal]);
-  const preferWebCodecs = format === "mp4"
-    && alpha !== "straight"
+  const formatSpec = videoDeliveryFormatSpec(format);
+  if (formatSpec.primarySink === "worker-still") {
+    throw new Error(`Still image format "${format}" must be executed via renderPictureStillDeliveryLocally.`);
+  }
+  const preferWebCodecs = supportsWebCodecsEncodedH264(format, alpha)
     && (baseOptions.videoEncoder === undefined || baseOptions.videoEncoder === "webcodecs");
 
   // Stage 3a: Single delivery planner across all formats (Smart Render + RenderCache + GPU spans).
@@ -1270,69 +1275,30 @@ export async function renderPictureVisualLocally(input: {
     ? buildFullGpuPlan(rawRequest.program, range)
     : plan;
   const ffmpegPath = baseOptions.ffmpegPath ?? "ffmpeg";
-  if (format !== "mp4") {
-    if (format === "mp4-hevc") {
-      const probedHevc = await probeLocalHevcEncoder(ffmpegPath);
-      if (probedHevc === undefined) {
-        throw new Error('HEVC ("mp4-hevc") delivery requires a host FFmpeg with hardware HEVC or libx265 encoder support.');
-      }
-      try {
-        const outcome = await executeDeliveryPlan({
-          backend: rawRgbaBackend,
-          request: rawRequest,
-          plan: rawPlan,
-          format,
-          sink: {
-            kind: "raw-rgba",
-            format,
-            encoder: probedHevc.encoder,
-            hardwareEncoder: probedHevc.hardware,
-          },
-          destination: input.destination,
-          options: baseOptions,
-          signal,
-        });
-        if (outcome.status === "ok") return outcome.rendered;
-        throw new Error(`Delivery plan failed for ${format}.`);
-      } catch (error) {
-        if (!probedHevc.hardware || signal.aborted || isFatalGpuRenderError(error)) throw error;
-        const hasSoftwareHevc = await probeLocalFfmpegEncoderAvailable(ffmpegPath, "libx265");
-        if (!hasSoftwareHevc) throw error;
-        const reason = error instanceof Error ? error.message : String(error);
-        await rm(input.destination, { force: true }).catch(() => undefined);
-        const retry = await executeDeliveryPlan({
-          backend: rawRgbaBackend,
-          request: rawRequest,
-          plan: rawPlan,
-          format,
-          sink: {
-            kind: "raw-rgba",
-            format,
-            encoder: "libx265",
-            hardwareEncoder: false,
-            fallbackReason: `${probedHevc.encoder} failed, fell back to libx265: ${reason}`,
-          },
-          destination: input.destination,
-          options: baseOptions,
-          signal,
-        });
-        if (retry.status === "ok") return retry.rendered;
-        throw new Error(`Delivery plan failed for ${format} (libx265 fallback).`);
-      }
+  if (
+    formatSpec.requiredFfmpegEncoder !== undefined
+    && !(await probeLocalFfmpegEncoderAvailable(ffmpegPath, formatSpec.requiredFfmpegEncoder))
+  ) {
+    throw new Error(`Delivery format "${format}" requires a host FFmpeg compiled with the "${formatSpec.requiredFfmpegEncoder}" encoder.`);
+  }
+
+  let primaryEncoder: { readonly encoder: PictureVideoEncoder; readonly hardware: boolean };
+  if (formatSpec.hardwareProbeFamily === "h264") {
+    primaryEncoder = baseOptions.videoEncoder !== undefined && baseOptions.videoEncoder !== "webcodecs"
+      ? { encoder: baseOptions.videoEncoder, hardware: baseOptions.videoEncoder !== "libx264" }
+      : await probeLocalVideoEncoder(ffmpegPath);
+  } else if (formatSpec.hardwareProbeFamily === "hevc") {
+    const probedHevc = await probeLocalHevcEncoder(ffmpegPath);
+    if (probedHevc === undefined) {
+      throw new Error('HEVC ("mp4-hevc") delivery requires a host FFmpeg with hardware HEVC or libx265 encoder support.');
     }
-    if (format === "webp" && !(await probeLocalFfmpegEncoderAvailable(ffmpegPath, "libwebp_anim"))) {
-      throw new Error('Animated WebP ("webp") delivery requires a host FFmpeg compiled with the "libwebp_anim" encoder.');
-    }
-    if (format === "png" || format === "jpg") {
-      throw new Error(`Still image format "${format}" must be executed via renderPictureStillDeliveryLocally.`);
-    }
-    const formatEncoder: PictureVideoEncoder = format === "mov-prores4444" || format === "mov-prores422hq"
-      ? "prores_ks"
-      : format === "webm-vp9"
-        ? "libvpx-vp9"
-        : format === "gif"
-          ? "gif"
-          : "libwebp_anim";
+    primaryEncoder = probedHevc;
+  } else {
+    primaryEncoder = { encoder: formatSpec.defaultEncoder, hardware: false };
+  }
+
+  const initialFallbackReason = formatSpec.primarySink === "encoded-h264" ? webcodecsFallbackReason : undefined;
+  try {
     const outcome = await executeDeliveryPlan({
       backend: rawRgbaBackend,
       request: rawRequest,
@@ -1341,54 +1307,43 @@ export async function renderPictureVisualLocally(input: {
       sink: {
         kind: "raw-rgba",
         format,
-        encoder: formatEncoder,
-        hardwareEncoder: false,
+        encoder: primaryEncoder.encoder,
+        hardwareEncoder: primaryEncoder.hardware,
+        ...(initialFallbackReason === undefined ? {} : { fallbackReason: initialFallbackReason }),
       },
       destination: input.destination,
       options: baseOptions,
       signal,
     });
     if (outcome.status === "ok") return outcome.rendered;
-    throw new Error(`Delivery plan failed for ${format}.`);
-  }
-
-  const probed = baseOptions.videoEncoder !== undefined && baseOptions.videoEncoder !== "webcodecs"
-    ? { encoder: baseOptions.videoEncoder, hardware: baseOptions.videoEncoder !== "libx264" }
-    : await probeLocalVideoEncoder(ffmpegPath);
-  try {
-    const outcome = await executeDeliveryPlan({
-      backend: rawRgbaBackend,
-      request: rawRequest,
-      plan: rawPlan,
-      format: "mp4",
-      sink: {
-        kind: "raw-rgba",
-        format: "mp4",
-        encoder: probed.encoder,
-        hardwareEncoder: probed.hardware,
-        ...(webcodecsFallbackReason === undefined ? {} : { fallbackReason: webcodecsFallbackReason }),
-      },
-      destination: input.destination,
-      options: baseOptions,
-      signal,
-    });
-    if (outcome.status === "ok") return outcome.rendered;
-    throw new Error(`FFmpeg raw-rgba delivery failed for ${probed.encoder}.`);
+    throw new Error(`Delivery plan failed for ${format} (${primaryEncoder.encoder}).`);
   } catch (error) {
-    if (!probed.hardware || signal.aborted || isFatalGpuRenderError(error)) throw error;
+    const fallbackEncoder = formatSpec.softwareFallbackEncoder;
+    if (
+      !primaryEncoder.hardware
+      || fallbackEncoder === undefined
+      || primaryEncoder.encoder === fallbackEncoder
+      || signal.aborted
+      || isFatalGpuRenderError(error)
+    ) {
+      throw error;
+    }
+    if (fallbackEncoder !== "libx264" && !(await probeLocalFfmpegEncoderAvailable(ffmpegPath, fallbackEncoder))) {
+      throw error;
+    }
     const reason = error instanceof Error ? error.message : String(error);
     await rm(input.destination, { force: true }).catch(() => undefined);
-    const combinedReason = [webcodecsFallbackReason, `${probed.encoder} failed, fell back to libx264: ${reason}`]
+    const combinedReason = [initialFallbackReason, `${primaryEncoder.encoder} failed, fell back to ${fallbackEncoder}: ${reason}`]
       .filter(Boolean).join(" | ");
     const retry = await executeDeliveryPlan({
       backend: rawRgbaBackend,
       request: rawRequest,
       plan: rawPlan,
-      format: "mp4",
+      format,
       sink: {
         kind: "raw-rgba",
-        format: "mp4",
-        encoder: "libx264",
+        format,
+        encoder: fallbackEncoder,
         hardwareEncoder: false,
         fallbackReason: combinedReason,
       },

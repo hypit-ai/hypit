@@ -50,10 +50,12 @@ export function computeH264TargetBitrate(
 }
 
 export type VideoDeliveryFormatKind = "video" | "animated-image" | "still-image";
+export type VideoDeliveryPrimarySink = "encoded-h264" | "raw-rgba" | "worker-still";
 
 export type VideoDeliveryFormatSpec = {
   readonly format: PictureVideoFormat;
   readonly kind: VideoDeliveryFormatKind;
+  readonly primarySink: VideoDeliveryPrimarySink;
   readonly extension: ".mp4" | ".mov" | ".webm" | ".gif" | ".webp" | ".png" | ".jpg";
   readonly mediaType:
     | "video/mp4"
@@ -66,9 +68,23 @@ export type VideoDeliveryFormatSpec = {
   readonly rawPackBitDepth: 8 | 16;
   readonly supportsAlpha: boolean;
   readonly supportsAudio: boolean;
+  /** Whether opaque delivery can reuse cached WebCodecs MP4 segments and Smart Render passthrough. */
+  readonly supportsEncodedReuse: boolean;
+  /** Whether ISO-BMFF / QuickTime `-video_track_timescale` applies to this container format. */
+  readonly usesCanonicalVideoTimescale: boolean;
   readonly audioFormat?: "wav-16" | "wav-24";
   readonly audioCodec?: "aac" | "pcm_s24le" | "libopus";
+  readonly audioBitrateKbps?: number;
   readonly faststart?: boolean;
+  /** Default encoder identity (Sink A or fixed Sink B / worker-still encoder). */
+  readonly defaultEncoder: PictureVideoEncoder;
+  readonly defaultCodec: string;
+  /** Hardware encoder family to probe on the Host when executing over FFmpeg Sink B. */
+  readonly hardwareProbeFamily?: "h264" | "hevc";
+  /** Software fallback encoder when hardware encoding fails on Sink B. */
+  readonly softwareFallbackEncoder?: PictureVideoEncoder;
+  /** FFmpeg encoder that must be compiled into host FFmpeg for this format. */
+  readonly requiredFfmpegEncoder?: string;
 };
 
 /** Single finite discrete delivery format registry shared across NLE, render-local and CLI. */
@@ -76,102 +92,153 @@ export const VIDEO_DELIVERY_FORMAT_SPECS: Readonly<Record<PictureVideoFormat, Vi
   mp4: {
     format: "mp4",
     kind: "video",
+    primarySink: "encoded-h264",
     extension: ".mp4",
     mediaType: "video/mp4",
     rawPackBitDepth: 8,
     supportsAlpha: false,
     supportsAudio: true,
+    supportsEncodedReuse: true,
+    usesCanonicalVideoTimescale: true,
     audioFormat: "wav-16",
     audioCodec: "aac",
     faststart: true,
+    defaultEncoder: "webcodecs",
+    defaultCodec: "h264",
+    hardwareProbeFamily: "h264",
+    softwareFallbackEncoder: "libx264",
   },
   "mp4-hevc": {
     format: "mp4-hevc",
     kind: "video",
+    primarySink: "raw-rgba",
     extension: ".mp4",
     mediaType: "video/mp4",
     rawPackBitDepth: 16,
     supportsAlpha: false,
     supportsAudio: true,
+    supportsEncodedReuse: false,
+    usesCanonicalVideoTimescale: true,
     audioFormat: "wav-16",
     audioCodec: "aac",
     faststart: true,
+    defaultEncoder: "libx265",
+    defaultCodec: "hvc1",
+    hardwareProbeFamily: "hevc",
+    softwareFallbackEncoder: "libx265",
   },
   "mov-prores422hq": {
     format: "mov-prores422hq",
     kind: "video",
+    primarySink: "raw-rgba",
     extension: ".mov",
     mediaType: "video/quicktime",
     rawPackBitDepth: 16,
     supportsAlpha: false,
     supportsAudio: true,
+    supportsEncodedReuse: false,
+    usesCanonicalVideoTimescale: true,
     audioFormat: "wav-24",
     audioCodec: "pcm_s24le",
     faststart: true,
+    defaultEncoder: "prores_ks",
+    defaultCodec: "prores_422_hq",
   },
   "mov-prores4444": {
     format: "mov-prores4444",
     kind: "video",
+    primarySink: "raw-rgba",
     extension: ".mov",
     mediaType: "video/quicktime",
     rawPackBitDepth: 16,
     supportsAlpha: true,
     supportsAudio: true,
+    supportsEncodedReuse: false,
+    usesCanonicalVideoTimescale: true,
     audioFormat: "wav-24",
     audioCodec: "pcm_s24le",
     faststart: true,
+    defaultEncoder: "prores_ks",
+    defaultCodec: "prores_4444",
   },
   "webm-vp9": {
     format: "webm-vp9",
     kind: "video",
+    primarySink: "raw-rgba",
     extension: ".webm",
     mediaType: "video/webm",
     rawPackBitDepth: 8,
     supportsAlpha: true,
     supportsAudio: true,
+    supportsEncodedReuse: false,
+    usesCanonicalVideoTimescale: false,
     audioFormat: "wav-16",
     audioCodec: "libopus",
+    audioBitrateKbps: 192,
     faststart: false,
+    defaultEncoder: "libvpx-vp9",
+    defaultCodec: "vp9",
   },
   gif: {
     format: "gif",
     kind: "animated-image",
+    primarySink: "raw-rgba",
     extension: ".gif",
     mediaType: "image/gif",
     rawPackBitDepth: 8,
     supportsAlpha: true,
     supportsAudio: false,
+    supportsEncodedReuse: false,
+    usesCanonicalVideoTimescale: false,
     faststart: false,
+    defaultEncoder: "gif",
+    defaultCodec: "gif",
   },
   webp: {
     format: "webp",
     kind: "animated-image",
+    primarySink: "raw-rgba",
     extension: ".webp",
     mediaType: "image/webp",
     rawPackBitDepth: 8,
     supportsAlpha: true,
     supportsAudio: false,
+    supportsEncodedReuse: false,
+    usesCanonicalVideoTimescale: false,
     faststart: false,
+    defaultEncoder: "libwebp_anim",
+    defaultCodec: "webp",
+    requiredFfmpegEncoder: "libwebp_anim",
   },
   png: {
     format: "png",
     kind: "still-image",
+    primarySink: "worker-still",
     extension: ".png",
     mediaType: "image/png",
     rawPackBitDepth: 8,
     supportsAlpha: true,
     supportsAudio: false,
+    supportsEncodedReuse: false,
+    usesCanonicalVideoTimescale: false,
     faststart: false,
+    defaultEncoder: "png",
+    defaultCodec: "png",
   },
   jpg: {
     format: "jpg",
     kind: "still-image",
+    primarySink: "worker-still",
     extension: ".jpg",
     mediaType: "image/jpeg",
     rawPackBitDepth: 8,
     supportsAlpha: false,
     supportsAudio: false,
+    supportsEncodedReuse: false,
+    usesCanonicalVideoTimescale: false,
     faststart: false,
+    defaultEncoder: "mjpeg",
+    defaultCodec: "mjpeg",
   },
 };
 
@@ -181,6 +248,15 @@ export function videoDeliveryFormatSpec(format: PictureVideoFormat = "mp4"): Vid
     throw new Error(`Unsupported delivery format "${String(format)}".`);
   }
   return spec;
+}
+
+/** Whether a `(format, alpha)` delivery request can use Sink A (`encoded-h264`), Smart Render, and cached MP4 segments. */
+export function supportsWebCodecsEncodedH264(
+  format: PictureVideoFormat,
+  alpha: "opaque" | "straight",
+): boolean {
+  const spec = videoDeliveryFormatSpec(format);
+  return spec.primarySink === "encoded-h264" && spec.supportsEncodedReuse && alpha !== "straight";
 }
 
 export type PictureVideoContactSheetSpec = {

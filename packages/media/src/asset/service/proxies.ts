@@ -34,8 +34,8 @@ export type ProjectMediaProxyOptions = {
   /** Directory this project's proxy files are cached in. */
   readonly directory: string;
   readonly executor: ProjectMediaProxyExecutor;
-  /** Total cache budget before least-recently-used files are removed. */
-  readonly budgetBytes?: number;
+  /** Optional callback notifying the host-wide disk cache quota manager after committing a proxy. */
+  readonly onWrite?: () => void;
 };
 
 /** Rebuildable derived picture files. Never an author fact and never part of a Media Asset document. */

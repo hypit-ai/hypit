@@ -1,6 +1,12 @@
 import { VIDEO_CST_WGSL_HELPERS } from "@hypit/media";
 import { PICTURE_GAUSSIAN_BLUR } from "./gpu-compositor.js";
 import { rgbCorrectionWgsl } from "./rgb-correction-wgsl.js";
+import {
+  WGSL_OUTPUT_FINISH_HELPERS,
+  WGSL_SRGB_COLOR_HELPERS,
+  WGSL_VIDEO_UV_HELPERS,
+  WGSL_VIGNETTE_GRAIN_HELPERS,
+} from "./wgsl-common.js";
 
 export const wgslFullscreenVertex = `
 struct FullOut {
@@ -227,12 +233,8 @@ struct Poly3dDepthOut {
 }
 `;
 
-export const wgslBlitExternalSource = `${wgslBlitCommon}
+export const wgslBlitExternalSource = `${wgslBlitCommon}${WGSL_SRGB_COLOR_HELPERS}${WGSL_VIDEO_UV_HELPERS}
 @group(0) @binding(2) var tex: texture_external;
-
-fn srgbToLinearExt(c: vec3<f32>) -> vec3<f32> {
-  return select(pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
-}
 
 @fragment fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
   let dx = dpdx(in.localPos);
@@ -245,8 +247,7 @@ fn srgbToLinearExt(c: vec3<f32>) -> vec3<f32> {
   let uvMax = max(u.uvRect.xy, u.uvRect.zw);
   var px = textureSampleBaseClampToEdge(tex, samp, clamp(in.uv, uvMin, uvMax));
   if (u.params.w > 0.5) {
-    let lin = srgbToLinearExt(clamp(px.rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
-    px = vec4<f32>(pow(max(lin, vec3<f32>(0.0)), vec3<f32>(1.0 / 1.9609375)), px.a);
+    px = vec4<f32>(undoBt709AppleRgb(px.rgb), px.a);
   }
   return px * (u.params.x * mask);
 }
@@ -254,22 +255,7 @@ fn srgbToLinearExt(c: vec3<f32>) -> vec3<f32> {
 
 const wgslVideoNormHelpers = `${wgslFullscreenVertex}
 ${VIDEO_CST_WGSL_HELPERS}
-
-fn srgbToLinearNorm(c: vec3<f32>) -> vec3<f32> {
-  return select(pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
-}
-
-fn rotateNormUv(v_uv: vec2<f32>, rotDeg: i32) -> vec2<f32> {
-  if (rotDeg == 90) { return vec2<f32>(v_uv.y, 1.0 - v_uv.x); }
-  if (rotDeg == 180) { return vec2<f32>(1.0 - v_uv.x, 1.0 - v_uv.y); }
-  if (rotDeg == 270) { return vec2<f32>(1.0 - v_uv.y, v_uv.x); }
-  return v_uv;
-}
-
-fn undoBt709AppleRgb(rgb: vec3<f32>) -> vec3<f32> {
-  let lin = srgbToLinearNorm(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
-  return pow(max(lin, vec3<f32>(0.0)), vec3<f32>(1.0 / 1.9609375));
-}
+${WGSL_VIDEO_UV_HELPERS}
 
 fn finishVideoNormCore(
   pxIn: vec4<f32>,
@@ -308,7 +294,7 @@ fn finishVideoNormCore(
         rgb = cstApply(rgb, cstTransfer, cstMat);
       }
     } else if (outputLinear) {
-      rgb = srgbToLinearNorm(max(rgb, vec3<f32>(0.0)));
+      rgb = hypitSrgbToLinear(rgb);
     }
     return vec4<f32>(rgb, 1.0);
   }
@@ -332,7 +318,7 @@ fn finishVideoNormCore(
       straight = cstApply(straight, cstTransfer, cstMat);
     }
   } else if (outputLinear) {
-    straight = srgbToLinearNorm(max(straight, vec3<f32>(0.0)));
+    straight = hypitSrgbToLinear(straight);
   }
   return vec4<f32>(straight * a, a);
 }
@@ -558,99 +544,7 @@ struct ImageNorm16Uniforms {
 }
 `;
 
-/**
- * Single authoritative WGSL Output Finishing library (`Display Transform -> OETF -> Spatial TPDF Dither`).
- * Shared across all display, WebCodecs canvas, still, and Sink B output pack paths.
- */
-export const wgslOutputFinishLib = `
-fn finishLinearToSrgb(c: vec3<f32>) -> vec3<f32> {
-  let p = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-  return select(1.055 * pow(p, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), p * 12.92, p <= vec3<f32>(0.0031308));
-}
-
-fn finishFilmic(c: vec3<f32>) -> vec3<f32> {
-  // Stephen Hill fitted ACES RRT+ODT anchored at 18% middle gray (0.18 -> ~0.178 linear).
-  let acesIn = mat3x3<f32>(
-    vec3<f32>(0.59719, 0.07600, 0.02840),
-    vec3<f32>(0.35458, 0.90834, 0.13383),
-    vec3<f32>(0.04823, 0.01566, 0.83777),
-  );
-  let acesOut = mat3x3<f32>(
-    vec3<f32>( 1.60475, -0.10208, -0.00327),
-    vec3<f32>(-0.53108,  1.10813, -0.07276),
-    vec3<f32>(-0.07367, -0.00605,  1.07602),
-  );
-  let v = max(acesIn * (c * 1.45), vec3<f32>(0.0));
-  let a = v * (v + vec3<f32>(0.0245786)) - vec3<f32>(0.000090537);
-  let b = v * (0.983729 * v + vec3<f32>(0.4329510)) + vec3<f32>(0.238081);
-  return clamp(acesOut * (a / b), vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-fn finishAgx(c: vec3<f32>) -> vec3<f32> {
-  // Canonical AgX view transform (Blender 4 / Troy Sobotka): inset pulls wide-gamut & bright chroma
-  // inward before log2 contrast curve, then outset restores midtone chroma while highlights desaturate cleanly.
-  let agxInset = mat3x3<f32>(
-    vec3<f32>(0.842479062253094,  0.0423282422610123, 0.0423756549057051),
-    vec3<f32>(0.0784335999999992, 0.878468636469772,  0.0784336),
-    vec3<f32>(0.0792237451477643, 0.0791661274605434, 0.879142973793104),
-  );
-  let agxOutset = mat3x3<f32>(
-    vec3<f32>( 1.19687900512017,   -0.0528968517574562, -0.0529716355144438),
-    vec3<f32>(-0.0980208811401368,  1.15190312990417,   -0.0980434501171241),
-    vec3<f32>(-0.0990297440797205, -0.0989611768448433,  1.15107367264116),
-  );
-  let minEv = -12.47393;
-  let maxEv = 4.026069;
-  let inset = max(agxInset * c, vec3<f32>(1e-10));
-  let x = clamp((log2(inset) - vec3<f32>(minEv)) / (maxEv - minEv), vec3<f32>(0.0), vec3<f32>(1.0));
-  let x2 = x * x;
-  let x4 = x2 * x2;
-  let curved = 15.5 * x4 * x2
-    - 40.14 * x4 * x
-    + 31.96 * x4
-    - 6.868 * x2 * x
-    + 0.4298 * x2
-    + 0.1191 * x
-    - 0.00232;
-  let outSrgb22 = clamp(agxOutset * curved, vec3<f32>(0.0), vec3<f32>(1.0));
-  return pow(outSrgb22, vec3<f32>(2.2));
-}
-
-fn finishIgn(p: vec2<f32>) -> f32 {
-  return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
-}
-
-fn finishDither(encoded: vec3<f32>, pos: vec2<f32>, ditherStep: f32) -> vec3<f32> {
-  if (ditherStep <= 0.0) { return encoded; }
-  // Zero-mean spatial triangular PDF (TPDF) in [-ditherStep, +ditherStep]; deterministic & static-reuse safe.
-  let tpdf = (finishIgn(pos) - finishIgn(pos + vec2<f32>(17.0, 31.0))) * ditherStep;
-  let mask = step(vec3<f32>(1e-6), encoded) * step(encoded, vec3<f32>(1.0 - 1e-6));
-  return clamp(encoded + vec3<f32>(tpdf) * mask, vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
-fn finishDisplayOutput(
-  rgbIn: vec3<f32>,
-  encodeSrgb: bool,
-  displayTransform: i32,
-  pos: vec2<f32>,
-  ditherStep: f32,
-) -> vec3<f32> {
-  var rgb = rgbIn;
-  if (encodeSrgb) {
-    if (displayTransform == 1) {
-      rgb = finishFilmic(rgb);
-    } else if (displayTransform == 2) {
-      rgb = finishAgx(rgb);
-    } else {
-      rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    }
-    rgb = finishLinearToSrgb(rgb);
-  } else {
-    rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-  }
-  return finishDither(rgb, pos, ditherStep);
-}
-`;
+export const wgslOutputFinishLib = WGSL_OUTPUT_FINISH_HELPERS;
 
 export const wgslRgbaPackSource = `${wgslFullscreenVertex}${wgslOutputFinishLib}
 struct PackUniforms {
@@ -738,23 +632,13 @@ fn cs_pack_buffer(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
-export const wgslColorSpaceConvertSource = `${wgslFullscreenVertex}
+export const wgslColorSpaceConvertSource = `${wgslFullscreenVertex}${WGSL_SRGB_COLOR_HELPERS}
 struct CsConvertUniforms {
   params: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: CsConvertUniforms;
 @group(0) @binding(1) var samp: sampler;
 @group(0) @binding(2) var u_src: texture_2d<f32>;
-
-fn srgbToLinearCs(c: vec3<f32>) -> vec3<f32> {
-  let p = max(c, vec3<f32>(0.0));
-  return select(pow((p + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), p / 12.92, p <= vec3<f32>(0.04045));
-}
-
-fn linearToSrgbCs(c: vec3<f32>) -> vec3<f32> {
-  let p = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-  return select(1.055 * pow(p, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), p * 12.92, p <= vec3<f32>(0.0031308));
-}
 
 @fragment fn fs_cs_convert(in: FullOut) -> @location(0) vec4<f32> {
   let px = textureSampleLevel(u_src, samp, in.uv, 0.0);
@@ -763,9 +647,9 @@ fn linearToSrgbCs(c: vec3<f32>) -> vec3<f32> {
   let straight = px.rgb / a;
   var outRgb: vec3<f32>;
   if (u.params.x < 0.5) {
-    outRgb = srgbToLinearCs(straight);
+    outRgb = hypitSrgbToLinear(straight);
   } else {
-    outRgb = linearToSrgbCs(straight);
+    outRgb = hypitLinearToSrgb(straight);
   }
   return vec4<f32>(outRgb * a, a);
 }
@@ -1091,47 +975,7 @@ struct DissolveUniforms {
 }
 `;
 
-const wgslFilmGrainLib = `
-fn grainSrgbToLinear(c: vec3<f32>) -> vec3<f32> {
-  let p = max(c, vec3<f32>(0.0));
-  return select(pow((p + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), p / 12.92, p <= vec3<f32>(0.04045));
-}
-
-fn grainLinearToSrgb(c: vec3<f32>) -> vec3<f32> {
-  let p = max(c, vec3<f32>(0.0));
-  return select(1.055 * pow(p, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), p * 12.92, p <= vec3<f32>(0.0031308));
-}
-
-fn hashFilmGrain(x: u32, seed: u32) -> f32 {
-  var h = (x * 0x1f123bb5u) ^ seed;
-  h = (h ^ (h >> 16u)) * 0x7feb352du;
-  h = (h ^ (h >> 15u)) * 0x846ca68bu;
-  h = h ^ (h >> 16u);
-  return (f32(h) / 4294967295.0) * 2.0 - 1.0;
-}
-
-fn applyFilmGrain(rgb: vec3<f32>, amount: f32, sigPos: vec2<f32>, grainScale: f32, grainSeed: u32, isLinear: bool) -> vec3<f32> {
-  let rowSeed = grainSeed ^ (u32(i32(floor(sigPos.y * grainScale))) * 0x94d049bbu);
-  let sampleNoise = hashFilmGrain(u32(i32(floor(sigPos.x * grainScale))), rowSeed);
-  if (isLinear) {
-    let clamped = min(max(rgb, vec3<f32>(0.0)), vec3<f32>(1.0));
-    let hdrExcess = max(rgb - vec3<f32>(1.0), vec3<f32>(0.0));
-    let sdrSrgb = grainLinearToSrgb(clamped);
-    let y = dot(sdrSrgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-    // Luminance-responsive filmic envelope: peaks in shadows/midtones, tapers smoothly at pure black & HDR speculars.
-    let peak = max(rgb.r, max(rgb.g, rgb.b));
-    let hdrTaper = 1.0 / (1.0 + max(peak - 1.0, 0.0) * 2.0);
-    let env = smoothstep(0.0, 0.10, y) * (1.0 - 0.85 * smoothstep(0.75, 1.0, y)) * hdrTaper;
-    let grained = clamp(sdrSrgb + vec3<f32>(amount * env * sampleNoise), vec3<f32>(0.0), vec3<f32>(1.0));
-    return grainSrgbToLinear(grained) + hdrExcess;
-  }
-  let y = dot(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
-  let env = smoothstep(0.0, 0.10, y) * (1.0 - 0.85 * smoothstep(0.75, 1.0, y));
-  return rgb + vec3<f32>(amount * env * sampleNoise);
-}
-`;
-
-export const wgslRgbTransferSource = `${wgslFullscreenVertex}${wgslFilmGrainLib}
+export const wgslRgbTransferSource = `${wgslFullscreenVertex}${WGSL_SRGB_COLOR_HELPERS}${WGSL_VIGNETTE_GRAIN_HELPERS}
 struct RgbTransferUniforms {
   minimum: vec3<f32>,
   amount: f32,
@@ -1181,16 +1025,16 @@ fn sampleLut(rgb: vec3<f32>) -> vec3<f32> {
 
 fn transferLinear(rgbIn: vec3<f32>, inIsLinear: bool, outIsLinear: bool, allowHdrOut: bool) -> vec3<f32> {
   let posIn = max(rgbIn, vec3<f32>(0.0));
-  var rgb = select(grainSrgbToLinear(posIn), posIn, inIsLinear);
+  var rgb = select(hypitSrgbToLinear(posIn), posIn, inIsLinear);
   rgb = vec3<f32>(u.pivot) + (rgb * u.gains - vec3<f32>(u.pivot)) * u.contrast;
-  let luminance = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let luminance = hypitRec709Luma(rgb);
   let satRgb = vec3<f32>(luminance) + (rgb - vec3<f32>(luminance)) * u.saturation;
   var graded = max(satRgb, vec3<f32>(0.0));
   if (u.highlightRolloff > 0.0) {
     graded = applyHighlightRolloff(graded, u.highlightRolloff);
   }
   rgb = select(clamp(graded, vec3<f32>(0.0), vec3<f32>(1.0)), graded, allowHdrOut);
-  return select(grainLinearToSrgb(rgb), rgb, outIsLinear);
+  return select(hypitLinearToSrgbUnclamped(rgb), rgb, outIsLinear);
 }
 
 @fragment fn fs_rgb_transfer(in: FullOut) -> @location(0) vec4<f32> {
@@ -1212,16 +1056,16 @@ fn transferLinear(rgbIn: vec3<f32>, inIsLinear: bool, outIsLinear: bool, allowHd
       inIsLinear,
     );
     let corrOut = correctSrgb(corrIn, inIsLinear, preserveHdr);
-    rgb = select(select(corrOut, grainSrgbToLinear(corrOut), outIsLinear), corrOut, preserveHdr);
+    rgb = select(select(corrOut, hypitSrgbToLinear(corrOut), outIsLinear), corrOut, preserveHdr);
   } else if (u.useLinear != 0) {
     rgb = transferLinear(straight, inIsLinear, outIsLinear, allowHdrOut);
   } else if (inIsLinear != outIsLinear) {
-    rgb = select(grainLinearToSrgb(rgb), grainSrgbToLinear(rgb), outIsLinear);
+    rgb = select(hypitLinearToSrgbUnclamped(rgb), hypitSrgbToLinear(rgb), outIsLinear);
   }
   if (u.amount > 0.0) {
     if (outIsLinear) {
-      let srgb = grainLinearToSrgb(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
-      rgb = mix(rgb, grainSrgbToLinear(sampleLut(srgb)), u.amount);
+      let srgb = hypitLinearToSrgb(rgb);
+      rgb = mix(rgb, hypitSrgbToLinear(sampleLut(srgb)), u.amount);
     } else {
       rgb = mix(rgb, sampleLut(rgb), u.amount);
     }
@@ -1229,12 +1073,7 @@ fn transferLinear(rgbIn: vec3<f32>, inIsLinear: bool, outIsLinear: bool, allowHd
   if (u.useInlineDetail != 0) {
     let texSize = vec2<f32>(textureDimensions(picture));
     let sigPos = u.detailRegion.xy + (vec2<f32>(pos) + vec2<f32>(0.5)) * (u.detailRegion.zw / texSize);
-    if (u.vignetteAmount > 0.0) {
-      let norm = 2.0 * (sigPos - u.detailReference.xy) / u.detailReference.zw - vec2<f32>(1.0);
-      let dist = length(norm) * 0.7071067811865476;
-      let blend = u.vignetteAmount * smoothstep(0.4, 1.0, dist);
-      rgb = mix(rgb, vec3<f32>(u.vignetteTarget), blend);
-    }
+    rgb = applyVignette(rgb, u.vignetteAmount, u.vignetteTarget, sigPos, u.detailReference);
     if (u.grainAmount > 0.0) {
       rgb = applyFilmGrain(rgb, u.grainAmount, sigPos, u.grainScale, u.grainSeed, outIsLinear);
     }
@@ -1272,7 +1111,7 @@ struct DetailBlurUniforms {
 }
 `;
 
-export const wgslDetailSource = `${wgslFullscreenVertex}${wgslFilmGrainLib}
+export const wgslDetailSource = `${wgslFullscreenVertex}${WGSL_SRGB_COLOR_HELPERS}${WGSL_VIGNETTE_GRAIN_HELPERS}
 struct DetailUniforms {
   sharpen: f32,
   clarity: f32,
@@ -1291,10 +1130,6 @@ struct DetailUniforms {
 @group(0) @binding(3) var fineBlur: texture_2d<f32>;
 @group(0) @binding(4) var coarseBlur: texture_2d<f32>;
 
-fn detailLuma(rgb: vec3<f32>) -> f32 {
-  return dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-}
-
 @fragment fn fs_detail(in: FullOut) -> @location(0) vec4<f32> {
   let texSize = vec2<f32>(textureDimensions(picture));
   let pos = vec2<i32>(in.pos.xy);
@@ -1303,22 +1138,17 @@ fn detailLuma(rgb: vec3<f32>) -> f32 {
   let rawBase = base.rgb / base.a;
   var rgb = select(clamp(rawBase, vec3<f32>(0.0), vec3<f32>(1.0)), max(rawBase, vec3<f32>(0.0)), (u.hdrFlags & 1u) != 0u);
   if (u.sharpen != 0.0 || u.clarity != 0.0) {
-    let y = detailLuma(rgb);
+    let y = hypitRec709Luma(rgb);
     let fb = textureLoad(fineBlur, pos, 0);
     let cb = textureSampleLevel(coarseBlur, samp, (vec2<f32>(pos) + vec2<f32>(0.5)) / texSize, 0.0);
     let fineRgb = select(rgb, fb.rgb / max(fb.a, 1e-6), fb.a > 1e-6);
     let coarseRgb = select(rgb, cb.rgb / max(cb.a, 1e-6), cb.a > 1e-6);
-    let edge = select(u.sharpen * (y - detailLuma(fineRgb)), 0.0, u.sharpen == 0.0);
-    let local = select(u.clarity * (y - detailLuma(coarseRgb)), 0.0, u.clarity == 0.0);
+    let edge = select(u.sharpen * (y - hypitRec709Luma(fineRgb)), 0.0, u.sharpen == 0.0);
+    let local = select(u.clarity * (y - hypitRec709Luma(coarseRgb)), 0.0, u.clarity == 0.0);
     rgb = rgb + vec3<f32>(edge + local);
   }
   let sigPos = u.region.xy + (vec2<f32>(pos) + vec2<f32>(0.5)) * (u.region.zw / texSize);
-  if (u.vignetteAmount > 0.0) {
-    let norm = 2.0 * (sigPos - u.reference.xy) / u.reference.zw - vec2<f32>(1.0);
-    let dist = length(norm) * 0.7071067811865476;
-    let blend = u.vignetteAmount * smoothstep(0.4, 1.0, dist);
-    rgb = mix(rgb, vec3<f32>(u.vignetteTarget), blend);
-  }
+  rgb = applyVignette(rgb, u.vignetteAmount, u.vignetteTarget, sigPos, u.reference);
   if (u.grainAmount > 0.0) {
     rgb = applyFilmGrain(rgb, u.grainAmount, sigPos, u.grainScale, u.grainSeed, (u.hdrFlags & 4u) != 0u);
   }

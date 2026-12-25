@@ -1,4 +1,4 @@
-import type { PictureCanvasVisual, PictureOutset } from "@hypit/picture-program";
+import { gaussianBlurSupportRadius, type PictureCanvasVisual, type PictureOutset } from "@hypit/picture-program";
 import type { NleComponentPicture, NleComponentPreparation } from "@hypit/nle/delivery";
 import { textFineCanvasEngineRuntime } from "./canvas-engine.js";
 import { graphemeSegments, wordSegments } from "./multilingual.js";
@@ -620,7 +620,7 @@ export function renderTextFine(item: NleComponentPreparation): NleComponentPictu
     let extT = padT + border;
     let extB = padB + border;
     for (const sh of decoration.shadows ?? []) {
-      const r = sh.blurPx * 2 + sh.spreadPx;
+      const r = gaussianBlurSupportRadius(sh.blurPx) + sh.spreadPx;
       extL = Math.max(extL, padL + border + r - sh.offsetX);
       extR = Math.max(extR, padR + border + r + sh.offsetX);
       extT = Math.max(extT, padT + border + r - sh.offsetY);
@@ -636,11 +636,11 @@ export function renderTextFine(item: NleComponentPreparation): NleComponentPictu
       expandPaint(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
       if (!clipped) expand(paint.widthPx, paint.widthPx, paint.widthPx, paint.widthPx);
     } else if (paint.kind === "shadow") {
-      const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
+      const r = gaussianBlurSupportRadius(paint.blurPx) + (paint.spreadPx ?? 0);
       expandPaint(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
       if (!clipped) expand(r - paint.offsetX, r + paint.offsetX, r - paint.offsetY, r + paint.offsetY);
     } else if (paint.kind === "glow") {
-      const r = paint.blurPx * 2 + (paint.spreadPx ?? 0);
+      const r = gaussianBlurSupportRadius(paint.blurPx) + (paint.spreadPx ?? 0);
       expandPaint(r, r, r, r);
       if (!clipped) expand(r, r, r, r);
     } else if (paint.kind === "long-shadow") {
@@ -673,7 +673,7 @@ export function renderTextFine(item: NleComponentPreparation): NleComponentPictu
     for (const seq of parameters.sequences ?? []) {
       for (const kf of seq.keyframes) {
         const s = kf.state;
-        const blur = (s.blurPx ?? 0) * 2;
+        const blur = gaussianBlurSupportRadius(s.blurPx ?? 0);
         const dx = Math.abs(s.translateXPx ?? 0);
         const dy = Math.abs(s.translateYPx ?? 0);
         const scaleExtra = Math.max(0, (s.scale ?? 1) - 1) * maxFontSizePx * 2;

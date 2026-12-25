@@ -607,6 +607,7 @@ export function StudioInspectorPane({
     <FieldDriverContext.Provider value={{
       playheadClock,
       fps,
+      frameRate: scene.editRate,
       compositionDurationSeconds,
       ...(activeValues === undefined ? {} : { values: activeValues }),
       onSeekFrame,

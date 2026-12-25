@@ -17,6 +17,7 @@ import {
   ceilRational,
   compareRational,
   exactTemporalFrameCount,
+  exactTemporalFrameIndex,
   exactTemporalRational,
   multiplyRational,
   parseExactRationalWire,
@@ -151,7 +152,7 @@ function digestNormalized(value: unknown): string {
 /** Canonical half-open T1 -> T2 frame boundary (`ceil(time * N / D)`), matching `compilePicture`'s `firstFrameAt`. */
 function firstFrameAtRational(r: Rational, rate: TemporalRate): number {
   if (rate.denominator <= 0) return 0;
-  return Number(ceilRational(multiplyRational(r, rational(BigInt(rate.numerator), BigInt(rate.denominator)))));
+  return exactTemporalFrameIndex(r, rate, "ceil");
 }
 
 function collectBoundaryFrames(

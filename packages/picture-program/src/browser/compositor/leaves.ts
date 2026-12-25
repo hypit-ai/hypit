@@ -23,6 +23,7 @@ import {
 import { mat4Identity, mat4Multiply } from "../../space-math.js";
 import { projectRationalToExact } from "../time-map-eval.js";
 import { GPU_TEXTURE_USAGE, type GpuTexture, type GpuTextureView } from "../webgpu-types.js";
+import { quantizeDensityScale } from "./frame-geometry.js";
 import { surfTarget, type GpuContext, type TextureLedgerHandle } from "./gpu-context.js";
 import {
   computeSequentialFloorPf,
@@ -128,13 +129,7 @@ export type LeafRenderer = {
   dispose(): void;
 };
 
-function quantizeStaticDensity(density: number): number {
-  if (!Number.isFinite(density) || density <= 1.05) return 1.0;
-  if (density <= 1.5) return 1.5;
-  if (density <= 2.2) return 2.2;
-  if (density <= 3.0) return 3.0;
-  return Math.min(4.0, Math.ceil(density * 2) / 2);
-}
+const STATIC_LEAF_DENSITY_QUANT = { min: 1.0, max: 4.0, stepsPerOctave: 2 } as const;
 
 function spriteAffineMat4(spec: SpriteTransformSpec, ox: number, oy: number): number[] {
   const tx = spec.tx || 0;
@@ -282,7 +277,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     const fontKey = host.getFontCatalogKey();
     const refW = node.reference.width;
     const refH = node.reference.height;
-    const qDensity = quantizeStaticDensity(density);
+    const qDensity = quantizeDensityScale(density, STATIC_LEAF_DENSITY_QUANT);
     const atlasKey = plan.key + "|" + refW + "x" + refH + "|" + qDensity + "|" + fontKey;
     const existing = spriteAtlasCache.get(nodeId);
     if (existing && existing.key === atlasKey) {
@@ -571,7 +566,7 @@ export function createLeafRenderer(gpu: GpuContext, host: CompositorHostDeps): L
     const isStatic = node.contract?.temporal === "static" || temporal.mode === "static";
     const hasLiveInputs = Boolean(resolvedInputs && resolvedInputs.size > 0);
     const hasAnimParams = Boolean(leaf.animatedParams && Object.keys(leaf.animatedParams).length > 0);
-    const rasterDensity = isStatic && !hasLiveInputs && !hasAnimParams ? quantizeStaticDensity(density) : density;
+    const rasterDensity = isStatic && !hasLiveInputs && !hasAnimParams ? quantizeDensityScale(density, STATIC_LEAF_DENSITY_QUANT) : density;
     let pw = Math.max(1, Math.round(totalW * rasterDensity));
     let ph = Math.max(1, Math.round(totalH * rasterDensity));
     if (pw > gpu.maxTexSize || ph > gpu.maxTexSize) {

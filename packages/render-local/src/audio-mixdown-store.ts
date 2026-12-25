@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, open, readFile, rename, rm, stat, unlink, utimes, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { readFileVersion } from "@hypit/media/asset/service/node";
 import {
   assertAudioProgram,
   type AudioMixdownMaterializeRequest,
@@ -235,11 +236,9 @@ export async function computeAudioMixdownSignature(
   const mediaAddresses = new Set<string>();
   const graph = canonicalizeAudioProgram(program, mediaAddresses);
   const sortedAddresses = [...mediaAddresses].sort();
-  const mediaFiles = await Promise.all(sortedAddresses.map(async (address) => {
-    const info = await stat(address, { bigint: true });
-    if (!info.isFile()) throw new Error(`Audio source is not a file: ${address}.`);
-    return [address, info.size.toString(), info.mtimeNs.toString()] as const;
-  }));
+  const mediaFiles = await Promise.all(sortedAddresses.map(async (address) =>
+    await readFileVersion(address, { includeAddress: true }),
+  ));
   const payload = JSON.stringify({
     version: AUDIO_MIXDOWN_SIGNATURE_VERSION,
     sampleFormat: "f32le",

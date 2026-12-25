@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Writable } from "node:stream";
 import { isFatalGpuRenderError, type OpfsSegmentMetaWire, type PictureOutputColorimetry } from "@hypit/picture-program";
 import type {
   PictureRenderSegmentArtifact,
@@ -28,7 +27,7 @@ import {
   type PictureWorkerBackend,
 } from "./types.js";
 import { LocalWarmRenderWorker, type WarmLiveStage } from "./warm-worker.js";
-import { encodeWebCodecsH264Chunk } from "./webcodecs-chunk.js";
+import { computeClosedGopFrames, encodeWebCodecsH264Chunk } from "./webcodecs-chunk.js";
 
 const PRIORITY_WEIGHT: Readonly<Record<PictureRenderSegmentPriority, number>> = {
   playhead: 0,
@@ -952,39 +951,31 @@ export class LocalRenderSegmentStore implements PictureRenderSegmentStore {
 
     for (const slice of slices) {
       signal.throwIfAborted();
-      const gopFrames = Math.min(15, Math.max(1, slice.frameCount));
+      const gopFrames = computeClosedGopFrames(program.frameRate, slice.frameCount);
 
-      // W5a remote browser OPFS path: render, encode, and mux faststart BT.709 MP4 locally in browser OPFS (0 video upload).
+      // Browser OPFS path: render, encode, and mux faststart MP4 locally in browser OPFS via the shared closed-GOP primitive (0 video upload).
       const targetBitrate = job.bitrate ?? computeH264TargetBitrate(job.quality, width, height, fps);
       const colorSpace: "srgb" | "linear-srgb" = program.document.compositor.workingSpace?.colorSpace === "linear-srgb" ? "linear-srgb" : "srgb";
       if (useClientOpfs && activeClient !== undefined) {
         const opfsKey = this.#segmentOpfsKey(job.scope, slice.signature);
-        const progressStream = stage.registerExportStream(
-          randomUUID(),
-          { kind: "pipe", writable: new Writable({ write(_chunk, _enc, cb) { cb(); } }), frameBytes: 1 },
-          (progress) => {
+        const { summary } = await encodeWebCodecsH264Chunk({
+          worker,
+          staged: stage,
+          startFrame: slice.startFrame,
+          endFrameExclusive: slice.startFrame + slice.frameCount,
+          width,
+          height,
+          frameRate: program.frameRate,
+          quality: job.quality,
+          bitrate: targetBitrate,
+          gopFrames,
+          opfsKey,
+          onProgress: (progress) => {
             options?.onProgress?.(completedFramesPrefix + progress.completedFrames);
           },
-        );
-        let summary: Awaited<ReturnType<PictureFrameCaptureWorker["exportVisualRange"]>>;
-        try {
-          summary = await worker.exportVisualRange({
-            sink: "encoded-h264",
-            startFrame: slice.startFrame,
-            endFrameExclusive: slice.startFrame + slice.frameCount,
-            width,
-            height,
-            frameRate: program.frameRate,
-            bitrate: targetBitrate,
-            gopFrames,
-            opfsKey,
-            progressUrl: progressStream.progressUrl,
-            ...(isBackgroundPrerender ? { pacing: "background" as const } : {}),
-          }, signal);
-        } finally {
-          progressStream.abort();
-        }
-        signal.throwIfAborted();
+          ...(isBackgroundPrerender ? { pacing: "background" as const } : {}),
+          signal,
+        });
         const artifact = this.#commitOpfsSegment({
           scope: job.scope,
           signature: slice.signature,

@@ -246,6 +246,7 @@ export class LocalRenderRuntime {
       ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
       ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),
       ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
+      onRemuxWrite: () => this.diskCacheQuota.notifyWrite("render-remux"),
       indexVideoFrames: this.media.indexVideoFrames,
       onGpuObserved: recordObservedGpu,
     });
@@ -283,6 +284,7 @@ export class LocalRenderRuntime {
         indexVideoFrames: this.media.indexVideoFrames,
         ...(tools.maxSegmentCacheBytes === undefined ? {} : { maxBytes: tools.maxSegmentCacheBytes }),
         ...(remuxCacheRoot === undefined ? {} : { remuxCacheRoot }),
+        onRemuxWrite: () => this.diskCacheQuota.notifyWrite("render-remux"),
         ...(tools.chromePath === undefined ? {} : { chromePath: tools.chromePath }),
         ...(tools.ffmpegPath === undefined ? {} : { ffmpegPath: tools.ffmpegPath }),
         ...(tools.ffprobePath === undefined ? {} : { ffprobePath: tools.ffprobePath }),

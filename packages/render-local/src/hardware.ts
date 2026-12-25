@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { computeCanonicalVideoTiming, type PictureFrameRate, type PictureRasterRequest } from "@hypit/picture-program";
 import { computeH264TargetBitrate, videoDeliveryFormatSpec, type PictureVideoEncoder, type PictureVideoFormat, type VideoDeliveryFormatSpec } from "@hypit/picture-program/video";
+import { buildFfmpegColorimetrySpec, type FfmpegColorimetryInput } from "./media/picture-decode.js";
 
 export { computeH264TargetBitrate };
 
@@ -314,7 +315,7 @@ export function localRenderClientProfile(gpuInfo?: GpuRendererInfo, clientId = "
   };
 }
 
-/** Build color-accurate BT.709 limited-range FFmpeg encoding arguments for any probed H.264 encoder. */
+/** Build color-accurate FFmpeg encoding arguments for any probed H.264 encoder, parameterized by output colorimetry. */
 export function buildLocalH264EncoderArgs(input: {
   readonly encoder: PictureVideoEncoder;
   readonly quality: PictureRasterRequest["quality"];
@@ -325,6 +326,7 @@ export function buildLocalH264EncoderArgs(input: {
   readonly videoTrackTimescale?: number;
   readonly gopFrames?: number;
   readonly vfPrefix?: string;
+  readonly colorimetry?: FfmpegColorimetryInput;
   readonly faststart?: boolean;
   readonly threads?: number;
 }): BuiltH264EncoderArgs {
@@ -338,18 +340,16 @@ export function buildLocalH264EncoderArgs(input: {
     ? []
     : ["-video_track_timescale", String(canonicalTimescale)];
   const threadArgs = input.threads !== undefined && input.threads > 0 ? ["-threads", String(Math.floor(input.threads))] : [];
+  const color = buildFfmpegColorimetrySpec(input.colorimetry);
   const colorTags = [
     ...gopArgs,
     ...timescaleArgs,
     ...threadArgs,
-    "-colorspace", "bt709",
-    "-color_primaries", "bt709",
-    "-color_trc", "bt709",
-    "-color_range", "tv",
+    ...color.ffmpegColorArgs,
     ...(input.faststart === false ? [] : ["-movflags", "+faststart"]),
   ];
   const colorFilter = input.vfPrefix === undefined
-    ? "scale=in_range=pc:out_range=tv:out_color_matrix=bt709"
+    ? `scale=in_range=pc:out_range=${color.tagRange}:out_color_matrix=${color.scaleMatrix}`
     : input.vfPrefix;
 
   switch (input.encoder) {
@@ -403,7 +403,7 @@ export function buildLocalH264EncoderArgs(input: {
         outputArgs: [
           "-vf", colorFilter, "-pix_fmt", "yuv420p",
           "-c:v", "h264_mf", "-b:v", String(bitrate),
-          "-bsf:v", "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0",
+          "-bsf:v", color.h264MetadataBsf,
           ...colorTags,
         ],
       };
@@ -422,7 +422,7 @@ export function buildLocalH264EncoderArgs(input: {
         outputArgs: [
           "-vf", colorFilter, "-pix_fmt", "yuv420p",
           "-c:v", "libx264", "-preset", "fast", "-crf", String(h264Crf[input.quality]),
-          "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
+          "-x264-params", color.x264ColorParams,
           ...colorTags,
         ],
       };
@@ -443,22 +443,21 @@ function buildLocalHevcEncoderArgs(input: {
   readonly width: number;
   readonly height: number;
   readonly fps: number;
+  readonly colorimetry?: FfmpegColorimetryInput;
   readonly faststart?: boolean;
   readonly threads?: number;
   readonly videoTrackTimescale?: number;
 }): BuiltVideoFormatEncoderArgs {
   // HEVC delivers equivalent perceptual quality at ~70% of H.264 bitrate.
   const bitrate = Math.max(1_000_000, Math.round(computeH264TargetBitrate(input.quality, input.width, input.height, input.fps) * 0.7));
-  const colorFilter = "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
+  const color = buildFfmpegColorimetrySpec(input.colorimetry);
+  const colorFilter = color.rgbToYuvFilter;
   const threadArgs = input.threads !== undefined && input.threads > 0 ? ["-threads", String(Math.floor(input.threads))] : [];
   const colorTags = [
     ...threadArgs,
     "-tag:v", "hvc1",
     ...(input.videoTrackTimescale === undefined ? [] : ["-video_track_timescale", String(input.videoTrackTimescale)]),
-    "-colorspace", "bt709",
-    "-color_primaries", "bt709",
-    "-color_trc", "bt709",
-    "-color_range", "tv",
+    ...color.ffmpegColorArgs,
     ...(input.faststart === false ? [] : ["-movflags", "+faststart"]),
   ];
 
@@ -552,7 +551,7 @@ function buildLocalHevcEncoderArgs(input: {
           "-vf", colorFilter, "-pix_fmt", "yuv420p10le",
           "-c:v", "libx265", "-profile:v", "main10", "-preset", input.quality === "high" ? "medium" : "fast",
           "-crf", String(hevcCrf[input.quality]),
-          "-x265-params", "log-level=error:colorprim=bt709:transfer=bt709:colormatrix=bt709",
+          "-x265-params", `log-level=error:${color.x265ColorParams}`,
           ...colorTags,
         ],
       };
@@ -571,20 +570,19 @@ export function buildLocalVideoFormatEncoderArgs(input: {
   readonly height?: number;
   readonly fps?: number;
   readonly encoder?: PictureVideoEncoder;
+  readonly colorimetry?: FfmpegColorimetryInput;
   readonly loop?: number;
   readonly faststart?: boolean;
   readonly threads?: number;
   readonly videoTrackTimescale?: number;
 }): BuiltVideoFormatEncoderArgs {
   const spec = videoDeliveryFormatSpec(input.format);
-  const colorFilter = "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
+  const color = buildFfmpegColorimetrySpec(input.colorimetry);
+  const colorFilter = color.rgbToYuvFilter;
   const threadArgs = input.threads !== undefined && input.threads > 0 ? ["-threads", String(Math.floor(input.threads))] : [];
   const colorTags = [
     ...threadArgs,
-    "-colorspace", "bt709",
-    "-color_primaries", "bt709",
-    "-color_trc", "bt709",
-    "-color_range", "tv",
+    ...color.ffmpegColorArgs,
   ];
 
   switch (input.format) {
@@ -595,6 +593,7 @@ export function buildLocalVideoFormatEncoderArgs(input: {
         width: input.width ?? 1920,
         height: input.height ?? 1080,
         fps: input.fps ?? 30,
+        ...(input.colorimetry === undefined ? {} : { colorimetry: input.colorimetry }),
         ...(input.faststart === undefined ? {} : { faststart: input.faststart }),
         ...(input.threads === undefined ? {} : { threads: input.threads }),
         ...(input.videoTrackTimescale === undefined ? {} : { videoTrackTimescale: input.videoTrackTimescale }),

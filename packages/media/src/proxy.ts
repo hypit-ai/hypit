@@ -1,4 +1,5 @@
 import { mediaPictureExtent } from "./interpretation.js";
+import { evenDimension } from "./picture.js";
 import type { MediaInterpretation, ResolvedMedia, SignalPictureMember } from "./types.js";
 
 /**
@@ -49,13 +50,12 @@ export function mediaProxyExtent(picture: SignalPictureMember, profile: MediaPro
 } {
   verifyMediaProxyProfile(profile);
   const extent = mediaPictureExtent(picture);
-  const even = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
-  const maxWidth = even(profile.maxWidth);
-  const maxHeight = even(profile.maxHeight);
+  const maxWidth = evenDimension(profile.maxWidth, { rounding: "floor" });
+  const maxHeight = evenDimension(profile.maxHeight, { rounding: "floor" });
   const scale = Math.min(1, maxWidth / extent.widthPx, maxHeight / extent.heightPx);
   return {
-    width: Math.min(maxWidth, even(extent.widthPx * scale)),
-    height: Math.min(maxHeight, even(extent.heightPx * scale)),
+    width: Math.min(maxWidth, evenDimension(extent.widthPx * scale, { rounding: "floor" })),
+    height: Math.min(maxHeight, evenDimension(extent.heightPx * scale, { rounding: "floor" })),
   };
 }
 

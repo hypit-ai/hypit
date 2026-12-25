@@ -1,4 +1,4 @@
-import { exactTemporalRational, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
+import { exactTemporalFrameCount, exactTemporalRational, type ExactTemporalValue, type TemporalRate } from "@hypit/temporal/algebra";
 
 export function studioFramePosition(value: ExactTemporalValue, rate: TemporalRate): number {
   const { numerator, denominator } = exactTemporalRational(value);
@@ -27,7 +27,10 @@ export function studioGridPosition(position: number, rate: TemporalRate, frameGr
 export const DEFAULT_MEDIA_PLACEMENT_SECONDS = 5;
 
 export function defaultMediaPlacementFrames(rate: TemporalRate): number {
-  return Math.max(1, Math.round(DEFAULT_MEDIA_PLACEMENT_SECONDS * rate.numerator / rate.denominator));
+  return Math.max(1, exactTemporalFrameCount(
+    { ticks: String(DEFAULT_MEDIA_PLACEMENT_SECONDS), timeBase: { numerator: 1, denominator: 1 } },
+    rate,
+  ));
 }
 
 export function defaultMediaPlacementTime(rate: TemporalRate): ExactTemporalValue {

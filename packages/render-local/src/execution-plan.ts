@@ -19,6 +19,7 @@ import {
 } from "@hypit/picture-program";
 import {
   computeH264TargetBitrate,
+  supportsWebCodecsEncodedH264,
   videoDeliveryFormatSpec,
   type PictureRenderSegmentArtifact,
   type PictureRenderSegmentStore,
@@ -29,7 +30,12 @@ import {
   rational,
   rationalToNumber,
 } from "@hypit/temporal/algebra";
-import { localVideoFrameOrdinal } from "./media/index.js";
+import {
+  buildFfmpegAudioMuxArgs,
+  localVideoFrameOrdinal,
+  probeLocalH264PassthroughStream,
+  type LocalH264PassthroughProbe,
+} from "./media/index.js";
 import type { PictureSourceFrameIndexReader } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -196,185 +202,6 @@ function findSoleUnmodifiedVideoSource(
   return undefined;
 }
 
-type ProbedH264PassthroughSource = {
-  readonly index: {
-    readonly codec: string;
-    readonly width: number;
-    readonly height: number;
-    readonly timestamps: readonly bigint[];
-    readonly keyframes: readonly number[];
-    readonly timeBase: { readonly numerator: bigint; readonly denominator: bigint };
-    readonly avgFrameRate?: { readonly numerator: bigint; readonly denominator: bigint };
-  };
-  readonly profileKey: string;
-  readonly timeBaseKey: string;
-};
-
-/**
- * Fast container-level H.264 stream + packet index probe (zero pixel decoding).
- * Reads stream profile/level/pix_fmt/extradata_hash and packet PTS/keyframe flags
- * in a single ~30-50ms ffprobe pass instead of decoding every frame on CPU.
- */
-async function probeH264PassthroughSource(
-  address: string,
-  streamIndex: number,
-  ffprobePath: string,
-  signal?: AbortSignal,
-): Promise<ProbedH264PassthroughSource | undefined> {
-  try {
-    const { stdout } = await execFileAsync(ffprobePath, [
-      "-v", "error",
-      "-select_streams", String(streamIndex),
-      "-show_data_hash", "sha256",
-      "-show_entries", "stream=index,codec_name,profile,level,pix_fmt,width,height,time_base,avg_frame_rate,start_pts,start_time,extradata_hash,color_primaries,color_transfer,color_space,color_range:packet=pts,dts,flags",
-      "-of", "compact=print_section=1:nokey=0",
-      address,
-    ], {
-      timeout: 30_000,
-      maxBuffer: 64 * 1024 * 1024,
-      windowsHide: true,
-      ...(signal === undefined ? {} : { signal }),
-    });
-
-    let codec: string | undefined;
-    let profile = "";
-    let level = "";
-    let pixFmt = "";
-    let width = 0;
-    let height = 0;
-    let timeBase: { readonly numerator: bigint; readonly denominator: bigint } | undefined;
-    let avgFrameRate: { readonly numerator: bigint; readonly denominator: bigint } | undefined;
-    let timeBaseKey = "";
-    let startPts: bigint | undefined;
-    let startTime = 0;
-    let extradataHash = "";
-    let colorPrimaries = "";
-    let colorTransfer = "";
-    let colorSpace = "";
-    let colorRange = "";
-    const packets: { readonly pts: bigint; readonly key: boolean; openGop: boolean }[] = [];
-    let needsSort = false;
-    let lastKeyIndex = -1;
-    let lastKeyPts: bigint | undefined;
-
-    for (const line of stdout.split(/\r?\n/u)) {
-      if (line.length === 0) continue;
-      if (line.startsWith("packet|")) {
-        let ptsStr: string | undefined;
-        let flagsStr = "";
-        for (const field of line.split("|").slice(1)) {
-          const eq = field.indexOf("=");
-          if (eq <= 0) continue;
-          const k = field.slice(0, eq);
-          const v = field.slice(eq + 1);
-          if (k === "pts") ptsStr = v;
-          else if (k === "flags") flagsStr = v;
-        }
-        if (ptsStr === undefined || !/^-?\d+$/u.test(ptsStr)) return undefined;
-        const pts = BigInt(ptsStr);
-        const isKey = flagsStr.includes("K");
-        const prev = packets.at(-1);
-        if (prev !== undefined && pts < prev.pts) needsSort = true;
-        if (isKey) {
-          lastKeyIndex = packets.length;
-          lastKeyPts = pts;
-        } else if (lastKeyPts !== undefined && pts < lastKeyPts && lastKeyIndex >= 0) {
-          // Open-GOP leading RASL B-frame whose presentation precedes its anchor keyframe:
-          // stream-copying from this keyframe would drop preceding reference pictures.
-          packets[lastKeyIndex]!.openGop = true;
-        }
-        packets.push({ pts, key: isKey, openGop: false });
-        continue;
-      }
-      if (line.startsWith("stream|")) {
-        const fields = new Map<string, string>();
-        for (const field of line.split("|").slice(1)) {
-          const eq = field.indexOf("=");
-          if (eq > 0) fields.set(field.slice(0, eq), field.slice(eq + 1));
-        }
-        if (Number(fields.get("index")) !== streamIndex) continue;
-        codec = fields.get("codec_name");
-        profile = fields.get("profile") ?? "";
-        level = fields.get("level") ?? "";
-        pixFmt = fields.get("pix_fmt") ?? "";
-        width = Number(fields.get("width") ?? 0);
-        height = Number(fields.get("height") ?? 0);
-        const startPtsStr = fields.get("start_pts");
-        if (startPtsStr !== undefined && /^-?\d+$/u.test(startPtsStr)) startPts = BigInt(startPtsStr);
-        startTime = Number(fields.get("start_time") ?? 0);
-        extradataHash = fields.get("extradata_hash") ?? "";
-        colorPrimaries = (fields.get("color_primaries") ?? "").toLowerCase();
-        colorTransfer = (fields.get("color_transfer") ?? "").toLowerCase();
-        colorSpace = (fields.get("color_space") ?? "").toLowerCase();
-        colorRange = (fields.get("color_range") ?? "").toLowerCase();
-        const tbRaw = fields.get("time_base") ?? "";
-        const base = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(tbRaw);
-        if (base !== null) {
-          timeBase = { numerator: BigInt(base[1]!), denominator: BigInt(base[2]!) };
-          timeBaseKey = tbRaw;
-        }
-        const afrRaw = fields.get("avg_frame_rate") ?? "";
-        const afr = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(afrRaw);
-        if (afr !== null) {
-          avgFrameRate = { numerator: BigInt(afr[1]!), denominator: BigInt(afr[2]!) };
-        }
-      }
-    }
-
-    if (
-      codec !== "h264"
-      || pixFmt !== "yuv420p"
-      || profile.length === 0
-      || !Number.isSafeInteger(width) || width <= 0
-      || !Number.isSafeInteger(height) || height <= 0
-      || timeBase === undefined
-      || packets.length === 0
-      || extradataHash.length === 0
-    ) {
-      return undefined;
-    }
-    if ((startPts !== undefined && startPts !== 0n) || !Number.isFinite(startTime) || Math.abs(startTime) > 1e-6) {
-      return undefined;
-    }
-    // Reject bitstreams whose actual container colorimetry contradicts SDR BT.709 limited delivery
-    // (prevents `asset.reinterpret` overrides on BT.601/PQ/HLG/full-range footage from bypassing GPU CST).
-    const isUnknownOrEmpty = (v: string): boolean => v.length === 0 || v === "unknown" || v === "reserved" || v === "unspecified";
-    if (!isUnknownOrEmpty(colorPrimaries) && colorPrimaries !== "bt709") return undefined;
-    if (!isUnknownOrEmpty(colorTransfer) && colorTransfer !== "bt709" && colorTransfer !== "iec61966-2-1") return undefined;
-    if (!isUnknownOrEmpty(colorSpace) && colorSpace !== "bt709") return undefined;
-    if (!isUnknownOrEmpty(colorRange) && colorRange !== "tv") return undefined;
-
-    if (needsSort) {
-      packets.sort((a, b) => (a.pts < b.pts ? -1 : a.pts > b.pts ? 1 : 0));
-    }
-    const timestamps: bigint[] = [];
-    const keyframes: number[] = [];
-    for (let i = 0; i < packets.length; i += 1) {
-      const pkt = packets[i]!;
-      if (i > 0 && pkt.pts <= timestamps[i - 1]!) return undefined;
-      if (pkt.key && !pkt.openGop) keyframes.push(i);
-      timestamps.push(pkt.pts);
-    }
-    if (keyframes.length === 0) return undefined;
-
-    return {
-      index: {
-        codec,
-        width,
-        height,
-        timestamps,
-        keyframes,
-        timeBase,
-        ...(avgFrameRate === undefined ? {} : { avgFrameRate }),
-      },
-      profileKey: `${codec}:${profile}:${level}:${pixFmt}:${width}x${height}:${extradataHash}:${colorPrimaries || "unknown"}:${colorTransfer || "unknown"}:${colorSpace || "unknown"}:${colorRange || "unknown"}`,
-      timeBaseKey,
-    };
-  } catch {
-    return undefined;
-  }
-}
-
 async function tryPlanFullPassthrough(input: {
   readonly program: PictureProgram;
   readonly range: PictureFrameSpan;
@@ -422,10 +249,15 @@ async function tryPlanFullPassthrough(input: {
   const probedEntries = await Promise.all(
     [...distinctKeys.entries()].map(async ([k, target]) => [
       k,
-      await probeH264PassthroughSource(target.address, target.streamIndex, ffprobePath, signal),
+      await probeLocalH264PassthroughStream({
+        address: target.address,
+        streamIndex: target.streamIndex,
+        ffprobePath,
+        ...(signal === undefined ? {} : { signal }),
+      }),
     ] as const),
   );
-  const probedBySource = new Map<string, ProbedH264PassthroughSource>();
+  const probedBySource = new Map<string, LocalH264PassthroughProbe>();
   let commonProfileKey: string | undefined;
   for (const [k, probed] of probedEntries) {
     if (probed === undefined) return undefined;
@@ -631,16 +463,13 @@ export async function concatMediaSegmentsLosslessly(input: {
   }
   input.signal?.throwIfAborted();
   const spec = videoDeliveryFormatSpec(input.format);
-  const canonicalTimescale = input.format === "mp4" && input.frameRate !== undefined
+  const canonicalTimescale = spec.usesCanonicalVideoTimescale && input.frameRate !== undefined
     ? computeCanonicalVideoTiming(input.frameRate).timescale
     : undefined;
-  const audioArgs = input.audioPath === undefined || !spec.supportsAudio
-    ? ["-an", "-c:v", "copy"]
-    : spec.audioCodec === "pcm_s24le"
-      ? ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "pcm_s24le"]
-      : spec.audioCodec === "libopus"
-        ? ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "libopus", "-b:a", "192k"]
-        : ["-i", input.audioPath, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac"];
+  const audioMux = buildFfmpegAudioMuxArgs(spec, input.audioPath);
+  const audioArgs = audioMux.inputArgs.length > 0
+    ? [...audioMux.inputArgs, "-map", "0:v:0", ...audioMux.outputArgs, "-c:v", "copy"]
+    : ["-an", "-c:v", "copy"];
   const timescaleArgs = canonicalTimescale !== undefined
     ? ["-video_track_timescale", String(canonicalTimescale)]
     : [];
@@ -648,7 +477,7 @@ export async function concatMediaSegmentsLosslessly(input: {
   if (input.segmentPaths.length === 1) {
     const singlePath = input.segmentPaths[0]!;
     if (input.audioPath === undefined) {
-      const needsRemux = input.format === "mp4" && canonicalTimescale !== undefined
+      const needsRemux = spec.usesCanonicalVideoTimescale && input.format === "mp4" && canonicalTimescale !== undefined
         && (await readMp4FileVideoTimescale(singlePath)) !== canonicalTimescale;
       if (!needsRemux) {
         await copyFile(singlePath, input.destination);
@@ -743,15 +572,15 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
     return { range, segments: [], cachedFrames: 0, passthroughFrames: 0, gpuFrames: 0 };
   }
 
-  const allowEncodedReuse = input.allowEncodedReuse ?? (format === "mp4" && alpha !== "straight");
+  const canUseEncodedH264 = supportsWebCodecsEncodedH264(format, alpha);
+  const allowEncodedReuse = input.allowEncodedReuse ?? canUseEncodedH264;
 
   // Stage 3 Smart Render: lossless H.264 stream-copy on unmodified IDR-aligned spans (zero re-encoding).
   const allowSmartRender = input.smartRender ?? (quality !== "draft");
   if (
     allowEncodedReuse
     && allowSmartRender
-    && format === "mp4"
-    && alpha !== "straight"
+    && canUseEncodedH264
     && program.videoSources.length > 0
   ) {
     const passthrough = await tryPlanFullPassthrough({
@@ -776,7 +605,7 @@ export async function planDeliveryExecution(input: PlanDeliveryExecutionInput): 
   let expectedCodec: string | undefined;
   let expectedColorimetry: PictureOutputColorimetry | undefined;
 
-  if (allowEncodedReuse && format === "mp4" && alpha !== "straight" && segmentStore !== undefined && cache !== undefined && cache.segments.length > 0) {
+  if (allowEncodedReuse && canUseEncodedH264 && segmentStore !== undefined && cache !== undefined && cache.segments.length > 0) {
     const candidates = cache.segments
       .filter(seg =>
         seg.startFrame >= range.startFrame

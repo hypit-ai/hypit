@@ -1,6 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { evenDimension as alignEvenDimension, inferAudiovisualMediaType } from "@hypit/media";
 import { nleOperationDefinitions, type DefinedKind } from "@hypit/nle/session/operations";
 import type {
   NleStudioActionRequest,
@@ -428,7 +429,7 @@ function parseGridSpec(raw: string): { readonly columns: number; readonly rows: 
 }
 
 function evenDimension(value: number, minimum = 2): number {
-  return Math.max(minimum, Math.round(value / 2) * 2);
+  return alignEvenDimension(value, { minimum });
 }
 
 function parseCellSpec(
@@ -1192,7 +1193,7 @@ export const nleActions: readonly ActionDefinition[] = [
             const info = await stat(abs).catch(() => undefined);
             if (info !== undefined && info.isFile() && info.size <= MAX_INLINE_IMAGE_BYTES) {
               const bytes = await readFile(abs);
-              const mimeType = rel.toLowerCase().endsWith(".png") ? "image/png" : "image/jpeg";
+              const mimeType = inferAudiovisualMediaType(rel) ?? "image/jpeg";
               images.push({ path: rel, mimeType, data: bytes.toString("base64") });
             }
           }

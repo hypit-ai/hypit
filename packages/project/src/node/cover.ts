@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { statSync, type BigIntStats } from "node:fs";
 import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
+import { inferAudiovisualMediaType } from "@hypit/media";
 
 export const projectCoverMetaFormat = "hypit.project-cover" as const;
 export const projectCoverMetaFile = "cover.json" as const;
@@ -43,13 +44,10 @@ export function projectCoverCacheDir(root: string): string {
 }
 
 export function coverContentTypeForPath(filePath: string): string | undefined {
-  switch (extname(filePath).toLowerCase()) {
-    case ".webp": return "image/webp";
-    case ".jpg":
-    case ".jpeg": return "image/jpeg";
-    case ".png": return "image/png";
-    default: return undefined;
-  }
+  const mediaType = inferAudiovisualMediaType(filePath);
+  return mediaType === "image/webp" || mediaType === "image/jpeg" || mediaType === "image/png"
+    ? mediaType
+    : undefined;
 }
 
 function coverVersionFromStat(fileName: string, info: BigIntStats): string {

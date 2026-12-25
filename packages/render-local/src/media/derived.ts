@@ -17,7 +17,7 @@ import { pcmSampleIndex } from "./pcm-clock.js";
 import { resolveLocalMediaToolchain, type LocalMediaToolchainOptions } from "./toolchain.js";
 import { indexLocalVideoFrames, localVideoFrameOrdinal, planLocalVideoFrameSeek } from "./video-frames.js";
 import { peakWaveformFilter, readWaveformPeaks } from "./waveform.js";
-import { localPictureDecodeFilters, localPictureDecoderInputArgs } from "./picture-decode.js";
+import { localPictureDecodeFilters, localPictureDecoderInputArgs, localPictureRotationFilters } from "./picture-decode.js";
 
 export type LocalMediaViewResult = {
   readonly bytes: Uint8Array;
@@ -151,9 +151,7 @@ export async function renderLocalMediaView(input: {
       : boundedInteger(request.coverWidth, 16, maximumWidth, "Media view cover width");
     const fittedHeight = request.coverWidth === undefined
       ? Math.max(1, Math.min(height, Math.round(width * extent.heightPx / extent.widthPx))) : height;
-    const rotation = picture.interpretation.rotationDegrees;
-    const filters = rotation === 90 ? ["transpose=clock"] : rotation === 180 ? ["hflip", "vflip"]
-      : rotation === 270 ? ["transpose=cclock"] : [];
+    const filters = [...localPictureRotationFilters(picture.interpretation.rotationDegrees)];
     if (request.coverWidth !== undefined) {
       const relativeAspect = (width / height) / (extent.widthPx / extent.heightPx);
       const cropWidth = Math.min(1, relativeAspect);

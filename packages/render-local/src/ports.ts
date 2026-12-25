@@ -11,6 +11,7 @@ import {
 } from "@hypit/picture-program";
 import type { AudioMixdownStore } from "@hypit/picture-program/audio";
 import {
+  supportsWebCodecsEncodedH264,
   videoDeliveryFormatSpec,
   type PictureAudioDeliveryPlan,
   type PictureAudioStemResult,
@@ -77,6 +78,7 @@ import {
   type PictureWorkerBackend,
 } from "./types.js";
 import type { LocalWarmRenderWorker } from "./warm-worker.js";
+import { computeClosedGopFrames } from "./webcodecs-chunk.js";
 
 async function publishDeliveryFile(source: string, destination: string, overwrite = false): Promise<void> {
   if (overwrite) {
@@ -162,6 +164,7 @@ export type MediaToolchain = {
   readonly paths: LocalMediaToolchain;
   readonly remuxCacheRoot: string | undefined;
   readonly proxyCacheRoot: string | undefined;
+  readonly onRemuxWrite: (() => void) | undefined;
   readonly indexVideoFrames: PictureSourceFrameIndexReader;
   checkReady(): Promise<void>;
   hostProfile(): Promise<HostMediaProfile>;
@@ -212,6 +215,7 @@ export function createLocalMediaToolchain(options: LocalMediaToolchainPortOption
     paths,
     remuxCacheRoot,
     proxyCacheRoot,
+    onRemuxWrite: options.onRemuxWrite,
     indexVideoFrames,
     checkReady,
     async hostProfile() {
@@ -711,6 +715,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           format,
           stageRegistry,
           ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+          ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
           allowHevcDirect: allowHevcDirectForClient(),
           ...(warmWorker === undefined ? {} : { warmWorker }),
           ...(segmentStore === undefined ? {} : { segmentStore }),
@@ -749,7 +754,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       const execution: PictureVideoExecutionReport = {
         renderer,
         capture: detail?.capture ?? "frame-buffer",
-        encoder: detail?.encoder ?? (format === "png" ? "png" : "mjpeg"),
+        encoder: detail?.encoder ?? formatSpec.defaultEncoder,
         ...(detail?.codec === undefined ? {} : { codec: detail.codec }),
         hardwareEncoder: false,
         ...(detail?.gpuRenderer === undefined ? {} : { gpuRenderer: detail.gpuRenderer }),
@@ -857,6 +862,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           ...(plan.loop === undefined ? {} : { loop: plan.loop }),
           ...(audioPathPromise === undefined ? {} : { audioPathPromise, onAudioMuxed: () => { audioAlreadyMuxed = true; } }),
           ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+          ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
           allowHevcDirect: allowHevcDirectForClient(),
           ...(warmWorker === undefined ? {} : { warmWorker }),
           ...(segmentStore === undefined ? {} : { segmentStore }),
@@ -1068,6 +1074,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           ffprobePath: media.paths.ffprobePath,
           stageRegistry,
           ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+          ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
           allowHevcDirect: allowHevcDirectForClient(),
           indexVideoFrames: media.indexVideoFrames,
           ...(signal === undefined ? {} : { signal }),
@@ -1087,6 +1094,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           indexVideoFrames: media.indexVideoFrames,
           allowHevcDirect: allowHevcDirectForClient(),
           ...(media.remuxCacheRoot === undefined ? {} : { remuxCacheRoot: media.remuxCacheRoot }),
+          ...(media.onRemuxWrite === undefined ? {} : { onRemuxWrite: media.onRemuxWrite }),
           ...(signal === undefined ? {} : { signal }),
         },
       });
@@ -1095,7 +1103,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
       const signal = dlOptions.signal;
       signal?.throwIfAborted();
       const format = plan.format ?? "mp4";
-      if (format !== "mp4" || plan.visual.picture.alpha === "straight") {
+      if (!supportsWebCodecsEncodedH264(format, plan.visual.picture.alpha)) {
         throw new Error('Browser local download currently supports opaque "mp4" delivery only.');
       }
       const program = plan.visual.program;
@@ -1169,6 +1177,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
               ffmpegPath: media.paths.ffmpegPath,
               ffprobePath: media.paths.ffprobePath,
               ...(media.remuxCacheRoot === undefined ? {} : { cacheDir: media.remuxCacheRoot }),
+              ...(media.onRemuxWrite === undefined ? {} : { onCacheWrite: media.onRemuxWrite }),
               allowHevcDirect,
               ...(signal === undefined ? {} : { signal }),
             },
@@ -1299,7 +1308,7 @@ export function createLocalPictureExecutor(options: LocalPictureExecutorOptions)
           totalFrames,
           quality: plan.visual.quality,
           bitrate: computeH264TargetBitrate(plan.visual.quality, program.canvas.width, program.canvas.height, fps),
-          gopFrames: Math.max(1, Math.min(totalFrames, Math.round(fps * 2))),
+          gopFrames: computeClosedGopFrames(program.frameRate, totalFrames),
           ...(execPlan.expectedColorimetry === undefined ? {} : { colorimetry: execPlan.expectedColorimetry }),
           segments,
           cachedOpfsFrames,

@@ -2,6 +2,7 @@ import { closeSync, fstatSync, openSync, readFileSync, realpathSync, statSync, t
 import type { ProjectFiles } from "../files.js";
 import { lstat, mkdir, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { formatFileVersionFromStat } from "@hypit/media/asset/service/node";
 import { assertProjectRelativePath } from "../document-registry.js";
 import { HypitError } from "../errors.js";
 
@@ -39,7 +40,7 @@ export async function resolveNodeProjectFile(root: string, path: string, label =
 }
 
 function projectFileVersion(address: string, info: BigIntStats): string {
-  return JSON.stringify([address, ...[info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].map(String)]);
+  return formatFileVersionFromStat(info, address);
 }
 
 export function createNodeProjectFiles(root: string): ProjectFiles {

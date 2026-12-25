@@ -1,4 +1,5 @@
-import type { MediaInspection } from "@hypit/media";
+import type { MediaInspection, MediaRational } from "@hypit/media";
+import { exactTemporalZero, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { runBoundedMediaProcess, runMediaProcessLines } from "./process.js";
 import { createMediaInspectionCollector, parseMediaContainerIndex } from "./probe.js";
 
@@ -127,4 +128,100 @@ export async function inspectMediaFileForAdoption(
     return inspection;
   }
   return await inspectMediaFileByDecodedUnits(path, options);
+}
+
+export type LocalVideoStreamSummary = {
+  readonly codec?: string;
+  readonly pixFmt?: string;
+  readonly avgFrameRate?: MediaRational;
+  readonly presentationStart?: ExactTemporalValue;
+};
+
+const maximumCachedStreamSummaries = 256;
+const videoStreamSummaryCache = new Map<string, LocalVideoStreamSummary>();
+
+function parsePositiveRational(raw: unknown): MediaRational | undefined {
+  if (typeof raw !== "string") return undefined;
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(raw);
+  if (match === null) return undefined;
+  const numerator = Number(match[1]);
+  const denominator = Number(match[2]);
+  return Number.isSafeInteger(numerator) && Number.isSafeInteger(denominator)
+    ? { numerator, denominator }
+    : undefined;
+}
+
+/**
+ * Single cached lightweight container-header video stream probe owned by `@hypit/render-local/media`.
+ * Reads codec, pixel format, average frame rate, and exact `presentationStart` without decoding frames.
+ */
+export async function probeLocalVideoStreamSummary(input: {
+  readonly sourcePath: string;
+  readonly streamIndex: number;
+  readonly sourceVersion?: string;
+  readonly ffprobePath?: string;
+  readonly signal?: AbortSignal;
+}): Promise<LocalVideoStreamSummary> {
+  const executable = input.ffprobePath ?? "ffprobe";
+  const cacheKey = input.sourceVersion === undefined
+    ? undefined
+    : `${executable}\u0000${input.sourceVersion}\u0000${input.streamIndex}`;
+  if (cacheKey !== undefined) {
+    const hit = videoStreamSummaryCache.get(cacheKey);
+    if (hit !== undefined) {
+      videoStreamSummaryCache.delete(cacheKey);
+      videoStreamSummaryCache.set(cacheKey, hit);
+      return hit;
+    }
+  }
+  try {
+    const parsed = await jsonProbe(executable, [
+      "-v", "error",
+      "-select_streams", String(input.streamIndex),
+      "-show_entries", "stream=codec_name,pix_fmt,avg_frame_rate,start_pts,time_base",
+      "-of", "json",
+      input.sourcePath,
+    ], {
+      timeoutMs: 15_000,
+      maxProbeOutputBytes: 1024 * 1024,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    });
+    const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+    const stream = streams[0] as {
+      readonly codec_name?: unknown;
+      readonly pix_fmt?: unknown;
+      readonly avg_frame_rate?: unknown;
+      readonly start_pts?: unknown;
+      readonly time_base?: unknown;
+    } | undefined;
+    const avgFrameRate = parsePositiveRational(stream?.avg_frame_rate);
+    const timeBase = parsePositiveRational(stream?.time_base);
+    let presentationStart: ExactTemporalValue | undefined;
+    const rawStartPts = stream?.start_pts;
+    if (timeBase !== undefined && (typeof rawStartPts === "number" || typeof rawStartPts === "string")) {
+      const rawStr = typeof rawStartPts === "number" ? String(Math.trunc(rawStartPts)) : rawStartPts.trim();
+      if (/^-?\d+$/u.test(rawStr)) {
+        const ticksBig = BigInt(rawStr);
+        presentationStart = ticksBig === 0n ? exactTemporalZero() : { ticks: ticksBig.toString(), timeBase };
+      }
+    }
+    const info: LocalVideoStreamSummary = {
+      ...(typeof stream?.codec_name === "string" && stream.codec_name.length > 0 ? { codec: stream.codec_name.toLowerCase() } : {}),
+      ...(typeof stream?.pix_fmt === "string" && stream.pix_fmt.length > 0 ? { pixFmt: stream.pix_fmt.toLowerCase() } : {}),
+      ...(avgFrameRate === undefined ? {} : { avgFrameRate }),
+      ...(presentationStart === undefined ? {} : { presentationStart }),
+    };
+    if (cacheKey !== undefined) {
+      videoStreamSummaryCache.set(cacheKey, info);
+      while (videoStreamSummaryCache.size > maximumCachedStreamSummaries) {
+        const oldest = videoStreamSummaryCache.keys().next().value;
+        if (oldest === undefined) break;
+        videoStreamSummaryCache.delete(oldest);
+      }
+    }
+    return info;
+  } catch (error) {
+    if (input.signal?.aborted) throw error;
+    return {};
+  }
 }

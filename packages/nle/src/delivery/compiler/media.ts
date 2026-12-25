@@ -1,4 +1,4 @@
-import { sealMediaInterpretation, type ResolvedMedia } from "@hypit/media";
+import { mediaPictureExtent, sealMediaInterpretation, type ResolvedMedia } from "@hypit/media";
 import type { LocalSpatialDomain } from "./spatial.js";
 import type { ResolvedSource } from "./types.js";
 
@@ -9,18 +9,10 @@ function assert(condition: unknown, message: string): asserts condition {
 function pictureDomain(id: string, media: ResolvedMedia): LocalSpatialDomain {
   const picture = media.interpretation.picture;
   assert(picture !== undefined, `Resolved Media ${id} has no Picture member.`);
-  const interpreted = picture.interpretation;
-  const displayWidth = interpreted.codedWidth
-    * interpreted.sampleAspectRatio.numerator / interpreted.sampleAspectRatio.denominator;
-  const rotated = interpreted.rotationDegrees === 90 || interpreted.rotationDegrees === 270;
+  const { widthPx, heightPx } = mediaPictureExtent(picture);
   return {
     id: `${id}:picture-space`,
-    region: {
-      x: 0,
-      y: 0,
-      width: rotated ? interpreted.codedHeight : displayWidth,
-      height: rotated ? displayWidth : interpreted.codedHeight,
-    },
+    region: { x: 0, y: 0, width: widthPx, height: heightPx },
   };
 }
 

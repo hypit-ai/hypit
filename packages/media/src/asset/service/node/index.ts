@@ -27,4 +27,10 @@ export {
   type AdoptProjectMediaResult,
   type NodeProjectAssetServiceOptions,
 } from "./service.js";
+export {
+  formatFileVersionFromStat,
+  readFileVersion,
+  tryReadFileVersion,
+  type FileVersionStat,
+} from "./file-version.js";
 export { NodeProjectMediaRenditions } from "./renditions.js";

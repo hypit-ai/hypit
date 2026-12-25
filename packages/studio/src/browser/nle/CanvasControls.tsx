@@ -196,7 +196,7 @@ export function CanvasControls({ scene, active, selection, disabled, timeSeconds
     const snap = !event.altKey && motion > 1e-6;
     const { frame, guides, side, ratioSnapped } = solveCanvasFrame(current.initial, mode, dx, dy, current.item.affordances.resize,
       current.targets, snap ? 5 * current.scale : 0, current.guides, { side: current.side, distance: 3 * current.scale, commit },
-      current.ratio === undefined ? undefined : { ratio: current.ratio, held: current.ratioSnapped }, scene.canvas);
+      scene.canvas, current.ratio === undefined ? undefined : { ratio: current.ratio, held: current.ratioSnapped });
     current.guides = guides;
     current.side = side;
     current.ratioSnapped = ratioSnapped;

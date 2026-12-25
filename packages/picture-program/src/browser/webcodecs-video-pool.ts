@@ -58,6 +58,7 @@ type ByteRangeChunk = {
 type DecoderLifecycle = "idle" | "configured" | "flushing" | "closed";
 
 type DecodedL1Entry = {
+  readonly decodeIndex: number;
   readonly ptsUs: number;
   readonly frame: VideoFrame;
   readonly insertedSeq: number;
@@ -65,8 +66,7 @@ type DecodedL1Entry = {
 };
 
 type FrameWaiter = {
-  readonly targetPtsUs: number;
-  readonly toleranceUs: number;
+  readonly targetDecodeIndex: number;
   readonly resolve: (ownedFrame: VideoFrame) => void;
   readonly reject: (reason: unknown) => void;
 };
@@ -100,8 +100,10 @@ type DecoderStream = {
   key: string;
   readonly url: string;
   readonly trackCache: TrackCache;
-  /** Stream-owned L1 decoded VideoFrame staging cache keyed by PTS (us). */
+  /** Stream-owned L1 decoded VideoFrame staging cache keyed by exact `decodeIndex`. */
   readonly l1Frames: Map<number, DecodedL1Entry>;
+  /** Exact FIFO map from fed chunk `ptsUs` to queued `decodeIndex` values for unambiguous L1 keying on output. */
+  readonly pendingDecodeByPts: Map<number, number[]>;
   decoder: VideoDecoder | null;
   decoderGen: number;
   configuredStsdIndex: number;
@@ -1235,23 +1237,79 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
   }
 
+  function recordFedDecodeIndex(stream: DecoderStream, decodeIndex: number, ptsUs: number): void {
+    let queue = stream.pendingDecodeByPts.get(ptsUs);
+    if (!queue) {
+      queue = [];
+      stream.pendingDecodeByPts.set(ptsUs, queue);
+    }
+    queue.push(decodeIndex);
+  }
+
+  function resolveEmittedDecodeIndex(
+    stream: DecoderStream,
+    track: WebCodecsParsedTrack,
+    framePtsUs: number,
+  ): number {
+    const exactQueue = stream.pendingDecodeByPts.get(framePtsUs);
+    if (exactQueue && exactQueue.length > 0) {
+      const idx = exactQueue.shift()!;
+      if (exactQueue.length === 0) stream.pendingDecodeByPts.delete(framePtsUs);
+      return idx;
+    }
+    // Defensive fallback if a decoder rounds timestamp slightly: pick closest pending chunk first.
+    let bestPts: number | undefined;
+    let bestDiff = 2_000;
+    for (const [pts, queue] of stream.pendingDecodeByPts.entries()) {
+      if (queue.length === 0) continue;
+      const diff = Math.abs(pts - framePtsUs);
+      if (diff <= bestDiff) {
+        bestDiff = diff;
+        bestPts = pts;
+      }
+    }
+    if (bestPts !== undefined) {
+      const queue = stream.pendingDecodeByPts.get(bestPts)!;
+      const idx = queue.shift()!;
+      if (queue.length === 0) stream.pendingDecodeByPts.delete(bestPts);
+      return idx;
+    }
+    // Final fallback: binary search track's presentation-ordered samples by exact PTS.
+    const order = track.presentOrder;
+    let lo = 0;
+    let hi = order.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (track.samples[order[mid]!]!.ptsUs < framePtsUs) lo = mid + 1;
+      else hi = mid;
+    }
+    let chosen = order[lo]!;
+    if (lo > 0) {
+      const prev = order[lo - 1]!;
+      if (Math.abs(track.samples[prev]!.ptsUs - framePtsUs) < Math.abs(track.samples[chosen]!.ptsUs - framePtsUs)) {
+        chosen = prev;
+      }
+    }
+    return chosen;
+  }
+
   function pruneStreamL1Before(stream: DecoderStream, cutoffPtsUs: number): void {
     if (!Number.isFinite(cutoffPtsUs)) return;
-    for (const [ptsUs, entry] of [...stream.l1Frames.entries()]) {
-      if (ptsUs < cutoffPtsUs) {
-        stream.l1Frames.delete(ptsUs);
+    for (const [decodeIndex, entry] of [...stream.l1Frames.entries()]) {
+      if (entry.ptsUs < cutoffPtsUs) {
+        stream.l1Frames.delete(decodeIndex);
         closeL1Entry(entry);
-        noteStreamEvictedPts(stream, ptsUs);
+        noteStreamEvictedPts(stream, entry.ptsUs);
       }
     }
   }
 
   function pruneStreamL1Outside(stream: DecoderStream, minPtsUs: number, maxPtsUs: number): void {
-    for (const [ptsUs, entry] of [...stream.l1Frames.entries()]) {
-      if (ptsUs < minPtsUs || ptsUs > maxPtsUs) {
-        stream.l1Frames.delete(ptsUs);
+    for (const [decodeIndex, entry] of [...stream.l1Frames.entries()]) {
+      if (entry.ptsUs < minPtsUs || entry.ptsUs > maxPtsUs) {
+        stream.l1Frames.delete(decodeIndex);
         closeL1Entry(entry);
-        noteStreamEvictedPts(stream, ptsUs);
+        noteStreamEvictedPts(stream, entry.ptsUs);
       }
     }
   }
@@ -1271,7 +1329,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     return false;
   }
 
-  function evictGlobalL1Overflow(protectedStream: DecoderStream, protectedPtsUs: number): void {
+  function evictGlobalL1Overflow(protectedStream: DecoderStream, protectedDecodeIndex: number): void {
     let total = totalGlobalL1Count();
     while (total > MAX_GLOBAL_L1_FRAMES) {
       let victimStream: DecoderStream | null = null;
@@ -1283,12 +1341,12 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         if (s === protectedStream || s.activeOps > 0 || s.waiters.size > 0 || s.l1Frames.size === 0) continue;
         const isLiveConfigured = s.decoder !== null && (s.lifecycle === "configured" || s.lifecycle === "flushing");
         const protectedFloor = isLiveConfigured && Number.isFinite(s.minKeepPtsUs) ? s.minKeepPtsUs : Infinity;
-        for (const [ptsUs, entry] of s.l1Frames.entries()) {
-          if (ptsUs >= protectedFloor) continue;
+        for (const [decodeIndex, entry] of s.l1Frames.entries()) {
+          if (entry.ptsUs >= protectedFloor) continue;
           if (entry.lastAccessSeq < victimSeq) {
             victimSeq = entry.lastAccessSeq;
             victimStream = s;
-            victimKey = ptsUs;
+            victimKey = decodeIndex;
           }
         }
       }
@@ -1307,11 +1365,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         }
         if (lruStream !== null) {
           let oldestAccess = Infinity;
-          for (const [ptsUs, entry] of lruStream.l1Frames.entries()) {
+          for (const [decodeIndex, entry] of lruStream.l1Frames.entries()) {
             if (entry.lastAccessSeq < oldestAccess) {
               oldestAccess = entry.lastAccessSeq;
               victimStream = lruStream;
-              victimKey = ptsUs;
+              victimKey = decodeIndex;
             }
           }
         }
@@ -1319,12 +1377,12 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       // 3. Last resort: reclaim already-past frames from `protectedStream` itself.
       if (victimStream === null || victimKey === undefined) {
         const protectedFloor = Number.isFinite(protectedStream.minKeepPtsUs) ? protectedStream.minKeepPtsUs : Infinity;
-        for (const [ptsUs, entry] of protectedStream.l1Frames.entries()) {
-          if (ptsUs === protectedPtsUs || ptsUs >= protectedFloor) continue;
+        for (const [decodeIndex, entry] of protectedStream.l1Frames.entries()) {
+          if (decodeIndex === protectedDecodeIndex || entry.ptsUs >= protectedFloor) continue;
           if (entry.insertedSeq < victimSeq) {
             victimSeq = entry.insertedSeq;
             victimStream = protectedStream;
-            victimKey = ptsUs;
+            victimKey = decodeIndex;
           }
         }
       }
@@ -1332,39 +1390,41 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       const victim = victimStream.l1Frames.get(victimKey);
       victimStream.l1Frames.delete(victimKey);
       closeL1Entry(victim);
-      // Only advance `minRetainedPtsUs` for monotone prefix evictions; evicting a future lookahead
-      // frame from an idle stream must not poison `minRetainedPtsUs` for earlier retained frames.
-      let hasEarlierRemaining = false;
-      for (const remPts of victimStream.l1Frames.keys()) {
-        if (remPts < victimKey) {
-          hasEarlierRemaining = true;
-          break;
+      if (victim) {
+        // Only advance `minRetainedPtsUs` for monotone prefix evictions; evicting a future lookahead
+        // frame from an idle stream must not poison `minRetainedPtsUs` for earlier retained frames.
+        let hasEarlierRemaining = false;
+        for (const rem of victimStream.l1Frames.values()) {
+          if (rem.ptsUs < victim.ptsUs) {
+            hasEarlierRemaining = true;
+            break;
+          }
         }
-      }
-      if (!hasEarlierRemaining) {
-        noteStreamEvictedPts(victimStream, victimKey);
+        if (!hasEarlierRemaining) {
+          noteStreamEvictedPts(victimStream, victim.ptsUs);
+        }
       }
       total -= 1;
     }
   }
 
-  function putL1Frame(stream: DecoderStream, frame: VideoFrame, perStreamCap: number): void {
+  function putL1Frame(stream: DecoderStream, decodeIndex: number, frame: VideoFrame, perStreamCap: number): void {
     const ptsUs = frame.timestamp;
     if (ptsUs < stream.minKeepPtsUs) {
       noteStreamEvictedPts(stream, ptsUs);
       try { frame.close(); } catch { /* ignore */ }
       return;
     }
-    const existing = stream.l1Frames.get(ptsUs);
+    const existing = stream.l1Frames.get(decodeIndex);
     if (existing) {
       if (existing.frame !== frame) closeL1Entry(existing);
-      stream.l1Frames.delete(ptsUs);
+      stream.l1Frames.delete(decodeIndex);
     }
     const seq = ++l1AccessSeq;
-    stream.l1Frames.set(ptsUs, { ptsUs, frame, insertedSeq: seq, lastAccessSeq: seq });
+    stream.l1Frames.set(decodeIndex, { decodeIndex, ptsUs, frame, insertedSeq: seq, lastAccessSeq: seq });
     stream.lastUsedSeq = seq;
 
-    // Evict strictly past frames (`< stream.minKeepPtsUs`) first; if still over `perStreamCap`,
+    // Evict strictly past frames (`entry.ptsUs < stream.minKeepPtsUs`) first; if still over `perStreamCap`,
     // evict by oldest `insertedSeq` (never evicting high-PTS future frames that already passed
     // `maxEmittedPtsUs`, which would guarantee a decoder reset when the playhead reaches them).
     while (stream.l1Frames.size > perStreamCap) {
@@ -1372,7 +1432,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       let oldestPast = Infinity;
       const keepFloor = Number.isFinite(stream.minKeepPtsUs) ? stream.minKeepPtsUs : -Infinity;
       for (const [k, entry] of stream.l1Frames.entries()) {
-        if (k === ptsUs || k >= keepFloor) continue;
+        if (k === decodeIndex || entry.ptsUs >= keepFloor) continue;
         if (entry.insertedSeq < oldestPast) {
           oldestPast = entry.insertedSeq;
           evictKey = k;
@@ -1381,7 +1441,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       if (evictKey === undefined) {
         let oldestInserted = Infinity;
         for (const [k, entry] of stream.l1Frames.entries()) {
-          if (k === ptsUs) continue;
+          if (k === decodeIndex) continue;
           if (entry.insertedSeq < oldestInserted) {
             oldestInserted = entry.insertedSeq;
             evictKey = k;
@@ -1392,48 +1452,26 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       const victim = stream.l1Frames.get(evictKey);
       stream.l1Frames.delete(evictKey);
       closeL1Entry(victim);
-      noteStreamEvictedPts(stream, evictKey);
+      if (victim) noteStreamEvictedPts(stream, victim.ptsUs);
     }
-    evictGlobalL1Overflow(stream, ptsUs);
+    evictGlobalL1Overflow(stream, decodeIndex);
   }
 
   function findAndCloneInStreamL1(
     stream: DecoderStream,
-    targetPtsUs: number,
-    toleranceUs: number,
+    targetDecodeIndex: number,
   ): VideoFrame | null {
-    const exact = stream.l1Frames.get(targetPtsUs);
-    if (exact) {
-      try {
-        const owned = exact.frame.clone();
-        const seq = ++l1AccessSeq;
-        exact.lastAccessSeq = seq;
-        stream.lastUsedSeq = seq;
-        return owned;
-      } catch {
-        stream.l1Frames.delete(targetPtsUs);
-        closeL1Entry(exact);
-      }
-    }
-    let best: DecodedL1Entry | null = null;
-    let bestDiff = toleranceUs + 1;
-    for (const entry of stream.l1Frames.values()) {
-      const diff = Math.abs(entry.ptsUs - targetPtsUs);
-      if (diff < bestDiff) {
-        bestDiff = diff;
-        best = entry;
-      }
-    }
-    if (!best) return null;
+    const exact = stream.l1Frames.get(targetDecodeIndex);
+    if (!exact) return null;
     try {
-      const owned = best.frame.clone();
+      const owned = exact.frame.clone();
       const seq = ++l1AccessSeq;
-      best.lastAccessSeq = seq;
+      exact.lastAccessSeq = seq;
       stream.lastUsedSeq = seq;
       return owned;
     } catch {
-      stream.l1Frames.delete(best.ptsUs);
-      closeL1Entry(best);
+      stream.l1Frames.delete(targetDecodeIndex);
+      closeL1Entry(exact);
       return null;
     }
   }
@@ -1441,18 +1479,17 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   function findAndCloneInUrlL1(
     url: string,
     preferredStream: DecoderStream | undefined,
-    targetPtsUs: number,
-    toleranceUs: number,
+    targetDecodeIndex: number,
   ): { readonly frame: VideoFrame; readonly donor: DecoderStream } | null {
     if (preferredStream) {
-      const hit = findAndCloneInStreamL1(preferredStream, targetPtsUs, toleranceUs);
+      const hit = findAndCloneInStreamL1(preferredStream, targetDecodeIndex);
       if (hit) return { frame: hit, donor: preferredStream };
     }
     const urlStreams = streamsByUrl.get(url);
     if (!urlStreams) return null;
     for (const s of urlStreams) {
       if (s === preferredStream || s.l1Frames.size === 0) continue;
-      const hit = findAndCloneInStreamL1(s, targetPtsUs, toleranceUs);
+      const hit = findAndCloneInStreamL1(s, targetDecodeIndex);
       if (hit) return { frame: hit, donor: s };
     }
     return null;
@@ -1487,6 +1524,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     }
     stream.waiters.clear();
     stream.progressListeners.clear();
+    stream.pendingDecodeByPts.clear();
     stream.streamStartIndex = -1;
     stream.lastFedDecodeIndex = -1;
     stream.needsKey = true;
@@ -1641,9 +1679,11 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             stream.maxEmittedPtsUs = frame.timestamp;
           }
 
+          const decodeIndex = resolveEmittedDecodeIndex(stream, track, frame.timestamp);
+
           // Synchronously clone caller-owned frames BEFORE L1 storage or eviction can close `frame`.
           for (const waiter of [...stream.waiters]) {
-            if (Math.abs(frame.timestamp - waiter.targetPtsUs) <= waiter.toleranceUs) {
+            if (waiter.targetDecodeIndex === decodeIndex) {
               stream.waiters.delete(waiter);
               try {
                 const owned = frame.clone();
@@ -1654,7 +1694,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             }
           }
 
-          putL1Frame(stream, frame, perStreamCap);
+          putL1Frame(stream, decodeIndex, frame, perStreamCap);
           recordInFlight(stream);
           notifyProgress(stream);
         },
@@ -1859,8 +1899,8 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
   ): number {
     let keptAtOrBefore = 0;
     const upperPts = targetPtsUs + toleranceUs;
-    for (const pts of stream.l1Frames.keys()) {
-      if (pts >= keepCutoff && pts <= upperPts) keptAtOrBefore++;
+    for (const entry of stream.l1Frames.values()) {
+      if (entry.ptsUs >= keepCutoff && entry.ptsUs <= upperPts) keptAtOrBefore++;
     }
     // Always reserve at least 1 slot for the target frame itself (even before it emits into L1).
     const reservedAtOrBefore = Math.max(1, keptAtOrBefore);
@@ -1922,6 +1962,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     try {
       for (let i = nextStart; i <= nextEnd; i++) {
         const s = track.samples[i]!;
+        recordFedDecodeIndex(stream, i, s.ptsUs);
         dec.decode(new EncodedVideoChunk({
           type: s.isKey ? "key" : "delta",
           timestamp: s.ptsUs,
@@ -2085,7 +2126,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       stream.minKeepPtsUs = -Infinity;
     }
 
-    const cachedOwned = findAndCloneInStreamL1(stream, target.ptsUs, toleranceUs);
+    const cachedOwned = findAndCloneInStreamL1(stream, targetDecodeIndex);
     if (cachedOwned) {
       noteTrackAccel(track);
       if (mode === "sequential") {
@@ -2111,6 +2152,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       if (canSafeReset && stream.lastFedDecodeIndex >= 0) {
         try {
           stream.decoderGen += 1;
+          stream.pendingDecodeByPts.clear();
           stream.decoder!.reset();
           stream.decoder!.configure(configForStsd(track, targetStsdIndex));
           stream.configuredStsdIndex = targetStsdIndex;
@@ -2152,7 +2194,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     const activeGen = stream.decoderGen;
 
     // Re-check L1 after awaiting decoder slot (another concurrent decode or late output may have populated it).
-    const lateHit = findAndCloneInStreamL1(stream, target.ptsUs, toleranceUs);
+    const lateHit = findAndCloneInStreamL1(stream, targetDecodeIndex);
     if (lateHit) {
       if (mode === "sequential") {
         feedSyncTopUp(stream, track, targetDecodeIndex, target.ptsUs, toleranceUs, keepCutoff);
@@ -2182,8 +2224,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
 
     const framePromise = new Promise<VideoFrame>((resolve, reject) => {
       waiter = {
-        targetPtsUs: target.ptsUs,
-        toleranceUs,
+        targetDecodeIndex,
         resolve(ownedFrame) {
           if (done || cancelled || signal?.aborted) {
             try { ownedFrame.close(); } catch { /* ignore */ }
@@ -2241,6 +2282,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       for (let i = startIdx; i <= endIdx; i++) {
         const s = track.samples[i]!;
         const data = chunks[i - startIdx]!;
+        recordFedDecodeIndex(stream, i, s.ptsUs);
         activeDec.decode(new EncodedVideoChunk({
           type: s.isKey ? "key" : "delta",
           timestamp: s.ptsUs,
@@ -2257,7 +2299,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     const attachFlushSettlement = (flushP: Promise<void>) => {
       void flushP.finally(() => {
         if (done || cancelled || !waiter || !stream.waiters.has(waiter)) return;
-        const late = findAndCloneInStreamL1(stream, target.ptsUs, toleranceUs);
+        const late = findAndCloneInStreamL1(stream, targetDecodeIndex);
         if (late) {
           stream.waiters.delete(waiter);
           waiter.resolve(late);
@@ -2304,7 +2346,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
         do {
           pumpRequested = false;
           while (!done && !cancelled && !flushed && !signal?.aborted && isStillMyDecoder() && stream.lifecycle === "configured") {
-            const found = findAndCloneInStreamL1(stream, target.ptsUs, toleranceUs);
+            const found = findAndCloneInStreamL1(stream, targetDecodeIndex);
             if (found) {
               if (waiter && stream.waiters.has(waiter)) {
                 stream.waiters.delete(waiter);
@@ -2325,23 +2367,25 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
             }
             let futureRingCount = 0;
             let retainedRingCount = 0;
-            for (const pts of stream.l1Frames.keys()) {
-              if (pts >= target.ptsUs - toleranceUs) futureRingCount++;
-              if (pts >= keepCutoff) retainedRingCount++;
+            for (const entry of stream.l1Frames.values()) {
+              if (entry.ptsUs >= target.ptsUs - toleranceUs) futureRingCount++;
+              if (entry.ptsUs >= keepCutoff) retainedRingCount++;
             }
             const ringBudget = Math.min(20, Math.max(stream.windowSize, 16));
             while (stream.l1Frames.size + activeDec.decodeQueueSize >= ringBudget && retainedRingCount < stream.l1Frames.size) {
-              let oldestPast: number | undefined;
-              for (const pts of stream.l1Frames.keys()) {
-                if (pts < keepCutoff && (oldestPast === undefined || pts < oldestPast)) {
-                  oldestPast = pts;
+              let oldestPastKey: number | undefined;
+              let oldestPastPts = Infinity;
+              for (const [k, entry] of stream.l1Frames.entries()) {
+                if (entry.ptsUs < keepCutoff && entry.ptsUs < oldestPastPts) {
+                  oldestPastPts = entry.ptsUs;
+                  oldestPastKey = k;
                 }
               }
-              if (oldestPast === undefined) break;
-              const victim = stream.l1Frames.get(oldestPast);
-              stream.l1Frames.delete(oldestPast);
+              if (oldestPastKey === undefined) break;
+              const victim = stream.l1Frames.get(oldestPastKey);
+              stream.l1Frames.delete(oldestPastKey);
               closeL1Entry(victim);
-              noteStreamEvictedPts(stream, oldestPast);
+              if (victim) noteStreamEvictedPts(stream, victim.ptsUs);
             }
             const starvingForTarget = futureRingCount === 0;
             const rawRoom = starvingForTarget
@@ -2484,6 +2528,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
       url,
       trackCache: getOrCreateTrack(url),
       l1Frames: new Map(),
+      pendingDecodeByPts: new Map(),
       decoder: null,
       decoderGen: 0,
       configuredStsdIndex: -1,
@@ -2654,7 +2699,7 @@ export function createWebCodecsVideoPool(deps: WebCodecsVideoPoolDeps): WebCodec
     // 1. Lock-free L1 read-only cache hit (checks own stream first, then sibling streams on same URL).
     const ownKey = streamKey ? `${streamKey}\u0000${url}` : url;
     let own = streams.get(ownKey);
-    const fastHit = findAndCloneInUrlL1(url, own, target.ptsUs, toleranceUs);
+    const fastHit = findAndCloneInUrlL1(url, own, decodeIdx);
     if (fastHit) {
       noteTrackAccel(track);
       if (

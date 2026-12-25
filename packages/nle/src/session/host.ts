@@ -2697,13 +2697,11 @@ export class NleStudioProductSession {
           });
         }
       }
-      const atExactSec = Number(exactTemporalRational(at).numerator) / Number(exactTemporalRational(at).denominator);
-      const compDurSec = Number(exactTemporalRational(compDuration).numerator) / Number(exactTemporalRational(compDuration).denominator);
       const values = (composition.values ?? []).map(val => ({
         id: val.id,
         ...(val.name === undefined ? {} : { name: val.name }),
         type: val.track.type ?? "number",
-        value: evaluateNleAnimatedTrack(val.track, atExactSec, compDurSec),
+        value: evaluateNleAnimatedTrack(val.track, at, compDuration),
       }));
       composition.audio.tracks.forEach((track, trackIndex) => {
         if (!track.enabled) return;

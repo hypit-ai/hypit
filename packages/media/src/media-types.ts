@@ -49,6 +49,24 @@ const audiovisualTypesByExtension: Readonly<Record<string, string>> = {
   ".aiff": "audio/aiff",
 };
 
+const productionAndRuntimeTypesByExtension: Readonly<Record<string, string>> = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".json": "application/json",
+  ".wasm": "application/wasm",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".cube": "application/x-cube-lut",
+  ".csv": "text/csv",
+  ".srt": "application/x-subrip",
+  ".vtt": "text/vtt",
+};
+
 const canonicalExtensionByMediaType: Readonly<Record<string, string>> = {
   // Video
   "video/mp4": "mp4",
@@ -77,7 +95,7 @@ const canonicalExtensionByMediaType: Readonly<Record<string, string>> = {
   "audio/flac": "flac",
   "audio/ogg": "ogg",
   "audio/aiff": "aiff",
-  // Non-audiovisual production assets
+  // Non-audiovisual production and runtime assets
   "application/x-cube-lut": "cube",
   "font/woff2": "woff2",
   "font/woff": "woff",
@@ -89,6 +107,10 @@ const canonicalExtensionByMediaType: Readonly<Record<string, string>> = {
   "text/csv": "csv",
   "application/x-subrip": "srt",
   "text/vtt": "vtt",
+  "text/javascript": "mjs",
+  "application/wasm": "wasm",
+  "text/html": "html",
+  "text/plain": "txt",
 };
 
 function fileExtensionLower(filePath: string): string {
@@ -121,6 +143,21 @@ export function mediaTypeFromFile(filePath: string): string {
   const mediaType = inferAudiovisualMediaType(filePath);
   if (mediaType === undefined) {
     throw new Error(`Cannot infer a supported media type for ${filePath}.`);
+  }
+  return mediaType;
+}
+
+/** Infer any supported audiovisual, production, or runtime resource MIME type from a filename or path. */
+export function inferResourceMediaType(filePath: string): string | undefined {
+  const ext = fileExtensionLower(filePath);
+  return audiovisualTypesByExtension[ext] ?? productionAndRuntimeTypesByExtension[ext];
+}
+
+/** HTTP Content-Type header value (including UTF-8 charset for text/JSON) for any local staged or served resource path. */
+export function httpContentTypeForPath(filePath: string): string {
+  const mediaType = inferResourceMediaType(filePath) ?? "application/octet-stream";
+  if (mediaType.startsWith("text/") || mediaType === "application/json") {
+    return `${mediaType}; charset=utf-8`;
   }
   return mediaType;
 }

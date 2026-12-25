@@ -160,3 +160,183 @@ export function planLocalVideoFrameSeek(index: LocalVideoFrameIndex, ordinals: r
     verified: () => !mismatch && matched === target.length,
   };
 }
+
+export type LocalH264PassthroughProbe = {
+  readonly index: LocalVideoFrameIndex & {
+    readonly codec: "h264";
+    readonly avgFrameRate?: { readonly numerator: bigint; readonly denominator: bigint };
+  };
+  readonly profileKey: string;
+  readonly timeBaseKey: string;
+};
+
+function isUnknownFfprobeColorTag(value: string): boolean {
+  return value.length === 0 || value === "unknown" || value === "reserved" || value === "unspecified";
+}
+
+/**
+ * Container-level H.264 stream + packet index probe (zero pixel decoding), owned by `@hypit/render-local/media`.
+ * Reads stream profile/level/pix_fmt/extradata_hash/colorimetry and packet PTS/keyframe flags in one ffprobe pass.
+ */
+export async function probeLocalH264PassthroughStream(input: {
+  readonly address: string;
+  readonly streamIndex: number;
+  readonly ffprobePath?: string;
+  readonly signal?: AbortSignal;
+}): Promise<LocalH264PassthroughProbe | undefined> {
+  try {
+    let codec: string | undefined;
+    let profile = "";
+    let level = "";
+    let pixFmt = "";
+    let width = 0;
+    let height = 0;
+    let timeBase: { readonly numerator: bigint; readonly denominator: bigint } | undefined;
+    let avgFrameRate: { readonly numerator: bigint; readonly denominator: bigint } | undefined;
+    let timeBaseKey = "";
+    let startPts: bigint | undefined;
+    let startTime = 0;
+    let extradataHash = "";
+    let colorPrimaries = "";
+    let colorTransfer = "";
+    let colorSpace = "";
+    let colorRange = "";
+    const packets: { readonly pts: bigint; readonly key: boolean; openGop: boolean }[] = [];
+    let needsSort = false;
+    let invalidPacket = false;
+    let lastKeyIndex = -1;
+    let lastKeyPts: bigint | undefined;
+
+    await runMediaProcessLines({
+      executable: input.ffprobePath ?? "ffprobe",
+      argv: [
+        "-v", "error",
+        "-select_streams", String(input.streamIndex),
+        "-show_data_hash", "sha256",
+        "-show_entries", "stream=index,codec_name,profile,level,pix_fmt,width,height,time_base,avg_frame_rate,start_pts,start_time,extradata_hash,color_primaries,color_transfer,color_space,color_range:packet=pts,dts,flags",
+        "-of", "compact=print_section=1:nokey=0",
+        input.address,
+      ],
+      timeoutMs: 30_000,
+      maxLineBytes: 16_384,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+      onLine(line) {
+        if (invalidPacket || line.length === 0) return;
+        if (line.startsWith("packet|")) {
+          let ptsStr: string | undefined;
+          let flagsStr = "";
+          for (const field of line.split("|").slice(1)) {
+            const eq = field.indexOf("=");
+            if (eq <= 0) continue;
+            const k = field.slice(0, eq);
+            const v = field.slice(eq + 1);
+            if (k === "pts") ptsStr = v;
+            else if (k === "flags") flagsStr = v;
+          }
+          if (ptsStr === undefined || !/^-?\d+$/u.test(ptsStr)) {
+            invalidPacket = true;
+            return;
+          }
+          const pts = BigInt(ptsStr);
+          const isKey = flagsStr.includes("K");
+          const prev = packets.at(-1);
+          if (prev !== undefined && pts < prev.pts) needsSort = true;
+          if (isKey) {
+            lastKeyIndex = packets.length;
+            lastKeyPts = pts;
+          } else if (lastKeyPts !== undefined && pts < lastKeyPts && lastKeyIndex >= 0) {
+            // Open-GOP leading RASL B-frame whose presentation precedes its anchor keyframe:
+            // stream-copying from this keyframe would drop preceding reference pictures.
+            packets[lastKeyIndex]!.openGop = true;
+          }
+          packets.push({ pts, key: isKey, openGop: false });
+          return;
+        }
+        if (line.startsWith("stream|")) {
+          const fields = new Map<string, string>();
+          for (const field of line.split("|").slice(1)) {
+            const eq = field.indexOf("=");
+            if (eq > 0) fields.set(field.slice(0, eq), field.slice(eq + 1));
+          }
+          if (Number(fields.get("index")) !== input.streamIndex) return;
+          codec = fields.get("codec_name");
+          profile = fields.get("profile") ?? "";
+          level = fields.get("level") ?? "";
+          pixFmt = fields.get("pix_fmt") ?? "";
+          width = Number(fields.get("width") ?? 0);
+          height = Number(fields.get("height") ?? 0);
+          const startPtsStr = fields.get("start_pts");
+          if (startPtsStr !== undefined && /^-?\d+$/u.test(startPtsStr)) startPts = BigInt(startPtsStr);
+          startTime = Number(fields.get("start_time") ?? 0);
+          extradataHash = fields.get("extradata_hash") ?? "";
+          colorPrimaries = (fields.get("color_primaries") ?? "").toLowerCase();
+          colorTransfer = (fields.get("color_transfer") ?? "").toLowerCase();
+          colorSpace = (fields.get("color_space") ?? "").toLowerCase();
+          colorRange = (fields.get("color_range") ?? "").toLowerCase();
+          const tbRaw = fields.get("time_base") ?? "";
+          const base = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(tbRaw);
+          if (base !== null) {
+            timeBase = { numerator: BigInt(base[1]!), denominator: BigInt(base[2]!) };
+            timeBaseKey = tbRaw;
+          }
+          const afrRaw = fields.get("avg_frame_rate") ?? "";
+          const afr = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(afrRaw);
+          if (afr !== null) {
+            avgFrameRate = { numerator: BigInt(afr[1]!), denominator: BigInt(afr[2]!) };
+          }
+        }
+      },
+    });
+
+    if (
+      invalidPacket
+      || codec !== "h264"
+      || pixFmt !== "yuv420p"
+      || profile.length === 0
+      || !Number.isSafeInteger(width) || width <= 0
+      || !Number.isSafeInteger(height) || height <= 0
+      || timeBase === undefined
+      || packets.length === 0
+      || extradataHash.length === 0
+    ) {
+      return undefined;
+    }
+    if ((startPts !== undefined && startPts !== 0n) || !Number.isFinite(startTime) || Math.abs(startTime) > 1e-6) {
+      return undefined;
+    }
+    // Reject bitstreams whose actual container colorimetry contradicts SDR BT.709 limited delivery.
+    if (!isUnknownFfprobeColorTag(colorPrimaries) && colorPrimaries !== "bt709") return undefined;
+    if (!isUnknownFfprobeColorTag(colorTransfer) && colorTransfer !== "bt709" && colorTransfer !== "iec61966-2-1") return undefined;
+    if (!isUnknownFfprobeColorTag(colorSpace) && colorSpace !== "bt709") return undefined;
+    if (!isUnknownFfprobeColorTag(colorRange) && colorRange !== "tv") return undefined;
+
+    if (needsSort) {
+      packets.sort((a, b) => (a.pts < b.pts ? -1 : a.pts > b.pts ? 1 : 0));
+    }
+    const timestamps: bigint[] = [];
+    const keyframes: number[] = [];
+    for (let i = 0; i < packets.length; i += 1) {
+      const pkt = packets[i]!;
+      if (i > 0 && pkt.pts <= timestamps[i - 1]!) return undefined;
+      if (pkt.key && !pkt.openGop) keyframes.push(i);
+      timestamps.push(pkt.pts);
+    }
+    if (keyframes.length === 0) return undefined;
+
+    return {
+      index: {
+        codec,
+        width,
+        height,
+        timestamps,
+        keyframes,
+        timeBase,
+        ...(avgFrameRate === undefined ? {} : { avgFrameRate }),
+      },
+      profileKey: `${codec}:${profile}:${level}:${pixFmt}:${width}x${height}:${extradataHash}:${colorPrimaries || "unknown"}:${colorTransfer || "unknown"}:${colorSpace || "unknown"}:${colorRange || "unknown"}`,
+      timeBaseKey,
+    };
+  } catch {
+    return undefined;
+  }
+}

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { evenDimension } from "@hypit/media";
 import {
   DEFAULT_PICTURE_OUTPUT_BACKGROUND,
   type PictureFrameRequest,
@@ -6,7 +7,9 @@ import {
 } from "@hypit/picture-program";
 import type { ProjectHost } from "@hypit/project";
 import {
+  decimalToRational,
   exactTemporalFrameCount,
+  exactTemporalFrameIndex,
   exactTemporalRational,
   rationalToNumber,
   type ExactTemporalValue,
@@ -65,20 +68,12 @@ function exactSeconds(value: ExactTemporalValue): number {
   return rationalToNumber(exactTemporalRational(value));
 }
 
-function rateToFps(rate: TemporalRate): number {
-  return rate.numerator / rate.denominator;
-}
-
 function clampFrame(frame: number, totalFrames: number): number {
   return Math.max(0, Math.min(totalFrames - 1, Math.floor(frame)));
 }
 
-function secondsToFrame(seconds: number, fps: number, totalFrames: number): number {
-  return clampFrame(Math.floor(seconds * fps + 1e-9), totalFrames);
-}
-
-function evenDimension(value: number): number {
-  return Math.max(2, Math.round(value / 2) * 2);
+function secondsToFrame(seconds: number, rate: TemporalRate, totalFrames: number): number {
+  return clampFrame(exactTemporalFrameIndex(decimalToRational(seconds), rate, "floor"), totalFrames);
 }
 
 /** Compute an even-aligned proportional cover canvas extent bounded by `maxDimension` on the longest side. */
@@ -168,7 +163,6 @@ export function planNleCoverFrame(
   if (totalFrames <= 0) return undefined;
 
   const compDurSec = exactSeconds(duration);
-  const fps = rateToFps(project.editRate);
   const firstStartSec = spans[0]!.startSec;
   const windowEndSec = Math.min(compDurSec, firstStartSec + OPENING_VISUAL_WINDOW_SECONDS);
   const openingSpans = spans.filter(span => span.startSec < windowEndSec && span.endSec > firstStartSec);
@@ -178,7 +172,7 @@ export function planNleCoverFrame(
   const addSec = (sec: number) => {
     if (!Number.isFinite(sec)) return;
     const clamped = Math.max(firstStartSec, Math.min(compDurSec - 1e-6, sec));
-    candidateFrames.add(secondsToFrame(clamped, fps, totalFrames));
+    candidateFrames.add(secondsToFrame(clamped, project.editRate, totalFrames));
   };
 
   // 1. Per-item settled intro and midpoint samples for the earliest opening items.
@@ -259,7 +253,7 @@ export function planNleCoverFrame(
   scored.sort((a, b) => b.score - a.score || a.frame - b.frame);
 
   const primary = scored[0]!;
-  const minSeparationFrames = Math.max(10, Math.round(fps * 0.5));
+  const minSeparationFrames = Math.max(10, exactTemporalFrameIndex(decimalToRational(0.5), project.editRate, "ceil"));
   let fallbackFrame: number | undefined;
   for (const entry of scored.slice(1)) {
     if (Math.abs(entry.frame - primary.frame) >= minSeparationFrames && entry.score > 2) {
@@ -270,7 +264,7 @@ export function planNleCoverFrame(
   if (fallbackFrame === undefined) {
     const longestOpening = [...openingSpans].sort((a, b) => b.durationSec - a.durationSec)[0];
     if (longestOpening !== undefined) {
-      const midFrame = secondsToFrame(longestOpening.startSec + longestOpening.durationSec * 0.5, fps, totalFrames);
+      const midFrame = secondsToFrame(longestOpening.startSec + longestOpening.durationSec * 0.5, project.editRate, totalFrames);
       if (midFrame !== primary.frame) fallbackFrame = midFrame;
     }
   }

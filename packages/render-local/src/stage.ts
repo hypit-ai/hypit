@@ -1,19 +1,15 @@
 import { createHash } from "node:crypto";
 import { mkdir, stat } from "node:fs/promises";
 import { extname, join } from "node:path";
+import { mediaFileExtension } from "@hypit/media";
+import { formatFileVersionFromStat } from "@hypit/media/asset/service/node";
 import { PictureProgramMaterializer, selectPictureArtifacts, type PictureFrameSpan, type PictureProgram } from "@hypit/picture-program";
 import { ensureTierAVideoMp4, type TierAVideoPrepared } from "./source-frames.js";
 import type { StagedPictureFiles } from "./types.js";
 
-const extensions: Readonly<Record<string, string>> = {
-  "text/javascript": ".mjs", "application/json": ".json", "application/wasm": ".wasm", "model/gltf-binary": ".glb",
-  "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/svg+xml": ".svg",
-  "video/mp4": ".mp4", "video/webm": ".webm",
-  "font/woff2": ".woff2", "font/woff": ".woff", "font/ttf": ".ttf", "font/otf": ".otf",
-};
-
 function extension(address: string, mediaType: string): string {
-  return extensions[mediaType] ?? (extname(address) || ".bin");
+  const known = mediaFileExtension(mediaType);
+  return known !== undefined ? `.${known}` : (extname(address) || ".bin");
 }
 
 /** Stage only resources observable in this render request, normalizing videos to Tier A MP4. */
@@ -26,6 +22,7 @@ export async function stagePictureProgram(
     readonly ffmpegPath: string;
     readonly ffprobePath?: string;
     readonly cacheDir?: string;
+    readonly onCacheWrite?: () => void;
     readonly allowHevcDirect?: boolean;
     readonly signal?: AbortSignal;
   },
@@ -50,10 +47,11 @@ export async function stagePictureProgram(
       paths.set(artifact.id, artifact.resource.address);
       continue;
     }
-    const information = await stat(artifact.resource.address);
-    const resourceVersion = "-" + createHash("sha256").update(JSON.stringify([
-      information.dev, information.ino, information.size, information.mtimeMs, information.ctimeMs,
-    ])).digest("hex").slice(0, 24);
+    const information = await stat(artifact.resource.address, { bigint: true });
+    const resourceVersion = "-" + createHash("sha256")
+      .update(formatFileVersionFromStat(information))
+      .digest("hex")
+      .slice(0, 24);
     const sourceKeyFor = (src: typeof program.videoSources[number]): string => {
       const interpHash = createHash("sha256")
         .update(JSON.stringify(src.interpretation))
@@ -91,6 +89,7 @@ export async function stagePictureProgram(
           interpretation: videoSource.interpretation,
           destinationPath: target,
           ...(prepareVideo.cacheDir === undefined ? {} : { cacheDir: prepareVideo.cacheDir }),
+          ...(prepareVideo.onCacheWrite === undefined ? {} : { onCacheWrite: prepareVideo.onCacheWrite }),
           ...(prepareVideo.allowHevcDirect === undefined ? {} : { allowHevcDirect: prepareVideo.allowHevcDirect }),
           ffmpegPath: prepareVideo.ffmpegPath,
           ...(prepareVideo.ffprobePath === undefined ? {} : { ffprobePath: prepareVideo.ffprobePath }),
@@ -114,7 +113,7 @@ export async function stagePictureProgram(
     const relative = `artifacts/${artifact.id}${resourceVersion}${ext}`;
     paths.set(artifact.id, `./${relative}`);
     if (!selected.has(artifact.id)) continue;
-    if (!information.isFile() || artifact.resource.size !== undefined && information.size !== artifact.resource.size) {
+    if (!information.isFile() || artifact.resource.size !== undefined && Number(information.size) !== artifact.resource.size) {
       throw new Error(`Picture Programme Artifact ${artifact.id} differs from its declared resource.`);
     }
     referencedArtifacts.set(`/${relative}`, servedPath);

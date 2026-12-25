@@ -1,4 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog";
+import { evenDimension } from "@hypit/media";
 import { defaultNleAudioBusId } from "@hypit/nle";
 import { DEFAULT_PICTURE_OUTPUT_BACKGROUND } from "@hypit/picture-program";
 import { computeH264TargetBitrate, type PictureAudioFormat, type PictureDeliveryProfile, type PictureVideoDeliveryProfile } from "@hypit/picture-program/video";
@@ -87,7 +88,7 @@ function stripKnownExtension(value: string): string {
 }
 
 function evenSize(value: number): number {
-  return Math.max(2, Math.round(value / 2) * 2);
+  return evenDimension(value);
 }
 
 function buildResolutionPresets(sourceWidth: number, sourceHeight: number, sourceLabel: string): readonly ResolutionPresetOption[] {

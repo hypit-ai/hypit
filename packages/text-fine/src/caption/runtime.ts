@@ -1,3 +1,8 @@
+import { PICTURE_GAUSSIAN_BLUR } from "@hypit/picture-program";
+
+const CAP_CSS_BLUR_SUPPORT_RATIO = PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier;
+const CAP_SHADOW_BLUR_SUPPORT_RATIO = PICTURE_GAUSSIAN_BLUR.sigmaRatio * PICTURE_GAUSSIAN_BLUR.supportSigmaMultiplier;
+
 /**
  * Worker-native OffscreenCanvas 2D execution for the Fine Caption component.
  *
@@ -5,7 +10,7 @@
  * and full OffscreenCanvas 2D fallback (`render()`) for blur-in, zoom-blur, flip-x/y, glow-pulse,
  * and typewriter grapheme reveal.
  */
-export const captionFineCanvasRuntime = String.raw`
+export const captionFineCanvasRuntime = `const _CAP_CSS_BLUR_SUPPORT = ${CAP_CSS_BLUR_SUPPORT_RATIO};\nconst _CAP_SHADOW_BLUR_SUPPORT = ${CAP_SHADOW_BLUR_SUPPORT_RATIO};\n` + String.raw`
 const ctx = canvas.getContext('2d');
 const _tfCapScratch = new OffscreenCanvas(1, 1);
 const _tfCapScratchCtx = _tfCapScratch.getContext('2d');
@@ -429,7 +434,7 @@ const drawWithMotion = (targetCtx, m, rect, origin, pad, drawContent) => {
 
   // Offscreen single-composition scratch so glow-pulse never multiplies onto individual paint layers,
   // blur scales identically across densities, and flip-x/flip-y render with true 3D perspective strips.
-  const blurPad = hasBlur ? Math.ceil(m.blur * 2.5) : 0;
+  const blurPad = hasBlur ? Math.ceil(m.blur * _CAP_CSS_BLUR_SUPPORT) + 1 : 0;
   const pL = Math.max(4, (pad?.left || 0) + blurPad);
   const pR = Math.max(4, (pad?.right || 0) + blurPad);
   const pT = Math.max(4, (pad?.top || 0) + blurPad);
@@ -525,7 +530,7 @@ const drawWithMotion = (targetCtx, m, rect, origin, pad, drawContent) => {
 
 const localBoxPad = b => {
   const s = b.shadow && b.shadow.opacity > 0 ? b.shadow : null;
-  const sb = s ? s.blur * 2 + s.spread : 0;
+  const sb = s ? Math.ceil(s.blur * _CAP_SHADOW_BLUR_SUPPORT) + s.spread : 0;
   const bw = (b.borderWidth || 0) * 0.5 + 4;
   return {
     left: bw + (s ? Math.max(0, sb - s.offsetX) : 0),
@@ -685,7 +690,7 @@ const buildAtlas = () => {
   const paintPad = scalePad(data.paintPad);
   const boxShadowPad = b => {
     const s = b.shadow && b.shadow.opacity > 0 ? b.shadow : null;
-    const sb = s ? s.blur * 2 + s.spread : 0;
+    const sb = s ? Math.ceil(s.blur * _CAP_SHADOW_BLUR_SUPPORT) + s.spread : 0;
     const bw = (b.borderWidth || 0) * 0.5 + 4;
     return scalePad({
       left: bw + (s ? Math.max(0, sb - s.offsetX) : 0),

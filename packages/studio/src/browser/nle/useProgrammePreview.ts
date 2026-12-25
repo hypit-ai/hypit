@@ -161,7 +161,7 @@ export function useProgrammePreview(
     const page = mounted.current;
     const transforms: NleStudioPictureTransform[] = [];
     if (placements.size > 0) {
-      if (!page || !visible || !programme || !page.editable || visible.composition !== programme.composition
+      if (!page || !visible || !programme || !previewCanvasSize || !page.editable || visible.composition !== programme.composition
         || visible.draft || programme.draft || isPlaying || scrubbing || deviceUnavailable
         || (presentedRef.current?.target !== target && interaction.current?.frame !== target)) return false;
       for (const [item, placement] of placements) {

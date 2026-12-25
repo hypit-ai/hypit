@@ -235,7 +235,6 @@ export {
   mat4Multiply,
   nlePictureModel4x4,
   nlePicturePlacement,
-  nlePictureTransform4x4,
   nleProject25dAboutCenter,
   nleRigTransform4x4,
   normalizeNleCameraTransform,

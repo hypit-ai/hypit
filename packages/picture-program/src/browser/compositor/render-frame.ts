@@ -1,3 +1,4 @@
+import { srgbToLinearRgb, srgbToLinearRgba } from "@hypit/media";
 import {
   addRational,
   compareRational,
@@ -77,8 +78,6 @@ import {
   computeSubtreeOverrideSig,
 } from "./frame-overrides.js";
 import {
-  srgbToLinearRgb,
-  srgbToLinearRgba,
   surfTarget,
   surfView,
   type GpuContext,

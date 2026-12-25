@@ -17,7 +17,7 @@ import {
   type NleValueChannel,
 } from "@hypit/nle";
 import type { NleCanvasSceneLayer } from "@hypit/nle/surface";
-import type { ExactTemporalValue } from "@hypit/temporal/algebra";
+import { decimalToRational, type ExactTemporalValue } from "@hypit/temporal/algebra";
 
 export type CanvasFrame = NlePictureRect & {
   readonly z?: number;
@@ -89,7 +89,7 @@ export function evaluateCanvasLayerFrame(
     try {
       const compiled = compileNleAnimatedTrack<number>(track, durationExact, 0, context);
       const t = compiled.control === "comp" ? compTimeSeconds : localSeconds;
-      const result = evaluateCompiledNleAnimatedTrack(compiled, t);
+      const result = evaluateCompiledNleAnimatedTrack(compiled, decimalToRational(t));
       return typeof result === "number" && Number.isFinite(result) ? result : fallback;
     } catch {
       return fallback;
@@ -100,7 +100,7 @@ export function evaluateCanvasLayerFrame(
     try {
       const compiled = compileNleAnimatedTrack<NleAnimatedVec2 | NleAnimatedVec3>(track, durationExact, 0, context);
       const t = compiled.control === "comp" ? compTimeSeconds : localSeconds;
-      return evaluateCompiledNleAnimatedTrackWithTangent(compiled, t);
+      return evaluateCompiledNleAnimatedTrackWithTangent(compiled, decimalToRational(t));
     } catch {
       return undefined;
     }
@@ -179,13 +179,13 @@ export function isCanvasFrame25d(frame: CanvasFrame): boolean {
   return (frame.z ?? 0) !== 0 || (frame.rotationX ?? 0) !== 0 || (frame.rotationY ?? 0) !== 0;
 }
 
-export function isCanvasFrameBackfaceCulled(frame: CanvasFrame, canvas?: NleCanvas): boolean {
+export function isCanvasFrameBackfaceCulled(frame: CanvasFrame, canvas: NleCanvas): boolean {
   return isNlePictureBackfaceCulled(frame, frame, canvas);
 }
 
 export function canvasFrameProjectedQuad(
   frame: CanvasFrame,
-  canvas?: NleCanvas,
+  canvas: NleCanvas,
 ): readonly { readonly x: number; readonly y: number }[] {
   return [
     projectNlePicturePoint(frame, frame, 0, 0, canvas),
@@ -242,7 +242,7 @@ export function canvasFramePoint(frame: CanvasFrame, x: number, y: number) {
   return { x: a * x + c * y + e, y: b * x + d * y + f };
 }
 
-export function canvasFrameBounds(frame: CanvasFrame, canvas?: NleCanvas): NlePictureRect {
+export function canvasFrameBounds(frame: CanvasFrame, canvas: NleCanvas): NlePictureRect {
   const corners = isCanvasFrame25d(frame)
     ? canvasFrameProjectedQuad(frame, canvas)
     : [
@@ -271,7 +271,7 @@ const coordinate = (frame: NlePictureRect, axis: Axis, fraction: number) => fram
 
 export function canvasAlignments(
   targets: readonly CanvasFrame[],
-  canvas?: NleCanvas,
+  canvas: NleCanvas,
 ): Readonly<Record<Axis, readonly number[]>> {
   const bounds = targets.map(target => canvasFrameBounds(target, canvas));
   const positions = (axis: Axis) => [...new Set(bounds.flatMap(target => fractions.map(fraction => coordinate(target, axis, fraction))))];
@@ -282,8 +282,8 @@ export function solveCanvasFrame(
   initial: CanvasFrame, gesture: Exclude<CanvasGesture, "rotate">, dx: number, dy: number, resize: Resize | false,
   targets: ReturnType<typeof canvasAlignments>, tolerance: number, held: readonly Guide[],
   crossing: { readonly side: ResizeSide; readonly distance: number; readonly commit: boolean },
+  canvas: NleCanvas,
   aspect?: { readonly ratio: number; readonly held: boolean },
-  canvas?: NleCanvas,
 ) {
   const nearest = (guides: readonly Guide[], previous: Guide | undefined, correction: (guide: Guide) => number) => {
     if (tolerance <= 0) return;

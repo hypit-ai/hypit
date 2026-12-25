@@ -168,27 +168,6 @@ export function isOpaqueVideoSource(source: unknown): boolean {
   return false;
 }
 
-export function srgbToLinearScalar(c: number): number {
-  const p = Math.max(0, c);
-  return p <= 0.04045 ? p / 12.92 : Math.pow((p + 0.055) / 1.055, 2.4);
-}
-
-export function srgbToLinearRgb(rgb: readonly [number, number, number]): [number, number, number] {
-  return [srgbToLinearScalar(rgb[0]), srgbToLinearScalar(rgb[1]), srgbToLinearScalar(rgb[2])];
-}
-
-/** Convert premultiplied sRGB RGBA into premultiplied linear-sRGB RGBA (unpremultiply -> EOTF -> re-premultiply). */
-export function srgbToLinearRgba(rgba: readonly [number, number, number, number]): [number, number, number, number] {
-  const a = Math.max(0, Math.min(1, rgba[3]));
-  if (a <= 1e-6) return [0, 0, 0, 0];
-  return [
-    srgbToLinearScalar(rgba[0] / a) * a,
-    srgbToLinearScalar(rgba[1] / a) * a,
-    srgbToLinearScalar(rgba[2] / a) * a,
-    a,
-  ];
-}
-
 export function surfView(s: CompositorSurface | null | undefined): GpuTextureView | null {
   if (!s) return null;
   return s.view ?? null;

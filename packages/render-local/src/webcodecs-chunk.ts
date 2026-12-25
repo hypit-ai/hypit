@@ -10,6 +10,7 @@ import {
   type PictureRasterRequest,
 } from "@hypit/picture-program";
 import { computeH264TargetBitrate } from "@hypit/picture-program/video";
+import { buildFfmpegColorimetrySpec } from "./media/picture-decode.js";
 import type {
   PictureFrameCaptureWorker,
   StagedPictureProgram,
@@ -17,6 +18,21 @@ import type {
 } from "./types.js";
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Single authoritative closed-GOP keyframe cadence shared across foreground delivery (`render.ts`),
+ * background segment prerendering (`segment-store.ts`), and client-download plans (`ports.ts`).
+ * Produces uniform 1-second closed GOPs (clamped to `[15, frameCount]` when `frameCount >= 15`)
+ * so cached prerendered segments and freshly rendered GPU gaps splice with zero heterogeneous GOPs.
+ */
+export function computeClosedGopFrames(
+  frameRate: { readonly numerator: number; readonly denominator: number },
+  frameCount: number,
+): number {
+  const fps = frameRate.numerator / frameRate.denominator;
+  const target = Math.max(15, Math.round(fps));
+  return Math.max(1, Math.min(Math.max(1, frameCount), target));
+}
 
 /**
  * Losslessly mux a raw Annex-B H.264 stream from WebCodecs into a faststart MP4 container
@@ -35,15 +51,7 @@ export async function remuxAnnexBToMp4(input: {
 }): Promise<void> {
   const { numerator, denominator } = input.frameRate;
   const timing = computeCanonicalVideoTiming(input.frameRate);
-  const colorimetry = input.colorimetry ?? DEFAULT_PICTURE_OUTPUT_COLORIMETRY;
-  const primariesTag = "bt709";
-  const primariesCode = 1;
-  const transferTag = colorimetry.transfer === "srgb" ? "iec61966-2-1" : "bt709";
-  const transferCode = colorimetry.transfer === "srgb" ? 13 : 1;
-  const matrixTag = colorimetry.matrix === "bt601" ? "smpte170m" : "bt709";
-  const matrixCode = colorimetry.matrix === "bt601" ? 6 : 1;
-  const rangeTag = colorimetry.range === "full" ? "pc" : "tv";
-  const fullRangeFlag = colorimetry.range === "full" ? 1 : 0;
+  const color = buildFfmpegColorimetrySpec(input.colorimetry ?? DEFAULT_PICTURE_OUTPUT_COLORIMETRY);
   const faststart = input.faststart ?? true;
   const audioArgs = input.audioPath === undefined
     ? ["-an"]
@@ -57,17 +65,14 @@ export async function remuxAnnexBToMp4(input: {
     ...audioArgs,
     "-c:v", "copy",
     "-video_track_timescale", String(timing.timescale),
-    "-colorspace", matrixTag,
-    "-color_primaries", primariesTag,
-    "-color_trc", transferTag,
-    "-color_range", rangeTag,
+    ...color.ffmpegColorArgs,
     ...(faststart ? ["-movflags", "+faststart"] : []),
   ];
   const settsExpr = `setts=pts=N:dts=N:duration=1:time_base=${denominator}/${numerator}`;
   const withVui = [
     ...baseArgs,
     "-bsf:v",
-    `h264_metadata=colour_primaries=${primariesCode}:transfer_characteristics=${transferCode}:matrix_coefficients=${matrixCode}:video_full_range_flag=${fullRangeFlag},${settsExpr}`,
+    `${color.h264MetadataBsf},${settsExpr}`,
     input.destination,
   ];
   const withoutVui = [
@@ -103,8 +108,11 @@ export type EncodeWebCodecsH264ChunkInput = {
   readonly frameRate: { readonly numerator: number; readonly denominator: number };
   readonly quality: PictureRasterRequest["quality"];
   readonly bitrate?: number;
-  readonly gopFrames: number;
-  readonly destination: string;
+  readonly gopFrames?: number;
+  /** Host-disk target MP4 path (required when `opfsKey` is omitted). */
+  readonly destination?: string;
+  /** Browser OPFS key for zero-upload closed-GOP MP4 segment storage. */
+  readonly opfsKey?: string;
   readonly h264Path?: string;
   readonly keepRawH264?: boolean;
   readonly ffmpegPath?: string;
@@ -124,16 +132,57 @@ export type EncodeWebCodecsH264ChunkResult = {
 };
 
 /**
- * Single-owner WebCodecs H.264 encode + Annex-B remux executor shared across
- * foreground video delivery (`render.ts`) and background segment prerendering (`segment-store.ts`).
+ * Single-owner closed-GOP WebCodecs H.264 segment encode primitive shared across
+ * foreground video delivery (`render.ts`) and background segment prerendering (`segment-store.ts`),
+ * supporting host-disk MP4, raw Annex-B, and zero-upload browser `client-opfs` targets uniformly.
  */
 export async function encodeWebCodecsH264Chunk(
   input: EncodeWebCodecsH264ChunkInput,
 ): Promise<EncodeWebCodecsH264ChunkResult> {
+  const frameCount = Math.max(1, input.endFrameExclusive - input.startFrame);
   const fps = input.frameRate.numerator / input.frameRate.denominator;
   const bitrate = input.bitrate ?? computeH264TargetBitrate(input.quality, input.width, input.height, fps);
+  const gopFrames = input.gopFrames ?? computeClosedGopFrames(input.frameRate, frameCount);
   const token = randomUUID();
+
+  if (input.opfsKey !== undefined) {
+    const progressStream = input.staged.registerExportStream(
+      token,
+      { kind: "progress-only" },
+      input.onProgress,
+    );
+    try {
+      const summary = await input.worker.exportVisualRange({
+        sink: "encoded-h264",
+        startFrame: input.startFrame,
+        endFrameExclusive: input.endFrameExclusive,
+        width: input.width,
+        height: input.height,
+        frameRate: input.frameRate,
+        bitrate,
+        gopFrames,
+        opfsKey: input.opfsKey,
+        progressUrl: progressStream.progressUrl,
+        ...(input.pacing === undefined ? {} : { pacing: input.pacing }),
+      }, input.signal);
+      await progressStream.close();
+      input.signal.throwIfAborted();
+      input.validateSummary?.(summary);
+      return {
+        summary,
+        bitrate,
+        outputPath: `hypit-opfs://${input.opfsKey}`,
+      };
+    } catch (error) {
+      progressStream.abort();
+      throw error;
+    }
+  }
+
   const keepRawH264 = input.keepRawH264 === true;
+  if (!keepRawH264 && input.destination === undefined) {
+    throw new Error("encodeWebCodecsH264Chunk requires either destination, keepRawH264, or opfsKey.");
+  }
   const h264Path = input.h264Path ?? join(input.staged.directory, `export-${token}.h264`);
   const stream = input.staged.registerExportStream(token, { kind: "file", path: h264Path }, input.onProgress);
 
@@ -146,7 +195,7 @@ export async function encodeWebCodecsH264Chunk(
       height: input.height,
       frameRate: input.frameRate,
       bitrate,
-      gopFrames: input.gopFrames,
+      gopFrames,
       uploadChunkUrl: stream.uploadChunkUrl,
       progressUrl: stream.progressUrl,
       ...(input.pacing === undefined ? {} : { pacing: input.pacing }),
@@ -156,11 +205,12 @@ export async function encodeWebCodecsH264Chunk(
     input.validateSummary?.(summary);
 
     if (!keepRawH264) {
+      const destination = input.destination!;
       const audioPath = input.audioPathPromise === undefined ? undefined : await input.audioPathPromise;
       input.signal.throwIfAborted();
       await remuxAnnexBToMp4({
         h264Path,
-        destination: input.destination,
+        destination,
         frameRate: input.frameRate,
         ...(summary.colorimetry === undefined ? {} : { colorimetry: summary.colorimetry }),
         ffmpegPath: input.ffmpegPath ?? "ffmpeg",
@@ -174,12 +224,14 @@ export async function encodeWebCodecsH264Chunk(
     return {
       summary,
       bitrate,
-      outputPath: keepRawH264 ? h264Path : input.destination,
+      outputPath: keepRawH264 ? h264Path : input.destination!,
     };
   } catch (error) {
     stream.abort();
     await rm(h264Path, { force: true }).catch(() => undefined);
-    if (!keepRawH264) await rm(input.destination, { force: true }).catch(() => undefined);
+    if (!keepRawH264 && input.destination !== undefined) {
+      await rm(input.destination, { force: true }).catch(() => undefined);
+    }
     throw error;
   } finally {
     if (!keepRawH264) await rm(h264Path, { force: true }).catch(() => undefined);

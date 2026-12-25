@@ -1,4 +1,5 @@
 import { defineProcess, msg, p } from "@hypit/nle/sdk";
+import { srgbToLinearScalar } from "@hypit/picture-program";
 
 function hexToLinearRgb(hex: string): readonly [number, number, number] {
   const clean = hex.trim().replace(/^#/u, "");
@@ -6,28 +7,19 @@ function hexToLinearRgb(hex: string): readonly [number, number, number] {
     ? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
     : clean;
   if (!/^[0-9a-fA-F]{6}$/u.test(full)) return [1, 1, 1];
-  const s2l = (v: number): number => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
   return [
-    s2l(parseInt(full.slice(0, 2), 16) / 255),
-    s2l(parseInt(full.slice(2, 4), 16) / 255),
-    s2l(parseInt(full.slice(4, 6), 16) / 255),
+    srgbToLinearScalar(parseInt(full.slice(0, 2), 16) / 255),
+    srgbToLinearScalar(parseInt(full.slice(2, 4), 16) / 255),
+    srgbToLinearScalar(parseInt(full.slice(4, 6), 16) / 255),
   ];
 }
 
 const opticsColorHelpers = `
-fn optSrgbToLinear(c: vec3<f32>) -> vec3<f32> {
-  let p = max(c, vec3<f32>(0.0));
-  return select(pow((p + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), p / 12.92, p <= vec3<f32>(0.04045));
-}
-fn optLinearToSrgb(c: vec3<f32>) -> vec3<f32> {
-  let p = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-  return select(1.055 * pow(p, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), p * 12.92, p <= vec3<f32>(0.0031308));
-}
 fn optDecodeSampleLinear(px: vec4<f32>, isLinear: bool) -> vec3<f32> {
   if (isLinear) { return max(px.rgb, vec3<f32>(0.0)); }
   let a = clamp(px.a, 0.0, 1.0);
   if (a <= 1e-5) { return vec3<f32>(0.0); }
-  return optSrgbToLinear(px.rgb / a) * a;
+  return hypitSrgbToLinear(px.rgb / a) * a;
 }
 fn optSoftThreshold(rgb: vec3<f32>, thresh: f32, knee: f32) -> vec3<f32> {
   let br = max(rgb.r, max(rgb.g, rgb.b));
@@ -163,10 +155,10 @@ ${opticsColorHelpers}
   let srcLin = optDecodeSampleLinear(src, false);
   let outLin = srcLin + glow;
   let glowPeak = max(glow.r, max(glow.g, glow.b));
-  let glowSrgbA = optLinearToSrgb(vec3<f32>(glowPeak)).r;
+  let glowSrgbA = hypitLinearToSrgb(vec3<f32>(glowPeak)).r;
   let outA = clamp(src.a + glowSrgbA * (1.0 - src.a), 0.0, 1.0);
   if (outA <= 1e-5) { return vec4<f32>(0.0); }
-  return vec4<f32>(optLinearToSrgb(outLin / outA) * outA, outA);
+  return vec4<f32>(hypitLinearToSrgb(outLin / outA) * outA, outA);
 }
 `;
 
@@ -267,10 +259,10 @@ fn sampleTentOuter(uv: vec2<f32>, spread: f32) -> f32 {
   let srcLin = optDecodeSampleLinear(src, false);
   let outLin = srcLin + scatter;
   let peak = max(scatter.r, max(scatter.g, scatter.b));
-  let srgbA = optLinearToSrgb(vec3<f32>(peak)).r;
+  let srgbA = hypitLinearToSrgb(vec3<f32>(peak)).r;
   let outA = clamp(src.a + srgbA * (1.0 - src.a), 0.0, 1.0);
   if (outA <= 1e-5) { return vec4<f32>(0.0); }
-  return vec4<f32>(optLinearToSrgb(outLin / outA) * outA, outA);
+  return vec4<f32>(hypitLinearToSrgb(outLin / outA) * outA, outA);
 }
 `;
 

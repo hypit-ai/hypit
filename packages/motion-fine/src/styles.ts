@@ -1,5 +1,6 @@
 import {
   defineProcess,
+  gaussianBlurSupportRadius,
   msg,
   p,
 } from "@hypit/nle/sdk";
@@ -78,11 +79,12 @@ export const shadowStyle = defineProcess({
     const [x, y] = props.offset;
     const maxBlur = animated.numberBounds("blur", props.blur).max;
     const [xBounds, yBounds] = animated.vec2Bounds("offset", props.offset);
+    const blurSupport = gaussianBlurSupportRadius(maxBlur);
     const outset = {
-      left: Math.max(0, 3 * maxBlur - xBounds.min),
-      right: Math.max(0, 3 * maxBlur + xBounds.max),
-      top: Math.max(0, 3 * maxBlur - yBounds.min),
-      bottom: Math.max(0, 3 * maxBlur + yBounds.max),
+      left: Math.max(0, blurSupport - xBounds.min),
+      right: Math.max(0, blurSupport + xBounds.max),
+      top: Math.max(0, blurSupport - yBounds.min),
+      bottom: Math.max(0, blurSupport + yBounds.max),
     };
     return {
       ...(animated.any ? { controls: ["time"] } : {}),

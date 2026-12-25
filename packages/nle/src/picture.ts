@@ -1,3 +1,13 @@
+import {
+  DEFAULT_PICTURE_PERSPECTIVE,
+  composeRigModel4x4,
+  composeSurfaceModel4x4,
+  isSurfaceBackfaceCulled,
+  mat4Identity,
+  mat4Multiply,
+  project25dAboutCanvasCenter,
+  projectSurfacePoint25d,
+} from "@hypit/picture-program";
 import type {
   NleCanvas,
   NlePictureCameraTransform,
@@ -9,8 +19,8 @@ import type {
   NlePictureTransform,
 } from "./types.js";
 
-/** Default anchor-centered perspective distance (logical pixels) for 2.5D Picture transforms. */
-export const DEFAULT_NLE_PERSPECTIVE = 1200;
+/** Default canvas-centered perspective distance (logical pixels) for 2.5D Picture transforms. */
+export const DEFAULT_NLE_PERSPECTIVE = DEFAULT_PICTURE_PERSPECTIVE;
 export const DEFAULT_NLE_CAMERA_NEAR = 1;
 export const DEFAULT_NLE_CAMERA_FAR = 100000;
 
@@ -204,79 +214,21 @@ export function hasNlePicture25d(
     || transform.parent !== undefined;
 }
 
-export function mat4Identity(): readonly number[] {
-  return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
-}
-
-/** Column-major 4x4 matrix product `a * b`. */
-export function mat4Multiply(a: readonly number[], b: readonly number[]): readonly number[] {
-  const out = new Array<number>(16);
-  for (let col = 0; col < 4; col += 1) {
-    const b0 = b[col * 4]!, b1 = b[col * 4 + 1]!, b2 = b[col * 4 + 2]!, b3 = b[col * 4 + 3]!;
-    out[col * 4] = a[0]! * b0 + a[4]! * b1 + a[8]! * b2 + a[12]! * b3;
-    out[col * 4 + 1] = a[1]! * b0 + a[5]! * b1 + a[9]! * b2 + a[13]! * b3;
-    out[col * 4 + 2] = a[2]! * b0 + a[6]! * b1 + a[10]! * b2 + a[14]! * b3;
-    out[col * 4 + 3] = a[3]! * b0 + a[7]! * b1 + a[11]! * b2 + a[15]! * b3;
-  }
-  return out;
-}
+export { mat4Identity, mat4Multiply };
 
 /** Pure Euclidean 4x4 column-major model transform `T(x+px, y+py, z) * Rz * Ry * Rx * S(±sx, sy, 1) * T(-px, -py, 0)` (no perspective). */
 export function nlePictureModel4x4(
   frame: NlePictureExtent,
   transform?: Pick<NlePictureTransform, "x" | "y" | "z" | "scaleX" | "scaleY" | "rotationX" | "rotationY" | "rotationZ" | "mirrored" | "anchorX" | "anchorY">,
 ): readonly number[] {
-  const { width, height } = frame;
-  const {
-    x = 0, y = 0, z = 0, scaleX = 1, scaleY = 1,
-    rotationX = 0, rotationY = 0, rotationZ = 0,
-    mirrored = false, anchorX = 0.5, anchorY = 0.5,
-  } = transform ?? {};
-  const rx = (rotationX * Math.PI) / 180;
-  const ry = (rotationY * Math.PI) / 180;
-  const rz = (rotationZ * Math.PI) / 180;
-  const cx = Math.cos(rx), sx = Math.sin(rx);
-  const cy = Math.cos(ry), sy = Math.sin(ry);
-  const cz = Math.cos(rz), sz = Math.sin(rz);
-  const scx = mirrored ? -scaleX : scaleX;
-  const scy = scaleY;
-  const a00 = (cz * cy) * scx, a10 = (sz * cy) * scx, a20 = (-sy) * scx;
-  const a01 = (cz * sy * sx - sz * cx) * scy, a11 = (sz * sy * sx + cz * cx) * scy, a21 = (cy * sx) * scy;
-  const a02 = cz * sy * cx + sz * sx, a12 = sz * sy * cx - cz * sx, a22 = cy * cx;
-  const px = width * anchorX, py = height * anchorY;
-  const tx = x + px, ty = y + py;
-  return [
-    a00, a10, a20, 0,
-    a01, a11, a21, 0,
-    a02, a12, a22, 0,
-    tx - a00 * px - a01 * py, ty - a10 * px - a11 * py, z - a20 * px - a21 * py, 1,
-  ];
+  return composeSurfaceModel4x4(frame, transform);
 }
 
 /** Pure Euclidean 4x4 column-major Null Rig / Stack transform `T(x, y, z) * Rz * Ry * Rx * S(sx, sy, sz) * T(-ax, -ay, 0)`. */
-export function nleRigTransform4x4({
-  x = 0, y = 0, z = 0, scaleX = 1, scaleY = 1, scaleZ = 1,
-  rotationX = 0, rotationY = 0, rotationZ = 0,
-  anchorX = 0, anchorY = 0,
-}: Omit<NlePictureRigTransform, "x" | "y"> & { readonly x?: number; readonly y?: number }): readonly number[] {
-  const rx = (rotationX * Math.PI) / 180;
-  const ry = (rotationY * Math.PI) / 180;
-  const rz = (rotationZ * Math.PI) / 180;
-  const cx = Math.cos(rx), sx = Math.sin(rx);
-  const cy = Math.cos(ry), sy = Math.sin(ry);
-  const cz = Math.cos(rz), sz = Math.sin(rz);
-  const a00 = (cz * cy) * scaleX, a10 = (sz * cy) * scaleX, a20 = (-sy) * scaleX;
-  const a01 = (cz * sy * sx - sz * cx) * scaleY, a11 = (sz * sy * sx + cz * cx) * scaleY, a21 = (cy * sx) * scaleY;
-  const a02 = (cz * sy * cx + sz * sx) * scaleZ, a12 = (sz * sy * cx - cz * sx) * scaleZ, a22 = (cy * cx) * scaleZ;
-  return [
-    a00, a10, a20, 0,
-    a01, a11, a21, 0,
-    a02, a12, a22, 0,
-    x - a00 * anchorX - a01 * anchorY,
-    y - a10 * anchorX - a11 * anchorY,
-    z - a20 * anchorX - a21 * anchorY,
-    1,
-  ];
+export function nleRigTransform4x4(
+  transform: Omit<NlePictureRigTransform, "x" | "y"> & { readonly x?: number; readonly y?: number },
+): readonly number[] {
+  return composeRigModel4x4(transform);
 }
 
 /**
@@ -288,56 +240,29 @@ export function nleProject25dAboutCenter(
   canvas: NleCanvas,
   perspective = DEFAULT_NLE_PERSPECTIVE,
 ): readonly number[] {
-  if (Math.abs(model[2]!) <= 1e-9 && Math.abs(model[6]!) <= 1e-9 && Math.abs(model[14]!) <= 1e-9) {
-    return model;
-  }
-  const cx = canvas.width * 0.5;
-  const cy = canvas.height * 0.5;
-  const k = -1 / Math.max(1, perspective);
-  // T(cx, cy, 0) * P(perspective) * T(-cx, -cy, 0) * model
-  const p = [
-    1, 0, 0, 0,
-    0, 1, 0, 0,
-    cx * k, cy * k, 1, k,
-    0, 0, 0, 1,
-  ];
-  return mat4Multiply(p, model);
+  return project25dAboutCanvasCenter(model, canvas, perspective);
 }
 
-/** Analytical front/back-facing test for a flat 2.5D card (canvas-centered eye when `z !== 0` with `frame` + `canvas`, anchor-centered otherwise). */
+/** Analytical view-vector front/back-facing test for a flat 2.5D card using canvas-centered eye `[canvas.width/2, canvas.height/2, perspective]` (D3). */
 export function isNlePictureBackfaceCulled(
-  transform?: Pick<
+  transform: Pick<
     NlePictureTransform,
     "x" | "y" | "z" | "scaleX" | "scaleY" | "rotationX" | "rotationY" | "rotationZ" | "perspective" | "backfaceVisible" | "mirrored" | "anchorX" | "anchorY"
-  >,
-  frame?: NlePictureExtent,
-  canvas?: NleCanvas,
+  > | undefined,
+  frame: NlePictureExtent,
+  canvas: NleCanvas,
 ): boolean {
   if (transform === undefined || transform.backfaceVisible !== false) return false;
-  if ((transform.z ?? 0) !== 0 && frame !== undefined && canvas !== undefined) {
-    const world = nlePictureModel4x4(frame, transform);
-    const sign = transform.mirrored ? -1 : 1;
-    const e0x = world[0]! * sign, e0y = world[1]! * sign, e0z = world[2]! * sign;
-    const e1x = world[4]!, e1y = world[5]!, e1z = world[6]!;
-    const nx = e0y * e1z - e0z * e1y;
-    const ny = e0z * e1x - e0x * e1z;
-    const nz = e0x * e1y - e0y * e1x;
-    const px = frame.width * (transform.anchorX ?? 0.5);
-    const py = frame.height * (transform.anchorY ?? 0.5);
-    const cpx = world[0]! * px + world[4]! * py + world[12]!;
-    const cpy = world[1]! * px + world[5]! * py + world[13]!;
-    const cpz = world[2]! * px + world[6]! * py + world[14]!;
-    const persp = Math.max(1, transform.perspective ?? DEFAULT_NLE_PERSPECTIVE);
-    const vx = canvas.width * 0.5 - cpx;
-    const vy = canvas.height * 0.5 - cpy;
-    const vz = persp - cpz;
-    const nLen = Math.hypot(nx, ny, nz);
-    const vLen = Math.hypot(vx, vy, vz);
-    return nLen <= 1e-12 || nx * vx + ny * vy + nz * vz <= 1e-6 * nLen * vLen;
-  }
-  const rx = ((transform.rotationX ?? 0) * Math.PI) / 180;
-  const ry = ((transform.rotationY ?? 0) * Math.PI) / 180;
-  return Math.cos(rx) * Math.cos(ry) <= 1e-6;
+  const world = composeSurfaceModel4x4(frame, transform);
+  const px = frame.width * (transform.anchorX ?? 0.5);
+  const py = frame.height * (transform.anchorY ?? 0.5);
+  const persp = Math.max(1, transform.perspective ?? DEFAULT_NLE_PERSPECTIVE);
+  return isSurfaceBackfaceCulled(
+    world,
+    [px, py],
+    [canvas.width * 0.5, canvas.height * 0.5, persp],
+    Boolean(transform.mirrored),
+  );
 }
 
 /** Item-local to parent Composition 2D affine coordinates, in CSS and SVG matrix order. */
@@ -360,87 +285,17 @@ export function nlePicturePlacement(
 }
 
 /**
- * Column-major 4x4 projective transform from Item-local coordinates to parent Composition space:
- * `T(x + px, y + py) * P(perspective) * Rz * Ry * Rx * S(mirrored ? -sx : sx, sy, 1) * T(-px, -py)`.
- * Reduces identically to 2D affine `nlePicturePlacement` when `rotationX === 0` and `rotationY === 0`.
- */
-export function nlePictureTransform4x4(
-  frame: NlePictureExtent,
-  transform?: Pick<NlePictureTransform, "x" | "y" | "scaleX" | "scaleY" | "rotationX" | "rotationY" | "rotationZ" | "perspective" | "mirrored" | "anchorX" | "anchorY">,
-): readonly number[] {
-  const { width, height } = frame;
-  const {
-    x = 0, y = 0, scaleX = 1, scaleY = 1,
-    rotationX = 0, rotationY = 0, rotationZ = 0,
-    perspective = DEFAULT_NLE_PERSPECTIVE, mirrored = false, anchorX = 0.5, anchorY = 0.5,
-  } = transform ?? {};
-  const rx = (rotationX * Math.PI) / 180;
-  const ry = (rotationY * Math.PI) / 180;
-  const rz = (rotationZ * Math.PI) / 180;
-  const cx = Math.cos(rx), sx = Math.sin(rx);
-  const cy = Math.cos(ry), sy = Math.sin(ry);
-  const cz = Math.cos(rz), sz = Math.sin(rz);
-  const scx = mirrored ? -scaleX : scaleX;
-  const scy = scaleY;
-
-  // R = Rz * Ry * Rx, scaled on columns 0..1
-  const a00 = (cz * cy) * scx;
-  const a10 = (sz * cy) * scx;
-  const a20 = (-sy) * scx;
-
-  const a01 = (cz * sy * sx - sz * cx) * scy;
-  const a11 = (sz * sy * sx + cz * cx) * scy;
-  const a21 = (cy * sx) * scy;
-
-  const a02 = cz * sy * cx + sz * sx;
-  const a12 = sz * sy * cx - cz * sx;
-  const a22 = cy * cx;
-
-  const px = width * anchorX, py = height * anchorY;
-  const tx = x + px, ty = y + py;
-  const b03 = -a00 * px - a01 * py;
-  const b13 = -a10 * px - a11 * py;
-  const b23 = -a20 * px - a21 * py;
-
-  const k = -1 / Math.max(1, perspective);
-  const c30 = k * a20;
-  const c31 = k * a21;
-  const c32 = k * a22;
-  const c33 = 1 + k * b23;
-
-  return [
-    a00 + tx * c30, a10 + ty * c30, a20, c30,
-    a01 + tx * c31, a11 + ty * c31, a21, c31,
-    a02 + tx * c32, a12 + ty * c32, a22, c32,
-    b03 + tx * c33, b13 + ty * c33, b23, c33,
-  ];
-}
-
-/**
  * Project one Item-local point `(u, v)` into parent Composition coordinates using the compiler-isomorphic
- * 2.5D transform matrix (canvas-centered perspective when `z !== 0` and `canvas` is supplied, anchor-centered otherwise).
+ * canvas-centered 2.5D transform matrix (D3).
  */
 export function projectNlePicturePoint(
   frame: NlePictureExtent,
   transform: Pick<NlePictureTransform, "x" | "y" | "z" | "scaleX" | "scaleY" | "rotationX" | "rotationY" | "rotationZ" | "perspective" | "mirrored" | "anchorX" | "anchorY"> | undefined,
   u: number,
   v: number,
-  canvas?: NleCanvas,
+  canvas: NleCanvas,
 ): { readonly x: number; readonly y: number; readonly w: number } {
-  const m = (transform?.z ?? 0) !== 0 && canvas !== undefined
-    ? nleProject25dAboutCenter(
-        nlePictureModel4x4(frame, transform),
-        canvas,
-        transform?.perspective ?? DEFAULT_NLE_PERSPECTIVE,
-      )
-    : nlePictureTransform4x4(frame, transform);
-  const w = m[3]! * u + m[7]! * v + m[15]!;
-  const safeW = Math.abs(w) < 1e-4 ? (w < 0 ? -1e-4 : 1e-4) : w;
-  return {
-    x: (m[0]! * u + m[4]! * v + m[12]!) / safeW,
-    y: (m[1]! * u + m[5]! * v + m[13]!) / safeW,
-    w,
-  };
+  return projectSurfacePoint25d(frame, transform, canvas, u, v);
 }
 
 function assertExtent(value: NlePictureExtent, label: string): void {

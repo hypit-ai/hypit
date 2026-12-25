@@ -14,6 +14,7 @@ import type { ProjectHost } from "@hypit/project";
 import {
   addExactTemporalValues,
   compareExactTemporalValues,
+  exactTemporalFrameIndex,
   exactTemporalRational,
   exactTemporalZero,
   scaleExactTemporalValue,
@@ -59,15 +60,8 @@ const openPageLimit = 1;
 const idleMs = 15_000;
 
 function sampleGrid(range: TemporalRange, rate: NleProject["editRate"], samplesPerSecond: bigint): SampleGrid {
-  const frame = (time: ExactTemporalValue, ceil: boolean) => {
-    const seconds = exactTemporalRational(time);
-    const numerator = seconds.numerator * BigInt(rate.numerator);
-    const denominator = seconds.denominator * BigInt(rate.denominator);
-    return (numerator + (ceil ? denominator - 1n : 0n)) / denominator;
-  };
-  const firstFrame = frame(range.start, true);
-  const lastFrame = frame(range.end, true) - 1n;
-  if (lastFrame > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Picture preview exceeds the edit frame range.");
+  const firstFrame = exactTemporalFrameIndex(range.start, rate, "ceil");
+  const lastFrame = exactTemporalFrameIndex(range.end, rate, "ceil") - 1;
   const length = exactTemporalRational(subtractExactTemporalValues(range.end, range.start));
   const count = lastFrame < firstFrame ? 0n : (length.numerator * samplesPerSecond + length.denominator - 1n) / length.denominator;
   if (count > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("Picture preview sample grid is too large.");
@@ -76,15 +70,15 @@ function sampleGrid(range: TemporalRange, rate: NleProject["editRate"], samplesP
   return {
     count: Number(count),
     samplesPerSecond,
-    firstFrame: Number(firstFrame),
+    firstFrame,
     sample(slot) {
       const start = tick(slot);
       const next = tick(slot + 1);
       const end = compareExactTemporalValues(next, range.end) > 0 ? range.end : next;
       const middle = addExactTemporalValues(start, scaleExactTemporalValue(subtractExactTemporalValues(end, start),
         { numerator: 1, denominator: 2 }));
-      const center = frame(middle, false);
-      const selected = Number(center < firstFrame ? firstFrame : center > lastFrame ? lastFrame : center);
+      const center = exactTemporalFrameIndex(middle, rate, "floor");
+      const selected = center < firstFrame ? firstFrame : center > lastFrame ? lastFrame : center;
       return { slot, frame: selected, block: { range: { start, end }, positions: [studioFrameTime(selected, rate)] } };
     },
   };

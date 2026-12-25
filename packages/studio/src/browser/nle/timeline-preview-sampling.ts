@@ -1,13 +1,14 @@
 import { nleCompositionSourceMap, sliceNleCompositionTime, sliceNleTimeMapping } from "@hypit/nle";
 import type { NleStudioTimelineAudioPreviewSource, NleStudioTimelinePreview } from "@hypit/nle/session/protocol";
 import { studioFrameTime } from "@hypit/nle/session/shared";
+import { evaluatePictureTimeMap } from "@hypit/picture-program";
 import {
   compareExactTemporalValues,
-  createRationalTemporalMapEvaluator,
+  compareRational,
   exactTemporalRational,
   exactTemporalZero,
   isAffineTemporalMapPiece,
-  projectTemporalMapSample,
+  rationalToNumber,
   subtractExactTemporalValues,
   type ExactTemporalValue,
   type TemporalMap,
@@ -19,53 +20,6 @@ import {
   type PreviewSource,
 } from "../shared/source-preview.js";
 import type { TimelinePreviewTrim } from "@hypit/nle/timeline";
-
-type FastAffinePiece = {
-  readonly start: number;
-  readonly end: number;
-  readonly sourceAtStart: number;
-  readonly rate: number;
-};
-
-function compileFastAffineMap(clock: TemporalMap | undefined): readonly (readonly FastAffinePiece[])[] | undefined {
-  if (clock === undefined) return undefined;
-  const stages: FastAffinePiece[][] = [];
-  for (const stage of clock.stages) {
-    if (stage.posterize !== undefined) return undefined;
-    const pieces: FastAffinePiece[] = [];
-    for (const piece of stage.pieces) {
-      if (!isAffineTemporalMapPiece(piece) || piece.wrap !== undefined) return undefined;
-      const rate = piece.rate.numerator / piece.rate.denominator;
-      if (rate < 0) return undefined;
-      pieces.push({
-        start: mediaSeconds(piece.target.start),
-        end: mediaSeconds(piece.target.end),
-        sourceAtStart: mediaSeconds(piece.sourceAtStart),
-        rate,
-      });
-    }
-    stages.push(pieces);
-  }
-  return stages;
-}
-
-function evaluateFastAffineMap(stages: readonly (readonly FastAffinePiece[])[], targetSeconds: number): number | undefined {
-  let current = targetSeconds;
-  for (let s = 0; s < stages.length; s += 1) {
-    const pieces = stages[s]!;
-    let matched = false;
-    for (let i = 0; i < pieces.length; i += 1) {
-      const p = pieces[i]!;
-      if (current >= p.start - 1e-9 && current < p.end - 1e-9) {
-        current = p.sourceAtStart + (current - p.start) * p.rate;
-        matched = true;
-        break;
-      }
-    }
-    if (!matched) return undefined;
-  }
-  return current;
-}
 
 function trimSourceTime(
   source: TemporalMap | undefined,
@@ -268,8 +222,6 @@ export function createClipPictureSampler(
     if (trims === undefined) throw error;
     drafted = false;
   }
-  const fastStages = compileFastAffineMap(clock);
-  const evaluate = clock === undefined || fastStages !== undefined ? undefined : createRationalTemporalMapEvaluator(clock);
   const trimOffsetSec = mediaSeconds(start) - mediaSeconds(source.start);
   const range = picture !== undefined && "range" in picture ? picture.range : undefined;
   const rangeBounds = range === undefined ? undefined : (() => {
@@ -279,7 +231,7 @@ export function createClipPictureSampler(
     const lastS = compareExactTemporalValues(last, range.start) > 0 ? mediaSeconds(last) : startS;
     return { startSec: startS, endSec: endS, lastSec: lastS };
   })();
-  const sourceDurationSec = sourceDuration === undefined ? undefined : mediaSeconds(sourceDuration);
+  const sourceDurationRat = sourceDuration === undefined ? undefined : exactTemporalRational(sourceDuration);
   const hasPictureSourceTime = picture?.sourceTime !== undefined;
 
   const sourceSecondsAt = (pixels: number): number | undefined => {
@@ -293,14 +245,11 @@ export function createClipPictureSampler(
       return timeSec < rangeBounds.endSec ? timeSec : undefined;
     }
     if (!hasPictureSourceTime) return 0;
-    if (fastStages !== undefined) {
-      const sec = evaluateFastAffineMap(fastStages, localSec);
-      return sec !== undefined && sourceDurationSec !== undefined && sec < sourceDurationSec - 1e-9 ? sec : undefined;
-    }
+    if (clock === undefined || sourceDurationRat === undefined) return undefined;
     const local = sampleTime(localSec);
-    const mapped = evaluate?.(exactTemporalRational(local), "after");
-    const time = mapped === undefined ? undefined : projectTemporalMapSample(mapped, local.timeBase).position;
-    return time !== undefined && sourceDuration !== undefined && compareExactTemporalValues(time, sourceDuration) < 0 ? mediaSeconds(time) : undefined;
+    const mapped = evaluatePictureTimeMap(clock, exactTemporalRational(local), "after");
+    if (mapped === undefined || compareRational(mapped.position, sourceDurationRat) >= 0) return undefined;
+    return rationalToNumber(mapped.position);
   };
 
   return { clock, timed: range !== undefined || sourceTime !== undefined, sourceSecondsAt };

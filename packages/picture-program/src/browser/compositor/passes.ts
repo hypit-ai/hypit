@@ -9,6 +9,7 @@ import type {
 import type { PictureRect } from "../../picture-space.js";
 import { makeSampleInstant, type SampleInstant } from "../../temporal-footprint.js";
 import { wgslComputeShaderHeader, wgslCustomShaderHeader } from "../../webgpu-shaders.js";
+import { wgslCommonPreludeForSource } from "../../wgsl-common.js";
 import {
   createFatalGpuRenderError,
   validateWgslComputePass,
@@ -270,7 +271,8 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
       return `${decl}\n${helper}`;
     }).join("\n");
     const paramsDecl = layout ? "\n@group(1) @binding(0) var<uniform> u: Params;\n" : "\n";
-    const header = wgslComputeShaderHeader(fmt) + texDecls + (samplerDecls.length > 0 ? "\n" + samplerDecls : "") + paramsDecl;
+    const commonPrelude = wgslCommonPreludeForSource(src);
+    const header = wgslComputeShaderHeader(fmt) + commonPrelude + texDecls + (samplerDecls.length > 0 ? "\n" + samplerDecls : "") + paramsDecl;
     const headerLineCount = header.split("\n").length - 1;
     const code = header + src;
     const bgl0 = getCustomComputeGroup0Layout(sortedNames.length, sortedSamplerNames.length, fmt);
@@ -412,7 +414,8 @@ export function createShaderAndGradePasses(gpu: GpuContext, host: CompositorHost
       return `${decl}\n${helper}`;
     }).join("\n");
     const paramsDecl = layout ? "\n@group(1) @binding(0) var<uniform> u: Params;\n" : "\n";
-    const header = wgslCustomShaderHeader + texDecls + (samplerDecls.length > 0 ? "\n" + samplerDecls : "") + paramsDecl;
+    const commonPrelude = wgslCommonPreludeForSource(src);
+    const header = wgslCustomShaderHeader + commonPrelude + texDecls + (samplerDecls.length > 0 ? "\n" + samplerDecls : "") + paramsDecl;
     const headerLineCount = header.split("\n").length - 1;
     const code = header + src;
     const bgl0 = getCustomGroup0Layout(sortedNames.length, sortedSamplerNames.length);

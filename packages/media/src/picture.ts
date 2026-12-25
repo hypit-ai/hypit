@@ -71,3 +71,19 @@ export function picturePresetColorSpace(preset: PictureInterpretationPreset): {
     case "c-log3": return { colorPrimaries: "cinema-gamut", colorTransfer: "c-log3" };
   }
 }
+
+/**
+ * Single authoritative even-pixel dimension alignment helper for YUV 4:2:0 / codec / proxy / cover sizing.
+ * Defaults to nearest even integer (`round`) with `minimum = 2`; pass `rounding: "floor"` when fitting inside an upper bound.
+ */
+export function evenDimension(
+  value: number,
+  options: { readonly minimum?: number; readonly rounding?: "round" | "floor" } = {},
+): number {
+  const minimum = Math.max(2, Math.floor((options.minimum ?? 2) / 2) * 2);
+  if (!Number.isFinite(value)) return minimum;
+  const aligned = options.rounding === "floor"
+    ? Math.floor(value / 2) * 2
+    : Math.round(value / 2) * 2;
+  return Math.max(minimum, aligned);
+}

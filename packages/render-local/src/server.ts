@@ -2,22 +2,11 @@ import { randomBytes } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { extname, join, resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import type { Writable } from "node:stream";
+import { httpContentTypeForPath } from "@hypit/media";
 import { pictureWorkerRuntime, type PictureProgramState } from "@hypit/picture-program";
 import type { PictureRenderProgress } from "./types.js";
-
-const mediaTypes: Readonly<Record<string, string>> = {
-  ".html": "text/html; charset=utf-8",
-  ".mjs": "text/javascript; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".wasm": "application/wasm",
-  ".glb": "model/gltf-binary",
-  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".svg": "image/svg+xml",
-  ".mp4": "video/mp4", ".mov": "video/quicktime", ".m4v": "video/mp4", ".webm": "video/webm", ".aac": "audio/aac",
-  ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
-};
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -140,7 +129,8 @@ function stagedPath(root: string, pathname: string): string | undefined {
 
 export type ExportStreamTarget =
   | { readonly kind: "file"; readonly path: string }
-  | { readonly kind: "pipe"; readonly writable: Writable; readonly frameBytes: number };
+  | { readonly kind: "pipe"; readonly writable: Writable; readonly frameBytes: number }
+  | { readonly kind: "progress-only" };
 
 export type ExportStreamHandle = {
   readonly uploadChunkUrl: string;
@@ -192,7 +182,7 @@ export type RenderStageHandler = (
 
 type ActiveExportStream = {
   readonly target: ExportStreamTarget;
-  writable: Writable;
+  writable?: Writable;
   readonly lastFrame?: Buffer;
   hasLastFrame: boolean;
   readonly onProgress?: (progress: PictureRenderProgress) => void;
@@ -210,7 +200,7 @@ type ActiveStillStream = {
 
 async function writeChunkWithBackpressure(entry: ActiveExportStream, buf: Buffer): Promise<void> {
   const stream = entry.writable;
-  if (entry.closed || entry.error !== undefined || stream.destroyed || stream.writableEnded) {
+  if (stream === undefined || entry.closed || entry.error !== undefined || stream.destroyed || stream.writableEnded) {
     throw entry.error ?? new Error("Export stream closed before write completed.");
   }
   if (stream.write(buf)) return;
@@ -275,6 +265,11 @@ export function createRenderStageHandler(
           const entry = exportStreams.get(chunkMatch[1]!);
           if (entry === undefined || entry.closed) { response.writeHead(404, CLOSE_CORS_HEADERS).end(); return; }
           if (entry.error !== undefined) { response.writeHead(500, CLOSE_CORS_HEADERS).end(); return; }
+          if (entry.writable === undefined) {
+            for await (const _chunk of request) { /* drain */ }
+            response.writeHead(400, CORS_HEADERS).end();
+            return;
+          }
           if (parsedUrl.searchParams.get("reset") === "1") {
             if (entry.target.kind !== "file") {
               for await (const _chunk of request) { /* drain */ }
@@ -444,7 +439,7 @@ export function createRenderStageHandler(
       if (path === undefined) { response.writeHead(403, CORS_HEADERS).end(); return; }
       const information = await stat(path);
       if (!information.isFile()) { response.writeHead(404, CORS_HEADERS).end(); return; }
-      const type = mediaTypes[extname(path).toLowerCase()] ?? "application/octet-stream";
+      const type = httpContentTypeForPath(path);
       const range = /^bytes=(\d+)-(\d*)$/u.exec(request.headers.range ?? "");
       if (range === null) {
         response.writeHead(200, {
@@ -485,10 +480,14 @@ export function createRenderStageHandler(
     target: ExportStreamTarget,
     onProgress?: (progress: PictureRenderProgress) => void,
   ): ExportStreamHandle => {
-    const writable = target.kind === "file" ? createWriteStream(target.path) : target.writable;
+    const writable = target.kind === "file"
+      ? createWriteStream(target.path)
+      : target.kind === "pipe"
+        ? target.writable
+        : undefined;
     const entry: ActiveExportStream = {
       target,
-      writable,
+      ...(writable === undefined ? {} : { writable }),
       ...(target.kind === "pipe" ? { lastFrame: Buffer.allocUnsafe(target.frameBytes) } : {}),
       hasLastFrame: false,
       ...(onProgress === undefined ? {} : { onProgress }),
@@ -498,7 +497,7 @@ export function createRenderStageHandler(
     const onStreamError = (err: unknown) => {
       if (entry.error === undefined) entry.error = err;
     };
-    writable.on("error", onStreamError);
+    writable?.on("error", onStreamError);
     exportStreams.set(token, entry);
     return {
       uploadChunkUrl: new URL(`__hypit_export/chunk/${encodeURIComponent(token)}`, baseUrl).href,
@@ -508,6 +507,10 @@ export function createRenderStageHandler(
         entry.closed = true;
         exportStreams.delete(token);
         const current = entry.writable;
+        if (current === undefined) {
+          if (entry.error !== undefined) throw entry.error;
+          return;
+        }
         await new Promise<void>((resolveClose, rejectClose) => {
           if (entry.error !== undefined) {
             current.destroy();
@@ -526,7 +529,7 @@ export function createRenderStageHandler(
         if (entry.closed) return;
         entry.closed = true;
         exportStreams.delete(token);
-        entry.writable.destroy();
+        entry.writable?.destroy();
       },
     };
   };
@@ -566,7 +569,7 @@ export function createRenderStageHandler(
   const disposeStreams = () => {
     for (const entry of exportStreams.values()) {
       entry.closed = true;
-      entry.writable.destroy();
+      entry.writable?.destroy();
     }
     exportStreams.clear();
     for (const entry of stillStreams.values()) {

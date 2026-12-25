@@ -17,48 +17,8 @@ import {
   subtractRational,
   type Rational,
 } from "@hypit/temporal/algebra";
+import { ANIMATION_EASING_PRESETS, solveCubicBezier } from "../animation.js";
 import type { AudioAutomationEasing, AudioAutomationTrack, AudioProgram, AudioProgramNode } from "./types.js";
-
-const audioEasingPresets: Readonly<Record<"ease" | "ease-in" | "ease-out" | "ease-in-out", readonly [number, number, number, number]>> = {
-  ease: [0.25, 0.1, 0.25, 1],
-  "ease-in": [0.42, 0, 1, 1],
-  "ease-out": [0, 0, 0.58, 1],
-  "ease-in-out": [0.42, 0, 0.58, 1],
-};
-
-function sampleBezier(p1: number, p2: number, u: number): number {
-  const inv = 1 - u;
-  return 3 * inv * inv * u * p1 + 3 * inv * u * u * p2 + u * u * u;
-}
-
-function sampleBezierDeriv(p1: number, p2: number, u: number): number {
-  const inv = 1 - u;
-  return 3 * inv * inv * p1 + 6 * inv * u * (p2 - p1) + 3 * u * u * (1 - p2);
-}
-
-function solveBezier(x1: number, y1: number, x2: number, y2: number, t: number): number {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  if (x1 === y1 && x2 === y2) return t;
-  let u = t;
-  for (let i = 0; i < 6; i += 1) {
-    const err = sampleBezier(x1, x2, u) - t;
-    if (Math.abs(err) < 1e-6) return sampleBezier(y1, y2, u);
-    const d = sampleBezierDeriv(x1, x2, u);
-    if (Math.abs(d) < 1e-6) break;
-    u = Math.max(0, Math.min(1, u - err / d));
-  }
-  let lo = 0;
-  let hi = 1;
-  for (let i = 0; i < 18; i += 1) {
-    const mid = (lo + hi) * 0.5;
-    const x = sampleBezier(x1, x2, mid);
-    if (Math.abs(x - t) < 1e-6) return sampleBezier(y1, y2, mid);
-    if (x < t) lo = mid;
-    else hi = mid;
-  }
-  return sampleBezier(y1, y2, (lo + hi) * 0.5);
-}
 
 function evalAudioEasing(easing: AudioAutomationEasing | undefined, t: number): number {
   if (t <= 0) return 0;
@@ -67,8 +27,8 @@ function evalAudioEasing(easing: AudioAutomationEasing | undefined, t: number): 
   if (easing === "hold") return 0;
   if (easing === "equal-power-in") return Math.sin(t * Math.PI * 0.5);
   if (easing === "equal-power-out") return 1 - Math.cos(t * Math.PI * 0.5);
-  const [x1, y1, x2, y2] = typeof easing === "string" ? audioEasingPresets[easing] : easing;
-  return solveBezier(x1, y1, x2, y2, t);
+  const [x1, y1, x2, y2] = typeof easing === "string" ? ANIMATION_EASING_PRESETS[easing] : easing;
+  return solveCubicBezier(x1, y1, x2, y2, t);
 }
 
 function audioEasingEndSlope(easing: AudioAutomationEasing | undefined): number {
@@ -76,9 +36,9 @@ function audioEasingEndSlope(easing: AudioAutomationEasing | undefined): number 
   if (easing === "hold") return 0;
   if (easing === "equal-power-in") return 0;
   if (easing === "equal-power-out") return Math.PI * 0.5;
-  const [x1, y1, x2, y2] = typeof easing === "string" ? audioEasingPresets[easing] : easing;
+  const [x1, y1, x2, y2] = typeof easing === "string" ? ANIMATION_EASING_PRESETS[easing] : easing;
   if (1 - x2 > 1e-4) return (1 - y2) / (1 - x2);
-  return (1 - solveBezier(x1, y1, x2, y2, 1 - 1e-4)) / 1e-4;
+  return (1 - solveCubicBezier(x1, y1, x2, y2, 1 - 1e-4)) / 1e-4;
 }
 
 const audioKfRatCache = new WeakMap<AudioAutomationTrack, readonly Rational[]>();

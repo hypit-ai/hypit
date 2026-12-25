@@ -35,7 +35,6 @@ import {
   nleCompositionSourceMap,
   nleItemEnd,
   nlePictureModel4x4,
-  nlePictureTransform4x4,
   nleProject25dAboutCenter,
   nleVisibleCompositionTime,
   normalizeNlePictureFrame,
@@ -250,8 +249,6 @@ export function lowerPicturePresentWithLower(
     const compiledPosition = animations?.position !== undefined
       ? compileNleAnimatedTrack(animations.position, item.duration, 0, animContext)
       : undefined;
-    const hasZ = (transform?.z ?? 0) !== 0 || animations?.z !== undefined || compiledPosition?.type === "vec3";
-    const useWorldEvaluator = hasParent || hasZ || hasInherited;
     const has25d = hasNlePicture25d(transform);
     const blendMode = picture.blendMode;
     const motionBlur = picture.motionBlur;
@@ -292,9 +289,11 @@ export function lowerPicturePresentWithLower(
         const opacity = picture.opacity;
         const poseId = `${id}:picture-25d`;
         placements.set(poseId, { kind: "position", item: id });
-        const transform4x4 = hasZ
-          ? nleProject25dAboutCenter(nlePictureModel4x4(frame, transform), composition.picture.canvas, transform?.perspective ?? DEFAULT_NLE_PERSPECTIVE)
-          : nlePictureTransform4x4(frame, transform);
+        const transform4x4 = nleProject25dAboutCenter(
+          nlePictureModel4x4(frame, transform),
+          composition.picture.canvas,
+          transform?.perspective ?? DEFAULT_NLE_PERSPECTIVE,
+        );
         pictureNodes[poseId] = {
           kind: "spatial",
           input: placed,
@@ -382,7 +381,7 @@ export function lowerPicturePresentWithLower(
           input: placed,
           controlMappings: animControls,
           spatial: {
-            builtinEvaluator: useWorldEvaluator ? "nle-world-transform" : "nle-spatial",
+            builtinEvaluator: "nle-world-transform",
             ...(Object.keys(animatedParams).length > 0 ? { animatedParams } : {}),
             data: {
               hasPosition: animations?.position !== undefined,
@@ -390,18 +389,16 @@ export function lowerPicturePresentWithLower(
               hasAnchor: animations?.anchor !== undefined,
               hasScale: animations?.scale !== undefined,
               autoOrient: animations?.position?.autoOrient === true,
-              ...(useWorldEvaluator ? {
-                canvasCx: composition.picture.canvas.width * 0.5,
-                canvasCy: composition.picture.canvas.height * 0.5,
-                compDuration: formatExactRationalWire(exactTemporalRational(duration)),
-                ...(hasParent ? { parentRig: transform!.parent } : {}),
-                ...(rigBundle !== undefined ? { rigs: rigBundle.rigs } : {}),
-                ...(stackBundle !== undefined ? { inheritedStacks: stackBundle.stacks } : {}),
-              } : {}),
+              canvasCx: composition.picture.canvas.width * 0.5,
+              canvasCy: composition.picture.canvas.height * 0.5,
+              compDuration: formatExactRationalWire(exactTemporalRational(duration)),
+              ...(hasParent ? { parentRig: transform!.parent } : {}),
+              ...(rigBundle !== undefined ? { rigs: rigBundle.rigs } : {}),
+              ...(stackBundle !== undefined ? { inheritedStacks: stackBundle.stacks } : {}),
               base: {
                 x: transform?.x ?? 0,
                 y: transform?.y ?? 0,
-                ...(useWorldEvaluator ? { z: transform?.z ?? 0 } : {}),
+                z: transform?.z ?? 0,
                 width: frame.width,
                 height: frame.height,
                 scaleX: transform?.scaleX ?? 1,

@@ -9,6 +9,7 @@ import {
   isAffineTemporalMapPiece,
   moduloRational,
   multiplyRational,
+  projectTemporalValue,
   quantizePosterizeRational,
   rational,
   rationalToNumber,
@@ -103,96 +104,288 @@ export function assertPictureTimeMap(value: PictureTimeMap, label = "PictureTime
   }
 }
 
-function stagePiece(pieces: readonly TemporalMapPiece[], target: Rational, side: TemporalMapSide): TemporalMapPiece | undefined {
-  for (const candidate of pieces) {
-    const start = exactTemporalRational(candidate.target.start);
-    const end = exactTemporalRational(candidate.target.end);
-    if (compareRational(target, start) > 0 && compareRational(target, end) < 0) return candidate;
+const ONE_RATIONAL: Rational = rational(1n, 1n);
+const THREE_RATIONAL: Rational = rational(3n, 1n);
+const RAT_GRID_DENOMINATOR = 1_000_000_000_000;
+
+export function projectRationalToExact(r: Rational): ExactTemporalValue {
+  const projected = projectTemporalValue(r, RAT_GRID_DENOMINATOR);
+  return Object.freeze({
+    ticks: projected.ticks,
+    timeBase: Object.freeze({ ...projected.timeBase }),
+  });
+}
+
+type CompiledAffinePiece = {
+  readonly affine: true;
+  readonly tStart: Rational;
+  readonly tEnd: Rational;
+  readonly sStart: Rational;
+  readonly rate: Rational;
+  readonly dir: -1 | 0 | 1;
+  readonly holdSide: TemporalMapSide;
+  readonly wrap: readonly [Rational, Rational] | null;
+  readonly wrapLen: Rational | null;
+};
+
+type CompiledCubicPiece = {
+  readonly affine: false;
+  readonly tStart: Rational;
+  readonly tEnd: Rational;
+  readonly tLen: Rational;
+  readonly sStart: Rational;
+  readonly c1: Rational;
+  readonly c2: Rational;
+  readonly sEnd: Rational;
+  readonly dir: -1 | 0 | 1;
+};
+
+type CompiledTimeMapPiece = CompiledAffinePiece | CompiledCubicPiece;
+
+type CompiledTimeMapStage = {
+  readonly shift: Rational | null;
+  readonly posterize: Rational | null;
+  readonly pieces: readonly CompiledTimeMapPiece[];
+};
+
+type CompiledPictureTimeMap =
+  | { readonly constant: Rational; readonly constantExact: ExactTemporalValue }
+  | { readonly constant?: undefined; readonly stages: readonly CompiledTimeMapStage[] };
+
+const compiledTimeMapCache = new WeakMap<PictureTimeMap, CompiledPictureTimeMap>();
+
+function getCompiledPictureTimeMap(map: PictureTimeMap): CompiledPictureTimeMap {
+  let compiled = compiledTimeMapCache.get(map);
+  if (compiled !== undefined) return compiled;
+  if ("constant" in map) {
+    compiled = {
+      constant: exactTemporalRational(map.constant),
+      constantExact: Object.freeze({ ticks: map.constant.ticks, timeBase: Object.freeze({ ...map.constant.timeBase }) }),
+    };
+  } else {
+    compiled = {
+      stages: map.stages.map(stage => ({
+        shift: stage.shift !== undefined ? exactTemporalRational(stage.shift) : null,
+        posterize: stage.posterize !== undefined
+          ? rational(BigInt(stage.posterize.numerator), BigInt(stage.posterize.denominator))
+          : null,
+        pieces: stage.pieces.map((p): CompiledTimeMapPiece => {
+          const tStart = exactTemporalRational(p.target.start);
+          const tEnd = exactTemporalRational(p.target.end);
+          const sStart = exactTemporalRational(p.sourceAtStart);
+          if (isAffineTemporalMapPiece(p)) {
+            const rate = rational(BigInt(p.rate.numerator), BigInt(p.rate.denominator));
+            const wrap: readonly [Rational, Rational] | null = p.wrap !== undefined
+              ? [exactTemporalRational(p.wrap.start), exactTemporalRational(p.wrap.end)]
+              : null;
+            return {
+              affine: true,
+              tStart,
+              tEnd,
+              sStart,
+              rate,
+              dir: p.rate.numerator > 0 ? 1 : p.rate.numerator < 0 ? -1 : 0,
+              holdSide: p.holdSide ?? "after",
+              wrap,
+              wrapLen: wrap !== null ? subtractRational(wrap[1], wrap[0]) : null,
+            };
+          }
+          const c1 = exactTemporalRational(p.sourceControl1);
+          const c2 = exactTemporalRational(p.sourceControl2);
+          const sEnd = exactTemporalRational(p.sourceAtEnd);
+          const cmp = compareRational(sEnd, sStart);
+          return {
+            affine: false,
+            tStart,
+            tEnd,
+            tLen: subtractRational(tEnd, tStart),
+            sStart,
+            c1,
+            c2,
+            sEnd,
+            dir: cmp < 0 ? -1 : cmp > 0 ? 1 : 0,
+          };
+        }),
+      })),
+    };
+  }
+  compiledTimeMapCache.set(map, compiled);
+  return compiled;
+}
+
+function matchCompiledStagePiece(
+  pieces: readonly CompiledTimeMapPiece[],
+  target: Rational,
+  side: TemporalMapSide,
+): CompiledTimeMapPiece | undefined {
+  for (let i = 0; i < pieces.length; i += 1) {
+    const candidate = pieces[i]!;
+    if (compareRational(target, candidate.tStart) > 0 && compareRational(target, candidate.tEnd) < 0) {
+      return candidate;
+    }
   }
   if (side === "before") {
-    for (let i = pieces.length - 1; i >= 0; i--) {
-      if (compareRational(target, exactTemporalRational(pieces[i]!.target.end)) === 0) return pieces[i];
+    for (let i = pieces.length - 1; i >= 0; i -= 1) {
+      if (compareRational(target, pieces[i]!.tEnd) === 0) return pieces[i];
     }
     return undefined;
   }
-  for (const candidate of pieces) {
-    if (compareRational(target, exactTemporalRational(candidate.target.start)) === 0) return candidate;
+  for (let i = 0; i < pieces.length; i += 1) {
+    if (compareRational(target, pieces[i]!.tStart) === 0) return pieces[i];
   }
   return undefined;
 }
 
-function evaluatePiecePosition(piece: TemporalMapPiece, target: Rational, sourceSide: TemporalMapSide): Rational {
-  if (!isAffineTemporalMapPiece(piece)) {
-    const start = exactTemporalRational(piece.target.start);
-    const length = subtractRational(exactTemporalRational(piece.target.end), start);
-    const u = divideRational(subtractRational(target, start), length);
-    const oneMinusU = subtractRational(rational(1n), u);
-    const sq = (v: Rational) => multiplyRational(v, v);
-    const cu = (v: Rational) => multiplyRational(sq(v), v);
-    const three = rational(3n);
-    return addRational(
-      addRational(
-        multiplyRational(cu(oneMinusU), exactTemporalRational(piece.sourceAtStart)),
-        multiplyRational(multiplyRational(three, multiplyRational(sq(oneMinusU), u)), exactTemporalRational(piece.sourceControl1)),
-      ),
-      addRational(
-        multiplyRational(multiplyRational(three, multiplyRational(oneMinusU, sq(u))), exactTemporalRational(piece.sourceControl2)),
-        multiplyRational(cu(u), exactTemporalRational(piece.sourceAtEnd)),
-      ),
-    );
+function evalCompiledPiecePosition(piece: CompiledTimeMapPiece, evalAt: Rational, sourceSide: TemporalMapSide): Rational {
+  if (piece.affine) {
+    let pos = addRational(piece.sStart, multiplyRational(subtractRational(evalAt, piece.tStart), piece.rate));
+    if (piece.wrap !== null && piece.wrapLen !== null) {
+      pos = addRational(piece.wrap[0], moduloRational(subtractRational(pos, piece.wrap[0]), piece.wrapLen));
+      if (sourceSide === "before" && compareRational(pos, piece.wrap[0]) === 0) return piece.wrap[1];
+    }
+    return pos;
   }
-  const delta = subtractRational(target, exactTemporalRational(piece.target.start));
-  const rate = rational(BigInt(piece.rate.numerator), BigInt(piece.rate.denominator));
-  let pos = addRational(exactTemporalRational(piece.sourceAtStart), multiplyRational(delta, rate));
-  if (piece.wrap !== undefined) {
-    const wrapStart = exactTemporalRational(piece.wrap.start);
-    const wrapEnd = exactTemporalRational(piece.wrap.end);
-    pos = addRational(wrapStart, moduloRational(subtractRational(pos, wrapStart), subtractRational(wrapEnd, wrapStart)));
-    if (sourceSide === "before" && compareRational(pos, wrapStart) === 0) return wrapEnd;
-  }
-  return pos;
+  const u = divideRational(subtractRational(evalAt, piece.tStart), piece.tLen);
+  const om = subtractRational(ONE_RATIONAL, u);
+  const u2 = multiplyRational(u, u);
+  const u3 = multiplyRational(u2, u);
+  const om2 = multiplyRational(om, om);
+  const om3 = multiplyRational(om2, om);
+  return addRational(
+    addRational(
+      multiplyRational(om3, piece.sStart),
+      multiplyRational(multiplyRational(THREE_RATIONAL, multiplyRational(om2, u)), piece.c1),
+    ),
+    addRational(
+      multiplyRational(multiplyRational(THREE_RATIONAL, multiplyRational(om, u2)), piece.c2),
+      multiplyRational(u3, piece.sEnd),
+    ),
+  );
 }
 
-/** Exact rational sided evaluation matching `@hypit/temporal/algebra`. */
+function evaluatePiecePosition(piece: TemporalMapPiece, target: Rational, sourceSide: TemporalMapSide): Rational {
+  const tStart = exactTemporalRational(piece.target.start);
+  const tEnd = exactTemporalRational(piece.target.end);
+  const sStart = exactTemporalRational(piece.sourceAtStart);
+  if (isAffineTemporalMapPiece(piece)) {
+    const rate = rational(BigInt(piece.rate.numerator), BigInt(piece.rate.denominator));
+    const wrap: readonly [Rational, Rational] | null = piece.wrap !== undefined
+      ? [exactTemporalRational(piece.wrap.start), exactTemporalRational(piece.wrap.end)]
+      : null;
+    return evalCompiledPiecePosition({
+      affine: true,
+      tStart, tEnd, sStart, rate,
+      dir: piece.rate.numerator > 0 ? 1 : piece.rate.numerator < 0 ? -1 : 0,
+      holdSide: piece.holdSide ?? "after",
+      wrap,
+      wrapLen: wrap !== null ? subtractRational(wrap[1], wrap[0]) : null,
+    }, target, sourceSide);
+  }
+  const c1 = exactTemporalRational(piece.sourceControl1);
+  const c2 = exactTemporalRational(piece.sourceControl2);
+  const sEnd = exactTemporalRational(piece.sourceAtEnd);
+  const cmp = compareRational(sEnd, sStart);
+  return evalCompiledPiecePosition({
+    affine: false,
+    tStart, tEnd, tLen: subtractRational(tEnd, tStart), sStart, c1, c2, sEnd,
+    dir: cmp < 0 ? -1 : cmp > 0 ? 1 : 0,
+  }, target, sourceSide);
+}
+
+export type PictureTimeMapEvaluation = RationalTemporalMapEvaluation & {
+  readonly exact?: ExactTemporalValue;
+};
+
+/**
+ * Single authoritative WeakMap-compiled exact rational sided evaluator for `PictureTimeMap`,
+ * shared across Stage 2, Studio previews, and Stage 3 WebGPU compositor.
+ */
 export function evaluatePictureTimeMap(
   map: PictureTimeMap,
   targetAt: Rational,
   side: TemporalMapSide = "after",
-): RationalTemporalMapEvaluation | undefined {
-  if ("constant" in map) {
-    return { position: exactTemporalRational(map.constant), sourceSide: "after" };
+): PictureTimeMapEvaluation | undefined {
+  const compiled = getCompiledPictureTimeMap(map);
+  if (compiled.constant !== undefined) {
+    return { position: compiled.constant, sourceSide: "after", exact: compiled.constantExact };
   }
   let current = targetAt;
   let sourceSide: TemporalMapSide = side;
-  for (const stage of map.stages) {
-    if (stage.shift !== undefined) {
-      current = addRational(current, exactTemporalRational(stage.shift));
+  for (let si = 0; si < compiled.stages.length; si += 1) {
+    const stage = compiled.stages[si]!;
+    if (stage.shift !== null) {
+      current = addRational(current, stage.shift);
     }
-    const piece = stagePiece(stage.pieces, current, sourceSide);
+    const piece = matchCompiledStagePiece(stage.pieces, current, sourceSide);
     if (piece === undefined) return undefined;
     let evalAt = current;
     let evalSide = sourceSide;
-    if (stage.posterize !== undefined) {
-      evalAt = quantizePosterizeRational(
-        current,
-        stage.posterize,
-        sourceSide,
-        exactTemporalRational(piece.target.start),
-        exactTemporalRational(piece.target.end),
-      );
+    if (stage.posterize !== null) {
+      evalAt = quantizePosterizeRational(current, stage.posterize, sourceSide, piece.tStart, piece.tEnd);
       evalSide = "after";
     }
-    const direction = isAffineTemporalMapPiece(piece)
-      ? Math.sign(piece.rate.numerator)
-      : compareRational(exactTemporalRational(piece.sourceAtEnd), exactTemporalRational(piece.sourceAtStart));
-    sourceSide = direction === 0
-      ? (isAffineTemporalMapPiece(piece) ? piece.holdSide ?? "after" : "after")
-      : direction > 0
+    sourceSide = piece.dir === 0
+      ? (piece.affine ? piece.holdSide : "after")
+      : piece.dir > 0
         ? evalSide
-        : evalSide === "before" ? "after" : "before";
-    current = evaluatePiecePosition(piece, evalAt, sourceSide);
+        : (evalSide === "before" ? "after" : "before");
+    current = evalCompiledPiecePosition(piece, evalAt, sourceSide);
   }
   return { position: current, sourceSide };
+}
+
+/**
+ * Exact chain-rule instantaneous playback velocity `ds/dt` (source seconds per programme second)
+ * across linear, cubic Bezier, freeze (`0x`), posterized, and nested speed stages.
+ */
+export function evaluatePictureTimeMapVelocity(
+  map: PictureTimeMap,
+  targetAt: Rational,
+  side: TemporalMapSide = "after",
+): number {
+  const compiled = getCompiledPictureTimeMap(map);
+  if (compiled.constant !== undefined) return 0;
+  let current = targetAt;
+  let sourceSide: TemporalMapSide = side;
+  let velocity = 1;
+  for (let si = 0; si < compiled.stages.length; si += 1) {
+    const stage = compiled.stages[si]!;
+    if (stage.shift !== null) {
+      current = addRational(current, stage.shift);
+    }
+    const piece = matchCompiledStagePiece(stage.pieces, current, sourceSide);
+    if (piece === undefined) return 0;
+    if (stage.posterize !== null) return 0;
+    if (piece.affine) {
+      velocity *= rationalToNumber(piece.rate);
+      if (velocity === 0) return 0;
+      sourceSide = piece.dir === 0
+        ? piece.holdSide
+        : piece.dir > 0
+          ? sourceSide
+          : (sourceSide === "before" ? "after" : "before");
+      current = evalCompiledPiecePosition(piece, current, sourceSide);
+    } else {
+      const lenSec = rationalToNumber(piece.tLen);
+      if (!(lenSec > 0)) return 0;
+      const u = rationalToNumber(divideRational(subtractRational(current, piece.tStart), piece.tLen));
+      const om = 1 - u;
+      const p0 = rationalToNumber(piece.sStart);
+      const p1 = rationalToNumber(piece.c1);
+      const p2 = rationalToNumber(piece.c2);
+      const p3 = rationalToNumber(piece.sEnd);
+      const dBdu = 3 * om * om * (p1 - p0) + 6 * om * u * (p2 - p1) + 3 * u * u * (p3 - p2);
+      velocity *= dBdu / lenSec;
+      if (velocity === 0) return 0;
+      sourceSide = piece.dir === 0
+        ? "after"
+        : piece.dir > 0
+          ? sourceSide
+          : (sourceSide === "before" ? "after" : "before");
+      current = evalCompiledPiecePosition(piece, current, sourceSide);
+    }
+  }
+  return Number.isFinite(velocity) ? velocity : 0;
 }
 
 function rationalPairKey(value: Rational): readonly [string, string] {

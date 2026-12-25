@@ -32,7 +32,9 @@ const sdkFallbackInfoLabels = {
   },
 } as const satisfies Record<string, Record<SupportedLocale, string>>;
 import {
+  addRational,
   parseExactRationalWire,
+  rational,
   rationalToNumber,
   type ExactTemporalValue,
 } from "@hypit/temporal/algebra";
@@ -233,7 +235,8 @@ function compileNumberTrackToAudioExpression(
     return `(${storeRaw}*0+${wrapped}*0+(${piecewise})+(${offsetTerm}))`;
   }
   // continue
-  const slope = evaluateCompiledNleAnimatedTrack(compiled, lastT + 1) - last.v;
+  const lastRat = parseExactRationalWire(last.t);
+  const slope = evaluateCompiledNleAnimatedTrack(compiled, addRational(lastRat, rational(1n))) - last.v;
   const contExpr = slope === 0
     ? formatFfmpegNum(last.v)
     : `(${formatFfmpegNum(last.v)}+(${formatFfmpegNum(slope)})*(ld(7)-${formatFfmpegNum(lastT)}))`;

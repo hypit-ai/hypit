@@ -61,6 +61,8 @@ export type LocalPictureRenderOptions = {
   readonly ffprobePath?: string;
   /** Optional host-owned LRU directory for lossless container remuxes (MKV/TS/FLV -> faststart MP4). */
   readonly remuxCacheRoot?: string;
+  /** Optional callback notifying the host-wide disk cache quota manager after committing a remux/Tier A cache file. */
+  readonly onRemuxWrite?: () => void;
   /** Optional shared same-origin RenderStage registry mounted on ApplicationHost (`/__render-stage/:stageId/*`). */
   readonly stageRegistry?: RenderStageRegistry;
   /** Optional host-owned warm Chromium/WebGPU/WebCodecs worker shared across segment caching and exports. */

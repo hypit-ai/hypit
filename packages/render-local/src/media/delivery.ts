@@ -885,6 +885,25 @@ export async function readAudioProgramWaveformPeaksLocally(input: {
   }));
 }
 
+/**
+ * Single FFmpeg audio-mux argument builder driven strictly by `VideoDeliveryFormatSpec`
+ * (`supportsAudio`, `audioCodec`, `audioBitrateKbps`). Shared by `muxLocalVideo` and `concatMediaSegmentsLosslessly`.
+ */
+export function buildFfmpegAudioMuxArgs(
+  spec: ReturnType<typeof videoDeliveryFormatSpec>,
+  audioPath: string | undefined,
+): { readonly inputArgs: readonly string[]; readonly outputArgs: readonly string[] } {
+  if (audioPath === undefined || !spec.supportsAudio) {
+    return { inputArgs: [], outputArgs: ["-an"] };
+  }
+  const codec = spec.audioCodec ?? "aac";
+  const bitrateArgs = spec.audioBitrateKbps === undefined ? [] : ["-b:a", `${spec.audioBitrateKbps}k`];
+  return {
+    inputArgs: ["-i", audioPath],
+    outputArgs: ["-map", "1:a:0", "-c:a", codec, ...bitrateArgs],
+  };
+}
+
 export async function muxLocalVideo(input: {
   readonly visual: RenderedVisual;
   readonly audio?: RenderedAudio;
@@ -894,18 +913,18 @@ export async function muxLocalVideo(input: {
   readonly signal?: AbortSignal;
 }): Promise<import("@hypit/media").MediaResource> {
   const spec = videoDeliveryFormatSpec(input.format ?? "mp4");
-  const audioArgs = input.audio === undefined || !spec.supportsAudio
-    ? ["-an"]
-    : spec.audioCodec === "pcm_s24le"
-      ? ["-map", "1:a:0", "-c:a", "pcm_s24le"]
-      : spec.audioCodec === "libopus"
-        ? ["-map", "1:a:0", "-c:a", "libopus", "-b:a", "192k"]
-        : ["-map", "1:a:0", "-c:a", "aac"];
+  const audioMux = buildFfmpegAudioMuxArgs(spec, input.audio?.resource.address);
   const containerArgs = spec.faststart ? ["-movflags", "+faststart"] : [];
-  await run(input.ffmpegPath ?? "ffmpeg", ["-hide_banner", "-loglevel", "error", "-y", "-i", input.visual.resource.address,
-    ...(input.audio === undefined || !spec.supportsAudio ? [] : ["-i", input.audio.resource.address]), "-map", "0:v:0",
-    ...audioArgs,
-    "-c:v", "copy", ...containerArgs, input.destination], input.signal);
+  await run(input.ffmpegPath ?? "ffmpeg", [
+    "-hide_banner", "-loglevel", "error", "-y",
+    "-i", input.visual.resource.address,
+    ...audioMux.inputArgs,
+    "-map", "0:v:0",
+    ...audioMux.outputArgs,
+    "-c:v", "copy",
+    ...containerArgs,
+    input.destination,
+  ], input.signal);
   const information = await stat(input.destination);
   return { address: input.destination, mediaType: spec.mediaType, size: information.size };
 }

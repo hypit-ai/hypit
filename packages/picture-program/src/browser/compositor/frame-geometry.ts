@@ -93,6 +93,23 @@ export function computeSpatialClip(
 }
 
 /**
+ * Single parameterized geometric density quantizer (`2^(ceil(log2(scale) * stepsPerOctave) / stepsPerOctave)`),
+ * unifying 2D child zoom bucketing, 3D surface density estimation, and static leaf rasterization.
+ */
+export function quantizeDensityScale(
+  scale: number,
+  options: { readonly min?: number; readonly max?: number; readonly stepsPerOctave?: number } = {},
+): number {
+  const min = options.min ?? MIN_RENDER_DENSITY;
+  const max = options.max ?? MAX_RENDER_DENSITY;
+  const steps = options.stepsPerOctave ?? DENSITY_QUANTIZATION_STEPS_PER_OCTAVE;
+  if (!Number.isFinite(scale) || scale <= 0) return Math.max(min, Math.min(max, 1));
+  if (Math.abs(scale - 1) <= 1e-4 && min <= 1 && max >= 1) return 1;
+  const clamped = Math.max(min, Math.min(max, scale));
+  return Math.pow(2, Math.ceil(Math.log2(clamped) * steps) / steps);
+}
+
+/**
  * Geometric scale bucketing (1/8-octave steps = 2^(1/8) ≈ +9.05% max oversampling), following
  * browser compositor scale-bucket patterns so smooth 2D zoom animations reuse pooled offscreen
  * textures instead of allocating a distinct 1px-apart float16 texture on every frame/subframe.
@@ -100,12 +117,7 @@ export function computeSpatialClip(
 export function quantize2dChildDensity(baseDensity: number, factor: number): number {
   if (!Number.isFinite(factor) || factor <= 0) return baseDensity;
   if (Math.abs(factor - 1) <= 1e-4) return baseDensity;
-  const clamped = Math.max(MIN_RENDER_DENSITY, Math.min(MAX_RENDER_DENSITY, factor));
-  const quantized = Math.pow(
-    2,
-    Math.ceil(Math.log2(clamped) * DENSITY_QUANTIZATION_STEPS_PER_OCTAVE) / DENSITY_QUANTIZATION_STEPS_PER_OCTAVE,
-  );
-  return baseDensity * quantized;
+  return baseDensity * quantizeDensityScale(factor);
 }
 
 export function quantizeRegion(

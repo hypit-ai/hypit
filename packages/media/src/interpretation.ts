@@ -20,6 +20,7 @@ import type {
   MediaResource,
   SignalPictureMember,
 } from "./types.js";
+import type { VideoPictureInterpretation } from "./rendition.js";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -204,17 +205,25 @@ export function resolveMedia(resource: MediaResource, interpretation: MediaInter
   return { resource: structuredClone(resource), interpretation: structuredClone(interpretation) };
 }
 
-export function mediaPictureExtent(picture: NonNullable<MediaInterpretation["picture"]>): {
+/** Compute the displayed pixel extent (applying SAR and 90/270-degree display rotation) of a picture interpretation. */
+export function videoPictureDisplayExtent(interpretation: VideoPictureInterpretation): {
   readonly widthPx: number;
   readonly heightPx: number;
 } {
-  let width = picture.interpretation.codedWidth
-    * picture.interpretation.sampleAspectRatio.numerator / picture.interpretation.sampleAspectRatio.denominator;
-  let height = picture.interpretation.codedHeight;
-  if (picture.interpretation.rotationDegrees === 90 || picture.interpretation.rotationDegrees === 270) {
+  let width = interpretation.codedWidth
+    * interpretation.sampleAspectRatio.numerator / interpretation.sampleAspectRatio.denominator;
+  let height = interpretation.codedHeight;
+  if (interpretation.rotationDegrees === 90 || interpretation.rotationDegrees === 270) {
     [width, height] = [height, width];
   }
   assert(Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0,
     "Media picture extent is not finite and positive.");
   return { widthPx: width, heightPx: height };
+}
+
+export function mediaPictureExtent(picture: NonNullable<MediaInterpretation["picture"]>): {
+  readonly widthPx: number;
+  readonly heightPx: number;
+} {
+  return videoPictureDisplayExtent(picture.interpretation);
 }

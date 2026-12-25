@@ -1,44 +1,12 @@
 import { oklabHueSamples as hueSamples, oklabLightnessSamples as lightnessSamples } from "./oklab.js";
 import { pictureRgbCurveNames, pictureRgbCurveSamples } from "./rgb-transfer.js";
+import { WGSL_OKLAB_HELPERS } from "./wgsl-common.js";
 
 const shaderRows = pictureRgbCurveNames.map((name, index) => `const ROW_${name}: i32 = ${index};`).join("\n");
 
 export const rgbCorrectionWgsl = `
 ${shaderRows}
-
-fn corrDecodeSigned(rgb: vec3<f32>) -> vec3<f32> {
-  let v = abs(rgb);
-  return sign(rgb) * select(pow((v + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), v / 12.92, v <= vec3<f32>(0.04045));
-}
-
-fn corrEncodeSigned(rgb: vec3<f32>) -> vec3<f32> {
-  let v = abs(rgb);
-  return sign(rgb) * select(1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), v * 12.92, v <= vec3<f32>(0.0031308));
-}
-
-fn corrToOklab(rgb: vec3<f32>) -> vec3<f32> {
-  var v = vec3<f32>(
-    dot(rgb, vec3<f32>(0.4122214708, 0.5363325363, 0.0514459929)),
-    dot(rgb, vec3<f32>(0.2119034982, 0.6806995451, 0.1073969566)),
-    dot(rgb, vec3<f32>(0.0883024619, 0.2817188376, 0.6299787005)));
-  v = sign(v) * pow(abs(v), vec3<f32>(1.0 / 3.0));
-  return vec3<f32>(
-    dot(v, vec3<f32>(0.2104542553, 0.7936177850, -0.0040720468)),
-    dot(v, vec3<f32>(1.9779984951, -2.4285922050, 0.4505937099)),
-    dot(v, vec3<f32>(0.0259040371, 0.7827717662, -0.8086757660)));
-}
-
-fn corrToLinearSrgb(lab: vec3<f32>) -> vec3<f32> {
-  var v = vec3<f32>(lab.x) + vec3<f32>(
-    dot(lab.yz, vec2<f32>(0.3963377774, 0.2158037573)),
-    dot(lab.yz, vec2<f32>(-0.1055613458, -0.0638541728)),
-    dot(lab.yz, vec2<f32>(-0.0894841775, -1.2914855480)));
-  v = v * v * v;
-  return vec3<f32>(
-    dot(v, vec3<f32>(4.0767416621, -3.3077115913, 0.2309699292)),
-    dot(v, vec3<f32>(-1.2684380046, 2.6097574011, -0.3413193965)),
-    dot(v, vec3<f32>(-0.0041960863, -0.7034186147, 1.7076147010)));
-}
+${WGSL_OKLAB_HELPERS}
 
 fn correctionAt(row: i32, x: f32) -> f32 {
   let sampleAt = clamp(x, 0.0, 1.0) * ${pictureRgbCurveSamples - 1}.0;
@@ -89,13 +57,13 @@ fn corrCompressSrgb(lab: vec3<f32>, rgb: vec3<f32>) -> vec3<f32> {
   var high: f32 = 1.0;
   for (var i: i32 = 0; i < 12; i = i + 1) {
     let scale = (low + high) * 0.5;
-    if (corrInSrgb(corrToLinearSrgb(vec3<f32>(lab.x, scale * lab.yz)))) {
+    if (corrInSrgb(hypitOklabToLinearSrgb(vec3<f32>(lab.x, scale * lab.yz)))) {
       low = scale;
     } else {
       high = scale;
     }
   }
-  return corrToLinearSrgb(vec3<f32>(lab.x, low * lab.yz));
+  return hypitOklabToLinearSrgb(vec3<f32>(lab.x, low * lab.yz));
 }
 
 fn applyHighlightRolloff(rgbIn: vec3<f32>, rolloff: f32) -> vec3<f32> {
@@ -113,7 +81,7 @@ fn applyHighlightRolloff(rgbIn: vec3<f32>, rolloff: f32) -> vec3<f32> {
 }
 
 fn correctSrgb(inputRgb: vec3<f32>, inIsLinear: bool, preserveHdrLinear: bool) -> vec3<f32> {
-  var rgb = select(corrDecodeSigned(inputRgb), inputRgb, inIsLinear);
+  var rgb = select(hypitSrgbToLinearSigned(inputRgb), inputRgb, inIsLinear);
   if (u.useLinear != 0) {
     rgb = vec3<f32>(u.pivot) + (rgb * u.gains - vec3<f32>(u.pivot)) * u.contrast;
   }
@@ -124,28 +92,28 @@ fn correctSrgb(inputRgb: vec3<f32>, inIsLinear: bool, preserveHdrLinear: bool) -
   }
   var boost: f32 = 1.0;
   if (u.vibrance != 0.0) {
-    let original = corrToOklab(rgb);
+    let original = hypitLinearSrgbToOklab(rgb);
     boost = boost + u.vibrance * (1.0 - corrRelativeSaturation(original.x, corrHueOf(original), length(original.yz)));
   }
   if (u.useLinear != 0) {
-    let y = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let y = hypitRec709Luma(rgb);
     rgb = vec3<f32>(y) + (rgb - vec3<f32>(y)) * u.saturation;
   }
   if (u.highlightRolloff > 0.0) {
     rgb = applyHighlightRolloff(rgb, u.highlightRolloff);
   }
-  var lab = corrToOklab(rgb);
+  var lab = hypitLinearSrgbToOklab(rgb);
   lab = vec3<f32>(lab.x, lab.yz * boost);
   lab.x = lab.x + correctionAt(ROW_tone, lab.x);
   lab.x = lab.x + correctionAt(ROW_luma, lab.x);
   if (u.useChannelCurves != 0) {
-    var encoded = corrEncodeSigned(corrToLinearSrgb(lab));
+    var encoded = hypitLinearToSrgbSigned(hypitOklabToLinearSrgb(lab));
     encoded = encoded + vec3<f32>(
       correctionAt(ROW_red, encoded.r),
       correctionAt(ROW_green, encoded.g),
       correctionAt(ROW_blue, encoded.b),
     );
-    lab = corrToOklab(corrDecodeSigned(encoded));
+    lab = hypitLinearSrgbToOklab(hypitSrgbToLinearSigned(encoded));
   }
 
   let wheelAt = lab.x;
@@ -180,10 +148,10 @@ fn correctSrgb(inputRgb: vec3<f32>, inIsLinear: bool, preserveHdrLinear: bool) -
     let s = sin(angle);
     lab = vec3<f32>(l, strength * vec2<f32>(c * lab.y - s * lab.z, s * lab.y + c * lab.z));
   }
-  let outLinear = clamp(corrCompressSrgb(lab, corrToLinearSrgb(lab)), vec3<f32>(0.0), vec3<f32>(1.0));
+  let outLinear = clamp(corrCompressSrgb(lab, hypitOklabToLinearSrgb(lab)), vec3<f32>(0.0), vec3<f32>(1.0));
   if (preserveHdrLinear) {
     return outLinear * hdrScale;
   }
-  return corrEncodeSigned(outLinear);
+  return hypitLinearToSrgbSigned(outLinear);
 }
 `;

@@ -1,5 +1,7 @@
+import { srgbToLinearScalar } from "@hypit/media";
 import type { FeedbackComment, FeedbackMark, FeedbackPointTuple } from "@hypit/project/comments";
 import { compareExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
+import { formatFrameTimecode, type TimecodeRate } from "./timecode.js";
 
 export type ReviewFilter = "all" | "open" | "done";
 export type ReviewAnnotationTool = "select" | "path" | "box" | "arrow" | "text";
@@ -65,10 +67,8 @@ export function resolveMarkColor(mark: FeedbackMark): string {
 export function isLightHex(hex: string): boolean {
   const clean = hex.replace(/^#/, "");
   if (!/^[0-9a-f]{6}$/i.test(clean)) return false;
-  const channel = (offset: number) => {
-    const s = Number.parseInt(clean.slice(offset, offset + 2), 16) / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  };
+  const channel = (offset: number) =>
+    srgbToLinearScalar(Number.parseInt(clean.slice(offset, offset + 2), 16) / 255);
   const luminance = 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
   return luminance > 0.34;
 }
@@ -83,16 +83,11 @@ export function withOptionalMarkColor<T extends FeedbackMark>(mark: T, color: st
 }
 
 /** Consistent review timecode (`mm:ss:ff`, switching to `hh:mm:ss:ff` at >= 1 hour). */
-export function reviewTimecode(frame: number, fps: number, totalFrames?: number): string {
-  const rate = Math.max(1, Math.round(fps));
-  const value = Math.max(0, Math.round(frame));
-  const seconds = Math.floor(value / rate);
-  const hours = Math.floor(seconds / 3600);
-  const showHours = hours > 0 || (totalFrames !== undefined && Math.floor(Math.max(0, Math.round(totalFrames)) / rate) >= 3600);
-  const parts = showHours
-    ? [hours, Math.floor(seconds / 60) % 60, seconds % 60, value % rate]
-    : [Math.floor(seconds / 60), seconds % 60, value % rate];
-  return parts.map(part => String(part).padStart(2, "0")).join(":");
+export function reviewTimecode(frame: number, rate: TimecodeRate, totalFrames?: number): string {
+  return formatFrameTimecode(frame, rate, {
+    compactHours: true,
+    ...(totalFrames === undefined ? {} : { totalFrames }),
+  });
 }
 
 /** Sort comments chronologically with stable tie-breaking and assign monotonic `#1..#N` numbers. */

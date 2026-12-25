@@ -1,34 +1,39 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, rename, stat, unlink, utimes } from "node:fs/promises";
+import { mkdir, rename, stat, unlink, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
+  evenDimension,
   isIsoBmffVideoContainer,
   isRemuxableVideoContainer,
   pictureNeedsColorSpaceTransform,
+  videoPictureDisplayExtent,
   type MediaResource,
   type VideoPackedAlpha,
   type VideoPictureInterpretation,
 } from "@hypit/media";
 import type { ProjectMediaRemuxResult } from "@hypit/media/asset/service";
-import { computeCanonicalVideoTiming, type PictureFrameRate } from "@hypit/picture-program";
+import { tryReadFileVersion } from "@hypit/media/asset/service/node";
+import { computeCanonicalVideoTiming } from "@hypit/picture-program";
 import { exactTemporalZero, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { buildLocalH264EncoderArgs, probeLocalVideoEncoder } from "./hardware.js";
 import {
+  buildFfmpegColorimetrySpec,
   indexLocalVideoFrames,
   localPictureDecodeFilters,
   localPictureDecoderInputArgs,
   localPicturePreserve10BitFilters,
   localPictureProxyFilters,
+  localPictureRotationFilters,
+  probeLocalVideoStreamSummary,
   type LocalVideoFrameIndex,
+  type LocalVideoStreamSummary,
 } from "./media/index.js";
 import type { PictureSourceFrameIndexReader } from "./types.js";
 
 const maximumCachedVideos = 16;
 const maximumCachedTimestamps = 1_000_000;
-const maximumCachedStreamProbes = 256;
-const DEFAULT_REMUX_CACHE_MAX_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 
 // Chromium ships software decoders for H.264/VP9/AV1 on all platforms, whereas HEVC relies on
 // OS/GPU hardware decoders (always present via VideoToolbox on macOS, frequently absent on Linux
@@ -54,7 +59,7 @@ function classifyVideoIngestion(input: {
   readonly sourcePath: string;
   readonly mediaType?: string;
   readonly interpretation?: VideoPictureInterpretation;
-  readonly probe: VideoStreamProbeInfo;
+  readonly probe: LocalVideoStreamSummary;
   readonly allowHevcDirect: boolean;
 }): VideoIngestionRoute {
   const { interpretation, probe, allowHevcDirect } = input;
@@ -90,13 +95,6 @@ function classifyVideoIngestion(input: {
 
 const execFileAsync = promisify(execFile);
 
-type VideoStreamProbeInfo = {
-  readonly codec?: string;
-  readonly pixFmt?: string;
-  readonly avgFrameRate?: PictureFrameRate;
-};
-
-const streamProbeCache = new Map<string, VideoStreamProbeInfo>();
 const inFlightTierAPreparations = new Map<string, Promise<TierAVideoPrepared | undefined>>();
 
 export type TierAVideoPrepared = {
@@ -108,10 +106,7 @@ export type TierAVideoPrepared = {
 };
 
 export async function localVideoSourceVersion(address: string): Promise<string | undefined> {
-  const file = await stat(address, { bigint: true }).catch(() => undefined);
-  return file === undefined ? undefined : JSON.stringify([
-    address, String(file.dev), String(file.ino), String(file.size), String(file.mtimeNs), String(file.ctimeNs),
-  ]);
+  return await tryReadFileVersion(address, { includeAddress: true, requireFile: false });
 }
 
 /** Reuse completed indexes of unchanged videos across renders by one local Executor. */
@@ -141,101 +136,9 @@ export function createPictureSourceFrameIndexReader(): PictureSourceFrameIndexRe
   };
 }
 
-async function probeVideoStreamInfo(input: {
-  readonly sourcePath: string;
-  readonly streamIndex: number;
-  readonly sourceVersion?: string;
-  readonly ffprobePath: string;
-  readonly signal?: AbortSignal;
-}): Promise<VideoStreamProbeInfo> {
-  const cacheKey = input.sourceVersion === undefined
-    ? undefined
-    : `${input.ffprobePath}\u0000${input.sourceVersion}\u0000${input.streamIndex}`;
-  if (cacheKey !== undefined) {
-    const hit = streamProbeCache.get(cacheKey);
-    if (hit !== undefined) {
-      streamProbeCache.delete(cacheKey);
-      streamProbeCache.set(cacheKey, hit);
-      return hit;
-    }
-  }
-  try {
-    const { stdout } = await execFileAsync(input.ffprobePath, [
-      "-v", "error",
-      "-select_streams", String(input.streamIndex),
-      "-show_entries", "stream=codec_name,pix_fmt,avg_frame_rate",
-      "-of", "json",
-      input.sourcePath,
-    ], {
-      timeout: 15_000,
-      windowsHide: true,
-      ...(input.signal === undefined ? {} : { signal: input.signal }),
-    });
-    const parsed = JSON.parse(stdout) as {
-      readonly streams?: readonly { readonly codec_name?: unknown; readonly pix_fmt?: unknown; readonly avg_frame_rate?: unknown }[];
-    };
-    const stream = parsed.streams?.[0];
-    const afrMatch = typeof stream?.avg_frame_rate === "string"
-      ? /^([1-9]\d*)\/([1-9]\d*)$/u.exec(stream.avg_frame_rate)
-      : null;
-    const avgFrameRate: PictureFrameRate | undefined = afrMatch !== null
-      && Number.isSafeInteger(Number(afrMatch[1])) && Number.isSafeInteger(Number(afrMatch[2]))
-      ? { numerator: Number(afrMatch[1]), denominator: Number(afrMatch[2]) }
-      : undefined;
-    const info: VideoStreamProbeInfo = {
-      ...(typeof stream?.codec_name === "string" && stream.codec_name.length > 0 ? { codec: stream.codec_name.toLowerCase() } : {}),
-      ...(typeof stream?.pix_fmt === "string" && stream.pix_fmt.length > 0 ? { pixFmt: stream.pix_fmt.toLowerCase() } : {}),
-      ...(avgFrameRate === undefined ? {} : { avgFrameRate }),
-    };
-    if (cacheKey !== undefined) {
-      streamProbeCache.set(cacheKey, info);
-      while (streamProbeCache.size > maximumCachedStreamProbes) {
-        const oldest = streamProbeCache.keys().next().value;
-        if (oldest === undefined) break;
-        streamProbeCache.delete(oldest);
-      }
-    }
-    return info;
-  } catch (error) {
-    if (input.signal?.aborted) throw error;
-    return {};
-  }
-}
-
-async function enforceRemuxCacheQuota(cacheDir: string, maxBytes = DEFAULT_REMUX_CACHE_MAX_BYTES): Promise<void> {
-  try {
-    const names = await readdir(cacheDir);
-    const entries: { readonly path: string; readonly size: number; readonly mtimeMs: number }[] = [];
-    let total = 0;
-    for (const name of names) {
-      if (!name.endsWith(".mp4") || name.startsWith(".")) continue;
-      const fullPath = join(cacheDir, name);
-      const info = await stat(fullPath).catch(() => undefined);
-      if (info === undefined || !info.isFile()) continue;
-      total += info.size;
-      entries.push({ path: fullPath, size: info.size, mtimeMs: info.mtimeMs });
-    }
-    if (total <= maxBytes) return;
-    const target = Math.floor(maxBytes * 0.85);
-    entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
-    for (const entry of entries) {
-      if (total <= target) break;
-      await unlink(entry.path).catch(() => undefined);
-      total -= entry.size;
-    }
-  } catch {
-    // Ignore transient cache eviction errors.
-  }
-}
-
 function normalizedDisplayExtent(interpretation: VideoPictureInterpretation): { readonly width: number; readonly height: number } {
-  const sar = interpretation.sampleAspectRatio;
-  const sarRatio = sar.numerator > 0 && sar.denominator > 0 ? sar.numerator / sar.denominator : 1;
-  const rotated = interpretation.rotationDegrees === 90 || interpretation.rotationDegrees === 270;
-  const rawW = rotated ? interpretation.codedHeight : interpretation.codedWidth * sarRatio;
-  const rawH = rotated ? interpretation.codedWidth * sarRatio : interpretation.codedHeight;
-  const even = (value: number) => Math.max(2, Math.round(value / 2) * 2);
-  return { width: even(rawW), height: even(rawH) };
+  const { widthPx, heightPx } = videoPictureDisplayExtent(interpretation);
+  return { width: evenDimension(widthPx), height: evenDimension(heightPx) };
 }
 
 function normalizedTierAInterpretation(
@@ -270,6 +173,7 @@ export async function maybeRemuxVideoSourceToMp4(input: {
   readonly cacheDir?: string;
   readonly onCacheWrite?: () => void;
   readonly ffmpegPath: string;
+  readonly ffprobePath?: string;
   readonly signal?: AbortSignal;
 }): Promise<string | undefined> {
   if (!isRemuxableVideoContainer(input.sourcePath, input.mediaType)) return undefined;
@@ -278,7 +182,7 @@ export async function maybeRemuxVideoSourceToMp4(input: {
   if (input.cacheDir !== undefined && input.cacheDir.trim().length > 0) {
     const version = await localVideoSourceVersion(input.sourcePath);
     if (version !== undefined) {
-      const key = createHash("sha256").update(`remux-v2\u0000${version}\u0000${input.streamIndex}`).digest("hex").slice(0, 32);
+      const key = createHash("sha256").update(`remux-v4\u0000${version}\u0000${input.streamIndex}`).digest("hex").slice(0, 32);
       finalPath = join(input.cacheDir, `${key}.mp4`);
       const existing = await stat(finalPath).catch(() => undefined);
       if (existing !== undefined && existing.isFile() && existing.size > 0) {
@@ -298,30 +202,55 @@ export async function maybeRemuxVideoSourceToMp4(input: {
       ? finalPath
       : join(targetDir, `.${randomUUID()}.remux.tmp.mp4`);
     try {
-      await execFileAsync(input.ffmpegPath, [
+      const remuxBaseArgs = [
         "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
         "-i", input.sourcePath,
         "-map", `0:${input.streamIndex}`,
         "-c:v", "copy", "-an", "-sn", "-dn",
-        "-avoid_negative_ts", "make_zero",
-        "-movflags", "+faststart",
-        tempPath,
-      ], {
-        timeout: 30_000,
-        windowsHide: true,
-        ...(input.signal === undefined ? {} : { signal: input.signal }),
-      });
+      ];
+      try {
+        await execFileAsync(input.ffmpegPath, [
+          ...remuxBaseArgs,
+          "-bsf:v", "setts=pts=PTS-STARTPTS:dts=DTS-STARTPTS",
+          "-movflags", "+faststart",
+          tempPath,
+        ], {
+          timeout: 30_000,
+          windowsHide: true,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        });
+      } catch (primaryErr) {
+        if (input.signal?.aborted) throw primaryErr;
+        await unlink(tempPath).catch(() => undefined);
+        await execFileAsync(input.ffmpegPath, [
+          ...remuxBaseArgs,
+          "-avoid_negative_ts", "make_zero",
+          "-movflags", "+faststart",
+          tempPath,
+        ], {
+          timeout: 30_000,
+          windowsHide: true,
+          ...(input.signal === undefined ? {} : { signal: input.signal }),
+        });
+      }
       if (tempPath !== finalPath) {
         await rename(tempPath, finalPath);
-        if (input.onCacheWrite !== undefined) input.onCacheWrite();
-        else void enforceRemuxCacheQuota(targetDir!);
+        input.onCacheWrite?.();
       }
       const info = await stat(finalPath).catch(() => undefined);
       if (info === undefined || !info.isFile() || info.size <= 0) {
         await unlink(finalPath).catch(() => undefined);
         return undefined;
       }
-      return { path: finalPath, origin: "remux", presentationStart: exactTemporalZero() };
+      const remuxVersion = await localVideoSourceVersion(finalPath);
+      const remuxProbe = await probeLocalVideoStreamSummary({
+        sourcePath: finalPath,
+        streamIndex: 0,
+        ...(remuxVersion === undefined ? {} : { sourceVersion: remuxVersion }),
+        ...(input.ffprobePath === undefined ? {} : { ffprobePath: input.ffprobePath }),
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      });
+      return { path: finalPath, origin: "remux", presentationStart: remuxProbe.presentationStart ?? exactTemporalZero() };
     } catch {
       await unlink(tempPath).catch(() => undefined);
       return undefined;
@@ -388,7 +317,7 @@ export async function ensureTierAVideoMp4(input: {
   const interpretation = input.interpretation;
   const hasAlpha = interpretation !== undefined && interpretation.picture.alphaMode !== "opaque";
 
-  const probe = await probeVideoStreamInfo({
+  const probe = await probeLocalVideoStreamSummary({
     sourcePath: input.sourcePath,
     streamIndex: input.streamIndex,
     ...(version === undefined ? {} : { sourceVersion: version }),
@@ -418,10 +347,19 @@ export async function ensureTierAVideoMp4(input: {
       ...(input.cacheDir === undefined ? {} : { cacheDir: input.cacheDir }),
       ...(input.onCacheWrite === undefined ? {} : { onCacheWrite: input.onCacheWrite }),
       ffmpegPath: input.ffmpegPath,
+      ffprobePath,
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     });
     if (remuxed !== undefined) {
-      return { path: remuxed, origin: "remux", presentationStart: exactTemporalZero() };
+      const remuxVersion = await localVideoSourceVersion(remuxed);
+      const remuxProbe = await probeLocalVideoStreamSummary({
+        sourcePath: remuxed,
+        streamIndex: 0,
+        ...(remuxVersion === undefined ? {} : { sourceVersion: remuxVersion }),
+        ffprobePath,
+        ...(input.signal === undefined ? {} : { signal: input.signal }),
+      });
+      return { path: remuxed, origin: "remux", presentationStart: remuxProbe.presentationStart ?? exactTemporalZero() };
     }
   }
 
@@ -483,6 +421,12 @@ export async function ensureTierAVideoMp4(input: {
       ? []
       : localPictureDecoderInputArgs(interpretation.picture, probe.codec, input.streamIndex);
 
+    const sdrColor = buildFfmpegColorimetrySpec();
+    const rotationPrefix = (degrees: 0 | 90 | 180 | 270): string => {
+      const list = localPictureRotationFilters(degrees);
+      return list.length === 0 ? "" : `${list.join(",")},`;
+    };
+
     const build10BitEncodeArgs = (encoder: "libvpx-vp9" | "libsvtav1"): string[] => {
       const codecArgs = encoder === "libvpx-vp9"
         ? [
@@ -496,34 +440,27 @@ export async function ensureTierAVideoMp4(input: {
             "-preset", "8", "-crf", "14", "-g", "15",
             "-svtav1-params", "enable-overlays=0:lookahead=0",
           ];
-      const tagPrimaries = preservePlan?.tagPrimaries ?? "bt709";
-      const tagTransfer = preservePlan?.tagTransfer ?? "bt709";
-      const tagMatrix = preservePlan?.tagMatrix ?? "bt709";
-      const tagRange = preservePlan?.tagRange ?? "tv";
+      const color = preservePlan?.colorimetry ?? sdrColor;
 
       if (hasAlpha && interpretation !== undefined && extent !== undefined && preservePlan !== undefined) {
-        const rotation = interpretation.rotationDegrees === 0 ? ""
-          : interpretation.rotationDegrees === 90 ? "transpose=clock,"
-            : interpretation.rotationDegrees === 180 ? "hflip,vflip,"
-              : "transpose=cclock,";
+        const rotation = rotationPrefix(interpretation.rotationDegrees);
         const inRange = interpretation.picture.colorRange === "full" ? "pc" : "tv";
         const inMatrix = interpretation.picture.colorMatrix === "rgb"
           ? undefined
           : (interpretation.picture.colorMatrix === "bt2020nc" ? "bt2020" : interpretation.picture.colorMatrix);
-        const outScaleMatrix = preservePlan.outMatrix === "bt2020nc" ? "bt2020" : preservePlan.outMatrix;
         const colorScale = [
           `${extent.width}:${extent.height}`,
           "flags=lanczos",
           ...(inMatrix === undefined ? [] : [`in_color_matrix=${inMatrix}`]),
           `in_range=${inRange}`,
-          `out_color_matrix=${outScaleMatrix}`,
-          `out_range=${tagRange}`,
+          `out_color_matrix=${color.scaleMatrix}`,
+          `out_range=${color.tagRange}`,
         ].join(":");
         const filterComplex = [
           `[0:${input.streamIndex}]${rotation}split[c][a]`,
           `[c]scale=${colorScale},format=yuv420p10le[top]`,
-          `[a]alphaextract,scale=${extent.width}:${extent.height}:flags=lanczos:in_range=pc:out_color_matrix=${outScaleMatrix}:out_range=${tagRange},format=yuv420p10le[bot]`,
-          `[top][bot]vstack=inputs=2,setparams=color_primaries=${tagPrimaries}:color_trc=${tagTransfer}:colorspace=${tagMatrix}:range=${tagRange},setsar=1[out]`,
+          `[a]alphaextract,scale=${extent.width}:${extent.height}:flags=lanczos:in_range=pc:out_color_matrix=${color.scaleMatrix}:out_range=${color.tagRange},format=yuv420p10le[bot]`,
+          `[top][bot]vstack=inputs=2,${color.setparamsFilter},setsar=1[out]`,
         ].join(";");
         return [
           "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -535,7 +472,7 @@ export async function ensureTierAVideoMp4(input: {
           "-fps_mode", "passthrough",
           ...codecArgs,
           ...timescaleArgs,
-          "-colorspace", tagMatrix, "-color_primaries", tagPrimaries, "-color_trc", tagTransfer, "-color_range", tagRange,
+          ...color.ffmpegColorArgs,
           "-an", "-sn", "-dn", "-map_metadata", "-1",
           "-movflags", "+faststart",
           tempPath,
@@ -555,7 +492,7 @@ export async function ensureTierAVideoMp4(input: {
         "-fps_mode", "passthrough",
         ...codecArgs,
         ...timescaleArgs,
-        "-colorspace", tagMatrix, "-color_primaries", tagPrimaries, "-color_trc", tagTransfer, "-color_range", tagRange,
+        ...color.ffmpegColorArgs,
         "-an", "-sn", "-dn", "-map_metadata", "-1",
         "-movflags", "+faststart",
         tempPath,
@@ -564,10 +501,7 @@ export async function ensureTierAVideoMp4(input: {
 
     const build8BitEncodeArgs = (): string[] => {
       if (hasAlpha && interpretation !== undefined && extent !== undefined) {
-        const rotation = interpretation.rotationDegrees === 0 ? ""
-          : interpretation.rotationDegrees === 90 ? "transpose=clock,"
-            : interpretation.rotationDegrees === 180 ? "hflip,vflip,"
-              : "transpose=cclock,";
+        const rotation = rotationPrefix(interpretation.rotationDegrees);
         const decodeChain = rotation + localPictureDecodeFilters(
           interpretation.picture,
           extent,
@@ -576,9 +510,9 @@ export async function ensureTierAVideoMp4(input: {
         ).join(",");
         const filterComplex = [
           `[0:${input.streamIndex}]${decodeChain},split[c][a]`,
-          `[c]format=rgb24,scale=in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p[top]`,
-          `[a]alphaextract,scale=in_range=pc:out_color_matrix=bt709:out_range=tv,format=yuv420p[bot]`,
-          `[top][bot]vstack=inputs=2,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1[out]`,
+          `[c]format=rgb24,scale=in_range=pc:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},format=yuv420p[top]`,
+          `[a]alphaextract,scale=in_range=pc:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},format=yuv420p[bot]`,
+          `[top][bot]vstack=inputs=2,${sdrColor.setparamsFilter},setsar=1[out]`,
         ].join(";");
         return [
           "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -591,8 +525,8 @@ export async function ensureTierAVideoMp4(input: {
           "-c:v", "libx264", "-preset", "veryfast", "-crf", "10",
           "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
           ...timescaleArgs,
-          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-          "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
+          ...sdrColor.ffmpegColorArgs,
+          "-x264-params", sdrColor.x264ColorParams,
           "-an", "-sn", "-dn", "-map_metadata", "-1",
           "-movflags", "+faststart",
           tempPath,
@@ -601,7 +535,7 @@ export async function ensureTierAVideoMp4(input: {
 
       const vf = interpretation !== undefined && extent !== undefined
         ? localPictureProxyFilters(interpretation.picture, extent, interpretation.rotationDegrees).join(",")
-        : "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1";
+        : `scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},${sdrColor.setparamsFilter},setsar=1`;
       return [
         "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
         ...decoderInputArgs,
@@ -613,8 +547,8 @@ export async function ensureTierAVideoMp4(input: {
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
         "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
         ...timescaleArgs,
-        "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
-        "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=off",
+        ...sdrColor.ffmpegColorArgs,
+        "-x264-params", sdrColor.x264ColorParams,
         "-an", "-sn", "-dn", "-map_metadata", "-1",
         "-movflags", "+faststart",
         tempPath,
@@ -660,7 +594,7 @@ export async function ensureTierAVideoMp4(input: {
             ...(hasAlpha ? {} : {
               vfPrefix: interpretation !== undefined && extent !== undefined
                 ? localPictureProxyFilters(interpretation.picture, extent, interpretation.rotationDegrees).join(",")
-                : "scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setsar=1",
+                : `scale=trunc(iw/2)*2:trunc(ih/2)*2:out_color_matrix=${sdrColor.scaleMatrix}:out_range=${sdrColor.tagRange},${sdrColor.setparamsFilter},setsar=1`,
             }),
           });
           if (hasAlpha) throw primaryErr;
@@ -680,8 +614,7 @@ export async function ensureTierAVideoMp4(input: {
       }
       if (tempPath !== finalPath) {
         await rename(tempPath, finalPath);
-        if (input.onCacheWrite !== undefined) input.onCacheWrite();
-        else void enforceRemuxCacheQuota(targetDir!);
+        input.onCacheWrite?.();
       }
       const info = await stat(finalPath);
       if (!info.isFile() || info.size <= 0) {

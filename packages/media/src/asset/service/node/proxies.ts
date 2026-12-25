@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   mediaProxyNeeded, mediaProxySupported, resolveMedia, verifyMediaInterpretation, verifyMediaProxyProfile,
@@ -13,18 +13,11 @@ import type {
 } from "../proxies.js";
 import type { ProjectAssetService } from "../service.js";
 import type { ProjectMediaFiles } from "../types.js";
-
-type SourceIdentity = {
-  readonly dev: string;
-  readonly ino: string;
-  readonly size: string;
-  readonly mtime: string;
-  readonly ctime: string;
-};
+import { readFileVersion } from "./file-version.js";
 
 type ProxyRecord = {
   readonly profile: MediaProxyProfile;
-  readonly source: SourceIdentity;
+  readonly sourceVersion: string;
   /** Fingerprint of the accepted source picture interpretation so `asset.reinterpret` invalidates stale proxies. */
   readonly sourceInterpretation?: string;
   readonly interpretation: MediaInterpretation;
@@ -47,20 +40,7 @@ type ProxyAction = {
   task?: Promise<void>;
 };
 
-const defaultBudgetBytes = 2 * 1024 * 1024 * 1024;
 const maxConcurrentProxyGenerations = 2;
-
-async function sourceIdentity(address: string): Promise<SourceIdentity> {
-  const information = await stat(address, { bigint: true });
-  if (!information.isFile()) throw new Error(`Proxy source ${address} is not a regular file.`);
-  return {
-    dev: String(information.dev),
-    ino: String(information.ino),
-    size: String(information.size),
-    mtime: String(information.mtimeNs),
-    ctime: String(information.ctimeNs),
-  };
-}
 
 /** A proxy keeps the accepted media domain; otherwise frames would be sampled at the wrong times. */
 function sameDomain(source: MediaInterpretation, proxy: MediaInterpretation): boolean {
@@ -83,18 +63,16 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
   }) => void>();
   readonly #directory: string;
   readonly #executor: ProjectMediaProxyExecutor;
-  readonly #budget: number;
+  readonly #onWrite: (() => void) | undefined;
   readonly #work = new Set<Promise<void>>();
   readonly #waiters: Array<() => void> = [];
   #activeGenerations = 0;
-  #evictionChain: Promise<void> = Promise.resolve();
   #closed = false;
-  #lastWrittenDirectory: string | undefined;
 
   constructor(private readonly service: ProjectAssetService, options: ProjectMediaProxyOptions) {
     this.#directory = options.directory;
     this.#executor = options.executor;
-    this.#budget = options.budgetBytes ?? defaultBudgetBytes;
+    this.#onWrite = options.onWrite;
   }
 
   #assertOpen(): void {
@@ -148,8 +126,8 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
       if (!information.isFile() || information.size === 0) return undefined;
       const record = JSON.parse(await readFile(join(directory, "proxy.json"), "utf8")) as Partial<ProxyRecord>;
       if (record.profile === undefined || !sameProfile(record.profile, profile)) return undefined;
-      const expected = currentIdentityKey ?? JSON.stringify(await sourceIdentity(source.resource.address));
-      if (JSON.stringify(record.source) !== expected) return undefined;
+      const expected = currentIdentityKey ?? await readFileVersion(source.resource.address);
+      if (record.sourceVersion !== expected) return undefined;
       if (record.sourceInterpretation !== sourcePictureInterpretationKey(source)) return undefined;
       const interpretation = record.interpretation;
       verifyMediaInterpretation(interpretation);
@@ -203,8 +181,7 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
     try {
       // Do not inherit a caller's ProjectFileReads tracker into background proxy generation.
       const source = await this.service.resolveMedia(reference);
-      const beforeIdentity = await sourceIdentity(source.resource.address);
-      const beforeIdentityKey = JSON.stringify(beforeIdentity);
+      const beforeIdentityKey = await readFileVersion(source.resource.address);
       const beforeInterpKey = sourcePictureInterpretationKey(source);
       action.sourceIdentityKey = `${beforeIdentityKey}|${beforeInterpKey}`;
       action.state = { state: "running", progress: 0 };
@@ -220,15 +197,14 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
         throw new Error(`Proxy for ${reference.path} at ${profile.id} changed the accepted media domain.`);
       }
       action.controller.signal.throwIfAborted();
-      const afterIdentity = await sourceIdentity(source.resource.address);
-      if (JSON.stringify(afterIdentity) !== beforeIdentityKey) {
+      const afterIdentityKey = await readFileVersion(source.resource.address);
+      if (afterIdentityKey !== beforeIdentityKey) {
         throw new Error(`Proxy source ${reference.path} changed during proxy generation.`);
       }
       await rename(temporary, address);
-      this.#lastWrittenDirectory = directory;
       const record: ProxyRecord = {
         profile: { ...profile },
-        source: beforeIdentity,
+        sourceVersion: beforeIdentityKey,
         sourceInterpretation: beforeInterpKey,
         interpretation,
       };
@@ -241,53 +217,13 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
         try {
           listener({ reference, profile });
         } catch {
-          // Listener failure must never roll back a ready proxy or skip eviction.
+          // Listener failure must never roll back a ready proxy or skip quota notification.
         }
       }
-      this.#scheduleEvict();
+      this.#onWrite?.();
     } finally {
       this.#releaseGenerationSlot();
       await rm(temporary, { force: true }).catch(() => undefined);
-    }
-  }
-
-  #scheduleEvict(): void {
-    this.#evictionChain = this.#evictionChain.then(() => this.#evict()).catch(() => undefined);
-  }
-
-  async #evict(): Promise<void> {
-    const bundles = new Map<string, { directory: string; size: number; at: number }>();
-    const walk = async (directory: string): Promise<void> => {
-      const children = await readdir(directory, { withFileTypes: true });
-      for (const child of children) {
-        const path = join(directory, child.name);
-        if (child.isDirectory()) await walk(path);
-        else if (child.isFile() && (child.name === "proxy.mp4" || child.name === "proxy.json")) {
-          const information = await stat(path);
-          const existing = bundles.get(directory);
-          if (existing === undefined) {
-            bundles.set(directory, { directory, size: information.size, at: information.mtimeMs });
-          } else {
-            existing.size += information.size;
-            if (child.name === "proxy.mp4" || information.mtimeMs > existing.at) existing.at = information.mtimeMs;
-          }
-        }
-      }
-    };
-    await walk(this.#directory).catch(() => undefined);
-    const entries = [...bundles.values()].sort((left, right) => left.at - right.at);
-    let total = entries.reduce((sum, entry) => sum + entry.size, 0);
-    for (const entry of entries) {
-      if (total <= this.#budget) break;
-      if (entry.directory === this.#lastWrittenDirectory) continue;
-      await rm(join(entry.directory, "proxy.mp4"), { force: true }).catch(() => undefined);
-      await rm(join(entry.directory, "proxy.json"), { force: true }).catch(() => undefined);
-      for (const [key, action] of this.#actions) {
-        if (action.directory === entry.directory && action.state.state === "ready") {
-          this.#actions.delete(key);
-        }
-      }
-      total -= entry.size;
     }
   }
 
@@ -295,7 +231,7 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
     this.#assertOpen();
     verifyMediaProxyProfile(profile);
     const source = await this.service.resolveMedia(reference, files);
-    const currentIdentityKey = await sourceIdentity(source.resource.address).then(value => JSON.stringify(value)).catch(() => undefined);
+    const currentIdentityKey = await readFileVersion(source.resource.address).catch(() => undefined);
     const currentFullKey = currentIdentityKey === undefined ? undefined : `${currentIdentityKey}|${sourcePictureInterpretationKey(source)}`;
     const record = await this.#readRecord(reference, profile, source, currentIdentityKey);
     const key = this.#key(reference, profile);
@@ -369,7 +305,7 @@ export class NodeProjectMediaProxies implements ProjectMediaProxies {
     this.#closed = true;
     this.#listeners.clear();
     for (const action of this.#actions.values()) action.controller.abort();
-    await Promise.allSettled([...this.#work, this.#evictionChain]);
+    await Promise.allSettled([...this.#work]);
     await this.#executor.close();
   }
 }

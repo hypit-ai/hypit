@@ -1,4 +1,20 @@
-import type { PicturePointProjection3d } from "@hypit/picture-program";
+import {
+  evalSpatialSpanAtProgress,
+  evaluateAnimationEasing,
+  evaluateCompiledSpatialRawWithTangent,
+  evaluatePictureAnimatedTrack,
+  evaluatePictureAnimatedTrackWithTangent,
+  getCompiledKeyframeRats,
+  getSpatialPlan,
+  interpolateOklabHexColor,
+  interpolatePicturePaths,
+  isZeroSpatialTangent,
+  makeSpatialSubSegment,
+  subdivideSpatialCubic,
+  type PictureAnimatedTrack,
+  type PicturePointProjection3d,
+  type SpatialVec,
+} from "@hypit/picture-program";
 import {
   addExactTemporalValues,
   addRational,
@@ -9,7 +25,6 @@ import {
   divideRational,
   exactTemporalRational,
   exactTemporalZero,
-  floorDivideRational,
   formatExactRationalWire,
   multiplyRational,
   parseExactRationalWire,
@@ -240,13 +255,6 @@ export type NleAnimationCompileContext = {
   readonly compDuration?: ExactTemporalValue;
 };
 
-const easingPresets: Readonly<Record<Exclude<NleEasingName, "linear" | "hold">, readonly [number, number, number, number]>> = {
-  ease: [0.25, 0.1, 0.25, 1],
-  "ease-in": [0.42, 0, 1, 1],
-  "ease-out": [0, 0, 0.58, 1],
-  "ease-in-out": [0.42, 0, 0.58, 1],
-};
-
 const HEX_COLOR = /^#(?:[\da-f]{6}|[\da-f]{8})$/iu;
 const PROPERTY_SEGMENT = /^[A-Za-z0-9_-]{1,128}$/u;
 
@@ -257,8 +265,8 @@ function offsetToRat(offset: number | ExactTemporalValue): Rational {
   return exactTemporalRational(offset);
 }
 
-function exactSeconds(value: ExactTemporalValue): number {
-  return rationalToNumber(exactTemporalRational(value));
+function toEvalRational(at: ExactTemporalValue | Rational): Rational {
+  return "ticks" in at ? exactTemporalRational(at) : at;
 }
 
 function resolvedKeyframeTime(
@@ -274,16 +282,6 @@ function resolvedKeyframeTime(
     t: formatExactRationalWire(rat),
     rat,
   };
-}
-
-const compiledKfRatCache = new WeakMap<CompiledNleAnimatedTrack, readonly Rational[]>();
-
-function getCompiledKfRats(compiled: CompiledNleAnimatedTrack): readonly Rational[] {
-  let cached = compiledKfRatCache.get(compiled);
-  if (cached) return cached;
-  cached = compiled.keyframes.map(kf => parseExactRationalWire(kf.t));
-  compiledKfRatCache.set(compiled, cached);
-  return cached;
 }
 
 export function isNleKeyframeAnimatedTrack(value: unknown): value is NleKeyframeAnimatedTrack {
@@ -516,71 +514,8 @@ export function formatNlePathString(path: NleAnimatedPath): string {
   return parts.join(";");
 }
 
-function subdividePathOnce(pts: NlePathPoint[], closed: boolean): NlePathPoint[] {
-  const segCount = closed ? pts.length : pts.length - 1;
-  if (segCount <= 0) return pts;
-  let bestIdx = 0;
-  let bestDistSq = -1;
-  for (let i = 0; i < segCount; i += 1) {
-    const a = pts[i]!.p;
-    const b = pts[(i + 1) % pts.length]!.p;
-    const dx = b[0] - a[0];
-    const dy = b[1] - a[1];
-    const d2 = dx * dx + dy * dy;
-    if (d2 > bestDistSq) {
-      bestDistSq = d2;
-      bestIdx = i;
-    }
-  }
-  const i0 = bestIdx;
-  const i1 = (bestIdx + 1) % pts.length;
-  const a = pts[i0]!;
-  const b = pts[i1]!;
-  const p0 = a.p;
-  const p3 = b.p;
-  const aOut = a.out ?? [0, 0];
-  const bIn = b.in ?? [0, 0];
-  const c1x = p0[0] + aOut[0], c1y = p0[1] + aOut[1];
-  const c2x = p3[0] + bIn[0], c2y = p3[1] + bIn[1];
-  const m01x = (p0[0] + c1x) * 0.5, m01y = (p0[1] + c1y) * 0.5;
-  const m12x = (c1x + c2x) * 0.5, m12y = (c1y + c2y) * 0.5;
-  const m23x = (c2x + p3[0]) * 0.5, m23y = (c2y + p3[1]) * 0.5;
-  const m012x = (m01x + m12x) * 0.5, m012y = (m01y + m12y) * 0.5;
-  const m123x = (m12x + m23x) * 0.5, m123y = (m12y + m23y) * 0.5;
-  const mx = (m012x + m123x) * 0.5, my = (m012y + m123y) * 0.5;
-  const out = pts.slice();
-  out[i0] = { p: p0, ...(a.in === undefined ? {} : { in: a.in }), out: [m01x - p0[0], m01y - p0[1]] };
-  out[i1] = { p: p3, in: [m23x - p3[0], m23y - p3[1]], ...(b.out === undefined ? {} : { out: b.out }) };
-  const midPt: NlePathPoint = {
-    p: [mx, my],
-    in: [m012x - mx, m012y - my],
-    out: [m123x - mx, m123y - my],
-  };
-  out.splice(i0 + 1, 0, midPt);
-  return out;
-}
-
 export function interpolateNlePaths(from: NleAnimatedPath, to: NleAnimatedPath, p: number): NleAnimatedPath {
-  if (p <= 0) return from;
-  if (p >= 1) return to;
-  if (from.closed !== to.closed) return p >= 1 ? to : from;
-  let ptsA = [...from.points];
-  let ptsB = [...to.points];
-  while (ptsA.length < ptsB.length) ptsA = subdividePathOnce(ptsA, from.closed);
-  while (ptsB.length < ptsA.length) ptsB = subdividePathOnce(ptsB, to.closed);
-  const points: NlePathPoint[] = ptsA.map((a, i) => {
-    const b = ptsB[i]!;
-    const aIn = a.in ?? [0, 0], bIn = b.in ?? [0, 0];
-    const aOut = a.out ?? [0, 0], bOut = b.out ?? [0, 0];
-    const inH: NleAnimatedVec2 = [aIn[0] + (bIn[0] - aIn[0]) * p, aIn[1] + (bIn[1] - aIn[1]) * p];
-    const outH: NleAnimatedVec2 = [aOut[0] + (bOut[0] - aOut[0]) * p, aOut[1] + (bOut[1] - aOut[1]) * p];
-    return {
-      p: [a.p[0] + (b.p[0] - a.p[0]) * p, a.p[1] + (b.p[1] - a.p[1]) * p],
-      ...(isZeroPair(inH) ? {} : { in: inH }),
-      ...(isZeroPair(outH) ? {} : { out: outH }),
-    };
-  });
-  return { closed: from.closed, points };
+  return interpolatePicturePaths(from, to, p);
 }
 
 function assertKeyframeValue(
@@ -626,7 +561,7 @@ function assertKeyframeValue(
 }
 
 export function isNleZeroSpatialTangent(value: readonly number[] | undefined): boolean {
-  return value === undefined || value.every(entry => entry === 0);
+  return isZeroSpatialTangent(value);
 }
 
 export function isNleSpatialRovingKeyframe<V extends NleAnimatedVec2 | NleAnimatedVec3>(
@@ -982,160 +917,11 @@ export function assertNleAnimatedNumber(
   assertNleAnimatedTrack(value, label, { expectedType: "number", ...(bounds === undefined ? {} : { bounds }) });
 }
 
-function sampleCubicBezier(p1: number, p2: number, u: number): number {
-  const inv = 1 - u;
-  return 3 * inv * inv * u * p1 + 3 * inv * u * u * p2 + u * u * u;
-}
-
-function sampleCubicBezierDerivative(p1: number, p2: number, u: number): number {
-  const inv = 1 - u;
-  return 3 * inv * inv * p1 + 6 * inv * u * (p2 - p1) + 3 * u * u * (1 - p2);
-}
-
-function solveCubicBezier(x1: number, y1: number, x2: number, y2: number, t: number): number {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  if (x1 === y1 && x2 === y2) return t;
-  let u = t;
-  for (let i = 0; i < 6; i += 1) {
-    const err = sampleCubicBezier(x1, x2, u) - t;
-    if (Math.abs(err) < 1e-6) return sampleCubicBezier(y1, y2, u);
-    const d = sampleCubicBezierDerivative(x1, x2, u);
-    if (Math.abs(d) < 1e-6) break;
-    u = Math.max(0, Math.min(1, u - err / d));
-  }
-  let lo = 0;
-  let hi = 1;
-  for (let i = 0; i < 18; i += 1) {
-    const mid = (lo + hi) * 0.5;
-    const x = sampleCubicBezier(x1, x2, mid);
-    if (Math.abs(x - t) < 1e-6) return sampleCubicBezier(y1, y2, mid);
-    if (x < t) lo = mid;
-    else hi = mid;
-  }
-  return sampleCubicBezier(y1, y2, (lo + hi) * 0.5);
-}
-
 export function evaluateNleEasing(easing: NleEasing | undefined, t: number): number {
-  if (t <= 0) return 0;
-  if (t >= 1) return 1;
-  if (easing === undefined || easing === "linear") return t;
-  if (easing === "hold") return 0;
-  const [x1, y1, x2, y2] = typeof easing === "string" ? easingPresets[easing] : easing.cubicBezier;
-  return solveCubicBezier(x1, y1, x2, y2, t);
+  return evaluateAnimationEasing(easing, t);
 }
 
-function easingEndSlope(easing: NleEasing | undefined): number {
-  if (easing === undefined || easing === "linear") return 1;
-  if (easing === "hold") return 0;
-  const [x1, y1, x2, y2] = typeof easing === "string" ? easingPresets[easing] : easing.cubicBezier;
-  if (1 - x2 > 1e-4) return (1 - y2) / (1 - x2);
-  const eps = 1e-4;
-  return (1 - solveCubicBezier(x1, y1, x2, y2, 1 - eps)) / eps;
-}
-
-// Perceptual sRGB <-> OKLab interpolation for color keyframes (matching @hypit/picture-program/oklab).
-function srgbToLinear(c: number): number {
-  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-}
-
-function linearToSrgb(c: number): number {
-  const clamped = Math.max(0, Math.min(1, c));
-  return clamped <= 0.0031308 ? clamped * 12.92 : 1.055 * (clamped ** (1 / 2.4)) - 0.055;
-}
-
-function parseHexRgba(hex: string): readonly [number, number, number, number] {
-  const r = Number.parseInt(hex.slice(1, 3), 16) / 255;
-  const g = Number.parseInt(hex.slice(3, 5), 16) / 255;
-  const b = Number.parseInt(hex.slice(5, 7), 16) / 255;
-  const a = hex.length === 9 ? Number.parseInt(hex.slice(7, 9), 16) / 255 : 1;
-  return [r, g, b, a];
-}
-
-function formatHexRgba(r: number, g: number, b: number, a: number, includeAlpha: boolean): string {
-  const byte = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, "0");
-  return `#${byte(r)}${byte(g)}${byte(b)}${includeAlpha ? byte(a) : ""}`;
-}
-
-function linearRgbToOklab(r: number, g: number, b: number): readonly [number, number, number] {
-  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-  return [
-    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
-  ];
-}
-
-function oklabToLinearRgb(L: number, a: number, b: number): readonly [number, number, number] {
-  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
-  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
-  const s = (L - 0.0894841775 * a - 1.2914855480 * b) ** 3;
-  return [
-    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
-    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
-    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
-  ];
-}
-
-export function interpolateOklabHexColor(fromHex: string, toHex: string, p: number): string {
-  const [r0, g0, b0, a0] = parseHexRgba(fromHex);
-  const [r1, g1, b1, a1] = parseHexRgba(toHex);
-  const [L0, oa0, ob0] = linearRgbToOklab(srgbToLinear(r0), srgbToLinear(g0), srgbToLinear(b0));
-  const [L1, oa1, ob1] = linearRgbToOklab(srgbToLinear(r1), srgbToLinear(g1), srgbToLinear(b1));
-  const [lr, lg, lb] = oklabToLinearRgb(L0 + (L1 - L0) * p, oa0 + (oa1 - oa0) * p, ob0 + (ob1 - ob0) * p);
-  const includeAlpha = fromHex.length === 9 || toHex.length === 9;
-  return formatHexRgba(linearToSrgb(lr), linearToSrgb(lg), linearToSrgb(lb), a0 + (a1 - a0) * p, includeAlpha);
-}
-
-function interpolateValue(
-  type: NleAnimatedValueType,
-  left: NleAnimatedValue,
-  right: NleAnimatedValue,
-  p: number,
-): NleAnimatedValue {
-  if (type === "number") {
-    const a = left as number, b = right as number;
-    return a + (b - a) * p;
-  }
-  if (type === "vec2") {
-    const a = left as NleAnimatedVec2, b = right as NleAnimatedVec2;
-    return [a[0] + (b[0] - a[0]) * p, a[1] + (b[1] - a[1]) * p] as const;
-  }
-  if (type === "vec3") {
-    const a = left as NleAnimatedVec3, b = right as NleAnimatedVec3;
-    return [a[0] + (b[0] - a[0]) * p, a[1] + (b[1] - a[1]) * p, a[2] + (b[2] - a[2]) * p] as const;
-  }
-  if (type === "color") {
-    return interpolateOklabHexColor(left as string, right as string, p);
-  }
-  if (type === "path") {
-    return interpolateNlePaths(left as NleAnimatedPath, right as NleAnimatedPath, p);
-  }
-  return p >= 1 ? right : left;
-}
-
-function addScaledDelta(
-  type: NleAnimatedValueType,
-  base: NleAnimatedValue,
-  from: NleAnimatedValue,
-  to: NleAnimatedValue,
-  factor: number,
-): NleAnimatedValue {
-  if (type === "number") {
-    return (base as number) + ((to as number) - (from as number)) * factor;
-  }
-  if (type === "vec2") {
-    const b = base as NleAnimatedVec2, f = from as NleAnimatedVec2, t = to as NleAnimatedVec2;
-    return [b[0] + (t[0] - f[0]) * factor, b[1] + (t[1] - f[1]) * factor] as const;
-  }
-  if (type === "vec3") {
-    const b = base as NleAnimatedVec3, f = from as NleAnimatedVec3, t = to as NleAnimatedVec3;
-    return [b[0] + (t[0] - f[0]) * factor, b[1] + (t[1] - f[1]) * factor, b[2] + (t[2] - f[2]) * factor] as const;
-  }
-  return base;
-}
+export { interpolateOklabHexColor };
 
 export function resolveNleKeyframeTime<V extends NleAnimatedValue>(
   keyframe: NleKeyframe<V>,
@@ -1166,324 +952,6 @@ export type CompiledNleAnimatedTrack<V extends NleAnimatedValue = NleAnimatedVal
   readonly max?: number;
   readonly project3d?: PicturePointProjection3d;
 };
-
-type VecTuple = readonly number[];
-
-const SPATIAL_LUT_STEPS = 64;
-
-function vecAdd(a: VecTuple, b: VecTuple): VecTuple {
-  return a.length === 2 ? [a[0]! + b[0]!, a[1]! + b[1]!] : [a[0]! + b[0]!, a[1]! + b[1]!, a[2]! + b[2]!];
-}
-
-function vecSub(a: VecTuple, b: VecTuple): VecTuple {
-  return a.length === 2 ? [a[0]! - b[0]!, a[1]! - b[1]!] : [a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!];
-}
-
-function vecLerp(a: VecTuple, b: VecTuple, u: number): VecTuple {
-  return a.length === 2
-    ? [a[0]! + (b[0]! - a[0]!) * u, a[1]! + (b[1]! - a[1]!) * u]
-    : [a[0]! + (b[0]! - a[0]!) * u, a[1]! + (b[1]! - a[1]!) * u, a[2]! + (b[2]! - a[2]!) * u];
-}
-
-function vecAddScaled(a: VecTuple, b: VecTuple, scale: number): VecTuple {
-  return a.length === 2
-    ? [a[0]! + b[0]! * scale, a[1]! + b[1]! * scale]
-    : [a[0]! + b[0]! * scale, a[1]! + b[1]! * scale, a[2]! + b[2]! * scale];
-}
-
-function vecNeg(a: VecTuple): VecTuple {
-  return a.length === 2 ? [-a[0]!, -a[1]!] : [-a[0]!, -a[1]!, -a[2]!];
-}
-
-function vecLenSq(a: VecTuple): number {
-  return a.length === 2
-    ? a[0]! * a[0]! + a[1]! * a[1]!
-    : a[0]! * a[0]! + a[1]! * a[1]! + a[2]! * a[2]!;
-}
-
-function vecDist(a: VecTuple, b: VecTuple): number {
-  return Math.sqrt(vecLenSq(vecSub(b, a)));
-}
-
-function vecUnit(a: VecTuple | null): VecTuple | null {
-  if (a === null) return null;
-  const len = Math.sqrt(vecLenSq(a));
-  if (len <= 1e-9) return null;
-  const inv = 1 / len;
-  return a.length === 2 ? [a[0]! * inv, a[1]! * inv] : [a[0]! * inv, a[1]! * inv, a[2]! * inv];
-}
-
-function evalCubicVec(p0: VecTuple, c1: VecTuple, c2: VecTuple, p3: VecTuple, u: number): VecTuple {
-  const inv = 1 - u;
-  const w0 = inv * inv * inv;
-  const w1 = 3 * inv * inv * u;
-  const w2 = 3 * inv * u * u;
-  const w3 = u * u * u;
-  if (p0.length === 2) {
-    return [
-      w0 * p0[0]! + w1 * c1[0]! + w2 * c2[0]! + w3 * p3[0]!,
-      w0 * p0[1]! + w1 * c1[1]! + w2 * c2[1]! + w3 * p3[1]!,
-    ];
-  }
-  return [
-    w0 * p0[0]! + w1 * c1[0]! + w2 * c2[0]! + w3 * p3[0]!,
-    w0 * p0[1]! + w1 * c1[1]! + w2 * c2[1]! + w3 * p3[1]!,
-    w0 * p0[2]! + w1 * c1[2]! + w2 * c2[2]! + w3 * p3[2]!,
-  ];
-}
-
-function evalCubicDerivVec(p0: VecTuple, c1: VecTuple, c2: VecTuple, p3: VecTuple, u: number): VecTuple {
-  const inv = 1 - u;
-  const w0 = 3 * inv * inv;
-  const w1 = 6 * inv * u;
-  const w2 = 3 * u * u;
-  if (p0.length === 2) {
-    return [
-      w0 * (c1[0]! - p0[0]!) + w1 * (c2[0]! - c1[0]!) + w2 * (p3[0]! - c2[0]!),
-      w0 * (c1[1]! - p0[1]!) + w1 * (c2[1]! - c1[1]!) + w2 * (p3[1]! - c2[1]!),
-    ];
-  }
-  return [
-    w0 * (c1[0]! - p0[0]!) + w1 * (c2[0]! - c1[0]!) + w2 * (p3[0]! - c2[0]!),
-    w0 * (c1[1]! - p0[1]!) + w1 * (c2[1]! - c1[1]!) + w2 * (p3[1]! - c2[1]!),
-    w0 * (c1[2]! - p0[2]!) + w1 * (c2[2]! - c1[2]!) + w2 * (p3[2]! - c2[2]!),
-  ];
-}
-
-type CompiledSpatialSubSegment = {
-  readonly leftIdx: number;
-  readonly p0: VecTuple;
-  readonly c1: VecTuple;
-  readonly c2: VecTuple;
-  readonly p3: VecTuple;
-  readonly curved: boolean;
-  readonly len: number;
-  readonly cumStart: number;
-  readonly cumEnd: number;
-  readonly lut?: Float64Array;
-};
-
-type CompiledSpatialSpan = {
-  readonly startIdx: number;
-  readonly endIdx: number;
-  readonly t0: number;
-  readonly t1: number;
-  readonly easing?: NleEasing;
-  readonly segments: readonly CompiledSpatialSubSegment[];
-  readonly totalLen: number;
-};
-
-type CompiledSpatialPlan = {
-  readonly spans: readonly CompiledSpatialSpan[];
-  readonly firstTangent: VecTuple | null;
-  readonly lastTangent: VecTuple | null;
-};
-
-function buildArcLengthLut(p0: VecTuple, c1: VecTuple, c2: VecTuple, p3: VecTuple): Float64Array {
-  const lut = new Float64Array(SPATIAL_LUT_STEPS + 1);
-  let prev = p0;
-  let total = 0;
-  for (let i = 1; i <= SPATIAL_LUT_STEPS; i += 1) {
-    const pt = evalCubicVec(p0, c1, c2, p3, i / SPATIAL_LUT_STEPS);
-    total += vecDist(prev, pt);
-    lut[i] = total;
-    prev = pt;
-  }
-  return lut;
-}
-
-function invertArcLengthLut(lut: Float64Array, target: number): number {
-  const total = lut[SPATIAL_LUT_STEPS]!;
-  if (total <= 1e-12 || target <= 0) return 0;
-  if (target >= total) return 1;
-  let lo = 0;
-  let hi = SPATIAL_LUT_STEPS;
-  while (lo + 1 < hi) {
-    const mid = (lo + hi) >> 1;
-    if (lut[mid]! <= target) lo = mid;
-    else hi = mid;
-  }
-  const d0 = lut[lo]!;
-  const d1 = lut[hi]!;
-  const frac = d1 > d0 ? (target - d0) / (d1 - d0) : 0;
-  return (lo + frac) / SPATIAL_LUT_STEPS;
-}
-
-function evalSubSegmentTangent(sub: CompiledSpatialSubSegment, u: number): VecTuple | null {
-  if (!sub.curved) {
-    const d = vecSub(sub.p3, sub.p0);
-    return vecLenSq(d) > 1e-12 ? d : null;
-  }
-  const d = evalCubicDerivVec(sub.p0, sub.c1, sub.c2, sub.p3, u);
-  if (vecLenSq(d) > 1e-10) return d;
-  const u0 = Math.max(0, u - 1e-3);
-  const u1 = Math.min(1, u + 1e-3);
-  if (u1 > u0) {
-    const chord = vecSub(evalCubicVec(sub.p0, sub.c1, sub.c2, sub.p3, u1), evalCubicVec(sub.p0, sub.c1, sub.c2, sub.p3, u0));
-    if (vecLenSq(chord) > 1e-12) return chord;
-  }
-  const fallback = vecSub(sub.p3, sub.p0);
-  return vecLenSq(fallback) > 1e-12 ? fallback : null;
-}
-
-function makeSpatialSubSegment(
-  leftIdx: number,
-  left: CompiledNleAnimatedKeyframe,
-  right: CompiledNleAnimatedKeyframe,
-  cumStart: number,
-): CompiledSpatialSubSegment {
-  const p0 = left.v as VecTuple;
-  const p3 = right.v as VecTuple;
-  const curved = !isNleZeroSpatialTangent(left.ot) || !isNleZeroSpatialTangent(right.it);
-  const c1 = isNleZeroSpatialTangent(left.ot) ? p0 : vecAdd(p0, left.ot!);
-  const c2 = isNleZeroSpatialTangent(right.it) ? p3 : vecAdd(p3, right.it!);
-  if (!curved) {
-    const len = vecDist(p0, p3);
-    return { leftIdx, p0, c1, c2, p3, curved: false, len, cumStart, cumEnd: cumStart + len };
-  }
-  const lut = buildArcLengthLut(p0, c1, c2, p3);
-  const len = lut[SPATIAL_LUT_STEPS]!;
-  return { leftIdx, p0, c1, c2, p3, curved: true, len, cumStart, cumEnd: cumStart + len, lut };
-}
-
-const spatialPlanCache = new WeakMap<CompiledNleAnimatedTrack, CompiledSpatialPlan>();
-
-function getSpatialPlan(compiled: CompiledNleAnimatedTrack): CompiledSpatialPlan {
-  const cached = spatialPlanCache.get(compiled);
-  if (cached !== undefined) return cached;
-  const kfs = compiled.keyframes;
-  const spans: CompiledSpatialSpan[] = [];
-  let startIdx = 0;
-  while (startIdx < kfs.length - 1) {
-    let endIdx = startIdx + 1;
-    while (endIdx < kfs.length - 1 && kfs[endIdx]!.rv === true) endIdx += 1;
-    const segments: CompiledSpatialSubSegment[] = [];
-    let cum = 0;
-    for (let j = startIdx; j < endIdx; j += 1) {
-      const sub = makeSpatialSubSegment(j, kfs[j]!, kfs[j + 1]!, cum);
-      segments.push(sub);
-      cum = sub.cumEnd;
-    }
-    const rats = getCompiledKfRats(compiled);
-    spans.push({
-      startIdx,
-      endIdx,
-      t0: rationalToNumber(rats[startIdx]!),
-      t1: rationalToNumber(rats[endIdx]!),
-      ...(kfs[startIdx]!.e === undefined ? {} : { easing: kfs[startIdx]!.e }),
-      segments,
-      totalLen: cum,
-    });
-    startIdx = endIdx;
-  }
-  let firstTangent: VecTuple | null = null;
-  for (const span of spans) {
-    for (const sub of span.segments) {
-      const tan = evalSubSegmentTangent(sub, 0);
-      if (tan !== null) { firstTangent = tan; break; }
-    }
-    if (firstTangent !== null) break;
-  }
-  let lastTangent: VecTuple | null = null;
-  for (let s = spans.length - 1; s >= 0; s -= 1) {
-    const segs = spans[s]!.segments;
-    for (let j = segs.length - 1; j >= 0; j -= 1) {
-      const tan = evalSubSegmentTangent(segs[j]!, 1);
-      if (tan !== null) { lastTangent = tan; break; }
-    }
-    if (lastTangent !== null) break;
-  }
-  const plan: CompiledSpatialPlan = { spans, firstTangent, lastTangent };
-  spatialPlanCache.set(compiled, plan);
-  return plan;
-}
-
-function evalSpatialSpanAtProgress(
-  span: CompiledSpatialSpan,
-  p: number,
-): { readonly value: VecTuple; readonly tangent: VecTuple | null; readonly subIdx: number; readonly u: number } {
-  const firstSub = span.segments[0]!;
-  const lastSub = span.segments[span.segments.length - 1]!;
-  if (span.segments.length === 1 && !firstSub.curved) {
-    return {
-      value: vecLerp(firstSub.p0, firstSub.p3, p),
-      tangent: evalSubSegmentTangent(firstSub, p),
-      subIdx: firstSub.leftIdx,
-      u: Math.max(0, Math.min(1, p)),
-    };
-  }
-  if (span.totalLen <= 1e-9) {
-    return { value: firstSub.p0, tangent: null, subIdx: firstSub.leftIdx, u: 0 };
-  }
-  if (p < 0) {
-    const dir = vecUnit(evalSubSegmentTangent(firstSub, 0));
-    return {
-      value: dir === null ? firstSub.p0 : vecAddScaled(firstSub.p0, dir, p * span.totalLen),
-      tangent: dir,
-      subIdx: firstSub.leftIdx,
-      u: 0,
-    };
-  }
-  if (p > 1) {
-    const dir = vecUnit(evalSubSegmentTangent(lastSub, 1));
-    return {
-      value: dir === null ? lastSub.p3 : vecAddScaled(lastSub.p3, dir, (p - 1) * span.totalLen),
-      tangent: dir,
-      subIdx: lastSub.leftIdx,
-      u: 1,
-    };
-  }
-  const target = p * span.totalLen;
-  let chosen = lastSub;
-  for (const sub of span.segments) {
-    if (target <= sub.cumEnd || sub === lastSub) {
-      chosen = sub;
-      break;
-    }
-  }
-  const localDist = target - chosen.cumStart;
-  const u = chosen.curved
-    ? invertArcLengthLut(chosen.lut!, localDist)
-    : (chosen.len > 1e-12 ? Math.max(0, Math.min(1, localDist / chosen.len)) : 0);
-  const value = chosen.curved ? evalCubicVec(chosen.p0, chosen.c1, chosen.c2, chosen.p3, u) : vecLerp(chosen.p0, chosen.p3, u);
-  return { value, tangent: evalSubSegmentTangent(chosen, u), subIdx: chosen.leftIdx, u };
-}
-
-function evaluateSpatialPlanAt(
-  compiled: CompiledNleAnimatedTrack,
-  plan: CompiledSpatialPlan,
-  rats: readonly Rational[],
-  tRat: Rational,
-): { readonly value: VecTuple; readonly tangent: VecTuple | null } {
-  const kfs = compiled.keyframes;
-  const first = kfs[0]!;
-  if (compareRational(tRat, rats[0]!) <= 0 || plan.spans.length === 0) {
-    return { value: first.v as VecTuple, tangent: plan.firstTangent };
-  }
-  const lastIdx = kfs.length - 1;
-  const last = kfs[lastIdx]!;
-  if (compareRational(tRat, rats[lastIdx]!) >= 0) {
-    return { value: last.v as VecTuple, tangent: plan.lastTangent };
-  }
-  for (const span of plan.spans) {
-    const t0R = rats[span.startIdx]!;
-    const t1R = rats[span.endIdx]!;
-    if (compareRational(tRat, t1R) < 0) {
-      const dtR = subtractRational(t1R, t0R);
-      if (dtR.numerator <= 0n) {
-        return { value: kfs[span.endIdx]!.v as VecTuple, tangent: evalSubSegmentTangent(span.segments[span.segments.length - 1]!, 1) };
-      }
-      if (span.easing === "hold") {
-        return { value: kfs[span.startIdx]!.v as VecTuple, tangent: evalSubSegmentTangent(span.segments[0]!, 0) ?? plan.firstTangent };
-      }
-      const u = Math.max(0, Math.min(1, rationalToNumber(divideRational(subtractRational(tRat, t0R), dtR))));
-      const p = evaluateNleEasing(span.easing, u);
-      const sampled = evalSpatialSpanAtProgress(span, p);
-      return { value: sampled.value, tangent: sampled.tangent ?? plan.firstTangent };
-    }
-  }
-  return { value: last.v as VecTuple, tangent: plan.lastTangent };
-}
 
 /** Pre-resolve exact keyframe times (and roving arc-length timestamps), `<val>` references, and 3D point projections for zero-allocation per-frame evaluation. */
 export function compileNleAnimatedTrack<V extends NleAnimatedValue = NleAnimatedValue>(
@@ -1645,216 +1113,21 @@ export function compileNleAnimatedTrack<V extends NleAnimatedValue = NleAnimated
   };
 }
 
-function evaluateResolvedKeyframes(
-  type: NleAnimatedValueType,
-  kfs: readonly CompiledNleAnimatedKeyframe[],
-  rats: readonly Rational[],
-  tRat: Rational,
-): NleAnimatedValue {
-  const first = kfs[0]!;
-  if (compareRational(tRat, rats[0]!) <= 0) return first.v;
-  const lastIdx = kfs.length - 1;
-  const last = kfs[lastIdx]!;
-  if (compareRational(tRat, rats[lastIdx]!) >= 0) return last.v;
-  const discrete = type === "boolean" || type === "string";
-  for (let i = 0; i < lastIdx; i += 1) {
-    const left = kfs[i]!;
-    const right = kfs[i + 1]!;
-    const leftR = rats[i]!;
-    const rightR = rats[i + 1]!;
-    if (compareRational(tRat, rightR) < 0) {
-      const spanR = subtractRational(rightR, leftR);
-      if (spanR.numerator <= 0n) return right.v;
-      if (discrete || left.e === "hold") return left.v;
-      const u = Math.max(0, Math.min(1, rationalToNumber(divideRational(subtractRational(tRat, leftR), spanR))));
-      const p = evaluateNleEasing(left.e, u);
-      return interpolateValue(type, left.v, right.v, p);
-    }
-  }
-  return last.v;
-}
-
-function applyCompiledModifiers(compiled: CompiledNleAnimatedTrack, raw: NleAnimatedValue): NleAnimatedValue {
-  let v: NleAnimatedValue = raw;
-  if (compiled.component !== undefined && Array.isArray(v)) {
-    v = (v[compiled.component] ?? 0) as number;
-  }
-  const hasScale = compiled.scale !== undefined;
-  const hasOffset = compiled.offset !== undefined;
-  const hasMin = compiled.min !== undefined;
-  const hasMax = compiled.max !== undefined;
-  if (!hasScale && !hasOffset && !hasMin && !hasMax) return v;
-  const clampNum = (x: number): number => {
-    let n = x;
-    if (hasMin && n < compiled.min!) n = compiled.min!;
-    if (hasMax && n > compiled.max!) n = compiled.max!;
-    return n;
-  };
-  if (typeof v === "number") {
-    const s = Array.isArray(compiled.scale) ? (compiled.scale[0] ?? 1) : (compiled.scale ?? 1);
-    const o = Array.isArray(compiled.offset) ? (compiled.offset[0] ?? 0) : (compiled.offset ?? 0);
-    return clampNum(v * s + o);
-  }
-  if (Array.isArray(v)) {
-    return (v as readonly number[]).map((elem, i) => {
-      const s = Array.isArray(compiled.scale) ? (compiled.scale[i] ?? 1) : (compiled.scale ?? 1);
-      const o = Array.isArray(compiled.offset) ? (compiled.offset[i] ?? 0) : (compiled.offset ?? 0);
-      return clampNum(elem * s + o);
-    }) as unknown as NleAnimatedValue;
-  }
-  return v;
-}
-
-function evaluateCompiledRawSpatialWithTangent(
-  compiled: CompiledNleAnimatedTrack,
-  tRat: Rational,
-): { readonly value: VecTuple; readonly tangent: VecTuple | null } {
-  const rawType = compiled.sourceType ?? compiled.type;
-  const kfs = compiled.keyframes;
-  const first = kfs[0]!;
-  const plan = getSpatialPlan(compiled);
-  const rats = getCompiledKfRats(compiled);
-  const firstR = rats[0]!;
-  if (kfs.length === 1 || compareRational(tRat, firstR) <= 0) {
-    return { value: first.v as VecTuple, tangent: plan.firstTangent };
-  }
-  const lastIdx = kfs.length - 1;
-  const last = kfs[lastIdx]!;
-  const lastR = rats[lastIdx]!;
-  if (compareRational(tRat, lastR) < 0 || compiled.loop === undefined) {
-    return evaluateSpatialPlanAt(compiled, plan, rats, tRat);
-  }
-  const totalSpanR = subtractRational(lastR, firstR);
-  if (totalSpanR.numerator <= 0n) {
-    return { value: last.v as VecTuple, tangent: plan.lastTangent };
-  }
-  const elapsedR = subtractRational(tRat, firstR);
-  if (compiled.loop === "cycle") {
-    const cycle = floorDivideRational(elapsedR, totalSpanR);
-    const remR = subtractRational(elapsedR, multiplyRational(totalSpanR, rational(cycle)));
-    return evaluateSpatialPlanAt(compiled, plan, rats, addRational(firstR, remR));
-  }
-  if (compiled.loop === "pingpong") {
-    const cycle = floorDivideRational(elapsedR, totalSpanR);
-    const remR = subtractRational(elapsedR, multiplyRational(totalSpanR, rational(cycle)));
-    const reverse = (cycle & 1n) === 1n;
-    const res = evaluateSpatialPlanAt(compiled, plan, rats, reverse ? subtractRational(lastR, remR) : addRational(firstR, remR));
-    const tangent = reverse && res.tangent !== null ? vecNeg(res.tangent) : res.tangent;
-    return { value: res.value, tangent };
-  }
-  if (compiled.loop === "offset") {
-    const cycle = floorDivideRational(elapsedR, totalSpanR);
-    const remR = subtractRational(elapsedR, multiplyRational(totalSpanR, rational(cycle)));
-    const res = evaluateSpatialPlanAt(compiled, plan, rats, addRational(firstR, remR));
-    const value = addScaledDelta(rawType, res.value as NleAnimatedValue, first.v, last.v, Number(cycle)) as VecTuple;
-    return { value, tangent: res.tangent };
-  }
-  // continue
-  for (let s = plan.spans.length - 1; s >= 0; s -= 1) {
-    const span = plan.spans[s]!;
-    const dtR = subtractRational(rats[span.endIdx]!, rats[span.startIdx]!);
-    if (dtR.numerator > 0n) {
-      const slope = easingEndSlope(span.easing);
-      const lastSub = span.segments[span.segments.length - 1]!;
-      const dir = vecUnit(evalSubSegmentTangent(lastSub, 1));
-      if (slope === 0 || dir === null || span.totalLen <= 1e-9) {
-        return { value: last.v as VecTuple, tangent: dir };
-      }
-      const factor = rationalToNumber(divideRational(subtractRational(tRat, lastR), dtR));
-      const value = vecAddScaled(last.v as VecTuple, dir, slope * span.totalLen * factor);
-      return { value, tangent: dir };
-    }
-  }
-  return { value: last.v as VecTuple, tangent: plan.lastTangent };
-}
-
 export function evaluateCompiledNleAnimatedTrackWithTangent<V extends NleAnimatedValue>(
   compiled: CompiledNleAnimatedTrack<V>,
-  t: number,
-  tRat?: Rational,
+  tRat: Rational,
 ): { readonly value: V; readonly tangent: (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null } {
-  if (compiled.project3d !== undefined) {
-    throw new Error("3D point projection tracks evaluate inside the Picture runtime.");
-  }
-  if (compiled.type !== "vec2" && compiled.type !== "vec3") {
-    return { value: evaluateCompiledNleAnimatedTrack(compiled, t, tRat), tangent: null };
-  }
-  const effRat = tRat ?? decimalToRational(t);
-  const raw = evaluateCompiledRawSpatialWithTangent(compiled, effRat);
-  const value = applyCompiledModifiers(compiled, raw.value as NleAnimatedValue) as V;
-  let tangent = raw.tangent;
-  if (tangent !== null && compiled.scale !== undefined) {
-    tangent = tangent.map((elem, i) => elem * (Array.isArray(compiled.scale) ? (compiled.scale[i] ?? 1) : compiled.scale!));
-  }
-  return { value, tangent: tangent as (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null };
+  return evaluatePictureAnimatedTrackWithTangent<V>(compiled as PictureAnimatedTrack, tRat) as {
+    readonly value: V;
+    readonly tangent: (V extends NleAnimatedVec2 | NleAnimatedVec3 ? V : never) | null;
+  };
 }
 
 export function evaluateCompiledNleAnimatedTrack<V extends NleAnimatedValue>(
   compiled: CompiledNleAnimatedTrack<V>,
-  t: number,
-  tRat?: Rational,
+  tRat: Rational,
 ): V {
-  if (compiled.project3d !== undefined) {
-    throw new Error("3D point projection tracks evaluate inside the Picture runtime.");
-  }
-  const effRat = tRat ?? decimalToRational(t);
-  const rawType = compiled.sourceType ?? compiled.type;
-  if (rawType === "vec2" || rawType === "vec3") {
-    const raw = evaluateCompiledRawSpatialWithTangent(compiled, effRat).value;
-    return applyCompiledModifiers(compiled, raw as NleAnimatedValue) as V;
-  }
-  const kfs = compiled.keyframes;
-  const first = kfs[0]!;
-  const rats = getCompiledKfRats(compiled);
-  const firstR = rats[0]!;
-  let raw: NleAnimatedValue;
-  if (kfs.length === 1 || compareRational(effRat, firstR) <= 0) {
-    raw = first.v;
-  } else {
-    const lastIdx = kfs.length - 1;
-    const last = kfs[lastIdx]!;
-    const lastR = rats[lastIdx]!;
-    if (compareRational(effRat, lastR) < 0 || compiled.loop === undefined) {
-      raw = evaluateResolvedKeyframes(rawType, kfs, rats, effRat);
-    } else {
-      const spanR = subtractRational(lastR, firstR);
-      if (spanR.numerator <= 0n) {
-        raw = last.v;
-      } else {
-        const elapsedR = subtractRational(effRat, firstR);
-        if (compiled.loop === "cycle") {
-          const cycle = floorDivideRational(elapsedR, spanR);
-          const remR = subtractRational(elapsedR, multiplyRational(spanR, rational(cycle)));
-          raw = evaluateResolvedKeyframes(rawType, kfs, rats, addRational(firstR, remR));
-        } else if (compiled.loop === "pingpong") {
-          const cycle = floorDivideRational(elapsedR, spanR);
-          const remR = subtractRational(elapsedR, multiplyRational(spanR, rational(cycle)));
-          const localR = (cycle & 1n) === 1n ? subtractRational(lastR, remR) : addRational(firstR, remR);
-          raw = evaluateResolvedKeyframes(rawType, kfs, rats, localR);
-        } else if (compiled.loop === "offset") {
-          const cycle = floorDivideRational(elapsedR, spanR);
-          const remR = subtractRational(elapsedR, multiplyRational(spanR, rational(cycle)));
-          const base = evaluateResolvedKeyframes(rawType, kfs, rats, addRational(firstR, remR));
-          raw = addScaledDelta(rawType, base, first.v, last.v, Number(cycle));
-        } else {
-          // continue
-          raw = last.v;
-          for (let i = kfs.length - 2; i >= 0; i -= 1) {
-            const left = kfs[i]!;
-            const segSpanR = subtractRational(lastR, rats[i]!);
-            if (segSpanR.numerator > 0n) {
-              const slope = easingEndSlope(left.e);
-              if (slope === 0) { raw = last.v; break; }
-              const factor = slope * rationalToNumber(divideRational(subtractRational(effRat, lastR), segSpanR));
-              raw = addScaledDelta(rawType, last.v, left.v, last.v, factor);
-              break;
-            }
-          }
-        }
-      }
-    }
-  }
-  return applyCompiledModifiers(compiled, raw) as V;
+  return evaluatePictureAnimatedTrack<V>(compiled as PictureAnimatedTrack, tRat);
 }
 
 /** Bake a compiled numeric track (including `<val>` component extraction, affine scale/offset, clamp, and optional clock shift) into plain scalar keyframes for Audio evaluation. */
@@ -1885,7 +1158,7 @@ export function bakeCompiledNleNumberTrack(
   };
 
   const kfs = compiled.keyframes;
-  const rats = getCompiledKfRats(compiled);
+  const rats = getCompiledKeyframeRats(compiled as PictureAnimatedTrack);
   const isSpatialSource = compiled.sourceType === "vec2" || compiled.sourceType === "vec3";
   const isCurvedSpatial = isSpatialSource && kfs.some(kf => kf.rv === true || kf.it !== undefined || kf.ot !== undefined);
 
@@ -1934,7 +1207,7 @@ export function bakeCompiledNleNumberTrack(
       const rightRat = rats[i + 1]!;
       if (compareRational(rightRat, leftRat) <= 0) {
         if (i === kfs.length - 2) {
-          push(shiftRatAt(rightRat), evaluateCompiledNleAnimatedTrack(noLoop, rationalToNumber(rightRat), rightRat));
+          push(shiftRatAt(rightRat), evaluateCompiledNleAnimatedTrack(noLoop, rightRat));
         }
         continue;
       }
@@ -1962,10 +1235,10 @@ export function bakeCompiledNleNumberTrack(
           const tStepRat = step === 0
             ? leftRat
             : addRational(leftRat, multiplyRational(spanRat, rational(BigInt(step), BigInt(steps))));
-          push(shiftRatAt(tStepRat), evaluateCompiledNleAnimatedTrack(noLoop, rationalToNumber(tStepRat), tStepRat));
+          push(shiftRatAt(tStepRat), evaluateCompiledNleAnimatedTrack(noLoop, tStepRat));
         }
         if (i === kfs.length - 2) {
-          push(shiftRatAt(rightRat), evaluateCompiledNleAnimatedTrack(noLoop, rationalToNumber(rightRat), rightRat));
+          push(shiftRatAt(rightRat), evaluateCompiledNleAnimatedTrack(noLoop, rightRat));
         }
       }
     }
@@ -1982,44 +1255,42 @@ export function bakeCompiledNleNumberTrack(
 
 export function evaluateNleAnimatedTrack<V extends NleAnimatedValue = NleAnimatedValue>(
   track: NleAnimatedTrack,
-  itemTimeSeconds: number,
-  itemDurationSeconds: number,
+  at: ExactTemporalValue | Rational,
+  itemDuration: ExactTemporalValue,
   context?: NleAnimationCompileContext,
 ): V {
-  const duration: ExactTemporalValue = {
-    ticks: String(Math.round(itemDurationSeconds * 1_000_000)),
-    timeBase: { numerator: 1, denominator: 1_000_000 },
-  };
-  return evaluateCompiledNleAnimatedTrack(compileNleAnimatedTrack<V>(track, duration, 0, context), itemTimeSeconds);
+  return evaluateCompiledNleAnimatedTrack(
+    compileNleAnimatedTrack<V>(track, itemDuration, 0, context),
+    toEvalRational(at),
+  );
 }
 
 export function evaluateNleAnimatedTrackTangent(
   track: NleVec2AnimatedTrack | NleVec3AnimatedTrack,
-  itemTimeSeconds: number,
-  itemDurationSeconds: number,
+  at: ExactTemporalValue | Rational,
+  itemDuration: ExactTemporalValue,
   context?: NleAnimationCompileContext,
 ): NleAnimatedVec2 | NleAnimatedVec3 | null {
-  const duration: ExactTemporalValue = {
-    ticks: String(Math.round(itemDurationSeconds * 1_000_000)),
-    timeBase: { numerator: 1, denominator: 1_000_000 },
-  };
-  return evaluateCompiledNleAnimatedTrackWithTangent(compileNleAnimatedTrack<NleAnimatedVec2 | NleAnimatedVec3>(track, duration, 0, context), itemTimeSeconds).tangent;
+  return evaluateCompiledNleAnimatedTrackWithTangent(
+    compileNleAnimatedTrack<NleAnimatedVec2 | NleAnimatedVec3>(track, itemDuration, 0, context),
+    toEvalRational(at),
+  ).tangent;
 }
 
 export function evaluateNleAnimatedNumber(
   value: NleAnimatedNumber,
-  itemTimeSeconds: number,
-  itemDurationSeconds: number,
+  at: ExactTemporalValue | Rational,
+  itemDuration: ExactTemporalValue,
   context?: NleAnimationCompileContext,
 ): number {
   if (typeof value === "number") return value;
-  return evaluateNleAnimatedTrack<number>(value, itemTimeSeconds, itemDurationSeconds, context);
+  return evaluateNleAnimatedTrack<number>(value, at, itemDuration, context);
 }
 
 /** Compute conservative scalar [min, max] envelope of a pre-compiled numeric track (including component extraction, affine remap, clamp, and cubic-bezier overshoot). */
 export function computeCompiledNleNumberBounds(
   compiled: CompiledNleAnimatedTrack<number>,
-  durationSeconds?: number,
+  duration?: number | ExactTemporalValue | Rational,
 ): { readonly min: number; readonly max: number } {
   if (compiled.project3d !== undefined || compiled.keyframes.length === 0) {
     const lo = compiled.min ?? 0;
@@ -2041,13 +1312,13 @@ export function computeCompiledNleNumberBounds(
       ...(compiled.loop === undefined ? {} : { loop: compiled.loop }),
       keyframes: compiled.keyframes as unknown as readonly CompiledNleAnimatedKeyframe<NleAnimatedVec2 | NleAnimatedVec3>[],
     };
-    const axis = computeCompiledNleSpatialBounds(rawCompiled, durationSeconds)[idx]!;
+    const axis = computeCompiledNleSpatialBounds(rawCompiled, duration)[idx]!;
     const a = applyScalar(axis.min);
     const b = applyScalar(axis.max);
     return { min: Math.min(a, b), max: Math.max(a, b) };
   }
   const kfs = compiled.keyframes;
-  const rats = getCompiledKfRats(compiled);
+  const rats = getCompiledKeyframeRats(compiled as PictureAnimatedTrack);
   let min = Number.POSITIVE_INFINITY;
   let max = Number.NEGATIVE_INFINITY;
   const include = (v: number) => {
@@ -2065,10 +1336,11 @@ export function computeCompiledNleNumberBounds(
       include(left.v + (right.v - left.v) * p);
     }
   }
-  if (durationSeconds !== undefined && (compiled.loop === "offset" || compiled.loop === "continue")) {
-    const lastT = rationalToNumber(rats[rats.length - 1]!);
-    if (durationSeconds > lastT) {
-      const v = evaluateCompiledNleAnimatedTrack(compiled, durationSeconds);
+  if (duration !== undefined && (compiled.loop === "offset" || compiled.loop === "continue")) {
+    const durRat = typeof duration === "number" ? decimalToRational(duration) : toEvalRational(duration);
+    const lastRat = rats[rats.length - 1]!;
+    if (compareRational(durRat, lastRat) > 0) {
+      const v = evaluateCompiledNleAnimatedTrack(compiled, durRat);
       if (v < min) min = v;
       if (v > max) max = v;
     }
@@ -2084,15 +1356,15 @@ export function computeNleNumberTrackBounds(
 ): { readonly min: number; readonly max: number } {
   const compiled = compileNleAnimatedTrack<number>(track, itemDuration, 0, context);
   const dur = compiled.control === "comp" && context?.compDuration !== undefined
-    ? exactSeconds(context.compDuration)
-    : exactSeconds(itemDuration);
+    ? context.compDuration
+    : itemDuration;
   return computeCompiledNleNumberBounds(compiled, dur);
 }
 
 /** Compute conservative per-axis [min, max] bounds of a pre-compiled spatial vec2/vec3 track (including Bezier handles, affine remap, clamp, & overshoot). */
 export function computeCompiledNleSpatialBounds(
   compiled: CompiledNleAnimatedTrack<NleAnimatedVec2 | NleAnimatedVec3>,
-  durationSeconds?: number,
+  duration?: number | ExactTemporalValue | Rational,
 ): readonly { readonly min: number; readonly max: number }[] {
   const dims = compiled.type === "vec2" ? 2 : 3;
   if (compiled.project3d !== undefined || compiled.keyframes.length === 0) {
@@ -2100,16 +1372,17 @@ export function computeCompiledNleSpatialBounds(
     const hi = compiled.max ?? lo;
     return Array.from({ length: dims }, () => ({ min: Math.min(lo, hi), max: Math.max(lo, hi) }));
   }
-  const plan = getSpatialPlan(compiled);
+  const plan = getSpatialPlan(compiled as PictureAnimatedTrack);
+  const rats = getCompiledKeyframeRats(compiled as PictureAnimatedTrack);
   const mins = Array<number>(dims).fill(Number.POSITIVE_INFINITY);
   const maxs = Array<number>(dims).fill(Number.NEGATIVE_INFINITY);
-  const includeRaw = (vec: VecTuple) => {
+  const includeRaw = (vec: readonly number[]) => {
     for (let d = 0; d < dims; d += 1) {
       if (vec[d]! < mins[d]!) mins[d] = vec[d]!;
       if (vec[d]! > maxs[d]!) maxs[d] = vec[d]!;
     }
   };
-  for (const kf of compiled.keyframes) includeRaw(kf.v as VecTuple);
+  for (const kf of compiled.keyframes) includeRaw(kf.v as readonly number[]);
   for (const span of plan.spans) {
     for (const sub of span.segments) {
       includeRaw(sub.p0);
@@ -2117,18 +1390,21 @@ export function computeCompiledNleSpatialBounds(
       includeRaw(sub.c2);
       includeRaw(sub.p3);
     }
-    if (span.easing !== undefined && span.easing !== "linear" && span.easing !== "hold" && span.t1 > span.t0) {
+    if (
+      span.easing !== undefined && span.easing !== "linear" && span.easing !== "hold"
+      && compareRational(rats[span.endIdx]!, rats[span.startIdx]!) > 0
+    ) {
       for (let s = 1; s < 16; s += 1) {
         const p = evaluateNleEasing(span.easing, s / 16);
         if (p < 0 || p > 1) includeRaw(evalSpatialSpanAtProgress(span, p).value);
       }
     }
   }
-  if (durationSeconds !== undefined && (compiled.loop === "offset" || compiled.loop === "continue")) {
-    const rats = getCompiledKfRats(compiled);
-    const lastT = rationalToNumber(rats[rats.length - 1]!);
-    if (durationSeconds > lastT) {
-      includeRaw(evaluateCompiledRawSpatialWithTangent(compiled, decimalToRational(durationSeconds)).value);
+  if (duration !== undefined && (compiled.loop === "offset" || compiled.loop === "continue")) {
+    const durRat = typeof duration === "number" ? decimalToRational(duration) : toEvalRational(duration);
+    const lastRat = rats[rats.length - 1]!;
+    if (compareRational(durRat, lastRat) > 0) {
+      includeRaw(evaluateCompiledSpatialRawWithTangent(compiled as PictureAnimatedTrack, durRat).value);
     }
   }
   return mins.map((rawMin, d) => {
@@ -2154,37 +1430,9 @@ export function computeNleSpatialTrackBounds(
 ): readonly { readonly min: number; readonly max: number }[] {
   const compiled = compileNleAnimatedTrack<NleAnimatedVec2 | NleAnimatedVec3>(track, itemDuration, 0, context);
   const dur = compiled.control === "comp" && context?.compDuration !== undefined
-    ? exactSeconds(context.compDuration)
-    : exactSeconds(itemDuration);
+    ? context.compDuration
+    : itemDuration;
   return computeCompiledNleSpatialBounds(compiled, dur);
-}
-
-function subdivideSpatialCubic(
-  p0: VecTuple,
-  c1: VecTuple,
-  c2: VecTuple,
-  p3: VecTuple,
-  u: number,
-): {
-  readonly leftOut: VecTuple;
-  readonly splitIn: VecTuple;
-  readonly splitPoint: VecTuple;
-  readonly splitOut: VecTuple;
-  readonly rightIn: VecTuple;
-} {
-  const q0 = vecLerp(p0, c1, u);
-  const q1 = vecLerp(c1, c2, u);
-  const q2 = vecLerp(c2, p3, u);
-  const r0 = vecLerp(q0, q1, u);
-  const r1 = vecLerp(q1, q2, u);
-  const s = vecLerp(r0, r1, u);
-  return {
-    leftOut: vecSub(q0, p0),
-    splitIn: vecSub(r0, s),
-    splitPoint: s,
-    splitOut: vecSub(r1, s),
-    rightIn: vecSub(q2, p3),
-  };
 }
 
 function dedupeAnchorKeyframes<K extends Record<string, unknown>>(keyframes: readonly K[]): K[] {
@@ -2244,38 +1492,39 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
     ...(autoOrient ? { autoOrient: true } : {}),
   };
   const compiled = compileNleAnimatedTrack(track, oldDuration);
-  const plan = getSpatialPlan(compiled);
+  const plan = getSpatialPlan(compiled as PictureAnimatedTrack);
   const kfs = track.keyframes as readonly NleSpatialKeyframe<NleAnimatedVec2 | NleAnimatedVec3>[];
-  const compKfs = compiled.keyframes;
   const splitAt = splitFragment === "start" ? range.end : range.start;
-  const splitSec = exactSeconds(splitAt);
+  const splitRat = exactTemporalRational(splitAt);
   const zero = exactTemporalZero();
   const hasRoving = kfs.some(kf => kf.roving === true);
 
-  const compRats = getCompiledKfRats(compiled);
-  // Build ordered parallel entries matching compiled keyframe order.
+  const compRats = getCompiledKeyframeRats(compiled as PictureAnimatedTrack);
   const ordered = hasRoving
     ? kfs.map((kf, idx) => ({
         kf,
-        t: rationalToNumber(compRats[idx]!),
+        rat: compRats[idx]!,
         exactTime: kf.roving === true ? undefined : resolveNleKeyframeTime(kf, oldDuration),
       }))
-    : (kfs as readonly NleSpatialAnchorKeyframe<NleAnimatedVec2 | NleAnimatedVec3>[]).map((kf, order) => ({
-        kf,
-        t: exactSeconds(resolveNleKeyframeTime(kf, oldDuration)),
-        exactTime: resolveNleKeyframeTime(kf, oldDuration),
-        order,
-      })).sort((a, b) => a.t - b.t || a.order - b.order);
+    : (kfs as readonly NleSpatialAnchorKeyframe<NleAnimatedVec2 | NleAnimatedVec3>[]).map((kf, order) => {
+        const exactTime = resolveNleKeyframeTime(kf, oldDuration);
+        return {
+          kf,
+          rat: exactTemporalRational(exactTime),
+          exactTime,
+          order,
+        };
+      }).sort((a, b) => compareRational(a.rat, b.rat) || a.order - b.order);
 
-  const lastT = rationalToNumber(compRats[compRats.length - 1]!);
-  const firstT = rationalToNumber(compRats[0]!);
-  const tangentFields = (it: VecTuple | undefined, ot: VecTuple | undefined) => ({
+  const lastRat = compRats[compRats.length - 1]!;
+  const firstRat = compRats[0]!;
+  const tangentFields = (it: readonly number[] | undefined, ot: readonly number[] | undefined) => ({
     ...(isNleZeroSpatialTangent(it) ? {} : { inTangent: structuredClone(it) }),
     ...(isNleZeroSpatialTangent(ot) ? {} : { outTangent: structuredClone(ot) }),
   });
 
   if (splitFragment === "start") {
-    if (track.loop !== undefined && lastT < splitSec - 1e-9) {
+    if (track.loop !== undefined && compareRational(lastRat, splitRat) < 0) {
       const next = dedupeAnchorKeyframes(ordered.map(entry => {
         if (entry.kf.roving === true) return structuredClone(entry.kf) as Record<string, unknown>;
         return {
@@ -2287,11 +1536,11 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
       }));
       return { ...baseMeta, loop: track.loop, keyframes: next } as unknown as T;
     }
-    if (splitSec <= firstT + 1e-9) {
-      const firstVal = evaluateCompiledNleAnimatedTrack(compiled, splitSec);
+    if (compareRational(splitRat, firstRat) <= 0) {
+      const firstVal = evaluateCompiledNleAnimatedTrack(compiled, splitRat);
       return { ...baseMeta, keyframes: [{ at: structuredClone(splitAt), value: structuredClone(firstVal) }] } as unknown as T;
     }
-    if (splitSec >= lastT - 1e-9) {
+    if (compareRational(splitRat, lastRat) >= 0) {
       const next = dedupeAnchorKeyframes(ordered.map(entry => {
         if (entry.kf.roving === true) return structuredClone(entry.kf) as Record<string, unknown>;
         return {
@@ -2303,10 +1552,12 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
       }));
       return { ...baseMeta, keyframes: next } as unknown as T;
     }
-    // Find enclosing anchor span strictly containing splitSec.
     const next: Record<string, unknown>[] = [];
     for (const span of plan.spans) {
-      if (splitSec >= span.t1 - 1e-9) {
+      const spanStartRat = compRats[span.startIdx]!;
+      const spanEndRat = compRats[span.endIdx]!;
+      const cmpEnd = compareRational(splitRat, spanEndRat);
+      if (cmpEnd >= 0) {
         for (let idx = span.startIdx; idx < span.endIdx; idx += 1) {
           const entry = ordered[idx]!;
           if (entry.kf.roving === true) next.push(structuredClone(entry.kf));
@@ -2319,7 +1570,7 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
             });
           }
         }
-        if (Math.abs(splitSec - span.t1) <= 1e-9) {
+        if (cmpEnd === 0) {
           const endEntry = ordered[span.endIdx]!;
           next.push({
             at: structuredClone(splitAt),
@@ -2330,7 +1581,6 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
         }
         continue;
       }
-      // splitSec lies strictly inside [span.t0, span.t1)
       const startEntry = ordered[span.startIdx]!;
       if (span.easing === "hold") {
         next.push({
@@ -2341,7 +1591,8 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
         next.push({ at: structuredClone(splitAt), value: structuredClone(startEntry.kf.value) });
         return { ...baseMeta, keyframes: dedupeAnchorKeyframes(next) } as unknown as T;
       }
-      const p = evaluateNleEasing(span.easing, (splitSec - span.t0) / (span.t1 - span.t0));
+      const frac = rationalToNumber(divideRational(subtractRational(splitRat, spanStartRat), subtractRational(spanEndRat, spanStartRat)));
+      const p = evaluateNleEasing(span.easing, frac);
       const sampled = evalSpatialSpanAtProgress(span, p);
       const cutSub = span.segments.find(s => s.leftIdx === sampled.subIdx)!;
       for (let idx = span.startIdx; idx < sampled.subIdx; idx += 1) {
@@ -2357,7 +1608,7 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
       }
       const leftEntry = ordered[sampled.subIdx]!;
       if (sampled.u <= 1e-6) {
-        if (sampled.subIdx === span.startIdx && splitSec > span.t0 + 1e-9) {
+        if (sampled.subIdx === span.startIdx && compareRational(splitRat, spanStartRat) > 0) {
           next.push({
             at: structuredClone(leftEntry.exactTime!),
             value: structuredClone(leftEntry.kf.value),
@@ -2419,7 +1670,7 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
       keyframes: shifted,
     } as unknown as T;
   }
-  const emitRightEntry = (entry: typeof ordered[number], overrideInTangent?: VecTuple): Record<string, unknown> => {
+  const emitRightEntry = (entry: typeof ordered[number], overrideInTangent?: readonly number[]): Record<string, unknown> => {
     const it = overrideInTangent !== undefined ? overrideInTangent : entry.kf.inTangent;
     if (entry.kf.roving === true) {
       return {
@@ -2442,11 +1693,11 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
     };
   };
 
-  if (splitSec >= lastT - 1e-9) {
-    const endVal = evaluateCompiledNleAnimatedTrack(compiled, splitSec);
+  if (compareRational(splitRat, lastRat) >= 0) {
+    const endVal = evaluateCompiledNleAnimatedTrack(compiled, splitRat);
     return { ...baseMeta, keyframes: [{ at: zero, value: structuredClone(endVal) }] } as unknown as T;
   }
-  if (splitSec <= firstT + 1e-9) {
+  if (compareRational(splitRat, firstRat) <= 0) {
     const next = dedupeAnchorKeyframes(ordered.map(entry => emitRightEntry(entry)));
     return {
       ...baseMeta,
@@ -2457,9 +1708,12 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
   const next: Record<string, unknown>[] = [];
   let started = false;
   for (const span of plan.spans) {
+    const spanStartRat = compRats[span.startIdx]!;
+    const spanEndRat = compRats[span.endIdx]!;
     if (!started) {
-      if (splitSec >= span.t1 - 1e-9) {
-        if (Math.abs(splitSec - span.t1) <= 1e-9) {
+      const cmpEnd = compareRational(splitRat, spanEndRat);
+      if (cmpEnd >= 0) {
+        if (cmpEnd === 0) {
           const endEntry = ordered[span.endIdx]!;
           next.push({
             at: zero,
@@ -2471,19 +1725,19 @@ function sliceSpatialTrack<T extends NleVec2KeyframeTrack | NleVec3KeyframeTrack
         }
         continue;
       }
-      // splitSec lies inside [span.t0, span.t1)
       started = true;
       if (span.easing === "hold") {
         next.push({ at: zero, value: structuredClone(ordered[span.startIdx]!.kf.value), easing: "hold" });
         next.push(emitRightEntry(ordered[span.endIdx]!));
         continue;
       }
-      const p = evaluateNleEasing(span.easing, (splitSec - span.t0) / (span.t1 - span.t0));
+      const frac = rationalToNumber(divideRational(subtractRational(splitRat, spanStartRat), subtractRational(spanEndRat, spanStartRat)));
+      const p = evaluateNleEasing(span.easing, frac);
       const sampled = evalSpatialSpanAtProgress(span, p);
       const cutSub = span.segments.find(s => s.leftIdx === sampled.subIdx)!;
       if (sampled.u >= 1 - 1e-6) {
         const rightEntry = ordered[sampled.subIdx + 1]!;
-        if (sampled.subIdx + 1 === span.endIdx && splitSec < span.t1 - 1e-9) {
+        if (sampled.subIdx + 1 === span.endIdx && compareRational(splitRat, spanEndRat) < 0) {
           next.push({ at: zero, value: structuredClone(rightEntry.kf.value) });
           next.push(emitRightEntry(rightEntry, []));
         } else {
@@ -2574,8 +1828,6 @@ export function sliceNleAnimatedTrack<T extends NleAnimatedTrack>(
     order,
   })).sort((a, b) => compareExactTemporalValues(a.time, b.time) || a.order - b.order);
 
-  const oldDurationSec = exactSeconds(oldDuration);
-
   if (splitFragment === "start") {
     const splitAt = range.end;
     const before = resolved.filter(entry => compareExactTemporalValues(entry.time, splitAt) < 0);
@@ -2592,14 +1844,14 @@ export function sliceNleAnimatedTrack<T extends NleAnimatedTrack>(
       const deduped = dedupeAnchorKeyframes(next);
       return {
         ...prefix,
-        keyframes: deduped.length > 0 ? deduped : [{ at: structuredClone(splitAt), value: structuredClone(evaluateNleAnimatedTrack(track, exactSeconds(splitAt), oldDurationSec)) }],
+        keyframes: deduped.length > 0 ? deduped : [{ at: structuredClone(splitAt), value: structuredClone(evaluateNleAnimatedTrack(track, splitAt, oldDuration)) }],
       } as unknown as T;
     }
     if (exact.length > 0) {
       const lastExact = exact[exact.length - 1]!;
       next.push({ at: structuredClone(splitAt), value: structuredClone(lastExact.kf.value) });
     } else if (after.length > 0 || next.length === 0) {
-      const vSplit = evaluateNleAnimatedTrack(track, exactSeconds(splitAt), oldDurationSec);
+      const vSplit = evaluateNleAnimatedTrack(track, splitAt, oldDuration);
       next.push({ at: structuredClone(splitAt), value: structuredClone(vSplit) });
     }
     return {
@@ -2639,7 +1891,7 @@ export function sliceNleAnimatedTrack<T extends NleAnimatedTrack>(
       });
     }
   } else if (before.length > 0 || after.length === 0) {
-    const vSplit = evaluateNleAnimatedTrack(track, exactSeconds(splitAt), oldDurationSec);
+    const vSplit = evaluateNleAnimatedTrack(track, splitAt, oldDuration);
     const activeBefore = before[before.length - 1];
     const easing = !discrete && activeBefore?.kf.easing === "hold" ? "hold" : undefined;
     next.push({

@@ -1,10 +1,20 @@
-import { projectPicture, type PictureRect } from "@hypit/picture-program";
+import {
+  buildCameraViewProj,
+  evaluateCameraPose,
+  isSurfaceBackfaceCulled,
+  project25dAboutCanvasCenter,
+  projectPicture,
+  transformPoint3,
+  type Mat4,
+  type PictureRect,
+  type Vec3,
+} from "@hypit/picture-program";
 import {
   compareExactTemporalValues,
   exactTemporalRational,
-  rationalToNumber,
   subtractExactTemporalValues,
   type ExactTemporalValue,
+  type Rational,
 } from "@hypit/temporal/algebra";
 import {
   evaluateNleAnimatedTrack,
@@ -20,7 +30,6 @@ import {
 import {
   DEFAULT_NLE_CAMERA_NEAR,
   DEFAULT_NLE_PERSPECTIVE,
-  isNlePictureBackfaceCulled,
   mat4Identity,
   mat4Multiply,
   nlePictureModel4x4,
@@ -100,9 +109,6 @@ export type NleStage1LayoutAtResult = {
   readonly summary: NleStage1LayoutAtSummary;
 };
 
-type Mat4 = readonly number[];
-type Vec3 = readonly [number, number, number];
-
 type TrackPlacementContext = {
   readonly track: NlePictureTrack;
   readonly trackIndex: number;
@@ -137,31 +143,6 @@ function roundRect(rect: PictureRect): NleStage1Rect {
     width: round1(Math.max(0, rect.width)),
     height: round1(Math.max(0, rect.height)),
   };
-}
-
-function exactToSeconds(value: ExactTemporalValue): number {
-  return rationalToNumber(exactTemporalRational(value));
-}
-
-function norm3(v: Vec3, fallback: Vec3): Vec3 {
-  const len = Math.hypot(v[0], v[1], v[2]);
-  return len > 1e-9 ? [v[0] / len, v[1] / len, v[2] / len] : fallback;
-}
-
-function cross3(a: Vec3, b: Vec3): Vec3 {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
-
-function xformPoint3(m: Mat4, p: Vec3): Vec3 {
-  return [
-    m[0]! * p[0] + m[4]! * p[1] + m[8]! * p[2] + m[12]!,
-    m[1]! * p[0] + m[5]! * p[1] + m[9]! * p[2] + m[13]!,
-    m[2]! * p[0] + m[6]! * p[1] + m[10]! * p[2] + m[14]!,
-  ];
 }
 
 function applyAffineScalar(
@@ -269,14 +250,13 @@ export function evaluateNleCompositionLayoutAt(
   const canvasW = canvas.width;
   const canvasH = canvas.height;
   const canvasArea = Math.max(1, canvasW * canvasH);
-  const atSec = exactToSeconds(at);
-  const compDurSec = Math.max(1e-6, exactToSeconds(compositionDuration));
+  const atRat = exactTemporalRational(at);
 
-  // 1. Evaluate Composition `<val>` channels once at `atSec`.
+  // 1. Evaluate Composition `<val>` channels once at `atRat`.
   const valValues = new Map<string, unknown>();
   for (const val of composition.values ?? []) {
     try {
-      valValues.set(val.id, evaluateNleAnimatedTrack(val.track, atSec, compDurSec));
+      valValues.set(val.id, evaluateNleAnimatedTrack(val.track, atRat, compositionDuration));
     } catch {
       // Ignore unresolvable val channel during best-effort inspection.
     }
@@ -333,8 +313,8 @@ export function evaluateNleCompositionLayoutAt(
 
   const evalAnyTrack = <T>(
     track: NleAnimatedTrack | undefined,
-    localSec: number,
-    durSec: number,
+    localRat: Rational,
+    itemDuration: ExactTemporalValue,
     fallback: T,
   ): T => {
     if (track === undefined) return fallback;
@@ -347,7 +327,7 @@ export function evaluateNleCompositionLayoutAt(
       return projected === undefined ? fallback : (projected as T);
     }
     try {
-      return evaluateNleAnimatedTrack(track, localSec, Math.max(1e-6, durSec)) as T;
+      return evaluateNleAnimatedTrack(track, localRat, itemDuration) as T;
     } catch {
       return fallback;
     }
@@ -355,28 +335,28 @@ export function evaluateNleCompositionLayoutAt(
 
   const evalNumberTrack = (
     track: NleAnimatedTrack | undefined,
-    localSec: number,
-    durSec: number,
+    localRat: Rational,
+    itemDuration: ExactTemporalValue,
     fallback: number,
   ): number => {
-    const value = evalAnyTrack<unknown>(track, localSec, durSec, fallback);
+    const value = evalAnyTrack<unknown>(track, localRat, itemDuration, fallback);
     return typeof value === "number" && Number.isFinite(value) ? value : fallback;
   };
 
   const evalVecTrack = (
     track: NleAnimatedTrack | undefined,
-    localSec: number,
-    durSec: number,
+    localRat: Rational,
+    itemDuration: ExactTemporalValue,
   ): readonly number[] | undefined => {
     if (track === undefined) return undefined;
-    const value = evalAnyTrack<unknown>(track, localSec, durSec, undefined);
+    const value = evalAnyTrack<unknown>(track, localRat, itemDuration, undefined);
     return Array.isArray(value) ? value.map(Number) : undefined;
   };
 
   const evalAutoOrientDelta = (
     positionTrack: NleAnimatedTrack | undefined,
-    localSec: number,
-    durSec: number,
+    localRat: Rational,
+    itemDuration: ExactTemporalValue,
   ): number => {
     if (
       positionTrack === undefined
@@ -390,8 +370,8 @@ export function evaluateNleCompositionLayoutAt(
     try {
       const tan = evaluateNleAnimatedTrackTangent(
         positionTrack as Extract<NleAnimatedTrack, { readonly type?: "vec2" | "vec3" }>,
-        localSec,
-        Math.max(1e-6, durSec),
+        localRat,
+        itemDuration,
       );
       if (tan !== null && (tan[0] !== 0 || tan[1] !== 0)) {
         return (Math.atan2(tan[1], tan[0]) * 180) / Math.PI;
@@ -413,22 +393,22 @@ export function evaluateNleCompositionLayoutAt(
     if (rigTrack !== undefined && rigTrack.enabled) {
       const activeItem: NlePictureRigItem | undefined = rigTrack.items.find(item => isActiveAt(at, item));
       if (activeItem !== undefined) {
-        const localSec = exactToSeconds(subtractExactTemporalValues(at, activeItem.start));
-        const durSec = exactToSeconds(activeItem.duration);
+        const localRat = exactTemporalRational(subtractExactTemporalValues(at, activeItem.start));
+        const dur = activeItem.duration;
         const t = activeItem.transform;
         const a = activeItem.animations;
-        const pos = evalVecTrack(a?.position, localSec, durSec);
-        const sc = evalVecTrack(a?.scale, localSec, durSec);
-        const x = pos !== undefined ? pos[0]! : evalNumberTrack(a?.x, localSec, durSec, t.x);
-        const y = pos !== undefined ? pos[1]! : evalNumberTrack(a?.y, localSec, durSec, t.y);
-        const z = pos !== undefined && pos.length >= 3 ? pos[2]! : evalNumberTrack(a?.z, localSec, durSec, t.z ?? 0);
-        const scaleX = Math.max(0, sc !== undefined ? sc[0]! : evalNumberTrack(a?.scaleX, localSec, durSec, t.scaleX ?? 1));
-        const scaleY = Math.max(0, sc !== undefined ? sc[1]! : evalNumberTrack(a?.scaleY, localSec, durSec, t.scaleY ?? 1));
-        const scaleZ = Math.max(0, sc !== undefined && sc.length >= 3 ? sc[2]! : evalNumberTrack(a?.scaleZ, localSec, durSec, t.scaleZ ?? 1));
-        const rotationX = evalNumberTrack(a?.rotationX, localSec, durSec, t.rotationX ?? 0);
-        const rotationY = evalNumberTrack(a?.rotationY, localSec, durSec, t.rotationY ?? 0);
-        const rotationZ = evalNumberTrack(a?.rotationZ, localSec, durSec, t.rotationZ ?? 0)
-          + evalAutoOrientDelta(a?.position, localSec, durSec);
+        const pos = evalVecTrack(a?.position, localRat, dur);
+        const sc = evalVecTrack(a?.scale, localRat, dur);
+        const x = pos !== undefined ? pos[0]! : evalNumberTrack(a?.x, localRat, dur, t.x);
+        const y = pos !== undefined ? pos[1]! : evalNumberTrack(a?.y, localRat, dur, t.y);
+        const z = pos !== undefined && pos.length >= 3 ? pos[2]! : evalNumberTrack(a?.z, localRat, dur, t.z ?? 0);
+        const scaleX = Math.max(0, sc !== undefined ? sc[0]! : evalNumberTrack(a?.scaleX, localRat, dur, t.scaleX ?? 1));
+        const scaleY = Math.max(0, sc !== undefined ? sc[1]! : evalNumberTrack(a?.scaleY, localRat, dur, t.scaleY ?? 1));
+        const scaleZ = Math.max(0, sc !== undefined && sc.length >= 3 ? sc[2]! : evalNumberTrack(a?.scaleZ, localRat, dur, t.scaleZ ?? 1));
+        const rotationX = evalNumberTrack(a?.rotationX, localRat, dur, t.rotationX ?? 0);
+        const rotationY = evalNumberTrack(a?.rotationY, localRat, dur, t.rotationY ?? 0);
+        const rotationZ = evalNumberTrack(a?.rotationZ, localRat, dur, t.rotationZ ?? 0)
+          + evalAutoOrientDelta(a?.position, localRat, dur);
         let localMat = nleRigTransform4x4({
           x, y, z, scaleX, scaleY, scaleZ, rotationX, rotationY, rotationZ,
           anchorX: t.anchorX ?? 0,
@@ -445,95 +425,68 @@ export function evaluateNleCompositionLayoutAt(
     return result;
   };
 
-  // Screen mapping from NDC [-1, 1]^2 (Y-up) to canvas pixels [0, canvasW] x [0, canvasH] (Y-down).
-  const screenFromNdc: Mat4 = [
-    canvasW * 0.5, 0, 0, 0,
-    0, -canvasH * 0.5, 0, 0,
-    0, 0, 1, 0,
-    canvasW * 0.5, canvasH * 0.5, 0, 1,
-  ];
-
-  // 3. Space 3D camera evaluator (matches `builtin-evaluators.ts` space-3d exactly).
+  // 3. Space 3D camera evaluator (uses shared `@hypit/picture-program` camera pose + projection math).
   const evalSpaceCamera = (space: NlePictureSpace): SpaceCameraState => {
     const cached = spaceCameraCache.get(space.id);
     if (cached !== undefined) return cached;
 
     const defaultPersp = DEFAULT_NLE_PERSPECTIVE;
-    let camPos: Vec3 = [canvasW * 0.5, canvasH * 0.5, defaultPersp];
-    let right: Vec3 = [1, 0, 0];
-    let down: Vec3 = [0, 1, 0];
-    let forward: Vec3 = [0, 0, -1];
-    let fov = (2 * Math.atan((canvasH * 0.5) / defaultPersp) * 180) / Math.PI;
-    let near = DEFAULT_NLE_CAMERA_NEAR;
+    const defaultFov = (2 * Math.atan((canvasH * 0.5) / defaultPersp) * 180) / Math.PI;
+    let pose = {
+      camPos: [canvasW * 0.5, canvasH * 0.5, defaultPersp] as [number, number, number],
+      right: [1, 0, 0] as [number, number, number],
+      down: [0, 1, 0] as [number, number, number],
+      forward: [0, 0, -1] as [number, number, number],
+      fov: defaultFov,
+      near: DEFAULT_NLE_CAMERA_NEAR,
+      far: 1e6,
+    };
 
     const camTrack = space.camera;
     const activeShot = camTrack !== undefined && camTrack.enabled
       ? camTrack.items.find(shot => isActiveAt(at, shot))
       : undefined;
     if (activeShot !== undefined) {
-      const localSec = exactToSeconds(subtractExactTemporalValues(at, activeShot.start));
-      const durSec = exactToSeconds(activeShot.duration);
+      const localRat = exactTemporalRational(subtractExactTemporalValues(at, activeShot.start));
+      const dur = activeShot.duration;
       const c = activeShot.camera;
       const a = activeShot.animations;
-      const cpos = evalVecTrack(a?.position, localSec, durSec);
-      const cx = cpos !== undefined ? cpos[0]! : evalNumberTrack(a?.x, localSec, durSec, c.x);
-      const cy = cpos !== undefined ? cpos[1]! : evalNumberTrack(a?.y, localSec, durSec, c.y);
-      const cz = cpos !== undefined && cpos.length >= 3 ? cpos[2]! : evalNumberTrack(a?.z, localSec, durSec, c.z);
-      fov = Math.max(0.1, Math.min(179.9, evalNumberTrack(a?.fov, localSec, durSec, c.fov ?? fov)));
-      near = Math.max(1e-3, c.near ?? DEFAULT_NLE_CAMERA_NEAR);
-      const rollDeg = evalNumberTrack(a?.roll, localSec, durSec, c.roll ?? 0);
-      const parentM = c.parent !== undefined ? evalRig(c.parent) : undefined;
+      const cpos = evalVecTrack(a?.position, localRat, dur);
+      const cx = cpos !== undefined ? cpos[0]! : evalNumberTrack(a?.x, localRat, dur, c.x);
+      const cy = cpos !== undefined ? cpos[1]! : evalNumberTrack(a?.y, localRat, dur, c.y);
+      const cz = cpos !== undefined && cpos.length >= 3 ? cpos[2]! : evalNumberTrack(a?.z, localRat, dur, c.z);
+      const fov = evalNumberTrack(a?.fov, localRat, dur, c.fov ?? defaultFov);
+      const near = Math.max(1e-3, c.near ?? DEFAULT_NLE_CAMERA_NEAR);
+      const rollDeg = evalNumberTrack(a?.roll, localRat, dur, c.roll ?? 0);
+      const parentMatrix = c.parent !== undefined ? evalRig(c.parent) : null;
       const hasLookAt = c.targetX !== undefined || c.targetY !== undefined || c.targetZ !== undefined
         || a?.target !== undefined || a?.targetX !== undefined || a?.targetY !== undefined || a?.targetZ !== undefined;
       if (hasLookAt) {
-        camPos = parentM !== undefined ? xformPoint3(parentM, [cx, cy, cz]) : [cx, cy, cz];
-        const ctgt = evalVecTrack(a?.target, localSec, durSec);
-        const tx = ctgt !== undefined ? ctgt[0]! : evalNumberTrack(a?.targetX, localSec, durSec, c.targetX ?? canvasW * 0.5);
-        const ty = ctgt !== undefined ? ctgt[1]! : evalNumberTrack(a?.targetY, localSec, durSec, c.targetY ?? canvasH * 0.5);
-        const tz = ctgt !== undefined && ctgt.length >= 3 ? ctgt[2]! : evalNumberTrack(a?.targetZ, localSec, durSec, c.targetZ ?? 0);
-        forward = norm3([tx - camPos[0], ty - camPos[1], tz - camPos[2]], [0, 0, -1]);
-        const worldDown: Vec3 = Math.abs(forward[1]) > 0.999 ? [0, 0, -1] : [0, 1, 0];
-        const right0 = norm3(cross3(forward, worldDown), [1, 0, 0]);
-        const down0 = norm3(cross3(right0, forward), [0, 1, 0]);
-        const rRad = (rollDeg * Math.PI) / 180;
-        const cr = Math.cos(rRad), sr = Math.sin(rRad);
-        right = [right0[0] * cr + down0[0] * sr, right0[1] * cr + down0[1] * sr, right0[2] * cr + down0[2] * sr];
-        down = [-right0[0] * sr + down0[0] * cr, -right0[1] * sr + down0[1] * cr, -right0[2] * sr + down0[2] * cr];
+        const ctgt = evalVecTrack(a?.target, localRat, dur);
+        pose = evaluateCameraPose({
+          cx, cy, cz, fov, near, far: 1e6, rollDeg, parentMatrix,
+          orientation: {
+            kind: "lookAt",
+            tx: ctgt !== undefined ? ctgt[0]! : evalNumberTrack(a?.targetX, localRat, dur, c.targetX ?? canvasW * 0.5),
+            ty: ctgt !== undefined ? ctgt[1]! : evalNumberTrack(a?.targetY, localRat, dur, c.targetY ?? canvasH * 0.5),
+            tz: ctgt !== undefined && ctgt.length >= 3 ? ctgt[2]! : evalNumberTrack(a?.targetZ, localRat, dur, c.targetZ ?? 0),
+          },
+        });
       } else {
-        const degX = evalNumberTrack(a?.rotationX, localSec, durSec, c.rotationX ?? 0);
-        const degY = evalNumberTrack(a?.rotationY, localSec, durSec, c.rotationY ?? 0);
-        const degZ = evalNumberTrack(a?.rotationZ, localSec, durSec, c.rotationZ ?? 0) + rollDeg;
-        const rx = (degX * Math.PI) / 180, ry = (degY * Math.PI) / 180, rz = ((degZ % 360) * Math.PI) / 180;
-        const ccx = Math.cos(rx), ssx = Math.sin(rx);
-        const ccy = Math.cos(ry), ssy = Math.sin(ry);
-        const ccz = Math.cos(rz), ssz = Math.sin(rz);
-        let camM: Mat4 = [
-          ccz * ccy, ssz * ccy, -ssy, 0,
-          ccz * ssy * ssx - ssz * ccx, ssz * ssy * ssx + ccz * ccx, ccy * ssx, 0,
-          ccz * ssy * ccx + ssz * ssx, ssz * ssy * ccx - ccz * ssx, ccy * ccx, 0,
-          cx, cy, cz, 1,
-        ];
-        if (parentM !== undefined) camM = mat4Multiply(parentM, camM);
-        camPos = [camM[12]!, camM[13]!, camM[14]!];
-        right = norm3([camM[0]!, camM[1]!, camM[2]!], [1, 0, 0]);
-        down = norm3([camM[4]!, camM[5]!, camM[6]!], [0, 1, 0]);
-        forward = norm3([-camM[8]!, -camM[9]!, -camM[10]!], [0, 0, -1]);
+        pose = evaluateCameraPose({
+          cx, cy, cz, fov, near, far: 1e6, rollDeg, parentMatrix,
+          orientation: {
+            kind: "euler",
+            rotationX: evalNumberTrack(a?.rotationX, localRat, dur, c.rotationX ?? 0),
+            rotationY: evalNumberTrack(a?.rotationY, localRat, dur, c.rotationY ?? 0),
+            rotationZ: evalNumberTrack(a?.rotationZ, localRat, dur, c.rotationZ ?? 0),
+          },
+        });
       }
     }
 
-    const focal = 1 / Math.tan((fov * Math.PI) / 360);
-    const fx = focal / (canvasW / Math.max(1, canvasH));
-    const dotRP = right[0] * camPos[0] + right[1] * camPos[1] + right[2] * camPos[2];
-    const dotDP = down[0] * camPos[0] + down[1] * camPos[1] + down[2] * camPos[2];
-    const dotFP = forward[0] * camPos[0] + forward[1] * camPos[1] + forward[2] * camPos[2];
-    const viewProj: Mat4 = [
-      fx * right[0], -focal * down[0], 0.5 * forward[0], forward[0],
-      fx * right[1], -focal * down[1], 0.5 * forward[1], forward[1],
-      fx * right[2], -focal * down[2], 0.5 * forward[2], forward[2],
-      -fx * dotRP, focal * dotDP, -0.5 * dotFP, -dotFP,
-    ];
-    const screenFromWorld = mat4Multiply(screenFromNdc, viewProj);
-    const state: SpaceCameraState = { camPos, near, viewProj, screenFromWorld };
+    const { viewProj, screenFromWorld } = buildCameraViewProj(pose, canvasW, Math.max(1, canvasH));
+    const state: SpaceCameraState = { camPos: pose.camPos, near: pose.near, viewProj, screenFromWorld };
     spaceCameraCache.set(space.id, state);
     return state;
   };
@@ -567,35 +520,35 @@ export function evaluateNleCompositionLayoutAt(
     };
     readonly world: Mat4;
   } => {
-    const localSec = exactToSeconds(subtractExactTemporalValues(at, item.start));
-    const durSec = exactToSeconds(item.duration);
+    const localRat = exactTemporalRational(subtractExactTemporalValues(at, item.start));
+    const dur = item.duration;
     const frame = normalizeNlePictureFrame(item.picture.frame);
     const t = normalizeNlePictureTransform(item.picture.transform) ?? { x: 0, y: 0 };
     const a = item.picture.animations;
 
-    const sz = evalVecTrack(a?.size, localSec, durSec);
-    const width = Math.max(1e-3, sz !== undefined ? sz[0]! : evalNumberTrack(a?.width, localSec, durSec, frame.width));
-    const height = Math.max(1e-3, sz !== undefined ? sz[1]! : evalNumberTrack(a?.height, localSec, durSec, frame.height));
+    const sz = evalVecTrack(a?.size, localRat, dur);
+    const width = Math.max(1e-3, sz !== undefined ? sz[0]! : evalNumberTrack(a?.width, localRat, dur, frame.width));
+    const height = Math.max(1e-3, sz !== undefined ? sz[1]! : evalNumberTrack(a?.height, localRat, dur, frame.height));
 
-    const pos = evalVecTrack(a?.position, localSec, durSec);
-    const x = pos !== undefined ? pos[0]! : evalNumberTrack(a?.x, localSec, durSec, t.x ?? 0);
-    const y = pos !== undefined ? pos[1]! : evalNumberTrack(a?.y, localSec, durSec, t.y ?? 0);
-    const z = pos !== undefined && pos.length >= 3 ? pos[2]! : evalNumberTrack(a?.z, localSec, durSec, t.z ?? 0);
+    const pos = evalVecTrack(a?.position, localRat, dur);
+    const x = pos !== undefined ? pos[0]! : evalNumberTrack(a?.x, localRat, dur, t.x ?? 0);
+    const y = pos !== undefined ? pos[1]! : evalNumberTrack(a?.y, localRat, dur, t.y ?? 0);
+    const z = pos !== undefined && pos.length >= 3 ? pos[2]! : evalNumberTrack(a?.z, localRat, dur, t.z ?? 0);
 
-    const anc = evalVecTrack(a?.anchor, localSec, durSec);
-    const anchorX = anc !== undefined ? anc[0]! : evalNumberTrack(a?.anchorX, localSec, durSec, t.anchorX ?? 0.5);
-    const anchorY = anc !== undefined ? anc[1]! : evalNumberTrack(a?.anchorY, localSec, durSec, t.anchorY ?? 0.5);
+    const anc = evalVecTrack(a?.anchor, localRat, dur);
+    const anchorX = anc !== undefined ? anc[0]! : evalNumberTrack(a?.anchorX, localRat, dur, t.anchorX ?? 0.5);
+    const anchorY = anc !== undefined ? anc[1]! : evalNumberTrack(a?.anchorY, localRat, dur, t.anchorY ?? 0.5);
 
-    const sc = evalVecTrack(a?.scale, localSec, durSec);
-    const scaleX = Math.max(0, sc !== undefined ? sc[0]! : evalNumberTrack(a?.scaleX, localSec, durSec, t.scaleX ?? 1));
-    const scaleY = Math.max(0, sc !== undefined ? sc[1]! : evalNumberTrack(a?.scaleY, localSec, durSec, t.scaleY ?? 1));
+    const sc = evalVecTrack(a?.scale, localRat, dur);
+    const scaleX = Math.max(0, sc !== undefined ? sc[0]! : evalNumberTrack(a?.scaleX, localRat, dur, t.scaleX ?? 1));
+    const scaleY = Math.max(0, sc !== undefined ? sc[1]! : evalNumberTrack(a?.scaleY, localRat, dur, t.scaleY ?? 1));
 
-    const rotationX = evalNumberTrack(a?.rotationX, localSec, durSec, t.rotationX ?? 0);
-    const rotationY = evalNumberTrack(a?.rotationY, localSec, durSec, t.rotationY ?? 0);
-    const rotationZ = evalNumberTrack(a?.rotationZ, localSec, durSec, t.rotationZ ?? 0)
-      + evalAutoOrientDelta(a?.position, localSec, durSec);
-    const perspective = Math.max(1, evalNumberTrack(a?.perspective, localSec, durSec, t.perspective ?? DEFAULT_NLE_PERSPECTIVE));
-    const opacity = Math.max(0, Math.min(1, evalNumberTrack(a?.opacity, localSec, durSec, item.picture.opacity ?? 1)));
+    const rotationX = evalNumberTrack(a?.rotationX, localRat, dur, t.rotationX ?? 0);
+    const rotationY = evalNumberTrack(a?.rotationY, localRat, dur, t.rotationY ?? 0);
+    const rotationZ = evalNumberTrack(a?.rotationZ, localRat, dur, t.rotationZ ?? 0)
+      + evalAutoOrientDelta(a?.position, localRat, dur);
+    const perspective = Math.max(1, evalNumberTrack(a?.perspective, localRat, dur, t.perspective ?? DEFAULT_NLE_PERSPECTIVE));
+    const opacity = Math.max(0, Math.min(1, evalNumberTrack(a?.opacity, localRat, dur, item.picture.opacity ?? 1)));
     const mirrored = t.mirrored === true;
     const backfaceVisible = t.backfaceVisible !== false;
 
@@ -646,10 +599,9 @@ export function evaluateNleCompositionLayoutAt(
     if (track.projectTarget !== undefined) {
       const target = spaceItemWorldCache.get(`${space.id}\0${track.projectTarget}`);
       if (target === undefined) return undefined;
-      // Surface-local point in pixels (matches `animation-eval.ts` `evalPointProjection3d`).
-      worldPt = xformPoint3(target.world, pt);
+      worldPt = transformPoint3(target.world, pt);
     } else if (track.projectRig !== undefined) {
-      worldPt = xformPoint3(evalRig(track.projectRig), pt);
+      worldPt = transformPoint3(evalRig(track.projectRig), pt);
     }
     const m = cam.screenFromWorld;
     const wx = m[0]! * worldPt[0] + m[4]! * worldPt[1] + m[8]! * worldPt[2] + m[12]!;
@@ -660,9 +612,13 @@ export function evaluateNleCompositionLayoutAt(
     let sy = wy / ww;
     if (outerStacks.length > 0) {
       let om: Mat4 = mat4Identity();
+      let stackPersp = DEFAULT_NLE_PERSPECTIVE;
       for (let i = outerStacks.length - 1; i >= 0; i -= 1) {
-        om = mat4Multiply(evalStackState(outerStacks[i]!).matrix, om);
+        const st = evalStackState(outerStacks[i]!);
+        if (i === outerStacks.length - 1) stackPersp = st.perspective;
+        om = mat4Multiply(st.matrix, om);
       }
+      om = project25dAboutCanvasCenter(om, canvas, stackPersp);
       const ow = om[3]! * sx + om[7]! * sy + om[15]!;
       const safeOw = Math.abs(ow) > 1e-6 ? ow : 1;
       const nx = (om[0]! * sx + om[4]! * sy + om[12]!) / safeOw;
@@ -683,27 +639,29 @@ export function evaluateNleCompositionLayoutAt(
     return applyAffineVec2(projected, track.scale, track.offset, track.min, track.max);
   }
 
-  // Evaluate ancestor Stack transform & opacity at `atSec`.
-  const evalStackState = (stack: NlePictureStack): { readonly matrix: Mat4; readonly opacity: number } => {
+  // Evaluate ancestor Stack transform, opacity & perspective at `atRat`.
+  const evalStackState = (stack: NlePictureStack): { readonly matrix: Mat4; readonly opacity: number; readonly perspective: number } => {
     const a = stack.animations;
     const opacityTrack = a !== undefined && "opacity" in a ? a.opacity : undefined;
     const baseOpacity = stack.isolate ? (stack.opacity ?? 1) : 1;
-    const opacity = Math.max(0, Math.min(1, evalNumberTrack(opacityTrack, atSec, compDurSec, baseOpacity)));
+    const opacity = Math.max(0, Math.min(1, evalNumberTrack(opacityTrack, atRat, compositionDuration, baseOpacity)));
     const t = stack.transform;
+    const perspectiveTrack = a !== undefined && "perspective" in a ? a.perspective : undefined;
+    const perspective = Math.max(1, evalNumberTrack(perspectiveTrack, atRat, compositionDuration, t?.perspective ?? DEFAULT_NLE_PERSPECTIVE));
     const hasSpatial = t !== undefined || (a !== undefined && Object.keys(a).some(k => k !== "opacity"));
-    if (!hasSpatial) return { matrix: mat4Identity(), opacity };
-    const pos = evalVecTrack(a?.position, atSec, compDurSec);
-    const sc = evalVecTrack(a?.scale, atSec, compDurSec);
-    const x = pos !== undefined ? pos[0]! : evalNumberTrack(a?.x, atSec, compDurSec, t?.x ?? 0);
-    const y = pos !== undefined ? pos[1]! : evalNumberTrack(a?.y, atSec, compDurSec, t?.y ?? 0);
-    const z = pos !== undefined && pos.length >= 3 ? pos[2]! : evalNumberTrack(a?.z, atSec, compDurSec, t?.z ?? 0);
-    const scaleX = Math.max(0, sc !== undefined ? sc[0]! : evalNumberTrack(a?.scaleX, atSec, compDurSec, t?.scaleX ?? 1));
-    const scaleY = Math.max(0, sc !== undefined ? sc[1]! : evalNumberTrack(a?.scaleY, atSec, compDurSec, t?.scaleY ?? 1));
-    const scaleZ = Math.max(0, sc !== undefined && sc.length >= 3 ? sc[2]! : evalNumberTrack(a?.scaleZ, atSec, compDurSec, t?.scaleZ ?? 1));
-    const rotationX = evalNumberTrack(a?.rotationX, atSec, compDurSec, t?.rotationX ?? 0);
-    const rotationY = evalNumberTrack(a?.rotationY, atSec, compDurSec, t?.rotationY ?? 0);
-    const rotationZ = evalNumberTrack(a?.rotationZ, atSec, compDurSec, t?.rotationZ ?? 0)
-      + evalAutoOrientDelta(a?.position, atSec, compDurSec);
+    if (!hasSpatial) return { matrix: mat4Identity(), opacity, perspective };
+    const pos = evalVecTrack(a?.position, atRat, compositionDuration);
+    const sc = evalVecTrack(a?.scale, atRat, compositionDuration);
+    const x = pos !== undefined ? pos[0]! : evalNumberTrack(a?.x, atRat, compositionDuration, t?.x ?? 0);
+    const y = pos !== undefined ? pos[1]! : evalNumberTrack(a?.y, atRat, compositionDuration, t?.y ?? 0);
+    const z = pos !== undefined && pos.length >= 3 ? pos[2]! : evalNumberTrack(a?.z, atRat, compositionDuration, t?.z ?? 0);
+    const scaleX = Math.max(0, sc !== undefined ? sc[0]! : evalNumberTrack(a?.scaleX, atRat, compositionDuration, t?.scaleX ?? 1));
+    const scaleY = Math.max(0, sc !== undefined ? sc[1]! : evalNumberTrack(a?.scaleY, atRat, compositionDuration, t?.scaleY ?? 1));
+    const scaleZ = Math.max(0, sc !== undefined && sc.length >= 3 ? sc[2]! : evalNumberTrack(a?.scaleZ, atRat, compositionDuration, t?.scaleZ ?? 1));
+    const rotationX = evalNumberTrack(a?.rotationX, atRat, compositionDuration, t?.rotationX ?? 0);
+    const rotationY = evalNumberTrack(a?.rotationY, atRat, compositionDuration, t?.rotationY ?? 0);
+    const rotationZ = evalNumberTrack(a?.rotationZ, atRat, compositionDuration, t?.rotationZ ?? 0)
+      + evalAutoOrientDelta(a?.position, atRat, compositionDuration);
     let mat = nleRigTransform4x4({
       x, y, z, scaleX, scaleY, scaleZ, rotationX, rotationY, rotationZ,
       anchorX: t?.anchorX ?? 0,
@@ -712,7 +670,7 @@ export function evaluateNleCompositionLayoutAt(
     if (t?.parent !== undefined) {
       mat = mat4Multiply(evalRig(t.parent), mat);
     }
-    return { matrix: mat, opacity };
+    return { matrix: mat, opacity, perspective };
   };
 
   // 4. Evaluate all active Picture Present items in Z-order.
@@ -734,7 +692,7 @@ export function evaluateNleCompositionLayoutAt(
     if (ctx.space !== undefined) {
       const spaceOpacity = Math.max(
         0,
-        Math.min(1, evalNumberTrack(ctx.space.animations?.opacity, atSec, compDurSec, ctx.space.opacity ?? 1)),
+        Math.min(1, evalNumberTrack(ctx.space.animations?.opacity, atRat, compositionDuration, ctx.space.opacity ?? 1)),
       );
       ancestorOpacity *= spaceOpacity;
     }
@@ -750,29 +708,27 @@ export function evaluateNleCompositionLayoutAt(
         const cam = evalSpaceCamera(ctx.space);
         const world = pose.world;
         if (!pose.backfaceVisible) {
-          const sign = pose.mirrored ? -1 : 1;
-          const e0x = world[0]! * sign, e0y = world[1]! * sign, e0z = world[2]! * sign;
-          const e1x = world[4]!, e1y = world[5]!, e1z = world[6]!;
-          const nx = e0y * e1z - e0z * e1y;
-          const ny = e0z * e1x - e0x * e1z;
-          const nz = e0x * e1y - e0y * e1x;
-          const center = xformPoint3(world, [pose.width * pose.anchorX, pose.height * pose.anchorY, 0]);
-          const vx = cam.camPos[0] - center[0];
-          const vy = cam.camPos[1] - center[1];
-          const vz = cam.camPos[2] - center[2];
-          const nLen = Math.hypot(nx, ny, nz);
-          const vLen = Math.hypot(vx, vy, vz);
-          if (nLen <= 1e-12 || nx * vx + ny * vy + nz * vz <= 1e-6 * nLen * vLen) {
-            backfaceCulled = true;
-          }
+          backfaceCulled = isSurfaceBackfaceCulled(
+            world,
+            [pose.width * pose.anchorX, pose.height * pose.anchorY],
+            cam.camPos,
+            pose.mirrored,
+          );
         }
         const mvp = mat4Multiply(ancestorMat, mat4Multiply(cam.screenFromWorld, world));
         projected = backfaceCulled
           ? { x: 0, y: 0, width: 0, height: 0 }
           : projectPicture({ x: 0, y: 0, width: pose.width, height: pose.height }, mvp);
       } else {
-        backfaceCulled = isNlePictureBackfaceCulled(pose.transform, { width: pose.width, height: pose.height }, canvas);
         const world = mat4Multiply(ancestorMat, pose.world);
+        if (!pose.backfaceVisible) {
+          backfaceCulled = isSurfaceBackfaceCulled(
+            world,
+            [pose.width * pose.anchorX, pose.height * pose.anchorY],
+            [canvasW * 0.5, canvasH * 0.5, pose.perspective],
+            pose.mirrored,
+          );
+        }
         const mat25d = nleProject25dAboutCenter(world, canvas, pose.perspective);
         projected = backfaceCulled
           ? { x: 0, y: 0, width: 0, height: 0 }

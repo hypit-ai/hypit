@@ -267,7 +267,6 @@ export type PictureSpatialEvaluation = PictureSpatialState & {
 export const PICTURE_BUILTIN_EVALUATORS = [
   "nle-opacity",
   "nle-framing",
-  "nle-spatial",
   "nle-stack-transform",
   "nle-world-transform",
   "nle-space-3d",

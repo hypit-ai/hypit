@@ -91,14 +91,47 @@ function clamp01(value: number): number {
   return value <= 0 ? 0 : value >= 1 ? 1 : value;
 }
 
-function decodeSrgbChannel(v: number): number {
+/** Authoritative IEC 61966-2-1 sRGB EOTF for a normalized [0, 1] scalar channel. */
+export function srgbToLinearScalar(v: number): number {
   const x = clamp01(v);
   return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
 }
 
-function encodeSrgbChannel(v: number): number {
+/** Signed extended-range sRGB EOTF preserving negative gamut excursions symmetrically. */
+export function srgbToLinearSigned(v: number): number {
+  const a = Math.abs(v);
+  return Math.sign(v) * (a <= 0.04045 ? a / 12.92 : ((a + 0.055) / 1.055) ** 2.4);
+}
+
+/** Authoritative IEC 61966-2-1 sRGB OETF for a linear [0, 1] scalar channel. */
+export function linearToSrgbScalar(v: number): number {
   const x = clamp01(v);
   return x <= 0.0031308 ? x * 12.92 : 1.055 * (x ** (1 / 2.4)) - 0.055;
+}
+
+/** Convert an sRGB RGB triple into linear sRGB. */
+export function srgbToLinearRgb(rgb: readonly [number, number, number]): [number, number, number] {
+  return [srgbToLinearScalar(rgb[0]), srgbToLinearScalar(rgb[1]), srgbToLinearScalar(rgb[2])];
+}
+
+/** Convert a premultiplied sRGB RGBA tuple into premultiplied linear sRGB. */
+export function srgbToLinearRgba(rgba: readonly [number, number, number, number]): [number, number, number, number] {
+  const a = rgba[3];
+  if (a <= 1e-6) return [0, 0, 0, 0];
+  return [
+    srgbToLinearScalar(rgba[0] / a) * a,
+    srgbToLinearScalar(rgba[1] / a) * a,
+    srgbToLinearScalar(rgba[2] / a) * a,
+    a,
+  ];
+}
+
+function decodeSrgbChannel(v: number): number {
+  return srgbToLinearScalar(v);
+}
+
+function encodeSrgbChannel(v: number): number {
+  return linearToSrgbScalar(v);
 }
 
 function decodeBt709Channel(v: number): number {
@@ -288,18 +321,45 @@ export function generateColorSpaceTransformCube(
 }
 
 /**
+ * Single authoritative WGSL sRGB EOTF/OETF and Rec.709 luminance library shared by `@hypit/media`,
+ * `@hypit/picture-program`, official operator packs, and user custom WGSL shaders.
+ */
+export const WGSL_SRGB_COLOR_HELPERS = `
+fn hypitSrgbToLinear(c: vec3<f32>) -> vec3<f32> {
+  let p = max(c, vec3<f32>(0.0));
+  return select(pow((p + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), p / 12.92, p <= vec3<f32>(0.04045));
+}
+
+fn hypitLinearToSrgb(c: vec3<f32>) -> vec3<f32> {
+  let p = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+  return select(1.055 * pow(p, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), p * 12.92, p <= vec3<f32>(0.0031308));
+}
+
+fn hypitLinearToSrgbUnclamped(c: vec3<f32>) -> vec3<f32> {
+  let p = max(c, vec3<f32>(0.0));
+  return select(1.055 * pow(p, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), p * 12.92, p <= vec3<f32>(0.0031308));
+}
+
+fn hypitSrgbToLinearSigned(rgb: vec3<f32>) -> vec3<f32> {
+  let v = abs(rgb);
+  return sign(rgb) * select(pow((v + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), v / 12.92, v <= vec3<f32>(0.04045));
+}
+
+fn hypitLinearToSrgbSigned(rgb: vec3<f32>) -> vec3<f32> {
+  let v = abs(rgb);
+  return sign(rgb) * select(1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), v * 12.92, v <= vec3<f32>(0.0031308));
+}
+
+fn hypitRec709Luma(rgb: vec3<f32>) -> f32 {
+  return dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+`;
+
+/**
  * WGSL helper matching `transformPictureColorToSdrBt709` bit-for-bit in the WebGPU `videoNorm` shader.
  * Consumes `transferId` (`PICTURE_CST_TRANSFER_ID`) and `gamutMat` (`picturePrimariesToBt709ColumnMajor`).
  */
-export const VIDEO_CST_WGSL_HELPERS = `
-fn cstDecodeSrgb(v: f32) -> f32 {
-  let x = clamp(v, 0.0, 1.0);
-  return select(pow((x + 0.055) / 1.055, 2.4), x / 12.92, x <= 0.04045);
-}
-fn cstEncodeSrgb(v: f32) -> f32 {
-  let x = clamp(v, 0.0, 1.0);
-  return select(1.055 * pow(x, 1.0 / 2.4) - 0.055, x * 12.92, x <= 0.0031308);
-}
+export const VIDEO_CST_WGSL_HELPERS = `${WGSL_SRGB_COLOR_HELPERS}
 fn cstDecodeBt709(v: f32) -> f32 {
   let x = clamp(v, 0.0, 1.0);
   return select(pow((x + 0.099) / 1.099, 1.0 / 0.45), x / 4.5, x < 0.081);
@@ -363,7 +423,7 @@ fn cstDecodeCLog3(v: f32) -> f32 {
 fn cstDecodeToLinear(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> vec3<f32> {
   var lin: vec3<f32>;
   if (transferId == 0) {
-    lin = vec3<f32>(cstDecodeSrgb(rgb.r), cstDecodeSrgb(rgb.g), cstDecodeSrgb(rgb.b));
+    lin = hypitSrgbToLinear(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
   } else if (transferId == 1) {
     lin = vec3<f32>(cstDecodeBt709(rgb.r), cstDecodeBt709(rgb.g), cstDecodeBt709(rgb.b));
   } else if (transferId == 2) {
@@ -382,7 +442,7 @@ fn cstDecodeToLinear(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> 
     lin = vec3<f32>(cstDecodeCLog3(rgb.r), cstDecodeCLog3(rgb.g), cstDecodeCLog3(rgb.b));
   }
   var b = gamutMat * lin;
-  let y = max(0.0, dot(b, vec3<f32>(0.2126, 0.7152, 0.0722)));
+  let y = max(0.0, hypitRec709Luma(b));
   let minC = min(b.r, min(b.g, b.b));
   if (minC < 0.0 && y > 1e-6) {
     let s = y / (y - minC);
@@ -392,18 +452,18 @@ fn cstDecodeToLinear(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> 
 }
 fn cstApply(rgb: vec3<f32>, transferId: i32, gamutMat: mat3x3<f32>) -> vec3<f32> {
   var b = cstDecodeToLinear(rgb, transferId, gamutMat);
-  let y = max(0.0, dot(b, vec3<f32>(0.2126, 0.7152, 0.0722)));
+  let y = max(0.0, hypitRec709Luma(b));
   if (transferId >= 2 && y > 0.75) {
     let t = (y - 0.75) / 0.25;
     let yOut = 0.75 + 0.25 * (t / (1.0 + t));
     b = b * (yOut / y);
   }
-  let yAfter = clamp(dot(b, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+  let yAfter = clamp(hypitRec709Luma(b), 0.0, 1.0);
   let maxC = max(b.r, max(b.g, b.b));
   if (maxC > 1.0 && maxC > yAfter + 1e-6) {
     let s = (1.0 - yAfter) / (maxC - yAfter);
     b = vec3<f32>(yAfter) + (b - vec3<f32>(yAfter)) * s;
   }
-  return vec3<f32>(cstEncodeSrgb(b.r), cstEncodeSrgb(b.g), cstEncodeSrgb(b.b));
+  return hypitLinearToSrgb(b);
 }
 `;

@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { filmstripSamplesPerBlock, isPicturePreviewRate, isWaveformPreviewResolution, mediaPictureExtent, mediaPreviewSampleRate, resolveMediaAudioStream, waveformPeaksPerBlock,
   type MediaSourcePreviewBlock, type MediaSourcePreviewRequest, type PicturePreviewRate, type ResolvedMedia } from "@hypit/media";
 import type { MediaPosterView } from "@hypit/media/asset/service";
+import { readFileVersion } from "@hypit/media/asset/service/node";
 import { addExactTemporalValues, compareExactTemporalValues, evaluateTemporalMap, exactTemporalRational, scaleExactTemporalValue,
   subtractExactTemporalValues, type ExactTemporalValue } from "@hypit/temporal/algebra";
 import { readLocalWaveformPeaks, renderLocalMediaView } from "./derived.js";
@@ -59,8 +60,7 @@ type CachedPosterMetadata = {
 type CachedBlock = MediaSourcePreviewBlock & { readonly bytes?: Uint8Array };
 
 async function fileVersion(path: string): Promise<string> {
-  const file = await stat(path, { bigint: true });
-  return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":");
+  return await readFileVersion(path);
 }
 
 export type LocalMediaSourcePreviewsOptions = {

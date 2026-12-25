@@ -14,18 +14,29 @@ import type {
   NleInspectorFieldDriver,
   NleInspectorSlider,
 } from "@hypit/nle/surface";
-import { parseExactRationalWire, rationalToNumber } from "@hypit/temporal/algebra";
+import {
+  addRational,
+  compareRational,
+  decimalToRational,
+  exactTemporalFrameIndex,
+  parseExactRationalWire,
+  rational,
+  subtractRational,
+  type Rational,
+  type TemporalRate,
+} from "@hypit/temporal/algebra";
 import { Crosshair, Diamond, Link2, Trash2, Unlink2 } from "lucide-react";
 import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
 import { NumberField, RangeField } from "./controls.js";
 import { useNleT } from "./i18n.js";
 import { formatWithUnit, inspectorNumberFormat } from "./number-format.js";
 import type { PlayheadClock } from "./playhead-clock.js";
-import { timecode } from "./timecode.js";
+import { frameToRationalSeconds, timecode } from "./timecode.js";
 
 export type FieldDriverContextValue = {
   readonly playheadClock: PlayheadClock;
   readonly fps: number;
+  readonly frameRate?: TemporalRate;
   readonly compositionDurationSeconds: number;
   readonly values?: readonly NleValueChannel[];
   readonly onSeekFrame: (frame: number) => void;
@@ -97,6 +108,31 @@ function compileDriverTrack(
   }
 }
 
+function evaluateCompiledDriver(
+  driver: NleInspectorFieldDriver,
+  compiled: CompiledNleAnimatedTrack,
+  compTimeRat: Rational,
+): number | string | boolean | undefined {
+  try {
+    const zero = rational(0n);
+    let sampleRat: Rational;
+    if (compiled.control === "comp" || driver.clock === "comp") {
+      sampleRat = compareRational(compTimeRat, zero) < 0 ? zero : compTimeRat;
+    } else {
+      const startRat = decimalToRational(driver.startSeconds ?? 0);
+      const durRat = decimalToRational(driver.durationSeconds ?? 0);
+      const localRat = subtractRational(compTimeRat, startRat);
+      sampleRat = compareRational(localRat, zero) < 0
+        ? zero
+        : compareRational(localRat, durRat) > 0 ? durRat : localRat;
+    }
+    const raw = evaluateCompiledNleAnimatedTrack(compiled, sampleRat);
+    return extractDriverDisplayValue(raw, driver);
+  } catch {
+    return undefined;
+  }
+}
+
 export function evaluateFieldDriverValue(
   driver: NleInspectorFieldDriver,
   compTimeSeconds: number,
@@ -105,23 +141,7 @@ export function evaluateFieldDriverValue(
 ): number | string | boolean | undefined {
   const compiled = compileDriverTrack(driver, values, compositionDurationSeconds);
   if (compiled === undefined) return undefined;
-  return evaluateCompiledDriver(driver, compiled, compTimeSeconds);
-}
-
-function evaluateCompiledDriver(
-  driver: NleInspectorFieldDriver,
-  compiled: CompiledNleAnimatedTrack,
-  compTimeSeconds: number,
-): number | string | boolean | undefined {
-  try {
-    const sampleTime = compiled.control === "comp" || driver.clock === "comp"
-      ? Math.max(0, compTimeSeconds)
-      : Math.max(0, Math.min(driver.durationSeconds ?? 0, compTimeSeconds - (driver.startSeconds ?? 0)));
-    const raw = evaluateCompiledNleAnimatedTrack(compiled, sampleTime);
-    return extractDriverDisplayValue(raw, driver);
-  } catch {
-    return undefined;
-  }
+  return evaluateCompiledDriver(driver, compiled, decimalToRational(compTimeSeconds));
 }
 
 export function useDrivenValue<T extends number | string | boolean>(
@@ -141,8 +161,10 @@ export function useDrivenValue<T extends number | string | boolean>(
     active ? ctx.playheadClock.read : readZero,
   );
   if (!active) return fallback;
-  const compTimeSeconds = ctx.fps > 0 ? Math.floor(frame) / ctx.fps : 0;
-  const evaluated = evaluateCompiledDriver(driver, compiled, compTimeSeconds);
+  const compTimeRat = ctx.frameRate !== undefined
+    ? frameToRationalSeconds(frame, ctx.frameRate)
+    : decimalToRational(ctx.fps > 0 ? Math.floor(frame) / ctx.fps : 0);
+  const evaluated = evaluateCompiledDriver(driver, compiled, compTimeRat);
   return (typeof evaluated === typeof fallback ? evaluated : fallback) as T;
 }
 
@@ -190,14 +212,18 @@ function DriverMenuBody({
     driver.kind === "keyframes" && ctx !== undefined ? ctx.playheadClock.read : readZero,
   );
   const fps = ctx?.fps ?? 30;
-  const originSeconds = compiled?.control === "comp" || driver.clock === "comp" ? 0 : (driver.startSeconds ?? 0);
+  const rate: TemporalRate = ctx?.frameRate ?? { numerator: Math.max(1, Math.round(fps * 1000)), denominator: 1000 };
+  const originRat = compiled?.control === "comp" || driver.clock === "comp"
+    ? rational(0n)
+    : decimalToRational(driver.startSeconds ?? 0);
   const currentFrame = Math.floor(frame);
   const keyframeRows = driver.kind === "keyframes" && compiled !== undefined
     ? compiled.keyframes.map((kf, index) => {
-        const absSeconds = Math.max(0, originSeconds + rationalToNumber(parseExactRationalWire(kf.t)));
-        const targetFrame = Math.max(0, Math.round(absSeconds * fps));
+        const absRat = addRational(originRat, parseExactRationalWire(kf.t));
+        const clampedRat = compareRational(absRat, rational(0n)) < 0 ? rational(0n) : absRat;
+        const targetFrame = Math.max(0, exactTemporalFrameIndex(clampedRat, rate, "ceil"));
         const value = extractDriverDisplayValue(kf.v, driver);
-        return { index, targetFrame, tc: timecode(targetFrame, fps), value: formatDisplayScalar(value, unit) };
+        return { index, targetFrame, tc: timecode(targetFrame, rate), value: formatDisplayScalar(value, unit) };
       })
     : undefined;
 

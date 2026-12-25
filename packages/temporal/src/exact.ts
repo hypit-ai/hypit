@@ -1,7 +1,9 @@
 import {
   add,
   ceilBoundary,
+  ceilRational,
   compare,
+  floorRational,
   modulo,
   multiply,
   rational,
@@ -129,6 +131,25 @@ export function scaleExactTemporalValue(value: ExactTemporalValue, rate: Tempora
   return exactTemporalValue(multiply(exactTemporalRational(value), rational(
     BigInt(rate.numerator), BigInt(rate.denominator),
   )));
+}
+
+/**
+ * Canonical exact-rational time-to-frame boundary conversion (`ceil` for half-open [start, end)
+ * boundary / frame counts; `floor` for the containing frame index of an interior instant).
+ */
+export function exactTemporalFrameIndex(
+  value: ExactTemporalValue | Rational,
+  rate: TemporalRate,
+  rounding: "ceil" | "floor" = "ceil",
+): number {
+  assert(Number.isSafeInteger(rate.numerator) && rate.numerator > 0
+    && Number.isSafeInteger(rate.denominator) && rate.denominator > 0, "Frame rate must be a positive rational.");
+  const r = "ticks" in value ? exactTemporalRational(value) : value;
+  const scaled = multiply(r, rational(BigInt(rate.numerator), BigInt(rate.denominator)));
+  const index = rounding === "ceil" ? ceilRational(scaled) : floorRational(scaled);
+  assert(index >= BigInt(Number.MIN_SAFE_INTEGER) && index <= BigInt(Number.MAX_SAFE_INTEGER),
+    "Temporal frame index exceeds safe integer range.");
+  return Number(index);
 }
 
 /** Number of zero-origin frame samples covering a non-negative duration. */

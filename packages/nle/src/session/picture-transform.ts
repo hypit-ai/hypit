@@ -3,7 +3,6 @@ import {
   fitNlePictureContent,
   isNlePictureBackfaceCulled,
   nlePictureModel4x4,
-  nlePictureTransform4x4,
   nleProject25dAboutCenter,
   type NlePictureRect,
 } from "../picture.js";
@@ -16,7 +15,7 @@ export function programmePictureTransform(
   frame: NlePictureFrame,
   transform: NlePictureTransform | undefined,
   sample: NlePictureRect,
-  canvas?: NleCanvas,
+  canvas: NleCanvas,
   opacity?: number,
 ): NleStudioPictureTransform {
   const { width, height } = frame;
@@ -26,14 +25,11 @@ export function programmePictureTransform(
     : { x: 0, y: 0, width: 0, height: 0 };
   const sx = content.width / sample.width, sy = content.height / sample.height;
   const culled = isNlePictureBackfaceCulled(transform, frame, canvas);
-  const hasZ = (transform?.z ?? 0) !== 0;
-  const matrix = hasZ && canvas !== undefined
-    ? nleProject25dAboutCenter(
-        nlePictureModel4x4(frame, transform),
-        canvas,
-        transform?.perspective ?? DEFAULT_NLE_PERSPECTIVE,
-      )
-    : nlePictureTransform4x4(frame, transform);
+  const matrix = nleProject25dAboutCenter(
+    nlePictureModel4x4(frame, transform),
+    canvas,
+    transform?.perspective ?? DEFAULT_NLE_PERSPECTIVE,
+  );
   return {
     item, width, height,
     transform: matrix,

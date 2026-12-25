@@ -548,6 +548,7 @@ function programmePresentation(
     const poseHasEvaluator = pose.kind === "spatial"
       && (pose.builtinEvaluator !== undefined || pose.evaluate !== undefined);
     const initiallyCulled = presentItem !== undefined
+      && frame !== undefined
       && isNlePictureBackfaceCulled(presentItem.picture.transform, frame, program.canvas);
     if (initiallyCulled && (
       poseHasEvaluator

@@ -3,6 +3,7 @@ import type { PictureRect } from "../../picture-space.js";
 import { mat4Identity, mat4Multiply } from "../../space-math.js";
 import type { SampleInstant } from "../../temporal-footprint.js";
 import { BLEND_MODES } from "../animation-eval.js";
+import { quantizeDensityScale } from "./frame-geometry.js";
 import type { GpuRenderPassEncoder, GpuTexture } from "../webgpu-types.js";
 import { surfTarget, type GpuContext } from "./gpu-context.js";
 import { FLOAT16_FORMAT, OFFSCREEN_FORMAT, type CompositorSurface, type OffscreenSurfaceFormat } from "./types.js";
@@ -117,16 +118,6 @@ export function buildSpace3dViewProj(
   return vp;
 }
 
-function quantizeSpace3dDensityRatio(ratio: number): number {
-  if (!Number.isFinite(ratio) || ratio <= 0.55) return 0.5;
-  if (ratio <= 0.78) return 0.75;
-  if (ratio <= 1.05) return 1.0;
-  if (ratio <= 1.5) return 1.5;
-  if (ratio <= 2.2) return 2.2;
-  if (ratio <= 3.0) return 3.0;
-  return 4.0;
-}
-
 export function estimateSpace3dSurfaceDensity(
   s: Space3dSurfaceEval,
   vp: Float32Array,
@@ -160,7 +151,7 @@ export function estimateSpace3dSurfaceDensity(
   const syEst = s.height > 0 ? Math.max(leftPx, rightPx) / s.height : baseDensity;
   const est = Math.max(sxEst, syEst);
   if (!Number.isFinite(est) || !(est > 0) || !(baseDensity > 0)) return baseDensity;
-  return baseDensity * quantizeSpace3dDensityRatio(est / baseDensity);
+  return baseDensity * quantizeDensityScale(est / baseDensity, { min: 0.5, max: 4.0, stepsPerOctave: 2 });
 }
 
 /**
