@@ -36,12 +36,13 @@ import { createProjectFontResolver } from "./project-fonts.js";
 import { createProjectLutResolver } from "./project-lut.js";
 export { assertNleTextTypography, readNleTextFontSource } from "./text.js";
 export type { NleTextTypography, ResolveNleTextFont } from "./text.js";
-import { nleRenderContributionKind, type NlePictureProcessEffect, type NleRenderContribution } from "./render-contribution.js";
-export { isNleComponentScene, nleRenderContributionKind } from "./render-contribution.js";
+import { collectNleOperatorCapabilities, nleRenderContributionKind, type NlePictureProcessEffect, type NleRenderContribution } from "./render-contribution.js";
+export { collectNleOperatorCapabilities, isNleComponentScene, nleRenderContributionKind } from "./render-contribution.js";
 export type {
   NleAudioEffect, NleComponentPicture, NleComponentPreparation, NleComponentScene, NleComponentSceneLayer, NleComponentVisual,
-  NlePictureCanvasEffect, NlePictureInputPortSpec, NlePictureMediaInput, NlePictureMediaInputTiming, NlePicturePathMaskEffect, NlePictureProcessEffect,
-  NlePictureReconstructionContext, NlePictureShaderEffect, NlePictureSpatialEffect, NlePictureTemporalEffect,
+  NleOperatorCapabilitiesRegistry, NlePictureCanvasEffect, NlePictureColorCapabilities, NlePictureColorCapabilityContext,
+  NlePictureInputPortSpec, NlePictureMediaInput, NlePictureMediaInputTiming, NlePicturePathMaskEffect, NlePictureProcessCapabilities,
+  NlePictureProcessEffect, NlePictureReconstructionContext, NlePictureShaderEffect, NlePictureSpatialEffect, NlePictureTemporalEffect,
   NlePictureTransitionEffect, NleProcessRenderContext, NleRenderContribution,
   NleRenderValue, NleResolvedPictureInputInfo, NleTransitionRenderContext,
 } from "./render-contribution.js";
@@ -611,11 +612,17 @@ export function projectRenderCacheScope(host: ProjectHost): string {
 export async function prepareNleCompilation(input: NleCompilationInput): Promise<PreparedNleCompilation> {
   const { program, resolver, project, composition, assetCatalog } = await prepareCompositionGraph(input, { picture: true, audio: input.pictureOnly !== true });
   const shouldCollectWarnings = input.includeWarnings ?? true;
+  const renderContributions = input.host.packages.contributions(nleRenderContributionKind).map(entry => ({
+    package: entry.package,
+    value: entry.value as NleRenderContribution,
+  }));
+  const capabilities = collectNleOperatorCapabilities(renderContributions);
   const warnings = shouldCollectWarnings
     ? collectNleRenderFidelityWarnings({
         project,
         composition,
         assetsByPath: new Map(assetCatalog.entries.map(entry => [entry.reference.path, entry] as const)),
+        capabilities,
         ...(input.frameRate === undefined ? {} : { frameRate: input.frameRate }),
       })
     : [];

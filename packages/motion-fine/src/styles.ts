@@ -20,29 +20,19 @@ export const roundingStyle = defineProcess({
   props: {
     radius: p.number({ label: msg("style.rounding.radius", "Radius"), default: 24, min: 0, max: 2048, step: 1, unit: "px", slider: true, animatable: true }),
   },
-  render: ({ props, animated }) => {
-    if (animated.has("radius")) {
-      return {
-        controls: ["time"],
-        spatial: {
-          animatedParams: animated.compilePictureParams(["radius"]),
-          data: { radius: props.radius },
-          evaluate: `return (frame) => {
-            const r = Math.max(0, context.param("radius", frame, data.radius));
-            return r > 0 ? { clip: "reference", clipRadius: r } : { clip: "reference" };
-          };`,
-        },
-      };
-    }
-    return {
-      spatial: {
-        state: {
-          clip: "reference",
-          ...(props.radius > 0 ? { clipRadius: props.radius } : {}),
-        },
+  render: ({ props, animated }) => ({
+    ...(animated.has("radius") ? { controls: ["time"] } : {}),
+    spatial: {
+      state: {
+        clip: "reference",
+        ...(props.radius > 0 ? { clipRadius: props.radius } : {}),
       },
-    };
-  },
+      ...(animated.has("radius") ? {
+        clipRadiusParam: "radius",
+        animatedParams: animated.compilePictureParams(["radius"]),
+      } : {}),
+    },
+  }),
 });
 
 export const borderStyle = defineProcess({

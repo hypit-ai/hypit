@@ -64,7 +64,21 @@ const inspector: NleInspectorPresentationContribution = {
 
 const render: NleRenderContribution = {
   pictureProcesses: [
-    { symbol: "grade", render: (_value, { parameters, scopeDuration, controlDuration, animations, compiledAnimations, resources }) => renderColorFine(parameters, scopeDuration ?? controlDuration, animations, resources, compiledAnimations) },
+    {
+      symbol: "grade",
+      capabilities: {
+        color: {
+          amplifiesSuperWhite: ({ numericValues }) =>
+            (numericValues("exposure")?.some(v => v > 0.05) ?? false),
+          appliesDisplayRolloff: ({ numericValues, assets }) => {
+            if (assets?.lut !== undefined) return true;
+            const rolloff = numericValues("rolloff");
+            return rolloff !== undefined && rolloff.length > 0 && rolloff.every(v => v > 1e-4);
+          },
+        },
+      },
+      render: (_value, { parameters, scopeDuration, controlDuration, animations, compiledAnimations, resources }) => renderColorFine(parameters, scopeDuration ?? controlDuration, animations, resources, compiledAnimations),
+    },
     ...(opticsRender?.pictureProcesses ?? []),
   ],
 };

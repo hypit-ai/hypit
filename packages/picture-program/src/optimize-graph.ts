@@ -70,20 +70,28 @@ export type OptimizePictureGraphInput = {
   readonly videoSources?: readonly PictureVideoSource[];
 };
 
+export type OptimizePictureGraphResult = {
+  readonly compositor: PictureCompositorDocument;
+  readonly spans: Readonly<Record<string, readonly PictureFrameSpan[]>>;
+};
+
 /**
  * Pure Stage 2 IR -> IR graph optimizer shared identically across preview, segment cache, and export:
  * 1. Algebraic simplification: folds identity `remap`, composes consecutive 4x4 `remap` matrices,
  *    strips unnecessary `isolate` & pass-through `box` wrappers, folds subframe-invariant `shutter` nodes,
  *    and prunes zero-opacity / empty-span dead branches.
+ * 1.4 Container-level NF-3 `workingColorSpace: "linear-srgb"` lowering for `shader` nodes enclosed in `"srgb"`,
+ *    followed by adjacent-inverse `color-space-convert` cancellation and `color-space-convert <-> rgb-transfer` fusion.
  * 2. Bottom-up DAG CSE (Common Subexpression Elimination): deduplicates structurally identical pure subgraphs
  *    sharing the same working color space and frame spans into one canonical node.
  * 3. Bidirectional DOD / ROI static culling: prunes provably off-screen or completely clipped static subgraphs.
  * 4. Static execution metadata: precomputes `nodeColorSpaces`, `nodeSurfaceFormats`, `sharedNodes`,
  *    `usesBackdropBlend`, and `canRenderDirectToScreen`.
  */
-export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureCompositorDocument {
+export function optimizePictureGraph(input: OptimizePictureGraphInput): OptimizePictureGraphResult {
   const { compositor, spans, retainedNodes } = input;
   const working: Record<string, PictureCompositorNode> = { ...compositor.nodes };
+  let workingSpans: Record<string, readonly PictureFrameSpan[]> = { ...spans };
   const resolved = new Map<string, string>();
   const visiting = new Set<string>();
 
@@ -299,6 +307,102 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
 
   let liveNodes = pruneReachable(nextRoot, working);
 
+  // Pass 1.4: Container-level NF-3 `shader.workingColorSpace === "linear-srgb"` lowering
+  // Wraps any linear-only shader enclosed in an `"srgb"` subtree with minimal boundary CSC nodes
+  // while preserving the shader's own node ID (keeping `retainedNodes` and Tier-0 overrides intact).
+  {
+    const preLinearSpaces = analyzeCompositorColorSpaces({
+      root: nextRoot,
+      nodes: liveNodes,
+      ...(compositor.workingSpace === undefined ? {} : { workingSpace: compositor.workingSpace }),
+    });
+    const linearShaderIds: string[] = [];
+    for (const [id, node] of Object.entries(liveNodes)) {
+      if (node.kind === "shader" && node.workingColorSpace === "linear-srgb" && preLinearSpaces[id] === "srgb") {
+        linearShaderIds.push(id);
+      }
+    }
+    if (linearShaderIds.length > 0) {
+      const wrappedNodes: Record<string, PictureCompositorNode> = { ...liveNodes };
+      const outRedirect = new Map<string, string>();
+      const outCscIds = new Set<string>();
+      for (const id of linearShaderIds) {
+        const node = wrappedNodes[id];
+        if (node === undefined || node.kind !== "shader") continue;
+        const wrappedInputs: Record<string, string> = {};
+        for (const [inputKey, childId] of Object.entries(node.inputs)) {
+          const inCscId = `${id}__cs_in_${inputKey}`;
+          const childNode = liveNodes[childId];
+          wrappedNodes[inCscId] = {
+            kind: "color-space-convert",
+            input: childId,
+            direction: "srgb-to-linear",
+            reference: childNode?.reference ?? node.reference,
+            contract: { temporal: "static" },
+          };
+          workingSpans[inCscId] = workingSpans[childId] ?? workingSpans[id] ?? [];
+          wrappedInputs[inputKey] = inCscId;
+        }
+        wrappedNodes[id] = { ...node, inputs: wrappedInputs };
+        const outCscId = `${id}__cs_out`;
+        wrappedNodes[outCscId] = {
+          kind: "color-space-convert",
+          input: id,
+          direction: "linear-to-srgb",
+          reference: node.reference,
+          contract: { temporal: "static" },
+        };
+        workingSpans[outCscId] = workingSpans[id] ?? [];
+        outRedirect.set(id, outCscId);
+        outCscIds.add(outCscId);
+      }
+      const rewritten: Record<string, PictureCompositorNode> = Object.create(null);
+      for (const [id, node] of Object.entries(wrappedNodes)) {
+        rewritten[id] = outCscIds.has(id)
+          ? node
+          : mapCompositorNodeChildren(node, cid => outRedirect.get(cid) ?? cid);
+      }
+      nextRoot = outRedirect.get(nextRoot) ?? nextRoot;
+      liveNodes = pruneReachable(nextRoot, rewritten);
+    }
+  }
+
+  // Pass 1.45: Adjacent-inverse `color-space-convert` cancellation
+  // Eliminates `srgb-to-linear(linear-to-srgb(x))` and `linear-to-srgb(srgb-to-linear(x))` pairs
+  // (e.g. consecutive `bloom -> halation -> chromatic` linear shaders in an `srgb` composition) so
+  // float16 scene-linear energy flows directly between shaders with zero redundant conversion passes.
+  {
+    const cancelOrder = compositorPostOrder(nextRoot, liveNodes);
+    const cancelSurvivor = new Map<string, string>();
+    const cancelledNodes: Record<string, PictureCompositorNode> = Object.create(null);
+    let anyCancelled = false;
+    for (let i = 0; i < cancelOrder.length; i++) {
+      const id = cancelOrder[i]!;
+      const rewritten = mapCompositorNodeChildren(liveNodes[id]!, cid => cancelSurvivor.get(cid) ?? cid);
+      if (rewritten.kind === "color-space-convert" && !retainedNodes?.has(id)) {
+        const innerId = rewritten.input;
+        const inner = cancelledNodes[innerId] ?? liveNodes[innerId];
+        if (
+          inner?.kind === "color-space-convert"
+          && !retainedNodes?.has(innerId)
+          && inner.direction !== rewritten.direction
+          && spansCover(workingSpans[id], workingSpans[inner.input])
+          && spansCover(workingSpans[innerId], workingSpans[inner.input])
+        ) {
+          cancelSurvivor.set(id, inner.input);
+          anyCancelled = true;
+          continue;
+        }
+      }
+      cancelSurvivor.set(id, id);
+      cancelledNodes[id] = rewritten;
+    }
+    if (anyCancelled) {
+      nextRoot = cancelSurvivor.get(nextRoot) ?? nextRoot;
+      liveNodes = pruneReachable(nextRoot, cancelledNodes);
+    }
+  }
+
   // Pass 1.5: Stage 2 `color-space-convert <-> rgb-transfer` fusion
   // Eliminates runtime child-peeking by lowering adjacent unshared CSC + rgb-transfer pairs into
   // explicit `inputSpace`/`outputSpace` attributes on the fused `rgb-transfer` IR node.
@@ -322,7 +426,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         inner?.kind === "color-space-convert"
         && !retainedNodes?.has(innerId)
         && (preFuseFanOut.get(innerId) ?? 0) === 1
-        && spansCover(spans[innerId], spans[id])
+        && spansCover(workingSpans[innerId], workingSpans[id])
       ) {
         const innerInputSpace = inner.direction === "srgb-to-linear" ? "srgb" : "linear-srgb";
         const ownOutSpace = node.outputSpace ?? preFuseSpaces[id] ?? "srgb";
@@ -347,7 +451,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         && (preFuseFanOut.get(innerId) ?? 0) === 1
         && inner.evaluate === undefined
         && inner.builtinEvaluator === undefined
-        && spansCover(spans[innerId], spans[id])
+        && spansCover(workingSpans[innerId], workingSpans[id])
       ) {
         const transfer = input.transfers[inner.transfer];
         const detail = transfer?.detail;
@@ -426,7 +530,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
     const entry = entryById.get(id);
     return canonicalCompositorNodePayload(id, node, {
       includeNodeId: false,
-      ...(spans[id] === undefined ? {} : { spans: spans[id] }),
+      ...(workingSpans[id] === undefined ? {} : { spans: workingSpans[id] }),
       artifactByUrl,
       evaluators: compositor.evaluators,
       shaders: compositor.shaders,
@@ -513,7 +617,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
         if (
           inDod !== undefined
           && (inDod.kind === "empty" || (inDod.kind === "rect" && rectContains(rewritten.rect, inDod.rect)))
-          && spansCover(spans[id], spans[rewritten.input])
+          && spansCover(workingSpans[id], workingSpans[rewritten.input])
         ) {
           foldSurvivor.set(id, rewritten.input);
           anyClipFolded = true;
@@ -529,7 +633,7 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
           const { clip: _droppedClip, ...unclipped } = rewritten;
           const nextBox: Extract<PictureCompositorNode, { readonly kind: "box" }> = unclipped;
           anyClipFolded = true;
-          if (isPassThroughBox(nextBox) && spansCover(spans[id], spans[nextBox.children[0]!])) {
+          if (isPassThroughBox(nextBox) && spansCover(workingSpans[id], workingSpans[nextBox.children[0]!])) {
             foldSurvivor.set(id, nextBox.children[0]!);
             continue;
           }
@@ -578,14 +682,17 @@ export function optimizePictureGraph(input: OptimizePictureGraphInput): PictureC
   const rootIsLinear = compositor.workingSpace?.colorSpace === "linear-srgb";
 
   return {
-    ...compositor,
-    root: nextRoot,
-    nodes: liveNodes,
-    usesBackdropBlend,
-    canRenderDirectToScreen: !usesBackdropBlend && !hasCanvasLeaf && !rootIsLinear && !hasColorSpaceConvert,
-    nodeColorSpaces,
-    nodeSurfaceFormats,
-    sharedNodes,
-    ...(videoTemporalBudgets === undefined ? {} : { videoTemporalBudgets }),
+    compositor: {
+      ...compositor,
+      root: nextRoot,
+      nodes: liveNodes,
+      usesBackdropBlend,
+      canRenderDirectToScreen: !usesBackdropBlend && !hasCanvasLeaf && !rootIsLinear && !hasColorSpaceConvert,
+      nodeColorSpaces,
+      nodeSurfaceFormats,
+      sharedNodes,
+      ...(videoTemporalBudgets === undefined ? {} : { videoTemporalBudgets }),
+    },
+    spans: workingSpans,
   };
 }

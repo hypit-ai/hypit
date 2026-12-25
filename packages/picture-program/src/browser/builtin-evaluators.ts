@@ -118,7 +118,7 @@ type Space3dData = {
   readonly surfaces?: readonly Scene3dSurfaceSpec[];
 };
 
-type ColorGradeData = {
+type RgbTransferParamsData = {
   readonly base: Readonly<Record<string, number>>;
   readonly animated: {
     readonly linear?: boolean;
@@ -145,7 +145,7 @@ function makeFrameReader(context: BuiltinEvaluatorContext, frame: SampleInstant)
 }
 
 /**
- * Native TypeScript evaluator registry for built-in NLE & color-fine parameter animations.
+ * Native TypeScript evaluator registry for built-in NLE & parametric RGB-transfer animations.
  * Eliminates `new Function(...)` compilation for standard timeline motion, framing, rigs, 3D spaces, and grading.
  */
 export function createBuiltinEvaluator(
@@ -344,8 +344,8 @@ export function createBuiltinEvaluator(
       };
     }
 
-    case "color-grade": {
-      const data = rawData as ColorGradeData;
+    case "rgb-transfer-params": {
+      const data = rawData as RgbTransferParamsData;
       const b = data.base;
       const anim = data.animated;
       return (frame: SampleInstant) => {

@@ -624,14 +624,24 @@ function effectToNodeOverride(
     if ((baseTransfer?.lut !== undefined) !== (afterT.lut !== undefined)) return undefined;
     if (beforeT.lut?.table !== afterT.lut?.table) return undefined;
     if (installedNode.evaluate !== undefined || installedNode.builtinEvaluator !== undefined || installedNode.animatedParams !== undefined) {
-      if (installedNode.builtinEvaluator !== undefined && installedNode.builtinEvaluator !== "color-grade") {
+      if (installedNode.evaluate !== undefined) {
         return undefined;
       }
-      const anim = installedNode.builtinEvaluator === "color-grade"
-        ? (installedNode.data as {
-            readonly animated?: { readonly linear?: boolean; readonly correction?: boolean; readonly detail?: boolean; readonly lutAmount?: boolean };
-          } | undefined)?.animated
+      const rawAnim = installedNode.builtinEvaluator !== undefined
+        ? (installedNode.data as { readonly animated?: unknown } | undefined)?.animated
         : undefined;
+      if (
+        installedNode.builtinEvaluator !== undefined
+        && (rawAnim === null || typeof rawAnim !== "object" || Array.isArray(rawAnim))
+      ) {
+        return undefined;
+      }
+      const anim = rawAnim as {
+        readonly linear?: boolean;
+        readonly correction?: boolean;
+        readonly detail?: boolean;
+        readonly lutAmount?: boolean;
+      } | undefined;
       const patch: {
         linear?: typeof afterT.linear | null;
         correction?: typeof afterT.correction | null;
@@ -716,7 +726,12 @@ function effectToNodeOverride(
     return { node: nodeId, kind: "shadow", ...patch };
   }
   if (installedNode.kind === "spatial" && "spatial" in afterEffect && afterEffect.spatial.state !== undefined) {
-    if (installedNode.evaluate !== undefined || installedNode.builtinEvaluator !== undefined || installedNode.animatedParams !== undefined) {
+    if (
+      installedNode.evaluate !== undefined
+      || installedNode.builtinEvaluator !== undefined
+      || installedNode.clipRadiusParam !== undefined
+      || installedNode.animatedParams !== undefined
+    ) {
       return undefined;
     }
     const state = afterEffect.spatial.state;
@@ -735,6 +750,8 @@ function effectToNodeOverride(
     if (afterS.uniforms === undefined) return undefined;
     if (beforeS.evaluate !== afterS.evaluate || JSON.stringify(beforeS.data ?? null) !== JSON.stringify(afterS.data ?? null)) return undefined;
     if (beforeS.precision !== afterS.precision) return undefined;
+    if ((beforeS.workingColorSpace ?? "inherit") !== (afterS.workingColorSpace ?? "inherit")) return undefined;
+    if (JSON.stringify(beforeS.uniformBindings ?? null) !== JSON.stringify(afterS.uniformBindings ?? null)) return undefined;
     const stripOutset = (sp: typeof beforeS.spatial) => {
       if (sp === undefined || sp === "render") return sp;
       const { outset: _o, ...rest } = sp;

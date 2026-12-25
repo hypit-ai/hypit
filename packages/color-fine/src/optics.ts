@@ -1,5 +1,5 @@
 import { defineProcess, msg, p } from "@hypit/nle/sdk";
-import { srgbToLinearScalar } from "@hypit/picture-program";
+import { srgbToLinearScalar, type PictureUniformBinding } from "@hypit/picture-program";
 
 function hexToLinearRgb(hex: string): readonly [number, number, number] {
   const clean = hex.trim().replace(/^#/u, "");
@@ -15,12 +15,6 @@ function hexToLinearRgb(hex: string): readonly [number, number, number] {
 }
 
 const opticsColorHelpers = `
-fn optDecodeSampleLinear(px: vec4<f32>, isLinear: bool) -> vec3<f32> {
-  if (isLinear) { return max(px.rgb, vec3<f32>(0.0)); }
-  let a = clamp(px.a, 0.0, 1.0);
-  if (a <= 1e-5) { return vec3<f32>(0.0); }
-  return hypitSrgbToLinear(px.rgb / a) * a;
-}
 fn optSoftThreshold(rgb: vec3<f32>, thresh: f32, knee: f32) -> vec3<f32> {
   let br = max(rgb.r, max(rgb.g, rgb.b));
   let k = max(knee, 1e-4);
@@ -111,11 +105,10 @@ ${opticsColorHelpers}
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
   let texel = 0.5 / max(vec2<f32>(textureDimensions(u_signal, 0)), vec2<f32>(1.0));
-  let isLin = b.u_is_linear > 0.5;
-  let c0 = optSoftThreshold(optDecodeSampleLinear(sample_u_signal(in.uv + vec2<f32>(-texel.x, -texel.y), 0.0), isLin), u.u_threshold, u.u_knee);
-  let c1 = optSoftThreshold(optDecodeSampleLinear(sample_u_signal(in.uv + vec2<f32>( texel.x, -texel.y), 0.0), isLin), u.u_threshold, u.u_knee);
-  let c2 = optSoftThreshold(optDecodeSampleLinear(sample_u_signal(in.uv + vec2<f32>(-texel.x,  texel.y), 0.0), isLin), u.u_threshold, u.u_knee);
-  let c3 = optSoftThreshold(optDecodeSampleLinear(sample_u_signal(in.uv + vec2<f32>( texel.x,  texel.y), 0.0), isLin), u.u_threshold, u.u_knee);
+  let c0 = optSoftThreshold(max(sample_u_signal(in.uv + vec2<f32>(-texel.x, -texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
+  let c1 = optSoftThreshold(max(sample_u_signal(in.uv + vec2<f32>( texel.x, -texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
+  let c2 = optSoftThreshold(max(sample_u_signal(in.uv + vec2<f32>(-texel.x,  texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
+  let c3 = optSoftThreshold(max(sample_u_signal(in.uv + vec2<f32>( texel.x,  texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
   return vec4<f32>((c0 + c1 + c2 + c3) * 0.25, 1.0);
 }
 `;
@@ -128,7 +121,6 @@ struct Params {
   u_spread: f32,
   u_tint: vec3<f32>,
 };
-${opticsColorHelpers}
 
 @fragment fn main(in: FullOut) -> @location(0) vec4<f32> {
   let src = sample_u_signal(in.uv, 0.0);
@@ -149,16 +141,7 @@ ${opticsColorHelpers}
     + sample_u_bloom(uv + vec2<f32>( texel.x,  texel.y), 0.0).rgb
   );
   let glow = (tent * (1.0 / 16.0)) * (u.u_intensity * 0.25) * u.u_tint;
-  if (b.u_is_linear > 0.5) {
-    return vec4<f32>(src.rgb + glow, src.a);
-  }
-  let srcLin = optDecodeSampleLinear(src, false);
-  let outLin = srcLin + glow;
-  let glowPeak = max(glow.r, max(glow.g, glow.b));
-  let glowSrgbA = hypitLinearToSrgb(vec3<f32>(glowPeak)).r;
-  let outA = clamp(src.a + glowSrgbA * (1.0 - src.a), 0.0, 1.0);
-  if (outA <= 1e-5) { return vec4<f32>(0.0); }
-  return vec4<f32>(hypitLinearToSrgb(outLin / outA) * outA, outA);
+  return vec4<f32>(src.rgb + glow, src.a);
 }
 `;
 
@@ -170,7 +153,6 @@ struct Params {
   u_spread: f32,
   u_tint: vec3<f32>,
 };
-${opticsColorHelpers}
 
 fn halationExtract(rgb: vec3<f32>, thresh: f32, knee: f32) -> vec3<f32> {
   // Film emulsion backscatter: long-wavelength red/green penetrate through the emulsion
@@ -187,11 +169,10 @@ fn halationExtract(rgb: vec3<f32>, thresh: f32, knee: f32) -> vec3<f32> {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
   let texel = 0.5 / max(vec2<f32>(textureDimensions(u_signal, 0)), vec2<f32>(1.0));
-  let isLin = b.u_is_linear > 0.5;
-  let c0 = halationExtract(optDecodeSampleLinear(sample_u_signal(in.uv + vec2<f32>(-texel.x, -texel.y), 0.0), isLin), u.u_threshold, u.u_knee);
-  let c1 = halationExtract(optDecodeSampleLinear(sample_u_signal(in.uv + vec2<f32>( texel.x, -texel.y), 0.0), isLin), u.u_threshold, u.u_knee);
-  let c2 = halationExtract(optDecodeSampleLinear(sample_u_signal(in.uv + vec2<f32>(-texel.x,  texel.y), 0.0), isLin), u.u_threshold, u.u_knee);
-  let c3 = halationExtract(optDecodeSampleLinear(sample_u_signal(in.uv + vec2<f32>( texel.x,  texel.y), 0.0), isLin), u.u_threshold, u.u_knee);
+  let c0 = halationExtract(max(sample_u_signal(in.uv + vec2<f32>(-texel.x, -texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
+  let c1 = halationExtract(max(sample_u_signal(in.uv + vec2<f32>( texel.x, -texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
+  let c2 = halationExtract(max(sample_u_signal(in.uv + vec2<f32>(-texel.x,  texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
+  let c3 = halationExtract(max(sample_u_signal(in.uv + vec2<f32>( texel.x,  texel.y), 0.0).rgb, vec3<f32>(0.0)), u.u_threshold, u.u_knee);
   return vec4<f32>((c0 + c1 + c2 + c3) * 0.25, 1.0);
 }
 `;
@@ -204,7 +185,6 @@ struct Params {
   u_spread: f32,
   u_tint: vec3<f32>,
 };
-${opticsColorHelpers}
 
 fn sampleTentInner(uv: vec2<f32>, spread: f32) -> f32 {
   let texel = (1.0 / max(vec2<f32>(textureDimensions(u_inner, 0)), vec2<f32>(1.0))) * spread;
@@ -253,16 +233,7 @@ fn sampleTentOuter(uv: vec2<f32>, spread: f32) -> f32 {
   let innerTint = mix(vec3<f32>(1.0, 0.44, 0.06), vec3<f32>(1.0, 0.22, 0.02), redShift);
   let outerTint = mix(vec3<f32>(1.0, 0.20, 0.02), vec3<f32>(1.0, 0.06, 0.006), redShift);
   let scatter = (innerE * innerTint * 0.45 + outerE * outerTint * 0.55) * (u.u_intensity * 0.35);
-  if (b.u_is_linear > 0.5) {
-    return vec4<f32>(src.rgb + scatter, src.a);
-  }
-  let srcLin = optDecodeSampleLinear(src, false);
-  let outLin = srcLin + scatter;
-  let peak = max(scatter.r, max(scatter.g, scatter.b));
-  let srgbA = hypitLinearToSrgb(vec3<f32>(peak)).r;
-  let outA = clamp(src.a + srgbA * (1.0 - src.a), 0.0, 1.0);
-  if (outA <= 1e-5) { return vec4<f32>(0.0); }
-  return vec4<f32>(hypitLinearToSrgb(outLin / outA) * outA, outA);
+  return vec4<f32>(src.rgb + scatter, src.a);
 }
 `;
 
@@ -282,11 +253,22 @@ export const bloomEffect = defineProcess({
     radius: p.number({ label: msg("bloom.radius", "Radius"), default: 36, min: 0, max: 120, step: 1, unit: "px", slider: true, animatable: true }),
     tint: p.color({ label: msg("bloom.tint", "Tint"), default: "#ffffff" }),
   },
+  capabilities: {
+    color: {
+      amplifiesSuperWhite: ctx =>
+        (ctx.numericValues("intensity") ?? [0.6]).some(v => v > 0.01)
+        && (ctx.numericValues("radius") ?? [36]).some(v => v > 0)
+        && (ctx.numericValues("threshold") ?? [1.0]).some(v => v < 1.0),
+    },
+  },
   render: ({ props, animated }) => {
     const maxRadius = Math.max(0, Math.min(120, animated.numberBounds("radius", props.radius).max));
     const maxIntensity = Math.max(0, animated.numberBounds("intensity", props.intensity).max);
     const pad = maxRadius > 0 && maxIntensity > 0 ? Math.min(192, Math.ceil(maxRadius * 1.5)) : 0;
-    const bindings: Record<string, string | { readonly param: string; readonly scale: number }> = {};
+    const marginPx = maxRadius > 0 && maxIntensity > 0
+      ? Math.min(256, Math.ceil(32 + 30 * Math.min(3.5, Math.max(0.15, maxRadius / 36))))
+      : 0;
+    const bindings: Record<string, PictureUniformBinding> = {};
     if (animated.has("intensity")) bindings.u_intensity = "intensity";
     if (animated.has("threshold")) bindings.u_threshold = "threshold";
     if (animated.has("knee")) bindings.u_knee = "knee";
@@ -294,7 +276,9 @@ export const bloomEffect = defineProcess({
     return {
       ...(animated.any ? { controls: ["time"] } : {}),
       shader: {
+        workingColorSpace: "linear-srgb",
         ...(pad > 0 ? { spatial: { outset: { top: pad, right: pad, bottom: pad, left: pad } } } : {}),
+        ...(marginPx > 0 ? { inputMargin: { top: marginPx, right: marginPx, bottom: marginPx, left: marginPx } } : { inputMargin: { top: 0, right: 0, bottom: 0, left: 0 } }),
         precision: "rgba16f",
         passes: [
           { id: "prefilter", scale: 0.5, precision: "rgba16f", fragment: bloomPrefilterFragment, inputs: { u_signal: "signal" }, samplers: { u_signal: TRANSPARENT_LINEAR_SAMPLER } },
@@ -333,19 +317,37 @@ export const halationEffect = defineProcess({
     radius: p.number({ label: msg("halation.radius", "Scatter radius"), default: 28, min: 0, max: 100, step: 1, unit: "px", slider: true, animatable: true }),
     redShift: p.number({ label: msg("halation.redShift", "Crimson shift"), default: 0.75, min: 0, max: 1, step: 0.02, slider: true, animatable: true }),
   },
+  capabilities: {
+    color: {
+      amplifiesSuperWhite: ctx =>
+        (ctx.numericValues("intensity") ?? [0.7]).some(v => v > 0.01)
+        && (ctx.numericValues("radius") ?? [28]).some(v => v > 0)
+        && (ctx.numericValues("threshold") ?? [0.95]).some(v => v < 1.0),
+    },
+  },
   render: ({ props, animated }) => {
     const maxRadius = Math.max(0, Math.min(100, animated.numberBounds("radius", props.radius).max));
     const maxIntensity = Math.max(0, animated.numberBounds("intensity", props.intensity).max);
     const pad = maxRadius > 0 && maxIntensity > 0 ? Math.min(160, Math.ceil(maxRadius * 1.5)) : 0;
-    const bindings: Record<string, string | { readonly param: string; readonly scale: number }> = {};
+    const marginPx = maxRadius > 0 && maxIntensity > 0
+      ? Math.min(256, Math.ceil(16 + 16 * Math.min(3.5, Math.max(0.15, maxRadius / 28))))
+      : 0;
+    const bindings: Record<string, PictureUniformBinding> = {};
     if (animated.has("intensity")) bindings.u_intensity = "intensity";
     if (animated.has("threshold")) bindings.u_threshold = "threshold";
     if (animated.has("radius")) bindings.u_spread = { param: "radius", scale: 1 / 28 };
-    const animRedShift = animated.has("redShift");
+    if (animated.has("redShift")) {
+      bindings.u_tint = {
+        kind: "vec",
+        components: [{ param: "redShift", fallback: props.redShift, min: 0, max: 1 }, 0, 0],
+      };
+    }
     return {
       ...(animated.any ? { controls: ["time"] } : {}),
       shader: {
+        workingColorSpace: "linear-srgb",
         ...(pad > 0 ? { spatial: { outset: { top: pad, right: pad, bottom: pad, left: pad } } } : {}),
+        ...(marginPx > 0 ? { inputMargin: { top: marginPx, right: marginPx, bottom: marginPx, left: marginPx } } : { inputMargin: { top: 0, right: 0, bottom: 0, left: 0 } }),
         precision: "rgba16f",
         passes: [
           { id: "prefilter", scale: 0.5, precision: "rgba16f", fragment: halationPrefilterFragment, inputs: { u_signal: "signal" }, samplers: { u_signal: TRANSPARENT_LINEAR_SAMPLER } },
@@ -364,13 +366,6 @@ export const halationEffect = defineProcess({
         },
         ...(animated.any ? { animatedParams: animated.compilePictureParams() } : {}),
         ...(Object.keys(bindings).length > 0 ? { uniformBindings: bindings } : {}),
-        ...(animRedShift ? {
-          evaluate: `return (frame) => {
-            const rs = Math.max(0, Math.min(1, context.param("redShift", frame, data.redShift)));
-            return { uniforms: { u_tint: [rs, 0, 0] } };
-          };`,
-          data: { redShift: props.redShift },
-        } : {}),
       },
     };
   },

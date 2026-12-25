@@ -71,6 +71,7 @@ import type {
   NlePictureInputPortSpec,
   NlePictureMediaInput,
   NlePictureMediaInputTiming,
+  NlePictureProcessCapabilities,
   NlePictureProcessEffect,
   NlePictureTransitionEffect,
   NleProcessRenderContext,
@@ -93,6 +94,7 @@ import {
   type NleInspectorOperatorPresentation,
   type NleInspectorPictureInputDeclaration,
   type NleInspectorPresentationContribution,
+  type NleInspectorReconstructionPresentation,
   type NleInspectorText,
   type NleInspectorTransitionPresentation,
   type NleOperatorParameterAuthoring,
@@ -459,6 +461,8 @@ export type SdkProcessSpec<S extends SdkSchemaShape = SdkSchemaShape> = {
       readonly scopes?: readonly NlePictureProcessScope[];
       /** Default Adjust Item duration when `scopes` includes `"adjust"`. Defaults to 5 seconds. */
       readonly duration?: SdkDuration;
+      /** Declarative semantic capabilities (e.g. HDR highlight amplification/rolloff or in-frame motion blur). */
+      readonly capabilities?: NlePictureProcessCapabilities;
       readonly render: (ctx: SdkProcessRenderContext<S>) => NlePictureProcessEffect;
     }
   | {
@@ -928,6 +932,9 @@ export function defineProcess<S extends SdkSchemaShape = Record<string, never>>(
             pictureProcesses: [{
               symbol: spec.id,
               pictureInputs: pictureInputSpecs,
+              ...((spec as Extract<SdkProcessSpec<S>, { readonly medium?: "picture" }>).capabilities === undefined
+                ? {}
+                : { capabilities: (spec as Extract<SdkProcessSpec<S>, { readonly medium?: "picture" }>).capabilities }),
               render(value, context) {
                 const props = readSchemaValues(schema, value.parameters);
                 const pictures = buildSdkPicturePorts(schema, context.pictureInputs);
@@ -1116,6 +1123,7 @@ function mergeHypitPackages(
   const inspectorComponents: NleInspectorComponentPresentation[] = [];
   const inspectorOperators: NleInspectorOperatorPresentation[] = [];
   const inspectorTransitions: NleInspectorTransitionPresentation[] = [];
+  const inspectorReconstructions: NleInspectorReconstructionPresentation[] = [];
   const renderComponents: NonNullable<NleRenderContribution["components"]>[number][] = [];
   const renderPictureProcesses: NonNullable<NleRenderContribution["pictureProcesses"]>[number][] = [];
   const renderAudioProcesses: NonNullable<NleRenderContribution["audioProcesses"]>[number][] = [];
@@ -1139,6 +1147,7 @@ function mergeHypitPackages(
         inspectorComponents.push(...val.components);
         inspectorOperators.push(...val.operators);
         inspectorTransitions.push(...(val.transitions ?? []));
+        inspectorReconstructions.push(...(val.reconstructions ?? []));
       } else if (contribution.kind === nleRenderContributionKind) {
         const val = contribution.value as NleRenderContribution;
         renderComponents.push(...(val.components ?? []));
@@ -1171,7 +1180,12 @@ function mergeHypitPackages(
       } satisfies NleAuthoringContribution,
     });
   }
-  if (inspectorComponents.length > 0 || inspectorOperators.length > 0 || inspectorTransitions.length > 0) {
+  if (
+    inspectorComponents.length > 0
+    || inspectorOperators.length > 0
+    || inspectorTransitions.length > 0
+    || inspectorReconstructions.length > 0
+  ) {
     contributions.push({
       kind: nleInspectorPresentationContributionKind,
       value: {
@@ -1180,6 +1194,7 @@ function mergeHypitPackages(
         components: inspectorComponents,
         operators: inspectorOperators,
         ...(inspectorTransitions.length === 0 ? {} : { transitions: inspectorTransitions }),
+        ...(inspectorReconstructions.length === 0 ? {} : { reconstructions: inspectorReconstructions }),
       } satisfies NleInspectorPresentationContribution,
     });
   }
@@ -1207,21 +1222,46 @@ function mergeHypitPackages(
 export function definePictureReconstruction(spec: {
   readonly id: string;
   readonly kind: PictureReconstruction["kind"];
+  readonly title?: LocalizedLabel;
 }): HypitSdkDescriptor {
   return {
     hypitSdkKind: "reconstruction",
     toHypitPackage(packageName) {
+      const locBag: LocalizationBag = new Map();
+      const titleBinding = spec.title === undefined
+        ? undefined
+        : resolveTitleBinding(`sdk.reconstruction.${spec.id}.title`, spec.title, locBag);
+      const localization = finalizeLocalizationBag(locBag);
       return {
         package: packageName,
-        contributions: [{
-          kind: nleRenderContributionKind,
-          value: {
-            pictureReconstructions: [{
-              symbol: spec.id,
-              render: () => ({ kind: spec.kind }),
-            }],
-          } satisfies NleRenderContribution,
-        }],
+        ...(localization === undefined ? {} : { localization }),
+        contributions: [
+          {
+            kind: nleInspectorPresentationContributionKind,
+            value: {
+              kind: nleInspectorPresentationContributionKind,
+              package: packageName,
+              components: [],
+              operators: [],
+              reconstructions: [{
+                operator: { package: packageName, symbol: spec.id },
+                kind: spec.kind,
+                ...(titleBinding === undefined ? {} : { title: titleBinding.title }),
+                ...(titleBinding?.titleMessage === undefined ? {} : { titleMessage: titleBinding.titleMessage }),
+              }],
+            } satisfies NleInspectorPresentationContribution,
+          },
+          {
+            kind: nleRenderContributionKind,
+            value: {
+              pictureReconstructions: [{
+                symbol: spec.id,
+                reconstructionKind: spec.kind,
+                render: () => ({ kind: spec.kind }),
+              }],
+            } satisfies NleRenderContribution,
+          },
+        ],
         catalog: [],
       };
     },

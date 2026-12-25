@@ -1,3 +1,9 @@
+import { srgbToLinearScalar } from "@hypit/media";
+import {
+  divideRational,
+  exactTemporalRational,
+  rationalToNumber,
+} from "@hypit/temporal/algebra";
 import {
   evaluatePictureAnimatedTrack,
   evaluatePictureAnimatedTrackTangent,
@@ -8,11 +14,20 @@ import type {
   PictureAnimatedTrack,
   PictureAnimatedValue,
   PictureBlendMode,
+  PictureDissolveEasing,
   PictureUniformBinding,
   PictureUniformValue,
 } from "../gpu-compositor.js";
 import type { SampleInstant } from "../temporal-footprint.js";
 import type { TimeMapEvaluator } from "./time-map-eval.js";
+
+/** Shared quadratic easing curve for dissolve & declarative control-progress uniform bindings. */
+export function evalDissolveEasing(x: number, kind: PictureDissolveEasing): number {
+  if (kind === "ease-in") return x * x;
+  if (kind === "ease-out") return 1 - (1 - x) * (1 - x);
+  if (kind === "ease-in-out") return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+  return x;
+}
 
 /** Browser compositor bridge over the shared `@hypit/picture-program` animation kernel, plus blend modes and CSS color parsing. */
 
@@ -120,6 +135,13 @@ export function evalAnimatedParamVisibleOn(
   return evaluatePictureAnimatedTrackVisible(track, tRat);
 }
 
+function clampOptional(value: number, min: number | undefined, max: number | undefined): number {
+  let v = value;
+  if (min !== undefined && v < min) v = min;
+  if (max !== undefined && v > max) v = max;
+  return v;
+}
+
 export function evalUniformBindings(
   timeEval: TimeMapEvaluator,
   node: AnimatedParamHost,
@@ -129,6 +151,47 @@ export function evalUniformBindings(
   if (!bindings) return null;
   const out: Record<string, PictureUniformValue> = {};
   for (const [uName, spec] of Object.entries(bindings)) {
+    if (typeof spec === "object" && "kind" in spec) {
+      if (spec.kind === "vec") {
+        const vec = new Array<number>(spec.components.length);
+        for (let i = 0; i < spec.components.length; i += 1) {
+          const comp = spec.components[i]!;
+          if (typeof comp === "number") {
+            vec[i] = comp;
+          } else {
+            const raw = evalAnimatedParamOn<number>(timeEval, node, comp.param, instant, comp.fallback ?? 0);
+            const num = typeof raw === "number" && Number.isFinite(raw) ? raw : (comp.fallback ?? 0);
+            vec[i] = clampOptional(num * (comp.scale ?? 1) + (comp.offset ?? 0), comp.min, comp.max);
+          }
+        }
+        out[uName] = vec;
+        continue;
+      }
+      if (spec.kind === "polar") {
+        const rawAngle = spec.angleParam !== undefined
+          ? evalAnimatedParamOn<number>(timeEval, node, spec.angleParam, instant, spec.angleFallback ?? 0)
+          : (spec.angleFallback ?? 0);
+        const angleVal = typeof rawAngle === "number" && Number.isFinite(rawAngle) ? rawAngle : (spec.angleFallback ?? 0);
+        const rad = spec.angleUnit === "rad" ? angleVal : (angleVal * Math.PI) / 180;
+        const rawRadius = spec.radiusParam !== undefined
+          ? evalAnimatedParamOn<number>(timeEval, node, spec.radiusParam, instant, spec.radiusFallback ?? 0)
+          : (spec.radiusFallback ?? 0);
+        const radiusVal = typeof rawRadius === "number" && Number.isFinite(rawRadius) ? rawRadius : (spec.radiusFallback ?? 0);
+        const r = clampOptional(radiusVal * (spec.radiusScale ?? 1), spec.minRadius, spec.maxRadius);
+        out[uName] = [Math.cos(rad) * r, Math.sin(rad) * r];
+        continue;
+      }
+      if (spec.kind === "control-progress") {
+        const tRat = timeEval.readControlTimeRat(node.controls, spec.control, instant);
+        const durRat = exactTemporalRational(spec.duration);
+        const rawP = durRat.numerator > 0n
+          ? Math.max(0, Math.min(1, rationalToNumber(divideRational(tRat, durRat))))
+          : 1;
+        out[uName] = evalDissolveEasing(rawP, spec.easing ?? "linear");
+        continue;
+      }
+      continue;
+    }
     const paramName = typeof spec === "string" ? spec : spec.param;
     const track = node.animatedParams?.[paramName];
     if (!track) continue;
@@ -136,13 +199,24 @@ export function evalUniformBindings(
     if (val === undefined) continue;
     const scale = typeof spec === "object" && spec.scale !== undefined ? spec.scale : 1;
     const offset = typeof spec === "object" && spec.offset !== undefined ? spec.offset : 0;
+    const min = typeof spec === "object" ? spec.min : undefined;
+    const max = typeof spec === "object" ? spec.max : undefined;
     if (track.type === "number") {
-      out[uName] = (val as number) * scale + offset;
+      out[uName] = clampOptional((val as number) * scale + offset, min, max);
     } else if (track.type === "vec2" || track.type === "vec3") {
-      out[uName] = (val as readonly number[]).map(v => v * scale + offset);
+      out[uName] = (val as readonly number[]).map(v => clampOptional(v * scale + offset, min, max));
     } else if (track.type === "color") {
       const rgba = parseHexRgba(val as string);
-      out[uName] = typeof spec === "object" && spec.colorFormat === "rgba" ? rgba : [rgba[0], rgba[1], rgba[2]];
+      const colorFormat = typeof spec === "object" ? spec.colorFormat : undefined;
+      if (colorFormat === "linear-rgba") {
+        out[uName] = [srgbToLinearScalar(rgba[0]), srgbToLinearScalar(rgba[1]), srgbToLinearScalar(rgba[2]), rgba[3]];
+      } else if (colorFormat === "linear-rgb") {
+        out[uName] = [srgbToLinearScalar(rgba[0]), srgbToLinearScalar(rgba[1]), srgbToLinearScalar(rgba[2])];
+      } else if (colorFormat === "rgba") {
+        out[uName] = rgba;
+      } else {
+        out[uName] = [rgba[0], rgba[1], rgba[2]];
+      }
     } else if (track.type === "boolean") {
       out[uName] = val ? 1 : 0;
     }

@@ -9,7 +9,6 @@ import {
   PICTURE_GAUSSIAN_BLUR,
   gaussianBlurDownsampleScale,
   type PictureCompositorNode,
-  type PictureDissolveEasing,
 } from "../../gpu-compositor.js";
 import type { PictureRect } from "../../picture-space.js";
 import {
@@ -20,8 +19,8 @@ import {
   type Mat4,
 } from "../../space-math.js";
 import type { SampleInstant } from "../../temporal-footprint.js";
-import { evalAnimatedParamOn, parseColorRgb } from "../animation-eval.js";
-import { solveNodeWorkRegion } from "./frame-geometry.js";
+import { evalAnimatedParamOn, evalDissolveEasing, parseColorRgb } from "../animation-eval.js";
+import { isIdentityMat4Approx, solveNodeWorkRegion } from "./frame-geometry.js";
 import { surfTarget, type GpuContext } from "./gpu-context.js";
 import type { LeafRenderer } from "./leaves.js";
 import type { ShaderAndGradePasses } from "./passes.js";
@@ -99,13 +98,6 @@ export type BuiltinEffectNode = Extract<
   { readonly kind: "color-space-convert" | "rgb-transfer" | "blur" | "border" | "shadow" | "dissolve" | "alpha-mix" | "path-mask" }
 >;
 
-function evalDissolveEasing(x: number, kind: PictureDissolveEasing): number {
-  if (kind === "ease-in") return x * x;
-  if (kind === "ease-out") return 1 - (1 - x) * (1 - x);
-  if (kind === "ease-in-out") return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
-  return x;
-}
-
 function prepareMatteSurface(
   gpu: GpuContext,
   rawMatteSurf: CompositorSurface,
@@ -170,7 +162,9 @@ export async function evalBuiltinEffectNode(
     if (
       innerNode && innerNotShared
       && (innerNode.kind === "blur" || innerNode.kind === "dissolve" || innerNode.kind === "alpha-mix"
-        || innerNode.kind === "shader" || innerNode.kind === "space-3d" || innerNode.kind === "temporal")
+        || innerNode.kind === "space-3d" || innerNode.kind === "temporal"
+        || (innerNode.kind === "shader" && (innerNode.spatial === undefined
+          || (innerNode.spatial !== "render" && isIdentityMat4Approx(innerNode.spatial.transform)))))
     ) {
       const directSurf = await evalToSurface(innerId, density, target, inst);
       if (!directSurf) return null;

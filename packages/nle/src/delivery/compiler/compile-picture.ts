@@ -178,6 +178,7 @@ function shaderShape(s: {
   animatedParams?: unknown;
   uniformBindings?: unknown;
   precision?: string;
+  workingColorSpace?: string;
 }) {
   return {
     evaluate: s.evaluate,
@@ -203,6 +204,7 @@ function shaderShape(s: {
     animatedParams: s.animatedParams,
     uniformBindings: s.uniformBindings,
     precision: s.precision,
+    workingColorSpace: s.workingColorSpace,
   };
 }
 
@@ -221,9 +223,9 @@ function shape(value: unknown): string | undefined {
       }
       return value;
     }
-    if (key === "spatial" && value !== null && typeof value === "object" && ("evaluate" in value || "builtinEvaluator" in value || "state" in value)) {
-      const s = value as { builtinEvaluator?: string; evaluate?: string; animatedParams?: unknown };
-      return { builtinEvaluator: s.builtinEvaluator, evaluate: s.evaluate, animatedParams: s.animatedParams };
+    if (key === "spatial" && value !== null && typeof value === "object" && ("evaluate" in value || "builtinEvaluator" in value || "state" in value || "clipRadiusParam" in value)) {
+      const s = value as { builtinEvaluator?: string; evaluate?: string; clipRadiusParam?: string; animatedParams?: unknown };
+      return { builtinEvaluator: s.builtinEvaluator, evaluate: s.evaluate, clipRadiusParam: s.clipRadiusParam, animatedParams: s.animatedParams };
     }
     if (key === "blur" && value !== null && typeof value === "object" && "radius" in value) {
       return { animatedParams: (value as { animatedParams?: unknown }).animatedParams };

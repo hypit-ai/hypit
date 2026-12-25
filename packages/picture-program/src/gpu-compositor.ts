@@ -243,13 +243,48 @@ export type PictureAnimatedTrack = {
   readonly project3d?: PicturePointProjection3d;
 };
 
+export type PictureUniformComponentBinding =
+  | number
+  | {
+      readonly param: string;
+      readonly fallback?: number;
+      readonly scale?: number;
+      readonly offset?: number;
+      readonly min?: number;
+      readonly max?: number;
+    };
+
 export type PictureUniformBinding =
   | string
   | {
       readonly param: string;
+      readonly fallback?: number;
       readonly scale?: number;
       readonly offset?: number;
-      readonly colorFormat?: "rgb" | "rgba";
+      readonly min?: number;
+      readonly max?: number;
+      readonly colorFormat?: "rgb" | "rgba" | "linear-rgb" | "linear-rgba";
+    }
+  | {
+      readonly kind: "vec";
+      readonly components: readonly PictureUniformComponentBinding[];
+    }
+  | {
+      readonly kind: "polar";
+      readonly angleParam?: string;
+      readonly angleFallback?: number;
+      readonly angleUnit?: "deg" | "rad";
+      readonly radiusParam?: string;
+      readonly radiusFallback?: number;
+      readonly radiusScale?: number;
+      readonly minRadius?: number;
+      readonly maxRadius?: number;
+    }
+  | {
+      readonly kind: "control-progress";
+      readonly control: string;
+      readonly duration: ExactTemporalValue;
+      readonly easing?: PictureDissolveEasing;
     };
 
 export type PictureOutset = {
@@ -270,7 +305,7 @@ export const PICTURE_BUILTIN_EVALUATORS = [
   "nle-stack-transform",
   "nle-world-transform",
   "nle-space-3d",
-  "color-grade",
+  "rgb-transfer-params",
 ] as const;
 
 export type PictureBuiltinEvaluatorId = (typeof PICTURE_BUILTIN_EVALUATORS)[number];
@@ -283,6 +318,8 @@ export function assertPictureBuiltinEvaluatorId(value: unknown, label: string): 
 
 export type PictureSpatialProgram = {
   readonly state?: PictureSpatialEvaluation;
+  /** Declarative animated parameter key in `animatedParams` driving `clipRadius` (clamped `>= 0`). */
+  readonly clipRadiusParam?: string;
   /** Built-in native TypeScript evaluator ID (zero `new Function` overhead). */
   readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
   /** Synchronous JS function body `(data, context) => (frame) => PictureSpatialEvaluation`. */
@@ -480,6 +517,14 @@ export type PictureShaderProgram = {
   readonly spatial?: PictureSpatialEffect;
   /** Optional default surface precision for this shader's passes and output (`"rgba8"` or `"rgba16f"`). */
   readonly precision?: PictureSurfacePrecision;
+  /**
+   * Optional container-level NF-3 working color space requirement:
+   * - `"inherit"` (default): execute directly in the enclosing composition color space.
+   * - `"linear-srgb"`: Stage 2 guarantees scene-linear float16 inputs/outputs by inserting
+   *   minimal boundary `color-space-convert` nodes when enclosed in `"srgb"` (and cancelling
+   *   adjacent inverse conversions across consecutive linear shaders).
+   */
+  readonly workingColorSpace?: "inherit" | "linear-srgb";
 };
 
 export type PictureBlurProgram = {
@@ -1014,6 +1059,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly kind: "spatial";
       readonly input: string;
       readonly state?: PictureSpatialEvaluation;
+      readonly clipRadiusParam?: string;
       readonly builtinEvaluator?: PictureBuiltinEvaluatorId;
       readonly evaluate?: number;
       readonly data?: unknown;
@@ -1038,6 +1084,7 @@ export type PictureCompositorNode = PictureCompositorNodeBase & (
       readonly resources?: Readonly<Record<string, string>>;
       readonly spatial?: PictureSpatialEffect;
       readonly precision?: PictureSurfacePrecision;
+      readonly workingColorSpace?: "inherit" | "linear-srgb";
     }
   | {
       readonly kind: "space-3d";
@@ -1358,25 +1405,102 @@ export function assertPictureUniformBindings(
   if (bindings === null || typeof bindings !== "object" || Array.isArray(bindings)) {
     throw new Error(`${label} must be an object.`);
   }
-  for (const [uniformName, entry] of Object.entries(bindings)) {
-    if (uniformName.length === 0) throw new Error(`${label} uniform name cannot be empty.`);
-    const paramName = typeof entry === "string" ? entry : entry?.param;
+  const assertFiniteOptional = (val: unknown, field: string): void => {
+    if (val !== undefined && (typeof val !== "number" || !Number.isFinite(val))) {
+      throw new Error(`${field} must be finite.`);
+    }
+  };
+  const assertParamRef = (paramName: unknown, field: string): void => {
     if (typeof paramName !== "string" || paramName.length === 0) {
-      throw new Error(`${label}.${uniformName} requires a param name.`);
+      throw new Error(`${field} requires a param name.`);
     }
     if (animatedParams?.[paramName] === undefined) {
-      throw new Error(`${label}.${uniformName} references undeclared animated param ${paramName}.`);
+      throw new Error(`${field} references undeclared animated param ${paramName}.`);
     }
-    if (typeof entry === "object") {
-      if (entry.scale !== undefined && (typeof entry.scale !== "number" || !Number.isFinite(entry.scale))) {
-        throw new Error(`${label}.${uniformName}.scale must be finite.`);
+  };
+  const validColorFormats = new Set(["rgb", "rgba", "linear-rgb", "linear-rgba"]);
+  const validEasings = new Set(["linear", "ease-in", "ease-out", "ease-in-out"]);
+  for (const [uniformName, entry] of Object.entries(bindings)) {
+    if (uniformName.length === 0) throw new Error(`${label} uniform name cannot be empty.`);
+    if (typeof entry === "string") {
+      assertParamRef(entry, `${label}.${uniformName}`);
+      continue;
+    }
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error(`${label}.${uniformName} is invalid.`);
+    }
+    if ("kind" in entry) {
+      if (entry.kind === "vec") {
+        if (!Array.isArray(entry.components) || entry.components.length < 1 || entry.components.length > 16) {
+          throw new Error(`${label}.${uniformName}.components must have length 1..16.`);
+        }
+        for (let i = 0; i < entry.components.length; i += 1) {
+          const comp = entry.components[i]!;
+          const cLabel = `${label}.${uniformName}.components[${i}]`;
+          if (typeof comp === "number") {
+            if (!Number.isFinite(comp)) throw new Error(`${cLabel} must be finite.`);
+            continue;
+          }
+          if (comp === null || typeof comp !== "object" || Array.isArray(comp)) {
+            throw new Error(`${cLabel} is invalid.`);
+          }
+          assertParamRef(comp.param, cLabel);
+          assertFiniteOptional(comp.fallback, `${cLabel}.fallback`);
+          assertFiniteOptional(comp.scale, `${cLabel}.scale`);
+          assertFiniteOptional(comp.offset, `${cLabel}.offset`);
+          assertFiniteOptional(comp.min, `${cLabel}.min`);
+          assertFiniteOptional(comp.max, `${cLabel}.max`);
+          if (comp.min !== undefined && comp.max !== undefined && comp.min > comp.max) {
+            throw new Error(`${cLabel}.min cannot exceed max.`);
+          }
+        }
+        continue;
       }
-      if (entry.offset !== undefined && (typeof entry.offset !== "number" || !Number.isFinite(entry.offset))) {
-        throw new Error(`${label}.${uniformName}.offset must be finite.`);
+      if (entry.kind === "polar") {
+        if (entry.angleParam === undefined && entry.radiusParam === undefined) {
+          throw new Error(`${label}.${uniformName} polar binding requires angleParam or radiusParam.`);
+        }
+        if (entry.angleParam !== undefined) assertParamRef(entry.angleParam, `${label}.${uniformName}.angleParam`);
+        if (entry.radiusParam !== undefined) assertParamRef(entry.radiusParam, `${label}.${uniformName}.radiusParam`);
+        assertFiniteOptional(entry.angleFallback, `${label}.${uniformName}.angleFallback`);
+        assertFiniteOptional(entry.radiusFallback, `${label}.${uniformName}.radiusFallback`);
+        assertFiniteOptional(entry.radiusScale, `${label}.${uniformName}.radiusScale`);
+        assertFiniteOptional(entry.minRadius, `${label}.${uniformName}.minRadius`);
+        assertFiniteOptional(entry.maxRadius, `${label}.${uniformName}.maxRadius`);
+        if (entry.minRadius !== undefined && entry.maxRadius !== undefined && entry.minRadius > entry.maxRadius) {
+          throw new Error(`${label}.${uniformName}.minRadius cannot exceed maxRadius.`);
+        }
+        if (entry.angleUnit !== undefined && entry.angleUnit !== "deg" && entry.angleUnit !== "rad") {
+          throw new Error(`${label}.${uniformName}.angleUnit must be 'deg' or 'rad'.`);
+        }
+        continue;
       }
-      if (entry.colorFormat !== undefined && entry.colorFormat !== "rgb" && entry.colorFormat !== "rgba") {
-        throw new Error(`${label}.${uniformName}.colorFormat must be rgb or rgba.`);
+      if (entry.kind === "control-progress") {
+        if (typeof entry.control !== "string" || entry.control.length === 0) {
+          throw new Error(`${label}.${uniformName}.control must be a non-empty string.`);
+        }
+        assertExactTemporalValue(entry.duration, `${label}.${uniformName}.duration`);
+        if (exactTemporalRational(entry.duration).numerator <= 0n) {
+          throw new Error(`${label}.${uniformName}.duration must be positive.`);
+        }
+        if (entry.easing !== undefined && !validEasings.has(entry.easing)) {
+          throw new Error(`${label}.${uniformName}.easing is invalid.`);
+        }
+        continue;
       }
+      throw new Error(`${label}.${uniformName}.kind is invalid.`);
+    }
+    assertParamRef(entry.param, `${label}.${uniformName}`);
+    assertFiniteOptional(entry.fallback, `${label}.${uniformName}.fallback`);
+    assertFiniteOptional(entry.scale, `${label}.${uniformName}.scale`);
+    assertFiniteOptional(entry.offset, `${label}.${uniformName}.offset`);
+    assertFiniteOptional(entry.min, `${label}.${uniformName}.min`);
+    assertFiniteOptional(entry.max, `${label}.${uniformName}.max`);
+    if (entry.min !== undefined && entry.max !== undefined && entry.min > entry.max) {
+      throw new Error(`${label}.${uniformName}.min cannot exceed max.`);
+    }
+    if (entry.colorFormat !== undefined && !validColorFormats.has(entry.colorFormat)) {
+      throw new Error(`${label}.${uniformName}.colorFormat must be rgb, rgba, linear-rgb, or linear-rgba.`);
     }
   }
 }
@@ -1391,8 +1515,16 @@ export function assertPictureSpatialProgram(value: PictureSpatialProgram): void 
     throw new Error("Picture spatial evaluator must be a non-empty string.");
   }
   assertPictureAnimatedParams(value.animatedParams, "Picture spatial animatedParams");
-  if (value.state === undefined && value.evaluate === undefined && value.builtinEvaluator === undefined) {
-    throw new Error("Picture spatial program requires state, builtinEvaluator, or evaluate.");
+  if (value.clipRadiusParam !== undefined) {
+    if (typeof value.clipRadiusParam !== "string" || value.clipRadiusParam.length === 0) {
+      throw new Error("Picture spatial clipRadiusParam must be a non-empty string.");
+    }
+    if (value.animatedParams?.[value.clipRadiusParam] === undefined) {
+      throw new Error(`Picture spatial clipRadiusParam references undeclared animated param ${value.clipRadiusParam}.`);
+    }
+  }
+  if (value.state === undefined && value.evaluate === undefined && value.builtinEvaluator === undefined && value.clipRadiusParam === undefined) {
+    throw new Error("Picture spatial program requires state, clipRadiusParam, builtinEvaluator, or evaluate.");
   }
 }
 
@@ -1722,6 +1854,9 @@ export function validatePictureShaderProgram(
   }
   if (value.precision !== undefined && value.precision !== "rgba8" && value.precision !== "rgba16f") {
     throw new Error("Picture shader precision must be 'rgba8' or 'rgba16f'.");
+  }
+  if (value.workingColorSpace !== undefined && value.workingColorSpace !== "inherit" && value.workingColorSpace !== "linear-srgb") {
+    throw new Error("Picture shader workingColorSpace must be 'inherit' or 'linear-srgb'.");
   }
   if (value.uniforms !== undefined) {
     if (value.uniforms === null || typeof value.uniforms !== "object" || Array.isArray(value.uniforms)) {

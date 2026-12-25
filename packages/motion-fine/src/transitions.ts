@@ -139,15 +139,6 @@ fn morphEvalCandidate(uv: vec2<f32>, v: vec2<f32>, alpha: f32, isLinear: f32, fl
   return mix(morphed, mix(rawOut, rawIn, alpha), cutFallback);
 }`;
 
-const transitionHelpers = `
-const seconds = v => Number(v.ticks) * v.timeBase.numerator / v.timeBase.denominator;
-const control = (name, frame) => seconds(context.controlPosition(name, frame) || { ticks: '0', timeBase: { numerator: 1, denominator: 1 } });
-const ease = (x, kind) => kind === 'ease-in' ? x * x
-  : kind === 'ease-out' ? 1 - (1 - x) * (1 - x)
-  : kind === 'ease-in-out' ? (x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2)
-  : x;
-`;
-
 export const dissolveTransition = defineTransition({
   id: "dissolve",
   title: msg("transition.dissolve.title", "Cross Dissolve"),
@@ -175,26 +166,26 @@ export const wipeTransition = defineTransition({
     easing: easingField,
   },
   render: ({ props, domain }) => {
-    const axis = props.direction === "up" || props.direction === "down" ? [0, 1] : [1, 0];
+    const axis: readonly [number, number] = props.direction === "up" || props.direction === "down" ? [0, 1] : [1, 0];
     const reverse = props.direction === "left" || props.direction === "up" ? 1 : 0;
     return {
       controls: ["progress"],
       shader: {
         passes: [{ id: "wipe", fragment: wipeFragment, inputs: { u_outgoing: "outgoing", u_incoming: "incoming" } }],
-        data: { easing: props.easing, domainDuration: domain.duration, softness: props.softness / 100, axis, reverse },
-        evaluate: `${transitionHelpers}
-const duration = Math.max(1e-6, seconds(data.domainDuration));
-return frame => {
-  const p = ease(Math.max(0, Math.min(1, control('progress', frame) / duration)), data.easing);
-  return {
-    uniforms: {
-      u_progress: p,
-      u_softness: data.softness,
-      u_axis: data.axis,
-      u_reverse: data.reverse,
-    },
-  };
-};`,
+        uniforms: {
+          u_progress: 0,
+          u_softness: props.softness / 100,
+          u_axis: axis,
+          u_reverse: reverse,
+        },
+        uniformBindings: {
+          u_progress: {
+            kind: "control-progress",
+            control: "progress",
+            duration: { ticks: domain.duration.ticks, timeBase: { ...domain.duration.timeBase } },
+            easing: props.easing,
+          },
+        },
       },
     };
   },
@@ -234,18 +225,18 @@ export const opticalMorphTransition = defineTransition({
             u_cut: "cut",
           },
         }],
-        data: { easing: props.easing, domainDuration: domain.duration, useCutFallback },
-        evaluate: `${transitionHelpers}
-const duration = Math.max(1e-6, seconds(data.domainDuration));
-return frame => {
-  const p = ease(Math.max(0, Math.min(1, control('progress', frame) / duration)), data.easing);
-  return {
-    uniforms: {
-      u_progress: p,
-      u_useCutFallback: data.useCutFallback,
-    },
-  };
-};`,
+        uniforms: {
+          u_progress: 0,
+          u_useCutFallback: useCutFallback,
+        },
+        uniformBindings: {
+          u_progress: {
+            kind: "control-progress",
+            control: "progress",
+            duration: { ticks: domain.duration.ticks, timeBase: { ...domain.duration.timeBase } },
+            easing: props.easing,
+          },
+        },
       },
     };
   },

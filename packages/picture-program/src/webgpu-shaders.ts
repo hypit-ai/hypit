@@ -643,15 +643,17 @@ struct CsConvertUniforms {
 @fragment fn fs_cs_convert(in: FullOut) -> @location(0) vec4<f32> {
   let px = textureSampleLevel(u_src, samp, in.uv, 0.0);
   let a = clamp(px.a, 0.0, 1.0);
-  if (a <= 1e-6) { return vec4<f32>(0.0); }
-  let straight = px.rgb / a;
-  var outRgb: vec3<f32>;
   if (u.params.x < 0.5) {
-    outRgb = hypitSrgbToLinear(straight);
-  } else {
-    outRgb = hypitLinearToSrgb(straight);
+    if (a <= 1e-6) { return vec4<f32>(0.0); }
+    return vec4<f32>(hypitSrgbToLinear(px.rgb / a) * a, a);
   }
-  return vec4<f32>(outRgb * a, a);
+  let linRgb = max(px.rgb, vec3<f32>(0.0));
+  let peak = max(linRgb.r, max(linRgb.g, linRgb.b));
+  let emissive = max(peak - a, 0.0);
+  let emissiveA = select(0.0, hypitLinearToSrgb(vec3<f32>(min(emissive, 1.0))).r, emissive > 1e-6);
+  let outA = clamp(a + emissiveA * (1.0 - a), 0.0, 1.0);
+  if (outA <= 1e-6) { return vec4<f32>(0.0); }
+  return vec4<f32>(hypitLinearToSrgb(linRgb / outA) * outA, outA);
 }
 `;
 

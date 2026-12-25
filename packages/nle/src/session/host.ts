@@ -25,12 +25,15 @@ import {
   type LocalMediaToolchainOptions,
 } from "@hypit/render-local/media";
 import {
+  collectNleOperatorCapabilities,
+  nleRenderContributionKind,
   openNleDeliveryService,
   prepareNleCompilation,
   type NleDeliveryActionHandle,
   type NleDeliveryActionObservation,
   type NleDeliveryService,
   type NleDeliveryStartHook,
+  type NleRenderContribution,
 } from "../delivery/index.js";
 import {
   createAdjustMaterialization,
@@ -628,10 +631,16 @@ export class NleStudioProductSession {
       });
     }
     if (assetsByPath !== undefined) {
+      const renderContributions = this.#project.packages.contributions(nleRenderContributionKind).map(entry => ({
+        package: entry.package,
+        value: entry.value as NleRenderContribution,
+      }));
+      const capabilities = collectNleOperatorCapabilities(renderContributions);
       for (const warning of collectNleRenderFidelityWarnings({
         project: snapshot.project,
         composition,
         assetsByPath,
+        capabilities,
         frameRate: rate,
       })) {
         warnings.push(warning);

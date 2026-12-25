@@ -205,12 +205,20 @@ export type NleInspectorTransitionPresentation = {
   readonly project?: (context: NleTransitionAuthoringContext, text: NleInspectorText) => NleInspectorFormDraft;
 };
 
+export type NleInspectorReconstructionPresentation = {
+  readonly operator: PackageSymbol;
+  readonly kind: "nearest" | "frame-blend" | "optical-flow";
+  readonly title?: string;
+  readonly titleMessage?: string;
+};
+
 export type NleInspectorPresentationContribution = {
   readonly kind: typeof nleInspectorPresentationContributionKind;
   readonly package: string;
   readonly components: readonly NleInspectorComponentPresentation[];
   readonly operators: readonly NleInspectorOperatorPresentation[];
   readonly transitions?: readonly NleInspectorTransitionPresentation[];
+  readonly reconstructions?: readonly NleInspectorReconstructionPresentation[];
 };
 
 export type NleInspectorPresentationHost = {
@@ -887,16 +895,19 @@ function assertAnimatablePaths(paths: unknown, key: string): void {
 function assertContribution(value: NleInspectorPresentationContribution): void {
   assert(value !== null && typeof value === "object", "NLE Inspector contribution must be an object.");
   for (const key of Object.keys(value)) {
-    assert(["kind", "package", "components", "operators", "transitions"].includes(key),
+    assert(["kind", "package", "components", "operators", "transitions", "reconstructions"].includes(key),
       `Unknown NLE Inspector contribution field: ${key}.`);
   }
   assert(Array.isArray(value.components)
-    && Array.isArray(value.operators) && (value.transitions === undefined || Array.isArray(value.transitions)),
+    && Array.isArray(value.operators)
+    && (value.transitions === undefined || Array.isArray(value.transitions))
+    && (value.reconstructions === undefined || Array.isArray(value.reconstructions)),
     "NLE Inspector contribution declarations must be arrays.");
   assertContributionOwner(value.package, [
     ...value.components.map((entry) => entry.component),
     ...value.operators.map((entry) => entry.operator),
     ...(value.transitions ?? []).map(entry => entry.operator),
+    ...(value.reconstructions ?? []).map(entry => entry.operator),
   ], "NLE Inspector contribution");
   const keys = new Set<string>();
   for (const entry of value.components) {
@@ -938,6 +949,14 @@ function assertContribution(value: NleInspectorPresentationContribution): void {
     assert(entry.project === undefined || typeof entry.project === "function", `NLE Inspector ${key} projector is not callable.`);
   }
 
+  for (const entry of value.reconstructions ?? []) {
+    const key = `reconstruction:${packageSymbolKey(entry.operator)}`;
+    assert(!keys.has(key), `NLE Inspector contribution repeats ${key}.`);
+    keys.add(key);
+    assert(entry.kind === "nearest" || entry.kind === "frame-blend" || entry.kind === "optical-flow",
+      `NLE Inspector ${key} has unsupported reconstruction kind.`);
+  }
+
 }
 
 export function createNleInspectorPresentationContribution(value: {
@@ -945,6 +964,7 @@ export function createNleInspectorPresentationContribution(value: {
   readonly components?: readonly NleInspectorComponentPresentation[];
   readonly operators?: readonly NleInspectorOperatorPresentation[];
   readonly transitions?: readonly NleInspectorTransitionPresentation[];
+  readonly reconstructions?: readonly NleInspectorReconstructionPresentation[];
 }): NleInspectorPresentationContribution {
   const contribution: NleInspectorPresentationContribution = {
     kind: nleInspectorPresentationContributionKind,
@@ -952,6 +972,7 @@ export function createNleInspectorPresentationContribution(value: {
     components: [...(value.components ?? [])],
     operators: [...(value.operators ?? [])],
     ...(value.transitions === undefined ? {} : { transitions: [...value.transitions] }),
+    ...(value.reconstructions === undefined ? {} : { reconstructions: [...value.reconstructions] }),
   };
   assertContribution(contribution);
   return contribution;
@@ -2273,12 +2294,18 @@ export function createNleInspectorPresentationHost(
   const components = new Map<string, NleInspectorComponentPresentation>();
   const operators = new Map<string, NleInspectorOperatorPresentation>();
   const transitions = new Map<string, NleInspectorTransitionPresentation>();
+  const reconstructions = new Map<string, NleInspectorReconstructionPresentation>();
   for (const contribution of contributions) {
     assertContribution(contribution);
     for (const entry of contribution.transitions ?? []) {
       const key = packageSymbolKey(entry.operator);
       assert(!transitions.has(key), `NLE Inspector has multiple Transition presentations for ${key}.`);
       transitions.set(key, entry);
+    }
+    for (const entry of contribution.reconstructions ?? []) {
+      const key = packageSymbolKey(entry.operator);
+      assert(!reconstructions.has(key), `NLE Inspector has multiple Reconstruction presentations for ${key}.`);
+      reconstructions.set(key, entry);
     }
     for (const entry of contribution.components) {
       const key = packageSymbolKey(entry.component);
@@ -3965,13 +3992,22 @@ export function createNleInspectorPresentationHost(
         if (located.item.source === "media") {
           const recon = located.item.reconstruction?.using;
           const reconKey = recon === undefined ? "" : packageSymbolKey(recon);
-          const frameBlendKey = "@hypit/motion-fine#frame-blend";
-          const opticalFlowKey = "@hypit/motion-fine#optical-flow";
           const reconOptions: { readonly value: string; readonly label: string }[] = [
             { value: "", label: t("timing.reconstruction.default") },
-            { value: frameBlendKey, label: t("timing.reconstruction.frameBlend") },
-            { value: opticalFlowKey, label: t("timing.reconstruction.opticalFlow") },
           ];
+          const reconOrder: readonly ("frame-blend" | "optical-flow")[] = ["frame-blend", "optical-flow"];
+          for (const targetKind of reconOrder) {
+            for (const [key, entry] of reconstructions) {
+              if (entry.kind !== targetKind) continue;
+              const fallbackLabel = targetKind === "optical-flow"
+                ? t("timing.reconstruction.opticalFlow")
+                : t("timing.reconstruction.frameBlend");
+              const label = entry.title !== undefined
+                ? (entry.titleMessage !== undefined ? textFor(entry.operator, locale)(entry.titleMessage, entry.title) : entry.title)
+                : fallbackLabel;
+              reconOptions.push({ value: key, label });
+            }
+          }
           if (reconKey !== "" && !reconOptions.some(option => option.value === reconKey)) {
             reconOptions.push({ value: reconKey, label: recon!.symbol });
           }
@@ -4294,15 +4330,15 @@ export function createNleInspectorPresentationHost(
           if (value === "") {
             return { commands: [{ kind: "picture-item.replace", item: rest }] };
           }
-          if (value === "@hypit/motion-fine#frame-blend" || value === "@hypit/motion-fine#optical-flow") {
-            const symbol = value === "@hypit/motion-fine#optical-flow" ? "optical-flow" : "frame-blend";
+          const registeredRecon = reconstructions.get(value);
+          if (registeredRecon !== undefined && registeredRecon.kind !== "nearest") {
             return {
               commands: [{
                 kind: "picture-item.replace",
                 item: {
                   ...rest,
                   reconstruction: {
-                    using: { package: "@hypit/motion-fine", symbol },
+                    using: registeredRecon.operator,
                     parameters: {},
                   },
                 },

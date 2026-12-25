@@ -962,11 +962,17 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
       render(node.input);
       const controls = internControls(node.controls);
       const temporal: PictureNodeTemporalMode =
-        node.spatial.builtinEvaluator !== undefined || node.spatial.evaluate !== undefined || hasEntries(node.spatial.animatedParams) ? "pure" : "static";
+        node.spatial.builtinEvaluator !== undefined
+        || node.spatial.evaluate !== undefined
+        || node.spatial.clipRadiusParam !== undefined
+        || hasEntries(node.spatial.animatedParams)
+          ? "pure"
+          : "static";
       compositorNodes[domId] = {
         kind: "spatial",
         input: pictureElementId(node.input),
         ...(node.spatial.state !== undefined ? { state: node.spatial.state } : {}),
+        ...(node.spatial.clipRadiusParam !== undefined ? { clipRadiusParam: node.spatial.clipRadiusParam } : {}),
         ...(node.spatial.builtinEvaluator !== undefined ? { builtinEvaluator: node.spatial.builtinEvaluator } : {}),
         ...(node.spatial.evaluate !== undefined ? { evaluate: intern(evaluators, node.spatial.evaluate) } : {}),
         ...(node.spatial.data !== undefined ? { data: node.spatial.data } : {}),
@@ -1062,6 +1068,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
         ...(resources !== undefined ? { resources } : {}),
         ...(node.shader.spatial !== undefined ? { spatial: node.shader.spatial } : {}),
         ...(node.shader.precision !== undefined ? { precision: node.shader.precision } : {}),
+        ...(node.shader.workingColorSpace !== undefined ? { workingColorSpace: node.shader.workingColorSpace } : {}),
         reference,
         contract,
       };
@@ -1191,7 +1198,7 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
   const packedLutTables = [...lutTables.keys()].map(packPictureLut3d);
   const setupList = [...setups.keys()];
   const timeMapList: readonly PictureTimeMap[] = [...timeMaps.keys()].map(value => JSON.parse(value));
-  const finalCompositor = optimize
+  const optimizedResult = optimize
     ? optimizePictureGraph({
         retainedNodes: input.retainedNodes,
         canvas: input.canvas,
@@ -1206,17 +1213,18 @@ function compilePictureProgramInternal(input: PictureProgramInput, optimize: boo
         artifacts,
         videoSources,
       })
-    : rawCompositor;
+    : { compositor: rawCompositor, spans };
+  const finalCompositor = optimizedResult.compositor;
   const pruned = optimize
     ? pruneDocumentToCompositor({
         compositor: finalCompositor,
-        spans,
+        spans: optimizedResult.spans,
         fonts: allFonts,
         entries: programs,
         artifacts,
         videoSources,
       })
-    : { spans, fonts: allFonts, entries: programs, artifacts, videoSources };
+    : { spans: optimizedResult.spans, fonts: allFonts, entries: programs, artifacts, videoSources };
   const baseDocument: Omit<PictureDocument, "segments"> = {
     spans: pruned.spans,
     fonts: pruned.fonts,
@@ -1330,7 +1338,7 @@ export class PictureCompilation {
     this.#rawEntries = rawProgram.document.entries;
     this.#rawArtifacts = rawProgram.artifacts;
     this.#rawVideoSources = rawProgram.videoSources;
-    const optimized = optimizePictureGraph({
+    const { compositor: optimized, spans: optimizedSpans } = optimizePictureGraph({
       retainedNodes: input.retainedNodes,
       canvas: input.canvas,
       frameRate: input.frameRate,
@@ -1346,7 +1354,7 @@ export class PictureCompilation {
     });
     const pruned = pruneDocumentToCompositor({
       compositor: optimized,
-      spans: this.#rawSpans,
+      spans: optimizedSpans,
       fonts: this.#rawFonts,
       entries: this.#rawEntries,
       artifacts: this.#rawArtifacts,
@@ -1476,6 +1484,7 @@ export class PictureCompilation {
       if (node.kind === "spatial" && previous.kind === "spatial"
         && (node.spatial.builtinEvaluator !== previous.spatial.builtinEvaluator
           || node.spatial.evaluate !== previous.spatial.evaluate
+          || node.spatial.clipRadiusParam !== previous.spatial.clipRadiusParam
           || node.controls !== previous.controls
           || !sameJson(node.spatial.animatedParams, previous.spatial.animatedParams))) return this.#reset(input);
       if (node.kind === "blur" && previous.kind === "blur"
@@ -1498,6 +1507,7 @@ export class PictureCompilation {
           || !sameJson(node.shader.aovInputs, previous.shader.aovInputs)
           || !sameJson(node.shader.feedback, previous.shader.feedback)
           || !sameJson(node.shader.inputMargin, previous.shader.inputMargin)
+          || node.shader.workingColorSpace !== previous.shader.workingColorSpace
           || !sameJson(node.shader.animatedParams, previous.shader.animatedParams)
           || !sameJson(node.shader.uniformBindings, previous.shader.uniformBindings)
           || !sameJson(
@@ -1600,7 +1610,7 @@ export class PictureCompilation {
     const nextRawFonts = [...fontMap.values()].sort((left, right) => left.id.localeCompare(right.id));
     const nextRawArtifacts = dirtyArtifacts.size ? [...artifacts.values()].sort((a, b) => resourceKey(a.resource).localeCompare(resourceKey(b.resource))) : this.#rawArtifacts;
     const nextRawCompositor: PictureCompositorDocument = { ...this.#rawCompositor, nodes: compositorNodes };
-    const nextOptimizedCompositor = optimizePictureGraph({
+    const { compositor: nextOptimizedCompositor, spans: nextOptimizedSpans } = optimizePictureGraph({
       retainedNodes: input.retainedNodes,
       canvas: old.canvas,
       frameRate: old.frameRate,
@@ -1616,7 +1626,7 @@ export class PictureCompilation {
     });
     const pruned = pruneDocumentToCompositor({
       compositor: nextOptimizedCompositor,
-      spans,
+      spans: nextOptimizedSpans,
       fonts: nextRawFonts,
       entries,
       artifacts: nextRawArtifacts,

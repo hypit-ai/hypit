@@ -15,31 +15,25 @@ struct Params {
   let center = textureSampleLevel(u_signal, samp, in.uv, 0.0);
   if (u.u_intensity <= 0.001) { return center; }
   let delta = u.u_shift / max(b.u_region.zw, vec2<f32>(1.0));
-  if (b.u_is_linear > 0.5) {
-    // Physical 9-tap continuous spectral prism dispersion in scene-linear light:
-    // normalized overlapping RGB spectral sensitivity bands preserve flat-field neutrality
-    // while rendering smooth red-orange-yellow-green-cyan-blue optical fringes on HDR edges.
-    var accRgb = vec3<f32>(0.0);
-    var wSum = vec3<f32>(0.0);
-    var maxAlpha = center.a;
-    for (var i: i32 = 0; i < 9; i = i + 1) {
-      let t = (f32(i) * 0.25) - 1.0;
-      let tap = textureSampleLevel(u_signal, samp, clamp(in.uv + delta * t, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-      let wR = max(0.0, cos(clamp((t - 0.65) * 1.45, -1.5707963, 1.5707963)));
-      let wG = max(0.0, cos(clamp(t * 1.65, -1.5707963, 1.5707963)));
-      let wB = max(0.0, cos(clamp((t + 0.65) * 1.45, -1.5707963, 1.5707963)));
-      let w = vec3<f32>(wR, wG, wB);
-      accRgb += tap.rgb * w;
-      wSum += w;
-      maxAlpha = max(maxAlpha, tap.a);
-    }
-    let dispersed = vec4<f32>(accRgb / max(wSum, vec3<f32>(1e-5)), maxAlpha);
-    return mix(center, dispersed, clamp(u.u_intensity, 0.0, 1.0));
+  // Physical 9-tap continuous spectral prism dispersion in scene-linear light:
+  // normalized overlapping RGB spectral sensitivity bands preserve flat-field neutrality
+  // while rendering smooth red-orange-yellow-green-cyan-blue optical fringes on HDR edges.
+  var accRgb = vec3<f32>(0.0);
+  var wSum = vec3<f32>(0.0);
+  var maxAlpha = center.a;
+  for (var i: i32 = 0; i < 9; i = i + 1) {
+    let t = (f32(i) * 0.25) - 1.0;
+    let tap = textureSampleLevel(u_signal, samp, clamp(in.uv + delta * t, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+    let wR = max(0.0, cos(clamp((t - 0.65) * 1.45, -1.5707963, 1.5707963)));
+    let wG = max(0.0, cos(clamp(t * 1.65, -1.5707963, 1.5707963)));
+    let wB = max(0.0, cos(clamp((t + 0.65) * 1.45, -1.5707963, 1.5707963)));
+    let w = vec3<f32>(wR, wG, wB);
+    accRgb += tap.rgb * w;
+    wSum += w;
+    maxAlpha = max(maxAlpha, tap.a);
   }
-  let rSample = textureSampleLevel(u_signal, samp, clamp(in.uv + delta, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-  let bSample = textureSampleLevel(u_signal, samp, clamp(in.uv - delta, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
-  let split = vec4<f32>(rSample.r, center.g, bSample.b, max(center.a, max(rSample.a, bSample.a)));
-  return mix(center, split, clamp(u.u_intensity, 0.0, 1.0));
+  let dispersed = vec4<f32>(accRgb / max(wSum, vec3<f32>(1e-5)), maxAlpha);
+  return mix(center, dispersed, clamp(u.u_intensity, 0.0, 1.0));
 }`;
 
 const pixelateFragment = `
@@ -370,25 +364,41 @@ export const chromaticEffect = defineProcess({
   },
   render: ({ props, animated }) => {
     const rad = (props.angle * Math.PI) / 180;
-    const animShift = animated.has("offset") || animated.has("angle");
+    const animOffset = animated.has("offset");
+    const animAngle = animated.has("angle");
+    const animShift = animOffset || animAngle;
     const animIntensity = animated.has("intensity");
+    const maxOffset = Math.max(0, Math.min(80, animated.numberBounds("offset", props.offset).max));
+    const maxIntensity = Math.max(0, animated.numberBounds("intensity", props.intensity).max);
+    const pad = maxIntensity > 0.1 ? Math.ceil(maxOffset) : 0;
     return {
       ...(animated.any ? { controls: ["time"] } : {}),
       shader: {
+        workingColorSpace: "linear-srgb",
+        precision: "rgba16f",
+        inputMargin: { top: pad, right: pad, bottom: pad, left: pad },
         passes: [{ id: "chromatic", fragment: chromaticFragment, inputs: { u_signal: "signal" } }],
         uniforms: {
           u_shift: [Math.cos(rad) * props.offset, Math.sin(rad) * props.offset],
           u_intensity: props.intensity / 100,
         },
         ...(animated.any ? { animatedParams: animated.compilePictureParams() } : {}),
-        ...(animIntensity ? { uniformBindings: { u_intensity: { param: "intensity", scale: 0.01 } } } : {}),
-        ...(animShift ? {
-          evaluate: `return (frame) => {
-            const off = Math.max(0, Math.min(80, context.param("offset", frame, data.offset)));
-            const rad = (context.param("angle", frame, data.angle) * Math.PI) / 180;
-            return { uniforms: { u_shift: [Math.cos(rad) * off, Math.sin(rad) * off] } };
-          };`,
-          data: { offset: props.offset, angle: props.angle },
+        ...(animIntensity || animShift ? {
+          uniformBindings: {
+            ...(animIntensity ? { u_intensity: { param: "intensity", scale: 0.01 } } : {}),
+            ...(animShift ? {
+              u_shift: {
+                kind: "polar" as const,
+                ...(animAngle ? { angleParam: "angle" } : {}),
+                angleFallback: props.angle,
+                angleUnit: "deg" as const,
+                ...(animOffset ? { radiusParam: "offset" } : {}),
+                radiusFallback: props.offset,
+                minRadius: 0,
+                maxRadius: 80,
+              },
+            } : {}),
+          },
         } : {}),
       },
     };
@@ -561,6 +571,9 @@ export const pixelMotionBlurEffect = defineProcess({
       animatable: true,
     }),
   },
+  capabilities: {
+    inFrameMotionBlur: true,
+  },
   render: ({ props, animated }) => {
     const maxAngle = Math.max(0, Math.min(720, animated.numberBounds("shutterAngle", props.shutterAngle).max));
     const maxSens = Math.max(0, Math.min(4, animated.numberBounds("sensitivity", props.sensitivity).max));
@@ -642,8 +655,12 @@ export const motionTileEffect = defineProcess({
     }),
   },
   render: ({ props, animated }) => {
-    const animScale = animated.has("tileWidth") || animated.has("tileHeight");
-    const animOffset = animated.has("offsetX") || animated.has("offsetY");
+    const animW = animated.has("tileWidth");
+    const animH = animated.has("tileHeight");
+    const animX = animated.has("offsetX");
+    const animY = animated.has("offsetY");
+    const animScale = animW || animH;
+    const animOffset = animX || animY;
     return {
       ...(animated.any ? { controls: ["time"] } : {}),
       shader: {
@@ -660,23 +677,25 @@ export const motionTileEffect = defineProcess({
         },
         ...(animated.any ? { animatedParams: animated.compilePictureParams() } : {}),
         ...(animScale || animOffset ? {
-          evaluate: `return (frame) => ({
-            uniforms: {
-              u_scale: [
-                Math.max(0.05, context.param("tileWidth", frame, data.tileWidth) / 100),
-                Math.max(0.05, context.param("tileHeight", frame, data.tileHeight) / 100),
-              ],
-              u_offset: [
-                context.param("offsetX", frame, data.offsetX) / 100,
-                context.param("offsetY", frame, data.offsetY) / 100,
-              ],
-            },
-          });`,
-          data: {
-            tileWidth: props.tileWidth,
-            tileHeight: props.tileHeight,
-            offsetX: props.offsetX,
-            offsetY: props.offsetY,
+          uniformBindings: {
+            ...(animScale ? {
+              u_scale: {
+                kind: "vec" as const,
+                components: [
+                  animW ? { param: "tileWidth", fallback: props.tileWidth, scale: 0.01, min: 0.05 } : Math.max(0.05, props.tileWidth / 100),
+                  animH ? { param: "tileHeight", fallback: props.tileHeight, scale: 0.01, min: 0.05 } : Math.max(0.05, props.tileHeight / 100),
+                ],
+              },
+            } : {}),
+            ...(animOffset ? {
+              u_offset: {
+                kind: "vec" as const,
+                components: [
+                  animX ? { param: "offsetX", fallback: props.offsetX, scale: 0.01 } : props.offsetX / 100,
+                  animY ? { param: "offsetY", fallback: props.offsetY, scale: 0.01 } : props.offsetY / 100,
+                ],
+              },
+            } : {}),
           },
         } : {}),
       },
@@ -708,12 +727,16 @@ export const radialBlurEffect = defineProcess({
   },
   render: ({ props, animated }) => {
     const modeVal = props.mode === "spin" ? 1 : 0;
-    const animCenter = animated.has("centerX") || animated.has("centerY");
+    const animCx = animated.has("centerX");
+    const animCy = animated.has("centerY");
+    const animCenter = animCx || animCy;
     const animAmount = animated.has("amount");
+    const maxAmount = Math.max(0, animated.numberBounds("amount", props.amount).max);
     return {
       ...(animated.any ? { controls: ["time"] } : {}),
       shader: {
         spatial: { includeReference: true },
+        ...(maxAmount <= 0.001 ? { inputMargin: { top: 0, right: 0, bottom: 0, left: 0 } } : {}),
         passes: [{
           id: "radial-blur",
           fragment: radialBlurFragment,
@@ -727,18 +750,19 @@ export const radialBlurEffect = defineProcess({
           u_samples: Math.max(3, Math.min(33, Math.round(props.samples))),
         },
         ...(animated.any ? { animatedParams: animated.compilePictureParams() } : {}),
-        ...(animAmount && !animCenter ? { uniformBindings: { u_amount: "amount" } } : {}),
-        ...(animCenter ? {
-          evaluate: `return (frame) => ({
-            uniforms: {
-              u_center: [
-                context.param("centerX", frame, data.centerX) / 100,
-                context.param("centerY", frame, data.centerY) / 100,
-              ],
-              u_amount: Math.max(0, context.param("amount", frame, data.amount)),
-            },
-          });`,
-          data: { centerX: props.centerX, centerY: props.centerY, amount: props.amount },
+        ...(animAmount || animCenter ? {
+          uniformBindings: {
+            ...(animAmount ? { u_amount: { param: "amount", fallback: props.amount, min: 0 } } : {}),
+            ...(animCenter ? {
+              u_center: {
+                kind: "vec" as const,
+                components: [
+                  animCx ? { param: "centerX", fallback: props.centerX, scale: 0.01 } : props.centerX / 100,
+                  animCy ? { param: "centerY", fallback: props.centerY, scale: 0.01 } : props.centerY / 100,
+                ],
+              },
+            } : {}),
+          },
         } : {}),
       },
     };

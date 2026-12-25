@@ -298,6 +298,39 @@ type RenderImplementation<Value, Context, Output> = {
   render(value: Value, context: Context): Output;
 };
 
+/** Parameter/animation inspection context passed to declarative operator color-capability predicates. */
+export type NlePictureColorCapabilityContext = {
+  readonly parameters: Readonly<Record<string, unknown>>;
+  readonly animations?: Readonly<Record<string, unknown>>;
+  readonly assets?: Readonly<Record<string, unknown>>;
+  /** Resolve all numeric values for a parameter path across static values, keyframes, and composition `<val>` refs. */
+  readonly numericValues: (key: string) => readonly number[] | undefined;
+};
+
+/** Declarative HDR / super-white color capabilities exposed by a Picture Process operator. */
+export type NlePictureColorCapabilities = {
+  readonly amplifiesSuperWhite?: (ctx: NlePictureColorCapabilityContext) => boolean;
+  readonly appliesDisplayRolloff?: (ctx: NlePictureColorCapabilityContext) => boolean;
+};
+
+/** Declarative semantic capabilities exposed by a Picture Process operator for diagnostics & tooling. */
+export type NlePictureProcessCapabilities = {
+  readonly color?: NlePictureColorCapabilities;
+  /** True when this process provides in-frame pixel/optical motion blur for 1x footage. */
+  readonly inFrameMotionBlur?: boolean;
+};
+
+export type NleOperatorCapabilitiesRegistry = {
+  readonly process: (operator: { readonly package: string; readonly symbol: string }) => NlePictureProcessCapabilities | undefined;
+  readonly reconstructionKind: (operator: { readonly package: string; readonly symbol: string }) => PictureReconstruction["kind"] | undefined;
+  readonly recommended: {
+    readonly displayRolloff?: string;
+    readonly opticalFlow?: string;
+    readonly frameBlend?: string;
+    readonly inFrameMotionBlur?: string;
+  };
+};
+
 export const nleRenderContributionKind = "hypit.nle-render";
 
 export type NleRenderContribution = {
@@ -308,17 +341,64 @@ export type NleRenderContribution = {
   }[];
   readonly pictureProcesses?: readonly (RenderImplementation<NleRenderValue, NleProcessRenderContext, NlePictureProcessEffect> & {
     readonly pictureInputs?: readonly NlePictureInputPortSpec[];
+    readonly capabilities?: NlePictureProcessCapabilities;
   })[];
   readonly audioProcesses?: readonly RenderImplementation<NleRenderValue, NleProcessRenderContext, NleAudioEffect>[];
   readonly transitions?: readonly (RenderImplementation<NleRenderValue, NleTransitionRenderContext, NlePictureTransitionEffect> & {
     readonly pictureInputs?: readonly NlePictureInputPortSpec[];
   })[];
-  readonly pictureReconstructions?: readonly RenderImplementation<
+  readonly pictureReconstructions?: readonly (RenderImplementation<
     NlePictureReconstruction, NlePictureReconstructionContext, PictureReconstruction
-  >[];
+  > & {
+    readonly reconstructionKind?: PictureReconstruction["kind"];
+  })[];
 };
 
 export type SelectedNleRenderContribution = { readonly package: string; readonly value: NleRenderContribution };
+
+/** Index declarative operator capabilities and reconstruction kinds from installed render contributions. */
+export function collectNleOperatorCapabilities(
+  contributions: readonly SelectedNleRenderContribution[],
+): NleOperatorCapabilitiesRegistry {
+  const processes = new Map<string, NlePictureProcessCapabilities>();
+  const reconstructions = new Map<string, PictureReconstruction["kind"]>();
+  let displayRolloff: string | undefined;
+  let opticalFlow: string | undefined;
+  let frameBlend: string | undefined;
+  let inFrameMotionBlur: string | undefined;
+  for (const entry of contributions) {
+    const val = entry.value;
+    for (const proc of val.pictureProcesses ?? []) {
+      if (proc.capabilities === undefined) continue;
+      const key = `${entry.package}#${proc.symbol}`;
+      processes.set(key, proc.capabilities);
+      if (displayRolloff === undefined && proc.capabilities.color?.appliesDisplayRolloff !== undefined) {
+        displayRolloff = key;
+      }
+      if (inFrameMotionBlur === undefined && proc.capabilities.inFrameMotionBlur === true) {
+        inFrameMotionBlur = key;
+      }
+    }
+    for (const recon of val.pictureReconstructions ?? []) {
+      const kind = recon.reconstructionKind;
+      if (kind === undefined) continue;
+      const key = `${entry.package}#${recon.symbol}`;
+      reconstructions.set(key, kind);
+      if (opticalFlow === undefined && kind === "optical-flow") opticalFlow = key;
+      if (frameBlend === undefined && kind === "frame-blend") frameBlend = key;
+    }
+  }
+  return {
+    process: operator => processes.get(`${operator.package}#${operator.symbol}`),
+    reconstructionKind: operator => reconstructions.get(`${operator.package}#${operator.symbol}`),
+    recommended: {
+      ...(displayRolloff === undefined ? {} : { displayRolloff }),
+      ...(opticalFlow === undefined ? {} : { opticalFlow }),
+      ...(frameBlend === undefined ? {} : { frameBlend }),
+      ...(inFrameMotionBlur === undefined ? {} : { inFrameMotionBlur }),
+    },
+  };
+}
 
 export type ResolveNleMedia = (reference: NleMediaReference) => ResolvedMedia;
 export type ResolveNleAsset = (reference: NleAssetReference) => ResolvedProjectAsset;

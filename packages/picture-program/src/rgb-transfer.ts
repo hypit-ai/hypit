@@ -22,7 +22,7 @@ function curveSmoothstep(low: number, high: number, value: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Shared tone-region curve sampler (`shadows`, `highlights`, `blacks`, `whites`) for `@hypit/color-fine` & builtin evaluator. */
+/** Shared tone-region curve sampler (`shadows`, `highlights`, `blacks`, `whites`) for RGB-transfer grading and builtin evaluators. */
 export function sampleToneCurveRow(
   highlights: number,
   shadows: number,

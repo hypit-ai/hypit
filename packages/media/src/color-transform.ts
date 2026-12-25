@@ -69,6 +69,36 @@ export function pictureTransferNeedsToneMap(transfer: PictureColorTransfer): boo
   return transfer !== "bt709" && transfer !== "srgb";
 }
 
+const OBSERVED_HDR_OR_LOG_TRANSFERS = new Set<string>([
+  "pq",
+  "smpte2084",
+  "hlg",
+  "arib-std-b67",
+  "apple-log",
+  "d-log-m",
+  "n-log",
+  "s-log2",
+  "s-log3",
+  "slog3",
+  "logc3",
+  "logc4",
+  "arri-logc",
+  "red-log3g10",
+  "v-log",
+  "f-log",
+  "f-log2",
+  "c-log2",
+  "c-log3",
+]);
+
+/** Single authoritative predicate for whether a canonical or observed container transfer string is HDR or camera Log. */
+export function isHdrOrLogColorTransfer(transfer: string | undefined): boolean {
+  if (transfer === undefined) return false;
+  const normalized = transfer.trim().toLowerCase();
+  if (normalized === "" || normalized === "bt709" || normalized === "srgb") return false;
+  return OBSERVED_HDR_OR_LOG_TRANSFERS.has(normalized);
+}
+
 /** Stable identifier for caching generated `.cube` CST tables on disk. */
 export function pictureColorTransformKey(
   primaries: PictureColorPrimaries,

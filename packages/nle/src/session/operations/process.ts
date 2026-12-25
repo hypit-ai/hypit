@@ -51,7 +51,7 @@ export const processOperations = family("item-and-effects",
     busInputs: opt(bindings),
   }, materializeResult,
   "Attach an installed process to timeline items, an isolated picture stack, an audio track, or an audio bus.",
-  { id: "grade", package: "@hypit/color-fine", offering: "grade", target: { kind: "items", items: ["shot"] }, parameters: { exposure: 0.3 } }),
+  { id: "grade", package: "example/color", offering: "grade", target: { kind: "items", items: ["shot"] }, parameters: { exposure: 0.3 } }),
   operation("process.update", {
     target: processTarget,
     process: id,

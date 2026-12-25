@@ -647,7 +647,17 @@ export function createFrameRenderer(
       if (node.kind === "spatial") {
         const fn = passes.getEvaluator(nodeId, node);
         const base = (fn ? fn(inst) : (node.state ?? {})) as PictureSpatialEvaluation;
-        result = node.stateOverride ? { ...base, ...node.stateOverride } : base;
+        let resolvedSpatial = base;
+        if (node.clipRadiusParam !== undefined) {
+          const r = Math.max(0, evalAnimatedParamOn<number>(host.timeEval, node, node.clipRadiusParam, inst, base.clipRadius ?? 0));
+          if (r > 0) {
+            resolvedSpatial = { ...base, clipRadius: r };
+          } else if (base.clipRadius !== undefined) {
+            const { clipRadius: _droppedRadius, ...rest } = base;
+            resolvedSpatial = rest;
+          }
+        }
+        result = node.stateOverride ? { ...resolvedSpatial, ...node.stateOverride } : resolvedSpatial;
       } else if (node.kind === "shader") {
         const fn = passes.getEvaluator(nodeId, node);
         const tSourceExact = node.sourceTime !== undefined ? host.timeEval.readSourceTimeExact(node.sourceTime, inst) : null;

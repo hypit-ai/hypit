@@ -1,3 +1,4 @@
+import { isHdrOrLogColorTransfer } from "@hypit/media";
 import type { ProjectAssetCatalogEntry } from "@hypit/media/asset/service";
 import {
   pictureTimeMapSpeedBounds,
@@ -8,6 +9,7 @@ import {
   compareExactTemporalValues,
   exactTemporalZero,
 } from "@hypit/temporal/algebra";
+import type { NleOperatorCapabilitiesRegistry, NlePictureColorCapabilityContext } from "../delivery/render-contribution.js";
 import { resolveNleProcess } from "../managed-parameters.js";
 import { nleCompositionDuration, nleItemEnd } from "../project.js";
 import type {
@@ -16,6 +18,7 @@ import type {
   NlePictureLayer,
   NlePictureProcess,
   NleProject,
+  NleValueChannel,
 } from "../types.js";
 import { isNlePictureSpace, isNlePictureStack } from "../types.js";
 
@@ -34,35 +37,20 @@ export type NleRenderFidelityWarning = {
 
 export type NleFidelityAssetInfo = ProjectAssetCatalogEntry;
 
-const HDR_OR_LOG_TRANSFERS = new Set([
-  "pq",
-  "smpte2084",
-  "hlg",
-  "arib-std-b67",
-  "apple-log",
-  "d-log-m",
-  "n-log",
-  "s-log2",
-  "s-log3",
-  "slog3",
-  "logc3",
-  "logc4",
-  "arri-logc",
-  "red-log3g10",
-  "v-log",
-  "f-log",
-  "f-log2",
-  "c-log2",
-  "c-log3",
-]);
-
-function hasAnimatedTracks(animations: Readonly<Record<string, unknown>> | undefined): boolean {
+function hasAnimatedTracks(
+  animations: Readonly<Record<string, unknown>> | undefined,
+  valueChannelsById?: ReadonlyMap<string, NleValueChannel>,
+): boolean {
   if (animations === undefined) return false;
   for (const track of Object.values(animations)) {
     if (track === null || typeof track !== "object") continue;
-    const candidate = track as { readonly keyframes?: readonly unknown[]; readonly project3d?: unknown };
+    const candidate = track as { readonly keyframes?: readonly unknown[]; readonly project3d?: unknown; readonly ref?: string };
     if (candidate.project3d !== undefined) return true;
     if (Array.isArray(candidate.keyframes) && candidate.keyframes.length >= 2) return true;
+    if (typeof candidate.ref === "string" && valueChannelsById !== undefined) {
+      const ch = valueChannelsById.get(candidate.ref);
+      if (ch !== undefined && Array.isArray(ch.track.keyframes) && ch.track.keyframes.length >= 2) return true;
+    }
   }
   return false;
 }
@@ -71,16 +59,33 @@ function formatRateNumber(value: number): string {
   return Number(value.toFixed(3)).toString();
 }
 
-function isNearestReconstruction(item: NleMediaPictureItem): boolean {
-  return item.reconstruction === undefined || item.reconstruction.using.symbol === "nearest";
+function resolveReconstructionKind(
+  item: NleMediaPictureItem,
+  capabilities: NleOperatorCapabilitiesRegistry | undefined,
+): "nearest" | "frame-blend" | "optical-flow" | undefined {
+  if (item.reconstruction === undefined) return "nearest";
+  const declared = capabilities?.reconstructionKind(item.reconstruction.using);
+  if (declared !== undefined) return declared;
+  return item.reconstruction.using.symbol === "nearest" ? "nearest" : undefined;
 }
 
-function hasAnimatedProcesses(project: NleProject, processes: readonly NlePictureProcess[] | undefined): boolean {
+function isNearestReconstruction(
+  item: NleMediaPictureItem,
+  capabilities: NleOperatorCapabilitiesRegistry | undefined,
+): boolean {
+  return resolveReconstructionKind(item, capabilities) === "nearest";
+}
+
+function hasAnimatedProcesses(
+  project: NleProject,
+  processes: readonly NlePictureProcess[] | undefined,
+  valueChannelsById: ReadonlyMap<string, NleValueChannel>,
+): boolean {
   for (const process of processes ?? []) {
     if (!process.enabled) continue;
     const resolved = resolveNleProcess(project, process);
-    if (hasAnimatedTracks(resolved.animations as Readonly<Record<string, unknown>> | undefined)) return true;
-    if (process.mask?.kind === "path" && hasAnimatedTracks(process.mask.animations as Readonly<Record<string, unknown>> | undefined)) {
+    if (hasAnimatedTracks(resolved.animations as Readonly<Record<string, unknown>> | undefined, valueChannelsById)) return true;
+    if (process.mask?.kind === "path" && hasAnimatedTracks(process.mask.animations as Readonly<Record<string, unknown>> | undefined, valueChannelsById)) {
       return true;
     }
     if (process.activeRange !== undefined) return true;
@@ -91,78 +96,80 @@ function hasAnimatedProcesses(project: NleProject, processes: readonly NlePictur
 function numericTrackValues(
   animations: Readonly<Record<string, unknown>> | undefined,
   key: string,
+  valueChannelsById: ReadonlyMap<string, NleValueChannel>,
 ): readonly number[] | undefined {
   const track = animations?.[key];
   if (track === null || typeof track !== "object") return undefined;
-  const keyframes = (track as { readonly keyframes?: readonly { readonly value?: unknown }[] }).keyframes;
+  const candidate = track as {
+    readonly keyframes?: readonly { readonly value?: unknown }[];
+    readonly ref?: string;
+    readonly scale?: number;
+    readonly offset?: number;
+  };
+  let keyframes = candidate.keyframes;
+  let scale = 1;
+  let offset = 0;
+  if ((!Array.isArray(keyframes) || keyframes.length === 0) && typeof candidate.ref === "string") {
+    const channel = valueChannelsById.get(candidate.ref);
+    if (channel !== undefined) {
+      keyframes = channel.track.keyframes as readonly { readonly value?: unknown }[];
+      if (typeof candidate.scale === "number" && Number.isFinite(candidate.scale)) scale = candidate.scale;
+      if (typeof candidate.offset === "number" && Number.isFinite(candidate.offset)) offset = candidate.offset;
+    }
+  }
   if (!Array.isArray(keyframes) || keyframes.length === 0) return undefined;
   const values: number[] = [];
   for (const kf of keyframes) {
-    if (typeof kf?.value === "number" && Number.isFinite(kf.value)) values.push(kf.value);
+    if (typeof kf?.value === "number" && Number.isFinite(kf.value)) {
+      values.push(kf.value * scale + offset);
+    }
   }
   return values.length > 0 ? values : undefined;
 }
 
-function processHasDisplayRolloff(project: NleProject, process: NlePictureProcess): boolean {
-  if (!process.enabled) return false;
+function makeColorCapabilityContext(
+  project: NleProject,
+  process: NlePictureProcess,
+  valueChannelsById: ReadonlyMap<string, NleValueChannel>,
+): NlePictureColorCapabilityContext {
   const resolved = resolveNleProcess(project, process);
-  const params = resolved.parameters as Readonly<Record<string, unknown>> | undefined;
+  const parameters = (resolved.parameters as Readonly<Record<string, unknown>> | undefined) ?? {};
   const animations = resolved.animations as Readonly<Record<string, unknown>> | undefined;
-  if (params !== undefined) {
-    const rolloffAnim = numericTrackValues(animations, "rolloff");
-    if (rolloffAnim !== undefined) {
-      if (rolloffAnim.every(v => v > 1e-4)) return true;
-    } else {
-      const rolloff = Number(params.rolloff ?? 0);
-      if (Number.isFinite(rolloff) && rolloff > 1e-4) return true;
-    }
-    if (params.lut !== undefined && params.lut !== "" && params.lut !== null) return true;
-    if (params.displayTransform !== undefined && params.displayTransform !== "none") return true;
-  }
-  if (process.assets !== undefined && Object.keys(process.assets).some(k => /lut/iu.test(k))) return true;
-  return /tonemap|tone-map|rolloff|aces|agx|display-transform/iu.test(process.operator.symbol);
-}
-
-function processCanAmplifySuperWhite(project: NleProject, process: NlePictureProcess): boolean {
-  if (!process.enabled) return false;
-  const resolved = resolveNleProcess(project, process);
-  const params = resolved.parameters as Readonly<Record<string, unknown>> | undefined;
-  const animations = resolved.animations as Readonly<Record<string, unknown>> | undefined;
-  if (params !== undefined) {
-    const exposure = Number(params.exposure ?? 0);
-    if (Number.isFinite(exposure) && exposure > 0.05) return true;
-    const gain = Number(params.gain ?? 1);
-    if (Number.isFinite(gain) && gain > 1.05) return true;
-    const brightness = Number(params.brightness ?? 0);
-    if (Number.isFinite(brightness) && brightness > 0.05) return true;
-  }
-  if (animations !== undefined) {
-    const exposureVals = numericTrackValues(animations, "exposure");
-    if (exposureVals?.some(v => v > 0.05)) return true;
-    const gainVals = numericTrackValues(animations, "gain");
-    if (gainVals?.some(v => v > 1.05)) return true;
-    const brightnessVals = numericTrackValues(animations, "brightness");
-    if (brightnessVals?.some(v => v > 0.05)) return true;
-  }
-  return false;
+  return {
+    parameters,
+    ...(animations === undefined ? {} : { animations }),
+    ...(process.assets === undefined ? {} : { assets: process.assets as Readonly<Record<string, unknown>> }),
+    numericValues(key: string): readonly number[] | undefined {
+      const animated = numericTrackValues(animations, key, valueChannelsById);
+      if (animated !== undefined) return animated;
+      const raw = parameters[key];
+      if (typeof raw === "number" && Number.isFinite(raw)) return [raw];
+      return undefined;
+    },
+  };
 }
 
 function applyProcessesLinearHighlightState(
   project: NleProject,
   initialSuperWhite: boolean,
   processes: readonly NlePictureProcess[] | undefined,
+  capabilities: NleOperatorCapabilitiesRegistry | undefined,
+  valueChannelsById: ReadonlyMap<string, NleValueChannel>,
   allowFullFrameRolloff = true,
 ): boolean {
   let superWhite = initialSuperWhite;
   if (processes === undefined) return superWhite;
   for (const proc of processes) {
     if (!proc.enabled) continue;
-    if (processCanAmplifySuperWhite(project, proc)) superWhite = true;
+    const colorCap = capabilities?.process(proc.operator)?.color;
+    if (colorCap === undefined) continue;
+    const ctx = makeColorCapabilityContext(project, proc, valueChannelsById);
+    if (colorCap.amplifiesSuperWhite?.(ctx) === true) superWhite = true;
     if (
       allowFullFrameRolloff
       && proc.mask === undefined
       && proc.activeRange === undefined
-      && processHasDisplayRolloff(project, proc)
+      && colorCap.appliesDisplayRolloff?.(ctx) === true
     ) {
       superWhite = false;
     }
@@ -179,9 +186,10 @@ export function collectNleRenderFidelityWarnings(input: {
   readonly project: NleProject;
   readonly composition: NleComposition;
   readonly assetsByPath: ReadonlyMap<string, NleFidelityAssetInfo>;
+  readonly capabilities?: NleOperatorCapabilitiesRegistry;
   readonly frameRate?: PictureFrameRate;
 }): readonly NleRenderFidelityWarning[] {
-  const { project, composition, assetsByPath } = input;
+  const { project, composition, assetsByPath, capabilities } = input;
   const targetRate = input.frameRate ?? project.editRate;
   const editFps = targetRate.numerator / targetRate.denominator;
   const compositionsById = new Map(project.compositions.map(comp => [comp.id, comp] as const));
@@ -194,6 +202,20 @@ export function collectNleRenderFidelityWarnings(input: {
     emittedKeys.add(key);
     warnings.push(warning);
   };
+  const recommended = capabilities?.recommended;
+  const slowMoSuggestion = (() => {
+    const parts: string[] = [];
+    if (recommended?.opticalFlow !== undefined) parts.push(`${recommended.opticalFlow} reconstruction`);
+    if (recommended?.frameBlend !== undefined) parts.push(`${recommended.frameBlend} reconstruction`);
+    if (parts.length === 0) parts.push("optical-flow or frame-blend reconstruction");
+    return `Use ${parts.join(", ")}, or higher-fps footage for smooth slow motion.`;
+  })();
+  const inFrameMotionBlurHint = recommended?.inFrameMotionBlur !== undefined
+    ? `add ${recommended.inFrameMotionBlur}.`
+    : "add a pixel-motion-blur operator.";
+  const rolloffHint = recommended?.displayRolloff !== undefined
+    ? `or add ${recommended.displayRolloff} with rolloff > 0.`
+    : "or add a highlight rolloff / tone-mapping grade operator.";
 
   const inspectComposition = (
     comp: NleComposition,
@@ -208,6 +230,7 @@ export function collectNleRenderFidelityWarnings(input: {
       const isLinearComp = comp.picture.colorSpace === "linear-srgb";
       const compDuration = nleCompositionDuration(project, comp);
       const zero = exactTemporalZero();
+      const valueChannelsById = new Map<string, NleValueChannel>((comp.values ?? []).map(ch => [ch.id, ch] as const));
 
       const inspectLayers = (
         layers: readonly NlePictureLayer[],
@@ -220,14 +243,14 @@ export function collectNleRenderFidelityWarnings(input: {
           if (!layer.enabled) continue;
           if (isNlePictureStack(layer)) {
             const stackAnimated = ancestorAnimated
-              || hasAnimatedTracks(layer.animations as Readonly<Record<string, unknown>> | undefined)
+              || hasAnimatedTracks(layer.animations as Readonly<Record<string, unknown>> | undefined, valueChannelsById)
               || layer.transform?.parent !== undefined
-              || (layer.isolate === true && hasAnimatedProcesses(project, layer.processes));
+              || (layer.isolate === true && hasAnimatedProcesses(project, layer.processes, valueChannelsById));
             const stackMotionBlur = ancestorMotionBlur || (layer.isolate === true && layer.motionBlur !== undefined);
             if (layer.isolate === true) {
               let stackSuperWhite = inspectLayers(layer.tracks, false, stackAnimated, stackMotionBlur);
               if (isLinearComp) {
-                stackSuperWhite = applyProcessesLinearHighlightState(project, stackSuperWhite, layer.processes);
+                stackSuperWhite = applyProcessesLinearHighlightState(project, stackSuperWhite, layer.processes, capabilities, valueChannelsById);
                 if (layer.blendMode === "add") unprotectedSuperWhite = true;
                 else if (stackSuperWhite) unprotectedSuperWhite = true;
               }
@@ -240,10 +263,10 @@ export function collectNleRenderFidelityWarnings(input: {
             const cameraAnimated = layer.camera?.enabled === true
               && layer.camera.items.some(shot =>
                 shot.enabled
-                && (hasAnimatedTracks(shot.animations as Readonly<Record<string, unknown>> | undefined)
+                && (hasAnimatedTracks(shot.animations as Readonly<Record<string, unknown>> | undefined, valueChannelsById)
                   || shot.camera.parent !== undefined));
             const spaceAnimated = ancestorAnimated || cameraAnimated
-              || hasAnimatedTracks(layer.animations as Readonly<Record<string, unknown>> | undefined);
+              || hasAnimatedTracks(layer.animations as Readonly<Record<string, unknown>> | undefined, valueChannelsById);
             const spaceMotionBlur = ancestorMotionBlur || layer.motionBlur !== undefined;
             const spaceSuperWhite = inspectLayers(layer.tracks, false, spaceAnimated, spaceMotionBlur);
             if (isLinearComp && (layer.blendMode === "add" || spaceSuperWhite)) {
@@ -262,6 +285,8 @@ export function collectNleRenderFidelityWarnings(input: {
                   project,
                   unprotectedSuperWhite,
                   item.processes,
+                  capabilities,
+                  valueChannelsById,
                   item.mask === undefined && coversFullComp,
                 );
               }
@@ -274,9 +299,9 @@ export function collectNleRenderFidelityWarnings(input: {
               const nested = compositionsById.get(item.composition);
               if (nested !== undefined) {
                 const nestedAnimated = ancestorAnimated
-                  || hasAnimatedTracks(item.picture.animations as Readonly<Record<string, unknown>> | undefined)
+                  || hasAnimatedTracks(item.picture.animations as Readonly<Record<string, unknown>> | undefined, valueChannelsById)
                   || item.picture.transform?.parent !== undefined
-                  || hasAnimatedProcesses(project, item.picture.processes);
+                  || hasAnimatedProcesses(project, item.picture.processes, valueChannelsById);
                 const nestedMotionBlur = ancestorMotionBlur || item.picture.motionBlur !== undefined;
                 const nestedStages: readonly PictureTimeMapStage[] = [...parentTimeStages, item.sourceTime];
                 const nestedSuperWhite = inspectComposition(nested, nestedAnimated, nestedMotionBlur, isLinearComp, nestedStages);
@@ -288,7 +313,7 @@ export function collectNleRenderFidelityWarnings(input: {
               const asset = assetsByPath.get(item.asset.path);
               const picture = asset !== undefined && "picture" in asset ? asset.picture : undefined;
               const transfer = picture?.picture?.colorTransfer;
-              if (isLinearComp && transfer !== undefined && HDR_OR_LOG_TRANSFERS.has(transfer.toLowerCase())) {
+              if (isLinearComp && isHdrOrLogColorTransfer(transfer)) {
                 itemSuperWhite = true;
               }
               if (picture?.kind === "signal") {
@@ -298,7 +323,7 @@ export function collectNleRenderFidelityWarnings(input: {
                 const speed = pictureTimeMapSpeedBounds({ stages });
                 const isFrozen = speed.max <= 1e-4;
                 // 1. Slow-motion repeated frames with default/nearest reconstruction.
-                if (!speed.hasPosterize && isNearestReconstruction(item)) {
+                if (!speed.hasPosterize && isNearestReconstruction(item, capabilities)) {
                   if (!isFrozen && speed.minPositive !== undefined && speed.minPositive < 0.99) {
                     const minRate = speed.minPositive;
                     if (sourceFps !== undefined) {
@@ -312,8 +337,7 @@ export function collectNleRenderFidelityWarnings(input: {
                           message:
                             `Item "${item.id}" slows ${formatRateNumber(sourceFps)}fps video to ${formatRateNumber(minRate)}x `
                             + `(~${effectiveFps.toFixed(1)} unique source fps in a ${formatRateNumber(editFps)}fps composition) `
-                            + `with nearest-frame reconstruction, which will repeat source frames. `
-                            + `Use @hypit/motion-fine#optical-flow reconstruction, frame-blend reconstruction, or higher-fps footage for smooth slow motion.`,
+                            + `with nearest-frame reconstruction, which will repeat source frames. ${slowMoSuggestion}`,
                         });
                       }
                     } else if (minRate < 0.95) {
@@ -324,7 +348,7 @@ export function collectNleRenderFidelityWarnings(input: {
                         itemId: item.id,
                         message:
                           `Item "${item.id}" slows video to ${formatRateNumber(minRate)}x with nearest-frame reconstruction, `
-                          + `which may repeat source frames. Use @hypit/motion-fine#optical-flow reconstruction, frame-blend reconstruction, or higher-fps footage for smooth slow motion.`,
+                          + `which may repeat source frames. ${slowMoSuggestion}`,
                       });
                     }
                   }
@@ -332,17 +356,17 @@ export function collectNleRenderFidelityWarnings(input: {
 
                 // 2. Rotary shutter <motion-blur> (item-level or enclosing stack/space-level) on stationary/frozen video.
                 if (item.picture.motionBlur !== undefined || ancestorMotionBlur) {
-                  const hasOwnMotion = hasAnimatedTracks(item.picture.animations as Readonly<Record<string, unknown>> | undefined)
+                  const hasOwnMotion = hasAnimatedTracks(item.picture.animations as Readonly<Record<string, unknown>> | undefined, valueChannelsById)
                     || item.picture.transform?.parent !== undefined;
-                  const reconSym = item.reconstruction?.using.symbol;
+                  const reconKind = resolveReconstructionKind(item, capabilities);
                   const maxSpeed = isFrozen ? 0 : speed.max;
                   const effectiveMaxFps = (sourceFps ?? editFps) * maxSpeed;
                   const hasMultiFrameShutterVideo = !isFrozen && (
                     effectiveMaxFps > editFps * 1.01
-                    || reconSym === "optical-flow"
-                    || reconSym === "frame-blend"
+                    || reconKind === "optical-flow"
+                    || reconKind === "frame-blend"
                   );
-                  if (!hasOwnMotion && !ancestorAnimated && !hasAnimatedProcesses(project, item.picture.processes) && !hasMultiFrameShutterVideo) {
+                  if (!hasOwnMotion && !ancestorAnimated && !hasAnimatedProcesses(project, item.picture.processes, valueChannelsById) && !hasMultiFrameShutterVideo) {
                     pushWarning({
                       owner: "nle",
                       code: "motion-blur-static-video",
@@ -350,7 +374,7 @@ export function collectNleRenderFidelityWarnings(input: {
                       itemId: item.id,
                       message:
                         `Item "${item.id}" enables <motion-blur> on a stationary video layer without layer/camera/process motion or accelerated/high-fps/continuous video time. `
-                        + `Rotary shutter <motion-blur> integrates layer/camera motion and multi-frame high-fps/accelerated video across shutter sub-samples; for in-frame subject motion blur at 1x, add @hypit/motion-fine#pixel-motion-blur.`,
+                        + `Rotary shutter <motion-blur> integrates layer/camera motion and multi-frame high-fps/accelerated video across shutter sub-samples; for in-frame subject motion blur at 1x, ${inFrameMotionBlurHint}`,
                     });
                   }
                 }
@@ -358,7 +382,7 @@ export function collectNleRenderFidelityWarnings(input: {
             }
 
             if (isLinearComp) {
-              itemSuperWhite = applyProcessesLinearHighlightState(project, itemSuperWhite, item.picture.processes);
+              itemSuperWhite = applyProcessesLinearHighlightState(project, itemSuperWhite, item.picture.processes, capabilities, valueChannelsById);
               if (item.picture.blendMode === "add" || itemSuperWhite) {
                 unprotectedSuperWhite = true;
               }
@@ -386,7 +410,7 @@ export function collectNleRenderFidelityWarnings(input: {
           itemId: comp.id,
           message:
             `Composition "${comp.id}" composites in linear-srgb with HDR/additive/amplified highlights but no highlight rolloff or display transform; `
-            + `values above 1.0 will hard-clip on SDR encode. Set display-transform="agx" or "filmic" on <picture>, or add @hypit/color-fine#grade with rolloff > 0.`,
+            + `values above 1.0 will hard-clip on SDR encode. Set display-transform="agx" or "filmic" on <picture>, ${rolloffHint}`,
         });
       }
       return isLinearComp && unprotectedSuperWhite;

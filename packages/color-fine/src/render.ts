@@ -185,7 +185,7 @@ export function renderColorFine(
   return {
     rgbTransfer,
     controls,
-    builtinEvaluator: "color-grade",
+    builtinEvaluator: "rgb-transfer-params",
     animatedParams,
     data: {
       base: {

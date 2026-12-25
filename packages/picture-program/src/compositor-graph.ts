@@ -489,6 +489,7 @@ export function analyzeCompositorStaticBounds(
           break;
         }
         const dynamicSpatial = retained
+          || node.clipRadiusParam !== undefined
           || node.builtinEvaluator !== undefined
           || node.evaluate !== undefined
           || (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0);
@@ -640,6 +641,7 @@ export function analyzeCompositorStaticBounds(
           break;
         }
         const dynamicSpatial = retained
+          || node.clipRadiusParam !== undefined
           || node.builtinEvaluator !== undefined
           || node.evaluate !== undefined
           || (node.animatedParams !== undefined && Object.keys(node.animatedParams).length > 0);
@@ -658,9 +660,26 @@ export function analyzeCompositorStaticBounds(
         // Subframe motion inside `input` can sweep pixels into `effectiveRoi`; keep child ROI unbounded unless static.
         pushRoi(node.input, node.contract.temporal === "static" ? effectiveRoi : BOUND_UNBOUNDED);
         break;
-      case "shader":
+      case "shader": {
+        const canBoundShaderRoi = !retained
+          && node.inputMargin !== undefined
+          && node.feedback === undefined
+          && node.evaluate === undefined
+          && node.spatial !== "render"
+          && (node.aovInputs === undefined || Object.keys(node.aovInputs).length === 0)
+          && (node.temporalInputs === undefined || Object.keys(node.temporalInputs).length === 0);
+        if (canBoundShaderRoi) {
+          const sp = node.spatial ?? {};
+          let inRoi = sp.transform ? boundUnmapAxisAligned(effectiveRoi, sp.transform) : effectiveRoi;
+          inRoi = boundExpand(inRoi, node.inputMargin);
+          for (const cid of Object.values(node.inputs)) pushRoi(cid, inRoi);
+        } else {
+          for (const cid of Object.values(node.inputs)) pushRoi(cid, BOUND_UNBOUNDED);
+        }
+        break;
+      }
       case "space-3d":
-        // Arbitrary WGSL shaders and 3D camera spaces may sample any UV across their inputs.
+        // 3D camera spaces may sample any UV across their projected surfaces.
         for (const cid of Object.values(node.inputs)) pushRoi(cid, BOUND_UNBOUNDED);
         break;
       case "canvas-leaf":
@@ -780,7 +799,7 @@ export function canonicalCompositorNodePayload(
       return ["color-space-convert", tag, node.reference, spans, node.direction, childRef ? childRef(node.input) : null];
     case "spatial":
       return [
-        "spatial", tag, node.reference, spans, node.state,
+        "spatial", tag, node.reference, spans, node.state, node.clipRadiusParam,
         node.builtinEvaluator,
         node.evaluate === undefined ? undefined : ctx.evaluators[node.evaluate],
         node.data, node.animatedParams, timing,
@@ -835,6 +854,7 @@ export function canonicalCompositorNodePayload(
       return [
         "shader", tag, node.reference, spans, node.uniforms, node.uniformBindings, node.animatedParams,
         node.temporalInputs, node.aovInputs, node.feedback, node.inputMargin, node.spatial, node.precision,
+        node.workingColorSpace,
         resources,
         node.passes.map(pass => [
           pass.id, pass.kind ?? "fragment", pass.kind === "compute" ? pass.workgroupSize : undefined, pass.inputs, pass.samplers,

@@ -60,6 +60,7 @@ export {
   type NleInspectorPictureInputDeclaration,
   type NleInspectorComponentPresentation,
   type NleInspectorOperatorPresentation,
+  type NleInspectorReconstructionPresentation,
   type NleInspectorTransitionPresentation,
   type NleInspectorPresentationContribution,
   type NleInspectorPresentationHost,
