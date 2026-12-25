@@ -14,6 +14,6 @@ export const cliCommandModules = [{
     writeVocabularyHelp(io);
   },
   async run(argv, io, context) {
-    await runVocabularyCli(argv, io, context.cwd, context.distribution.packageRoot);
+    await runVocabularyCli(argv, io, context.cwd, context.distribution.packageRoot, context.resolveProjectRoot);
   },
 }] as const satisfies readonly CliCommandModule[];
